@@ -415,10 +415,11 @@ const VERA_LOG_OPERATIONS = new Set([
   "phone.veraSearchMarks", "phone.veraSearchPrefs", "phone.veraSearchSpotlight", "phone.veraSearchWatched",
   "phone.veraForgetPlayFails", "phone.veraContinueAsGuest", "phone.veraSetParentPin", "phone.veraSkipGaps", "phone.veraSoftRefresh", "phone.veraStreamWrong", "phone.veraStremioPin", "phone.veraSubtitleStart",
   "phone.veraDeleteData", "phone.veraSyncServer", "phone.veraSyncVault", "phone.veraUnlock", "phone.veraUpgradeBillboard", "phone.viewers", "report.preview",
-  // (REV 123: Share your setup)
-  "phone.veraShareState", "phone.veraShareOptions", "phone.veraShareCode", "phone.veraShareCodeState", "phone.veraShareCancel",
-  "phone.veraShareKeep", "phone.veraShareStop", "phone.veraShareLeave", "phone.veraSharePeek", "phone.veraShareTake", "phone.veraShareStep",
-  "phone.veraShareSync",
+  // (REV 123 / Share v2: Share your setup)
+  "phone.veraShareState", "phone.veraShareOptions", "phone.veraShareCode", "phone.veraShareCodeState", "phone.veraShareApprove",
+  "phone.veraShareDeny", "phone.veraShareCancel", "phone.veraShareKeep", "phone.veraShareStop", "phone.veraShareLeave",
+  "phone.veraSharePeek", "phone.veraShareTake", "phone.veraShareClaim", "phone.veraShareClaimState", "phone.veraShareDisconnect",
+  "phone.veraShareIncomingKeepOff", "phone.veraShareStep", "phone.veraShareSync",
   "report.send",
 ]);
 const VERA_LOG_MODEL_OPS = ["get", "load", "unload", "dispatch", "loadRange"];

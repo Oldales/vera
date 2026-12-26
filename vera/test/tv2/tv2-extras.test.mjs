@@ -73,39 +73,48 @@ function boot(globals = {}, { settings = {}, api = {} } = {}) {
   return { sandbox, T, ex, doc, timers, calls, sheet, html, el, focused, press, type, click };
 }
 
-// ---- fakes with the real signatures ----
+// ---- fakes with the real signatures (Share v2: E2EE + owner approval + member disconnect + zero API-key sharing) ----
 function fakeShare(over = {}) {
   const log = [];
   const share = {
     log,
-    opts: { home: true, settings: true, keys: false, keep: true },
+    opts: { home: true, settings: true, keep: true },
     links: [{ id: "m1", name: "Alex", email: "a••••@x.com", keep: true, since: Date.UTC(2026, 10, 3), latest: true }],
+    from: [{ owner: "o2", name: "Jo", keep: false }],
     signedIn: true,
     async state() {
       log.push(["state"]);
       if (!this.signedIn) return { signedIn: false };
       return {
-        signedIn: true, email: "s••••@mail.test", name: "Sam", options: { ...this.opts }, addons: 5, hasHome: true, hasKeys: true,
-        links: this.links.map((l) => ({ ...l })), rev: 3, now: Date.now(), from: [{ owner: "o2", name: "Jo", keep: false }],
+        signedIn: true, email: "s••••@mail.test", name: "Sam", options: { ...this.opts }, addons: 5, hasHome: true,
+        links: this.links.map((l) => ({ ...l })), pending: null, now: Date.now(), from: this.from.map((f) => ({ ...f })),
       };
     },
     options() { return { ...this.opts }; },
     async updateOptions(next) { log.push(["updateOptions", next]); Object.assign(this.opts, next); return { ...this.opts }; },
-    async makeCode() { log.push(["makeCode"]); const now = Date.now(); return { code: "ABC234", expires: now + 15 * 60000, now }; },
-    async ask(op, body = {}) {
-      log.push(["ask", op, body]);
-      if (op === "codeState") return { state: "waiting", now: Date.now() };
-      if (op === "keep") { const l = this.links.find((x) => x.id === body.member); if (l) l.keep = body.keep; return { ok: true }; }
-      if (op === "stop") { this.links = this.links.filter((x) => x.id !== body.member); return { ok: true }; }
-      return { ok: true };
-    },
+    async makeCode() { log.push(["makeCode"]); const now = Date.now(); return { code: "ABCD2345", expires: now + 15 * 60000, now }; },
+    async codeState(code) { log.push(["codeState", code]); return { state: "waiting", now: Date.now() }; },
+    async approve(code, pub) { log.push(["approve", code, pub]); return { ok: true, member: "m9", since: Date.now(), rev: 1 }; },
+    async deny(code) { log.push(["deny", code]); return { ok: true }; },
+    async cancel(code) { log.push(["cancel", code]); return { ok: true }; },
+    async turnOffKeep(member) { log.push(["turnOffKeep", member]); const l = this.links.find((x) => x.id === member); if (l) l.keep = false; return { ok: true }; },
+    async stop(member) { log.push(["stop", member]); this.links = this.links.filter((x) => x.id !== member); return { ok: true }; },
+    async turnOffIncomingKeep(owner) { log.push(["turnOffIncomingKeep", owner]); const f = this.from.find((x) => x.owner === owner); if (f) f.keep = false; return { ok: true }; },
+    async disconnect(owner, removeAddons) { log.push(["disconnect", owner, removeAddons]); this.from = this.from.filter((x) => x.owner !== owner); return { ok: true, mode: "deleted" }; },
     async peek(code) {
       log.push(["peek", code]);
-      return { owner: "o2", name: "Jo", rev: 7, keep: true, home: true, settings: true, keys: false,
-        addons: [{ name: "Torrentio", types: ["movie"] }, { name: "AIOMetadata", types: [] }, { name: "OpenSubtitles", types: [] }],
-        mine: [{ name: "Cinemeta", types: [] }], email: "s••••@mail.test" };
+      return {
+        name: "Jo", keep: true, home: true, settings: true,
+        addons: [
+          { name: "Torrentio", host: "torrentio.strem.fun", types: ["movie"] },
+          { name: "AIOMetadata", host: "aio.example.com", types: [] },
+          { name: "OpenSubtitles", host: "subs.example.com", types: [] },
+        ],
+        mine: [{ name: "Cinemeta", types: [] }], email: "s••••@mail.test",
+      };
     },
-    async take(code) { log.push(["take", code]); return { owner: "o2", name: "Jo", addons: 3, home: true, settings: true, keys: false, keep: true }; },
+    async claim(code) { log.push(["claim", code]); return { status: "claimed", name: "Jo", keep: true, sas: "482 910", expires: Date.now() + 900000, now: Date.now() }; },
+    async claimState(code) { log.push(["claimState", code]); return { status: "approved", owner: "o2", name: "Jo", addons: 3, home: true, settings: true, keep: true }; },
     async step(owner, step) { log.push(["step", owner, step]); return { ok: true }; },
     async sync() { return { changed: false }; },
     ...over,
@@ -126,7 +135,7 @@ test("all TV2 screen modules pass node --check, are TV-gated, have no import/exp
   }
 });
 
-test("Share this TV: account, the four choices (OpenRouter never shared), saving a choice through updateOptions", async () => {
+test("Share this TV v2: account, three options (API keys never shared), saving options, and member disconnect", async () => {
   const share = fakeShare();
   const p = boot({ veraShare: share });
   p.ex.openShareSetup(null);
@@ -136,130 +145,35 @@ test("Share this TV: account, the four choices (OpenRouter never shared), saving
   assert.match(h, /data-k="tab-share"[^>]*>Share this TV/);
   assert.match(h, /data-k="tab-code"[^>]*>Use a code/);
   assert.match(h, /<b>Sam<\/b><small>s••••@mail\.test · 5 addons<\/small>/);
-  for (const [k, on] of [["home", true], ["settings", true], ["keys", false], ["keep", true]]) {
+  for (const [k, on] of [["home", true], ["settings", true], ["keep", true]]) {
     assert.match(h, new RegExp(`data-k="opt-${k}"[^>]*aria-pressed="${on}"`), k);
   }
-  assert.match(h, /TMDB, MDBList and TVDB keys\. Your OpenRouter key is never shared\./);
+  assert.doesNotMatch(h, /data-k="opt-keys"/, "API keys toggle removed from Share your setup");
+  assert.match(h, /API keys are never shared/);
   assert.match(h, /Getting your setup[\s\S]*Alex[\s\S]*Kept up to date · since/);
-  assert.match(h, /Setups you use[\s\S]*Jo[\s\S]*You have a copy of their setup/);
+  assert.match(h, /Setups you use[\s\S]*Jo[\s\S]*Disconnect/);
   assert.equal(p.focused(), "tab-share", "the open tab has the focus");
 
-  p.click("opt-keys");
-  await settle();
-  assert.deepEqual(plain(share.log.find((x) => x[0] === "updateOptions")), ["updateOptions", { keys: true }]);
-  assert.match(p.html(), /data-k="opt-keys"[^>]*aria-pressed="true"/);
-  assert.equal(p.focused(), "opt-keys", "focus stays on the switch");
-
-  // refused: shows the error and what's saved on this TV
-  share.updateOptions = async (next) => { share.log.push(["updateOptions", next]); return { error: "Vera's server answered 503.", reason: "" }; };
   p.click("opt-home");
   await settle();
+  assert.deepEqual(plain(share.log.find((x) => x[0] === "updateOptions")), ["updateOptions", { home: false }]);
+  assert.match(p.html(), /data-k="opt-home"[^>]*aria-pressed="false"/);
+  assert.equal(p.focused(), "opt-home", "focus stays on the switch");
+
+  share.updateOptions = async (next) => { share.log.push(["updateOptions", next]); return { error: "Vera's server answered 503.", reason: "" }; };
+  p.click("opt-settings");
+  await settle();
   assert.match(p.html(), /Vera(?:'|&#39;)s server answered 503\./);
-  assert.match(p.html(), /data-k="opt-home"[^>]*aria-pressed="true"/, "back to the saved choice");
-});
+  assert.match(p.html(), /data-k="opt-settings"[^>]*aria-pressed="true"/, "back to the saved choice");
 
-// REV 124 (vera/sync/share.js, VeraShare.kt): API keys go only by an explicit choice the server confirms, keys someone
-// shared with this account are never passed on, and the switch shows the server's answer (links.shareKeys).
-const shareWith = (stateOver, over = {}) => {
-  const share = fakeShare(over);
-  const base = share.state;
-  share.state = async function () { const st = await base.call(this); return st.signedIn ? { ...st, ...stateOver } : st; };
-  return share;
-};
-
-test("Share keys (REV 124): borrowed keys stay with you; the switch can't turn on without keys of your own", async () => {
-  const share = shareWith({ hasKeys: false, hasBorrowedKeys: true });
-  const p = boot({ veraShare: share });
-  p.ex.openShareSetup(null);
+  p.click("from-disc-0");
   await settle();
-  let h = p.html();
-  assert.match(h, /Keys shared with you stay with you: they(?:'|&#39;)re never passed on\./);
-  assert.doesNotMatch(h, /Your TMDB, MDBList and TVDB keys/);
-  assert.match(h, /data-k="opt-keys"[^>]*aria-pressed="false"[^>]*aria-disabled="true"/, "locked, still reachable with the D-pad");
-  p.click("opt-keys");
+  assert.match(p.html(), /Press again to disconnect/);
+  assert.equal(share.log.filter((x) => x[0] === "disconnect").length, 0);
+  p.click("from-disc-0");
   await settle();
-  assert.equal(share.log.filter((x) => x[0] === "updateOptions").length, 0, "no key choice is sent");
-  assert.match(p.html(), /data-k="opt-keys"[^>]*aria-pressed="false"/);
-
-  // no keys at all
-  const q = boot({ veraShare: shareWith({ hasKeys: false, hasBorrowedKeys: false }) });
-  q.ex.openShareSetup(null);
-  await settle();
-  assert.match(q.html(), /You haven(?:'|&#39;)t added any API keys\./);
-
-  // the server still has keys on (another device chose it, or the keys were removed since): turning off works
-  const off = shareWith({ hasKeys: false, hasBorrowedKeys: true });
-  off.opts.keys = true;
-  const r = boot({ veraShare: off });
-  r.ex.openShareSetup(null);
-  await settle();
-  assert.doesNotMatch(r.html(), /data-k="opt-keys"[^>]*aria-disabled/);
-  r.click("opt-keys");
-  await settle();
-  assert.deepEqual(plain(off.log.find((x) => x[0] === "updateOptions")), ["updateOptions", { keys: false }]);
-  assert.match(r.html(), /data-k="opt-keys"[^>]*aria-pressed="false"[^>]*aria-disabled="true"/, "off, and locked again");
-});
-
-test("Share keys (REV 124): the key switch waits for the server's answer, Make a code waits with it", async () => {
-  let answer;
-  const share = fakeShare({
-    updateOptions(next) { this.log.push(["updateOptions", next]); return new Promise((res) => { answer = res; }); },
-  });
-  const p = boot({ veraShare: share });
-  p.ex.openShareSetup(null);
-  await settle();
-  p.click("opt-keys");
-  await settle();
-  let h = p.html();
-  assert.match(h, /data-k="opt-keys"[^>]*aria-pressed="false"[^>]*disabled/, "no guess while the server decides");
-  assert.match(h, /data-k="make"[^>]*disabled/, "Make a code waits for the key choice");
-  p.click("make");
-  await settle();
-  assert.equal(share.log.filter((x) => x[0] === "makeCode").length, 0);
-  // the server's answer wins (here: keys stay off)
-  answer({ home: true, settings: true, keys: false, keep: true });
-  await settle();
-  h = p.html();
-  assert.match(h, /data-k="opt-keys"[^>]*aria-pressed="false"/);
-  assert.doesNotMatch(h, /data-k="make"[^>]*disabled/);
-  assert.equal(p.focused(), "opt-keys");
-
-  // a refused or unconfirmed key choice: an error, and the switch shows what's saved (unchanged)
-  share.updateOptions = async (next) => { share.log.push(["updateOptions", next]); return null; };
-  p.click("opt-keys");
-  await settle();
-  assert.match(p.html(), /Vera couldn(?:'|&#39;)t confirm the API key choice yet\./);
-  assert.match(p.html(), /data-k="opt-keys"[^>]*aria-pressed="false"/);
-  share.updateOptions = async (next) => { share.log.push(["updateOptions", next]); return { error: "Vera is still loading this account's settings. Try again in a moment.", reason: "" }; };
-  p.click("opt-keys");
-  await settle();
-  assert.match(p.html(), /Vera is still loading this account(?:'|&#39;)s settings\./);
-  assert.match(p.html(), /data-k="opt-keys"[^>]*aria-pressed="false"/);
-});
-
-test("Share keys (REV 124): a code with keys says they stay hidden and are never passed on", async () => {
-  const share = fakeShare({
-    async peek(code) {
-      this.log.push(["peek", code]);
-      return { owner: "o2", name: "Jo", rev: 7, keep: false, home: false, settings: false, keys: true,
-        addons: [{ name: "Torrentio", types: ["movie"] }], mine: [], email: "s••••@mail.test" };
-    },
-    async take(code) { this.log.push(["take", code]); return { owner: "o2", name: "Jo", addons: 1, home: false, settings: false, keys: true, keep: false }; },
-  });
-  const p = boot({ veraShare: share });
-  p.ex.openShareSetup(null);
-  await settle();
-  p.click("tab-code");
-  p.type("ABC234");
-  p.click("lookup");
-  await settle();
-  const h = p.html();
-  assert.match(h, /<span>API keys<\/span>/);
-  assert.match(h, /Vera receives Jo(?:'|&#39;)s TMDB, MDBList and TVDB keys to use until you add your own\. Keys stop syncing when Jo stops sharing, but owners should rotate a key if they want to revoke access completely\./);
-  p.click("apply");
-  await settle();
-  assert.deepEqual(share.log.filter((x) => x[0] === "step").map((x) => x[2]), ["addons", "settings", "done"], "the key pull runs in the settings step");
-  assert.match(p.html(), /<span>API keys<\/span>/);
+  assert.deepEqual(plain(share.log.find((x) => x[0] === "disconnect")), ["disconnect", "o2", true]);
+  assert.doesNotMatch(p.html(), /Setups you use/);
 });
 
 test("TV2 screens read TMDB through apiKey(), so a key shared with this account counts (REV 124)", () => {
@@ -274,7 +188,7 @@ test("TV2 screens read TMDB through apiKey(), so a key shared with this account 
   assert.deepEqual(directMood, [], "moods-ui.js reads settings.tmdbKey directly");
 });
 
-test("Share this TV: make a code, its countdown and server check, cancel it; keep / stop for someone (stop asks twice)", async () => {
+test("Share this TV v2: 8-char code, poll, cancel, monotonic turn-off updates, and two-press stop", async () => {
   const share = fakeShare();
   const p = boot({ veraShare: share });
   p.ex.openShareSetup(null);
@@ -283,50 +197,58 @@ test("Share this TV: make a code, its countdown and server check, cancel it; kee
   await settle();
   assert.ok(share.log.some((x) => x[0] === "makeCode"));
   const h = p.html();
-  assert.match(h, /class="vx-code"[^>]*>(?:<span>[A-Z0-9]<\/span>){6}<\/div>/);
-  assert.match(h, /<span>A<\/span><span>B<\/span><span>C<\/span><span>2<\/span><span>3<\/span><span>4<\/span>/);
+  assert.match(h, /class="vx-code"[^>]*>(?:<span>[A-Z0-9]<\/span>){8}<\/div>/);
+  assert.match(h, /<span>A<\/span><span>B<\/span><span>C<\/span><span>D<\/span><span>2<\/span><span>3<\/span><span>4<\/span><span>5<\/span>/);
   assert.match(h, /Ends in <b>1[45]:\d\d<\/b>/);
   assert.equal(p.focused(), "cancel-code");
-  // every second the countdown, every 5 s the server's word on the code
-  for (let i = 0; i < 5; i++) p.timers.runIntervals(1000);
+  for (let i = 0; i < 3; i++) p.timers.runIntervals(1000);
   await settle();
-  assert.deepEqual(plain(share.log.filter((x) => x[1] === "codeState").map((x) => x[2])), [{ code: "ABC234" }]);
+  assert.deepEqual(plain(share.log.filter((x) => x[0] === "codeState")), [["codeState", "ABCD2345"]]);
 
   p.click("cancel-code");
   await settle();
-  assert.deepEqual(plain(share.log.find((x) => x[1] === "cancel")), ["ask", "cancel", { code: "ABC234" }]);
+  assert.deepEqual(plain(share.log.find((x) => x[0] === "cancel")), ["cancel", "ABCD2345"]);
   assert.doesNotMatch(p.html(), /class="vx-code"/);
-  assert.match(p.html(), /Make a 6-character code/);
+  assert.match(p.html(), /Make an 8-character code/);
 
   p.click("keep-0");
   await settle();
-  assert.deepEqual(plain(share.log.find((x) => x[1] === "keep")), ["ask", "keep", { member: "m1", keep: false }]);
-  assert.match(p.html(), /Copied once/);
-  assert.doesNotMatch(p.html(), /data-k="keep-0"/, "owner cannot unilaterally re-enable ongoing updates");
+  assert.deepEqual(plain(share.log.find((x) => x[0] === "turnOffKeep")), ["turnOffKeep", "m1"]);
+  assert.doesNotMatch(p.html(), /data-k="keep-0"/, "monotonic: cannot turn updates back on");
 
   p.click("stop-0");
   await settle();
-  assert.equal(share.log.filter((x) => x[1] === "stop").length, 0, "the first press only asks");
+  assert.equal(share.log.filter((x) => x[0] === "stop").length, 0, "the first press only asks");
   assert.match(p.html(), /Press again to stop/);
   p.click("stop-0");
   await settle();
-  assert.deepEqual(plain(share.log.find((x) => x[1] === "stop")), ["ask", "stop", { member: "m1" }]);
+  assert.deepEqual(plain(share.log.find((x) => x[0] === "stop")), ["stop", "m1"]);
   assert.doesNotMatch(p.html(), /Alex/);
 });
 
-test("Share: a used code says who used it; an ended code says so", async () => {
-  const share = fakeShare();
-  share.ask = async (op, body) => { share.log.push(["ask", op, body]); return op === "codeState" ? { state: "used", member: { id: "m9", name: "Robin" } } : { ok: true }; };
+test("Share v2: claimed code prompts owner to Approve or Deny with verified email and 6-digit SAS; ended code says so", async () => {
+  const share = fakeShare({
+    async codeState(code) {
+      this.log.push(["codeState", code]);
+      return { state: "claimed", sas: "482 910", member: { id: "m9", name: "Robin", email: "r••••@x.com", pub: "B" + "A".repeat(86) } };
+    },
+  });
   const p = boot({ veraShare: share });
   p.ex.openShareSetup(null);
   await settle();
   p.click("make");
   await settle();
-  for (let i = 0; i < 5; i++) p.timers.runIntervals(1000);
+  for (let i = 0; i < 3; i++) p.timers.runIntervals(1000);
   await settle();
-  assert.match(p.html(), /Robin used your code\./);
+  assert.match(p.html(), /r••••@x\.com \(Robin\)[\s\S]*wants to use your code/);
+  assert.match(p.html(), /Security code: <b>482 910<\/b>/);
+  assert.equal(p.focused(), "approve-code");
+  p.click("approve-code");
+  await settle();
+  assert.deepEqual(plain(share.log.find((x) => x[0] === "approve")), ["approve", "ABCD2345", "B" + "A".repeat(86)]);
+  assert.match(p.html(), /Approved Robin\./);
 
-  const share2 = fakeShare({ async makeCode() { const now = Date.now(); return { code: "XYZ789", expires: now + 1, now }; } });
+  const share2 = fakeShare({ async makeCode() { const now = Date.now(); return { code: "XYZ78923", expires: now + 1, now }; } });
   const q = boot({ veraShare: share2 });
   q.ex.openShareSetup(null);
   await settle();
@@ -350,14 +272,14 @@ test("Share signed out: both tabs say to sign in to Stremio first", async () => 
   assert.doesNotMatch(p.html(), /vx-kb/);
 });
 
-test("Use a code: D-pad tabs and keyboard, typed code (only the code's letters), peek, then take and every step in order", async () => {
+test("Use a code v2: 8-char keyboard, hostname preview, claim + approval poll, then steps in order", async () => {
   const share = fakeShare();
   const p = boot({ veraShare: share });
   p.ex.openShareSetup(null);
   await settle();
   p.press("ArrowRight");
   assert.equal(p.focused(), "tab-code", "Right along the tabs opens Use a code");
-  assert.match(p.html(), /Type the 6-character code/);
+  assert.match(p.html(), /Type the 8-character code/);
   p.press("ArrowDown");
   assert.equal(p.focused(), "sk-0-1", "down from the second tab: the keyboard's second key");
   p.press("ArrowRight");
@@ -367,21 +289,19 @@ test("Use a code: D-pad tabs and keyboard, typed code (only the code's letters),
   assert.match(p.html(), /<span class="is-set">L<\/span>/, "the on-screen key types");
   assert.equal(p.focused(), "sk-1-2", "the focus stays on the key after the redraw");
   p.press("Backspace");
-  // a real keyboard: lower case is taken as upper, letters the code never has (1, O) are left out
-  p.type("ab1Oc234");
-  assert.match(p.html(), /aria-label="Code typed: ABC234"/);
+  p.type("ab1Ocd2345");
+  assert.match(p.html(), /aria-label="Code typed: ABCD2345"/);
   p.type("Z");
-  assert.match(p.html(), /aria-label="Code typed: ABC234"/, "six at most");
-  // down from the keyboard's last row reaches Look up code
+  assert.match(p.html(), /aria-label="Code typed: ABCD2345"/, "eight at most");
   for (let i = 0; i < 6; i++) p.press("ArrowDown");
   assert.equal(p.focused(), "lookup");
   p.press("Enter");
   await settle();
-  assert.deepEqual(share.log.find((x) => x[0] === "peek"), ["peek", "ABC234"]);
+  assert.deepEqual(share.log.find((x) => x[0] === "peek"), ["peek", "ABCD2345"]);
   const h = p.html();
   assert.match(h, /Jo's setup/);
   assert.match(h, /3 addons · kept up to date/);
-  assert.match(h, /<li>Torrentio<\/li><li>AIOMetadata<\/li><li>OpenSubtitles<\/li>/);
+  assert.match(h, /Torrentio <small>\(torrentio\.strem\.fun\)<\/small>/);
   assert.match(h, /<span>Home rows<\/span><span>Vera settings<\/span>/);
   assert.doesNotMatch(h, /<span>API keys<\/span>/);
   assert.match(h, /Your own addons stay \(1 addon\)/);
@@ -389,39 +309,48 @@ test("Use a code: D-pad tabs and keyboard, typed code (only the code's letters),
 
   p.press("Enter");
   await settle();
-  assert.deepEqual(share.log.find((x) => x[0] === "take"), ["take", "ABC234"]);
+  assert.deepEqual(share.log.find((x) => x[0] === "claim"), ["claim", "ABCD2345"]);
+  assert.match(p.html(), /Waiting for approval/);
+  assert.match(p.html(), /Security code: <b>482 910<\/b>/);
+  for (let i = 0; i < 2; i++) p.timers.runIntervals(1000);
+  await settle();
   assert.deepEqual(share.log.filter((x) => x[0] === "step").map((x) => [x[1], x[2]]), [["o2", "addons"], ["o2", "home"], ["o2", "settings"], ["o2", "done"]]);
   assert.match(p.html(), /You're set up with Jo's setup\./);
   assert.equal((p.html().match(/class="is-done"/g) || []).length, 4);
   assert.equal(p.focused(), "apply-done");
 });
 
-test("Use a code: a failed step shows its error and Try again carries on from that step", async () => {
+test("Use a code v2: a failed step shows its error and Try again carries on from that step", async () => {
   let fail = true;
-  const share = fakeShare();
-  share.step = async (owner, step) => {
-    share.log.push(["step", owner, step]);
-    if (step === "home" && fail) { fail = false; return { error: "Vera couldn't save the settings. Try again.", reason: "" }; }
-    return { ok: true };
-  };
-  share.take = async (code) => { share.log.push(["take", code]); return { owner: "o2", name: "Jo", addons: 3, home: true, settings: false, keys: true, keep: false }; };
+  const share = fakeShare({
+    async claimState(code) {
+      this.log.push(["claimState", code]);
+      return { status: "approved", owner: "o2", name: "Jo", addons: 3, home: true, settings: false, keep: false };
+    },
+    async step(owner, step) {
+      this.log.push(["step", owner, step]);
+      if (step === "home" && fail) { fail = false; return { error: "Vera couldn't save the settings. Try again.", reason: "" }; }
+      return { ok: true };
+    },
+  });
   const p = boot({ veraShare: share });
   p.ex.openShareSetup(null);
   await settle();
   p.click("tab-code");
-  p.type("ABC234");
+  p.type("ABCD2345");
   p.click("lookup");
   await settle();
   p.click("apply");
   await settle();
+  for (let i = 0; i < 2; i++) p.timers.runIntervals(1000);
+  await settle();
   assert.match(p.html(), /class="is-fail"[\s\S]*Home rows/);
   assert.match(p.html(), /Vera couldn(?:'|&#39;)t save the settings\. Try again\./);
-  assert.match(p.html(), /API keys/, "keys alone: the settings step says API keys");
   assert.equal(p.focused(), "apply-retry");
   p.press("Enter");
   await settle();
-  assert.deepEqual(share.log.filter((x) => x[0] === "step").map((x) => x[2]), ["addons", "home", "home", "settings", "done"]);
-  assert.equal(share.log.filter((x) => x[0] === "take").length, 1, "taken once");
+  assert.deepEqual(share.log.filter((x) => x[0] === "step").map((x) => x[2]), ["addons", "home", "home", "done"]);
+  assert.equal(share.log.filter((x) => x[0] === "claim").length, 1, "claimed once");
   assert.match(p.html(), /You're set up/);
 });
 
@@ -1207,30 +1136,24 @@ test("Gate 1 fixes: Share uses real restrict guard with viewer revalidation, mak
   let curViewer = { id: "kid1", name: "Kid" };
   let pinResolve;
   const restrict = { kidsAge: () => 12, unlocked: false };
-  const makeArgs = [];
-  let loadCount = 0;
-  let serverShareKeys = false;
+  let makeCalls = 0;
   const veraShare = {
     async state() {
-      loadCount++;
       return {
         signedIn: true,
-        myName: "Alex",
+        name: "Alex",
         addons: 3,
-        hasKeys: true,
-        hasOwnKeys: true,
-        options: { home: true, settings: true, keys: serverShareKeys, keep: true },
-        sharing: [],
-        receiving: [],
+        hasHome: true,
+        options: { home: true, settings: true, keep: true },
+        links: [],
+        from: [],
+        pending: null,
       };
     },
-    options: () => ({ home: true, settings: true, keys: serverShareKeys, keep: true }),
-    async makeCode(expectedKeys) {
-      makeArgs.push(expectedKeys);
-      if (expectedKeys !== serverShareKeys) {
-        return { error: "Your API key sharing setting changed on another device. Check the switch and try again.", reason: "staleKeys" };
-      }
-      return { code: "ABC123", expires: Date.now() + 900000, now: Date.now() };
+    options: () => ({ home: true, settings: true, keep: true }),
+    async makeCode() {
+      makeCalls++;
+      return { code: "ABCD2345", expires: Date.now() + 900000, now: Date.now() };
     },
   };
   const p = boot({
@@ -1241,55 +1164,44 @@ test("Gate 1 fixes: Share uses real restrict guard with viewer revalidation, mak
   });
   p.ex.openShareSetup(null);
   assert.equal(p.sheet(), null, "Share blocked on locked kids profile using restrict");
-  // Switch viewer while PIN dialog is open -> must refuse to open after PIN resolves
   curViewer = { id: "kid2", name: "Kid 2" };
   pinResolve(true);
   await settle();
   assert.equal(p.sheet(), null, "viewer switch during PIN prompt cancels opening Share");
   assert.equal(restrict.unlocked, false);
 
-  // Unlock cleanly on same viewer
   p.ex.openShareSetup(null);
   pinResolve(true);
   await settle();
   assert.ok(p.sheet(), "Share opens once PIN passes for same viewer");
   assert.equal(restrict.unlocked, true);
 
-  // 2. TV displays Keys OFF, another device flips serverShareKeys ON -> makeCode(false) rejects & refreshes switch
-  serverShareKeys = true;
-  const beforeLoads = loadCount;
   p.click("make");
   await settle();
-  assert.deepEqual(makeArgs, [false], "TV sends displayed keys=false choice to makeCode");
-  assert.ok(loadCount > beforeLoads, "staleKeys error refreshes Share state");
-  assert.match(p.html(), /changed on another device/);
+  assert.equal(makeCalls, 1);
+  assert.match(p.html(), /<span>A<\/span><span>B<\/span><span>C<\/span><span>D<\/span>/);
 });
 
-test("Gate 2 fixes: superseded PIN or account switch during PIN prompt cancels Share, and Make stays disabled during refresh", async () => {
+test("Gate 2 fixes: superseded PIN or account switch during PIN prompt cancels Share, and Make stays disabled while busy", async () => {
   let curViewer = { id: "kid1", name: "Kid" };
   let curPinHash = "hash-old";
   const sharedSettings = { generation: 1 };
   let pinResolve;
   const restrict = { kidsAge: () => 12, unlocked: false };
-  let stateResolve;
-  let stateCalls = 0;
+  let makeResolve;
   let makeCalls = 0;
   const veraShare = {
     state() {
-      stateCalls++;
-      if (stateCalls === 1) {
-        return Promise.resolve({
-          signedIn: true, myName: "Alex", addons: 3, hasKeys: true, hasOwnKeys: true,
-          options: { home: true, settings: true, keys: true, keep: true },
-          sharing: [], receiving: [],
-        });
-      }
-      return new Promise((r) => { stateResolve = r; });
+      return Promise.resolve({
+        signedIn: true, name: "Alex", addons: 3, hasHome: true,
+        options: { home: true, settings: true, keep: true },
+        links: [], from: [], pending: null,
+      });
     },
-    options: () => ({ home: true, settings: true, keys: true, keep: true }),
-    async makeCode() {
+    options: () => ({ home: true, settings: true, keep: true }),
+    makeCode() {
       makeCalls++;
-      return { error: "No shareable API keys are available right now.", reason: "noKeys" };
+      return new Promise((r) => { makeResolve = r; });
     },
   };
   const p = boot({
@@ -1301,7 +1213,6 @@ test("Gate 2 fixes: superseded PIN or account switch during PIN prompt cancels S
     veraShare,
   });
 
-  // 1. PIN changes while prompt is open -> must reject without setting restrict.unlocked
   p.ex.openShareSetup(null);
   curPinHash = "hash-new";
   pinResolve(true);
@@ -1309,7 +1220,6 @@ test("Gate 2 fixes: superseded PIN or account switch during PIN prompt cancels S
   assert.equal(p.sheet(), null, "changed PIN cancels Share open");
   assert.equal(restrict.unlocked, false);
 
-  // 2. Account generation changes while prompt is open -> must reject without unlocking
   p.ex.openShareSetup(null);
   sharedSettings.generation = 2;
   pinResolve(true);
@@ -1317,7 +1227,6 @@ test("Gate 2 fixes: superseded PIN or account switch during PIN prompt cancels S
   assert.equal(p.sheet(), null, "account switch cancels Share open");
   assert.equal(restrict.unlocked, false);
 
-  // 3. Same account/viewer/PIN unlocks, and makeCode noKeys keeps Make disabled while shareLoad refreshes
   p.ex.openShareSetup(null);
   pinResolve(true);
   await settle();
@@ -1325,15 +1234,10 @@ test("Gate 2 fixes: superseded PIN or account switch during PIN prompt cancels S
   p.click("make");
   await settle();
   assert.equal(makeCalls, 1);
-  // While shareLoad is still in flight, clicking make again is ignored because s.busy stays set
   p.click("make");
   await settle();
-  assert.equal(makeCalls, 1, "Make stays disabled while shareLoad refreshes after noKeys");
-  stateResolve({
-    signedIn: true, myName: "Alex", addons: 3, hasKeys: false, hasOwnKeys: false,
-    options: { home: true, settings: true, keys: false, keep: true },
-    sharing: [], receiving: [],
-  });
+  assert.equal(makeCalls, 1, "Make stays disabled while request is in flight");
+  makeResolve({ error: "You have no shareable HTTPS addons." });
   await settle();
-  assert.match(p.html(), /No shareable API keys/);
+  assert.match(p.html(), /no shareable HTTPS addons/);
 });
