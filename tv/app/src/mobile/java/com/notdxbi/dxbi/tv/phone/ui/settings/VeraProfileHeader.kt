@@ -82,9 +82,12 @@ fun VeraTabIcon(profileTab: Boolean, on: Boolean, usual: @Composable () -> Unit)
  */
 suspend fun veraSwitchTo(stremio: Stremio, v: Viewer, answered: () -> Unit) {
     val screen = currentCoroutineContext()
+    val account = stremio.veraAccount
     withContext(NonCancellable) {
         val r = runCatching { stremio.veraChooseViewer(v.id, null) }.getOrNull()
         answered()
+        // (signed out meanwhile: the next account isn't welcomed by this name)
+        if (account != stremio.veraAccount) return@withContext
         // (a PIN to type, or anything else in the way: Who's watching, which says what's needed. Not when the
         // screen was left while it switched: that's no reason for Who's watching to open over what the viewer
         // went to: REV 48)
