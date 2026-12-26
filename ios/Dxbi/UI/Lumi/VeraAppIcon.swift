@@ -52,10 +52,11 @@ enum VeraAppIcon {
     }
 
     /** Pure, testable switcher plan used by `choose(_:)` and unit tests. */
+    @MainActor
     static func apply(
         id: String,
         supportsAlternateIcons: Bool,
-        setIcon: (String?) async throws -> Void
+        setIcon: @MainActor (String?) async throws -> Void
     ) async -> Bool {
         let target = option(for: id)
         guard supportsAlternateIcons else { return target.id == defaultId }
