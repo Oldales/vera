@@ -125,7 +125,8 @@ struct Gallery: View {
     private var cards: some View {
         LazyVStack(alignment: .leading, spacing: VeraSpace.rowBottom) {
             Shelf(title: "Posters", see: .library) {
-                ForEach(Array(galleryPosters.enumerated()), id: \.element.id) { i, title in
+                ForEach(Array(veraUniqueTitles(galleryPosters).enumerated()), id: \.element.id) { i, entry in
+                    let title = entry.item
                     PosterCard(title: seen(title, i == 1), rank: i == 1 ? 3 : nil, progress: i == 0 ? 0.4 : nil).titleMenu(title)
                 }
             } more: {
@@ -133,10 +134,6 @@ struct Gallery: View {
                 Button { } label: { Label("Hide row", systemImage: "eye.slash") }
             }
             ShelfPlaceholder(title: "On its way")
-            Shelf(title: "Wide cards", gap: VeraSpace.md) {
-                ForEach(stremio.continueWatching) { ContinueCard(item: $0, width: 260) }
-                ForEach(stremio.airing) { AiringCard(item: $0, width: 260) }
-            }
             Shelf(title: "Episodes", gap: VeraSpace.md) {
                 ForEach([1, 2, 3], id: \.self) { n in
                     EpisodeCard(video: episode(n), width: 260, fallbackArt: titles.first?.backdrop, playing: n == 1)

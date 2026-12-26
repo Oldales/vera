@@ -120,11 +120,13 @@ struct HomeSeeAllView: View {
                 }
 
                 if !items.isEmpty {
+                    let keyed = veraUniqueTitles(items)
                     LazyVGrid(
                         columns: Array(repeating: GridItem(.flexible(), spacing: VeraSpace.posterGap), count: VeraSize.columns(screen)),
                         spacing: VeraSpace.gridRowGap
                     ) {
-                        ForEach(items) { title in
+                        ForEach(keyed) { entry in
+                            let title = entry.item
                             NavigationLink(value: Route.title(title.ref)) {
                                 PosterCard(title: title, fills: true)
                                     .zoomSource(title.id)
@@ -132,7 +134,7 @@ struct HomeSeeAllView: View {
                             .buttonStyle(VeraPressStyle())
                             .homeTitleMenu(title)
                             .onAppear {
-                                if title.id == items.last?.id, browseState?.more == true {
+                                if entry.id == keyed.last?.id, browseState?.more == true {
                                     session?.more()
                                 }
                             }

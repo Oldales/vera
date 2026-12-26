@@ -328,6 +328,27 @@ final class Stremio {
         await ask("dx", ["method": method, "args": args])
     }
 
+    /** Calls `dx` tagged with `viewer` so `vera/bridge/engine-rpc.js` rejects stale calls after a profile switch */
+    @discardableResult
+    func dxForViewer(_ viewerId: String?, _ method: String, _ args: Any..., timeout: Double = 20) async -> Any? {
+        await dxForViewerArray(viewerId, method, args, timeout: timeout)
+    }
+
+    /** Array-argument form of `dxForViewer` for callers that build their own argument list */
+    @discardableResult
+    func dxForViewerArray(_ viewerId: String?, _ method: String, _ args: [Any], timeout: Double = 20) async -> Any? {
+        var payload: JSON = ["method": method, "args": args]
+        if let viewerId, !viewerId.isEmpty { payload["viewer"] = viewerId }
+        return await ask("dx", payload, timeout: timeout)
+    }
+
+    /** Same as `dxForViewer`, preserving the thrown error for offline / reach failure states */
+    func dxForViewerThrowing(_ viewerId: String?, _ method: String, _ args: Any..., timeout: Double = 20) async throws -> Any? {
+        var payload: JSON = ["method": method, "args": args]
+        if let viewerId, !viewerId.isEmpty { payload["viewer"] = viewerId }
+        return try await page.call("dx", payload, timeout: timeout)
+    }
+
     /** Pulls fresh library, account, addons, notifications and sync when the app comes back to the foreground */
     internal func freshen() {
         Task { await dx("phone.veraFreshen") }

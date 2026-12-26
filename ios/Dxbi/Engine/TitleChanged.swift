@@ -57,8 +57,10 @@ extension Stremio {
     }
 
     private func persistLibrarySnapshot(_ list: [LibraryItem]) {
-        if let whoTag = veraTag(viewer), !(viewer?.kids ?? kidsNow) {
+        if libraryLane.allVerified, let whoTag = veraTag(viewer), !(viewer?.kids ?? kidsNow) {
             LibraryLane.saveCached(list, account: libraryAccountKey, viewerTag: whoTag, defaults: cache)
+        } else {
+            LibraryLane.clearCached(defaults: cache)
         }
     }
 
@@ -73,6 +75,7 @@ extension Stremio {
     ) -> TitleChangeUndo? {
         let expected = stamp ?? titleViewerStamp()
         guard matchesTitleViewer(who, stamp: expected), !title.id.isEmpty else { return nil }
+        libraryLane.titleChanged()
 
         let key = HomeTitleFilter.key(title)
         let prevHomeWatched = homeLane.watchedOverrides[key]
@@ -103,6 +106,7 @@ extension Stremio {
 
         return TitleChangeUndo { [weak self] in
             guard let self, self.sameTitleViewer(expected) else { return }
+            self.libraryLane.titleChanged()
             if let prevHomeWatched {
                 self.homeLane.watchedOverrides[key] = prevHomeWatched
             } else {
@@ -140,6 +144,7 @@ extension Stremio {
     ) -> TitleChangeUndo? {
         let expected = stamp ?? titleViewerStamp()
         guard matchesTitleViewer(who, stamp: expected), !title.id.isEmpty else { return nil }
+        libraryLane.titleChanged()
 
         let key = HomeTitleFilter.key(title)
         let prevHomeList = homeLane.libraryOverrides[key]
@@ -158,11 +163,16 @@ extension Stremio {
 
         if inList {
             var newItem = LibraryItem(title)
+            newItem.added = Int64(Date().timeIntervalSince1970 * 1000)
+            newItem.isAdult = LibrarySafety.isAdult(["id": title.id, "type": title.type, "name": title.name, "genres": title.genres])
             if let overriddenWatched = homeLane.watchedOverrides[key] {
                 newItem.watched = overriddenWatched
             }
+            let kids = viewer?.kids ?? kidsNow
+            let allowAdult = !kids && (profilesLane.adultOn ?? homeLane.rules?.adultContent ?? false)
+            let mayInsert = !LibrarySafety.filterAdult([newItem], allowAdult: allowAdult, kids: kids).isEmpty
             if var list = libraryLane.all {
-                if !list.contains(where: { matchesLibraryEntry($0, type: title.type, id: title.id) }) {
+                if mayInsert, !list.contains(where: { matchesLibraryEntry($0, type: title.type, id: title.id) }) {
                     list.insert(newItem, at: 0)
                     libraryLane.all = list
                     persistLibrarySnapshot(list)
@@ -171,7 +181,7 @@ extension Stremio {
             } else {
                 LibraryLane.clearCached(defaults: cache)
             }
-            if let q = libraryLane.searchQuery, !q.isEmpty, var matches = libraryLane.searchMatches,
+            if mayInsert, let q = libraryLane.searchQuery, !q.isEmpty, var matches = libraryLane.searchMatches,
                !matches.contains(where: { matchesLibraryEntry($0, type: title.type, id: title.id) }),
                !LibrarySearchMatch.filter([newItem], query: q).isEmpty {
                 matches.insert(newItem, at: 0)
@@ -197,6 +207,7 @@ extension Stremio {
 
         return TitleChangeUndo { [weak self] in
             guard let self, self.sameTitleViewer(expected) else { return }
+            self.libraryLane.titleChanged()
             if let prevHomeList {
                 self.homeLane.libraryOverrides[key] = prevHomeList
             } else {
@@ -240,6 +251,7 @@ extension Stremio {
     ) -> TitleChangeUndo? {
         let expected = stamp ?? titleViewerStamp()
         guard matchesTitleViewer(who, stamp: expected), !title.id.isEmpty else { return nil }
+        libraryLane.titleChanged()
 
         let key = HomeTitleFilter.key(title)
         let wasGone = homeLane.gone.contains(key)
@@ -278,7 +290,8 @@ extension Stremio {
                 removedFromMatches = (idx, matches.remove(at: idx))
                 libraryLane.searchMatches = matches
             }
-        } else if libraryLane.all == nil {
+        } else {
+            // Unhiding a title may restore an item to My List: drop cached Library snapshot so next load refreshes
             LibraryLane.clearCached(defaults: cache)
         }
 
@@ -286,6 +299,7 @@ extension Stremio {
 
         return TitleChangeUndo { [weak self] in
             guard let self, self.sameTitleViewer(expected) else { return }
+            self.libraryLane.titleChanged()
             if wasGone { self.homeLane.gone.insert(key) } else { self.homeLane.gone.remove(key) }
             if let wasRulesHidden, var rules = self.homeLane.rules {
                 if wasRulesHidden { rules.hidden.insert(key) } else { rules.hidden.remove(key) }
@@ -334,8 +348,7 @@ extension Stremio {
         for key in ["x.billboard", "x.billboardViewer", "x.homeRules"] {
             cache.removeObject(forKey: key)
         }
-        libraryLane.all = nil
-        libraryLane.searchMatches = nil
+        libraryLane.dropTitles()
         LibraryLane.clearCached(defaults: cache)
         shared.moodsChanged()
 
@@ -348,6 +361,8 @@ extension Stremio {
             }
             self.homeLane.allowedIds = nil
             self.homeLane.allowedLimits = nil
+            self.libraryLane.dropTitles()
+            LibraryLane.clearCached(defaults: self.cache)
             shared.moodsChanged()
         }
     }

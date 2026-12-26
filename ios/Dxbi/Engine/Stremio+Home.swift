@@ -1628,14 +1628,6 @@ extension Stremio {
         case failed
     }
 
-    /** Calls `dx` with the active viewer id so `vera/bridge/engine-rpc.js` rejects stale writes after a profile switch */
-    @discardableResult
-    func dxForViewer(_ who: String?, _ method: String, _ args: Any...) async -> Any? {
-        var payload: JSON = ["method": method, "args": args]
-        if let who, !who.isEmpty { payload["viewer"] = who }
-        return await ask("dx", payload)
-    }
-
     func homeMarkWatched(who: String?, title: Title, watched: Bool, undo: Bool = false) async -> HomeWatchedOutcome {
         let stamp = titleViewerStamp()
         guard who == nil || viewer?.id == who else { return .failed }
@@ -1698,15 +1690,6 @@ extension Stremio {
         if let reply, reply.bool("ok") { return true }
         homeLane.dismissedContinue.remove(id)
         return false
-    }
-
-    func homeLocked() async -> Bool? {
-        await dx("phone.veraLocked") as? Bool
-    }
-
-    func homeUnlock(pin: String?) async -> JSON? {
-        if let pin { return await dx("phone.veraUnlock", pin) as? JSON }
-        return await dx("phone.veraUnlock") as? JSON
     }
 
     func homeMoodsState(who: String? = nil) async -> JSON? {

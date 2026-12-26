@@ -1092,7 +1092,7 @@ final class SearchLane: LaneState {
      */
     private func asViewer(_ method: String, _ args: [Any], _ stremio: Stremio) async -> Any? {
         guard let who = viewerId, !who.isEmpty else { return nil }
-        return await stremio.ask("dx", ["method": method, "args": args, "viewer": who])
+        return await stremio.dxForViewerArray(who, method, args)
     }
 
     // MARK: - Search Home loading (Moods, Spotlights, Genres, Studios)

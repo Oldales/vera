@@ -306,8 +306,8 @@ struct HomeView: View {
 
                     if !resume.isEmpty {
                         Shelf(title: "Continue Watching") {
-                            ForEach(resume) { item in
-                                HomeContinueTile(item: item)
+                            ForEach(veraUniqueKeys(resume) { "\($0.title.type):\($0.id)" }) { entry in
+                                HomeContinueTile(item: entry.item)
                             }
                         }
                         .padding(.bottom, VeraSpace.rowBottom)
@@ -330,7 +330,8 @@ struct HomeView: View {
 
                     if !isFailing && kind == nil && !displayedAiring.isEmpty {
                         Shelf(title: "Airing This Week", gap: VeraSpace.sm) {
-                            ForEach(displayedAiring) { item in
+                            ForEach(veraUniqueKeys(displayedAiring) { $0.id }) { entry in
+                                let item = entry.item
                                 NavigationLink(value: Route.title(TitleRef(type: "series", id: item.id, name: item.name))) {
                                     HomeAiringCard(item: item)
                                         .zoomSource(item.id)
@@ -646,8 +647,8 @@ struct HomeView: View {
         case .moodShelf(let mood, let items):
             let meta = HomeRowOrder.rowMeta(type: mood.filterType, from: "Vera mood")
             HomeMoodShelf(title: mood.name, onSeeAll: { seeAllMood = mood }) {
-                ForEach(Array(items.prefix(30))) { raw in
-                    let title = stremio.homeLane.effectiveTitle(raw)
+                ForEach(veraUniqueTitles(Array(items.prefix(30)))) { entry in
+                    let title = stremio.homeLane.effectiveTitle(entry.item)
                     NavigationLink(value: Route.title(title.ref)) {
                         PosterCard(title: title)
                             .zoomSource(title.id)
@@ -671,8 +672,8 @@ struct HomeView: View {
 
     private func titleRow(_ name: String, _ items: [Title], see: Route? = nil, entry: HomeRowEntry, meta: String?, index: Int, total: Int, visibleKeys: [String]) -> some View {
         Shelf(title: name, see: see) {
-            ForEach(Array(items.prefix(30))) { raw in
-                let title = stremio.homeLane.effectiveTitle(raw)
+            ForEach(veraUniqueTitles(Array(items.prefix(30)))) { entry in
+                let title = stremio.homeLane.effectiveTitle(entry.item)
                 NavigationLink(value: Route.title(title.ref)) {
                     PosterCard(title: title)
                         .zoomSource(title.id)

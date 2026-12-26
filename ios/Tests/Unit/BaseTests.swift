@@ -134,4 +134,25 @@ final class BaseTests: XCTestCase {
         XCTAssertTrue(extreme.text.hasSuffix("…"))
         XCTAssertLessThanOrEqual(cardWidth(extreme.text, extreme.size), 94)
     }
+
+    func testUniqueKeysDeduplicatesAndSeparatesTypes() {
+        XCTAssertTrue(veraUniqueKeys([String](), key: { $0 }).isEmpty)
+
+        // First unique key stays verbatim; duplicates and adversarial keys get deterministic non-colliding suffixes
+        let keyed = veraUniqueKeys(["a", "b", "a", "a\u{0}#1", "a", "", ""], key: { $0 })
+        XCTAssertEqual(keyed.count, 7)
+        XCTAssertEqual(Set(keyed.map(\.id)).count, 7)
+        XCTAssertEqual(keyed[0].id, "a")
+        XCTAssertEqual(keyed[1].id, "b")
+        XCTAssertEqual(keyed[2].id, "a\u{0}#1")
+        XCTAssertEqual(keyed[3].id, "a\u{0}#1\u{0}#1")
+        XCTAssertEqual(keyed[4].id, "a\u{0}#2")
+        XCTAssertNotEqual(keyed[5].id, keyed[6].id)
+
+        // Same id across movie and series gets distinct keys; repeated same title gets distinct keys
+        let film = Title(id: "tmdb:123", type: "movie", name: "Orbit")
+        let show = Title(id: "tmdb:123", type: "series", name: "Orbit")
+        let titles = veraUniqueTitles([film, show, film])
+        XCTAssertEqual(titles.map(\.id), ["movie:tmdb:123", "series:tmdb:123", "movie:tmdb:123\u{0}#1"])
+    }
 }

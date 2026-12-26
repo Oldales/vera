@@ -100,7 +100,7 @@ test("the gallery is only in a debug build for the simulator, and has every shar
   const gallery = read(`${UI}/Base/Gallery.swift`);
   assert.ok(gallery.startsWith("#if DEBUG && targetEnvironment(simulator)\n") && gallery.trimEnd().endsWith("#endif"));
   assert.equal(gallery.match(/^\s*#(if|else|endif)/gm).length, 2, "one block, the whole file");
-  for (const part of ["PosterCard", "ContinueCard", "AiringCard", "EpisodeCard", "RowHeader", "Shelf", "ShelfPlaceholder", "PosterGrid", "VeraList", "VeraSheet", "titleMenu", "EmptyState", "VeraButton", "CircleButton", "Chip", "Badge", "ProgressLine", "Loading", "ViewerFace", "Wordmark", "veraField"]) {
+  for (const part of ["PosterCard", "EpisodeCard", "RowHeader", "Shelf", "ShelfPlaceholder", "PosterGrid", "VeraList", "VeraSheet", "titleMenu", "EmptyState", "VeraButton", "CircleButton", "Chip", "Badge", "ProgressLine", "Loading", "ViewerFace", "Wordmark", "veraField"]) {
     assert.match(gallery, new RegExp(`\\b${part}\\b`), part);
   }
   assert.match(gallery, /stremio\.show\("[^"]+"\) \{/, "a message with Undo");
