@@ -56,39 +56,16 @@ enum LaunchVisibility {
     }
 }
 
-/** Pure startup "Who's watching?" unanswered-timeout and stale-answer guard (tested in `LumiLaunchTests`). */
+/** What an answer to "Who's watching?" does at the start (tested in `LumiLaunchTests`). */
 enum StartupWhoGate {
-    struct UnansweredDecision: Equatable, Sendable {
-        var nextRun: Int
-        var clearTabs: Bool
-        var settled: Bool
-        var showPicker: Bool
-        var stuckAtStart: Bool
-    }
-
-    /** After 15 s with no `veraWho` answer: an open offline viewer stays open; locked/kids/multi-viewer stays closed. */
-    static func unanswered(currentRun: Int, veraWasOpen: Bool, ready: Bool, viewersEmpty: Bool) -> UnansweredDecision {
-        if veraWasOpen {
-            return UnansweredDecision(
-                nextRun: currentRun + 1,
-                clearTabs: true,
-                settled: true,
-                showPicker: false,
-                stuckAtStart: false
-            )
-        }
-        return UnansweredDecision(
-            nextRun: currentRun + 1,
-            clearTabs: false,
-            settled: false,
-            showPicker: true,
-            stuckAtStart: !ready && viewersEmpty
-        )
-    }
-
-    /** Once the app is opened (or `run` moved on), a late `veraWho()` retry can never re-lock or overwrite it. */
-    static func shouldApplyAnswer(run: Int, currentRun: Int, alreadyOpen: Bool) -> Bool {
-        run == currentRun && !alreadyOpen
+    /**
+     * True: the picker shows and the tabs stay closed. False: the tabs open. Nil: nothing changes.
+     * Without an answer the app stays closed. Once it's open (15 s without an answer, and the last viewer may open
+     * offline), only a real answer that this viewer is locked closes it again: not a missing one, nor "ask each time".
+     */
+    static func closes(answered: Bool, show: Bool, mustChoose: Bool, alreadyOpen: Bool, sameViewer: Bool) -> Bool? {
+        if alreadyOpen { return answered && mustChoose && sameViewer ? true : nil }
+        return !answered || show || mustChoose
     }
 }
 
@@ -917,27 +894,31 @@ struct LaunchIntroView: View {
         )
         .ignoresSafeArea()
         .background { if coversScreen && fixedTimeMs == nil { LumiCoversScreen() } }
-        .onAppear {
-            guard fixedTimeMs == nil, scenePhase != .background else { return }
-            driver.start(
-                look: look,
-                calm: reduceMotion,
-                lively: lively,
-                fadeOutOnEnd: fadeOutOnEnd,
-                onCovered: onCovered,
-                onFinished: onFinished
-            )
-        }
+        .onAppear { start(scenePhase) }
         .onChange(of: reduceMotion) { _, next in
             guard fixedTimeMs == nil else { return }
             driver.setCalm(next)
         }
-        .onChange(of: scenePhase, initial: true) { _, phase in
-            if phase == .background { driver.stop() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { driver.stop() } else { start(phase) }
         }
         .onDisappear {
             driver.stop()
         }
+    }
+
+    /** Started by iOS in the background (a finished download), it waits for the app to come to the front.
+        (A normal start can say "background" for its first moment too, so that never skips the launch.) */
+    private func start(_ phase: ScenePhase) {
+        guard fixedTimeMs == nil, phase != .background else { return }
+        driver.start(
+            look: look,
+            calm: reduceMotion,
+            lively: lively,
+            fadeOutOnEnd: fadeOutOnEnd,
+            onCovered: onCovered,
+            onFinished: onFinished
+        )
     }
 }
 
@@ -1010,7 +991,7 @@ struct VeraLaunchIntroOverlay: View {
             }
             #endif
         }
-        .onChange(of: scenePhase, initial: true) { _, phase in
+        .onChange(of: scenePhase) { _, phase in
             if phase == .background && launch.active {
                 launch.skip()
             }

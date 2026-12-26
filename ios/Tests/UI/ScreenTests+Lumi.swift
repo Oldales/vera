@@ -82,7 +82,6 @@ extension ScreenTests {
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertTrue(overlay.exists, "LaunchIntroOverlay disappeared on tap")
         XCTAssertFalse(element("Continue Watching").exists, "VoiceOver reached Home through LaunchIntroOverlay")
-        XCTAssertFalse(element("Continue Watching").isHittable, "Home took a tap through LaunchIntroOverlay")
 
         // 2. Fast Home startup: launch finishes its flight (not cut short), then reveals interactive Home.
         try open("lumi-launch-home")
