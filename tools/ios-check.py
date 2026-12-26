@@ -72,9 +72,11 @@ shutil.rmtree(folder / "got", ignore_errors=True)
 got = subprocess.run(["gh", "run", "download", str(run["databaseId"]), "--repo", opt.repo, "--pattern", "iphone-lab-*", "--dir", str(folder / "got")],
                      capture_output=True, text=True, encoding="utf-8")
 SAME = "success, and no pictures: they're the same as main's, nothing in them has changed"
-if got.returncode and run["conclusion"] == "success" and "no artifact matches" in got.stderr:
-    print(SAME)
-    sys.exit()
+if got.returncode and run["conclusion"] == "success":
+    # (it left nothing at all: it needed no Mac. Pictures GitHub has thrown away since would still be counted)
+    if out("gh", "api", f"repos/{opt.repo}/actions/runs/{run['databaseId']}/artifacts", "--jq", ".total_count") == "0":
+        print(SAME)
+        sys.exit()
 if got.returncode:
     sys.exit(f"{run['conclusion']}, and no pictures: {got.stderr.strip()}")
 # (one folder per device's Mac: joined)
