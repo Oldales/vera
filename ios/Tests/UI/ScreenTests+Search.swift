@@ -80,6 +80,30 @@ extension ScreenTests {
         shot("search-name")
     }
 
+    /** A finger that scrolls the sheet from on top of the decades leaves them as they were; sideways moves them */
+    func testScrollingOverTheDecades() throws {
+        try open("search-typed")
+        waitFor("Continue Watching")
+        tab("Search")
+        typeSearch("orbit")
+        waitFor("6 titles")
+        tapScrolled(filterButton())
+        waitFor("Decades")
+        let from = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "From, decades")).firstMatch
+        let through = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Through, decades")).firstMatch
+        XCTAssertTrue(from.waitForExistence(timeout: 5))
+        func drag(from start: CGPoint, by move: CGVector) {
+            let at = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: start.x, dy: start.y))
+            at.press(forDuration: 0.05, thenDragTo: at.withOffset(move))
+        }
+        drag(from: CGPoint(x: (from.frame.midX + through.frame.midX) / 2, y: from.frame.midY), by: CGVector(dx: 0, dy: -140))
+        XCTAssertEqual(from.value as? String, "Older")
+        XCTAssertEqual(through.value as? String, "2020s")
+        drag(from: CGPoint(x: from.frame.midX, y: from.frame.midY), by: CGVector(dx: 120, dy: 0))
+        XCTAssertNotEqual(from.value as? String, "Older")
+        XCTAssertEqual(through.value as? String, "2020s")
+    }
+
     /**
      * Typed search end-to-end on one launch: Top Result, results grid, Filter & Sort sheet, Genres tri-state,
      * active chips, Recents with Clear + Undo, person shortcut, typo help ("Close to"), no results, loading,

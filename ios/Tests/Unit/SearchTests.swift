@@ -79,6 +79,13 @@ final class SearchTests: XCTestCase {
         XCTAssertEqual(SearchDecades.range(of: [1915, 1960]).hi, 4)
     }
 
+    func testScrollingOverTheDecadesIsNoSlide() {
+        XCTAssertFalse(SearchDecades.isSlide(CGSize(width: 0, height: -12)))
+        XCTAssertFalse(SearchDecades.isSlide(CGSize(width: 8, height: 12)))
+        XCTAssertFalse(SearchDecades.isSlide(CGSize(width: 10, height: 10)))
+        XCTAssertTrue(SearchDecades.isSlide(CGSize(width: -12, height: 3)))
+    }
+
     func testCoincidentDecadeHandlesCanMoveApartAtEdges() {
         let last = SearchDecades.all.count - 1
         // Stuck-at-2020s regression: both thumbs at last step must pick .lo and move left
