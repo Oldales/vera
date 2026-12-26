@@ -39,6 +39,41 @@ test("the page rechecks the viewer after awaiting the core profile before changi
     assert.equal(await active, 1);
 });
 
+test("a party asked for while the page was loading, or as the account changed, isn't started for who is here by then", { skip: !root }, async () => {
+    const dx = block(engine(), "    async dx(", "\n    },") + "\n    }";
+    let account = 1, finish, starts = 0, user = "u1";
+    const plugin = { veraViewer: () => "main", veraResumeGeneration: () => account, phone: { party: { start: () => ++starts, join: () => ++starts } } };
+    const window = {};
+    const api = vm.runInNewContext("({" + dx + "})", {
+        window, setTimeout, Date, veraRulesChanged() {}, veraPhone: () => null, VERA_LISTS: {},
+        localStorage: { getItem: (key) => (key === "profile" ? JSON.stringify({ auth: { user: { _id: user } } }) : null) },
+        veraProfileSettled: () => new Promise((resolve) => { finish = resolve; }),
+    });
+    const early = api.dx({ method: "phone.party.start", args: ["Sam"], viewer: "sam" });
+    window.__dxbi = plugin;
+    await assert.rejects(early, /profile changed/i);
+    // (another account by the time the page has loaded, with the same id for its viewer)
+    delete window.__dxbi;
+    const before = api.dx({ method: "phone.party.join", args: ["ABCDEFGH2345", "Sam"], viewer: "main" });
+    user = "u2";
+    window.__dxbi = plugin;
+    await assert.rejects(before, /profile changed/i);
+    const across = api.dx({ method: "phone.party.join", args: ["ABCDEFGH2345", "Sam"], viewer: "main" });
+    await new Promise((r) => setTimeout(r, 0));
+    account = 2;
+    finish(true);
+    await assert.rejects(across, /profile changed/i);
+    assert.equal(starts, 0);
+    // both apps say who pressed
+    const kotlin = phone("Stremio.kt"), swift = readFileSync(join(root, "ios/Dxbi/Engine/Stremio+Party.swift"), "utf8");
+    for (const method of ["start", "join"]) {
+        assert.match(kotlin, new RegExp(`intoParty\\("phone\\.party\\.${method}"`));
+        assert.match(swift, new RegExp(`intoParty\\("phone\\.party\\.${method}"`));
+    }
+    assert.match(kotlin, /fun intoParty[\s\S]{0,300}viewer\.value\?\.id \?: return[\s\S]{0,200}put\("viewer", who\)/);
+    assert.match(swift, /func intoParty[\s\S]{0,300}viewer\?\.id else \{ return[\s\S]{0,200}"viewer": who/);
+});
+
 test("typed search stays pending during a slow Stremio profile switch and still starts once settled", { skip: !root }, async () => {
     const code = block(engine(), "  async function veraProfileSettled(", "\n  const watched");
     let now = 0, active = "B";

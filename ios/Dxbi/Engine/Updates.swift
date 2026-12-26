@@ -25,6 +25,8 @@ enum Updates {
     final class Desk {
         /** Nothing else is on screen or about to be: a release may be offered (WhatsNewSheet keeps it) */
         @ObservationIgnored var clear = false
+        /** Stuck on Who's watching because the page never started: an update may show over it */
+        @ObservationIgnored var overCover = false
         /** Found because someone asked, on its way to the sheet (UpdateOffer takes it) */
         var asked: Release?
         /** A newer version there is, unless it was skipped: for Profile's line */
@@ -72,7 +74,7 @@ enum Updates {
     /** A newer release to offer, once nothing else is on screen; or nil (none, offline, or skipped) */
     static func check(onFailure: @MainActor () -> Void) async -> Release? {
         #if DEBUG && targetEnvironment(simulator)
-        if VeraFixture.current != nil, madeUp == nil { return nil }
+        if let fixture = VeraFixture.current, !fixture.has("dx", method: "vera.release") { return nil }
         #endif
         guard !isBeta, Date().timeIntervalSince(lastCheck) > recheck, veraDue(), !repo.isEmpty, repo.contains("/") else { return nil }
         lastCheck = Date()
@@ -109,13 +111,20 @@ enum Updates {
         return newer
     }
 
-    /** Not over Who's watching, What's new, a video or an open sheet: it waits for the app's own screens */
+    /** Not over Who's watching, What's new, a video or an open sheet: it waits for the app's own screens
+        (unless stuck on Who's watching because the page never started, where the update may be what fixes it) */
     private static func untilClear() async {
-        while !(desk.clear && bare) { try? await Task.sleep(for: .seconds(0.5)) }
+        while !((desk.clear && bare) || (desk.overCover && coverBare)) { try? await Task.sleep(for: .seconds(0.5)) }
     }
 
     /** The app's own screens are in front, with nothing over them, coming or going: a sheet asked for now does open */
     static var bare: Bool { PlayerHost.front().map { $0.presentingViewController == nil } ?? false }
+
+    /** Who's watching's cover is in front, with no alert or sheet over it yet */
+    static var coverBare: Bool {
+        guard let top = PlayerHost.front() else { return false }
+        return top.presentingViewController != nil && top.presentingViewController?.presentingViewController == nil && !(top is UIAlertController)
+    }
 
     static func skip(_ release: Release) {
         defaults.set(release.version, forKey: "update.skipped")
@@ -124,7 +133,7 @@ enum Updates {
 
     private static func look() async -> Release? {
         #if DEBUG && targetEnvironment(simulator)
-        if VeraFixture.current != nil { return madeUp }
+        if VeraFixture.current != nil { return await madeUp() }
         #endif
         var found = await fromApi()
         if found == nil { found = await fromPage() }
@@ -133,8 +142,8 @@ enum Updates {
 
     #if DEBUG && targetEnvironment(simulator)
     /** A test's made-up release (ios/Tests/Fixtures/update.json), as GitHub would tell of it */
-    private static var madeUp: Release? {
-        guard var o = VeraFixture.current?.answer("dx", ["method": "vera.release"]) as? JSON else { return nil }
+    private static func madeUp() async -> Release? {
+        guard var o = (try? await VeraFixture.current?.call("dx", ["method": "vera.release"])) as? JSON else { return nil }
         o["html_url"] = "https://github.com/\(repo)/releases/tag/\(o.string("tag_name"))"
         return release(from: o)
     }

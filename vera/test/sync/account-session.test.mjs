@@ -345,7 +345,7 @@ function pluginRegistrations() {
 test("plugin: every part registers its own reset once, in the phase it needs", () => {
   const regs = pluginRegistrations();
   assert.deepEqual(regs.map((r) => `${r.phase}:${r.name}`), [
-    "storage:cloudSync", "state:hero", "state:veraLast", "settings:sharedSettings", "persist:store",
+    "storage:cloudSync", "state:hero", "state:watchParty", "state:veraLast", "settings:sharedSettings", "persist:store",
     "state:veraStremio", "state:viewerProgress", "views:viewerLibrary", "views:restrict", "state:diary", "state:stats", "state:desktopCatalog", "state:playback", "state:episodes",
     "state:airing", "state:calendarFill", "state:myList", "state:forYou", "state:forYouSignals", "state:homeLayout",
     "state:veraWatch", "state:veraMoodSearch", "state:veraSearch", "state:veraAi", "state:veraShare", "state:veraAboutTvdb", "state:phoneBillboard", "views:desktopDownloads",

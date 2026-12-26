@@ -164,6 +164,7 @@ final class Page: NSObject {
               }
               post({ op: "veraProbeStream", id: String(id || ""), url: String(url || ""), headers, timeoutMs: Number(timeoutMs) || 5500 });
             },
+            veraCheckUpdates: () => post({ op: "veraCheckUpdates" }),
             // (no torrentUrl: an iPhone can't download torrents itself; a streaming server plays them)
           };
         })();
@@ -182,7 +183,7 @@ final class Page: NSObject {
     /** Asks the page for something and waits for its answer (a JSON object, array, string, number… or nil) */
     func call(_ op: String, _ args: JSON = [:], timeout: Double = 20) async throws -> Any? {
         #if DEBUG && targetEnvironment(simulator)
-        if let fixture = VeraFixture.current { return fixture.answer(op, args) }
+        if let fixture = VeraFixture.current { return try await fixture.call(op, args, timeout: timeout) }
         #endif
         ids += 1
         let id = ids
@@ -318,6 +319,8 @@ final class Page: NSObject {
                 let json = await Self.probeStream(url, headers: headers, timeoutMs: timeoutMs)
                 js("window.__dxbiTv && window.__dxbiTv.probeDone && window.__dxbiTv.probeDone(\(Json.quote(id)), \(Json.quote(json)))")
             }
+        case "veraCheckUpdates":
+            Task { @MainActor in await Updates.ask { [weak self] in self?.onToast?($0) } }
         case "findServers":
             // (not looked for yet on iPhone: Settings → Streaming server takes an address)
             js("window.__dxbiTv && window.__dxbiTv.serversFound && window.__dxbiTv.serversFound([])")
