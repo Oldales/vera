@@ -815,7 +815,7 @@ final class HomeTests: XCTestCase {
     @MainActor
     func testLeaveHomeResetsQuietHomeSoPinnedAndEditedMoodsShowCanonicalOnReturn() {
         let lane = HomeLane()
-        let cat = Row(index: 0, key: "popular", name: "Popular", type: "movie", addon: "Fixture", discover: nil, state: .ready, items: [title("tt99999901")])
+        let cat = row(0, "popular", name: "Popular", items: [title("tt99999901")])
         let moodV1 = HomeMoodRow(id: "cozy", name: "Cozy Mystery", items: [title("tt99999902")])
 
         lane.rowSpans = ["top": HomeRowSpan(minY: 0, maxY: 150), "billboard": HomeRowSpan(minY: 160, maxY: 600), "vera:mood:cozy": HomeRowSpan(minY: 610, maxY: 800)]

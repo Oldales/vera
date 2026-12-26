@@ -482,7 +482,7 @@ final class DownloadsTests: XCTestCase {
             file: nil,
             account: "acct-prep"
         )
-        let pending = Task { try? await Task.sleep(for: .seconds(60)) }
+        let pending = Task<Void, Never> { try? await Task.sleep(for: .seconds(60)) }
         downloads.seedForTesting(item, preparingTask: pending, queuedPayload: ["url": "https://cdn.example/v.mkv"])
         defer { downloads.clearForTesting(id) }
 
