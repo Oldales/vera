@@ -11,10 +11,11 @@ struct SearchTypeTabs: View {
 
     var body: some View {
         ScrollView(.horizontal) {
-            HStack(spacing: VeraSpace.lg) {
+            // (each tab has its own room at both sides, so the first word stands on the margin, as on Android)
+            HStack(spacing: 0) {
                 ForEach(types, id: \.id) { type in tab(type.id, type.label) }
             }
-            .padding(.leading, VeraSpace.gutter)
+            .padding(.leading, VeraSpace.gutter - VeraSpace.md)
             .padding(.trailing, VeraSpace.sm)
         }
         .scrollIndicators(.hidden)
@@ -37,6 +38,8 @@ struct SearchTypeTabs: View {
                     .fill(on ? Dx.accent : Color.clear)
                     .frame(height: VeraSize.progress)
             }
+            .fixedSize()
+            .padding(.horizontal, VeraSpace.md)
             .frame(minWidth: VeraSize.touch, minHeight: VeraSize.touch)
             .contentShape(.rect)
         }
