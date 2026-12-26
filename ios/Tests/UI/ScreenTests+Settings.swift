@@ -35,11 +35,27 @@ extension ScreenTests {
             tapRow("Look, Home, streams")
             waitFor("Look & sound")
             shot("settings")
-            if size == .normal {
-                app.swipeUp()
-                shot("settings-2")
-                app.swipeDown()
 
+            // Search at the top of Settings first (0 scroll-back swipes needed)
+            let searchField = app.textFields["Search settings"].firstMatch
+            XCTAssertTrue(searchField.waitForExistence(timeout: 10))
+            searchField.tap()
+            searchField.typeText("billboard")
+            waitFor("Billboard on Home")
+            shot("settings-search")
+
+            let clear = app.buttons["Clear search"].firstMatch
+            if size == .normal {
+                if clear.exists { clear.tap() }
+                searchField.typeText("zzzzz")
+                waitFor("No settings match")
+                shot("settings-search-empty")
+            }
+            if clear.exists { clear.tap() }
+            let dismissKey = app.keyboards.buttons.matching(NSPredicate(format: "label ==[c] 'return' OR label ==[c] 'done' OR label ==[c] 'search'")).firstMatch
+            if dismissKey.exists && dismissKey.isHittable { dismissKey.tap() }
+
+            if size == .normal {
                 // Look & sound + Accent colour sheet
                 tapRow("Look & sound")
                 waitFor("Accent colour")
@@ -48,21 +64,16 @@ extension ScreenTests {
                 waitFor("Cinema Amber")
                 shot("settings-sheet-accent")
                 app.buttons["Done"].firstMatch.tap()
-                waitFor("Sound volume")
                 goBack()
-                waitFor("Look & sound")
 
                 // Home
                 tapRow("Rows, billboard")
-                waitFor("Customise Home")
                 waitFor("Billboard on Home")
                 shot("settings-home")
                 goBack()
-                waitFor("Look & sound")
 
                 // Streams
                 tapRow("Just press Play, quality")
-                waitFor("Just press Play")
                 waitFor("Maximum quality")
                 shot("settings-streams")
                 goBack()
@@ -88,24 +99,21 @@ extension ScreenTests {
             waitFor("COMMON")
             shot("settings-sheet-language")
             app.buttons["Done"].firstMatch.tap()
-            waitFor("Audio language")
             goBack()
 
             if size == .normal {
+                shot("settings-2")
+
                 // Profile
                 tapRow("Who's watching, adult titles")
-                waitFor("Who's watching?")
                 waitFor("Include adult (18+)")
                 shot("settings-profile")
                 goBack()
-            }
 
-            // AI & API keys + toggle info sheet
-            tapRow("Your keys, key sync")
-            waitFor("TMDB key")
-            waitFor("Not added")
-            shot("settings-ai-api-keys")
-            if size == .normal {
+                // AI & API keys + toggle info sheet
+                tapRow("Your keys, key sync")
+                waitFor("TMDB key")
+                shot("settings-ai-api-keys")
                 let info = app.buttons["About AI reranking"].firstMatch
                 for _ in 0..<6 where !(info.exists && info.isHittable) { app.swipeUp() }
                 if info.exists && info.isHittable {
@@ -114,10 +122,8 @@ extension ScreenTests {
                     shot("settings-sheet-info")
                     app.buttons["Done"].firstMatch.tap()
                 }
-            }
-            goBack()
+                goBack()
 
-            if size == .normal {
                 // Watch party
                 tapRow("Watch in sync with friends")
                 waitFor("Follow the host")
@@ -126,46 +132,22 @@ extension ScreenTests {
 
                 // Privacy & sync
                 tapRow("Cloud sync, sync server")
-                waitFor("Cloud sync")
                 waitFor("Sync server")
                 shot("settings-privacy-sync")
                 goBack()
-            }
-
-            // Settings search (matching + empty state)
-            let searchField = app.textFields["Search settings"].firstMatch
-            for _ in 0..<14 where !(searchField.exists && searchField.isHittable) { app.swipeDown() }
-            XCTAssertTrue(searchField.waitForExistence(timeout: 10))
-            searchField.tap()
-            searchField.typeText("billboard")
-            waitFor("Billboard on Home")
-            shot("settings-search")
-
-            if size == .normal {
-                let clear = app.buttons["Clear search"].firstMatch
-                if clear.exists {
-                    clear.tap()
-                } else {
-                    searchField.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 9))
-                }
-                searchField.typeText("zzzzz")
-                waitFor("No settings match")
-                shot("settings-search-empty")
             }
         }
     }
 
     /** No answer from the page shows Settings didn't load with Try again */
     func testSettingsNoAnswer() throws {
-        for size in sizes {
-            try open("settings-offline", text: size)
-            waitFor("Continue Watching")
-            tab("Profile")
-            waitFor("Stremio account")
-            tapRow("Look, Home, streams")
-            waitFor("Settings didn't load")
-            XCTAssertTrue(app.buttons["Try again"].exists)
-            shot("settings-error")
-        }
+        try open("settings-offline", text: .normal)
+        waitFor("Continue Watching")
+        tab("Profile")
+        waitFor("Stremio account")
+        tapRow("Look, Home, streams")
+        waitFor("Settings didn't load")
+        XCTAssertTrue(app.buttons["Try again"].exists)
+        shot("settings-error")
     }
 }

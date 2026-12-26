@@ -124,80 +124,12 @@ struct ProfileView: View {
     private var header: some View {
         VStack(spacing: VeraSpace.md) {
             if let me = stremio.viewer {
-                HStack(spacing: 0) {
-                    Button {
-                        VeraHaptics.tick()
-                        if others.isEmpty {
-                            veraWho = true
-                        } else {
-                            withAnimation(VeraMotion.calm(reduceMotion, VeraMotion.out(VeraMotion.move))) {
-                                switcherOpen.toggle()
-                            }
-                        }
-                    } label: {
-                        ViewerFace(viewer: me, size: 72)
-                            .padding(VeraSpace.xs)
-                            .frame(width: 80, height: 80)
-                            .overlay(Circle().strokeBorder(switcherOpen ? Dx.text : Dx.accent, lineWidth: 2.5))
+                ViewThatFits(in: .horizontal) {
+                    switcherRow(me: me)
+                    ScrollView(.horizontal) {
+                        switcherRow(me: me)
                     }
-                    .buttonStyle(VeraPressStyle(scale: 0.95))
-                    .accessibilityLabel(others.isEmpty ? "\(me.name). Add a profile" : "\(me.name). Switch profile")
-                    .accessibilityValue(others.isEmpty ? "" : (switcherOpen ? "Profiles shown" : "Profiles hidden"))
-
-                    if switcherOpen && !others.isEmpty {
-                        ScrollView(.horizontal) {
-                            HStack(spacing: VeraSpace.md) {
-                                ForEach(others) { other in
-                                    Button {
-                                        VeraHaptics.tick()
-                                        chooseInline(other)
-                                    } label: {
-                                        VStack(spacing: VeraSpace.xs) {
-                                            ZStack {
-                                                ViewerFace(viewer: other, size: 56)
-                                                if switchingId == other.id {
-                                                    ProgressView().tint(Dx.text)
-                                                }
-                                            }
-                                            Text(other.name)
-                                                .veraFont(.meta)
-                                                .foregroundStyle(Dx.muted)
-                                                .lineLimit(1)
-                                        }
-                                        .padding(.top, VeraSpace.lg)
-                                        .frame(width: 64)
-                                    }
-                                    .buttonStyle(VeraPressStyle(scale: 0.95))
-                                    .disabled(switchingId != nil)
-                                    .accessibilityLabel("Switch to \(other.name)")
-                                }
-
-                                Button {
-                                    VeraHaptics.tick()
-                                    veraWho = true
-                                } label: {
-                                    VStack(spacing: VeraSpace.xs) {
-                                        Image(systemName: "person.2")
-                                            .font(.system(size: 20, weight: .medium))
-                                            .foregroundStyle(Dx.muted)
-                                            .frame(width: 56, height: 56)
-                                            .overlay(Circle().strokeBorder(Dx.borderStrong, lineWidth: 1.5))
-                                        Text("Manage")
-                                            .veraFont(.meta)
-                                            .foregroundStyle(Dx.muted)
-                                            .lineLimit(1)
-                                    }
-                                    .padding(.top, VeraSpace.lg)
-                                    .frame(width: 64)
-                                }
-                                .buttonStyle(VeraPressStyle(scale: 0.95))
-                                .accessibilityLabel("Manage profiles")
-                            }
-                            .padding(.leading, VeraSpace.lg)
-                        }
-                        .scrollIndicators(.hidden)
-                        .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .trailing)))
-                    }
+                    .scrollIndicators(.hidden)
                 }
                 .padding(.horizontal, VeraSpace.gutter)
 
@@ -242,6 +174,81 @@ struct ProfileView: View {
             }
         }
         .frame(maxWidth: .infinity)
+    }
+
+    private func switcherRow(me: Viewer) -> some View {
+        HStack(spacing: 0) {
+            Button {
+                VeraHaptics.tick()
+                if others.isEmpty {
+                    veraWho = true
+                } else {
+                    withAnimation(VeraMotion.calm(reduceMotion, VeraMotion.out(VeraMotion.move))) {
+                        switcherOpen.toggle()
+                    }
+                }
+            } label: {
+                ViewerFace(viewer: me, size: 72)
+                    .padding(VeraSpace.xs)
+                    .frame(width: 80, height: 80)
+                    .overlay(Circle().strokeBorder(switcherOpen ? Dx.text : Dx.accent, lineWidth: 2.5))
+            }
+            .buttonStyle(VeraPressStyle(scale: 0.95))
+            .accessibilityLabel(others.isEmpty ? "\(me.name). Add a profile" : "\(me.name). Switch profile")
+            .accessibilityValue(others.isEmpty ? "" : (switcherOpen ? "Profiles shown" : "Profiles hidden"))
+
+            if switcherOpen && !others.isEmpty {
+                HStack(spacing: VeraSpace.md) {
+                    ForEach(others) { other in
+                        Button {
+                            VeraHaptics.tick()
+                            chooseInline(other)
+                        } label: {
+                            VStack(spacing: VeraSpace.xs) {
+                                ZStack {
+                                    ViewerFace(viewer: other, size: 56)
+                                    if switchingId == other.id {
+                                        ProgressView().tint(Dx.text)
+                                    }
+                                }
+                                Text(other.name)
+                                    .veraFont(.meta)
+                                    .foregroundStyle(Dx.muted)
+                                    .lineLimit(1)
+                            }
+                            .padding(.top, VeraSpace.lg)
+                            .frame(width: 64)
+                        }
+                        .buttonStyle(VeraPressStyle(scale: 0.95))
+                        .disabled(switchingId != nil)
+                        .accessibilityLabel("Switch to \(other.name)")
+                    }
+
+                    Button {
+                        VeraHaptics.tick()
+                        veraWho = true
+                    } label: {
+                        VStack(spacing: VeraSpace.xs) {
+                            Image(systemName: "person.2")
+                                .font(.system(size: 20, weight: .medium))
+                                .foregroundStyle(Dx.muted)
+                                .frame(width: 56, height: 56)
+                                .overlay(Circle().strokeBorder(Dx.borderStrong, lineWidth: 1.5))
+                            Text("Manage")
+                                .veraFont(.meta)
+                                .foregroundStyle(Dx.muted)
+                                .lineLimit(1)
+                        }
+                        .padding(.top, VeraSpace.lg)
+                        .frame(width: 64)
+                    }
+                    .buttonStyle(VeraPressStyle(scale: 0.95))
+                    .accessibilityLabel("Manage profiles")
+                }
+                .padding(.leading, VeraSpace.lg)
+                .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .trailing)))
+            }
+        }
     }
 
     private var supportButton: some View {
