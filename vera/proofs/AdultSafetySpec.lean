@@ -789,8 +789,9 @@ theorem setting_at_the_start_leaks : verdict true .adult false = .allow ∧ verd
 
 /-! ## Section 12: as a video starts (`veraAdultStartVerdict`, `mayStart` in `playback.js`, `play` in `engine-rpc.js`)
 Asked after everything else a start waits for, and before YouTube or another app is opened too. With 18+ on it starts
-without a check. With 18+ off, a link allowed a moment ago leaves a pass; any other link is checked, and no answer in
-time is "unavailable". -/
+without a check. With 18+ off, a title whose own details (as the player has them) mark it adult never starts, whatever an
+earlier look said; a link allowed a moment ago leaves a pass; any other link is checked, and no answer in time is
+"unavailable". -/
 
 /-- `veraAdultPass`: given for ten seconds, only for a yes with 18+ off; any other answer ends it. -/
 def pass (allow : Bool) (answer : Verdict) (now : Nat) : Option Nat :=
@@ -810,13 +811,18 @@ theorem denial_ends_the_pass (allow : Bool) (now : Nat) : pass allow .deny now =
 
 theorem pass_ends (now : Nat) : holds (pass false .allow now) (now + 10000) = false := by simp [holds, pass]
 
-/-- [answer]: the check's, `none` when the deadline comes first. -/
-def startVerdict (allow held : Bool) (answer : Option Verdict) : Verdict :=
-  if allow || held then .allow else answer.getD .unavailable
+/-- [adult]: the details the player has mark the title adult. [answer]: the check's, `none` when the deadline comes
+first. -/
+def startVerdict (allow adult held : Bool) (answer : Option Verdict) : Verdict :=
+  if allow then .allow else if adult then .deny else if held then .allow else answer.getD .unavailable
 
-theorem adult_on_needs_no_check (held : Bool) (answer : Option Verdict) : startVerdict true held answer = .allow := rfl
+theorem adult_on_needs_no_check (adult held : Bool) (answer : Option Verdict) :
+    startVerdict true adult held answer = .allow := rfl
 
-theorem no_answer_in_time : startVerdict false false none = .unavailable := rfl
+theorem known_adult_never_starts (held : Bool) (answer : Option Verdict) :
+    startVerdict false true held answer = .deny := rfl
+
+theorem no_answer_in_time : startVerdict false false false none = .unavailable := rfl
 
 /-- [savedClean]: a download stored as clean, which plays when its title can't be looked up (Section 5). -/
 def handoffAllowed (v : Verdict) (savedClean : Bool) : Bool := v == .allow || (savedClean && v == .unavailable)
@@ -828,9 +834,10 @@ theorem failed_check_needs_a_clean_download (savedClean : Bool) :
     handoffAllowed .unavailable savedClean = savedClean := by cases savedClean <;> decide
 
 /-- With 18+ off and no download, what starts was allowed: just now, or by a pass. -/
-theorem started_was_allowed (held : Bool) (answer : Option Verdict)
-    (h : handoffAllowed (startVerdict false held answer) false = true) : held = true ∨ answer = some .allow := by
-  cases held <;> cases answer with
+theorem started_was_allowed (adult held : Bool) (answer : Option Verdict)
+    (h : handoffAllowed (startVerdict false adult held answer) false = true) :
+    adult = false ∧ (held = true ∨ answer = some .allow) := by
+  cases adult <;> cases held <;> cases answer with
   | none => simp_all [startVerdict, handoffAllowed]
   | some v => cases v <;> simp_all [startVerdict, handoffAllowed]
 

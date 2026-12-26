@@ -72,7 +72,10 @@ export function veraAdultPassHolds(link) {
 
 // (AdultSafetySpec Section 12) (the app gives up on its Play after 20 s)
 export async function veraAdultStartVerdict(dx, link, { meta, ms = 17000 } = {}) {
-  if (typeof dx?.veraLinkVerdict !== "function" || dx.veraAdultOn?.() === true || dx.veraLinkHolds?.(link) === true) return "allow";
+  if (dx?.veraAdultOn?.() === true) return "allow";
+  // (the player's own details can say what an earlier look didn't: they come before a pass)
+  if (veraAdultTitleMarked(meta)) return "deny";
+  if (typeof dx?.veraLinkVerdict !== "function" || dx.veraLinkHolds?.(link) === true) return "allow";
   let timer;
   try {
     const verdict = await Promise.race([

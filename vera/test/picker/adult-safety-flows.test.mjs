@@ -11,6 +11,7 @@ import { createPluginAdapter } from "../../bridge/plugin-adapter.js";
 import { createRetryCloseController } from "../../bridge/playback/retry-close.js";
 import { createPayloadHelper, isAiredNext, nextLink } from "../../bridge/playback/payload.js";
 import { adultCtx } from "../adult-globals.mjs";
+import { veraAdultStartVerdict } from "../../core/adult-safety.js";
 import { findStreamDeps } from "../stream-globals.mjs";
 import { veraMadeIn } from "../../playback/subtitle-start.js";
 
@@ -857,5 +858,16 @@ describe("18+ switched off while a check is running", () => {
       assert.equal(veraAdultPassHolds(link.slice(1)), holds, JSON.stringify({ given, now }));
     }
     assert.equal(veraAdultPassHolds(`${link}x`), false);
+  });
+
+  test("as a video starts, details that mark it adult come before a pass and before a missing check", async () => {
+    const adult = { name: "Night Shift", links: [{ category: "Genres", name: "Adult" }] };
+    const clean = { name: "Night Shift", links: [{ category: "Genres", name: "Drama" }] };
+    const start = (dx, meta) => veraAdultStartVerdict(dx, "#/player/a", { meta });
+    const passed = { veraAdultOn: () => false, veraLinkHolds: () => true, veraLinkVerdict: async () => assert.fail("a pass needs no check") };
+    assert.equal(await start(passed, adult), "deny");
+    assert.equal(await start(passed, clean), "allow");
+    assert.equal(await start({ veraAdultOn: () => false }, adult), "deny");
+    assert.equal(await start({ ...passed, veraAdultOn: () => true }, adult), "allow");
   });
 });

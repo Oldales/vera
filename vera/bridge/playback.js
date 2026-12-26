@@ -178,7 +178,9 @@ export function createPlaybackHandoff({
   // The app turned [refused] down after the page had handed it over
   function handOverRefused(refused) {
     const playing = takeUpAgain(under.get(refused));
-    if (playing) location.hash = playing.hash;
+    if (!playing) return;
+    if (location.hash === playing.hash) lookTakenBack(playing);
+    else location.hash = playing.hash;
   }
 
   const {
@@ -426,8 +428,10 @@ export function createPlaybackHandoff({
           stopPartyPoll();
           api.diagnostics.tv2Finding(false);
           if (location.hash === hash) {
-            takeUpAgain(pending.previousPlayback);
-            goBack();
+            const playing = takeUpAgain(pending.previousPlayback);
+            // (asked for again from the start: there is no page of its own to leave, and Back would close what plays)
+            if (playing?.hash === hash) lookTakenBack(playing);
+            else goBack();
           }
         }
         if (pending.previousPlaybackId && !session.getActive()) {

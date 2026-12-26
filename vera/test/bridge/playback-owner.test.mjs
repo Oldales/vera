@@ -286,6 +286,38 @@ describe("a hand-over that's turned down leaves the page with what still plays",
     assert.ok(h.times("p1").includes(660000));
   });
 
+  test("the same video asked for again and refused: it plays on where it is, and still keeps its place", async () => {
+    let verdict = "allow";
+    const h = pagePlayback({ start: "#/detail/movie/tt99999901", dx: { veraAdultOn: () => false, veraLinkVerdict: async () => verdict } });
+    const a = await h.play("#/player/a", 1);
+    verdict = "deny";
+    h.tv.playRoute("#/player/a", 2, undefined, undefined, { fromStart: true });
+    await h.settle(400);
+    assert.match(h.toasts.at(-1), /isn't available on this profile/);
+    assert.equal(h.location.hash, "#/player/a");
+    assert.equal(h.native.played.length, 1);
+    assert.deepEqual(h.native.controls.filter((c) => c.cmd === "close"), []);
+    h.tv.onProgress(660000, HOUR, false, a.playbackId);
+    assert.deepEqual(h.times("p1"), [660000]);
+    await h.close(a, { timeMs: 700000 });
+    assert.equal(h.location.hash, "#/detail/movie/tt99999901");
+  });
+
+  test("the same video asked for again and turned down by the app: it plays on and keeps its place", async () => {
+    const h = pagePlayback();
+    const a = await h.play("#/player/a", 1);
+    h.native.accept = false;
+    h.tv.playRoute("#/player/a", 2, undefined, undefined, { fromStart: true });
+    await h.settle(100);
+    turnDown(h, h.native.played[1]);
+    await h.settle(400);
+    assert.equal(h.location.hash, "#/player/a");
+    assert.equal(h.native.played.length, 2);
+    assert.deepEqual(h.native.controls.filter((c) => c.cmd === "close" && c.playbackId === a.playbackId), []);
+    h.tv.onProgress(660000, HOUR, false, a.playbackId);
+    assert.deepEqual(h.times("p1"), [660000]);
+  });
+
   test("no place is written until Stremio has the first video again", async () => {
     const h = pagePlayback();
     const a = await h.play("#/player/a", 1);
