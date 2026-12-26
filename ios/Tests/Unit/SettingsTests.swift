@@ -294,10 +294,14 @@ final class SettingsTests: XCTestCase {
         XCTAssertNil(tries.end("settings", id: third, saved: true))
         XCTAssertEqual(tries.end("settings", id: fourth, saved: nil), true)
 
-        // ProfilesLane forgets shareNote on viewer switch
+        // ProfilesLane forgets shareNote and sensitive clipboard ownership on viewer switch
         let lane = ProfilesLane()
         lane.shareNote = "Sharing with Alexandria"
+        lane.recordSensitiveClipboardCopy(changeCount: 42)
+        XCTAssertTrue(lane.shouldClearSensitiveClipboard(currentChangeCount: 42))
+        XCTAssertFalse(lane.shouldClearSensitiveClipboard(currentChangeCount: 43))
         lane.forget()
         XCTAssertNil(lane.shareNote)
+        XCTAssertFalse(lane.shouldClearSensitiveClipboard(currentChangeCount: 42))
     }
 }

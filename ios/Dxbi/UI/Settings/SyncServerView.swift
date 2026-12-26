@@ -16,6 +16,8 @@ struct VeraSyncServerView: View {
     @State private var busy = false
     @State private var confirmCustom = false
     @State private var pendingUrl = ""
+    @State private var pendingGeneration = 0
+    @State private var pendingViewerTag: String?
     @State private var loadSeq = 0
 
     private var needsGate: Bool {
@@ -66,7 +68,9 @@ struct VeraSyncServerView: View {
         .onChange(of: stremio.profilesLane.generation) { _, _ in resetForSession() }
         .onChange(of: stremio.veraTag(stremio.viewer)) { _, _ in resetForSession() }
         .alert("Custom sync server", isPresented: $confirmCustom) {
-            Button("Use this server") { saveUrl(pendingUrl) }
+            Button("Use this server") {
+                saveUrl(pendingUrl, generation: pendingGeneration, viewerTag: pendingViewerTag)
+            }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Warning: Vera sends your Stremio session token to your sync server to verify your account. Only enter a server you run yourself or completely trust.")
@@ -154,6 +158,8 @@ struct VeraSyncServerView: View {
     private func resetForSession() {
         confirmCustom = false
         pendingUrl = ""
+        pendingGeneration = 0
+        pendingViewerTag = nil
         url = ""
         stored = ""
         builtIn = ""
@@ -190,22 +196,26 @@ struct VeraSyncServerView: View {
 
     private func submit() {
         let trimmed = trimmedUrl
+        let gen = stremio.profilesLane.generation
+        let whoTag = stremio.veraTag(stremio.viewer)
         if trimmed.isEmpty || trimmed.caseInsensitiveCompare("off") == .orderedSame {
-            saveUrl(trimmed)
+            saveUrl(trimmed, generation: gen, viewerTag: whoTag)
         } else if !trimmed.lowercased().hasPrefix("https://") {
             problem = "Sync server URL must use https://."
         } else {
             pendingUrl = trimmed
+            pendingGeneration = gen
+            pendingViewerTag = whoTag
             confirmCustom = true
         }
     }
 
-    private func saveUrl(_ value: String) {
-        let gen = stremio.profilesLane.generation
-        let whoTag = stremio.veraTag(stremio.viewer)
+    private func saveUrl(_ value: String, generation gen: Int, viewerTag whoTag: String?) {
+        guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
         busy = true
         problem = ""
         Task {
+            guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
             let result = await stremio.veraSyncServer("save", value)
             guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
             busy = false
@@ -227,9 +237,11 @@ struct VeraSyncServerView: View {
     private func resetUrl() {
         let gen = stremio.profilesLane.generation
         let whoTag = stremio.veraTag(stremio.viewer)
+        guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
         busy = true
         problem = ""
         Task {
+            guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
             let result = await stremio.veraSyncServer("reset")
             guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
             busy = false

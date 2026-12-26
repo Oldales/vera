@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import UIKit
 
 /** Profiles' and settings' own state (LaneState, Stremio.swift) */
 @MainActor
@@ -35,7 +36,19 @@ final class ProfilesLane: LaneState {
     @ObservationIgnored var stremioWriteTask: Task<Void, Never>?
     @ObservationIgnored private var pluginSaveSeq = 0
     @ObservationIgnored private var pluginSaveFor: [String: Int] = [:]
+    @ObservationIgnored private var sensitivePasteboardChangeCount: Int?
     @ObservationIgnored var adultSaving = false
+
+    /** Remembers the pasteboard changeCount when a recovery key is copied so forget() can wipe it if still ours */
+    func recordSensitiveClipboardCopy(changeCount: Int = UIPasteboard.general.changeCount) {
+        sensitivePasteboardChangeCount = changeCount
+    }
+
+    /** True only when Vera still owns the most recent clipboard entry */
+    func shouldClearSensitiveClipboard(currentChangeCount: Int) -> Bool {
+        guard let owned = sensitivePasteboardChangeCount else { return false }
+        return owned == currentChangeCount
+    }
 
     /** True only when an edit or sheet action still belongs to the active viewer session */
     func shouldAcceptEdit(for sessionGeneration: Int) -> Bool {
@@ -127,6 +140,10 @@ final class ProfilesLane: LaneState {
         stremioWriteTask = nil
         pluginSaveSeq += 1
         pluginSaveFor = [:]
+        if shouldClearSensitiveClipboard(currentChangeCount: UIPasteboard.general.changeCount) {
+            UIPasteboard.general.items = []
+        }
+        sensitivePasteboardChangeCount = nil
         adultSaving = false
     }
 }

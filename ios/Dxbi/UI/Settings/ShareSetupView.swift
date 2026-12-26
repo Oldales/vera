@@ -416,6 +416,7 @@ struct ShareSetupView: View {
         state = current
         problem = nil
         Task {
+            guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
             let result = await stremio.veraShare("Options", [key: on] as JSON)
             guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
             let err: String? = if result == nil {
@@ -440,6 +441,7 @@ struct ShareSetupView: View {
         let whoTag = stremio.veraTag(stremio.viewer)
         approvingPending = true
         Task {
+            guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
             let r = await stremio.veraShare("Approve", code, pub)
             guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
             approvingPending = false
@@ -456,6 +458,7 @@ struct ShareSetupView: View {
         let whoTag = stremio.veraTag(stremio.viewer)
         approvingPending = true
         Task {
+            guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
             let r = await stremio.veraShare("Deny", code)
             guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
             approvingPending = false
@@ -472,6 +475,7 @@ struct ShareSetupView: View {
         guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
         let linkId = target.json.string("id")
         Task {
+            guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
             let r = await stremio.veraShare("Stop", linkId)
             guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
             if r == nil || r?.text("error") != nil {
@@ -915,6 +919,7 @@ private struct ShareCodeView: View {
         busyAction = true
         let pub = member?.string("pub") ?? ""
         Task {
+            guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
             let r = await stremio.veraShare("Approve", code, pub)
             guard stremio.sameProfileSession(generation, viewerTag: viewerTag) else { return }
             busyAction = false
@@ -930,6 +935,7 @@ private struct ShareCodeView: View {
         guard let code, !busyAction else { return }
         busyAction = true
         Task {
+            guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
             let r = await stremio.veraShare("Deny", code)
             guard stremio.sameProfileSession(generation, viewerTag: viewerTag) else { return }
             busyAction = false
@@ -1267,9 +1273,9 @@ private struct ShareSettingUpView: View {
         if let problem { return problem }
         if waitingApproval {
             if !sas.isEmpty {
-                return "Ask \(name) to tap Approve on their Vera.\nSecurity code: \(sas) — make sure their screen matches."
+                return "Ask \(name) to tap Approve on their Vera.\nSecurity code: \(sas) — make sure their screen matches.\nClosing this screen leaves your request active until they respond."
             }
-            return "Ask \(name) to tap Approve on their Vera. Your setup will decrypt automatically."
+            return "Ask \(name) to tap Approve on their Vera. Closing this screen leaves your request active until they respond."
         }
         if !finished { return "This takes a few seconds." }
         if preview.bool("keep") {
@@ -1309,9 +1315,9 @@ private struct ShareSettingUpView: View {
                     }
                     VeraButton(label: "Close", wide: true) { onClose() }
                 } else if waitingApproval {
-                    VeraButton(label: "Cancel", wide: true) { onClose() }
+                    VeraButton(label: "Close", wide: true) { onClose() }
                 } else {
-                    VeraButton(label: "Go to Home", kind: .primary, wide: true) { onHome() }
+                    VeraButton(label: "Done", kind: .primary, wide: true) { onHome() }
                         .opacity(finished ? 1 : 0)
                         .disabled(!finished)
                 }

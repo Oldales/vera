@@ -16,7 +16,7 @@ struct VeraSyncVaultView: View {
     @State private var edited = false
     @State private var busy = false
     @State private var confirmStartOver = false
-    @State private var loadSeq = 0
+    @State private var viewToken = 0
     @FocusState private var typing: Box?
 
     private enum Box { case dots, plain }
@@ -180,18 +180,17 @@ struct VeraSyncVaultView: View {
         edited = false
         busy = false
         loading = true
-        loadSeq += 1
+        viewToken += 1
     }
 
     private func load() async {
         let gen = stremio.profilesLane.generation
         let whoTag = stremio.veraTag(stremio.viewer)
-        loadSeq += 1
-        let seq = loadSeq
+        let token = viewToken
         loading = true
         problem = ""
         let result = await stremio.veraSyncVault("show")
-        guard stremio.sameProfileSession(gen, viewerTag: whoTag), loadSeq == seq else { return }
+        guard viewToken == token, stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
         loading = false
         if let result {
             let loadedKey = result.string("key")
@@ -207,12 +206,16 @@ struct VeraSyncVaultView: View {
     private func generate() {
         let gen = stremio.profilesLane.generation
         let whoTag = stremio.veraTag(stremio.viewer)
+        let token = viewToken
+        let boundAccount = account
+        guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
         busy = true
         problem = ""
         note = ""
         Task {
-            let result = await stremio.veraSyncVault("generate", "", account)
-            guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
+            guard viewToken == token, stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
+            let result = await stremio.veraSyncVault("generate", "", boundAccount)
+            guard viewToken == token, stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
             busy = false
             guard let result else {
                 problem = "Sync did not answer. Try again."
@@ -229,14 +232,17 @@ struct VeraSyncVaultView: View {
     private func save() {
         let gen = stremio.profilesLane.generation
         let whoTag = stremio.veraTag(stremio.viewer)
+        let token = viewToken
+        let boundAccount = account
         let candidate = trimmedKey
-        guard !candidate.isEmpty else { return }
+        guard !candidate.isEmpty, stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
         busy = true
         problem = ""
         note = ""
         Task {
-            let result = await stremio.veraSyncVault("save", candidate, account)
-            guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
+            guard viewToken == token, stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
+            let result = await stremio.veraSyncVault("save", candidate, boundAccount)
+            guard viewToken == token, stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
             busy = false
             if result?.bool("saved") == true {
                 stremio.profilesLane.vaultConfigured = true
@@ -251,12 +257,16 @@ struct VeraSyncVaultView: View {
     private func startOver() {
         let gen = stremio.profilesLane.generation
         let whoTag = stremio.veraTag(stremio.viewer)
+        let token = viewToken
+        let boundAccount = account
+        guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
         busy = true
         problem = ""
         note = ""
         Task {
-            let result = await stremio.veraSyncVault("startOver", "", account)
-            guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
+            guard viewToken == token, stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
+            let result = await stremio.veraSyncVault("startOver", "", boundAccount)
+            guard viewToken == token, stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
             busy = false
             if result?.bool("saved") == true {
                 key = result?.string("key") ?? ""
@@ -271,12 +281,13 @@ struct VeraSyncVaultView: View {
         }
     }
 
-    /** Copies the recovery key locally only, expiring after 2 minutes so it never leaves the device via Handoff */
+    /** Copies the recovery key locally only, expiring after 2 minutes, and tracks ownership so forget() clears it */
     private func copySensitiveKey(_ value: String) {
         UIPasteboard.general.setItems(
             [[UTType.plainText.identifier: value]],
             options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(120)]
         )
+        stremio.profilesLane.recordSensitiveClipboardCopy()
         VeraHaptics.confirm()
         stremio.show("Recovery key copied (clears from clipboard in 2 min)")
     }

@@ -133,10 +133,11 @@ struct VeraDeleteDataView: View {
         let gen = stremio.profilesLane.generation
         let whoTag = stremio.veraTag(stremio.viewer)
         let targetAccount = account
-        guard !busy, !targetAccount.isEmpty else { return }
+        guard !busy, !targetAccount.isEmpty, stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
         busy = true
         problem = ""
         Task {
+            guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
             let result = await stremio.veraDeleteData("delete", targetAccount)
             guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
             // Cloud sync is now off even when the server answer never arrived: reload settings state
