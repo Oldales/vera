@@ -181,11 +181,10 @@ extension ScreenTests {
 
         red.tap()
         waitFor("A night driver")
-        // (let go as the menu opens, it's a tap on Back: held well past that)
-        app.navigationBars.buttons.firstMatch.press(forDuration: 2.5)
-        XCTAssertTrue(app.buttons["The Long Orbit"].waitForExistence(timeout: 5))
-        shot("title-hold-back")
-        app.buttons["Home"].firstMatch.tap()
+        // Held, Back lists the pages: slid down to Home and let go there. (Let go at once, it picks the row that opened under the
+        // finger; and no plain Back goes further than the page before)
+        let back = app.navigationBars.buttons.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        back.press(forDuration: 1.5, thenDragTo: back.withOffset(CGVector(dx: 30, dy: 51)), withVelocity: .slow, thenHoldForDuration: 0.5)
         waitFor("Continue Watching")
     }
 
