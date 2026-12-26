@@ -368,7 +368,7 @@ final class LumiTouchTests: XCTestCase {
             s.tapStar(1)
             while !LumiSpiralChoreo.starAway(s.introElapsed) {
                 s.step(dt)
-                let c = LumiSpiralChoreo.cycleMs(s.introElapsed)
+                let c = LumiSpiralChoreo.cycleMs(at: s.introElapsed)
                 if (300...365).contains(c) && abs(s.star.lift) > 0.5 {
                     XCTFail("at \(at): lift=\(s.star.lift)")
                     return
