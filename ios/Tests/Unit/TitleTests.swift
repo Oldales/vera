@@ -93,9 +93,11 @@ final class TitleTests: XCTestCase {
         XCTAssertNil(TitleOpening.episode(ref, in: []))
         ref.videoId = "tt99999911:9:1"
         XCTAssertNil(TitleOpening.episode(ref, in: videos))
-        // (opened to play: that goes by where they are in the show)
+        // (Play on a season's card starts that season; a plain Play goes by where they are in the show)
         ref.videoId = "tt99999911:7:1"
         ref.play = true
+        XCTAssertEqual(TitleOpening.episode(ref, in: videos)?.id, "tt99999911:7:1")
+        ref.videoId = nil
         XCTAssertNil(TitleOpening.episode(ref, in: videos))
     }
 

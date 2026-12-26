@@ -67,6 +67,8 @@ struct TitleView: View {
     @State private var waitingResuming = false
     @State private var downloading = false
     @State private var autoPlayed = false
+    /** The episode the page was opened at was picked: once, what they pick later stays */
+    @State private var pickedAsked = false
 
     @State private var season: Int?
     @State private var seasonsOpen = false
@@ -429,12 +431,12 @@ struct TitleView: View {
         season = split.season
         seasonsOpen = true
         let saved = stremio.continueWatching.first { $0.title.id == ref.id }?.videoId
-        stremio.open(ref.type, split.show, videoId: split.episode(asked: nil, saved: saved))
+        stremio.open(ref.type, split.show, videoId: split.episode(asked: ref.videoId, saved: saved))
     }
 
-    /** Opened at one season (Search): its episodes at once, unless they've picked another by now */
+    /** Opened at one season (Search), and not to play: its episodes at once, unless they've picked another by now */
     private func openSeason() {
-        guard episodic, season == nil, let asked = TitleOpening.episode(ref, in: words?.videos ?? [])?.season else { return }
+        guard episodic, !ref.play, season == nil, let asked = TitleOpening.episode(ref, in: words?.videos ?? [])?.season else { return }
         season = asked
         seasonsOpen = true
     }
@@ -442,14 +444,19 @@ struct TitleView: View {
     /** The page has its details: the season and episode they're on, and Play when it was opened to play */
     private func whenReady() {
         guard !blocked, let d = playable else { return }
+        // (before the one Stremio may still have picked, from the last time this show was open)
+        let asked = episodic && !pickedAsked ? TitleOpening.episode(ref, in: d.videos) : nil
+        pickedAsked = true
         if episodic {
             openSeason()
-            if season == nil { season = nextVideo?.season ?? d.seasons.first }
-            if details?.videoId == nil, let v = nextVideo { stremio.open(ref.type, id, videoId: v.id) }
+            if season == nil { season = (asked ?? nextVideo)?.season ?? d.seasons.first }
+            if let v = asked ?? (details?.videoId == nil ? nextVideo : nil), v.id != details?.videoId {
+                stremio.open(ref.type, id, videoId: v.id)
+            }
         }
         if ref.play && !autoPlayed {
             autoPlayed = true
-            start(nextVideo?.id)
+            start((asked ?? nextVideo)?.id)
         }
     }
 
