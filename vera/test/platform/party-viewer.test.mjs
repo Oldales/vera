@@ -312,6 +312,25 @@ describe("the other ways a viewer changes", () => {
     }
   });
 
+  test("each replaced id leads to whose it is now, however often a sync replaces it (a video open in mpv or VLC asks)", () => {
+    const d = device();
+    d.cloudSync.rekey({ sam: "sam2" });
+    d.cloudSync.rekey({});
+    d.cloudSync.rekey({ sam2: "sam0" });
+    assert.deepEqual({ ...d.viewers.veraWas }, { sam: "sam0", sam2: "sam0" });
+    d.cloudSync.rekey({ sam0: "sam" });
+    assert.deepEqual({ ...d.viewers.veraWas }, { sam: "sam", sam2: "sam", sam0: "sam" });
+  });
+
+  test("another account: its first viewer isn't the last account's, whatever a sync made of that one", () => {
+    const d = device();
+    d.cloudSync.rekey({ main: "65f1" });
+    const turn = d.viewers.veraTurn || 0;
+    d.cloudSync.switchAccount({ signOut: true });
+    assert.deepEqual({ ...d.viewers.veraWas }, {});
+    assert.equal(d.viewers.veraTurn, turn + 1);
+  });
+
   test("a key or a short room's id from before doesn't make the next viewer someone else", async () => {
     const d = device();
     await d.phone.start("Sam");
