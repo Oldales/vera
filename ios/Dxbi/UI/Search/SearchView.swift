@@ -142,7 +142,3 @@ struct SearchView: View {
         lane.runTypedSearch(q, stremio: stremio)
     }
 }
-
-extension SearchSheetTab: Identifiable {
-    var id: String { rawValue }
-}

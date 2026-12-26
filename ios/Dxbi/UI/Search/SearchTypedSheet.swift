@@ -1,443 +1,165 @@
 import SwiftUI
 
-/** Which tab of the Filter & Sort sheet is active */
-enum SearchSheetTab: String, CaseIterable {
-    case filter, sort
+/** Filter & Sort for typed results (Android's `SearchTypedSheet`). Each change shows behind the sheet at once */
+struct SearchTypedSheet: View {
+    var lane: SearchLane
+    var tab: SearchSheetTab
 
-    var label: String {
-        switch self {
-        case .filter: "Filter"
-        case .sort: "Sort"
+    var body: some View {
+        SearchChoicesSheet(tab: tab) {
+            SearchTypedFilters(lane: lane)
+        } sort: {
+            SearchTypedOrders(lane: lane)
+        } foot: {
+            SearchTypedFoot(lane: lane)
         }
     }
 }
 
-/**
- * Filter & Sort sheet for typed search results, matching Android's `SearchTypedSheet` (`VeraSearchSheet.kt`).
- * Changes apply live to the results behind the sheet.
- */
-struct SearchTypedSheet: View {
+private struct SearchTypedFoot: View {
     var lane: SearchLane
-    @State var tab: SearchSheetTab
-    @State private var scrollHeight: CGFloat?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.dynamicTypeSize) private var textSize
+
+    var body: some View {
+        let count: Int = lane.page?.count ?? 0
+        let words: String = "\(count.formatted()) \(count == 1 ? "title" : "titles") · changes apply live"
+        SearchSheetFoot(text: words, changed: lane.choices.hasSheetChanges) { lane.updateChoices(lane.choices.cleared) }
+    }
+}
+
+private struct SearchTypedFilters: View {
+    var lane: SearchLane
 
     private var choices: SearchChoices { lane.choices }
-    private var resultCount: Int { lane.page?.count ?? 0 }
 
-    private var footText: String {
-        "\(resultCount.formatted()) \(resultCount == 1 ? "title" : "titles") · changes apply live"
-    }
-
-    private var sheetContentHeight: CGFloat? {
-        scrollHeight.map { $0 + VeraSize.touch + (tab == .filter ? 56 : 0) }
+    private func change(_ edit: (inout SearchChoices) -> Void) {
+        var next: SearchChoices = choices
+        edit(&next)
+        lane.updateChoices(next)
     }
 
     var body: some View {
-        VeraSheet(
-            title: "Filter & Sort",
-            detents: textSize.isAccessibilitySize ? [.large] : [.fraction(0.64), .large],
-            contentHeight: sheetContentHeight
-        ) {
-            VStack(spacing: 0) {
-                tabBar
-                Divider().overlay(Dx.hairline)
-                if tab == .filter {
-                    filterBody
-                    footerBar
-                } else {
-                    sortBody
-                }
-            }
+        if lane.hasTmdb {
+            ratings
+        } else {
+            Text("Add a TMDB key in Vera settings for genre and rating filters")
+                .veraFont(.small)
+                .foregroundStyle(Dx.muted)
+                .padding(.vertical, VeraSpace.lg)
         }
+        SearchDecadesGroup(decades: choices.decades, first: !lane.hasTmdb) { next in change { $0.decades = next } }
+        SearchSheetSwitch(label: "Hide what I've watched", line: "Just for this profile", on: choices.hideWatched) { on in
+            change { $0.hideWatched = on }
+        }
+        if lane.hasTmdb { genres }
     }
 
-    // MARK: - Filter / Sort tabs
-
-    private var tabBar: some View {
-        HStack(spacing: 0) {
-            ForEach(SearchSheetTab.allCases, id: \.self) { item in
-                let selected = tab == item
-                Button {
-                    VeraHaptics.tick()
-                    withAnimation(VeraMotion.calm(reduceMotion, VeraMotion.standard(VeraMotion.ui))) {
-                        tab = item
-                    }
-                } label: {
-                    VStack(spacing: 0) {
-                        Text(item.label)
-                            .veraFont(.control)
-                            .foregroundStyle(selected ? Dx.ivory : Dx.muted)
-                            .frame(maxWidth: .infinity, minHeight: VeraSize.touch)
-                        Capsule()
-                            .fill(selected ? Dx.accent : Color.clear)
-                            .frame(width: 44, height: VeraSize.progress)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .contentShape(.rect)
-                }
-                .buttonStyle(VeraPressStyle(scale: 0.96))
-                .accessibilityAddTraits(selected ? .isSelected : [])
-            }
-        }
-        .fixedSize(horizontal: false, vertical: true)
-    }
-
-    // MARK: - Filter tab
-
-    private var filterBody: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                if !lane.hasTmdb {
-                    Text("Add a TMDB key in Vera settings for genre and rating filters")
-                        .veraFont(.small)
-                        .foregroundStyle(Dx.muted)
-                        .padding(.vertical, VeraSpace.lg)
-                } else {
-                    sheetGroup("Minimum rating", first: true) {
-                        SearchFlowLayout(spacing: VeraSpace.sm) {
-                            ForEach([0, 6, 7, 8], id: \.self) { rating in
-                                Chip(
-                                    text: rating == 0 ? "Any" : "\(rating)+",
-                                    on: choices.rating == rating
-                                ) {
-                                    var next = choices
-                                    next.rating = rating
-                                    lane.updateChoices(next)
-                                }
-                            }
-                        }
-                    }
-                }
-
-                let range = SearchDecades.range(of: choices.decades)
-                sheetGroup(
-                    "Decades",
-                    value: SearchDecades.sliderLabel(lo: range.lo, hi: range.hi),
-                    first: !lane.hasTmdb
-                ) {
-                    SearchDecadeRangeSlider(lo: range.lo, hi: range.hi) { nextLo, nextHi in
-                        var next = choices
-                        next.decades = SearchDecades.set(from: nextLo, to: nextHi)
-                        lane.updateChoices(next)
-                    }
-                }
-
-                Divider().overlay(Dx.hairline)
-                Toggle(isOn: Binding(
-                    get: { choices.hideWatched },
-                    set: { value in
-                        VeraHaptics.tick()
-                        var next = choices
-                        next.hideWatched = value
-                        lane.updateChoices(next)
-                    }
-                )) {
-                    VStack(alignment: .leading, spacing: VeraSpace.hair) {
-                        Text("Hide what I've watched").veraFont(.body).foregroundStyle(Dx.text)
-                        Text("Just for this profile").veraFont(.meta).foregroundStyle(Dx.muted)
-                    }
-                }
-                .tint(Dx.accent)
-                .frame(minHeight: 48)
-                .padding(.vertical, VeraSpace.xs)
-
-                if lane.hasTmdb {
-                    Divider().overlay(Dx.hairline)
-                    NavigationLink {
-                        SearchTypedGenrePicker(lane: lane)
-                    } label: {
-                        HStack(spacing: VeraSpace.sm) {
-                            Text("Genres").veraFont(.body).foregroundStyle(Dx.text)
-                            Spacer(minLength: VeraSpace.sm)
-                            Text(lane.genresSummary)
-                                .veraFont(.meta)
-                                .foregroundStyle(Dx.muted)
-                                .lineLimit(1)
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(Dx.muted)
-                                .accessibilityHidden(true)
-                        }
-                        .frame(minHeight: 48)
-                        .contentShape(.rect)
-                    }
-                    .buttonStyle(VeraPressStyle(scale: 0.98))
+    private var ratings: some View {
+        SearchSheetGroup(label: "Minimum rating", first: true) {
+            SearchFlowLayout(spacing: VeraSpace.sm) {
+                ForEach(SearchGridWords.ratings, id: \.self) { value in
+                    Chip(text: SearchGridWords.rating(value), on: choices.rating == value) { change { $0.rating = value } }
                 }
             }
-            .padding(.horizontal, VeraSpace.gutter)
-            .padding(.bottom, VeraSpace.sm)
-        }
-        .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, height in
-            guard height > 0 else { return }
-            let rounded = ceil(height)
-            if abs(rounded - (scrollHeight ?? 0)) >= 2 { scrollHeight = rounded }
-        }
-    }
-
-    // MARK: - Sort tab
-
-    private var sortBody: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(SearchChoices.orders(tmdb: lane.hasTmdb), id: \.self) { order in
-                    let selected = choices.order == order
-                    let turns = order == .rated
-                    Button {
-                        VeraHaptics.tick()
-                        var next = choices
-                        next.selectOrder(order)
-                        lane.updateChoices(next)
-                    } label: {
-                        HStack(spacing: VeraSpace.lg) {
-                            ZStack {
-                                if selected && turns {
-                                    Image(systemName: "arrow.down")
-                                        .font(.system(size: 16, weight: .semibold))
-                                        .foregroundStyle(Dx.accent)
-                                        .rotationEffect(.degrees(choices.reverse ? 180 : 0))
-                                        .animation(VeraMotion.calm(reduceMotion, VeraMotion.standard(VeraMotion.ui)), value: choices.reverse)
-                                } else if selected {
-                                    Image(systemName: "checkmark")
-                                        .font(.system(size: 16, weight: .semibold))
-                                        .foregroundStyle(Dx.accent)
-                                }
-                            }
-                            .frame(width: 22)
-                            .accessibilityHidden(true)
-
-                            let labelLayout = textSize.isAccessibilitySize
-                                ? AnyLayout(VStackLayout(alignment: .leading, spacing: VeraSpace.hair))
-                                : AnyLayout(HStackLayout(spacing: VeraSpace.sm))
-                            labelLayout {
-                                Text(order.label)
-                                    .veraFont(selected ? .control : .body)
-                                    .foregroundStyle(Dx.text)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                                if selected && turns {
-                                    Text(choices.ratedDirectionLabel)
-                                        .veraFont(.meta)
-                                        .foregroundStyle(Dx.muted)
-                                }
-                            }
-                        }
-                        .frame(minHeight: 56)
-                        .padding(.vertical, textSize.isAccessibilitySize ? VeraSpace.xs : 0)
-                        .contentShape(.rect)
-                    }
-                    .buttonStyle(VeraPressStyle(scale: 0.98))
-                    .accessibilityAddTraits(selected ? .isSelected : [])
-                    .accessibilityValue(selected && turns ? choices.ratedDirectionLabel : "")
-                    .accessibilityHint(selected && turns ? "Tap again to turn around" : "")
-                }
-
-                if lane.hasTmdb {
-                    Text("Tap Highest rated again to turn it around")
-                        .veraFont(.meta)
-                        .foregroundStyle(Dx.muted)
-                        .padding(.top, VeraSpace.md)
-                }
-            }
-            .padding(.horizontal, VeraSpace.gutter)
-            .padding(.bottom, VeraSpace.xl)
-        }
-        .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, height in
-            guard height > 0 else { return }
-            let rounded = ceil(height)
-            if abs(rounded - (scrollHeight ?? 0)) >= 2 { scrollHeight = rounded }
-        }
-    }
-
-    // MARK: - Footer
-
-    private var footerBar: some View {
-        VStack(spacing: 0) {
-            Divider().overlay(Dx.hairline)
-            let layout = textSize.isAccessibilitySize
-                ? AnyLayout(VStackLayout(alignment: .leading, spacing: VeraSpace.xs))
-                : AnyLayout(HStackLayout(spacing: VeraSpace.md))
-            layout {
-                Text(footText)
-                    .veraFont(.meta)
-                    .foregroundStyle(Dx.muted)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                Button {
-                    VeraHaptics.tick()
-                    lane.updateChoices(choices.cleared)
-                } label: {
-                    Text("Reset")
-                        .veraFont(.control)
-                        .foregroundStyle(choices.hasSheetChanges ? Dx.ivory : Dx.quiet)
-                        .frame(minWidth: VeraSize.touch, minHeight: VeraSize.touch, alignment: textSize.isAccessibilitySize ? .leading : .trailing)
-                        .contentShape(.rect)
-                }
-                .disabled(!choices.hasSheetChanges)
-                .buttonStyle(VeraPressStyle(scale: 0.96))
-            }
-            .padding(.horizontal, VeraSpace.gutter)
-            .padding(.vertical, VeraSpace.xs)
         }
     }
 
     @ViewBuilder
-    private func sheetGroup<Content: View>(
-        _ label: String,
-        value: String? = nil,
-        first: Bool = false,
-        @ViewBuilder content: () -> Content
-    ) -> some View {
-        if !first { Divider().overlay(Dx.hairline) }
-        VStack(alignment: .leading, spacing: VeraSpace.sm) {
-            HStack {
-                Text(label).veraFont(.meta).foregroundStyle(Dx.muted)
-                Spacer(minLength: VeraSpace.sm)
-                if let value { Text(value).veraFont(.meta).foregroundStyle(Dx.text) }
-            }
-            content()
+    private var genres: some View {
+        Divider().overlay(Dx.hairline)
+        NavigationLink {
+            SearchTypedGenrePicker(lane: lane)
+        } label: {
+            SearchGenresLine(value: lane.genresSummary)
         }
-        .padding(.top, VeraSpace.sm)
-        .padding(.bottom, VeraSpace.md)
+        .buttonStyle(VeraPressStyle(scale: 0.98))
+    }
+}
+
+private struct SearchTypedOrders: View {
+    var lane: SearchLane
+
+    var body: some View {
+        ForEach(SearchChoices.orders(tmdb: lane.hasTmdb), id: \.self) { order in row(order) }
+        if lane.hasTmdb {
+            Text("Tap Highest rated again to turn it around")
+                .veraFont(.meta)
+                .foregroundStyle(Dx.muted)
+                .padding(.top, VeraSpace.md)
+        }
+    }
+
+    private func row(_ order: SearchChoices.Order) -> some View {
+        let choices: SearchChoices = lane.choices
+        let turns: Bool = order == .rated
+        return SearchSortRow(
+            label: order.label,
+            on: choices.order == order,
+            turns: turns,
+            reversed: choices.reverse,
+            way: turns ? choices.ratedDirectionLabel : nil
+        ) {
+            var next: SearchChoices = lane.choices
+            next.selectOrder(order)
+            lane.updateChoices(next)
+        }
     }
 }
 
 // MARK: - Genres sub-page inside the sheet
 
-struct SearchTypedGenrePicker: View {
+private struct SearchTypedGenrePicker: View {
     var lane: SearchLane
-    @Environment(\.dynamicTypeSize) private var textSize
 
-    private var choices: SearchChoices { lane.choices }
     private var genres: [(name: String, count: Int)] { lane.filterGenres }
     private var facts: SearchFound.Facts { lane.found?.facts ?? .none }
-    private var resultCount: Int { lane.page?.count ?? 0 }
 
     var body: some View {
         VStack(spacing: 0) {
             ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    if genres.isEmpty && facts == .loading {
-                        Loading(text: "Getting genres…")
-                    } else if genres.isEmpty {
-                        Text(facts == .failed ? "Couldn't get genres. Search again to retry." : "No genres for these titles")
-                            .veraFont(.small)
-                            .foregroundStyle(Dx.muted)
-                            .padding(.vertical, VeraSpace.xl)
-                    } else {
-                        Text("Tap: only · again: hide · again: off")
-                            .veraFont(.meta)
-                            .foregroundStyle(Dx.muted)
-                            .padding(.top, VeraSpace.md)
-                            .padding(.bottom, VeraSpace.xs)
-
-                        ForEach(genres, id: \.name) { item in
-                            let pick = choices.genres[item.name]
-                            Button {
-                                VeraHaptics.tick()
-                                var next = choices
-                                next.toggleGenre(item.name)
-                                lane.updateChoices(next)
-                            } label: {
-                                HStack(spacing: VeraSpace.md) {
-                                    let rowLayout = textSize.isAccessibilitySize
-                                        ? AnyLayout(VStackLayout(alignment: .leading, spacing: VeraSpace.hair))
-                                        : AnyLayout(HStackLayout(spacing: VeraSpace.md))
-                                    rowLayout {
-                                        Text(item.name)
-                                            .veraFont(pick == .only ? .control : .body)
-                                            .foregroundStyle(pick == .hidden ? Dx.muted : Dx.text)
-                                            .strikethrough(pick == .hidden)
-                                            .frame(maxWidth: .infinity, alignment: .leading)
-
-                                        Text(genreStatus(pick: pick, count: item.count))
-                                            .veraFont(.meta)
-                                            .foregroundStyle(pick == .only ? Dx.accent : pick == .hidden ? Dx.muted : Dx.quiet)
-                                    }
-
-                                    triStateBox(pick)
-                                }
-                                .frame(minHeight: 52)
-                                .padding(.vertical, textSize.isAccessibilitySize ? VeraSpace.xs : 0)
-                                .contentShape(.rect)
-                            }
-                            .buttonStyle(VeraPressStyle(scale: 0.98))
-                            .accessibilityElement(children: .combine)
-                            .accessibilityValue(pick == .only ? "only" : pick == .hidden ? "hidden" : "either")
-                            Divider().overlay(Dx.hairline)
-                        }
-
-                        if facts == .loading || facts == .partial {
-                            Text(facts == .loading ? "Still checking some titles…" : "Some titles couldn't be checked")
-                                .veraFont(.meta)
-                                .foregroundStyle(Dx.quiet)
-                                .padding(.top, VeraSpace.sm)
-                        }
-                    }
-                }
-                .padding(.horizontal, VeraSpace.gutter)
-                .padding(.bottom, VeraSpace.sm)
+                VStack(alignment: .leading, spacing: 0) { list }
+                    .padding(.horizontal, VeraSpace.gutter)
+                    .padding(.bottom, VeraSpace.sm)
             }
-
-            Divider().overlay(Dx.hairline)
-            let layout = textSize.isAccessibilitySize
-                ? AnyLayout(VStackLayout(alignment: .leading, spacing: VeraSpace.xs))
-                : AnyLayout(HStackLayout(spacing: VeraSpace.md))
-            layout {
-                Text("\(resultCount.formatted()) \(resultCount == 1 ? "title" : "titles") · changes apply live")
-                    .veraFont(.meta)
-                    .foregroundStyle(Dx.muted)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                Button {
-                    VeraHaptics.tick()
-                    lane.updateChoices(choices.cleared)
-                } label: {
-                    Text("Reset")
-                        .veraFont(.control)
-                        .foregroundStyle(choices.hasSheetChanges ? Dx.ivory : Dx.quiet)
-                        .frame(minWidth: VeraSize.touch, minHeight: VeraSize.touch, alignment: textSize.isAccessibilitySize ? .leading : .trailing)
-                        .contentShape(.rect)
-                }
-                .disabled(!choices.hasSheetChanges)
-                .buttonStyle(VeraPressStyle(scale: 0.96))
-            }
-            .padding(.horizontal, VeraSpace.gutter)
-            .padding(.vertical, VeraSpace.xs)
+            SearchTypedFoot(lane: lane)
         }
         .background(Dx.surface.ignoresSafeArea())
         .navigationTitle("Genres")
         .navigationBarTitleDisplayMode(.inline)
     }
 
-    private func genreStatus(pick: SearchChoices.Pick?, count: Int) -> String {
-        switch pick {
-        case .only: "Only · \(count)"
-        case .hidden: "Hidden"
-        case nil: "\(count)"
+    @ViewBuilder
+    private var list: some View {
+        if genres.isEmpty && facts == .loading {
+            Loading(text: "Getting genres…")
+        } else if genres.isEmpty {
+            Text(facts == .failed ? "Couldn't get genres. Search again to retry." : "No genres for these titles")
+                .veraFont(.small)
+                .foregroundStyle(Dx.muted)
+                .padding(.vertical, VeraSpace.xl)
+        } else {
+            Text("Tap: only · again: hide · again: off")
+                .veraFont(.meta)
+                .foregroundStyle(Dx.muted)
+                .padding(.top, VeraSpace.md)
+                .padding(.bottom, VeraSpace.xs)
+            ForEach(genres, id: \.name) { item in row(item.name, item.count) }
+            if facts == .loading || facts == .partial {
+                Text(facts == .loading ? "Still checking some titles…" : "Some titles couldn't be checked")
+                    .veraFont(.meta)
+                    .foregroundStyle(Dx.quiet)
+                    .padding(.top, VeraSpace.sm)
+            }
         }
     }
 
-    private func triStateBox(_ pick: SearchChoices.Pick?) -> some View {
-        let shape = RoundedRectangle(cornerRadius: VeraRadius.small)
-        return ZStack {
-            switch pick {
-            case .only:
-                shape.fill(Dx.accent)
-                Image(systemName: "checkmark")
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(Dx.onAccent)
-            case .hidden:
-                shape.fill(Dx.raised)
-                shape.strokeBorder(Dx.borderStrong)
-                Image(systemName: "minus")
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(Dx.muted)
-            case nil:
-                shape.strokeBorder(Dx.borderStrong)
-            }
+    private func row(_ name: String, _ count: Int) -> some View {
+        let pick: SearchChoices.Pick? = lane.choices.genres[name]
+        let note: String = pick == .only ? "Only · \(count)" : pick == .hidden ? "Hidden" : "\(count)"
+        return SearchGenreRow(name: name, pick: pick, note: note) {
+            var next: SearchChoices = lane.choices
+            next.toggleGenre(name)
+            lane.updateChoices(next)
         }
-        .frame(width: 22, height: 22)
-        .accessibilityHidden(true)
     }
 }
 

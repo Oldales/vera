@@ -25,7 +25,7 @@ struct SearchHomeView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if lane.hasRichHome {
-                homeTypeTabs
+                SearchTypeTabs(chosen: lane.homeType) { lane.setHomeType($0, stremio: stremio) }
             }
 
             if !lane.recents.isEmpty {
@@ -63,37 +63,6 @@ struct SearchHomeView: View {
             try? await Task.sleep(for: .seconds(8))
             if !Task.isCancelled { waited = true }
         }
-    }
-
-    // MARK: - Type tabs (All / Films / Series)
-
-    private var homeTypeTabs: some View {
-        HStack(spacing: VeraSpace.lg) {
-            ForEach([("all", "All"), ("movie", "Films"), ("series", "Series")], id: \.0) { id, label in
-                let selected = lane.homeType == id
-                Button {
-                    VeraHaptics.tick()
-                    lane.setHomeType(id, stremio: stremio)
-                } label: {
-                    VStack(spacing: VeraSpace.xs) {
-                        Text(label)
-                            .veraFont(.control)
-                            .foregroundStyle(selected ? Dx.ivory : Dx.muted)
-                            .lineLimit(1)
-                        Capsule()
-                            .fill(selected ? Dx.accent : Color.clear)
-                            .frame(height: VeraSize.progress)
-                    }
-                    .frame(minWidth: VeraSize.touch, minHeight: VeraSize.touch)
-                    .contentShape(.rect)
-                }
-                .buttonStyle(VeraPressStyle(scale: 0.96))
-                .accessibilityAddTraits(selected ? .isSelected : [])
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, VeraSpace.gutter)
-        .padding(.top, VeraSpace.xs)
     }
 
     // MARK: - Recent searches
@@ -264,7 +233,7 @@ struct SearchHomeView: View {
 
     private func genreRoute(for genre: SearchHomeGenre) -> Route {
         if VeraShared.shared.isHere {
-            return .mood(id: "genre:\(genre.id)")
+            return .mood(id: SearchGenreLink(type: lane.homeType, id: genre.id).text)
         }
         let type = lane.homeType == "series" ? "series" : "movie"
         if let link = SearchLane.genreDiscoverLink(from: stremio.allRows, type: type, genre: genre.name) {

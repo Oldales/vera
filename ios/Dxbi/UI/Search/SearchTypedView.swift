@@ -8,7 +8,6 @@ struct SearchTypedView: View {
     @Environment(Stremio.self) private var stremio
     @Environment(\.veraWidth) private var screen
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.dynamicTypeSize) private var textSize
 
     var lane: SearchLane
     var onOpenTitle: (Title) -> Void
@@ -22,23 +21,32 @@ struct SearchTypedView: View {
     private var words: String { lane.activeQuery }
 
     private struct GenreShortcutRowItem: Identifiable {
-        var genre: SearchGenreShortcut
-        var type: String
-        var label: String
+        var name: String
         var icon: String
-        var link: String
-        var id: String { "\(genre.id):\(type)" }
+        var route: Route
+        var id: String { name }
     }
 
     private var visiblePeople: [SearchPersonShortcut] { lane.visiblePeople }
     private var genreShortcuts: [GenreShortcutRowItem] {
-        lane.matchingGenres.flatMap { genre in
-            [("movie", "films", "film"), ("series", "series", "tv")].compactMap { type, label, icon in
-                guard let link = SearchLane.genreDiscoverLink(from: stremio.allRows, type: type, genre: genre.name) else { return nil }
-                return GenreShortcutRowItem(genre: genre, type: type, label: label, icon: icon, link: link)
+        let kinds: [(type: String, label: String, icon: String)] = [(type: "movie", label: "films", icon: "film"), (type: "series", label: "series", icon: "tv")]
+        var rows: [GenreShortcutRowItem] = []
+        for genre in lane.matchingGenres {
+            for kind in kinds {
+                let name: String = "\(genre.name) \(kind.label)"
+                guard let to = genreRoute(genre.name, type: kind.type, name: name) else { continue }
+                rows.append(GenreShortcutRowItem(name: name, icon: kind.icon, route: to))
             }
         }
+        return rows
     }
+
+    /** The genre's own grid; without the engine an addon's list with it, if there is one */
+    private func genreRoute(_ genre: String, type: String, name: String) -> Route? {
+        if VeraShared.shared.isHere { return .mood(id: SearchGenreLink(type: type, name: genre).text) }
+        return SearchLane.genreDiscoverLink(from: stremio.allRows, type: type, genre: genre).map { .browse(link: $0, name: name) }
+    }
+
     private var hasShortcuts: Bool { !visiblePeople.isEmpty || !genreShortcuts.isEmpty }
 
     private var isInitialLoading: Bool {
@@ -111,9 +119,9 @@ struct SearchTypedView: View {
         if hasShortcuts {
             VStack(spacing: 0) {
                 ForEach(genreShortcuts) { item in
-                    NavigationLink(value: Route.browse(link: item.link, name: "\(item.genre.name) \(item.label)")) {
+                    NavigationLink(value: item.route) {
                         SearchShortcutRowContent(
-                            title: "\(item.genre.name) \(item.label)",
+                            title: item.name,
                             subtitle: "Browse all of them",
                             icon: item.icon,
                             person: nil
@@ -180,17 +188,13 @@ struct SearchTypedView: View {
                     }
                 }
             }
-        } else if let items = page?.titles, !items.isEmpty {
+        } else if !shownTitles.isEmpty {
             LazyVGrid(
                 columns: Array(repeating: GridItem(.flexible(), spacing: VeraSpace.posterGap, alignment: .top), count: VeraSize.columns(screen)),
                 spacing: VeraSpace.gridRowGap
             ) {
-                ForEach(items) { item in
-                    SearchTypedPosterCell(
-                        item: item,
-                        showTypeBadge: choices.type == "all",
-                        onOpen: { onOpenTitle(item.title) }
-                    )
+                ForEach(shownTitles) { item in
+                    cell(item)
                 }
             }
             .padding(.horizontal, VeraSpace.gutter)
@@ -208,141 +212,61 @@ struct SearchTypedView: View {
         }
     }
 
+    /** Without what "Not interested" took away a moment ago */
+    private var shownTitles: [FoundTitle] {
+        (page?.titles ?? []).filter { !stremio.homeLane.gone.contains(HomeTitleFilter.key($0.title)) }
+    }
+
+    private func cell(_ item: FoundTitle) -> some View {
+        let line: String = [item.label, item.shortYear].compactMap { $0 }.joined(separator: " · ")
+        return SearchPosterCell(
+            title: stremio.homeLane.effectiveTitle(item.title),
+            line: line.isEmpty ? nil : line,
+            badge: choices.type == "all" ? item.allTabBadge : nil
+        ) {
+            onOpenTitle(item.title)
+        }
+    }
+
     // MARK: - Type tabs + Filter button
 
     private var typeBar: some View {
         HStack(spacing: 0) {
-            ScrollView(.horizontal) {
-                HStack(spacing: VeraSpace.lg) {
-                    ForEach(lane.visibleTypes, id: \.id) { tab in
-                        let selected = choices.type == tab.id
-                        Button {
-                            VeraHaptics.tick()
-                            var next = choices
-                            next.type = tab.id
-                            lane.updateChoices(next)
-                        } label: {
-                            VStack(spacing: VeraSpace.xs) {
-                                Text(tab.label)
-                                    .veraFont(.control)
-                                    .foregroundStyle(selected ? Dx.ivory : Dx.muted)
-                                    .lineLimit(1)
-                                Capsule()
-                                    .fill(selected ? Dx.accent : Color.clear)
-                                    .frame(height: VeraSize.progress)
-                            }
-                            .frame(minWidth: VeraSize.touch, minHeight: VeraSize.touch)
-                            .contentShape(.rect)
-                        }
-                        .buttonStyle(VeraPressStyle(scale: 0.96))
-                        .accessibilityAddTraits(selected ? .isSelected : [])
-                    }
-                }
-                .padding(.leading, VeraSpace.gutter)
-                .padding(.trailing, VeraSpace.sm)
+            SearchTypeTabs(types: lane.visibleTypes, chosen: choices.type) { type in
+                var next = choices
+                next.type = type
+                lane.updateChoices(next)
             }
-            .scrollIndicators(.hidden)
-
-            filterButton
+            .frame(maxWidth: .infinity, alignment: .leading)
+            SearchFilterButton(count: choices.count) { onOpenSheet(.filter) }
                 .padding(.trailing, VeraSpace.sm)
         }
-        .padding(.top, VeraSpace.xs)
-    }
-
-    private var filterButton: some View {
-        Button {
-            VeraHaptics.tick()
-            onOpenSheet(.filter)
-        } label: {
-            ZStack(alignment: .topTrailing) {
-                Image(systemName: "line.3.horizontal.decrease")
-                    .font(.system(size: VeraSize.icon, weight: .medium))
-                    .foregroundStyle(Dx.text)
-                    .frame(width: VeraSize.touch, height: VeraSize.touch)
-                if choices.count > 0 {
-                    Text("\(choices.count)")
-                        .veraFont(.micro)
-                        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                        .lineLimit(1)
-                        .foregroundStyle(Dx.onAccent)
-                        .frame(minWidth: 18, minHeight: 18)
-                        .background(Dx.accent, in: .circle)
-                        .offset(x: -2, y: 2)
-                }
-            }
-            .contentShape(.rect)
-        }
-        .buttonStyle(VeraPressStyle(scale: 0.94))
-        .accessibilityLabel(choices.count > 0 ? "Filter and sort, \(choices.count) on" : "Filter and sort")
     }
 
     // MARK: - Count + Sort line
 
     private var countAndSortRow: some View {
-        let count = page?.count ?? 0
-        let countText = lane.isSearchingTitles ? "Searching…" : "\(count.formatted()) \(count == 1 ? "title" : "titles")"
-        let layout = textSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: VeraSpace.xs))
-            : AnyLayout(HStackLayout(spacing: VeraSpace.sm))
-
-        return layout {
-            Text(countText)
-                .veraFont(.meta)
-                .foregroundStyle(Dx.muted)
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-            Button {
-                VeraHaptics.tick()
-                onOpenSheet(.sort)
-            } label: {
-                HStack(spacing: VeraSpace.xs) {
-                    Text(choices.sortLabel)
-                        .veraFont(.meta)
-                        .foregroundStyle(Dx.muted)
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Dx.muted)
-                        .accessibilityHidden(true)
-                }
-                .frame(minHeight: VeraSize.touch)
-                .contentShape(.rect)
-            }
-            .buttonStyle(VeraPressStyle(scale: 0.96))
-            .accessibilityLabel("Sort: \(choices.sortLabel)")
+        let count: Int = page?.count ?? 0
+        return SearchCountLine(
+            count: lane.isSearchingTitles ? "Searching…" : "\(count.formatted()) \(count == 1 ? "title" : "titles")",
+            sort: choices.sortLabel,
+            spoken: "Sort: \(choices.sortLabel)"
+        ) {
+            onOpenSheet(.sort)
         }
-        .padding(.horizontal, VeraSpace.gutter)
     }
 
     // MARK: - Active filter chips
 
-    @ViewBuilder
     private var activeChips: some View {
-        let chips = lane.activeChips
-        if !chips.isEmpty {
-            ChipRow {
-                ForEach(chips) { chip in
-                    Chip(text: chip.label, tail: .clear) {
-                        lane.updateChoices(chip.without)
-                    }
-                    .accessibilityLabel("Remove \(chip.label)")
-                }
-                if chips.count >= 2 {
-                    Button {
-                        VeraHaptics.tick()
-                        lane.updateChoices(choices.withoutFilters)
-                    } label: {
-                        Text("Clear all")
-                            .veraFont(.label)
-                            .foregroundStyle(Dx.text)
-                            .padding(.horizontal, VeraSpace.sm)
-                            .frame(minWidth: VeraSize.touch, minHeight: VeraSize.touch)
-                            .contentShape(.rect)
-                    }
-                    .buttonStyle(VeraPressStyle(scale: 0.96))
-                }
-            }
-            .padding(.bottom, VeraSpace.xs)
-        }
+        let on = lane.activeChips
+        return SearchChoiceChips(
+            chips: on.map { (id: $0.id, label: $0.label) },
+            onRemove: { id in
+                if let chip = on.first(where: { $0.id == id }) { lane.updateChoices(chip.without) }
+            },
+            onClear: { lane.updateChoices(choices.withoutFilters) }
+        )
     }
 
     // MARK: - True empty + typo help ("Close to")
@@ -496,8 +420,8 @@ private struct SearchTopResultCard: View {
         }
         .background(Dx.raised)
         .veraCard(VeraRadius.sheet)
-        .zoomSource(item.id)
-        .titleMenu(title)
+        .zoomSource(title.id)
+        .homeTitleMenu(title)
         .accessibilityElement(children: .contain)
     }
 
@@ -516,62 +440,6 @@ private struct SearchTopResultCard: View {
         .buttonStyle(VeraButtonStyle(kind: .secondary, wide: true))
         .simultaneousGesture(TapGesture().onEnded { onOpen() })
         .accessibilityLabel("More info: \(title.name)")
-    }
-}
-
-// MARK: - Typed search poster cell (always shows title + year underneath)
-
-private struct SearchTypedPosterCell: View {
-    var item: FoundTitle
-    var showTypeBadge: Bool
-    var onOpen: () -> Void
-    @Environment(\.dynamicTypeSize) private var textSize
-
-    private var captionSub: String? {
-        [item.label, item.shortYear].compactMap { $0 }.joined(separator: " · ").nilIfEmpty
-    }
-
-    var body: some View {
-        NavigationLink(value: Route.title(item.title.ref)) {
-            VStack(alignment: .leading, spacing: VeraSpace.xs) {
-                PosterCard(title: item.title, fills: true)
-                    .overlay(alignment: .topLeading) {
-                        if showTypeBadge, let badge = item.allTabBadge {
-                            Text(badge)
-                                .veraFont(.micro)
-                                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                                .lineLimit(1)
-                                .foregroundStyle(Dx.ivory)
-                                .padding(.horizontal, VeraSpace.xs + VeraSpace.hair)
-                                .padding(.vertical, VeraSpace.hair)
-                                .background(Dx.ground.opacity(0.75), in: RoundedRectangle(cornerRadius: VeraRadius.micro))
-                                .padding(VeraSpace.xs)
-                                .accessibilityHidden(true)
-                        }
-                    }
-                    .zoomSource(item.id)
-
-                Text(item.title.name)
-                    .veraFont(.label)
-                    .foregroundStyle(Dx.text)
-                    .dynamicTypeSize(...DynamicTypeSize.accessibility2)
-                    .lineLimit(1)
-                    .minimumScaleFactor(textSize.isAccessibilitySize ? 0.72 : 1)
-
-                if let sub = captionSub {
-                    Text(sub)
-                        .veraFont(.meta)
-                        .foregroundStyle(Dx.muted)
-                        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
-                        .lineLimit(1)
-                        .minimumScaleFactor(textSize.isAccessibilitySize ? 0.78 : 1)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .buttonStyle(VeraPressStyle())
-        .simultaneousGesture(TapGesture().onEnded { onOpen() })
-        .titleMenu(item.title)
     }
 }
 
@@ -695,7 +563,7 @@ private struct SearchTitleRow: View {
         }
         .buttonStyle(VeraPressStyle(scale: 0.98))
         .simultaneousGesture(TapGesture().onEnded { onOpen() })
-        .titleMenu(title)
+        .homeTitleMenu(title)
     }
 }
 
@@ -730,35 +598,4 @@ private struct SearchMissedBanner: View {
         }
         .padding(.horizontal, VeraSpace.gutter)
     }
-}
-
-private struct SearchHiddenWatchedBanner: View {
-    var count: Int
-    var onShow: () -> Void
-
-    var body: some View {
-        Button {
-            VeraHaptics.tick()
-            onShow()
-        } label: {
-            HStack(spacing: VeraSpace.sm) {
-                Image(systemName: "eye.slash")
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(Dx.quiet)
-                    .accessibilityHidden(true)
-                Text("\(count.formatted()) you've watched \(count == 1 ? "is" : "are") hidden · Show")
-                    .veraFont(.meta)
-                    .foregroundStyle(Dx.quiet)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .padding(.horizontal, VeraSpace.gutter)
-            .frame(minHeight: VeraSize.touch)
-            .contentShape(.rect)
-        }
-        .buttonStyle(VeraPressStyle(scale: 0.98))
-    }
-}
-
-private extension String {
-    var nilIfEmpty: String? { isEmpty ? nil : self }
 }

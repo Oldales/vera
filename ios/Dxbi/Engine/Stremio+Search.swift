@@ -695,6 +695,38 @@ struct SearchGenreShortcut: Identifiable, Hashable {
     }
 }
 
+/** A genre as `Route.mood` has it: "genre:movie:27", or by its name while its id isn't known, "genre:series:name:Mystery" */
+struct SearchGenreLink: Hashable {
+    /** nil: the type Search is on */
+    var type: String?
+    var id: String?
+    var name: String?
+
+    init(type: String, id: String) {
+        self.type = type
+        self.id = id
+    }
+
+    init(type: String, name: String) {
+        self.type = type
+        self.name = name
+    }
+
+    init?(_ text: String) {
+        guard text.hasPrefix("genre:") else { return nil }
+        var rest = String(text.dropFirst(6))
+        for one in ["all", "movie", "series"] where rest.hasPrefix(one + ":") {
+            type = one
+            rest = String(rest.dropFirst(one.count + 1))
+            break
+        }
+        guard !rest.isEmpty else { return nil }
+        if rest.hasPrefix("name:") { name = String(rest.dropFirst(5)) } else { id = rest }
+    }
+
+    var text: String { "genre:" + (type.map { $0 + ":" } ?? "") + (id ?? "name:" + (name ?? "")) }
+}
+
 /** One saved recent search for the current viewer */
 struct SearchRecent: Identifiable, Hashable {
     var query: String
@@ -937,6 +969,8 @@ final class SearchLane: LaneState {
     @ObservationIgnored private var firstSeen = SearchFirstSeen()
     /** The grids opened so far: a studio's stays open when its list is another type's by then */
     @ObservationIgnored private var openedGrids: [String: GridTarget] = [:]
+    /** Goes up when one is added after its page opened, which is waiting for it */
+    private var gridsFound = 0
     @ObservationIgnored private var iconTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var pathWatcher: SearchPathWatcher?
     @ObservationIgnored private weak var retryHost: Stremio?
@@ -1334,6 +1368,7 @@ final class SearchLane: LaneState {
 
     /** nil while its list isn't in yet */
     func gridTarget(for targetId: String) -> GridTarget? {
+        _ = gridsFound
         if let found = listedGrid(targetId) {
             openedGrids[targetId] = found
             return found
@@ -1352,20 +1387,31 @@ final class SearchLane: LaneState {
             guard let brand = brands.first(where: { $0.id == key }) else { return nil }
             return GridTarget(title: brand.name, line: brand.line, dot: brand.tint, grid: brand.grid)
         }
-        if targetId.hasPrefix("genre:") {
-            let gid = String(targetId.dropFirst(6))
-            let genre = allHomeGenres.first(where: { $0.id == gid }) ?? homeGenres.first(where: { $0.id == gid })
-            let name = genre?.name ?? gid
-            var grid = BrowseGrid(["type": homeType])
-            grid.genres = [gid: 1]
-            return GridTarget(title: name, line: "", dot: nil, grid: grid)
+        if let link = SearchGenreLink(targetId) {
+            // (one known by its name only is looked for first: `findGenre`)
+            guard let gid = link.id else { return nil }
+            let known: SearchHomeGenre? = (allHomeGenres + homeGenres).first { $0.id == gid }
+            return genreTarget(id: gid, name: known?.name ?? gid, type: link.type ?? homeType)
         }
         guard let mood = moods.first(where: { $0.id == targetId }) else { return nil }
         return GridTarget(title: mood.name, line: mood.displayLine, dot: mood.tint, grid: mood.grid)
     }
 
-    func openBrowseSession(for grid: BrowseGrid) -> BrowseSession {
-        shared.browse(grid)
+    private func genreTarget(id: String, name: String, type: String) -> GridTarget {
+        var grid = BrowseGrid(["type": type])
+        grid.genres = [id: 1]
+        return GridTarget(title: name, line: "", dot: nil, grid: grid)
+    }
+
+    /** A genre typed in Search, by its name: a film genre and the same one for series have ids of their own */
+    func findGenre(_ targetId: String, stremio: Stremio) async {
+        guard let link = SearchGenreLink(targetId), let name = link.name, let type = link.type else { return }
+        let whoTag = viewerTag
+        guard let config = await asViewer("phone.veraSearchConfig", [type], stremio) as? JSON, viewerTag == whoTag else { return }
+        let genres: [SearchGenreShortcut] = config.objects("genres").compactMap(SearchGenreShortcut.init)
+        guard let found = genres.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) else { return }
+        openedGrids[targetId] = genreTarget(id: found.id, name: found.name, type: type)
+        gridsFound += 1
     }
 
     // MARK: - Changes to the viewer's Moods (Favorite, Pin, Create, Edit, Delete + Undo, titles to start from, consent)
