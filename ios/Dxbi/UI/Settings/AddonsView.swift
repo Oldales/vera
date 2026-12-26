@@ -42,7 +42,11 @@ struct AddonsView: View {
             if list == "installed" {
                 VeraSection("Add from a link") {
                     HStack {
-                        TextField("https://…/manifest.json", text: $link)
+                        TextField(
+                            "Addon link",
+                            text: $link,
+                            prompt: Text(verbatim: "https://…/manifest.json").foregroundStyle(Dx.quiet)
+                        )
                             .keyboardType(.URL)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()

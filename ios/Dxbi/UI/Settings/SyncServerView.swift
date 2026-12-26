@@ -103,7 +103,7 @@ struct VeraSyncServerView: View {
                             .veraFont(.label)
                             .foregroundStyle(Dx.muted)
                         TextField(
-                            "https://your-sync.workers.dev/sync",
+                            "Sync server URL",
                             text: Binding(
                                 get: { url },
                                 set: { next in
@@ -111,7 +111,8 @@ struct VeraSyncServerView: View {
                                     edited = true
                                     problem = ""
                                 }
-                            )
+                            ),
+                            prompt: Text(verbatim: "https://your-sync.workers.dev/sync").foregroundStyle(Dx.quiet)
                         )
                             .keyboardType(.URL)
                             .textInputAutocapitalization(.never)
@@ -140,7 +141,7 @@ struct VeraSyncServerView: View {
                         }
                     }
 
-                    Text("Leave blank to use the built-in default, enter off for local-only use, or enter a self-hosted https:// Worker URL.")
+                    Text(verbatim: "Leave blank to use the built-in default, enter off for local-only use, or enter a self-hosted https:// Worker URL.")
                         .veraFont(.meta)
                         .foregroundStyle(Dx.quiet)
                 }

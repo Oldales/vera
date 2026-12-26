@@ -602,7 +602,8 @@ struct WhoIsWatchingView: View {
                 problem = "Couldn't switch right now. Try again in a moment."
                 return
             }
-            if r.bool("ok") {
+            let pinBlocked = r.bool("needPin") || r.bool("wrongPin") || r.bool("locked")
+            if r.bool("ok") && !pinBlocked {
                 pinFor = nil
                 onDone()
             } else {

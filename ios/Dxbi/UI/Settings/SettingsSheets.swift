@@ -462,7 +462,7 @@ struct StreamingServerSheet: View {
         VeraSheet(title: "Streaming server", detents: [.medium, .large]) {
             ScrollView {
                 VStack(alignment: .leading, spacing: VeraSpace.lg) {
-                    Text("For torrents. Vera on a computer on your network runs one, at http://<its address>:11470/. Debrid streams don't need one.")
+                    Text(verbatim: "For torrents. Vera on a computer on your network runs one, at http://<its address>:11470/. Debrid streams don't need one.")
                         .veraFont(.small)
                         .foregroundStyle(Dx.muted)
                     if !savedUrl.isEmpty {
@@ -475,7 +475,11 @@ struct StreamingServerSheet: View {
                                 .foregroundStyle(Dx.secondary)
                         }
                     }
-                    TextField("http://192.168.1.10:11470/", text: $url)
+                    TextField(
+                        "Streaming server URL",
+                        text: $url,
+                        prompt: Text(verbatim: "http://192.168.1.10:11470/").foregroundStyle(Dx.quiet)
+                    )
                         .keyboardType(.URL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()

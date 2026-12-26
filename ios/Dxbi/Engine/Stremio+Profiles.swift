@@ -526,7 +526,8 @@ extension Stremio {
         // (a switch waits up to 30 s for Stremio's answer: vera/profiles.js, switchTo)
         veraSwitchDepth += 1
         let r = await ask("dx", ["method": "phone.veraChooseViewer", "args": [id, arg]], timeout: 40) as? JSON
-        if r?.bool("ok") == true {
+        let pinBlocked = r?.bool("needPin") == true || r?.bool("wrongPin") == true || r?.bool("locked") == true
+        if r?.bool("ok") == true && !pinBlocked {
             let target = viewers.first { $0.id == id }
             let targetTag = veraTag(target)
             let switched = viewer?.id != id || (veraCacheViewer != nil && veraCacheViewer != targetTag) || (veraBillboardViewer != nil && veraBillboardViewer != targetTag)

@@ -26,6 +26,7 @@
       ]
     },
     "phone.veraChooseViewer": {
+      "ok": false,
       "needPin": true,
       "why": "Opening Alexandria needs the parental PIN."
     }
