@@ -1,0 +1,21 @@
+{
+  "from": "home.json",
+  "states": {
+    "board": {
+      "catalogs": [
+        {"index": 0, "key": "popular", "name": "Popular", "type": "movie", "addon": "Fixture", "state": "Loading", "items": []},
+        {"index": 1, "key": "popular-series", "name": "Popular", "type": "series", "addon": "Fixture", "state": "Loading", "items": []},
+        {"index": 2, "key": "new", "name": "New", "type": "movie", "addon": "Fixture", "state": "Loading", "items": []}
+      ]
+    },
+    "continue_watching_preview": {"items": []}
+  },
+  "dx": {
+    "phone.billboard": [],
+    "phone.veraBillboardEnabled": false,
+    "phone.myList": [],
+    "phone.airing": [],
+    "phone.veraAiringLater": [],
+    "phone.forYou": {"name": "", "items": []}
+  }
+}

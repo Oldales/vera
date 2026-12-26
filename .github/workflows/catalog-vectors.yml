@@ -4,7 +4,17 @@ name: Sync Vera Catalog Vectors
 # search"). Separate from the catalog sync on purpose: if this fails, the catalog and the last good index stay as
 # they are. Does nothing until the repository variable VERA_VECTORS is "1" (Workers AI and Vectorize are billed).
 
+# Runs in the private repo that holds the keys, which calls this one as it does catalog-sync.yml.
+
 on:
+  workflow_call:
+    inputs:
+      command: { type: string, default: "" }
+      max_cost: { type: string, default: "" }
+      neighbors: { type: boolean, default: false }
+    secrets:
+      CLOUDFLARE_API_TOKEN: { required: true }
+      CLOUDFLARE_ACCOUNT_ID: { required: true }
   workflow_run:
     workflows: ["Sync Vera Catalog Index"]
     types: [completed]
@@ -56,6 +66,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          repository: Oldales/vera # (called from another repo, the default is that one)
+          ref: ${{ github.repository == 'Oldales/vera' && github.sha || 'main' }}
           persist-credentials: false
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
