@@ -11,7 +11,7 @@ struct PartyView: View {
 
     var body: some View {
         // (as tall as what's on it; taller by hand, or for the keyboard)
-        VeraSheet(title: "Watch party", meta: "Watch in sync with friends", detents: [.height(tall + VeraSize.bar + VeraSpace.xl), .large]) {
+        VeraSheet(title: "Watch party", meta: "Watch in sync with friends", detents: [.height(tall + VeraSize.bar + VeraSpace.xl), .large], contentHeight: tall) {
             ScrollViewReader { scroll in
                 ScrollView {
                     Group {
@@ -30,7 +30,10 @@ struct PartyView: View {
                     }
                     .frame(maxWidth: 640)
                     .frame(maxWidth: .infinity)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { tall = $0 }
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
+                        let rounded = ceil($0)
+                        if rounded > 0, abs(rounded - tall) >= 2 { tall = rounded }
+                    }
                 }
             }
             .scrollBounceBehavior(.basedOnSize)

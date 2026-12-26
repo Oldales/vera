@@ -20,6 +20,7 @@ struct StreamsSheet: View {
     @State private var quality: String?
     @State private var provider: String?
     @State private var instantOnly = false
+    @State private var tall: CGFloat?
 
     private var all: [StreamOption] { choices?.items ?? [] }
 
@@ -35,7 +36,7 @@ struct StreamsSheet: View {
     }
 
     var body: some View {
-        VeraSheet(title: heading, meta: subheading, done: false) {
+        VeraSheet(title: heading, meta: subheading, done: false, contentHeight: tall) {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: VeraSpace.sm) {
                     if let best = choices?.picked { pick(best) }
@@ -45,6 +46,12 @@ struct StreamsSheet: View {
                 }
                 .padding(.horizontal, VeraSpace.gutter)
                 .padding(.bottom, VeraSpace.section)
+            }
+            .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, height in
+                guard height > 0 else { return }
+                // (only grow while open so filtering or lazy estimates don't jump the sheet smaller)
+                let next = max(tall ?? 0, ceil(height))
+                if next - (tall ?? 0) >= 2 { tall = next }
             }
         }
     }

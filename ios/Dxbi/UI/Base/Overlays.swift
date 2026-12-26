@@ -10,11 +10,24 @@ import UIKit
 struct VeraSheet<Content: View>: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var title: String
     var meta: String?
     var detents: Set<PresentationDetent> = [.medium, .large]
     var done = true
+    /** Content's measured height when the caller scrolls its own ScrollView; VeraList reports its own automatically */
+    var contentHeight: CGFloat?
     @ViewBuilder var content: Content
+
+    @State private var measured: CGFloat = 0
+
+    private var regular: Bool { horizontalSizeClass == .regular }
+    /** Measured height on iPad (bar + content), with room for a toast and capped past any screen so long lists don't jitter */
+    private var fitHeight: CGFloat? {
+        let raw = contentHeight ?? measured
+        guard raw > 0 else { return nil }
+        return max(min(ceil(raw), 1600) + VeraSize.bar + VeraSpace.xl, 340)
+    }
 
     var body: some View {
         NavigationStack {
@@ -34,14 +47,22 @@ struct VeraSheet<Content: View>: View {
                     }
                 }
         }
+        // (on iPad, NavigationStack + ScrollView/List has no ideal height of its own: feed the measured one to .fitted)
+        .frame(idealHeight: regular ? fitHeight : nil)
         // (the screen's own message is behind the sheet)
         .toasts()
-        // (on iPad, .form caps sheets around 620 pt so a full party scrolls; .page uses the screen's room)
-        .presentationSizing(.page)
-        .presentationDetents(horizontalSizeClass == .regular ? [.large] : detents)
+        // (form width on iPad, fitted vertically to the measured content up to the screen's room; iPhone uses detents)
+        .presentationSizing(.form.fitted(horizontal: false, vertical: true))
+        .presentationDetents(regular ? (fitHeight.map { [.height($0)] } ?? [.medium, .large]) : detents)
         .presentationDragIndicator(.visible)
         .presentationBackground(Dx.surface)
+        .animation(VeraMotion.calm(reduceMotion, VeraMotion.standard(VeraMotion.ui)), value: regular ? fitHeight : nil)
         .environment(\.inSheet, true)
+        .environment(\.veraSheetMeasure, { height in
+            guard height > 0 else { return }
+            let rounded = ceil(height)
+            if abs(rounded - measured) >= 2 { measured = rounded }
+        })
     }
 }
 
