@@ -25,6 +25,7 @@ export function createWatch(deps = {}) {
     LISTS_BYTES: 1500 * 1024,
     MARKS_MAX: 1200,
     CLEARED_MAX: 300,
+    MARKS_FOLD_AGE: 60 * 86400000,
     ROWS_MAX: 200000,
     DAY: 86400000,
     MINUTE: 60000,
@@ -401,16 +402,7 @@ export function createWatch(deps = {}) {
     marks(viewerId) {
       return this._marksRead(viewerId, false);
     },
-    // ([out]: how far into its list the episodes out then go, for those without a date; 0: not known yet)
-    mark(id, value, item, now = Date.now(), given = null) {
-      const viewer = host.viewer.current(), key = this.markKey(viewer && viewer.id);
-      if (!key || typeof id !== "string" || !id || id.length > 200) return;
-      const st = (item && item.state) || {}, bits = this.decode(st.watched);
-      const kept = host.storage.get(key, null);
-      const map = new Map(Object.entries(kept && typeof kept === "object" && !Array.isArray(kept) ? kept : {})
-        .filter(([k, m]) => k.length <= 200 && this.validMark(m)));
-      map.set(id, given || [now, value ? 1 : 0, value ? (Number(st.timesWatched) || 0) + 1 : 0, bits ? bits.count : 0,
-        Math.round(Math.max(0, Number(st.overallTimeWatched) || 0) / 1000), value && item && this.episodic(item) ? this.of(item, now, new Map()).reach : 0]);
+    _boundMarks(map) {
       // (those taken back go first, then the oldest)
       const recent = [...map].sort((a, b) => b[1][0] - a[1][0]);
       const held = recent.filter(([, m]) => m[1] === 1).slice(0, this.MARKS_MAX);
@@ -423,8 +415,96 @@ export function createWatch(deps = {}) {
         if (bytes > 100 * 1024) break;
         bounded.push([k, m]);
       }
-      host.storage.set(key, Object.fromEntries(bounded));
+      return Object.fromEntries(bounded);
+    },
+    _sameMarks(a, b) {
+      if (!a || typeof a !== "object" || Array.isArray(a)) return false;
+      const ka = Object.keys(a), kb = Object.keys(b);
+      if (ka.length !== kb.length) return false;
+      for (const k of ka) {
+        const ma = a[k], mb = b[k];
+        if (!Array.isArray(ma) || !Array.isArray(mb) || ma.length !== mb.length) return false;
+        for (let i = 0; i < ma.length; i++) if (ma[i] !== mb[i]) return false;
+      }
+      return true;
+    },
+    // Lossless two-phase compaction of stale (>60d) other-device watchMarks (proved in SyncPruneSpec.lean):
+    // Phase 1 folds missing/newer marks into this device's key without clearing the stale key (skipping writes if
+    // _boundMarks cap eviction leaves ownKey unchanged so no infinite sync loop can occur).
+    // Phase 2 clears a stale key to null at `old.t + 1` ONLY once ownKey is durably synced (`isSynced`, fail-closed)
+    // and its persisted map covers every mark in the stale key (so offline edits at t' > old.t + 1 win under LWW).
+    compactMarks(viewerId, now = Date.now()) {
+      const ownKey = this.markKey(viewerId), data = host.storage.data();
+      if (!ownKey || !data) return false;
+      const prefix = `watchMarks:${viewerId}_`, pLen = prefix.length;
+      const stale = [];
+      for (const k in data) {
+        if (!Object.prototype.hasOwnProperty.call(data, k)) continue;
+        if (k === ownKey || !k.startsWith(prefix) || k.length <= pLen || k.indexOf("_", pLen) !== -1) continue;
+        const entry = data[k];
+        if (!entry || entry.v == null || typeof entry.v !== "object" || Array.isArray(entry.v)) continue;
+        const t = Number(entry.t);
+        if (!Number.isFinite(t) || t <= 0 || now - t <= this.MARKS_FOLD_AGE) continue;
+        stale.push({ k, t, map: entry.v });
+      }
+      if (!stale.length) return false;
+      const kept = host.storage.get(ownKey, null);
+      const ownMap = new Map(Object.entries(kept && typeof kept === "object" && !Array.isArray(kept) ? kept : {})
+        .filter(([k, m]) => k.length <= 200 && this.validMark(m)));
+      const mergedMap = new Map(ownMap);
+      const covers = (a, b) => !!a && (a[0] > b[0] || (a[0] === b[0] && a[5] >= b[5]));
+      let folded = false;
+      for (const { map } of stale) {
+        for (const id in map) {
+          if (!Object.prototype.hasOwnProperty.call(map, id) || id.length > 200) continue;
+          const m = map[id];
+          if (!this.validMark(m)) continue;
+          if (!covers(mergedMap.get(id), m)) {
+            mergedMap.set(id, m);
+            folded = true;
+          }
+        }
+      }
+      if (folded) {
+        const bounded = this._boundMarks(mergedMap);
+        if (!this._sameMarks(kept, bounded)) {
+          host.storage.set(ownKey, bounded);
+          this._marksCache = null;
+          return true;
+        }
+      }
+      const ownSynced = typeof host.storage.isSynced === "function" && host.storage.isSynced(ownKey);
+      let cleared = false;
+      for (const { k, t, map } of stale) {
+        let hasMarks = false, allCovered = true;
+        for (const id in map) {
+          if (!Object.prototype.hasOwnProperty.call(map, id) || id.length > 200) continue;
+          const m = map[id];
+          if (!this.validMark(m)) continue;
+          hasMarks = true;
+          if (!covers(ownMap.get(id), m)) { allCovered = false; break; }
+        }
+        if (!allCovered || (hasMarks && !ownSynced)) continue;
+        if (typeof host.storage.setAt === "function") host.storage.setAt(k, null, t + 1);
+        else host.storage.set(k, null);
+        cleared = true;
+      }
+      if (cleared) this._marksCache = null;
+      return cleared;
+    },
+    // ([out]: how far into its list the episodes out then go, for those without a date; 0: not known yet)
+    mark(id, value, item, now = Date.now(), given = null) {
+      const viewer = host.viewer.current(), key = this.markKey(viewer && viewer.id);
+      if (!key || typeof id !== "string" || !id || id.length > 200) return;
+      const st = (item && item.state) || {}, bits = this.decode(st.watched);
+      const kept = host.storage.get(key, null);
+      const map = new Map(Object.entries(kept && typeof kept === "object" && !Array.isArray(kept) ? kept : {})
+        .filter(([k, m]) => k.length <= 200 && this.validMark(m)));
+      map.set(id, given || [now, value ? 1 : 0, value ? (Number(st.timesWatched) || 0) + 1 : 0, bits ? bits.count : 0,
+        Math.round(Math.max(0, Number(st.overallTimeWatched) || 0) / 1000), value && item && this.episodic(item) ? this.of(item, now, new Map()).reach : 0]);
+      host.storage.set(key, this._boundMarks(map));
       this._marksCache = null;
+      this.compactMarks(viewer && viewer.id, now);
     },
     open: null,
     // Every action Stremio's core is given: a whole series marked, from Vera or Stremio's own page
@@ -488,6 +568,7 @@ export function createWatch(deps = {}) {
         changed = true;
       }
       const cur = host.viewer.current();
+      if (cur && cur.id && this.compactMarks(cur.id, now)) changed = true;
       return changed ? this.marks(cur && cur.id) : marks;
     },
 
