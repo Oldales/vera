@@ -281,6 +281,32 @@ extension Stremio {
 
     // MARK: - Around the title
 
+    /**
+     * What the viewer thought of a title ("rating"), or their new answer ("like", "clearLike", …). Nil when it couldn't be
+     * read or saved, and always for a kids profile: theirs teach nothing
+     */
+    func thumb(_ kind: String, type: String, id: String, name: String) async -> ThumbAnswer? {
+        guard let v = viewer, !v.kids else { return nil }
+        let answer = await dx("phone.veraForYouSignal", v.id, ["kind": kind, "type": type, "id": id, "name": name])
+        guard viewer?.id == v.id, let said = answer as? JSON, said.bool("ok"), said["rating"] != nil else { return nil }
+        return ThumbAnswer(choice: Thumb.allCases.first { $0.signal == said.string("rating") }, ignored: said.int("ignored"))
+    }
+
+    /** The page's own More Like This, while the shared engine isn't there. Not for a kids profile: the engine's list has their ages */
+    func moreLike(_ type: String, _ id: String) async -> MoreLike? {
+        guard let v = viewer, !v.kids else { return nil }
+        guard var o = await ask("dx", ["method": "phone.veraMore", "args": [type, id]], timeout: 25) as? JSON, viewer?.id == v.id else { return nil }
+        if var set = o.object("collection") {
+            set["items"] = set.objects("items").map { part -> JSON in
+                var part = part
+                part["line"] = part.bool("upcoming") ? "Coming \(part.text("year") ?? "soon")" : part.text("year")
+                return part
+            }
+            o["collection"] = set
+        }
+        return MoreLike(o)
+    }
+
     func reviews(_ type: String, _ id: String) async -> Reviews? {
         (await ask("dx", ["method": "phone.reviews", "args": [type, id]], timeout: 40) as? JSON).map(Reviews.init)
     }

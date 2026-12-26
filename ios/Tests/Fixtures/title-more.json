@@ -1,0 +1,353 @@
+{
+  "from": "title-rich.json",
+  "titles": {
+    "tt99999902": {
+      "meta": {
+        "watched": true
+      }
+    }
+  },
+  "dx": {
+    "phone.veraForYouSignal": {
+      "ok": true,
+      "changed": false,
+      "rating": "",
+      "ignored": 0
+    }
+  },
+  "shared": {
+    "reviews": {
+      "tt99999902": [
+        {
+          "scores": [
+            {
+              "source": "imdb",
+              "name": "IMDb",
+              "note": "12,400 votes",
+              "value": "8.1",
+              "votes": 12400
+            },
+            {
+              "source": "tomatoes",
+              "name": "Rotten Tomatoes",
+              "note": "Critics",
+              "value": "91%",
+              "votes": 0
+            },
+            {
+              "source": "metacritic",
+              "name": "Metacritic",
+              "note": "",
+              "value": "78",
+              "votes": 0
+            }
+          ],
+          "critics": {
+            "text": [
+              "Critics liked its quiet first hour and the two people at the middle of it.",
+              "Some found the last act too neat."
+            ]
+          },
+          "audience": {
+            "total": 3,
+            "reviews": [
+              {
+                "author": "nightshift",
+                "rating": 9,
+                "when": "20 Mar 2025",
+                "text": "The last half hour earns every minute before it."
+              },
+              {
+                "author": "slowboat",
+                "rating": 7,
+                "when": "2 Apr 2025",
+                "text": "Two people, one ship and a very long corridor. It takes its time, and most of that time is well spent."
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "trailers": {
+      "tt99999902": [
+        {
+          "key": "made-up-1",
+          "name": "Official Trailer",
+          "type": "Trailer"
+        },
+        {
+          "key": "made-up-2",
+          "name": "Building the Ship",
+          "type": "Featurette"
+        }
+      ],
+      "tt99999911": [
+        {
+          "key": "made-up-3",
+          "name": "Season 2 Trailer",
+          "type": "Trailer"
+        }
+      ]
+    },
+    "more": {
+      "tt99999902": {
+        "tmdb": true,
+        "like": [
+          {
+            "id": "tt99999906",
+            "type": "movie",
+            "name": "Red Line",
+            "poster": "drawn:poster:Red Line",
+            "year": "2025",
+            "background": "drawn:wide:Red Line",
+            "logo": "drawn:logo:Red Line"
+          },
+          {
+            "id": "tt99999904",
+            "type": "movie",
+            "name": "Saltwater",
+            "poster": "drawn:poster:Saltwater",
+            "year": "2022",
+            "background": "drawn:wide:Saltwater",
+            "logo": "drawn:logo:Saltwater"
+          },
+          {
+            "id": "tt99999908",
+            "type": "movie",
+            "name": "Glasshouse",
+            "poster": "drawn:poster:Glasshouse",
+            "year": "2024",
+            "background": "drawn:wide:Glasshouse",
+            "logo": "drawn:logo:Glasshouse"
+          },
+          {
+            "id": "tt99999903",
+            "type": "movie",
+            "name": "Paper Tigers",
+            "poster": "drawn:poster:Paper Tigers",
+            "year": "2023",
+            "background": "drawn:wide:Paper Tigers",
+            "logo": "drawn:logo:Paper Tigers"
+          },
+          {
+            "id": "tt99999905",
+            "type": "movie",
+            "name": "Midnight at the Museum of Clocks",
+            "poster": "drawn:poster:Midnight at the Museum of Clocks",
+            "year": "2021",
+            "background": "drawn:wide:Midnight at the Museum of Clocks",
+            "logo": "drawn:logo:Midnight at the Museum of Clocks"
+          }
+        ],
+        "videos": [],
+        "collection": {
+          "name": "The Orbit Collection",
+          "items": [
+            {
+              "id": "tt99999907",
+              "type": "movie",
+              "name": "A Quiet Harvest",
+              "poster": "drawn:poster:A Quiet Harvest",
+              "year": "2020",
+              "line": "2020",
+              "background": "drawn:wide:A Quiet Harvest",
+              "logo": "drawn:logo:A Quiet Harvest"
+            },
+            {
+              "id": "tt99999902",
+              "type": "movie",
+              "name": "The Long Orbit",
+              "poster": "drawn:poster:The Long Orbit",
+              "year": "2025",
+              "line": "2025",
+              "current": true,
+              "background": "drawn:wide:The Long Orbit",
+              "logo": "drawn:logo:The Long Orbit"
+            },
+            {
+              "id": "tt99999998",
+              "type": "movie",
+              "name": "The Short Way Down",
+              "line": "Releases Jun 1, 2027",
+              "upcoming": true,
+              "poster": "drawn:poster:The Short Way Down",
+              "background": "drawn:wide:The Short Way Down",
+              "logo": "drawn:logo:The Short Way Down"
+            }
+          ]
+        }
+      },
+      "tt99999911": {
+        "tmdb": true,
+        "like": [
+          {
+            "id": "tt99999915",
+            "type": "series",
+            "name": "Cold Water Bay",
+            "poster": "drawn:poster:Cold Water Bay",
+            "year": "2021",
+            "background": "drawn:wide:Cold Water Bay",
+            "logo": "drawn:logo:Cold Water Bay"
+          },
+          {
+            "id": "tt99999913",
+            "type": "series",
+            "name": "The Cartographers",
+            "poster": "drawn:poster:The Cartographers",
+            "year": "2021",
+            "background": "drawn:wide:The Cartographers",
+            "logo": "drawn:logo:The Cartographers"
+          },
+          {
+            "id": "tt99999914",
+            "type": "series",
+            "name": "Second Kitchen",
+            "poster": "drawn:poster:Second Kitchen",
+            "year": "2021",
+            "background": "drawn:wide:Second Kitchen",
+            "logo": "drawn:logo:Second Kitchen"
+          }
+        ],
+        "videos": []
+      }
+    },
+    "person": {
+      "": {
+        "id": 201,
+        "name": "Ada Moreau",
+        "department": "Acting",
+        "birthday": "1987-04-02",
+        "place": "Lyon, France",
+        "photo": "drawn:poster:Ada Moreau",
+        "bio": "Ada Moreau began on the stage in Lyon and has since played pilots, thieves and one very patient lighthouse keeper."
+      }
+    },
+    "studio": {
+      "": {
+        "id": 301,
+        "kind": "company",
+        "name": "Night Ferry Pictures",
+        "headquarters": "Bristol, England",
+        "country": "GB"
+      }
+    },
+    "personGrid": {
+      "": {
+        "type": "all",
+        "preset": "Ada Moreau",
+        "sort": "popular",
+        "hideWatched": false
+      }
+    },
+    "studioGrid": {
+      "": {
+        "type": "all",
+        "preset": "Night Ferry Pictures",
+        "sort": "popular",
+        "hideWatched": false
+      }
+    },
+    "browse": {
+      "": {
+        "grid": {
+          "type": "all",
+          "preset": "Ada Moreau",
+          "sort": "popular",
+          "hideWatched": false
+        },
+        "atHome": false,
+        "heading": {
+          "title": "Ada Moreau",
+          "line": ""
+        },
+        "titles": [
+          {
+            "id": "tt99999906",
+            "type": "movie",
+            "name": "Red Line",
+            "poster": "drawn:poster:Red Line",
+            "year": "2025",
+            "watched": true,
+            "background": "drawn:wide:Red Line",
+            "logo": "drawn:logo:Red Line"
+          },
+          {
+            "id": "tt99999904",
+            "type": "movie",
+            "name": "Saltwater",
+            "poster": "drawn:poster:Saltwater",
+            "year": "2022",
+            "background": "drawn:wide:Saltwater",
+            "logo": "drawn:logo:Saltwater"
+          },
+          {
+            "id": "tt99999908",
+            "type": "movie",
+            "name": "Glasshouse",
+            "poster": "drawn:poster:Glasshouse",
+            "year": "2024",
+            "background": "drawn:wide:Glasshouse",
+            "logo": "drawn:logo:Glasshouse"
+          },
+          {
+            "id": "tt99999903",
+            "type": "movie",
+            "name": "Paper Tigers",
+            "poster": "drawn:poster:Paper Tigers",
+            "year": "2023",
+            "background": "drawn:wide:Paper Tigers",
+            "logo": "drawn:logo:Paper Tigers"
+          },
+          {
+            "id": "tt99999905",
+            "type": "movie",
+            "name": "Midnight at the Museum of Clocks",
+            "poster": "drawn:poster:Midnight at the Museum of Clocks",
+            "year": "2021",
+            "background": "drawn:wide:Midnight at the Museum of Clocks",
+            "logo": "drawn:logo:Midnight at the Museum of Clocks"
+          },
+          {
+            "id": "tt99999915",
+            "type": "series",
+            "name": "Cold Water Bay",
+            "poster": "drawn:poster:Cold Water Bay",
+            "year": "2021",
+            "background": "drawn:wide:Cold Water Bay",
+            "logo": "drawn:logo:Cold Water Bay"
+          },
+          {
+            "id": "tt99999913",
+            "type": "series",
+            "name": "The Cartographers",
+            "poster": "drawn:poster:The Cartographers",
+            "year": "2021",
+            "background": "drawn:wide:The Cartographers",
+            "logo": "drawn:logo:The Cartographers"
+          },
+          {
+            "id": "tt99999914",
+            "type": "series",
+            "name": "Second Kitchen",
+            "poster": "drawn:poster:Second Kitchen",
+            "year": "2021",
+            "background": "drawn:wide:Second Kitchen",
+            "logo": "drawn:logo:Second Kitchen"
+          }
+        ],
+        "loading": false,
+        "more": false,
+        "count": "8 titles",
+        "hidden": 0,
+        "types": [
+          "all",
+          "movie",
+          "series"
+        ],
+        "choices": 0,
+        "genres": [],
+        "keyed": true
+      }
+    }
+  }
+}

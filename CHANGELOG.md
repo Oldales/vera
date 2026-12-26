@@ -43,6 +43,11 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   A title that can't be reached says so and tries again by itself once you're back online. On a Kids profile a title page
   now stays closed until its rating is known. A season some catalogs list as a show of its own will open in its show, with
   a few more extras, once the shared engine is in the app (`ios/Dxbi/UI/Title`, `ios/Dxbi/UI/Streams`).
+- **Rate it, and more like it (iPhone and iPad):** Two thumbs come beside Play once you've finished something, and a line
+  further down lets you change your answer. Under the cast are its trailers, the collection it's in and More Like This. A
+  name or a studio opens a page of its own with who that is and everything of theirs, by type and order. Reviews show each
+  source's score, what critics said and what viewers wrote. Until the shared engine is in the app, More Like This comes from
+  Stremio's page and the rest stays away (`ios/Dxbi/UI/Title`).
 - **A watch party stays with the viewer who joined it (all platforms):** Choosing another viewer now leaves the party, also
   when it was still being joined, and friends see that person go at once. Before, the next viewer stayed in it under the
   last one's name, and "Rejoin last party" offered them its code. That code, the chat and being its host are now each

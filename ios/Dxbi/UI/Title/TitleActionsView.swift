@@ -10,11 +10,14 @@ struct TitlePlayRow: View {
     /** How far into it they are; nil when it starts at the beginning */
     var progress: Double?
     var canRestart: Bool
+    /** The question how it was, for what can be rated by whoever is watching */
+    var thumbs: ThumbVisit?
     var onPlay: () -> Void
     var onRestart: () -> Void
 
     var body: some View {
-        HStack(spacing: VeraSpace.md) {
+        // (each brings its own space: the thumbs aren't always there)
+        HStack(spacing: 0) {
             Button {
                 VeraHaptics.tick()
                 onPlay()
@@ -34,8 +37,9 @@ struct TitlePlayRow: View {
                 .contentShape(.capsule)
             }
             .buttonStyle(VeraPressStyle(scale: 0.97))
+            if let thumbs { TitleThumbs(visit: thumbs) }
             if canRestart && progress != nil {
-                CircleButton(icon: "arrow.counterclockwise", label: "Restart from beginning", action: onRestart)
+                CircleButton(icon: "arrow.counterclockwise", label: "Restart from beginning", action: onRestart).padding(.leading, VeraSpace.md)
             }
         }
         .disabled(!ready)
@@ -201,7 +205,7 @@ struct TitleStoryBlock: View {
     var story: String?
     var waiting: Bool
     var makerRole: String
-    var makers: [String]
+    var makers: [TitlePerson]
     /** The makers' line keeps its place with nobody on it */
     var holdsMaker: Bool
     var makerWaiting: Bool
@@ -249,8 +253,8 @@ struct TitleStoryBlock: View {
             if !makers.isEmpty || holdsMaker {
                 ZStack(alignment: .leading) {
                     if let first = makers.first {
-                        Button { onMaker(first) } label: {
-                            (Text("\(makerRole) ").foregroundStyle(Dx.muted) + Text(makers.prefix(2).joined(separator: ", ")).foregroundStyle(Dx.secondary))
+                        PersonLink(person: first) { onMaker(first.name) } label: {
+                            (Text("\(makerRole) ").foregroundStyle(Dx.muted) + Text(makers.prefix(2).map(\.name).joined(separator: ", ")).foregroundStyle(Dx.secondary))
                                 .veraFont(.meta)
                                 .multilineTextAlignment(.leading)
                                 .contentShape(.rect)
@@ -301,7 +305,7 @@ struct TitleBrandsRow: View {
                 HStack(spacing: VeraSpace.sm) {
                     if brands.isEmpty {
                         ForEach(0..<3, id: \.self) { _ in
-                            RoundedRectangle(cornerRadius: VeraRadius.small).fill(Dx.placeholder).frame(width: 92, height: 32)
+                            RoundedRectangle(cornerRadius: VeraRadius.control).fill(Dx.placeholder).frame(width: 92, height: 40).frame(minHeight: VeraSize.touch)
                         }
                         .opacity(waiting ? 1 : 0)
                         .accessibilityHidden(true)
@@ -316,21 +320,44 @@ struct TitleBrandsRow: View {
         .animation(VeraMotion.calm(reduceMotion, VeraMotion.out(VeraMotion.reveal)), value: brands.isEmpty)
     }
 
+    /** Its page is the shared engine's, by the id it has at TMDB */
+    @ViewBuilder
     private func pill(_ brand: TitleBrand) -> some View {
-        let shape = RoundedRectangle(cornerRadius: VeraRadius.small)
-        return Group {
-            if let logo = brand.logo, let url = URL(string: logo) {
-                Art(url: url, contentMode: .fit, maxPixelSize: 384, waiting: Color.clear).frame(width: 72, height: 20)
-            } else {
-                Text(brand.name.uppercased()).veraFont(.micro).foregroundStyle(Dx.text).lineLimit(1)
-            }
+        if let id = brand.tmdb, VeraShared.shared.isHere {
+            NavigationLink(value: Route.studio(StudioRef(name: brand.name, id: id, network: brand.kind == .network))) { face(brand) }
+                .buttonStyle(VeraPressStyle())
+        } else {
+            face(brand)
         }
-        .padding(.horizontal, VeraSpace.md)
-        .frame(minWidth: 92, minHeight: 32)
-        .background(Dx.surface, in: shape)
-        .overlay(shape.strokeBorder(Dx.border))
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(brand.name)
+    }
+
+    private func face(_ brand: TitleBrand) -> some View {
+        TitleBrandFace(name: brand.name, logo: brand.logo)
+            .frame(minHeight: VeraSize.touch)
+            .contentShape(.rect)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(brand.name)
+    }
+}
+
+/** Opens the page of someone TMDB knows. For a name alone (an addon's cast), or without the shared engine, [search] looks for it */
+struct PersonLink<Face: View>: View {
+    var person: TitlePerson
+    var search: () -> Void
+    @ViewBuilder var label: Face
+
+    var body: some View {
+        if VeraShared.shared.isHere, let id = person.tmdb, id > 0 {
+            NavigationLink(value: Route.person(PersonRef(name: person.name, id: id))) { label }.buttonStyle(VeraPressStyle())
+        } else {
+            Button {
+                VeraHaptics.tick()
+                search()
+            } label: {
+                label
+            }
+            .buttonStyle(VeraPressStyle())
+        }
     }
 }
 
@@ -361,13 +388,7 @@ struct TitleCastRow: View {
             ScrollView(.horizontal) {
                 LazyHStack(alignment: .top, spacing: VeraSpace.md) {
                     ForEach(people) { person in
-                        Button {
-                            VeraHaptics.tick()
-                            onPerson(person)
-                        } label: {
-                            TitlePersonCircle(person: person)
-                        }
-                        .buttonStyle(VeraPressStyle())
+                        PersonLink(person: person) { onPerson(person) } label: { TitlePersonCircle(person: person) }
                     }
                 }
                 .padding(.horizontal, VeraSpace.gutter)

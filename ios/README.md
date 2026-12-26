@@ -59,6 +59,15 @@ free of any view (`Tests/Unit/TitleTests.swift`).
 - **Whether it may open** is `TitleAccess.block`: either no is a no, and a kids profile waits until someone has answered.
 - **The streams are read again** whenever the page comes back: Stremio's page keeps one list of them, and a tap only says which
   one of that list. No answer at all is said, with Try again.
+- **Opened at one season** (`TitleRef.videoId`, from Search): that season's episodes show at once and Play starts there, wherever
+  they are in the show. Opened to play, it plays that episode. One the show doesn't have changes nothing (`TitleOpening`).
+- **The rows at the foot** (`TitleRowsView.swift`) come only once those over them are settled: the cast, then the trailers, the
+  collection and More Like This. Until then one placeholder says something is on its way.
+- **The thumbs** (`TitleThumbs.swift`): `ThumbVisit` is one visit to a page, by the same rules as Android's `RatingVisit`
+  (`vera/proofs/RatingBarSpec.lean`). They come by themselves once at most, for something finished and not rated yet, never on a
+  kids profile, and not again after they were let pass three times.
+- **A person's and a studio's page** are a card over `TitleScopeGrid`, which is one `BrowseSession`. A name TMDB has no id for
+  is searched for instead (`PersonLink`).
 - **One sheet at a time:** `TitleSheet`. A sheet never closes itself to open another.
 - **Restart** is written and stays hidden until Play can be told to start at the beginning (`Stremio.canPlayFromStart`).
 

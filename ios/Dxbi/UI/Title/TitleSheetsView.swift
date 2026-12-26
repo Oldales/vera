@@ -13,6 +13,7 @@ struct TitleMoreSheet: View {
     var allowed: Bool
     var rows: [MoreRow]
     var share: URL?
+    var thumbs: ThumbVisit?
     var onPick: (MoreRow) -> Void
 
     private var shareText: String { title.year.map { "\(title.name) (\($0))" } ?? title.name }
@@ -44,6 +45,7 @@ struct TitleMoreSheet: View {
                 tone: title.watched ? .accent : .normal,
                 enabled: ready
             ) { onPick(row) }
+        case .rating: if let thumbs { TitleThumbsLine(visit: thumbs, inline: true) }
         case .category: MoreActionRow(icon: "tag", label: "Add to category") { onPick(row) }
         case .reviews: MoreActionRow(icon: "star", label: "Reviews") { onPick(row) }
         case .trailer: MoreActionRow(icon: "film", label: "Trailer") { onPick(row) }
@@ -183,17 +185,10 @@ struct TitleInfoSheet: View {
 struct TitlePersonCircle: View {
     var person: TitlePerson
 
-    private var initials: String {
-        let words = person.name.split(separator: " ")
-        let first = words.first.map { String($0.prefix(1)) } ?? ""
-        let last = words.count > 1 ? words.last.map { String($0.prefix(1)) } ?? "" : ""
-        return (first + last).uppercased()
-    }
-
     var body: some View {
         VStack(spacing: VeraSpace.xs) {
             ZStack {
-                Text(initials)
+                Text(TitleWords.initials(person.name))
                     .veraFont(.card)
                     .foregroundStyle(Dx.muted)
                 if let photo = person.photo, let url = URL(string: photo) {
