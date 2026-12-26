@@ -23,21 +23,26 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Which devices need a Mac. One that passed on exactly the same files before (ios/Tests/made-from.mjs) doesn't: a push that
-  # only brings in main, say. Its pictures are handed on. There are five Macs for every pull request together
+  # Which devices need a Mac, and for what (ios/Tests/plan.mjs). There are five Macs for every pull request together, so none for
+  # what passed on exactly the same files before (ios/Tests/made-from.mjs), and none for what this pull request leaves as it is
+  # on main. A change to the page or the shared engine is in no picture: that's the unit tests alone, on one Mac. Pictures
+  # taken before are handed on
   plan:
     runs-on: ubuntu-latest
     outputs:
       devices: ${{ steps.plan.outputs.devices }}
       kind: ${{ steps.made.outputs.kind }}
       from: ${{ steps.made.outputs.from }}
+      screens: ${{ steps.made.outputs.screens }}
       shared: ${{ steps.made.outputs.shared }}
       tests: ${{ steps.made.outputs.tests }}
       engine: ${{ steps.engine.outputs.cache-hit }}
     steps:
+      # (what's built is the pull request on top of main: the commit before it is main)
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+          fetch-depth: 2
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
@@ -55,7 +60,19 @@ jobs:
           shared=$(node ios/Tests/made-from.mjs engine)
           tests=$(node ios/Tests/made-from.mjs tests)
           from=$(node ios/Tests/made-from.mjs lab)
-          printf '%s\n' "kind=$KIND" "shared=$shared" "tests=$tests" "from=$from" | tee -a "$GITHUB_OUTPUT"
+          screens=$(node ios/Tests/made-from.mjs screens)
+          printf '%s\n' "kind=$KIND" "shared=$shared" "tests=$tests" "from=$from" "screens=$screens" | tee -a "$GITHUB_OUTPUT"
+
+      # The same for main. When it can't be told, nothing counts as unchanged
+      - id: main
+        continue-on-error: true
+        run: |
+          git rev-parse -q --verify HEAD^2 >/dev/null
+          git worktree add -q --detach ../main HEAD^1
+          (cd ../main && npm ci && node vera/build-bundles.mjs --target mobile --out vera/dist/mobile)
+          from=$(node ios/Tests/made-from.mjs lab ../main)
+          screens=$(node ios/Tests/made-from.mjs screens ../main)
+          printf '%s\n' "from=$from" "screens=$screens" | tee -a "$GITHUB_OUTPUT"
 
       # (shared-engine-iphone's mark)
       - id: engine
@@ -69,34 +86,45 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ios/build/lab
-          key: iphone-lab-iphone-${{ steps.made.outputs.kind }}-${{ steps.made.outputs.from }}
+          key: iphone-lab-iphone-${{ steps.made.outputs.kind }}-${{ steps.made.outputs.screens }}
 
       - id: small
         if: ${{ !github.event.pull_request.draft }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ios/build/lab
-          key: iphone-lab-small-${{ steps.made.outputs.kind }}-${{ steps.made.outputs.from }}
+          key: iphone-lab-small-${{ steps.made.outputs.kind }}-${{ steps.made.outputs.screens }}
 
       - id: ipad
         if: ${{ !github.event.pull_request.draft }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ios/build/lab
-          key: iphone-lab-ipad-${{ steps.made.outputs.kind }}-${{ steps.made.outputs.from }}
+          key: iphone-lab-ipad-${{ steps.made.outputs.kind }}-${{ steps.made.outputs.screens }}
+
+      # (the iphone job's mark)
+      - id: units
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ios/build/lab/units-passed
+          key: iphone-units-${{ steps.made.outputs.from }}
+          lookup-only: true
 
       - id: plan
         env:
           KIND: ${{ steps.made.outputs.kind }}
-          iphone: ${{ steps.iphone.outputs.cache-hit }}
-          small: ${{ steps.small.outputs.cache-hit }}
-          ipad: ${{ steps.ipad.outputs.cache-hit }}
+          IPHONE: ${{ steps.iphone.outputs.cache-hit }}
+          SMALL: ${{ steps.small.outputs.cache-hit }}
+          IPAD: ${{ steps.ipad.outputs.cache-hit }}
+          UNITS: ${{ steps.units.outputs.cache-hit }}
+          LAB: ${{ steps.made.outputs.from }}
+          MAIN_LAB: ${{ steps.main.outputs.from }}
+          SCREENS: ${{ steps.made.outputs.screens }}
+          MAIN_SCREENS: ${{ steps.main.outputs.screens }}
         run: |
-          devices=()
-          for device in iphone $([ "$KIND" = full ] && echo small ipad); do
-            if [ "${!device}" = true ]; then echo "::notice::$device passed on these same files before"; else devices+=("\"$device\""); fi
-          done
-          echo "devices=[$(IFS=,; echo "${devices[*]}")]" | tee -a "$GITHUB_OUTPUT"
+          devices=$(node ios/Tests/plan.mjs)
+          echo "devices=$devices" | tee -a "$GITHUB_OUTPUT"
+          echo "::notice::Macs for: $devices (pictures as on main: $([ "$SCREENS" = "$MAIN_SCREENS" ] && echo yes || echo no))"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -150,6 +178,7 @@ jobs:
           touch ../engine-passed
 
   iphone:
+    name: iphone (${{ matrix.run.device }}${{ matrix.run.only && ', unit tests only' || '' }})
     needs: plan
     if: needs.plan.outputs.devices != '[]'
     # the same Mac as the release build (build.yml)
@@ -158,7 +187,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        device: ${{ fromJSON(needs.plan.outputs.devices) }}
+        run: ${{ fromJSON(needs.plan.outputs.devices) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -190,7 +219,7 @@ jobs:
           key=$(bash ios/Tests/simulator.sh key "$DEVICE")
           echo "key=$key" | tee -a "$GITHUB_OUTPUT"
         env:
-          DEVICE: ${{ matrix.device }}
+          DEVICE: ${{ matrix.run.device }}
 
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
@@ -227,14 +256,15 @@ jobs:
 
       - name: Build, test and take the pictures
         env:
-          FULL: ${{ !github.event.pull_request.draft && 'full' || '' }}
-          DEVICE: ${{ matrix.device }}
-        run: bash ios/Tests/lab.sh "$DEVICE" $FULL
+          # (as `plan` had it: it can have been marked ready since)
+          HOW: ${{ matrix.run.only || (needs.plan.outputs.kind == 'full' && 'full') || '' }}
+          DEVICE: ${{ matrix.run.device }}
+        run: bash ios/Tests/lab.sh "$DEVICE" $HOW
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
-          name: iphone-lab-${{ matrix.device }}
+          name: iphone-lab-${{ matrix.run.device }}
           path: |
             ios/build/lab/*/*.png
             ios/build/lab/motion.mp4
@@ -246,14 +276,21 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: failure()
         with:
-          name: iphone-results-${{ matrix.device }}
+          name: iphone-results-${{ matrix.run.device }}
           path: ios/build/lab/*.xcresult
           if-no-files-found: ignore
           retention-days: 3
 
-      # (it passed: `plan` finds it for the next push. Without the results, which are large)
+      # (what passed: `plan` finds it for the next push, also when the other part failed. Without the results, which are large)
       - run: rm -rf ios/build/lab/*.xcresult
+        if: ${{ !cancelled() }}
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        if: ${{ !cancelled() && hashFiles('ios/build/lab/pictures-passed') != '' }}
         with:
           path: ios/build/lab
-          key: iphone-lab-${{ matrix.device }}-${{ needs.plan.outputs.kind }}-${{ needs.plan.outputs.from }}
+          key: iphone-lab-${{ matrix.run.device }}-${{ needs.plan.outputs.kind }}-${{ needs.plan.outputs.screens }}
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        if: ${{ !cancelled() && hashFiles('ios/build/lab/units-passed') != '' }}
+        with:
+          path: ios/build/lab/units-passed
+          key: iphone-units-${{ needs.plan.outputs.from }}
