@@ -10,7 +10,7 @@ import UIKit
  */
 @MainActor
 @Observable
-final class Playback: Identifiable {
+final class Playback: Identifiable, PlayLaneActive {
 
     struct Segment {
         var type: String
@@ -589,6 +589,10 @@ final class Playback: Identifiable {
     }
 
     // MARK: - Closing
+
+    func stopForViewerSwitch() {
+        finish(ended: false)
+    }
 
     func finish(ended: Bool, error: String? = nil, next: Bool = false) {
         guard !closing else { return }

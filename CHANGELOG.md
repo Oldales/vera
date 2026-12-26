@@ -6,6 +6,13 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Watch progress stays with the viewer who started playing (iPhone and iPad):** Playback now captures the starting
+  profile id and `playbackId` once at launch, tags play requests with explicit `viewer` and monotonic `nextToken` so
+  out-of-order or switched requests cannot take another viewer's stream or destination, tears down open playback on
+  viewer switch or sign-out, guards in-flight progress/party/external-watched writes in the hidden WebView, and carries
+  `"viewer"` on `pendingClose` for WebView-restart recovery (`ios/Dxbi/Player/WatchProgress.swift`,
+  `ios/Dxbi/Engine/Stremio+Play.swift`, `ios/Dxbi/Player/Playback.swift`, `vera/proofs/PlaybackProgressSpec.lean`,
+  `ios/Tests/Unit/WatchProgressTests.swift`).
 - **Newer video player on iPhone and iPad:** Upgraded the built-in iOS player (`streamyfin/MPVKit` `1.1.1-av1`) to
   mpv 0.42.0 and FFmpeg 9.1 (LGPL-3.0-or-later), reusing connections across HLS segments, falling back to stereo on
   audio routes whose channel layout mpv cannot use, and verifying HTTPS stream certificates against Mozilla's CA root

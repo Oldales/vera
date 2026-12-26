@@ -7,26 +7,34 @@
   `vera/bridge/playback/retry-close.js`):
 
   1. Play start (`play` / `play(link:)` / `adultOn`): captures the requesting viewer's profile id and a
-     monotonic play-request sequence before any await, sends `viewer` with both `phone.play` and `play`,
-     and rejects the request if the viewer changed, a switch started, or `PlayLane.forget()` fired
-     (even if the viewer switches back).
-  2. Handoff acceptance (`handOver`): rejects a handoff whose payload `viewer` disagrees with the
-     current viewer (including after sign-out, when `curViewer = none`) or while a switch is in flight.
-  3. Progress & party ticks (`progress`, `partyTick`): every `Playback` holds its own immutable
-     `(playbackId, viewerId)` captured at start — never re-reading mutable `self.playback` or
-     `self.viewer`. Swift checks owner == current before queuing JS, AND the queued JS carries the
-     starting viewer's profile id so an in-flight save arriving after a viewer change on the page is
-     dropped rather than written to the new viewer.
-  4. Closing playback (`closed` / `pendingClose`): `pendingClose` always carries the closing playback's
-     own `"viewer"` (matching Android `PlaybackBus.kt`), so WebView-restart recovery (`resumePlayback`)
-     restores progress only for the starting viewer and never for another. Closing a stale playback
-     never clears a newer active playback, and closing after a viewer switch suppresses progress,
-     Play Next, and error toasts while still cleaning up the page's route.
-  5. Viewer switch lifecycle (`flushPlaybackForSwitch` + `PlayLane.forget()`): flushing before a switch
-     saves the outgoing viewer's position to the outgoing viewer; `forget()` cancels in-flight play
-     requests, resets `nextTarget`, and closes any open playback without polluting the incoming viewer.
-  6. External player (`watchedElsewhere` / `playExternally`): only marks a title watched for the viewer
-     who started playback, never across a viewer switch or for offline downloads.
+     monotonic play-request sequence (`nextToken`) before any await, always sends an explicit `viewer`
+     string (even `""` for anonymous requests, never omitting it) and `nextToken` with `play`, clears the
+     pending destination on failed launch, and rejects the request if the viewer changed, a switch
+     started, or `PlayLane.forget()` fired (even if the viewer switches back).
+  2. Handoff acceptance (`handOver`) & destination binding: matches `payload.nextToken` against
+     `PlayLane.requestSeq` / `pendingRequest` so an out-of-order earlier request cannot steal a newer
+     request's `.download`/`.otherApp` destination or replace the player, and autonomous handoffs
+     (`nextToken = 0`, e.g. Play Next) never consume a pending request's destination. Rejects handoffs
+     from another viewer, after sign-out, or while a switch is in flight.
+  3. Rejected handoff cleanup (`jsRejectHandoff`): separated from active-playback teardown so rejecting
+     handoff B while native playback A is still open cancels B on the hidden page (releasing B's route)
+     without tearing down A, clobbering `window.__dxbiIos.active` for A, or losing an existing
+     `pendingClose`.
+  4. Progress & party ticks (`progress`, `partyTick`): every `Playback` holds its own immutable
+     `(playbackId, viewerId)` captured at start. Models `veraViewer` and Core's `coreProfile`
+     independently: proves that checking Vera alone still leaks if Core switches ahead of Vera
+     (documenting the integrator requirement in `playback.js`), while enforcing both guarantees no
+     cross-profile write.
+  5. Closing playback (`closed` / `pendingClose`): `pendingClose` always carries `owner.viewer`, so
+     WebView-restart recovery restores progress only for the starting viewer. Closing a stale playback
+     spares a newer active playback; closing after a viewer switch suppresses progress, Play Next,
+     rewind-to-zero, and error toasts.
+  6. Viewer switch lifecycle (`flushPlaybackForSwitch` + `PlayLane.forget()`): proves flushing MUST run
+     before `veraSwitchDepth` increments (`switching = true` drops the flush), and that flushing before
+     the switch followed by `forget()` preserves the outgoing viewer's progress and protects the incoming
+     viewer.
+  7. External player (`playExternally` / `watchedElsewhere`): requires the playback to still be the
+     active owned playback (`activePlaybackId = some owner.playbackId`) and matching viewer.
 
   Check with:
     lean vera/proofs/PlaybackProgressSpec.lean
@@ -48,6 +56,12 @@ theorem normId_idem (v : Option String) : normId (normId v) = normId v := by
     · simp [normId, h]
 
 theorem normId_empty : normId (some "") = none := rfl
+
+/-- Explicit wire value passed to `engine-rpc.js` (`viewer != null` is always true on the wire). -/
+def wireViewer (v : Option String) : String :=
+  match normId v with
+  | none => ""
+  | some s => s
 
 /-- Immutable playback ownership captured once when `Playback` is created. -/
 structure Owner where
@@ -89,14 +103,14 @@ theorem ownerOf_viewer_normalized (pv sv : Option String) (pid : String) (off : 
 -- ---------------------------------------------------------------------------
 
 /-- Guard for `play(_ option:)` and `play(link:)`: Swift checks `(reqSeq, reqViewer, !switching)` and
-    passes `viewer: reqViewer` to `dx("phone.play", ...)` and `ask("play", ...)`, where `engine-rpc.js`
-    re-checks `viewer === window.__dxbi?.veraViewer?.()`. -/
+    always passes explicit `viewer: wireViewer reqViewer` (even `""`) and `nextToken: reqSeq` to
+    `engine-rpc.js`, where `if (viewer != null && viewer !== veraViewer())` is never bypassed. -/
 def mayStartPlay (reqViewer curViewer pageViewer : Option String)
     (reqSeq curSeq : Nat) (switching : Bool) : Bool :=
   !switching &&
   reqSeq == curSeq &&
   normId reqViewer == normId curViewer &&
-  normId reqViewer == normId pageViewer
+  wireViewer reqViewer == wireViewer pageViewer
 
 /-- Guard for `adultOn(for:)` fallback: bound to the requesting viewer, never a newly switched viewer. -/
 def adultAllowed (reqViewer curViewer rulesViewer : Option String)
@@ -113,19 +127,20 @@ def adultAllowed (reqViewer curViewer rulesViewer : Option String)
 def legacyEnginePlay (sentViewer pageViewer : Option String) : Bool :=
   match sentViewer with
   | none => true
-  | some v => normId (some v) == normId pageViewer
+  | some v => wireViewer (some v) == wireViewer pageViewer
 
-/-- Counterexample (today's bug): Viewer A taps Play without sending `"viewer"`, switches to Viewer B
-    while the request is in flight, and `engine-rpc.js` launches A's stream under B. -/
+/-- Counterexample (today's bug): omitting `"viewer"` lets both named-viewer switches AND anonymous
+    requests bypass `engine-rpc.js`'s check; passing explicit `wireViewer` blocks both. -/
 theorem legacy_play_leaks_across_switch :
     legacyEnginePlay none (some "v2") = true ∧
     mayStartPlay (some "v1") (some "v2") (some "v2") 1 1 false = false ∧
-    mayStartPlay (some "v1") (some "v1") (some "v2") 1 1 false = false := by decide
+    mayStartPlay (some "v1") (some "v1") (some "v2") 1 1 false = false ∧
+    mayStartPlay none none (some "v2") 1 1 false = false := by decide
 
 theorem play_requires_matching_viewer_and_seq
     (req cur page : Option String) (rSeq cSeq : Nat) (sw : Bool)
     (h : mayStartPlay req cur page rSeq cSeq sw = true) :
-    sw = false ∧ rSeq = cSeq ∧ normId req = normId cur ∧ normId req = normId page := by
+    sw = false ∧ rSeq = cSeq ∧ normId req = normId cur ∧ wireViewer req = wireViewer page := by
   simp only [mayStartPlay, Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq] at h
   exact ⟨h.1.1.1, h.1.1.2, h.1.2, h.2⟩
 
@@ -134,13 +149,6 @@ theorem play_rejected_after_viewer_switch
     (h : normId req ≠ normId cur) :
     mayStartPlay req cur page rSeq cSeq sw = false := by
   have hne : (normId req == normId cur) = false := beq_false_of_ne h
-  simp [mayStartPlay, hne]
-
-theorem play_rejected_when_page_switched_in_flight
-    (req cur page : Option String) (rSeq cSeq : Nat) (sw : Bool)
-    (h : normId req ≠ normId page) :
-    mayStartPlay req cur page rSeq cSeq sw = false := by
-  have hne : (normId req == normId page) = false := beq_false_of_ne h
   simp [mayStartPlay, hne]
 
 theorem play_rejected_after_forget_even_if_switched_back
@@ -166,32 +174,132 @@ theorem adult_check_rejects_viewer_mismatch
       simp [hne]
 
 -- ---------------------------------------------------------------------------
--- 2. Handoff acceptance (`handOver`)
+-- 2. Handoff acceptance (`handOver`) & token-matched destination
 -- ---------------------------------------------------------------------------
 
-def acceptHandoff (payloadViewer curViewer : Option String) (switching : Bool) : Bool :=
-  !switching && normId payloadViewer == normId curViewer
+inductive PlayTarget
+  | player
+  | otherApp
+  | download
+  deriving DecidableEq, Repr
 
-theorem handoff_rejects_other_viewer (pv cv : Option String) (sw : Bool) (h : normId pv ≠ normId cv) :
-    acceptHandoff pv cv sw = false := by
+structure PendingRequest where
+  seq : Nat
+  viewer : Option String
+  target : PlayTarget
+  deriving DecidableEq, Repr
+
+/-- Handoff acceptance: rejects viewer mismatch, sign-out, mid-switch, and any non-zero `payloadToken`
+    that does not match `currentRequestSeq` (stale/out-of-order play requests). Autonomous handoffs
+    (`payloadToken = 0`, e.g. Play Next or Quality switch) are accepted for the matching viewer. -/
+def acceptHandoff (payloadViewer curViewer : Option String) (switching : Bool)
+    (payloadToken currentRequestSeq : Nat) : Bool :=
+  !switching &&
+  normId payloadViewer == normId curViewer &&
+  (payloadToken == 0 || payloadToken == currentRequestSeq)
+
+/-- True only when a non-zero `payloadToken` matches the armed `PendingRequest`'s sequence and viewer. -/
+def matchesPendingRequest (payloadToken : Nat) (payloadViewer : Option String)
+    (pending : PendingRequest) : Bool :=
+  payloadToken > 0 &&
+  payloadToken == pending.seq &&
+  normId payloadViewer == normId pending.viewer
+
+/-- Consumes `pending`'s destination if matched; otherwise defaults to `.player` and preserves `pending`. -/
+def takeTarget (pending : Option PendingRequest) (payloadViewer : Option String)
+    (payloadToken : Nat) : PlayTarget × Option PendingRequest :=
+  match pending with
+  | none => (.player, none)
+  | some p =>
+    if matchesPendingRequest payloadToken payloadViewer p then
+      (p.target, none)
+    else
+      (.player, some p)
+
+theorem handoff_rejects_other_viewer (pv cv : Option String) (sw : Bool) (tok seq : Nat)
+    (h : normId pv ≠ normId cv) :
+    acceptHandoff pv cv sw tok seq = false := by
   have hne : (normId pv == normId cv) = false := beq_false_of_ne h
   simp [acceptHandoff, hne]
 
-theorem handoff_rejects_after_signout (pv : String) (hpv : pv.isEmpty = false) :
-    acceptHandoff (some pv) none false = false := by
+theorem handoff_rejects_after_signout (pv : String) (tok seq : Nat) (hpv : pv.isEmpty = false) :
+    acceptHandoff (some pv) none false tok seq = false := by
   simp [acceptHandoff, normId, hpv]
 
-theorem handoff_rejects_while_switching (pv cv : Option String) :
-    acceptHandoff pv cv true = false := by
+theorem handoff_rejects_while_switching (pv cv : Option String) (tok seq : Nat) :
+    acceptHandoff pv cv true tok seq = false := by
   simp [acceptHandoff]
 
+/-- Same-viewer out-of-order requests: request A (`tok = 1`) arriving after request B (`seq = 2`,
+    destination `.download`) is rejected AND cannot consume B's destination. -/
+theorem out_of_order_request_rejected_and_preserves_pending_target
+    (v : Option String) (tokA seqB : Nat) (targetB : PlayTarget)
+    (hpos : tokA > 0) (hlt : tokA ≠ seqB) :
+    let pendingB : PendingRequest := { seq := seqB, viewer := v, target := targetB }
+    acceptHandoff v v false tokA seqB = false ∧
+    takeTarget (some pendingB) v tokA = (.player, some pendingB) := by
+  have h0 : (tokA == 0) = false := beq_false_of_ne (by omega)
+  have hne : (tokA == seqB) = false := beq_false_of_ne hlt
+  simp [acceptHandoff, takeTarget, matchesPendingRequest, h0, hne]
+
+/-- Autonomous handoffs (`tok = 0`, e.g. Play Next) never consume an unrelated pending request's target. -/
+theorem autonomous_handoff_never_steals_pending_target
+    (pending : PendingRequest) (v : Option String) :
+    takeTarget (some pending) v 0 = (.player, some pending) := by
+  simp [takeTarget, matchesPendingRequest]
+
+/-- Switching `v1 -> v2 -> v1` after `PlayLane.forget()` (`seq` incremented) still rejects `v1`'s
+    earlier in-flight handoff (`tok = seq`). -/
+theorem handoff_rejects_after_forget_even_if_switched_back
+    (v : Option String) (seq : Nat) (hpos : seq > 0) :
+    acceptHandoff v v false seq (seq + 1) = false := by
+  have h0 : (seq == 0) = false := beq_false_of_ne (by omega)
+  have hne : (seq == seq + 1) = false := beq_false_of_ne (by omega)
+  simp [acceptHandoff, h0, hne]
+
 -- ---------------------------------------------------------------------------
--- 3. Progress reporting & in-flight WKWebView JS delivery
+-- 3. Rejected handoff cleanup (`jsRejectHandoff`)
+-- ---------------------------------------------------------------------------
+
+structure RejectHandoffEffect where
+  clearNativePlayback : Bool
+  clearJsActive : Bool
+  cancelPagePlaybackId : Option String
+  preserveExistingPendingClose : Bool
+  deriving DecidableEq, Repr
+
+/-- Models `WatchProgress.jsRejectHandoff`: rejecting handoff `rejected` in `handOver(_:)` never tears
+    down an active native playback, clears `window.__dxbiIos.active` ONLY if it holds `rejected`'s own
+    id, preserves any prior `pendingClose`, and still asks the hidden page to close `rejected`'s id so
+    `session.getActive()` / `#/player/...` cannot get stuck on the rejected handoff. -/
+def rejectHandoffEffect (rejected : Owner) (jsActivePlaybackId : Option String) : RejectHandoffEffect :=
+  let valid := !rejected.offline && !rejected.playbackId.isEmpty
+  { clearNativePlayback := false
+    clearJsActive := valid && jsActivePlaybackId == some rejected.playbackId
+    cancelPagePlaybackId := if valid then some rejected.playbackId else none
+    preserveExistingPendingClose := true }
+
+theorem rejected_handoff_cancels_page_only_and_spares_native_playback
+    (rejected : Owner) (activePid : String)
+    (hoff : rejected.offline = false) (hpid : rejected.playbackId.isEmpty = false)
+    (hdiff : activePid ≠ rejected.playbackId) :
+    let eff := rejectHandoffEffect rejected (some activePid)
+    eff.clearNativePlayback = false ∧
+    eff.clearJsActive = false ∧
+    eff.cancelPagePlaybackId = some rejected.playbackId ∧
+    eff.preserveExistingPendingClose = true := by
+  have hne : (some activePid == some rejected.playbackId) = false := by
+    simp [beq_false_of_ne hdiff]
+  simp [rejectHandoffEffect, hoff, hpid, hne]
+
+-- ---------------------------------------------------------------------------
+-- 4. Progress reporting & in-flight delivery (Vera viewer + Core profile)
 -- ---------------------------------------------------------------------------
 
 structure ProgressSave where
   playbackId : String
   viewer : Option String
+  coreProfile : String
   timeMs : Nat
   durationMs : Nat
   paused : Bool
@@ -207,20 +315,19 @@ def mayEmitProgress (owner : Owner) (activePlaybackId : Option String)
   activePlaybackId == some owner.playbackId &&
   normId owner.viewer == normId curViewer
 
-/-- Emits a progress save stamped with `owner`'s immutable `playbackId` and `viewer`. -/
-def emitProgress (owner : Owner) (activePlaybackId : Option String)
+/-- Emits a progress save stamped with `owner`'s immutable `playbackId`, `viewer`, and starting Core profile. -/
+def emitProgress (owner : Owner) (ownerCoreProfile : String) (activePlaybackId : Option String)
     (curViewer : Option String) (switching : Bool)
     (timeMs durationMs : Nat) (paused seek : Bool) : Option ProgressSave :=
   if mayEmitProgress owner activePlaybackId curViewer switching then
     some { playbackId := owner.playbackId, viewer := normId owner.viewer,
+           coreProfile := ownerCoreProfile,
            timeMs := timeMs, durationMs := durationMs, paused := paused, seek := seek }
   else none
 
-/-- In-flight JS guard evaluated inside WKWebView when the queued script runs:
-    `window.__dxbi && typeof window.__dxbi.veraViewer === "function" && window.__dxbi.veraViewer() === "<viewer>"`
-    (or absent/empty viewer when `saveViewer = none`). -/
-def jsViewerMatches (saveViewer pageViewer : Option String) : Bool :=
-  normId saveViewer == normId pageViewer
+/-- In-flight JS guard evaluated inside WKWebView when the queued script runs. -/
+def jsViewerMatches (saveViewer pageVeraViewer : Option String) : Bool :=
+  wireViewer saveViewer == wireViewer pageVeraViewer
 
 structure ActiveBridgeSession where
   playbackId : String
@@ -229,12 +336,17 @@ structure ActiveBridgeSession where
   hashMatches : Bool
   deriving DecidableEq, Repr
 
-/-- Full page-side delivery of a queued `ProgressSave` against the per-viewer progress map `store`. -/
-def deliverProgress (store : Option String → Option Nat)
-    (session : Option ActiveBridgeSession) (pageViewer : Option String)
-    (save : ProgressSave) : Option String → Option Nat :=
+/-- Page-side delivery against a per-Core-profile progress store `store : String → Option Nat`.
+    `veraViewer` and `coreProfile` can move independently (e.g. Core switches to `p2` before Vera's
+    `veraViewer()` finishes switching from `v1` to `v2`). `coreChecked` models whether the bridge
+    also verifies Core's active profile before dispatching to `core.dispatch`. -/
+def deliverProgress (store : String → Option Nat)
+    (session : Option ActiveBridgeSession)
+    (pageVeraViewer : Option String) (pageCoreProfile : String)
+    (coreChecked : Bool) (save : ProgressSave) : String → Option Nat :=
   let accepted :=
-    jsViewerMatches save.viewer pageViewer &&
+    jsViewerMatches save.viewer pageVeraViewer &&
+    (!coreChecked || save.coreProfile == pageCoreProfile) &&
     match session with
     | none => false
     | some s =>
@@ -242,94 +354,98 @@ def deliverProgress (store : Option String → Option Nat)
       !save.playbackId.isEmpty &&
       s.playbackId == save.playbackId &&
       s.hashMatches &&
-      normId s.viewer == normId pageViewer
+      wireViewer s.viewer == wireViewer pageVeraViewer
   if accepted then
-    fun v => if v == normId pageViewer then some save.timeMs else store v
+    fun p => if p == pageCoreProfile then some save.timeMs else store p
   else store
 
-/-- Core safety invariant: a progress save emitted for `owner` NEVER modifies any viewer other than
-    `normId owner.viewer`, even if the page switched viewers while the save was in flight. -/
-theorem progress_never_modifies_other_viewer
-    (owner : Owner) (activePid : Option String) (curViewer pageViewer : Option String)
+/-- Explicit counterexample (why the integrator must also check Core profile in `playback.js`):
+    if Core switched to `"p2"` while Vera still reports `"v1"`, a Vera-only guard (`coreChecked = false`)
+    writes `v1`'s seek into `"p2"`, whereas enforcing Core profile (`coreChecked = true`) drops it. -/
+theorem vera_only_guard_leaks_when_core_switched_ahead :
+    let sessionV1 : ActiveBridgeSession := { playbackId := "p1", viewer := some "v1", pending := false, hashMatches := true }
+    let saveV1 : ProgressSave := { playbackId := "p1", viewer := some "v1", coreProfile := "p1", timeMs := 900000, durationMs := 3600000, paused := true, seek := true }
+    let store0 : String → Option Nat := fun _ => none
+    deliverProgress store0 (some sessionV1) (some "v1") "p2" false saveV1 "p2" = some 900000 ∧
+    deliverProgress store0 (some sessionV1) (some "v1") "p2" true saveV1 "p2" = none := by decide
+
+/-- Core safety invariant: with both the Vera viewer guard and Core-profile check enabled, a progress
+    save emitted for `(owner, ownerCoreProfile)` NEVER modifies any Core profile other than
+    `ownerCoreProfile`, regardless of how `pageVeraViewer` or `pageCoreProfile` move in flight. -/
+theorem progress_never_modifies_other_core_profile
+    (owner : Owner) (ownerCore : String) (activePid : Option String)
+    (curViewer pageVeraViewer : Option String) (pageCore : String)
     (switching : Bool) (timeMs durMs : Nat) (paused seek : Bool)
-    (store : Option String → Option Nat) (session : Option ActiveBridgeSession)
-    (save : ProgressSave) (u : Option String)
-    (hemit : emitProgress owner activePid curViewer switching timeMs durMs paused seek = some save)
-    (hne : u ≠ normId owner.viewer) :
-    deliverProgress store session pageViewer save u = store u := by
+    (store : String → Option Nat) (session : Option ActiveBridgeSession)
+    (save : ProgressSave) (p : String)
+    (hemit : emitProgress owner ownerCore activePid curViewer switching timeMs durMs paused seek = some save)
+    (hne : p ≠ ownerCore) :
+    deliverProgress store session pageVeraViewer pageCore true save p = store p := by
   unfold emitProgress at hemit
   split at hemit
   · obtain rfl := Option.some.inj hemit
     unfold deliverProgress
     dsimp only
-    by_cases hacc : (jsViewerMatches (normId owner.viewer) pageViewer &&
+    by_cases hacc : (jsViewerMatches (normId owner.viewer) pageVeraViewer &&
+        (!true || ownerCore == pageCore) &&
         match session with
         | none => false
         | some s =>
           !s.pending && !owner.playbackId.isEmpty && s.playbackId == owner.playbackId &&
-          s.hashMatches && normId s.viewer == normId pageViewer) = true
+          s.hashMatches && wireViewer s.viewer == wireViewer pageVeraViewer) = true
     · simp only [hacc, ite_true]
-      simp only [Bool.and_eq_true, jsViewerMatches, beq_iff_eq, normId_idem] at hacc
-      have hu : (u == normId pageViewer) = false := beq_false_of_ne (by rw [← hacc.1]; exact hne)
-      simp [hu]
-    · simp [hacc]
+      simp only [Bool.and_eq_true, Bool.not_true, Bool.false_or, beq_iff_eq] at hacc
+      have hp : (p == pageCore) = false := beq_false_of_ne (by rw [← hacc.1.2]; exact hne)
+      simp [hp]
+    · simp only [hacc]
+      rfl
   · simp at hemit
 
-/-- Even directly at delivery time, if the page switched to another viewer while a save was on its way,
-    `deliverProgress` drops the save completely (even if `session` was stale or mismatched). -/
+/-- Whenever Vera's page viewer changes while a save is in flight, `WatchProgress.jsViewerGuard` alone
+    drops the save completely (even before Core-profile verification runs). -/
 theorem inflight_save_dropped_when_page_viewer_changed
-    (store : Option String → Option Nat) (session : Option ActiveBridgeSession)
-    (save : ProgressSave) (pageViewer : Option String)
-    (hdiff : normId save.viewer ≠ normId pageViewer) :
-    deliverProgress store session pageViewer save = store := by
-  have hjs : jsViewerMatches save.viewer pageViewer = false := beq_false_of_ne hdiff
+    (store : String → Option Nat) (session : Option ActiveBridgeSession)
+    (save : ProgressSave) (pageVeraViewer : Option String) (pageCore : String) (coreChecked : Bool)
+    (hdiff : wireViewer save.viewer ≠ wireViewer pageVeraViewer) :
+    deliverProgress store session pageVeraViewer pageCore coreChecked save = store := by
+  have hjs : jsViewerMatches save.viewer pageVeraViewer = false := beq_false_of_ne hdiff
   simp [deliverProgress, hjs]
 
-/-- Liveness: when the viewer did not change and the active session matches, the save writes `timeMs`
-    to the starting viewer and leaves every other viewer untouched. -/
+/-- Liveness: when neither Vera viewer nor Core profile changed, the save writes `timeMs` to
+    `ownerCore` and leaves every other Core profile untouched. -/
 theorem same_viewer_progress_writes_to_starter
-    (owner : Owner) (timeMs durMs : Nat) (paused seek : Bool)
-    (store : Option String → Option Nat)
+    (owner : Owner) (ownerCore : String) (timeMs durMs : Nat) (paused seek : Bool)
+    (store : String → Option Nat) (coreChecked : Bool)
     (hoff : owner.offline = false) (hpid : owner.playbackId.isEmpty = false) :
     let session := some { playbackId := owner.playbackId, viewer := owner.viewer,
                           pending := false, hashMatches := true }
-    match emitProgress owner (some owner.playbackId) owner.viewer false timeMs durMs paused seek with
+    match emitProgress owner ownerCore (some owner.playbackId) owner.viewer false timeMs durMs paused seek with
     | none => False
     | some save =>
-      deliverProgress store session owner.viewer save (normId owner.viewer) = some timeMs ∧
-      ∀ u, u ≠ normId owner.viewer →
-        deliverProgress store session owner.viewer save u = store u := by
+      deliverProgress store session owner.viewer ownerCore coreChecked save ownerCore = some timeMs ∧
+      ∀ p, p ≠ ownerCore →
+        deliverProgress store session owner.viewer ownerCore coreChecked save p = store p := by
   dsimp only
   have hmay : mayEmitProgress owner (some owner.playbackId) owner.viewer false = true := by
     simp [mayEmitProgress, hoff, hpid]
+  have hw : wireViewer (normId owner.viewer) = wireViewer owner.viewer := by
+    simp [wireViewer, normId_idem]
   simp only [emitProgress, hmay, ite_true]
-  refine ⟨?_, fun u hu => ?_⟩
-  · simp [deliverProgress, jsViewerMatches, normId_idem, hpid]
-  · simp [deliverProgress, jsViewerMatches, normId_idem, hpid, hu]
+  refine ⟨?_, fun p hp => ?_⟩
+  · simp [deliverProgress, jsViewerMatches, hw, hpid]
+  · simp [deliverProgress, jsViewerMatches, hw, hpid, hp]
 
 /-- A late callback from an earlier `Playback` after a newer one replaced `self.playback` is rejected. -/
 theorem stale_playback_rejected_after_replacement
-    (owner : Owner) (newPid : String) (curViewer : Option String) (sw : Bool)
+    (owner : Owner) (ownerCore newPid : String) (curViewer : Option String) (sw : Bool)
     (timeMs durMs : Nat) (paused seek : Bool) (hdiff : newPid ≠ owner.playbackId) :
-    emitProgress owner (some newPid) curViewer sw timeMs durMs paused seek = none := by
+    emitProgress owner ownerCore (some newPid) curViewer sw timeMs durMs paused seek = none := by
   have hne : (some newPid == some owner.playbackId) = false := by
     simp [beq_false_of_ne hdiff]
   simp [emitProgress, mayEmitProgress, hne]
 
-/-- Counterexample (today's bug): reading mutable `self.playback?.playbackId` (instead of the calling
-    playback's own `owner.playbackId`) lets a late callback from Viewer A's replaced playback stamp
-    Viewer B's `playbackId` and overwrite Viewer B's watch progress. -/
-theorem legacy_mutable_playback_leaks_progress :
-    let ownerA : Owner := { playbackId := "pA", viewer := some "v1", offline := false }
-    let sessionB : ActiveBridgeSession := { playbackId := "pB", viewer := some "v2", pending := false, hashMatches := true }
-    let store0 : Option String → Option Nat := fun _ => none
-    -- Legacy code reads mutable active playbackId ("pB") and sends no viewer guard:
-    let legacySave : ProgressSave := { playbackId := "pB", viewer := some "v2", timeMs := 900000, durationMs := 3600000, paused := true, seek := true }
-    deliverProgress store0 (some sessionB) (some "v2") legacySave (some "v2") = some 900000 ∧
-    emitProgress ownerA (some "pB") (some "v2") false 900000 3600000 true true = none := by decide
-
 -- ---------------------------------------------------------------------------
--- 4. Closing playback (`closed` / `pendingClose`) & WebView restart recovery
+-- 5. Closing playback (`closed` / `pendingClose`) & WebView restart recovery
 -- ---------------------------------------------------------------------------
 
 structure ClosePayload where
@@ -355,10 +471,9 @@ def hasOtherActive (ownerPid : String) : Option String → Bool
   | none => false
   | some pid => pid != ownerPid
 
-/-- `activePlaybackId` is `none` when no `Playback` is currently open (e.g. a `.download` or
-    `.otherApp` handoff closing straight from `handOver`), `some owner.playbackId` when the
-    currently open `Playback` is closing, or `some other` when a newer playback has already
-    replaced `owner` (in which case we never touch the newer playback's native or JS state). -/
+/-- `activePlaybackId` is `none` when no `Playback` is open (`.download` / `.otherApp` closing straight
+    from `handOver`), `some owner.playbackId` when the open `Playback` is closing, or `some other` when
+    a newer playback has already replaced `owner` (in which case we spare the newer playback). -/
 def closeEffect (owner : Owner) (activePlaybackId : Option String)
     (curViewer : Option String) (switching : Bool)
     (timeMs durationMs : Nat) (ended next atZero hasError : Bool) : CloseEffect :=
@@ -385,7 +500,7 @@ def closeEffect (owner : Owner) (activePlaybackId : Option String)
     WebView restart: saves `c.timeMs` only when `c.viewer` matches `pageViewer`. -/
 def resumePendingClose (store : Option String → Option Nat)
     (c : ClosePayload) (pageViewer : Option String) : Option String → Option Nat :=
-  if normId c.viewer == normId pageViewer && c.timeMs > 0 then
+  if wireViewer c.viewer == wireViewer pageViewer && c.timeMs > 0 then
     fun v => if v == normId pageViewer then some c.timeMs else store v
   else store
 
@@ -441,19 +556,6 @@ theorem stale_close_spares_new_playback
   have hoth : hasOtherActive owner.playbackId (some newPid) = true := by simp [hasOtherActive, bne_iff_ne, hdiff]
   simp [closeEffect, hbeq, hoth]
 
-/-- Handoff close with no active `Playback` (`.download`, `.otherApp`, or rejected stale handoff)
-    still clears `window.__dxbiIos.active` and emits `pendingClose` carrying `owner.viewer`. -/
-theorem handoff_close_without_active_clears_js_active
-    (owner : Owner) (curViewer : Option String) (sw : Bool)
-    (hoff : owner.offline = false) (hpid : owner.playbackId.isEmpty = false) :
-    let eff := closeEffect owner none curViewer sw 0 0 false false false false
-    eff.clearNativePlayback = false ∧ eff.clearJsActive = true ∧
-    (eff.pendingClose.map ClosePayload.viewer) = some (normId owner.viewer) := by
-  simp only [closeEffect, hasOtherActive, hoff, hpid, Bool.false_or, Bool.not_false, Bool.and_self]
-  by_cases hs : (!sw && normId owner.viewer == normId curViewer) = true
-  · simp [hs]
-  · simp [hs]
-
 /-- WebView restart recovery restores progress for the starting viewer and never for another viewer. -/
 theorem pending_close_recovers_only_for_starter
     (owner : Owner) (timeMs durMs : Nat) (ended next atZero hasError : Bool)
@@ -463,20 +565,23 @@ theorem pending_close_recovers_only_for_starter
     | none => False
     | some c =>
       resumePendingClose store c owner.viewer (normId owner.viewer) = some timeMs ∧
-      ∀ other, normId other ≠ normId owner.viewer →
+      ∀ other, wireViewer other ≠ wireViewer owner.viewer →
         resumePendingClose store c other = store := by
   have hskip : (owner.offline || owner.playbackId.isEmpty || hasOtherActive owner.playbackId (some owner.playbackId)) = false := by
     simp [hasOtherActive, hoff, hpid]
+  have hw : wireViewer (normId owner.viewer) = wireViewer owner.viewer := by
+    simp [wireViewer, normId_idem]
   simp only [closeEffect, hskip, Bool.false_eq_true, ↓reduceIte, Bool.not_false, beq_self_eq_true, Bool.and_self]
   refine ⟨?_, ?_⟩
-  · simp [resumePendingClose, normId_idem, ht]
+  · simp [resumePendingClose, hw, ht]
   · intro other hne
     unfold resumePendingClose
-    have hbeq : (normId owner.viewer == normId other) = false := beq_false_of_ne (Ne.symm hne)
-    simp [normId_idem, hbeq]
+    have hbeq : (wireViewer (normId owner.viewer) == wireViewer other) = false := by
+      rw [hw]
+      exact beq_false_of_ne (Ne.symm hne)
+    simp [hbeq]
 
-/-- Counterexample (today's bug): `Stremio+Play.swift` `closed()` omits `"viewer"` from `pendingClose`
-    (`viewer := none`), so after a WebView restart `resumePlayback()` drops Viewer A's own progress! -/
+/-- Counterexample (today's bug): omitting `"viewer"` from `pendingClose` drops Viewer A's progress on restart. -/
 theorem legacy_missing_viewer_in_close_drops_progress_on_restart :
     let legacyClose : ClosePayload := { playbackId := "p1", viewer := none, timeMs := 900000, durationMs := 3600000, ended := false, next := false, atZero := false }
     let fixedClose : ClosePayload := { legacyClose with viewer := some "v1" }
@@ -486,83 +591,110 @@ theorem legacy_missing_viewer_in_close_drops_progress_on_restart :
     resumePendingClose store0 fixedClose (some "v2") (some "v2") = none := by decide
 
 -- ---------------------------------------------------------------------------
--- 5. Viewer switch lifecycle (`flushPlaybackForSwitch` + `PlayLane.forget()`)
+-- 6. Viewer switch lifecycle (`flushPlaybackForSwitch` + `PlayLane.forget()`)
 -- ---------------------------------------------------------------------------
 
 structure PlayLaneState where
   requestSeq : Nat
-  hasPendingTarget : Bool
+  pendingRequest : Option PendingRequest
   active : Option Owner
   deriving DecidableEq, Repr
 
-/-- `PlayLane.forget()` on viewer switch or sign-out: invalidates in-flight play requests, resets
-    `nextTarget`, and detaches the active playback so it closes without polluting the next viewer. -/
+/-- `PlayLane.forget()` on viewer switch or sign-out: invalidates in-flight play requests, clears
+    `pendingRequest`, and tears down active playback. -/
 def forgetLane (lane : PlayLaneState) : PlayLaneState :=
   { requestSeq := lane.requestSeq + 1
-    hasPendingTarget := false
+    pendingRequest := none
     active := none }
 
-/-- Flushing active playback right before the page switches viewers saves the outgoing viewer's
-    position to the outgoing viewer, then switching + `forgetLane` leaves the incoming viewer untouched
-    and invalidates any in-flight play request or late save from the outgoing viewer. -/
+/-- Flushing AFTER `veraSwitchDepth += 1` (`switching = true`) is dropped; callers (`Stremio+Profiles`
+    and `Stremio.signOut`) must flush and wait before setting `veraSwitchDepth += 1`. -/
+theorem flush_after_switch_depth_is_dropped
+    (owner : Owner) (ownerCore : String) (timeMs durMs : Nat) :
+    emitProgress owner ownerCore (some owner.playbackId) owner.viewer true timeMs durMs true true = none := by
+  simp [emitProgress, mayEmitProgress]
+
+/-- Flushing BEFORE `veraSwitchDepth += 1` saves the outgoing viewer's position to `ownerCore`;
+    then switching + `forgetLane` leaves the incoming profile untouched and invalidates any in-flight
+    play request or late save. -/
 theorem flush_then_switch_preserves_outgoing_and_protects_incoming
-    (ownerA : Owner) (viewerB : String) (timeMs durMs : Nat)
-    (store0 : Option String → Option Nat) (lane : PlayLaneState)
+    (ownerA : Owner) (coreA viewerB coreB : String) (timeMs durMs : Nat)
+    (store0 : String → Option Nat) (lane : PlayLaneState)
     (hoff : ownerA.offline = false) (hpid : ownerA.playbackId.isEmpty = false)
-    (hvb : viewerB.isEmpty = false) (hdiff : normId ownerA.viewer ≠ some viewerB) :
+    (hvb : viewerB.isEmpty = false)
+    (hdiffV : wireViewer ownerA.viewer ≠ viewerB)
+    (hdiffC : coreA ≠ coreB) :
     let sessionA := some { playbackId := ownerA.playbackId, viewer := ownerA.viewer,
                            pending := false, hashMatches := true }
-    match emitProgress ownerA (some ownerA.playbackId) ownerA.viewer false timeMs durMs true true with
+    match emitProgress ownerA coreA (some ownerA.playbackId) ownerA.viewer false timeMs durMs true true with
     | none => False
     | some flushSave =>
-      let store1 := deliverProgress store0 sessionA ownerA.viewer flushSave
+      let store1 := deliverProgress store0 sessionA ownerA.viewer coreA true flushSave
       let lane1 := forgetLane lane
-      -- Any late save from A arriving after the page switched to B is dropped:
-      let store2 := deliverProgress store1 sessionA (some viewerB) flushSave
-      store1 (normId ownerA.viewer) = some timeMs ∧
-      store2 (normId ownerA.viewer) = some timeMs ∧
-      store2 (some viewerB) = store0 (some viewerB) ∧
+      let store2 := deliverProgress store1 sessionA (some viewerB) coreB true flushSave
+      store1 coreA = some timeMs ∧
+      store2 coreA = some timeMs ∧
+      store2 coreB = store0 coreB ∧
       lane1.active = none ∧
-      lane1.hasPendingTarget = false ∧
+      lane1.pendingRequest = none ∧
       mayStartPlay ownerA.viewer ownerA.viewer ownerA.viewer lane.requestSeq lane1.requestSeq false = false := by
-  have h1 := same_viewer_progress_writes_to_starter ownerA timeMs durMs true true store0 hoff hpid
+  have h1 := same_viewer_progress_writes_to_starter ownerA coreA timeMs durMs true true store0 true hoff hpid
   have hmay : mayEmitProgress ownerA (some ownerA.playbackId) ownerA.viewer false = true := by
     simp [mayEmitProgress, hoff, hpid]
   simp only [emitProgress, hmay, ite_true] at h1 ⊢
   let flushSave : ProgressSave := { playbackId := ownerA.playbackId, viewer := normId ownerA.viewer,
+                                    coreProfile := coreA,
                                     timeMs := timeMs, durationMs := durMs, paused := true, seek := true }
-  have hnormB : normId (some viewerB) = some viewerB := by simp [normId, hvb]
-  have hdiff' : normId flushSave.viewer ≠ normId (some viewerB) := by
-    simp only [flushSave, normId_idem, hnormB]
-    exact hdiff
+  have hwireB : wireViewer (some viewerB) = viewerB := by simp [wireViewer, normId, hvb]
+  have hdiff' : wireViewer flushSave.viewer ≠ wireViewer (some viewerB) := by
+    rw [hwireB]
+    simpa [flushSave, wireViewer, normId_idem] using hdiffV
   have hdrop : deliverProgress (deliverProgress store0
       (some { playbackId := ownerA.playbackId, viewer := ownerA.viewer, pending := false, hashMatches := true })
-      ownerA.viewer flushSave)
+      ownerA.viewer coreA true flushSave)
       (some { playbackId := ownerA.playbackId, viewer := ownerA.viewer, pending := false, hashMatches := true })
-      (some viewerB) flushSave =
+      (some viewerB) coreB true flushSave =
       deliverProgress store0
         (some { playbackId := ownerA.playbackId, viewer := ownerA.viewer, pending := false, hashMatches := true })
-        ownerA.viewer flushSave :=
-    inflight_save_dropped_when_page_viewer_changed _ _ flushSave (some viewerB) hdiff'
-  refine ⟨h1.1, by rw [hdrop]; exact h1.1, by rw [hdrop]; exact h1.2 (some viewerB) (Ne.symm hdiff), rfl, rfl, ?_⟩
+        ownerA.viewer coreA true flushSave :=
+    inflight_save_dropped_when_page_viewer_changed _ _ flushSave (some viewerB) coreB true hdiff'
+  refine ⟨h1.1, by rw [hdrop]; exact h1.1, by rw [hdrop]; exact h1.2 coreB (Ne.symm hdiffC), rfl, rfl, ?_⟩
   exact play_rejected_after_forget_even_if_switched_back ownerA.viewer lane.requestSeq
 
 -- ---------------------------------------------------------------------------
--- 6. External player (`watchedElsewhere` / `playExternally`)
+-- 7. External player (`playExternally` / `watchedElsewhere`)
 -- ---------------------------------------------------------------------------
+
+/-- Launching an external player from the in-player button requires `owner` to still be the active
+    playback (`activePlaybackId = some owner.playbackId`), online, not switching, and viewer-matched. -/
+def mayLaunchExternalPlayer (owner : Owner) (activePlaybackId : Option String)
+    (curViewer : Option String) (switching : Bool) : Bool :=
+  !owner.offline &&
+  !switching &&
+  !owner.playbackId.isEmpty &&
+  activePlaybackId == some owner.playbackId &&
+  normId owner.viewer == normId curViewer
 
 def mayMarkWatchedElsewhere (owner : Owner) (curViewer pageViewer : Option String)
     (switching : Bool) : Bool :=
   !owner.offline &&
   !switching &&
   normId owner.viewer == normId curViewer &&
-  normId owner.viewer == normId pageViewer
+  wireViewer owner.viewer == wireViewer pageViewer
+
+theorem external_launch_requires_active_owner
+    (owner : Owner) (activePid curViewer : Option String) (sw : Bool)
+    (h : mayLaunchExternalPlayer owner activePid curViewer sw = true) :
+    owner.offline = false ∧ sw = false ∧ activePid = some owner.playbackId ∧
+    normId owner.viewer = normId curViewer := by
+  simp only [mayLaunchExternalPlayer, Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq] at h
+  exact ⟨h.1.1.1.1, h.1.1.1.2, h.1.2, h.2⟩
 
 theorem external_watched_only_for_owner
     (owner : Owner) (curViewer pageViewer : Option String) (sw : Bool)
     (h : mayMarkWatchedElsewhere owner curViewer pageViewer sw = true) :
     owner.offline = false ∧ sw = false ∧
-    normId owner.viewer = normId curViewer ∧ normId owner.viewer = normId pageViewer := by
+    normId owner.viewer = normId curViewer ∧ wireViewer owner.viewer = wireViewer pageViewer := by
   simp only [mayMarkWatchedElsewhere, Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq] at h
   exact ⟨h.1.1.1, h.1.1.2, h.1.2, h.2⟩
 

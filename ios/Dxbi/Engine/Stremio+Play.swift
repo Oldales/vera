@@ -2,49 +2,70 @@ import Foundation
 import Observation
 import UIKit
 
+/** Active playback handle tracked by `PlayLane` so `forget()` tears down the live player on viewer switch or sign-out. */
+@MainActor
+protocol PlayLaneActive: AnyObject {
+    func stopForViewerSwitch()
+}
+
 /** Playing's own state (LaneState, Stremio.swift) */
 @MainActor
 @Observable
 final class PlayLane: LaneState {
+    struct PendingRequest: Equatable {
+        let seq: Int
+        let viewerId: String?
+        let target: Stremio.Target
+    }
+
     @ObservationIgnored var requestSeq = 0
-    @ObservationIgnored var pendingTarget: (viewer: String?, target: Stremio.Target)?
-    @ObservationIgnored weak var activePlayback: Playback?
-    /** Hook for tests that exercise `forget()` without booting a live mpv `Playback`. */
-    @ObservationIgnored var onForgetActive: (() -> Void)?
+    @ObservationIgnored var pendingRequest: PendingRequest?
+    @ObservationIgnored weak var activePlayback: (any PlayLaneActive)?
 
     @discardableResult
     func beginRequest(viewer: String?, target: Stremio.Target) -> Int {
         requestSeq += 1
-        pendingTarget = (WatchProgress.normalize(viewer), target)
+        pendingRequest = PendingRequest(
+            seq: requestSeq,
+            viewerId: WatchProgress.normalize(viewer),
+            target: target
+        )
         return requestSeq
     }
 
-    func clearTarget(ifSeq seq: Int) {
-        if requestSeq == seq { pendingTarget = nil }
+    func clearPending(ifSeq seq: Int) {
+        if pendingRequest?.seq == seq { pendingRequest = nil }
     }
 
-    func takeTarget(for viewer: String?) -> Stremio.Target {
-        let current = WatchProgress.normalize(viewer)
-        defer { pendingTarget = nil }
-        guard let pending = pendingTarget, pending.viewer == current else { return .player }
+    /** Consumes the pending destination only when `token > 0` matches the armed request and viewer. */
+    func takeTarget(for viewer: String?, token: Int) -> Stremio.Target {
+        guard let pending = pendingRequest,
+              WatchProgress.matchesPendingRequest(
+                  payloadToken: token,
+                  payloadViewer: viewer,
+                  pendingSeq: pending.seq,
+                  pendingViewer: pending.viewerId
+              ) else {
+            return .player
+        }
+        pendingRequest = nil
         return pending.target
     }
 
-    func track(_ playback: Playback) {
+    func track(_ playback: any PlayLaneActive) {
         activePlayback = playback
     }
 
-    func untrack(_ playback: Playback) {
+    func untrack(_ playback: any PlayLaneActive) {
         if activePlayback === playback { activePlayback = nil }
     }
 
     func forget() {
         requestSeq += 1
-        pendingTarget = nil
+        pendingRequest = nil
         let open = activePlayback
         activePlayback = nil
-        open?.finish(ended: false)
-        onForgetActive?()
+        open?.stopForViewerSwitch()
     }
 }
 
@@ -64,40 +85,41 @@ extension Stremio {
     func play(_ option: StreamOption, in target: Target = .player) {
         guard veraSwitchDepth == 0 else { return }
         let requestViewer = WatchProgress.normalize(viewer?.id)
+        let wireViewer = WatchProgress.wireViewer(requestViewer)
         // (another app and Downloads only once the page has said the viewer isn't a kids profile)
         let allowOther = viewer?.kids == false
         let desired: Target = !allowOther && (target == .otherApp || target == .download)
             ? .player
             : (target == .player && allowOther && otherApp != nil ? .otherApp : target)
         let seq = playLane.beginRequest(viewer: requestViewer, target: desired)
-        nextTarget = desired
         Task {
-            var dxArgs: JSON = ["method": "phone.play", "args": [option.index]]
-            if let requestViewer { dxArgs["viewer"] = requestViewer }
+            let dxArgs: JSON = ["method": "phone.play", "args": [option.index], "viewer": wireViewer]
             // (P0-A: a denial or a failed check never plays; the listed link stands in only with 18+ on)
             let answer = await ask("dx", dxArgs)
-            guard isCurrentPlayRequest(viewer: requestViewer, seq: seq) else { return }
+            guard isCurrentPlayRequest(viewer: requestViewer, seq: seq) else {
+                playLane.clearPending(ifSeq: seq)
+                return
+            }
             if let link = answer as? String {
-                var playArgs: JSON = ["link": link]
-                if let requestViewer { playArgs["viewer"] = requestViewer }
-                await ask("play", playArgs)
+                let started = (await ask("play", ["link": link, "viewer": wireViewer, "nextToken": seq]) as? Bool) == true
+                if !started { playLane.clearPending(ifSeq: seq) }
                 return
             }
             if let denied = answer as? JSON, let kind = denied.text("veraDenied") {
-                playLane.clearTarget(ifSeq: seq)
-                nextTarget = .player
+                playLane.clearPending(ifSeq: seq)
                 return show(denied.text("message") ?? (kind == "deny" ? Self.adultDenied : Self.adultUnavailable))
             }
             guard await adultOn(for: requestViewer) else {
+                playLane.clearPending(ifSeq: seq)
                 guard isCurrentPlayRequest(viewer: requestViewer, seq: seq) else { return }
-                playLane.clearTarget(ifSeq: seq)
-                nextTarget = .player
                 return show(Self.adultUnavailable)
             }
-            guard isCurrentPlayRequest(viewer: requestViewer, seq: seq) else { return }
-            var playArgs: JSON = ["link": option.play]
-            if let requestViewer { playArgs["viewer"] = requestViewer }
-            await ask("play", playArgs)
+            guard isCurrentPlayRequest(viewer: requestViewer, seq: seq) else {
+                playLane.clearPending(ifSeq: seq)
+                return
+            }
+            let started = (await ask("play", ["link": option.play, "viewer": wireViewer, "nextToken": seq]) as? Bool) == true
+            if !started { playLane.clearPending(ifSeq: seq) }
         }
     }
 
@@ -108,8 +130,7 @@ extension Stremio {
     /** 18+ is on for the viewer on screen now (the page's own rules; unreadable means off) */
     func adultOn(for expectedViewer: String? = nil) async -> Bool {
         let targetViewer = WatchProgress.normalize(expectedViewer ?? viewer?.id)
-        var args: JSON = ["method": "phone.veraRulesSnapshot", "args": [Any]()]
-        if let targetViewer { args["viewer"] = targetViewer }
+        let args: JSON = ["method": "phone.veraRulesSnapshot", "args": [Any](), "viewer": WatchProgress.wireViewer(targetViewer)]
         guard let rules = await ask("dx", args) as? JSON else { return false }
         return WatchProgress.adultAllowed(
             requestViewer: targetViewer,
@@ -125,20 +146,16 @@ extension Stremio {
     func play(link: String) {
         guard veraSwitchDepth == 0 else { return }
         let requestViewer = WatchProgress.normalize(viewer?.id)
+        let wireViewer = WatchProgress.wireViewer(requestViewer)
         let desired: Target = viewer?.kids == false && otherApp != nil ? .otherApp : .player
         let seq = playLane.beginRequest(viewer: requestViewer, target: desired)
-        nextTarget = desired
         Task {
-            guard WatchProgress.mayStartPlay(
-                requestViewer: requestViewer,
-                currentViewer: viewer?.id,
-                requestSeq: seq,
-                currentSeq: playLane.requestSeq,
-                switching: veraSwitchDepth > 0
-            ) else { return }
-            var args: JSON = ["link": link]
-            if let requestViewer { args["viewer"] = requestViewer }
-            await ask("play", args)
+            guard isCurrentPlayRequest(viewer: requestViewer, seq: seq) else {
+                playLane.clearPending(ifSeq: seq)
+                return
+            }
+            let started = (await ask("play", ["link": link, "viewer": wireViewer, "nextToken": seq]) as? Bool) == true
+            if !started { playLane.clearPending(ifSeq: seq) }
         }
     }
 
@@ -146,19 +163,26 @@ extension Stremio {
         guard var payload = Json.decode(json) as? JSON else { return }
         // (only Downloads says a video is on the phone: play(download:))
         payload["offline"] = nil
-        // (PlaybackProgressSpec.lean: reject a handoff from another viewer, after sign-out, or mid-switch)
-        guard WatchProgress.acceptHandoff(payloadViewer: payload.text("viewer"), currentViewer: viewer?.id, switching: veraSwitchDepth > 0) else {
+        let token = payload.int("nextToken")
+        // (PlaybackProgressSpec.lean: reject a handoff from another viewer, after sign-out, mid-switch, or from a stale request token)
+        guard WatchProgress.acceptHandoff(
+            payloadViewer: payload.text("viewer"),
+            currentViewer: viewer?.id,
+            switching: veraSwitchDepth > 0,
+            payloadToken: token,
+            currentRequestSeq: playLane.requestSeq
+        ) else {
             let staleOwner = WatchProgress.Owner(payload: payload, startingViewer: payload.text("viewer"))
-            closed(position: 0, duration: 0, ended: false, error: nil, payload: payload, owner: staleOwner)
+            let cleanup = WatchProgress.jsRejectHandoff(payload: payload, owner: staleOwner)
+            if !cleanup.isEmpty { page.js(cleanup) }
             return
         }
         // (a video still playing ends first: replaced, it would play on with nothing to stop it)
         playback?.finish(ended: false)
         // (a kids profile has neither another app nor Downloads: no buttons for them, and none here either; nor before
         // the page has said who's watching)
-        let requestedTarget = playLane.takeTarget(for: viewer?.id)
+        let requestedTarget = playLane.takeTarget(for: viewer?.id, token: token)
         let target = viewer?.kids == false ? requestedTarget : .player
-        nextTarget = .player
         page.js("window.__dxbiIos.active = \(Json.quote(json))")
         if target == .download {
             Downloads.shared.add(payload)
@@ -194,7 +218,10 @@ extension Stremio {
         )
     }
 
-    /** Flushes active playback's position for the outgoing viewer right before the page switches profiles. */
+    /**
+     * Flushes active playback's position for the outgoing viewer.
+     * Call BEFORE incrementing `veraSwitchDepth` (`switching == true` suppresses progress emission).
+     */
     func flushPlaybackForSwitch() {
         playback?.flushProgress()
     }
@@ -203,7 +230,13 @@ extension Stremio {
     func playExternally(_ playback: Playback) {
         guard viewer?.kids == false else { return }
         if playback.payload.text("offline") != nil { return playback.show("Downloads play here only") }
-        guard WatchProgress.mayMarkWatchedElsewhere(owner: playback.owner, currentViewer: viewer?.id, switching: veraSwitchDepth > 0) else { return }
+        guard ownsActive(playback),
+              WatchProgress.mayLaunchExternalPlayer(
+                  owner: playback.owner,
+                  activePlaybackId: self.playback?.owner.playbackId,
+                  currentViewer: viewer?.id,
+                  switching: veraSwitchDepth > 0
+              ) else { return }
         guard let app = OtherApp.find(otherApp), let url = app.link(playback.payload) else {
             show("No external player found: install Infuse, VLC, Outplayer or SenPlayer.")
             return
@@ -221,8 +254,7 @@ extension Stremio {
         let who = owner ?? WatchProgress.Owner(payload: payload, startingViewer: viewer?.id)
         guard WatchProgress.mayMarkWatchedElsewhere(owner: who, currentViewer: viewer?.id, switching: veraSwitchDepth > 0),
               let video = payload.text("videoId") else { return }
-        var args: JSON = ["id": video, "value": true, "upTo": false]
-        if let viewerId = who.viewerId { args["viewer"] = viewerId }
+        let args: JSON = ["id": video, "value": true, "upTo": false, "viewer": WatchProgress.wireViewer(who.viewerId)]
         let message: JSON = ["id": 0, "op": "videoWatched", "args": args]
         let viewerGuard = WatchProgress.jsViewerGuard(for: who.viewerId)
         page.js("\(viewerGuard)window.__dxbiEngine && window.__dxbiEngine.handle(\(Json.encode(message)))")

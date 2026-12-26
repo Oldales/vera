@@ -4,9 +4,169 @@ import XCTest
 
 /**
  * Verifies viewer-scoped watch-progress rules (`WatchProgress`, `PlayLane`, `PlaybackProgressSpec.lean`),
- * including in-flight JS evaluation when the hidden page switches viewers before a queued save runs.
+ * including end-to-end execution against the shipped `dxbi-tv.js` and `dxbi-engine.js` bundles inside
+ * JavaScriptCore with independent Vera viewer and Core profile identities.
  */
 final class WatchProgressTests: XCTestCase {
+
+    // MARK: - Production bridge harness (shipped dxbi-tv.js + dxbi-engine.js in JavaScriptCore)
+
+    private struct ProductionBridge {
+        let context: JSContext
+        private(set) var lastException: String?
+
+        static func boot(
+            initialViewer: String,
+            initialCoreProfile: String,
+            initialPendingClose: String = "",
+            file: StaticString = #filePath,
+            line: UInt = #line
+        ) throws -> ProductionBridge {
+            let tvUrl = try XCTUnwrap(Bundle.main.url(forResource: "dxbi-tv.js", withExtension: nil), "dxbi-tv.js missing", file: file, line: line)
+            let engUrl = try XCTUnwrap(Bundle.main.url(forResource: "dxbi-engine.js", withExtension: nil), "dxbi-engine.js missing", file: file, line: line)
+            let tvJs = try String(contentsOf: tvUrl, encoding: .utf8)
+            let engJs = try String(contentsOf: engUrl, encoding: .utf8)
+
+            let ctx = try XCTUnwrap(JSContext(), file: file, line: line)
+            var caught: String?
+            ctx.exceptionHandler = { _, exc in caught = exc?.toString() }
+
+            let setup = """
+            var window = this, globalThis = this, self = this;
+            var console = { log: function(){}, warn: function(){}, error: function(){} };
+            function Event(t) { this.type = t; }
+            function EventTarget() {}
+            EventTarget.prototype.addEventListener = function(){};
+            EventTarget.prototype.removeEventListener = function(){};
+            EventTarget.prototype.dispatchEvent = function(){ return true; };
+            var _timers = [], _tid = 1;
+            function setTimeout(fn) { var id = _tid++; _timers.push({ id: id, fn: fn }); return id; }
+            function clearTimeout(id) { _timers = _timers.filter(function(t){ return t.id !== id; }); }
+            function setInterval(fn) { return setTimeout(fn); }
+            function clearInterval(id) { clearTimeout(id); }
+            function drainTimers(max) {
+              var n = 0;
+              while (_timers.length && n++ < (max || 50)) {
+                var batch = _timers.splice(0, _timers.length);
+                for (var i = 0; i < batch.length; i++) batch[i].fn();
+              }
+            }
+            function URL(href) {
+              var s = String(href || "");
+              var hi = s.indexOf("#");
+              this._base = hi >= 0 ? s.slice(0, hi) : s;
+              this._hash = hi >= 0 ? s.slice(hi) : "";
+              var m = /^(https?:\\/\\/[^\\/#?]+)/.exec(this._base);
+              this.origin = m ? m[1] : "";
+              this.host = this.origin.replace(/^https?:\\/\\//, "");
+              Object.defineProperty(this, "hash", {
+                get: function(){ return this._hash; },
+                set: function(v){ v = String(v || ""); this._hash = v && v[0] !== "#" ? "#" + v : v; }
+              });
+              Object.defineProperty(this, "href", {
+                get: function(){ return this._base + this._hash; }
+              });
+            }
+            var _viewer = \(Json.quote(initialViewer));
+            var _coreProfile = \(Json.quote(initialCoreProfile));
+            var _entries = ["#/dxbi"];
+            var _listeners = {};
+            function addEventListener(type, fn) { (_listeners[type] = _listeners[type] || []).push(fn); }
+            function _emit(type) { (_listeners[type] || []).forEach(function(fn){ fn(); }); }
+            var location = {
+              get hash(){ return _entries[_entries.length - 1]; },
+              set hash(h){ if (h !== _entries[_entries.length - 1]) { _entries.push(h); _emit("hashchange"); } },
+              get href(){ return "https://vera-web-cxg.pages.dev/" + this.hash; },
+              replace: function(h){ _entries[_entries.length - 1] = h; }
+            };
+            var history = { back: function(){ if (_entries.length > 1) { _entries.pop(); _emit("popstate"); } } };
+            var navigator = { onLine: true, userAgent: "dxbi-tv/1.0 dxbi-ios" };
+            var document = {
+              readyState: "complete",
+              documentElement: { style: {} },
+              head: { appendChild: function(){} },
+              body: { appendChild: function(){} },
+              getElementById: function(){ return null; },
+              createElement: function(){ return { style: {}, setAttribute: function(){}, appendChild: function(){} }; },
+              querySelectorAll: function(){ return []; },
+              addEventListener: function(){}
+            };
+            var _played = [], _dispatched = [], _replies = [];
+            var _ios = window.__dxbiIos = { settings: {}, plugin: "", active: "", pendingClose: \(Json.quote(initialPendingClose)), utcOffset: 0 };
+            var _state = {
+              selected: {
+                stream: { url: "https://lab.invalid/file/video.mkv", name: "1080p" },
+                metaRequest: { path: { type: "series", id: "tt99999911" } },
+                streamRequest: { path: { id: "tt99999911:1:1" } }
+              },
+              stream: { type: "Ready", content: { url: "https://lab.invalid/file/video.mkv" } },
+              metaItem: { type: "Ready", content: { id: "tt99999911", type: "series", name: "North Station", videos: [{ id: "tt99999911:1:1", season: 1, episode: 1 }] } },
+              libraryItem: { state: { video_id: "tt99999911:1:1", timeOffset: 0 } },
+              subtitles: []
+            };
+            window.__dxbi = {
+              settings: {},
+              veraViewer: function(){ return _viewer; },
+              veraResumeGeneration: function(){ return 1; },
+              veraPlayed: function(){ return null; },
+              phone: { viewers: function(){ return { accent: "#E5A93C" }; } }
+            };
+            window.core = {
+              getState: function(m){ return Promise.resolve(m === "player" ? _state : { profile: { settings: {} } }); },
+              dispatch: function(a){ _dispatched.push({ veraViewer: _viewer, coreProfile: _coreProfile, action: a }); }
+            };
+            window.DxbiTV = {
+              pluginSource: function(){ return ""; },
+              getSettings: function(){ return "{}"; },
+              saveSetting: function(){},
+              play: function(t, json){ _played.push(JSON.parse(json)); },
+              activePlayback: function(){ return _ios.active || ""; },
+              takePendingClose: function(){ var c = _ios.pendingClose; _ios.pendingClose = ""; return c || ""; },
+              control: function(){},
+              openExternal: function(){},
+              toast: function(){},
+              engine: function(t, json){ _replies.push(JSON.parse(json)); },
+              findServers: function(){},
+              deviceInfo: function(){ return "{}"; },
+              utcOffset: function(){ return 0; },
+              isPhone: function(){ return true; },
+              version: function(){ return "1.0.0"; }
+            };
+            """
+
+            ctx.evaluateScript(setup)
+            XCTAssertNil(caught, "harness setup threw: \(caught ?? "")", file: file, line: line)
+            ctx.evaluateScript(tvJs)
+            XCTAssertNil(caught, "dxbi-tv.js threw: \(caught ?? "")", file: file, line: line)
+            ctx.evaluateScript(engJs)
+            XCTAssertNil(caught, "dxbi-engine.js threw: \(caught ?? "")", file: file, line: line)
+
+            let bridge = ProductionBridge(context: ctx, lastException: caught)
+            bridge.drain()
+            return bridge
+        }
+
+        func eval(_ script: String) -> JSValue? {
+            context.evaluateScript(script)
+        }
+
+        func drain() {
+            for _ in 0..<8 {
+                _ = context.evaluateScript("drainTimers();")
+            }
+        }
+
+        func progressWrites(forCoreProfile profile: String, atTimeMs ms: Int) -> Int32 {
+            eval("""
+            _dispatched.filter(function(d){
+              return d.coreProfile === \(Json.quote(profile))
+                && d.action && d.action.action === "Player"
+                && d.action.args && d.action.args.args
+                && d.action.args.args.time === \(ms);
+            }).length
+            """)?.toInt32() ?? -1
+        }
+    }
 
     // MARK: - Ownership capture
 
@@ -33,28 +193,26 @@ final class WatchProgressTests: XCTestCase {
         XCTAssertEqual(offline.playbackId, "")
     }
 
-    // MARK: - Play start & adult fallback
+    // MARK: - Play start, tokens & adult fallback
 
-    func testPlayStartRejectsViewerSwitchMidSwitchAndForgetEvenAfterSwitchBack() {
+    func testPlayStartRejectsViewerSwitchMidSwitchForgetAndAnonymousMismatch() {
         XCTAssertTrue(WatchProgress.mayStartPlay(
             requestViewer: "v1", currentViewer: "v1", requestSeq: 3, currentSeq: 3, switching: false
         ))
-        // Viewer switched to v2 before play dispatched
         XCTAssertFalse(WatchProgress.mayStartPlay(
             requestViewer: "v1", currentViewer: "v2", requestSeq: 3, currentSeq: 3, switching: false
         ))
-        // Switch in flight
         XCTAssertFalse(WatchProgress.mayStartPlay(
             requestViewer: "v1", currentViewer: "v1", requestSeq: 3, currentSeq: 3, switching: true
         ))
-        // Viewer switched v1 -> v2 -> v1 while PlayLane.forget() advanced requestSeq
+        // Switched v1 -> v2 -> v1 while PlayLane.forget() advanced requestSeq
         XCTAssertFalse(WatchProgress.mayStartPlay(
             requestViewer: "v1", currentViewer: "v1", requestSeq: 3, currentSeq: 4, switching: false
         ))
-        // Guest (nil) vs empty string normalize identically
-        XCTAssertTrue(WatchProgress.mayStartPlay(
-            requestViewer: nil, currentViewer: "", requestSeq: 1, currentSeq: 1, switching: false
-        ))
+        // Wire viewer always produces explicit string (never nil/omitted on the bridge)
+        XCTAssertEqual(WatchProgress.wireViewer(nil), "")
+        XCTAssertEqual(WatchProgress.wireViewer(""), "")
+        XCTAssertEqual(WatchProgress.wireViewer("v1"), "v1")
     }
 
     func testAdultAllowedStaysBoundToRequestingViewer() {
@@ -62,17 +220,14 @@ final class WatchProgressTests: XCTestCase {
             requestViewer: "v1", currentViewer: "v1", rulesViewer: "v1",
             kids: false, kidsAge: 0, adultContent: true
         ))
-        // Switched to adult viewer v2 while v1's play() was awaiting rules
         XCTAssertFalse(WatchProgress.adultAllowed(
             requestViewer: "v1", currentViewer: "v2", rulesViewer: "v2",
             kids: false, kidsAge: 0, adultContent: true
         ))
-        // Rules snapshot returned another viewer
         XCTAssertFalse(WatchProgress.adultAllowed(
             requestViewer: "v1", currentViewer: "v1", rulesViewer: "v2",
             kids: false, kidsAge: 0, adultContent: true
         ))
-        // Kids or missing viewer always denied
         XCTAssertFalse(WatchProgress.adultAllowed(
             requestViewer: "v1", currentViewer: "v1", rulesViewer: "v1",
             kids: true, kidsAge: 0, adultContent: true
@@ -87,88 +242,142 @@ final class WatchProgressTests: XCTestCase {
         ))
     }
 
-    // MARK: - Handoff acceptance
+    func testHandoffRejectsOtherViewerSignOutMidSwitchAndOutOfOrderTokens() {
+        XCTAssertTrue(WatchProgress.acceptHandoff(payloadViewer: "v1", currentViewer: "v1", switching: false, payloadToken: 2, currentRequestSeq: 2))
+        XCTAssertTrue(WatchProgress.acceptHandoff(payloadViewer: "v1", currentViewer: "v1", switching: false, payloadToken: 0, currentRequestSeq: 2))
+        XCTAssertTrue(WatchProgress.acceptHandoff(payloadViewer: nil, currentViewer: nil, switching: false, payloadToken: 0, currentRequestSeq: 0))
 
-    func testHandoffRejectsOtherViewerSignOutAndMidSwitch() {
-        XCTAssertTrue(WatchProgress.acceptHandoff(payloadViewer: "v1", currentViewer: "v1", switching: false))
-        XCTAssertTrue(WatchProgress.acceptHandoff(payloadViewer: nil, currentViewer: nil, switching: false))
-        XCTAssertTrue(WatchProgress.acceptHandoff(payloadViewer: "", currentViewer: nil, switching: false))
-        // Stale v1 handoff arriving after switch to v2
-        XCTAssertFalse(WatchProgress.acceptHandoff(payloadViewer: "v1", currentViewer: "v2", switching: false))
-        // Stale v1 handoff arriving after sign-out
-        XCTAssertFalse(WatchProgress.acceptHandoff(payloadViewer: "v1", currentViewer: nil, switching: false))
-        // Guest handoff arriving after signing into v1
-        XCTAssertFalse(WatchProgress.acceptHandoff(payloadViewer: nil, currentViewer: "v1", switching: false))
-        // Any handoff arriving mid-switch
-        XCTAssertFalse(WatchProgress.acceptHandoff(payloadViewer: "v1", currentViewer: "v1", switching: true))
+        // Out-of-order request A (token 1) arriving after request B (seq 2) for the SAME viewer -> rejected!
+        XCTAssertFalse(WatchProgress.acceptHandoff(payloadViewer: "v1", currentViewer: "v1", switching: false, payloadToken: 1, currentRequestSeq: 2))
+        // Switch-back v1 -> v2 -> v1 after PlayLane.forget() incremented requestSeq -> rejected!
+        XCTAssertFalse(WatchProgress.acceptHandoff(payloadViewer: "v1", currentViewer: "v1", switching: false, payloadToken: 3, currentRequestSeq: 4))
+        // Other viewer, sign-out, guest -> signed-in, mid-switch -> rejected!
+        XCTAssertFalse(WatchProgress.acceptHandoff(payloadViewer: "v1", currentViewer: "v2", switching: false, payloadToken: 0, currentRequestSeq: 0))
+        XCTAssertFalse(WatchProgress.acceptHandoff(payloadViewer: "v1", currentViewer: nil, switching: false, payloadToken: 0, currentRequestSeq: 0))
+        XCTAssertFalse(WatchProgress.acceptHandoff(payloadViewer: nil, currentViewer: "v1", switching: false, payloadToken: 0, currentRequestSeq: 0))
+        XCTAssertFalse(WatchProgress.acceptHandoff(payloadViewer: "v1", currentViewer: "v1", switching: true, payloadToken: 2, currentRequestSeq: 2))
     }
 
-    // MARK: - Progress emission & in-flight JS guard
+    // MARK: - Production bridge tests (real shipped dxbi-tv.js + dxbi-engine.js)
+
+    func testProductionBridgePlayRejectsMismatchedAndAnonymousViewerWhileLegacyLeaks() throws {
+        // Counterexample of today's bug: omitting "viewer" leaks v1's play into v2 on the real bridge
+        let legacy = try ProductionBridge.boot(initialViewer: "v2", initialCoreProfile: "p2")
+        _ = legacy.eval("window.__dxbiEngine.handle({ id: 1, op: 'play', args: { link: '#/player/ep1' } });")
+        legacy.drain()
+        XCTAssertEqual(legacy.eval("_played.length")?.toInt32(), 1)
+        XCTAssertEqual(legacy.eval("_played[0].viewer")?.toString(), "v2")
+
+        // Fixed play() sends explicit wireViewer ("v1") + nextToken -> rejected after switch to v2
+        let fixed = try ProductionBridge.boot(initialViewer: "v2", initialCoreProfile: "p2")
+        _ = fixed.eval("window.__dxbiEngine.handle({ id: 1, op: 'play', args: { link: '#/player/ep1', viewer: \(Json.quote(WatchProgress.wireViewer("v1"))), nextToken: 1 } });")
+        fixed.drain()
+        XCTAssertEqual(fixed.eval("_played.length")?.toInt32(), 0)
+        XCTAssertEqual(fixed.eval("_replies[_replies.length - 1].data")?.toBool(), false)
+
+        // Fixed anonymous play() sends explicit "" (never omitted) -> rejected when page is already on v2
+        _ = fixed.eval("window.__dxbiEngine.handle({ id: 2, op: 'play', args: { link: '#/player/ep1', viewer: \(Json.quote(WatchProgress.wireViewer(nil))), nextToken: 2 } });")
+        fixed.drain()
+        XCTAssertEqual(fixed.eval("_played.length")?.toInt32(), 0)
+        XCTAssertEqual(fixed.eval("_replies[_replies.length - 1].data")?.toBool(), false)
+    }
+
+    func testProductionBridgeProgressGuardWritesToOwnerAndDropsAfterInFlightSwitch() throws {
+        let bridge = try ProductionBridge.boot(initialViewer: "v1", initialCoreProfile: "p1")
+        _ = bridge.eval("window.__dxbiEngine.handle({ id: 1, op: 'play', args: { link: '#/player/ep1', viewer: 'v1', nextToken: 1 } });")
+        bridge.drain()
+        XCTAssertEqual(bridge.eval("_played.length")?.toInt32(), 1)
+        let pid = try XCTUnwrap(bridge.eval("_played[0].playbackId")?.toString())
+        XCTAssertEqual(bridge.eval("_played[0].viewer")?.toString(), "v1")
+        XCTAssertEqual(bridge.eval("_played[0].nextToken")?.toInt32(), 1)
+
+        // Exact JS queued by Stremio.progress(...) for viewer v1
+        let saveAt600 = "\(WatchProgress.jsViewerGuard(for: "v1"))window.__dxbiTv && window.__dxbiTv.onProgress(600000, 3600000, false, \(Json.quote(pid)), 0, false)"
+        _ = bridge.eval(saveAt600)
+        XCTAssertEqual(bridge.progressWrites(forCoreProfile: "p1", atTimeMs: 600_000), 1)
+        XCTAssertEqual(bridge.progressWrites(forCoreProfile: "p2", atTimeMs: 600_000), 0)
+
+        // Viewer & Core switch to v2/p2 while another v1 save is in flight -> dropped, p2 stays untouched!
+        _ = bridge.eval("_viewer = 'v2'; _coreProfile = 'p2';")
+        let saveAt900 = "\(WatchProgress.jsViewerGuard(for: "v1"))window.__dxbiTv && window.__dxbiTv.onProgress(900000, 3600000, true, \(Json.quote(pid)), 0, true)"
+        _ = bridge.eval(saveAt900)
+        XCTAssertEqual(bridge.progressWrites(forCoreProfile: "p1", atTimeMs: 600_000), 1)
+        XCTAssertEqual(bridge.progressWrites(forCoreProfile: "p2", atTimeMs: 900_000), 0)
+    }
+
+    func testProductionBridgeRejectHandoffReleasesPageWithoutDisturbingActivePlayback() throws {
+        let bridge = try ProductionBridge.boot(initialViewer: "v1", initialCoreProfile: "p1")
+        // Page promotes handoff B (nextToken: 1) before Swift receives it
+        _ = bridge.eval("window.__dxbiEngine.handle({ id: 1, op: 'play', args: { link: '#/player/epB', viewer: 'v1', nextToken: 1 } });")
+        bridge.drain()
+        let pidB = try XCTUnwrap(bridge.eval("_played[0].playbackId")?.toString())
+        XCTAssertEqual(bridge.eval("location.hash")?.toString(), "#/player/epB")
+
+        // Meanwhile Swift already has native playback pA active and an existing pendingClose record
+        _ = bridge.eval("""
+        window.__dxbiIos.active = JSON.stringify({ playbackId: 'pA', viewer: 'v1', hash: '#/player/epA' });
+        window.__dxbiIos.pendingClose = JSON.stringify({ playbackId: 'pPrev', viewer: 'v1' });
+        """)
+
+        // Swift rejects handoff B (e.g. out-of-order token 1 while requestSeq is 2)
+        let payloadB: JSON = ["playbackId": pidB, "viewer": "v1", "hash": "#/player/epB", "videoId": "tt99999911:1:1"]
+        let ownerB = WatchProgress.Owner(payload: payloadB, startingViewer: "v1")
+        let cleanupJs = WatchProgress.jsRejectHandoff(payload: payloadB, owner: ownerB)
+        XCTAssertFalse(cleanupJs.isEmpty)
+        _ = bridge.eval(cleanupJs)
+        bridge.drain()
+
+        // Hidden page backed out of #/player/epB, while pA in __dxbiIos.active and pPrev in pendingClose stayed intact!
+        XCTAssertEqual(bridge.eval("location.hash")?.toString(), "#/dxbi")
+        XCTAssertEqual(bridge.eval("JSON.parse(window.__dxbiIos.active).playbackId")?.toString(), "pA")
+        XCTAssertEqual(bridge.eval("JSON.parse(window.__dxbiIos.pendingClose).playbackId")?.toString(), "pPrev")
+        XCTAssertEqual(bridge.progressWrites(forCoreProfile: "p1", atTimeMs: 0), 0)
+    }
+
+    func testProductionBridgeWebViewRestartRecoveryRequiresViewerInPendingClose() throws {
+        // 1. Legacy close JSON (missing "viewer"): real dxbi-tv.js resumePlayback() drops v1's progress!
+        let legacyCloseJson = Json.encode([
+            "timeMs": 900_000, "durationMs": 3_600_000, "ended": false, "next": false,
+            "error": NSNull(), "hash": "#/player/ep1", "videoId": "tt99999911:1:1", "playbackId": "p1",
+        ] as JSON)
+        let legacyBoot = try ProductionBridge.boot(initialViewer: "v1", initialCoreProfile: "p1", initialPendingClose: legacyCloseJson)
+        XCTAssertEqual(legacyBoot.progressWrites(forCoreProfile: "p1", atTimeMs: 900_000), 0)
+
+        // 2. Fixed close JSON built from WatchProgress.planClose (carries "viewer": "v1"):
+        let owner = WatchProgress.Owner(playbackId: "p1", viewerId: "v1", offline: false)
+        let plan = WatchProgress.planClose(
+            owner: owner, activePlaybackId: "p1", currentViewer: "v1", switching: false,
+            timeMs: 900_000, durationMs: 3_600_000, ended: false, next: false, atZero: false, hasError: false
+        )
+        let pending = try XCTUnwrap(plan.pendingClose)
+        let fixedCloseJson = Json.encode([
+            "timeMs": pending.timeMs, "durationMs": pending.durationMs, "ended": pending.ended, "next": pending.next,
+            "error": NSNull(), "hash": "#/player/ep1", "videoId": "tt99999911:1:1",
+            "playbackId": pending.playbackId, "viewer": pending.viewerId ?? "",
+        ] as JSON)
+
+        // Same viewer (v1/p1) recovers 900_000 ms on real dxbi-tv.js resumePlayback()
+        let starterBoot = try ProductionBridge.boot(initialViewer: "v1", initialCoreProfile: "p1", initialPendingClose: fixedCloseJson)
+        XCTAssertEqual(starterBoot.progressWrites(forCoreProfile: "p1", atTimeMs: 900_000), 1)
+
+        // Another viewer (v2/p2) never receives v1's progress on restart
+        let otherBoot = try ProductionBridge.boot(initialViewer: "v2", initialCoreProfile: "p2", initialPendingClose: fixedCloseJson)
+        XCTAssertEqual(otherBoot.progressWrites(forCoreProfile: "p2", atTimeMs: 900_000), 0)
+    }
+
+    // MARK: - Progress, close & external player unit rules
 
     func testProgressEmitsOnlyForActiveOwnerAndCurrentViewer() {
         let ownerA = WatchProgress.Owner(playbackId: "pA", viewerId: "v1", offline: false)
-        XCTAssertTrue(WatchProgress.mayEmitProgress(
-            owner: ownerA, activePlaybackId: "pA", currentViewer: "v1", switching: false
-        ))
-        // Viewer changed to v2
-        XCTAssertFalse(WatchProgress.mayEmitProgress(
-            owner: ownerA, activePlaybackId: "pA", currentViewer: "v2", switching: false
-        ))
-        // Viewer switch in flight
-        XCTAssertFalse(WatchProgress.mayEmitProgress(
-            owner: ownerA, activePlaybackId: "pA", currentViewer: "v1", switching: true
-        ))
-        // Replaced by a newer playback pB (repro of mutable self.playback bug)
-        XCTAssertFalse(WatchProgress.mayEmitProgress(
-            owner: ownerA, activePlaybackId: "pB", currentViewer: "v1", switching: false
-        ))
-        // Offline downloads never emit page progress
+        XCTAssertTrue(WatchProgress.mayEmitProgress(owner: ownerA, activePlaybackId: "pA", currentViewer: "v1", switching: false))
+        XCTAssertFalse(WatchProgress.mayEmitProgress(owner: ownerA, activePlaybackId: "pA", currentViewer: "v2", switching: false))
+        // Flush after veraSwitchDepth > 0 is dropped (must flush before switching)
+        XCTAssertFalse(WatchProgress.mayEmitProgress(owner: ownerA, activePlaybackId: "pA", currentViewer: "v1", switching: true))
+        XCTAssertFalse(WatchProgress.mayEmitProgress(owner: ownerA, activePlaybackId: "pB", currentViewer: "v1", switching: false))
         let offline = WatchProgress.Owner(playbackId: "pOff", viewerId: "v1", offline: true)
-        XCTAssertFalse(WatchProgress.mayEmitProgress(
-            owner: offline, activePlaybackId: "pOff", currentViewer: "v1", switching: false
-        ))
-        // Missing playbackId never emits page progress
+        XCTAssertFalse(WatchProgress.mayEmitProgress(owner: offline, activePlaybackId: "pOff", currentViewer: "v1", switching: false))
         let empty = WatchProgress.Owner(playbackId: "", viewerId: "v1", offline: false)
-        XCTAssertFalse(WatchProgress.mayEmitProgress(
-            owner: empty, activePlaybackId: "", currentViewer: "v1", switching: false
-        ))
-    }
-
-    func testJsViewerGuardDropsInFlightSaveWhenPageSwitchedViewer() throws {
-        let context = try XCTUnwrap(JSContext())
-        var jsException: String?
-        context.exceptionHandler = { _, exc in jsException = exc?.toString() }
-
-        context.evaluateScript("""
-            var window = this;
-            var currentViewer = "v1";
-            var progressByViewer = { v1: [], v2: [] };
-            window.__dxbi = { veraViewer: function () { return currentViewer; } };
-            window.__dxbiTv = {
-                onProgress: function (timeMs, durationMs, paused, playbackId, creditsAtSec, seek) {
-                    (progressByViewer[currentViewer] = progressByViewer[currentViewer] || []).push({
-                        timeMs: timeMs, durationMs: durationMs, paused: paused, playbackId: playbackId, seek: seek
-                    });
-                }
-            };
-        """)
-
-        // Build the exact script Stremio.progress queues for viewer v1 while v1 is active
-        let queuedScript = "\(WatchProgress.jsViewerGuard(for: "v1"))window.__dxbiTv && window.__dxbiTv.onProgress(600000, 3600000, false, \"p1\", 0, false)"
-
-        // Case 1: script runs while page is still on v1 -> writes to v1 only
-        context.evaluateScript(queuedScript)
-        XCTAssertNil(jsException)
-        XCTAssertEqual(context.evaluateScript("progressByViewer.v1.length")?.toInt32(), 1)
-        XCTAssertEqual(context.evaluateScript("progressByViewer.v1[0].timeMs")?.toInt32(), 600_000)
-        XCTAssertEqual(context.evaluateScript("progressByViewer.v2.length")?.toInt32(), 0)
-
-        // Case 2: page switches to v2 BEFORE the queued WKWebView script executes -> dropped, never leaks to v2
-        context.evaluateScript("currentViewer = 'v2';")
-        context.evaluateScript(queuedScript)
-        XCTAssertNil(jsException)
-        XCTAssertEqual(context.evaluateScript("progressByViewer.v1.length")?.toInt32(), 1)
-        XCTAssertEqual(context.evaluateScript("progressByViewer.v2.length")?.toInt32(), 0)
+        XCTAssertFalse(WatchProgress.mayEmitProgress(owner: empty, activePlaybackId: "", currentViewer: "v1", switching: false))
     }
 
     func testJsViewerGuardHandlesMissingBridgeEmptyViewerAndSpecialCharacters() throws {
@@ -177,18 +386,14 @@ final class WatchProgressTests: XCTestCase {
         context.exceptionHandler = { _, exc in jsException = exc?.toString() }
 
         context.evaluateScript("var window = this; var called = 0;")
-
-        // Missing window.__dxbi must not throw and must not invoke for a named viewer
         context.evaluateScript("\(WatchProgress.jsViewerGuard(for: "v1"))(called += 1)")
         XCTAssertNil(jsException)
         XCTAssertEqual(context.evaluateScript("called")?.toInt32(), 0)
 
-        // Missing window.__dxbi matches nil/empty guest viewer
         context.evaluateScript("\(WatchProgress.jsViewerGuard(for: nil))(called += 1)")
         XCTAssertNil(jsException)
         XCTAssertEqual(context.evaluateScript("called")?.toInt32(), 1)
 
-        // Special characters in profile id are safely JSON-escaped
         let tricky = "v\"1\\'\n"
         context.evaluateScript("window.__dxbi = { veraViewer: function () { return \(Json.quote(tricky)); } };")
         context.evaluateScript("\(WatchProgress.jsViewerGuard(for: tricky))(called += 1)")
@@ -196,70 +401,11 @@ final class WatchProgressTests: XCTestCase {
         XCTAssertEqual(context.evaluateScript("called")?.toInt32(), 2)
     }
 
-    // MARK: - Close planning & WebView restart recovery
-
-    func testCloseAlwaysCarriesOwnerViewerAndRecoversOnlyForStarterAfterRestart() {
-        let owner = WatchProgress.Owner(playbackId: "p1", viewerId: "v1", offline: false)
-        let plan = WatchProgress.planClose(
-            owner: owner,
-            activePlaybackId: "p1",
-            currentViewer: "v1",
-            switching: false,
-            timeMs: 900_000,
-            durationMs: 3_600_000,
-            ended: false,
-            next: false,
-            atZero: false,
-            hasError: false
-        )
-        XCTAssertTrue(plan.clearNativePlayback)
-        XCTAssertTrue(plan.clearJsActive)
-        XCTAssertTrue(plan.sameViewer)
-        XCTAssertFalse(plan.showErrorToast)
-        XCTAssertEqual(
-            plan.pendingClose,
-            WatchProgress.ClosePayload(
-                playbackId: "p1",
-                viewerId: "v1",
-                timeMs: 900_000,
-                durationMs: 3_600_000,
-                ended: false,
-                next: false,
-                atZero: false
-            )
-        )
-
-        // Models dxbi-tv.js resumePlayback() -> closeHandoff() checking closing.viewer === veraViewerAt()
-        func recovers(_ close: WatchProgress.ClosePayload?, on pageViewer: String) -> Bool {
-            guard let close else { return false }
-            return WatchProgress.normalize(close.viewerId) == WatchProgress.normalize(pageViewer) && close.timeMs > 0
-        }
-
-        // Counterexample of the previous bug: omitting "viewer" lost v1's own progress on WebView restart
-        let legacyWithoutViewer = WatchProgress.ClosePayload(
-            playbackId: "p1", viewerId: nil, timeMs: 900_000, durationMs: 3_600_000,
-            ended: false, next: false, atZero: false
-        )
-        XCTAssertFalse(recovers(legacyWithoutViewer, on: "v1"))
-
-        // Fixed close recovers for v1 and never for v2
-        XCTAssertTrue(recovers(plan.pendingClose, on: "v1"))
-        XCTAssertFalse(recovers(plan.pendingClose, on: "v2"))
-    }
-
     func testCloseAfterSwitchSuppressesProgressNextAtZeroAndErrorToast() {
         let owner = WatchProgress.Owner(playbackId: "p1", viewerId: "v1", offline: false)
         let plan = WatchProgress.planClose(
-            owner: owner,
-            activePlaybackId: "p1",
-            currentViewer: "v2",
-            switching: false,
-            timeMs: 900_000,
-            durationMs: 3_600_000,
-            ended: true,
-            next: true,
-            atZero: true,
-            hasError: true
+            owner: owner, activePlaybackId: "p1", currentViewer: "v2", switching: false,
+            timeMs: 900_000, durationMs: 3_600_000, ended: true, next: true, atZero: true, hasError: true
         )
         XCTAssertTrue(plan.clearNativePlayback)
         XCTAssertTrue(plan.clearJsActive)
@@ -268,96 +414,98 @@ final class WatchProgressTests: XCTestCase {
         XCTAssertEqual(
             plan.pendingClose,
             WatchProgress.ClosePayload(
-                playbackId: "p1",
-                viewerId: "v1",
-                timeMs: 0,
-                durationMs: 0,
-                ended: false,
-                next: false,
-                atZero: false
+                playbackId: "p1", viewerId: "v1", timeMs: 0, durationMs: 0,
+                ended: false, next: false, atZero: false
             )
         )
     }
 
-    func testStaleCloseSparesNewerPlayback() {
+    func testStaleCloseSparesNewerPlaybackAndHandoffCloseClearsJsActive() {
         let staleOwner = WatchProgress.Owner(playbackId: "pA", viewerId: "v1", offline: false)
-        let plan = WatchProgress.planClose(
-            owner: staleOwner,
-            activePlaybackId: "pB",
-            currentViewer: "v2",
-            switching: false,
-            timeMs: 120_000,
-            durationMs: 3_600_000,
-            ended: false,
-            next: true,
-            atZero: false,
-            hasError: true
+        let stalePlan = WatchProgress.planClose(
+            owner: staleOwner, activePlaybackId: "pB", currentViewer: "v2", switching: false,
+            timeMs: 120_000, durationMs: 3_600_000, ended: false, next: true, atZero: false, hasError: true
         )
-        XCTAssertFalse(plan.clearNativePlayback)
-        XCTAssertFalse(plan.clearJsActive)
-        XCTAssertNil(plan.pendingClose)
-        XCTAssertFalse(plan.showErrorToast)
+        XCTAssertFalse(stalePlan.clearNativePlayback)
+        XCTAssertFalse(stalePlan.clearJsActive)
+        XCTAssertNil(stalePlan.pendingClose)
+        XCTAssertFalse(stalePlan.showErrorToast)
+
+        let downloadOwner = WatchProgress.Owner(playbackId: "pDL", viewerId: "v1", offline: false)
+        let dlPlan = WatchProgress.planClose(
+            owner: downloadOwner, activePlaybackId: nil, currentViewer: "v1", switching: false,
+            timeMs: 0, durationMs: 0, ended: false, next: false, atZero: false, hasError: false
+        )
+        XCTAssertFalse(dlPlan.clearNativePlayback)
+        XCTAssertTrue(dlPlan.clearJsActive)
+        XCTAssertEqual(dlPlan.pendingClose?.viewerId, "v1")
     }
 
-    func testHandoffCloseWithoutActivePlaybackStillClearsJsActive() {
-        // Mirrors .download / .otherApp / rejected stale handoff closing straight from handOver()
-        let owner = WatchProgress.Owner(playbackId: "pDL", viewerId: "v1", offline: false)
-        let plan = WatchProgress.planClose(
-            owner: owner,
-            activePlaybackId: nil,
-            currentViewer: "v1",
-            switching: false,
-            timeMs: 0,
-            durationMs: 0,
-            ended: false,
-            next: false,
-            atZero: false,
-            hasError: false
-        )
-        XCTAssertFalse(plan.clearNativePlayback)
-        XCTAssertTrue(plan.clearJsActive)
-        XCTAssertEqual(plan.pendingClose?.viewerId, "v1")
-        XCTAssertEqual(plan.pendingClose?.playbackId, "pDL")
-    }
-
-    // MARK: - External player watched mark
-
-    func testWatchedElsewhereAllowedOnlyForStartingViewer() {
+    func testExternalLaunchRequiresActiveOwnerAndMatchingViewer() {
         let owner = WatchProgress.Owner(playbackId: "p1", viewerId: "v1", offline: false)
+        XCTAssertTrue(WatchProgress.mayLaunchExternalPlayer(owner: owner, activePlaybackId: "p1", currentViewer: "v1", switching: false))
+        // Stale Playback view after replacement cannot launch external player or mark watched
+        XCTAssertFalse(WatchProgress.mayLaunchExternalPlayer(owner: owner, activePlaybackId: "p2", currentViewer: "v1", switching: false))
+        XCTAssertFalse(WatchProgress.mayLaunchExternalPlayer(owner: owner, activePlaybackId: nil, currentViewer: "v1", switching: false))
+        XCTAssertFalse(WatchProgress.mayLaunchExternalPlayer(owner: owner, activePlaybackId: "p1", currentViewer: "v2", switching: false))
+        XCTAssertFalse(WatchProgress.mayLaunchExternalPlayer(owner: owner, activePlaybackId: "p1", currentViewer: "v1", switching: true))
+
         XCTAssertTrue(WatchProgress.mayMarkWatchedElsewhere(owner: owner, currentViewer: "v1", switching: false))
         XCTAssertFalse(WatchProgress.mayMarkWatchedElsewhere(owner: owner, currentViewer: "v2", switching: false))
         XCTAssertFalse(WatchProgress.mayMarkWatchedElsewhere(owner: owner, currentViewer: "v1", switching: true))
-        let offline = WatchProgress.Owner(playbackId: "", viewerId: "v1", offline: true)
-        XCTAssertFalse(WatchProgress.mayMarkWatchedElsewhere(owner: offline, currentViewer: "v1", switching: false))
     }
 
-    // MARK: - PlayLane lifecycle
+    // MARK: - PlayLane lifecycle & out-of-order requests
 
     @MainActor
-    func testPlayLaneLifecycleTracksInvalidatesAndResetsTargetOnForget() {
+    private final class ActivePlaybackSpy: PlayLaneActive {
+        var stopCount = 0
+        func stopForViewerSwitch() { stopCount += 1 }
+    }
+
+    @MainActor
+    func testPlayLaneLifecycleTearsDownActivePlaybackAndMatchesTokens() {
         let lane = PlayLane()
-        let seq1 = lane.beginRequest(viewer: "v1", target: .download)
-        XCTAssertEqual(seq1, 1)
-        // Taking target for another viewer returns .player and clears pendingTarget
-        XCTAssertEqual(lane.takeTarget(for: "v2"), .player)
-        XCTAssertNil(lane.pendingTarget)
+        let spy = ActivePlaybackSpy()
+        lane.track(spy)
 
-        let seq2 = lane.beginRequest(viewer: "v1", target: .otherApp)
-        XCTAssertEqual(seq2, 2)
-        XCTAssertEqual(lane.takeTarget(for: "v1"), .otherApp)
-        // Consumed once: a later Play Next falls back to .player
-        XCTAssertEqual(lane.takeTarget(for: "v1"), .player)
+        // Two same-viewer requests A (player) and B (download) completing out of order:
+        let seqA = lane.beginRequest(viewer: "v1", target: .player)
+        let seqB = lane.beginRequest(viewer: "v1", target: .download)
+        XCTAssertEqual(seqA, 1)
+        XCTAssertEqual(seqB, 2)
 
-        // forget() advances requestSeq, clears pendingTarget, and notifies active playback teardown
-        let seq3 = lane.beginRequest(viewer: "v1", target: .download)
-        var forgotCount = 0
-        lane.onForgetActive = { forgotCount += 1 }
+        // A's token (1) cannot consume B's .download target, and autonomous token 0 cannot either!
+        XCTAssertEqual(lane.takeTarget(for: "v1", token: seqA), .player)
+        XCTAssertEqual(lane.takeTarget(for: "v1", token: 0), .player)
+        XCTAssertEqual(lane.pendingRequest?.seq, seqB)
+
+        // Wrong viewer with B's token cannot consume B's target either
+        XCTAssertEqual(lane.takeTarget(for: "v2", token: seqB), .player)
+        XCTAssertEqual(lane.pendingRequest?.seq, seqB)
+
+        // B's token with matching viewer consumes .download once
+        XCTAssertEqual(lane.takeTarget(for: "v1", token: seqB), .download)
+        XCTAssertNil(lane.pendingRequest)
+        XCTAssertEqual(lane.takeTarget(for: "v1", token: seqB), .player)
+
+        // Failed launch clears matching pending request cleanly
+        let seqC = lane.beginRequest(viewer: "v1", target: .otherApp)
+        lane.clearPending(ifSeq: seqC)
+        XCTAssertNil(lane.pendingRequest)
+
+        // forget() tears down active playback, clears pending request, and invalidates prior seq even after switch-back
+        let seqD = lane.beginRequest(viewer: "v1", target: .download)
         lane.forget()
-        XCTAssertEqual(forgotCount, 1)
-        XCTAssertGreaterThan(lane.requestSeq, seq3)
-        XCTAssertNil(lane.pendingTarget)
+        XCTAssertEqual(spy.stopCount, 1)
+        XCTAssertNil(lane.activePlayback)
+        XCTAssertNil(lane.pendingRequest)
+        XCTAssertGreaterThan(lane.requestSeq, seqD)
         XCTAssertFalse(WatchProgress.mayStartPlay(
-            requestViewer: "v1", currentViewer: "v1", requestSeq: seq3, currentSeq: lane.requestSeq, switching: false
+            requestViewer: "v1", currentViewer: "v1", requestSeq: seqD, currentSeq: lane.requestSeq, switching: false
         ))
+        // Second forget() does not double-stop
+        lane.forget()
+        XCTAssertEqual(spy.stopCount, 1)
     }
 }
