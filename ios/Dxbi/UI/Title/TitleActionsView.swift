@@ -308,7 +308,7 @@ struct TitleBrandsRow: View {
                         .opacity(waiting ? 1 : 0)
                         .accessibilityHidden(true)
                     }
-                    ForEach(brands) { pill($0) }
+                    ForEach(TitleWords.lines(brands)) { pill($0.value) }
                 }
                 .padding(.horizontal, VeraSpace.gutter)
             }
@@ -362,12 +362,12 @@ struct TitleCastRow: View {
             .accessibilityHint("All of the cast, and more about it")
             ScrollView(.horizontal) {
                 LazyHStack(alignment: .top, spacing: VeraSpace.md) {
-                    ForEach(people) { person in
+                    ForEach(TitleWords.lines(people)) { line in
                         Button {
                             VeraHaptics.tick()
-                            onPerson(person)
+                            onPerson(line.value)
                         } label: {
-                            TitlePersonCircle(person: person)
+                            TitlePersonCircle(person: line.value)
                         }
                         .buttonStyle(VeraPressStyle())
                     }

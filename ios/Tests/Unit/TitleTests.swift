@@ -276,6 +276,39 @@ final class TitleTests: XCTestCase {
         XCTAssertEqual(box?.bottom, 40)
     }
 
+    // MARK: - Play waiting for its stream, and lists
+
+    func testNothingOfARestartIsLeftForTheNextStream() {
+        var pressed = PlayWait(target: "tt99999902", fromStart: true, resuming: true, late: true)
+        let was = pressed.end()
+        XCTAssertTrue(was.fromStart)
+        XCTAssertEqual(pressed, PlayWait())
+        XCTAssertNil(pressed.target)
+        XCTAssertFalse(pressed.fromStart)
+        XCTAssertFalse(pressed.resuming)
+    }
+
+    func testPlayDoesntWaitForEveryAddonOnceItIsLate() {
+        var pressed = PlayWait(target: "tt99999902")
+        XCTAssertFalse(pressed.sure(sameAsLastTime: false, settled: false))
+        XCTAssertTrue(pressed.sure(sameAsLastTime: true, settled: false))
+        XCTAssertTrue(pressed.sure(sameAsLastTime: false, settled: true))
+        pressed.late = true
+        XCTAssertTrue(pressed.sure(sameAsLastTime: false, settled: false))
+        // (nobody pressed Play: nothing starts by itself)
+        XCTAssertFalse(PlayWait(late: true).sure(sameAsLastTime: true, settled: true))
+    }
+
+    func testTwoOfTheSameInAListAreTwoLines() {
+        let north = TitleBrand(["name": "Studio North", "kind": "company"])
+        let south = TitleBrand(["name": "Studio South", "kind": "company"])
+        let lines = TitleWords.lines([north, north, south, north])
+        XCTAssertEqual(Set(lines.map { $0.id }).count, 4)
+        XCTAssertEqual(lines[0].id, north.id)
+        XCTAssertEqual(lines[2].id, south.id)
+        XCTAssertEqual(lines.map { $0.value.name }, ["Studio North", "Studio North", "Studio South", "Studio North"])
+    }
+
     // MARK: - TitleLane viewer isolation
 
     @MainActor

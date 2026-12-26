@@ -67,8 +67,10 @@ extension ScreenTests {
         for size in sizes {
             try open("title-rich", title: "series/tt99999911", text: size)
             waitFor("Resume S2, E3")
-            app.swipeUp()
-            element("Season 2").tap()
+            // (a small iPhone and the largest text have it further down)
+            let second = element("Season 2")
+            for _ in 0..<5 where !(second.exists && second.isHittable) { app.swipeUp() }
+            second.tap()
             let filter = app.buttons["Filter and sort episodes"].firstMatch
             XCTAssertTrue(filter.waitForExistence(timeout: 10))
             for _ in 0..<3 where !filter.isHittable { app.swipeUp() }

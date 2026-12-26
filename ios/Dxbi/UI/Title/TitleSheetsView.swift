@@ -151,11 +151,11 @@ struct TitleInfoSheet: View {
                                 .foregroundStyle(Dx.text)
                                 .accessibilityAddTraits(.isHeader)
                             LazyVGrid(columns: [GridItem(.adaptive(minimum: textSize.isAccessibilitySize ? TitlePersonCircle.width(textSize) : 76), spacing: VeraSpace.md)], spacing: VeraSpace.lg) {
-                                ForEach(cast) { person in
+                                ForEach(TitleWords.lines(cast)) { line in
                                     Button {
-                                        onPerson(person.name)
+                                        onPerson(line.value.name)
                                     } label: {
-                                        TitlePersonCircle(person: person)
+                                        TitlePersonCircle(person: line.value)
                                     }
                                     .buttonStyle(VeraPressStyle())
                                 }
