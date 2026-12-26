@@ -135,8 +135,14 @@ final class LibraryLane: LaneState {
 extension Stremio {
     private var libraryAccountKey: String { account?.accountKey ?? "" }
 
-    private var libraryAllowAdult: Bool {
-        !kidsNow && profileSettings.bool("veraAdultContent")
+    private var libraryCachedAllowAdult: Bool {
+        !kidsNow && profilesLane.adultOn == true
+    }
+
+    /** Authoritative 18+ opt-in check for live Library reads (fail-closed; skips RPC when no adult-marked items are present) */
+    private func libraryAllowAdultLive(for who: String?, kids: Bool, items: [LibraryItem]) async -> Bool {
+        guard !kids, items.contains(where: \.isAdult) else { return false }
+        return await adultOn(for: who)
     }
 
     /** Calls a plugin dx method with the active viewer id tagged so the page rejects stale viewer calls */
@@ -207,7 +213,7 @@ extension Stremio {
                let cached = LibraryLane.readCached(account: acct, viewerTag: whoTag, defaults: self.cache) {
                 let safeCached = await LibrarySafety.filterRead(
                     cached,
-                    allowAdult: self.libraryAllowAdult,
+                    allowAdult: self.libraryCachedAllowAdult,
                     kids: kids,
                     fromCache: true
                 )
@@ -272,9 +278,13 @@ extension Stremio {
                 }
 
                 let parsed = obj.objects("items").compactMap(LibraryItem.init)
+                let liveKids = self.viewer?.kids ?? self.kidsNow
+                let allowAdult = await self.libraryAllowAdultLive(for: who, kids: liveKids, items: parsed)
+                guard !Task.isCancelled, seq == self.libraryLane.loadSeq,
+                      (self.veraTag(self.viewer) ?? self.veraCacheViewer) == whoTag else { return }
                 let safeItems = await LibrarySafety.filterRead(
                     parsed,
-                    allowAdult: self.libraryAllowAdult,
+                    allowAdult: allowAdult,
                     kids: self.viewer?.kids ?? self.kidsNow,
                     fromCache: false
                 )
@@ -367,9 +377,13 @@ extension Stremio {
                 if obj.text("query") != q {
                     parsed = LibrarySearchMatch.filter(parsed, query: q)
                 }
+                let liveKids = self.viewer?.kids ?? self.kidsNow
+                let allowAdult = await self.libraryAllowAdultLive(for: who, kids: liveKids, items: parsed)
+                guard !Task.isCancelled, seq == self.libraryLane.searchSeq,
+                      (self.veraTag(self.viewer) ?? self.veraCacheViewer) == whoTag else { return }
                 let safeMatches = await LibrarySafety.filterRead(
                     parsed,
-                    allowAdult: self.libraryAllowAdult,
+                    allowAdult: allowAdult,
                     kids: self.viewer?.kids ?? self.kidsNow,
                     fromCache: false
                 )
