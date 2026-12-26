@@ -434,6 +434,8 @@ dependencies {
     // Sound the device can't decode itself: most phones have no Dolby or DTS decoder, so those films
     // played silently. Jellyfin's build of Media3's FFmpeg extension; the hardware still goes first
     implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.9.0+1")
+    // Vera: libass draws the signs of anime subtitles (VeraSignStage.kt)
+    implementation("io.github.peerless2012:ass-kt:0.5.1")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     // Torrents played on the TV itself (no streaming server needed): libtorrent, and a small local
     // web server that hands the downloading file to the player

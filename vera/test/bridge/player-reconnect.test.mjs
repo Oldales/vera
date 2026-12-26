@@ -144,7 +144,7 @@ describe("REV 88: the patched apps", { skip: !root && "VERA_ANDROID_BUILD not se
   test("the player hooks wire both phone and TV through VeraPlayback", () => {
     const player = main("PlayerActivity.kt");
     assert.match(player, /\.followRedirects\(true\)\n(?:\s*\.addNetworkInterceptor\(streamHeaderInterceptor\)\n)?[^\n]*\n\s+\.let \{ extras\?\.http\(it\) \?: it\.build\(\) \}/);
-    assert.match(player, /\.setMediaSourceFactory\(veraSources\)\n[^\n]*\n\s+\.also \{ extras\?\.player\(it, veraSources\) \}/);
+    assert.match(player, /\.setMediaSourceFactory\(ownText\)\n[^\n]*\n\s+\.also \{ extras\?\.player\(it, veraSources\) \}/);
     assert.match(player, /override fun onPlayerError\(error: PlaybackException\) \{\n[^\n]*\n[^\n]*\n\s+if \(extras\?\.failed\(error\) \{ veraPlayerFailed\(it\) \} == true\) return\n\s+veraPlayerFailed\(error\)/);
     assert.match(player, /stats = extras\?\.failureStats\(\)\)/);
     assert.match(player, /extras\?\.closing\(position, duration\) \/\/ Vera \(REV 88\)\n\s+if \(extras\?\.keep\(position, duration, ended, creditsAt, closing = true, atZero = atZero\) == true\) return false\s+return PlaybackBus\.closed\(/);
@@ -153,7 +153,7 @@ describe("REV 88: the patched apps", { skip: !root && "VERA_ANDROID_BUILD not se
     assert.match(player, /private fun veraLetGo\(\) \{\n\s+val phoneExtras = extras \?: return/);
     assert.match(player, /if \(torrent\) TorrentEngine\.close\(\)\n\s+veraLetGo\(\)\n\s+PlaybackBus\.completeHandoff\(incomingHandoffToken, seamless = false\)[\s\S]{0,120}finish\(\)/);
     // (a replaced player lets go of its decoder on a TV too)
-    assert.match(player, /if \(torrent && !nextIsTorrent\) TorrentEngine\.close\(\)\n\s+veraLetGo\(\)\n(?:\s*\/\/[^\n]*\n)?\s+if \(::controls\.isInitialized\) controls\.release\(\)\n\s+playerView\.player = null\n\s+player\?\.release\(\)\n\s+player = null\n\s+if \(keepWindow && !inPip\)/);
+    assert.match(player, /if \(torrent && !nextIsTorrent\) TorrentEngine\.close\(\)\n\s+veraLetGo\(\)\n(?:\s*\/\/[^\n]*\n)?\s+if \(::controls\.isInitialized\) controls\.release\(\)\n\s+playerView\.player = null\n\s+player\?\.release\(\)\n\s+player = null\n\s+signStage\?\.release\(\)\n\s+if \(keepWindow && !inPip\)/);
     assert.match(player, /PlaybackBus\.onPlayerShown\(this, incomingHandoffToken, startingToken, veraPlaybackId\)\n\s+finishReplacedPlayer\(\)/);
     assert.match(player, /this \$\{if \(phone\) "phone" else "TV"\} can't decode/);
     const hooks = main("PhoneHooks.kt");

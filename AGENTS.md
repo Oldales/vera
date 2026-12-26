@@ -130,7 +130,7 @@ Always check a phone change in the running app: some crashes only show up there.
 ## Proofs first (Lean 4)
 
 Ordering, eligibility, parity and state-machine rules are specified in `vera/proofs/*.lean` (`PickerSpec`,
-`AdultSafetySpec`, `SeriesMergeSpec`, `PartySpec`, `ProfileIsolationSpec`, `DeleteDataSpec`, `ViewerSafetySpec`, `SubtitleAutoSpec`, `SubtitleSignSpec`, `SubtitleReadSpec`,
+`AdultSafetySpec`, `SeriesMergeSpec`, `PartySpec`, `ProfileIsolationSpec`, `DeleteDataSpec`, `ViewerSafetySpec`, `SubtitleAutoSpec`, `SubtitleSignSpec`, `SubtitleReadSpec`, `SubtitleStageSpec`, `SubtitleKeptSpec`,
 `RecommendationSpec`, `MoreLikeCacheSpec`, `CalmFadeSpec`, `TvHomeFocusSpec`, `CatalogScoringSpec`, `UpdateSheetSpec`, `UpdateInstallSpec`,
 `WhatsNewSpec`, `TvNavSpec`, `TvHomeSpec`, `TvSearchSpec`, `TvSettingsSpec`, `CastRelaySpec`, `PageHistorySpec`, …). Change the proof before the code, and keep each file clean:
 `lean vera/proofs/<File>.lean` with zero `sorry`s, errors or warnings.
@@ -168,8 +168,20 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   become one (`VeraSubtitleSigns.layers`). Signs near each other can overlap. A moving sign goes by the frame on screen
   (`VeraFrameClock.kt`), not the player's position, which is a few frames off when paused.
 - **Many subtitle lines at once:** Media3's renderer reads one line each time it draws, too few after a jump into a scene
-  with a sign per frame. `DelayedText.kt` reads on until it's in time, 64 lines at most (`SubtitleReadSpec.lean`).
-- **The dialogue's outline** is a part of the text's size (`VeraSubtitleEdge.kt`); Media3's own is 2dp whatever the size.
+  with a sign per frame. `DelayedText.kt` reads on until it's in time, 64 lines at most while it plays (`SubtitleReadSpec.lean`).
+- **Tracks that don't play aren't loaded** (`setLoadOnlySelectedTracks` in `VeraPlayback.kt`), so Media3 has nothing of a
+  subtitle track that was off for the part that is loaded. `VeraOwnText.kt` therefore gives the player the lines of a
+  video's own tracks itself, from `VeraTextTracks.kt`, which keeps those of every track as the file loads
+  (`SubtitleKeptSpec.lean`). Only when some are missing (too many for its memory, TV captions) does the video load again; the emulator's own H.264
+  decoder can hang on that right at a start: use the software one.
+- **Signs are drawn by libass** (`VeraSignStage.kt`, `SubtitleStageSpec.lean`), on a thread of its own. A sign's line travels
+  behind the words of its cue (`VeraSignLines.kt`), `DelayedText.kt` takes it off, `VeraMkv.kt` hands over the file's
+  fonts. `VeraFrameClock` tells of each frame about 50 ms early and `VeraFramePace.kt` guesses the next one; a drawing
+  made for a guess only stays when the frame that comes has the same lines. `VeraSubtitleLayer.kt` still works out where signs
+  are, to keep dialogue off them, and draws them itself where libass isn't used (Android 7, or no room left for its font settings). Dialogue never goes to libass: it keeps the
+  viewer's look. The emulator is too slow to judge a sign's timing by; the ARM build there also can't see the font settings.
+- **The dialogue's edge** is a hairline and a soft shade, parts of the text's size (`VeraSubtitleEdge.kt`); Media3's own
+  is a hard 2dp whatever the size.
 - **Casting:** Google Cast's first start takes 0.15–0.25 s, so a title page starts it once drawn, mostly in the
   background (`CastStart.kt`, `CastStartSpec.lean`). `Cast.context`, `Cast.connected` and `Cast.watch` wait for that
   start: use them for Play and the player, and `rememberCasting()` or `Cast.ready` while a screen is drawn.
