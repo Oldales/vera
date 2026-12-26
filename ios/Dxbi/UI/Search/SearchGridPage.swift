@@ -23,7 +23,7 @@ struct SearchGridPage: View {
             VStack(alignment: .leading, spacing: 0) {
                 SearchGridHead(model: model, canPick: canPick) { picking = true }
                 typeBar
-                SearchGridLines(model: model) { sheet = .sort }
+                SearchGridLines(model: model, watchedHere: watchedHere) { sheet = .sort }
                 SearchGridResults(model: model, titles: titles)
             }
             .padding(.bottom, VeraSpace.section)
@@ -80,8 +80,18 @@ struct SearchGridPage: View {
         }
     }
 
-    /** Without what was hidden or watched from here a moment ago, and what the viewer's 18+ choice keeps out */
+    /** Without what was hidden or watched a moment ago, and what the viewer's 18+ choice keeps out */
     private var titles: [Title] {
+        let hides: Bool = model.grid.hideWatched
+        return allowed.filter { !(hides && $0.watched) }
+    }
+
+    /** Marked watched since the list came in, which its own count doesn't know */
+    private var watchedHere: Int {
+        model.grid.hideWatched ? allowed.filter(\.watched).count : 0
+    }
+
+    private var allowed: [Title] {
         let home = stremio.homeLane
         let kept: [Title] = HomeTitleFilter.filter(
             model.state?.titles ?? [],
@@ -90,8 +100,7 @@ struct SearchGridPage: View {
             adultMarkedIds: home.adultMarkedIds,
             kids: stremio.kidsNow
         )
-        let hides: Bool = model.grid.hideWatched
-        return kept.map { home.effectiveTitle($0) }.filter { !(hides && $0.watched) }
+        return kept.map { home.effectiveTitle($0) }
     }
 }
 
@@ -186,6 +195,8 @@ private struct SearchGridHead: View {
 
 struct SearchGridLines: View {
     var model: SearchGridModel
+    /** Hidden since the list came in, because they're watched now */
+    var watchedHere = 0
     var onSort: () -> Void
 
     private var count: String {
@@ -204,8 +215,8 @@ struct SearchGridLines: View {
             onSort: onSort
         )
         chips
-        if model.hidden > 0 {
-            SearchHiddenWatchedBanner(count: model.hidden) { model.change { $0.hideWatched = false } }
+        if model.hidden + watchedHere > 0 {
+            SearchHiddenWatchedBanner(count: model.hidden + watchedHere) { model.change { $0.hideWatched = false } }
         }
     }
 
@@ -223,22 +234,43 @@ struct SearchGridLines: View {
 
 // MARK: - The titles
 
+/** When a grid goes on to its next page */
+enum SearchGridPaging {
+    /** One of the last two rows is on screen */
+    static func atEnd(_ keys: [String], seen: Set<String>, columns: Int) -> Bool {
+        keys.suffix(columns * 2).contains { seen.contains($0) }
+    }
+}
+
 struct SearchGridResults: View {
+    /** The titles on screen. Not state: it changes with every row that scrolls by, and nothing is drawn from it */
+    @MainActor private final class Seen { var keys: Set<String> = [] }
+
     @Environment(\.veraWidth) private var screen
     var model: SearchGridModel
     var titles: [Title]
+    @State private var seen = Seen()
 
     private var mixed: Bool { model.grid.type == "all" }
     private var today: String { SearchGridDay.today() }
+    private var loadMoreKey: String {
+        "\(model.state?.loading ?? false)|\(model.state?.more ?? false)|\(titles.count)|\(model.state?.error ?? "")"
+    }
 
     var body: some View {
-        if !titles.isEmpty { posters }
-        if let state = model.state {
-            after(state)
-        } else if model.failed {
-            ReachFailure(title: "Couldn't load titles", text: "This list didn't come in. Check your connection, then try again.") { model.retry() }
-        } else {
-            Loading(text: "Loading titles…")
+        Group {
+            if !titles.isEmpty { posters }
+            if let state = model.state {
+                after(state)
+            } else if model.failed {
+                ReachFailure(title: "Couldn't load titles", text: "This list didn't come in. Check your connection, then try again.") { model.retry() }
+            } else {
+                Loading(text: "Loading titles…")
+            }
+        }
+        // (a page that came while the end was already on screen: no title appears then to ask for the next)
+        .onChange(of: loadMoreKey) {
+            if SearchGridPaging.atEnd(titles.map(\.gridKey), seen: seen.keys, columns: VeraSize.columns(screen)) { model.more() }
         }
     }
 
@@ -251,7 +283,13 @@ struct SearchGridResults: View {
             spacing: VeraSpace.gridRowGap
         ) {
             ForEach(titles, id: \.gridKey) { title in
-                cell(title, day).onAppear { if near.contains(title.gridKey) { model.more() } }
+                let key = title.gridKey
+                cell(title, day)
+                    .onAppear {
+                        seen.keys.insert(key)
+                        if near.contains(key) { model.more() }
+                    }
+                    .onDisappear { seen.keys.remove(key) }
             }
         }
         .padding(.horizontal, VeraSpace.gutter)
@@ -279,7 +317,12 @@ struct SearchGridResults: View {
             }
         } else if titles.isEmpty {
             // (a whole page hidden or watched just now: on to the next one)
-            if state.more { Loading().task(id: state.titles.count) { model.more() } } else { nothing }
+            if state.more { Loading().task(id: "\(state.titles.count)|\(state.loading)") { model.more() } } else { nothing }
+        } else if state.more {
+            VeraButton(label: "Load more", kind: .secondary) { model.more() }
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, VeraSpace.gutter)
+                .padding(.top, VeraSpace.lg)
         }
     }
 

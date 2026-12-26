@@ -69,6 +69,67 @@ struct TitlePages: Equatable {
     func mustAsk(_ page: UUID, _ title: String) -> Bool { on == [page] && asked != title }
 }
 
+/**
+ * What a title's page holds on to while another title is open over it: each answer for the page (viewer and title) it was given
+ * for, and never used on another. A kids profile, or nobody yet said to be watching, keeps nothing once the page is left: what
+ * they may open can have changed since, so it stays closed until this visit's own answer (rememberVeraSeen in VeraTitlePage.kt)
+ */
+struct TitleMemory {
+    private struct Kept<Value> {
+        var page: String
+        var value: Value
+    }
+
+    private var whole: Kept<Details>?
+    private var said: Kept<TitleAccess>?
+    /** The episode they were on. It opens nothing by itself, so it's kept for everyone */
+    private var video: Kept<String>?
+
+    /** Stremio's whole answer for the page. [kids]: nil while it isn't known who's watching */
+    mutating func saw(_ details: Details, page: String, kids: Bool?) {
+        video = details.videoId.map { Kept(page: page, value: $0) }
+        whole = kids == false ? Kept(page: page, value: details) : nil
+    }
+
+    /** What `phone.veraTitle` said on this visit; nil: nothing */
+    mutating func heard(_ access: TitleAccess?, page: String) { said = access.map { Kept(page: page, value: $0) } }
+
+    mutating func change(page: String, _ change: (inout TitleAccess) -> Void) {
+        guard var now = said, now.page == page else { return }
+        change(&now.value)
+        said = now
+    }
+
+    mutating func left(kids: Bool?) {
+        guard kids != false else { return }
+        whole = nil
+        said = nil
+    }
+
+    func details(page: String) -> Details? { whole?.page == page ? whole?.value : nil }
+    func access(page: String) -> TitleAccess? { said?.page == page ? said?.value : nil }
+    func videoId(page: String) -> String? { video?.page == page ? video?.value : nil }
+
+    /** Whether a page nothing was said about yet stays closed: on a kids profile, and before it's known who's watching */
+    static func closed(kids: Bool?, cacheViewer: String?) -> Bool { kids ?? (cacheViewer?.hasSuffix(":0") != true) }
+}
+
+/** The top's picture (VeraHeroRules.kt) */
+enum TitleHeroRules {
+    /** Whether a TMDB poster has words on it (its title, mostly), as About says; nil: not known */
+    static func worded(_ poster: URL?, about: TitleAbout?) -> Bool? {
+        guard let poster, let file = poster.absoluteString.wholeMatch(of: #/https://image\.tmdb\.org/t/p/[a-z0-9]+/([A-Za-z0-9_.\-]+)/#)?.output.1 else { return nil }
+        return about?.wordedPosters[String(file)]
+    }
+
+    /** A score's mark at the size there's room for: as tall as the words, and no wider than 40 */
+    static func markSize(_ picture: CGSize) -> CGSize {
+        guard picture.width > 0, picture.height > 0 else { return .zero }
+        let scale = min(40 / picture.width, 16 / picture.height)
+        return CGSize(width: picture.width * scale, height: picture.height * scale)
+    }
+}
+
 /** What the title page's More lists (MoreSheetRows in VeraDetailAnswer.kt). `trailer` and `otherApp` are the iPhone's own */
 enum MoreRow: Equatable {
     case watched, rating, category, reviews, trailer, otherApp, allowKids, infoCredits, share, hide
@@ -127,6 +188,11 @@ enum TitleOpening {
     static func episode(_ ref: TitleRef, in videos: [Video]) -> Video? {
         guard let id = ref.videoId else { return nil }
         return videos.first { $0.id == id }
+    }
+
+    /** Where they left off in a season that has a series of its own: Continue Watching says it, or else their Library */
+    static func savedEpisode(of id: String, watching: [Continue], library: [LibraryItem]?) -> String? {
+        watching.first { $0.title.id == id }?.videoId ?? library?.first { $0.id == id }?.savedVideoId
     }
 }
 
@@ -217,6 +283,11 @@ enum TitleWords {
         guard durationMs > 0, resumeMs > 0 else { return nil }
         let mins = max(1, Int((durationMs - resumeMs) / 60_000))
         return mins >= 60 ? "\(mins / 60)h \(mins % 60)m left" : "\(mins)m left"
+    }
+
+    /** Play's words. With the thumbs beside it there's no room for what's left (VeraDetailActions.kt) */
+    static func playWords(_ label: String, thumbs: Bool, resuming: Bool) -> String {
+        thumbs && resuming ? label.components(separatedBy: " · ").first ?? label : label
     }
 
     /** Minutes left estimate for an episode using progress fraction and series average runtime */

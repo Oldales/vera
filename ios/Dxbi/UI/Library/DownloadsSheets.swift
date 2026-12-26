@@ -103,18 +103,35 @@ struct DownloadsStorageSheet: View {
 
     private var storageOverviewCard: some View {
         VStack(alignment: .leading, spacing: VeraSpace.md) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(DownloadRules.sizeText(summary.usedBytes).ifEmpty("0 MB"))
-                    .veraFont(.editorial)
-                    .foregroundStyle(Dx.ivory)
-                Text("used by Vera")
-                    .veraFont(.small)
-                    .foregroundStyle(Dx.secondary)
-                Spacer(minLength: VeraSpace.sm)
-                if summary.freeBytes > 0 {
-                    Text("\(DownloadRules.sizeText(summary.freeBytes)) free")
-                        .veraFont(.meta)
-                        .foregroundStyle(Dx.muted)
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(DownloadRules.sizeText(summary.usedBytes).ifEmpty("0 MB"))
+                        .veraFont(.editorial)
+                        .foregroundStyle(Dx.ivory)
+                    Text("used by Vera")
+                        .veraFont(.small)
+                        .foregroundStyle(Dx.secondary)
+                    Spacer(minLength: VeraSpace.sm)
+                    if summary.freeBytes > 0 {
+                        Text("\(DownloadRules.sizeText(summary.freeBytes)) free")
+                            .veraFont(.meta)
+                            .foregroundStyle(Dx.muted)
+                    }
+                }
+                VStack(alignment: .leading, spacing: VeraSpace.xs) {
+                    HStack(alignment: .firstTextBaseline, spacing: VeraSpace.xs) {
+                        Text(DownloadRules.sizeText(summary.usedBytes).ifEmpty("0 MB"))
+                            .veraFont(.editorial)
+                            .foregroundStyle(Dx.ivory)
+                        Text("used by Vera")
+                            .veraFont(.small)
+                            .foregroundStyle(Dx.secondary)
+                    }
+                    if summary.freeBytes > 0 {
+                        Text("\(DownloadRules.sizeText(summary.freeBytes)) free")
+                            .veraFont(.meta)
+                            .foregroundStyle(Dx.muted)
+                    }
                 }
             }
 
@@ -137,10 +154,17 @@ struct DownloadsStorageSheet: View {
             .frame(height: 10)
             .accessibilityHidden(true)
 
-            HStack(spacing: VeraSpace.lg) {
-                legendDot(color: Dx.accent, label: "Vera")
-                legendDot(color: Dx.fillStrong, label: "Other apps")
-                legendDot(color: Dx.ground, label: "Free", bordered: true)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: VeraSpace.lg) {
+                    legendDot(color: Dx.accent, label: "Vera")
+                    legendDot(color: Dx.fillStrong, label: "Other apps")
+                    legendDot(color: Dx.ground, label: "Free", bordered: true)
+                }
+                VStack(alignment: .leading, spacing: VeraSpace.xs) {
+                    legendDot(color: Dx.accent, label: "Vera")
+                    legendDot(color: Dx.fillStrong, label: "Other apps")
+                    legendDot(color: Dx.ground, label: "Free", bordered: true)
+                }
             }
         }
         .padding(VeraSpace.lg)
@@ -318,10 +342,12 @@ struct DownloadQualitySheet: View {
 // MARK: - Reusable download status icon (exported for Title page lane 2)
 
 /** Circular download icon (arrow, progress ring, paused, failed, checkmark) with quick menu */
-struct DownloadStatusIcon: View {
+struct DownloadStatusIcon<More: View>: View {
     @Environment(Stremio.self) private var stremio
     var item: Downloads.Item?
     var onDownload: () -> Void
+    /** What else there is to do with it where it's shown, under the download's own */
+    @ViewBuilder var more: More
 
     var body: some View {
         if let item {
@@ -340,6 +366,7 @@ struct DownloadStatusIcon: View {
                 Button(role: .destructive) { Downloads.shared.remove(item) } label: {
                     Label(item.state == .done ? "Delete download" : item.state == .failed ? "Remove" : "Cancel download", systemImage: "trash")
                 }
+                more
             } label: {
                 face(for: item)
             }

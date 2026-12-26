@@ -44,6 +44,8 @@ struct TitleHeroView: View {
     var logo: URL?
     /** No other logo is coming */
     var logoSettled: Bool
+    /** [picture] has the title printed on it: no logo goes over that. Its place stays */
+    var worded: Bool
     var certification: String?
     var ratings: [TitleRating]
     var ratingsShown: Bool
@@ -60,6 +62,13 @@ struct TitleHeroView: View {
         VStack(spacing: VeraSpace.sm) {
             TitleWhiteLogo(title: title, url: logo, settled: logoSettled)
                 .frame(maxWidth: min(width - VeraSpace.gutter * 2, 360))
+                .opacity(worded ? 0 : 1)
+                .accessibilityHidden(worded)
+                .overlay {
+                    if worded {
+                        Color.clear.accessibilityElement().accessibilityLabel(title.name).accessibilityAddTraits(.isHeader)
+                    }
+                }
                 .padding(.bottom, VeraSpace.xs)
             factsLine
             if !failed { ratingsLine }
@@ -156,7 +165,8 @@ struct TitleHeroView: View {
                 ForEach(ratings) { rating in
                     HStack(spacing: VeraSpace.xs) {
                         if let mark = rating.mark, let picture = UIImage(named: mark) {
-                            Image(uiImage: picture).resizable().scaledToFit().frame(maxWidth: 40, maxHeight: 16).fixedSize()
+                            let size = TitleHeroRules.markSize(picture.size)
+                            Image(uiImage: picture).resizable().frame(width: size.width, height: size.height)
                         } else {
                             Text(rating.short).veraFont(.micro).foregroundStyle(Dx.secondary)
                         }

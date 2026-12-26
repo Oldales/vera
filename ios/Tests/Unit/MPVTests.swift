@@ -160,4 +160,45 @@ final class MPVTests: XCTestCase {
         let badSeg = MPV.probeHTTPS(url: server.url, caFile: wrongCAURL.path, waitForEOF: false, timeout: 25)
         assertTLSFailure(badSeg, label: "HTTPS HLS segments")
     }
+
+    // MARK: - Sound modes
+
+    /** A second of a quiet tone, as a WAV file */
+    private func tone() throws -> URL {
+        let rate = 48_000
+        var samples = Data()
+        for i in 0..<rate {
+            let value = Int16(3000 * sin(2 * Double.pi * 440 * Double(i) / Double(rate)))
+            for _ in 0..<2 { withUnsafeBytes(of: value.littleEndian) { samples.append(contentsOf: $0) } }
+        }
+        func number<T: FixedWidthInteger>(_ value: T) -> Data { withUnsafeBytes(of: value.littleEndian) { Data($0) } }
+        var file = Data("RIFF".utf8) + number(UInt32(36 + samples.count)) + Data("WAVEfmt ".utf8)
+        file += number(UInt32(16)) + number(UInt16(1)) + number(UInt16(2)) + number(UInt32(rate))
+        file += number(UInt32(rate * 4)) + number(UInt16(4)) + number(UInt16(16))
+        file += Data("data".utf8) + number(UInt32(samples.count)) + samples
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("vera-tone-\(UUID().uuidString).wav")
+        try file.write(to: url)
+        return url
+    }
+
+    /** MPVKit's FFmpeg has only some filters, and mpv takes any filter's name until it has to play through it */
+    func testEverySoundModePlaysInThisBuildOfMpv() throws {
+        let caPath = try XCTUnwrap(MPV.caBundlePath)
+        let file = try tone()
+        defer { try? FileManager.default.removeItem(at: file) }
+        func complaints(_ filter: String) -> [String] {
+            let result = MPV.probeHTTPS(url: file.path, caFile: caPath, waitForEOF: true, extra: [("speed", "1"), ("af", filter)], timeout: 15)
+            var found = result.logs.filter { line in
+                let lower = line.lowercased()
+                return lower.contains("filter") || lower.contains("lavfi") || lower.contains("option")
+            }
+            if !result.reachedEOF { found.append("it didn't play: \(result.error ?? "no reason")") }
+            return found
+        }
+        for mode in PlayerControlsModel.SoundMode.allCases {
+            XCTAssertEqual(complaints(mode.mpvAudioFilter), [], mode.label)
+        }
+        // (and it would say so: this one isn't in the build)
+        XCTAssertNotEqual(complaints("lavfi=[acompressor=ratio=3]"), [], "acompressor is here now: Night mode can be too")
+    }
 }

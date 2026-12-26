@@ -472,31 +472,30 @@ extension Stremio {
         let gen = expectedGeneration ?? profilesLane.generation
         let whoTag = expectedGeneration != nil ? expectedViewerTag : veraTag(viewer)
         guard sameProfileSession(gen, viewerTag: whoTag), viewer?.kids == false, !profilesLane.adultSaving, profilesLane.adultOn != nil else { return false }
+        let stamp = titleViewerStamp()
         profilesLane.adultSaving = true
-        let was = profilesLane.adultOn
-        profilesLane.adultOn = on
-        forgetAdultRows()
+        let undoChange = noteAdultContentChanged(on, for: viewer?.id, stamp: stamp)
         let state = await dx("phone.veraAdultContent", on) as? JSON
         guard sameProfileSession(gen, viewerTag: whoTag) else { return false }
-        // (again: what was asked for before the page knew may have come in since)
-        forgetAdultRows()
         profilesLane.adultSaving = false
+        guard sameTitleViewer(stamp) else { return false }
+        // (again: what was asked for before the page knew may have come in since)
+        noteAdultContentChanged(on, for: viewer?.id, stamp: stamp)
         // (also when it wasn't saved: Home's rows are gone either way, and have to come back)
         refreshExtras()
         let now = Self.adultOptIn(from: state)
         if now != on {
-            profilesLane.adultOn = state?.object("adultContent") == nil ? was : now
+            undoChange?.undo()
+            if state?.object("adultContent") != nil {
+                profilesLane.adultOn = now
+                if var rules = homeLane.rules, let now {
+                    rules.adultContent = now
+                    homeLane.rules = rules
+                }
+            }
             return false
         }
         return true
-    }
-
-    /** Everything kept that was built with the old 18+ choice: Home's rows and billboard, on screen and saved, and the
-        poster pages Search and Browse keep in the shared engine */
-    func forgetAdultRows() {
-        forgetSavedHomeRows()
-        for key in ["x.billboard", "x.billboardViewer"] { cache.removeObject(forKey: key) }
-        VeraShared.shared.moodsChanged()
     }
 
     /** Whether Settings and Addons need the parental PIN; nil when Vera didn't answer (fail-closed) */

@@ -58,7 +58,7 @@ final class LibraryLane: LaneState {
         downloadForgetGen += 1
         redownloadSeq.removeAll()
         downloadOnChoose = nil
-        Downloads.shared.onViewerChanged(kids: false)
+        Downloads.shared.onViewerChanged(kids: Downloads.shared.stremio?.kidsNow ?? false)
         loadTask?.cancel()
         loadTask = nil
         searchTask?.cancel()
@@ -168,7 +168,7 @@ final class LibraryLane: LaneState {
 
 /** The library, and videos saved on the phone (lane 5) */
 extension Stremio {
-    private var libraryAccountKey: String { account?.accountKey ?? "" }
+    var libraryAccountKey: String { account?.accountKey ?? "" }
 
     private var libraryCachedAllowAdult: Bool {
         !kidsNow && profilesLane.adultOn == true
@@ -244,14 +244,16 @@ extension Stremio {
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
 
-            // 1. Show verified cached items immediately if we have none in memory yet (never display unverified cache)
+            // 1. Show verified cached items immediately if we have none in memory yet (never display unverified cache).
+            //    Bounded timeout ensures opening Library offline never hangs waiting for Kotlin Front.viewer() rules.
             if !force, self.libraryLane.all == nil, let whoTag,
                let cached = LibraryLane.readCached(account: acct, viewerTag: whoTag, defaults: self.cache) {
                 let outcome = await LibrarySafety.filterReadOutcome(
                     cached,
                     allowAdult: self.libraryCachedAllowAdult,
                     kids: kids,
-                    fromCache: true
+                    fromCache: true,
+                    timeout: self.ready ? .seconds(2) : .milliseconds(400)
                 )
                 guard !Task.isCancelled, seq == self.libraryLane.loadSeq,
                       (self.veraTag(self.viewer) ?? self.veraCacheViewer) == whoTag else { return }
@@ -323,7 +325,8 @@ extension Stremio {
                     parsed,
                     allowAdult: allowAdult,
                     kids: finalKids,
-                    fromCache: false
+                    fromCache: false,
+                    timeout: .seconds(10)
                 )
                 guard !Task.isCancelled, seq == self.libraryLane.loadSeq,
                       (self.veraTag(self.viewer) ?? self.veraCacheViewer) == whoTag else { return }
@@ -433,7 +436,8 @@ extension Stremio {
                     parsed,
                     allowAdult: allowAdult,
                     kids: self.viewer?.kids ?? self.kidsNow,
-                    fromCache: false
+                    fromCache: false,
+                    timeout: .seconds(10)
                 )
                 guard !Task.isCancelled, seq == self.libraryLane.searchSeq,
                       (self.veraTag(self.viewer) ?? self.veraCacheViewer) == whoTag else { return }
@@ -486,6 +490,8 @@ extension Stremio {
 
     @discardableResult
     func saveLibraryCategories(_ next: [LibraryCategory]) async -> Bool {
+        // Never save while offline or before categories have loaded for this viewer (would overwrite existing synced categories)
+        guard ready, libraryLane.categoriesLoaded else { return false }
         guard let who = viewer?.id, let whoTag = veraTag(viewer) else { return false }
         let before = libraryLane.categories
         libraryLane.categories = next
@@ -515,35 +521,26 @@ extension Stremio {
         let to = !item.watched
         let who = viewer?.id
         let whoTag = veraTag(viewer)
-        let beforeWatched = item.watched
-        let beforeStarted = item.started
-        let beforeProgress = item.progress
+        let stamp = titleViewerStamp()
         Task { @MainActor [weak self] in
             guard let self else { return }
             let whoArg: Any = who.map { $0 as Any } ?? NSNull()
             let raw = await self.veraDxForViewer(who, "phone.veraSearchWatched", item.bridgePayload, to, whoArg)
-            guard self.viewer?.id == who, self.veraTag(self.viewer) == whoTag else { return }
+            guard self.sameTitleViewer(stamp), self.viewer?.id == who, self.veraTag(self.viewer) == whoTag else { return }
             guard let obj = raw as? JSON, obj.bool("direct") else {
                 onFallbackOpen()
                 return
             }
-            self.patchLibraryItem(id: item.id) { entry in
-                entry.watched = to
-                if to { entry.started = false; entry.progress = 0 }
-            }
+            let undoChange = self.noteTitleWatched(item.title, watched: to, for: who, stamp: stamp)
             VeraHaptics.confirm()
             self.show(to ? "\(item.name) marked as watched" : "\(item.name) marked as not watched") { [weak self] in
-                guard let self, self.viewer?.id == who, self.veraTag(self.viewer) == whoTag else { return }
+                guard let self, self.sameTitleViewer(stamp), self.viewer?.id == who, self.veraTag(self.viewer) == whoTag else { return }
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     let undoRaw = await self.veraDxForViewer(who, "phone.veraSearchWatched", item.bridgePayload, !to, whoArg, true)
-                    guard self.viewer?.id == who, self.veraTag(self.viewer) == whoTag else { return }
+                    guard self.sameTitleViewer(stamp), self.viewer?.id == who, self.veraTag(self.viewer) == whoTag else { return }
                     if (undoRaw as? JSON)?.bool("direct") == true {
-                        self.patchLibraryItem(id: item.id) { entry in
-                            entry.watched = beforeWatched
-                            entry.started = beforeStarted
-                            entry.progress = beforeProgress
-                        }
+                        undoChange?.undo()
                     } else {
                         self.show("Couldn't undo. Try again in a moment.")
                     }
@@ -555,26 +552,26 @@ extension Stremio {
     func libraryRemoveFromList(_ item: LibraryItem) {
         let who = viewer?.id
         let whoTag = veraTag(viewer)
-        let previousIndex = libraryLane.all?.firstIndex(where: { $0.id == item.id })
+        let stamp = titleViewerStamp()
         Task { @MainActor [weak self] in
             guard let self else { return }
             let whoArg: Any = who.map { $0 as Any } ?? NSNull()
             let raw = await self.veraDxForViewer(who, "phone.veraSearchList", item.bridgePayload, false, whoArg)
-            guard self.viewer?.id == who, self.veraTag(self.viewer) == whoTag else { return }
+            guard self.sameTitleViewer(stamp), self.viewer?.id == who, self.veraTag(self.viewer) == whoTag else { return }
             guard (raw as? JSON)?.bool("ok") == true else {
                 self.show("Couldn't remove from My List")
                 return
             }
-            self.removeLibraryItemLocally(id: item.id)
+            let undoChange = self.noteTitleInList(item.title, inList: false, for: who, stamp: stamp)
             VeraHaptics.confirm()
             self.show("\(item.name) removed from My List") { [weak self] in
-                guard let self, self.viewer?.id == who, self.veraTag(self.viewer) == whoTag else { return }
+                guard let self, self.sameTitleViewer(stamp), self.viewer?.id == who, self.veraTag(self.viewer) == whoTag else { return }
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     let undoRaw = await self.veraDxForViewer(who, "phone.veraSearchList", item.bridgePayload, true, whoArg)
-                    guard self.viewer?.id == who, self.veraTag(self.viewer) == whoTag else { return }
+                    guard self.sameTitleViewer(stamp), self.viewer?.id == who, self.veraTag(self.viewer) == whoTag else { return }
                     if (undoRaw as? JSON)?.bool("ok") == true {
-                        self.restoreLibraryItemLocally(item, at: previousIndex)
+                        undoChange?.undo()
                     } else {
                         self.show("Couldn't undo. Try again in a moment.")
                     }
@@ -586,25 +583,25 @@ extension Stremio {
     func libraryHideTitle(_ item: LibraryItem) {
         let who = viewer?.id
         let whoTag = veraTag(viewer)
-        let previousIndex = libraryLane.all?.firstIndex(where: { $0.id == item.id })
+        let stamp = titleViewerStamp()
         Task { @MainActor [weak self] in
             guard let self else { return }
             let raw = await self.veraDxForViewer(who, "phone.veraHide", item.type, item.id, item.name, item.poster ?? "", true)
-            guard self.viewer?.id == who, self.veraTag(self.viewer) == whoTag else { return }
+            guard self.sameTitleViewer(stamp), self.viewer?.id == who, self.veraTag(self.viewer) == whoTag else { return }
             guard (raw as? JSON)?.bool("hidden") == true else {
                 self.show("Couldn't hide the title")
                 return
             }
-            self.removeLibraryItemLocally(id: item.id)
+            let undoChange = self.noteTitleHidden(item.title, hidden: true, for: who, stamp: stamp)
             VeraHaptics.confirm()
             self.show("\(item.name) won't show again") { [weak self] in
-                guard let self, self.viewer?.id == who, self.veraTag(self.viewer) == whoTag else { return }
+                guard let self, self.sameTitleViewer(stamp), self.viewer?.id == who, self.veraTag(self.viewer) == whoTag else { return }
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     let undoRaw = await self.veraDxForViewer(who, "phone.veraHide", item.type, item.id, item.name, item.poster ?? "", false)
-                    guard self.viewer?.id == who, self.veraTag(self.viewer) == whoTag else { return }
+                    guard self.sameTitleViewer(stamp), self.viewer?.id == who, self.veraTag(self.viewer) == whoTag else { return }
                     if let obj = undoRaw as? JSON, obj["hidden"] as? Bool == false {
-                        self.restoreLibraryItemLocally(item, at: previousIndex)
+                        undoChange?.undo()
                     } else {
                         self.show("Couldn't undo. Try again in a moment.")
                     }
@@ -722,6 +719,10 @@ extension Stremio {
         let acct = libraryAccountKey
         libraryLane.downloadStartSeq += 1
         let startSeq = libraryLane.downloadStartSeq
+        // Set synchronously so a rapid second tap sees `downloadBusy` immediately instead of cancelling this batch
+        libraryLane.downloadBusy = ask.videoIds.count > 1
+            ? "Finding streams… 1 of \(ask.videoIds.count)"
+            : "Finding the stream…"
 
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -738,7 +739,9 @@ extension Stremio {
                           currentAccount: self.libraryAccountKey,
                           kidsNow: self.kidsNow
                       ) else {
-                    self.libraryLane.downloadBusy = nil
+                    if startSeq == self.libraryLane.downloadStartSeq {
+                        self.libraryLane.downloadBusy = nil
+                    }
                     return
                 }
                 self.libraryLane.downloadBusy = ask.videoIds.count > 1
@@ -756,17 +759,25 @@ extension Stremio {
                           currentAccount: self.libraryAccountKey,
                           kidsNow: self.kidsNow
                       ) else {
-                    self.libraryLane.downloadBusy = nil
+                    if startSeq == self.libraryLane.downloadStartSeq {
+                        self.libraryLane.downloadBusy = nil
+                    }
                     return
                 }
                 switch result {
                 case .success(let stream):
-                    if Downloads.shared.add(stream, quiet: true) { added += 1 }
+                    if NetGuard.webURL(stream.text("url")) == nil {
+                        if firstProblem == nil { firstProblem = Downloads.torrentOnlyError }
+                    } else if Downloads.shared.add(stream, quiet: true) {
+                        added += 1
+                    }
                 case .failure(let error):
                     if firstProblem == nil { firstProblem = error.localizedDescription }
                 }
             }
+            guard startSeq == self.libraryLane.downloadStartSeq else { return }
             self.libraryLane.downloadBusy = nil
+            guard !self.kidsNow else { return }
             self.show(DownloadRules.batchMessage(added: added, total: ask.videoIds.count, firstProblem: firstProblem))
         }
         libraryLane.setDownloadBatchTask(task)
@@ -779,7 +790,7 @@ extension Stremio {
 
     /** Re-fetches a fresh stream for a paused (post-restart) or failed download, viewer-guarded after every await */
     func redownload(_ item: Downloads.Item) {
-        guard !kidsNow, veraMayOpenDownloads, Downloads.shared.owns(item), Downloads.shared.hasLive(item.id) else { return }
+        guard ready, !kidsNow, veraMayOpenDownloads, Downloads.shared.owns(item), Downloads.shared.hasLive(item.id) else { return }
         let type = item.metaType
         let metaId = item.metaId
         let videoId = item.videoId.isEmpty ? metaId : item.videoId
@@ -816,7 +827,11 @@ extension Stremio {
                   ) else { return }
             switch result {
             case .success(let stream):
-                Downloads.shared.add(stream, replacingPending: true, requireExistingId: item.id)
+                if NetGuard.webURL(stream.text("url")) == nil {
+                    self.show(Downloads.torrentOnlyError)
+                } else {
+                    Downloads.shared.add(stream, replacingPending: true, requireExistingId: item.id)
+                }
             case .failure(let error):
                 self.show(error.localizedDescription)
             }

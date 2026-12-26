@@ -201,6 +201,117 @@ final class TitleTests: XCTestCase {
         XCTAssertEqual(TitleAccess.block(details: nil, access: no, kids: false), "yes")
     }
 
+    func testAKidsPageLeftAndComeBackToWaitsForANewAnswer() {
+        let page = "robin:1|tt99999902"
+        let ready = Details(["state": "Ready", "selected": ["metaPath": ["id": "tt99999902"], "streamPath": ["id": "tt99999902"]] as JSON])
+        let yes = TitleAccess(["block": "no", "viewer": "Robin"])
+        func block(_ memory: TitleMemory, _ page: String, kids: Bool?) -> String? {
+            TitleAccess.block(details: memory.details(page: page), access: memory.access(page: page), kids: TitleMemory.closed(kids: kids, cacheViewer: nil))
+        }
+
+        var memory = TitleMemory()
+        XCTAssertEqual(block(memory, page, kids: true), "pending")
+        memory.saw(ready, page: page, kids: true)
+        memory.heard(yes, page: page)
+        XCTAssertNil(block(memory, page, kids: true))
+        memory.left(kids: true)
+        XCTAssertNil(memory.details(page: page))
+        XCTAssertEqual(block(memory, page, kids: true), "pending")
+        // (the episode they were on opens nothing)
+        XCTAssertEqual(memory.videoId(page: page), "tt99999902")
+        memory.heard(TitleAccess(["block": "yes", "viewer": "Robin"]), page: page)
+        XCTAssertEqual(block(memory, page, kids: true), "yes")
+
+        // nobody said to be watching yet: the same
+        memory = TitleMemory()
+        memory.saw(ready, page: "|tt99999902", kids: nil)
+        memory.heard(yes, page: "|tt99999902")
+        XCTAssertNil(memory.details(page: "|tt99999902"))
+        memory.left(kids: nil)
+        XCTAssertEqual(block(memory, "|tt99999902", kids: nil), "pending")
+    }
+
+    func testAnyoneElsesPageStaysAsItWasLeftButOnlyTheirs() {
+        let sams = "sam:0|tt99999902"
+        var memory = TitleMemory()
+        memory.saw(Details(["state": "Ready"]), page: sams, kids: false)
+        memory.heard(TitleAccess(["block": "no", "hidden": false]), page: sams)
+        memory.left(kids: false)
+        XCTAssertNotNil(memory.details(page: sams))
+        XCTAssertNotNil(memory.access(page: sams))
+        // (another viewer, another title, or Sam's profile made a kids one since)
+        for other in ["robin:0|tt99999902", "sam:0|tt99999906", "sam:1|tt99999902"] {
+            XCTAssertNil(memory.details(page: other))
+            XCTAssertNil(memory.access(page: other))
+            XCTAssertNil(memory.videoId(page: other))
+        }
+        memory.change(page: "robin:0|tt99999902") { $0.hidden = true }
+        XCTAssertEqual(memory.access(page: sams)?.hidden, false)
+        memory.change(page: sams) { $0.hidden = true }
+        XCTAssertEqual(memory.access(page: sams)?.hidden, true)
+
+        // (offline, the last one known to be watching counts; nobody known is closed)
+        XCTAssertFalse(TitleMemory.closed(kids: nil, cacheViewer: "sam:0"))
+        XCTAssertTrue(TitleMemory.closed(kids: nil, cacheViewer: "robin:1"))
+        XCTAssertTrue(TitleMemory.closed(kids: nil, cacheViewer: nil))
+        XCTAssertTrue(TitleMemory.closed(kids: true, cacheViewer: "sam:0"))
+    }
+
+    /** "Marked as watched" is only said when it was, and never to the next viewer */
+    @MainActor
+    func testWhatWasntKeptIsntSaidToBe() {
+        let stremio = Stremio()
+        stremio.viewer = Viewer(id: "sam", name: "Sam")
+        let stamp = stremio.titleViewerStamp()
+        XCTAssertEqual(stremio.marked(["ok": true] as JSON, nil, true, for: "sam", stamp: stamp), .done)
+        XCTAssertEqual(stremio.marked(["ok": false] as JSON, nil, true, for: "sam", stamp: stamp), .failed)
+        XCTAssertEqual(stremio.marked(nil, nil, true, for: "sam", stamp: stamp), .failed)
+        stremio.viewer = Viewer(id: "robin", name: "Robin")
+        XCTAssertEqual(stremio.marked(["ok": true] as JSON, nil, true, for: "sam", stamp: stamp), .gone)
+        XCTAssertEqual(stremio.marked(nil, nil, true, for: "sam", stamp: stamp), .gone)
+    }
+
+    // MARK: - An episode under its season's own series
+
+    private final class SplitEngine: SharedEngine, @unchecked Sendable {
+        let isHere = true
+        func ask(_ name: String, _ args: String) async -> String? {
+            name == "splitEpisode" ? "{\"id\":\"tt99999913\",\"videoId\":\"tt99999913:1:4\"}" : nil
+        }
+        func listen(_ name: String, _ args: String) -> AsyncStream<String> { AsyncStream { $0.finish() } }
+        func tell(_ name: String, _ args: String) {}
+    }
+
+    @MainActor
+    func testAnEpisodeNobodyHasIsAskedUnderItsSeasonsSeriesOnce() async {
+        func answer(_ video: String) -> Details {
+            Details(["state": "Ready", "selected": ["metaPath": ["id": "tt99999912"], "streamPath": ["id": video]] as JSON])
+        }
+        let stremio = Stremio(), shared = VeraShared(SplitEngine())
+        stremio.viewer = Viewer(id: "sam", name: "Sam")
+        stremio.details = answer("tt99999912:5:4")
+        // (no page answers here: what it asked is what counts)
+        let asking = Task { await stremio.openSplitStreams(show: "tt99999912", videoId: "tt99999912:5:4", shared: shared) }
+        for _ in 0..<300 where stremio.titleLane.streamAlias == nil { try? await Task.sleep(for: .milliseconds(10)) }
+        asking.cancel()
+        XCTAssertEqual(stremio.titleLane.streamAlias, StreamAlias(show: "tt99999912", split: "tt99999913:1:4", parent: "tt99999912:5:4"))
+
+        // the page goes on showing the show's own episode
+        stremio.details = answer("tt99999913:1:4")
+        XCTAssertEqual(stremio.shownVideoId, "tt99999912:5:4")
+        let again = await stremio.openSplitStreams(show: "tt99999912", videoId: "tt99999912:5:4", shared: shared)
+        XCTAssertFalse(again)
+    }
+
+    func testASeasonOfItsOwnOpensWhereTheyWereInIt() throws {
+        let id = "tt99999913"
+        let watching = Continue(title: Title(id: id, type: "series", name: "Night Line"), progress: 0.4, videoId: "\(id):1:2", newEpisodes: 0)
+        let library = [LibraryItem(id: id, type: "series", name: "Night Line", savedVideoId: "\(id):1:3")]
+        XCTAssertEqual(TitleOpening.savedEpisode(of: id, watching: [watching], library: library), "\(id):1:2")
+        XCTAssertEqual(TitleOpening.savedEpisode(of: id, watching: [], library: library), "\(id):1:3")
+        XCTAssertNil(TitleOpening.savedEpisode(of: id, watching: [], library: nil))
+    }
+
     // MARK: - Opened at a season
 
     func testOpensOnTheSeasonItWasOpenedAt() {
@@ -306,6 +417,10 @@ final class TitleTests: XCTestCase {
         XCTAssertNil(Stremio.categories(answer, of: "sam", now: "robin"))
         XCTAssertNil(Stremio.categories(answer, of: "robin", now: "robin"))
         XCTAssertNil(Stremio.categories(nil, of: "sam", now: "sam"))
+        // (an answer without a list isn't "none": saved over, all of them would be gone)
+        XCTAssertNil(Stremio.categories(["viewer": "sam"] as JSON, of: "sam", now: "sam"))
+        XCTAssertNil(Stremio.categories(["viewer": "sam", "list": NSNull()] as JSON, of: "sam", now: "sam"))
+        XCTAssertEqual(Stremio.categories(["viewer": "sam", "list": [Any]()] as JSON, of: "sam", now: "sam")?.count, 0)
     }
 
     func testCategoryValidationAndWords() {
@@ -516,6 +631,9 @@ final class TitleTests: XCTestCase {
         XCTAssertEqual(TitleClip(["key": "AbC_-123456"]).link?.absoluteString, "https://www.youtube.com/watch?v=AbC_-123456")
         XCTAssertNil(TitleClip(["key": "../evil?x=1"]).link)
         XCTAssertNil(TitleClip(["key": ""]).picture)
+        // (the trailer in More goes by the same)
+        XCTAssertNotNil(TitleClip.address("AbC_-123456"))
+        XCTAssertNil(TitleClip.address("AbC_-123456&list=1"))
     }
 
     // MARK: - StreamListRules
@@ -665,6 +783,48 @@ final class TitleTests: XCTestCase {
         XCTAssertEqual(lines[0].id, north.id)
         XCTAssertEqual(lines[2].id, south.id)
         XCTAssertEqual(lines.map { $0.value.name }, ["Studio North", "Studio North", "Studio South", "Studio North"])
+    }
+
+    func testEveryRowKeepsItsDoubles() {
+        let clip = TitleClip(["key": "AbC_-123456", "name": "Trailer"])
+        let film = Title(id: "tt99999906", type: "movie", name: "Red Line")
+        let score = Score(source: "imdb", name: "IMDb", note: "", value: "7.1", votes: 0, url: nil)
+        let review = Review(author: "Kit", rating: nil, date: "", text: "Good.", url: nil)
+        XCTAssertEqual(Set(TitleWords.lines([clip, clip]).map(\.id)).count, 2)
+        XCTAssertEqual(Set(TitleWords.lines([film, film, film]).map(\.id)).count, 3)
+        XCTAssertEqual(Set(TitleWords.lines([score, score]).map(\.id)).count, 2)
+        XCTAssertEqual(Set(TitleWords.lines([review, review]).map(\.id)).count, 2)
+    }
+
+    // MARK: - The top, and Play
+
+    func testNoLogoOverAPosterWithTheTitleOnIt() {
+        let about = TitleAbout(["posterText": ["card.jpg": true, "plain.jpg": false] as JSON])
+        func worded(_ url: String, _ about: TitleAbout?) -> Bool? { TitleHeroRules.worded(URL(string: url), about: about) }
+        XCTAssertEqual(worded("https://image.tmdb.org/t/p/w500/card.jpg", about), true)
+        XCTAssertEqual(worded("https://image.tmdb.org/t/p/original/plain.jpg", about), false)
+        XCTAssertNil(worded("https://image.tmdb.org/t/p/w500/other.jpg", about))
+        XCTAssertNil(worded("https://images.metahub.space/poster/small/tt99999902/img", about))
+        XCTAssertNil(worded("https://image.tmdb.org/t/p/w500/card.jpg", nil))
+        XCTAssertNil(TitleHeroRules.worded(nil, about: about))
+    }
+
+    func testTheScoresMarksAreAllThereAndFitTheLine() throws {
+        let marks = TitleRating.all(imdb: "7.1", tmdb: "70%", scores: [Score(source: "tomatoes", name: "", note: "", value: "81%", votes: 0, url: nil)]).compactMap(\.mark)
+        XCTAssertEqual(marks, ["vera_rating_imdb", "vera_rating_rt_fresh", "vera_rating_tmdb"])
+        for mark in marks + ["vera_rating_rt_rotten"] {
+            let size = TitleHeroRules.markSize(try XCTUnwrap(UIImage(named: mark), "no \(mark)").size)
+            XCTAssertGreaterThan(size.height, 12)
+            XCTAssertLessThanOrEqual(size.height, 16.01)
+            XCTAssertLessThanOrEqual(size.width, 40.01)
+        }
+        XCTAssertEqual(TitleHeroRules.markSize(.zero), .zero)
+    }
+
+    func testPlayIsShorterWhileTheThumbsAreBesideIt() {
+        XCTAssertEqual(TitleWords.playWords("Resume S2 E3 · 32m left", thumbs: true, resuming: true), "Resume S2 E3")
+        XCTAssertEqual(TitleWords.playWords("Resume S2 E3 · 32m left", thumbs: false, resuming: true), "Resume S2 E3 · 32m left")
+        XCTAssertEqual(TitleWords.playWords("Watch again", thumbs: true, resuming: false), "Watch again")
     }
 
     // MARK: - TitleLane viewer isolation

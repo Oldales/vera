@@ -38,7 +38,7 @@ struct SearchCreateMoodSheet: View {
     @State private var scrollHeight: CGFloat?
 
     private var isEdit: Bool { !(editing?.string("id") ?? "").isEmpty }
-    private var kids: Bool { stremio.viewer?.kids == true }
+    private var kids: Bool { stremio.kidsNow }
     private var moodKidsSafe: Bool { editing?.bool("kidsSafe") == true }
     private var initialMoodAdultOnly: Bool { editing?.bool("includeAdult") == true && !moodKidsSafe }
     private var aiEnabled: Bool { lane.moodsState?.aiEnabled == true }

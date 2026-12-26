@@ -64,16 +64,6 @@
         },
         "titles": [
           {
-            "id": "fixture:21",
-            "type": "movie",
-            "name": "The Extraordinarily Long and Rather Unlikely Adventures of the Lighthouse Keeper's Second-Best Umbrella",
-            "poster": "",
-            "background": "",
-            "logo": "",
-            "year": "2025",
-            "tmdbGenres": []
-          },
-          {
             "id": "tt99999901",
             "type": "movie",
             "name": "Harbour Lights",

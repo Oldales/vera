@@ -91,7 +91,10 @@ struct SearchMoodRows: View {
 
     private func restore(_ undo: JSON, of mood: SearchMood, viewerTag: String?) {
         Task {
-            await lane.restoreMood(undo, pinned: mood.pinned, expectedViewerTag: viewerTag, stremio: stremio)
+            let ok = await lane.restoreMood(undo, pinned: mood.pinned, expectedViewerTag: viewerTag, stremio: stremio)
+            if !ok && stremio.veraCacheViewer == viewerTag {
+                stremio.show("Couldn't undo. Try again in a moment.")
+            }
         }
     }
 }

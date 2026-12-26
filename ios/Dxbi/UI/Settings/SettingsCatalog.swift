@@ -36,9 +36,9 @@ enum SettingsCatalog {
         SettingsSectionSpec(
             name: "Look & sound",
             symbol: "paintpalette",
-            summary: "Accent colour, Lumi, app logo, sounds",
+            summary: "Accent colour, poster titles, Lumi, app logo, sounds",
             groups: [
-                SettingsGroupSpec(name: nil, keys: ["look.accent", "go.lumiCustomise", "look.appIcon", "soundVolume"]),
+                SettingsGroupSpec(name: nil, keys: ["look.accent", "look.posterLabels", "go.lumiCustomise", "look.appIcon", "soundVolume"]),
             ]
         ),
         SettingsSectionSpec(
@@ -73,9 +73,10 @@ enum SettingsCatalog {
         SettingsSectionSpec(
             name: "Player",
             symbol: "play.circle",
-            summary: "Where videos play",
+            summary: "Where videos play, gestures",
             groups: [
                 SettingsGroupSpec(name: nil, keys: ["playIn", "playerClock"]),
+                SettingsGroupSpec(name: "Gestures", keys: ["gesture.brightness", "gesture.volume", "gesture.doubleTap", "gesture.seek", "gesture.hold", "gesture.pinch", "go.gestureGuide"]),
             ]
         ),
         SettingsSectionSpec(
@@ -540,6 +541,13 @@ enum SettingsCatalog {
                 options: accentChoices.map { ($0.key, $0.label) },
                 val: stremio.profilesLane.accentKey
             )
+        case "look.posterLabels":
+            return make(
+                type: "toggle",
+                label: "Poster titles & years",
+                description: "Show the title and release year under posters across Home, Search, Library, and More Like This.",
+                val: VeraPosterLabels.shared.show
+            )
         case "go.lumiCustomise":
             return make(type: "link", label: "Customise Lumi", description: "Choose Lumi's size, colours, face and accessories for launch and Little Lumi.")
         case "look.appIcon":
@@ -592,7 +600,7 @@ enum SettingsCatalog {
             if key.hasPrefix("st.") {
                 return stremioSetting(key) { stremio.stremioSettingValue($0) }
             }
-            return nil
+            return GestureSettings.shared.setting(key)
         }
     }
 

@@ -120,6 +120,13 @@ final class SettingsTests: XCTestCase {
         XCTAssertNil(SettingsCatalog.whyBlocked("veraAiBillboard", in: withOpenRouter))
     }
 
+    /** What the player goes by (`Playback`: the clock, the Up Next card and the credits' button) can be set on the phone */
+    func testWhatThePlayerFollowsCanBeSet() {
+        for key in ["playerClock", "upNext", "veraUpNextCard", "skipButtons", "autoSkip", "veraSkipCredits"] {
+            XCTAssertFalse(DxbiSettingsView.leaveOut.contains(key), key)
+        }
+    }
+
     func testNamesShortLabelsAndSummaries() {
         XCTAssertEqual(SettingsCatalog.shortLabel("Watch party: follow the host"), "Follow the host")
         XCTAssertEqual(SettingsCatalog.shortLabel("Reviews: critics"), "Critics")
@@ -444,21 +451,6 @@ final class SettingsTests: XCTestCase {
         for short in ["", "1", "123"] { XCTAssertFalse(ProfilePolicy.canSubmitPin(short)) }
         for good in ["1234", "12345678"] { XCTAssertTrue(ProfilePolicy.canSubmitPin(good)) }
         XCTAssertFalse(ProfilePolicy.canSubmitPin("123456789"))
-    }
-
-    /** 18+ switched: nothing built with the old choice is left on the phone */
-    func testAdultChoiceForgetsEveryKeptHomeRow() {
-        let defaults = UserDefaults.standard
-        let keys = ["x.forYou", "x.fresh", "x.moods", "x.homeLimits", "x.billboard", "x.billboardViewer"]
-        let before = keys.map { defaults.object(forKey: $0) }
-        defer { for (key, value) in zip(keys, before) { defaults.set(value, forKey: key) } }
-        let stremio = Stremio()
-        for key in keys { defaults.set("[]", forKey: key) }
-        stremio.forgetAdultRows()
-        for key in keys { XCTAssertNil(defaults.object(forKey: key), key) }
-        XCTAssertNil(stremio.forYou)
-        XCTAssertNil(stremio.homeLane.fresh)
-        XCTAssertNil(stremio.homeLane.moodRows)
     }
 
     /** The page that knew the PIN is gone: its next one is locked, so the app is too */

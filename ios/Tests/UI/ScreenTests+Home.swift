@@ -111,6 +111,7 @@ extension ScreenTests {
                 XCTAssertTrue(moreContinue.waitForExistence(timeout: 5))
                 moreContinue.tap()
                 waitFor("Mark as watched")
+                waitFor("Add to category")
                 waitFor("Remove from row")
                 shot("home-continue-menu")
                 app.buttons["Mark as watched"].firstMatch.tap()
@@ -223,6 +224,18 @@ extension ScreenTests {
             XCTAssertTrue(clearChip.waitForExistence(timeout: 5), "\(item.fixture): app unresponsive after scrolling")
             clearChip.tap()
             waitFor(item.welcome)
+        }
+    }
+
+    /** Settings → Look & sound → Poster titles & years: a name and a year under Home's posters, long names too */
+    func testHomePosterTitles() throws {
+        for size in sizes {
+            try open("home-edge-states", text: size, posterTitles: true)
+            waitFor("Welcome, Sam")
+            let mood = element("Late-Night Quiet Rainy Weekend Mysteries")
+            for _ in 0..<5 where !(mood.exists && mood.isHittable) { app.swipeUp() }
+            waitFor("Late-Night Quiet Rainy Weekend Mysteries")
+            shot("home-poster-titles")
         }
     }
 

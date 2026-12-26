@@ -49,6 +49,28 @@ struct SearchTypedView: View {
 
     private var hasShortcuts: Bool { !visiblePeople.isEmpty || !genreShortcuts.isEmpty }
 
+    // (all of it without what was hidden or marked watched a moment ago, here or on another tab)
+    private var shownTop: FoundTitle? { page?.top.flatMap { stays($0.title) ? $0 : nil } }
+    private var shownTitles: [FoundTitle] { (page?.titles ?? []).filter { stays($0.title) } }
+    private var shownCloseTo: [Title] { lane.closeTo.filter { SearchLane.stays($0, in: stremio.homeLane) } }
+    private var shownFallbacks: [FoundTitle] {
+        lane.fallbackSuggestions.filter { SearchLane.stays($0.title, in: stremio.homeLane) }
+    }
+
+    private func stays(_ title: Title) -> Bool {
+        SearchLane.stays(title, in: stremio.homeLane, hideWatched: choices.hideWatched)
+    }
+
+    /** Hidden because they're watched: by the search's own answer, and those marked since */
+    private var hiddenWatched: Int {
+        let all: [FoundTitle] = (page?.titles ?? []) + [page?.top].compactMap { $0 }
+        let since: Int = all.filter { SearchLane.stays($0.title, in: stremio.homeLane) && !stays($0.title) }.count
+        return lane.shownHiddenWatched + since
+    }
+
+    private var shownCount: Int { (shownTop == nil ? 0 : 1) + shownTitles.count }
+    private var hasActiveFilterOrType: Bool { choices.count > 0 || choices.type != "all" }
+
     private var isInitialLoading: Bool {
         if lane.sharedPending { return true }
         guard let found else { return true }
@@ -59,14 +81,18 @@ struct SearchTypedView: View {
         found?.state == .failed
     }
 
+    private var isAllHiddenOnAllTab: Bool {
+        guard let found, found.state == .results, !found.waiting, page != nil else { return false }
+        return shownCount == 0 && !hasActiveFilterOrType
+    }
+
     private var isTrueEmpty: Bool {
-        found?.state == .empty && !hasShortcuts
+        !hasShortcuts && (found?.state == .empty || isAllHiddenOnAllTab)
     }
 
     private var isFilteredOut: Bool {
-        guard let found, found.state == .results, !found.titles.isEmpty, !found.waiting else { return false }
-        guard let page else { return false }
-        return page.count == 0
+        guard let found, found.state == .results, !found.titles.isEmpty, !found.waiting, page != nil else { return false }
+        return shownCount == 0 && hasActiveFilterOrType
     }
 
     var body: some View {
@@ -110,7 +136,21 @@ struct SearchTypedView: View {
     @ViewBuilder
     private var resultsBody: some View {
         LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
-            if let top = page?.top {
+            if found?.noneMatch == true, !isAllHiddenOnAllTab {
+                VStack(alignment: .leading, spacing: VeraSpace.hair) {
+                    Text("No titles called “\(words)”")
+                        .veraFont(.header)
+                        .foregroundStyle(Dx.ivory)
+                    Text("Other results from your addons" + (found?.notice.map { " · \($0)" } ?? ""))
+                        .veraFont(.meta)
+                        .foregroundStyle(Dx.muted)
+                }
+                .padding(.horizontal, VeraSpace.gutter)
+                .padding(.top, VeraSpace.md)
+                .padding(.bottom, VeraSpace.xs)
+            }
+
+            if let top = shownTop {
                 SearchTopResultCard(item: top, onOpen: { onOpenTitle(top.title) })
                     .padding(.horizontal, VeraSpace.gutter)
                     .padding(.top, VeraSpace.xs)
@@ -160,7 +200,7 @@ struct SearchTypedView: View {
                         SearchMissedBanner(text: missed, onRetry: onRetry)
                     }
 
-                    if let notice = found?.notice {
+                    if let notice = found?.notice, found?.noneMatch != true {
                         Text(notice)
                             .veraFont(.meta)
                             .foregroundStyle(Dx.quiet)
@@ -169,7 +209,7 @@ struct SearchTypedView: View {
                     }
 
                     if lane.shownHiddenWatched > 0 {
-                        SearchHiddenWatchedBanner(count: lane.shownHiddenWatched) {
+                        SearchHiddenWatchedBanner(count: hiddenWatched) {
                             var next = choices
                             next.hideWatched = false
                             lane.updateChoices(next)
@@ -178,10 +218,10 @@ struct SearchTypedView: View {
 
                     if isFilteredOut {
                         filteredOutView
-                    } else if found?.state == .empty {
-                        if !lane.closeTo.isEmpty {
+                    } else if found?.state == .empty || isAllHiddenOnAllTab {
+                        if !shownCloseTo.isEmpty {
                             searchSectionHead("Close to “\(words)”")
-                            ForEach(lane.closeTo) { title in
+                            ForEach(shownCloseTo) { title in
                                 SearchTitleRow(title: title, kindLabel: title.type == "movie" ? "Film" : "Series", label: nil) {
                                     onOpenTitle(title)
                                 }
@@ -202,7 +242,7 @@ struct SearchTypedView: View {
                         Loading(text: "Searching…")
                     }
 
-                    if found?.waiting == true && (page?.count ?? 0) > 0 {
+                    if found?.waiting == true && shownCount > 0 {
                         Text("Still searching…")
                             .veraFont(.meta)
                             .foregroundStyle(Dx.quiet)
@@ -216,11 +256,6 @@ struct SearchTypedView: View {
                     .background(Dx.ground)
             }
         }
-    }
-
-    /** Without what "Not interested" took away a moment ago */
-    private var shownTitles: [FoundTitle] {
-        (page?.titles ?? []).filter { !stremio.homeLane.gone.contains(HomeTitleFilter.key($0.title)) }
     }
 
     private func cell(_ item: FoundTitle) -> some View {
@@ -253,7 +288,7 @@ struct SearchTypedView: View {
     // MARK: - Count + Sort line
 
     private var countAndSortRow: some View {
-        let count: Int = page?.count ?? 0
+        let count: Int = shownCount
         return SearchCountLine(
             count: lane.isSearchingTitles ? "Searching…" : "\(count.formatted()) \(count == 1 ? "title" : "titles")",
             sort: choices.sortLabel,
@@ -280,31 +315,39 @@ struct SearchTypedView: View {
 
     private var emptyView: some View {
         VStack(alignment: .leading, spacing: 0) {
-            EmptyState(
-                symbol: "magnifyingglass",
-                title: "Nothing called “\(words)”.",
-                text: "Check the spelling, or try a person or a year."
-            )
+            if found?.noAddons == true {
+                EmptyState(
+                    symbol: "magnifyingglass",
+                    title: "No search addons here.",
+                    text: "None of this profile's addons can search."
+                )
+            } else {
+                EmptyState(
+                    symbol: "magnifyingglass",
+                    title: "Nothing called “\(words)”.",
+                    text: "Check the spelling, or try a person or a year."
+                )
 
-            if let notice = found?.notice {
-                Text(notice)
-                    .veraFont(.meta)
-                    .foregroundStyle(Dx.quiet)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: .infinity)
-                    .padding(.horizontal, VeraSpace.gutter)
-                    .padding(.bottom, VeraSpace.sm)
-            }
+                if let notice = found?.notice {
+                    Text(notice)
+                        .veraFont(.meta)
+                        .foregroundStyle(Dx.quiet)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: .infinity)
+                        .padding(.horizontal, VeraSpace.gutter)
+                        .padding(.bottom, VeraSpace.sm)
+                }
 
-            if let missed = found?.missed {
-                SearchMissedBanner(text: missed, onRetry: onRetry)
-            }
+                if let missed = found?.missed {
+                    SearchMissedBanner(text: missed, onRetry: onRetry)
+                }
 
-            if !lane.closeTo.isEmpty {
-                searchSectionHead("Close to “\(words)”")
-                ForEach(lane.closeTo) { title in
-                    SearchTitleRow(title: title, kindLabel: title.type == "movie" ? "Film" : "Series", label: nil) {
-                        onOpenTitle(title)
+                if !shownCloseTo.isEmpty {
+                    searchSectionHead("Close to “\(words)”")
+                    ForEach(shownCloseTo) { title in
+                        SearchTitleRow(title: title, kindLabel: title.type == "movie" ? "Film" : "Series", label: nil) {
+                            onOpenTitle(title)
+                        }
                     }
                 }
             }
@@ -326,7 +369,7 @@ struct SearchTypedView: View {
                     }
                 }
 
-                let loose = lane.fallbackSuggestions
+                let loose = shownFallbacks
                 if !loose.isEmpty {
                     searchSectionHead("Without these filters")
                     ForEach(loose) { item in
@@ -349,7 +392,7 @@ struct SearchTypedView: View {
                     }
                 }
 
-                let elsewhere = lane.fallbackSuggestions
+                let elsewhere = shownFallbacks
                 if !elsewhere.isEmpty {
                     searchSectionHead("In other types")
                     ForEach(elsewhere) { item in

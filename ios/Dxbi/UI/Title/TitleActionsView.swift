@@ -9,11 +9,12 @@ struct TitlePlayRow: View {
     var ready: Bool
     /** How far into it they are; nil when it starts at the beginning */
     var progress: Double?
-    var canRestart: Bool
     /** The question how it was, for what can be rated by whoever is watching */
     var thumbs: ThumbVisit?
     var onPlay: () -> Void
     var onRestart: () -> Void
+
+    private var words: String { TitleWords.playWords(label, thumbs: thumbs?.showing == true, resuming: progress != nil) }
 
     var body: some View {
         // (each brings its own space: the thumbs aren't always there)
@@ -28,7 +29,7 @@ struct TitlePlayRow: View {
                     } else {
                         Image(systemName: "play.fill").font(.system(size: 16, weight: .semibold)).accessibilityHidden(true)
                     }
-                    Text(label).veraFont(.control).lineLimit(1).minimumScaleFactor(0.6)
+                    Text(words).veraFont(.control).lineLimit(1).minimumScaleFactor(0.6).accessibilityLabel(label)
                 }
                 .foregroundStyle(Dx.ink)
                 .padding(.horizontal, VeraSpace.lg)
@@ -38,7 +39,7 @@ struct TitlePlayRow: View {
             }
             .buttonStyle(VeraPressStyle(scale: 0.97))
             if let thumbs { TitleThumbs(visit: thumbs) }
-            if canRestart && progress != nil {
+            if progress != nil {
                 CircleButton(icon: "arrow.counterclockwise", label: "Restart from beginning", action: onRestart).padding(.leading, VeraSpace.md)
             }
         }
@@ -346,15 +347,24 @@ struct TitleBrandsRow: View {
     }
 }
 
-/** Opens the page of someone TMDB knows. For a name alone (an addon's cast), or without the shared engine, [search] looks for it */
+extension TitlePerson {
+    /** The page of someone TMDB knows. nil for a name alone (an addon's cast), or without the shared engine */
+    @MainActor
+    var page: Route? {
+        guard VeraShared.shared.isHere, let id = tmdb, id > 0 else { return nil }
+        return Route.person(PersonRef(name: name, id: id))
+    }
+}
+
+/** Opens someone's page; [search] looks for who has none */
 struct PersonLink<Face: View>: View {
     var person: TitlePerson
     var search: () -> Void
     @ViewBuilder var label: Face
 
     var body: some View {
-        if VeraShared.shared.isHere, let id = person.tmdb, id > 0 {
-            NavigationLink(value: Route.person(PersonRef(name: person.name, id: id))) { label }.buttonStyle(VeraPressStyle())
+        if let page = person.page {
+            NavigationLink(value: page) { label }.buttonStyle(VeraPressStyle())
         } else {
             Button {
                 VeraHaptics.tick()

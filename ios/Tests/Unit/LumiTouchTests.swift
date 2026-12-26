@@ -586,7 +586,45 @@ final class LumiTouchTests: XCTestCase {
         live.setPreviewState(.awe)
         driver.bind(physics: live, calm: false)
         XCTAssertTrue(driver.isRunning)
+
+        // Backgrounding pauses the 120 Hz stage display link and ignores wakeIfNeeded until foregrounded.
+        driver.setInBackground(true)
+        XCTAssertFalse(driver.isRunning)
+        driver.wakeIfNeeded()
+        XCTAssertFalse(driver.isRunning)
+        driver.setInBackground(false)
+        XCTAssertTrue(driver.isRunning)
+
+        // Stopping on disappear clears mounted so late teardown callbacks cannot restart the display link.
         driver.stop()
         XCTAssertFalse(driver.isRunning)
+        driver.wakeIfNeeded()
+        XCTAssertFalse(driver.isRunning)
+
+        // LumiMarkDriver: late touches/timers after stop() or background never restart CADisplayLink or sleepTask.
+        let markDriver = LumiMarkDriver()
+        markDriver.setMounted(true)
+        markDriver.configure(mood: .loading, look: .default, calm: false, lively: true)
+        XCTAssertTrue(markDriver.isRunning)
+
+        markDriver.setInBackground(true)
+        XCTAssertFalse(markDriver.isRunning)
+        XCTAssertFalse(markDriver.hasPendingSleep)
+        markDriver.wakeForTouch { $0.onRelease() }
+        markDriver.recordTap()
+        markDriver.recordHoldEnd(wasPetted: true)
+        XCTAssertFalse(markDriver.isRunning)
+
+        markDriver.setInBackground(false)
+        XCTAssertTrue(markDriver.isRunning)
+
+        markDriver.stop()
+        XCTAssertFalse(markDriver.isRunning)
+        XCTAssertFalse(markDriver.hasPendingSleep)
+        markDriver.wakeForTouch { $0.onRelease() }
+        markDriver.recordTap()
+        markDriver.recordHoldEnd(wasPetted: false)
+        XCTAssertFalse(markDriver.isRunning)
+        XCTAssertFalse(markDriver.hasPendingSleep)
     }
 }
