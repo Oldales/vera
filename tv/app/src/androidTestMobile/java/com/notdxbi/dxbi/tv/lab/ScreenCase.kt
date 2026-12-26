@@ -90,9 +90,10 @@ abstract class ScreenCase {
         return true
     }
 
-    /** The keyboard comes a moment after its field */
+    /** The keyboard comes a moment after its field, and is drawn a moment after Android says it's there: light, where Vera is dark */
     protected fun keyboard() {
         if (!until(20_000) { "mInputShown=true" in device.executeShellCommand("dumpsys input_method") }) throw AssertionError("the keyboard never came")
+        if (!until(20_000) { Color.red(colour(0.01f, 0.8f)) > 200 }) throw AssertionError("the keyboard was never drawn")
     }
 
     /** What says exactly [text], or else has it in what it says */
@@ -205,7 +206,7 @@ abstract class ScreenCase {
         return raw.copy(Bitmap.Config.ARGB_8888, false).also { raw.recycle() }
     }
 
-    /** A picture of the whole screen, once two in a row are all but the same (or after 4 s) */
+    /** A picture of the whole screen, once it's still ([settled]) */
     protected fun shot(name: String) {
         statusBar()
         val shown = settled()
@@ -217,21 +218,22 @@ abstract class ScreenCase {
         }
     }
 
-    protected fun settled(initial: Bitmap? = null, maxMs: Long = 4_000, stepMs: Long = 500): Bitmap? {
+    /**
+     * The screen once nothing on it has changed for [stillMs], or after [maxMs]: some never stop moving. (Two that are the
+     * same aren't enough: on a slow phone a menu, a keyboard or a page can still be on its way.)
+     */
+    protected fun settled(initial: Bitmap? = null, maxMs: Long = 6_000, stepMs: Long = 500, stillMs: Long = 1_500): Bitmap? {
         val end = SystemClock.uptimeMillis() + maxMs
         var before = initial
+        var since = SystemClock.uptimeMillis()
         while (true) {
             SystemClock.sleep(stepMs)
+            val at = SystemClock.uptimeMillis()
             val now = capture()
-            if (now != null && before != null && alike(now, before, maxPerThousand = 3)) {
-                before.recycle()
-                return now
-            }
-            if (SystemClock.uptimeMillis() >= end) {
-                before?.recycle()
-                return now
-            }
+            val same = now != null && before != null && alike(now, before, maxPerThousand = 3)
             before?.recycle()
+            if (!same) since = at
+            if (at - since >= stillMs || at >= end) return now
             before = now
         }
     }

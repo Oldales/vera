@@ -8,6 +8,7 @@ import com.notdxbi.dxbi.tv.PlayerActivity
 import com.notdxbi.dxbi.tv.Updates
 import com.notdxbi.dxbi.tv.castlab.CastLabActivity
 import com.notdxbi.dxbi.tv.castlab.LabFrames
+import com.notdxbi.dxbi.tv.phone.ui.cast.CastScreens
 import com.notdxbi.dxbi.tv.phone.ui.settings.SECTIONS
 import com.notdxbi.dxbi.tv.phone.ui.settings.VeraWelcome
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraUpdatePrompt
@@ -602,13 +603,15 @@ class ScreenTests : ScreenCase() {
                 val landscape = frame.wide > frame.tall
                 if (!until(30_000) {
                         CastLabActivity.drawnTurn == target &&
-                            (device.displayWidth > device.displayHeight) == landscape
+                            (device.displayWidth > device.displayHeight) == landscape &&
+                            // (its screen covers the page, or is gone from it)
+                            (if (frame.open) CastScreens.covers && CastScreens.contents == 1f && !CastScreens.flying else CastScreens.ground == 0f)
                     }) {
                     throw AssertionError("cast screen ${frame.id} stayed empty")
                 }
-                // (sheets show the status bar in their own dialog window; settle up to 2.5 s so slow swangle frames never cut off)
+                // (sheets show the status bar in their own dialog window)
                 if (frame.streams || frame.asks != null) statusBar()
-                val shown = settled(maxMs = 2_500, stepMs = 250)
+                val shown = settled(maxMs = 4_000, stepMs = 250, stillMs = if (index == 0) 1_500 else 750)
                     ?: throw AssertionError("no picture of cast screen ${frame.id}")
                 try {
                     // (a frame has the size it was drawn for, and pink beside it: CastLabActivity.Lab)
