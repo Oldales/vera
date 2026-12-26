@@ -179,6 +179,9 @@ class CoalescedCache<K : Any, V : Any>(
     /**
      * Returns a mapped result from RAM cache or coalesced in-flight execution, caching only when
      * [extractCacheValue] returns a non-null [V] and [generation] has not advanced.
+     *
+     * Whoever starts a flight looks in the cache once more: the one before it may have finished since this caller's
+     * first look, and its answer would be asked for a second time.
      */
     suspend fun <R> getOrFetchMapped(
         key: K,
@@ -197,6 +200,7 @@ class CoalescedCache<K : Any, V : Any>(
                 key = key,
                 flightKey = flightKey,
                 ttlMs = ttlMs,
+                fromCached = fromCached,
                 extractCacheValue = extractCacheValue,
                 onSharedResult = onSharedResult,
                 fetch = fetch,
@@ -205,6 +209,7 @@ class CoalescedCache<K : Any, V : Any>(
                 key = key,
                 flightKey = flightKey,
                 ttlMs = ttlMs,
+                fromCached = fromCached,
                 extractCacheValue = extractCacheValue,
                 onSharedResult = onSharedResult,
                 retryOnInvalidate = retryOnInvalidate,
@@ -214,6 +219,7 @@ class CoalescedCache<K : Any, V : Any>(
                 key = key,
                 flightKey = flightKey,
                 ttlMs = ttlMs,
+                fromCached = fromCached,
                 extractCacheValue = extractCacheValue,
                 onSharedResult = onSharedResult,
                 onFlightCancelled = onFlightCancelled,
@@ -227,6 +233,7 @@ class CoalescedCache<K : Any, V : Any>(
         key: K,
         flightKey: Any,
         ttlMs: Long,
+        fromCached: (V) -> R,
         extractCacheValue: (R) -> V?,
         onSharedResult: ((R) -> Unit)?,
         fetch: suspend (startGen: Long) -> R,
@@ -251,8 +258,9 @@ class CoalescedCache<K : Any, V : Any>(
             }
             var outcome: LeaderOutcome = LeaderOutcome.Retry
             try {
-                val res = fetch(startGen)
-                extractCacheValue(res)?.let { put(key, it, ttlMs, expectedGen = startGen) }
+                val landed = get(key)
+                val res = if (landed != null) fromCached(landed) else fetch(startGen)
+                if (landed == null) extractCacheValue(res)?.let { put(key, it, ttlMs, expectedGen = startGen) }
                 outcome = LeaderOutcome.Value(res)
                 return res
             } finally {
@@ -268,6 +276,7 @@ class CoalescedCache<K : Any, V : Any>(
         key: K,
         flightKey: Any,
         ttlMs: Long,
+        fromCached: (V) -> R,
         extractCacheValue: (R) -> V?,
         onSharedResult: ((R) -> Unit)?,
         retryOnInvalidate: Boolean,
@@ -286,6 +295,7 @@ class CoalescedCache<K : Any, V : Any>(
                 } else {
                     val created = RefFlight(
                         sharedScope.async(start = CoroutineStart.LAZY) {
+                            get(key)?.let { return@async fromCached(it) }
                             val res = fetch(startGen)
                             extractCacheValue(res)?.let { put(key, it, ttlMs, expectedGen = startGen) }
                             res
@@ -324,6 +334,7 @@ class CoalescedCache<K : Any, V : Any>(
         key: K,
         flightKey: Any,
         ttlMs: Long,
+        fromCached: (V) -> R,
         extractCacheValue: (R) -> V?,
         onSharedResult: ((R) -> Unit)?,
         onFlightCancelled: (() -> R)?,
@@ -332,6 +343,7 @@ class CoalescedCache<K : Any, V : Any>(
         val startGen = generation.get()
         // LAZY async + putIfAbsent avoids ConcurrentHashMap recursive-update hazards.
         val created = sharedScope.async(start = CoroutineStart.LAZY) {
+            get(key)?.let { return@async fromCached(it) }
             val res = fetch(startGen)
             extractCacheValue(res)?.let { put(key, it, ttlMs, expectedGen = startGen) }
             res
