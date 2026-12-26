@@ -24,6 +24,10 @@ Upstream dx.bi Kotlin keeps its `com.notdxbi.dxbi.tv` package and `phone/ui/` la
 models, caches, pickers, the theme), `mobile` has the touch screens, downloads and casting. Shared code never names a
 `mobile` class: what differs per device goes through `VeraPlatform` (`DevicePlatform` in each flavor). The tests follow:
 `test` runs on both flavors, `testMobile` on the phone only, and JS tests find a Kotlin file with `androidKtPath`.
+**Shared with the iPhone app:** `tv/engine-ios/files.txt` lists the Kotlin files the iPhone app is going to share (its Swift side
+is `ios/Dxbi/Shared`, [ios/README.md](ios/README.md)). They have nothing of Android in them, no `@Synchronized` (it would lock
+nothing there: write `= synchronized(this) { … }`) and no `\p{N}` in a pattern (`\p{Nd}\p{Nl}\p{No}`). What needs a `Context`
+goes in a file next to it (`VeraNetAndroid.kt`: `veraNet(context)`). `vera/test/platform/shared-kotlin.test.mjs` checks this.
 Phone networking is an acyclic `VeraNet` graph over `CoalescedCache`; viewer cleanup goes through
 `SessionCleanupRegistry` (`phone/ViewerSession.kt`, `PhoneUiSessionAdapter.kt`); Search is five slices over the pure
 `SearchSessionReducer`.

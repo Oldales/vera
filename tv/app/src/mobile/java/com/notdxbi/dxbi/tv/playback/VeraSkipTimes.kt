@@ -2,7 +2,7 @@ package com.notdxbi.dxbi.tv.playback
 
 import android.content.Context
 import android.util.Log
-import com.notdxbi.dxbi.tv.phone.net.VeraNet
+import com.notdxbi.dxbi.tv.phone.net.veraNet
 import com.notdxbi.dxbi.tv.phone.ui.library.VeraSaved
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -29,7 +29,7 @@ class VeraSkipTimes(private val context: Context, private val stream: JSONObject
         gaps.start()
         val videoId = stream.optString("videoId")
         if (videoId.isEmpty()) return
-        val client = VeraNet.get(context).skip
+        val client = veraNet(context).skip
         val playbackId = stream.optString("playbackId")
         val metaId = stream.optString("veraTitle").ifEmpty { videoId.substringBefore(':') }
         val metaType = stream.optString("metaType").ifEmpty {

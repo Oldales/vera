@@ -10,12 +10,6 @@ private val largeMetahubPoster = Regex("^https://images\\.metahub\\.space/poster
  */
 internal fun veraTmdbPosterSize(cardPx: Float): String = if (cardPx > 342f * 1.1f) "w500" else "w342"
 
-private val gridPosterSize: String by lazy {
-    val r = android.content.res.Resources.getSystem()
-    val narrow = minOf(r.configuration.screenWidthDp, r.configuration.screenHeightDp)
-    veraTmdbPosterSize(com.notdxbi.dxbi.tv.phone.ui.shared.veraPosterWidthDp(narrow) * r.displayMetrics.density)
-}
-
 /** Request smaller bytes for grid art when the source has a standard TMDB or Metahub size variant. [size]: TMDB's, else for a phone's grid. */
 internal fun veraGridPoster(url: String?, size: String? = null): String? =
     url?.let {

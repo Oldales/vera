@@ -46,6 +46,26 @@ What Vera tells of itself (a new version, What's new) is a `NoticeSheet`: as tal
 reach. A screen with nothing on it because its sources failed shows `ReachFailure`, Android's *Couldn't reach your addons*.
 Both are in `UI/Notices/`.
 
+### The shared engine (`Shared/`)
+
+`VeraShared.shared` is the way to the Android app's own rules and lookups (Kotlin, `tv/`): search ranking, series merge,
+More Like This, reviews, moods and the rest. Its functions are listed by part of the app.
+
+| File | For |
+|---|---|
+| `SharedTitle.swift` | The title page and the stream list |
+| `SharedSearch.swift` | Search and Browse |
+| `SharedMore.swift` | A Kids profile's rules for a list, the player's skip times, profile pictures, Library categories |
+| `VeraShared.swift` | How a function is asked, and what answers |
+
+- **The list is frozen.** A function keeps its name, what it takes and what it gives: `SharedTests.testTheListIsFrozen` stops
+  compiling otherwise, and `vera/test/platform/shared-kotlin.test.mjs` checks the names. New ones may be added.
+- **The engine isn't in the app yet:** `VeraShared.shared.isHere` is false, and nothing has an answer. A fixture's `shared`
+  answers in its place, so a screen can be built and tested now:
+  `"shared": {"about": {"tt99999901": {"awards": "…"}}, "search": {"": [{…}, {…}]}}`, by the function, then the title's id or the
+  words asked for (`""` for any other). A function that answers as it goes has a list of its answers.
+- `nil` is "couldn't be found out", an empty list is "nothing there". Every function works off the main thread.
+
 A screen that isn't built yet already has its file and its `Route`, and says `ComingScreen`. Nothing in the app may open one
 until it's built.
 

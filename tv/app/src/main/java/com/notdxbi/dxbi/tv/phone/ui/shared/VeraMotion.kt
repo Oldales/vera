@@ -104,7 +104,7 @@ object VeraMotion {
         /** Detail's rating logos replacing their placeholder tiles, all in one crossfade (main quest phase 3, D9). */
         const val Reveal = 120
         /** The longest Detail waits for every rating source before showing what has answered (D9). */
-        const val RatingsWait = 800
+        const val RatingsWait = com.notdxbi.dxbi.tv.phone.ui.detail.RatingsReveal.WAIT_MS.toInt()
         /** After Detail's Try again (#24): a failure still standing this long counts as the new answer, should the
          *  sources fail again too quickly for the page to see them asking. */
         const val RefetchSettle = 800
