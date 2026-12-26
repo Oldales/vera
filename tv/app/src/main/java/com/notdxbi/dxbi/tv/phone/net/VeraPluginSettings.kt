@@ -1,6 +1,5 @@
 package com.notdxbi.dxbi.tv.phone.net
 
-import android.content.Context
 import org.json.JSONObject
 
 /**
@@ -68,27 +67,6 @@ object VeraPluginSettings {
             h = h * 31u + ch.code.toUInt()
         }
         return h.toString(36)
-    }
-
-    private data class ReadCache(val raw: String?, val vaultToken: String, val cachedCtx: String?, val settings: PluginSettings)
-    @Volatile private var readCache: ReadCache? = null
-
-    fun read(context: Context): PluginSettings {
-        val app = context.applicationContext ?: context
-        val raw = runCatching { app.getSharedPreferences("plugin-settings", Context.MODE_PRIVATE).getString("dxbi", null) }.getOrNull()
-        val vaultToken = com.notdxbi.dxbi.tv.diagnostics.VeraPluginSecrets.vaultToken(app)
-        val cachedCtx = runCatching { app.getSharedPreferences("phone-cache", Context.MODE_PRIVATE).getString("ctx", null) }.getOrNull()
-        val hit = readCache
-        if (hit != null && hit.raw == raw && hit.vaultToken == vaultToken && hit.cachedCtx == cachedCtx) return hit.settings
-        val mergedRaw = com.notdxbi.dxbi.tv.diagnostics.VeraPluginSecrets.mergeForReader(app, "dxbi", raw ?: "{}")
-        val account = runCatching {
-            JSONObject(cachedCtx ?: "{}").optString("veraShareAccount")
-        }.getOrDefault("")
-        val parsed = fromJson(mergedRaw, account)
-        val freshRaw = runCatching { app.getSharedPreferences("plugin-settings", Context.MODE_PRIVATE).getString("dxbi", null) }.getOrNull()
-        val freshToken = com.notdxbi.dxbi.tv.diagnostics.VeraPluginSecrets.vaultToken(app)
-        readCache = ReadCache(freshRaw, freshToken, cachedCtx, parsed)
-        return parsed
     }
 
     private fun optTrimmedString(obj: JSONObject, key: String, default: String): String {
