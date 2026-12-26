@@ -43,6 +43,8 @@ ON_PHONE = "/data/local/tmp/vera-screens"
 BRANCH = "screens"
 # What the phone app is made of (the workflow's `paths` are the same)
 APP = ["tv", "vera", "dxbi.plugin.js", "ios/Tests/Fixtures", "tools/android-lab-data.mjs", ":!vera/proofs", ":(exclude,glob)vera/test/**/*.test.mjs", ":!vera/notes"]
+# (and how the pictures are taken: a change there takes them again, but doesn't make them old)
+HOW = ["tools/android-screens.py", ".github/workflows/android-screens.yml"]
 # The phone in the design's mockups: 393 x 852 dp
 AVD, IMAGE, SIZE = "vera-screens", "system-images;android-35;google_apis;x86_64", {"hw.lcd.width": 1179, "hw.lcd.height": 2556, "hw.lcd.density": 480}
 
@@ -62,6 +64,7 @@ def arguments():
     ap.add_argument("--out", type=Path, help="default: design/android-screens for --fetch, design/android-screens-here for the rest")
     ap.add_argument("--shard", metavar="1/4", help="only this part of the tests")
     ap.add_argument("--join", nargs="+", type=Path, metavar="FOLDER", help="make one set of the shards' folders")
+    ap.add_argument("--touched", metavar="COMMIT", help="say yes or no: has the app, or how its pictures are taken, changed since COMMIT")
     return ap.parse_args()
 
 
@@ -331,8 +334,17 @@ def join(folders, out):
     return 1 if both["failed"] else 0
 
 
+def touched(since):
+    changed = subprocess.run(["git", "diff", "--quiet", since, "HEAD", "--", *APP, *HOW], cwd=ROOT).returncode
+    if changed not in (0, 1):
+        sys.exit(f"git couldn't compare with {since}")
+    print("yes" if changed else "no")
+
+
 def main():
     opt = arguments()
+    if opt.touched:
+        return touched(opt.touched)
     if opt.fetch:
         return fetch(opt.out or KEPT)
     if opt.join:
