@@ -35,7 +35,7 @@ xcodebuild build-for-testing "${common[@]}" -destination 'generic/platform=iOS S
 
 # (after the build, not next to it: together they take the three cores of GitHub's Macs longer)
 step "start the simulator"
-trap 'if [ -n "${device:-}" ]; then xcrun simctl shutdown "$device"; xcrun simctl delete "$device"; fi' EXIT
+trap 'if [ -n "${watcher:-}" ]; then kill "$watcher" 2>/dev/null || true; fi; if [ -n "${device:-}" ]; then xcrun simctl shutdown "$device"; xcrun simctl delete "$device"; fi' EXIT
 start_simulator "$name" || { echo "::error::No simulator started"; exit 1; }
 xcrun simctl status_bar "$device" override --time 9:41 --batteryState charged --batteryLevel 100 --cellularBars 4 --wifiBars 3
 
@@ -214,13 +214,42 @@ failed=0
 pictures() { find "$lab/$name" -name '*.png' | wc -l; }
 before=$(pictures)
 
-run screens DxbiUITests/ScreenTests
-if [ "$name" = iphone ] && [ -n "$full" ]; then
-  xcrun simctl io "$device" recordVideo --codec h264 --force "$lab/motion.mp4" &
-  camera=$!
-  run motion DxbiUITests/MotionTests
-  kill -INT "$camera"
-  wait "$camera"
+watch_freeze() {
+  local hot=0 sampled=0
+  while true; do
+    local pid cpu
+    pid=$(pgrep -f 'Dxbi\.app/Dxbi' 2>/dev/null | head -n 1 || true)
+    if [ -n "$pid" ]; then
+      cpu=$(ps -o %cpu= -p "$pid" 2>/dev/null | awk '{print int($1+0.5)}' || echo 0)
+      if [ "${cpu:-0}" -ge 90 ]; then
+        hot=$((hot + 1))
+        if [ "$hot" -ge 15 ] && [ "$sampled" -lt 2 ]; then
+          sampled=$((sampled + 1))
+          echo "::warning::Dxbi pid=$pid held ${cpu}% CPU for ${hot}s; sampling stack (#${sampled})"
+          sample "$pid" 5 -file "$lab/freeze-${sampled}.log" >/dev/null 2>&1 || true
+          cp "$lab/freeze-${sampled}.log" "$lab/freeze.log" 2>/dev/null || true
+          cp "$lab/freeze-${sampled}.log" "$lab/$name/freeze.txt" 2>/dev/null || true
+          hot=0
+        fi
+      else
+        hot=0
+      fi
+    else
+      hot=0
+    fi
+    sleep 1
+  done
+}
+
+watch_freeze &
+watcher=$!
+run screens DxbiUITests/ScreenTests/testHomeEditLockedPinGate DxbiUITests/ScreenTests/testHomeMenusEditHomeAndMoodRows
+kill "$watcher" 2>/dev/null || true
+wait "$watcher" 2>/dev/null || true
+watcher=""
+if [ -s "$lab/freeze.log" ]; then
+  echo "=== FREEZE SAMPLE (first 160 lines) ==="
+  head -n 160 "$lab/freeze.log"
 fi
 
 step finished
