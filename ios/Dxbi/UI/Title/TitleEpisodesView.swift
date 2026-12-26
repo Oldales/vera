@@ -80,15 +80,17 @@ struct TitleSeasonsShelf: View {
                 Text(name)
                     .veraFont(.label)
                     .foregroundStyle(Dx.text)
-                    .lineLimit(1)
+                    .lineLimit(textSize.isAccessibilitySize ? 2 : 1)
                     .padding(.top, VeraSpace.xs)
                 if !epList.isEmpty {
                     Text("\(epList.count) episode\(epList.count == 1 ? "" : "s")")
                         .veraFont(.meta)
                         .foregroundStyle(Dx.muted)
-                        .lineLimit(1)
+                        .lineLimit(textSize.isAccessibilitySize ? 2 : 1)
                 }
             }
+            // (at the very largest "Season" is wider than its poster)
+            .dynamicTypeSize(...DynamicTypeSize.accessibility2)
             .frame(width: width, alignment: .leading)
         }
         .buttonStyle(VeraPressStyle())
@@ -408,6 +410,8 @@ struct TitleEpisodesList: View {
                 }
             }
         }
+        // (the picture doesn't grow, so what's written on it only does a little)
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .frame(width: 136, height: 77)
         .clipShape(shape)
         .background(Dx.placeholder, in: shape)

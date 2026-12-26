@@ -100,6 +100,7 @@ struct TitleMoreSheet: View {
 
 /** Everyone in it, and its facts (InfoSheet in VeraFilmPage.kt) */
 struct TitleInfoSheet: View {
+    @Environment(\.dynamicTypeSize) private var textSize
     var title: Title
     var details: Details?
     var about: TitleAbout?
@@ -149,7 +150,7 @@ struct TitleInfoSheet: View {
                                 .veraFont(.header)
                                 .foregroundStyle(Dx.text)
                                 .accessibilityAddTraits(.isHeader)
-                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 76), spacing: VeraSpace.md)], spacing: VeraSpace.lg) {
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: textSize.isAccessibilitySize ? TitlePersonCircle.width(textSize) : 76), spacing: VeraSpace.md)], spacing: VeraSpace.lg) {
                                 ForEach(cast) { person in
                                     Button {
                                         onPerson(person.name)
@@ -204,7 +205,11 @@ struct TitleInfoSheet: View {
 
 /** Someone in it: a photo, or their initials, with who they play. In the page's cast row and in Cast & Info */
 struct TitlePersonCircle: View {
+    @Environment(\.dynamicTypeSize) private var textSize
     var person: TitlePerson
+
+    /** How wide it is: at the largest text sizes a name needs more than its photo does */
+    static func width(_ textSize: DynamicTypeSize) -> CGFloat { textSize.isAccessibilitySize ? 140 : 82 }
 
     private var initials: String {
         let words = person.name.split(separator: " ")
@@ -239,11 +244,12 @@ struct TitlePersonCircle: View {
                 Text(role)
                     .veraFont(.meta)
                     .foregroundStyle(Dx.muted)
-                    .lineLimit(1)
+                    .lineLimit(textSize.isAccessibilitySize ? 2 : 1)
                     .multilineTextAlignment(.center)
             }
         }
-        .frame(width: 82)
+        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+        .frame(width: Self.width(textSize))
     }
 }
 
