@@ -1,5 +1,42 @@
 import SwiftUI
 
+/** Pure rules for `HomeSeeAllView` filter initialization, chip availability, and shared-engine authority. */
+enum HomeSeeAllRules {
+    static func initialFilter(initialKind: String?, moodFilterType: String) -> String {
+        if let initialKind, !initialKind.isEmpty { return initialKind }
+        return moodFilterType.isEmpty ? "all" : moodFilterType
+    }
+
+    static func browseFields(mood: HomeMoodRow, initialKind: String?, filterType: String) -> JSON {
+        var fields = mood.filterJSON
+        if fields["preset"] == nil { fields["preset"] = mood.name }
+        if initialKind != nil || fields["type"] == nil {
+            fields["type"] = filterType
+        }
+        return fields
+    }
+
+    static func availableTypes(browseState: BrowseState?, moodItems: [Title]) -> [String] {
+        if let types = browseState?.types, !types.isEmpty {
+            return types
+        }
+        let kinds = Set(moodItems.map(\.type))
+        return ["all"] + ["movie", "series"].filter { kinds.contains($0) }
+    }
+
+    static func rawTitles(browseState: BrowseState?, moodItems: [Title]) -> [Title] {
+        if let state = browseState {
+            if !state.loading || state.error != nil {
+                return state.titles
+            }
+            if !state.titles.isEmpty {
+                return state.titles
+            }
+        }
+        return moodItems
+    }
+}
+
 /**
  * See all for a pinned Mood row on Home: shows the mood's description, All / Films / Series filter chips,
  * and a poster wall backed by `VeraShared.shared.browse` when available (falling back to the mood row's
@@ -12,10 +49,16 @@ struct HomeSeeAllView: View {
     var mood: HomeMoodRow
     var initialKind: String?
 
-    @State private var filterType: String = "all"
+    @State private var filterType: String
     @State private var browseState: BrowseState?
     @State private var session: BrowseSession?
     @State private var loadingShared = false
+
+    init(mood: HomeMoodRow, initialKind: String? = nil) {
+        self.mood = mood
+        self.initialKind = initialKind
+        self._filterType = State(initialValue: HomeSeeAllRules.initialFilter(initialKind: initialKind, moodFilterType: mood.filterType))
+    }
 
     private var rulesForViewer: HomeRulesSnapshot? {
         let who = stremio.viewer?.id ?? stremio.veraCacheViewer?.split(separator: ":").first.map(String.init)
@@ -29,7 +72,7 @@ struct HomeSeeAllView: View {
     }
 
     private var items: [Title] {
-        let raw = browseState?.titles.isEmpty == false ? (browseState?.titles ?? []) : mood.items
+        let raw = HomeSeeAllRules.rawTitles(browseState: browseState, moodItems: mood.items)
         let filtered = HomeTitleFilter.filter(
             raw,
             rules: rulesForViewer,
@@ -43,9 +86,7 @@ struct HomeSeeAllView: View {
     }
 
     private var availableTypes: [String] {
-        let source = browseState?.titles.isEmpty == false ? (browseState?.titles ?? []) : mood.items
-        let kinds = Set(source.map(\.type))
-        return ["all"] + ["movie", "series"].filter { kinds.contains($0) }
+        HomeSeeAllRules.availableTypes(browseState: browseState, moodItems: mood.items)
     }
 
     var body: some View {
@@ -116,14 +157,9 @@ struct HomeSeeAllView: View {
         .screenBackground()
         .navigationTitle(mood.name)
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear {
-            filterType = initialKind ?? (mood.filterType.isEmpty ? "all" : mood.filterType)
-        }
         .task(id: mood.id) {
             guard VeraShared.shared.isHere else { return }
-            var fields = mood.filterJSON
-            if fields["preset"] == nil { fields["preset"] = mood.name }
-            if fields["type"] == nil { fields["type"] = filterType }
+            let fields = HomeSeeAllRules.browseFields(mood: mood, initialKind: initialKind, filterType: filterType)
             let grid = BrowseGrid(fields)
             let browse = VeraShared.shared.browse(grid)
             session = browse

@@ -19,12 +19,18 @@ struct CustomiseHomeView: View {
         var id: String { key }
     }
 
-    @State private var lockState: Bool? = false
+    private struct PinnedMood: Identifiable, Hashable {
+        var id: String
+        var name: String
+        var kind: String
+    }
+
+    @State private var lockState: Bool? = nil
     @State private var pinText = ""
     @State private var pinError: String?
     @State private var pinBusy = false
     @State private var forYouEnabled = true
-    @State private var pinnedMoods: [(id: String, name: String, kind: String)] = []
+    @State private var pinnedMoods: [PinnedMood] = []
     @State private var rows: [RowItem] = []
 
     private var baseRows: [RowItem] {
@@ -95,26 +101,25 @@ struct CustomiseHomeView: View {
                 }
             }
         }
-        .task {
+        .task(id: stremio.viewer?.id) {
+            let who = stremio.viewer?.id
             rows = computeOrdered(stremio.layout)
-            if stremio.kidsNow {
-                lockState = nil
-                if let locked = await stremio.homeLocked() {
-                    if locked {
-                        let unlocked = (await stremio.homeUnlock(pin: nil))?.bool("ok") == true
-                        lockState = !unlocked
-                    } else {
-                        lockState = false
-                    }
+            lockState = stremio.kidsNow ? true : nil
+            if let locked = await stremio.homeLocked() {
+                if locked {
+                    let unlocked = (await stremio.homeUnlock(pin: nil))?.bool("ok") == true
+                    lockState = !unlocked
                 } else {
-                    // Fail closed if parental lock cannot be verified on a Kids profile
-                    lockState = true
+                    lockState = false
                 }
             } else {
-                lockState = false
+                lockState = true
+                stremio.show("Vera isn't ready yet. Try again in a moment.")
+                dismiss()
+                return
             }
             async let settingsTask = stremio.settings()
-            async let moodsTask = stremio.homeMoodsState()
+            async let moodsTask = stremio.homeMoodsState(who: who)
             let (settings, moodsState) = await (settingsTask, moodsTask)
             if let fy = settings.first(where: { $0.key == "forYou" }) {
                 forYouEnabled = fy.isOn
@@ -124,14 +129,14 @@ struct CustomiseHomeView: View {
                 let customById = Dictionary(moodsState.objects("custom").map { ($0.string("id"), $0) }, uniquingKeysWith: { a, _ in a })
                 let sharedMoods = VeraShared.shared.isHere ? await VeraShared.shared.moods(moodsState) : []
                 let sharedById = Dictionary(sharedMoods.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-                pinnedMoods = pinnedIds.compactMap { id -> (String, String, String)? in
+                pinnedMoods = pinnedIds.compactMap { id -> PinnedMood? in
                     if let m = sharedById[id] {
                         let t = m.grid.type
-                        return (id, m.name, t == "movie" ? "Films" : t == "series" ? "Series" : "All")
+                        return PinnedMood(id: id, name: m.name, kind: t == "movie" ? "Films" : t == "series" ? "Series" : "All")
                     }
                     if let c = customById[id] {
                         let t = c.string("type")
-                        return (id, c.string("name"), t == "movie" ? "Films" : t == "series" ? "Series" : "All")
+                        return PinnedMood(id: id, name: c.string("name"), kind: t == "movie" ? "Films" : t == "series" ? "Series" : "All")
                     }
                     return nil
                 }
@@ -245,7 +250,7 @@ struct CustomiseHomeView: View {
                             if res?.bool("ok") == true {
                                 lockState = false
                             } else {
-                                pinError = res?.text("error") ?? "That isn't the parental PIN."
+                                pinError = CustomiseHomePin.errorMessage(for: res)
                             }
                         }
                     }
@@ -276,5 +281,17 @@ struct CustomiseHomeView: View {
         var next = stremio.layout
         if next.hidden.contains(key) { next.hidden.remove(key) } else { next.hidden.insert(key) }
         stremio.saveHomeLayoutQuiet(next)
+    }
+}
+
+/** Pure parental-PIN error formatting matching Android's `veraPinLockoutMessage` (`VeraProfileRules.kt`). */
+enum CustomiseHomePin {
+    static func errorMessage(for res: JSON?) -> String {
+        if res?.bool("locked") == true {
+            let ms = res?.int("retryAfterMs") ?? 0
+            let secs = ((ms > 0 ? ms : 30_000) + 999) / 1000
+            return "Too many tries. Wait \(secs)s."
+        }
+        return res?.text("error") ?? "That isn't the parental PIN."
     }
 }

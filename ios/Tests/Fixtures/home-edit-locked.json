@@ -2,6 +2,6 @@
   "from": "home-kids-screen.json",
   "dx": {
     "phone.veraLocked": true,
-    "phone.veraUnlock": {"ok": false, "error": "That isn't the parental PIN."}
+    "phone.veraUnlock": {"wrongPin": true}
   }
 }

@@ -46,12 +46,23 @@ struct HomeTitleHoldModifier: ViewModifier {
                 let who = stremio.viewer?.id
                 let next = !shown.watched
                 Task {
-                    let ok = await stremio.homeMarkWatched(who: who, title: shown, watched: next)
+                    let outcome = await stremio.homeMarkWatched(who: who, title: shown, watched: next)
                     guard who == nil || stremio.viewer?.id == who else { return }
-                    guard ok else { return stremio.show("Couldn't change watched status") }
-                    VeraHaptics.confirm()
-                    stremio.show(next ? "\(shown.name) marked as watched" : "\(shown.name) marked as not watched") {
-                        Task { _ = await stremio.homeMarkWatched(who: who, title: shown, watched: !next, undo: true) }
+                    switch outcome {
+                    case .done:
+                        VeraHaptics.confirm()
+                        stremio.show(next ? "\(shown.name) marked as watched" : "\(shown.name) marked as not watched") {
+                            Task {
+                                let back = await stremio.homeMarkWatched(who: who, title: shown, watched: !next, undo: true)
+                                if back != .done && (who == nil || stremio.viewer?.id == who) {
+                                    stremio.show("Couldn't undo. Try again in a moment.")
+                                }
+                            }
+                        }
+                    case .openTitle:
+                        stremio.pendingTitle = shown.ref
+                    case .failed:
+                        stremio.show("Couldn't change watched status")
                     }
                 }
             } label: {
@@ -66,7 +77,12 @@ struct HomeTitleHoldModifier: ViewModifier {
                     guard ok else { return stremio.show("Couldn't change My List") }
                     VeraHaptics.confirm()
                     stremio.show(add ? "\(shown.name) added to My List" : "\(shown.name) removed from My List") {
-                        Task { _ = await stremio.homeKeepInList(who: who, title: shown, add: !add) }
+                        Task {
+                            let undone = await stremio.homeKeepInList(who: who, title: shown, add: !add)
+                            if !undone && (who == nil || stremio.viewer?.id == who) {
+                                stremio.show("Couldn't undo. Try again in a moment.")
+                            }
+                        }
                     }
                 }
             } label: {
@@ -91,7 +107,12 @@ struct HomeTitleHoldModifier: ViewModifier {
                     guard ok else { return stremio.show("Couldn't hide the title") }
                     VeraHaptics.confirm()
                     stremio.show("\(shown.name) won't show again") {
-                        Task { _ = await stremio.homeHideTitle(who: who, title: shown, hidden: false) }
+                        Task {
+                            let undone = await stremio.homeHideTitle(who: who, title: shown, hidden: false)
+                            if !undone && (who == nil || stremio.viewer?.id == who) {
+                                stremio.show("Couldn't undo. Try again in a moment.")
+                            }
+                        }
                     }
                 }
             } label: {
@@ -216,12 +237,23 @@ struct HomeContinueTile: View {
             let who = stremio.viewer?.id
             let next = !shown.watched
             Task {
-                let ok = await stremio.homeMarkWatched(who: who, title: shown, watched: next)
+                let outcome = await stremio.homeMarkWatched(who: who, title: shown, watched: next)
                 guard who == nil || stremio.viewer?.id == who else { return }
-                guard ok else { return stremio.show("Couldn't change watched status") }
-                VeraHaptics.confirm()
-                stremio.show(next ? "\(shown.name) marked as watched" : "\(shown.name) marked as not watched") {
-                    Task { _ = await stremio.homeMarkWatched(who: who, title: shown, watched: !next, undo: true) }
+                switch outcome {
+                case .done:
+                    VeraHaptics.confirm()
+                    stremio.show(next ? "\(shown.name) marked as watched" : "\(shown.name) marked as not watched") {
+                        Task {
+                            let back = await stremio.homeMarkWatched(who: who, title: shown, watched: !next, undo: true)
+                            if back != .done && (who == nil || stremio.viewer?.id == who) {
+                                stremio.show("Couldn't undo. Try again in a moment.")
+                            }
+                        }
+                    }
+                case .openTitle:
+                    stremio.pendingTitle = shown.ref
+                case .failed:
+                    stremio.show("Couldn't change watched status")
                 }
             }
         } label: {

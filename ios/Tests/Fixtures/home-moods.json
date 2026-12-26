@@ -3,7 +3,7 @@
   "dx": {
     "phone.veraLocked": false,
     "phone.veraSaveLayout": {"ok": true},
-    "phone.veraSearchWatched": {"ok": true},
+    "phone.veraSearchWatched": {"direct": true},
     "phone.veraSearchList": {"ok": true},
     "phone.veraHide": {"hidden": true},
     "phone.veraContinueDismiss": {"ok": true},

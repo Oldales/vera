@@ -647,4 +647,65 @@ final class HomeTests: XCTestCase {
         let merged = HomeRowOrder.mergeOrder(existingOrder: existing, visibleKeys: ["popular-movie", "vera:forYou:movie"])
         XCTAssertEqual(merged, ["popular-movie", "vera:forYou:series", "vera:mood:cozy", "vera:forYou:movie", "popular-series"])
     }
+
+    func testCustomiseHomePinLockoutAndWrongPinMessages() {
+        XCTAssertEqual(
+            CustomiseHomePin.errorMessage(for: ["wrongPin": true, "locked": true, "retryAfterMs": 28_400]),
+            "Too many tries. Wait 29s."
+        )
+        XCTAssertEqual(
+            CustomiseHomePin.errorMessage(for: ["wrongPin": true, "locked": true]),
+            "Too many tries. Wait 30s."
+        )
+        XCTAssertEqual(
+            CustomiseHomePin.errorMessage(for: ["wrongPin": true]),
+            "That isn't the parental PIN."
+        )
+        XCTAssertEqual(
+            CustomiseHomePin.errorMessage(for: ["error": "Custom pin message"]),
+            "Custom pin message"
+        )
+        XCTAssertEqual(
+            CustomiseHomePin.errorMessage(for: nil),
+            "That isn't the parental PIN."
+        )
+    }
+
+    func testHomeSeeAllRulesPreserveChipsInitialKindAndEmptyOrErrorState() {
+        let film = title("tt99999901", type: "movie")
+        let show = title("tt99999913", type: "series")
+        let mood = HomeMoodRow(
+            id: "cozy",
+            name: "Cozy Mystery",
+            line: "Gentle puzzles.",
+            filterType: "all",
+            filterJSON: ["type": "all", "preset": "Cozy Mystery"],
+            items: [film, show]
+        )
+
+        // initialKind overrides mood.filterJSON's "type": "all"
+        let movieFilter = HomeSeeAllRules.initialFilter(initialKind: "movie", moodFilterType: mood.filterType)
+        XCTAssertEqual(movieFilter, "movie")
+        let fields = HomeSeeAllRules.browseFields(mood: mood, initialKind: "movie", filterType: movieFilter)
+        XCTAssertEqual(fields.string("type"), "movie")
+        XCTAssertEqual(fields.string("preset"), "Cozy Mystery")
+
+        // After filtering to Films, BrowseState.titles has only movies, but BrowseState.types keeps all 3 chips
+        let filteredState = BrowseState([
+            "titles": [["id": "tt99999901", "type": "movie", "name": "Film"]],
+            "loading": false,
+            "types": ["all", "movie", "series"],
+        ])
+        XCTAssertEqual(HomeSeeAllRules.availableTypes(browseState: filteredState, moodItems: mood.items), ["all", "movie", "series"])
+
+        // When BrowseState finishes empty or with an error, rawTitles does NOT fall back to mood.items
+        let errorState = BrowseState(["titles": [], "loading": false, "error": "Couldn't reach catalog", "types": ["all", "movie", "series"]])
+        XCTAssertTrue(HomeSeeAllRules.rawTitles(browseState: errorState, moodItems: mood.items).isEmpty)
+
+        let emptyState = BrowseState(["titles": [], "loading": false, "types": ["all", "movie", "series"]])
+        XCTAssertTrue(HomeSeeAllRules.rawTitles(browseState: emptyState, moodItems: mood.items).isEmpty)
+
+        // Before shared engine answers (browseState == nil), mood.items stays visible
+        XCTAssertEqual(HomeSeeAllRules.rawTitles(browseState: nil, moodItems: mood.items).map(\.id), ["tt99999901", "tt99999913"])
+    }
 }

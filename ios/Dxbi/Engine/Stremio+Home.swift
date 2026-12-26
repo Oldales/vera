@@ -1345,7 +1345,7 @@ extension Stremio {
             if homeLane.moodRows?.who != who { homeLane.moodRows = nil }
             for pass in 0..<6 {
                 guard !Task.isCancelled, gen == veraRefreshGen, veraTag(viewer) == whoTag else { return }
-                let answer = await dx("phone.veraMoodRows") as? JSON
+                let answer = await dxForViewer(who, "phone.veraMoodRows") as? JSON
                 guard !Task.isCancelled, gen == veraRefreshGen, veraTag(viewer) == whoTag else { return }
                 guard homeLane.limits.holds(who: who, asked: askedLimits) else { return }
                 guard let answer else { return }
@@ -1561,17 +1561,37 @@ extension Stremio {
 
     // MARK: - Home hold menu, row menu, and quiet layout editing (lane 1, part 2)
 
-    func homeMarkWatched(who: String?, title: Title, watched: Bool, undo: Bool = false) async -> Bool {
-        guard who == nil || viewer?.id == who else { return false }
+    enum HomeWatchedOutcome: Equatable {
+        case done
+        case openTitle
+        case failed
+    }
+
+    /** Calls `dx` with the active viewer id so `vera/bridge/engine-rpc.js` rejects stale writes after a profile switch */
+    @discardableResult
+    func dxForViewer(_ who: String?, _ method: String, _ args: Any...) async -> Any? {
+        var payload: JSON = ["method": method, "args": args]
+        if let who, !who.isEmpty { payload["viewer"] = who }
+        return await ask("dx", payload)
+    }
+
+    func homeMarkWatched(who: String?, title: Title, watched: Bool, undo: Bool = false) async -> HomeWatchedOutcome {
+        guard who == nil || viewer?.id == who else { return .failed }
         let key = HomeTitleFilter.key(title)
         let previous = homeLane.watchedOverrides[key]
         homeLane.watchedOverrides[key] = watched
         let item: JSON = ["id": title.id, "type": title.type, "name": title.name, "poster": title.poster ?? ""]
         let reply = await dx("phone.veraSearchWatched", item, watched, who ?? "", undo) as? JSON
-        guard who == nil || viewer?.id == who else { return false }
-        if let reply, reply.bool("ok") || reply.bool("direct") { return true }
+        guard who == nil || viewer?.id == who else { return .failed }
+        if let reply {
+            if reply.bool("direct") { return .done }
+            if let direct = reply["direct"] as? Bool, !direct {
+                if let previous { homeLane.watchedOverrides[key] = previous } else { homeLane.watchedOverrides.removeValue(forKey: key) }
+                return .openTitle
+            }
+        }
         if let previous { homeLane.watchedOverrides[key] = previous } else { homeLane.watchedOverrides.removeValue(forKey: key) }
-        return false
+        return .failed
     }
 
     func homeKeepInList(who: String?, title: Title, add: Bool) async -> Bool {
@@ -1579,10 +1599,16 @@ extension Stremio {
         let key = HomeTitleFilter.key(title)
         let previous = homeLane.libraryOverrides[key]
         homeLane.libraryOverrides[key] = add
-        let item: JSON = ["id": title.id, "type": title.type, "name": title.name, "poster": title.poster ?? ""]
+        let item: JSON = [
+            "id": title.id,
+            "type": title.type,
+            "name": title.name,
+            "poster": title.poster ?? "",
+            "background": title.background ?? "",
+        ]
         let reply = await dx("phone.veraSearchList", item, add, who ?? "") as? JSON
         guard who == nil || viewer?.id == who else { return false }
-        if let reply, reply.bool("ok") || reply["inList"] != nil { return true }
+        if let reply, reply.bool("ok") { return true }
         if let previous { homeLane.libraryOverrides[key] = previous } else { homeLane.libraryOverrides.removeValue(forKey: key) }
         return false
     }
@@ -1592,7 +1618,7 @@ extension Stremio {
         let key = HomeTitleFilter.key(title)
         let wasGone = homeLane.gone.contains(key)
         if hidden { homeLane.gone.insert(key) } else { homeLane.gone.remove(key) }
-        let reply = await dx("phone.veraHide", title.type, title.id, title.name, title.poster ?? "", hidden) as? JSON
+        let reply = await dxForViewer(who, "phone.veraHide", title.type, title.id, title.name, title.poster ?? "", hidden) as? JSON
         guard who == nil || viewer?.id == who else { return false }
         guard let reply, let settled = reply["hidden"] as? Bool, settled == hidden else {
             if wasGone { homeLane.gone.insert(key) } else { homeLane.gone.remove(key) }
@@ -1629,8 +1655,21 @@ extension Stremio {
         return await dx("phone.veraUnlock") as? JSON
     }
 
-    func homeMoodsState() async -> JSON? {
-        await dx("phone.veraMoodsState") as? JSON
+    func homeMoodsState(who: String? = nil) async -> JSON? {
+        await dxForViewer(who ?? viewer?.id, "phone.veraMoodsState") as? JSON
+    }
+
+    private func reloadHomeLayoutAfterSaveFailure(who: String, gen: Int) async {
+        guard homeLane.layoutSaveGen == gen, (who.isEmpty || viewer?.id == who) else { return }
+        if let l = await dxForViewer(who, "phone.layout") as? JSON {
+            guard homeLane.layoutSaveGen == gen, (who.isEmpty || viewer?.id == who) else { return }
+            let restored = HomeLayout(l)
+            layout = restored
+            rows = restored.arrange(allRows)
+            homeLane.quietHome.arranged(restored)
+            cache.set(Json.encode(l), forKey: "x.layout")
+            if let tag = veraTag(viewer) { cache.set(tag, forKey: "x.cacheViewer") }
+        }
     }
 
     /** Optimistically saves Home layout with debounced `phone.veraSaveLayout` (no full Home refetch storm) */
@@ -1650,8 +1689,10 @@ extension Stremio {
             try? await Task.sleep(for: .milliseconds(180))
             guard !Task.isCancelled, homeLane.layoutSaveGen == gen, (who.isEmpty || viewer?.id == who) else { return }
             homeLane.pendingLayoutSave = nil
-            let res = await dx("phone.veraSaveLayout", data) as? JSON
-            if res == nil { await dx("homeLayout.save", data) }
+            let res = await dxForViewer(who, "phone.veraSaveLayout", data) as? JSON
+            if res?.bool("ok") != true {
+                await reloadHomeLayoutAfterSaveFailure(who: who, gen: gen)
+            }
         }
     }
 
@@ -1664,8 +1705,10 @@ extension Stremio {
         guard pending.who.isEmpty || viewer?.id == pending.who else { return }
         homeLane.layoutSaveTask = Task {
             guard homeLane.layoutSaveGen == gen, (pending.who.isEmpty || viewer?.id == pending.who) else { return }
-            let res = await dx("phone.veraSaveLayout", pending.data) as? JSON
-            if res == nil { await dx("homeLayout.save", pending.data) }
+            let res = await dxForViewer(pending.who, "phone.veraSaveLayout", pending.data) as? JSON
+            if res?.bool("ok") != true {
+                await reloadHomeLayoutAfterSaveFailure(who: pending.who, gen: gen)
+            }
         }
     }
 
