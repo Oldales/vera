@@ -1600,6 +1600,8 @@ function createEngineRpc({
     async dx({ method, args, viewer }) {
       const path = String(method || "").split(".");
       const veraUntil = Date.now() + 15000;
+      const signedIn = () => { try { return JSON.parse(localStorage.getItem("profile")).auth.user._id || ""; } catch (_) { return ""; } };
+      const asker = viewer != null && !window.__dxbi ? signedIn() : "";
       if (!window.__dxbi) {
         // Guard typeof so legacy sliced VM tests that eval `dx` alone still fall back to polling.
         if (typeof veraDxbiReady !== "undefined") {
@@ -1622,8 +1624,12 @@ function createEngineRpc({
         if (viewer != null && window.__dxbi?.veraViewer?.() !== viewer) throw new Error("Profile changed");
       };
       checkViewer();
+      // (two accounts can both have a viewer "main")
+      if (asker && signedIn() !== asker) throw new Error("Profile changed");
+      const account = window.__dxbi.veraResumeGeneration?.();
       if (viewer != null && !(await veraProfileSettled())) throw new Error("Profile changed");
       checkViewer();
+      if (viewer != null && account !== window.__dxbi.veraResumeGeneration?.()) throw new Error("Profile changed");
       const result = await fn.apply(owner, args || []);
       checkViewer();
       veraRulesChanged();
