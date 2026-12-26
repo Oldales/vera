@@ -161,6 +161,33 @@ final class PlayerHost: UIHostingController<AnyView> {
             if let page, page.superview === host.view { bringBack(page) }
             presenter?.setNeedsUpdateOfSupportedInterfaceOrientations()
             (presenter?.view.window?.windowScene)?.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) { _ in }
+            if let presenter { settleBars(under: presenter, tries: 0) }
+        }
+    }
+
+    /**
+     * Once the app is upright again, its navigation bars are measured anew: they kept the room at the sides they had while
+     * the screen was sideways (the title page's Back and Share stood 38 points in, not 16). A changed safe area is what makes
+     * a bar do that; it's changed and put back before anything is drawn. Not upright after 3 seconds: left as it is
+     */
+    @MainActor
+    private static func settleBars(under root: UIViewController, tries: Int) {
+        guard shown == nil, let window = root.view.window else { return }
+        guard window.bounds.height > window.bounds.width, root.transitionCoordinator == nil else {
+            guard tries < 30 else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { settleBars(under: root, tries: tries + 1) }
+            return
+        }
+        var waiting = [root]
+        while let one = waiting.popLast() {
+            waiting += one.children
+            guard let nav = one as? UINavigationController else { continue }
+            let own = nav.additionalSafeAreaInsets
+            nav.additionalSafeAreaInsets = UIEdgeInsets(top: own.top, left: own.left + 1, bottom: own.bottom, right: own.right + 1)
+            nav.view.layoutIfNeeded()
+            nav.additionalSafeAreaInsets = own
+            nav.navigationBar.setNeedsLayout()
+            nav.view.layoutIfNeeded()
         }
     }
 }
