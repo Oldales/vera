@@ -1,0 +1,95 @@
+{
+  "from": "kids.json",
+  "dx": {
+    "phone.veraSearchConfig": {
+      "tmdb": true,
+      "keyed": true,
+      "genres": [
+        {"id": "16", "name": "Animation"},
+        {"id": "10751", "name": "Family"}
+      ]
+    },
+    "phone.veraSearchShortcuts": {
+      "people": []
+    }
+  },
+  "shared": {
+    "search": {
+      "robots": [
+        {
+          "words": "robots",
+          "state": "results",
+          "waiting": false,
+          "facts": "done",
+          "titles": [
+            {
+              "id": "tt99999912",
+              "type": "series",
+              "name": "Little Robots",
+              "poster": "drawn:poster:Little Robots",
+              "background": "drawn:wide:Little Robots",
+              "logo": "drawn:logo:Little Robots",
+              "year": "2023-",
+              "rating": 8.0,
+              "tmdbGenres": ["Animation", "Family"]
+            },
+            {
+              "id": "tt99999913",
+              "type": "series",
+              "name": "The Cartographers",
+              "poster": "drawn:poster:The Cartographers",
+              "background": "drawn:wide:The Cartographers",
+              "logo": "drawn:logo:The Cartographers",
+              "year": "2019-2024",
+              "rating": 7.8,
+              "tmdbGenres": ["Family"]
+            }
+          ]
+        }
+      ],
+      "offline": [
+        {
+          "words": "offline",
+          "state": "failed",
+          "waiting": false,
+          "facts": "none",
+          "titles": []
+        }
+      ]
+    },
+    "searchPage": {
+      "": {
+        "top": null,
+        "titles": [
+          {
+            "id": "tt99999912",
+            "type": "series",
+            "name": "Little Robots",
+            "poster": "drawn:poster:Little Robots",
+            "background": "drawn:wide:Little Robots",
+            "logo": "drawn:logo:Little Robots",
+            "year": "2023-",
+            "rating": 8.0,
+            "tmdbGenres": ["Animation", "Family"]
+          },
+          {
+            "id": "tt99999913",
+            "type": "series",
+            "name": "The Cartographers",
+            "poster": "drawn:poster:The Cartographers",
+            "background": "drawn:wide:The Cartographers",
+            "logo": "drawn:logo:The Cartographers",
+            "year": "2019-2024",
+            "rating": 7.8,
+            "tmdbGenres": ["Family"]
+          }
+        ],
+        "hiddenWatched": 0,
+        "genres": [
+          {"name": "Family", "count": 2},
+          {"name": "Animation", "count": 1}
+        ]
+      }
+    }
+  }
+}
