@@ -90,6 +90,73 @@ extension ScreenTests {
         }
     }
 
+    /** The bar stays at the top, a swipe goes to the tab beside it and back, and never plays the episode it started on */
+    func testSwipeBetweenAShowsTabs() throws {
+        for size in sizes {
+            try open("title-rich", title: "series/tt99999911", text: size)
+            waitFor("Resume S2 E3")
+            let first = element("Season 1")
+            for _ in 0..<5 where !(first.exists && first.isHittable) { app.swipeUp() }
+            first.tap()
+            waitFor("Platform Nine")
+            app.swipeUp()
+            app.swipeUp()
+            let tab = app.buttons["Cast, Extras & More"].firstMatch
+            assertHittable(tab, "the tabs don't stay at the top")
+            shot("series-pinned")
+
+            let low = app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.6))
+            low.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.6)))
+            waitFor("Inspector Hall")
+            XCTAssertTrue(tab.isSelected)
+            XCTAssertFalse(app.staticTexts["Play the best stream"].exists)
+            shot("series-swiped")
+
+            // (from the edge that's Back's, and on the row itself it's the row's)
+            let heading = element("Cast & Crew").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            heading.press(forDuration: 0.05, thenDragTo: heading.withOffset(CGVector(dx: 280, dy: 0)))
+            XCTAssertTrue(element("Inspector Hall").waitForNonExistence(timeout: 5))
+            XCTAssertTrue(app.buttons["Episodes"].firstMatch.isSelected)
+        }
+    }
+
+    /** Every state of an episode's download, the whole season, and choosing the source of one by hand */
+    func testDownloadsOnAShowsPage() throws {
+        for size in sizes {
+            try open("title-downloads", title: "series/tt99999911", text: size)
+            waitFor("Resume S2 E3")
+            XCTAssertTrue(app.buttons["Downloading, 62%"].firstMatch.waitForExistence(timeout: 10))
+            shot("series-downloading")
+
+            let second = element("Season 2")
+            for _ in 0..<5 where !(second.exists && second.isHittable) { app.swipeUp() }
+            second.tap()
+            let season = app.buttons["Download the other 3"].firstMatch
+            XCTAssertTrue(season.waitForExistence(timeout: 10))
+            XCTAssertTrue(element("Paused · 45%").exists)
+            shot("series-downloads")
+
+            for _ in 0..<3 where !season.isHittable { app.swipeUp() }
+            season.tap()
+            waitFor("Season 2 · 3 episodes")
+            XCTAssertFalse(element("Choose the source myself").exists)
+            shot("download-season")
+            app.buttons.matching(NSPredicate(format: "label BEGINSWITH '1080p'")).firstMatch.tap()
+            waitFor("Nothing ready to download was found.")
+
+            let more = app.buttons["Episode actions for Quiet Coach"].firstMatch
+            for _ in 0..<6 where !(more.exists && more.isHittable) { app.swipeUp() }
+            more.tap()
+            app.buttons["Download this episode"].firstMatch.tap()
+            waitFor("S2 E5 · Quiet Coach")
+            let own = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Choose the source myself'")).firstMatch
+            for _ in 0..<4 where !(own.exists && own.isHittable) { app.swipeUp() }
+            own.tap()
+            waitFor("Download: tap a stream")
+            shot("download-choose")
+        }
+    }
+
     func testSplitSeries() throws {
         for size in sizes {
             try open("title-split", title: "series/tt99999912", text: size)
@@ -99,6 +166,22 @@ extension ScreenTests {
             app.swipeUp()
             waitFor("Signal Failure")
             shot("series-split")
+        }
+    }
+
+    /** A library addon's pack: its files as seasons and episodes, whatever order and folders they came in */
+    func testSeasonPack() throws {
+        for size in sizes {
+            try open("title-pack", title: "other/pack-tt99999931", text: size)
+            waitFor("Harbour Lights")
+            waitFor("Play S1 E1")
+            let heading = element("2 Seasons + Specials"), first = element("Season 1")
+            for _ in 0..<5 where !(first.exists && first.isHittable) { app.swipeUp() }
+            XCTAssertTrue(heading.exists)
+            shot("pack-seasons")
+            first.tap()
+            waitFor("S01E02")
+            shot("pack-episodes")
         }
     }
 
@@ -255,6 +338,9 @@ extension ScreenTests {
             studio.tap()
             waitFor("Bristol, England")
             waitFor("8 titles")
+            // (what they've watched is hidden, as everywhere in Browse, and said)
+            waitFor("1 you've watched is hidden · Show")
+            XCTAssertTrue(app.buttons["Filter and sort"].firstMatch.exists)
             shot("studio")
             app.navigationBars.buttons.firstMatch.tap()
             let person = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Ada Moreau'")).firstMatch
@@ -262,8 +348,11 @@ extension ScreenTests {
             for _ in 0..<3 where !person.isHittable { app.swipeUp() }
             person.tap()
             waitFor("Known for: Acting")
-            waitFor("Red Line")
+            waitFor("8 titles")
             shot("person")
+            // (in the largest text the first posters are under the screen, and not there yet)
+            for _ in 0..<3 where !element("Red Line").exists { app.swipeUp() }
+            waitFor("Red Line")
         }
     }
 

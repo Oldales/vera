@@ -9,7 +9,6 @@ struct TitlePlayRow: View {
     var ready: Bool
     /** How far into it they are; nil when it starts at the beginning */
     var progress: Double?
-    var canRestart: Bool
     /** The question how it was, for what can be rated by whoever is watching */
     var thumbs: ThumbVisit?
     var onPlay: () -> Void
@@ -38,7 +37,7 @@ struct TitlePlayRow: View {
             }
             .buttonStyle(VeraPressStyle(scale: 0.97))
             if let thumbs { TitleThumbs(visit: thumbs) }
-            if canRestart && progress != nil {
+            if progress != nil {
                 CircleButton(icon: "arrow.counterclockwise", label: "Restart from beginning", action: onRestart).padding(.leading, VeraSpace.md)
             }
         }
@@ -80,11 +79,12 @@ struct TitleActionRow: View {
     var downloads: Bool
     var download: Downloads.Item?
     var canDownload: Bool
+    /** Its stream is being looked for */
+    var starting: Bool
     var onList: () -> Void
     var onCategory: () -> Void
     var onDownload: () -> Void
     var onPlayDownloaded: (Downloads.Item) -> Void
-    var onRemoveDownload: (Downloads.Item) -> Void
     var onStreams: () -> Void
     var onMore: () -> Void
 
@@ -122,35 +122,28 @@ struct TitleActionRow: View {
         slot("More", enabled: true) { button("More", icon: "ellipsis", action: onMore) }
     }
 
-    private static func word(_ download: Downloads.Item) -> String {
-        switch download.state {
-        case .done: "Saved"
-        case .failed: "Failed"
-        case .downloading: "\(Int(download.progress * 100))%"
-        }
-    }
-
     @ViewBuilder
     private var downloadSlot: some View {
-        if let download {
-            let label = Self.word(download)
+        if starting {
+            slot("Starting…", enabled: true) {
+                ProgressView().tint(Dx.text).downloadFace()
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Starting the download")
+            }
+        } else if let download {
+            let label = TitleDownloadRules.word(download.state, progress: download.progress)
+            let going = download.state == .downloading || download.state == .waiting
             slot(label, enabled: true) {
                 Menu {
-                    if download.state == .done { Button { onPlayDownloaded(download) } label: { Label("Play downloaded", systemImage: "play.fill") } }
-                    if download.state == .failed { Button { onDownload() } label: { Label("Try again", systemImage: "arrow.clockwise") } }
-                    Button(role: .destructive) { onRemoveDownload(download) } label: {
-                        Label(download.state == .downloading ? "Cancel download" : "Delete download", systemImage: download.state == .downloading ? "xmark" : "trash")
-                    }
+                    TitleDownloadChoices(item: download, onPlay: onPlayDownloaded)
+                    TitleDownloadRemoval(item: download)
                 } label: {
-                    if download.state == .downloading {
+                    if going {
                         ProgressRing(progress: download.progress, colour: Dx.accent, track: Dx.fillStrong, line: 2.5)
                             .frame(width: 24, height: 24)
-                            .frame(width: VeraSize.button, height: VeraSize.button)
-                            .background(Dx.raised, in: .circle)
-                            .overlay(Circle().strokeBorder(Dx.border))
-                            .contentShape(.circle)
+                            .downloadFace()
                     } else {
-                        TitleCircle(icon: download.state == .done ? "checkmark" : "exclamationmark", on: download.state == .done)
+                        TitleCircle(icon: download.state == .done ? "checkmark" : download.state == .paused ? "pause.fill" : "exclamationmark", on: download.state == .done)
                     }
                 }
                 .accessibilityLabel(download.state == .downloading ? "Downloading, \(label)" : "Download: \(label)")
@@ -179,6 +172,16 @@ struct TitleActionRow: View {
         .buttonStyle(VeraPressStyle(scale: 0.93))
         .disabled(!enabled)
         .accessibilityLabel(label)
+    }
+}
+
+private extension View {
+    /** On a round button like TitleCircle's */
+    func downloadFace() -> some View {
+        frame(width: VeraSize.button, height: VeraSize.button)
+            .background(Dx.raised, in: .circle)
+            .overlay(Circle().strokeBorder(Dx.border))
+            .contentShape(.circle)
     }
 }
 

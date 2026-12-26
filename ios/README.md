@@ -87,10 +87,20 @@ free of any view (`Tests/Unit/TitleTests.swift`).
 - **The thumbs** (`TitleThumbs.swift`): `ThumbVisit` is one visit to a page, by the same rules as Android's `RatingVisit`
   (`vera/proofs/RatingBarSpec.lean`). They come by themselves once at most, for something finished and not rated yet, never on a
   kids profile, and not again after they were let pass three times.
-- **A person's and a studio's page** are a card over `TitleScopeGrid`, which is one `BrowseSession`. A name TMDB has no id for
-  is searched for instead (`PersonLink`).
+- **A person's and a studio's page** are a card over `TitleScopeGrid`: Browse's own grid (`SearchGridModel` and its parts), with
+  its filters and order. A name TMDB has no id for is searched for instead (`PersonLink`). From Search: `PersonRef(found)`, and
+  `StudioView(ref:grid:)` with `StudioRef(brand.grid)`, which keeps that studio's own list.
+- **A show's two tabs** (`TitleSeriesTabs.swift`): `TitleTabs` knows which is chosen, how far a swipe is and how far the page is
+  scrolled. The one that comes is drawn as much lower as the page has to go up for it, so nothing jumps when it's the one shown.
+  The bar in the page goes on under a copy of itself once it's at the top. A swipe that ends on an episode is no tap (`quiet`).
+- **A season pack** (type `other`, from a library addon): `VeraShared.pack` says where its files belong (`AddonFiles.kt`), and
+  nothing of them shows before that. `TitleWords.packed` puts them there on every read.
 - **One sheet at a time:** `TitleSheet`. A sheet never closes itself to open another.
-- **Restart** is written and stays hidden until Play can be told to start at the beginning (`Stremio.canPlayFromStart`).
+- **Downloads** (`TitleDownloads.swift`): the page asks for a film, an episode or what's left of a season with `requestDownload`
+  and shows the question about quality itself (`TitleSheet.quality`). That sheet does close itself, so "Choose the source myself"
+  opens the streams only once it's gone (`choosing`).
+- **A stream the viewer picked themselves** (another one than Play would take) is said to be so (`manual`): when it won't play,
+  the page sends `VeraPickFailed` in place of trying the next one, and the list opens again.
 
 Typed search (`UI/Search/SearchTypedView.swift`, `SearchTypedSheet.swift`, `Engine/Stremio+Search.swift`) binds to
 `VeraShared.shared.search`, `searchPage`, and `closeTo` for Top Result, people/genre shortcuts, typo help, live Filter &

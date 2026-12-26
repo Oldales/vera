@@ -31,6 +31,15 @@ extension VeraShared {
         (await ask("trailers", ["type": type, "id": id]) as? [Any])?.compactMap { ($0 as? JSON).map(TitleClip.init) }
     }
 
+    /**
+     * A season pack (type "other"): its files as seasons and episodes, read from their names and folders. Specials are season
+     * 0 and come last. nil when it couldn't be read
+     */
+    func pack(_ videos: [Video]) async -> [PackFile]? {
+        let asked = videos.map { Self.object(["id": $0.id, "title": $0.title, "season": $0.season, "episode": $0.episode]) }
+        return (await ask("pack", ["videos": asked]) as? [Any])?.compactMap { ($0 as? JSON).map(PackFile.init) }
+    }
+
     /** `videos` with names and pictures their addon left out (TVDB, with a key). As they were when there are none */
     func filled(_ videos: [Video], of id: String) async -> [Video] {
         let asked = videos.map { video -> JSON in
@@ -89,6 +98,19 @@ extension VeraShared {
     }
 
     static func object(_ fields: [String: Any?]) -> JSON { fields.compactMapValues { $0 } }
+}
+
+/** Where a file of a season pack belongs */
+struct PackFile: Equatable {
+    var id: String
+    var season: Int?
+    var episode: Int?
+
+    init(_ o: JSON) {
+        id = o.string("id")
+        season = o.isNull("season") ? nil : o.int("season")
+        episode = o.isNull("episode") ? nil : o.int("episode")
+    }
 }
 
 struct TitlePerson: Identifiable, Hashable {

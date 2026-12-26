@@ -1,8 +1,8 @@
 import SwiftUI
 
 /**
- * Everything of one person or one company: a card that says who that is, then their titles in a grid, by type and in the order
- * picked (Search's scoped grid on Android). [start] makes the list; [card] is the top.
+ * Everything of one person or one company: a card that says who that is, then their titles in Browse's own grid (lane 3's parts),
+ * with its types, filters and order, as Search's scoped grid on Android. [start] makes the list; [card] is the top.
  */
 struct TitleScopeGrid<Card: View>: View {
     @Environment(Stremio.self) private var stremio
@@ -10,121 +10,99 @@ struct TitleScopeGrid<Card: View>: View {
     var start: () async -> BrowseGrid?
     @ViewBuilder var card: Card
 
-    @State private var state: BrowseState?
-    @State private var session: BrowseSession?
+    @State private var model = SearchGridModel()
+    @State private var sheet: SearchSheetTab?
+    /** What the list on screen was started for ([openKey]): another viewer never sees the one before's */
+    @State private var opened: String?
     @State private var failed = false
     @State private var asks = 0
+    @State private var cardHeight: CGFloat = 0
+    /** The card has gone under the bar, and the filters soon after it: the bar has them */
+    @State private var cardGone = false
 
-    private static func order(_ sort: String) -> String {
-        switch sort {
-        case "popular": "Popular"
-        case "votes": "Most rated"
-        case "newest": "Newest"
-        case "rated": "Highest rated"
-        case "az": "A–Z"
-        default: "Order"
-        }
-    }
+    private var openKey: String { "\(asks)|" + (stremio.veraCacheViewer ?? "") }
 
     var body: some View {
+        let edge: CGFloat = max(cardHeight, 56)
         ScrollView {
-            VStack(alignment: .leading, spacing: VeraSpace.lg) {
-                card.padding(.horizontal, VeraSpace.gutter)
-                if let state { choices(state) }
+            VStack(alignment: .leading, spacing: 0) {
+                card
+                    .padding(.horizontal, VeraSpace.gutter)
+                    .padding(.top, VeraSpace.md)
+                    .padding(.bottom, VeraSpace.sm)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { cardHeight = $0 }
                 list
             }
-            .padding(.vertical, VeraSpace.md)
+            .padding(.bottom, VeraSpace.section)
         }
         .screenBackground()
+        .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top > edge } action: { _, gone in
+            cardGone = gone
+        }
         .navigationTitle(name)
         .navigationBarTitleDisplayMode(.inline)
-        .task(id: asks) {
-            failed = false
-            // (back from a title: the same list with the same choices, which it still has)
-            var grid = state?.grid
-            if grid == nil { grid = await start() }
-            guard !Task.isCancelled else { return }
-            guard let grid else {
-                failed = true
-                return
-            }
-            let session = VeraShared.shared.browse(grid)
-            self.session = session
-            for await next in session.states {
-                if Task.isCancelled { return }
-                stremio.titleLane.see(next.titles)
-                state = next
-            }
-            if !Task.isCancelled, state == nil { failed = true }
-        }
-    }
-
-    private func choices(_ state: BrowseState) -> some View {
-        VStack(alignment: .leading, spacing: VeraSpace.sm) {
-            if state.types.count > 1 {
-                Picker("Type", selection: Binding(get: { state.grid.type }, set: { session?.type($0) })) {
-                    ForEach(state.types, id: \.self) { type in
-                        Text(type == "movie" ? "Films" : type == "series" ? "Series" : "All").tag(type)
-                    }
+        .toolbar {
+            if cardGone, opened == openKey {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Filter and sort", systemImage: "line.3.horizontal.decrease") { sheet = .filter }
                 }
-                .pickerStyle(.segmented)
-            }
-            HStack {
-                Text(state.count ?? " ").veraFont(.meta).foregroundStyle(Dx.muted)
-                Spacer(minLength: VeraSpace.md)
-                Menu {
-                    Picker("Order", selection: Binding(get: { state.grid.sort }, set: { change(\.sort, $0) })) {
-                        ForEach(["popular", "rated", "newest", "az"], id: \.self) { Text(Self.order($0)).tag($0) }
-                    }
-                    Toggle("Hide watched", isOn: Binding(get: { state.grid.hideWatched }, set: { change(\.hideWatched, $0) }))
-                } label: {
-                    HStack(spacing: VeraSpace.xs) {
-                        Text(Self.order(state.grid.sort)).veraFont(.label)
-                        Image(systemName: "chevron.down").font(.system(size: 11, weight: .semibold))
-                    }
-                    .foregroundStyle(Dx.text)
-                    .frame(minHeight: VeraSize.touch)
-                    .contentShape(.rect)
-                }
-                .accessibilityLabel("Order and filter")
             }
         }
-        .padding(.horizontal, VeraSpace.gutter)
+        .sheet(item: $sheet) { tab in SearchGridSheet(model: model, tab: tab) }
+        .task(id: openKey) { await open(openKey) }
+        // (a title that opens from here has its poster and facts at once)
+        .onChange(of: model.state?.titles.map(\.gridKey)) { stremio.titleLane.see(model.state?.titles ?? []) }
     }
 
-    private func change<Value>(_ choice: WritableKeyPath<BrowseGrid, Value>, _ value: Value) {
-        guard var grid = state?.grid else { return }
-        grid[keyPath: choice] = value
-        session?.show(grid)
+    /** Back from a title it's the same list, with the same choices and the same place */
+    private func open(_ key: String) async {
+        guard opened != key else { return }
+        failed = false
+        let grid = await start()
+        guard !Task.isCancelled else { return }
+        guard let grid else {
+            failed = true
+            return
+        }
+        model.open(SearchLane.GridTarget(title: name, line: "", dot: nil, grid: grid), key: key)
+        opened = key
     }
 
     @ViewBuilder
     private var list: some View {
         if failed {
             ReachFailure(title: "Couldn't load these titles", text: "Check your connection, then try again.", retry: { asks += 1 })
-        } else if let state {
-            let titles = state.titles.filter { !stremio.titleLane.hidden.contains($0.id) }
-            if !titles.isEmpty {
-                PosterGrid(items: titles) { if state.more && !state.loading { session?.more() } }
-            }
-            if let error = state.error {
-                VStack(spacing: VeraSpace.md) {
-                    Text(error).veraFont(.small).foregroundStyle(Dx.muted).multilineTextAlignment(.center)
-                    VeraButton(label: "Try again", icon: "arrow.clockwise") { session?.retry() }
-                }
-                .frame(maxWidth: .infinity)
-                .padding(VeraSpace.gutter)
-            } else if state.loading {
-                Loading()
-            } else if titles.isEmpty {
-                EmptyState(
-                    symbol: "film.stack", title: "Nothing here",
-                    text: state.hidden > 0 ? "You've watched all of these. Turn off Hide watched to see them." : "No titles were found for \(name)."
-                )
-            }
+        } else if opened == openKey {
+            types
+            SearchGridLines(model: model) { sheet = .sort }
+            SearchGridResults(model: model, titles: titles)
         } else {
-            Loading()
+            Loading(text: "Loading titles…")
         }
+    }
+
+    private var types: some View {
+        HStack(spacing: 0) {
+            SearchTypeTabs(types: SearchGridWords.tabs(model.state?.types ?? []), chosen: model.grid.type) { model.choose(type: $0) }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            SearchFilterButton(count: model.grid.choiceCount) { sheet = .filter }
+                .padding(.trailing, VeraSpace.sm)
+        }
+    }
+
+    /** Without what was hidden or watched a moment ago, and what the viewer's 18+ choice keeps out: read on every draw */
+    private var titles: [Title] {
+        let home = stremio.homeLane
+        let hidden: Set<String> = stremio.titleLane.hidden
+        let hides: Bool = model.grid.hideWatched
+        let kept: [Title] = HomeTitleFilter.filter(
+            model.state?.titles ?? [],
+            rules: home.rules,
+            gone: home.gone,
+            adultMarkedIds: home.adultMarkedIds,
+            kids: stremio.kidsNow
+        )
+        return kept.map { home.effectiveTitle($0) }.filter { !(hides && $0.watched) && !hidden.contains($0.id) }
     }
 }
 

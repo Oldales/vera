@@ -2,6 +2,7 @@
 # (only what is in files.txt, JUnit's asserts, JSON and coroutines: nothing of the JVM's)
 EngineStandInsTest.kt
 VeraSearchRankingCoreTest.kt
+phone/AddonFilesTest.kt
 phone/CatalogAgePipelineTest.kt
 phone/DetailsResumeControllerTest.kt
 phone/VeraHomeLimitsTest.kt
