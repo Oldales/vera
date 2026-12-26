@@ -114,6 +114,8 @@ the phone app looks like now ([DESIGN.md](DESIGN.md)). `.github/workflows/androi
 change to `main`; a pull request gets the same of its own code (the run's `android-screens` file), and can't be merged
 when a screen no longer opens. That takes about 10 minutes; the check passes at once when nothing the phone app is made of
 changed (`APP` in `tools/android-screens.py`; an iPhone-only change or a new iPhone fixture doesn't count).
+A draft takes none: marking it ready does, so wait for that run before merging. To see them sooner, run the workflow by hand
+on the branch.
 
 - `python tools/android-screens.py --fetch` gets the newest into `design/android-screens/` (not in Git). It exits 1 and
   says so when they are older than the app on `main`, or when some are missing.
