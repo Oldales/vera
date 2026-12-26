@@ -23,6 +23,7 @@
         {"id": "c2", "name": "Weekend", "ids": ["tt99999902", "tt99999911"]}
       ]
     },
+    "phone.veraForYouSignal": { "ok": true, "changed": false, "rating": "", "ignored": 0 },
     "phone.veraHide": {"hidden": true},
     "phone.veraAllow": {"ok": true, "allowed": true},
     "phone.veraStreamWrong": true
