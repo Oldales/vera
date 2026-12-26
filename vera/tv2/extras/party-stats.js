@@ -34,8 +34,12 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         return String(code || "").replace(/(.{4})(?=.)/g, "$1-");
       }
 
-      // Whose lobby this is: a viewer, of an account (two accounts can both have a viewer "main")
-      const partyWho = () => `${typeof accountSession !== "undefined" ? accountSession.epoch : 0}:${(viewerNow() || {}).id || ""}`;
+      // Whose lobby this is: a viewer, of an account (two accounts can both have a viewer "main"), or nobody's while a
+      // deleted viewer is only held for their age limit
+      const partyWho = () => {
+        const held = typeof viewers !== "undefined" && typeof viewers.held === "function" && viewers.held();
+        return `${typeof accountSession !== "undefined" ? accountSession.epoch : 0}:${held ? "" : (viewerNow() || {}).id || ""}`;
+      };
 
       function partyRender(w) {
         const s = w.s;
@@ -121,7 +125,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         if (name === "close") { w.close(true); return; }
         if (!phone) return;
         // (pressed on what was drawn for another viewer: theirs is drawn first)
-        if (s.who !== partyWho()) { w.refresh("start"); return; }
+        if (s.who !== partyWho()) { w.refresh(settings.watchParty === false ? "party-on" : "start"); return; }
         const myName = () => String((s.name != null ? s.name : (s.p && s.p.name)) || "").trim();
         if (name === "party-on") {
           saveSetting("watchParty", true);

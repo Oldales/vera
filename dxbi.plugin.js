@@ -13259,6 +13259,7 @@ const partyRules = {
         if (this.viewer === id || (!this.active && !this.connecting)) return;
         const was = this.active;
         this.leave(true);
+        ui.hush();
         if (was) ui.toast("You left the watch party when you switched profiles", "leave");
       },
 
@@ -13273,6 +13274,7 @@ const partyRules = {
         this.leave(true);
         this.viewer = null;
         this.me = randomId(8);
+        ui.hush();
         ui.forget();
       },
 
@@ -13308,6 +13310,7 @@ const partyRules = {
         this.sid = randomId(8);
         this.seq = 0;
         this.joinedAt = Date.now();
+        this.since = Math.max(this.joinedAt, (this.since || 0) + 1); // Vera: (later than the last one, also when the clock went back)
         this.peers.clear();
         this.peerSeq.clear();
         this.state = null;
@@ -13386,7 +13389,7 @@ const partyRules = {
       async send(msg) {
         if (!this.key) return;
         const { key, links, self } = this;
-        let body = { ...msg, v: 1, from: this.me, sid: this.sid, ts: Date.now(), name: this.name, joinedAt: this.joinedAt, creator: this.creator, n: ++this.seq };
+        let body = { ...msg, v: 1, from: this.me, sid: this.sid, ts: Date.now(), name: this.name, joinedAt: this.joinedAt, since: this.since, creator: this.creator, n: ++this.seq };
         if (this.owned) {
           const signed = JSON.stringify(body);
           const sig = new Uint8Array(await crypto.subtle.sign(SIGNING, self.sign, enc.encode(signed)));
@@ -13557,7 +13560,7 @@ const partyRules = {
         }
         p.name = String(msg.name || "Friend").slice(0, 24);
         p.sid = msg.sid;
-        p.since = Number.isFinite(msg.joinedAt) ? msg.joinedAt : 0;
+        p.since = this.sinceOf(msg) || 0;
         p.lastSeen = now;
         if (typeof msg.joinedAt === "number" && Number.isFinite(msg.joinedAt)) {
           // Clamp sender-supplied joinedAt so a peer cannot backdate it earlier than local firstSeen/room start.
@@ -13574,9 +13577,13 @@ const partyRules = {
 
       // Vera: someone who came back is in a newer session, and what's still arriving of the last one is over: it doesn't
       // take them back into it, nor does its goodbye take them away (PartySpec.lean: older_is_over). By their own clock
+      sinceOf(msg) {
+        const since = msg.since ?? msg.joinedAt; // (an older Vera says only when it joined)
+        return Number.isFinite(since) ? since : null;
+      },
       isOver(msg) {
-        const p = this.peers.get(msg.from);
-        return !!p && msg.sid !== p.sid && Number.isFinite(msg.joinedAt) && msg.joinedAt < p.since;
+        const p = this.peers.get(msg.from), since = this.sinceOf(msg);
+        return !!p && msg.sid !== p.sid && since !== null && since < p.since;
       },
 
       handle(msg) {
@@ -14137,7 +14144,7 @@ const partyRules = {
         let moved = false;
         try {
           const current = () => wanted() && (!releaseRoute || releaseRoute.current());
-          const stream = await findStream(media, current, { replace: !!releaseRoute });
+          const stream = await findStream(media, current, { replace: !!releaseRoute, mayOpen: wanted });
           if (!wanted()) { note("overtaken", took()); return "overtaken"; }
           if (!current()) { ui.hideJoining(); note("overtaken", took()); return "closed"; }
           if (!stream) {
@@ -14198,10 +14205,11 @@ const partyRules = {
     // the same release: torrent hash → filename → else one of this very episode or film, as Play picks it.
     // (REV 132) replace: the detail page takes the place of the page open now (Play Next's player) in history,
     // so Back from the next episode doesn't open the last one again; popstate as navigate() sends it.
-    async function findStream(media, stillWanted, { replace = false, timeoutMs = 25000 } = {}) {
+    // mayOpen: asked just before the page opens ([stillWanted] can ask for that page itself, so not yet)
+    async function findStream(media, stillWanted, { replace = false, timeoutMs = 25000, mayOpen = null } = {}) {
       if (typeof restrict !== "undefined" && restrict && typeof restrict.kidsAge === "function" && restrict.kidsAge() && !restrict.unlocked) {
         const kidsOk = await restrict.decide(media.type, media.metaId).catch(() => false);
-        if (!kidsOk || (stillWanted && !stillWanted())) return null; // Vera: (nor opened once another viewer is here)
+        if (!kidsOk || (mayOpen && !mayOpen())) return null; // Vera: (not for the next viewer either)
       }
       const detail = `/detail/${encodeURIComponent(media.type)}/${encodeURIComponent(media.metaId)}/${encodeURIComponent(media.videoId)}`;
       if (!replace) navigate(detail);
@@ -14784,6 +14792,11 @@ const partyRules = {
         input.focus();
       },
 
+      // Vera: (what a friend said to the last viewer doesn't stay up for the next)
+      hush() {
+        for (const el of [...(this.toasts ? this.toasts.children : [])]) el.remove();
+      },
+
       toast(text, sound, html) {
         if (IN_TV && window.__dxbiTv && window.__dxbiTv.partyVideo) window.__dxbiTv.partyToast(text);
         if (!this.toasts) return;
@@ -14829,7 +14842,7 @@ const partyRules = {
     })() : {
       // (REV 145) The phone has its own party screen, but what happens while the video plays (who paused, a stream the
       // host's title couldn't be found for, being removed) shows in its native player as on the TV
-      ui: { open: false, mount() {}, unmount() {}, ensureButtons() {}, render() {}, forget() {}, renderChat() {}, reaction() {}, showJoining() {}, hideJoining() {}, panelOpen: () => false, toggle() {},
+      ui: { open: false, mount() {}, unmount() {}, ensureButtons() {}, render() {}, forget() {}, hush() {}, renderChat() {}, reaction() {}, showJoining() {}, hideJoining() {}, panelOpen: () => false, toggle() {},
         toast(text, sound, html) {
           if (!IN_TV || !window.__dxbiTv || !window.__dxbiTv.partyVideo || typeof window.__dxbiTv.partyToast !== "function") return;
           if (typeof settings !== "undefined" && settings.partyActivity === false && sound !== "join" && sound !== "leave") return;
@@ -43862,8 +43875,12 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         return String(code || "").replace(/(.{4})(?=.)/g, "$1-");
       }
 
-      // Whose lobby this is: a viewer, of an account (two accounts can both have a viewer "main")
-      const partyWho = () => `${typeof accountSession !== "undefined" ? accountSession.epoch : 0}:${(viewerNow() || {}).id || ""}`;
+      // Whose lobby this is: a viewer, of an account (two accounts can both have a viewer "main"), or nobody's while a
+      // deleted viewer is only held for their age limit
+      const partyWho = () => {
+        const held = typeof viewers !== "undefined" && typeof viewers.held === "function" && viewers.held();
+        return `${typeof accountSession !== "undefined" ? accountSession.epoch : 0}:${held ? "" : (viewerNow() || {}).id || ""}`;
+      };
 
       function partyRender(w) {
         const s = w.s;
@@ -43949,7 +43966,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         if (name === "close") { w.close(true); return; }
         if (!phone) return;
         // (pressed on what was drawn for another viewer: theirs is drawn first)
-        if (s.who !== partyWho()) { w.refresh("start"); return; }
+        if (s.who !== partyWho()) { w.refresh(settings.watchParty === false ? "party-on" : "start"); return; }
         const myName = () => String((s.name != null ? s.name : (s.p && s.p.name)) || "").trim();
         if (name === "party-on") {
           saveSetting("watchParty", true);
