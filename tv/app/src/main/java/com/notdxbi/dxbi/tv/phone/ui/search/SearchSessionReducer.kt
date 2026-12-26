@@ -698,6 +698,9 @@ internal fun searchLeft(from: JSONObject): JSONObject {
 /** Search's two types: anime titles are in Films and Series, not a type of their own. */
 internal val SEARCH_TYPES = listOf("movie" to "Films", "series" to "Series")
 
+/** The grid's types: All (films and series together), Films, Series */
+internal val SEARCH_GRID_TYPES = listOf("all" to "All", "movie" to "Films", "series" to "Series")
+
 /** A type saved before Anime went comes back as Series, with nothing chosen of its own. */
 internal fun searchNoAnime(p: JSONObject): JSONObject {
     if (p.optString("type") == "anime") {
@@ -872,14 +875,12 @@ internal class SearchGridKept(
         private fun matchesKey(pair: Pair<String, String>, titleType: String, titleId: String): Boolean =
             pair.second == titleId && (titleType.isEmpty() || pair.first.isEmpty() || pair.first == titleType)
 
-        @Synchronized
-        fun recordKids(viewerId: String?, kids: Boolean) {
+        fun recordKids(viewerId: String?, kids: Boolean): Unit = synchronized(this) {
             if (viewerId != null) kidsByViewer[viewerId] = kids
         }
 
         /** Drops kept grids for [viewerId] whenever its Kids flag changes in place. */
-        @Synchronized
-        fun syncKids(viewerId: String?, kids: Boolean): Boolean {
+        fun syncKids(viewerId: String?, kids: Boolean): Boolean = synchronized(this) {
             if (viewerId == null) return false
             val prev = kidsByViewer.put(viewerId, kids)
             if (prev != null && prev != kids) {
@@ -891,15 +892,13 @@ internal class SearchGridKept(
         }
 
         /** Drops other cached grids for [viewerId] after an in-place hold-menu edit so sibling tabs stay fresh. */
-        @Synchronized
-        fun dropOthers(viewerId: String?, keepKey: String) {
+        fun dropOthers(viewerId: String?, keepKey: String): Unit = synchronized(this) {
             val prefix = "$viewerId|"
             kept.keys.removeAll { it.startsWith(prefix) && it != keepKey }
         }
 
         /** Updates or removes [titleId] across all cached grids for [viewerId] without dropping pages or Back scroll position; Undo restores removed rows. */
-        @Synchronized
-        fun onTitleHidden(viewerId: String?, titleType: String, titleId: String, hidden: Boolean) {
+        fun onTitleHidden(viewerId: String?, titleType: String, titleId: String, hidden: Boolean): Unit = synchronized(this) {
             if (titleId.isEmpty()) return
             val prefix = "$viewerId|"
             for ((k, e) in kept.entries.toList()) {
@@ -953,8 +952,7 @@ internal class SearchGridKept(
         }
 
         /** Updates watched state or hides/restores [titleId] across all cached grids for [viewerId] without losing pages or scroll position. */
-        @Synchronized
-        fun onTitleWatched(viewerId: String?, titleType: String, titleId: String, watched: Boolean) {
+        fun onTitleWatched(viewerId: String?, titleType: String, titleId: String, watched: Boolean): Unit = synchronized(this) {
             if (titleId.isEmpty()) return
             val prefix = "$viewerId|"
             for ((k, e) in kept.entries.toList()) {
@@ -1027,11 +1025,10 @@ internal class SearchGridKept(
             }
         }
 
-        @Synchronized
-        fun of(key: String, kids: Boolean? = null): SearchGridKept? =
+        fun of(key: String, kids: Boolean? = null): SearchGridKept? = synchronized(this) {
             kept[key]?.takeIf { kids == null || it.kids == kids }
+        }
 
-        @Synchronized
         fun keep(
             key: String,
             rows: List<JSONObject>,
@@ -1043,7 +1040,7 @@ internal class SearchGridKept(
             types: List<String>? = null,
             installed: Boolean? = null,
             hideWatched: Boolean? = null,
-        ) {
+        ): Unit = synchronized(this) {
             val viewerId = key.substringBefore('|')
             val isKids = kidsByViewer[viewerId] == true
             val previous = kept.remove(key)
@@ -1056,8 +1053,7 @@ internal class SearchGridKept(
             )
         }
 
-        @Synchronized
-        fun clear() {
+        fun clear(): Unit = synchronized(this) {
             kept.clear()
             kidsByViewer.clear()
         }

@@ -48,20 +48,17 @@ internal suspend fun <T> awaitSideChannels(
 internal class SearchChecking {
     private val asked = HashMap<String, Int>()
 
-    @Synchronized
-    fun add(keys: List<String>) {
+    fun add(keys: List<String>): Unit = synchronized(this) {
         keys.forEach { asked[it] = (asked[it] ?: 0) + 1 }
     }
 
-    @Synchronized
-    fun remove(keys: List<String>) {
+    fun remove(keys: List<String>): Unit = synchronized(this) {
         keys.forEach { k ->
             asked[k]?.let { if (it <= 1) asked.remove(k) else asked[k] = it - 1 }
         }
     }
 
-    @Synchronized
-    operator fun contains(key: String): Boolean = key in asked
+    operator fun contains(key: String): Boolean = synchronized(this) { key in asked }
 }
 
 internal data class SearchRequest(
