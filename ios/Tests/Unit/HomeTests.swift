@@ -679,7 +679,7 @@ final class HomeTests: XCTestCase {
             name: "Cozy Mystery",
             line: "Gentle puzzles.",
             filterType: "all",
-            filterJSON: ["type": "all", "preset": "Cozy Mystery"],
+            filterRaw: Json.encode(["type": "all", "preset": "Cozy Mystery"]),
             items: [film, show]
         )
 
@@ -731,12 +731,14 @@ final class HomeTests: XCTestCase {
         ]
         var slept: [UInt64] = []
         var savedFinalIds: [String] = []
-        await lane.refreshMoodRows(
+        if let task = lane.refreshMoodRows(
             who: "u1",
             ask: { answers.isEmpty ? nil : answers.removeFirst() },
             sleepMs: { slept.append($0) },
             onFinalRows: { rows in savedFinalIds = rows.map { $0.string("id") } }
-        )?.value
+        ) {
+            await task.value
+        }
         XCTAssertEqual(slept, [2000, 2500])
         XCTAssertEqual(lane.moodRows?.who, "u1")
         XCTAssertEqual(lane.moodRows?.rows.map(\.id), ["cozy", "late"])
@@ -744,7 +746,7 @@ final class HomeTests: XCTestCase {
 
         // 2. Switching viewer clears prior viewer's moodRows immediately and drops a late reply when viewer changes mid-flight
         var active = "u2"
-        await lane.refreshMoodRows(
+        if let task = lane.refreshMoodRows(
             who: "u2",
             isCurrent: { active == "u2" },
             ask: {
@@ -752,19 +754,23 @@ final class HomeTests: XCTestCase {
                 return ["partial": false, "rows": [moodJSON("stale", "Stale", itemId: "tt99999904")]]
             },
             sleepMs: { _ in }
-        )?.value
+        ) {
+            await task.value
+        }
         XCTAssertNil(lane.moodRows)
 
         // 3. Changing viewer limits mid-flight drops the answer from before the limit change
-        lane.limits.seen(who: "u3", kidsAge: 12, adultContent: false)
-        await lane.refreshMoodRows(
+        _ = lane.limits.seen(who: "u3", limits: "12:0")
+        if let task = lane.refreshMoodRows(
             who: "u3",
             ask: {
-                lane.limits.seen(who: "u3", kidsAge: 7, adultContent: false)
+                _ = lane.limits.seen(who: "u3", limits: "7:0")
                 return ["partial": false, "rows": [moodJSON("grownup", "Grownup", itemId: "tt99999905")]]
             },
             sleepMs: { _ in }
-        )?.value
+        ) {
+            await task.value
+        }
         XCTAssertNil(lane.moodRows)
     }
 }
