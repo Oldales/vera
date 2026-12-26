@@ -849,7 +849,8 @@ extension Stremio {
         playLane.clearPending(ifSeq: request)
 
         func stillValid() -> Bool {
-            playSeq == libraryLane.downloadPlaySeq && request == playLane.requestSeq && LibraryLane.mayContinueDownloadPlay(
+            // (not while the profile is changing: the name on screen is still the one before)
+            veraSwitchDepth == 0 && playSeq == libraryLane.downloadPlaySeq && request == playLane.requestSeq && LibraryLane.mayContinueDownloadPlay(
                 startingViewerId: who,
                 startingViewerTag: whoTag,
                 currentViewerId: viewer?.id,
@@ -895,7 +896,9 @@ extension Stremio {
                 outcome = PlayAnswer.savedOutcome(adultOn: adultAllowed, stored: stored, answer: saidNow)
             }
             switch outcome {
-            case .playOnline, .playOffline: break
+            case .playOnline: break
+            // (a kids profile only plays what was checked now, as on Android: VeraSaved.kt)
+            case .playOffline: if kidsNow { return show(Self.adultVerify) }
             case .block(let message): return show(message)
             case .verify: return show(Self.adultVerify)
             }

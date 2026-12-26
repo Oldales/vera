@@ -833,6 +833,13 @@ final class Downloads: NSObject {
         return p
     }
 
+    /** Where a download has got to while it plays: iOS can end the app without a word. Only the place: what comes with
+        the end of a video (`leftAt`) could delete the file that is still playing */
+    func reached(_ id: String, ms: Double) {
+        guard ms > 0, ms.isFinite else { return }
+        UserDefaults.standard.set(ms, forKey: "download.at.\(id)")
+    }
+
     /** Where a download was left (the player says when it closes; marks watched at EOF or >= 90% when duration > 60s) */
     func leftAt(_ id: String, ms: Double, durationMs: Double = 0, ended: Bool) {
         let reachedEnd = ended || (durationMs > 60_000 && ms >= durationMs * 0.9)

@@ -9,6 +9,7 @@ import SwiftUI
 struct PlayerSettingsSheet: View {
     @Environment(Stremio.self) private var stremio
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var textSize
 
     let playback: Playback
     let sideways: Bool
@@ -82,6 +83,8 @@ struct PlayerSettingsSheet: View {
             .ignoresSafeArea(edges: .bottom)
         }
         .onAppear { initSelectedSeason() }
+        // (VoiceOver's two-finger Z)
+        .accessibilityAction(.escape) { dismissSheet() }
         .onChange(of: page) { _, newPage in
             if newPage == .episodes { initSelectedSeason() }
         }
@@ -141,6 +144,7 @@ struct PlayerSettingsSheet: View {
             .frame(maxWidth: .infinity)
             .contentShape(.rect)
             .accessibilityLabel("Dismiss settings")
+            .accessibilityAddTraits(.isButton)
             .accessibilityAction { dismissSheet() }
     }
 
@@ -334,11 +338,13 @@ struct PlayerSettingsSheet: View {
                         .contentShape(.capsule)
                 }
                 .buttonStyle(VeraPressStyle(scale: 0.96))
+                .accessibilityLabel(opt.spoken)
                 .accessibilityAddTraits(chosen ? .isSelected : [])
             }
         }
-        .frame(maxWidth: 184)
-        .frame(height: 32)
+        .frame(maxWidth: textSize.isAccessibilitySize ? .infinity : 184)
+        .frame(minHeight: 32)
+        .fixedSize(horizontal: false, vertical: true)
         .overlay(Capsule().strokeBorder(Dx.borderStrong, lineWidth: 1))
         .clipShape(.capsule)
     }
@@ -352,7 +358,7 @@ struct PlayerSettingsSheet: View {
                 Text("−")
                     .veraFont(.header)
                     .foregroundStyle(Dx.text)
-                    .frame(width: 40, height: 32)
+                    .frame(minWidth: 40, minHeight: 32)
                     .contentShape(.rect)
             }
             .buttonStyle(VeraPressStyle(scale: 0.94))
@@ -371,13 +377,14 @@ struct PlayerSettingsSheet: View {
                 Text("+")
                     .veraFont(.header)
                     .foregroundStyle(Dx.text)
-                    .frame(width: 40, height: 32)
+                    .frame(minWidth: 40, minHeight: 32)
                     .contentShape(.rect)
             }
             .buttonStyle(VeraPressStyle(scale: 0.94))
             .accessibilityLabel("Later subtitles")
         }
-        .frame(height: 32)
+        .frame(minHeight: 32)
+        .fixedSize(horizontal: false, vertical: true)
         .overlay(Capsule().strokeBorder(Dx.borderStrong, lineWidth: 1))
         .clipShape(.capsule)
     }
@@ -564,15 +571,7 @@ struct PlayerSettingsSheet: View {
     private var sleepTimerRows: some View {
         let options = PlayerControlsModel.sleepTimerOptions(episodic: playback.episodic)
         ForEach(options) { opt in
-            let isSelected: Bool = {
-                switch (opt.mode, playback.sleepTimer) {
-                case (.off, .off): return true
-                case (.endOfEpisode, .endOfEpisode): return true
-                case (.countdown(let optSec), .countdown(let remSec)):
-                    return remSec <= optSec && remSec > (optSec - 15 * 60)
-                default: return false
-                }
-            }()
+            let isSelected = opt.mode == (playback.sleepTimer.isActive ? playback.sleepChoice : .off)
             pickRow(
                 tag: nil,
                 label: opt.label,
@@ -634,7 +633,9 @@ struct PlayerSettingsSheet: View {
                 Text(label)
                     .veraFont(.small)
                     .foregroundStyle(Dx.text)
-                    .lineLimit(1)
+                    .lineLimit(textSize.isAccessibilitySize ? 3 : 1)
+                    .multilineTextAlignment(.leading)
+                    .layoutPriority(textSize.isAccessibilitySize ? 1 : 0)
                 Spacer(minLength: VeraSpace.sm)
                 if !value.isEmpty {
                     Text(value)
@@ -676,7 +677,8 @@ struct PlayerSettingsSheet: View {
                         Text(label)
                             .veraFont(selected ? .control : .small)
                             .foregroundStyle(Dx.text)
-                            .lineLimit(1)
+                            .lineLimit(textSize.isAccessibilitySize ? 3 : 1)
+                            .multilineTextAlignment(.leading)
                         if let tag {
                             Text(tag.uppercased())
                                 .veraFont(.micro)
@@ -690,7 +692,8 @@ struct PlayerSettingsSheet: View {
                         Text(detail)
                             .veraFont(.meta)
                             .foregroundStyle(Dx.secondary)
-                            .lineLimit(1)
+                            .lineLimit(textSize.isAccessibilitySize ? 3 : 1)
+                            .multilineTextAlignment(.leading)
                     }
                 }
                 Spacer(minLength: 0)
@@ -707,14 +710,25 @@ struct PlayerSettingsSheet: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
+    /** With the largest text sizes the name goes over its control: side by side neither has the room */
+    @ViewBuilder
     private func settingRow<Control: View>(name: String, @ViewBuilder control: () -> Control) -> some View {
-        HStack(spacing: 0) {
-            Text(name)
-                .veraFont(.small)
-                .foregroundStyle(Dx.text)
-                .frame(width: 72, alignment: .leading)
-            control()
-            Spacer(minLength: 0)
+        let label = Text(name).veraFont(.small).foregroundStyle(Dx.text)
+        Group {
+            if textSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: VeraSpace.xs) {
+                    label
+                    control()
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, VeraSpace.xs)
+            } else {
+                HStack(spacing: 0) {
+                    label.frame(width: 72, alignment: .leading)
+                    control()
+                    Spacer(minLength: 0)
+                }
+            }
         }
         .padding(.leading, VeraSpace.lg + VeraSpace.hair)
         .padding(.trailing, VeraSpace.md + VeraSpace.hair)

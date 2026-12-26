@@ -237,6 +237,15 @@ theorem up_next_leaves_scrubbing_alone (controlsVisible sheetOpen : Bool) :
     upNextArrives true controlsVisible sheetOpen = (controlsVisible, sheetOpen) := by
   rfl
 
+/-- The controls go by themselves after a while of playing. `assisted`: VoiceOver or Switch Control is on. -/
+def controlsLeave (paused scrubbing sheetOpen guideOpen assisted : Bool) : Bool :=
+  !paused && !scrubbing && !sheetOpen && !guideOpen && !assisted
+
+/-- With VoiceOver or Switch Control on, no control goes away on its own. -/
+theorem assisted_controls_stay (paused scrubbing sheetOpen guideOpen : Bool) :
+    controlsLeave paused scrubbing sheetOpen guideOpen true = false := by
+  simp [controlsLeave]
+
 /-- Skip pill and Up Next card can NEVER both show at the same time. -/
 theorem skip_and_up_next_never_overlap
     (hasSegment upNextDue dismissed controlsVisible locked sheetOpen guideOpen : Bool) :

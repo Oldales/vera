@@ -159,7 +159,7 @@ struct PlayerCurtain: View {
             }
             if !controlsUp {
                 Group {
-                    if lumi { lumiWords(sideways: sideways) } else { cinemaWords }
+                    if lumi { lumiWords(sideways: sideways) } else { cinemaWords(sideways: sideways) }
                 }
                 .allowsHitTesting(false)
                 .opacity(fade)
@@ -249,7 +249,7 @@ struct PlayerCurtain: View {
         }
     }
 
-    private var cinemaWords: some View {
+    private func cinemaWords(sideways: Bool) -> some View {
         VStack(spacing: 0) {
             CurtainArc(size: 28, line: 2, alive: alive, calm: calm)
             if !playback.title.isEmpty {
@@ -267,6 +267,7 @@ struct PlayerCurtain: View {
         }
         .multilineTextAlignment(.center)
         .minimumScaleFactor(0.7)
+        .dynamicTypeSize(...(sideways ? DynamicTypeSize.accessibility1 : .accessibility5))
         .frame(maxWidth: 420)
         .accessibilityElement(children: .combine)
         .padding(.horizontal, VeraSpace.section)

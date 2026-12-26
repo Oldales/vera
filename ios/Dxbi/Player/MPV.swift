@@ -71,6 +71,9 @@ final class MPV {
         defer { lock.unlock() }
         return opened
     }
+    /** What mpv's own threads call: they can while the player is going away, so they never hold the player itself */
+    private final class Wake { weak var player: MPV? }
+    private let wake = Wake()
     private let queue = DispatchQueue(label: "dxbi.mpv", qos: .userInitiated)
     private let logLock = NSLock()
     private var logTracker = StreamRetry.MpvLogTracker()
@@ -128,10 +131,11 @@ final class MPV {
                                ("seeking", MPV_FORMAT_FLAG), ("core-idle", MPV_FORMAT_FLAG), ("vo-configured", MPV_FORMAT_FLAG)] {
             mpv_observe_property(mpv, 0, name, format)
         }
+        wake.player = self
         mpv_set_wakeup_callback(mpv, { context in
             guard let context else { return }
-            Unmanaged<MPV>.fromOpaque(context).takeUnretainedValue().readEvents()
-        }, Unmanaged.passUnretained(self).toOpaque())
+            Unmanaged<Wake>.fromOpaque(context).takeUnretainedValue().player?.readEvents()
+        }, Unmanaged.passUnretained(wake).toOpaque())
     }
 
     deinit { quit() }
@@ -148,9 +152,10 @@ final class MPV {
         // goes to the layer until it has ended, so the layer stays until then too)
         let events = queue
         let picture = layer
+        let wake = wake
         control.async {
             events.async {
-                mpv_terminate_destroy(mpv)
+                withExtendedLifetime(wake) { mpv_terminate_destroy(mpv) }
                 DispatchQueue.main.async { _ = picture }
             }
         }

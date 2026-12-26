@@ -464,6 +464,13 @@ final class DownloadsTests: XCTestCase {
         defer { downloads.clearForTesting(id2) }
         downloads.applySettings(DownloadSettings(quality: "1080", autoDelete: "finished", wifiOnly: false))
 
+        // While it still plays only the place is kept, however far it is: the file must not go from under the player
+        downloads.reached(id2, ms: 580_000)
+        XCTAssertEqual(UserDefaults.standard.double(forKey: "download.at.\(id2)"), 580_000, accuracy: 0.1)
+        XCTAssertEqual(downloads.items.first(where: { $0.id == id2 })?.watched, false)
+        downloads.reached(id2, ms: 0)
+        XCTAssertEqual(UserDefaults.standard.double(forKey: "download.at.\(id2)"), 580_000, accuracy: 0.1)
+
         downloads.leftAt(id2, ms: 550_000, durationMs: 600_000, ended: false)
         XCTAssertNil(downloads.items.first(where: { $0.id == id2 }), "Finishing past 90% must trigger finished auto-delete")
     }

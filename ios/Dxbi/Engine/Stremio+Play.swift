@@ -664,7 +664,8 @@ extension Stremio {
         page.js("\(viewerGuard)window.__dxbiEngine && window.__dxbiEngine.handle(\(Json.encode(message)))")
     }
 
-    func progress(position: Double, duration: Double, paused: Bool, seek: Bool = false, owner: WatchProgress.Owner? = nil) {
+    /** [creditsAt]: where the credits start, in seconds (0: nobody knows). The page gets the next episode ready by it */
+    func progress(position: Double, duration: Double, paused: Bool, creditsAt: Double = 0, seek: Bool = false, owner: WatchProgress.Owner? = nil) {
         guard let expected = owner ?? playback?.owner,
               WatchProgress.mayEmitProgress(
                   owner: expected,
@@ -674,7 +675,7 @@ extension Stremio {
               ) else { return }
         let playbackId = Json.quote(playback?.payload.string("playbackId") ?? "")
         let viewerGuard = WatchProgress.jsViewerGuard(for: expected.viewerId)
-        page.js("\(viewerGuard)window.__dxbiTv && window.__dxbiTv.onProgress(\(Int(position * 1000)), \(Int(duration * 1000)), \(paused), \(playbackId), 0, \(seek))")
+        page.js("\(viewerGuard)window.__dxbiTv && window.__dxbiTv.onProgress(\(Int(position * 1000)), \(Int(duration * 1000)), \(paused), \(playbackId), \(creditsAt), \(seek))")
     }
 
     func partyTick(position: Double, duration: Double, paused: Bool, buffering: Bool, rate: Double, owner: WatchProgress.Owner? = nil) {

@@ -218,6 +218,8 @@ struct RootView: View {
         .onChange(of: addonDue, initial: true) { _, address in if let address { askAddon(address) } }
         // A new release: offered once when the app opens or comes back (every few hours at most)
         .onChange(of: scenePhase, initial: true) { _, phase in
+            // (iOS may end the app from here on: what plays keeps its place)
+            if phase == .background { stremio.playback?.flushProgress() }
             guard phase == .active else { return }
             if stremio.ready { stremio.freshen() }
             Task { if let found = await Updates.check(onFailure: { stremio.page.js("window.veraLog?.add('update', 'noRelease')") }) { update = found } }

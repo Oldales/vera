@@ -186,6 +186,8 @@ final class PlayerHost: UIHostingController<AnyView> {
         AppDelegate.orientations = currentMask
         if let page { lend(page, to: host) }
         top.present(host, animated: true) {
+            // (cancelled while it came up: the app is turning upright again)
+            guard shown === host else { return }
             host.view.window?.windowScene?.requestGeometryUpdate(.iOS(interfaceOrientations: .landscape)) { _ in }
         }
     }
@@ -208,6 +210,7 @@ final class PlayerHost: UIHostingController<AnyView> {
         if let page { lend(page, to: host) }
         let startMask: UIInterfaceOrientationMask = held == .portrait ? .portrait : .landscape
         top.present(host, animated: true) {
+            guard shown === host else { return }
             host.view.window?.windowScene?.requestGeometryUpdate(.iOS(interfaceOrientations: startMask)) { _ in }
         }
     }
@@ -252,6 +255,8 @@ final class PlayerHost: UIHostingController<AnyView> {
             // the page back under the app's screens, unless another player has it already
             if let page, page.superview === host.view { bringBack(page) }
             presenter?.setNeedsUpdateOfSupportedInterfaceOrientations()
+            // (another player is coming already: it says which way round)
+            guard shown == nil else { return }
             (presenter?.view.window?.windowScene)?.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) { _ in }
             if let presenter { settleBars(under: presenter, tries: 0) }
         }

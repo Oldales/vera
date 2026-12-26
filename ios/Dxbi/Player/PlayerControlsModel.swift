@@ -126,13 +126,15 @@ enum PlayerControlsModel {
     struct SubtitleSizeOption: Equatable {
         let factor: Double
         let label: String
+        /** For VoiceOver */
+        let spoken: String
     }
 
     static let subtitleSizeOptions: [SubtitleSizeOption] = [
-        SubtitleSizeOption(factor: 0.8, label: "S"),
-        SubtitleSizeOption(factor: 1.0, label: "M"),
-        SubtitleSizeOption(factor: 1.3, label: "L"),
-        SubtitleSizeOption(factor: 1.6, label: "XL"),
+        SubtitleSizeOption(factor: 0.8, label: "S", spoken: "Small"),
+        SubtitleSizeOption(factor: 1.0, label: "M", spoken: "Medium"),
+        SubtitleSizeOption(factor: 1.3, label: "L", spoken: "Large"),
+        SubtitleSizeOption(factor: 1.6, label: "XL", spoken: "Extra large"),
     ]
 
     static func effectiveSubtitleScale(styleSizePercent: Double?, factor: Double) -> Double {
@@ -629,6 +631,14 @@ enum PlayerControlsModel {
         guideOpen: Bool
     ) -> Bool {
         upNextDue && !dismissed && !controlsVisible && !locked && !sheetOpen && !guideOpen
+    }
+
+    /**
+     * The controls go by themselves after a while of playing (`PlayerControlsSpec.controlsLeave`). [assisted]: VoiceOver
+     * or Switch Control is on. Finding a button takes longer then, and one that goes away takes the place in the list with it
+     */
+    static func controlsLeave(paused: Bool, scrubbing: Bool, sheetOpen: Bool, guideOpen: Bool, assisted: Bool) -> Bool {
+        !paused && !scrubbing && !sheetOpen && !guideOpen && !assisted
     }
 
     /**

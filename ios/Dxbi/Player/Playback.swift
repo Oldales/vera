@@ -135,6 +135,8 @@ final class Playback: Identifiable, PlayLaneActive {
     var subtitleDelayMs: Int = 0
     var autoSubtitles: Bool = true
     var sleepTimer: PlayerControlsModel.SleepTimerMode = .off
+    /** The one picked from the list: its row keeps the tick while the time runs down */
+    private(set) var sleepChoice: PlayerControlsModel.SleepTimerMode = .off
     private(set) var upNext = PlayerControlsModel.UpNextState()
     @ObservationIgnored var upNextCardVisible: Bool = false
     var streamStats = PlayerControlsModel.StreamStats()
@@ -443,8 +445,7 @@ final class Playback: Identifiable, PlayLaneActive {
         mpv.onSeekSettled = { [weak self] position in
             guard let self, !closing, mpv.started, stremio?.ownsActive(self) == true else { return }
             self.savedOfflineSeekTarget = nil
-            lastReport = Date()
-            stremio?.progress(position: position, duration: mpv.duration, paused: mpv.paused, seek: true)
+            keepPlace(position, duration: mpv.duration, paused: mpv.paused, seek: true)
         }
         mpv.onLoaded = { [weak self] in self?.loaded() }
         mpv.onEndDetail = { [weak self] ended, code, error, logs in
@@ -498,7 +499,7 @@ final class Playback: Identifiable, PlayLaneActive {
             reopenWatchdogTask?.cancel()
             reopenWatchdogTask = nil
             if !hasEverRendered || awaitingReopenFrame || buffering || waitingForNetwork {
-                let offlineFailure = pendingOfflineFailure ?? StreamRetry.classify(kind: .networkConnectionFailed, online: false, hasSpare: false)
+                let offlineFailure = pendingOfflineFailure ?? Self.offlineFailure
                 let elapsed = offlineSince.map { max(0, Int(Date().timeIntervalSince($0) * 1000)) } ?? 0
                 let remaining = max(1, StreamRetry.offlineWaitLimitMs - elapsed)
                 beginOfflineWait(failure: offlineFailure, remainingMs: remaining)
@@ -522,6 +523,10 @@ final class Playback: Identifiable, PlayLaneActive {
                 }
             }
         }
+    }
+
+    private static var offlineFailure: StreamRetry.ClassifiedFailure {
+        StreamRetry.classify(kind: .networkConnectionFailed, online: false, hasSpare: false)
     }
 
     private func armStartupTimeout() {
@@ -669,8 +674,7 @@ final class Playback: Identifiable, PlayLaneActive {
         buffering = false
         connectionBanner = "It's over. Waiting for the host…"
         if stremio?.ownsActive(self) == true {
-            lastReport = Date()
-            stremio?.progress(position: position, duration: duration, paused: paused, seek: false)
+            keepPlace(position, duration: duration, paused: paused, seek: false)
         }
     }
 
@@ -973,6 +977,8 @@ final class Playback: Identifiable, PlayLaneActive {
     }
 
     private func update() {
+        // (mpv's last words can come after closing)
+        guard !closing else { return }
         // (only what changed: each change redraws what shows it, open menus included)
         if mpv.rendered {
             if !hasEverRendered {
@@ -988,6 +994,8 @@ final class Playback: Identifiable, PlayLaneActive {
                 reopenWatchdogTask = nil
                 connectionBanner = nil
                 savedOfflineSeekTarget = nil
+                // (picked while it was being opened again, after its tracks had come)
+                if keptAudio != nil || keptSubtitle != nil { startSubtitles() }
             }
         }
         if position != mpv.position { position = mpv.position }
@@ -1006,6 +1014,10 @@ final class Playback: Identifiable, PlayLaneActive {
         if buffering != mpv.buffering {
             buffering = mpv.buffering
             if !buffering && connectionBanner == "Reconnecting…" { connectionBanner = nil }
+            // (the connection went a while ago, and what was loaded has run out only now)
+            if buffering, isStreamingOnline, !online, !waitingForNetwork, !waitsForHost {
+                beginOfflineWait(failure: Self.offlineFailure)
+            }
         }
         if speed != mpv.speed { speed = mpv.speed; nowPlaying() }
         if startedWith != mpv.tracks { startSubtitles() }
@@ -1041,18 +1053,23 @@ final class Playback: Identifiable, PlayLaneActive {
         stremio?.partyTick(position: position, duration: duration, paused: paused, buffering: buffering, rate: speed)
         // Stremio's watch progress, every few seconds (defer while an async seek target is still settling)
         if mpv.pendingSeekTarget == nil, Date().timeIntervalSince(lastReport) > 5, mpv.started {
-            lastReport = Date()
-            stremio?.progress(position: position, duration: duration, paused: paused, seek: false)
+            keepPlace(position, duration: duration, paused: paused, seek: false)
         }
         nowPlaying()
     }
 
-    /** Flushes the latest position to the viewer who started playback before a profile switch or sign-out. */
+    /** Where it is now, kept: by the page for a stream, on the phone for a download */
+    private func keepPlace(_ at: Double, duration: Double, paused: Bool, seek: Bool) {
+        lastReport = Date()
+        if let id = payload.text("offline") { return Downloads.shared.reached(id, ms: at * 1000) }
+        stremio?.progress(position: at, duration: duration, paused: paused, creditsAt: creditsStart ?? 0, seek: seek)
+    }
+
+    /** Flushes the latest position to the viewer who started playback before a profile switch or sign-out, and as the app is left */
     func flushProgress() {
         guard !closing, mpv.started, stremio?.ownsActive(self) == true else { return }
         let at = mpv.pendingSeekTarget ?? position
-        lastReport = Date()
-        stremio?.progress(position: at, duration: duration, paused: paused, seek: true)
+        keepPlace(at, duration: duration, paused: paused, seek: true)
     }
 
     // MARK: - Skip intro, up next
@@ -1138,7 +1155,7 @@ final class Playback: Identifiable, PlayLaneActive {
         skip(part, goesOn: goesOn)
     }
 
-    private var creditsStart: Double? { parts.filter { $0.type == "credits" }.map(\.start).min() }
+    private var creditsStart: Double? { parts.filter { $0.type == "credits" && $0.start > 0 }.map(\.start).min() }
 
     /** Brings the Up Next card when it's time, and forgets "Watch credits" once the video is well before them again */
     private func lookAtUpNext() {
@@ -1190,6 +1207,7 @@ final class Playback: Identifiable, PlayLaneActive {
 
     func setSleepTimer(_ mode: PlayerControlsModel.SleepTimerMode) {
         sleepTimer = mode
+        sleepChoice = mode
         switch mode {
         case .off: show("Sleep timer off")
         case .endOfEpisode: show("Pausing at end of episode")
@@ -1273,10 +1291,11 @@ final class Playback: Identifiable, PlayLaneActive {
         settling = mpv.tracks
         guard !tracks.isEmpty else { tracks = mpv.tracks; return }
         tracksTask?.cancel()
-        tracksTask = Task {
+        tracksTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(1.5))
             // (none while the stream is being opened again: the menus keep what they had)
-            if !Task.isCancelled, !mpv.tracks.isEmpty { tracks = mpv.tracks }
+            guard let self, !Task.isCancelled, !closing, !mpv.tracks.isEmpty else { return }
+            tracks = mpv.tracks
         }
     }
 
@@ -1514,9 +1533,9 @@ final class Playback: Identifiable, PlayLaneActive {
 
     func show(_ text: String) {
         flash = text
-        Task { @MainActor in
+        Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(2.5))
-            if flash == text { flash = nil }
+            if let self, flash == text { flash = nil }
         }
     }
 
@@ -1654,6 +1673,7 @@ final class Playback: Identifiable, PlayLaneActive {
         reopenCooldownTask = nil
         subtitleWait?.cancel()
         subtitleWait = nil
+        tracksTask?.cancel()
         pathMonitor?.cancel()
         pathMonitor = nil
         otherAppOffer = nil
@@ -1683,7 +1703,7 @@ final class Playback: Identifiable, PlayLaneActive {
             suppressProgress: suppressProgressOnClose
         )
         if seekTarget != nil && mpv.started && error == nil && !ended && !suppressProgressOnClose, stremio?.ownsActive(self) == true {
-            stremio?.progress(position: at, duration: length, paused: true, seek: true)
+            stremio?.progress(position: at, duration: length, paused: true, creditsAt: creditsAt, seek: true)
         }
         pip.end()
         mpv.quit()

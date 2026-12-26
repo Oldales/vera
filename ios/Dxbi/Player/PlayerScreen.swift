@@ -93,6 +93,12 @@ struct PlayerScreen: View {
 
                 Gestures(handler: gestures)
                     .ignoresSafeArea()
+                    // (VoiceOver can't tap the picture: while nothing is over it, it's the button that brings that back)
+                    .accessibilityElement()
+                    .accessibilityLabel(locked ? "Show the unlock button" : "Show the controls")
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction { if locked { revealUnlock() } else { poke() } }
+                    .accessibilityHidden(!pictureShown || barVisible || activeSheet != nil || guideShown || (locked && unlockShown))
 
                 PlayerCurtain(playback: playback, controlsUp: barVisible)
 
@@ -102,12 +108,15 @@ struct PlayerScreen: View {
                         .transition(.opacity)
                 }
 
+                // (over the picture there's room for so much and no more: larger text than this has the sheets, which scroll)
                 if barVisible {
                     controlsOverlay(sideways: sideways)
+                        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
                         .transition(.opacity)
                 }
 
                 overlays(sideways: sideways, upNextVisible: upNextVisible, skipVisible: skipVisible)
+                    .dynamicTypeSize(...DynamicTypeSize.accessibility1)
 
                 if activeSheet != nil {
                     PlayerSettingsSheet(
@@ -280,11 +289,17 @@ struct PlayerScreen: View {
         #endif
         hideTask = Task {
             try? await Task.sleep(for: .seconds(5))
-            if !Task.isCancelled && !playback.paused && scrubbing == nil && activeSheet == nil && !guideShown {
+            if !Task.isCancelled, PlayerControlsModel.controlsLeave(
+                paused: playback.paused, scrubbing: scrubbing != nil, sheetOpen: activeSheet != nil,
+                guideOpen: guideShown, assisted: Self.assisted
+            ) {
                 visible = false
             }
         }
     }
+
+    /** Someone who finds the buttons one by one, by ear or with a switch: none of them goes away meanwhile */
+    private static var assisted: Bool { UIAccessibility.isVoiceOverRunning || UIAccessibility.isSwitchControlRunning }
 
     private func revealUnlock() {
         unlockShown = true
@@ -294,7 +309,7 @@ struct PlayerScreen: View {
         #endif
         unlockTask = Task {
             try? await Task.sleep(for: .seconds(3))
-            if !Task.isCancelled { unlockShown = false }
+            if !Task.isCancelled, !Self.assisted { unlockShown = false }
         }
     }
 
@@ -491,7 +506,8 @@ struct PlayerScreen: View {
                     }
                     .foregroundStyle(.white)
                     .padding(.horizontal, VeraSpace.sm + 2)
-                    .frame(height: 30)
+                    .padding(.vertical, VeraSpace.xs)
+                    .frame(minHeight: 30)
                     .background(.white.opacity(0.16), in: .capsule)
                 }
                 .buttonStyle(VeraPressStyle())
@@ -505,11 +521,12 @@ struct PlayerScreen: View {
                         .veraFont(.label)
                         .foregroundStyle(.white)
                         .padding(.horizontal, VeraSpace.sm + 2)
-                        .frame(height: 32)
+                        .padding(.vertical, VeraSpace.xs)
+                        .frame(minHeight: 32)
                         .background(.white.opacity(0.16), in: .capsule)
                 }
                 .buttonStyle(VeraPressStyle())
-                .accessibilityLabel("Watch party")
+                .accessibilityLabel("Watch party, \(party.people.count) \(party.people.count == 1 ? "person" : "people")")
             }
             barIconButton(systemName: "gearshape", label: "Settings", size: 48) {
                 openSheet(.main)
@@ -519,6 +536,7 @@ struct PlayerScreen: View {
                 visible = false
                 activeSheet = nil
                 playback.show("Locked · tap the screen, then the lock, to unlock")
+                if Self.assisted { revealUnlock() }
             }
         }
     }
@@ -604,9 +622,10 @@ struct PlayerScreen: View {
                             .foregroundStyle(.white)
                             .padding(.leading, 10)
                             .padding(.trailing, 14)
-                            .frame(height: 34)
+                            .padding(.vertical, VeraSpace.xs)
+                            .frame(minHeight: 34)
                             .background(.white.opacity(0.16), in: .capsule)
-                            .frame(height: 48)
+                            .frame(minHeight: 48)
                             .contentShape(.rect)
                         }
                         .buttonStyle(VeraPressStyle(scale: 0.94))
@@ -882,7 +901,8 @@ struct PlayerScreen: View {
             }
             .foregroundStyle(ink)
             .padding(.horizontal, VeraSpace.lg)
-            .frame(height: 44)
+            .padding(.vertical, VeraSpace.xs)
+            .frame(minHeight: 44)
             .background(bg, in: .capsule)
             .overlay(Capsule().strokeBorder(.white.opacity(0.16), lineWidth: 1))
             .shadow(color: .black.opacity(0.45), radius: 8, y: 4)
@@ -914,6 +934,8 @@ struct PlayerScreen: View {
                             .animation(VeraMotion.calm(reduceMotion, .linear(duration: 0.9)), value: rem)
                         Text("\(rem)")
                             .veraFont(.control)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.6)
                             .foregroundStyle(.white)
                     }
                     .frame(width: 38, height: 38)
@@ -961,6 +983,7 @@ struct PlayerScreen: View {
                 } label: {
                     Text("Watch credits")
                         .veraFont(.label)
+                        .lineLimit(1)
                         .foregroundStyle(Dx.text)
                         .padding(.horizontal, VeraSpace.md + 2)
                         .frame(minHeight: 44)

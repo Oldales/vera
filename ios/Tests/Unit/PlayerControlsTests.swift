@@ -230,6 +230,17 @@ final class PlayerControlsTests: XCTestCase {
             XCTAssertEqual(held.sheetOpen, sheet)
         }
 
+        // The controls go by themselves while it plays with nothing else going on, and never with VoiceOver on.
+        for bits in 0..<16 {
+            let (paused, scrubbing, sheet, guide) = (bits & 1 != 0, bits & 2 != 0, bits & 4 != 0, bits & 8 != 0)
+            XCTAssertEqual(PlayerControlsModel.controlsLeave(
+                paused: paused, scrubbing: scrubbing, sheetOpen: sheet, guideOpen: guide, assisted: false
+            ), bits == 0)
+            XCTAssertFalse(PlayerControlsModel.controlsLeave(
+                paused: paused, scrubbing: scrubbing, sheetOpen: sheet, guideOpen: guide, assisted: true
+            ))
+        }
+
         // Overlay mutual exclusion (`PlayerControlsSpec` Section 4).
         let upNext = PlayerControlsModel.showUpNextCard(
             upNextDue: true, dismissed: false, controlsVisible: false, locked: false, sheetOpen: false, guideOpen: false
