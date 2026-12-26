@@ -133,12 +133,22 @@ extension ScreenTests {
             }
         }
     }
+    /** Guards `.isHittable` with an on-screen frame check (Xcode 26 XCTest fails when an off-screen ScrollView item has no hit point). */
+    private func isOnScreenAndTappable(_ element: XCUIElement, horizontalInset: CGFloat = 12, verticalInset: CGFloat = 44) -> Bool {
+        guard element.exists else { return false }
+        let frame = element.frame
+        guard frame.width > 1, frame.height > 1 else { return false }
+        let visible = app.frame.insetBy(dx: horizontalInset, dy: verticalInset)
+        guard visible.contains(CGPoint(x: frame.midX, y: frame.midY)) else { return false }
+        return element.isHittable
+    }
+
     /** Scrolls vertically until the button whose words have [text] can be tapped, then taps it */
     private func press(_ text: String, file: StaticString = #filePath, line: UInt = #line) {
         waitFor(text, file: file, line: line)
         let button = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", text)).firstMatch
-        for _ in 0..<8 where !(button.exists && button.isHittable) { app.swipeUp() }
-        XCTAssertTrue(button.exists && button.isHittable, "\"\(text)\" can't be tapped", file: file, line: line)
+        for _ in 0..<8 where !isOnScreenAndTappable(button, verticalInset: 88) { app.swipeUp() }
+        XCTAssertTrue(isOnScreenAndTappable(button, verticalInset: 44), "\"\(text)\" can't be tapped", file: file, line: line)
         button.tap()
     }
 
@@ -148,22 +158,25 @@ extension ScreenTests {
         let anchorButton = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", anchor)).firstMatch
         XCTAssertTrue(anchorButton.waitForExistence(timeout: 5), "strip anchor \"\(anchor)\" missing", file: file, line: line)
         let stripY = anchorButton.frame.midY
-        for _ in 0..<6 where !(target.exists && target.isHittable) {
-            let start = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: app.frame.width * 0.85, dy: stripY))
-            let end = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: app.frame.width * 0.15, dy: stripY))
+        for _ in 0..<8 where !isOnScreenAndTappable(target) {
+            let goRight = target.exists && target.frame.width > 1 && target.frame.midX < 12
+            let fromX = app.frame.width * (goRight ? 0.25 : 0.80)
+            let toX = app.frame.width * (goRight ? 0.75 : 0.25)
+            let start = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: fromX, dy: stripY))
+            let end = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: toX, dy: stripY))
             start.press(forDuration: 0.05, thenDragTo: end)
             Thread.sleep(forTimeInterval: 0.25)
         }
-        XCTAssertTrue(target.exists && target.isHittable, "\"\(text)\" can't be tapped horizontally", file: file, line: line)
+        XCTAssertTrue(isOnScreenAndTappable(target), "\"\(text)\" can't be tapped horizontally", file: file, line: line)
         target.tap()
     }
 
     /** Scrolls the icon list to [label], taps it, dismisses iOS's SpringBoard confirmation, and waits until it is selected. */
     private func selectAppIcon(_ label: String, requireAlert: Bool = false, file: StaticString = #filePath, line: UInt = #line) {
         let row = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", label)).firstMatch
-        for _ in 0..<6 where !(row.exists && row.isHittable) { app.swipeDown() }
-        for _ in 0..<6 where !(row.exists && row.isHittable) { app.swipeUp() }
-        XCTAssertTrue(row.exists && row.isHittable, "icon \"\(label)\" can't be tapped", file: file, line: line)
+        for _ in 0..<6 where !isOnScreenAndTappable(row, verticalInset: 88) { app.swipeDown() }
+        for _ in 0..<6 where !isOnScreenAndTappable(row, verticalInset: 88) { app.swipeUp() }
+        XCTAssertTrue(isOnScreenAndTappable(row, verticalInset: 44), "icon \"\(label)\" can't be tapped", file: file, line: line)
         row.tap()
         let said = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.buttons["OK"].firstMatch
         let sawAlert = said.waitForExistence(timeout: 8)
@@ -200,9 +213,12 @@ extension ScreenTests {
             let noneCard = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'None'")).firstMatch
             if noneCard.waitForExistence(timeout: 5) {
                 let y = noneCard.frame.midY
-                for _ in 0..<4 where !(replacement.exists && replacement.isHittable) {
-                    let start = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: app.frame.width * 0.85, dy: y))
-                    let end = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: app.frame.width * 0.15, dy: y))
+                for _ in 0..<6 where !isOnScreenAndTappable(replacement) {
+                    let goRight = replacement.exists && replacement.frame.width > 1 && replacement.frame.midX < 12
+                    let fromX = app.frame.width * (goRight ? 0.25 : 0.80)
+                    let toX = app.frame.width * (goRight ? 0.75 : 0.25)
+                    let start = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: fromX, dy: y))
+                    let end = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: toX, dy: y))
                     start.press(forDuration: 0.05, thenDragTo: end)
                     Thread.sleep(forTimeInterval: 0.25)
                 }
