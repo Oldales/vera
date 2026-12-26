@@ -24,11 +24,13 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -73,9 +75,14 @@ class CastLabActivity : ComponentActivity() {
     private var frame by mutableStateOf<LabFrame?>(null)
     private var cast: LabCast? = null
     private var turn by mutableStateOf(0)
+    private var notch = false
+
+    internal val currentTurn: Int get() = turn
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        here = this
+        drawnTurn = 0
         LabFrames.pkg = packageName
         WindowCompat.setDecorFitsSystemWindows(window, false)
         if (Build.VERSION.SDK_INT >= 28) window.attributes = window.attributes.apply { layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES }
@@ -85,6 +92,11 @@ class CastLabActivity : ComponentActivity() {
         }
         open(intent)
         setContent { frame?.let { key(turn) { Lab(it) } } }
+    }
+
+    override fun onDestroy() {
+        if (here === this) here = null
+        super.onDestroy()
     }
 
     override fun onConfigurationChanged(now: Configuration) {
@@ -97,7 +109,6 @@ class CastLabActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT < 30) return
         val whole = windowManager.maximumWindowMetrics
         val cut = whole.windowInsets.getInsets(WindowInsets.Type.displayCutout())
-        val notch = intent.getBooleanExtra("notch", false)
         window.setGravity(Gravity.BOTTOM or Gravity.END)
         window.setLayout(
             if (notch) ViewGroup.LayoutParams.MATCH_PARENT else whole.bounds.width() - cut.left - cut.right,
@@ -111,9 +122,16 @@ class CastLabActivity : ComponentActivity() {
         open(intent)
     }
 
+    internal fun show(id: String, notch: Boolean = true): Int = openFrame(id, notch)
+
     private fun open(intent: Intent) {
         val id = intent.getStringExtra("frame") ?: intent.data?.lastPathSegment ?: "01"
-        val it = LabFrames.all().firstOrNull { f -> f.id == id } ?: return finish()
+        openFrame(id, intent.getBooleanExtra("notch", false))
+    }
+
+    private fun openFrame(id: String, notch: Boolean): Int {
+        val it = LabFrames.all().firstOrNull { f -> f.id == id } ?: run { finish(); return 0 }
+        this.notch = notch
         val clock = if (id.startsWith("motion") || id == "app") CastClock() else Frozen
         val fake = LabCast(lifecycleScope, clock, it.state.copy(positionAtMs = clock.nowMs()), it.pending, it.tv)
         if (it.drops) fake.drops(6_000, 5_000)
@@ -123,13 +141,21 @@ class CastLabActivity : ComponentActivity() {
         if (id == "app") {
             frame = null
             startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            return
+            return 0
         }
         clearOfCamera()
         requestedOrientation = if (it.wide > it.tall) ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         frame = it
         turn++
         if (it.open) CastScreens.show(it.page)
+        return turn
+    }
+
+    companion object {
+        @Volatile var here: CastLabActivity? = null
+            private set
+        @Volatile var drawnTurn: Int = 0
+            private set
     }
 
     /** 9:14 PM, as in the mockup, and it stays that */
@@ -148,6 +174,12 @@ class CastLabActivity : ComponentActivity() {
             val px = min(constraints.maxWidth / f.wide.toFloat(), constraints.maxHeight / f.tall.toFloat())
             // (a turned screen first comes as it was before)
             if ((constraints.maxWidth > constraints.maxHeight) != (f.wide > f.tall)) return@BoxWithConstraints
+            val current = turn
+            LaunchedEffect(current) {
+                withFrameNanos { }
+                withFrameNanos { }
+                drawnTurn = current
+            }
             val was = LocalConfiguration.current
             val config = remember(was, f) { Configuration(was).apply { screenWidthDp = f.wide; screenHeightDp = f.tall; fontScale = f.text } }
             // (Android's own scaling of large text isn't a plain factor: its Density knows it)

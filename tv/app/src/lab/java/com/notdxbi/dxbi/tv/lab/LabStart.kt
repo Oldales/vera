@@ -4,6 +4,7 @@ import android.content.ContentProvider
 import android.content.ContentValues
 import android.net.Uri
 import com.notdxbi.dxbi.tv.diagnostics.VeraLab
+import com.notdxbi.dxbi.tv.phone.ui.shared.VeraLaunchIntro
 
 /** Puts the made-up account in place before anything of the app starts. It provides nothing else. */
 class LabStart : ContentProvider() {
@@ -12,6 +13,7 @@ class LabStart : ContentProvider() {
         // (a TMDB key, as most people have: without one a title's page has no faces and nothing like it)
         // (an hour: Home's billboard stays on its first title, for a tap on it and for the same picture every time)
         context!!.getSharedPreferences("plugin-settings", 0).edit().putString("dxbi", """{"tmdbKey":"made-up","billboardInterval":"3600"}""").apply()
+        VeraLaunchIntro.skip()
         VeraLab.page = LabPage { Lab.data(assets) }::ask
         VeraLab.web = LabWeb({ name -> assets.open(name).use { it.readBytes() } }) { Lab.data(assets) }
         return true

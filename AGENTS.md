@@ -103,7 +103,7 @@ the largest text and a clip. So keep a pull request a draft while working on it.
 The pictures on the [`screens` branch](https://github.com/Oldales/vera/tree/screens) are the design reference for what
 the phone app looks like now ([DESIGN.md](DESIGN.md)). `.github/workflows/android-screens.yml` takes them again at every
 change to `main`; a pull request gets the same of its own code (the run's `android-screens` file), and can't be merged
-when a screen no longer opens. That takes about 20 minutes; the check passes at once when the app didn't change.
+when a screen no longer opens. That takes about 14 minutes; the check passes at once when the app didn't change.
 
 - `python tools/android-screens.py --fetch` gets the newest into `design/android-screens/` (not in Git). It exits 1 and
   says so when they are older than the app on `main`, or when some are missing.

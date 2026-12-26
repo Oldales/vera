@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.SystemClock
 import com.notdxbi.dxbi.tv.PlayerActivity
 import com.notdxbi.dxbi.tv.Updates
+import com.notdxbi.dxbi.tv.castlab.CastLabActivity
 import com.notdxbi.dxbi.tv.castlab.LabFrames
 import com.notdxbi.dxbi.tv.phone.ui.settings.SECTIONS
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraUpdatePrompt
@@ -119,6 +120,7 @@ class ScreenTests : ScreenCase() {
         shot("streams-quality")
         back()
         tap("More ways to play")
+        waitFor("Cast to a TV")
         shot("streams-ways")
     }
 
@@ -205,6 +207,7 @@ class ScreenTests : ScreenCase() {
         waitFor("Minimum rating")
         shot("browse-filter")
         tap("Sort")
+        waitFor("Most watched")
         shot("browse-sort")
     }
 
@@ -254,6 +257,7 @@ class ScreenTests : ScreenCase() {
     fun librarySelect() {
         openTab("Library", "The Long Orbit")
         hold("The Long Orbit")
+        waitFor("Not interested")
         shot("library-hold")
     }
 
@@ -379,6 +383,8 @@ class ScreenTests : ScreenCase() {
         waitFor("From Alexandria")
         tap("Request setup")
         waitFor("You're set")
+        // (the ring stands still for a second, then Lumi takes its place)
+        SystemClock.sleep(2_000)
         shot("share-setup-done")
     }
 
@@ -564,15 +570,49 @@ class ScreenTests : ScreenCase() {
     @Test
     fun cast() {
         LabFrames.pkg = app.packageName
-        for (frame in LabFrames.all().filter { it.id != "app" && !it.id.startsWith("motion") }) {
-            app.startActivity(Intent().setComponent(ComponentName(app.packageName, "com.notdxbi.dxbi.tv.castlab.CastLabActivity")).putExtra("frame", frame.id).putExtra("notch", true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            // (the first one starts the app)
-            if (!until { runCatching { words().isNotEmpty() }.getOrDefault(false) }) throw AssertionError("cast screen ${frame.id} stayed empty")
-            SystemClock.sleep(900)
-            // (a frame has the size it was drawn for, and pink beside it: CastLabActivity.Lab)
-            val shown = settled() ?: throw AssertionError("no picture of cast screen ${frame.id}")
-            val scale = minOf(shown.width / frame.wide.toFloat(), shown.height / frame.tall.toFloat())
-            keepCorner("cast-${frame.id}", (frame.wide * scale).toInt(), (frame.tall * scale).toInt())
+        // (portrait first, landscape second: one orientation switch instead of six)
+        val frames = LabFrames.all()
+            .filter { it.id != "app" && !it.id.startsWith("motion") }
+            .sortedBy { it.wide > it.tall }
+        val first = frames.first()
+        app.startActivity(
+            Intent().setComponent(ComponentName(app.packageName, "com.notdxbi.dxbi.tv.castlab.CastLabActivity"))
+                .putExtra("frame", first.id)
+                .putExtra("notch", true)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+        try {
+            if (!until { CastLabActivity.here != null }) throw AssertionError("cast lab never started")
+            val activity = CastLabActivity.here!!
+            for ((index, frame) in frames.withIndex()) {
+                var target = 0
+                instrumentation.runOnMainSync {
+                    target = if (index == 0) activity.currentTurn else activity.show(frame.id, notch = true)
+                }
+                val landscape = frame.wide > frame.tall
+                if (!until(30_000) {
+                        CastLabActivity.drawnTurn == target &&
+                            (device.displayWidth > device.displayHeight) == landscape
+                    }) {
+                    throw AssertionError("cast screen ${frame.id} stayed empty")
+                }
+                // (sheets show the status bar in their own dialog window; settle up to 2.5 s so slow swangle frames never cut off)
+                if (frame.streams || frame.asks != null) statusBar()
+                val shown = settled(maxMs = 2_500, stepMs = 250)
+                    ?: throw AssertionError("no picture of cast screen ${frame.id}")
+                try {
+                    // (a frame has the size it was drawn for, and pink beside it: CastLabActivity.Lab)
+                    val scale = minOf(shown.width / frame.wide.toFloat(), shown.height / frame.tall.toFloat())
+                    saveCorner("cast-${frame.id}", shown, (frame.wide * scale).toInt(), (frame.tall * scale).toInt(), copyNow = false)
+                } finally {
+                    shown.recycle()
+                }
+            }
+        } catch (e: Throwable) {
+            keep("failed-${test.methodName}")
+            throw e
+        } finally {
+            flushShots()
         }
     }
 

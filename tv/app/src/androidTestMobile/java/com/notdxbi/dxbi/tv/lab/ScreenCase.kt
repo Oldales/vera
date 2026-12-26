@@ -30,28 +30,39 @@ abstract class ScreenCase {
 
     @get:Rule val test = TestName()
 
+    private val shotDir: File get() = File(app.externalCacheDir, "vera-screens").apply { mkdirs() }
+
     @Before
     fun noWaiting() {
         // (Lumi and the billboard never stop moving, so the screen is never "idle": each step waits for what it needs)
         Configurator.getInstance().waitForIdleTimeout = 0
         Configurator.getInstance().waitForSelectorTimeout = 0
-        device.executeShellCommand("mkdir -p $FOLDER")
-        // Android's own words that would cover the app: how to leave the full screen, and an app that's slow to answer
-        device.executeShellCommand("settings put secure immersive_mode_confirmations confirmed")
-        device.executeShellCommand("settings put global hide_error_dialogs 1")
-        // Its own movement of a window that opens (Vera's own animations follow another setting, which stays as it is)
-        device.executeShellCommand("settings put global window_animation_scale 0")
-        device.executeShellCommand("settings put global transition_animation_scale 0")
-        device.executeShellCommand("settings put global sysui_demo_allowed 1")
-        statusBar("notifications -e visible false", "battery -e level 100 -e plugged false")
-    }
-
-    /** The same status bar on every picture. Said again before each one: a slow phone forgets it, or wasn't ready to hear it */
-    private fun statusBar(vararg more: String) {
-        for (said in listOf("enter", "clock -e hhmm 0900", "network -e wifi show -e level 4 -e fully true -e mobile hide") + more) {
-            device.executeShellCommand("cmd activity broadcast -a com.android.systemui.demo -e command $said")
+        shotDir.listFiles()?.forEach { it.delete() }
+        val prepared = InstrumentationRegistry.getArguments().getString("prepared") == "1"
+        if (!prepared && !devicePrepared) {
+            // Android's own words that would cover the app, and its window transitions (Vera's own animations stay on)
+            runShell(
+                "mkdir -p $FOLDER",
+                "settings put secure immersive_mode_confirmations confirmed",
+                "settings put global hide_error_dialogs 1",
+                "settings put global window_animation_scale 0",
+                "settings put global transition_animation_scale 0",
+                "settings put global sysui_demo_allowed 1",
+            )
+            devicePrepared = true
         }
     }
+
+    /** Runs several shell commands in one fork (UiAutomation.executeShellCommand does not invoke sh -c by itself) */
+    private fun runShell(vararg commands: String) {
+        val script = File(app.externalCacheDir, "vera-screens-cmd.sh")
+        script.writeText(commands.joinToString("\n") + "\n")
+        device.executeShellCommand("sh ${script.path}")
+        script.delete()
+    }
+
+    /** The same status bar on every picture, set in one shell call once the app is open */
+    protected fun statusBar() = runShell(*STATUS_BAR_COMMANDS)
 
     protected fun open(fixture: String = "android") {
         Lab.fixture = fixture
@@ -60,12 +71,10 @@ abstract class ScreenCase {
         app.startActivity(Intent(app, LabDoor::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         if (!until { LabDoor.here != null && device.hasObject(By.pkg(app.packageName)) }) throw AssertionError("the lab's first screen never came")
         instrumentation.runOnMainSync {
+            VeraLaunchIntro.skip()
             LabDoor.here!!.startActivity(Intent().setComponent(ComponentName(app.packageName, "com.notdxbi.dxbi.tv.MainActivity")))
         }
-        // (Lumi's launch plays over a screen that already has its words: nothing is tapped or kept until it's over)
-        until(30_000) { VeraLaunchIntro.holdsPicker }
-        until(WAIT) { !VeraLaunchIntro.holdsPicker }
-        SystemClock.sleep(1_500)
+        statusBar()
     }
 
     /** Whether [so] came true in time */
@@ -172,68 +181,121 @@ abstract class ScreenCase {
         val x = (device.displayWidth * 0.5f).toInt()
         val from = (device.displayHeight * (if (part > 0) 0.8f else 0.35f)).toInt()
         // (the finger rests at the end: no fling)
-        device.swipe(arrayOf(Point(x, from), Point(x, (from - device.displayHeight * part).toInt()), Point(x, (from - device.displayHeight * part).toInt())), 40)
-        SystemClock.sleep(400)
+        device.swipe(arrayOf(Point(x, from), Point(x, (from - device.displayHeight * part).toInt()), Point(x, (from - device.displayHeight * part).toInt())), 30)
+        SystemClock.sleep(350)
     }
 
-    /** A picture of the whole screen, once two in a row are the same (or after 4 s: some screens never stop moving) */
+    protected fun capture(): Bitmap? {
+        val raw = instrumentation.uiAutomation.takeScreenshot() ?: return null
+        if (raw.config != Bitmap.Config.HARDWARE) return raw
+        return raw.copy(Bitmap.Config.ARGB_8888, false).also { raw.recycle() }
+    }
+
+    /** A picture of the whole screen, once two in a row are all but the same (or after 4 s) */
     protected fun shot(name: String) {
-        settled()
-        keep(name)
+        statusBar()
+        val shown = settled()
+        if (shown != null) {
+            save(name, shown)
+            shown.recycle()
+        } else {
+            keep(name)
+        }
     }
 
-    protected fun settled(): Bitmap? {
-        statusBar()
-        val end = SystemClock.uptimeMillis() + 4_000
-        var before: Bitmap? = null
+    protected fun settled(initial: Bitmap? = null, maxMs: Long = 4_000, stepMs: Long = 500): Bitmap? {
+        val end = SystemClock.uptimeMillis() + maxMs
+        var before = initial
         while (true) {
-            SystemClock.sleep(500)
-            val now = instrumentation.uiAutomation.takeScreenshot()
-            if (now != null && before != null && now.sameAs(before) || SystemClock.uptimeMillis() > end) return now
+            SystemClock.sleep(stepMs)
+            val now = capture()
+            if (now != null && before != null && alike(now, before, maxPerThousand = 3)) {
+                before.recycle()
+                return now
+            }
+            if (SystemClock.uptimeMillis() >= end) {
+                before?.recycle()
+                return now
+            }
+            before?.recycle()
             before = now
         }
     }
 
     /** A page from top to bottom: [name], [name]-2, [name]-3… as far as it goes */
     protected fun pages(name: String, most: Int = 6) {
+        statusBar()
         var last = settled()
-        keep(name)
-        for (page in 2..most) {
-            drag(0.55f)
-            val now = settled()
-            if (now == null || last == null || alike(now, last)) return
-            last = now
-            keep("$name-$page")
+        if (last != null) save(name, last) else keep(name)
+        try {
+            for (page in 2..most) {
+                drag(0.55f)
+                val quick = capture()
+                if (quick == null || last == null) {
+                    quick?.recycle()
+                    return
+                }
+                // (never stop on one frame alone: wait one settle step so a delayed redraw still registers)
+                val now = settled(initial = quick)
+                if (now == null || alike(now, last)) {
+                    now?.recycle()
+                    return
+                }
+                last.recycle()
+                last = now
+                save("$name-$page", now)
+            }
+        } finally {
+            last?.recycle()
         }
     }
 
     /** All but the same: something small may still be moving on it (Lumi, a spinner) */
-    private fun alike(one: Bitmap, other: Bitmap): Boolean {
-        // (a screenshot is in the graphics memory, where its pixels can't be read one by one)
-        val a = one.copy(Bitmap.Config.ARGB_8888, false)
-        val b = other.copy(Bitmap.Config.ARGB_8888, false)
+    private fun alike(one: Bitmap, other: Bitmap, maxPerThousand: Int = 10): Boolean {
+        if (one.width != other.width || one.height != other.height) return false
         var different = 0
         var all = 0
-        for (y in 0 until minOf(a.height, b.height) step 12) for (x in 0 until minOf(a.width, b.width) step 12) {
+        for (y in 0 until one.height step 12) for (x in 0 until one.width step 12) {
             all++
-            if (a.getPixel(x, y) != b.getPixel(x, y)) different++
+            if (one.getPixel(x, y) != other.getPixel(x, y)) different++
         }
-        return different * 100 < all
+        return different * 1000 < all * maxPerThousand
+    }
+
+    protected fun save(name: String, bitmap: Bitmap, copyNow: Boolean = true) {
+        val file = File(shotDir, "$name.png")
+        file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        if (copyNow) {
+            device.executeShellCommand("cp ${file.path} $FOLDER/$name.png")
+            file.delete()
+        }
+    }
+
+    protected fun flushShots() {
+        val files = shotDir.listFiles { f -> f.extension == "png" } ?: return
+        if (files.isEmpty()) return
+        runShell("cp ${shotDir.path}/*.png $FOLDER/", "rm -f ${shotDir.path}/*.png")
     }
 
     /** The screen as it is this moment */
     protected fun keep(name: String) {
-        device.executeShellCommand("screencap -p $FOLDER/$name.png")
+        val shown = capture()
+        if (shown != null) {
+            save(name, shown)
+            shown.recycle()
+        } else {
+            device.executeShellCommand("screencap -p $FOLDER/$name.png")
+        }
     }
 
-    /** Only its top left corner, [wide] by [tall] */
-    protected fun keepCorner(name: String, wide: Int, tall: Int) {
-        val all = instrumentation.uiAutomation.takeScreenshot().copy(Bitmap.Config.ARGB_8888, false)
-        val part = Bitmap.createBitmap(all, 0, 0, minOf(wide, all.width), minOf(tall, all.height))
-        // (only the shell may write in [FOLDER])
-        val file = File(app.externalCacheDir, "$name.png")
-        file.outputStream().use { part.compress(Bitmap.CompressFormat.PNG, 100, it) }
-        device.executeShellCommand("cp ${file.path} $FOLDER/$name.png")
+    /** Only its top left corner, [wide] by [tall], from [shown] */
+    protected fun saveCorner(name: String, shown: Bitmap, wide: Int, tall: Int, copyNow: Boolean = true) {
+        val part = Bitmap.createBitmap(shown, 0, 0, minOf(wide, shown.width), minOf(tall, shown.height))
+        try {
+            save(name, part, copyNow = copyNow)
+        } finally {
+            if (part !== shown) part.recycle()
+        }
     }
 
     companion object {
@@ -241,5 +303,13 @@ abstract class ScreenCase {
         const val FOLDER = "/data/local/tmp/vera-screens"
         /** (long: the first start on a slow emulator takes over half a minute) */
         private const val WAIT = 90_000L
+        @Volatile private var devicePrepared = false
+        private val STATUS_BAR_COMMANDS = arrayOf(
+            "cmd activity broadcast -a com.android.systemui.demo -e command enter",
+            "cmd activity broadcast -a com.android.systemui.demo -e command clock -e hhmm 0900",
+            "cmd activity broadcast -a com.android.systemui.demo -e command network -e wifi show -e level 4 -e fully true -e mobile hide",
+            "cmd activity broadcast -a com.android.systemui.demo -e command notifications -e visible false",
+            "cmd activity broadcast -a com.android.systemui.demo -e command battery -e level 100 -e plugged false",
+        )
     }
 }
