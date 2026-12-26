@@ -158,6 +158,14 @@ extension ScreenTests {
         }
     }
 
+    /** With iOS's own animations: in an app that is still (VeraFixtureStill) a swipe back doesn't move the page at all */
+    private func openMoving(_ fixture: String, title: String) throws {
+        try open(fixture, title: title)
+        app.terminate()
+        if let at = app.launchArguments.firstIndex(of: "-VeraFixtureStill") { app.launchArguments.removeSubrange(at...(at + 1)) }
+        app.launch()
+    }
+
     /** Where it is once it has stopped moving: a page still sliding in has it somewhere else */
     private func restingTop(_ element: XCUIElement) -> CGFloat {
         var top = element.frame.minY
@@ -172,7 +180,7 @@ extension ScreenTests {
 
     /** A poster grows into its page, a swipe puts it back, and the page under it is as it was left. Back, held, lists them */
     func testIntoAnotherTitleAndBack() throws {
-        try open("title-more", title: "movie/tt99999902")
+        try openMoving("title-more", title: "movie/tt99999902")
         waitFor("Two engineers")
         let red = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Red Line'")).firstMatch
         for _ in 0..<5 where !(red.exists && red.isHittable) { app.swipeUp() }
