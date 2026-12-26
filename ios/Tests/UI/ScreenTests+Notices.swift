@@ -1,4 +1,3 @@
-import UIKit
 import XCTest
 
 /** Watch party, the update sheet, What's new and Report a problem */
@@ -89,9 +88,8 @@ extension ScreenTests {
             XCTAssertTrue(app.buttons["Join"].exists)
             waitFor("The newest message")
             shot("party-guest")
-            // (the made-up page finds no stream. Once is enough: it takes as long as someone would wait. Not on the iPad,
-            // whose run is the longest)
-            guard size == .normal, UIDevice.current.userInterfaceIdiom == .phone else { continue }
+            // (the made-up page finds no stream, and has only a few seconds for it)
+            guard size == .normal else { continue }
             app.buttons["Join"].firstMatch.tap()
             waitFor("Opening…")
             waitFor("It didn't open here")
@@ -157,6 +155,21 @@ extension ScreenTests {
             waitFor("Vera 2.39.0 is ready")
             XCTAssertFalse(app.buttons["Got it"].exists)
         }
+    }
+
+    /** Someone opened a sheet just before they were due: both come after it. (Once is enough: on the small iPhone) */
+    func testNoticesWaitForAnOpenSheet() throws {
+        try XCTSkipIf(XCUIScreen.main.screenshot().image.size.height > 700, "on the small iPhone only")
+        try open("whats-new-busy")
+        waitFor("Continue Watching")
+        app.buttons["Watch party"].firstMatch.tap()
+        waitFor("Watch party didn't load")
+        XCTAssertFalse(app.buttons["Got it"].waitForExistence(timeout: 14))
+        XCTAssertTrue(element("Watch party didn't load").exists)
+        app.buttons["Done"].firstMatch.tap()
+        waitFor("What's new in Vera 2.39.0")
+        press("Got it")
+        waitFor("Vera 2.39.0 is ready")
     }
 
     func testReport() throws {

@@ -22,6 +22,22 @@ final class PartyLane: LaneState {
     /** Goes up when who is in the party may have changed: what was asked before that is out of date */
     @ObservationIgnored private(set) var turn = 0
 
+    /** Join or Resume was pressed: the title that is being opened here */
+    private(set) var opening: String?
+    /** The one that didn't open */
+    private(set) var notOpened: String?
+    @ObservationIgnored private var opens = 0
+    /**
+     * How long a title may take to open, in seconds: the page looks for a stream for up to 25 (findStream), then the player
+     * has to start. It doesn't say when it found none
+     */
+    static var patience: TimeInterval {
+        #if DEBUG && targetEnvironment(simulator)
+        if let short = VeraFixture.current?.answer("dx", ["method": "vera.partyPatience"]) as? NSNumber { return short.doubleValue }
+        #endif
+        return 40
+    }
+
     /** What the page said, or that it didn't, when asked in turn [asked] */
     func heard(_ now: JSON?, asked: Int) {
         guard asked == turn else { return }
@@ -30,6 +46,37 @@ final class PartyLane: LaneState {
         // (it worked after all: "Couldn't leave" is nothing to say in the lobby)
         if now.bool("active") == wanted { problem = nil }
         state = now
+        watches(now)
+    }
+
+    /** One title at a time; nil while another opens. Else its number, for [isOpening] and [gaveUp] */
+    func startOpening(_ title: String) -> Int? {
+        guard opening == nil else { return nil }
+        opening = title
+        notOpened = nil
+        opens += 1
+        return opens
+    }
+
+    func isOpening(_ asked: Int) -> Bool { asked == opens && opening != nil }
+
+    /** It took too long */
+    func gaveUp(_ asked: Int) {
+        guard isOpening(asked) else { return }
+        notOpened = opening
+        opening = nil
+    }
+
+    func opened() {
+        opening = nil
+        notOpened = nil
+    }
+
+    /** What the party watches now: once that is open here, or something else, the title asked for is done with */
+    func watches(_ now: JSON) {
+        guard let title = opening ?? notOpened else { return }
+        if let media = now.object("media"), !media.bool("here"), media.string("title") == title { return }
+        opened()
     }
 
     /** One at a time; nil while another is going. Else its turn, for [done] */
@@ -67,11 +114,13 @@ final class PartyLane: LaneState {
         state = nil
         misses = 0
         if going == nil { problem = nil }
+        notOpened = nil
     }
 
     func forget() {
         turn += 1
         going = nil
+        opened()
         sheetClosed()
     }
 }
@@ -110,8 +159,18 @@ extension Stremio {
         partyLane.finish(await party(), why: why, words: words, asked: after)
     }
 
-    /** Opens what the party is watching: the host goes on with it, a guest joins in */
-    func rejoinParty() { Task { await dx("phone.party.rejoin") } }
+    /** Opens [title], which the party is watching: the host goes on with it, a guest joins in. The sheet may close meanwhile */
+    func rejoinParty(_ title: String) async {
+        guard let asked = partyLane.startOpening(title) else { return }
+        let end = Date(timeIntervalSinceNow: PartyLane.patience)
+        await dx("phone.party.rejoin")
+        while partyLane.isOpening(asked), playback == nil, Date() < end { try? await Task.sleep(for: .seconds(0.5)) }
+        guard partyLane.isOpening(asked) else { return }
+        if playback != nil { return partyLane.opened() }
+        // (with the sheet closed nobody asked what they watch by now)
+        if let now = await party(), partyLane.isOpening(asked) { partyLane.watches(now) }
+        partyLane.gaveUp(asked)
+    }
     func sayInParty(_ text: String) async { await dx("phone.party.say", text) }
 
     /**

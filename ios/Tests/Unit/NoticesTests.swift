@@ -89,6 +89,41 @@ final class NoticesTests: XCTestCase {
         }
     }
 
+    /** Join or Resume: it opens until it's open, given up on, or not what the party watches any more */
+    func testOpeningWhatThePartyWatches() throws {
+        let lane = PartyLane()
+        func party(_ title: String, here: Bool = false) -> JSON { ["active": true, "media": ["title": title, "here": here] as JSON] }
+        lane.heard(party("One"), asked: lane.turn)
+        let first = try XCTUnwrap(lane.startOpening("One"))
+        XCTAssertNil(lane.startOpening("One"))
+        // (the sheet closed and opened again: still that one)
+        lane.sheetClosed()
+        lane.heard(party("One"), asked: lane.turn)
+        XCTAssertEqual(lane.opening, "One")
+        lane.heard(party("One", here: true), asked: lane.turn)
+        XCTAssertNil(lane.opening)
+        lane.gaveUp(first)
+        XCTAssertNil(lane.notOpened)
+
+        let second = try XCTUnwrap(lane.startOpening("One"))
+        lane.gaveUp(second)
+        XCTAssertNil(lane.opening)
+        XCTAssertEqual(lane.notOpened, "One")
+        lane.heard(party("One"), asked: lane.turn)
+        XCTAssertEqual(lane.notOpened, "One")
+        // (the host went on: neither the button nor the words are about the new title)
+        lane.heard(party("Two"), asked: lane.turn)
+        XCTAssertNil(lane.notOpened)
+        let third = try XCTUnwrap(lane.startOpening("Two"))
+        lane.heard(party("Three"), asked: lane.turn)
+        XCTAssertNil(lane.opening)
+        let fourth = try XCTUnwrap(lane.startOpening("Three"))
+        lane.gaveUp(third)
+        XCTAssertTrue(lane.isOpening(fourth))
+        lane.forget()
+        XCTAssertFalse(lane.isOpening(fourth))
+    }
+
     /** Another viewer: how the one before's party went is nothing to them */
     func testPartyOfTheViewerBefore() throws {
         let lane = PartyLane()

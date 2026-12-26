@@ -49,8 +49,19 @@ struct WhatsNewSheet: ViewModifier {
     @State private var waiting: WhatsNew.News?
     @State private var asked = false
 
-    /** The welcome screen, where someone who can't sign in may need the new release most */
-    private var welcome: Bool { stremio.ready && stremio.account?.signedIn != true && !stremio.guest }
+    /** Stremio's page should have started long ago */
+    @State private var late = false
+
+    /** The welcome screen, where someone who can't sign in may need the new release most: also when Stremio doesn't start */
+    private var welcome: Bool { (stremio.ready || late) && stremio.account?.signedIn != true && !stremio.guest }
+
+    /** One screen can close just before the next opens, in seconds */
+    private static var moment: TimeInterval {
+        #if DEBUG && targetEnvironment(simulator)
+        if let longer = VeraFixture.current?.answer("dx", ["method": "vera.noticeWait"]) as? NSNumber { return longer.doubleValue }
+        #endif
+        return 1
+    }
 
     func body(content: Content) -> some View {
         content
@@ -60,9 +71,15 @@ struct WhatsNewSheet: ViewModifier {
                 asked = true
                 waiting = WhatsNew.pending()
             }
+            .task(id: stremio.ready) {
+                late = false
+                guard !stremio.ready else { return }
+                try? await Task.sleep(for: .seconds(15))
+                if !Task.isCancelled { late = true }
+            }
             .task(id: quiet && waiting != nil) {
                 guard quiet, waiting != nil else { return }
-                try? await Task.sleep(for: .seconds(1))
+                try? await Task.sleep(for: .seconds(Self.moment))
                 // (someone was quicker, and opened a sheet: after that one)
                 while !Task.isCancelled, !Updates.bare { try? await Task.sleep(for: .seconds(0.5)) }
                 guard !Task.isCancelled else { return }

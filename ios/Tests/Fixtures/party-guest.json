@@ -1,6 +1,7 @@
 {
   "from": "home.json",
   "dx": {
+    "vera.partyPatience": 6,
     "phone.party.state": {
       "active": true,
       "connecting": false,

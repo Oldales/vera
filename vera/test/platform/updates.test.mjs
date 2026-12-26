@@ -70,6 +70,8 @@ test("the iPhone's offer waits until nothing else is on screen, and the day's lo
     const news = readFileSync(join(iosRoot, "ios/Dxbi/UI/Notices/WhatsNewView.swift"), "utf8").replace(/\r\n/g, "\n");
     // (What's new waits for an open sheet too, and stays queued until then)
     assert.match(news, /while !Task\.isCancelled, !Updates\.bare \{[^\n]*\n\s*guard !Task\.isCancelled else \{ return \}\n\s*news = waiting/);
+    // (the welcome screen of a Stremio that never starts may offer it too, after a while)
+    assert.match(news, /welcome: Bool \{ \(stremio\.ready \|\| late\) && stremio\.account\?\.signedIn != true && !stremio\.guest \}/);
     assert.match(news, /news == nil && \(welcome \|\| \(quiet && waiting == nil\)\), initial: true\) \{ _, clear in Updates\.desk\.clear = clear \}/);
 });
 
