@@ -597,7 +597,8 @@ extension Stremio {
         let gen = expectedGeneration ?? profilesLane.generation
         let whoTag = expectedGeneration != nil ? expectedViewerTag : veraTag(viewer)
         guard sameProfileSession(gen, viewerTag: whoTag) else { return nil }
-        let r = await ask("dx", ["method": "phone.veraSaveProfile", "args": [id, change, pin ?? NSNull()]], timeout: 30) as? JSON
+        let pinArg: Any = pin.map { $0 as Any } ?? NSNull()
+        let r = await ask("dx", ["method": "phone.veraSaveProfile", "args": [id, change, pinArg] as [Any]], timeout: 30) as? JSON
         guard sameProfileSession(gen, viewerTag: whoTag) else { return nil }
         if r?.bool("ok") == true {
             if change["pinToOpen"] != nil || change["kids"] != nil {
@@ -619,7 +620,8 @@ extension Stremio {
         let gen = expectedGeneration ?? profilesLane.generation
         let whoTag = expectedGeneration != nil ? expectedViewerTag : veraTag(viewer)
         guard sameProfileSession(gen, viewerTag: whoTag) else { return nil }
-        let r = await ask("dx", ["method": "phone.veraSaveProfilePhoto", "args": [id, data, pin ?? NSNull()]], timeout: 30) as? JSON
+        let pinArg: Any = pin.map { $0 as Any } ?? NSNull()
+        let r = await ask("dx", ["method": "phone.veraSaveProfilePhoto", "args": [id, data, pinArg] as [Any]], timeout: 30) as? JSON
         guard sameProfileSession(gen, viewerTag: whoTag) else { return nil }
         if r?.bool("ok") == true { refreshExtras() }
         return r
@@ -636,7 +638,8 @@ extension Stremio {
         let whoTag = expectedGeneration != nil ? expectedViewerTag : veraTag(viewer)
         guard sameProfileSession(gen, viewerTag: whoTag) else { return nil }
         let wasActive = viewer?.id == id
-        let r = await ask("dx", ["method": "phone.veraRemoveProfile", "args": [id, pin ?? NSNull()]], timeout: 30) as? JSON
+        let pinArg: Any = pin.map { $0 as Any } ?? NSNull()
+        let r = await ask("dx", ["method": "phone.veraRemoveProfile", "args": [id, pinArg] as [Any]], timeout: 30) as? JSON
         guard sameProfileSession(gen, viewerTag: whoTag) else { return nil }
         if r?.bool("ok") == true {
             clearOfflineOpenMarker()
