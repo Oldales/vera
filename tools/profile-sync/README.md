@@ -25,7 +25,7 @@ Every `/sync` answer says `"api":3` and `"log"` (whether it keeps problem logs).
 
 How often an app asks and how long a change waits is `vera/sync/pace.js`, proved with the rules above in `vera/proofs/SyncPaceSpec.lean`.
 
-> **Rolling back:** once apps have stored packed values, don't put a Worker from before `api` 3 back: it would hand packed values to apps that can't read them. Migration `0006_drop_entries_since.sql` only drops an index, and either Worker runs with or without it. After `0007_size_once.sql` an older Worker still checks an account's size before it writes, but no longer against a save that arrives at the same moment.
+> **Rolling back:** once apps have stored packed values, don't put a Worker from before `api` 3 back: it would hand packed values to apps that can't read them. After `0005_share_v2.sql` a Worker with the first Share your setup can't come back either: that migration drops `share_offers`, which such a Worker reads in every sync that sends `"share":1`, so those would get a `503`. Migration `0006_drop_entries_since.sql` only drops an index, and either Worker runs with or without it. After `0007_size_once.sql` an older Worker still checks an account's size before it writes, but no longer against a save that arrives at the same moment.
 
 An account holds 1 MB in 500 rows at most. A save writes what it was sent and then checks the whole account once, in the same transaction, by inserting into `vera_sync_limit`: a view that stores nothing and stops the save when it doesn't fit. Only then is the account read again to say which items are refused (`vera/sync/quota.sql`, `vera/proofs/SyncQuotaSpec.lean`). D1 counts every row a query looks at, so don't add a check that runs per item or reads `sqlite_master`.
 
