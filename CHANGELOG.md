@@ -8,6 +8,13 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 - **Profile editing, Who's watching?, and Sign in (iPhone and iPad):** Added full *Edit profile* support (name, Stremio, Shows character catalog via `VeraShared`, illustrated with paced retries, colour/emoji, and device photo picture chooser, Kids age levels, parental & Stremio PINs, addon management permission, autoplay, and delete), upgraded *Who's watching?* with Edit mode, hold-to-edit, Kids age/Admin/lock badges, Add profile, and locked-profile recovery, plus Android-parity *Sign in* with password visibility toggle and *Forgot password?* (`ios/Dxbi/UI/Profiles/`, `ios/Dxbi/Engine/Stremio+Profiles.swift`).
 - **API keys, sync, encrypted key sync, Share your setup, and Delete my data (iPhone and iPad):** Added the dedicated *AI & API keys* screen, Vera-styled *Sync server* (with HTTPS validation and custom-server session-token warning), *Encrypted API-key sync* (with masked/privacy-sensitive recovery key and local-only expiring copy), *Delete my data* (with post-delete sync refresh), and *Share your setup* v2 (end-to-end encrypted 8-character code and QR code, 6-digit security code verification, explicit owner approval, monotonic update controls, member Disconnect, and zero API-key sharing), all behind fail-closed parental PIN and viewer-session guards (`ios/Dxbi/UI/Settings/`, `ios/Dxbi/UI/Profiles/ProfileView.swift`, `ios/Dxbi/Engine/Stremio+Profiles.swift`).
+- **Share your setup keeps to what the switch says (all platforms):** When a change under "What they get" couldn't be
+  sent, the switch went back but the change stayed saved, so the next code could share Home or settings that looked off.
+  The switch now stays where you put it, and people you share with get the change at a later sync. Something switched off
+  while an update is going out isn't sent with it (`vera/sync/share.js`, `ShareSetupSpec.lean`).
+- **A parental PIN counts for the viewer it was given for (phone):** If the viewer changed while the PIN was being
+  checked, it could open the next kids profile's Settings, or allow the title there. Now it opens nothing
+  (`vera/phone/controls-bridge.js`, `ViewerSafetySpec.lean`).
 - **A refused download leaves nothing behind (Windows):** When the app turned down a download of the streaming server
   or FFmpeg (a wrong address, or an error from the site), its empty file could still appear a moment later, after the
   clean-up. It now waits until the file is closed (`app/src/utils/StreamingServer.ts`).
