@@ -40,7 +40,8 @@ keeps, goes in its own `Engine/Stremio+….swift`; its `…Lane` class there is 
 | Watch party, notices, stats | `UI/Party/`, `UI/Notices/`, `UI/Stats/` | `Stremio+Party.swift`, `Stremio+Stats.swift` |
 
 Each part's screen tests are in its own `Tests/UI/ScreenTests+….swift`. A row or button that opens another part's screen
-is added by the part whose list it's in: the rows for Customise Lumi and the app icon come with Settings.
+is added by the part whose list it's in: the rows for Customise Lumi and the app logo are in
+`SettingsCatalog.swift`.
 
 What Vera tells of itself (a new version, What's new) is a `NoticeSheet`: as tall as its words, with its buttons always in
 reach. A screen with nothing on it because its sources failed shows `ReachFailure`, Android's *Couldn't reach your addons*.
@@ -52,6 +53,10 @@ Wick–Porcelain Lumi is drawn in `UI/Lumi/` (`LumiArtwork.swift`, `LumiCostume.
 `LumiMark` and `LumiCompanion` read the saved device-wide look from `VeraLumiLook` (`Engine/Stremio+Lumi.swift`),
 freeze cleanly under Reduce Motion, stop their display link while resting or clipped, and follow `LumiLineup`
 (`OneLumiSpec.lean`) so only the newest visible Lumi on screen shows.
+
+`LaunchIntro.swift` is the launch, `LumiLoadingStage` the three loading stages with their touch (`LumiTouch.swift`). The player
+doesn't show them yet: when it does, set `VeraLumiLook.stagesInPlayer` and give *Video loading screen* its row. To see them
+play, open the gallery's page `-VeraGallery lumi`. The app's 13 icons are `VeraAppIcon.swift`, with Android's ids and names.
 
 ### The shared engine (`Shared/`)
 

@@ -131,4 +131,48 @@ extension ScreenTests {
             }
         }
     }
+    /** Scrolls until the button whose words have [text] can be tapped, then taps it */
+    private func press(_ text: String, file: StaticString = #filePath, line: UInt = #line) {
+        waitFor(text, file: file, line: line)
+        let button = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", text)).firstMatch
+        for _ in 0..<8 where !(button.exists && button.isHittable) { app.swipeUp() }
+        XCTAssertTrue(button.exists && button.isHittable, "\"\(text)\" can't be tapped", file: file, line: line)
+        button.tap()
+    }
+
+    /** Settings, Look & sound: Customise Lumi, then App logo. In the largest text too, where the choices are widest */
+    func testCustomiseLumiAndAppLogo() throws {
+        for size in TextSize.allCases {
+            try open("settings", text: size)
+            waitFor("Continue Watching")
+            tab("Profile")
+            press("Look, Home, streams")
+            press("Look & sound")
+            press("Customise Lumi")
+            waitFor("Lumi preview")
+            shot("lumi-customise")
+            if size == .normal {
+                app.buttons["Headwear"].firstMatch.tap()
+                press("Director")
+                app.buttons["Ears & wings"].firstMatch.tap()
+                // (a beret has no room for cat's ears)
+                waitFor("Replaces Director")
+                shot("lumi-customise-ears")
+                app.buttons["Reset"].firstMatch.tap()
+                XCTAssertTrue(app.buttons["Reset"].firstMatch.waitForNonExistence(timeout: 5), "Reset stays when there's nothing to reset")
+            }
+            app.navigationBars.buttons.element(boundBy: 0).tap()
+            press("App logo")
+            waitFor("Luminous Lumi")
+            shot("lumi-app-logo")
+        }
+        // The icon really changes (iOS says so itself, over the app)
+        press("Luminous Lumi")
+        let said = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.buttons["OK"].firstMatch
+        if said.waitForExistence(timeout: 5) { said.tap() }
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Luminous Lumi'")).firstMatch
+        let end = Date(timeIntervalSinceNow: 10)
+        while !row.isSelected, Date() < end { Thread.sleep(forTimeInterval: 0.3) }
+        XCTAssertTrue(row.isSelected, "the icon didn't change")
+    }
 }

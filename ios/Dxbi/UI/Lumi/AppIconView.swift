@@ -1,6 +1,6 @@
 import SwiftUI
 
-/** Which icon the app has on the Home Screen (Settings -> Look & sound -> App icon). */
+/** Which icon the app has on the Home Screen (Settings -> Look & sound -> App logo). */
 struct AppIconView: View {
     @Environment(Stremio.self) private var stremio
     @State private var look = VeraLumiLook.shared
@@ -30,7 +30,7 @@ struct AppIconView: View {
                 SectionNote("Change Vera's Home Screen icon on this device.")
             }
         }
-        .navigationTitle("App icon")
+        .navigationTitle("App logo")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             let live = VeraAppIcon.currentSystemId()
@@ -48,13 +48,13 @@ struct AppIconView: View {
             let ok = await VeraAppIcon.choose(option.id)
             busyId = nil
             if !ok {
-                stremio.show("Couldn't change the app icon.")
+                stremio.show("Couldn't change the app logo.")
             }
         }
     }
 }
 
-/** Shared row layout for `AppIconView` and unit-test visual verification sheets. */
+/** One icon: its picture, its name and a tick on the one in use. */
 struct AppIconOptionRow: View {
     var option: VeraAppIcon.Option
     var selected: Bool

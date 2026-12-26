@@ -6,6 +6,9 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Launch, Customise Lumi and App logo (iPhone and iPad):** The app opens with Lumi's launch, and *Settings → Look & sound*
+  has Android's *Customise Lumi* and *App logo* (13 icons). Lumi's three loading stages and their touch are built, but the
+  player doesn't show them yet, so there is no *Video loading screen* row (`ios/Dxbi/UI/Lumi/`).
 - **Lumi on iPhone and iPad:** Drew Wick–Porcelain Lumi in SwiftUI from the same model sheet, five sizes, wardrobe
   and physics as Android. Little Lumi now appears on empty screens, Watch party, update and What's new sheets, and
   offline failures, with tap hops, triple-tap star-eye cheers, hold-to-pet, calm Reduce Motion, zero-frame idle sleep,
