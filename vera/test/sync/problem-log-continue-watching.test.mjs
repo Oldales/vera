@@ -219,14 +219,14 @@ describe("REV 67: the phone's problem log and Continue Watching", { skip: !root 
   function engineOps({ open = "tt0903747", answer = true } = {}) {
     const e = engine();
     const helpers = between(e, "  function veraOwner()", "  const engine = (window.__dxbiEngine = {");
-    const methods = between(e, "    async watched({ value }) {", "    async addonInstall({");
+    const methods = between(e, "    async watched({ value, viewer }) {", "    async addonInstall({");
     const state = { viewer: "v1", account: "a1", open, sent: [], logs: [], timers: [] };
     const core = () => ({
       getState: () => answer ? Promise.resolve({ metaItem: { content: { type: "Ready", content: { id: state.open, videos: [{ id: "tt0903747:2:4", season: 2, episode: 4 }] } } } }) : new Promise(() => {}),
       dispatch: async (a) => { state.sent.push(a.args.action); state.after?.(); },
     });
     const ctx = { window: { __dxbi: { veraViewer: () => state.viewer }, veraLog: { add: (...a) => state.logs.push(a), account: () => state.account } },
-      core, push: () => {}, Promise, setTimeout: (f, ms) => { state.timers.push({ f, ms }); return 1; } };
+      core, push: () => {}, veraProfileSettled: async () => true, Promise, setTimeout: (f, ms) => { state.timers.push({ f, ms }); return 1; } };
     runInNewContext(helpers + "\nthis.ops = {\n" + methods + "\n};", ctx);
     return { ops: ctx.ops, state, flush: () => new Promise(r => setImmediate(r)) };
   }
@@ -265,7 +265,7 @@ describe("REV 67: the phone's problem log and Continue Watching", { skip: !root 
   test("REV 179: videoWatched returns explicit ok reply with recalculated series watched state", async () => {
     const e = engine();
     const helpers = between(e, "  function veraOwner()", "  const engine = (window.__dxbiEngine = {");
-    const methods = between(e, "    async watched({ value }) {", "    async addonInstall({");
+    const methods = between(e, "    async watched({ value, viewer }) {", "    async addonInstall({");
     function runWith(metaContent) {
       const core = () => ({
         getState: () => Promise.resolve({ metaItem: { content: { type: "Ready", content: metaContent } } }),
@@ -273,7 +273,7 @@ describe("REV 67: the phone's problem log and Continue Watching", { skip: !root 
       });
       const ctx = {
         window: { __dxbi: { veraViewer: () => "v1" }, veraLog: { add: () => {}, account: () => "a1" } },
-        core, push: () => {}, Promise, setTimeout: () => 1,
+        core, push: () => {}, veraProfileSettled: async () => true, Promise, setTimeout: () => 1,
       };
       runInNewContext(helpers + "\nthis.ops = {\n" + methods + "\n};", ctx);
       return ctx.ops;

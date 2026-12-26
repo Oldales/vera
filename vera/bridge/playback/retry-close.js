@@ -9,6 +9,7 @@ import {
   orderRetryStreams,
   parseDetailRoute,
   shouldCheckContinueWatching,
+  spareStart,
   veraDetailRouteForPlayer,
   veraFinished,
 } from "../playback-session.js";
@@ -74,6 +75,8 @@ export function createRetryCloseController({
   startHandoff,
   nextLink,
   isAiredNext,
+  mayWrite = (playback) => playback.viewer === api.viewer.current(),
+  handOverRefused = () => {},
   loc,
   hist,
   nav,
@@ -249,7 +252,8 @@ export function createRetryCloseController({
   }
 
   // Step 2 of closeHandoff: validate Quality switch or run automatic stream retry (plus external-player offer).
-  async function resolveQualityOrRetry({ closing, ended, error, veraSwitch, veraResumed, veraFailed, retrying, tok, current, cancelled, endTransition, closeTarget }) {
+  // [ownPick]: a stream the viewer tapped, which no other one replaces (PlaybackProgressSpec.lean, afterFailure).
+  async function resolveQualityOrRetry({ closing, ended, error, veraSwitch, veraResumed, veraFailed, retrying, ownPick, tok, current, cancelled, endTransition, closeTarget }) {
     const castOnly = closeTarget === "Cast";
     let veraTo = veraSwitch && !error && !ended && /^#\/player\//.test(veraSwitch) ? veraSwitch : null;
     if (veraTo && !cancelled()) {
@@ -270,6 +274,15 @@ export function createRetryCloseController({
     }
     if (veraResumed && veraSwitch) api.streams.played(false, false, { playbackId: closing.playbackId, viewer: closing.viewer });
     if (!current()) return { aborted: true, veraTo: null };
+    const offerOtherApp = () => {
+      if (veraResumed || !VERA_OFFER_ELSEWHERE.has(veraFailed) || closing.torrent || (api.viewer && typeof api.viewer.isKids === "function" && api.viewer.isKids())) return;
+      if (tok) endTransition();
+      try {
+        const { veraNextTraits: _nt, veraFailedTraits: _ft, veraNextRates: _nr, veraMaxRetryMbps: _mr, ...veraOffer } = closing;
+        native.veraOfferOtherApp(JSON.stringify(veraOffer), error || "this phone can't play its format");
+      } catch (_) { /* error stays as reported */ }
+    };
+    if (ownPick && !cancelled()) offerOtherApp();
     if (retrying && !cancelled()) {
       veraTo = await veraRetryStream(closing, async (link) => {
         try {
@@ -286,13 +299,7 @@ export function createRetryCloseController({
       if (veraTo && !retryCancelled) {
         api.streams.retried(veraTo);
         toast(`That stream couldn't play on ${PHONE ? "this phone" : "this TV"}. Trying the next one…`, 4000);
-      } else if (!retryCancelled && !veraResumed && VERA_OFFER_ELSEWHERE.has(veraFailed) && !closing.torrent && !(api.viewer && typeof api.viewer.isKids === "function" && api.viewer.isKids())) {
-        if (tok) endTransition();
-        try {
-          const { veraNextTraits: _nt, veraFailedTraits: _ft, veraNextRates: _nr, veraMaxRetryMbps: _mr, ...veraOffer } = closing;
-          native.veraOfferOtherApp(JSON.stringify(veraOffer), error || "this phone can't play its format");
-        } catch (_) { /* error stays as reported */ }
-      }
+      } else if (!retryCancelled) offerOtherApp();
     }
     return { aborted: false, veraTo };
   }
@@ -378,9 +385,9 @@ export function createRetryCloseController({
     // as VeraSaved.kt plays such a file on its own: AdultSafetySpec.savedOutcome)
     if (link && isPlayerLink(link)) {
       // (the caller checks the closing is still current, as it does for a findStream answer that left the player)
+      const castOk = !castOnly || await linkCastable(link);
       const verdict = await api.streams.linkVerdict(link).catch(() => "unavailable");
       const savedClean = !!veraSavedTo && veraSavedTo.link === link && veraSavedTo.veraAdult === "clean";
-      const castOk = !castOnly || await linkCastable(link);
       if (!castOk || (verdict !== "allow" && !(verdict === "unavailable" && savedClean))) {
         if (veraNextCandidate) veraNextCandidate = null;
         link = null;
@@ -390,7 +397,7 @@ export function createRetryCloseController({
   }
 
   // Step 5 of closeHandoff: handle post-close errors (manual pick failure, direct-resume fallback, spare retry).
-  async function handlePostCloseError({ closing, error, retrying, canResumeFallback, veraWas, veraResumed, outcome, tok, cancelled, markHanded, closeTarget }) {
+  async function handlePostCloseError({ closing, timeMs, error, retrying, canResumeFallback, veraWas, veraResumed, outcome, tok, cancelled, markHanded, closeTarget }) {
     if (cancelled()) return;
     if (error && !canResumeFallback && veraWas && veraWas.manual && api.engine.hasPickFailed()) {
       toast(`That stream didn't play: ${error}. Pick another one.`, 7000);
@@ -413,14 +420,23 @@ export function createRetryCloseController({
       return;
     }
     if (!tok && error && !retrying && api.streams.hasQuickPlayNext(PHONE)) {
-      session.carryStartZeroOnSpare(closing);
-      await new Promise((r) => setTimeout(r, 500));
-      const exp = parseDetailRoute(closing._veraExpectedDetail);
-      const cur = parseDetailRoute(loc.hash);
-      const detailOk = !exp || (!!cur && cur.type === exp.type && cur.id === exp.id && (!cur.videoId || !exp.videoId || cur.videoId === exp.videoId));
-      if (!PHONE && (session.getActive() || !detailOk || veraViewerAt() !== closing.viewer)) return;
-      const label = await api.streams.quickPlayNext(PHONE, closing.videoId, loc.hash);
-      if (label) return toast(`That stream didn't play. Trying ${label}.`, 5000);
+      // (PlaybackProgressSpec.lean, maySpare: offline every stream fails the same way, and the spare would be used up)
+      const online = () => nav?.onLine !== false;
+      const own = () => !session.getActive() && mayWrite(closing);
+      if (online()) {
+        await new Promise((r) => setTimeout(r, 500));
+        const exp = parseDetailRoute(closing._veraExpectedDetail);
+        const cur = parseDetailRoute(loc.hash);
+        const detailOk = !exp || (!!cur && cur.type === exp.type && cur.id === exp.id && (!cur.videoId || !exp.videoId || cur.videoId === exp.videoId));
+        if (!own() || (!PHONE && !detailOk)) return;
+        if (online()) {
+          session.carryStartOnSpare(closing, timeMs);
+          hist?.arrived?.();
+          const label = await api.streams.quickPlayNext(PHONE, closing.videoId, loc.hash, { current: () => own() && online() });
+          if (label) return toast(`That stream didn't play. Trying ${label}.`, 5000);
+          if (!own()) return;
+        }
+      }
     }
     if (error) toast(`This stream couldn't play: ${error}. Try another one.`, 7000);
   }
@@ -451,6 +467,7 @@ export function createRetryCloseController({
         resume: null,
         switched: switched && { ...switched, hash: link },
         activeHandoff: null,
+        adultOn: api.viewer.adultOn(),
       });
       closing?.stopSubs?.();
       session.clearActive();
@@ -469,7 +486,7 @@ export function createRetryCloseController({
       veraLogPlayerClose(logPlayback, veraRendered, !!(error || veraFailed || veraLogCode), veraLogCode);
       if (PHONE && logPlayback && typeof setTimeout === "function") setTimeout(() => api.engine.repush(["continue_watching_preview"]), 1500);
       const current = () => session.isActive(closing) && loc.hash === hash &&
-        closing.viewer === veraViewerAt() &&
+        mayWrite(closing) &&
         (veraResumed?.accountGen == null || veraResumed.accountGen === api.viewer.resumeGeneration());
       if (!logPlayback || closing.pending || !current()) {
         if (logPlayback && !closing.pending) {
@@ -478,6 +495,7 @@ export function createRetryCloseController({
           stopPartyPoll();
           if (!PHONE) api.diagnostics.tv2Finding(false);
           if (loc.hash === hash) hist?.back();
+          else handOverRefused(logPlayback);
         }
         if (error) note(`player closed (page had moved on), error: ${error}`);
         return;
@@ -494,8 +512,12 @@ export function createRetryCloseController({
       note(`player closed at ${Math.round(timeMs / 1000)}/${Math.round(durationMs / 1000)} s${ended ? ", ended" : ""}${next ? ", next" : ""}${error ? `, error: ${error}` : ""}`);
 
       const canResumeFallback = veraResumed && api.engine.hasResumeFailed();
-      const retrying = !canResumeFallback && !!veraFailed && closing.veraNext?.length > 0;
-      const { veraWas, outcome } = recordCloseOutcome({ closing, error, veraSwitch, veraResumed, veraFailed, veraRendered, retrying });
+      const failedHere = !canResumeFallback && !!veraFailed && closing.veraNext?.length > 0;
+      const { veraWas, outcome } = recordCloseOutcome({ closing, error, veraSwitch, veraResumed, veraFailed, veraRendered, retrying: failedHere });
+      // (a stream the viewer tapped: the app opens its list again, handlePostCloseError, instead of playing another one.
+      // The older TV page has no such list, and there Continue Watching counts as tapped too: it goes on by itself)
+      const ownPick = failedHere && !!error && !!veraWas?.manual && api.engine.hasPickFailed();
+      const retrying = failedHere && !ownPick;
       tv.partyVideo = null;
 
       const veraSavedTo = api.nextUp.savedNext(closing.hash);
@@ -505,12 +527,12 @@ export function createRetryCloseController({
       }
       if (timeMs > 0 && !error) tv.onProgress(timeMs, durationMs, true, playbackId);
 
-      const qr = await resolveQualityOrRetry({ closing, ended, error, veraSwitch, veraResumed, veraFailed, retrying, tok, current, cancelled, endTransition, closeTarget });
+      const qr = await resolveQualityOrRetry({ closing, ended, error, veraSwitch, veraResumed, veraFailed, retrying, ownPick, tok, current, cancelled, endTransition, closeTarget });
       if (qr.aborted) return;
       if (qr.veraTo && /^#\/player\//.test(qr.veraTo) && !cancelled()) {
         replaceWith(qr.veraTo, {
           hash: qr.veraTo,
-          ms: timeMs,
+          ms: retrying ? spareStart(closing, timeMs) : timeMs,
           viewer: closing.viewer,
           retry: retrying ? closing : null,
           tried: closing.veraTried || [],
@@ -525,8 +547,9 @@ export function createRetryCloseController({
           current: () => current() && !cancelled(),
           replaceWith: (link) => {
             const spare = "#" + String(link || "").replace(/^#/, "");
+            const ms = spareStart(closing, timeMs);
             replacedSpare = current() && !cancelled() &&
-              replaceWith(spare, closing.veraFromZero ? { hash: spare, ms: 0, viewer: closing.viewer } : null);
+              replaceWith(spare, ms >= 0 ? { hash: spare, ms, viewer: closing.viewer } : null);
             return replacedSpare;
           },
         });
@@ -597,7 +620,7 @@ export function createRetryCloseController({
       closing._veraExpectedDetail = veraExpectedDetail;
 
       await handlePostCloseError({
-        closing, error, retrying, canResumeFallback, veraWas, veraResumed, outcome, tok, cancelled,
+        closing, timeMs, error, retrying, canResumeFallback, veraWas, veraResumed, outcome, tok, cancelled,
         markHanded: () => { handedToNextRoute = true; },
         closeTarget,
       });
@@ -608,6 +631,11 @@ export function createRetryCloseController({
         if (loc.hash === hash) hist?.back();
       }
     } finally {
+      // (someone else is watching now, and the close stopped there: the page lets go of it)
+      if (closing?.veraClosed && session.isActive(closing) && !mayWrite(closing)) {
+        session.clearActive();
+        if (loc.hash === hash) hist?.back();
+      }
       if (tok && !handedToNextRoute && !endedToken) {
         if (session.peekLaunch()?.nextToken === tok) session.discardLaunch();
         endTransition();

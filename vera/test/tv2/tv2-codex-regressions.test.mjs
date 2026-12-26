@@ -50,7 +50,7 @@ test("REV 124 Codex fixes: TV Next includes local torrents when tvTorrents is en
 
 test("REV 124 Codex fixes: dxbi-tv.js preserves restarted without forcing seek 0, validates detail segments, shares veraViewerAt, and retries skips cleanly", async () => {
   assert.match(tvSrc, /function veraViewerAt\(\) \{\s+return api\.viewer\.current\(\);\s+\}/);
-  assert.match(tvSrc, /const veraStart = switched && switched\.ms >= 0 \? switched\.ms : startZero \? 0 : -1;/);
+  assert.match(tvSrc, /const veraStart = switched && switched\.ms >= 0 \? switched\.ms : startZero \? 0 : session\.takeSpareStart\(/);
   assert.match(tvSrc, /const switched = veraRestarted \? \{ hash: link, ms: -1, viewer: closing\.viewer, retry: null, tried: \[\], restarted: true \} : null;/);
   assert.match(tvSrc, /function parseDetailRoute\(hash\)/);
   assert.match(tvSrc, /if \(!PHONE && info\.videoId\) startTvSkipPoll\(\{ playbackId: info\.playbackId \}, info\.hash, info\.videoId, info\.viewer \|\| ""\);/);

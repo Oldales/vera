@@ -17,6 +17,8 @@ handoffs that act on its answer (`Stremio.kt` / `Stremio.swift` phone.play, `Ver
   on is marked; with 18+ off the others are kept and hidden (Section 8).
 * A marker word in the title's own words is no marker. For an episode of a clean title those are its show's names and
   that episode's own title, the same ones for the stream list and for Play (Section 9).
+* A check that waits (a link read, a title looked up) answers for the setting at its end (Section 11), and a play
+  starts only in the moment its check still holds (Section 12).
 -/
 
 namespace AdultSafety
@@ -750,5 +752,84 @@ theorem found_adult_blocks_saved (marked0 m : Bool) :
     savedOutcome false .clean (savedOnline false marked0 .clean (some (.adult, m))) = .block ∧
     savedOutcome false .clean (savedOnline false marked0 .clean (some (.clean, true))) = .block := by
   cases marked0 <;> cases m <;> decide
+
+/-! ## Section 11: a check that waits (`veraPlayerLinkVerdict`)
+Reading the link and looking the title up take time, in which 18+ can be switched off. The setting is read after them.
+A caller's own `allowAdult` can only be stricter than the viewer's setting: `false` always counts, `true` never opens
+anything the viewer has off. -/
+
+/-- [explicit]: the caller's `allowAdult`, when given; [now]: the viewer's setting once everything was awaited. -/
+def effective (explicit : Option Bool) (now : Bool) : Bool := explicit != some false && now
+
+def linkVerdict (explicit : Option Bool) (now : Bool) (t : TitleClass) (m : Bool) : Verdict :=
+  verdict (effective explicit now) t m
+
+/-- What it did before: the setting as the check began. Switched off meanwhile, an adult title still came out allowed. -/
+theorem setting_at_the_start_leaks :
+    verdict true .adult false = .allow ∧ linkVerdict none false .adult false = .deny := by decide
+
+/-- Off at the end: only a clean title's unmarked stream, whatever was passed or set before. -/
+theorem off_at_the_end (explicit : Option Bool) (t : TitleClass) (m : Bool)
+    (h : linkVerdict explicit false t m = .allow) : t = .clean ∧ m = false := by
+  rw [linkVerdict, show effective explicit false = false by simp [effective]] at h
+  cases t <;> cases m <;> simp_all [verdict]
+
+theorem explicit_true_opens_nothing (now : Bool) (t : TitleClass) (m : Bool) :
+    linkVerdict (some true) now t m = linkVerdict none now t m := by
+  cases now <;> rfl
+
+theorem explicit_false_is_off (now : Bool) (t : TitleClass) (m : Bool) :
+    linkVerdict (some false) now t m = verdict false t m := by
+  cases now <;> rfl
+
+/-! ## Section 12: from the check to the player (`veraAdultPass`, `engine-rpc.js` play)
+The page answers a link, the app asks for it to be played: two calls, with time between them. An allowed link leaves a
+pass (the link, the viewer, their setting then). Play starts at once while the pass holds; else it checks the link again
+and starts only if a pass holds at that moment. -/
+
+structure Pass where
+  link : Nat
+  viewer : Nat
+  optIn : Bool
+  deriving DecidableEq, Repr
+
+/-- `veraAdultPassHolds`: the same link and viewer, and 18+ still on when it was on. -/
+def passHolds (p : Option Pass) (link viewer : Nat) (now : Bool) : Bool :=
+  match p with
+  | none => false
+  | some p => p.link == link && p.viewer == viewer && (!p.optIn || now)
+
+/-- A pass is only given on `allow`. While it holds, the check would answer the same now, for the same viewer. -/
+theorem pass_is_a_fresh_check (p : Pass) (link viewer : Nat) (now : Bool) (t : TitleClass) (m : Bool)
+    (hgiven : verdict p.optIn t m = .allow) (h : passHolds (some p) link viewer now = true) :
+    verdict now t m = .allow ∧ p.link = link ∧ p.viewer = viewer := by
+  obtain ⟨l, v, o⟩ := p
+  simp only [passHolds, Bool.and_eq_true, beq_iff_eq] at h
+  refine ⟨?_, h.1.1, h.1.2⟩
+  cases o <;> cases now <;> cases t <;> cases m <;> simp_all [verdict]
+
+theorem switched_off_ends_the_pass (link viewer : Nat) :
+    passHolds (some ⟨link, viewer, true⟩) link viewer false = false := by simp [passHolds]
+
+inductive Start where
+  | started
+  | refused (v : Verdict)
+  deriving DecidableEq, Repr
+
+/-- [held]: the pass as play is asked for; [checked]: the link's verdict when it doesn't; [after]: the pass right after. -/
+def start (held : Bool) (checked : Verdict) (after : Bool) : Start :=
+  if held then .started
+  else match checked with
+    | .allow => if after then .started else .refused .unavailable
+    | v => .refused v
+
+/-- Nothing starts without a pass that holds at that moment. -/
+theorem started_needs_a_pass (held after : Bool) (c : Verdict) (h : start held c after = .started) :
+    held = true ∨ (c = .allow ∧ after = true) := by
+  cases held <;> cases after <;> cases c <;> simp_all [start]
+
+/-- A denial and a check that failed stay two answers. -/
+theorem refusals_stay_apart (after : Bool) :
+    start false .deny after = .refused .deny ∧ start false .unavailable after = .refused .unavailable := ⟨rfl, rfl⟩
 
 end AdultSafety

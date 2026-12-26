@@ -27,23 +27,23 @@ describe("Restart's spare stream", () => {
     assert.equal(session.shouldStartAtZero({ pending: { viewer: "v1" }, videoId: "tt1:1:2", viewer: "v1" }), false);
     // A Resume never starts at 0:00
     assert.equal(session.shouldStartAtZero({ pending: { startZero: true, resume: { link: "#/player/b" }, viewer: "v1" }, videoId: "tt1:1:2", viewer: "v1" }), false);
-    session.carryStartZeroOnSpare({ veraFromZero: true, videoId: "tt1:1:2", viewer: "v1" });
+    session.carryStartOnSpare({ veraFromZero: true, videoId: "tt1:1:2", viewer: "v1" });
     assert.equal(session.shouldStartAtZero({ pending: { resume: { link: "#/player/b" }, viewer: "v1" }, videoId: "tt1:1:2", viewer: "v1" }), false, "nor a Restart's spare 0:00 on a Resume");
   });
 
   it("the spare for the same episode and viewer starts at 0:00 too, once", () => {
     let clock = 1_000_000;
     const session = createPlaybackSession({ now: () => clock });
-    session.carryStartZeroOnSpare({ veraFromZero: true, videoId: "tt1:1:2", viewer: "v1" });
+    session.carryStartOnSpare({ veraFromZero: true, videoId: "tt1:1:2", viewer: "v1" });
     assert.equal(session.shouldStartAtZero({ pending: { viewer: "v1" }, videoId: "tt1:1:2", viewer: "v1" }), true);
-    assert.equal(session.getStartZeroFor(), null);
+    assert.equal(session.getSpareStart(), null);
     assert.equal(session.shouldStartAtZero({ pending: { viewer: "v1" }, videoId: "tt1:1:2", viewer: "v1" }), false);
   });
 
   it("not for another episode, another viewer, or once it's stale", () => {
     let clock = 1_000_000;
     const session = createPlaybackSession({ now: () => clock });
-    session.carryStartZeroOnSpare({ veraFromZero: true, videoId: "tt1:1:2", viewer: "v1" });
+    session.carryStartOnSpare({ veraFromZero: true, videoId: "tt1:1:2", viewer: "v1" });
     assert.equal(session.shouldStartAtZero({ pending: { viewer: "v1" }, videoId: "tt1:1:3", viewer: "v1" }), false);
     assert.equal(session.shouldStartAtZero({ pending: { viewer: "v2" }, videoId: "tt1:1:2", viewer: "v2" }), false);
     clock += 30001;
@@ -53,7 +53,7 @@ describe("Restart's spare stream", () => {
   it("closeHandoff arms it only before dx.bi tries its spare after a Restart's stream failed", () => {
     const postErr = slice(tvJs, "async function handlePostCloseError(", "async function closeHandoff(");
     const spare = slice(postErr, "if (!tok && error && !retrying && api.streams.hasQuickPlayNext(PHONE)) {", "if (label)");
-    assert.match(spare, /session\.carryStartZeroOnSpare\(closing\)/);
+    assert.match(spare, /session\.carryStartOnSpare\(closing, timeMs\)/);
     assert.match(tvJs, /veraFromZero: startZero \|\| !!switched\?\.retry\?\.veraFromZero,/);
     assert.doesNotMatch(tvJs, /__veraStartZero/);
   });

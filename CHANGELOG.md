@@ -6,6 +6,22 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Your place stays yours when someone switches profile (all platforms):** Switching to another profile while a video is
+  open, or while it closes, no longer puts its place or its "watched" mark on the next profile. Marking a season watched
+  stops at the switch instead of going on for the next viewer (`vera/bridge/playback/core-profile.js`,
+  `vera/bridge/engine-rpc.js`, `PlaybackProgressSpec.lean`).
+- **A video that keeps playing keeps its place (Android, iPhone and iPad):** When you start another video and it's called
+  off, turned down or can't be played, the first one plays on, and Vera goes on saving where you are in it. Closing a
+  video no longer starts the one before it again (`vera/bridge/playback.js`).
+- **18+ counts at the moment a video starts (all platforms):** Switching 18+ off while a stream is being checked, or while
+  the player gets ready, now stops a video that isn't allowed any more. A title that couldn't be checked doesn't start with
+  18+ off, Continue Watching on iPhone included (`vera/core/adult-safety.js`, `vera/picker/normalize.js`,
+  `AdultSafetySpec.lean`).
+- **A stream you picked yourself isn't swapped (Android phone and tablet, native TV screens, iPhone and iPad):** When it
+  can't play on the device, Vera says so and opens the stream list again instead of starting another one. On iPhone and
+  iPad you open the list yourself for now (`vera/bridge/playback/retry-close.js`).
+- **The next stream goes on where the last one stopped (all platforms):** It could start at 0:00 or at an older place. With
+  no connection Vera no longer uses up its spare stream (`vera/bridge/playback-session.js`).
 - **Quieter sync (all platforms):** Vera asks the sync server only when it can have something new. On an account's only
   device that is about once a day while the app stays open, and when it is started again after 15 minutes; with a second
   device about, it asks within 15 seconds to 5 minutes of coming back to the front, as often as before while both are in

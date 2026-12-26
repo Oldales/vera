@@ -66,6 +66,12 @@ export function playbackBindings(win, { session = sessionMod.createPlaybackSessi
         native?.control?.({ cmd: "close", playbackId: route.previousPlaybackId });
       }
     },
+    // (who may write, and going back to what still plays: vera/test/bridge/playback-owner.test.mjs has the real ones)
+    coreProfile: { watch() {}, settled: () => true },
+    mayWrite: (playback) => playback.viewer === api.viewer.current(),
+    behind: new WeakMap(),
+    takeUpAgain: () => false,
+    goBack() {},
     stopPartyPoll() {},
     startPartyPoll() {},
     checkLateNext() {},

@@ -218,6 +218,8 @@ export const STATS_DX_METHODS = Object.freeze({
 export const PLUGIN_PLAYBACK_API = Object.freeze({
   viewer: Object.freeze([
     "veraViewer",
+    "veraViewerProfile",
+    "veraAdultOn",
     "veraResumeGeneration",
     "veraResumeAccount",
     "phone.viewers",

@@ -245,6 +245,7 @@ const tvAssetNext = assembleBridgeIife([
     "vera/bridge/playback/stream-resolve.js",
     "vera/bridge/playback/payload.js",
     "vera/bridge/playback/party-video.js",
+    "vera/bridge/playback/core-profile.js",
     "vera/bridge/playback/retry-close.js",
     "vera/bridge/playback.js",
     "vera/core/credentials.js",
