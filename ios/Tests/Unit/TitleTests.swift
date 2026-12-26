@@ -51,6 +51,128 @@ final class TitleTests: XCTestCase {
         XCTAssertTrue(DetailAnswerRules.tallHero(asks: true, titleWide: false, background: "b", about: some))
     }
 
+    // MARK: - Season packs
+
+    func testAPacksFilesGoWhereTheyBelong() {
+        func video(_ id: String, season: Int? = nil, watched: Bool = false) -> Video {
+            Video(VeraShared.object(["id": id, "title": "File \(id)", "season": season, "episode": nil, "watched": watched]))
+        }
+        func file(_ id: String, _ season: Int?, _ episode: Int?) -> PackFile {
+            PackFile(VeraShared.object(["id": id, "season": season, "episode": episode]))
+        }
+        let files = [video("c"), video("special"), video("a", watched: true), video("b"), video("a"), video("new")]
+        let packed = TitleWords.packed(files, as: [file("a", 1, 1), file("b", 1, 2), file("gone", 1, 3), file("c", 2, 1), file("special", 0, nil)])
+        XCTAssertEqual(packed.map(\.id), ["a", "b", "c", "special", "new"])
+        XCTAssertEqual(packed.map(\.season), [1, 1, 2, 0, 1])
+        XCTAssertEqual(packed.map(\.episode), [1, 2, 1, nil, nil])
+        // (what's watched and what it's called are still the addon's)
+        XCTAssertTrue(packed[0].watched)
+        XCTAssertEqual(packed[0].title, "File a")
+        XCTAssertEqual(TitleWords.packed(files, as: []).map(\.id), ["c", "special", "a", "b", "new"])
+    }
+
+    // MARK: - A show's two tabs
+
+    func testTheOtherTabIsWhereItWasLeftOnceTheBarIsPinned() {
+        // (what's over the tabs shows: it stays put)
+        XCTAssertNil(TitleTabRules.target(now: 100, pinAt: 400, kept: 900))
+        XCTAssertEqual(TitleTabRules.target(now: 400, pinAt: 400, kept: nil), 400)
+        XCTAssertEqual(TitleTabRules.target(now: 1200, pinAt: 400, kept: nil), 400)
+        XCTAssertEqual(TitleTabRules.target(now: 1200, pinAt: 400, kept: 900), 900)
+        // (left before the bar was pinned: at its start, or the bar would come loose)
+        XCTAssertEqual(TitleTabRules.target(now: 1200, pinAt: 400, kept: 80), 400)
+    }
+
+    // MARK: - TitleDownloadRules (SeasonBar, VeraDetailActions.kt)
+
+    func testASeasonOffersWhatIsLeftToDownload() {
+        func video(_ n: Int, upcoming: Bool = false) -> Video { Video(["id": "a:2:\(n)", "title": "Name \(n)", "season": 2, "episode": n, "upcoming": upcoming]) }
+        let videos = [video(1), video(2), video(3), video(4, upcoming: true)]
+        func season(_ states: [String: Downloads.Item.State]) -> TitleDownloadRules.Season? { TitleDownloadRules.season(videos) { states[$0] } }
+
+        XCTAssertEqual(season([:])?.missing, ["a:2:1", "a:2:2", "a:2:3"])
+        XCTAssertEqual(season([:])?.label, "Download season")
+        // (one that failed is asked for again; one that waits or is paused isn't)
+        let some = season(["a:2:1": .failed, "a:2:2": .paused, "a:2:3": .waiting])
+        XCTAssertEqual(some?.missing, ["a:2:1"])
+        XCTAssertEqual(some?.label, "Download the other 1")
+        XCTAssertEqual(season(["a:2:1": .done, "a:2:2": .done, "a:2:3": .downloading])?.label, "Season downloaded")
+        // (nothing is out yet)
+        XCTAssertNil(TitleDownloadRules.season([video(4, upcoming: true)]) { _ in nil })
+
+        XCTAssertEqual(TitleDownloadRules.detail(season: 2, count: 3), "Season 2 · 3 episodes")
+        XCTAssertEqual(TitleDownloadRules.detail(season: nil, count: 1), "Episodes · 1 episode")
+        XCTAssertEqual(TitleDownloadRules.detail(of: video(3)), "S2 E3 · Name 3")
+        XCTAssertEqual(TitleDownloadRules.detail(of: Video(["id": "b", "title": "Special"])), "Special")
+    }
+
+    func testADownloadInAWordAndInALine() {
+        XCTAssertEqual(TitleDownloadRules.word(.downloading, progress: 0.616), "62%")
+        XCTAssertEqual(TitleDownloadRules.word(.waiting, progress: 0), "Waiting")
+        XCTAssertEqual(TitleDownloadRules.word(.done, progress: 1), "Saved")
+        XCTAssertEqual(TitleDownloadRules.line(.paused, progress: 0.45), "Paused · 45%")
+        XCTAssertEqual(TitleDownloadRules.line(.failed, progress: 0.1), "Download failed")
+    }
+
+    func testASwipeGoesOverPastHalfOrWithAFlick() {
+        func goes(_ drag: CGFloat, _ side: CGFloat, _ velocity: CGFloat = 0) -> Bool { TitleTabRules.goes(drag: drag, side: side, width: 400, velocity: velocity) }
+        XCTAssertFalse(goes(-199, -1))
+        XCTAssertTrue(goes(-201, -1))
+        XCTAssertTrue(goes(201, 1))
+        XCTAssertTrue(goes(-30, -1, -900))
+        // (flicked back, also from past half)
+        XCTAssertFalse(goes(-300, -1, 900))
+        XCTAssertFalse(goes(0, -1, -900))
+        XCTAssertFalse(TitleTabRules.goes(drag: 10, side: 1, width: 0, velocity: 900))
+    }
+
+    @MainActor
+    func testTheTabsFollowTheFingerAndTheBarStays() {
+        let tabs = TitleTabs()
+        tabs.room(400)
+        tabs.placed(at: 500, under: 100)
+        tabs.scrolled(to: 200)
+        XCTAssertFalse(tabs.pinned)
+        // (nothing on that side: the swipe is Back's)
+        XCTAssertNil(tabs.beside(1))
+        XCTAssertEqual(tabs.beside(-1), .extras)
+
+        tabs.scrolled(to: 1000)
+        XCTAssertTrue(tabs.pinned)
+        tabs.begin(.extras)
+        XCTAssertTrue(tabs.quiet)
+        XCTAssertNil(tabs.beside(-1))
+        tabs.move(-100)
+        XCTAssertEqual(tabs.progress, 0.25)
+        XCTAssertEqual(tabs.x(.episodes), -100)
+        XCTAssertEqual(tabs.x(.extras), 300)
+        XCTAssertEqual(tabs.drop, 600)
+        // (not past its own place, nor the other way)
+        tabs.move(-900)
+        XCTAssertEqual(tabs.x(.extras), 0)
+        tabs.move(50)
+        XCTAssertEqual(tabs.x(.episodes), 0)
+        tabs.end(velocity: 0, calm: true)
+        XCTAssertEqual(tabs.selected, .episodes)
+        XCTAssertNil(tabs.coming)
+
+        tabs.go(to: .extras, calm: true)
+        XCTAssertEqual(tabs.selected, .extras)
+        XCTAssertEqual(tabs.progress, 1)
+        XCTAssertEqual(tabs.x(.extras), 0)
+        tabs.scrolled(to: 400)
+        XCTAssertTrue(tabs.pinned)
+        // (back where the episodes were left)
+        tabs.begin(.episodes)
+        XCTAssertEqual(tabs.drop, -600)
+        tabs.move(300)
+        XCTAssertEqual(tabs.progress, 0.25)
+        tabs.end(velocity: 0, calm: true)
+        XCTAssertEqual(tabs.selected, .episodes)
+        tabs.reset()
+        XCTAssertEqual(tabs.drop, 0)
+    }
+
     // MARK: - Who may open it
 
     func testAKidsProfileWaitsForAnAnswerAndEitherNoIsANo() {
@@ -486,6 +608,28 @@ final class TitleTests: XCTestCase {
         XCTAssertNil(pressed.target)
         XCTAssertFalse(pressed.fromStart)
         XCTAssertFalse(pressed.resuming)
+    }
+
+    func testARestartNeverPlaysThePickOfAListForGoingOn() {
+        let restart = PlayWait(target: "tt99999902", fromStart: true), resume = PlayWait(target: "tt99999902", resuming: true)
+        XCTAssertFalse(StreamsRead(key: "a").fits(restart))
+        XCTAssertTrue(StreamsRead(key: "a", fromStart: true).fits(restart))
+        XCTAssertTrue(StreamsRead(key: "a").fits(resume))
+        XCTAssertFalse(StreamsRead(key: "a", fromStart: true).fits(resume))
+    }
+
+    func testAListReadForACalledOffRestartIsReadAgain() {
+        var pressed = PlayWait(target: "tt99999902", fromStart: true)
+        let read = StreamsRead(key: "a", fromStart: true)
+        // (Play waits: asked again at every word from an addon)
+        XCTAssertFalse(read.stands(key: "a", for: pressed))
+        pressed.end()
+        XCTAssertFalse(read.stands(key: "a", for: pressed))
+        // (read again, for going on: that one stays until there are other streams)
+        XCTAssertTrue(StreamsRead(key: "a").stands(key: "a", for: pressed))
+        XCTAssertFalse(StreamsRead(key: "a").stands(key: "b", for: pressed))
+        // (the stream of a Restart didn't play: the list to pick another from is Restart's too)
+        XCTAssertFalse(StreamsRead(key: "a").stands(key: "a", for: PlayWait(fromStart: true)))
     }
 
     func testPlayDoesntWaitForEveryAddonOnceItIsLate() {

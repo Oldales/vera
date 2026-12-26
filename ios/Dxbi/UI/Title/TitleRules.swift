@@ -278,6 +278,26 @@ enum TitleWords {
         }
     }
 
+    /**
+     * A season pack's files in the order and the seasons they belong to ([files], AddonFiles.kt). One that isn't in there stays,
+     * at the end, and what has no season is in the first
+     */
+    static func packed(_ videos: [Video], as files: [PackFile]) -> [Video] {
+        var left = Dictionary(videos.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var out: [Video] = files.compactMap { file in
+            guard var video = left.removeValue(forKey: file.id) else { return nil }
+            video.season = file.season ?? 1
+            video.episode = file.episode
+            return video
+        }
+        for video in videos {
+            guard var video = left.removeValue(forKey: video.id) else { continue }
+            video.season = video.season ?? 1
+            out.append(video)
+        }
+        return out
+    }
+
     /** Merge loaded details with preview so the title never flashes back to empty fields */
     static func mergeTitle(loaded: Title?, preview: Title) -> Title {
         guard var t = loaded else { return preview }
@@ -323,6 +343,21 @@ struct PlayWait: Equatable {
     func sure(sameAsLastTime: Bool, settled: Bool) -> Bool {
         target != nil && (sameAsLastTime || settled || late)
     }
+}
+
+/** What the page's list of streams was read for. One for a Restart is another list than one for going on (DetailScreen.kt, choicesFromStart) */
+struct StreamsRead: Equatable {
+    /** The streams there were (`Details.streamsKey`); empty: nothing was read */
+    var key = ""
+    var fromStart = false
+
+    /** Nothing to ask again: the same streams, nothing waits, and it wasn't read for a Restart that was called off since */
+    func stands(key: String, for pressed: PlayWait) -> Bool {
+        self.key == key && pressed.target == nil && fits(pressed)
+    }
+
+    /** Whether its pick is the one this Play is for */
+    func fits(_ pressed: PlayWait) -> Bool { fromStart == pressed.fromStart }
 }
 
 /** One line of a list whose own ids can come twice: SwiftUI leaves lines out, or draws the wrong one, when two are the same */
