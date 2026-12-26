@@ -14,7 +14,11 @@ struct MoodView: View {
         Group {
             // (opened before Search's lists were in, or after they failed: it starts as soon as this one is there)
             if let list = lane.gridTarget(for: id) {
-                SearchGridPage(id: id, start: list)
+                if id.hasPrefix("brand:"), let ref = StudioRef(list.grid) {
+                    StudioView(ref: ref, grid: list.grid)
+                } else {
+                    SearchGridPage(id: id, start: list)
+                }
             } else {
                 missing
             }
