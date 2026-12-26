@@ -231,6 +231,7 @@ struct TitleView: View {
             .onChange(of: pageKey) { readEpisodePrefs() }
             .onChange(of: episodeFilter) { keepEpisodePrefs() }
             .onChange(of: episodeOrder) { keepEpisodePrefs() }
+            .onChange(of: words?.videos.isEmpty == false, initial: true) { openSeason() }
             .onChange(of: playable != nil, initial: true) { whenReady() }
     }
 
@@ -431,10 +432,18 @@ struct TitleView: View {
         stremio.open(ref.type, split.show, videoId: split.episode(asked: nil, saved: saved))
     }
 
+    /** Opened at one season (Search): its episodes at once, unless they've picked another by now */
+    private func openSeason() {
+        guard episodic, season == nil, let asked = TitleOpening.episode(ref, in: words?.videos ?? [])?.season else { return }
+        season = asked
+        seasonsOpen = true
+    }
+
     /** The page has its details: the season and episode they're on, and Play when it was opened to play */
     private func whenReady() {
         guard !blocked, let d = playable else { return }
         if episodic {
+            openSeason()
             if season == nil { season = nextVideo?.season ?? d.seasons.first }
             if details?.videoId == nil, let v = nextVideo { stremio.open(ref.type, id, videoId: v.id) }
         }
@@ -1013,7 +1022,8 @@ struct TitleView: View {
     private var nextVideo: Video? {
         guard episodic, let d = playable else { return nil }
         // (the one picked first: the page moves it on to the next episode after one is finished)
-        return d.videos.first { $0.id == details?.videoId } ?? d.videos.first { $0.id == d.resumeVideoId }
+        if let picked = d.videos.first(where: { $0.id == details?.videoId }) ?? TitleOpening.episode(ref, in: d.videos) { return picked }
+        return d.videos.first { $0.id == d.resumeVideoId }
             ?? d.videos.first { ($0.season ?? 0) > 0 && !$0.upcoming } ?? d.videos.first
     }
 

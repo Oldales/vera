@@ -79,6 +79,26 @@ final class TitleTests: XCTestCase {
         XCTAssertEqual(TitleAccess.block(details: nil, access: no, kids: false), "yes")
     }
 
+    // MARK: - Opened at a season
+
+    func testOpensOnTheSeasonItWasOpenedAt() {
+        let videos = ["1:1", "1:2", "7:1"].map { Video(["id": "tt99999911:\($0)"]) }
+        var ref = TitleRef(type: "series", id: "tt99999911")
+        XCTAssertNil(ref.videoId)
+        XCTAssertNil(TitleOpening.episode(ref, in: videos))
+
+        ref.videoId = "tt99999911:7:1"
+        XCTAssertEqual(TitleOpening.episode(ref, in: videos)?.id, "tt99999911:7:1")
+        // (nothing to look in yet, or an episode the show doesn't have)
+        XCTAssertNil(TitleOpening.episode(ref, in: []))
+        ref.videoId = "tt99999911:9:1"
+        XCTAssertNil(TitleOpening.episode(ref, in: videos))
+        // (opened to play: that goes by where they are in the show)
+        ref.videoId = "tt99999911:7:1"
+        ref.play = true
+        XCTAssertNil(TitleOpening.episode(ref, in: videos))
+    }
+
     // MARK: - MoreSheetRules & TitleWords
 
     func testMoreSheetRowsAndDividers() {

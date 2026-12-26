@@ -105,6 +105,17 @@ enum MoreSheetRules {
 }
 
 /** The page's words (ShortRuntime.kt, VeraDetailWords.kt, VeraLibraryCategoryRules.kt) */
+enum TitleOpening {
+    /**
+     * The episode a page was opened at (`openSeason` in PhoneApp.kt): not when it was opened to play, and only one the show has.
+     * Where they left off in the show doesn't count, as on Android: it was this season they tapped
+     */
+    static func episode(_ ref: TitleRef, in videos: [Video]) -> Video? {
+        guard !ref.play, let id = ref.videoId else { return nil }
+        return videos.first { $0.id == id }
+    }
+}
+
 enum TitleWords {
     static let categoryNameMax = 40
 
