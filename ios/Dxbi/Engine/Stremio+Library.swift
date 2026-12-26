@@ -168,7 +168,7 @@ final class LibraryLane: LaneState {
 
 /** The library, and videos saved on the phone (lane 5) */
 extension Stremio {
-    private var libraryAccountKey: String { account?.accountKey ?? "" }
+    var libraryAccountKey: String { account?.accountKey ?? "" }
 
     private var libraryCachedAllowAdult: Bool {
         !kidsNow && profilesLane.adultOn == true
@@ -515,35 +515,26 @@ extension Stremio {
         let to = !item.watched
         let who = viewer?.id
         let whoTag = veraTag(viewer)
-        let beforeWatched = item.watched
-        let beforeStarted = item.started
-        let beforeProgress = item.progress
+        let stamp = titleViewerStamp()
         Task { @MainActor [weak self] in
             guard let self else { return }
             let whoArg: Any = who.map { $0 as Any } ?? NSNull()
             let raw = await self.veraDxForViewer(who, "phone.veraSearchWatched", item.bridgePayload, to, whoArg)
-            guard self.viewer?.id == who, self.veraTag(self.viewer) == whoTag else { return }
+            guard self.sameTitleViewer(stamp), self.viewer?.id == who, self.veraTag(self.viewer) == whoTag else { return }
             guard let obj = raw as? JSON, obj.bool("direct") else {
                 onFallbackOpen()
                 return
             }
-            self.patchLibraryItem(id: item.id) { entry in
-                entry.watched = to
-                if to { entry.started = false; entry.progress = 0 }
-            }
+            let undoChange = self.noteTitleWatched(item.title, watched: to, for: who, stamp: stamp)
             VeraHaptics.confirm()
             self.show(to ? "\(item.name) marked as watched" : "\(item.name) marked as not watched") { [weak self] in
-                guard let self, self.viewer?.id == who, self.veraTag(self.viewer) == whoTag else { return }
+                guard let self, self.sameTitleViewer(stamp), self.viewer?.id == who, self.veraTag(self.viewer) == whoTag else { return }
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     let undoRaw = await self.veraDxForViewer(who, "phone.veraSearchWatched", item.bridgePayload, !to, whoArg, true)
-                    guard self.viewer?.id == who, self.veraTag(self.viewer) == whoTag else { return }
+                    guard self.sameTitleViewer(stamp), self.viewer?.id == who, self.veraTag(self.viewer) == whoTag else { return }
                     if (undoRaw as? JSON)?.bool("direct") == true {
-                        self.patchLibraryItem(id: item.id) { entry in
-                            entry.watched = beforeWatched
-                            entry.started = beforeStarted
-                            entry.progress = beforeProgress
-                        }
+                        undoChange?.undo()
                     } else {
                         self.show("Couldn't undo. Try again in a moment.")
                     }
@@ -555,26 +546,26 @@ extension Stremio {
     func libraryRemoveFromList(_ item: LibraryItem) {
         let who = viewer?.id
         let whoTag = veraTag(viewer)
-        let previousIndex = libraryLane.all?.firstIndex(where: { $0.id == item.id })
+        let stamp = titleViewerStamp()
         Task { @MainActor [weak self] in
             guard let self else { return }
             let whoArg: Any = who.map { $0 as Any } ?? NSNull()
             let raw = await self.veraDxForViewer(who, "phone.veraSearchList", item.bridgePayload, false, whoArg)
-            guard self.viewer?.id == who, self.veraTag(self.viewer) == whoTag else { return }
+            guard self.sameTitleViewer(stamp), self.viewer?.id == who, self.veraTag(self.viewer) == whoTag else { return }
             guard (raw as? JSON)?.bool("ok") == true else {
                 self.show("Couldn't remove from My List")
                 return
             }
-            self.removeLibraryItemLocally(id: item.id)
+            let undoChange = self.noteTitleInList(item.title, inList: false, for: who, stamp: stamp)
             VeraHaptics.confirm()
             self.show("\(item.name) removed from My List") { [weak self] in
-                guard let self, self.viewer?.id == who, self.veraTag(self.viewer) == whoTag else { return }
+                guard let self, self.sameTitleViewer(stamp), self.viewer?.id == who, self.veraTag(self.viewer) == whoTag else { return }
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     let undoRaw = await self.veraDxForViewer(who, "phone.veraSearchList", item.bridgePayload, true, whoArg)
-                    guard self.viewer?.id == who, self.veraTag(self.viewer) == whoTag else { return }
+                    guard self.sameTitleViewer(stamp), self.viewer?.id == who, self.veraTag(self.viewer) == whoTag else { return }
                     if (undoRaw as? JSON)?.bool("ok") == true {
-                        self.restoreLibraryItemLocally(item, at: previousIndex)
+                        undoChange?.undo()
                     } else {
                         self.show("Couldn't undo. Try again in a moment.")
                     }
@@ -586,25 +577,25 @@ extension Stremio {
     func libraryHideTitle(_ item: LibraryItem) {
         let who = viewer?.id
         let whoTag = veraTag(viewer)
-        let previousIndex = libraryLane.all?.firstIndex(where: { $0.id == item.id })
+        let stamp = titleViewerStamp()
         Task { @MainActor [weak self] in
             guard let self else { return }
             let raw = await self.veraDxForViewer(who, "phone.veraHide", item.type, item.id, item.name, item.poster ?? "", true)
-            guard self.viewer?.id == who, self.veraTag(self.viewer) == whoTag else { return }
+            guard self.sameTitleViewer(stamp), self.viewer?.id == who, self.veraTag(self.viewer) == whoTag else { return }
             guard (raw as? JSON)?.bool("hidden") == true else {
                 self.show("Couldn't hide the title")
                 return
             }
-            self.removeLibraryItemLocally(id: item.id)
+            let undoChange = self.noteTitleHidden(item.title, hidden: true, for: who, stamp: stamp)
             VeraHaptics.confirm()
             self.show("\(item.name) won't show again") { [weak self] in
-                guard let self, self.viewer?.id == who, self.veraTag(self.viewer) == whoTag else { return }
+                guard let self, self.sameTitleViewer(stamp), self.viewer?.id == who, self.veraTag(self.viewer) == whoTag else { return }
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     let undoRaw = await self.veraDxForViewer(who, "phone.veraHide", item.type, item.id, item.name, item.poster ?? "", false)
-                    guard self.viewer?.id == who, self.veraTag(self.viewer) == whoTag else { return }
+                    guard self.sameTitleViewer(stamp), self.viewer?.id == who, self.veraTag(self.viewer) == whoTag else { return }
                     if let obj = undoRaw as? JSON, obj["hidden"] as? Bool == false {
-                        self.restoreLibraryItemLocally(item, at: previousIndex)
+                        undoChange?.undo()
                     } else {
                         self.show("Couldn't undo. Try again in a moment.")
                     }
