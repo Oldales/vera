@@ -69,6 +69,7 @@ const HOST_METHODS = Object.freeze({
   rankSearch: Object.freeze({ android: true, ios: false }),
   veraOfferOtherApp: Object.freeze({ android: true, ios: false }),
   veraNextEnd: Object.freeze({ android: true, ios: false }),
+  veraNextRefused: Object.freeze({ android: true, ios: false }),
   veraResumeFallback: Object.freeze({ android: true, ios: false }),
   veraNetBudget: Object.freeze({ android: true, ios: false }),
   veraFetch: Object.freeze({ android: true, ios: false }),
@@ -222,6 +223,8 @@ const STATS_DX_METHODS = Object.freeze({
 const PLUGIN_PLAYBACK_API = Object.freeze({
   viewer: Object.freeze([
     "veraViewer",
+    "veraViewerProfile",
+    "veraAdultOn",
     "veraResumeGeneration",
     "veraResumeAccount",
     "phone.viewers",
@@ -244,6 +247,7 @@ const PLUGIN_PLAYBACK_API = Object.freeze({
     "veraQualityLink",
     "veraIsCastableStream",
     "veraLinkVerdict",
+    "veraLinkHolds",
     "veraRetried",
     "veraPlayed",
     "veraPlayNote",
@@ -522,6 +526,11 @@ function createHostAdapter(bridge, token, {
     ),
     veraOfferOtherApp: (json, reason) => { if (bridge.veraOfferOtherApp) bridge.veraOfferOtherApp(token, json, reason); },
     veraNextEnd: (nextToken) => { if (bridge.veraNextEnd) bridge.veraNextEnd(token, Number(nextToken) || 0); },
+    veraNextRefused: (nextToken, verdict) => {
+      if (!bridge.veraNextRefused) return false;
+      bridge.veraNextRefused(token, Number(nextToken) || 0, verdict);
+      return true;
+    },
     veraResumeFallback: bridge.veraResumeFallback
       ? (nextToken, info) => bridge.veraResumeFallback(token, nextToken, info.type, info.id, info.videoId ?? null, info.viewer ?? null, !!info.transient)
       : null,
@@ -1407,9 +1416,18 @@ function parseDetailRoute(hash) {
     : null;
 }
 
+/** Where the stream that takes [closing]'s place goes on: where that one got to; 0 when it was at 0:00 on purpose
+ *  (Restart, or it played and was brought back there); where it was to start when it never got going. -1: not known
+ *  (PlaybackProgressSpec.lean, retryStart). */
+function retryStart(closing, timeMs = 0, rendered = false) {
+  if (timeMs > 0) return timeMs;
+  if (closing?.veraFromZero || rendered || closing?.veraLastTick?.time === 0) return 0;
+  return closing?.startMs > 0 ? closing.startMs : -1;
+}
+
 function createPlaybackSession({ now = () => Date.now(), spareZeroTtlMs = VERA_SPARE_START_ZERO_TTL_MS } = {}) {
   let armedLaunch = null;
-  let startZeroFor = null;
+  let spareStartFor = null;
   let switchedAt = null;
   let active = null;
   let restoring = false;
@@ -1459,6 +1477,7 @@ function createPlaybackSession({ now = () => Date.now(), spareZeroTtlMs = VERA_S
     fromStart = false,
     resume = null,
     switched,
+    manual,
     activeHandoff,
   } = {}) {
     const tok = Number(nextToken) || 0;
@@ -1471,8 +1490,8 @@ function createPlaybackSession({ now = () => Date.now(), spareZeroTtlMs = VERA_S
       return { armed: false, reason: "active", replaced: null };
     }
     const replaced = discardLaunch();
-    // An explicit play or resume decides its own start point; any spare-retry 0:00 from an earlier Restart is cleared.
-    startZeroFor = null;
+    // An explicit play or resume decides its own start point; one kept for a spare stream is cleared.
+    spareStartFor = null;
     const cleanResume = resume && typeof resume === "object" ? resume : null;
     armedLaunch = {
       hash,
@@ -1484,6 +1503,7 @@ function createPlaybackSession({ now = () => Date.now(), spareZeroTtlMs = VERA_S
       viewer,
       fromStart: !cleanResume && !!fromStart,
       resume: cleanResume,
+      manual,
     };
     if (switched !== undefined) switchedAt = switched;
     return { armed: true, reason: null, replaced, launch: armedLaunch };
@@ -1511,6 +1531,7 @@ function createPlaybackSession({ now = () => Date.now(), spareZeroTtlMs = VERA_S
         viewer,
         resume,
         startZero,
+        manual: launch.manual,
       };
     }
     const discarded = discardLaunch();
@@ -1548,7 +1569,7 @@ function createPlaybackSession({ now = () => Date.now(), spareZeroTtlMs = VERA_S
   }
 
   function cancel() {
-    startZeroFor = null;
+    spareStartFor = null;
     restoring = false;
     phase = "idle";
     const discarded = discardLaunch();
@@ -1558,7 +1579,7 @@ function createPlaybackSession({ now = () => Date.now(), spareZeroTtlMs = VERA_S
   }
 
   function clearResume() {
-    startZeroFor = null;
+    spareStartFor = null;
     if (armedLaunch) {
       armedLaunch.fromStart = false;
       armedLaunch.resume = null;
@@ -1572,24 +1593,22 @@ function createPlaybackSession({ now = () => Date.now(), spareZeroTtlMs = VERA_S
     return r;
   }
 
-  function carryStartZeroOnSpare(closing, at = now()) {
-    if (!closing?.veraFromZero) return false;
-    startZeroFor = { videoId: closing.videoId, viewer: closing.viewer, until: at + spareZeroTtlMs };
-    return true;
+  /** Kept for the spare stream Vera tries next for [closing]'s video: where it starts ([ms] -1: not known) */
+  function carryStartOnSpare(closing, ms, at = now()) {
+    spareStartFor = closing ? { videoId: closing.videoId, viewer: closing.viewer, ms, until: at + spareZeroTtlMs } : null;
   }
 
-  function shouldStartAtZero({ pending, videoId, viewer, now: at = now() } = {}) {
-    // (M5: the Restart's own request (pending.startZero), never a Resume's)
-    if (pending?.resume) return false;
-    const effViewer = viewer !== undefined ? viewer : (pending?.viewer ?? "");
-    const fromPending = pending?.startZero === true;
-    const fromSpare = !!startZeroFor &&
-      startZeroFor.videoId === videoId &&
-      startZeroFor.viewer === effViewer &&
-      startZeroFor.until > at;
-    const startZero = fromPending || fromSpare;
-    if (startZero) startZeroFor = null;
-    return startZero;
+  /** What was kept, once, when this start is that spare's; else null */
+  function takeSpareStart({ pending, videoId, viewer, now: at = now() } = {}) {
+    const kept = spareStartFor;
+    if (pending?.resume || !kept || kept.videoId !== videoId || kept.viewer !== viewer || kept.until <= at) return null;
+    spareStartFor = null;
+    return kept;
+  }
+
+  // (M5: the Restart's own request (pending.startZero), never a Resume's)
+  function shouldStartAtZero({ pending } = {}) {
+    return !pending?.resume && pending?.startZero === true;
   }
 
   function canReplaySaved(currentHash, hasActive) {
@@ -1719,8 +1738,8 @@ function createPlaybackSession({ now = () => Date.now(), spareZeroTtlMs = VERA_S
     return armedLaunch;
   }
 
-  function getStartZeroFor() {
-    return startZeroFor;
+  function getSpareStart() {
+    return spareStartFor;
   }
 
   return {
@@ -1735,7 +1754,8 @@ function createPlaybackSession({ now = () => Date.now(), spareZeroTtlMs = VERA_S
     canReplaySaved,
     clearResume,
     takePendingResume,
-    carryStartZeroOnSpare,
+    carryStartOnSpare,
+    takeSpareStart,
     shouldStartAtZero,
     setSwitched,
     consumeSwitched,
@@ -1756,8 +1776,162 @@ function createPlaybackSession({ now = () => Date.now(), spareZeroTtlMs = VERA_S
     setFindingNext,
     holdPartyRoute,
     releasePartyRoute,
-    getStartZeroFor,
+    getSpareStart,
   };
+}
+  /* VERA:MODULE vera/core/adult-safety.js */
+// Adult safety (P0-A): the one rule every last playback decision applies (phone Play, Play Next, player retries
+// and Quality, saved and new downloads, library files, Watch Party matching, desktop rows). Proved in
+// vera/proofs/AdultSafetySpec.lean; change the proof first.
+// Directly importable as an ES module and synced into dxbi.plugin.js via `node vera/sync-modules.mjs`.
+//
+// Interface (for every caller, including Search/Reco lanes composing with it):
+//   veraAdultOptIn()                      -> boolean: the current viewer's 18+ opt-in (false for kids, age caps,
+//                                            no viewer). Reads veraSearch.allowAdult() at call time, never a copy.
+//   veraAdultTitleClass(meta)             -> "adult" | "clean" | "unknown" ("unknown": no details loaded, a stub,
+//                                            or the lookup failed; never treated as clean).
+//   veraAdultVerdict({ allowAdult, title, marked })
+//                                         -> "allow" | "deny" | "unavailable". "deny": explicitly not for this
+//                                            viewer; "unavailable": not known yet (look the title up first).
+//                                            A "deny" for a title not looked up yet isn't final either: the marker
+//                                            may be the title's own word (AdultSafetySpec lookedUp).
+//                                            Neither plays. With 18+ off only a clean title's unmarked stream is
+//                                            "allow".
+//   veraAdultDenial(verdict)              -> { veraDenied: verdict, message } for a native caller to show, or null
+//                                            for "allow".
+//   veraAdultPass(link, verdict)          -> keeps a yes given with 18+ off for 10 s; any other verdict ends it.
+//                                            veraAdultPassHolds(link): the link may start without another check.
+//   veraAdultStartVerdict(dx, link, { meta, ms })
+//                                         -> async: asked right before a video starts (dx: window.__dxbi). "allow" without
+//                                            a check with 18+ on, or while the pass holds; no answer in time is "unavailable".
+//   veraAdultStored(title, marked)        -> "adult" | "clean" | "legacy": what a new download stores (Downloads.kt
+//                                            "veraAdult"); offline with 18+ off only "clean" plays.
+//   veraAdultFound(title, marked)         -> "adult" | "clean" | null: what phone.veraSavedLink reports online as a
+//                                            download's class (AdultSafetySpec foundStored); null when the title
+//                                            isn't known, so a legacy download is never reclassified from that.
+//   VERA_ADULT_VERIFY_MESSAGE             -> the offline message for a download saved before P0 (no classification).
+//
+// Stream-level helpers live with the picker (vera/picker/normalize.js) because they read the picker's markers:
+//   veraStreamAdultMarked(st, meta, { videoId }) / veraStreamAdultVerdict(st, meta, { videoId, allowAdult })
+//                                         (videoId: the episode, whose own title may hold a marker word)
+//   veraItemAdultVerdict(item, meta, { videoId })
+//                                         -> the verdict for a listed { st, d } item now
+//   veraReadyMeta(state)                  -> a Stremio state's Ready title details, else null
+//   veraAdultTitleLookup(type, metaId)    -> async: the title's details (open page, else addons), null on failure
+//   veraPlayerLinkVerdict(link, { meta }) -> async { verdict, st, meta } for a "#/player/..." link, by the viewer's
+//                                            setting as it answers
+
+const VERA_ADULT_VERIFY_MESSAGE = "Connect once to verify this download";
+const VERA_ADULT_DENIED_MESSAGE = "That isn't available on this profile.";
+const VERA_ADULT_UNAVAILABLE_MESSAGE = "Couldn't check that title. Try again.";
+
+const _VERA_ADULT_GENRE_RE = /^(?:adult|hentai|porn|xxx)$/i;
+const _VERA_ADULT_CERT_RE = /^(?:xxx|rx)$/i;
+
+function veraAdultOptIn() {
+  try {
+    return typeof veraSearch !== "undefined" && !!veraSearch && typeof veraSearch.allowAdult === "function" && veraSearch.allowAdult() === true;
+  } catch (_) {
+    return false;
+  }
+}
+
+// (AdultSafetySpec Section 12) A link allowed with 18+ off is a clean title's: that yes stands for a moment, whoever watches.
+const _veraAdultPasses = new Map();
+const _veraAdultLinkKey = (link) => String(link || "").replace(/^#/, "");
+
+function veraAdultPass(link, verdict) {
+  const key = _veraAdultLinkKey(link);
+  _veraAdultPasses.delete(key);
+  if (verdict !== "allow" || veraAdultOptIn()) return;
+  _veraAdultPasses.set(key, Date.now() + 10000);
+  if (_veraAdultPasses.size > 8) _veraAdultPasses.delete(_veraAdultPasses.keys().next().value);
+}
+
+function veraAdultPassHolds(link) {
+  return Date.now() < (_veraAdultPasses.get(_veraAdultLinkKey(link)) || 0);
+}
+
+// (AdultSafetySpec Section 12) (the app gives up on its Play after 20 s)
+async function veraAdultStartVerdict(dx, link, { meta, ms = 17000 } = {}) {
+  if (dx?.veraAdultOn?.() === true) return "allow";
+  // (the player's own details can say what an earlier look didn't: they come before a pass)
+  if (veraAdultTitleMarked(meta)) return "deny";
+  if (typeof dx?.veraLinkVerdict !== "function" || dx.veraLinkHolds?.(link) === true) return "allow";
+  let timer;
+  try {
+    const verdict = await Promise.race([
+      dx.veraLinkVerdict(link, { meta }),
+      new Promise((resolve) => { timer = setTimeout(resolve, ms); }),
+    ]);
+    return verdict === "allow" || verdict === "deny" ? verdict : "unavailable";
+  } catch (_) {
+    return "unavailable";
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// The names of a title's genres. An addon gives them as `genres` (text, or { id, name } as TheTVDB and TMDB do);
+// Stremio's core hands them on as `links` of the category "Genres" and leaves `genres` out, so both are read.
+function veraAdultGenres(meta) {
+  if (!meta || typeof meta !== "object") return [];
+  const genres = Array.isArray(meta.genres) ? meta.genres : [];
+  const links = Array.isArray(meta.links) ? meta.links.filter((l) => l && l.category === "Genres") : [];
+  return genres.concat(links).map((g) => String((g && typeof g === "object" ? g.name : g) || "").trim()).filter(Boolean);
+}
+
+function veraAdultGenreMarked(meta) {
+  return veraAdultGenres(meta).some((g) => _VERA_ADULT_GENRE_RE.test(g));
+}
+
+// Whether a title's own details say it's adult: an explicit flag, an adult genre or an adult certificate.
+function veraAdultTitleMarked(meta) {
+  if (!meta || typeof meta !== "object") return false;
+  return !!(
+    meta.adult === true || meta.isAdult === true ||
+    // (an addon's own flag, as Search and Reco read it: vera/reco/host.js, vera/search/index.js)
+    (meta.behaviorHints && typeof meta.behaviorHints === "object" && meta.behaviorHints.adult === true) ||
+    veraAdultGenreMarked(meta) ||
+    _VERA_ADULT_CERT_RE.test(String(meta.certification || meta.rated || "").trim())
+  );
+}
+
+function veraAdultTitleClass(meta) {
+  if (!meta || typeof meta !== "object" || Array.isArray(meta)) return "unknown";
+  if (veraAdultTitleMarked(meta)) return "adult";
+  // (a stub such as { id, type, name: "", genres: [] } from a lookup that found nothing says nothing about the title)
+  const named = typeof meta.name === "string" && meta.name.trim() !== "";
+  return named || veraAdultGenres(meta).length > 0 ? "clean" : "unknown";
+}
+
+function veraAdultVerdict({ allowAdult = false, title = "unknown", marked = false } = {}) {
+  const allow = allowAdult === true;
+  const m = marked === true;
+  if (title === "adult") return allow ? "allow" : "deny";
+  if (title === "clean") return m ? "deny" : "allow";
+  if (allow) return m ? "unavailable" : "allow";
+  return m ? "deny" : "unavailable";
+}
+
+// (AdultSafetySpec storedAtSave) What a download keeps about itself: "clean" only for a title known clean and a file
+// with no marker; "legacy" (nothing known) when the title couldn't be looked up, as for downloads saved before P0.
+function veraAdultStored(title, marked) {
+  if (title === "adult") return "adult";
+  if (title === "clean") return marked === true ? "adult" : "clean";
+  return "legacy";
+}
+
+// (AdultSafetySpec foundStored) The class a connected check reports for a download: veraAdultStored's, never "legacy"
+function veraAdultFound(title, marked) {
+  const s = veraAdultStored(title, marked);
+  return s === "clean" || s === "adult" ? s : null;
+}
+
+function veraAdultDenial(verdict) {
+  if (verdict === "allow") return null;
+  const v = verdict === "deny" ? "deny" : "unavailable";
+  return { veraDenied: v, message: v === "deny" ? VERA_ADULT_DENIED_MESSAGE : VERA_ADULT_UNAVAILABLE_MESSAGE };
 }
   /* VERA:MODULE vera/bridge/plugin-adapter.js */
 // Injectable Plugin & Engine Adapter for vera/bridge/playback.js.
@@ -1775,6 +1949,8 @@ function createPluginAdapter({ win: window = globalThis } = {}) {
       return (dx && dx.veraViewer && dx.veraViewer()) || "";
     },
     rawCurrent: () => window.__dxbi?.veraViewer?.(),
+    // (the viewer's own Stremio profile; "" when there are none)
+    profile: () => window.__dxbi?.veraViewerProfile?.() || "",
     resumeGeneration: () => window.__dxbi?.veraResumeGeneration?.(),
     resumeAccount: () => {
       try { return String(window.__dxbi?.veraResumeAccount?.() || ""); } catch (_) { return ""; }
@@ -1865,7 +2041,7 @@ function createPluginAdapter({ win: window = globalThis } = {}) {
     quickPlayNext: (isPhone, videoId, hash, opts) => {
       const dx = window.__dxbi;
       if (!dx) return null;
-      if (opts !== undefined) return dx.veraQuickPlayNext?.(videoId, hash, opts);
+      if (opts !== undefined && dx.veraQuickPlayNext) return dx.veraQuickPlayNext(videoId, hash, opts);
       if (!isPhone) return dx.veraQuickPlayNext?.(videoId, hash);
       return dx.veraQuickPlayNext ? dx.veraQuickPlayNext() : dx.quickPlayNext?.();
     },
@@ -1884,6 +2060,8 @@ function createPluginAdapter({ win: window = globalThis } = {}) {
     },
     hasFindStream: () => typeof window.__dxbi?.findStream === "function",
     findStream: (media, stillWanted, opts) => window.__dxbi?.findStream?.(media, stillWanted, opts),
+    // (the last check as a video starts: AdultSafetySpec Section 12)
+    startVerdict: (link, opts) => veraAdultStartVerdict(window.__dxbi, link, opts),
     // (P0-A, AdultSafetySpec playAnswer) one player link checked now against its title: "allow" | "deny" |
     // "unavailable". A plugin without the check, or one that fails, is "unavailable": never played as allowed.
     linkVerdict: async (link, opts) => {
@@ -2513,6 +2691,7 @@ function createStreamResolver({
   dismissTorrentPrompt,
   silenceWebPlayer,
   stopPartyPoll,
+  mayStart = async () => true,
   profileSettings,
   playerState,
   pluginName,
@@ -2674,6 +2853,7 @@ function createStreamResolver({
     if (stream.ytId) {
       const youtube = () => native.openExternal(`https://www.youtube.com/watch?v=${encodeURIComponent(stream.ytId)}`);
       const meta = state.metaItem && state.metaItem.type === "Ready" ? state.metaItem.content : {};
+      if (!(await mayStart(hash, pending, meta)) || !current()) return null;
       session.clearActive();
       api.diagnostics.tv2Finding(false);
       pending.endCover();
@@ -2818,11 +2998,13 @@ function createStreamResolver({
       }
     }
     if (!url && stream.externalUrl) {
+      const inside = /^(?:stremio:\/\/\/?|#?\/?)((?:detail|discover|library|search|addons)\/.*)$/.exec(stream.externalUrl);
+      const meta = state.metaItem && state.metaItem.type === "Ready" ? state.metaItem.content : {};
+      if (!inside && (!(await mayStart(hash, pending, meta)) || !current())) return null;
       session.clearActive();
       stopPartyPoll();
       api.diagnostics.tv2Finding(false);
       pending.endCover();
-      const inside = /^(?:stremio:\/\/\/?|#?\/?)((?:detail|discover|library|search|addons)\/.*)$/.exec(stream.externalUrl);
       if (inside) loc.replace(`#/${inside[1]}`);
       else {
         native.openExternal(stream.externalUrl);
@@ -3004,6 +3186,7 @@ function createPayloadHelper({
     skipType,
   }) {
     const switched = pending.switched;
+    const fromZero = startZero || !!switched?.fromZero;
     const settings = api.diagnostics.settings();
     const veraResolvedRaw = !torrent && !stream.infoHash ? api.streams.resolvedUrl(url) : "";
     const veraStreamMime = !torrent && !stream.infoHash ? api.streams.streamMime(url) : "";
@@ -3053,6 +3236,7 @@ function createPayloadHelper({
       metaType: skipType || "",
       qualities: api.streams.choices(videoId, hash),
       veraNext: switched?.retry?.veraNext ?? api.streams.order(videoId),
+      ...(typeof pending.manual === "boolean" ? { veraManual: pending.manual } : {}),
       veraTried: switched?.retry?.veraTried || switched?.tried || [],
       veraLogRetry: !!switched?.retry,
       veraRelease: [stream.name, stream.description || stream.title, pending.resume && stream.behaviorHints?.filename].filter(Boolean).join("\n"),
@@ -3081,6 +3265,7 @@ function createPayloadHelper({
       title: meta.name || state.title || stream.title || "Vera",
       subtitle: episode,
       startMs: veraStart >= 0 ? veraStart : resumeMs,
+      ...(fromZero ? { veraFromZero: true } : {}),
       headers,
       subtitles,
       background: meta.background || meta.poster || "",
@@ -3092,7 +3277,6 @@ function createPayloadHelper({
     const nextHandoff = {
       ...playback,
       started: Date.now(),
-      veraFromZero: startZero || !!switched?.retry?.veraFromZero,
       ...(!isPhone && switched?.restarted ? { resumed: true } : {}),
       // JS-only retry traits & bitrates kept off playback so native.play / Intent / Downloads stay small.
       veraNextTraits: switched?.retry?.veraNextTraits ?? api.streams.traits(videoId, playback.veraNext),
@@ -3500,6 +3684,42 @@ function createPartyController({
     isPollRunning: () => !!partyPollTimer,
   };
 }
+  /* VERA:MODULE vera/bridge/playback/core-profile.js */
+// The profile Stremio's core has selected, as it last told. The core changes profile a moment before Vera's viewer does:
+// a place or "watched" written in between would go to the next viewer. Nothing waits for it: a core that hasn't said is
+// "unknown" and holds nothing back, and the few milliseconds between a switch and its event are accepted
+// (PlaybackProgressSpec.lean, section 8).
+function createCoreProfile({ core, onCoreEvent } = {}) {
+  let id = "";
+  let asked = 0;
+  let told = 0; // (a snapshot asked for up to here is older than what is known)
+
+  function tell(profile, at) {
+    id = profile;
+    told = at;
+  }
+
+  function look() {
+    if (typeof onCoreEvent !== "function") return; // (never told of a switch: what it said once can't be relied on)
+    const at = ++asked;
+    Promise.resolve().then(() => core().getState?.("ctx")).then((ctx) => {
+      if (at > told && Array.isArray(ctx?.userProfiles)) tell(ctx.userProfiles.find((p) => p?.selected)?._id || "", at);
+    }).catch(() => {});
+  }
+
+  onCoreEvent?.((ev) => {
+    const event = ev?.name === "CoreEvent" ? ev.args?.event : "";
+    if (event === "ProfileSwitched") tell(String(ev.args.args?.uid || ""), asked);
+    else if (event === "UserAuthenticated" || event === "UserLoggedOut" || event === "SessionDeleted") tell("", asked);
+    else if (asked && ev?.name === "NewState" && (!Array.isArray(ev.args) || ev.args.includes("ctx"))) look();
+  });
+
+  return {
+    look,
+    /** False only when the core is known to be on another profile than [profile] */
+    settled: (profile) => !profile || !id || id === profile,
+  };
+}
   /* VERA:MODULE vera/bridge/playback/retry-close.js */
 // Automatic stream retry, Continue Watching verification, and the 5-step closeHandoff state machine.
 
@@ -3563,12 +3783,15 @@ function createRetryCloseController({
   startHandoff,
   nextLink,
   isAiredNext,
+  mayWrite = (playback) => playback.viewer === api.viewer.current(),
+  handOverRefused = () => {},
   loc,
   hist,
   nav,
   win = globalThis,
 } = {}) {
   const veraViewerAt = () => api.viewer.current();
+  const online = () => nav?.onLine !== false;
 
   // (P0-A) A player link may play only when its own stream is allowed for its title now (a detail route opens the
   // title page, whose list is already filtered)
@@ -3738,7 +3961,8 @@ function createRetryCloseController({
   }
 
   // Step 2 of closeHandoff: validate Quality switch or run automatic stream retry (plus external-player offer).
-  async function resolveQualityOrRetry({ closing, ended, error, veraSwitch, veraResumed, veraFailed, retrying, tok, current, cancelled, endTransition, closeTarget }) {
+  // [ownPick]: a stream the viewer tapped, which no other one replaces (PlaybackProgressSpec.lean, afterFailure).
+  async function resolveQualityOrRetry({ closing, ended, error, veraSwitch, veraResumed, veraFailed, retrying, ownPick, tok, current, cancelled, endTransition, closeTarget }) {
     const castOnly = closeTarget === "Cast";
     let veraTo = veraSwitch && !error && !ended && /^#\/player\//.test(veraSwitch) ? veraSwitch : null;
     if (veraTo && !cancelled()) {
@@ -3759,8 +3983,8 @@ function createRetryCloseController({
     }
     if (veraResumed && veraSwitch) api.streams.played(false, false, { playbackId: closing.playbackId, viewer: closing.viewer });
     if (!current()) return { aborted: true, veraTo: null };
-    if (retrying && !cancelled()) {
-      veraTo = await veraRetryStream(closing, async (link) => {
+    if (retrying && !cancelled() && online()) {
+      veraTo = ownPick ? null : await veraRetryStream(closing, async (link) => {
         try {
           if (api.streams.hasQualityLink()) {
             return castOnly
@@ -3769,9 +3993,9 @@ function createRetryCloseController({
           }
           return (await linkAllowed(link)) && (!castOnly || await linkCastable(link)) ? link : null;
         } catch (_) { return null; }
-      }, () => current() && !cancelled());
+      }, () => current() && !cancelled() && online());
       if (!current()) return { aborted: true, veraTo: null };
-      const retryCancelled = cancelled();
+      const retryCancelled = cancelled() || !online();
       if (veraTo && !retryCancelled) {
         api.streams.retried(veraTo);
         toast(`That stream couldn't play on ${PHONE ? "this phone" : "this TV"}. Trying the next one…`, 4000);
@@ -3879,11 +4103,11 @@ function createRetryCloseController({
   }
 
   // Step 5 of closeHandoff: handle post-close errors (manual pick failure, direct-resume fallback, spare retry).
-  async function handlePostCloseError({ closing, error, retrying, canResumeFallback, veraWas, veraResumed, outcome, tok, cancelled, markHanded, closeTarget }) {
+  async function handlePostCloseError({ closing, error, retrying, canResumeFallback, ownPick, goesOnAt, veraWas, veraResumed, outcome, tok, cancelled, markHanded, closeTarget }) {
     if (cancelled()) return;
-    if (error && !canResumeFallback && veraWas && veraWas.manual && api.engine.hasPickFailed()) {
+    if (ownPick) {
       toast(`That stream didn't play: ${error}. Pick another one.`, 7000);
-      api.engine.pickFailed(veraWas.videoId);
+      api.engine.pickFailed(veraWas?.videoId || closing.videoId);
       return;
     }
     if (error && canResumeFallback) {
@@ -3901,15 +4125,20 @@ function createRetryCloseController({
       if (error) toast(`This stream couldn't play: ${error}. Try another one.`, 7000);
       return;
     }
-    if (!tok && error && !retrying && api.streams.hasQuickPlayNext(PHONE)) {
-      session.carryStartZeroOnSpare(closing);
+    // (PlaybackProgressSpec.lean, maySpare: offline every stream fails the same way, and the spare would be used up)
+    if (!tok && error && !retrying && online() && api.streams.hasQuickPlayNext(PHONE)) {
+      const own = () => !session.getActive() && mayWrite(closing);
       await new Promise((r) => setTimeout(r, 500));
       const exp = parseDetailRoute(closing._veraExpectedDetail);
       const cur = parseDetailRoute(loc.hash);
       const detailOk = !exp || (!!cur && cur.type === exp.type && cur.id === exp.id && (!cur.videoId || !exp.videoId || cur.videoId === exp.videoId));
-      if (!PHONE && (session.getActive() || !detailOk || veraViewerAt() !== closing.viewer)) return;
-      const label = await api.streams.quickPlayNext(PHONE, closing.videoId, loc.hash);
+      if (!own() || (!PHONE && !detailOk)) return;
+      session.carryStartOnSpare(closing, goesOnAt);
+      hist?.arrived?.();
+      const label = online() && await api.streams.quickPlayNext(PHONE, closing.videoId, loc.hash, { current: () => own() && online() });
       if (label) return toast(`That stream didn't play. Trying ${label}.`, 5000);
+      session.carryStartOnSpare(null);
+      if (!own()) return;
     }
     if (error) toast(`This stream couldn't play: ${error}. Try another one.`, 7000);
   }
@@ -3958,7 +4187,7 @@ function createRetryCloseController({
       veraLogPlayerClose(logPlayback, veraRendered, !!(error || veraFailed || veraLogCode), veraLogCode);
       if (PHONE && logPlayback && typeof setTimeout === "function") setTimeout(() => api.engine.repush(["continue_watching_preview"]), 1500);
       const current = () => session.isActive(closing) && loc.hash === hash &&
-        closing.viewer === veraViewerAt() &&
+        mayWrite(closing) && !closing.takenBack &&
         (veraResumed?.accountGen == null || veraResumed.accountGen === api.viewer.resumeGeneration());
       if (!logPlayback || closing.pending || !current()) {
         if (logPlayback && !closing.pending) {
@@ -3967,6 +4196,7 @@ function createRetryCloseController({
           stopPartyPoll();
           if (!PHONE) api.diagnostics.tv2Finding(false);
           if (loc.hash === hash) hist?.back();
+          else handOverRefused(logPlayback);
         }
         if (error) note(`player closed (page had moved on), error: ${error}`);
         return;
@@ -3985,6 +4215,12 @@ function createRetryCloseController({
       const canResumeFallback = veraResumed && api.engine.hasResumeFailed();
       const retrying = !canResumeFallback && !!veraFailed && closing.veraNext?.length > 0;
       const { veraWas, outcome } = recordCloseOutcome({ closing, error, veraSwitch, veraResumed, veraFailed, veraRendered, retrying });
+      // (a stream the viewer tapped: the app opens its list again instead of playing another one. The older TV page has no
+      // such list, and there Continue Watching counts as tapped too: it goes on by itself)
+      const manual = closing.veraManual ?? !!veraWas?.manual;
+      const ownPick = !canResumeFallback && !!error && manual && api.engine.hasPickFailed();
+      const goesOnAt = retryStart(closing, timeMs, veraRendered);
+      const goesOn = (ms) => ({ ms, fromZero: goesOnAt === 0, viewer: closing.viewer, automatic: true });
       tv.partyVideo = null;
 
       const veraSavedTo = api.nextUp.savedNext(closing.hash);
@@ -3994,28 +4230,29 @@ function createRetryCloseController({
       }
       if (timeMs > 0 && !error) tv.onProgress(timeMs, durationMs, true, playbackId);
 
-      const qr = await resolveQualityOrRetry({ closing, ended, error, veraSwitch, veraResumed, veraFailed, retrying, tok, current, cancelled, endTransition, closeTarget });
+      const qr = await resolveQualityOrRetry({ closing, ended, error, veraSwitch, veraResumed, veraFailed, retrying, ownPick, tok, current, cancelled, endTransition, closeTarget });
       if (qr.aborted) return;
-      if (qr.veraTo && /^#\/player\//.test(qr.veraTo) && !cancelled()) {
+      if (qr.veraTo && /^#\/player\//.test(qr.veraTo) && !cancelled() && (!retrying || online())) {
         replaceWith(qr.veraTo, {
           hash: qr.veraTo,
           ms: timeMs,
           viewer: closing.viewer,
+          // (not known where it was to start: where it closed, 0:00)
+          ...(retrying ? goesOn(goesOnAt < 0 ? timeMs : goesOnAt) : {}),
           retry: retrying ? closing : null,
           tried: closing.veraTried || [],
           ...(!PHONE && closing.resumed ? { restarted: true } : {}),
         });
         return;
       }
-      if ((tok || isCastClose) && error && !retrying && !veraWas?.manual && !veraResumed && !cancelled() && api.streams.hasScopedQuickPlayNext()) {
+      if ((tok || isCastClose) && error && !retrying && !manual && !veraResumed && !cancelled() && online() && api.streams.hasScopedQuickPlayNext()) {
         let replacedSpare = false;
         const label = await api.streams.quickPlayNext(PHONE, closing.videoId, hash, {
           ...(isCastClose ? { target: "Cast" } : {}),
-          current: () => current() && !cancelled(),
+          current: () => current() && !cancelled() && online(),
           replaceWith: (link) => {
             const spare = "#" + String(link || "").replace(/^#/, "");
-            replacedSpare = current() && !cancelled() &&
-              replaceWith(spare, closing.veraFromZero ? { hash: spare, ms: 0, viewer: closing.viewer } : null);
+            replacedSpare = current() && !cancelled() && online() && replaceWith(spare, goesOn(goesOnAt));
             return replacedSpare;
           },
         });
@@ -4075,7 +4312,8 @@ function createRetryCloseController({
       if (next && PHONE && !(link && /^#\/player\//.test(link))) endTransition();
       if (!link && allowNext && !nextCancelled && (PHONE || nextTarget) && typeof toast === "function") toast("Couldn't find a stream for the next episode.", 5000);
       if (link) {
-        const switched = veraRestarted ? { hash: link, ms: -1, viewer: closing.viewer, retry: null, tried: [], restarted: true } : null;
+        const savedClean = veraSavedTo?.link === link && veraSavedTo.veraAdult === "clean";
+        const switched = veraRestarted || savedClean ? { ms: -1, viewer: closing.viewer, restarted: veraRestarted, savedClean } : null;
         if (!allowNext || !replaceWith(link, switched, { unload: true })) loc.replace(link);
       } else if (veraRestarted && veraExpectedDetail) {
         loc.replace(veraExpectedDetail);
@@ -4086,7 +4324,7 @@ function createRetryCloseController({
       closing._veraExpectedDetail = veraExpectedDetail;
 
       await handlePostCloseError({
-        closing, error, retrying, canResumeFallback, veraWas, veraResumed, outcome, tok, cancelled,
+        closing, error, retrying, canResumeFallback, ownPick, goesOnAt, veraWas, veraResumed, outcome, tok, cancelled,
         markHanded: () => { handedToNextRoute = true; },
         closeTarget,
       });
@@ -4097,6 +4335,11 @@ function createRetryCloseController({
         if (loc.hash === hash) hist?.back();
       }
     } finally {
+      // (someone else is watching now, and the close stopped there: the page lets go of it)
+      if (closing?.veraClosed && session.isActive(closing) && !mayWrite(closing)) {
+        session.clearActive();
+        if (loc.hash === hash) hist?.back();
+      }
       if (tok && !handedToNextRoute && !endedToken) {
         if (session.peekLaunch()?.nextToken === tok) session.discardLaunch();
         endTransition();
@@ -4135,6 +4378,7 @@ function createPlaybackHandoff({
   onAfterRoute = () => {},
   session = createPlaybackSession(),
   plugin = null,
+  adultCheckMs,
   win: window = globalThis,
   doc: document = window.document,
   loc: location = window.location,
@@ -4185,6 +4429,24 @@ function createPlaybackHandoff({
     return api.viewer.current();
   }
 
+  const coreProfile = createCoreProfile({ core, onCoreEvent: hub.onCoreEvent });
+
+  // Asked right before every write to Stremio's core: [playback]'s viewer is still the one here, and the core isn't known
+  // to be on someone else's profile (PlaybackProgressSpec.lean, mayWrite)
+  function mayWrite(playback) {
+    return playback.viewer === veraViewerAt() && coreProfile.settled(api.viewer.profile());
+  }
+
+  // 18+ as a video starts, asked after everything else was waited for (AdultSafetySpec.lean, handoffAllowed). A refusal is
+  // told as the cover goes (endCover).
+  async function mayStart(hash, pending, meta) {
+    const verdict = await api.streams.startVerdict(hash, { meta, ms: adultCheckMs });
+    if (verdict === "allow" || (verdict === "unavailable" && pending.switched?.savedClean)) return true;
+    pending.transient = true;
+    pending.refused = verdict;
+    return false;
+  }
+
   function discardNextRoute() {
     const pending = session.discardLaunch();
     if (pending?.nextToken) native?.veraNextEnd?.(pending.nextToken);
@@ -4195,6 +4457,70 @@ function createPlaybackHandoff({
     if (route?.previousPlaybackId && route.previousPlaybackId !== route.playbackId) {
       native?.control?.({ cmd: "close", playbackId: route.previousPlaybackId });
     }
+  }
+
+  // Every Back of Vera's own. Each video played over another left its address in the history, and landing on one would
+  // start that video again: on to the page before it (PlaybackProgressSpec.lean, landing).
+  let leaving = null;
+  function goBack() {
+    leaving = { from: location.hash, until: Date.now() + 2000 };
+    history?.back();
+  }
+  tv.goBack = goBack;
+  function passOldPlayer(event) {
+    if (!leaving) return false;
+    const hash = location.hash;
+    if (Date.now() > leaving.until || !/^#\/player\//.test(hash) || session.peekLaunch()?.hash === hash ||
+        session.getActive()?.hash === hash) {
+      leaving = null;
+      return false;
+    }
+    // (a browser tells one step twice, popstate and then hashchange)
+    if (event?.type === "hashchange" && leaving.from === hash) return true;
+    leaving.from = hash;
+    history?.back();
+    return true;
+  }
+
+  // The video a hand-over was asked over, for as long as it's the one the native player has
+  const under = new WeakMap();
+  function playingUnder(playback) {
+    let id = "";
+    try { id = JSON.parse(native.activePlayback?.() || "null")?.playbackId; } catch (_) { /* nothing plays */ }
+    return [playback, under.get(playback)].find((p) => id && p?.playbackId === id) || null;
+  }
+
+  // A play came to nothing (turned down by the app, refused or called off), and what it was asked over still plays: the
+  // page is that one's again, or its place and how it ends would be lost (PlaybackProgressSpec.lean, afterB)
+  function takeUpAgain(playback) {
+    const playing = playingUnder(playback);
+    if (!playing || playing.pending || playing.veraClosed || playing.partyRoute || !mayWrite(playing)) return null;
+    Object.assign(playing, { takenBack: true, veraLastTick: null, playingSince: 0 });
+    return session.promotePlaying(playing);
+  }
+
+  // Stremio's core has that video again a moment after the page. A place told before would land on the other title: it's
+  // left out, and the next one counts.
+  async function lookTakenBack(playing) {
+    const selected = (await playerState())?.selected;
+    if (!playing.takenBack || !session.isActive(playing) || location.hash !== playing.hash || !selected ||
+        (playing.videoId && selected.streamRequest?.path?.id !== playing.videoId)) return;
+    playing.takenBack = false;
+    tv.partyVideo = new NativeVideo(playing.playbackId, playing.hash, playing.videoId);
+    resetPartySeen();
+    startPartyPoll();
+  }
+  hub.onCoreEvent?.((ev) => {
+    const active = session.getActive();
+    if (active?.takenBack && ev?.name === "NewState" && (!Array.isArray(ev.args) || ev.args.includes("player"))) lookTakenBack(active);
+  });
+
+  // The app turned [refused] down after the page had handed it over
+  function handOverRefused(refused) {
+    const playing = takeUpAgain(under.get(refused));
+    if (!playing) return;
+    if (location.hash === playing.hash) lookTakenBack(playing);
+    else location.hash = playing.hash;
   }
 
   const {
@@ -4262,12 +4588,13 @@ function createPlaybackHandoff({
     dismissTorrentPrompt,
     silenceWebPlayer,
     stopPartyPoll,
+    mayStart,
     profileSettings,
     playerState,
     pluginName: PLUGIN_FILENAME,
     isPhone: PHONE,
     loc: location,
-    hist: history,
+    hist: { back: goBack },
     win: window,
   });
 
@@ -4287,8 +4614,10 @@ function createPlaybackHandoff({
     startHandoff,
     nextLink,
     isAiredNext,
+    mayWrite,
+    handOverRefused,
     loc: location,
-    hist: history,
+    hist: { back: goBack, arrived: () => { leaving = null; } },
     nav: navigator,
     win: window,
   });
@@ -4329,6 +4658,7 @@ function createPlaybackHandoff({
       viewer,
       fromStart: !!(opts && opts.fromStart),
       resume: (opts && opts.resume) || null,
+      manual: opts?.manual,
     });
     if (!armed.armed) return;
     if (armed.replaced?.nextToken) native?.veraNextEnd?.(armed.replaced.nextToken);
@@ -4345,7 +4675,7 @@ function createPlaybackHandoff({
     const hash = active.hash;
     session.clearActive();
     stopPartyPoll();
-    if (location.hash === hash && !session.peekLaunch()) history?.back();
+    if (location.hash === hash && !session.peekLaunch()) goBack();
   };
 
   async function startHandoff(reopen = false) {
@@ -4367,6 +4697,7 @@ function createPlaybackHandoff({
       ...(launch.savedReplay !== undefined ? { savedReplay: launch.savedReplay } : {}),
       ...(launch.resume ? { resume: launch.resume } : {}),
       startZero: launch.startZero,
+      manual: launch.manual,
     };
     if (pending.resume) {
       note(`[vera:resume] handoff ${JSON.stringify({ id: String(pending.resume.videoId || pending.resume.id || "").slice(0, 60) })}`);
@@ -4382,6 +4713,10 @@ function createPlaybackHandoff({
     pending.endCover = () => {
       const token = pending.nextToken;
       pending.nextToken = 0;
+      if (pending.refused) {
+        if (token && native?.veraNextRefused?.(token, pending.refused)) return;
+        toast(veraAdultDenial(pending.refused).message);
+      }
       if (token) native?.veraNextEnd?.(token);
     };
     pending.cancel = () => {
@@ -4399,7 +4734,7 @@ function createPlaybackHandoff({
         onCancel: () => {
           if (!session.isActive(pending) && (!pending.prepared || !session.isActive(pending.prepared))) return;
           tv.cancelHandoff();
-          if (location.hash === hash) history?.back();
+          if (location.hash === hash) goBack();
         },
       });
     }
@@ -4432,7 +4767,12 @@ function createPlaybackHandoff({
           session.clearActive();
           stopPartyPoll();
           api.diagnostics.tv2Finding(false);
-          if (location.hash === hash && typeof history !== "undefined") history.back();
+          if (location.hash === hash) {
+            const playing = takeUpAgain(pending.previousPlayback);
+            // (asked for again from the start: there is no page of its own to leave, and Back would close what plays)
+            if (playing?.hash === hash) lookTakenBack(playing);
+            else goBack();
+          }
         }
         if (pending.previousPlaybackId && !session.getActive()) {
           native.control?.({ cmd: "close", playbackId: pending.previousPlaybackId });
@@ -4442,6 +4782,7 @@ function createPlaybackHandoff({
   }
 
   async function prepareHandoff(hash, pending, current, viewerAt) {
+    coreProfile.look();
     const profilePromise = Promise.resolve().then(() => profileSettings());
     profilePromise.catch(() => {});
     const linked = await linkedStream(hash);
@@ -4474,8 +4815,9 @@ function createPlaybackHandoff({
     const lib = state.libraryItem && state.libraryItem.state;
     const resumeMs = lib && lib.video_id === videoId && Number(lib.timeOffset) >= 1000 ? Number(lib.timeOffset) : 0;
     const switched = pending.switched;
-    const startZero = session.shouldStartAtZero({ pending, videoId, viewer: pending.viewer });
-    const veraStart = switched && switched.ms >= 0 ? switched.ms : startZero ? 0 : -1;
+    const spare = session.takeSpareStart({ pending, videoId, viewer: pending.viewer });
+    const startZero = session.shouldStartAtZero({ pending }) || spare?.ms === 0;
+    const veraStart = switched && switched.ms >= 0 ? switched.ms : startZero ? 0 : spare?.ms ?? -1;
     // P4-1: never double-send proxyHeaders.request when playing via Core's streaming server proxy URL.
     const headers = (readyUrl && url === readyUrl && url !== stream.url)
       ? {}
@@ -4543,8 +4885,11 @@ function createPlaybackHandoff({
       veraSubtitleMenuLanguage, veraSubtitlesStartOff, veraSubtitlesForeign, veraOriginalSoon,
       subtitles, skips, accentSoon, veraAudioSoon, metaPath, skipType,
     });
-    if (!current()) return;
+    if (!current() || !(await mayStart(hash, pending, meta)) || !current()) return;
+    // (another stream Vera tries by itself: PlaybackProgressSpec.lean, maySpare)
+    if ((spare || switched?.automatic) && (navigator?.onLine === false || !mayWrite(pending))) return;
 
+    if (pending.previousPlayback) under.set(nextHandoff, playingUnder(pending.previousPlayback));
     session.promotePlaying(nextHandoff);
     pending.prepared = nextHandoff;
     tv.partyVideo = new NativeVideo(playback.playbackId, hash, videoId);
@@ -4570,7 +4915,11 @@ function createPlaybackHandoff({
   tv.onProgress = (timeMs, durationMs, paused, playbackId, creditsAtSec, seek = false) => {
     const active = session.getActive();
     if (!active || active.pending || !playbackId || active.playbackId !== playbackId ||
-        active.hash !== location.hash || active.viewer !== veraViewerAt()) return;
+        active.hash !== location.hash || !mayWrite(active)) return;
+    if (active.takenBack) {
+      lookTakenBack(active);
+      return;
+    }
     if (typeof creditsAtSec === "boolean") { seek = creditsAtSec; creditsAtSec = 0; }
     const playingSince = active.playingSince || 0;
     const now = Date.now();
@@ -4654,11 +5003,11 @@ function createPlaybackHandoff({
         stopPartyPoll();
         if (handoffMatch) {
           previous?.cancel?.();
-          closeRoutePlayback(previous);
+          closeRoutePlayback(takeUpAgain(previous?.pending ? previous.previousPlayback : under.get(previous)) ? { ...previous, previousPlaybackId: "" } : previous);
         }
       }
       if (!PHONE) api.diagnostics.tv2Finding(false);
-      if (cancelledHash && location.hash === cancelledHash) history?.back();
+      if (cancelledHash && location.hash === cancelledHash) goBack();
     }
     if (t || requestedHash) api.viewer.calledOff(requestedHash, t);
   };
@@ -4683,6 +5032,7 @@ function createPlaybackHandoff({
     const active = session.getActive();
     if (active?.playbackId !== playbackId) return;
     active.previousPlaybackId = "";
+    under.delete(active);
     if (!PHONE) api.diagnostics.tv2Finding(false);
   };
 
@@ -4709,6 +5059,7 @@ function createPlaybackHandoff({
       veraResumeCarried: veraCarried && typeof veraCarried === "object" ? veraCarried : null,
     };
     session.beginRestoring(restored);
+    coreProfile.look();
     pickingUp = true;
     if (location.hash !== info.hash) location.hash = info.hash;
     let told = null;
@@ -4765,8 +5116,9 @@ function createPlaybackHandoff({
     if (typeof onAfterRoute === "function") onAfterRoute();
   }
 
-  window.addEventListener("hashchange", onRoute);
-  window.addEventListener("popstate", onRoute);
+  const onMove = (event) => { if (!passOldPlayer(event)) onRoute(); };
+  window.addEventListener("hashchange", onMove);
+  window.addEventListener("popstate", onMove);
 
   return {
     onRoute,
@@ -5255,7 +5607,8 @@ function createTvShell({
     }
     const route = (window.location.hash || "#/").replace(/^#\/?/, "").split(/[/?]/)[0];
     if (!route || route === "board") return false;
-    window.history.back();
+    if (tv.goBack) tv.goBack();
+    else window.history.back();
     return true;
   });
 

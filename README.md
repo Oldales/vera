@@ -74,7 +74,7 @@ Each release also includes `SHA256SUMS.txt` and GitHub SLSA build provenance att
 - `Casting that keeps going` — the next episode, a replacement for a stream that fails, or another sound starts on the TV by itself. Move a video from the phone to the TV and back without losing your place.
 - `Choose your Android home screen icon` — on phones and tablets, open *Settings → Look & sound → App logo* to preview the default Amber / Charcoal paper ticket, Luminous Lumi, Lumi, or five single-ticket and connected-roll colour pairs. Stays on this device; select *Default (Ticket · Amber / Charcoal)* to switch back.
 - `Customise Lumi` — on Android phones and tablets (*Settings → Look & sound → Customise Lumi*), pick a size, colours, eyes, and smile, and mix headwear, ears or wings, and glasses. Your look appears in the launch animation, on Little Lumi, and on all three Lumi loading screens.
-- `Made for each screen` — a native phone app, a remote-first TV app, a Windows app with mpv, and an iPhone / iPad app.
+- `Made for each screen` — a native phone app, a remote-first TV app, a Windows app with mpv, and an iPhone / iPad app with Vera's SwiftUI Lumi companion on empty states, Watch party, update sheets and offline notices.
 
 <p align="center">
   <img src="./.github/readme-images/personalization.png" alt="Customise Lumi and Android app logo picker" width="58%" />

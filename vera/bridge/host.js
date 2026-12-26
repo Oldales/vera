@@ -220,6 +220,11 @@ export function createHostAdapter(bridge, token, {
     ),
     veraOfferOtherApp: (json, reason) => { if (bridge.veraOfferOtherApp) bridge.veraOfferOtherApp(token, json, reason); },
     veraNextEnd: (nextToken) => { if (bridge.veraNextEnd) bridge.veraNextEnd(token, Number(nextToken) || 0); },
+    veraNextRefused: (nextToken, verdict) => {
+      if (!bridge.veraNextRefused) return false;
+      bridge.veraNextRefused(token, Number(nextToken) || 0, verdict);
+      return true;
+    },
     veraResumeFallback: bridge.veraResumeFallback
       ? (nextToken, info) => bridge.veraResumeFallback(token, nextToken, info.type, info.id, info.videoId ?? null, info.viewer ?? null, !!info.transient)
       : null,

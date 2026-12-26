@@ -185,7 +185,7 @@
       // it isn't allowed, "unavailable" when its title couldn't be looked up with 18+ off. Never a link for either.
       // Whenever the title was found, every answer also carries veraAdult ("clean" | "adult", AdultSafetySpec
       // foundStored: a link becomes { link, veraAdult }, null becomes { veraAdult }) for the app to reclassify a
-      // download saved before P0 (Lean reclassify: only legacy ever moves). Never from a title that wasn't found.
+      // download online (Lean reclassify: legacy -> clean|adult, clean -> adult; adult stays adult). Never from a title that wasn't found.
       async veraSavedLink(saved, next) {
         if (!saved || !saved.url || !saved.type || !saved.metaId) return null;
         let metaBase = null;
@@ -259,6 +259,13 @@
         }
         const links = [];
         for (const d of chain) links.push(await link(d));
+        // (18+ may have been switched off meanwhile)
+        const verdictNow = verdictOf(saved);
+        if (verdictNow !== "allow") {
+          quickPlay.spares = []; veraLast.pending = null;
+          return withClass(veraAdultDenial(verdictNow));
+        }
+        veraAdultPass(links[0], verdictNow);
         const after = {};
         links.forEach((l, i) => {
           after[l] = links[i + 1] ? {
@@ -409,6 +416,9 @@
             if (typeof veraPick !== "undefined" && veraPick && typeof veraPick.playable === "function" && !veraPick.playable(d)) return done("settings", "playable");
           }
         }
+        // (18+ may have been switched off while the episode was looked up)
+        const veraAdultLast = veraStreamAdultVerdict(st, veraAdultMeta, { videoId: vid });
+        if (veraAdultLast !== "allow") return done(...(veraAdultLast === "deny" ? ["settings", "adult"] : ["transient", "adultUnknown"]));
         return done(false, "ok");
       },
       veraSyncServer(action, value) { return veraSyncServer(action, value); },
