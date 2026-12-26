@@ -901,7 +901,7 @@ internal class SearchGridKept(
         fun onTitleHidden(viewerId: String?, titleType: String, titleId: String, hidden: Boolean): Unit = synchronized(this) {
             if (titleId.isEmpty()) return
             val prefix = "$viewerId|"
-            for ((k, e) in kept.entries.toList()) {
+            for ((k, e) in kept.toList()) {
                 if (!k.startsWith(prefix)) continue
                 val nextRemoved = LinkedHashMap(e.removed)
                 var changed = false
@@ -955,7 +955,7 @@ internal class SearchGridKept(
         fun onTitleWatched(viewerId: String?, titleType: String, titleId: String, watched: Boolean): Unit = synchronized(this) {
             if (titleId.isEmpty()) return
             val prefix = "$viewerId|"
-            for ((k, e) in kept.entries.toList()) {
+            for ((k, e) in kept.toList()) {
                 if (!k.startsWith(prefix)) continue
                 val nextRemoved = LinkedHashMap(e.removed)
                 var nextHidden = e.hidden
