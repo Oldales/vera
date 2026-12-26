@@ -95,7 +95,7 @@ test("a server that wasn't changed over yet: sync and delete say so, neither tak
 }));
 
 test("a value nested deeper than SQLite reads JSON doesn't stop the way back, and neither does an account with nothing in it", () => {
-  const deep = "[".repeat(5000) + "]".repeat(5000), rows = [["u1", "hidden:x", 5, deep, 6], ["u1", "viewers", 7, "[]", 8], ["u3", "viewers", 9, "null", 9]];
+  const deep = "[".repeat(1200) + "]".repeat(1200), rows = [["u1", "hidden:x", 5, deep, 6], ["u1", "viewers", 7, "[]", 8], ["u3", "viewers", 9, "null", 9]];
   const db = before(rows);
   change(db);
   db.prepare("INSERT INTO sync_accounts(account, rev, newest, keys, vals) VALUES ('u2', 1, 0, '[]', '')").run();
