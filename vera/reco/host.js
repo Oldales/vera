@@ -57,6 +57,32 @@ export function createPluginHost(overrides = {}) {
           store.set(key, value);
         }
       },
+      setAt(key, value, t) {
+        if (typeof store !== "undefined" && store && typeof store.put === "function") {
+          const was = store.data && store.data[key];
+          const nextT = Math.max(Number(t) || 0, ((was && Number(was.t)) || 0) + 1);
+          store.put(key, { t: nextT, v: value });
+          if (typeof cloudSync !== "undefined" && cloudSync && typeof cloudSync.changed === "function") {
+            cloudSync.changed(key);
+          }
+        } else {
+          this.set(key, value);
+        }
+      },
+      // Fail-closed durability check: true ONLY when signed in with sync enabled, no sync in flight (cloudSync.run
+      // removes keys from `dirty` before the async POST), at least one sync has completed for this account, and the
+      // key is not dirty, held for quota/size, or unknown. Proved in SyncPruneSpec.lean.
+      isSynced(key) {
+        if (typeof cloudSync === "undefined" || !cloudSync || typeof cloudSync.on !== "function" || typeof cloudSync.auth !== "function") return false;
+        if (!cloudSync.on() || cloudSync.busy) return false;
+        const auth = cloudSync.auth();
+        if (!auth || !auth.id || !(cloudSync.lastOk > 0) || cloudSync.lastOkAccount !== auth.id) return false;
+        if (cloudSync.dirty instanceof Set && cloudSync.dirty.has(key)) return false;
+        if (cloudSync.noRoom instanceof Set && cloudSync.noRoom.has(key)) return false;
+        if (cloudSync.tooBig instanceof Map && cloudSync.tooBig.has(key)) return false;
+        if (cloudSync.unknownKeys instanceof Set && cloudSync.unknownKeys.has(key)) return false;
+        return true;
+      },
       flush() {
         if (typeof store !== "undefined" && store && typeof store.flush === "function") {
           store.flush();
@@ -282,6 +308,9 @@ export function createPluginHost(overrides = {}) {
 export function createTestHost(opts = {}) {
   const storeMap = new Map();
   const storeData = {};
+  const dirtyKeys = new Set(opts.dirtyKeys || []);
+  let syncReady = opts.synced !== false;
+  let syncBusy = false;
   if (opts.storageData && typeof opts.storageData === "object") {
     for (const [k, v] of Object.entries(opts.storageData)) {
       storeMap.set(k, v);
@@ -312,12 +341,22 @@ export function createTestHost(opts = {}) {
       set(key, value) {
         if (value === null || value === undefined) {
           storeMap.delete(key);
-          storeData[key] = { v: value };
+          storeData[key] = { t: Date.now(), v: value };
         } else {
           storeMap.set(key, value);
-          storeData[key] = { v: value };
+          storeData[key] = { t: Date.now(), v: value };
         }
+        dirtyKeys.add(key);
       },
+      setAt(key, value, t) {
+        const was = storeData[key];
+        const nextT = Math.max(Number(t) || 0, ((was && Number(was.t)) || 0) + 1);
+        if (value === null || value === undefined) storeMap.delete(key);
+        else storeMap.set(key, value);
+        storeData[key] = { t: nextT, v: value };
+        dirtyKeys.add(key);
+      },
+      isSynced(key) { return syncReady && !syncBusy && !dirtyKeys.has(key); },
       flush() { flushCount += 1; },
       data() { return storeData; },
     },
@@ -405,6 +444,9 @@ export function createTestHost(opts = {}) {
     },
     // Test helpers (never read by production code)
     _store: storeMap,
+    _dirty: dirtyKeys,
+    _setSynced(v) { syncReady = !!v; },
+    _setSyncBusy(v) { syncBusy = !!v; },
     _local: localMap,
     _logs: logs,
     _flushCount() { return flushCount; },
