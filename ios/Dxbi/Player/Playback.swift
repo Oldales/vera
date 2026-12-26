@@ -160,7 +160,8 @@ final class Playback: Identifiable, PlayLaneActive {
 
     @ObservationIgnored var closeContext = StreamRetry.CloseContext()
     @ObservationIgnored var suppressProgressOnClose = false
-    @ObservationIgnored private var hasEverRendered = false
+    /** Its first picture has been on screen: until then the player shows its curtain (UI/Lumi/PlayerCurtain.swift) */
+    private(set) var hasEverRendered = false
     @ObservationIgnored private var awaitingReopenFrame = false
     @ObservationIgnored private var savedOfflineSeekTarget: Double?
     @ObservationIgnored private var lastLoadedAddress: String?
@@ -373,8 +374,19 @@ final class Playback: Identifiable, PlayLaneActive {
             position = payload.double("_veraPosition", 1101)
             duration = payload.double("_veraDuration", 2880)
             paused = payload.bool("_veraPaused")
-            buffering = false
-            hasEverRendered = true
+            // (a start whose first picture comes after some seconds)
+            let wait = payload.double("_veraStarting")
+            buffering = wait > 0
+            hasEverRendered = wait == 0
+            if wait > 0 {
+                Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(wait))
+                    guard let self, !self.closing else { return }
+                    self.buffering = false
+                    self.hasEverRendered = true
+                }
+            }
+            connectionBanner = payload.text("_veraBanner")
             lookAtUpNext()
             if let left = payload["_veraUpNextLeft"] as? Int { upNext.left = left }
             tracks = payload.objects("_veraTracks").enumerated().map { idx, t in

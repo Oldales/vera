@@ -126,9 +126,11 @@ without waiting, so `ensureHomeMarks` asks the page what the viewer has of a tit
 menu says "Loading your library…" and doesn't guess. Everything it changes, and each Undo, takes a `TitleViewerStamp`
 (`TitleChanged.swift`) and does nothing once that isn't who is on, or when nobody was known.
 
-`LaunchIntro.swift` is the launch, `LumiLoadingStage` the three loading stages with their touch (`LumiTouch.swift`). The player
-doesn't show them yet: when it does, set `VeraLumiLook.stagesInPlayer` and give *Video loading screen* its row. To see them
-play, open the gallery's page `-VeraGallery lumi`. The app's 13 icons are `VeraAppIcon.swift`, with Android's ids and names.
+`LaunchIntro.swift` is the launch, `LumiLoadingStage` the three loading stages with their touch (`LumiTouch.swift`). `PlayerCurtain.swift`
+is what the player shows until a stream's first picture (`Playback.hasEverRendered`): one of those stages or the Cinema backdrop,
+as *Video loading screen* says. `PlayerScreen` puts it in once, under everything that can be over a video, and it takes itself
+away. The player lives in a UIKit host, which SwiftUI tells nothing about the background: the curtain passes `scenePhase` on
+itself. To see the stages play, open the gallery's page `-VeraGallery lumi`. The app's 13 icons are `VeraAppIcon.swift`, with Android's ids and names.
 
 ### The shared engine (`Shared/`)
 

@@ -78,8 +78,11 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   *Try again* when they don't load, and a kids profile is locked again when the hidden page restarts
   (`ios/Dxbi/UI/Settings/`, `ios/Dxbi/UI/Profiles/`, `ios/Dxbi/Engine/Stremio+Profiles.swift`).
 - **Launch, Customise Lumi and App logo (iPhone and iPad):** The app opens with Lumi's launch, and *Settings → Look & sound*
-  has Android's *Customise Lumi* and *App logo* (13 icons). Lumi's three loading stages and their touch are built, but the
-  player doesn't show them yet, so there is no *Video loading screen* row (`ios/Dxbi/UI/Lumi/`).
+  has Android's *Customise Lumi* and *App logo* (13 icons) (`ios/Dxbi/UI/Lumi/`).
+- **Video loading screen (iPhone and iPad):** Until a stream's first picture the player shows Android's Cinema backdrop or one
+  of Lumi's three stages, with their touch, picked in *Settings → Look & sound → Video loading screen*. The player's controls
+  wait for the picture, *Cancel playback* is always there, and Lumi ducks out in the 180 ms the screen takes to fade
+  (`PlayerCurtain.swift`).
 - **Saved downloads reclassified when found adult online (all platforms):** Downloads saved as `"clean"` before genre
   `links` were read are now re-checked online with 18+ off and reclassified to `"adult"` (never back to `"clean"`), so
   they stay refused offline afterward too. On desktop, clean downloads play immediately when offline and cap the online

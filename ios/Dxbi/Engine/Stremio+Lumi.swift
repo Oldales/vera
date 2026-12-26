@@ -16,16 +16,13 @@ final class VeraLumiLook {
     static let startScreenStyleKey = "startScreenStyle"
     static let appIconKey = "appIcon"
 
+    /** *Video loading screen* in Settings: what the player shows until the first picture (UI/Lumi/PlayerCurtain.swift) */
     static let startScreenStyles: [(id: String, label: String)] = [
         ("cinema", "Cinema backdrop"),
         ("lumi", "Lumi"),
         ("lumi_flare", "Lumi flare"),
         ("lumi_spiral", "Lumi spiral"),
     ]
-
-    /** The player shows a plain spinner while a stream starts. Once it shows these stages: true, and "Video loading screen"
-        (Android's look.startScreen) gets its row in Settings */
-    static let stagesInPlayer = false
 
     private let defaults: UserDefaults
 
