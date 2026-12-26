@@ -573,6 +573,7 @@ final class LaunchIntroDriver {
     @ObservationIgnored private var fadeT: Double = 0
     @ObservationIgnored private var fadeMs: Double = 180
     @ObservationIgnored private var lastTimestamp: CFTimeInterval = 0
+    @ObservationIgnored nonisolated(unsafe) private var calmSettleTask: Task<Void, Never>?
     @ObservationIgnored nonisolated(unsafe) private var displayLink: CADisplayLink?
     @ObservationIgnored var onCovered: (() -> Void)?
     @ObservationIgnored var onFinished: ((UInt64) -> Void)?
@@ -580,6 +581,7 @@ final class LaunchIntroDriver {
     private enum Phase { case idle, play, fade, done }
 
     deinit {
+        calmSettleTask?.cancel()
         displayLink?.invalidate()
     }
 
@@ -620,9 +622,14 @@ final class LaunchIntroDriver {
         self.calmFrames = 0
         self.lastTimestamp = 0
         if calm && look.isDefault && !fadeOutOnEnd {
-            // Calm default look needs no display-link loop: show once and settle cleanly.
+            // Calm default look needs no display-link loop: let the calm pose paint briefly, then settle cleanly.
             frameTick &+= 1
-            completePlay()
+            calmSettleTask?.cancel()
+            calmSettleTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(34))
+                guard let self, !Task.isCancelled, self.phase == .play else { return }
+                self.completePlay()
+            }
             return
         }
         startDisplayLink()
@@ -642,6 +649,8 @@ final class LaunchIntroDriver {
     }
 
     func stop() {
+        calmSettleTask?.cancel()
+        calmSettleTask = nil
         displayLink?.invalidate()
         displayLink = nil
         lastTimestamp = 0

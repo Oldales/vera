@@ -7,8 +7,18 @@ import SwiftUI
  */
 struct LaunchCover: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var introFinished = VeraLaunchIntro.shared.hasCoverPlayed
+    @State private var introFinished = VeraLaunchIntro.shared.hasCoverPlayed || Self.shouldSkipIntroForFixture
     @State private var introDraws: UInt64 = 0
+
+    private static var shouldSkipIntroForFixture: Bool {
+        #if DEBUG && targetEnvironment(simulator)
+        guard let fixture = VeraFixture.current else { return false }
+        guard fixture.has("dx", method: "vera.playLaunchIntro") else { return true }
+        return (fixture.answer("dx", ["method": "vera.playLaunchIntro"]) as? Bool) != true
+        #else
+        return false
+        #endif
+    }
 
     var body: some View {
         ZStack {

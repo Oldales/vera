@@ -42,7 +42,7 @@ extension MotionTests {
     }
 
     func testLaunchCoverIntro() throws {
-        try open("starting")
+        try open("lumi-launch")
         let cover = app.otherElements["Starting"].firstMatch
         XCTAssertTrue(cover.waitForExistence(timeout: 10), "LaunchCover Starting element missing")
         let pred = NSPredicate(format: "value CONTAINS %@", "phase=waiting")

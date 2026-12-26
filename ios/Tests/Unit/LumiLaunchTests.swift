@@ -108,7 +108,7 @@ final class LumiLaunchTests: XCTestCase {
         XCTAssertEqual(at(2010).joy, 0, accuracy: 0)
     }
 
-    func testLaunchClockAccelerationDimmerAndCoordinator() {
+    func testLaunchClockAccelerationDimmerAndCoordinator() async {
         // Hop keeps 1x time; post-landing flight accelerates by 1.28x when lively.
         XCTAssertEqual(LaunchIntro.after(200, dt: 100, lively: true), 300, accuracy: 0.001)
         XCTAssertEqual(LaunchIntro.after(600, dt: 100, lively: true), 650 + 50 * 1.28, accuracy: 0.001)
@@ -138,10 +138,13 @@ final class LumiLaunchTests: XCTestCase {
         intro.markCoverPlayed()
         XCTAssertTrue(intro.hasCoverPlayed)
 
-        // Calm default launch settles with zero display-link loop; mid-flight Reduce Motion stops cleanly.
+        // Calm default launch paints without a display-link loop, then settles cleanly; mid-flight Reduce Motion stops cleanly.
         let calmDriver = LaunchIntroDriver()
         var calmDone = false
         calmDriver.start(look: .default, calm: true, onFinished: { _ in calmDone = true })
+        XCTAssertFalse(calmDone)
+        XCTAssertFalse(calmDriver.isRunning)
+        try? await Task.sleep(for: .milliseconds(80))
         XCTAssertTrue(calmDone)
         XCTAssertFalse(calmDriver.isRunning)
 

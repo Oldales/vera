@@ -152,7 +152,7 @@ private struct LumiSpiralCanvas: View {
             let dip: Float = (!calm && physics.replayDipRemaining > 0)
                 ? smoothstep(1 - physics.replayDipRemaining / LumiStagePhysics.replayDipS)
                 : 0
-            let tMs = calm ? LumiSpiralChoreo.restS * 1000 : LumiSpiralChoreo.cycleMs(physics.introElapsed)
+            let tMs = calm ? LumiSpiralChoreo.restS * 1000 : LumiSpiralChoreo.cycleMs(at: physics.introElapsed)
             let shakePx: Float = (!calm && physics.shakeTimer > 0)
                 ? sinf(physics.clock * 58) * 6.5 * u * lumiClamp(physics.shakeTimer / 0.42, 0, 1)
                 : 0
