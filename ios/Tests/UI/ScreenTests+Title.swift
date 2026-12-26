@@ -40,7 +40,7 @@ extension ScreenTests {
     func testSeries() throws {
         for size in sizes {
             try open("title-rich", title: "series/tt99999911", text: size)
-            waitFor("Resume S2, E3")
+            waitFor("Resume S2 E3")
             waitFor("North Station")
             waitFor("Created by")
             shot("series")
@@ -66,7 +66,7 @@ extension ScreenTests {
     func testEpisodeFilterAndTheTabBesideThem() throws {
         for size in sizes {
             try open("title-rich", title: "series/tt99999911", text: size)
-            waitFor("Resume S2, E3")
+            waitFor("Resume S2 E3")
             // (a small iPhone and the largest text have it further down)
             let second = element("Season 2")
             for _ in 0..<5 where !(second.exists && second.isHittable) { app.swipeUp() }
@@ -94,7 +94,7 @@ extension ScreenTests {
         for size in sizes {
             try open("title-split", title: "series/tt99999912", text: size)
             waitFor("North Station")
-            waitFor("Play S2, E1")
+            waitFor("Play S2 E1")
             // (its season is open already; the list draws what's near the screen)
             app.swipeUp()
             waitFor("Signal Failure")

@@ -204,9 +204,9 @@ enum TitleWords {
         return [words.first, words.count > 1 ? words.last : nil].compactMap { $0?.first.map(String.init) }.joined().uppercased()
     }
 
-    /** "S1, E2 · Title", without the numbers it doesn't have */
+    /** "S1 E2 · Title", without the numbers it doesn't have */
     static func episodeLine(_ v: Video) -> String {
-        let code = [v.season.map { "S\($0)" }, v.episode.map { "E\($0)" }].compactMap { $0 }.joined(separator: ", ")
+        let code = [v.season.map { "S\($0)" }, v.episode.map { "E\($0)" }].compactMap { $0 }.joined(separator: " ")
         if code.isEmpty { return v.title }
         if v.title.isEmpty { return code }
         return "\(code) · \(v.title)"

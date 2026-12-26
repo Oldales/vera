@@ -151,8 +151,8 @@ final class TitleTests: XCTestCase {
     }
 
     func testEpisodeWordsAndWhatFillsThem() {
-        XCTAssertEqual(TitleWords.episodeLine(Video(["id": "a:2:3", "title": "Signal Failure", "season": 2, "episode": 3])), "S2, E3 · Signal Failure")
-        XCTAssertEqual(TitleWords.episodeLine(Video(["id": "a:2:3", "title": "", "season": 2, "episode": 3])), "S2, E3")
+        XCTAssertEqual(TitleWords.episodeLine(Video(["id": "a:2:3", "title": "Signal Failure", "season": 2, "episode": 3])), "S2 E3 · Signal Failure")
+        XCTAssertEqual(TitleWords.episodeLine(Video(["id": "a:2:3", "title": "", "season": 2, "episode": 3])), "S2 E3")
         XCTAssertEqual(TitleWords.episodeLine(Video(["id": "a", "title": "Signal Failure"])), "Signal Failure")
 
         let bare = Video(["id": "a:1:1", "title": "Episode 1", "watched": true])
