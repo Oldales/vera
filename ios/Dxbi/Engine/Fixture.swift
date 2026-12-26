@@ -9,6 +9,7 @@ import UIKit
  *
  *     -VeraFixture <path to a JSON file>   (or `none`: the page answers, with nothing)
  *     -VeraFixtureTitle series/tt99999911   (opens that title's page)
+ *     -VeraFixtureStill YES                 (no animations: everything is at its end at once)
  *
  * The file (ios/Tests/Fixtures): `from` (a file next to it that this one changes), `ready` (false: the page never
  * starts), `states` (what the page sends for each watched field, as dxbi-engine.js does), `titles` (meta_details by title
@@ -17,8 +18,8 @@ import UIKit
  * answers as it goes has a list of its answers. A `dx` or `ops` entry can carry `$after` (wait until that `dx` method has
  * been asked for), `$delay` (seconds to wait before answering; past the call's timeout it throws as a silent page),
  * `$error` (throws that message) and `$value` (explicit value when it isn't an object, or null).
- * A picture is `drawn:poster:Name`, `drawn:wide:Name` or `drawn:logo:Name`: a plain coloured card,
- * with the name on it except for a wide one (the app writes over those).
+ * A picture is `drawn:poster:Name`, `drawn:art:Name` (a poster without its name), `drawn:wide:Name` or
+ * `drawn:logo:Name`: a plain coloured card, with the name on it except for wide and art ones (the app writes over those).
  */
 @MainActor
 final class VeraFixture {
@@ -32,7 +33,11 @@ final class VeraFixture {
         guard current != nil, let app = Bundle.main.bundleIdentifier else { return }
         UserDefaults.standard.removePersistentDomain(forName: app)
         URLCache.shared.removeAllCachedResponses()
+        // (iOS's own: sheets, pages, the keyboard. SwiftUI's are in App.swift)
+        if still { UIView.setAnimationsEnabled(false) }
     }
+
+    static var still: Bool { current != nil && UserDefaults.standard.bool(forKey: "VeraFixtureStill") }
 
     /** The title to open at the start */
     static var title: TitleRef? {
@@ -266,7 +271,7 @@ final class VeraFixture {
                 UIColor(hue: hue, saturation: 0.5, brightness: 0.62, alpha: 1).setFill()
                 context.cgContext.fillEllipse(in: CGRect(x: size.width * 0.45, y: size.height * 0.08, width: size.width * 0.7, height: size.width * 0.7))
             }
-            if parts[1] == "wide" { return }
+            if parts[1] == "wide" || parts[1] == "art" { return }
             let centred = NSMutableParagraphStyle()
             centred.alignment = .center
             let text = NSAttributedString(string: parts[2], attributes: [
