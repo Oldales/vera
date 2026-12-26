@@ -110,7 +110,15 @@ function device({ socket = relay(), viewers = VIEWERS, before = {}, keys = crypt
   const { party, phone } = ctx.watchParty;
   return { ...ctx, party, phone, local, said, rejoinCode: () => phone.state().lastCode };
 }
-const connected = (d) => until(() => d.phone.state().connected, "connected");
+// (on every relay: nothing here repeats a hello that went out where nobody listened yet, as the half-second check does)
+const connected = (d) => until(() => d.party.links.length > 0 && d.party.links.every((l) => l.up), "connected");
+// (each says it's there until both know: the half-second check does that in the app)
+const together = (a, b) => until(() => {
+  if (a.party.peers.size === 1 && b.party.peers.size === 1) return true;
+  a.party.sendPresence(true);
+  b.party.sendPresence(true);
+  return false;
+}, "both in the party");
 // (long enough for a start still on its way to finish: it makes a key and derives the room)
 const settled = () => wait(400);
 
@@ -130,7 +138,7 @@ for (const [name, viewers, choose] of SWITCHES) {
       await connected(d);
       const room = d.phone.state().code;
       await friend.phone.join(room, "Ana");
-      await until(() => friend.party.peers.size === 1 && d.party.peers.size === 1, "both in the party");
+      await together(d, friend);
 
       d.phone.say("hello");
       assert.equal(d.phone.state().chat.length, 1);
@@ -218,8 +226,129 @@ describe("the other ways a viewer changes", () => {
   test("the viewer in the party is deleted on another device: the next look at the party ends it", async () => {
     const d = device();
     await d.phone.start("Sam");
-    d.store.data.viewers.v = { list: [VIEWERS.list[1]], current: "kim" };
+    const gone = { list: [VIEWERS.list[1]], current: "kim" };
+    d.store.data.viewers.v = gone;
     await d.party.tick();
+    assert.equal(d.phone.state().active, false);
+    d.store.data.viewers.v = structuredClone(VIEWERS);
+    const going = d.phone.join("ABCDEFGH2345", "Sam");
+    d.store.data.viewers.v = gone;
+    await going;
+    assert.equal(d.phone.state().active, false, "nor does a join end in one");
+    assert.equal(d.phone.state().connecting, false);
+  });
+
+  // (the real sync, with one answer from the account)
+  const synced = async (d, list, removed) => {
+    d.cloudSync.merge([{ k: "viewers", t: Date.now() + 1000, v: { list, removed } }]);
+  };
+
+  test("the viewer is deleted on another device while their party is being joined, also one with an age limit", async () => {
+    for (const kids of [0, 7]) {
+      const sam = { ...VIEWERS.list[0], ...(kids ? { kids } : {}) };
+      for (const started of [false, true]) {
+        const d = device({ viewers: { ...VIEWERS, list: [sam, VIEWERS.list[1]] } });
+        const going = d.phone.join("ABCDEFGH2345", "Sam");
+        if (started) await going;
+        await synced(d, [VIEWERS.list[1]], ["sam"]);
+        assert.equal(d.phone.state().active || d.phone.state().connecting, false, `kids ${kids}, started ${started}`);
+        await going;
+        assert.equal(d.phone.state().active, false);
+        d.party.leave(true);
+      }
+    }
+  });
+
+  test("a new party's key goes to its viewer when Stremio's list gives them another id meanwhile, and never back after signing out", async () => {
+    const d = device();
+    const going = d.phone.start("Sam");
+    d.cloudSync.rekey({ sam: "sam2" });
+    d.store.data.viewers.v = { list: [{ id: "sam2", name: "Sam", colour: "#111" }, VIEWERS.list[1]], current: "sam2" };
+    d.viewers.veraHere("sam2");
+    await going;
+    assert.equal(d.party.creator, true);
+    assert.deepEqual(JSON.parse(d.local.get("dxParty.keys")).map((k) => k.viewer), ["sam2"]);
+    for (const go of [() => d.phone.start("Sam"), () => d.phone.join("ABCDEFGH2345", "Sam")]) {
+      const late = go();
+      d.cloudSync.switchAccount({ signOut: true });
+      await late;
+      await settled();
+      assert.equal(d.local.has("dxParty.keys"), false);
+    }
+  });
+
+  test("a key or a short room's id from before doesn't make the next viewer someone else", async () => {
+    const d = device();
+    await d.phone.start("Sam");
+    const room = d.phone.state().code;
+    const keys = JSON.parse(d.local.get("dxParty.keys")).map(({ viewer, ...k }) => k);
+    d.local.set("dxParty.keys", JSON.stringify(keys));
+    d.viewers.select("kim");
+    await d.phone.join(room, "Kim");
+    assert.equal(d.party.creator, false);
+
+    await d.phone.join("ABCDEFGH23", "Kim");
+    const kim = d.party.me;
+    await d.phone.join("ABCDEFGH23", "Kim");
+    assert.equal(d.party.me, kim);
+    d.viewers.select("sam");
+    await d.phone.join("ABCDEFGH23", "Sam");
+    assert.notEqual(d.party.me, kim);
+    d.party.leave(true);
+  });
+
+  test("twelve parties of one viewer don't cost another their place as host", async () => {
+    const d = device();
+    await d.phone.start("Sam");
+    const room = d.phone.state().code;
+    d.viewers.select("kim");
+    for (let i = 0; i < 13; i++) await d.phone.start("Kim");
+    assert.equal(JSON.parse(d.local.get("dxParty.keys")).filter((k) => k.viewer === "kim").length, 12);
+    d.viewers.select("sam");
+    await d.phone.join(d.rejoinCode(), "Sam");
+    assert.equal(d.phone.state().code, room);
+    assert.equal(d.party.creator, true);
+    d.party.leave(true);
+  });
+
+  test("a goodbye is signed by who said it, and doesn't take away someone who came back", async () => {
+    const socket = relay();
+    // (signing takes a moment here: by then the next one is in the party)
+    const subtle = new Proxy(crypto.subtle, {
+      get: (t, k) => (k === "sign" ? async (...a) => { await wait(150); return t.sign(...a); } : t[k].bind(t)),
+    });
+    const d = device({ socket, keys: { subtle, getRandomValues: (a) => crypto.getRandomValues(a) } });
+    const friend = device({ socket });
+    await friend.phone.start("Ana");
+    await connected(friend);
+    const room = friend.phone.state().code;
+    await d.phone.join(room, "Sam");
+    await together(d, friend);
+    // Sam leaves and Kim is in the same party at once: Sam's goodbye still counts
+    const sam = d.party.me;
+    d.viewers.select("kim");
+    await d.phone.join(room, "Kim");
+    await until(() => !friend.party.peers.has(sam), "Sam is gone");
+    // Kim is back in a new session when the goodbye of the last one arrives
+    await until(() => { d.party.sendPresence(true); return friend.party.peers.has(d.party.me); }, "Kim is there");
+    const kim = d.party.me;
+    friend.party.handle({ type: "bye", from: kim, sid: "the last one" });
+    assert.equal(friend.party.peers.has(kim), true);
+    friend.party.handle({ type: "bye", from: kim, sid: d.party.sid });
+    assert.equal(friend.party.peers.has(kim), false);
+    d.party.leave(true);
+    friend.party.leave(true);
+  });
+
+  test("Watch party turned off: out of the party, and a start on its way is called off", async () => {
+    const d = device();
+    await d.phone.start("Sam");
+    d.settings.watchParty = false;
+    d.watchParty.ensure();
+    assert.equal(d.phone.state().active, false);
+    const going = d.phone.start("Sam");
+    d.watchParty.ensure();
+    await going;
     assert.equal(d.phone.state().active, false);
   });
 
