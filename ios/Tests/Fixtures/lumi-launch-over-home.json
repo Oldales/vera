@@ -1,0 +1,7 @@
+{
+  "from": "home.json",
+  "dx": {
+    "vera.playLaunchIntro": true,
+    "vera.launchFreezeMs": 480
+  }
+}

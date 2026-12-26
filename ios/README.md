@@ -48,7 +48,8 @@ Copy `veraManual`, `startMs` and `veraFromZero` from the play payload into `pend
 | Watch party, notices, stats | `UI/Party/`, `UI/Notices/`, `UI/Stats/` | `Stremio+Party.swift`, `Stremio+Stats.swift` |
 
 Each part's screen tests are in its own `Tests/UI/ScreenTests+….swift`. A row or button that opens another part's screen
-is added by the part whose list it's in: the rows for Customise Lumi and the app icon come with Settings.
+is added by the part whose list it's in: the rows for Customise Lumi and the app logo are in
+`SettingsCatalog.swift`.
 
 What Vera tells of itself (a new version, What's new) is a `NoticeSheet`: as tall as its words, with its buttons always in
 reach. A screen with nothing on it because its sources failed shows `ReachFailure`, Android's *Couldn't reach your addons*.
@@ -104,6 +105,10 @@ A mood, a spotlight, a genre, a studio and a Home row's See all all open Browse'
 what a tap leads to are the pure rules in `SearchGridRules.swift` (`SearchGridTests`). Typed results' sheet and the grid's are
 built from the same `SearchSheetParts.swift`, the tabs, count line, chips and poster from `SearchGridParts.swift`. To open a grid
 from elsewhere: `Route.mood(id:)` with a mood's id, `spot:…`, `brand:…` or a `SearchGenreLink`, or `Route.browse(link:name:)`.
+
+`LaunchIntro.swift` is the launch, `LumiLoadingStage` the three loading stages with their touch (`LumiTouch.swift`). The player
+doesn't show them yet: when it does, set `VeraLumiLook.stagesInPlayer` and give *Video loading screen* its row. To see them
+play, open the gallery's page `-VeraGallery lumi`. The app's 13 icons are `VeraAppIcon.swift`, with Android's ids and names.
 
 ### The shared engine (`Shared/`)
 

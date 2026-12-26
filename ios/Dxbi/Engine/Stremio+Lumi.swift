@@ -23,6 +23,10 @@ final class VeraLumiLook {
         ("lumi_spiral", "Lumi spiral"),
     ]
 
+    /** The player shows a plain spinner while a stream starts. Once it shows these stages: true, and "Video loading screen"
+        (Android's look.startScreen) gets its row in Settings */
+    static let stagesInPlayer = false
+
     private let defaults: UserDefaults
 
     var appearance: LumiAppearance {

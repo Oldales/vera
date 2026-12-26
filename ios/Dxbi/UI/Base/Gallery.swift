@@ -5,10 +5,10 @@ import SwiftUI
  * Every shared part of the base by itself, for its pictures and for a lane looking for one (ios/Tests: testGallery). Only in
  * a debug build for the simulator:
  *
- *     -VeraFixture <home.json> -VeraGallery type|controls|cards|overlays
+ *     -VeraFixture <home.json> -VeraGallery type|controls|cards|overlays|lumi
  */
 struct Gallery: View {
-    enum Page: String, CaseIterable { case type, controls, cards, overlays }
+    enum Page: String, CaseIterable { case type, controls, cards, overlays, lumi }
 
     static var page: Page? { UserDefaults.standard.string(forKey: "VeraGallery").flatMap(Page.init) }
 
@@ -27,6 +27,7 @@ struct Gallery: View {
                 case .controls: ScrollView { controls }
                 case .cards: ScrollView { cards }
                 case .overlays: overlays
+                case .lumi: LumiStageGallery()
                 }
             }
             .screenBackground()
