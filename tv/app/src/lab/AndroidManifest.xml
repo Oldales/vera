@@ -8,5 +8,9 @@
             android:authorities="${applicationId}.lab"
             android:exported="false"
             android:initOrder="1000" />
+        <activity
+            android:name="com.notdxbi.dxbi.tv.lab.LabDoor"
+            android:exported="false"
+            android:theme="@android:style/Theme.Black.NoTitleBar" />
     </application>
 </manifest>

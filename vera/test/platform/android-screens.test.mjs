@@ -49,13 +49,20 @@ test("a picture's name is used once", () => {
 });
 
 test("the pictures are taken again at every change of the app, and called old by the same list", () => {
-  const paths = workflow.match(/paths: &paths\n((?: {6}- .*\n)+)/)[1].split("\n").filter(Boolean).map((line) => line.slice(8).replaceAll('"', "").replace(/\/\*\*$/, ""));
+  const paths = workflow.match(/paths:\n((?: {6}- .*\n)+)/)[1].split("\n").filter(Boolean).map((line) => line.slice(8).replaceAll('"', "").replace(/\/\*\*$/, ""));
   const app = JSON.parse(tool.match(/^APP = (\[.*\])$/m)[1]).map((path) => path.replace(/^:(!|\(exclude,glob\))/, "!"));
   // (a change of how they're taken takes them again, but doesn't make them old)
-  const how = ["tools/android-screens.py", ".github/workflows/android-screens.yml"];
+  const how = JSON.parse(tool.match(/^HOW = (\[.*\])$/m)[1]);
+  assert.ok(how.every((path) => paths.includes(path)));
   assert.deepEqual(paths.filter((path) => !how.includes(path)).sort(), app.sort());
   assert.match(workflow, /branches: \[main\]/);
-  assert.match(workflow, /pull_request:\n {4}paths: \*paths/);
+});
+
+test("every pull request gets an answer, also one that doesn't touch the app", () => {
+  // (GitHub waits forever for a required check whose workflow `paths` left out)
+  assert.match(workflow, /\n {2}pull_request:\n\npermissions:/);
+  const last = workflow.slice(workflow.indexOf("\n  android-screens:"));
+  assert.match(last, /needs: \[changes, take, together\]\n {4}if: \$\{\{ always\(\) \}\}/);
 });
 
 test("only the job that publishes the pictures can write, and it has nothing of the repo's", () => {

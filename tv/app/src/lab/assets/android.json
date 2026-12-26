@@ -276,27 +276,27 @@
     "phone.party.state": {"active": false, "name": "Sam"},
     "report.preview": {"note": "The sound went quiet halfway through.", "context": "Vera for Android, 1 addon, no errors.", "draftId": "made-up"},
     "phone.veraLocked": false,
+    "phone.veraSoftRefresh": {"ok": true},
     "phone.veraShareState": {
       "signedIn": true,
-      "options": {"home": true, "settings": true, "keys": false, "keep": true},
+      "options": {"home": true, "settings": true, "keep": true},
       "hasHome": true,
-      "hasKeys": true,
       "links": [
-        {"id": "alex", "name": "Alexandria", "email": "alexandria@example.com", "keep": true, "since": 1771000000000, "pulled": 1790000000000, "latest": true},
-        {"id": "robin", "name": "Robin", "email": "robin@example.com", "keep": false, "since": 1781000000000}
+        {"id": "alex", "name": "Alexandria", "email": "alexandria@example.com", "keep": true, "since": 1771000000000, "pulled": 1790000000000, "latest": true, "canPushHere": true},
+        {"id": "robin", "name": "Robin", "email": "robin@example.com", "keep": false, "since": 1781000000000, "canPushHere": true}
       ],
       "from": [],
       "addons": 1
     },
-    "phone.veraShareCode": {"code": "K7P4QX", "now": 0, "expires": 900000},
+    "phone.veraShareCode": {"code": "K7P4QX9M", "now": 0, "expires": 900000},
     "phone.veraShareCodeState": {"state": "waiting"},
+    "phone.veraShareClaim": {"status": "claimed", "sas": "482 913"},
+    "phone.veraShareClaimState": {"status": "claimed", "sas": "482 913"},
     "phone.veraSharePeek": {
       "name": "Alexandria",
       "keep": true,
       "home": true,
       "settings": true,
-      "keys": false,
-      "settingKeys": ["Skip intro", "Preferred quality", "Subtitle size"],
       "addons": [
         {"id": "fixture", "name": "First Addon", "host": "lab.invalid", "types": ["movie", "series"]},
         {"id": "second", "name": "Second Addon", "host": "lab.invalid", "types": ["series"]}

@@ -336,10 +336,50 @@ class ScreenTests : ScreenCase() {
         gone("Make a code")
         keyboard()
         shot("share-enter")
-        type("K7P4QX")
+        type("K7P4QX9M")
         tap("Continue")
         waitFor("From Alexandria")
         pages("share-setup")
+        tap("Request setup")
+        waitFor("Waiting for Alexandria")
+        waitFor("482 913")
+        shot("share-setup-waiting")
+    }
+
+    /** Someone used your code */
+    @Test
+    fun shareCodeUsed() {
+        openTab("Profile, Sam", "Your stats", "android-sharing")
+        tap("Share your setup")
+        waitFor("Waiting for your approval")
+        shot("share-request")
+        scrollTo("Make a code")
+        tap("Make a code")
+        waitFor("Request from")
+        shot("share-code-used")
+    }
+
+    /** You have someone's setup, and another person says yes */
+    @Test
+    fun shareFrom() {
+        openTab("Profile, Sam", "Your stats", "android-sharing")
+        tap("Share your setup")
+        waitFor("Waiting for your approval")
+        scrollTo("Use a code")
+        shot("share-from")
+        tap("Alexandria")
+        waitFor("Turn off automatic updates")
+        shot("share-from-person")
+        tap("Close")
+        gone("Turn off automatic updates")
+        tap("Use a code")
+        gone("Make a code")
+        type("K7P4QX9M")
+        tap("Continue")
+        waitFor("From Alexandria")
+        tap("Request setup")
+        waitFor("You're set")
+        shot("share-setup-done")
     }
 
     /** Every page the app's own list has (VeraSettingsCatalog.kt): a new one is in the pictures by itself */
@@ -416,7 +456,9 @@ class ScreenTests : ScreenCase() {
     fun nothingYet() {
         open("android-empty")
         waitFor("Welcome")
-        shot("home-loading")
+        // (at once: Home gives up after 15 s, and a slow phone may already be there)
+        keep("home-loading")
+        if (shows("Couldn't reach your addons", 0)) throw AssertionError("too slow for a picture of Home while it loads")
         waitFor("Couldn't reach your addons")
         shot("home-failed")
         tap("Library")
@@ -486,15 +528,10 @@ class ScreenTests : ScreenCase() {
         moment("player")
         controls()
         tap("Sideways")
-        waitFor("Upright")
+        // (by how the screen is, not by its button: the buttons hide themselves after 5 s)
+        if (!until { device.displayWidth > device.displayHeight }) throw AssertionError("the player never turned sideways")
         moment("player-sideways")
-        controls()
-        find("Lock the screen")?.click()
-        gone("Sideways")
-        gone("Upright")
-        SystemClock.sleep(2_500)
-        device.click(device.displayWidth / 2, device.displayHeight / 3)
-        waitFor("Unlock the screen")
+        lock()
         SystemClock.sleep(400)
         keep("player-locked")
     }
@@ -556,10 +593,24 @@ class ScreenTests : ScreenCase() {
     /** The player's buttons, which go away by themselves: a tap on the picture has them back */
     private fun controls() {
         repeat(10) {
-            if (shows("Lock the screen", 800)) return
+            if (shows("Lock the screen", 1_500)) return
             device.click(device.displayWidth / 2, device.displayHeight / 4)
         }
         waitFor("Lock the screen")
+    }
+
+    /** Locked, with the button that unlocks it. Again when the button was gone before the tap reached it */
+    private fun lock() {
+        repeat(5) {
+            controls()
+            runCatching { find("Lock the screen")?.click() }
+            SystemClock.sleep(2_500)
+            repeat(3) {
+                device.click(device.displayWidth / 2, device.displayHeight / 3)
+                if (shows("Unlock the screen", 1_500)) return
+            }
+        }
+        waitFor("Unlock the screen")
     }
 
     /** With the player's buttons, once they've come in: they're gone again before [shot] is sure nothing moves */
@@ -586,8 +637,8 @@ class ScreenTests : ScreenCase() {
         waitFor("The night shift")
     }
 
-    private fun openTab(tab: String, has: String) {
-        open()
+    private fun openTab(tab: String, has: String, fixture: String = "android") {
+        open(fixture)
         waitFor("Continue Watching")
         tap(tab)
         waitFor(has)
