@@ -43,6 +43,19 @@ struct PlayerScreen: View {
             poke()
             SystemVolume.prepare()
         }
+        .alert(
+            "This stream couldn't play here",
+            isPresented: Binding(
+                get: { playback.otherAppOffer != nil },
+                set: { if !$0 { playback.declineOtherAppOffer() } }
+            ),
+            presenting: playback.otherAppOffer
+        ) { offer in
+            Button("Play in \(offer.app.name)") { playback.acceptOtherAppOffer() }
+            Button("Close", role: .cancel) { playback.declineOtherAppOffer() }
+        } message: { offer in
+            Text(offer.reason)
+        }
     }
 
     /** A menu is open: the controls stay until the screen is tapped */
@@ -301,6 +314,25 @@ struct PlayerScreen: View {
                 }
                 .padding(.bottom, visible ? 110 : 30)
                 .padding(.horizontal, 30)
+            }
+            if let banner = playback.connectionBanner {
+                VStack {
+                    Spacer()
+                    HStack(spacing: VeraSpace.md) {
+                        Text(banner)
+                            .veraFont(.control)
+                            .foregroundStyle(Dx.text)
+                        Button("Close") { playback.finish(ended: false) }
+                            .veraFont(.control)
+                            .foregroundStyle(Dx.ivory)
+                            .frame(minHeight: VeraSize.touch)
+                    }
+                    .padding(.horizontal, VeraSpace.lg)
+                    .padding(.vertical, VeraSpace.xs)
+                    .background(Color.black.opacity(0.75), in: .capsule)
+                    .padding(.bottom, visible ? 110 : 44)
+                }
+                .transition(.opacity)
             }
             if locked && unlockShown {
                 VStack {

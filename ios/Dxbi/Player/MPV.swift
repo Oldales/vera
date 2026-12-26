@@ -27,6 +27,8 @@ final class MPV {
     var onChange: (() -> Void)?
     /** The file ended (true) or couldn't play (the reason) */
     var onEnd: ((Bool, String?) -> Void)?
+    /** Detailed end callback with mpv's numeric error code and recent sanitized warn/error logs. */
+    var onEndDetail: ((Bool, Int32, String?, [String]) -> Void)?
     var onLoaded: (() -> Void)?
     var onSeekSettled: ((Double) -> Void)?
     /** About to play again, whoever asked (the screen, the lock screen, picture in picture, a watch party) */
@@ -39,6 +41,8 @@ final class MPV {
     private(set) var speed: Double = 1
     private(set) var tracks: [Track] = []
     private(set) var started = false
+    private(set) var rendered = false
+    private var voConfigured = false
     /// Non-empty only if mpv rejected a startup option or failed to initialize (checked by unit tests).
     private(set) var initOptionErrors: [String] = []
     private var pendingSeek: (target: Double, requested: Date)?
@@ -59,6 +63,9 @@ final class MPV {
         return opened
     }
     private let queue = DispatchQueue(label: "dxbi.mpv", qos: .userInitiated)
+    private let logLock = NSLock()
+    private var recentLogs: [String] = []
+    private static let maxRecentLogs = 32
 
     static var caBundlePath: String? {
         Bundle.main.path(forResource: "cacert", ofType: "pem")
@@ -103,14 +110,14 @@ final class MPV {
         } else {
             initOptionErrors.append("tls-ca-file: missing bundled cacert.pem")
         }
-        mpv_request_log_messages(mpv, "no")
+        mpv_request_log_messages(mpv, "warn")
         let initStatus = mpv_initialize(mpv)
         if initStatus < 0 {
             initOptionErrors.append("mpv_initialize: \(String(cString: mpv_error_string(initStatus)))")
         }
         for (name, format) in [("time-pos", MPV_FORMAT_DOUBLE), ("duration", MPV_FORMAT_DOUBLE), ("pause", MPV_FORMAT_FLAG),
                                ("paused-for-cache", MPV_FORMAT_FLAG), ("speed", MPV_FORMAT_DOUBLE), ("track-list", MPV_FORMAT_NONE),
-                               ("seeking", MPV_FORMAT_FLAG), ("core-idle", MPV_FORMAT_FLAG)] {
+                               ("seeking", MPV_FORMAT_FLAG), ("core-idle", MPV_FORMAT_FLAG), ("vo-configured", MPV_FORMAT_FLAG)] {
             mpv_observe_property(mpv, 0, name, format)
         }
         mpv_set_wakeup_callback(mpv, { context in
@@ -301,11 +308,39 @@ final class MPV {
         return String(cString: c)
     }
 
+    private func recordLog(_ prefix: String, _ text: String) {
+        let clean = StreamRetry.sanitizeLogLine(text)
+        guard !clean.isEmpty else { return }
+        logLock.lock()
+        recentLogs.append("[\(prefix)] \(clean)")
+        if recentLogs.count > Self.maxRecentLogs {
+            recentLogs.removeFirst(recentLogs.count - Self.maxRecentLogs)
+        }
+        logLock.unlock()
+    }
+
+    func recentErrorLogs() -> [String] {
+        logLock.lock()
+        defer { logLock.unlock() }
+        return recentLogs
+    }
+
+    private func clearRecentLogs() {
+        logLock.lock()
+        recentLogs.removeAll(keepingCapacity: true)
+        logLock.unlock()
+    }
+
     // MARK: - Playing
 
     /** [headers]: only the ones [url] itself may get (Playback.open follows its redirects first): mpv sends them with everything
         it opens for the video. They're sanitized here again, whoever calls this */
     func load(_ url: String, start: Double, headers: [String: String], audioLanguage: String?, subtitleLanguage: String? = nil) {
+        clearRecentLogs()
+        started = false
+        rendered = false
+        voConfigured = false
+        buffering = true
         // (mpv's list has commas between the headers, so the two that may have one in them get their own setting)
         var fields: [String] = []
         for (name, value) in NetGuard.sanitize(headers) {
@@ -383,6 +418,10 @@ final class MPV {
             while let handle = self.handle {
                 guard let event = mpv_wait_event(handle, 0)?.pointee, event.event_id != MPV_EVENT_NONE else { break }
                 switch event.event_id {
+                case MPV_EVENT_LOG_MESSAGE:
+                    guard let msg = event.data?.assumingMemoryBound(to: mpv_event_log_message.self).pointee,
+                          let prefix = msg.prefix, let text = msg.text else { break }
+                    self.recordLog(String(cString: prefix), String(cString: text))
                 case MPV_EVENT_PROPERTY_CHANGE:
                     guard let property = UnsafePointer<mpv_event_property>(OpaquePointer(event.data))?.pointee else { break }
                     let name = String(cString: property.name)
@@ -391,12 +430,28 @@ final class MPV {
                     let tracks = name == "track-list" ? self.readTracks() : nil
                     DispatchQueue.main.async {
                         switch name {
-                        case "time-pos": if let double { self.position = double; if double > 0 { self.started = true } }
+                        case "time-pos":
+                            if let double {
+                                self.position = double
+                                if double > 0 {
+                                    self.started = true
+                                    self.rendered = true
+                                }
+                            }
                         case "duration": if let double { self.duration = double }
                         case "pause": if let flag { self.paused = flag }
                         case "paused-for-cache": if let flag { self.buffering = flag }
                         case "seeking": if let flag, flag { self.buffering = true }
-                        case "core-idle": if let flag, !flag { self.buffering = false }
+                        case "core-idle":
+                            if let flag, !flag {
+                                self.buffering = false
+                                if self.voConfigured { self.rendered = true }
+                            }
+                        case "vo-configured":
+                            if let flag {
+                                self.voConfigured = flag
+                                if flag && (!self.buffering || self.position > 0) { self.rendered = true }
+                            }
                         case "speed": if let double { self.speed = double }
                         case "track-list": if let tracks { self.tracks = tracks }
                         default: break
@@ -425,10 +480,18 @@ final class MPV {
                 case MPV_EVENT_END_FILE:
                     guard let end = UnsafePointer<mpv_event_end_file>(OpaquePointer(event.data))?.pointee else { break }
                     let reason = end.reason
-                    let error = end.error < 0 ? String(cString: mpv_error_string(end.error)) : nil
+                    let code = end.error
+                    let error = code < 0 ? String(cString: mpv_error_string(code)) : nil
+                    let logs = self.recentErrorLogs()
                     DispatchQueue.main.async {
-                        if reason == MPV_END_FILE_REASON_EOF { self.onEnd?(true, nil) }
-                        else if reason == MPV_END_FILE_REASON_ERROR { self.onEnd?(false, error ?? "it couldn't be opened") }
+                        if reason == MPV_END_FILE_REASON_EOF {
+                            if let onEndDetail = self.onEndDetail { onEndDetail(true, 0, nil, logs) }
+                            else { self.onEnd?(true, nil) }
+                        } else if reason == MPV_END_FILE_REASON_ERROR {
+                            let message = error ?? "it couldn't be opened"
+                            if let onEndDetail = self.onEndDetail { onEndDetail(false, code, message, logs) }
+                            else { self.onEnd?(false, message) }
+                        }
                     }
                 case MPV_EVENT_SHUTDOWN:
                     return

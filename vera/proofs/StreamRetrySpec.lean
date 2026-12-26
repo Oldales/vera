@@ -1,0 +1,397 @@
+/-!
+# iOS Stream Replacement, Reconnect & Transition Safety
+
+Pure specification for `ios/Dxbi/Player/StreamRetry.swift`, `ios/Dxbi/Player/PlayAnswer.swift`,
+`ios/Dxbi/Player/Playback.swift`, and `ios/Dxbi/Engine/Stremio+Play.swift` matching Android's
+`PlayerActivity.kt`, `PlaybackHealthEngine.kt`, `VeraPlayAnswer.kt`, and `vera/bridge/playback-session.js`.
+
+Proves:
+1. Failure classification maps mpv / stream failures onto Android's exact `VERA_TRY_NEXT` and
+   `VERA_OFFER_ELSEWHERE` sets; offline failures never emit `veraFailed` or burn spares; link,
+   container, and bandwidth errors never produce decoder codes (`PickerSpec` codec isolation).
+2. Untried spares in `veraNext` always run before offering an external player; kids profiles and
+   torrents are never offered an external player.
+3. Mid-playback transient drops reopen at most once per cooldown while online, or wait up to 120 s
+   while offline; failures before first frame while online give up immediately so spare replacement
+   runs without stalling.
+4. Seamless transition covers (retry, quality switch, Play Next) share the monotonic request token
+   space, never start across a viewer switch or while offline, and reject late handoffs once
+   cancelled.
+5. Direct player-link checks (`play(link:)`) keep denials distinct from failed checks and never
+   play an unchecked link with 18+ off (`AdultSafetySpec`).
+-/
+
+namespace StreamRetry
+
+/-- Discrete failure causes extracted from mpv's end status and sanitized warn/error logs. -/
+inductive FailureKind where
+  | httpStatus (status : Nat)
+  | fileNotFound
+  | invalidContentType
+  | containerMalformed
+  | containerUnsupported
+  | manifestMalformed
+  | manifestUnsupported
+  | videoDecoderFailed
+  | videoFormatUnsupported
+  | audioTrackFailed
+  | bandwidthStall
+  | networkConnectionFailed
+  | networkTimeout
+  | startupTimeout
+  | unknown
+  deriving DecidableEq, Repr
+
+/-- Android `ERROR_CODE_*` names consumed by `dxbi-tv.js` (`vera/bridge/playback-session.js`). -/
+inductive RetryCode where
+  | ioBadHttpStatus
+  | ioFileNotFound
+  | ioInvalidHttpContentType
+  | ioVeraBandwidth
+  | parsingContainerMalformed
+  | parsingContainerUnsupported
+  | parsingManifestMalformed
+  | parsingManifestUnsupported
+  | decodingFailed
+  | decodingFormatUnsupported
+  | audioTrackInitFailed
+  deriving DecidableEq, Repr
+
+/-- Matches `isDecoderFailure` in `vera/bridge/playback-session.js` (`/^ERROR_CODE_(?:DECOD|AUDIO_TRACK)/`). -/
+def isDecoderCode : RetryCode → Bool
+  | .decodingFailed => true
+  | .decodingFormatUnsupported => true
+  | .audioTrackInitFailed => true
+  | _ => false
+
+/-- Matches `VERA_OFFER_ELSEWHERE` in `PlayerActivity.kt` and `vera/bridge/playback-session.js`. -/
+def cantHandleCode : RetryCode → Bool
+  | .decodingFailed => true
+  | .decodingFormatUnsupported => true
+  | .audioTrackInitFailed => true
+  | .parsingContainerMalformed => true
+  | .parsingContainerUnsupported => true
+  | .parsingManifestUnsupported => true
+  | _ => false
+
+/--
+Maps a failure to `veraFailed` (`Option RetryCode`) using Android's `VERA_TRY_NEXT` rules.
+Offline failures never emit `veraFailed`, and bandwidth stalls emit `ERROR_CODE_IO_VERA_BANDWIDTH`
+only when an untried spare exists (matching `PlayerActivity.kt`).
+-/
+def classifyRetryCode (kind : FailureKind) (online hasSpare : Bool) : Option RetryCode :=
+  if !online then none
+  else
+    match kind with
+    | .httpStatus _ => some .ioBadHttpStatus
+    | .fileNotFound => some .ioFileNotFound
+    | .invalidContentType => some .ioInvalidHttpContentType
+    | .containerMalformed => some .parsingContainerMalformed
+    | .containerUnsupported => some .parsingContainerUnsupported
+    | .manifestMalformed => some .parsingManifestMalformed
+    | .manifestUnsupported => some .parsingManifestUnsupported
+    | .videoDecoderFailed => some .decodingFailed
+    | .videoFormatUnsupported => some .decodingFormatUnsupported
+    | .audioTrackFailed => some .audioTrackInitFailed
+    | .bandwidthStall => if hasSpare then some .ioVeraBandwidth else none
+    | .networkConnectionFailed => none
+    | .networkTimeout => none
+    | .startupTimeout => none
+    | .unknown => none
+
+/-- Whether a failure is a transient connection/timeout error eligible for inline reconnect or offline wait. -/
+def isTransientNetwork : FailureKind → Bool
+  | .networkConnectionFailed => true
+  | .networkTimeout => true
+  | .startupTimeout => true
+  | .httpStatus s => s == 429 || s >= 500
+  | _ => false
+
+/-- Whether the player offers to hand off to an external player app (matching `PlayerActivity.kt`). -/
+def shouldOfferOtherApp
+    (code : Option RetryCode)
+    (offline torrent hasSpare kids hasExternalApp : Bool) : Bool :=
+  if offline || torrent || hasSpare || kids || !hasExternalApp then false
+  else match code with
+    | some c => cantHandleCode c
+    | none => false
+
+/-! ## Section 1: Failure classification & external-player offer invariants -/
+
+/-- Offline failures never produce a `veraFailed` retry code. -/
+theorem offline_never_emits_retry_code (k : FailureKind) (hasSpare : Bool) :
+    classifyRetryCode k false hasSpare = none := by
+  simp [classifyRetryCode]
+
+/-- Only video decoder or audio track failures ever map to a decoder code (`PickerSpec` codec isolation). -/
+theorem decoder_code_only_for_decoder_or_audio
+    (k : FailureKind) (online hasSpare : Bool) (c : RetryCode)
+    (h : classifyRetryCode k online hasSpare = some c)
+    (hd : isDecoderCode c = true) :
+    k = .videoDecoderFailed ∨ k = .videoFormatUnsupported ∨ k = .audioTrackFailed := by
+  by_cases hon : online = true
+  · subst hon
+    cases k <;> simp [classifyRetryCode] at h
+    case httpStatus s => subst h; simp [isDecoderCode] at hd
+    case fileNotFound => subst h; simp [isDecoderCode] at hd
+    case invalidContentType => subst h; simp [isDecoderCode] at hd
+    case containerMalformed => subst h; simp [isDecoderCode] at hd
+    case containerUnsupported => subst h; simp [isDecoderCode] at hd
+    case manifestMalformed => subst h; simp [isDecoderCode] at hd
+    case manifestUnsupported => subst h; simp [isDecoderCode] at hd
+    case videoDecoderFailed => exact Or.inl rfl
+    case videoFormatUnsupported => exact Or.inr (Or.inl rfl)
+    case audioTrackFailed => exact Or.inr (Or.inr rfl)
+    case bandwidthStall =>
+      cases hasSpare <;> simp at h
+      subst h; simp [isDecoderCode] at hd
+  · have hfalse : online = false := Bool.eq_false_iff.mpr hon
+    subst hfalse
+    simp [classifyRetryCode] at h
+
+/-- Link errors (HTTP status, file not found, invalid content type, network, timeout) never trigger decoder codes. -/
+theorem http_never_decoder_code (s : Nat) (online hasSpare : Bool) (c : RetryCode)
+    (h : classifyRetryCode (.httpStatus s) online hasSpare = some c) :
+    isDecoderCode c = false := by
+  cases online <;> simp [classifyRetryCode] at h
+  subst h; rfl
+
+/-- Bandwidth stalls never emit `ERROR_CODE_IO_VERA_BANDWIDTH` without an untried spare. -/
+theorem bandwidth_without_spare_no_retry_code (online : Bool) :
+    classifyRetryCode .bandwidthStall online false = none := by
+  cases online <;> simp [classifyRetryCode]
+
+/-- Untried spares always get first chance before stopping to offer an external player. -/
+theorem spares_always_beat_other_app
+    (code : Option RetryCode) (offline torrent kids hasExternalApp : Bool) :
+    shouldOfferOtherApp code offline torrent true kids hasExternalApp = false := by
+  simp [shouldOfferOtherApp]
+
+/-- Kids profiles are never offered an external player. -/
+theorem kids_never_offered_other_app
+    (code : Option RetryCode) (offline torrent hasSpare hasExternalApp : Bool) :
+    shouldOfferOtherApp code offline torrent hasSpare true hasExternalApp = false := by
+  simp [shouldOfferOtherApp]
+
+/-- Torrents and offline downloads are never offered an external player on decode error. -/
+theorem torrent_or_offline_never_offered_other_app
+    (code : Option RetryCode) (offline torrent hasSpare kids hasExternalApp : Bool)
+    (h : offline = true ∨ torrent = true) :
+    shouldOfferOtherApp code offline torrent hasSpare kids hasExternalApp = false := by
+  rcases h with rfl | rfl <;> simp [shouldOfferOtherApp]
+
+/-! ## Section 2: Mid-playback reconnect & offline wait (Android `PlaybackHealthEngine`) -/
+
+def offlineWaitLimitMs : Nat := 120000
+
+inductive RecoveryAction where
+  | reopenNow
+  | waitOffline (remainingMs : Nat)
+  | giveUp
+  deriving DecidableEq, Repr
+
+/--
+Recovery decision on a failure while playing an online HTTP stream (mirrors `PlaybackHealthEngine.onFailed`).
+- Failures before first frame while online give up immediately so spare replacement runs without stalling.
+- Mid-playback transient drops while online reopen once (bounded by cooldown).
+- Offline failures wait up to `offlineWaitLimitMs` (120 s) instead of burning spares.
+-/
+def decideRecovery
+    (streaming rendered online reopened isTransient : Bool)
+    (offlineElapsedMs : Nat) : RecoveryAction :=
+  if !streaming || !isTransient || reopened then .giveUp
+  else if !online then
+    if offlineElapsedMs < offlineWaitLimitMs then .waitOffline (offlineWaitLimitMs - offlineElapsedMs)
+    else .giveUp
+  else if rendered then .reopenNow
+  else .giveUp
+
+/-- Online failures before the first frame give up immediately so `dxbi-tv.js` tries the next stream. -/
+theorem startup_online_failure_gives_up
+    (streaming reopened isTransient : Bool) (elapsed : Nat) :
+    decideRecovery streaming false true reopened isTransient elapsed = .giveUp := by
+  cases streaming <;> cases isTransient <;> cases reopened <;> simp [decideRecovery]
+
+/-- Once a reopen has already been consumed in the current cooldown window, another failure gives up (no loop). -/
+theorem second_failure_in_cooldown_gives_up
+    (streaming rendered online isTransient : Bool) (elapsed : Nat) :
+    decideRecovery streaming rendered online true isTransient elapsed = .giveUp := by
+  cases streaming <;> cases isTransient <;> simp [decideRecovery]
+
+/-- Offline transient failures within 120 s wait for the connection rather than giving up. -/
+theorem offline_within_limit_waits
+    (rendered : Bool) (elapsed : Nat) (h : elapsed < offlineWaitLimitMs) :
+    decideRecovery true rendered false false true elapsed = .waitOffline (offlineWaitLimitMs - elapsed) := by
+  simp [decideRecovery, h]
+
+/-- Offline waits stop once the 120 s budget is exhausted. -/
+theorem offline_past_limit_gives_up
+    (rendered : Bool) (elapsed : Nat) (h : ¬ elapsed < offlineWaitLimitMs) :
+    decideRecovery true rendered false false true elapsed = .giveUp := by
+  simp [decideRecovery, h]
+
+/-- Non-transient errors (e.g. HTTP 404, corrupt container, codec failure) never loop in inline reopen. -/
+theorem non_transient_always_gives_up
+    (streaming rendered online reopened : Bool) (elapsed : Nat) :
+    decideRecovery streaming rendered online reopened false elapsed = .giveUp := by
+  cases streaming <;> simp [decideRecovery]
+
+/-! ## Section 3: Close transition planning & token lifecycle -/
+
+inductive TransitionKind where
+  | retry
+  | qualitySwitch
+  | nextEpisode
+  deriving DecidableEq, Repr
+
+structure CloseTransitionPlan where
+  kind : Option TransitionKind
+  emitVeraFailed : Option RetryCode
+  emitSwitch : Bool
+  allocateToken : Bool
+  deriving DecidableEq, Repr
+
+/--
+Decides whether closing playback starts a seamless in-player transition cover and what retry/switch
+fields go into `pendingClose`.
+- Cross-viewer or mid-switch closes NEVER emit `veraFailed`, `veraSwitch`, or a transition token.
+- Offline closes NEVER emit `veraFailed` or start a retry transition.
+-/
+def planCloseTransition
+    (sameViewer switching offline online guestInParty hasError ended next hasSwitch : Bool)
+    (classifiedFailure : Option RetryCode) : CloseTransitionPlan :=
+  if !sameViewer || switching || offline then
+    { kind := none, emitVeraFailed := none, emitSwitch := false, allocateToken := false }
+  else
+    let goNext := next && !guestInParty && !hasError
+    let doSwitch := hasSwitch && !hasError && !ended
+    let doRetry := hasError && online
+    if goNext then
+      { kind := some .nextEpisode, emitVeraFailed := none, emitSwitch := false, allocateToken := true }
+    else if doSwitch then
+      { kind := some .qualitySwitch, emitVeraFailed := none, emitSwitch := true, allocateToken := true }
+    else if doRetry then
+      { kind := some .retry, emitVeraFailed := classifiedFailure, emitSwitch := false, allocateToken := true }
+    else
+      { kind := none, emitVeraFailed := none, emitSwitch := false, allocateToken := false }
+
+/-- A viewer switch or mid-switch close never triggers stream retry, quality switch, or Play Next. -/
+theorem cross_viewer_never_transitions
+    (sameViewer switching offline online guestInParty hasError ended next hasSwitch : Bool)
+    (cf : Option RetryCode)
+    (h : sameViewer = false ∨ switching = true) :
+    planCloseTransition sameViewer switching offline online guestInParty hasError ended next hasSwitch cf =
+      { kind := none, emitVeraFailed := none, emitSwitch := false, allocateToken := false } := by
+  rcases h with rfl | rfl <;> simp [planCloseTransition]
+
+/-- An error while offline never allocates a retry transition or emits `veraFailed`. -/
+theorem offline_error_never_starts_retry
+    (sameViewer switching guestInParty ended hasSwitch : Bool)
+    (cf : Option RetryCode) :
+    (planCloseTransition sameViewer switching false false guestInParty true ended false hasSwitch cf).allocateToken = false ∧
+    (planCloseTransition sameViewer switching false false guestInParty true ended false hasSwitch cf).emitVeraFailed = none := by
+  cases sameViewer <;> cases switching <;> simp [planCloseTransition]
+
+/-- A Watch Party guest never starts a Play Next transition. -/
+theorem party_guest_never_starts_next
+    (sameViewer switching offline online ended : Bool)
+    (cf : Option RetryCode) :
+    (planCloseTransition sameViewer switching offline online true false ended true false cf).kind ≠ some .nextEpisode := by
+  cases sameViewer <;> cases switching <;> cases offline <;> simp [planCloseTransition]
+
+/-- Token acceptance state for `PlayLane` transitions. -/
+structure TransitionState where
+  pendingSeq : Option Nat
+  pendingViewer : Option Nat
+  deriving DecidableEq, Repr
+
+def armTransition (seq : Nat) (viewer : Option Nat) : TransitionState :=
+  { pendingSeq := some seq, pendingViewer := viewer }
+
+def clearTransition : TransitionState :=
+  { pendingSeq := none, pendingViewer := none }
+
+def acceptTransitionHandoff
+    (st : TransitionState) (payloadToken : Nat) (payloadViewer currentViewer : Option Nat) (switching : Bool) : Bool :=
+  if switching then false
+  else if payloadViewer != currentViewer then false
+  else if payloadToken == 0 then true
+  else st.pendingSeq == some payloadToken && st.pendingViewer == payloadViewer
+
+/-- Cancelling a transition guarantees any late replacement handoff carrying its token is rejected. -/
+theorem cancelled_transition_rejects_late_handoff
+    (tok : Nat) (htok : tok > 0) (pv cv : Option Nat) (switching : Bool) :
+    acceptTransitionHandoff clearTransition tok pv cv switching = false := by
+  have hne : (tok == 0) = false := beq_false_of_ne (Nat.ne_of_gt htok)
+  cases switching
+  · by_cases hvm : (pv != cv) = true
+    · simp [acceptTransitionHandoff, hvm]
+    · simp [acceptTransitionHandoff, clearTransition, hvm, hne]
+  · simp [acceptTransitionHandoff]
+
+/-- An armed transition accepts the matching replacement handoff for the same viewer when not switching. -/
+theorem armed_transition_accepts_match (tok : Nat) (htok : tok > 0) (v : Option Nat) :
+    acceptTransitionHandoff (armTransition tok v) tok v v false = true := by
+  have hne : (tok == 0) = false := beq_false_of_ne (Nat.ne_of_gt htok)
+  simp [acceptTransitionHandoff, armTransition, hne]
+
+/-- An armed transition never accepts a replacement handoff for a different viewer. -/
+theorem armed_transition_rejects_other_viewer
+    (tok : Nat) (v1 v2 : Option Nat) (hneq : v1 ≠ v2) :
+    acceptTransitionHandoff (armTransition tok v1) tok v1 v2 false = false := by
+  have hne : (v1 != v2) = true := bne_iff_ne.mpr hneq
+  simp [acceptTransitionHandoff, hne]
+
+/-! ## Section 4: Direct player-link check (`play(link:)` via `phone.veraLinkHidden`) -/
+
+inductive LinkCheckRaw where
+  | allowed           -- `false` from `phone.veraLinkHidden`
+  | deniedSettings    -- `"settings"` (adult / profile settings refusal)
+  | deniedTransient   -- `"transient"` (adult lookup failed / temporary)
+  | badRoute          -- `true` (corrupt / mismatched / previously failed route)
+  | missing           -- `nil` / bridge error / timeout
+  deriving DecidableEq, Repr
+
+inductive LinkCheckAnswer where
+  | allow (link : String)
+  | deny
+  | unavailable
+  | missing
+  deriving DecidableEq, Repr
+
+def readLinkCheck (link : String) (validPlayerLink : Bool) (raw : LinkCheckRaw) : LinkCheckAnswer :=
+  if !validPlayerLink then .unavailable
+  else match raw with
+    | .allowed => .allow link
+    | .deniedSettings => .deny
+    | .deniedTransient => .unavailable
+    | .badRoute => .unavailable
+    | .missing => .missing
+
+def resolveDirectLink (adultOn : Bool) (link : String) (validPlayerLink : Bool) (raw : LinkCheckRaw) : Option String :=
+  match readLinkCheck link validPlayerLink raw with
+  | .allow l => some l
+  | .deny => none
+  | .unavailable => none
+  | .missing => if adultOn && validPlayerLink then some link else none
+
+/-- With 18+ off, a direct link only plays when the check explicitly answered `allowed` (`false`). -/
+theorem direct_link_off_requires_explicit_allow
+    (link l : String) (valid : Bool) (raw : LinkCheckRaw)
+    (h : resolveDirectLink false link valid raw = some l) :
+    raw = .allowed ∧ valid = true ∧ l = link := by
+  cases valid
+  · simp [resolveDirectLink, readLinkCheck] at h
+  · cases raw <;> simp [resolveDirectLink, readLinkCheck] at h
+    exact ⟨rfl, rfl, h.symm⟩
+
+/-- A settings denial and a lookup failure (`transient`) stay distinct answers, and neither plays. -/
+theorem direct_link_denial_distinct_from_unavailable (link : String) :
+    readLinkCheck link true .deniedSettings ≠ readLinkCheck link true .deniedTransient ∧
+    ∀ adultOn, resolveDirectLink adultOn link true .deniedSettings = none ∧
+               resolveDirectLink adultOn link true .deniedTransient = none := by
+  refine ⟨by simp [readLinkCheck], ?_⟩
+  intro adultOn
+  cases adultOn <;> simp [resolveDirectLink, readLinkCheck]
+
+end StreamRetry
