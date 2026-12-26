@@ -68,6 +68,7 @@ LAB_DATA = [
     "dxbi.plugin.js",
     "vera/module-script.mjs",
     "vera/test/mood-app.mjs",
+    "vera/core/adult-safety.js",
     "vera/bridge",
     "vera/ai",
     "vera/reco",

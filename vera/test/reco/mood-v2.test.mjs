@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 import { createOpenRouterClient } from "../../ai/openrouter.js";
 import { createMoodAi } from "../../ai/moods.js";
+import { veraAdultTitleMarked } from "../../core/adult-safety.js";
 import { veraGenres } from "../../reco/genres.js";
 import { VERIFIED_TMDB_KEYWORDS as KW } from "../../reco/tmdb-keywords.js";
 import { createTaste } from "../../reco/taste.js";
@@ -78,6 +79,7 @@ function makeHarness({ kids = 0, tmdbKey = "tmdb-key", aiKey = "", tvdbKey = "",
   };
 
   const ctx = vm.createContext({
+    veraAdultTitleMarked,
     URL, Date, Math, JSON, Promise, Number, Set, Map, Array, Object, String, RegExp, Error, AbortSignal, setTimeout, clearTimeout,
     console,
     localStorage,

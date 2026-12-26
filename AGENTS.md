@@ -161,6 +161,8 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
 - Every last playback decision goes through `vera/core/adult-safety.js` (`veraAdultVerdict`: allow / deny /
   unavailable, proved in `AdultSafetySpec.lean`). A failed lookup never plays with 18+ off, and the native apps keep a
   denial apart from a failed check (`VeraPlayAnswer.kt`). The 18+ opt-in applies only to titles marked adult.
+- Stremio's core turns an addon's `genres` into `links` of the category "Genres" and drops most of its own flags: read
+  genres through `veraAdultGenres(meta)`, never `meta.genres` alone.
 - Test with `node --test vera/test/picker/adult-safety-flows.test.mjs vera/test/picker/adult-safety-p0.test.mjs
   vera/test/picker/adult-off-title.test.mjs` and `lean vera/proofs/PickerSpec.lean`. Use fixtures for **Wrong video**,
   since the phone saves a synced `file=` rule.
