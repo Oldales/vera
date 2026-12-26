@@ -12,11 +12,13 @@ import UIKit
  *
  * The file (ios/Tests/Fixtures): `from` (a file next to it that this one changes), `ready` (false: the page never
  * starts), `states` (what the page sends for each watched field, as dxbi-engine.js does), `titles` (meta_details by title
- * id), `dx` (answers by method), `ops` (answers by engine op) and `settings`. A `dx` or `ops` entry can carry `$after`
- * (wait until that `dx` method has been asked for), `$delay` (seconds to wait before answering; past the call's timeout
- * it throws as a silent page), `$error` (throws that message) and `$value` (explicit value when it isn't an object, or
- * null). A picture is `drawn:poster:Name`, `drawn:wide:Name` or `drawn:logo:Name`: a plain coloured card, with the name
- * on it except for a wide one (the app writes over those).
+ * id), `dx` (answers by method), `ops` (answers by engine op), `settings`, and `shared`: what the shared engine answers
+ * (ios/Dxbi/Shared), by function, then by the title's id or the words asked for, "" for any other. A function that
+ * answers as it goes has a list of its answers. A `dx` or `ops` entry can carry `$after` (wait until that `dx` method has
+ * been asked for), `$delay` (seconds to wait before answering; past the call's timeout it throws as a silent page),
+ * `$error` (throws that message) and `$value` (explicit value when it isn't an object, or null).
+ * A picture is `drawn:poster:Name`, `drawn:wide:Name` or `drawn:logo:Name`: a plain coloured card,
+ * with the name on it except for a wide one (the app writes over those).
  */
 @MainActor
 final class VeraFixture {
@@ -44,6 +46,7 @@ final class VeraFixture {
     private let dx: JSON
     private let ops: JSON
     private let settings: Any?
+    private let engineAnswers: JSON
     private weak var page: Page?
     /** Who was chosen on Who's Watching since the start */
     private var chosen: String?
@@ -59,7 +62,11 @@ final class VeraFixture {
         dx = drawn.object("dx") ?? [:]
         ops = drawn.object("ops") ?? [:]
         settings = drawn["settings"]
+        engineAnswers = drawn.object("shared") ?? [:]
     }
+
+    /** For a test: only what the shared engine answers */
+    convenience init(answers: JSON) { self.init(["shared": answers]) }
 
     // MARK: - In place of the page
 
@@ -106,6 +113,18 @@ final class VeraFixture {
             return applyDx(method: method, args: args, answer: answer)
         default: return nil
         }
+    }
+
+    /** What `VeraShared` gets for [name]: nothing, its answer, or with [steps] its answers in order */
+    func shared(_ name: String, _ args: String, steps: Bool) -> [String] {
+        let args = Json.decode(args) as? JSON ?? [:]
+        let keys = ["id", "words", "name", "key", "type"].compactMap { args.text($0) } + [""]
+        let answers = engineAnswers.object(name) ?? [:]
+        guard let answer = keys.lazy.compactMap({ answers[$0] }).first else {
+            print("[fixture] no shared answer for \(name) \(keys[0])")
+            return []
+        }
+        return (steps ? answer as? [Any] ?? [answer] : [answer]).map(Json.encode)
     }
 
     private func noteDx(_ method: String) {

@@ -1,14 +1,12 @@
 package com.notdxbi.dxbi.tv.phone.net
 
-import android.content.Context
 import com.notdxbi.dxbi.tv.BuildConfig
 import com.notdxbi.dxbi.tv.diagnostics.VeraHttp
 import okhttp3.OkHttpClient
-import java.io.File
 
 /**
  * Acyclic networking DAG root for Vera's native Tier-1 HTTP clients, franchise/more-like engines,
- * addon client, and shared caches. Initialized per-[Application] via [get] or on pure JVM via [create].
+ * addon client, and shared caches. [create] makes one; the app's own is [veraNet] (VeraNetAndroid.kt).
  */
 class VeraNet private constructor(
     val diskCache: VeraDiskCache?,
@@ -61,14 +59,14 @@ class VeraNet private constructor(
          * Vera's descriptive User-Agent. Wikimedia's policy asks API clients to name themselves with a way to
          * reach them, and blocks generic ones such as OkHttp's: send [userAgentHeaders] to Wikimedia hosts.
          */
-        val USER_AGENT: String = "Vera/${BuildConfig.VERSION_NAME} (Android; https://github.com/Oldales/vera)"
+        val USER_AGENT: String = "Vera/${BuildConfig.VERSION_NAME} ($VERA_DEVICE; https://github.com/Oldales/vera)"
 
         /** [USER_AGENT] as request headers, plus [extra]. */
         fun userAgentHeaders(extra: Map<String, String> = emptyMap()): Map<String, String> =
             extra + ("User-Agent" to USER_AGENT)
 
         /**
-         * Pure-JVM factory constructing the full acyclic [VeraNet] DAG without an Android [Context].
+         * Pure factory constructing the full acyclic [VeraNet] DAG: no Android in it, the iPhone app makes its own with it.
          */
         fun create(
             settings: () -> PluginSettings,
@@ -192,25 +190,6 @@ class VeraNet private constructor(
                 metaKeep = metaCache?.let(::VeraMetaKeep),
                 evictHttpCache = evictHttpCache,
             )
-        }
-
-        @Volatile
-        private var instance: VeraNet? = null
-
-        fun get(context: Context): VeraNet {
-            instance?.let { return it }
-            return synchronized(this) {
-                instance ?: run {
-                    val app = context.applicationContext
-                    VeraHttp.init(app)
-                    create(
-                        settings = { VeraPluginSettings.read(app) },
-                        diskCache = VeraDiskCache(File(app.cacheDir, "vera-tier1")),
-                        metaCache = VeraDiskCache(File(app.cacheDir, "vera-meta"), VeraMetaKeep.ENTRIES),
-                        userAgent = VeraAgeLookup.wikidataUserAgent(com.notdxbi.dxbi.tv.BuildConfigVersion.name(app)),
-                    ).also { instance = it }
-                }
-            }
         }
     }
 }

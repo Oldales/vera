@@ -23,7 +23,7 @@ import coil3.request.SuccessResult
 import coil3.request.allowHardware
 import coil3.toBitmap
 import com.notdxbi.dxbi.tv.phone.Title
-import com.notdxbi.dxbi.tv.phone.net.VeraNet
+import com.notdxbi.dxbi.tv.phone.net.veraNet
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
@@ -171,7 +171,7 @@ internal object VeraLogoPick {
         val pick = if (first != null && contrast(first.second, g) >= 3f) Pick(first.first, false) else {
             // (the title's other logos, best first; none without a TMDB key)
             val others = try {
-                VeraNet.get(context).tmdb.logos(t.type, t.id)
+                veraNet(context).tmdb.logos(t.type, t.id)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
