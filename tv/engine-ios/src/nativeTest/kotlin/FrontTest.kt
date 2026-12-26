@@ -132,7 +132,8 @@ class FrontTest {
         page["phone.veraMore"] = { json("like" to listOf(film("tt0000002", "Two"))) }
         val more = f.answer("more", json("type" to "movie", "id" to "tt0000001")) as JSONObject
         assertEquals(listOf("tt0000002"), more.optJSONArray("like").objects().map { it.optString("id") })
-        assertTrue(pageAsked.last().startsWith("ben phone.veraMore"))
+        // (it asks for the ages it knows as well, before or after)
+        assertTrue(pageAsked.last { "phone.veraMore" in it }.startsWith("ben "))
     }
 
     @Test
