@@ -276,6 +276,19 @@ describe("the other ways a viewer changes", () => {
   });
 });
 
+test("Join says how it went, and the party's video goes by its id", async () => {
+  const d = device();
+  assert.equal(await d.phone.rejoin(), "nothing");
+  await d.phone.start("Sam");
+  d.party.state = { rev: 1, by: "x", at: 0, t: 0, playing: false, media: { type: "movie", metaId: "tt99999901", videoId: "tt99999901", title: "" } };
+  assert.equal(d.phone.state().media.videoId, "tt99999901");
+  // (there is no page here to look for a stream on)
+  assert.equal(await d.phone.rejoin(), "failed");
+  Object.assign(d.restrict, { kidsAge: () => 7, decide: async () => false });
+  assert.equal(await d.phone.rejoin(), "notAllowed");
+  d.party.leave(true);
+});
+
 test("PartySpec.lean's cases: whatever order viewers, starts and leaves come in", async () => {
   assert.ok(fixture.viewer.length >= 300);
   // (the room's key takes 150,000 rounds on purpose; one is enough here)

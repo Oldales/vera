@@ -369,6 +369,19 @@ function fakeParty() {
   return phone;
 }
 
+test("Watch party: Rejoin joins the last party by its code, asking for a name first", async () => {
+  const phone = fakeParty();
+  const p = boot({ watchParty: { phone } });
+  p.ex.openWatchParty(null);
+  p.click("rejoin");
+  assert.match(p.html(), /<h2>Your name<\/h2>/);
+  assert.match(p.html(), /data-act="name-done">Rejoin</);
+  p.type("Sam");
+  p.click("name-done");
+  await settle();
+  assert.deepEqual(phone.log, [["join", "ABCD-EFGH-JKLM", "Sam"]]);
+});
+
 test("Watch party idle: name first, then Start; the room shows code, connection, film, members with Host; toggles save settings", async () => {
   const phone = fakeParty();
   const p = boot({ watchParty: { phone } });

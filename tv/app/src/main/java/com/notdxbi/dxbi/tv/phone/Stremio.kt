@@ -790,7 +790,8 @@ class Stremio(
             "phone.veraDeleteData" -> if (args.firstOrNull() == "delete") 300_000 else 20_000
             "phone.veraShareState", "phone.veraSharePeek", "phone.veraShareClaim", "phone.veraShareClaimState" -> 90_000
             "phone.veraShareOptions" -> 120_000
-            "phone.billboard", "phone.veraUpgradeBillboard" -> 35_000
+            // (what the party watches is looked for up to 25 s: findStream)
+            "phone.billboard", "phone.veraUpgradeBillboard", "phone.party.rejoin" -> 35_000
             else -> 20_000
         })
         if (res is JSONObject) {

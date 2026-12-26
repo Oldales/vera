@@ -45,7 +45,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           return `<h2>Your name</h2><p class="vx-muted">What the others in the party see.</p>
             <div class="vx-text vx-text-line" data-k="text" data-r="text" tabindex="0" role="textbox" aria-label="Your name">${s.nameDraft ? esc(s.nameDraft) : '<span class="vx-ph">Type your name</span>'}<i class="vx-caret"></i></div>
             ${keyboardHtml("nk", TEXT_ROWS(s.shift))}
-            <div class="vx-actions"><button type="button" class="vx-btn vx-primary" data-k="name-done" data-r="nd" data-act="name-done">${s.after === "start" ? "Start the party" : s.after === "join" ? "Join" : "Done"}</button><button type="button" class="vx-btn" data-k="name-cancel" data-r="nd" data-act="to-main">Cancel</button></div>
+            <div class="vx-actions"><button type="button" class="vx-btn vx-primary" data-k="name-done" data-r="nd" data-act="name-done">${s.after === "start" ? "Start the party" : s.after === "join" ? "Join" : s.after === "rejoin" ? "Rejoin" : "Done"}</button><button type="button" class="vx-btn" data-k="name-cancel" data-r="nd" data-act="to-main">Cancel</button></div>
             ${s.err ? `<p class="vx-err">${esc(s.err)}</p>` : ""}`;
         }
         if (s.view === "join") {
@@ -122,8 +122,8 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           w.refresh("start");
           return;
         }
-        if (name === "edit-name" || ((name === "start" || name === "join-go") && !myName())) {
-          s.after = name === "start" ? "start" : name === "join-go" ? "join" : null;
+        if (name === "edit-name" || ((name === "start" || name === "join-go" || name === "rejoin") && !myName())) {
+          s.after = name === "start" || name === "rejoin" ? name : name === "join-go" ? "join" : null;
           s.nameDraft = myName();
           s.shift = !s.nameDraft;
           s.view = "name";
@@ -155,7 +155,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           const after = s.after;
           s.after = null;
           s.view = after === "join" ? "join" : "main";
-          if (after === "start") return partyAct("start", el, w);
+          if (after === "start" || after === "rejoin") return partyAct(after, el, w);
           if (after === "join") return partyAct("join-go", el, w);
           w.refresh("name");
           return;
@@ -182,7 +182,8 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           await partyRun(w, "join", "join-go", () => phone.join(code, myName()));
           return;
         }
-        if (name === "rejoin") { await partyRun(w, "rejoin", "rejoin", () => phone.rejoin()); return; }
+        // (the last party, by its code: phone.rejoin() is for what the party watches, once in it, and did nothing here)
+        if (name === "rejoin") { await partyRun(w, "rejoin", "rejoin", () => phone.join(phone.state().lastCode, myName())); return; }
         if (name === "leave") {
           try { await phone.leave(); } catch (err) { log("tv2 party leave", err); }
           s.view = "main";

@@ -14045,21 +14045,24 @@ const partyRules = {
 
       // --- following the host -------------------------------------------------------
 
-      rejoin() {
-        if (this.state && this.state.media) this.follow(this.state.media, { host: false, followOn: true });
+      async rejoin() {
+        if (!this.state || !this.state.media) return "nothing";
+        return this.follow(this.state.media, { host: false, followOn: true });
       },
 
       // (REV 145, PartySpec.lean section 4) Following the host never takes a viewer out of a stream that's playing: a
       // guest already playing the host's title stays on it, and under an open player the lookup holds it and, finding
       // nothing, returns to it. Before, a guest whose player hadn't told the page its title yet was closed and reopened,
       // and a lookup that found nothing closed the player and left the viewer on the title page
+      // Vera: how it went, for who asked: "opened", "here" (it plays here already), "opening" (another follow is on it),
+      // "noStream", "notAllowed", "overtaken" or "failed"
       async follow(media, { host = false, followOn = true } = {}) {
-        if (!media) return;
+        if (!media) return "nothing";
         if (typeof restrict !== "undefined" && restrict && typeof restrict.kidsAge === "function" && restrict.kidsAge() && !restrict.unlocked) {
           const allowed = await restrict.decide(media.type, media.metaId).catch(() => false);
           if (!allowed) {
             ui.toast(`${media.title || "That title"} isn't allowed on this Kids profile`);
-            return;
+            return "notAllowed";
           }
         }
         const here = local.hereVideoId();
@@ -14071,9 +14074,9 @@ const partyRules = {
             this.following = null;
             ui.hideJoining();
           }
-          return;
+          return "here";
         }
-        if (this.following === media.videoId) return;
+        if (this.following === media.videoId) return "opening";
         const token = media.videoId;
         const request = {};
         const membership = this.links;
@@ -14091,15 +14094,15 @@ const partyRules = {
         try {
           const current = () => wanted() && (!releaseRoute || releaseRoute.current());
           const stream = await findStream(media, current, { replace: !!releaseRoute });
-          if (!wanted()) { note("overtaken", took()); return; }
-          if (!current()) { ui.hideJoining(); note("overtaken", took()); return; }
+          if (!wanted()) { note("overtaken", took()); return "overtaken"; }
+          if (!current()) { ui.hideJoining(); note("overtaken", took()); return "overtaken"; }
           if (!stream) {
             ui.hideJoining();
             note("noStream", { ...took(), kept: !!releaseRoute });
             ui.toast(releaseRoute
               ? `Couldn't find a stream for ${media.title || "the host's title"} — still playing yours`
               : `Couldn't find a stream for ${media.title || "this title"} — pick one to join`, "leave");
-            return;
+            return "noStream";
           }
           if (stream.fallback) ui.toast(`Using a different release${stream.quality ? ` (${stream.quality})` : ""} — timing might be slightly off`);
           note("follow", { ...took(), match: stream.fallback ? "fallback" : "exact", kept: !!releaseRoute });
@@ -14108,10 +14111,12 @@ const partyRules = {
           navigate(stream.link);
           // Joining overlay goes away once the video is in sync (or after a while regardless)
           setTimeout(() => { if (wanted()) ui.hideJoining(); }, 20000);
+          return "opened";
         } catch (e) {
           log("party: follow failed", e);
           note("followFailed", { ...took(), error: e && e.name });
           if (wanted()) ui.hideJoining();
+          return "failed";
         } finally {
           // (missPlan: a lookup that didn't move to the host's stream goes back to the player it held)
           if (releaseRoute) releaseRoute(moved ? "moved" : partyRules.missPlan(true));
@@ -14807,7 +14812,7 @@ const partyRules = {
             name: store.get("name") || "",
             lastCode: lastCodes.get() ? prettyCode(lastCodes.get()) : null,
             isHost: !!host && host === party.me,
-            media: media ? { title: media.title || "", poster: media.poster || null, playing: !!(s && s.playing), here: local.videoId() === media.videoId } : null,
+            media: media ? { videoId: media.videoId, title: media.title || "", poster: media.poster || null, playing: !!(s && s.playing), here: local.videoId() === media.videoId } : null,
             members: party.active ? party.members().map((m) => {
               const st = m.status || {};
               const watching = st.where === "player" && media && st.videoId === media.videoId;
@@ -43798,7 +43803,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           return `<h2>Your name</h2><p class="vx-muted">What the others in the party see.</p>
             <div class="vx-text vx-text-line" data-k="text" data-r="text" tabindex="0" role="textbox" aria-label="Your name">${s.nameDraft ? esc(s.nameDraft) : '<span class="vx-ph">Type your name</span>'}<i class="vx-caret"></i></div>
             ${keyboardHtml("nk", TEXT_ROWS(s.shift))}
-            <div class="vx-actions"><button type="button" class="vx-btn vx-primary" data-k="name-done" data-r="nd" data-act="name-done">${s.after === "start" ? "Start the party" : s.after === "join" ? "Join" : "Done"}</button><button type="button" class="vx-btn" data-k="name-cancel" data-r="nd" data-act="to-main">Cancel</button></div>
+            <div class="vx-actions"><button type="button" class="vx-btn vx-primary" data-k="name-done" data-r="nd" data-act="name-done">${s.after === "start" ? "Start the party" : s.after === "join" ? "Join" : s.after === "rejoin" ? "Rejoin" : "Done"}</button><button type="button" class="vx-btn" data-k="name-cancel" data-r="nd" data-act="to-main">Cancel</button></div>
             ${s.err ? `<p class="vx-err">${esc(s.err)}</p>` : ""}`;
         }
         if (s.view === "join") {
@@ -43875,8 +43880,8 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           w.refresh("start");
           return;
         }
-        if (name === "edit-name" || ((name === "start" || name === "join-go") && !myName())) {
-          s.after = name === "start" ? "start" : name === "join-go" ? "join" : null;
+        if (name === "edit-name" || ((name === "start" || name === "join-go" || name === "rejoin") && !myName())) {
+          s.after = name === "start" || name === "rejoin" ? name : name === "join-go" ? "join" : null;
           s.nameDraft = myName();
           s.shift = !s.nameDraft;
           s.view = "name";
@@ -43908,7 +43913,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           const after = s.after;
           s.after = null;
           s.view = after === "join" ? "join" : "main";
-          if (after === "start") return partyAct("start", el, w);
+          if (after === "start" || after === "rejoin") return partyAct(after, el, w);
           if (after === "join") return partyAct("join-go", el, w);
           w.refresh("name");
           return;
@@ -43935,7 +43940,8 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           await partyRun(w, "join", "join-go", () => phone.join(code, myName()));
           return;
         }
-        if (name === "rejoin") { await partyRun(w, "rejoin", "rejoin", () => phone.rejoin()); return; }
+        // (the last party, by its code: phone.rejoin() is for what the party watches, once in it, and did nothing here)
+        if (name === "rejoin") { await partyRun(w, "rejoin", "rejoin", () => phone.join(phone.state().lastCode, myName())); return; }
         if (name === "leave") {
           try { await phone.leave(); } catch (err) { log("tv2 party leave", err); }
           s.view = "main";

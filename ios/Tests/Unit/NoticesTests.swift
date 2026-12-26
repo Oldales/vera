@@ -92,7 +92,7 @@ final class NoticesTests: XCTestCase {
     /** Join or Resume: it opens until it's open, given up on, or not what the party watches any more */
     func testOpeningWhatThePartyWatches() throws {
         let lane = PartyLane()
-        func party(_ title: String, here: Bool = false) -> JSON { ["active": true, "media": ["title": title, "here": here] as JSON] }
+        func party(_ title: String, here: Bool = false) -> JSON { ["active": true, "media": ["videoId": title, "title": "Party video", "here": here] as JSON] }
         lane.heard(party("One"), asked: lane.turn)
         let first = try XCTUnwrap(lane.startOpening("One"))
         XCTAssertNil(lane.startOpening("One"))
