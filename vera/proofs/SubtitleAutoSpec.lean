@@ -471,6 +471,18 @@ theorem video_switches_bounded (s : Setup) : ∀ parts, videoSwitches s parts �
     simp only [videoSwitches, List.length_cons]
     omega
 
+/-- What a title remembers when subtitles are turned off (`SavedSubtitles.off`): the one that showed, else what it
+remembered already -/
+def turnOff {α : Type} (shown before : Option α) : Option α := shown <|> before
+
+/-- What the CC button turns on: that one, else by its own order -/
+def turnOnAgain {α : Type} (remembered : Option α) (order : α) : α := remembered.getD order
+
+/-- Off and on again is the same subtitle, whatever the settings would have picked, and turning them off twice is no
+different. -/
+theorem off_and_on {α : Type} (s order : α) (before : Option α) :
+    turnOnAgain (turnOff none (turnOff (some s) before)) order = s := rfl
+
 end SubtitleAuto
 
 #print axioms SubtitleAuto.never_applies_unwanted
@@ -502,3 +514,4 @@ end SubtitleAuto
 #print axioms SubtitleAuto.off_never_shows
 #print axioms SubtitleAuto.remembered_language_wins
 #print axioms SubtitleAuto.video_switches_bounded
+#print axioms SubtitleAuto.off_and_on

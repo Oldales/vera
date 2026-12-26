@@ -11,9 +11,13 @@ import androidx.media3.extractor.mkv.EbmlProcessor
 import androidx.media3.extractor.mkv.MatroskaExtractor
 import androidx.media3.extractor.text.SubtitleParser
 
-/** Vera: Media3's readers, but the one for MKV files also hands over the fonts that come with one, for its signs */
+/** Vera: Media3's readers, but the one for MKV files also hands over the fonts that come with one, for its signs, and all hand
+ *  their subtitle lines to [tracks] */
 @OptIn(UnstableApi::class)
-class VeraExtractors(private val onFont: (name: String, data: ByteArray) -> Unit) : ExtractorsFactory {
+class VeraExtractors(private val onFont: ((name: String, data: ByteArray) -> Unit)?) : ExtractorsFactory {
+    /** Where the lines of the video opened next go */
+    @Volatile
+    internal var tracks: VeraTextTracks? = null
     private val usual = DefaultExtractorsFactory()
     private var parsers: SubtitleParser.Factory? = null
 
@@ -35,12 +39,16 @@ class VeraExtractors(private val onFont: (name: String, data: ByteArray) -> Unit
         return this
     }
 
-    override fun createExtractors(): Array<Extractor> = withFonts(usual.createExtractors())
-    override fun createExtractors(uri: Uri, responseHeaders: Map<String, List<String>>): Array<Extractor> = withFonts(usual.createExtractors(uri, responseHeaders))
+    override fun createExtractors(): Array<Extractor> = ours(usual.createExtractors())
+    override fun createExtractors(uri: Uri, responseHeaders: Map<String, List<String>>): Array<Extractor> = ours(usual.createExtractors(uri, responseHeaders))
 
-    private fun withFonts(all: Array<Extractor>): Array<Extractor> {
-        val parsers = parsers ?: return all
-        return Array(all.size) { if (all[it] is MatroskaExtractor) VeraMkv(parsers, onFont) else all[it] }
+    private fun ours(all: Array<Extractor>): Array<Extractor> {
+        val parsers = parsers
+        val tracks = tracks
+        return Array(all.size) {
+            val reader = if (all[it] is MatroskaExtractor && parsers != null && onFont != null) VeraMkv(parsers, onFont) else all[it]
+            if (tracks == null) reader else VeraTextTap(reader, tracks)
+        }
     }
 }
 

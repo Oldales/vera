@@ -5,8 +5,12 @@
 about a hundred a second. A fansub may write a sign once per frame, so right after a jump into such a scene the renderer
 was still reading lines long over while the picture went on.
 
-Before it draws, the renderer now reads on until it has a line that's still to come, but no more than `n` lines in one
-go: the thread that does this also keeps the sound and the picture going.
+Before it draws, the renderer now reads on until it has a line that starts a while (`ahead`) after now, but no more than `n` lines in one
+go: the thread that does this also keeps the sound and the picture going. While the video is stopped
+it draws only about once a second and nothing waits for it, so `n` is as many as fit in a tenth of a second.
+
+That while is there for the picture: the one on screen can be a frame later than the player's clock (after a jump, it's the
+first one from there on), and signs are drawn a frame early.
 
 A line is the time it starts, and they come in that order.
 -/
@@ -83,6 +87,13 @@ theorem in_time (now : Int) (n : Nat) (last : Option Int) (rest : List Int) (ord
     have : 0 < ((readOn now n last rest).filter (fun t => decide (t ≤ now))).length :=
       List.length_pos_of_mem (List.mem_filter.2 ⟨m, by simpa using due⟩)
     omega
+
+/-- And so for any picture up to `ahead` later than the clock, every line that has started by then is read. -/
+theorem in_time_for_the_picture (now ahead picture : Int) (n : Nat) (last : Option Int) (rest : List Int)
+    (order : InOrder last rest) (near : picture ≤ now + ahead)
+    (room : (rest.filter (fun t => decide (t ≤ now + ahead))).length ≤ n) :
+    ∀ t ∈ readOn (now + ahead) n last rest, picture < t := fun t m =>
+  Int.lt_of_le_of_lt near (in_time (now + ahead) n last rest order room t m)
 
 /-- When it's in time already, it reads nothing more. -/
 theorem rests (now : Int) (n : Nat) (l : Int) (rest : List Int) (late : now < l) : readOn now n (some l) rest = rest := by

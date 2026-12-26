@@ -144,7 +144,7 @@ describe("REV 88: the patched apps", { skip: !root && "VERA_ANDROID_BUILD not se
   test("the player hooks wire both phone and TV through VeraPlayback", () => {
     const player = main("PlayerActivity.kt");
     assert.match(player, /\.followRedirects\(true\)\n(?:\s*\.addNetworkInterceptor\(streamHeaderInterceptor\)\n)?[^\n]*\n\s+\.let \{ extras\?\.http\(it\) \?: it\.build\(\) \}/);
-    assert.match(player, /\.setMediaSourceFactory\(veraSources\)\n[^\n]*\n\s+\.also \{ extras\?\.player\(it, veraSources\) \}/);
+    assert.match(player, /\.setMediaSourceFactory\(ownText\)\n[^\n]*\n\s+\.also \{ extras\?\.player\(it, veraSources\) \}/);
     assert.match(player, /override fun onPlayerError\(error: PlaybackException\) \{\n[^\n]*\n[^\n]*\n\s+if \(extras\?\.failed\(error\) \{ veraPlayerFailed\(it\) \} == true\) return\n\s+veraPlayerFailed\(error\)/);
     assert.match(player, /stats = extras\?\.failureStats\(\)\)/);
     assert.match(player, /extras\?\.closing\(position, duration\) \/\/ Vera \(REV 88\)\n\s+if \(extras\?\.keep\(position, duration, ended, creditsAt, closing = true, atZero = atZero\) == true\) return false\s+return PlaybackBus\.closed\(/);

@@ -66,6 +66,7 @@ import com.notdxbi.dxbi.tv.playback.VeraQualities
 import com.notdxbi.dxbi.tv.playback.VeraStreamHeaderInterceptor
 import com.notdxbi.dxbi.tv.playback.VeraSubtitleClean
 import com.notdxbi.dxbi.tv.playback.VeraExtractors
+import com.notdxbi.dxbi.tv.playback.VeraOwnText
 import com.notdxbi.dxbi.tv.playback.VeraFrameClock
 import com.notdxbi.dxbi.tv.playback.VeraSignLines
 import com.notdxbi.dxbi.tv.playback.VeraSignStage
@@ -653,7 +654,8 @@ class PlayerActivity : AppCompatActivity() {
             .setEnableDecoderFallback(true)
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
 
-        val veraSources = (signStage?.let { DefaultMediaSourceFactory(dataSource, VeraExtractors(it::font)) } ?: DefaultMediaSourceFactory(dataSource))
+        val veraExtractors = VeraExtractors(signStage?.let { it::font })
+        val veraSources = DefaultMediaSourceFactory(dataSource, veraExtractors)
             .setSubtitleParserFactory(VeraSubtitleClean.parserFactory(signs = true, lines = signLines.takeIf { signStage != null }))
         if (resolvedHintUrl != null) {
             veraSources.setLoadErrorHandlingPolicy(object : DefaultLoadErrorHandlingPolicy() {
@@ -665,8 +667,9 @@ class PlayerActivity : AppCompatActivity() {
                 }
             })
         }
+        val ownText = VeraOwnText(veraSources, veraExtractors) { runOnUiThread { extras?.reloading() } }
         val exo = ExoPlayer.Builder(this, renderers)
-            .setMediaSourceFactory(veraSources)
+            .setMediaSourceFactory(ownText)
             // Vera (REV 88, phone): a stream's buffers, and its retries for its own link (VeraPlayback.kt)
             .also { extras?.player(it, veraSources) }
             .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
@@ -829,7 +832,8 @@ class PlayerActivity : AppCompatActivity() {
                         if (idx != null) {
                             pendingSelectSubId = null
                             // (one that shows already brings no second change, so nothing to skip)
-                            if (g.isTrackSelected(idx)) lastText = listOf(g.getTrackFormat(idx).id) else skipNextTextSeek = true
+                            skipNextTextSeek = !g.isTrackSelected(idx)
+                            if (!skipNextTextSeek) lastText = listOf(g.getTrackFormat(idx).id)
                             exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
                                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
                                 .setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, idx))
@@ -840,10 +844,10 @@ class PlayerActivity : AppCompatActivity() {
                 }
                 val text = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }.flatMap { g -> (0 until g.length).filter { g.isTrackSelected(it) }.map { i -> g.getTrackFormat(i).id } }
                 if (text.isNotEmpty() && text != lastText) {
-                    val reloaded = extras?.textReloaded() == true // (Vera: it loads from here already)
+                    val ready = ownText.tookReady() // (Vera: its current line shows already)
                     if (skipNextTextSeek) skipNextTextSeek = false
                     else if (initialAutoTextPending || !veraRendered) initialAutoTextPending = false
-                    else if (!reloaded) exo.seekTo(exo.currentPosition)
+                    else if (!ready) exo.seekTo(exo.currentPosition)
                 } else if (skipNextTextSeek && text.isNotEmpty()) {
                     skipNextTextSeek = false
                 }

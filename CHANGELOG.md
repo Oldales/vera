@@ -12,7 +12,6 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   timestamp drift across consecutive offloaded transitions while staying on `1.9.x` for Jellyfin's FFmpeg decoder) and
   Coil to `3.1.0` (faster `AsyncImage` with fewer allocations, keeping `compose-bom` `2024.12.01` aligned;
   `tv/app/build.gradle.kts`).
-- **Share your setup v2 security overhaul (all platforms & sync Worker):** Replaced plaintext setup sharing with Vaudenay commit-then-reveal end-to-end encrypted (ECDH P-256 + HKDF-SHA256 + AES-GCM) per-link envelopes, client-only 8-character codes (weekly-salted PBKDF2 lookup IDs), 6-digit security code verification (SAS) and explicit owner approval before any setup leaves the device, immutable link scope (`allowHome`/`allowSettings`), monotonic updates (`keep` can only be turned off), member-initiated **Disconnect**, monotonic update revision replay protection, hostname previews, SHA-256 borrowed-addon tracking, strict HTTPS/public-host/manifest addon and settings validation, automatic TV/Desktop share sync, account-switch cleanup, D1 envelope quota triggers and cron TTLs, and full removal of API-key sharing (API keys stay private via **Encrypted API-key sync**). **Migration note:** upgrading the sync server (`0005_share_v2.sql`) stops legacy v1 shares so old borrowed addons are cleaned up on next sync (and purged within 14 days); re-share with a new encrypted v2 code. Proved in `vera/proofs/ShareSetupSpec.lean`.
 - **Development (nothing changes in the apps):** Pictures of every screen of the Android phone app, on made-up films, are
   taken again at every change to `main` and kept on the [`screens` branch](https://github.com/Oldales/vera/tree/screens),
   so there is always a current reference for design work (`.github/workflows/android-screens.yml`,
@@ -62,8 +61,10 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   shade in place of the thick outline, both in step with the text's size. The colours, the size and Bold are still yours to
   choose, and no outline is still none (`VeraSubtitleEdge.kt`).
 - **Subtitles come back when you turn them on again (Android phone and tablet, TV):** Turned off and on, or changed to another
-  language in the same video file, subtitles could stay away for up to a minute and a half. They now start again within the
-  time of a short skip (`VeraTextReload.kt`, `SubtitleReloadSpec.lean`).
+  language in the same video file, subtitles could stay away for up to a minute and a half. They now show at once, also the
+  line being said, and the video doesn't stop for it (`VeraOwnText.kt`, `VeraTextTracks.kt`, `SubtitleKeptSpec.lean`).
+- **Subtitles keep the language you picked (Android phone and tablet, TV):** Turned off and on, they come back in the same
+  language, also in the next video, and no longer in your first one (`PlayerTrackController.kt`, `SubtitleAutoSpec.lean`).
 - **Two people talking, with long lines (Android phone and tablet, TV):** When the lower line had wrapped and ended first,
   the one above it dropped down. It now stays where it is (`VeraSubtitleStack.kt`).
 

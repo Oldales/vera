@@ -132,7 +132,7 @@ Always check a phone change in the running app: some crashes only show up there.
 ## Proofs first (Lean 4)
 
 Ordering, eligibility, parity and state-machine rules are specified in `vera/proofs/*.lean` (`PickerSpec`,
-`AdultSafetySpec`, `SeriesMergeSpec`, `PartySpec`, `ProfileIsolationSpec`, `DeleteDataSpec`, `ViewerSafetySpec`, `SubtitleAutoSpec`, `SubtitleSignSpec`, `SubtitleReadSpec`, `SubtitleStageSpec`, `SubtitleReloadSpec`,
+`AdultSafetySpec`, `SeriesMergeSpec`, `PartySpec`, `ProfileIsolationSpec`, `DeleteDataSpec`, `ViewerSafetySpec`, `SubtitleAutoSpec`, `SubtitleSignSpec`, `SubtitleReadSpec`, `SubtitleStageSpec`, `SubtitleKeptSpec`,
 `RecommendationSpec`, `MoreLikeCacheSpec`, `CalmFadeSpec`, `TvHomeFocusSpec`, `CatalogScoringSpec`, `UpdateSheetSpec`, `UpdateInstallSpec`,
 `WhatsNewSpec`, `TvNavSpec`, `TvHomeSpec`, `TvSearchSpec`, `TvSettingsSpec`, `CastRelaySpec`, `PageHistorySpec`, `SyncPaceSpec`, …). Change the proof before the code, and keep each file clean:
 `lean vera/proofs/<File>.lean` with zero `sorry`s, errors or warnings.
@@ -170,10 +170,12 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   become one (`VeraSubtitleSigns.layers`). Signs near each other can overlap. A moving sign goes by the frame on screen
   (`VeraFrameClock.kt`), not the player's position, which is a few frames off when paused.
 - **Many subtitle lines at once:** Media3's renderer reads one line each time it draws, too few after a jump into a scene
-  with a sign per frame. `DelayedText.kt` reads on until it's in time, 64 lines at most (`SubtitleReadSpec.lean`).
-- **Tracks that don't play aren't loaded** (`setLoadOnlySelectedTracks` in `VeraPlayback.kt`). Media3 1.9.4 then keeps what is
-  loaded when a subtitle track is turned on, without its words, so `VeraTextReload.kt` has the video load again from there
-  (`SubtitleReloadSpec.lean`). The emulator's own H.264 decoder can hang on that right at a start: use the software one.
+  with a sign per frame. `DelayedText.kt` reads on until it's in time, 64 lines at most while it plays (`SubtitleReadSpec.lean`).
+- **Tracks that don't play aren't loaded** (`setLoadOnlySelectedTracks` in `VeraPlayback.kt`), so Media3 has nothing of a
+  subtitle track that was off for the part that is loaded. `VeraOwnText.kt` therefore gives the player the lines of a
+  video's own tracks itself, from `VeraTextTracks.kt`, which keeps those of every track as the file loads
+  (`SubtitleKeptSpec.lean`). Only when some are missing (too many for its memory, TV captions) does the video load again; the emulator's own H.264
+  decoder can hang on that right at a start: use the software one.
 - **Signs are drawn by libass** (`VeraSignStage.kt`, `SubtitleStageSpec.lean`), on a thread of its own. A sign's line travels
   behind the words of its cue (`VeraSignLines.kt`), `DelayedText.kt` takes it off, `VeraMkv.kt` hands over the file's
   fonts. `VeraFrameClock` tells of each frame about 50 ms early and `VeraFramePace.kt` guesses the next one; a drawing

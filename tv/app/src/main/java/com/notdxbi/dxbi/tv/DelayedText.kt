@@ -24,17 +24,23 @@ import com.notdxbi.dxbi.tv.playback.VeraSubtitleSigns
  * [TimedSigns] first, where the lines for libass go to [signs].
  *
  * By itself Media3's renderer reads one line each time it draws. That's too slow just after a jump into a scene whose signs
- * are written once per frame, so here it reads on until it's in time (rules and proofs: `vera/proofs/SubtitleReadSpec.lean`).
+ * are written once per frame, so here it reads on until it's a little ahead (rules and proofs: `vera/proofs/SubtitleReadSpec.lean`).
  */
 @OptIn(UnstableApi::class)
-class DelayedText(private val renderer: Renderer, private val signs: VeraSignSink? = null, private val delayUs: () -> Long) : Renderer by renderer {
+class DelayedText(
+    private val renderer: Renderer, private val signs: VeraSignSink? = null, private val clock: () -> Long = System::nanoTime,
+    private val delayUs: () -> Long,
+) : Renderer by renderer {
     private var lines: TimedSigns? = null
 
     override fun render(positionUs: Long, elapsedRealtimeUs: Long) {
         val now = positionUs - delayUs()
+        val soon = now + AHEAD
         lines?.let { lines ->
             var left = AT_ONCE
-            while (left-- > 0 && lines.late(now)) {
+            // (stopped, it draws about once a second, and neither sound nor picture waits)
+            val until = if (renderer.state == Renderer.STATE_STARTED) null else clock() + STOPPED_NS
+            while ((left-- > 0 || until != null && clock() < until) && lines.late(soon)) {
                 val before = lines.reads
                 // (at the very start nothing shows yet, so the lines on their way there don't all come out one after another.
                 // The draw after it then shows its lines anew, so it's only for when there's something to read)
@@ -84,6 +90,10 @@ class DelayedText(private val renderer: Renderer, private val signs: VeraSignSin
     private companion object {
         /** The most lines read in one go: the player's sound and picture wait meanwhile */
         const val AT_ONCE = 64
+        /** The picture on screen can be a frame later than the player's clock, and signs are drawn a frame early */
+        const val AHEAD = 100_000L
+        /** How long it may go on when the video doesn't play: a busy scene has a thousand lines */
+        const val STOPPED_NS = 100_000_000L
     }
 }
 

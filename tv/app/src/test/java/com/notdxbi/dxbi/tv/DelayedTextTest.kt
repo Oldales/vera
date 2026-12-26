@@ -40,10 +40,14 @@ class DelayedTextTest {
                 null
             }
             "resetPosition" -> null
+            "getState" -> state
             else -> error(name)
         }
     }
-    private val text = DelayedText(renderer) { 250_000 }
+    private var state = Renderer.STATE_STARTED
+    /** Each look at it takes a millisecond */
+    private var time = 0L
+    private val text = DelayedText(renderer, clock = { time += 1_000_000; time }) { 250_000 }
     private val ass = Format.Builder().setSampleMimeType(MimeTypes.APPLICATION_MEDIA3_CUES).setCodecs(MimeTypes.TEXT_SSA).build()
     private val srt = ass.buildUpon().setCodecs(MimeTypes.APPLICATION_SUBRIP).build()
 
@@ -110,10 +114,11 @@ class DelayedTextTest {
         }
     }
 
+    /** At the moment lines up to [ms] should be there: a tenth of a second before */
     private fun draw(ms: Long): Int {
         draws.clear()
-        text.render(ms * 1000 + 250_000, 0)
-        assertEquals("the last one is for the moment itself", ms * 1000, draws.last())
+        text.render(ms * 1000 - 100_000 + 250_000, 0)
+        assertEquals("the last one is for the moment itself", ms * 1000 - 100_000, draws.last())
         assertEquals("the others show nothing", true, draws.dropLast(1).all { it == 0L })
         return read
     }
@@ -141,6 +146,19 @@ class DelayedTextTest {
         assertEquals(130, draw(1010))
         assertEquals(195, draw(1020))
         assertEquals(200, draw(1030))
+    }
+
+    @Test
+    fun whileTheVideoIsStoppedItReadsOnForATenthOfASecond() {
+        reading = true
+        state = Renderer.STATE_ENABLED
+        enable(lines(*LongArray(1000) { it.toLong() }), ass)
+        // (64, then one for each millisecond, and Media3's own)
+        assertEquals(64 + 99 + 1, draw(2000))
+        // and no further than it has to
+        read = 0
+        text.resetPosition(0, false)
+        assertEquals(102, draw(99))
     }
 
     @Test
