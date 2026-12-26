@@ -283,4 +283,32 @@ final class DownloadsTests: XCTestCase {
         let hashOnly: JSON = ["hash": "deadbeef", "videoId": "v1"]
         XCTAssertEqual(Downloads.keyPart(for: hashOnly), "deadbeef|v1")
     }
+
+    @MainActor
+    func testReplacingPendingAllowsPausedAndWaitingRedownloadAndDeduplicatesInFlight() {
+        // Regular add only replaces .failed
+        XCTAssertTrue(Downloads.canReplaceExisting(state: .failed, replacingPending: false))
+        XCTAssertFalse(Downloads.canReplaceExisting(state: .paused, replacingPending: false))
+        XCTAssertFalse(Downloads.canReplaceExisting(state: .waiting, replacingPending: false))
+        XCTAssertFalse(Downloads.canReplaceExisting(state: .downloading, replacingPending: false))
+        XCTAssertFalse(Downloads.canReplaceExisting(state: .done, replacingPending: false))
+
+        // Post-restart redownload replaces .paused, .waiting, and .failed, never .downloading or .done
+        XCTAssertTrue(Downloads.canReplaceExisting(state: .failed, replacingPending: true))
+        XCTAssertTrue(Downloads.canReplaceExisting(state: .paused, replacingPending: true))
+        XCTAssertTrue(Downloads.canReplaceExisting(state: .waiting, replacingPending: true))
+        XCTAssertFalse(Downloads.canReplaceExisting(state: .downloading, replacingPending: true))
+        XCTAssertFalse(Downloads.canReplaceExisting(state: .done, replacingPending: true))
+
+        // In-flight redownload guard prevents duplicate pumpQueue launches for the same id
+        let downloads = Downloads.shared
+        let id = "redl-test-\(UUID().uuidString)"
+        XCTAssertTrue(downloads.beginRedownload(id))
+        XCTAssertTrue(downloads.isRedownloading(id))
+        XCTAssertFalse(downloads.beginRedownload(id), "Second concurrent redownload for same id must be skipped")
+        downloads.endRedownload(id)
+        XCTAssertFalse(downloads.isRedownloading(id))
+        XCTAssertTrue(downloads.beginRedownload(id))
+        downloads.endRedownload(id)
+    }
 }

@@ -769,6 +769,7 @@ extension Stremio {
             return
         }
         let quality = Downloads.shared.settings.quality == "ask" ? "best" : Downloads.shared.settings.quality
+        guard Downloads.shared.beginRedownload(item.id) else { return }
         let who = viewer?.id
         let whoTag = veraTag(viewer)
         let acct = libraryAccountKey
@@ -777,6 +778,7 @@ extension Stremio {
         libraryLane.redownloadSeq[item.id] = itemSeq
 
         Task { @MainActor [weak self] in
+            defer { Downloads.shared.endRedownload(item.id) }
             guard let self else { return }
             let result = await self.fetchDownloadStream(type: type, metaId: metaId, videoId: videoId, quality: quality, for: who)
             guard !Task.isCancelled,
@@ -794,7 +796,7 @@ extension Stremio {
                   ) else { return }
             switch result {
             case .success(let stream):
-                Downloads.shared.add(stream)
+                Downloads.shared.add(stream, replacingPending: true)
             case .failure(let error):
                 self.show(error.localizedDescription)
             }

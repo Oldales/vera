@@ -101,6 +101,9 @@ final class Downloads: NSObject {
     /** Ids intentionally paused by user or Wi-Fi-only gate so didCompleteWithError doesn't mark them failed */
     @ObservationIgnored private var pausingIds: Set<String> = []
 
+    /** Ids currently awaiting a fresh stream from `Stremio.redownload` so `pumpQueue()` never duplicates requests */
+    @ObservationIgnored private var redownloadingIds: Set<String> = []
+
     /** Network path monitor */
     @ObservationIgnored private let pathMonitor = NWPathMonitor()
     @ObservationIgnored private let pathQueue = DispatchQueue(label: "com.notdxbi.dxbi.downloads.net")
@@ -267,8 +270,23 @@ final class Downloads: NSObject {
         let ownedIds = Set(items.map(\.id))
         resumeData = resumeData.filter { ownedIds.contains($0.key) }
         queuedPayloads = queuedPayloads.filter { ownedIds.contains($0.key) }
+        redownloadingIds = redownloadingIds.filter { ownedIds.contains($0) }
         UserDefaults.standard.set(id, forKey: "downloads.account")
         applyAutoDelete()
+    }
+
+    func beginRedownload(_ id: String) -> Bool {
+        guard !redownloadingIds.contains(id) else { return false }
+        redownloadingIds.insert(id)
+        return true
+    }
+
+    func endRedownload(_ id: String) {
+        redownloadingIds.remove(id)
+    }
+
+    func isRedownloading(_ id: String) -> Bool {
+        redownloadingIds.contains(id)
     }
 
     private func stop(_ id: String) {
@@ -276,6 +294,7 @@ final class Downloads: NSObject {
         resumeData.removeValue(forKey: id)
         queuedPayloads.removeValue(forKey: id)
         pausingIds.remove(id)
+        redownloadingIds.remove(id)
         session.getAllTasks { tasks in tasks.filter { $0.taskDescription == id }.forEach { $0.cancel() } }
     }
 
@@ -328,9 +347,18 @@ final class Downloads: NSObject {
         return payload.string("hash") + "|" + video
     }
 
+    /** Whether `add` may replace an existing download in `state` (`replacingPending` allows post-restart resume/queue redownloads) */
+    nonisolated static func canReplaceExisting(state: Item.State, replacingPending: Bool) -> Bool {
+        switch state {
+        case .failed: return true
+        case .paused, .waiting: return replacingPending
+        case .downloading, .done: return false
+        }
+    }
+
     /** A stream the page handed over (its play payload) */
     @discardableResult
-    func add(_ payload: JSON, quiet: Bool = false) -> Bool {
+    func add(_ payload: JSON, quiet: Bool = false, replacingPending: Bool = false) -> Bool {
         guard NetGuard.webURL(payload.text("url")) != nil else {
             if !quiet { say("Only debrid and direct streams can be downloaded") }
             return false
@@ -345,7 +373,7 @@ final class Downloads: NSObject {
             (!incomingMeta.isEmpty && $0.metaId == incomingMeta && ($0.videoId.isEmpty ? $0.metaId : $0.videoId) == incomingVideo)
         }
         let id = existing?.id ?? (all.contains { $0.id == plain } ? own : plain)
-        if let existing, existing.state != .failed {
+        if let existing, !Self.canReplaceExisting(state: existing.state, replacingPending: replacingPending) {
             if !quiet { say(existing.state == .done ? "Already downloaded" : "Already downloading") }
             return false
         }
@@ -539,9 +567,9 @@ final class Downloads: NSObject {
     /** Starts queued `.waiting` downloads for the current account up to `maxParallel` */
     private func pumpQueue() {
         guard !waitingForNetwork, stremio?.kidsNow != true else { return }
-        var activeCount = items.filter { $0.state == .downloading }.count
+        var activeCount = items.filter { $0.state == .downloading || redownloadingIds.contains($0.id) }.count
         guard activeCount < Self.maxParallel else { return }
-        for item in items where item.state == .waiting {
+        for item in items where item.state == .waiting && !redownloadingIds.contains(item.id) {
             guard activeCount < Self.maxParallel else { break }
             let id = item.id
             if let data = resumeData.removeValue(forKey: id) {
