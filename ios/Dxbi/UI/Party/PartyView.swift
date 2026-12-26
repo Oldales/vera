@@ -82,13 +82,11 @@ private struct PartyLobby: View {
             LumiMark(symbol: "person.2.fill").frame(maxWidth: .infinity)
             VStack(alignment: .leading, spacing: VeraSpace.sm) {
                 SectionTitle("Your name").accessibilityHidden(true)
-                TextField("Your name", text: $name, prompt: Text("What should friends see?").foregroundStyle(Dx.quiet))
+                TextField("Your name", text: $name, prompt: Text.veraPrompt("What should friends see?"))
                     .textInputAutocapitalization(.words)
                     .autocorrectionDisabled()
                     .submitLabel(.done)
                     .focused($typing, equals: .name)
-                    // (the largest text is as tall as the field)
-                    .padding(.vertical, VeraSpace.sm)
                     .veraField()
                     .accessibilityLabel("Your name")
                     .onChange(of: name) { _, now in if now.count > Self.longestName { name = String(now.prefix(Self.longestName)) } }
@@ -100,12 +98,11 @@ private struct PartyLobby: View {
             Text("or join one").veraFont(.meta).foregroundStyle(Dx.muted).frame(maxWidth: .infinity)
             let row = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: VeraSpace.md)) : AnyLayout(HStackLayout(spacing: VeraSpace.md))
             row {
-                TextField("Party code", text: $code, prompt: Text("Party code").foregroundStyle(Dx.quiet))
+                TextField("Party code", text: $code, prompt: Text.veraPrompt("Party code"))
                     .textInputAutocapitalization(.characters)
                     .autocorrectionDisabled()
                     .submitLabel(.join)
                     .focused($typing, equals: .code)
-                    .padding(.vertical, VeraSpace.sm)
                     .veraField()
                     .accessibilityLabel("Party code")
                     .onChange(of: code) { _, now in if now.count > Self.longestCode { code = String(now.prefix(Self.longestCode)) } }
@@ -214,10 +211,9 @@ private struct PartyRoom: View {
                 SectionTitle("Chat").accessibilityAddTraits(.isHeader)
                 if chat.isEmpty { Text("No messages yet.").veraFont(.small).foregroundStyle(Dx.muted) } else { messages }
                 HStack(spacing: VeraSpace.sm) {
-                    TextField("Say something", text: $words, prompt: Text("Say something…").foregroundStyle(Dx.quiet))
+                    TextField("Say something", text: $words, prompt: Text.veraPrompt("Say something…"))
                         .focused($typing)
                         .submitLabel(.send)
-                        .padding(.vertical, VeraSpace.sm)
                         .veraField()
                         .accessibilityLabel("Say something")
                         .onChange(of: words) { _, now in if now.count > Self.longest { words = String(now.prefix(Self.longest)) } }

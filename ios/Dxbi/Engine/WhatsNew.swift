@@ -59,23 +59,4 @@ enum WhatsNew {
         guard !title.isEmpty, !body.isEmpty else { return nil }
         return (title, body)
     }
-
-    /** Plain-text summary for native iOS alerts (no raw **bold** or `code` markers) */
-    static func plainAlertText(_ notes: String) -> String {
-        notes.components(separatedBy: "\n").compactMap { raw in
-            let trimmed = raw.trimmingCharacters(in: .whitespaces)
-            guard !trimmed.isEmpty else { return nil }
-            let withoutBullet: String
-            if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") {
-                withoutBullet = String(trimmed.dropFirst(2))
-            } else {
-                withoutBullet = trimmed
-            }
-            let plain = withoutBullet
-                .replacingOccurrences(of: "**", with: "")
-                .replacingOccurrences(of: "`", with: "")
-                .trimmingCharacters(in: .whitespaces)
-            return plain.isEmpty ? nil : "• \(plain)"
-        }.joined(separator: "\n")
-    }
 }
