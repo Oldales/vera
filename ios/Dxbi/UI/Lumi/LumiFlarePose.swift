@@ -289,12 +289,12 @@ final class LumiStagePhysics {
     init(flareMode: Bool = false, spiralMode: Bool = false) {
         self.flareMode = flareMode
         self.spiralMode = spiralMode
-        let seed = UInt64(truncatingIfNeeded: DispatchTime.now().uptimeNanoseconds) ^ UInt64(bitPattern: Int64(ObjectIdentifier(self).hashValue))
-        let masked = seed & 0xFFFF_FFFF
-        self.rngState = masked == 0 ? 19_880_416 : masked
         pos[Self.eyeYIdx] = -0.94
         pos[Self.faceYIdx] = -0.66
         pos[Self.beamGainIdx] = 0.02
+        let seed = UInt64(truncatingIfNeeded: DispatchTime.now().uptimeNanoseconds) ^ UInt64(bitPattern: Int64(ObjectIdentifier(self).hashValue))
+        let masked = seed & 0xFFFF_FFFF
+        self.rngState = masked == 0 ? 19_880_416 : masked
     }
 
     func matchesStyle(_ style: String) -> Bool {
@@ -478,7 +478,7 @@ final class LumiStagePhysics {
     var freezePreview = false
 
     private var lastFrameNs: Int64 = 0
-    private var rngState: UInt64
+    private var rngState: UInt64 = 19_880_416
     private var saccadeTimer: Float = 1.1
     private(set) var saccadeX: Float = 0
     private var saccadeY: Float = -0.62
