@@ -27,6 +27,11 @@
   5. A pause for someone loading always ends. Within 25 s the host carries on without them (`wait_ends`).
   6. The drift nudge stays within 0.9×–1.1× and is always undone (`nudge_bounds`, `nudge_resettable`). Before REV 145,
      1.1× and 0.9× were never reset (`doc_old_reset_misses_edge`).
+  7. A party is the viewer's who joined it. Whatever order viewers are chosen, parties asked for and left, the one in
+     the party is the one using the device (`party_is_current`), and the code offered for "Rejoin last party" is one
+     that viewer asked for (`rejoin_is_own`). Choosing the same viewer again changes nothing (`same_viewer_keeps`).
+     Before, the next viewer stayed in the last one's party and was offered its code (`doc_old_carries_over`,
+     `doc_old_offers_code`), and so did one who came while a party was being joined (`doc_old_late_join`).
 
   No sorry, no axioms beyond Lean's core.
 -/
@@ -590,6 +595,141 @@ theorem nudge_resettable (d : Int) (h : nudge d ≠ 1000) : ownRate (nudge d) = 
 
 theorem doc_old_reset_misses_edge : nudge (-1250) = 1100 ∧ ownRateOld (nudge (-1250)) = false := by decide
 
+/-! ## 7. Whose party it is -/
+
+/-- One device. `turn` counts what was asked for or called off, so a start that comes back late sees that it's no longer
+wanted. `joining`: asked for, not in it yet. `inParty`: in it. `viewer` and `code` belong to those two. `last` is each
+viewer's code for "Rejoin last party". `asked` is only for the proof: who asked for which code. -/
+structure Device where
+  current : Nat
+  turn : Nat := 0
+  joining : Bool := false
+  inParty : Bool := false
+  viewer : Nat := 0
+  code : Nat := 0
+  last : Nat → Option Nat := fun _ => none
+  asked : List (Nat × Nat) := []
+
+inductive Act
+  /-- a viewer is chosen, another one or the same -/
+  | choose (v : Nat)
+  /-- Start, Join or Rejoin is pressed, for this code -/
+  | begin (code : Nat)
+  /-- the start of turn `t` has its key and its room, sooner or later -/
+  | ready (t : Nat)
+  | leave
+  deriving DecidableEq, Repr
+
+def Device.left (d : Device) : Device :=
+  if d.joining || d.inParty then { d with turn := d.turn + 1, joining := false, inParty := false } else d
+
+def Device.act (d : Device) : Act → Device
+  | .choose v => { (if d.viewer = v then d else d.left) with current := v }
+  | .begin c => { d.left with turn := d.left.turn + 1, joining := true, viewer := d.current, code := c, asked := (d.current, c) :: d.asked }
+  | .ready t =>
+    if t = d.turn ∧ d.joining = true then
+      { d with joining := false, inParty := true, last := fun v => if v = d.viewer then some d.code else d.last v }
+    else d
+  | .leave => d.left
+
+/-- What holds at every moment: the party, or the one on its way, is the current viewer's and was asked for by them, and
+every code kept is one its viewer asked for. -/
+def Device.Good (d : Device) : Prop :=
+  ((d.joining = true ∨ d.inParty = true) → d.viewer = d.current ∧ (d.viewer, d.code) ∈ d.asked) ∧
+  ∀ v c, d.last v = some c → (v, c) ∈ d.asked
+
+theorem left_out (d : Device) : d.left.joining = false ∧ d.left.inParty = false := by
+  unfold Device.left; split
+  · simp
+  · rename_i h; simpa using h
+
+theorem left_keeps (d : Device) : d.left.last = d.last ∧ d.left.asked = d.asked ∧ d.left.current = d.current := by
+  unfold Device.left; split <;> simp
+
+theorem act_good (d : Device) (a : Act) (h : d.Good) : (d.act a).Good := by
+  obtain ⟨hp, hl⟩ := h
+  have lo := left_out d
+  have lk := left_keeps d
+  cases a with
+  | choose v =>
+    by_cases hv : d.viewer = v
+    · refine ⟨fun hj => ?_, ?_⟩
+      · subst hv
+        simp only [Device.act, ite_true] at hj ⊢
+        exact ⟨trivial, (hp hj).2⟩
+      · simpa [Device.act, hv] using hl
+    · refine ⟨fun hj => ?_, ?_⟩
+      · simp [Device.act, hv, lo.1, lo.2] at hj
+      · simpa [Device.act, hv, lk.1, lk.2.1] using hl
+  | begin c =>
+    refine ⟨fun _ => ?_, fun v c' hc => ?_⟩
+    · simp [Device.act, lk.2.2]
+    · simp only [Device.act, lk.1] at hc ⊢
+      exact List.mem_cons_of_mem _ (hl v c' hc)
+  | ready t =>
+    by_cases ht : t = d.turn ∧ d.joining = true
+    · have own := hp (Or.inl ht.2)
+      refine ⟨fun _ => ?_, fun v c hc => ?_⟩
+      · simpa [Device.act, ht] using own
+      · simp only [Device.act, ht, and_self, ite_true] at hc ⊢
+        by_cases hv : v = d.viewer
+        · simp only [hv, ite_true, Option.some.injEq] at hc
+          subst hc; subst hv; exact own.2
+        · simp only [hv, ite_false] at hc
+          exact hl v c hc
+    · have same : d.act (.ready t) = d := by simp [Device.act, ht]
+      rw [same]; exact ⟨hp, hl⟩
+  | leave =>
+    refine ⟨fun hj => ?_, ?_⟩
+    · simp [Device.act, lo.1, lo.2] at hj
+    · simpa [Device.act, lk.1, lk.2.1] using hl
+
+def Device.run (d : Device) (l : List Act) : Device := l.foldl Device.act d
+
+theorem run_good (l : List Act) : ∀ d : Device, d.Good → (d.run l).Good := by
+  induction l with
+  | nil => intro d h; exact h
+  | cons a l ih => intro d h; exact ih _ (act_good d a h)
+
+theorem fresh_good (v : Nat) : ({ current := v } : Device).Good := by simp [Device.Good]
+
+/-- Whoever uses the device, the party on it (or on its way) is theirs. -/
+theorem party_is_current (v : Nat) (l : List Act) :
+    let d := ({ current := v } : Device).run l
+    (d.joining = true ∨ d.inParty = true) → d.viewer = d.current :=
+  fun h => ((run_good l _ (fresh_good v)).1 h).1
+
+/-- "Rejoin last party" only offers a viewer a code they asked for themselves. -/
+theorem rejoin_is_own (v : Nat) (l : List Act) (who c : Nat)
+    (h : (({ current := v } : Device).run l).last who = some c) : (who, c) ∈ (({ current := v } : Device).run l).asked :=
+  (run_good l _ (fresh_good v)).2 who c h
+
+/-- Choosing the viewer who is in the party already leaves everything as it is. -/
+theorem same_viewer_keeps (d : Device) (h : d.Good) (hp : d.joining = true ∨ d.inParty = true) : d.act (.choose d.current) = d := by
+  have own := (h.1 hp).1
+  cases d
+  simp only at own
+  subst own
+  simp [Device.act]
+
+/-- Before: a switch only changed the viewer, one code was kept for the whole device, and a start went on whatever happened. -/
+def Device.actOld (d : Device) : Act → Device
+  | .choose v => { d with current := v }
+  | .ready _ => if d.joining then { d with joining := false, inParty := true, last := fun _ => some d.code } else d
+  | a => d.act a
+
+theorem doc_old_carries_over :
+    let d := ([Act.begin 7, .ready 1, .choose 2].foldl Device.actOld { current := 1 })
+    d.inParty = true ∧ d.current = 2 ∧ d.viewer = 1 := by decide
+
+theorem doc_old_offers_code :
+    let d := ([Act.begin 7, .ready 1, .leave, .choose 2].foldl Device.actOld { current := 1 })
+    d.current = 2 ∧ d.last d.current = some 7 ∧ (2, 7) ∉ d.asked := by decide
+
+theorem doc_old_late_join :
+    let d := ([Act.begin 7, .choose 2, .ready 1].foldl Device.actOld { current := 1 })
+    d.inParty = true ∧ d.current = 2 ∧ d.viewer = 1 := by decide
+
 /-! ## Fixture -/
 
 def jb (b : Bool) : String := if b then "true" else "false"
@@ -695,9 +835,34 @@ def ownCases : List String :=
   [850, 899, 900, 901, 950, 999, 1000, 1001, 1050, 1099, 1100, 1101, 1250, 1500].map fun (r : Int) =>
     s!"\{\"rate\":{r},\"own\":{jb (ownRate r)}}"
 
+/-- What a test does to a device: `settle` lets every start that was asked for come back, the ones called off too. -/
+inductive Move
+  | choose (v : Nat) | begin | settle | leave
+
+def Move.name : Move → String
+  | .choose v => s!"choose{v}" | .begin => "begin" | .settle => "settle" | .leave => "leave"
+
+/-- Codes are 0, 1, 2… in the order they're asked for -/
+def moved (d : Device) : Move → Device
+  | .choose v => d.act (.choose v)
+  | .begin => d.act (.begin d.asked.length)
+  | .settle => (List.range (d.turn + 1)).foldl (fun d t => d.act (.ready t)) d
+  | .leave => d.act .leave
+
+/-- Every order of four moves -/
+def moveLists : Nat → List (List Move)
+  | 0 => [[]]
+  | n + 1 => (moveLists n).flatMap fun l => [.choose 1, .choose 2, .begin, .settle, .leave].map fun m => l ++ [m]
+
+def viewerCases : List String := (moveLists 4).map fun l =>
+  let d := l.foldl moved { current := 1 }
+  let opt (o : Option Nat) := match o with | some c => toString c | none => "null"
+  let party := if d.inParty then toString d.viewer else "null"
+  s!"\{\"events\":[{",".intercalate (l.map fun m => "\"" ++ m.name ++ "\"")}],\"party\":{party},\"current\":{d.current},\"last\":[{opt (d.last 1)},{opt (d.last 2)}]}"
+
 def main : IO Unit := do
   let arr (l : List String) := "[\n" ++ ",\n".intercalate l ++ "\n]"
-  IO.println s!"\{\"spec\":\"vera/proofs/PartySpec.lean\",\n\"newer\":{arr newerCases},\n\"control\":{arr controlCases},\n\"remove\":{arr removeCases},\n\"wait\":{arr waitCases},\n\"host\":{arr hostCases},\n\"follow\":{arr followCases},\n\"miss\":{arr missCases},\n\"waitStep\":{arr waitStepCases},\n\"nudge\":{arr nudgeCases},\n\"own\":{arr ownCases}}"
+  IO.println s!"\{\"spec\":\"vera/proofs/PartySpec.lean\",\n\"newer\":{arr newerCases},\n\"control\":{arr controlCases},\n\"remove\":{arr removeCases},\n\"wait\":{arr waitCases},\n\"host\":{arr hostCases},\n\"follow\":{arr followCases},\n\"miss\":{arr missCases},\n\"waitStep\":{arr waitStepCases},\n\"nudge\":{arr nudgeCases},\n\"own\":{arr ownCases},\n\"viewer\":{arr viewerCases}}"
 
 end VeraParty
 

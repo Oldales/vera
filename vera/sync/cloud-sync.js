@@ -1327,6 +1327,7 @@
 
     // One id for one person: everything saved under the old id moves to the kept one
     rekey(aliases) {
+      if (typeof watchParty !== "undefined") watchParty.rekey(aliases);
       for (const [from, to] of Object.entries(aliases)) {
         for (const k of Object.keys(store.data)) {
           let target = null;

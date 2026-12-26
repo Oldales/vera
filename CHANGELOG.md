@@ -28,6 +28,11 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   reconnecting or couldn't load. A new version is offered on a sheet with its size and what's new, and only once nothing
   else is on screen; its button opens the release page. What's new and Report a problem have Vera's look, and a report
   shows all of what it sends before you send it (`ios/Dxbi/UI/Party`, `ios/Dxbi/UI/Notices`).
+- **A watch party stays with the viewer who joined it (all platforms):** Choosing another viewer now leaves the party, also
+  when it was still being joined, and friends see that person go at once. Before, the next viewer stayed in it under the
+  last one's name, and "Rejoin last party" offered them its code. That code, the chat and being its host are now each
+  viewer's own; after the update the last party has to be joined once more with its code. Signing out leaves the party
+  too (`dxbi.plugin.js`, section 7 of `vera/proofs/PartySpec.lean`, `vera/test/platform/party-viewer.test.mjs`).
 - **Vera's own look (iPhone and iPad):** The app now has Vera's colours, type, buttons, cards and sheets, as on the Android
   phone. The tabs are Home, Search, Library and Profile, with your picture on it; Discover is now **Browse** in Search. For
   development, each part of the app has its own files (`ios/Dxbi/UI/Base`, `ios/README.md`).

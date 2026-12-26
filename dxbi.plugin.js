@@ -12570,6 +12570,26 @@ function veraWarmStreamChecks(rawEntries, filterStreams, meta, video, aliases, o
       set(key, value) { try { localStorage.setItem(`dxParty.${key}`, value); } catch (_) { /* private mode */ } },
     };
 
+    // Vera: a party is the viewer's who joined it (PartySpec.lean section 7), and so is the code "Rejoin last party"
+    // offers. One code for the whole device offered a viewer the last one's. That code (dxParty.lastCode) is let go:
+    // whose it was isn't known
+    const viewerNow = () => viewers.current().id;
+    const lastCodes = {
+      all() {
+        try {
+          const saved = JSON.parse(store.get("lastCodes") || "{}");
+          return saved && typeof saved === "object" && !Array.isArray(saved) ? saved : {};
+        } catch (_) { return {}; }
+      },
+      save(codes) { store.set("lastCodes", JSON.stringify(Object.fromEntries(Object.entries(codes).slice(-12)))); },
+      get(id = viewerNow()) { return normaliseCode(this.all()[id]); },
+      set(id, code) {
+        const { [id]: _before, ...rest } = this.all();
+        this.save(code ? { ...rest, [id]: code } : rest);
+      },
+    };
+    try { localStorage.removeItem("dxParty.lastCode"); } catch (_) { /* private mode */ }
+
     // ---------------------------------------------------------------------------
     // Helpers
     // ---------------------------------------------------------------------------
@@ -12656,17 +12676,21 @@ function veraWarmStreamChecks(rawEntries, filterStreams, meta, video, aliases, o
       try { return JSON.parse(store.get("keys") || "[]"); } catch (_) { return []; }
     }
 
-    async function keepKey(code, pair) {
-      const entry = { code, pub: await crypto.subtle.exportKey("jwk", pair.publicKey), key: await crypto.subtle.exportKey("jwk", pair.privateKey) };
-      store.set("keys", JSON.stringify([entry, ...savedKeys().filter((k) => k.code !== code)].slice(0, 12)));
+    // Vera: and per viewer, so someone else on this device joining the same party is themselves there, not its host.
+    // (A key saved before has no viewer and still counts for its party)
+    const keyOf = (code, viewer) => (k) => k.code === code && (!k.viewer || k.viewer === viewer);
+
+    async function keepKey(code, pair, viewer) {
+      const entry = { code, viewer, pub: await crypto.subtle.exportKey("jwk", pair.publicKey), key: await crypto.subtle.exportKey("jwk", pair.privateKey) };
+      store.set("keys", JSON.stringify([entry, ...savedKeys().filter((k) => !keyOf(code, viewer)(k))].slice(0, 12)));
     }
 
     function makePair() {
       return crypto.subtle.generateKey(ECDSA, true, ["sign", "verify"]);
     }
 
-    async function keyFor(code) {
-      const saved = savedKeys().find((k) => k.code === code);
+    async function keyFor(code, viewer) {
+      const saved = savedKeys().find(keyOf(code, viewer));
       if (saved) {
         return identity({
           publicKey: await crypto.subtle.importKey("jwk", saved.pub, ECDSA, true, ["verify"]),
@@ -12674,15 +12698,15 @@ function veraWarmStreamChecks(rawEntries, filterStreams, meta, video, aliases, o
         });
       }
       const pair = await makePair();
-      await keepKey(code, pair);
+      await keepKey(code, pair, viewer);
       return identity(pair);
     }
 
     // A new party: the code comes from the host's key
-    async function ownedCode() {
+    async function ownedCode(viewer) {
       const pair = await makePair();
       const code = await codeOf(new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey)));
-      await keepKey(code, pair);
+      await keepKey(code, pair, viewer);
       return code;
     }
 
@@ -13176,6 +13200,9 @@ const partyRules = {
       relaysDownAt: 0,
       startedAt: 0,
       wasWatching: false,
+      // Vera: whose party this is, joined or on its way, and which start still counts (PartySpec.lean section 7)
+      viewer: null,
+      turn: 0,
 
       get active() {
         return !!this.code;
@@ -13183,21 +13210,59 @@ const partyRules = {
 
       // --- membership ----------------------------------------------------------
 
-      async start(code, name, creator) {
-        if (this.active) await this.leave(true);
+      // Vera: a party is asked for, by the viewer here now. Its key and its room take a moment; what comes back after
+      // another viewer was chosen, or after leaving, is dropped (PartySpec.lean: party_is_current)
+      begin() {
+        this.leave(true);
+        this.viewer = viewerNow();
         this.connecting = true;
         ui.render();
-        const room = await deriveRoom(code);
-        this.owned = code.length === OWNED_CODE_LENGTH;
-        this.self = null;
+        return ++this.turn;
+      },
+
+      async create(name) {
+        const turn = this.begin();
+        const code = await this.during(turn, ownedCode(this.viewer));
+        if (turn === this.turn) await this.start(code, name, true, turn);
+      },
+
+      // (a step of a start: when it fails, the party isn't on its way any more)
+      async during(turn, step) {
+        try {
+          return await step;
+        } catch (err) {
+          if (turn === this.turn) this.leave(true);
+          throw err;
+        }
+      },
+
+      // The viewer in use here is this one: another one's party ends. Every way of changing viewer comes by here, with
+      // the new viewer saved already or not, so it goes by whose party it is
+      nowWith(id) {
+        if (this.viewer === id || (!this.active && !this.connecting)) return;
+        const was = this.active;
+        this.leave(true);
+        if (was) ui.toast("You left the watch party when you switched profiles", "leave");
+      },
+
+      async start(code, name, creator, turn = this.begin()) {
+        const owned = code.length === OWNED_CODE_LENGTH;
+        const viewer = this.viewer;
+        const [room, self, isOwner] = await this.during(turn, (async () => {
+          const room = await deriveRoom(code);
+          const self = owned ? await keyFor(code, viewer) : null;
+          return [room, self, !!self && (await codeOf(self.raw)) === code];
+        })());
+        if (turn !== this.turn) return;
+        this.owned = owned;
+        this.self = self;
         this.ownerId = null;
         this.roster = { v: 0, open: false, mods: [], banned: [] };
         this.removedHere = new Set();
         this.known.clear();
-        if (this.owned) {
-          this.self = await keyFor(code);
-          this.me = this.self.id;
-          creator = (await codeOf(this.self.raw)) === code;
+        if (owned) {
+          this.me = self.id;
+          creator = isOwner;
           if (creator) {
             this.ownerId = this.me;
             try { this.roster = { ...this.roster, ...JSON.parse(store.get(`roster.${code}`) || "{}") }; } catch (_) { /* a new list */ }
@@ -13221,7 +13286,7 @@ const partyRules = {
         this.waitPause = null;
         this.lastHost = null;
         this.wasInMedia = null;
-        store.set("lastCode", code);
+        lastCodes.set(this.viewer, code);
         store.set("name", name);
         this.lastTick = 0;
         this.relaysDownAt = 0;
@@ -13254,7 +13319,13 @@ const partyRules = {
       },
 
       async leave(silent, why = "left") {
-        if (!this.active) return;
+        if (!this.active && !this.connecting) return;
+        this.turn++;
+        if (!this.active) {
+          this.connecting = false;
+          ui.render();
+          return;
+        }
         note(why);
         this.send({ type: "bye" });
         const links = this.links;
@@ -13267,6 +13338,7 @@ const partyRules = {
         this.code = null;
         this.key = null;
         this.state = null;
+        this.chat = []; // Vera: (what was said there isn't the next viewer's to read)
         this.peers.clear();
         this.peerSeq.clear();
         this.connecting = false;
@@ -13281,6 +13353,7 @@ const partyRules = {
       async send(msg) {
         if (!this.key) return;
         const key = this.key;
+        const links = this.links;
         let body = { ...msg, v: 1, from: this.me, sid: this.sid, ts: Date.now(), name: this.name, joinedAt: this.joinedAt, creator: this.creator, n: ++this.seq };
         if (this.owned) {
           const signed = JSON.stringify(body);
@@ -13288,8 +13361,10 @@ const partyRules = {
           body = { signed, pub: this.self.pub, sig: toB64(sig) };
         }
         const bytes = await seal(key, body);
-        if (this.key !== key) return;
-        for (const link of this.links) link.publish(bytes);
+        // Vera: (a goodbye goes out on the links it was said on: by now the party is left, and friends saw this person
+        // for 20 more seconds)
+        if (this.key !== key && msg.type !== "bye") return;
+        for (const link of links) link.publish(bytes);
       },
 
       async receive(bytes) {
@@ -13725,6 +13800,8 @@ const partyRules = {
       // --- the loop ---------------------------------------------------------------
 
       async tick() {
+        if (!this.active) return;
+        this.nowWith(viewerNow()); // Vera: (the viewer in it deleted on another device)
         if (!this.active) return;
         const now = Date.now();
         // (REV 145) The tick is every half second: 5 s without one is the page not running (a phone's page under the
@@ -14485,7 +14562,7 @@ const partyRules = {
 
       lobbyHtml() {
         const name = store.get("name") || "";
-        const last = store.get("lastCode");
+        const last = lastCodes.get();
         return `
           <div class="dxp-head">
             <div class="dxp-title">Watch party<small>Watch in sync with friends</small></div>
@@ -14606,11 +14683,11 @@ const partyRules = {
         if (act === "close") this.toggle(false);
         else if (act === "create") {
           const name = this.myName();
-          if (name) ownedCode().then((code) => party.start(code, name, true));
+          if (name) party.create(name);
         } else if (act === "join" || act === "rejoin-last") {
           const name = this.myName();
           if (!name) return;
-          const raw = act === "join" ? this.panel.querySelector(".dxp-join-code").value : store.get("lastCode");
+          const raw = act === "join" ? this.panel.querySelector(".dxp-join-code").value : lastCodes.get();
           const code = normaliseCode(raw);
           if (!code) {
             const input = this.panel.querySelector(".dxp-join-code");
@@ -14728,7 +14805,7 @@ const partyRules = {
             connected: party.active && party.links.some((l) => l.up),
             code: party.active ? prettyCode(party.code) : null,
             name: store.get("name") || "",
-            lastCode: store.get("lastCode") ? prettyCode(store.get("lastCode")) : null,
+            lastCode: lastCodes.get() ? prettyCode(lastCodes.get()) : null,
             isHost: !!host && host === party.me,
             media: media ? { title: media.title || "", poster: media.poster || null, playing: !!(s && s.playing), here: local.videoId() === media.videoId } : null,
             members: party.active ? party.members().map((m) => {
@@ -14746,7 +14823,7 @@ const partyRules = {
         },
         async start(name) {
           store.set("name", name);
-          await party.start(await ownedCode(), name, true);
+          await party.create(name);
         },
         async join(code, name) {
           const clean = normaliseCode(code);
@@ -14757,6 +14834,23 @@ const partyRules = {
         rejoin: () => party.rejoin(),
         leave: () => party.leave(false),
         say: (text) => party.say(text),
+      },
+      // Vera: one person's new id (sync joined two copies of them, or a Stremio profile took its viewer back)
+      rekey(aliases) {
+        if (aliases[party.viewer]) party.viewer = aliases[party.viewer];
+        for (const [from, to] of Object.entries(aliases)) {
+          const code = lastCodes.get(from);
+          if (!code) continue;
+          lastCodes.set(from, null);
+          if (!lastCodes.get(to)) lastCodes.set(to, code);
+        }
+        if (savedKeys().some((k) => aliases[k.viewer])) {
+          store.set("keys", JSON.stringify(savedKeys().map((k) => (aliases[k.viewer] ? { ...k, viewer: aliases[k.viewer] } : k))));
+        }
+      },
+      forgetViewer(id) {
+        lastCodes.set(id, null);
+        store.set("keys", JSON.stringify(savedKeys().filter((k) => k.viewer !== id)));
       },
       openPanel() {
         if (mounted) ui.toggle(true);
@@ -17846,6 +17940,7 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
     if (typeof hero.reset === "function") hero.reset();
     else hero.items = [];
   });
+  accountSession.onAccountSwitch("watchParty", () => { if (typeof watchParty !== "undefined") watchParty.party.leave(true); });
   accountSession.onAccountSwitch("veraLast", () => {
     if (typeof veraLast !== "undefined" && typeof veraLast.resetForAccount === "function") veraLast.resetForAccount();
   });
@@ -18165,7 +18260,7 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
   // Vera (REV 88): per-viewer local store keys cleared whenever the Stremio account changes or signs out
   // (veraMoods syncs since REV 117: a synced key is cleared with the others)
   const LOCAL_VIEWER_KEY = /^(stats|veraLast|quickPlay|playback|tune|librarySort|searchFilters|tv2Recent|moodSearch|adultContent):/;
-  const ACCOUNT_LOCAL_CACHES = ["vera.billboardAi", "vera.moodRowCache", "vera.moodRank", "vera.forYouSignals", "vera.watchLists", "vera.aiStatus", "vera.streamChecks", "vera.epAliases", "vera.filmYears", "dxbi.forYou", "dxbi.progressSeeded", "dxParty.name", "dxParty.lastCode", "dxParty.keys", "dxbi.addonBackup", "dxbi.packOffered"];
+  const ACCOUNT_LOCAL_CACHES = ["vera.billboardAi", "vera.moodRowCache", "vera.moodRank", "vera.forYouSignals", "vera.watchLists", "vera.aiStatus", "vera.streamChecks", "vera.epAliases", "vera.filmYears", "dxbi.forYou", "dxbi.progressSeeded", "dxParty.name", "dxParty.lastCode", "dxParty.lastCodes", "dxParty.keys", "dxbi.addonBackup", "dxbi.packOffered"];
   const sharedSettings = {
     loaded: false,
     applying: false,
@@ -19690,6 +19785,7 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
 
     // One id for one person: everything saved under the old id moves to the kept one
     rekey(aliases) {
+      if (typeof watchParty !== "undefined") watchParty.rekey(aliases);
       for (const [from, to] of Object.entries(aliases)) {
         for (const k of Object.keys(store.data)) {
           let target = null;
@@ -20136,6 +20232,7 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
       this.save(v);
       this.forgetLater(id);
       if (wasCurrent) this.veraHere(v.current);
+      if (typeof watchParty !== "undefined") watchParty.forgetViewer(id); // Vera
       applyAccent(); // Vera: the accent of the viewer now in use
     },
     rename(id, name) {
@@ -20211,6 +20308,7 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
     veraHere(id) {
       const v = this.list();
       if (!v.list.some((x) => x.id === id)) return;
+      if (typeof watchParty !== "undefined") watchParty.party.nowWith(id); // Vera: another viewer's party isn't theirs
       // Vera (REV 137/139): only flush & suppress outgoing viewer when actually switching to a different viewer
       if (id !== v.current) {
         if (typeof forYouSignals !== "undefined") { try { forYouSignals.onViewerSwitch(); } catch (_) { /* signals only */ } }
