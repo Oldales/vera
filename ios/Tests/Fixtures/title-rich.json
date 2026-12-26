@@ -28,6 +28,10 @@
     "phone.veraAllow": {"ok": true, "allowed": true},
     "phone.veraStreamWrong": true
   },
+  "ops": {
+    "watched": {"ok": true},
+    "videoWatched": {"ok": true}
+  },
   "shared": {
     "about": {
       "tt99999902": {

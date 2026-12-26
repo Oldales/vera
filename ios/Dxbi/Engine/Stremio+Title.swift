@@ -56,6 +56,15 @@ struct StreamAlias: Equatable {
     var parent: String
 }
 
+/** How a change made for a viewer ended */
+enum TitleSaved: Equatable {
+    case done
+    /** It wasn't kept: that's said */
+    case failed
+    /** Someone else is watching by now. It isn't theirs, so nothing is said */
+    case gone
+}
+
 /** The title page's own state (LaneState, Stremio.swift) */
 @MainActor
 @Observable
@@ -165,10 +174,10 @@ extension Stremio {
      * Some addons only have an episode of a longer show under its season's own series. When [videoId] of [show] came back with
      * no streams, they're asked for with that id, once; false when there's nothing more to ask
      */
-    func openSplitStreams(show: String, videoId: String) async -> Bool {
+    func openSplitStreams(show: String, videoId: String, shared: VeraShared = .shared) async -> Bool {
         let alias = titleLane.streamAlias
-        guard VeraShared.shared.isHere, alias?.show != show || alias?.parent != videoId,
-              let split = await VeraShared.shared.splitEpisode(of: show, videoId), split.videoId != videoId,
+        guard shared.isHere, alias?.show != show || alias?.parent != videoId,
+              let split = await shared.splitEpisode(of: show, videoId), split.videoId != videoId,
               // (another episode or title since)
               !Task.isCancelled, details?.metaId == show, details?.videoId == videoId else { return false }
         let opening = open("series", show, videoId: split.videoId)
@@ -187,20 +196,20 @@ extension Stremio {
     /** The episode (or film) the open title's streams are for, as its page shows it */
     var shownVideoId: String? { aliasNow?.parent ?? details?.videoId }
 
-    func setInLibrary(_ add: Bool) {
+    /** The open title in My List, or out of it */
+    func setInLibrary(_ add: Bool) async -> TitleSaved {
         let who = viewer?.id, stamp = titleViewerStamp(), title = details?.title
         let undoChange = title.flatMap { noteTitleInList($0, inList: add, for: who, stamp: stamp) }
-        Task {
-            do {
-                _ = try await page.call("library", ["add": add])
-            } catch {
-                print("[dx.bi] library failed: \(error.localizedDescription)")
-                undoChange?.undo()
-                return
-            }
-            guard sameTitleViewer(stamp) else { return }
-            refreshExtras()
+        do {
+            _ = try await page.call("library", ["add": add])
+        } catch {
+            print("[dx.bi] library failed: \(error.localizedDescription)")
+            undoChange?.undo()
+            return sameTitleViewer(stamp) ? .failed : .gone
         }
+        guard sameTitleViewer(stamp) else { return .gone }
+        refreshExtras()
+        return .done
     }
 
     /** Adds a title that isn't open (Home's +): Stremio wants the whole title, so it's opened first */
@@ -229,21 +238,22 @@ extension Stremio {
     }
 
     /** The open title watched or not, for who's watching at the tap: the page marks nothing once that's someone else */
-    func setWatched(_ watched: Bool) {
+    func setWatched(_ watched: Bool) async -> TitleSaved {
         let who = viewer?.id, stamp = titleViewerStamp(), title = details?.title
-        Task {
-            let answer = await ask("watched", ["value": watched, "viewer": WatchProgress.wireViewer(who)])
-            marked(answer, title, watched, for: who, stamp: stamp)
-        }
+        let answer = await ask("watched", ["value": watched, "viewer": WatchProgress.wireViewer(who)])
+        return marked(answer, title, watched, for: who, stamp: stamp)
     }
 
     /** Grids that were kept show it too, once the page has marked it (Android's VeraSearchMemory.onTitleWatched) */
-    private func marked(_ answer: Any?, _ title: Title?, _ watched: Bool, for who: String?, stamp: TitleViewerStamp) {
-        guard let answer = answer as? JSON, answer.bool("ok"), sameTitleViewer(stamp), let id = answer.text("titleId") ?? title?.id, !id.isEmpty else { return }
+    func marked(_ answer: Any?, _ title: Title?, _ watched: Bool, for who: String?, stamp: TitleViewerStamp) -> TitleSaved {
+        guard sameTitleViewer(stamp) else { return .gone }
+        guard let answer = answer as? JSON, answer.bool("ok") else { return .failed }
+        guard let id = answer.text("titleId") ?? title?.id, !id.isEmpty else { return .done }
         let whole = answer["watched"] == nil ? watched : answer.bool("watched")
         let type = answer.text("titleType") ?? title?.type ?? ""
         let target = title.map { $0.id == id ? $0 : Title(id: id, type: type, name: $0.name) } ?? Title(id: id, type: type, name: "")
         noteTitleWatched(target, watched: whole, for: who, stamp: stamp)
+        return .done
     }
 
     /** RecSys v3: passive title-page dwell and explicit taste signals (non-kids viewers) */
@@ -282,39 +292,50 @@ extension Stremio {
 
     // MARK: - What a viewer may open
 
+    // Each says who it's for: the page does nothing for a viewer who isn't watching any more (engine-rpc.js, dx)
+
     func veraTitle(_ type: String, _ id: String) async -> TitleAccess? {
-        (await dx("phone.veraTitle", type, id) as? JSON).map(TitleAccess.init)
+        let stamp = titleViewerStamp()
+        let answer = await veraDxForViewer(viewer?.id, "phone.veraTitle", type, id) as? JSON
+        return sameTitleViewer(stamp) ? answer.map(TitleAccess.init) : nil
     }
 
-    /** Hides a title from the viewer's lists, or shows it again. Whether it's hidden now; nil when that's not known */
-    func veraHide(_ title: Title, hidden: Bool) async -> Bool? {
-        let who = viewer?.id, stamp = titleViewerStamp()
-        let answer = await dx("phone.veraHide", title.type, title.id, title.name, title.poster ?? "", hidden)
-        guard let said = answer as? JSON, sameTitleViewer(stamp) else { return nil }
-        let now = said.bool("hidden")
+    /** Hides a title from the viewer's lists, or shows it again */
+    func veraHide(_ title: Title, hidden: Bool) async -> TitleSaved {
+        guard let who = viewer?.id else { return .failed }
+        let stamp = titleViewerStamp()
+        let answer = await veraDxForViewer(who, "phone.veraHide", title.type, title.id, title.name, title.poster ?? "", hidden)
+        guard sameTitleViewer(stamp) else { return .gone }
+        guard let now = (answer as? JSON)?["hidden"] as? Bool else { return .failed }
         noteTitleHidden(title, hidden: now, for: who, stamp: stamp)
         refreshExtras()
-        return now
+        return now == hidden ? .done : .failed
     }
 
     /** Allows a title for kids profiles, or takes that back. On a kids profile it asks for the PIN: `needPin`, `wrongPin` */
     func veraAllow(_ type: String, _ id: String, pin: String? = nil) async -> JSON? {
-        let who = viewer?.id
-        let answer = await dx("phone.veraAllow", type, id, pin ?? NSNull())
-        return viewer?.id == who ? answer as? JSON : nil
+        guard let who = viewer?.id else { return nil }
+        let stamp = titleViewerStamp()
+        let answer = await veraDxForViewer(who, "phone.veraAllow", type, id, pin ?? NSNull())
+        return sameTitleViewer(stamp) ? answer as? JSON : nil
     }
 
     /** "Wrong video": this file stays out of the viewer's lists from now on */
-    func veraWrongVideo(_ option: StreamOption) async -> Bool {
+    func veraWrongVideo(_ option: StreamOption) async -> TitleSaved {
+        guard let who = viewer?.id else { return .failed }
+        let stamp = titleViewerStamp()
         let want: JSON = ["play": option.play, "addon": option.addon, "filename": option.filename]
-        return await dx("phone.veraStreamWrong", option.index, want) as? Bool == true
+        let kept = await veraDxForViewer(who, "phone.veraStreamWrong", option.index, want) as? Bool == true
+        guard sameTitleViewer(stamp) else { return .gone }
+        return kept ? .done : .failed
     }
 
     // MARK: - Library categories
 
     /** [who]'s categories; nil when they couldn't be read */
     func libraryCategories(of who: String) async -> [LibraryCategory]? {
-        let list = Self.categories(await dx("phone.veraLibraryCategories"), of: who, now: viewer?.id)
+        guard !who.isEmpty else { return nil }
+        let list = Self.categories(await veraDxForViewer(who, "phone.veraLibraryCategories"), of: who, now: viewer?.id)
         keepInLibrary(list)
         return list
     }
@@ -326,19 +347,25 @@ extension Stremio {
         libraryLane.categoriesLoaded = true
     }
 
-    /** Saves [list] for [who]. False when it wasn't kept, or someone else is watching by now */
-    func saveLibraryCategories(_ list: [LibraryCategory], of who: String) async -> Bool {
-        guard viewer?.id == who, let answer = await dx("phone.veraSaveLibraryCategories", LibraryCategory.json(list)) as? JSON, answer.bool("ok") else { return false }
-        let saved = Self.categories(answer, of: who, now: viewer?.id)
-        keepInLibrary(saved)
-        return saved != nil
+    /** Saves [list] in place of all of [who]'s categories: only ever one made from what was read */
+    func saveLibraryCategories(_ list: [LibraryCategory], of who: String) async -> TitleSaved {
+        guard viewer?.id == who else { return .gone }
+        let answer = await veraDxForViewer(who, "phone.veraSaveLibraryCategories", LibraryCategory.json(list)) as? JSON
+        guard viewer?.id == who else { return .gone }
+        guard let answer, answer.bool("ok") else {
+            // (no answer doesn't mean it wasn't kept: the Library tab shows what there is now)
+            _ = await libraryCategories(of: who)
+            return viewer?.id == who ? .failed : .gone
+        }
+        keepInLibrary(Self.categories(answer, of: who, now: who) ?? list)
+        return .done
     }
 
-    /** The categories in an answer from the page, unless they're another viewer's */
+    /** The categories in an answer from the page, unless they're another viewer's. No list in it isn't an empty one: nil */
     static func categories(_ answer: Any?, of who: String, now: String?) -> [LibraryCategory]? {
-        guard let answer = answer as? JSON, now == who else { return nil }
+        guard let answer = answer as? JSON, let list = answer["list"] as? [Any], now == who else { return nil }
         let owner = answer.string("viewer")
-        return owner.isEmpty || owner == who ? LibraryCategory.list(from: answer.objects("list")) : nil
+        return owner.isEmpty || owner == who ? LibraryCategory.list(from: list) : nil
     }
 
     // MARK: - Around the title
@@ -379,12 +406,10 @@ extension Stremio {
     }
 
     /** One video of the open title watched or not (a film: its own id); [upTo]: and the episodes before it in its season */
-    func setWatched(video id: String, _ watched: Bool, upTo: Bool = false) {
+    func setWatched(video id: String, _ watched: Bool, upTo: Bool = false) async -> TitleSaved {
         let who = viewer?.id, stamp = titleViewerStamp(), title = details?.title
-        Task {
-            let answer = await ask("videoWatched", ["id": id, "value": watched, "upTo": upTo, "viewer": WatchProgress.wireViewer(who)])
-            marked(answer, title, watched, for: who, stamp: stamp)
-        }
+        let answer = await ask("videoWatched", ["id": id, "value": watched, "upTo": upTo, "viewer": WatchProgress.wireViewer(who)])
+        return marked(answer, title, watched, for: who, stamp: stamp)
     }
 
     /** A title's download, or only its episode [videoId]'s: a finished one first */
