@@ -498,7 +498,9 @@ describe("the other ways a viewer changes", () => {
     } });
     await d.phone.join("ABCDEFGH2345", "Sam");
     d.party.state = { rev: 1, by: "ana", at: Date.now(), t: 0, playing: false, media };
-    await d.party.follow(media);
+    d.party.follow(media);
+    // (then it looks for a stream, for up to 25 s: not what this is about)
+    await until(() => opened.length > 0, "its page opens");
     assert.deepEqual(opened, ["#/detail/movie/tt99999901/tt99999901"]);
     d.party.leave(true);
   });
