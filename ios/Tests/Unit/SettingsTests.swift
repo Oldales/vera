@@ -118,9 +118,11 @@ final class SettingsTests: XCTestCase {
         XCTAssertNil(SettingsCatalog.whyBlocked("veraAiBillboard", in: withOpenRouter))
     }
 
-    /** The player shows when a video ends, or doesn't, as this says (`Playback.showClock`) */
-    func testThePlayersClockCanBeSwitched() {
-        XCTAssertFalse(DxbiSettingsView.leaveOut.contains("playerClock"))
+    /** What the player goes by (`Playback`: the clock, the Up Next card and the credits' button) can be set on the phone */
+    func testWhatThePlayerFollowsCanBeSet() {
+        for key in ["playerClock", "upNext", "veraUpNextCard", "skipButtons", "autoSkip", "veraSkipCredits"] {
+            XCTAssertFalse(DxbiSettingsView.leaveOut.contains(key), key)
+        }
     }
 
     func testNamesShortLabelsAndSummaries() {

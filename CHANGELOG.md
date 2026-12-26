@@ -17,7 +17,7 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   Normal in Watch Party; `Quality`; `Picture` fit & zoom; `Episodes`; `Sleep timer` with minute countdowns and End of
   episode; `Watch party`; `Stream info`; and `Play in another app` for non-kids profiles), Skip intro/recap/outro
   capsule, Up Next countdown card with `Play next` and `Watch credits`, both by Android's rules (when the card comes, how
-  long it counts, the *Next episode card* and *Skip credits button* settings, credits skipped on their own only after the
+  long it counts, the *When credit times aren't known* and *Skip credits button* settings, credits skipped on their own only after the
   episode, a next episode that's known late), a watch party followed as it changes (a guest's player waits at the end for
   the host), the same sound and subtitles after a reconnect, a title's subtitles remembered as on Android, first-time Gestures guide, Android's six gesture
   switches and *Show the gestures guide* in Settings → Player (`ios/Dxbi/Player/GestureSettings.swift`), and per-profile
@@ -26,7 +26,8 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   `ios/Dxbi/Player/MPV.swift`, `vera/proofs/PlayerControlsSpec.lean`, `ios/Tests/Unit/PlayerControlsTests.swift`,
   `ios/Tests/UI/ScreenTests+Player.swift`). The iPhone has no `Night mode`: it needs a compressor, and the FFmpeg in
   MPVKit is built without one. `Dialogue boost` is therefore the tone part only (speech up, deep bass down). *Show the
-  time in the player* is in the iPhone's Settings now, and signing out forgets what each viewer picked in the player.
+  time in the player*, *When credit times aren't known* and *Skip credits button* are in the iPhone's Settings now, with
+  Android's words and defaults, and signing out forgets what each viewer picked in the player.
 - **Automatic stream replacement, reconnect, and `veraAdultVerdict` checks (iPhone and iPad):** The built-in player now
   classifies mpv startup, HTTP, container/manifest, and decoder failures into Android's `VERA_TRY_NEXT` /
   `VERA_OFFER_ELSEWHERE` codes (keeping video-output init and software-decode fallbacks separate from codec penalties),

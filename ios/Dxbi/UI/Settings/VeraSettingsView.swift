@@ -15,9 +15,9 @@ struct DxbiSettingsView: View {
     nonisolated private static let webOnly: Set<String> = [
         "liteMode", "builtInTheme", "previews", "ratings", "animeTitles", "wideContinue", "librarySort", "trailers",
         "addonTools", "posterAccent", "crispPosters", "streamTools", "streamRows", "splash", "introSound",
-        "uiSounds", "focusColour", "videoRowsOnly", "newEpisodes", "accent", "tvTorrents", "veraUpNextCard",
+        "uiSounds", "focusColour", "videoRowsOnly", "newEpisodes", "accent", "tvTorrents",
         "trailerDelay", "watchedTitles", "myList",
-        "veraVectorMoods", "veraVectorMoreLike", "veraSkipCredits",
+        "veraVectorMoods", "veraVectorMoreLike",
     ]
 
     nonisolated static var leaveOut: Set<String> { webOnly }
