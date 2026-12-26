@@ -6,6 +6,10 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **mpv and VLC keep the place of whoever opened them (Windows):** When someone switched profile while a video was open in
+  another player, its place and watched mark went to the next profile. Vera stops keeping it at a switch now. 18+ and Kids
+  are also checked once more right before the other player opens (`app/src/preload/ui/externalPlayerTracker.ts`,
+  `ExternalPlayerSpec.lean`).
 - **A refused download leaves nothing behind (Windows):** When the app turned down a download of the streaming server
   or FFmpeg (a wrong address, or an error from the site), its empty file could still appear a moment later, after the
   clean-up. It now waits until the file is closed (`app/src/utils/StreamingServer.ts`).

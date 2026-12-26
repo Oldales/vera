@@ -181,7 +181,7 @@ describe("External player: Kids and 18+ first", () => {
     const adult = viewers({ list: [{ id: "a" }, { id: "k", kids: true }], current: "a" });
 
     /** The page: its storage, address and the hook in it (Helpers._eval runs the real text) */
-    function page({ data = null, dxKids, hook, hash = "#/player/x", evalImpl } = {}) {
+    function page({ data = null, dxKids, hook, hash = "#/player/x", evalImpl, tracker } = {}) {
         const log = [];
         const location = { hash, get href() { return `${VERA_ORIGIN}/${this.hash}`; } };
         const store = { "dxbi.data": data, externalPlayer: "mpv" };
@@ -200,7 +200,7 @@ describe("External player: Kids and 18+ first", () => {
             "../../utils/Helpers": { default: { _eval: evaluate, createToast: (id) => log.push(id) } },
             "../../utils/PlaybackState": { default: { getPlayerState: async () => ({ stream: { content: { url: LINK } } }) } },
             "../ui/discordTracker": { discordTracker: {} },
-            "../ui/externalPlayerTracker": { externalPlayerTracker: { prepare: async () => ({ found: null, options: {} }), start() {} } },
+            "../ui/externalPlayerTracker": { externalPlayerTracker: tracker || { prepare: async () => ({ found: null, options: {} }), start() {}, finish() {} } },
         };
         return { log, location, store, globals, load: (rel, extra = {}) => loadTsModule(rel, mocks, { ...globals, ...extra }) };
     }
@@ -257,11 +257,23 @@ describe("External player: Kids and 18+ first", () => {
         assert.deepEqual(await intercept(switched), ["extPlayerError"]);
     });
 
+    test("18+ switched off, or a Kids viewer, while its place is looked up opens nothing", async () => {
+        for (const change of [(w) => { w.allowed = false; }, (w) => { w.p.globals.document.body.dataset.dxKids = "7"; }]) {
+            const w = { allowed: true, let: 0 };
+            w.p = page({
+                data: adult, hook: () => w.allowed,
+                tracker: { prepare: async () => { change(w); return { found: null, options: {} }; }, start() {}, finish: () => { w.let++; } },
+            });
+            assert.deepEqual(await intercept(w.p), ["back", "extPlayerError"]);
+            assert.equal(w.let, 1, "what was found is let go of");
+        }
+    });
+
     test("a video opened meanwhile gets its own check", async () => {
         const hashes = [];
         const p = page({ data: adult, hook: (q) => { hashes.push(q.hash); p.location.hash = "#/player/y"; return true; } });
         assert.deepEqual(await intercept(p), OPENED);
-        assert.deepEqual(hashes, ["#/player/x", "#/player/y"]);
+        assert.deepEqual(hashes, ["#/player/x", "#/player/y", "#/player/y"]); // (and once more as it opens)
     });
 
     test("the page's own launchExternalPlayer asks about the title too", async () => {
