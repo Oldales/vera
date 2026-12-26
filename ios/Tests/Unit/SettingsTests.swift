@@ -1,0 +1,186 @@
+import XCTest
+@testable import Dxbi
+
+/** Settings catalog, search, dependency blocking, secret masking, and ProfilesLane isolation rules */
+@MainActor
+final class SettingsTests: XCTestCase {
+    private func setting(
+        _ key: String,
+        type: String = "toggle",
+        label: String = "",
+        description: String = "",
+        sharedBy: String = "",
+        options: [(Any, String)] = [],
+        value: Any = false
+    ) -> Setting {
+        Setting([
+            "key": key,
+            "type": type,
+            "label": label.isEmpty ? key : label,
+            "description": description,
+            "group": "",
+            "sharedBy": sharedBy,
+            "options": options.map { ["value": $0.0, "label": $0.1] as JSON },
+            "value": value,
+        ])
+    }
+
+    func testIndexGroupAndSectionOrderMatchesAndroid() {
+        XCTAssertEqual(SettingsCatalog.indexGroups.map(\.title), [
+            "Look & Home",
+            "Watching & playback",
+            "Profile, keys & privacy",
+        ])
+        XCTAssertEqual(SettingsCatalog.sections.map(\.name), [
+            "Look & sound",
+            "Home",
+            "Library",
+            "Streams",
+            "Player",
+            "Episodes",
+            "Subtitles & audio",
+            "Watch party",
+            "Reviews & ratings",
+            "Profile",
+            "AI & API keys",
+            "Privacy & sync",
+        ])
+    }
+
+    /** Anything new the page sends automatically lands in More without a hardcoded list in Swift */
+    func testUnplacedPluginSettingsAppearInMore() {
+        let known = setting("billboard", label: "Billboard on Home", value: true)
+        let brandNew = setting("veraBrandNewToggle", label: "Future feature", description: "Sent only by the page", value: true)
+        let withoutExtra = SettingsCatalog.sections(with: [known])
+        XCTAssertFalse(withoutExtra.contains { $0.name == "More" })
+
+        let withExtra = SettingsCatalog.sections(with: [known, brandNew])
+        let more = withExtra.first { $0.name == "More" }
+        XCTAssertNotNil(more)
+        XCTAssertEqual(more?.keys, ["veraBrandNewToggle"])
+    }
+
+    /** API key summaries never expose the key value, and search never matches a key's raw characters */
+    func testSecretKeysAreMaskedAndExcludedFromSearch() {
+        let fakeSecret = "made-up-secret-998877"
+        let tmdb = setting("tmdbKey", type: "input", label: "TMDB key", value: fakeSecret)
+        let tvdb = setting("tvdbKey", type: "input", label: "TVDB key", sharedBy: "Alexandria", value: "")
+        let mdb = setting("mdblistKey", type: "input", label: "MDBList key", value: "")
+
+        let tmdbSummary = SettingsCatalog.summary(of: tmdb)
+        XCTAssertTrue(tmdbSummary.hasPrefix("Added · "))
+        XCTAssertFalse(tmdbSummary.contains(fakeSecret))
+        XCTAssertTrue(SettingsCatalog.summary(of: tvdb).hasPrefix("Shared by Alexandria · "))
+        XCTAssertTrue(SettingsCatalog.summary(of: mdb).hasPrefix("Not added · "))
+
+        let byKey = Dictionary([tmdb, tvdb, mdb].map { ($0.key, $0) }, uniquingKeysWith: { _, latest in latest })
+        let sections = SettingsCatalog.sections(with: [tmdb, tvdb, mdb])
+
+        // Searching by name or purpose finds the key row
+        let byPurpose = SettingsCatalog.search(query: "tmdb cast", sections: sections) { byKey[$0] }
+        XCTAssertEqual(byPurpose.first?.section.name, "AI & API keys")
+        XCTAssertEqual(byPurpose.first?.hits.map(\.key), ["tmdbKey"])
+
+        // Searching for characters inside the saved secret never reveals a match
+        let bySecret = SettingsCatalog.search(query: "998877", sections: sections) { byKey[$0] }
+        XCTAssertTrue(bySecret.isEmpty)
+    }
+
+    func testDependencyAndKeyBlockingRules() {
+        let allOff: [String: Setting] = [
+            "billboard": setting("billboard", value: false),
+            "skipButtons": setting("skipButtons", value: false),
+            "watchParty": setting("watchParty", value: false),
+            "tmdbKey": setting("tmdbKey", type: "input", value: ""),
+            "veraOpenRouterKey": setting("veraOpenRouterKey", type: "input", value: ""),
+        ]
+        XCTAssertEqual(SettingsCatalog.whyBlocked("billboardSource", in: allOff), "Turn on Billboard on Home to choose")
+        XCTAssertEqual(SettingsCatalog.whyBlocked("autoSkip", in: allOff), "Turn on Skip intro, recap & credits to choose")
+        XCTAssertEqual(SettingsCatalog.whyBlocked("partyFollow", in: allOff), "Turn on Watch party first")
+        XCTAssertEqual(SettingsCatalog.whyBlocked("veraAiRerank", in: allOff), "Needs an OpenRouter key")
+
+        // Turning billboard + OpenRouter on still blocks AI billboard until TMDB is added or shared
+        var withOpenRouter = allOff
+        withOpenRouter["billboard"] = setting("billboard", value: true)
+        withOpenRouter["veraOpenRouterKey"] = setting("veraOpenRouterKey", type: "input", value: "made-up-or")
+        XCTAssertNil(SettingsCatalog.whyBlocked("billboardSource", in: withOpenRouter))
+        XCTAssertNil(SettingsCatalog.whyBlocked("veraAiRerank", in: withOpenRouter))
+        XCTAssertEqual(SettingsCatalog.whyBlocked("veraAiBillboard", in: withOpenRouter), "Needs a TMDB key")
+
+        // Shared TMDB key satisfies the TMDB requirement
+        withOpenRouter["tmdbKey"] = setting("tmdbKey", type: "input", sharedBy: "Sam", value: "")
+        XCTAssertNil(SettingsCatalog.whyBlocked("veraAiBillboard", in: withOpenRouter))
+    }
+
+    func testNamesShortLabelsAndSummaries() {
+        XCTAssertEqual(SettingsCatalog.shortLabel("Watch party: follow the host"), "Follow the host")
+        XCTAssertEqual(SettingsCatalog.shortLabel("Reviews: critics"), "Critics")
+        XCTAssertEqual(SettingsCatalog.name(of: setting("profileSync", label: "Keep viewers and settings")), "Cloud sync")
+        XCTAssertEqual(SettingsCatalog.summary(of: setting("veraStreamHide", type: "input", value: "")), "None")
+        XCTAssertEqual(SettingsCatalog.summary(of: setting("veraStreamPrefer", type: "input", value: "Remux")), "Remux")
+        XCTAssertEqual(SettingsCatalog.summary(of: setting("veraAiModel", type: "input", value: "")), "Default")
+        XCTAssertEqual(
+            SettingsCatalog.aiStatusLine(of: setting("veraAiModel", type: "input", description: "Model name.\nLast run: ok")),
+            "Last run: ok"
+        )
+        XCTAssertNil(SettingsCatalog.aiStatusLine(of: setting("veraAiModel", type: "input", description: "Model name.")))
+    }
+
+    func testStremioLanguageAndSubtitleSettings() throws {
+        let audio = try XCTUnwrap(SettingsCatalog.stremioSetting("st.audioLanguage") { _ in "fre" })
+        XCTAssertEqual(SettingsCatalog.chosenLabel(of: audio), "French")
+
+        let size = try XCTUnwrap(SettingsCatalog.stremioSetting("st.subtitlesSize") { _ in 125 })
+        XCTAssertEqual(SettingsCatalog.chosenLabel(of: size), "125%")
+
+        let outlineClear = try XCTUnwrap(SettingsCatalog.stremioSetting("st.subtitlesOutlineColor") { _ in "#12345600" })
+        XCTAssertEqual(SettingsCatalog.chosenLabel(of: outlineClear), "None")
+
+        let customColour = try XCTUnwrap(SettingsCatalog.stremioSetting("st.subtitlesTextColor") { _ in "#112233FF" })
+        XCTAssertEqual(SettingsCatalog.chosenLabel(of: customColour), "Custom")
+    }
+
+    func testProfilesLaneOptimisticSettingsAndViewerIsolation() {
+        let lane = ProfilesLane()
+        lane.settings = [setting("billboard", value: true)]
+        lane.accentKey = "blue"
+        lane.adultOn = true
+        lane.kidsUnlocked = true
+        lane.vaultConfigured = true
+        lane.syncServerActive = "built-in"
+
+        let token = lane.recordStremioChoice("subtitlesSize", value: 150)
+        XCTAssertEqual(lane.stremioChosen["subtitlesSize"] as? Int, 150)
+
+        // Matching answer from Stremio clears the optimistic override
+        lane.reconcileStremio(["subtitlesSize": 150])
+        XCTAssertNil(lane.stremioChosen["subtitlesSize"])
+
+        // Unconfirmed choice is cleared by its own token, not a newer one
+        let first = lane.recordStremioChoice("audioLanguage", value: "jpn")
+        let second = lane.recordStremioChoice("audioLanguage", value: "kor")
+        lane.clearStremioChoiceIfCurrent("audioLanguage", token: first)
+        XCTAssertEqual(lane.stremioChosen["audioLanguage"] as? String, "kor")
+        lane.clearStremioChoiceIfCurrent("audioLanguage", token: second)
+        XCTAssertNil(lane.stremioChosen["audioLanguage"])
+
+        // Viewer switch forgets everything
+        _ = lane.recordStremioChoice("subtitlesBold", value: true)
+        lane.forget()
+        XCTAssertNil(lane.settings)
+        XCTAssertFalse(lane.settingsLoadFailed)
+        XCTAssertEqual(lane.accentKey, "")
+        XCTAssertNil(lane.adultOn)
+        XCTAssertFalse(lane.kidsUnlocked)
+        XCTAssertFalse(lane.vaultConfigured)
+        XCTAssertEqual(lane.syncServerActive, "")
+        XCTAssertTrue(lane.stremioChosen.isEmpty)
+        XCTAssertGreaterThan(token, 0)
+    }
+
+    func testPinWaitFormatting() {
+        XCTAssertEqual(PinWait.text(12_100), "Too many tries. Wait 13 s.")
+        XCTAssertEqual(PinWait.text(90_000), "Too many tries. Wait 2 min.")
+        XCTAssertEqual(PinWait.text(0), "Too many tries. Wait 30 s.")
+    }
+}

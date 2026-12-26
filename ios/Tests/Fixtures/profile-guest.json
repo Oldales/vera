@@ -1,0 +1,15 @@
+{
+  "from": "signed-out.json",
+  "dx": {
+    "phone.veraContinueAsGuest": {"ok": true},
+    "phone.viewers": {
+      "list": [
+        {"id": "main", "name": "Guest", "kids": false, "colour": "#3f7a68"}
+      ],
+      "current": "main",
+      "accent": "#E5A93C",
+      "accentKey": ""
+    },
+    "phone.veraWho": {"show": false, "mustChoose": false, "canAdd": true}
+  }
+}
