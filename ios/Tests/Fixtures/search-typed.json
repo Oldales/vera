@@ -292,7 +292,7 @@
             "tmdbGenres": ["Science Fiction"]
           }
         ],
-        "hiddenWatched": 2,
+        "hiddenWatched": 0,
         "genres": [
           {"name": "Science Fiction", "count": 3},
           {"name": "Drama", "count": 3},

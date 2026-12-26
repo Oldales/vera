@@ -465,4 +465,42 @@ final class SearchTests: XCTestCase {
         lane.forget()
         XCTAssertTrue(lane.shouldAutoStartDiscover(hasRequest: false))
     }
+
+    /** When "Hide what I've watched" is off, the hidden-watched note never shows and nothing is left out */
+    func testHiddenWatchedNoteFollowsHideWatchedSwitch() async {
+        final class WatchedEngine: SharedEngine, @unchecked Sendable {
+            let isHere = true
+            func ask(_ name: String, _ args: String) async -> String? {
+                guard name == "searchPage" else { return nil }
+                let parsed = Json.decode(args) as? JSON ?? [:]
+                let hide = parsed.object("choices")?.bool("hideWatched") == true
+                if hide {
+                    return #"{"top":null,"titles":[{"id":"tt99999902","type":"movie","name":"The Long Orbit","year":"2025"}],"hiddenWatched":1,"genres":[]}"#
+                }
+                return #"{"top":null,"titles":[{"id":"tt99999901","type":"movie","name":"Harbour Lights","watched":true,"year":"2024"},{"id":"tt99999902","type":"movie","name":"The Long Orbit","year":"2025"}],"hiddenWatched":2,"genres":[]}"#
+            }
+            func listen(_ name: String, _ args: String) -> AsyncStream<String> {
+                AsyncStream { stream in
+                    stream.yield(#"{"words":"orbit","state":"results","waiting":false,"titles":[{"id":"tt99999901","type":"movie","name":"Harbour Lights","watched":true},{"id":"tt99999902","type":"movie","name":"The Long Orbit"}]}"#)
+                    stream.finish()
+                }
+            }
+            func tell(_ name: String, _ args: String) {}
+        }
+
+        let lane = SearchLane(shared: VeraShared(WatchedEngine()), defaults: freshDefaults())
+        lane.syncViewer(id: "main", tag: "main:0", stremio: nil)
+        lane.runTypedSearch("orbit", stremio: nil)
+
+        await waitUntil { lane.page != nil }
+        XCTAssertFalse(lane.choices.hideWatched)
+        XCTAssertEqual(lane.shownHiddenWatched, 0)
+        XCTAssertEqual(lane.page?.titles.count, 2)
+
+        var next = lane.choices
+        next.hideWatched = true
+        lane.updateChoices(next)
+        await waitUntil { lane.page?.titles.count == 1 }
+        XCTAssertEqual(lane.shownHiddenWatched, 1)
+    }
 }

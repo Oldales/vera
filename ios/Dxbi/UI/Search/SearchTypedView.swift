@@ -161,8 +161,8 @@ struct SearchTypedView: View {
                 .padding(.bottom, VeraSpace.sm)
         }
 
-        if let hidden = page?.hiddenWatched, hidden > 0 {
-            SearchHiddenWatchedBanner(count: hidden) {
+        if lane.shownHiddenWatched > 0 {
+            SearchHiddenWatchedBanner(count: lane.shownHiddenWatched) {
                 var next = choices
                 next.hideWatched = false
                 lane.updateChoices(next)
@@ -182,7 +182,7 @@ struct SearchTypedView: View {
             }
         } else if let items = page?.titles, !items.isEmpty {
             LazyVGrid(
-                columns: Array(repeating: GridItem(.flexible(), spacing: VeraSpace.posterGap), count: VeraSize.columns(screen)),
+                columns: Array(repeating: GridItem(.flexible(), spacing: VeraSpace.posterGap, alignment: .top), count: VeraSize.columns(screen)),
                 spacing: VeraSpace.gridRowGap
             ) {
                 ForEach(items) { item in
@@ -554,13 +554,17 @@ private struct SearchTypedPosterCell: View {
                 Text(item.title.name)
                     .veraFont(.label)
                     .foregroundStyle(Dx.text)
-                    .lineLimit(textSize.isAccessibilitySize ? 2 : 1)
+                    .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+                    .lineLimit(1)
+                    .minimumScaleFactor(textSize.isAccessibilitySize ? 0.72 : 1)
 
                 if let sub = captionSub {
                     Text(sub)
                         .veraFont(.meta)
                         .foregroundStyle(Dx.muted)
+                        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
                         .lineLimit(1)
+                        .minimumScaleFactor(textSize.isAccessibilitySize ? 0.78 : 1)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)

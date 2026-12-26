@@ -568,6 +568,11 @@ final class SearchLane: LaneState {
 
     // MARK: - Derived UI helpers (no second ranking or filtering)
 
+    /** How many watched titles are hidden right now: always 0 when "Hide what I've watched" is off */
+    var shownHiddenWatched: Int {
+        choices.hideWatched ? (page?.hiddenWatched ?? 0) : 0
+    }
+
     /** Whether the count line should still say "Searching…" (never true once `found.state == .empty`) */
     var isSearchingTitles: Bool {
         let count = page?.count ?? 0

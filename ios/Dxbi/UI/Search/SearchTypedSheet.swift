@@ -340,19 +340,25 @@ struct SearchTypedGenrePicker: View {
                                 lane.updateChoices(next)
                             } label: {
                                 HStack(spacing: VeraSpace.md) {
-                                    Text(item.name)
-                                        .veraFont(pick == .only ? .control : .body)
-                                        .foregroundStyle(pick == .hidden ? Dx.muted : Dx.text)
-                                        .strikethrough(pick == .hidden)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                    let rowLayout = textSize.isAccessibilitySize
+                                        ? AnyLayout(VStackLayout(alignment: .leading, spacing: VeraSpace.hair))
+                                        : AnyLayout(HStackLayout(spacing: VeraSpace.md))
+                                    rowLayout {
+                                        Text(item.name)
+                                            .veraFont(pick == .only ? .control : .body)
+                                            .foregroundStyle(pick == .hidden ? Dx.muted : Dx.text)
+                                            .strikethrough(pick == .hidden)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
 
-                                    Text(genreStatus(pick: pick, count: item.count))
-                                        .veraFont(.meta)
-                                        .foregroundStyle(pick == .only ? Dx.accent : pick == .hidden ? Dx.muted : Dx.quiet)
+                                        Text(genreStatus(pick: pick, count: item.count))
+                                            .veraFont(.meta)
+                                            .foregroundStyle(pick == .only ? Dx.accent : pick == .hidden ? Dx.muted : Dx.quiet)
+                                    }
 
                                     triStateBox(pick)
                                 }
                                 .frame(minHeight: 52)
+                                .padding(.vertical, textSize.isAccessibilitySize ? VeraSpace.xs : 0)
                                 .contentShape(.rect)
                             }
                             .buttonStyle(VeraPressStyle(scale: 0.98))
@@ -524,12 +530,27 @@ struct SearchDecadeRangeSlider: View {
             }
             .frame(height: VeraSize.touch)
 
-            HStack {
-                Text("Older").veraFont(.meta).foregroundStyle(Dx.quiet)
-                Spacer()
-                Text("1970s").veraFont(.meta).foregroundStyle(Dx.quiet)
-                Spacer()
-                Text("2020s").veraFont(.meta).foregroundStyle(Dx.quiet)
+            HStack(spacing: VeraSpace.sm) {
+                Text("Older")
+                    .veraFont(.meta)
+                    .foregroundStyle(Dx.quiet)
+                    .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                Spacer(minLength: VeraSpace.xs)
+                Text("1970s")
+                    .veraFont(.meta)
+                    .foregroundStyle(Dx.quiet)
+                    .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                Spacer(minLength: VeraSpace.xs)
+                Text("2020s")
+                    .veraFont(.meta)
+                    .foregroundStyle(Dx.quiet)
+                    .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
             }
         }
     }

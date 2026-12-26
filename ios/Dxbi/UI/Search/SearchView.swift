@@ -13,30 +13,32 @@ struct SearchView: View {
 
     var body: some View {
         ScrollView {
-            if searched.isEmpty {
-                searchHome
-            } else if lane.usingShared || lane.sharedPending {
-                SearchTypedView(
-                    lane: lane,
-                    onOpenTitle: { title in
-                        lane.recordRecent(searched, opened: title)
-                        stremio.noteSearchOpen(title)
-                    },
-                    onOpenPerson: { person in
-                        query = person.name
-                        run()
-                    },
-                    onOpenSheet: { tab in sheetTab = tab },
-                    onRetry: { lane.retry(stremio: stremio) }
-                )
-            } else {
-                legacyResults
-                    .onChange(of: stremio.ready) { _, ready in
-                        if ready, !searched.isEmpty { stremio.search(searched) }
-                    }
+            Group {
+                if searched.isEmpty {
+                    searchHome
+                } else if lane.usingShared || lane.sharedPending {
+                    SearchTypedView(
+                        lane: lane,
+                        onOpenTitle: { title in
+                            lane.recordRecent(searched, opened: title)
+                            stremio.noteSearchOpen(title)
+                        },
+                        onOpenPerson: { person in
+                            query = person.name
+                            run()
+                        },
+                        onOpenSheet: { tab in sheetTab = tab },
+                        onRetry: { lane.retry(stremio: stremio) }
+                    )
+                } else {
+                    legacyResults
+                        .onChange(of: stremio.ready) { _, ready in
+                            if ready, !searched.isEmpty { stremio.search(searched) }
+                        }
+                }
             }
+            .padding(.bottom, VeraSpace.section)
         }
-        .padding(.bottom, VeraSpace.section)
         .screenBackground()
         .navigationTitle("Search")
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Films, shows, people")
