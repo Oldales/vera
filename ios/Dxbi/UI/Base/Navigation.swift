@@ -119,8 +119,6 @@ extension EnvironmentValues {
     @Entry var veraWidth: CGFloat = 393
     /** On a sheet's surface rather than the ground */
     @Entry var inSheet = false
-    /** Reports a sheet's content height so VeraSheet fits it on iPad */
-    @Entry var veraSheetMeasure: ((CGFloat) -> Void)?
 }
 
 /** A tab's navigation, with every screen it can open */

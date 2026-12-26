@@ -139,7 +139,6 @@ struct SectionNote: View {
  */
 struct VeraList<Content: View>: View {
     @Environment(\.inSheet) private var inSheet
-    @Environment(\.veraSheetMeasure) private var measureSheet
     @ViewBuilder var content: Content
     var body: some View {
         List {
@@ -149,8 +148,5 @@ struct VeraList<Content: View>: View {
         }
         .scrollContentBackground(.hidden)
         .background((inSheet ? Dx.surface : Dx.ground).ignoresSafeArea())
-        .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, height in
-            if inSheet, height > 0 { measureSheet?(height) }
-        }
     }
 }
