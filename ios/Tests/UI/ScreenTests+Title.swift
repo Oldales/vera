@@ -179,13 +179,43 @@ extension ScreenTests {
         XCTAssertEqual(red.frame.minY, place.minY, accuracy: 2)
         shot("title-back")
 
+        // a tap on Back: one page, which is as it was left too
         red.tap()
         waitFor("A night driver")
-        // Held, Back lists the pages: slid down to Home and let go there. (Let go at once, it picks the row that opened under the
-        // finger; and no plain Back goes further than the page before)
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["The Long Orbit"].waitForExistence(timeout: 10))
+        XCTAssertTrue(red.waitForExistence(timeout: 10))
+        XCTAssertEqual(red.frame.minY, place.minY, accuracy: 2)
+
+        // held, and let go away from the list: still on the page
+        red.tap()
+        waitFor("A night driver")
         let back = app.navigationBars.buttons.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let away = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
+        back.press(forDuration: 1.5, thenDragTo: away)
+        shot("title-hold-back")
+        XCTAssertTrue(app.navigationBars["Red Line"].exists)
+        // (when the list stays open after that)
+        if app.buttons["The Long Orbit"].exists { away.tap() }
+        XCTAssertTrue(app.buttons["The Long Orbit"].waitForNonExistence(timeout: 5))
+
+        // held, slid to Home in the list, and let go there: two pages at once, which only the list can do
         back.press(forDuration: 1.5, thenDragTo: back.withOffset(CGVector(dx: 30, dy: 51)), withVelocity: .slow, thenHoldForDuration: 0.5)
         waitFor("Continue Watching")
+    }
+
+    // CONTROL, to be taken out: the same hold on a page that has none of the title page's code
+    func testHoldingBackOnAnotherPage() throws {
+        try open("home")
+        waitFor("Continue Watching")
+        tab("Profile")
+        waitFor("Stremio account")
+        element("Addons").tap()
+        XCTAssertTrue(app.navigationBars.buttons.firstMatch.waitForExistence(timeout: 10))
+        sleep(2)
+        shot("control-before")
+        app.navigationBars.buttons.firstMatch.press(forDuration: 2.5)
+        shot("control-held-back")
     }
 
     /** Hidden on its own page: it's gone from the row it was opened from, which was there all along */
