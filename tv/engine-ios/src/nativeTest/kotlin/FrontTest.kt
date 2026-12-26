@@ -336,6 +336,52 @@ class FrontTest {
     }
 
     @Test
+    fun aChangeAtTheVeryEndIsFollowedToo() = test {
+        search(metas(film("tt0000001", "Lighthouse")))
+        val f = front()
+        page["phone.veraSearchMarks"] = { json("marks" to JSONObject()) }
+        f.kid(8, "movie:tt0000001"); f.addons("kid"); f.ready()
+        val on = CopyOnWriteArrayList<JSONObject>()
+        val over = CompletableDeferred<Unit>()
+        var changed = false
+        f.listen("search", json("words" to "lighthouse").toString(), {
+            val o = JSONObject(it)
+            on.add(o)
+            // (nothing is waited for any more: this is the last answer, but for the change)
+            if (!changed && !o.optBoolean("waiting") && o.optString("facts") != "loading" && o.optJSONArray("titles").objects().isNotEmpty()) { changed = true; f.kid(8) }
+        }) { over.complete(Unit) }
+        over.await()
+        assertTrue(changed)
+        assertEquals(0, on.last().optJSONArray("titles").objects().size)
+    }
+
+    @Test
+    fun aSecondChangeDoesntLoseTheAgesOfTheFirst() = test {
+        search(metas(film("tt0000001", "Lighthouse")))
+        val f = front("""{"tmdbKey":"k"}""")
+        f.kid(8, "movie:tt0000001"); f.addons("kid"); f.ready()
+        var asked = 0
+        sites["https://query.wikidata.org/"] = {
+            asked++
+            delay(1_500)
+            """{"results":{"bindings":[{"imdb":{"type":"literal","value":"tt0000001"},"mpa":{"type":"literal","value":"G"}}]}}"""
+        }
+        sites["https://api.themoviedb.org/"] = { "{}" }
+        page["phone.veraSearchMarks"] = { json("marks" to JSONObject()) }
+        val on = CopyOnWriteArrayList<JSONObject>()
+        val over = CompletableDeferred<Unit>()
+        f.listen("search", json("words" to "lighthouse").toString(), { on.add(JSONObject(it)) }) { over.complete(Unit) }
+        fun shown() = on.last().optJSONArray("titles").objects().isNotEmpty()
+        until { on.isNotEmpty() && shown() }
+        f.kid(8)
+        until { asked > 0 && !shown() }
+        f.kid(9)
+        over.await()
+        assertTrue(shown())
+        assertEquals(1, asked)
+    }
+
+    @Test
     fun moreLikeThisFollowsALimitSetMeanwhile() = test {
         page["phone.veraKnownAges"] = { JSONArray("""[["movie:tt0000002",12],["movie:tt0000003",6]]""") }
         val f = front("""{"veraOpenRouterKey":"k"}""")

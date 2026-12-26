@@ -4,6 +4,7 @@ import com.notdxbi.dxbi.tv.phone.Row
 import com.notdxbi.dxbi.tv.phone.SearchRequest
 import com.notdxbi.dxbi.tv.phone.Title
 import com.notdxbi.dxbi.tv.phone.net.AgeState
+import com.notdxbi.dxbi.tv.phone.net.RulesSnapshot
 import com.notdxbi.dxbi.tv.phone.net.VeraSeriesMergeClient
 import com.notdxbi.dxbi.tv.phone.net.verdict
 import com.notdxbi.dxbi.tv.phone.objects
@@ -57,9 +58,9 @@ internal class TypedKept(val viewer: String) {
     @Volatile var last: Pair<String, List<Title>>? = null
 }
 
-/** Whether who's watching may see a title by the rules of now. Null: they're a Kids profile and its age isn't known */
-internal fun Front.mayShow(type: String, id: String): Boolean? {
-    val now = rules.value ?: return false
+/** Whether who's watching may see a title by the rules of [now]. Null: they're a Kids profile and its age isn't known */
+internal fun Front.mayShow(type: String, id: String, now: RulesSnapshot? = rules.value): Boolean? {
+    if (now == null) return false
     val kids = now.kidsAge > 0
     return verdict(
         now, null, type, id,
@@ -91,6 +92,8 @@ internal class TypedSearch(
     private var facts = "idle"
     private var factsFor = ""
     private var last = ""
+    /** The rules that what's found has been looked at with */
+    private var followed = front.rules.value
 
     private var rawShown: List<Any?>? = null
     private var ranked = emptyList<Title>()
@@ -102,7 +105,7 @@ internal class TypedSearch(
         policy.rawRequest = request
         val beside = launch {
             launch { policy.stateFlow.filterNotNull().collect { said.send { } } }
-            launch { front.rules.drop(1).filterNotNull().collect { now -> said.send { this@coroutineScope.doing("ages", 0) { policy.onRulesChanged(now, { false }, this) } } } }
+            launch { front.rules.drop(1).collect { said.send { } } }
             launch { delay(policy.lateThresholdMs); policy.markLate(request, who) }
         }
         doing("search", 0) {
@@ -118,14 +121,25 @@ internal class TypedSearch(
             }
         }
         while (true) {
+            followRules()
             look()
-            var next = said.tryReceive().getOrNull() ?: if (going == 0) break else said.receive()
+            var next = said.tryReceive().getOrNull() ?: if (going > 0) said.receive() else if (followedAll()) break else continue
             while (true) {
                 next()
                 next = said.tryReceive().getOrNull() ?: break
             }
         }
         beside.cancel()
+    }
+
+    private fun followedAll() = front.rules.value.let { it == null || it === followed }
+
+    /** One change after the other: calling off the first's look at the ages can leave the second without them */
+    private fun CoroutineScope.followRules() {
+        if (followedAll() || doing["ages"]?.isActive == true) return
+        val now = front.rules.value ?: return
+        followed = now
+        doing("ages", 0) { policy.onRulesChanged(now, { false }, this) }
     }
 
     /** Works beside the loop as the only one of its [name] */

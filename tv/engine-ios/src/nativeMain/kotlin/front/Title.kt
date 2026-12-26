@@ -8,6 +8,7 @@ import com.notdxbi.dxbi.tv.phone.StreamOption
 import com.notdxbi.dxbi.tv.phone.Title
 import com.notdxbi.dxbi.tv.phone.Video
 import com.notdxbi.dxbi.tv.phone.extractMetaGenres
+import com.notdxbi.dxbi.tv.phone.net.RulesSnapshot
 import com.notdxbi.dxbi.tv.phone.net.VeraAddonClient
 import com.notdxbi.dxbi.tv.phone.net.VeraCollectionRules
 import com.notdxbi.dxbi.tv.phone.net.VeraMetaKeep
@@ -40,7 +41,7 @@ internal fun Front.titleAsks(): Map<String, suspend (JSONObject) -> Any?> = mapO
     "about" to { o -> net.about.about(o.optString("type"), o.optString("id"))?.let(VeraAbout::from)?.let { aboutJson(it, o.optString("type")) } },
     "more" to { o ->
         val who = viewer()
-        val before = limits()
+        val before = limits(rules.value)
         moreAnswer.more(who, o.optString("type"), o.optString("id"))?.let { moreJson(stillShown(VeraMore.from(it), before)) }
     },
     "trailers" to { o -> net.moreLike.videosRaw(o.optString("type"), o.optString("id"))?.map { json("key" to it.key, "name" to it.name, "type" to it.type) } },
@@ -139,15 +140,16 @@ internal fun titleJson(t: Title): JSONObject = json(
 )
 
 /** A Kids profile's age limit and what it was allowed besides */
-private fun Front.limits() = rules.value?.let { it.kidsAge to it.allowed }
+private fun limits(rules: RulesSnapshot?) = rules?.let { it.kidsAge to it.allowed }
 
 /**
  * It takes seconds to make, and what the viewer may see can change meanwhile. The page has looked at the ages itself, so
  * one that isn't known here is fine, as long as the limits are the ones from [before].
  */
 private fun Front.stillShown(m: VeraMore, before: Any?): VeraMore {
-    val same = before == limits()
-    fun shown(t: Title) = mayShow(t.type, t.id) ?: same
+    val now = rules.value
+    val same = before == limits(now)
+    fun shown(t: Title) = mayShow(t.type, t.id, now) ?: same
     return m.copy(
         like = m.like.filter(::shown),
         collection = m.collection?.let { c -> c.copy(items = c.items.filter { it.current || shown(it.title) }) }?.takeIf { c -> c.items.any { !it.current } },
