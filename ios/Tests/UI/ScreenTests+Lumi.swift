@@ -95,7 +95,9 @@ extension ScreenTests {
         let whoStatus = waitStatus("LaunchIntroStatus", contains: "done=1,covered=1", timeout: 10)
         XCTAssertGreaterThan(intField("draws", in: whoStatus), 20, "Fast Who's watching cut launch short: \(whoStatus)")
         waitFor("Who's watching?")
-        XCTAssertFalse(element("Continue Watching").exists, "Viewer gate leaked Home before Who's watching")
+        // WhoIsWatchingView's own footer mentions "Continue Watching", so check Home's tab bar and title instead.
+        XCTAssertFalse(app.tabBars.firstMatch.exists, "Viewer gate leaked tab bar before Who's watching")
+        XCTAssertFalse(element("Harbour Lights").exists, "Viewer gate leaked Home before Who's watching")
     }
 
     /** The three loading stages: touch-ready at rest, exact body tap, hold-to-pet, star throw, and Calm display-link stop. */
