@@ -83,6 +83,37 @@ final class TitleTests: XCTestCase {
         XCTAssertEqual(TitleTabRules.target(now: 1200, pinAt: 400, kept: 80), 400)
     }
 
+    // MARK: - TitleDownloadRules (SeasonBar, VeraDetailActions.kt)
+
+    func testASeasonOffersWhatIsLeftToDownload() {
+        func video(_ n: Int, upcoming: Bool = false) -> Video { Video(["id": "a:2:\(n)", "title": "Name \(n)", "season": 2, "episode": n, "upcoming": upcoming]) }
+        let videos = [video(1), video(2), video(3), video(4, upcoming: true)]
+        func season(_ states: [String: Downloads.Item.State]) -> TitleDownloadRules.Season? { TitleDownloadRules.season(videos) { states[$0] } }
+
+        XCTAssertEqual(season([:])?.missing, ["a:2:1", "a:2:2", "a:2:3"])
+        XCTAssertEqual(season([:])?.label, "Download season")
+        // (one that failed is asked for again; one that waits or is paused isn't)
+        let some = season(["a:2:1": .failed, "a:2:2": .paused, "a:2:3": .waiting])
+        XCTAssertEqual(some?.missing, ["a:2:1"])
+        XCTAssertEqual(some?.label, "Download the other 1")
+        XCTAssertEqual(season(["a:2:1": .done, "a:2:2": .done, "a:2:3": .downloading])?.label, "Season downloaded")
+        // (nothing is out yet)
+        XCTAssertNil(TitleDownloadRules.season([video(4, upcoming: true)]) { _ in nil })
+
+        XCTAssertEqual(TitleDownloadRules.detail(season: 2, count: 3), "Season 2 · 3 episodes")
+        XCTAssertEqual(TitleDownloadRules.detail(season: nil, count: 1), "Episodes · 1 episode")
+        XCTAssertEqual(TitleDownloadRules.detail(of: video(3)), "S2 E3 · Name 3")
+        XCTAssertEqual(TitleDownloadRules.detail(of: Video(["id": "b", "title": "Special"])), "Special")
+    }
+
+    func testADownloadInAWordAndInALine() {
+        XCTAssertEqual(TitleDownloadRules.word(.downloading, progress: 0.616), "62%")
+        XCTAssertEqual(TitleDownloadRules.word(.waiting, progress: 0), "Waiting")
+        XCTAssertEqual(TitleDownloadRules.word(.done, progress: 1), "Saved")
+        XCTAssertEqual(TitleDownloadRules.line(.paused, progress: 0.45), "Paused · 45%")
+        XCTAssertEqual(TitleDownloadRules.line(.failed, progress: 0.1), "Download failed")
+    }
+
     func testASwipeGoesOverPastHalfOrWithAFlick() {
         func goes(_ drag: CGFloat, _ side: CGFloat, _ velocity: CGFloat = 0) -> Bool { TitleTabRules.goes(drag: drag, side: side, width: 400, velocity: velocity) }
         XCTAssertFalse(goes(-199, -1))

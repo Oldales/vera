@@ -81,6 +81,9 @@ free of any view (`Tests/Unit/TitleTests.swift`).
 - **A season pack** (type `other`, from a library addon): `VeraShared.pack` says where its files belong (`AddonFiles.kt`), and
   nothing of them shows before that. `TitleWords.packed` puts them there on every read.
 - **One sheet at a time:** `TitleSheet`. A sheet never closes itself to open another.
+- **Downloads** (`TitleDownloads.swift`): the page asks for a film, an episode or what's left of a season with `requestDownload`
+  and shows the question about quality itself (`TitleSheet.quality`). That sheet does close itself, so "Choose the source myself"
+  opens the streams only once it's gone (`choosing`).
 - **A stream the viewer picked themselves** (another one than Play would take) is said to be so (`manual`): when it won't play,
   the page sends `VeraPickFailed` in place of trying the next one, and the list opens again.
 

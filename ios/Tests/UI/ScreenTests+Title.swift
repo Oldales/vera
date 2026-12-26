@@ -120,6 +120,43 @@ extension ScreenTests {
         }
     }
 
+    /** Every state of an episode's download, the whole season, and choosing the source of one by hand */
+    func testDownloadsOnAShowsPage() throws {
+        for size in sizes {
+            try open("title-downloads", title: "series/tt99999911", text: size)
+            waitFor("Resume S2 E3")
+            XCTAssertTrue(app.buttons["Downloading, 62%"].firstMatch.waitForExistence(timeout: 10))
+            shot("series-downloading")
+
+            let second = element("Season 2")
+            for _ in 0..<5 where !(second.exists && second.isHittable) { app.swipeUp() }
+            second.tap()
+            let season = app.buttons["Download the other 3"].firstMatch
+            XCTAssertTrue(season.waitForExistence(timeout: 10))
+            XCTAssertTrue(element("Paused · 45%").exists)
+            shot("series-downloads")
+
+            for _ in 0..<3 where !season.isHittable { app.swipeUp() }
+            season.tap()
+            waitFor("Season 2 · 3 episodes")
+            XCTAssertFalse(element("Choose the source myself").exists)
+            shot("download-season")
+            app.buttons.matching(NSPredicate(format: "label BEGINSWITH '1080p'")).firstMatch.tap()
+            waitFor("Nothing ready to download was found.")
+
+            let more = app.buttons["Episode actions for Quiet Coach"].firstMatch
+            for _ in 0..<6 where !(more.exists && more.isHittable) { app.swipeUp() }
+            more.tap()
+            app.buttons["Download this episode"].firstMatch.tap()
+            waitFor("S2 E5 · Quiet Coach")
+            let own = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Choose the source myself'")).firstMatch
+            for _ in 0..<4 where !(own.exists && own.isHittable) { app.swipeUp() }
+            own.tap()
+            waitFor("Download: tap a stream")
+            shot("download-choose")
+        }
+    }
+
     func testSplitSeries() throws {
         for size in sizes {
             try open("title-split", title: "series/tt99999912", text: size)

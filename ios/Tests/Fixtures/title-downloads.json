@@ -1,0 +1,17 @@
+{
+  "from": "title-rich.json",
+  "dx": {
+    "phone.download": {"error": "Nothing ready to download was found."},
+    "phone.veraFixtureDownloads": {
+      "isOnline": true,
+      "isExpensive": false,
+      "settings": {"quality": "ask", "autoDelete": "off", "wifiOnly": false},
+      "items": [
+        {"id": "dl-title-1", "state": "done", "written": 1000000000, "expected": 1000000000, "file": "video.mkv", "payload": {"title": "North Station", "subtitle": "S2 E1 · Platform Nine", "metaType": "series", "veraTitle": "tt99999911", "videoId": "tt99999911:2:1", "season": 2, "number": 1, "quality": "1080p", "provider": "Fixture", "veraAdult": "clean"}},
+        {"id": "dl-title-2", "state": "paused", "written": 450000000, "expected": 1000000000, "payload": {"title": "North Station", "subtitle": "S2 E2 · The Lost Property Office", "metaType": "series", "veraTitle": "tt99999911", "videoId": "tt99999911:2:2", "season": 2, "number": 2, "quality": "1080p", "provider": "Fixture", "veraAdult": "clean"}},
+        {"id": "dl-title-3", "state": "downloading", "written": 620000000, "expected": 1000000000, "payload": {"title": "North Station", "subtitle": "S2 E3 · Signal Failure", "metaType": "series", "veraTitle": "tt99999911", "videoId": "tt99999911:2:3", "season": 2, "number": 3, "quality": "1080p", "provider": "Fixture", "veraAdult": "clean"}},
+        {"id": "dl-title-4", "state": "failed", "written": 100000000, "expected": 1000000000, "payload": {"title": "North Station", "subtitle": "S2 E4 · Replacement Bus", "metaType": "series", "veraTitle": "tt99999911", "videoId": "tt99999911:2:4", "season": 2, "number": 4, "quality": "1080p", "provider": "Fixture", "veraAdult": "clean"}}
+      ]
+    }
+  }
+}

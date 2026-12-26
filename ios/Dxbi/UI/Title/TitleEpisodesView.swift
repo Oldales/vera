@@ -114,8 +114,9 @@ struct TitleEpisodesList: View {
     var onAllSeasons: () -> Void
     var onSeason: (Int) -> Void
     var onPlay: (Video) -> Void
-    /** The streams of an episode, to play one or (true) to download it */
-    var onStreams: (Video, Bool) -> Void
+    var onStreams: (Video) -> Void
+    /** Episodes to download, and what they are in words */
+    var onDownload: ([String], String) -> Void
     /** The episode, whether it's watched now, and whether that goes for the ones before it too */
     var onWatched: (Video, Bool, Bool) -> Void
 
@@ -123,9 +124,11 @@ struct TitleEpisodesList: View {
         stremio.kidsNow ? nil : stremio.savedDownload(of: title.id, videoId: video.id)
     }
 
+    /** All of the season, whatever the filter leaves of it */
+    private var ofSeason: [Video] { videos.filter { seasons.isEmpty || $0.season == season } }
+
     private var shown: [Video] {
-        let listed = videos.filter { video in
-            guard seasons.isEmpty || video.season == season else { return false }
+        let listed = ofSeason.filter { video in
             switch filter {
             case .all: return true
             case .notWatched: return !video.watched
@@ -190,6 +193,12 @@ struct TitleEpisodesList: View {
                     .contentShape(.rect)
             }
             .accessibilityLabel("Filter and sort episodes")
+            // (Downloads never open on a kids profile, nor before the page has said who's watching)
+            if stremio.viewer?.kids == false, let all = TitleDownloadRules.season(ofSeason, state: { stremio.savedDownload(of: title.id, videoId: $0)?.state }) {
+                TitleSeasonDownload(season: all, busy: stremio.libraryLane.downloadBusy != nil) { ids in
+                    onDownload(ids, TitleDownloadRules.detail(season: seasons.isEmpty ? nil : season, count: ids.count))
+                }
+            }
         }
         .padding(.leading, VeraSpace.gutter)
         .padding(.trailing, VeraSpace.sm)
@@ -201,14 +210,13 @@ struct TitleEpisodesList: View {
     private func actions(_ video: Video) -> some View {
         let saved = download(video)
         if !video.upcoming {
-            Button { onStreams(video, false) } label: { Label("Choose stream", systemImage: "list.bullet") }
+            Button { onStreams(video) } label: { Label("Choose stream", systemImage: "list.bullet") }
             // (Downloads never open on a kids profile, nor before the page has said who's watching)
             if stremio.viewer?.kids == false {
-                switch saved?.state {
-                case .done: Button { if let saved { stremio.play(download: saved) } } label: { Label("Play downloaded", systemImage: "play.fill") }
-                case .failed: Button { onStreams(video, true) } label: { Label("Retry download", systemImage: "arrow.clockwise") }
-                case .downloading: EmptyView()
-                case nil: Button { onStreams(video, true) } label: { Label("Download this episode", systemImage: "arrow.down.circle") }
+                if let saved {
+                    TitleDownloadChoices(item: saved) { stremio.play(download: $0) }
+                } else {
+                    Button { onDownload([video.id], TitleDownloadRules.detail(of: video)) } label: { Label("Download this episode", systemImage: "arrow.down.circle") }
                 }
             }
             Divider()
@@ -223,9 +231,7 @@ struct TitleEpisodesList: View {
         }
         if let saved {
             Divider()
-            Button(role: .destructive) { Downloads.shared.remove(saved) } label: {
-                Label(saved.state == .downloading ? "Cancel download" : "Delete download", systemImage: saved.state == .downloading ? "xmark" : "trash")
-            }
+            TitleDownloadRemoval(item: saved)
         }
     }
 
@@ -301,16 +307,21 @@ struct TitleEpisodesList: View {
                 .disabled(video.upcoming)
                 .holdMenu(name(video), meta: [TitleWords.seasonName(video.season), video.episode.map { "Episode \($0)" }].compactMap { $0 }.joined(separator: " · ")) { actions(video) }
 
-                Menu {
-                    actions(video)
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(Dx.muted)
-                        .frame(width: VeraSize.touch, height: VeraSize.touch)
-                        .contentShape(.circle)
+                // (a download takes the place of ⋮ until it's done, as on Android; holding the row still has everything)
+                if let saved, saved.state != .done {
+                    DownloadStatusIcon(item: saved) {}
+                } else {
+                    Menu {
+                        actions(video)
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(Dx.muted)
+                            .frame(width: VeraSize.touch, height: VeraSize.touch)
+                            .contentShape(.circle)
+                    }
+                    .accessibilityLabel("Episode actions for \(name(video))")
                 }
-                .accessibilityLabel("Episode actions for \(name(video))")
             }
             .padding(.leading, VeraSpace.gutter)
             .padding(.trailing, VeraSpace.sm)
@@ -377,6 +388,15 @@ struct TitleEpisodesList: View {
         .opacity(opacity)
     }
 
+    private func downloadColour(_ state: Downloads.Item.State) -> Color {
+        switch state {
+        case .done: Dx.ok
+        case .failed: Dx.danger
+        case .downloading: Dx.accent
+        case .paused, .waiting: Dx.muted
+        }
+    }
+
     @ViewBuilder
     private func episodeMetaLine(baseMeta: String, saved: Downloads.Item?) -> some View {
         HStack(spacing: VeraSpace.xs) {
@@ -390,11 +410,10 @@ struct TitleEpisodesList: View {
                 if !baseMeta.isEmpty {
                     Text("·").veraFont(.meta).foregroundStyle(Dx.muted)
                 }
-                switch saved.state {
-                case .done: Text("Downloaded").veraFont(.meta).foregroundStyle(Dx.ok).lineLimit(1)
-                case .failed: Text("Download failed").veraFont(.meta).foregroundStyle(Dx.danger).lineLimit(1)
-                case .downloading: Text("Downloading \(Int(saved.progress * 100))%").veraFont(.meta).foregroundStyle(Dx.accent).lineLimit(1)
-                }
+                Text(TitleDownloadRules.line(saved.state, progress: saved.progress))
+                    .veraFont(.meta)
+                    .foregroundStyle(downloadColour(saved.state))
+                    .lineLimit(1)
             }
         }
     }

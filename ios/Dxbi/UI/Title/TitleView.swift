@@ -2,7 +2,7 @@ import SwiftUI
 
 /** What can be open over a title's page: one at a time */
 enum TitleSheet: String, Identifiable {
-    case streams, reviews, more, info, category, downloads, pin
+    case streams, quality, reviews, more, info, category, downloads, pin
     var id: String { rawValue }
 }
 
@@ -91,6 +91,12 @@ struct TitleView: View {
     /** A stream they picked didn't play: the list opens again once the player is gone */
     @State private var reopening: PickFailed?
     @State private var downloading = false
+    /** What the question about its quality is for */
+    @State private var asking: DownloadAsk?
+    /** "Choose the source myself": its streams open once that question is gone */
+    @State private var choosing: String?
+    /** The download whose stream is being looked for was asked for here */
+    @State private var askedHere = false
     @State private var autoPlayed = false
     /** The episode the page was opened at was picked: once, what they pick later stays */
     @State private var pickedAsked = false
@@ -269,7 +275,14 @@ struct TitleView: View {
                 }
             }
         }
-        .sheet(item: $sheet) { sheetView($0) }
+        .sheet(item: $sheet, onDismiss: {
+            guard let video = choosing else { return }
+            choosing = nil
+            openStreams(video, download: true)
+        }) { sheetView($0) }
+        .onChange(of: stremio.libraryLane.downloadBusy == nil) { _, done in
+            if done { askedHere = false }
+        }
         .onChange(of: sheet) { old, new in
             // (closed because who's watching isn't confirmed yet: Play goes on after that, see blockChanged)
             if old == .streams, new != .streams, block != "pending" {
@@ -557,6 +570,9 @@ struct TitleView: View {
             return
         }
         judged = true
+        #if DEBUG && targetEnvironment(simulator)
+        await stremio.loadFixtureDownloadsIfPresent()
+        #endif
         let mayBeSeason = ref.type == "series" && !ref.play && isHere && ref.id.wholeMatch(of: /tt\d+/) != nil
         let known: SplitAnswer = await (mayBeSeason ? VeraShared.shared.split(ref.id, wait: false) : .own)
         if Task.isCancelled {
@@ -801,12 +817,12 @@ struct TitleView: View {
             // (Downloads never open on a kids profile, nor before the page has said who's watching)
             downloads: stremio.viewer?.kids == false,
             download: saved,
-            canDownload: ready && next?.upcoming != true,
+            canDownload: ready && (!episodic || next != nil) && next?.upcoming != true,
+            starting: askedHere && stremio.libraryLane.downloadBusy != nil,
             onList: { whenLive { toggleInList() } },
             onCategory: { sheet = .category },
-            onDownload: { openStreams(next?.id, download: true) },
+            onDownload: { askDownload([next?.id ?? id], next.map { TitleDownloadRules.detail(of: $0) } ?? "Film") },
             onPlayDownloaded: { stremio.play(download: $0) },
-            onRemoveDownload: { Downloads.shared.remove($0) },
             onStreams: { openStreams(next?.id) },
             onMore: { sheet = .more }
         )
@@ -861,7 +877,8 @@ struct TitleView: View {
                         onAllSeasons: { seasonsOpen = false },
                         onSeason: { season = $0 },
                         onPlay: { if !tabs.quiet { start($0.id) } },
-                        onStreams: { openStreams($0.id, download: $1) },
+                        onStreams: { openStreams($0.id) },
+                        onDownload: { ids, what in if !tabs.quiet { askDownload(ids, what) } },
                         onWatched: { video, watched, upTo in whenLive { stremio.setWatched(video: video.id, watched, upTo: upTo) } }
                     )
                 } extras: {
@@ -1032,6 +1049,13 @@ struct TitleView: View {
                     return true
                 }
             ) { option, target in play(option, in: target, picked: true) }
+        case .quality:
+            if let asking {
+                DownloadQualitySheet(ask: asking) { quality in
+                    askedHere = quality != "choose"
+                    stremio.startDownload(asking, quality: quality) { choosing = $0 }
+                }
+            }
         case .reviews:
             // (asked, and nobody had an answer: said, rather than waiting on)
             ReviewsView(title: title, reviews: mine(reviews).map { $0 ?? Reviews(["mdbError": "Couldn't get the reviews. Try again later."]) })
@@ -1291,6 +1315,22 @@ struct TitleView: View {
         // (a list opened by hand isn't Restart's, also when a Play was still waiting)
         pressed.end()
         sheet = .streams
+    }
+
+    /** Downloads a film, an episode or what's left of a season: at the quality they always use, or the one they pick now */
+    private func askDownload(_ videoIds: [String], _ detail: String) {
+        guard !blocked else { return }
+        // (a second one would call off the first)
+        if let busy = stremio.libraryLane.downloadBusy { return stremio.show(busy) }
+        askedHere = true
+        stremio.requestDownload(type: ref.type, metaId: id, videoIds: videoIds, title: title.name, detail: detail) { openStreams($0, download: true) }
+        // (this page asks: Downloads, which may be open under it, would as well)
+        guard let ask = stremio.libraryLane.downloadAsk else { return }
+        askedHere = false
+        stremio.libraryLane.downloadAsk = nil
+        stremio.libraryLane.downloadOnChoose = nil
+        asking = ask
+        sheet = .quality
     }
 
     private func start(_ videoId: String?, fromStart: Bool = false) {
