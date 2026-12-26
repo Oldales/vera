@@ -51,6 +51,7 @@ abstract class ScreenCase {
                 "settings put global transition_animation_scale 0",
                 "settings put global sysui_demo_allowed 1",
                 "settings put secure icon_blacklist wifi,mobile",
+                "cmd uimode night no",
             )
             devicePrepared = true
         }

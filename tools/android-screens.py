@@ -201,6 +201,8 @@ def prepare(phone):
         "settings put global sysui_demo_allowed 1",
         # (Wi-Fi's symbol is there once, twice or not at all, another way at each start)
         "settings put secure icon_blacklist wifi,mobile",
+        # (the keyboard is light, as on the pictures so far: keyboard() waits for that)
+        "cmd uimode night no",
         "echo PREPARED_OK",
     ]), check=False)
     phone.prepared = "PREPARED_OK" in out

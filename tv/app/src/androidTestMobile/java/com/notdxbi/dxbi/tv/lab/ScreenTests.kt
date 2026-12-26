@@ -469,7 +469,10 @@ class ScreenTests : ScreenCase() {
         waitFor("Welcome")
         // (once Home knows there's nothing for its big card: the page is dark where that was, with a row of cards under it.
         // No longer than it takes: Home gives up after 15 s)
-        until(12_000) { VeraWelcome.progress.floatValue >= 1f && Color.red(colour(0.5f, 0.428f)) < 16 && Color.red(colour(0.5f, 0.5f)) > 16 }
+        if (!until(12_000) { VeraWelcome.progress.floatValue >= 1f && Color.red(colour(0.5f, 0.428f)) < 16 && Color.red(colour(0.5f, 0.5f)) > 16 }) {
+            keep("failed-${test.methodName}")
+            throw AssertionError("too slow for a picture of Home while it loads")
+        }
         keep("home-loading")
         if (shows("Couldn't reach your addons", 0)) throw AssertionError("too slow for a picture of Home while it loads")
         waitFor("Couldn't reach your addons")
@@ -530,6 +533,8 @@ class ScreenTests : ScreenCase() {
     fun player() {
         play(startMs = 600_000, guideSeen = false)
         waitFor("Gestures in the player")
+        // (the guide lets little of the video through)
+        waitForVideo(5)
         shot("player-gestures")
         tap("Got it")
         gone("Gestures in the player")
@@ -638,8 +643,8 @@ class ScreenTests : ScreenCase() {
     }
 
     /** The drawn video is blue here, upright and sideways: on a slow phone its words are there before its picture */
-    private fun waitForVideo() {
-        if (until { colour(0.85f, 0.4f).let { Color.blue(it) - Color.red(it) > 20 } }) return
+    private fun waitForVideo(blue: Int = 20) {
+        if (until { colour(0.85f, 0.4f).let { Color.blue(it) - Color.red(it) > blue } }) return
         keep("failed-${test.methodName}")
         throw AssertionError("the video never had a picture")
     }
