@@ -443,6 +443,8 @@ extension Stremio {
 
     func veraChooseViewer(_ id: String, pin: String?) async -> JSON? {
         let arg: Any = pin.map { $0 as Any } ?? NSNull()
+        // Flush active playback progress before veraSwitchDepth suppresses emissions (PlaybackProgressSpec.lean)
+        flushPlaybackForSwitch()
         // (a switch waits up to 30 s for Stremio's answer: vera/profiles.js, switchTo)
         veraSwitchDepth += 1
         let r = await ask("dx", ["method": "phone.veraChooseViewer", "args": [id, arg]], timeout: 40) as? JSON
