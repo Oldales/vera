@@ -51,8 +51,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.notdxbi.dxbi.tv.phone.Stremio
 import com.notdxbi.dxbi.tv.phone.Viewer
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.notdxbi.dxbi.tv.phone.ui.Dx
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraCalm
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraHaptics
@@ -73,6 +76,25 @@ fun VeraTabIcon(profileTab: Boolean, on: Boolean, usual: @Composable () -> Unit)
     Box(Modifier.size(28.dp), contentAlignment = Alignment.Center) { Picture(m, 26.dp) }
 }
 
+/**
+ * Switches to [v] from a control of a screen that may be gone before the switch is through: Home then still welcomes
+ * them by name, and not the one before.
+ */
+suspend fun veraSwitchTo(stremio: Stremio, v: Viewer, answered: () -> Unit) {
+    val screen = currentCoroutineContext()
+    val account = stremio.veraAccount
+    withContext(NonCancellable) {
+        val r = runCatching { stremio.veraChooseViewer(v.id, null) }.getOrNull()
+        answered()
+        // (signed out meanwhile: the next account isn't welcomed by this name)
+        if (account != stremio.veraAccount) return@withContext
+        // (a PIN to type, or anything else in the way: Who's watching, which says what's needed. Not when the
+        // screen was left while it switched: that's no reason for Who's watching to open over what the viewer
+        // went to: REV 48)
+        if (r?.optBoolean("ok") == true) VeraWelcome.picked(v.name) else if (screen.isActive) VeraMe.openWho()
+    }
+}
+
 /** Profile's top: centered avatar and name of who's watching; tapping the picture expands the others beside it */
 @Composable
 fun VeraProfileHeader(stremio: Stremio, signedIn: Boolean) {
@@ -91,12 +113,7 @@ fun VeraProfileHeader(stremio: Stremio, signedIn: Boolean) {
         if (busy != null) return
         busy = v.id
         scope.launch {
-            val r = stremio.veraChooseViewer(v.id, null)
-            busy = null
-            // (a PIN to type, or anything else in the way: Who's watching, which says what's needed. Not when the
-            // screen was left while it switched: the bridge answers null then too, and that's no reason for Who's
-            // watching to open over what the viewer went to: REV 48)
-            if (r?.optBoolean("ok") == true) VeraWelcome.picked(v.name) else if (isActive) VeraMe.openWho()
+            veraSwitchTo(stremio, v) { busy = null }
         }
     }
 

@@ -4,6 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CREDENTIAL_KEYS, LOCAL_SECRET_SETTINGS, SHAREABLE_CREDENTIAL_KEYS } from "../core/credentials.js";
 import { createAccountSession, createWorkerTransport } from "../sync/session.js";
+import { veraAdultTitleMarked } from "../core/adult-safety.js";
 import { syncPace } from "../sync/pace.js";
 import { syncPack, SYNC_PACK_KEYS } from "../sync/pack.js";
 
@@ -54,7 +55,7 @@ export function androidKtPath(name) {
 // out unless readAuth says otherwise), and the Worker transport wired as the plugin wires it (the context's own
 // SYNC_ENDPOINT and fetch, read on each request). Fills in only what the context doesn't bring itself.
 export function withAccountGlobals(context, { readAuth = () => null } = {}) {
-    const given = { CREDENTIAL_KEYS, SHAREABLE_CREDENTIAL_KEYS, LOCAL_SECRET_SETTINGS };
+    const given = { CREDENTIAL_KEYS, SHAREABLE_CREDENTIAL_KEYS, LOCAL_SECRET_SETTINGS, veraAdultTitleMarked };
     for (const [name, value] of Object.entries(given)) if (!(name in context)) context[name] = value;
     if (!("syncPace" in context)) Object.assign(context, { syncPace, syncPack, SYNC_PACK_KEYS });
     if (!("accountSession" in context)) context.accountSession = createAccountSession({ readAuth });
