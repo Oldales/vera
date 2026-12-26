@@ -13,23 +13,14 @@ struct SearchHomeView: View {
 
     var lane: SearchLane
     var onSelectRecent: (String) -> Void
-    var onCreateMood: () -> Void
-    var onEditMood: (JSON) -> Void
-    var onPinMood: (SearchMood) -> Void
+    @Binding var editing: SearchMoodEdit?
+    @Binding var pinning: SearchMood?
 
-    @State private var spotIndex = 0
+    /** Nothing came for a while: the plain screen shows until something does */
+    @State private var waited = false
 
-    private var fanPosters: [Title] {
-        let matching = stremio.allRows.filter { lane.homeType == "all" || $0.type == lane.homeType }
-        let items = (matching.isEmpty ? stremio.allRows : matching).flatMap(\.items)
-        var seen: Set<String> = []
-        var picked: [Title] = []
-        for t in items where t.art != nil && seen.insert(t.id).inserted {
-            picked.append(t)
-            if picked.count >= 6 { break }
-        }
-        return picked
-    }
+    /** The first time a viewer opens Search nothing is kept yet: no other screen shows before theirs */
+    private var firstWait: Bool { VeraShared.shared.isHere && !lane.hasRichHome && !lane.homeAsked && !waited }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -41,7 +32,9 @@ struct SearchHomeView: View {
                 recentSection
             }
 
-            if !lane.spotlights.isEmpty {
+            if firstWait {
+                Loading()
+            } else if !lane.spotCards.isEmpty {
                 browseSpotlightSection
             } else {
                 classicBrowseCard
@@ -60,11 +53,15 @@ struct SearchHomeView: View {
                 brandsSection
             }
 
-            if !lane.hasRichHome {
+            if !lane.hasRichHome && !firstWait {
                 hints
                     .padding(.horizontal, VeraSpace.gutter)
                     .padding(.top, VeraSpace.xxxl)
             }
+        }
+        .task {
+            try? await Task.sleep(for: .seconds(8))
+            if !Task.isCancelled { waited = true }
         }
     }
 
@@ -137,61 +134,52 @@ struct SearchHomeView: View {
     // MARK: - Browse spotlight carousel
 
     private var browseSpotlightSection: some View {
-        let spots = lane.spotlights
-        let active = spots.isEmpty ? 0 : min(spotIndex, spots.count - 1)
-        let cardHeight: CGFloat = textSize.isAccessibilitySize ? 240 : 172
+        let cards: [SearchSpotCard] = lane.spotCards
+        let shown: String = cards.first { $0.id == lane.lastSpotKey }?.id ?? cards.first?.id ?? ""
 
         return VStack(alignment: .leading, spacing: 0) {
             SearchHomeHead(title: "Browse", first: lane.recents.isEmpty)
 
-            TabView(selection: Binding(
-                get: { active },
-                set: { next in
-                    spotIndex = next
-                    if next >= 0 && next < spots.count {
-                        lane.lastSpotKey = spots[next].id
-                    }
-                }
-            )) {
-                ForEach(Array(spots.enumerated()), id: \.element.id) { idx, spot in
-                    let offset = idx * 2
-                    let posters = rotatedPosters(offset: offset)
-                    NavigationLink(value: Route.mood(id: "spot:\(spot.id)")) {
-                        SearchBrowseSpotlightCard(spot: spot, posters: posters)
-                    }
-                    .buttonStyle(VeraPressStyle(scale: 0.98))
-                    .padding(.horizontal, VeraSpace.gutter)
-                    .tag(idx)
+            TabView(selection: Binding(get: { shown }, set: { lane.lastSpotKey = $0 })) {
+                ForEach(cards) { card in
+                    spotPage(card, among: cards).tag(card.id)
                 }
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
-            .frame(height: cardHeight + VeraSpace.sm)
-            .onAppear {
-                if let saved = lane.lastSpotKey, let idx = spots.firstIndex(where: { $0.id == saved }) {
-                    spotIndex = idx
-                }
-            }
+            .frame(height: textSize.isAccessibilitySize ? 240 : 172)
 
-            if spots.count > 1 {
-                HStack(spacing: 6) {
-                    ForEach(0..<spots.count, id: \.self) { i in
-                        Capsule()
-                            .fill(i == active ? Dx.ivory : Dx.borderStrong)
-                            .frame(width: i == active ? 16 : 6, height: 6)
-                            .animation(VeraMotion.calm(reduceMotion, VeraMotion.standard(VeraMotion.ui)), value: active)
-                    }
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.top, VeraSpace.xs)
-                .accessibilityHidden(true)
-            }
+            if cards.count > 1 { spotDots(cards, shown: shown) }
         }
     }
 
-    private func rotatedPosters(offset: Int) -> [Title] {
-        let base = fanPosters
-        guard !base.isEmpty else { return [] }
-        return (0..<min(3, base.count)).map { base[($0 + offset) % base.count] }
+    private func spotPage(_ card: SearchSpotCard, among cards: [SearchSpotCard]) -> some View {
+        NavigationLink(value: Route.mood(id: "spot:\(card.id)")) {
+            SearchBrowseSpotlightCard(spot: card.spot, posters: card.titles ?? [])
+        }
+        .buttonStyle(VeraPressStyle(scale: 0.98))
+        .padding(.horizontal, VeraSpace.gutter)
+        .accessibilityAction(named: "Next list") { turn(from: card, by: 1, among: cards) }
+        .accessibilityAction(named: "Previous list") { turn(from: card, by: -1, among: cards) }
+    }
+
+    private func turn(from card: SearchSpotCard, by step: Int, among cards: [SearchSpotCard]) {
+        guard cards.count > 1, let at = cards.firstIndex(where: { $0.id == card.id }) else { return }
+        lane.lastSpotKey = cards[(at + step + cards.count) % cards.count].id
+    }
+
+    private func spotDots(_ cards: [SearchSpotCard], shown: String) -> some View {
+        HStack(spacing: 6) {
+            ForEach(cards) { card in
+                let on: Bool = card.id == shown
+                Capsule()
+                    .fill(on ? Dx.ivory : Dx.borderStrong)
+                    .frame(width: on ? 16 : 6, height: 6)
+            }
+        }
+        .animation(VeraMotion.calm(reduceMotion, VeraMotion.standard(VeraMotion.ui)), value: shown)
+        .frame(maxWidth: .infinity)
+        .padding(.top, VeraSpace.xs)
+        .accessibilityHidden(true)
     }
 
     // MARK: - Moods section
@@ -219,53 +207,9 @@ struct SearchHomeView: View {
                 }
             }
 
-            SearchCreateMoodRow(rule: true, action: onCreateMood)
+            SearchCreateMoodRow { editing = .create }
 
-            ForEach(featured) { mood in
-                SearchMoodRow(
-                    lane: lane,
-                    mood: mood,
-                    rule: true,
-                    onEdit: {
-                        if let raw = lane.rawCustomMood(id: mood.id) { onEditMood(raw) }
-                    },
-                    onFavorite: {
-                        Task {
-                            let ok = await lane.toggleFavoriteMood(mood, stremio: stremio)
-                            if !ok { stremio.show("Couldn't update favorite") }
-                        }
-                    },
-                    onPinOptions: {
-                        if !mood.pinned && (lane.moodsState?.pinnedCount ?? 0) >= SearchMoodCatalog.maxPinnedMoods {
-                            stremio.show("You can pin up to \(SearchMoodCatalog.maxPinnedMoods) moods on Home")
-                        } else {
-                            onPinMood(mood)
-                        }
-                    },
-                    onUnpin: {
-                        Task {
-                            let res = await lane.unpinMood(mood, stremio: stremio)
-                            if !res.message.isEmpty { stremio.show(res.message) }
-                        }
-                    },
-                    onDelete: {
-                        Task {
-                            let res = await lane.deleteMood(mood, stremio: stremio)
-                            if res.ok {
-                                if let undo = res.undo {
-                                    stremio.show("\(mood.name) deleted") {
-                                        Task { _ = await lane.restoreMood(undo, expectedViewerTag: res.viewerTag, stremio: stremio) }
-                                    }
-                                } else {
-                                    stremio.show("\(mood.name) deleted")
-                                }
-                            } else {
-                                stremio.show("Couldn't delete mood")
-                            }
-                        }
-                    }
-                )
-            }
+            SearchMoodRows(lane: lane, moods: featured, editing: $editing, pinning: $pinning)
         }
     }
 
@@ -408,8 +352,8 @@ private struct SearchBrowseSpotlightCard: View {
         ZStack(alignment: .topTrailing) {
             if !textSize.isAccessibilitySize && !posters.isEmpty {
                 fannedPosters
-                    .padding(.top, VeraSpace.lg)
-                    .padding(.trailing, VeraSpace.lg)
+                    .padding(.top, 26)
+                    .padding(.trailing, 14)
                     .accessibilityHidden(true)
             }
 
@@ -418,13 +362,13 @@ private struct SearchBrowseSpotlightCard: View {
                     .veraFont(.editorial)
                     .foregroundStyle(Dx.ivory)
                     .lineLimit(2)
-                    .frame(maxWidth: textSize.isAccessibilitySize ? .infinity : 176, alignment: .leading)
+                    .frame(maxWidth: textSize.isAccessibilitySize ? .infinity : 150, alignment: .leading)
 
                 Text(spot.line)
                     .veraFont(.small)
                     .foregroundStyle(Dx.secondary)
                     .lineLimit(2)
-                    .frame(maxWidth: textSize.isAccessibilitySize ? .infinity : 176, alignment: .leading)
+                    .frame(maxWidth: textSize.isAccessibilitySize ? .infinity : 150, alignment: .leading)
 
                 Spacer(minLength: VeraSpace.md)
 
@@ -443,29 +387,33 @@ private struct SearchBrowseSpotlightCard: View {
         }
         .frame(maxWidth: .infinity, minHeight: 168, maxHeight: textSize.isAccessibilitySize ? 236 : 168)
         .background(Dx.surface)
-        .veraCard(VeraRadius.sheet)
+        .veraCard(VeraRadius.hero)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(spot.name). \(spot.line) Open in Browse")
     }
 
+    /** The first at the end, the third on top of it at the start (sizes: Android's `VeraSize.browseFan…`) */
     private var fannedPosters: some View {
-        let tilts: [Double] = [7, -1, -8]
-        let xOffsets: [CGFloat] = [56, 28, 0]
-        let yOffsets: [CGFloat] = [0, 6, 12]
-        // Draw right-to-left so the left-most poster sits on top (matching Android's mockup)
-        let ordered = Array(posters.prefix(3).enumerated())
+        let shown = Array(posters.prefix(3).enumerated())
         return ZStack(alignment: .topLeading) {
-            ForEach(ordered, id: \.offset) { idx, title in
-                Color.clear
-                    .frame(width: 72, height: 108)
-                    .overlay { Art(url: veraGridPoster(title.art), maxPixelSize: 384, name: title.name) }
-                    .background(Dx.placeholder)
-                    .clipShape(RoundedRectangle(cornerRadius: VeraRadius.poster))
-                    .overlay(RoundedRectangle(cornerRadius: VeraRadius.poster).strokeBorder(Dx.hairline))
-                    .rotationEffect(.degrees(tilts[idx]))
-                    .offset(x: xOffsets[idx], y: yOffsets[idx])
-            }
+            ForEach(shown, id: \.offset) { place, title in fanned(title, place) }
         }
-        .frame(width: 136, height: 124, alignment: .topLeading)
+        .frame(width: 160, height: 120, alignment: .topLeading)
+    }
+
+    private func fanned(_ title: Title, _ place: Int) -> some View {
+        let tilts: [Double] = [7, -1, -8]
+        let starts: [CGFloat] = [92, 48, 4]
+        let drops: [CGFloat] = [0, 4, 12]
+        let shape = RoundedRectangle(cornerRadius: VeraRadius.poster)
+        return Color.clear
+            .frame(width: 70, height: 105)
+            .overlay { Art(url: veraGridPoster(title.art), maxPixelSize: 384, name: title.name) }
+            .background(Dx.placeholder)
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(Dx.hairline))
+            .shadow(color: .black.opacity(0.35), radius: 6, y: 3)
+            .rotationEffect(.degrees(tilts[place]))
+            .offset(x: starts[place], y: drops[place])
     }
 }

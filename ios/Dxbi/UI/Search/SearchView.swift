@@ -7,8 +7,7 @@ struct SearchView: View {
     @State private var query = ""
     @State private var searched = ""
     @State private var sheetTab: SearchSheetTab?
-    @State private var moodEditorOpen = false
-    @State private var editingMood: JSON?
+    @State private var editingMood: SearchMoodEdit?
     @State private var pinningMood: SearchMood?
 
     private var lane: SearchLane { stremio.searchLane }
@@ -24,17 +23,8 @@ struct SearchView: View {
                             query = text
                             run()
                         },
-                        onCreateMood: {
-                            editingMood = nil
-                            moodEditorOpen = true
-                        },
-                        onEditMood: { raw in
-                            editingMood = raw
-                            moodEditorOpen = true
-                        },
-                        onPinMood: { mood in
-                            pinningMood = mood
-                        }
+                        editing: $editingMood,
+                        pinning: $pinningMood
                     )
                 } else if lane.usingShared || lane.sharedPending {
                     SearchTypedView(
@@ -79,13 +69,7 @@ struct SearchView: View {
         }
         .onChange(of: Who(id: stremio.viewer?.id, tag: stremio.veraCacheViewer), initial: true) { old, new in
             // (another viewer, or theirs made a kids profile; the one kept here from last time is known before the page says who)
-            if old.tag != nil && old.tag != new.tag { query = ""; searched = "" }
-            if old.tag != nil && old.tag != new.tag {
-                sheetTab = nil
-                moodEditorOpen = false
-                editingMood = nil
-                pinningMood = nil
-            }
+            if old.tag != nil && old.tag != new.tag { query = ""; searched = ""; sheetTab = nil }
             lane.syncViewer(id: new.id, tag: new.tag, stremio: stremio)
             if stremio.ready, new.id != nil { lane.loadHome(stremio: stremio) }
             if VeraShared.shared.isHere {
@@ -121,18 +105,7 @@ struct SearchView: View {
         .sheet(item: $sheetTab) { tab in
             SearchTypedSheet(lane: lane, tab: tab)
         }
-        .sheet(isPresented: $moodEditorOpen, onDismiss: { editingMood = nil }) {
-            SearchCreateMoodSheet(lane: lane, editing: editingMood) { createdId, savedName in
-                if let savedName {
-                    stremio.show(createdId != nil ? "\(savedName) created" : "\(savedName) updated")
-                }
-            }
-        }
-        .sheet(item: $pinningMood) { mood in
-            SearchPinMoodSheet(lane: lane, mood: mood) { message in
-                stremio.show(message)
-            }
-        }
+        .moodSheets(lane: lane, editing: $editingMood, pinning: $pinningMood)
     }
 
     /** Legacy addon rows shown when the shared engine isn't in the app (`isHere == false`) */

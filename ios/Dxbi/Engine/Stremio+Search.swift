@@ -182,8 +182,9 @@ enum SearchSvgPath {
                 guard let x2 = readNumber(), let y2 = readNumber(),
                       let x = readNumber(), let y = readNumber() else { i = n; break }
                 let rel = (cmd == "s")
-                let c1x = (lastCmd == "C" || lastCmd == "c" || lastCmd == "S" || lastCmd == "s") ? (2 * cx - lastCtrlX) : cx
-                let c1y = (lastCmd == "C" || lastCmd == "c" || lastCmd == "S" || lastCmd == "s") ? (2 * cy - lastCtrlY) : cy
+                let smooth: Bool = "CcSs".contains(lastCmd)
+                let c1x: Double = smooth ? 2 * cx - lastCtrlX : cx
+                let c1y: Double = smooth ? 2 * cy - lastCtrlY : cy
                 let c2x = rel ? cx + x2 : x2, c2y = rel ? cy + y2 : y2
                 let ex = rel ? cx + x : x, ey = rel ? cy + y : y
                 path.addCurve(to: CGPoint(x: ex, y: ey), control1: CGPoint(x: c1x, y: c1y), control2: CGPoint(x: c2x, y: c2y))
@@ -205,8 +206,9 @@ enum SearchSvgPath {
             case "T", "t":
                 guard let x = readNumber(), let y = readNumber() else { i = n; break }
                 let rel = (cmd == "t")
-                let c1x = (lastCmd == "Q" || lastCmd == "q" || lastCmd == "T" || lastCmd == "t") ? (2 * cx - lastCtrlX) : cx
-                let c1y = (lastCmd == "Q" || lastCmd == "q" || lastCmd == "T" || lastCmd == "t") ? (2 * cy - lastCtrlY) : cy
+                let smooth: Bool = "QqTt".contains(lastCmd)
+                let c1x: Double = smooth ? 2 * cx - lastCtrlX : cx
+                let c1y: Double = smooth ? 2 * cy - lastCtrlY : cy
                 let ex = rel ? cx + x : x, ey = rel ? cy + y : y
                 path.addQuadCurve(to: CGPoint(x: ex, y: ey), control: CGPoint(x: c1x, y: c1y))
                 lastCtrlX = c1x; lastCtrlY = c1y
@@ -337,6 +339,68 @@ struct SearchHomeGenre: Identifiable, Hashable {
         self.id = id
         self.name = name
         fresh = o.bool("fresh")
+    }
+
+    var fields: JSON { ["id": id, "name": name, "fresh": fresh] }
+}
+
+/**
+ * What Search's first screen last showed a viewer, kept on the phone so that it opens filled in and nothing moves when the
+ * answers come (Android's `VeraFirstSeen`). By list, and for those that follow All / Films / Series by type too.
+ */
+struct SearchFirstSeen {
+    private(set) var fields: JSON
+
+    init(_ fields: JSON = [:]) { self.fields = fields }
+
+    subscript(name: String) -> [JSON]? { fields[name] == nil ? nil : fields.objects(name) }
+
+    func list(_ name: String, type: String) -> [JSON]? {
+        guard let byType = fields.object(name), byType[type] != nil else { return nil }
+        return byType.objects(type)
+    }
+
+    mutating func keep(_ name: String, _ value: Any) { fields[name] = value }
+
+    mutating func keep(_ name: String, type: String, _ list: [JSON]) {
+        var byType: JSON = fields.object(name) ?? [:]
+        byType[type] = list
+        fields[name] = byType
+    }
+
+    // (under the recent searches' name: signing out takes everything that starts with it off the phone)
+    private static func key(_ tag: String) -> String { "recentSearches.first.\(tag)" }
+
+    static func load(_ tag: String, from defaults: UserDefaults) -> SearchFirstSeen {
+        let kept: JSON? = defaults.string(forKey: key(tag)).flatMap { Json.decode($0) as? JSON }
+        return SearchFirstSeen(kept ?? [:])
+    }
+
+    func save(_ tag: String, to defaults: UserDefaults) {
+        defaults.set(Json.encode(fields), forKey: Self.key(tag))
+    }
+}
+
+/** One page of the Browse card: a list, and the titles whose posters it shows. nil: they aren't in yet */
+struct SearchSpotCard: Identifiable {
+    var spot: SearchSpotlight
+    var titles: [Title]?
+    var id: String { spot.id }
+
+    /** No title on two cards, and no card for a list that has none of its own (Android's `veraDeduplicateSpotlights`) */
+    static func arrange(_ spots: [SearchSpotlight], _ loaded: [String: [Title]]) -> [SearchSpotCard] {
+        var taken: Set<String> = []
+        var cards: [SearchSpotCard] = []
+        for spot in spots {
+            guard let all = loaded[spot.id] else {
+                cards.append(SearchSpotCard(spot: spot, titles: nil))
+                continue
+            }
+            let own = Array(all.filter { !taken.contains($0.id) }.prefix(3))
+            taken.formUnion(own.map(\.id))
+            if !own.isEmpty { cards.append(SearchSpotCard(spot: spot, titles: own)) }
+        }
+        return cards
     }
 }
 
@@ -834,6 +898,14 @@ final class SearchLane: LaneState {
     private(set) var iconCache: [String: SearchIcon] = [:]
     private(set) var genreIconNames: [String: String] = [:]
     var lastSpotKey: String?
+    /** The Browse card's titles, by its list's id */
+    private(set) var spotTitles: [String: [Title]] = [:]
+    /** The first screen's lists are being asked for */
+    private(set) var homeLoading = false
+    /** They have been, whether or not anything came */
+    private(set) var homeAsked = false
+
+    var spotCards: [SearchSpotCard] { SearchSpotCard.arrange(spotlights, spotTitles) }
 
     /** True once the shared engine / fixture has supplied Search Home sections (Moods, Spotlights, Genres, or Studios) */
     var hasRichHome: Bool { !spotlights.isEmpty || !moods.isEmpty || !brands.isEmpty || !homeGenres.isEmpty }
@@ -858,8 +930,13 @@ final class SearchLane: LaneState {
     @ObservationIgnored private var pageTask: Task<Void, Never>?
     @ObservationIgnored private var closeToTask: Task<Void, Never>?
     @ObservationIgnored private var shortcutsTask: Task<Void, Never>?
-    @ObservationIgnored private var configTask: Task<Void, Never>?
     @ObservationIgnored private var homeTask: Task<Void, Never>?
+    @ObservationIgnored private var spotTask: Task<Void, Never>?
+    @ObservationIgnored private var homeLoadKey = ""
+    @ObservationIgnored private var homeLoadHasMoods = false
+    @ObservationIgnored private var firstSeen = SearchFirstSeen()
+    /** The grids opened so far: a studio's stays open when its list is another type's by then */
+    @ObservationIgnored private var openedGrids: [String: GridTarget] = [:]
     @ObservationIgnored private var iconTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var pathWatcher: SearchPathWatcher?
     @ObservationIgnored private weak var retryHost: Stremio?
@@ -875,15 +952,22 @@ final class SearchLane: LaneState {
         pageTask?.cancel()
         closeToTask?.cancel()
         shortcutsTask?.cancel()
-        configTask?.cancel()
         homeTask?.cancel()
+        spotTask?.cancel()
         iconTasks.values.forEach { $0.cancel() }
         searchTask = nil
         pageTask = nil
         closeToTask = nil
         shortcutsTask = nil
-        configTask = nil
         homeTask = nil
+        spotTask = nil
+        homeLoadKey = ""
+        homeLoadHasMoods = false
+        homeLoading = false
+        homeAsked = false
+        spotTitles = [:]
+        firstSeen = SearchFirstSeen()
+        openedGrids = [:]
         iconTasks = [:]
         searchGeneration += 1
         pageGeneration += 1
@@ -922,22 +1006,11 @@ final class SearchLane: LaneState {
 
     func syncViewer(id: String?, tag: String?, stremio: Stremio?) {
         if let prev = viewerTag, prev != tag { forget() }
+        let opened = viewerTag == nil
         viewerId = id
         viewerTag = tag
         recents = Self.loadRecents(for: id, from: defaults)
-        if let stremio, stremio.ready, id != nil, configGenres.isEmpty {
-            loadConfig(stremio: stremio)
-        }
-    }
-
-    func loadConfig(stremio: Stremio) {
-        let whoTag = viewerTag
-        configTask?.cancel()
-        configTask = Task { [weak self] in
-            guard let raw = await stremio.dx("phone.veraSearchConfig", "movie") as? JSON else { return }
-            guard let self, !Task.isCancelled, self.viewerTag == whoTag else { return }
-            self.applyConfig(raw)
-        }
+        if opened, let tag { showFirstSeen(tag) }
     }
 
     func applyConfig(_ raw: JSON) {
@@ -946,13 +1019,10 @@ final class SearchLane: LaneState {
         } else if !raw.isNull("tmdb") {
             hasTmdb = raw.bool("tmdb")
         }
-        let parsed = raw.objects("genres").compactMap(SearchGenreShortcut.init)
+        let parsed: [SearchGenreShortcut] = raw.objects("genres").compactMap(SearchGenreShortcut.init)
         if !parsed.isEmpty || !raw.isNull("genres") {
             configGenres = parsed
-            allHomeGenres = parsed.map { SearchHomeGenre(id: $0.id, name: $0.name) }
-            if homeGenres.isEmpty && !allHomeGenres.isEmpty {
-                homeGenres = SearchMoodCatalog.defaultHomeGenres(from: allHomeGenres, kids: isKidsViewer)
-            }
+            showGenres(parsed.map { SearchHomeGenre(id: $0.id, name: $0.name) })
         }
         if !hasTmdb && choices.order == .rated {
             choices.order = .best
@@ -962,88 +1032,188 @@ final class SearchLane: LaneState {
 
     private var isKidsViewer: Bool { viewerTag?.hasSuffix(":1") == true }
 
+    /** Every genre of this type. The chosen six stay as long as they are among them */
+    private func showGenres(_ all: [SearchHomeGenre]) {
+        allHomeGenres = all
+        let known: Set<String> = Set(all.map(\.id))
+        let still: Bool = !homeGenres.isEmpty && homeGenres.allSatisfy { known.contains($0.id) }
+        if !still { homeGenres = SearchMoodCatalog.defaultHomeGenres(from: all, kids: isKidsViewer) }
+    }
+
+    /**
+     * The page does it only for the viewer Search is showing. With another one by then it refuses, rather than give theirs or
+     * save in their profile (`dx` in vera/bridge/engine-rpc.js)
+     */
+    private func asViewer(_ method: String, _ args: [Any], _ stremio: Stremio) async -> Any? {
+        guard let who = viewerId, !who.isEmpty else { return nil }
+        return await stremio.ask("dx", ["method": method, "args": args, "viewer": who])
+    }
+
     // MARK: - Search Home loading (Moods, Spotlights, Genres, Studios)
+
+    /** The first screen as this viewer last saw it */
+    private func showFirstSeen(_ tag: String) {
+        firstSeen = SearchFirstSeen.load(tag, from: defaults)
+        if !firstSeen.fields.isNull("keyed") { hasTmdb = firstSeen.fields.bool("keyed") }
+        if let state = firstSeen.fields.object("moodsState") { moodsState = SearchMoodStateInfo(state) }
+        moods = (firstSeen["moods"] ?? []).map(SearchMood.init)
+        spotlights = (firstSeen["spotlights"] ?? []).map(SearchSpotlight.init)
+        showTypeSeen()
+    }
+
+    /** The part of it that follows All / Films / Series */
+    private func showTypeSeen() {
+        spotTitles = [:]
+        brands = (firstSeen.list("brands", type: homeType) ?? []).map(SearchBrand.init)
+        homeGenres = (firstSeen.list("chosen", type: homeType) ?? []).compactMap(SearchHomeGenre.init)
+        showGenres((firstSeen.list("genres", type: homeType) ?? []).compactMap(SearchHomeGenre.init))
+    }
+
+    private func saveFirstSeen() {
+        if let viewerTag { firstSeen.save(viewerTag, to: defaults) }
+    }
 
     func setHomeType(_ type: String, stremio: Stremio?) {
         let next = (type == "movie" || type == "series") ? type : "all"
         guard next != homeType else { return }
         homeType = next
-        if let stremio {
-            loadHome(stremio: stremio, includeMoods: false)
-        } else {
-            loadSharedHomeSections(includeMoods: false)
+        showTypeSeen()
+        loadHome(stremio: stremio, includeMoods: false)
+    }
+
+    /** Asked for by several things when Search opens (the viewer, the page, the screen itself): one load does for all of them */
+    func loadHome(stremio: Stremio?, includeMoods: Bool = true) {
+        let key = "\(viewerTag ?? "")|\(homeType)"
+        if homeLoading, homeLoadKey == key, homeLoadHasMoods || !includeMoods { return }
+        // (a type chosen while the moods were still on their way: they are asked for again)
+        let withMoods: Bool = includeMoods || (homeLoading && homeLoadHasMoods) || !moodsLoaded
+        homeGeneration += 1
+        let gen = homeGeneration
+        homeLoadKey = key
+        homeLoadHasMoods = withMoods
+        homeLoading = true
+        homeTask?.cancel()
+        homeTask = Task { [weak self] in
+            await self?.fillHome(stremio: stremio, withMoods: withMoods, generation: gen)
         }
     }
 
-    func loadHome(stremio: Stremio?, includeMoods: Bool = true) {
-        homeGeneration += 1
-        let gen = homeGeneration
+    /** Still the same load, for the same viewer */
+    private func isHome(_ gen: Int, _ whoTag: String?) -> Bool {
+        !Task.isCancelled && gen == homeGeneration && viewerTag == whoTag
+    }
+
+    private func fillHome(stremio: Stremio?, withMoods: Bool, generation gen: Int) async {
         let whoTag = viewerTag
-        let whoId = viewerId
         let type = homeType
-        let kids = stremio?.viewer?.kids ?? isKidsViewer
-
-        homeTask?.cancel()
-        homeTask = Task { [weak self] in
-            guard let self else { return }
-
-            if let stremio {
-                let configType = (type == "all") ? "movie" : type
-                if let cfg = await stremio.dx("phone.veraSearchConfig", configType) as? JSON {
-                    guard !Task.isCancelled, gen == self.homeGeneration, self.viewerTag == whoTag else { return }
-                    self.applyConfig(cfg)
-                }
+        if let stremio {
+            let config = await asViewer("phone.veraSearchConfig", [type], stremio) as? JSON
+            guard isHome(gen, whoTag) else { return }
+            if let config {
+                applyConfig(config)
+                firstSeen.keep("keyed", hasTmdb)
+                firstSeen.keep("genres", type: type, allHomeGenres.map(\.fields))
+                saveFirstSeen()
             }
+        }
+        async let picks: Void = loadGenrePicks(stremio: stremio, type: type, generation: gen, viewerTag: whoTag)
+        async let lists: Void = loadLists(type: type, generation: gen, viewerTag: whoTag)
+        async let mine: Void = loadMoods(stremio: stremio, wanted: withMoods, generation: gen, viewerTag: whoTag)
+        await lists
+        await mine
+        guard isHome(gen, whoTag) else { return }
+        homeLoading = false
+        homeAsked = true
+        prefetchIcons()
+        await picks
+    }
 
-            if includeMoods, let stremio, whoId != nil {
-                if let rawState = await stremio.dx("phone.veraMoodsState") as? JSON {
-                    guard !Task.isCancelled, gen == self.homeGeneration, self.viewerTag == whoTag else { return }
-                    self.moodsState = SearchMoodStateInfo(rawState)
+    /** The viewer's moods, asked for twice before the built-in order shows (as on Android) */
+    private func loadMoods(stremio: Stremio?, wanted: Bool, generation gen: Int, viewerTag whoTag: String?) async {
+        guard wanted else { return }
+        if let stremio {
+            for attempt in 0..<2 {
+                let answer = await asViewer("phone.veraMoodsState", [], stremio) as? JSON
+                guard isHome(gen, whoTag) else { return }
+                if let answer {
+                    await applyMoodsState(answer)
+                    return
                 }
+                if attempt == 0 { try? await Task.sleep(for: .seconds(1)) }
+                guard isHome(gen, whoTag) else { return }
             }
+        }
+        await showMoods(moodsState?.raw)
+    }
 
-            if self.shared.isHere {
-                async let spotsTask = self.shared.spotlights()
-                async let brandsTask = self.shared.brands(type)
-                let spots = await spotsTask
-                let loadedBrands = await brandsTask
-                guard !Task.isCancelled, gen == self.homeGeneration, self.viewerTag == whoTag else { return }
-                self.spotlights = spots
-                self.brands = loadedBrands
+    private func loadLists(type: String, generation gen: Int, viewerTag whoTag: String?) async {
+        guard shared.isHere else { return }
+        let spots: [JSON]? = await sharedList("spotlights")
+        guard isHome(gen, whoTag) else { return }
+        if let spots {
+            spotlights = spots.map(SearchSpotlight.init)
+            firstSeen.keep("spotlights", spots)
+        }
+        let made: [JSON]? = await sharedList("brands", ["type": type])
+        guard isHome(gen, whoTag) else { return }
+        if let made {
+            brands = made.map(SearchBrand.init)
+            firstSeen.keep("brands", type: type, made)
+        }
+        saveFirstSeen()
+        loadSpotTitles(type: type, generation: gen, viewerTag: whoTag)
+    }
 
-                if includeMoods || self.moods.isEmpty {
-                    let loadedMoods = await self.shared.moods(self.moodsState?.raw)
-                    guard !Task.isCancelled, gen == self.homeGeneration, self.viewerTag == whoTag else { return }
-                    self.moods = loadedMoods
-                    self.moodsLoaded = true
-                }
-            } else {
-                self.moodsLoaded = true
-            }
+    private func sharedList(_ name: String, _ args: [String: Any?] = [:]) async -> [JSON]? {
+        (await shared.ask(name, args) as? [Any])?.compactMap { $0 as? JSON }
+    }
 
-            // Personalized top 6 genres (falls back to default 6 if unavailable)
-            if let stremio, let whoId, !self.allHomeGenres.isEmpty {
-                let available: [JSON] = self.allHomeGenres.map { ["id": $0.id, "name": $0.name] }
-                if let ans = await stremio.dx("phone.veraSearchGenres", available, kids) as? JSON,
-                   !Task.isCancelled, gen == self.homeGeneration, self.viewerTag == whoTag {
-                    let ansViewer = ans.text("viewer")
-                    if ansViewer == nil || ansViewer == whoId {
-                        let picked = ans.objects("genres").compactMap(SearchHomeGenre.init)
-                        if !picked.isEmpty {
-                            self.homeGenres = Array(picked.prefix(6))
-                        } else {
-                            self.homeGenres = SearchMoodCatalog.defaultHomeGenres(from: self.allHomeGenres, kids: kids)
-                        }
+    /** Each list's own titles, from the grid the card opens: what this viewer may not see isn't in it */
+    private func loadSpotTitles(type: String, generation gen: Int, viewerTag whoTag: String?) {
+        spotTask?.cancel()
+        let wanted: [SearchSpotlight] = spotlights.filter { spotTitles[$0.id] == nil }
+        guard !wanted.isEmpty else { return }
+        spotTask = Task { [weak self] in
+            await withTaskGroup(of: Void.self) { group in
+                for spot in wanted {
+                    group.addTask { @MainActor [weak self] in
+                        guard let self, let titles = await self.firstTitles(of: spot, type: type) else { return }
+                        guard self.isHome(gen, whoTag) else { return }
+                        self.spotTitles[spot.id] = titles
                     }
-                } else if self.homeGenres.isEmpty {
-                    self.homeGenres = SearchMoodCatalog.defaultHomeGenres(from: self.allHomeGenres, kids: kids)
                 }
-            } else if !self.allHomeGenres.isEmpty {
-                self.homeGenres = SearchMoodCatalog.defaultHomeGenres(from: self.allHomeGenres, kids: kids)
             }
+        }
+    }
 
-            guard !Task.isCancelled, gen == self.homeGeneration, self.viewerTag == whoTag else { return }
-            self.prefetchIcons()
+    /** nil when there was no answer at all */
+    private func firstTitles(of spot: SearchSpotlight, type: String) async -> [Title]? {
+        var fields: JSON = spot.grid.fields
+        fields["type"] = type
+        for await state in shared.browse(BrowseGrid(fields)).states {
+            if Task.isCancelled { return nil }
+            if !state.loading { return state.titles }
+        }
+        return nil
+    }
+
+    /** The six genres picked for this viewer. While the page is still working them out it's asked again */
+    private func loadGenrePicks(stremio: Stremio?, type: String, generation gen: Int, viewerTag whoTag: String?) async {
+        guard let stremio, let whoId = viewerId, !allHomeGenres.isEmpty else { return }
+        let kids = isKidsViewer
+        let available: [JSON] = allHomeGenres.map { ["id": $0.id, "name": $0.name] }
+        for attempt in 0..<8 {
+            guard let answer = await asViewer("phone.veraSearchGenres", [available, kids], stremio) as? JSON else { return }
+            guard isHome(gen, whoTag) else { return }
+            if answer.string("viewer") == whoId {
+                let picked: [SearchHomeGenre] = answer.objects("genres").compactMap(SearchHomeGenre.init)
+                homeGenres = picked.isEmpty ? SearchMoodCatalog.defaultHomeGenres(from: allHomeGenres, kids: kids) : picked
+                firstSeen.keep("chosen", type: type, picked.map(\.fields))
+                saveFirstSeen()
+                if !answer.bool("loading") { return }
+            }
+            if attempt < 7 { try? await Task.sleep(for: .seconds(2)) }
+            guard isHome(gen, whoTag) else { return }
         }
     }
 
@@ -1053,14 +1223,30 @@ final class SearchLane: LaneState {
     }
 
     func applyMoodsState(_ raw: JSON) async {
-        let whoTag = viewerTag
         moodsState = SearchMoodStateInfo(raw)
+        firstSeen.keep("moodsState", raw)
+        await showMoods(raw)
+    }
+
+    private func showMoods(_ raw: JSON?) async {
+        let whoTag = viewerTag
         if shared.isHere {
-            let updated = await shared.moods(raw)
+            let list: [JSON]? = await sharedList("moods", ["saved": raw])
             guard viewerTag == whoTag else { return }
-            moods = updated
+            if let list {
+                moods = list.map(SearchMood.init)
+                firstSeen.keep("moods", list)
+            }
         }
+        saveFirstSeen()
         moodsLoaded = true
+    }
+
+    /** The viewer's moods and what is offered with them, as they are now: when the editor opens */
+    func refreshMoods(stremio: Stremio) async {
+        let whoTag = viewerTag
+        guard let raw = await asViewer("phone.veraMoodsState", [], stremio) as? JSON, viewerTag == whoTag else { return }
+        await applyMoodsState(raw)
     }
 
     func rawCustomMood(id: String) -> JSON? {
@@ -1146,7 +1332,16 @@ final class SearchLane: LaneState {
         var grid: BrowseGrid
     }
 
+    /** nil while its list isn't in yet */
     func gridTarget(for targetId: String) -> GridTarget? {
+        if let found = listedGrid(targetId) {
+            openedGrids[targetId] = found
+            return found
+        }
+        return openedGrids[targetId]
+    }
+
+    private func listedGrid(_ targetId: String) -> GridTarget? {
         if targetId.hasPrefix("spot:") {
             let key = String(targetId.dropFirst(5))
             guard let spot = spotlights.first(where: { $0.id == key }) else { return nil }
@@ -1173,11 +1368,21 @@ final class SearchLane: LaneState {
         shared.browse(grid)
     }
 
-    // MARK: - Viewer-guarded Mood mutations (Favorite, Pin, Create, Edit, Delete + Undo, Seeds, Description consent)
+    // MARK: - Changes to the viewer's Moods (Favorite, Pin, Create, Edit, Delete + Undo, titles to start from, consent)
+
+    /** A mood's row on Home follows, and with [layout] where it stands (`refreshMoodRows` is lane 1's, Stremio+Home.swift) */
+    private func homeRowsChanged(layout: Bool, _ stremio: Stremio) {
+        if layout {
+            let gen = stremio.veraRefreshGen
+            let whoTag = viewerTag
+            Task { await stremio.refreshLayout(gen: gen, whoTag: whoTag) }
+        }
+        stremio.refreshMoodRows()
+    }
 
     func toggleFavoriteMood(_ mood: SearchMood, stremio: Stremio) async -> Bool {
         let whoTag = viewerTag
-        guard let res = await stremio.dx("phone.veraMoodFavorite", mood.id) as? JSON else { return false }
+        guard let res = await asViewer("phone.veraMoodFavorite", [mood.id], stremio) as? JSON else { return false }
         guard viewerTag == whoTag, res.bool("ok") else { return false }
         if let state = res.object("state") { await applyMoodsState(state) }
         return true
@@ -1186,102 +1391,93 @@ final class SearchLane: LaneState {
     func pinMood(_ mood: SearchMood, type: String, sort: String, stremio: Stremio) async -> (ok: Bool, message: String) {
         let whoTag = viewerTag
         let opts: JSON = ["type": type, "sort": sort]
-        guard let res = await stremio.dx("phone.veraMoodPin", mood.id, opts) as? JSON else {
+        guard let res = await asViewer("phone.veraMoodPin", [mood.id, opts], stremio) as? JSON else {
             return (false, "Couldn't update Home row")
         }
         guard viewerTag == whoTag else { return (false, "") }
         if let state = res.object("state") { await applyMoodsState(state) }
         if res.bool("ok") {
-            let gen = stremio.veraRefreshGen
-            Task { await stremio.refreshLayout(gen: gen, whoTag: whoTag) }
-            let msg = res.bool("updated") ? "\(mood.name) Home row updated" : "\(mood.name) added to Home"
-            return (true, msg)
+            homeRowsChanged(layout: true, stremio)
+            return (true, res.bool("updated") ? "\(mood.name) Home row updated" : "\(mood.name) added to Home")
         }
         if res.string("reason") == "limit" {
-            let maxCount = max(1, res.int("max") > 0 ? res.int("max") : SearchMoodCatalog.maxPinnedMoods)
-            return (false, "You can pin up to \(maxCount) moods on Home")
+            let most: Int = res.int("max") > 0 ? res.int("max") : SearchMoodCatalog.maxPinnedMoods
+            return (false, "You can pin up to \(most) moods on Home")
         }
         return (false, "Couldn't update Home row")
     }
 
     func unpinMood(_ mood: SearchMood, stremio: Stremio) async -> (ok: Bool, message: String) {
         let whoTag = viewerTag
-        guard let res = await stremio.dx("phone.veraMoodPin", mood.id) as? JSON else {
+        guard let res = await asViewer("phone.veraMoodPin", [mood.id], stremio) as? JSON else {
             return (false, "Couldn't update Home row")
         }
         guard viewerTag == whoTag else { return (false, "") }
         if let state = res.object("state") { await applyMoodsState(state) }
-        if res.bool("ok") {
-            let gen = stremio.veraRefreshGen
-            Task { await stremio.refreshLayout(gen: gen, whoTag: whoTag) }
-            return (true, "\(mood.name) removed from Home")
-        }
-        return (false, "Couldn't update Home row")
+        guard res.bool("ok") else { return (false, "Couldn't update Home row") }
+        homeRowsChanged(layout: true, stremio)
+        return (true, "\(mood.name) removed from Home")
     }
 
     func deleteMood(_ mood: SearchMood, stremio: Stremio) async -> (ok: Bool, undo: JSON?, viewerTag: String?) {
         let whoTag = viewerTag
-        guard let res = await stremio.dx("phone.veraMoodDelete", mood.id) as? JSON else { return (false, nil, whoTag) }
+        guard let res = await asViewer("phone.veraMoodDelete", [mood.id], stremio) as? JSON else { return (false, nil, whoTag) }
         guard viewerTag == whoTag, res.bool("ok") else { return (false, nil, whoTag) }
         if let state = res.object("state") { await applyMoodsState(state) }
-        if mood.pinned {
-            let gen = stremio.veraRefreshGen
-            Task { await stremio.refreshLayout(gen: gen, whoTag: whoTag) }
-        }
+        homeRowsChanged(layout: mood.pinned, stremio)
         return (true, res.object("undo"), whoTag)
     }
 
+    /** [pinned]: it had a row on Home when it was deleted */
     @discardableResult
-    func restoreMood(_ undo: JSON, expectedViewerTag: String?, stremio: Stremio) async -> Bool {
+    func restoreMood(_ undo: JSON, pinned: Bool, expectedViewerTag: String?, stremio: Stremio) async -> Bool {
         guard let whoTag = viewerTag, whoTag == expectedViewerTag else { return false }
-        guard let res = await stremio.dx("phone.veraMoodRestore", undo) as? JSON else { return false }
+        guard let res = await asViewer("phone.veraMoodRestore", [undo], stremio) as? JSON else { return false }
         guard viewerTag == whoTag, res.bool("ok") else { return false }
         if let state = res.object("state") { await applyMoodsState(state) }
-        let gen = stremio.veraRefreshGen
-        Task { await stremio.refreshLayout(gen: gen, whoTag: whoTag) }
+        homeRowsChanged(layout: pinned, stremio)
         return true
     }
 
     func createMood(prompt: String, name: String, type: String, opts: JSON, kids: Bool, stremio: Stremio) async -> (moodId: String?, name: String?, error: String?) {
         let whoTag = viewerTag
-        guard let res = await stremio.dx("phone.veraMoodCreate", prompt, name, type, kids, opts) as? JSON else {
-            return (nil, nil, "Couldn't create mood. Try again.")
+        let failed = "Couldn't create mood. Try again."
+        guard let res = await asViewer("phone.veraMoodCreate", [prompt, name, type, kids, opts], stremio) as? JSON else {
+            return (nil, nil, viewerTag == whoTag ? failed : nil)
         }
         guard viewerTag == whoTag else { return (nil, nil, nil) }
-        if res.bool("ok") {
-            if let state = res.object("state") { await applyMoodsState(state) }
-            let m = res.object("mood")
-            return (m?.text("id"), m?.text("name") ?? (name.isEmpty ? "Mood" : name), nil)
-        }
-        return (nil, nil, res.text("reason") ?? "Couldn't create mood. Try again.")
+        guard res.bool("ok") else { return (nil, nil, res.text("reason") ?? failed) }
+        if let state = res.object("state") { await applyMoodsState(state) }
+        let made: JSON? = res.object("mood")
+        let shown: String = made?.text("name") ?? (name.isEmpty ? "Mood" : name)
+        return (made?.text("id"), shown, nil)
     }
 
     func updateMood(id: String, patch: JSON, stremio: Stremio) async -> (name: String?, error: String?) {
         let whoTag = viewerTag
-        guard let res = await stremio.dx("phone.veraMoodUpdate", id, patch) as? JSON else {
-            return (nil, "Couldn't save mood. Try again.")
+        let failed = "Couldn't save mood. Try again."
+        guard let res = await asViewer("phone.veraMoodUpdate", [id, patch], stremio) as? JSON else {
+            return (nil, viewerTag == whoTag ? failed : nil)
         }
         guard viewerTag == whoTag else { return (nil, nil) }
         if res.bool("ok") {
             if let state = res.object("state") { await applyMoodsState(state) }
-            let gen = stremio.veraRefreshGen
-            Task { await stremio.refreshLayout(gen: gen, whoTag: whoTag) }
+            shared.moodsChanged()
+            homeRowsChanged(layout: false, stremio)
             return (res.object("mood")?.text("name") ?? "Mood", nil)
         }
-        let reason = res.string("reason")
-        let msg: String
-        switch reason {
-        case "conflict": msg = "This mood changed on another device — close and reopen to edit."
-        case "restricted": msg = "This mood can't be edited on a kids profile."
-        case "not found": msg = "This mood was deleted on another device."
-        default: msg = reason.isEmpty ? "Couldn't save mood. Try again." : reason
+        switch res.string("reason") {
+        case "conflict": return (nil, "This mood changed on another device — close and reopen to edit.")
+        case "restricted": return (nil, "This mood can't be edited on a kids profile.")
+        case "not found": return (nil, "This mood was deleted on another device.")
+        case "": return (nil, failed)
+        default: return (nil, res.string("reason"))
         }
-        return (nil, msg)
     }
 
     func searchMoodSeeds(query: String, kids: Bool, stremio: Stremio) async -> [JSON] {
         let whoTag = viewerTag
-        guard let res = await stremio.dx("phone.veraMoodSeeds", query, kids) as? JSON else { return [] }
+        guard let res = await asViewer("phone.veraMoodSeeds", [query, kids], stremio) as? JSON else { return [] }
         guard viewerTag == whoTag else { return [] }
         return res.objects("items")
     }
@@ -1289,10 +1485,12 @@ final class SearchLane: LaneState {
     func setDescriptionSearch(_ on: Bool, stremio: Stremio) async -> String? {
         let whoTag = viewerTag
         let failed = "Couldn't change Search by description. Try again."
-        guard let state = await stremio.dx("phone.veraMoodSearchConsent", on) as? JSON else { return failed }
+        let answer = await asViewer("phone.veraMoodSearchConsent", [on], stremio) as? JSON
         guard viewerTag == whoTag else { return nil }
-        await applyMoodsState(state)
-        return state.object("descriptionSearch")?.bool("on") == on ? nil : failed
+        guard let answer else { return failed }
+        await applyMoodsState(answer)
+        shared.moodsChanged()
+        return answer.object("descriptionSearch")?.bool("on") == on ? nil : failed
     }
 
     // MARK: - Network monitor (auto-retry failed search when back online)

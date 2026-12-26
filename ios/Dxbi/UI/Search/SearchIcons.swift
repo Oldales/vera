@@ -52,14 +52,14 @@ struct SearchMoodDisc: View {
         Circle()
             .fill(
                 RadialGradient(
-                    colors: [mood.tint.opacity(0.16), mood.backdrop],
+                    colors: [mood.tint.opacity(0.1), mood.backdrop],
                     center: .top,
                     startRadius: 2,
                     endRadius: 36
                 )
             )
             .background(mood.backdrop, in: .circle)
-            .overlay(Circle().strokeBorder(mood.tint.opacity(0.22), lineWidth: 1))
+            .overlay(Circle().strokeBorder(mood.tint.opacity(0.16), lineWidth: 1))
             .overlay {
                 SearchSvgIcon(lane: lane, name: mood.icon, color: mood.tint, size: iconSize, small: iconSize <= 18)
             }
@@ -77,7 +77,7 @@ struct SearchHomeHead<Trailing: View>: View {
     var body: some View {
         HStack(spacing: VeraSpace.sm) {
             Text(title)
-                .veraFont(.header)
+                .veraFont(.sheet)
                 .foregroundStyle(Dx.ivory)
                 .accessibilityAddTraits(.isHeader)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -100,7 +100,7 @@ struct SearchHomeRow<Lead: View, End: View>: View {
     var title: String
     var subtitle: String?
     var rule = true
-    var minHeight: CGFloat = 60
+    var minHeight: CGFloat = 56
     @ViewBuilder var lead: Lead
     @ViewBuilder var end: End
 
@@ -139,7 +139,7 @@ struct SearchHomeRow<Lead: View, End: View>: View {
 }
 
 extension SearchHomeRow where End == EmptyView {
-    init(title: String, subtitle: String? = nil, rule: Bool = true, minHeight: CGFloat = 60, @ViewBuilder lead: () -> Lead) {
+    init(title: String, subtitle: String? = nil, rule: Bool = true, minHeight: CGFloat = 56, @ViewBuilder lead: () -> Lead) {
         self.init(title: title, subtitle: subtitle, rule: rule, minHeight: minHeight, lead: lead) { EmptyView() }
     }
 }
@@ -161,74 +161,63 @@ struct SearchMoodRow: View {
             .joined(separator: ", ")
     }
 
+    /** What it is, in the menu: "Custom mood · Favorited · On Home" */
+    private var status: String {
+        [mood.custom ? "Custom mood" : "Built-in mood", mood.favorite ? "Favorited" : nil, mood.pinned ? "On Home" : nil]
+            .compactMap { $0 }
+            .joined(separator: " · ")
+    }
+
     var body: some View {
         NavigationLink(value: Route.mood(id: mood.id)) {
             SearchHomeRow(title: mood.name, subtitle: mood.displayLine, rule: rule) {
                 SearchMoodDisc(lane: lane, mood: mood)
             } end: {
-                if mood.favorite || mood.pinned {
-                    HStack(spacing: VeraSpace.sm) {
-                        if mood.favorite {
-                            Image(systemName: "heart.fill")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(Dx.muted)
-                                .accessibilityHidden(true)
-                        }
-                        if mood.pinned {
-                            Image(systemName: "house")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(Dx.muted)
-                                .accessibilityHidden(true)
-                        }
-                    }
-                }
+                marks
             }
         }
         .buttonStyle(VeraPressStyle(scale: 0.98))
         .accessibilityElement(children: .combine)
         .accessibilityLabel(accessibilityText)
-        .contextMenu {
-            if mood.custom && lane.rawCustomMood(id: mood.id) != nil {
-                Button {
-                    onEdit()
-                } label: {
-                    Label("Edit mood", systemImage: "pencil")
-                }
+        .holdMenu(mood.name, meta: status) { menu }
+    }
+
+    @ViewBuilder
+    private var marks: some View {
+        if mood.favorite || mood.pinned {
+            HStack(spacing: VeraSpace.sm) {
+                if mood.favorite { mark("heart.fill") }
+                if mood.pinned { mark("house") }
             }
-            Button {
-                onFavorite()
-            } label: {
-                Label(
-                    mood.favorite ? "Remove from favorites" : "Favorite",
-                    systemImage: mood.favorite ? "heart.slash" : "heart"
-                )
-            }
-            if mood.pinned {
-                Button {
-                    onPinOptions()
-                } label: {
-                    Label("Home row options", systemImage: "slider.horizontal.3")
-                }
-                Button {
-                    onUnpin()
-                } label: {
-                    Label("Remove from Home", systemImage: "house.slash")
-                }
-            } else {
-                Button {
-                    onPinOptions()
-                } label: {
-                    Label("Add to Home", systemImage: "house")
-                }
-            }
-            if mood.custom {
-                Divider()
-                Button(role: .destructive) {
-                    onDelete()
-                } label: {
-                    Label("Delete mood", systemImage: "trash")
-                }
-            }
+        }
+    }
+
+    private func mark(_ symbol: String) -> some View {
+        Image(systemName: symbol)
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(Dx.muted)
+            .accessibilityHidden(true)
+    }
+
+    @ViewBuilder
+    private var menu: some View {
+        if mood.custom && lane.rawCustomMood(id: mood.id) != nil {
+            Button("Edit mood", systemImage: "pencil", action: onEdit)
+        }
+        Button(
+            mood.favorite ? "Remove from favorites" : "Favorite",
+            systemImage: mood.favorite ? "heart.slash" : "heart",
+            action: onFavorite
+        )
+        if mood.pinned {
+            Button("Home row options", systemImage: "slider.horizontal.3", action: onPinOptions)
+            Button("Remove from Home", systemImage: "house.slash", action: onUnpin)
+        } else {
+            Button("Add to Home", systemImage: "house", action: onPinOptions)
+        }
+        if mood.custom {
+            Divider()
+            Button("Delete mood", systemImage: "trash", role: .destructive, action: onDelete)
         }
     }
 }

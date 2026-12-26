@@ -81,16 +81,24 @@ struct SearchCreateMoodSheet: View {
     }
 
     private var fineTuneCount: Int {
-        (length != "any" ? 1 : 0)
-            + ((obscurity != "any" || rating >= 7.3) ? 1 : 0)
-            + subgenres.count
-            + excludeGenres.count
-            + (avoidText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0 : 1)
-            + (adultUi.countsAsActive ? 1 : 0)
+        var count: Int = subgenres.count + excludeGenres.count
+        if length != "any" { count += 1 }
+        if obscurity != "any" || rating >= 7.3 { count += 1 }
+        if !avoidText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { count += 1 }
+        if adultUi.countsAsActive { count += 1 }
+        return count
     }
 
     private var canSubmit: Bool {
-        !saving && (prompt.trimmingCharacters(in: .whitespacesAndNewlines).count >= 2 || !seeds.isEmpty || !subgenres.isEmpty)
+        guard !saving else { return false }
+        if !seeds.isEmpty || !subgenres.isEmpty { return true }
+        return prompt.trimmingCharacters(in: .whitespacesAndNewlines).count >= 2
+    }
+
+    private var intro: String {
+        if isEdit { return "Tweak the vibe, anchor titles, exclusions or sub-genres." }
+        if aiEnabled { return "Describe a vibe, try “like <title>” or “no horror” — Vera builds a multi-source shelf." }
+        return "Describe a vibe, anchor titles, or exclusions to build a custom shelf."
     }
 
     private var sheetTitle: String {
@@ -106,98 +114,11 @@ struct SearchCreateMoodSheet: View {
             contentHeight: scrollHeight
         ) {
             ScrollView {
-                VStack(alignment: .leading, spacing: VeraSpace.md) {
-                    Text(
-                        isEdit
-                            ? "Tweak the vibe, anchor titles, exclusions or sub-genres."
-                            : aiEnabled
-                                ? "Describe a vibe, try “like <title>” or “no horror” — Vera builds a multi-source shelf."
-                                : "Describe a vibe, anchor titles, or exclusions to build a custom shelf."
-                    )
-                    .veraFont(.meta)
-                    .foregroundStyle(Dx.muted)
-
-                    TextField("", text: Binding(
-                        get: { prompt },
-                        set: { prompt = String($0.prefix(200)) }
-                    ), prompt: .veraPrompt("What mood are you in?"), axis: .vertical)
-                    .lineLimit(2...4)
-                    .disabled(saving)
-                    .veraField(vertical: VeraSpace.md)
-
-                    if !isEdit {
-                        SearchFlowLayout(spacing: VeraSpace.sm) {
-                            ForEach(Array(starterChips.enumerated()), id: \.offset) { _, chip in
-                                Chip(text: chip.label) {
-                                    guard !saving else { return }
-                                    prompt = chip.prompt
-                                }
-                            }
-                        }
-                    }
-
-                    TextField("", text: Binding(
-                        get: { name },
-                        set: { name = String($0.prefix(24)) }
-                    ), prompt: .veraPrompt("Short label (optional)"))
-                    .disabled(saving)
-                    .veraField()
-
-                    typeRow
-
-                    seedsSection
-
-                    if !kids, let descOn = descriptionSearch {
-                        Toggle(isOn: Binding(
-                            get: { descOn },
-                            set: { next in
-                                VeraHaptics.tick()
-                                Task {
-                                    error = await lane.setDescriptionSearch(next, stremio: stremio)
-                                }
-                            }
-                        )) {
-                            VStack(alignment: .leading, spacing: VeraSpace.hair) {
-                                Text("Search by description")
-                                    .veraFont(.card)
-                                    .foregroundStyle(Dx.text)
-                                Text("Sends your Moods' descriptions to Vera's server and Cloudflare to find matching titles. For all of this profile's Moods.")
-                                    .veraFont(.meta)
-                                    .foregroundStyle(Dx.muted)
-                            }
-                        }
-                        .tint(Dx.accent)
-                        .disabled(saving)
-                        .padding(.top, VeraSpace.xs)
-                    }
-
-                    fineTuneSection
-
-                    if let error, !error.isEmpty {
-                        Text(error)
-                            .veraFont(.small)
-                            .foregroundStyle(Dx.danger)
-                    }
-
-                    Button {
-                        submit()
-                    } label: {
-                        HStack(spacing: VeraSpace.sm) {
-                            if saving {
-                                ProgressView().tint(Dx.ink)
-                                Text(isEdit ? "Saving mood…" : "Building mood…")
-                            } else {
-                                Text(isEdit ? "Save changes" : "Create mood")
-                            }
-                        }
-                    }
-                    .buttonStyle(VeraButtonStyle(kind: .primary, wide: true))
-                    .disabled(!canSubmit)
-                    .padding(.top, VeraSpace.sm)
-                }
-                .padding(.horizontal, VeraSpace.gutter)
-                .padding(.vertical, VeraSpace.md)
+                form
+                    .padding(.horizontal, VeraSpace.gutter)
+                    .padding(.vertical, VeraSpace.md)
             }
+            .scrollDismissesKeyboard(.interactively)
             .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, height in
                 guard height > 0 else { return }
                 let rounded = ceil(height)
@@ -206,19 +127,113 @@ struct SearchCreateMoodSheet: View {
         }
         .interactiveDismissDisabled(saving)
         .onAppear { populateFromEditing() }
-        .task(id: seedQuery) {
-            let trimmed = seedQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard seedPickerOpen, trimmed.count >= 2 else {
-                seedResults = []
-                seedLoading = false
-                return
+        // (what is offered here can have changed since Search opened: the suggestions, 18+, Search by description)
+        .task { await lane.refreshMoods(stremio: stremio) }
+        .task(id: seedQuery) { await findSeeds() }
+    }
+
+    private var form: some View {
+        VStack(alignment: .leading, spacing: VeraSpace.md) {
+            Text(intro)
+                .veraFont(.meta)
+                .foregroundStyle(Dx.muted)
+            promptPart
+            field("Short label (optional)", example: "Auto-named from mood", text: $name, most: 24)
+            typeRow
+            seedsSection
+            if !kids, let on = descriptionSearch { descriptionRow(on) }
+            fineTuneSection
+            if let error, !error.isEmpty {
+                Text(error)
+                    .veraFont(.small)
+                    .foregroundStyle(Dx.danger)
             }
-            seedLoading = true
-            try? await Task.sleep(for: .milliseconds(260))
-            guard !Task.isCancelled else { return }
-            seedResults = await lane.searchMoodSeeds(query: trimmed, kids: kids, stremio: stremio)
-            seedLoading = false
+            saveButton
         }
+    }
+
+    @ViewBuilder
+    private var promptPart: some View {
+        field("What mood are you in?", example: starterChips.first?.prompt ?? "", text: $prompt, most: 200, lines: true)
+        if !isEdit {
+            SearchFlowLayout(spacing: VeraSpace.sm) {
+                ForEach(Array(starterChips.enumerated()), id: \.offset) { _, chip in
+                    Chip(text: chip.label) {
+                        guard !saving else { return }
+                        prompt = chip.prompt
+                    }
+                }
+            }
+        }
+    }
+
+    /** A text field under its name, with an example in it. [most]: how many letters it takes */
+    private func field(_ label: String, example: String, text: Binding<String>, most: Int, lines: Bool = false) -> some View {
+        let limited = Binding<String>(get: { text.wrappedValue }, set: { text.wrappedValue = String($0.prefix(most)) })
+        return VStack(alignment: .leading, spacing: VeraSpace.sm) {
+            Text(label)
+                .veraFont(.meta)
+                .foregroundStyle(Dx.muted)
+                .accessibilityHidden(true)
+            TextField("", text: limited, prompt: .veraPrompt(example), axis: lines ? .vertical : .horizontal)
+                .lineLimit(lines ? 4 : 1)
+                .disabled(saving)
+                .veraField(vertical: lines ? VeraSpace.md : VeraSpace.sm)
+                .accessibilityLabel(label)
+        }
+    }
+
+    private func descriptionRow(_ on: Bool) -> some View {
+        Toggle(isOn: Binding(get: { on }, set: { setDescriptionSearch($0) })) {
+            VStack(alignment: .leading, spacing: VeraSpace.hair) {
+                Text("Search by description")
+                    .veraFont(.card)
+                    .foregroundStyle(Dx.text)
+                Text("Sends your Moods' descriptions to Vera's server and Cloudflare to find matching titles. For all of this profile's Moods.")
+                    .veraFont(.meta)
+                    .foregroundStyle(Dx.muted)
+            }
+        }
+        .tint(Dx.accent)
+        .disabled(saving)
+        .padding(.top, VeraSpace.xs)
+    }
+
+    private func setDescriptionSearch(_ on: Bool) {
+        VeraHaptics.tick()
+        Task { error = await lane.setDescriptionSearch(on, stremio: stremio) }
+    }
+
+    private var saveButton: some View {
+        Button(action: submit) {
+            HStack(spacing: VeraSpace.sm) {
+                if saving {
+                    ProgressView().tint(Dx.ink)
+                    Text(isEdit ? "Saving mood…" : "Building mood…")
+                } else {
+                    Text(isEdit ? "Save changes" : "Create mood")
+                }
+            }
+        }
+        .buttonStyle(VeraButtonStyle(kind: .primary, wide: true))
+        .disabled(!canSubmit)
+        .padding(.top, VeraSpace.sm)
+    }
+
+    private func findSeeds() async {
+        let words = seedQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard seedPickerOpen, words.count >= 2 else {
+            seedResults = []
+            seedLoading = false
+            return
+        }
+        seedLoading = true
+        try? await Task.sleep(for: .milliseconds(260))
+        guard !Task.isCancelled else { return }
+        let found = await lane.searchMoodSeeds(query: words, kids: kids, stremio: stremio)
+        guard !Task.isCancelled else { return }
+        seedResults = found
+        seedLoading = false
     }
 
     // MARK: - Type pills
@@ -241,234 +256,278 @@ struct SearchCreateMoodSheet: View {
             Text("Like these titles (optional)")
                 .veraFont(.meta)
                 .foregroundStyle(Dx.muted)
-
             SearchFlowLayout(spacing: VeraSpace.sm) {
-                ForEach(Array(seeds.enumerated()), id: \.offset) { _, s in
-                    let title = s.text("title") ?? s.string("name")
-                    let key = seedKey(s)
-                    Chip(text: title, on: true, tail: .clear) {
-                        guard !saving else { return }
-                        seeds.removeAll { seedKey($0) == key }
-                    }
-                    .accessibilityLabel("Remove \(title)")
-                }
+                ForEach(Array(seeds.enumerated()), id: \.offset) { _, seed in seedChip(seed) }
                 if seeds.count < 3 {
-                    Chip(text: seedPickerOpen ? "Close search" : "+ Add title") {
-                        guard !saving else { return }
-                        seedPickerOpen.toggle()
-                        if !seedPickerOpen {
-                            seedQuery = ""
-                            seedResults = []
-                        }
-                    }
+                    Chip(text: seedPickerOpen ? "Close search" : "+ Add title") { toggleSeedPicker() }
                 }
             }
-
-            if seedPickerOpen && seeds.count < 3 {
-                TextField("", text: Binding(
-                    get: { seedQuery },
-                    set: { seedQuery = String($0.prefix(60)) }
-                ), prompt: .veraPrompt("Search a movie or series"))
-                .disabled(saving)
-                .veraField()
-
-                if seedLoading {
-                    Text("Searching TMDB…")
-                        .veraFont(.meta)
-                        .foregroundStyle(Dx.quiet)
-                } else if !seedResults.isEmpty {
-                    VStack(spacing: 0) {
-                        ForEach(Array(seedResults.prefix(5).enumerated()), id: \.offset) { idx, item in
-                            let rTitle = item.text("title") ?? item.string("name")
-                            let rYear = item.text("year")
-                            let rKind = (item.string("media") == "tv" || item.string("type") == "series") ? "Series" : "Film"
-                            let already = seeds.contains { seedKey($0) == seedKey(item) }
-                            if idx > 0 { Divider().overlay(Dx.hairline) }
-                            Button {
-                                guard !saving && !already else { return }
-                                VeraHaptics.tick()
-                                seeds = Array((seeds + [item]).prefix(3))
-                                seedQuery = ""
-                                seedResults = []
-                                if seeds.count >= 3 { seedPickerOpen = false }
-                            } label: {
-                                HStack(spacing: VeraSpace.sm) {
-                                    Text(rTitle)
-                                        .veraFont(.label)
-                                        .foregroundStyle(already ? Dx.quiet : Dx.text)
-                                        .lineLimit(1)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                    Text([rYear, rKind].compactMap { $0 }.joined(separator: " · "))
-                                        .veraFont(.meta)
-                                        .foregroundStyle(Dx.muted)
-                                        .lineLimit(1)
-                                }
-                                .padding(.horizontal, VeraSpace.md)
-                                .frame(minHeight: VeraSize.touch)
-                                .contentShape(.rect)
-                            }
-                            .disabled(already || saving)
-                            .buttonStyle(VeraPressStyle(scale: 0.98))
-                        }
-                    }
-                    .background(Dx.raised)
-                    .veraCard(VeraRadius.control)
-                }
-            }
+            if seedPickerOpen && seeds.count < 3 { seedPicker }
         }
+    }
+
+    private func seedTitle(_ seed: JSON) -> String { seed.text("title") ?? seed.string("name") }
+
+    private func seedChip(_ seed: JSON) -> some View {
+        let title = seedTitle(seed)
+        let key = seedKey(seed)
+        return Chip(text: title, on: true, tail: .clear) {
+            guard !saving else { return }
+            seeds.removeAll { seedKey($0) == key }
+        }
+        .accessibilityLabel("Remove \(title)")
+    }
+
+    private func toggleSeedPicker() {
+        guard !saving else { return }
+        seedPickerOpen.toggle()
+        if !seedPickerOpen {
+            seedQuery = ""
+            seedResults = []
+        }
+    }
+
+    @ViewBuilder
+    private var seedPicker: some View {
+        TextField("", text: Binding(
+            get: { seedQuery },
+            set: { seedQuery = String($0.prefix(60)) }
+        ), prompt: .veraPrompt("Search a movie or series"))
+        .disabled(saving)
+        .veraField()
+        .accessibilityLabel("Search a movie or series")
+
+        if seedLoading {
+            Text("Searching TMDB…")
+                .veraFont(.meta)
+                .foregroundStyle(Dx.quiet)
+        } else if !seedResults.isEmpty {
+            VStack(spacing: 0) {
+                ForEach(Array(seedResults.prefix(5).enumerated()), id: \.offset) { place, item in
+                    if place > 0 { Divider().overlay(Dx.hairline) }
+                    seedResult(item)
+                }
+            }
+            .background(Dx.raised)
+            .veraCard(VeraRadius.control)
+        }
+    }
+
+    private func seedResult(_ item: JSON) -> some View {
+        let key = seedKey(item)
+        let already: Bool = seeds.contains { seedKey($0) == key }
+        let series: Bool = item.string("media") == "tv" || item.string("type") == "series"
+        let about: String = [item.text("year"), series ? "Series" : "Film"].compactMap { $0 }.joined(separator: " · ")
+        return Button {
+            pickSeed(item)
+        } label: {
+            HStack(spacing: VeraSpace.sm) {
+                Text(seedTitle(item))
+                    .veraFont(.label)
+                    .foregroundStyle(already ? Dx.quiet : Dx.text)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text(about)
+                    .veraFont(.meta)
+                    .foregroundStyle(Dx.muted)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, VeraSpace.md)
+            .frame(minHeight: VeraSize.touch)
+            .contentShape(.rect)
+        }
+        .disabled(already || saving)
+        .buttonStyle(VeraPressStyle(scale: 0.98))
+    }
+
+    private func pickSeed(_ item: JSON) {
+        VeraHaptics.tick()
+        seeds = Array((seeds + [item]).prefix(3))
+        seedQuery = ""
+        seedResults = []
+        if seeds.count >= 3 { seedPickerOpen = false }
     }
 
     // MARK: - Collapsible Fine-tune drawer
 
     private var fineTuneSection: some View {
         VStack(alignment: .leading, spacing: VeraSpace.md) {
-            Button {
-                VeraHaptics.tick()
-                withAnimation(VeraMotion.calm(reduceMotion, VeraMotion.standard(VeraMotion.ui))) {
-                    fineTuneOpen.toggle()
+            fineTuneHead
+            if fineTuneOpen {
+                lengthPart
+                discoveryPart
+                subgenrePart
+                avoidPart
+                palettePart
+                if adultUi.visible { adultRow }
+            }
+        }
+    }
+
+    private var fineTuneHead: some View {
+        Button {
+            VeraHaptics.tick()
+            withAnimation(VeraMotion.calm(reduceMotion, VeraMotion.standard(VeraMotion.ui))) { fineTuneOpen.toggle() }
+        } label: {
+            HStack {
+                Text(fineTuneCount > 0 ? "Fine-tune (\(fineTuneCount))" : "Fine-tune (length, vibes, avoid)")
+                    .veraFont(.card)
+                    .foregroundStyle(Dx.text)
+                Spacer()
+                Image(systemName: fineTuneOpen ? "chevron.up" : "chevron.down")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Dx.muted)
+                    .accessibilityHidden(true)
+            }
+            .frame(minHeight: VeraSize.touch)
+            .contentShape(.rect)
+        }
+        .disabled(saving)
+        .buttonStyle(VeraPressStyle(scale: 0.98))
+    }
+
+    private var lengthPart: some View {
+        fineTuneGroup("Length") {
+            ForEach([("any", "Any"), ("short", "Under 90m"), ("medium", "90–150m"), ("long", "> 150m")], id: \.0) { key, label in
+                Chip(text: label, on: length == key) {
+                    guard !saving else { return }
+                    length = key
                 }
-            } label: {
-                HStack {
-                    Text(fineTuneCount > 0 ? "Fine-tune (\(fineTuneCount))" : "Fine-tune (length, vibes, avoid)")
-                        .veraFont(.card)
-                        .foregroundStyle(Dx.text)
-                    Spacer()
-                    Image(systemName: fineTuneOpen ? "chevron.up" : "chevron.down")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Dx.muted)
-                        .accessibilityHidden(true)
-                }
+            }
+        }
+    }
+
+    private var discoveryChoice: String {
+        if obscurity == "gems" { return "gems" }
+        return rating >= 7.3 ? "acclaimed" : "balanced"
+    }
+
+    private var discoveryPart: some View {
+        fineTuneGroup("Discovery") {
+            ForEach([("balanced", "Balanced"), ("gems", "Hidden gems"), ("acclaimed", "Acclaimed 7.5+")], id: \.0) { key, label in
+                Chip(text: label, on: discoveryChoice == key) { chooseDiscovery(key) }
+            }
+        }
+    }
+
+    private func chooseDiscovery(_ key: String) {
+        guard !saving else { return }
+        discoveryTouched = true
+        obscurity = key == "gems" ? "gems" : "any"
+        rating = key == "acclaimed" ? 7.5 : 0
+    }
+
+    private var subgenrePart: some View {
+        fineTuneGroup("Sub-genres & Vibes (TMDB · AniList · TVDB)") {
+            ForEach(SearchMoodCatalog.visibleSubgenres(kids: kids)) { sub in
+                Chip(text: sub.label, on: subgenres.contains(sub.key)) { toggleSubgenre(sub.key) }
+            }
+        }
+    }
+
+    private func toggleSubgenre(_ key: String) {
+        guard !saving else { return }
+        if subgenres.contains(key) {
+            subgenres.remove(key)
+        } else if subgenres.count < 6 {
+            subgenres.insert(key)
+        }
+    }
+
+    @ViewBuilder
+    private var avoidPart: some View {
+        fineTuneGroup("Avoid") {
+            ForEach(SearchMoodCatalog.avoidGenres, id: \.id) { id, label in
+                avoidChip(id, label)
+            }
+        }
+        field("Anything else to avoid? (optional)", example: "e.g. no gore, no slapstick", text: $avoidText, most: 80)
+    }
+
+    /** Red when it's on: these are kept out (Android's) */
+    private func avoidChip(_ id: Int, _ label: String) -> some View {
+        let on: Bool = excludeGenres.contains(id)
+        return Button {
+            guard !saving else { return }
+            VeraHaptics.tick()
+            if on { excludeGenres.remove(id) } else { excludeGenres.insert(id) }
+        } label: {
+            Text("No \(label)")
+                .veraFont(.label)
+                .foregroundStyle(on ? Dx.danger : Dx.text)
+                .padding(.horizontal, VeraSpace.md + VeraSpace.hair)
+                .frame(minHeight: VeraSize.chip)
+                .background(on ? Dx.danger.opacity(0.2) : Dx.fill, in: .capsule)
+                .overlay(Capsule().strokeBorder(on ? Dx.danger.opacity(0.45) : Color.clear))
                 .frame(minHeight: VeraSize.touch)
                 .contentShape(.rect)
+        }
+        .buttonStyle(VeraPressStyle())
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+
+    private var palettePart: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            fineTuneLabel("Color")
+            SearchFlowLayout(spacing: VeraSpace.xs) {
+                ForEach(SearchMoodSwatch.all) { swatchButton($0) }
             }
-            .disabled(saving)
-            .buttonStyle(VeraPressStyle(scale: 0.98))
+        }
+    }
 
-            if fineTuneOpen {
-                // Length
-                fineTuneLabel("Length")
-                SearchFlowLayout(spacing: VeraSpace.sm) {
-                    ForEach([("any", "Any"), ("short", "Under 90m"), ("medium", "90–150m"), ("long", "> 150m")], id: \.0) { k, label in
-                        Chip(text: label, on: length == k) {
-                            guard !saving else { return }
-                            length = k
-                        }
+    private func swatchButton(_ swatch: SearchMoodSwatch) -> some View {
+        let on: Bool = palette == swatch.key
+        return Button {
+            guard !saving else { return }
+            VeraHaptics.tick()
+            palette = swatch.key
+        } label: {
+            Circle()
+                .fill(swatch.color)
+                .frame(width: 28, height: 28)
+                .overlay(Circle().strokeBorder(on ? Dx.ivory : Dx.borderStrong, lineWidth: on ? 2 : 1))
+                .overlay {
+                    if on {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(Dx.ink)
                     }
                 }
+                .frame(width: VeraSize.touch, height: VeraSize.touch)
+                .contentShape(.rect)
+        }
+        .disabled(saving)
+        .buttonStyle(VeraPressStyle(scale: 0.94))
+        .accessibilityLabel("\(swatch.name) colour")
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
 
-                // Discovery
-                fineTuneLabel("Discovery")
-                SearchFlowLayout(spacing: VeraSpace.sm) {
-                    ForEach([("balanced", "Balanced"), ("gems", "Hidden gems"), ("acclaimed", "Acclaimed 7.5+")], id: \.0) { k, label in
-                        let on: Bool = {
-                            switch k {
-                            case "gems": return obscurity == "gems"
-                            case "acclaimed": return obscurity != "gems" && rating >= 7.3
-                            default: return obscurity != "gems" && rating < 7.3
-                            }
-                        }()
-                        Chip(text: label, on: on) {
-                            guard !saving else { return }
-                            discoveryTouched = true
-                            switch k {
-                            case "gems": obscurity = "gems"; rating = 0
-                            case "acclaimed": obscurity = "any"; rating = 7.5
-                            default: obscurity = "any"; rating = 0
-                            }
-                        }
-                    }
-                }
-
-                // Sub-genres & Vibes
-                fineTuneLabel("Sub-genres & Vibes (TMDB · AniList · TVDB)")
-                SearchFlowLayout(spacing: VeraSpace.sm) {
-                    ForEach(SearchMoodCatalog.visibleSubgenres(kids: kids)) { sg in
-                        let on = subgenres.contains(sg.key)
-                        Chip(text: sg.label, on: on) {
-                            guard !saving else { return }
-                            if on {
-                                subgenres.remove(sg.key)
-                            } else if subgenres.count < 6 {
-                                subgenres.insert(sg.key)
-                            }
-                        }
-                    }
-                }
-
-                // Avoid
-                fineTuneLabel("Avoid")
-                SearchFlowLayout(spacing: VeraSpace.sm) {
-                    ForEach(SearchMoodCatalog.avoidGenres, id: \.id) { gid, label in
-                        let on = excludeGenres.contains(gid)
-                        Chip(text: "No \(label)", on: on) {
-                            guard !saving else { return }
-                            if on { excludeGenres.remove(gid) } else { excludeGenres.insert(gid) }
-                        }
-                    }
-                }
-                TextField("", text: Binding(
-                    get: { avoidText },
-                    set: { avoidText = String($0.prefix(80)) }
-                ), prompt: .veraPrompt("Anything else to avoid? (optional)"))
-                .disabled(saving)
-                .veraField()
-
-                // Palette swatches
-                fineTuneLabel("Color")
-                SearchFlowLayout(spacing: VeraSpace.md) {
-                    ForEach(SearchMoodSwatch.all) { swatch in
-                        let on = palette == swatch.key
-                        Button {
-                            guard !saving else { return }
-                            VeraHaptics.tick()
-                            palette = swatch.key
-                        } label: {
-                            Circle()
-                                .fill(swatch.color)
-                                .frame(width: 28, height: 28)
-                                .overlay {
-                                    Circle().strokeBorder(on ? Dx.ivory : Dx.borderStrong, lineWidth: on ? 2 : 1)
-                                }
-                                .overlay {
-                                    if on {
-                                        Image(systemName: "checkmark")
-                                            .font(.system(size: 13, weight: .bold))
-                                            .foregroundStyle(Dx.ink)
-                                    }
-                                }
-                                .frame(width: VeraSize.touch, height: VeraSize.touch)
-                                .contentShape(.rect)
-                        }
-                        .disabled(saving)
-                        .buttonStyle(VeraPressStyle(scale: 0.94))
-                        .accessibilityLabel("\(swatch.name) colour")
-                        .accessibilityAddTraits(on ? .isSelected : [])
-                    }
-                }
-
-                // Per-mood Adult (18+) only switch
-                if adultUi.visible {
-                    Toggle(isOn: Binding(
-                        get: { adultUi.checked },
-                        set: { next in
-                            VeraHaptics.tick()
-                            moodAdultOnly = next
-                            moodAdultOnlyTouched = true
-                        }
-                    )) {
-                        VStack(alignment: .leading, spacing: VeraSpace.hair) {
-                            Text("Adult (18+) only")
-                                .veraFont(.card)
-                                .foregroundStyle(adultUi.enabled ? Dx.text : Dx.muted)
-                            Text(adultUi.caption)
-                                .veraFont(.meta)
-                                .foregroundStyle(Dx.muted)
-                        }
-                    }
-                    .tint(Dx.accent)
-                    .disabled(!adultUi.enabled)
-                }
+    /** This mood only: the viewer's own Include adult (18+) is in Settings */
+    private var adultRow: some View {
+        Toggle(isOn: Binding(get: { adultUi.checked }, set: { chooseAdultOnly($0) })) {
+            VStack(alignment: .leading, spacing: VeraSpace.hair) {
+                Text("Adult (18+) only")
+                    .veraFont(.card)
+                    .foregroundStyle(adultUi.enabled ? Dx.text : Dx.muted)
+                Text(adultUi.caption)
+                    .veraFont(.meta)
+                    .foregroundStyle(Dx.muted)
             }
+        }
+        .tint(Dx.accent)
+        .disabled(!adultUi.enabled)
+    }
+
+    private func chooseAdultOnly(_ on: Bool) {
+        VeraHaptics.tick()
+        moodAdultOnly = on
+        moodAdultOnlyTouched = true
+    }
+
+    private func fineTuneGroup<Chips: View>(_ label: String, @ViewBuilder chips: () -> Chips) -> some View {
+        VStack(alignment: .leading, spacing: VeraSpace.xs) {
+            fineTuneLabel(label)
+            SearchFlowLayout(spacing: VeraSpace.sm) { chips() }
         }
     }
 
@@ -507,9 +566,7 @@ struct SearchCreateMoodSheet: View {
 
     private func buildOpts() -> JSON {
         var opts: JSON = ["type": type]
-        if isEdit, let updatedAt = (editing?["updatedAt"] as? NSNumber)?.int64Value {
-            opts["baseUpdatedAt"] = updatedAt
-        }
+        if isEdit { opts["baseUpdatedAt"] = (editing?["updatedAt"] as? NSNumber)?.int64Value ?? 0 }
         if let includeAdult = adultUi.includeAdultForSave {
             opts["includeAdult"] = includeAdult
         }
@@ -523,19 +580,19 @@ struct SearchCreateMoodSheet: View {
             opts["avoid"] = trimmedAvoid
         }
         if palette != initialPalette { opts["palette"] = palette }
-        if seeds.map(seedKey) != initialSeeds.map(seedKey) {
-            opts["seeds"] = seeds.prefix(3).map { s -> JSON in
-                var entry: JSON = [
-                    "id": s.int("tmdbId") > 0 ? s.int("tmdbId") : s.int("id"),
-                    "media": s.text("media") ?? (s.string("type") == "series" ? "tv" : "movie"),
-                    "title": s.text("title") ?? s.string("name"),
-                ]
-                if let gids = s["genreIds"] { entry["genreIds"] = gids }
-                if let yr = s.text("year") { entry["year"] = yr }
-                return entry
-            }
+        if seeds.map({ seedKey($0) }) != initialSeeds.map({ seedKey($0) }) {
+            opts["seeds"] = seeds.prefix(3).map { savedSeed($0) }
         }
         return opts
+    }
+
+    private func savedSeed(_ seed: JSON) -> JSON {
+        let id: Int = seed.int("tmdbId") > 0 ? seed.int("tmdbId") : seed.int("id")
+        let media: String = seed.text("media") ?? (seed.string("type") == "series" ? "tv" : "movie")
+        var kept: JSON = ["id": id, "media": media, "title": seedTitle(seed)]
+        if let genres = seed["genreIds"] { kept["genreIds"] = genres }
+        if let year = seed.text("year") { kept["year"] = year }
+        return kept
     }
 
     private func submit() {
@@ -543,32 +600,34 @@ struct SearchCreateMoodSheet: View {
         VeraHaptics.tick()
         saving = true
         error = nil
-        var opts = buildOpts()
-        let trimmedPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-
+        let words = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        let label = name.trimmingCharacters(in: .whitespacesAndNewlines)
         Task {
-            if isEdit, let editId = editing?.text("id") {
-                opts["prompt"] = trimmedPrompt
-                if !trimmedName.isEmpty { opts["name"] = trimmedName }
-                let res = await lane.updateMood(id: editId, patch: opts, stremio: stremio)
-                saving = false
-                if let err = res.error {
-                    error = err
-                } else {
-                    dismiss()
-                    onSaved(nil, res.name)
-                }
-            } else {
-                let res = await lane.createMood(prompt: trimmedPrompt, name: trimmedName, type: type, opts: opts, kids: kids, stremio: stremio)
-                saving = false
-                if let err = res.error {
-                    error = err
-                } else {
-                    dismiss()
-                    onSaved(res.moodId, res.name)
-                }
-            }
+            if isEdit { await saveEdit(words, label) } else { await create(words, label) }
+            saving = false
+        }
+    }
+
+    private func saveEdit(_ words: String, _ label: String) async {
+        guard let id = editing?.text("id") else { return }
+        var patch: JSON = buildOpts()
+        patch["prompt"] = words
+        if !label.isEmpty { patch["name"] = label }
+        let done = await lane.updateMood(id: id, patch: patch, stremio: stremio)
+        finish(error: done.error) { onSaved(nil, done.name) }
+    }
+
+    private func create(_ words: String, _ label: String) async {
+        let done = await lane.createMood(prompt: words, name: label, type: type, opts: buildOpts(), kids: kids, stremio: stremio)
+        finish(error: done.error) { if let id = done.moodId { onSaved(id, done.name) } }
+    }
+
+    private func finish(error said: String?, _ saved: () -> Void) {
+        if let said {
+            error = said
+        } else {
+            saved()
+            dismiss()
         }
     }
 }

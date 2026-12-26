@@ -10,6 +10,8 @@ struct MoodView: View {
 
     @State private var session: BrowseSession?
     @State private var state: BrowseState?
+    /** Its list was asked for from here: from then on, no answer is an answer */
+    @State private var waited = false
 
     private var lane: SearchLane { stremio.searchLane }
     private var target: SearchLane.GridTarget? { lane.gridTarget(for: id) }
@@ -33,43 +35,12 @@ struct MoodView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: VeraSpace.sm) {
                 header
-
-                if let state, state.types.count > 1 {
-                    typeTabs(state)
-                }
-
                 if let state {
-                    if let count = state.count, !count.isEmpty {
-                        Text(count)
-                            .veraFont(.meta)
-                            .foregroundStyle(Dx.muted)
-                            .padding(.horizontal, VeraSpace.gutter)
-                    }
-
-                    if state.hidden > 0 {
-                        Text("\(state.hidden.formatted()) you've watched \(state.hidden == 1 ? "is" : "are") hidden")
-                            .veraFont(.meta)
-                            .foregroundStyle(Dx.quiet)
-                            .padding(.horizontal, VeraSpace.gutter)
-                    }
-
-                    if !state.titles.isEmpty {
-                        PosterGrid(items: state.titles) {
-                            if state.more { session?.more() }
-                        }
-                    }
-
-                    if state.loading {
-                        Loading(text: state.titles.isEmpty ? "Loading titles…" : nil)
-                    } else if let error = state.error, !error.isEmpty {
-                        EmptyState(symbol: "wifi.slash", title: "Couldn't load titles", text: error) {
-                            VeraButton(label: "Try again", icon: "arrow.clockwise", kind: .primary) {
-                                session?.retry()
-                            }
-                        }
-                    } else if state.titles.isEmpty {
-                        EmptyState(symbol: "square.grid.2x2", title: "Nothing here yet", text: "Try another type or check back later.")
-                    }
+                    if state.types.count > 1 { typeTabs(state) }
+                    notes(state)
+                    results(state)
+                } else if target == nil && waited && !lane.homeLoading {
+                    notFound
                 } else {
                     Loading(text: "Loading titles…")
                 }
@@ -79,16 +50,63 @@ struct MoodView: View {
         .screenBackground()
         .navigationTitle(titleText)
         .navigationBarTitleDisplayMode(.inline)
-        .task(id: "\(id)|\(stremio.veraCacheViewer ?? "")") {
+        // (opened before Search's lists were in, or after they failed: it starts as soon as this one is there)
+        .task(id: "\(id)|\(stremio.veraCacheViewer ?? "")|\(target != nil)") {
             state = nil
             session = nil
-            guard let target = lane.gridTarget(for: id) else { return }
+            guard let target = lane.gridTarget(for: id) else {
+                if !lane.homeAsked { lane.loadHome(stremio: stremio) }
+                waited = true
+                return
+            }
             let browse = lane.openBrowseSession(for: target.grid)
             session = browse
             for await next in browse.states {
                 if Task.isCancelled { break }
                 state = next
             }
+        }
+    }
+
+    private var notFound: some View {
+        EmptyState(symbol: "wifi.slash", title: "Couldn't load titles", text: "This list didn't come in.") {
+            VeraButton(label: "Try again", icon: "arrow.clockwise", kind: .primary) {
+                lane.loadHome(stremio: stremio)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func notes(_ state: BrowseState) -> some View {
+        if let count = state.count, !count.isEmpty {
+            Text(count)
+                .veraFont(.meta)
+                .foregroundStyle(Dx.muted)
+                .padding(.horizontal, VeraSpace.gutter)
+        }
+        if state.hidden > 0 {
+            Text("\(state.hidden.formatted()) you've watched \(state.hidden == 1 ? "is" : "are") hidden")
+                .veraFont(.meta)
+                .foregroundStyle(Dx.quiet)
+                .padding(.horizontal, VeraSpace.gutter)
+        }
+    }
+
+    @ViewBuilder
+    private func results(_ state: BrowseState) -> some View {
+        if !state.titles.isEmpty {
+            PosterGrid(items: state.titles) {
+                if state.more { session?.more() }
+            }
+        }
+        if state.loading {
+            Loading(text: state.titles.isEmpty ? "Loading titles…" : nil)
+        } else if let error = state.error, !error.isEmpty {
+            EmptyState(symbol: "wifi.slash", title: "Couldn't load titles", text: error) {
+                VeraButton(label: "Try again", icon: "arrow.clockwise", kind: .primary) { session?.retry() }
+            }
+        } else if state.titles.isEmpty {
+            EmptyState(symbol: "square.grid.2x2", title: "Nothing here yet", text: "Try another type or check back later.")
         }
     }
 
