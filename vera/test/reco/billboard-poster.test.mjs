@@ -582,6 +582,7 @@ test("REV 90 (Bundle C): iOS/iPad switch cleanup, Kids gates, sign-out/sign-in h
     "Search and Library: isolates recent searches without anonymous bucket, gates Library Downloads on Kids/lock, and reloads Library on switch"
   );
   const app = readFileSync(join(iosRoot, "ios/Dxbi/App.swift"), "utf8");
+  const gate = readFileSync(join(iosRoot, "ios/Dxbi/UI/Lumi/LaunchIntro.swift"), "utf8");
   assert.ok(
     app.includes(".onChange(of: stremio.veraSignOutSeq)") &&
     app.includes("stremio.veraSignOutSeq == seq, stremio.account?.signedIn == true") &&
@@ -615,7 +616,11 @@ test("REV 90 (Bundle C): iOS/iPad switch cleanup, Kids gates, sign-out/sign-in h
     "VeraWho keeps a locked viewer's picker open until loaded and chosen, with Try Again and Sign Out"
   );
   assert.ok(
-    app.includes('let wanted = who == nil || who?.bool("show") == true || who?.bool("mustChoose") == true') && app.includes("while who == nil, tries < 3"),
+    app.includes("while who == nil, tries < 3") &&
+    app.includes('answered: who != nil,') && app.includes('show: who?.bool("show") == true,') && app.includes('mustChoose: who?.bool("mustChoose") == true,') &&
+    app.includes("alreadyOpen: veraWhoClear,") && app.includes("veraWhoClear = !closes") &&
+    // (the rule itself, tested in LumiLaunchTests.swift: once open, only a viewer who turns out to be locked closes the app)
+    gate.includes("return !answered || show || mustChoose") && gate.includes("if alreadyOpen { return answered && mustChoose && sameViewer ? true : nil }"),
     "App.swift retries the startup check and shows the picker when it has no answer or the viewer in use is locked"
   );
   const models = readFileSync(join(iosRoot, "ios/Dxbi/Engine/Models.swift"), "utf8");

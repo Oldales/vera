@@ -5,7 +5,7 @@ import SwiftUI
  * Shown underneath `VeraLaunchIntroOverlay` (and after it finishes if startup is still resolving).
  */
 struct LaunchCover: View {
-    /** True while `VeraLaunchIntroOverlay` or `WhoIsWatchingView` covers this view: unmount Lumi so zero frames run. */
+    /** `WhoIsWatchingView` is over this one: no Lumi, so no frames. (Under the launch it leaves by itself, for `LumiCoversScreen`.) */
     var covered: Bool = false
 
     var body: some View {

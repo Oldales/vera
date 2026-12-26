@@ -78,21 +78,13 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         VeraLaunchIntro.shared.markOpenedFromNotification()
     }
 
-    @MainActor
-    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
-        [.banner, .sound]
-    }
-
     func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
         Self.orientations
     }
 
     /** Downloads finished while the app was away: iOS wakes it to hear about them */
     func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String, completionHandler: @escaping () -> Void) {
-        MainActor.assumeIsolated {
-            VeraLaunchIntro.shared.skip()
-            Downloads.shared.backgroundDone = completionHandler
-        }
+        MainActor.assumeIsolated { Downloads.shared.backgroundDone = completionHandler }
     }
 }
 
@@ -158,7 +150,7 @@ struct RootView: View {
                     if launchGate.showTabs {
                         tabs
                     } else {
-                        LaunchCover(covered: launch.active || launchGate.presentWhoPicker)
+                        LaunchCover(covered: launchGate.presentWhoPicker)
                             .toasts()
                             .task { await veraWhoUnanswered() }
                     }
@@ -191,21 +183,30 @@ struct RootView: View {
             veraWhoTask = Task {
                 // (REV 195: a few tries for an engine still starting; no answer at all isn't proof the viewer in use
                 // may open, so the picker shows and says what's needed. mustChoose: the viewer in use is locked.)
+                var asked = stremio.veraTag(stremio.viewer)
                 var who = await stremio.veraWho()
                 var tries = 0
                 while who == nil, tries < 3, !Task.isCancelled, stremio.veraSignOutSeq == seq, run == veraWhoRun {
                     tries += 1
                     try? await Task.sleep(for: .seconds(1))
                     guard !Task.isCancelled, stremio.veraSignOutSeq == seq, run == veraWhoRun else { break }
+                    asked = stremio.veraTag(stremio.viewer)
                     who = await stremio.veraWho()
                 }
                 guard !Task.isCancelled else { return }
-                let wanted = who == nil || who?.bool("show") == true || who?.bool("mustChoose") == true
-                if StartupWhoGate.shouldApplyAnswer(run: run, currentRun: veraWhoRun, alreadyOpen: veraWhoClear),
-                   stremio.veraSignOutSeq == seq, stremio.account?.signedIn == true || stremio.guest {
+                if run == veraWhoRun, stremio.veraSignOutSeq == seq, stremio.account?.signedIn == true || stremio.guest {
                     if who != nil, update == nil { veraWhoStuck = false }
-                    veraWhoClear = !wanted
-                    veraWho = wanted
+                    let closes = StartupWhoGate.closes(
+                        answered: who != nil,
+                        show: who?.bool("show") == true,
+                        mustChoose: who?.bool("mustChoose") == true,
+                        alreadyOpen: veraWhoClear,
+                        sameViewer: asked == nil || asked == stremio.veraTag(stremio.viewer)
+                    )
+                    if let closes {
+                        veraWhoClear = !closes
+                        veraWho = closes
+                    }
                 }
                 if run == veraWhoRun, stremio.veraSignOutSeq == seq { veraWhoSettled = true }
             }
@@ -291,21 +292,13 @@ struct RootView: View {
     private func veraWhoUnanswered() async {
         try? await Task.sleep(for: .seconds(15))
         guard !Task.isCancelled, inside, !veraWhoClear, !veraWho else { return }
-        let decision = StartupWhoGate.unanswered(
-            currentRun: veraWhoRun,
-            veraWasOpen: stremio.veraWasOpen,
-            ready: stremio.ready,
-            viewersEmpty: stremio.viewers.isEmpty
-        )
-        veraWhoRun = decision.nextRun
-        veraWhoTask?.cancel()
-        veraWhoTask = nil
-        if decision.clearTabs {
+        // (the asking goes on: a late answer still closes a picker nobody needs. `StartupWhoGate.closes` says what it may do)
+        if stremio.veraWasOpen {
             veraWhoClear = true
-            veraWhoSettled = decision.settled
+            veraWhoSettled = true
         } else {
-            veraWhoStuck = decision.stuckAtStart
-            veraWho = decision.showPicker
+            veraWhoStuck = !stremio.ready && stremio.viewers.isEmpty
+            veraWho = true
         }
     }
 

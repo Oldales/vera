@@ -260,26 +260,22 @@ final class LumiLaunchTests: XCTestCase {
         XCTAssertFalse(pipIntro.inPictureInPicture)
     }
 
-    func testStartupWhoGateUnansweredAndStaleRetryProtection() {
-        // Case A: veraWasOpen == true opens tabs at 15 s and bumps run so a late nil answer cannot re-lock Home.
-        let openDecision = StartupWhoGate.unanswered(currentRun: 1, veraWasOpen: true, ready: false, viewersEmpty: false)
-        XCTAssertEqual(openDecision.nextRun, 2)
-        XCTAssertTrue(openDecision.clearTabs)
-        XCTAssertTrue(openDecision.settled)
-        XCTAssertFalse(openDecision.showPicker)
-        XCTAssertFalse(StartupWhoGate.shouldApplyAnswer(run: 1, currentRun: openDecision.nextRun, alreadyOpen: true))
-        XCTAssertFalse(StartupWhoGate.shouldApplyAnswer(run: 2, currentRun: openDecision.nextRun, alreadyOpen: true))
-
-        // Case B: veraWasOpen == false (PIN-locked / Kids / multi-viewer) stays closed and opens picker fail-closed.
-        let closedStuck = StartupWhoGate.unanswered(currentRun: 1, veraWasOpen: false, ready: false, viewersEmpty: true)
-        XCTAssertEqual(closedStuck.nextRun, 2)
-        XCTAssertFalse(closedStuck.clearTabs)
-        XCTAssertTrue(closedStuck.showPicker)
-        XCTAssertTrue(closedStuck.stuckAtStart)
-        XCTAssertFalse(StartupWhoGate.shouldApplyAnswer(run: 1, currentRun: closedStuck.nextRun, alreadyOpen: false))
-
-        // Normal answer while still on the active run and not yet open is applied.
-        XCTAssertTrue(StartupWhoGate.shouldApplyAnswer(run: 3, currentRun: 3, alreadyOpen: false))
+    func testWhatAnAnswerToWhoIsWatchingDoes() {
+        func closes(_ answered: Bool, show: Bool = false, mustChoose: Bool = false, open: Bool = false, same: Bool = true) -> Bool? {
+            StartupWhoGate.closes(answered: answered, show: show, mustChoose: mustChoose, alreadyOpen: open, sameViewer: same)
+        }
+        // Not open yet: without an answer it stays closed, and only "nobody has to choose" opens it (a late one too).
+        XCTAssertEqual(closes(false), true)
+        XCTAssertEqual(closes(true, show: true), true)
+        XCTAssertEqual(closes(true, mustChoose: true), true)
+        XCTAssertEqual(closes(true), false)
+        // Open offline after 15 s: the asking that ends without an answer a minute later leaves it open.
+        XCTAssertNil(closes(false, open: true))
+        XCTAssertNil(closes(true, open: true))
+        XCTAssertNil(closes(true, show: true, open: true))
+        // But a viewer that turns out to be locked closes it, unless someone else was opened meanwhile.
+        XCTAssertEqual(closes(true, mustChoose: true, open: true), true)
+        XCTAssertNil(closes(true, mustChoose: true, open: true, same: false))
     }
 
     // MARK: - Visual keyframe strip (side-by-side against Android launch-frames.png)
