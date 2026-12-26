@@ -47,7 +47,10 @@ struct PlayerScreen: View {
     var body: some View {
         GeometryReader { geo in
             let sideways = geo.size.width > geo.size.height
-            let barVisible = visible && !locked && activeSheet == nil && !guideShown
+            // (the controls and the pills wait for the first picture, under the curtain: UI/Lumi/PlayerCurtain.swift)
+            let pictureShown = playback.hasEverRendered
+            let barVisible = PlayerCurtainRules.controlsShow(pictureShown: pictureShown, visible: visible, paused: playback.paused)
+                && !locked && activeSheet == nil && !guideShown
             let upNextVisible = PlayerControlsModel.showUpNextCard(
                 upNextDue: playback.upNext.isOpen,
                 dismissed: playback.upNext.dismissed,
@@ -57,7 +60,7 @@ struct PlayerScreen: View {
                 guideOpen: guideShown
             )
             let skipVisible = PlayerControlsModel.showSkipPill(
-                hasSegment: playback.segment != nil,
+                hasSegment: pictureShown && playback.segment != nil,
                 locked: locked,
                 sheetOpen: activeSheet != nil,
                 guideOpen: guideShown,
@@ -91,6 +94,8 @@ struct PlayerScreen: View {
                 Gestures(handler: gestures)
                     .ignoresSafeArea()
 
+                PlayerCurtain(playback: playback, controlsUp: barVisible)
+
                 if rebufferShown && seekPreview == nil && activeSheet == nil && !guideShown {
                     rebufferOverlay(barVisible: barVisible)
                         .allowsHitTesting(false)
@@ -120,6 +125,7 @@ struct PlayerScreen: View {
                 }
             }
             .animation(VeraMotion.calm(reduceMotion, VeraMotion.out(VeraMotion.ui)), value: visible)
+            .animation(VeraMotion.calm(reduceMotion, VeraMotion.out(VeraMotion.ui)), value: pictureShown)
             .animation(VeraMotion.calm(reduceMotion, VeraMotion.out(VeraMotion.ui)), value: activeSheet != nil)
             .animation(VeraMotion.calm(reduceMotion, VeraMotion.out(VeraMotion.ui)), value: guideShown)
             .animation(VeraMotion.calm(reduceMotion, VeraMotion.out(VeraMotion.ui)), value: rebufferShown)
@@ -146,7 +152,7 @@ struct PlayerScreen: View {
         .statusBarHidden(true)
         .persistentSystemOverlays(.hidden)
         .onReceive(clock) { now = $0 }
-        .onChange(of: playback.buffering) { _, isBuffering in
+        .onChange(of: playback.hasEverRendered && playback.buffering) { _, isBuffering in
             updateRebufferIndicator(isBuffering)
         }
         .onChange(of: playback.inWatchParty) { _, inParty in

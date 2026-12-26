@@ -38,7 +38,7 @@ enum SettingsCatalog {
             symbol: "paintpalette",
             summary: "Accent colour, Lumi, app logo, sounds",
             groups: [
-                SettingsGroupSpec(name: nil, keys: ["look.accent", "go.lumiCustomise", "look.appIcon", "soundVolume"]),
+                SettingsGroupSpec(name: nil, keys: ["look.accent", "look.startScreen", "go.lumiCustomise", "look.appIcon", "soundVolume"]),
             ]
         ),
         SettingsSectionSpec(
@@ -541,8 +541,16 @@ enum SettingsCatalog {
                 options: accentChoices.map { ($0.key, $0.label) },
                 val: stremio.profilesLane.accentKey
             )
+        case "look.startScreen":
+            return make(
+                type: "select",
+                label: "Video loading screen",
+                description: "What shows while a stream starts: blurred title backdrop and tungsten beam (Cinema backdrop), classic animated Lumi (Lumi), a star landing above Lumi (Lumi flare), or Lumi hopping and sending her star round a loop and back (Lumi spiral).",
+                options: VeraLumiLook.startScreenStyles.map { ($0.id, $0.label) },
+                val: VeraLumiLook.shared.startScreenStyle
+            )
         case "go.lumiCustomise":
-            return make(type: "link", label: "Customise Lumi", description: "Choose Lumi's size, colours, face and accessories for launch and Little Lumi.")
+            return make(type: "link", label: "Customise Lumi", description: "Choose Lumi's size, colours, face and accessories for launch, Little Lumi and the Lumi loading screens.")
         case "look.appIcon":
             return make(
                 type: "select",

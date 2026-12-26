@@ -100,6 +100,101 @@ extension ScreenTests {
         XCTAssertFalse(element("Harbour Lights").exists, "Viewer gate leaked Home before Who's watching")
     }
 
+    /** Plays a film whose stream is still starting, and waits for the curtain over it */
+    private func startStream(_ fixture: String, style: String, text: TextSize = .normal, upright: Bool = false) throws {
+        XCUIDevice.shared.orientation = .portrait
+        try open(fixture, title: "movie/tt99999902", text: text)
+        waitFor("The Long Orbit")
+        app.buttons["Play"].firstMatch.tap()
+        waitFor("Play the Best Stream")
+        app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Play the Best Stream")).firstMatch.tap()
+        if !upright { XCUIDevice.shared.orientation = .landscapeLeft }
+        _ = waitStatus("PlayerCurtainStatus", contains: "style=\(style),")
+    }
+
+    private func assertButton(_ label: String, _ why: String, file: StaticString = #filePath, line: UInt = #line) {
+        let button = app.buttons[label].firstMatch
+        XCTAssertTrue(button.waitForExistence(timeout: 10), "\(why): no \"\(label)\"", file: file, line: line)
+        XCTAssertTrue(button.isHittable, "\(why): \"\(label)\" can't be tapped", file: file, line: line)
+    }
+
+    /** What the player shows until the first picture: every loading screen, sideways and upright, with the way out over it */
+    func testPlayerCurtain() throws {
+        let screens = [
+            ("lumi-player-cinema", "cinema", false), ("lumi-player-cinema-upright", "cinema", true),
+            ("lumi-player-lumi", "lumi", false), ("lumi-player-spiral", "lumi_spiral", false),
+            ("lumi-player-flare", "lumi_flare", false), ("lumi-player-flare-upright", "lumi_flare", true),
+        ]
+        for size in sizes {
+            for (fixture, style, upright) in screens {
+                try startStream(fixture, style: style, text: size, upright: upright)
+                assertButton("Cancel playback", fixture)
+                XCTAssertFalse(app.buttons["Settings"].firstMatch.exists, "\(fixture): the player's controls are over the curtain")
+                if style == "cinema" {
+                    shot(fixture)
+                } else {
+                    _ = waitStatus("PlayerCurtainStatus", contains: "up=1,running=1")
+                    // (the star has landed, or is on its way round)
+                    Thread.sleep(forTimeInterval: 3)
+                    try snap(fixture + (size == .normal ? "" : "-largest"))
+                }
+            }
+        }
+
+        // The app goes away and comes back: Lumi goes on.
+        XCUIDevice.shared.press(.home)
+        Thread.sleep(forTimeInterval: 1)
+        app.activate()
+        _ = waitStatus("PlayerCurtainStatus", contains: "up=1,running=1")
+
+        // Cancel closes the player, and its curtain with it.
+        app.buttons["Cancel playback"].firstMatch.tap()
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(app.descendants(matching: .any)["PlayerCurtainStatus"].firstMatch.waitForNonExistence(timeout: 10), "the curtain outlived the player")
+        waitFor("The Long Orbit")
+    }
+
+    /** With Reduce Motion Lumi stands still, and what can be over a video is over the curtain too */
+    func testPlayerCurtainStillAndUnderTheRest() throws {
+        for size in sizes {
+            try startStream("lumi-player-calm", style: "lumi_flare", text: size)
+            _ = waitStatus("PlayerCurtainStatus", contains: "up=1,running=0")
+            assertButton("Cancel playback", "Reduce Motion")
+            shot("lumi-player-calm")
+
+            // No connection: its banner, and the banner's own way out.
+            try startStream("lumi-player-offline", style: "lumi_flare", text: size)
+            waitFor("Waiting for the connection")
+            assertButton("Close", "offline")
+            assertButton("Cancel playback", "offline")
+            try snap("lumi-player-offline" + (size == .normal ? "" : "-largest"))
+
+            // Paused before the first picture (a call): the player's own controls, or there'd be no way to go on.
+            try startStream("lumi-player-paused", style: "lumi", text: size)
+            assertButton("Forward 10 seconds", "paused")
+            assertButton("Back", "paused")
+            XCTAssertFalse(app.buttons["Cancel playback"].firstMatch.exists, "two ways back on one spot")
+            try snap("lumi-player-paused" + (size == .normal ? "" : "-largest"))
+        }
+        XCUIDevice.shared.orientation = .portrait
+    }
+
+    /** The first picture: the curtain goes, nothing of it asks for frames any more, and the player is there */
+    func testPlayerCurtainGoesWithTheFirstPicture() throws {
+        for (fixture, style) in [("lumi-player-picture", "lumi_flare"), ("lumi-player-picture-cinema", "cinema")] {
+            try startStream(fixture, style: style)
+            let after = waitStatus("PlayerCurtainStatus", contains: "up=0,running=0", timeout: 30)
+            if style != "cinema" { XCTAssertGreaterThan(intField("draws", in: after), 20, "Lumi never moved: \(after)") }
+            XCTAssertTrue(app.buttons["Cancel playback"].firstMatch.waitForNonExistence(timeout: 5))
+            assertButton("Settings", "the picture is there")
+            Thread.sleep(forTimeInterval: 0.6)
+            let later = app.descendants(matching: .any)["PlayerCurtainStatus"].firstMatch.value as? String ?? ""
+            XCTAssertEqual(intField("draws", in: later), intField("draws", in: after), "Lumi is still drawn behind the picture")
+            shot(fixture)
+        }
+        XCUIDevice.shared.orientation = .portrait
+    }
+
     /** The three loading stages: touch-ready at rest, exact body tap, hold-to-pet, star throw, and Calm display-link stop. */
     func testLumiStages() throws {
         try open("home", gallery: "lumi")
@@ -199,6 +294,11 @@ extension ScreenTests {
             press("Look & sound")
             press("Customise Lumi")
             waitFor("Lumi preview")
+            // (the loading screen has no Lumi on it yet)
+            waitFor("Loading screen is Cinema backdrop")
+            shot("lumi-customise-cinema")
+            press("Use Lumi flare")
+            XCTAssertTrue(app.buttons["Use Lumi flare"].firstMatch.waitForNonExistence(timeout: 5), "the banner stays with Lumi flare chosen at \(size)")
             shot("lumi-customise")
 
             pressInHorizontalStrip("Headwear", anchoredBy: "Body")
@@ -233,6 +333,13 @@ extension ScreenTests {
             XCTAssertTrue(reset.waitForNonExistence(timeout: 5), "Reset stays when there's nothing to reset at \(size)")
 
             app.navigationBars.buttons.element(boundBy: 0).tap()
+            press("Video loading screen")
+            waitFor("What shows while a stream starts")
+            shot("lumi-loading-screen")
+            press("Lumi spiral")
+            waitFor("Customise Lumi")
+            let row = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Video loading screen' AND label CONTAINS[c] 'Lumi spiral'")).firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 5), "Video loading screen doesn't say Lumi spiral at \(size)")
             press("App logo")
             waitFor("Luminous Lumi")
             shot("lumi-app-logo")

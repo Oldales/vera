@@ -196,7 +196,7 @@ struct CustomiseLumiContent: View {
             stagePreview
                 .padding(.horizontal, VeraSpace.gutter)
 
-            if VeraLumiLook.stagesInPlayer, startScreenStyle == "cinema" {
+            if startScreenStyle == "cinema" {
                 cinemaBanner
                     .padding(.horizontal, VeraSpace.gutter)
             }

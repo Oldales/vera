@@ -120,13 +120,14 @@ final class LumiCustomiseTests: XCTestCase {
         }
     }
 
-    /** Settings has a row for each, that opens its screen; a loading screen the player doesn't show has none */
+    /** Settings has a row for each, in Android's order, that opens its screen (the loading screen's: a list to pick from) */
     func testSettingsHasARowForEach() {
         let keys = SettingsCatalog.sections.first { $0.name == "Look & sound" }?.keys ?? []
-        XCTAssertEqual(keys.filter { $0 == "go.lumiCustomise" || $0 == "look.appIcon" }, ["go.lumiCustomise", "look.appIcon"])
+        let lumi = ["look.startScreen", "go.lumiCustomise", "look.appIcon"]
+        XCTAssertEqual(keys.filter { lumi.contains($0) }, lumi)
         XCTAssertEqual(SettingsCatalog.route(for: "go.lumiCustomise"), .customiseLumi)
         XCTAssertEqual(SettingsCatalog.route(for: "look.appIcon"), .appIcon)
-        XCTAssertEqual(SettingsCatalog.sections.flatMap(\.keys).contains("look.startScreen"), VeraLumiLook.stagesInPlayer)
+        XCTAssertNil(SettingsCatalog.route(for: "look.startScreen"))
     }
 
     func testVeraLumiLookReadsLiveSystemAppIconOnInit() {

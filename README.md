@@ -73,7 +73,7 @@ Each release also includes `SHA256SUMS.txt` and GitHub SLSA build provenance att
 - `Subtitles on the TV` — addon subtitles (SRT, ASS, TTML, WebVTT) show when casting, with their timing, size and height changed from the phone. Subtitles inside the video file itself don't.
 - `Casting that keeps going` — the next episode, a replacement for a stream that fails, or another sound starts on the TV by itself. Move a video from the phone to the TV and back without losing your place.
 - `Choose your home screen icon` — on Android, iPhone and iPad, open *Settings → Look & sound → App logo* to preview the default Amber / Charcoal paper ticket, Luminous Lumi, Lumi, or five single-ticket and connected-roll colour pairs. Stays on this device; select *Default (Ticket · Amber / Charcoal)* to switch back.
-- `Customise Lumi` — on Android, iPhone and iPad (*Settings → Look & sound → Customise Lumi*), pick a size, colours, eyes, and smile, and mix headwear, ears or wings, and glasses. Your look appears in the launch animation, on Little Lumi, and on all three Lumi loading screens (Android).
+- `Customise Lumi` — on Android, iPhone and iPad (*Settings → Look & sound → Customise Lumi*), pick a size, colours, eyes, and smile, and mix headwear, ears or wings, and glasses. Your look appears in the launch animation, on Little Lumi, and on all three Lumi loading screens. Pick what shows while a stream starts under *Look & sound → Video loading screen*.
 - `Made for each screen` — a native phone app, a remote-first TV app, a Windows app with mpv, and an iPhone / iPad app with Lumi, Library categories and filters, and Downloads you can pause, queue by the season and clear up, as on Android.
 
 <p align="center">

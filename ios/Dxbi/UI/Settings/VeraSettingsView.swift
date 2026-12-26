@@ -181,6 +181,8 @@ enum SettingsActions {
         switch s.key {
         case "playIn":
             stremio.otherApp = decoded as? String
+        case "look.startScreen":
+            if let style = decoded as? String { VeraLumiLook.shared.startScreenStyle = style }
         case "look.accent":
             if let key = decoded as? String {
                 Task {
