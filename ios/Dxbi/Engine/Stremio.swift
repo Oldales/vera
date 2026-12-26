@@ -106,6 +106,10 @@ final class Stremio {
         veraSigningOut = cache.bool(forKey: "signingOut")
         otherApp = cache.string(forKey: "otherApp")
         scrubSaved()
+        // Discard legacy viewer-only offline markers (v2 binds account + viewer)
+        if let old = cache.string(forKey: "x.openViewer"), !old.hasPrefix("v2:") {
+            cache.removeObject(forKey: "x.openViewer")
+        }
         // the last of each, from the launch before (Home caches only when viewer-tagged, REV 90)
         veraCacheViewer = cache.string(forKey: "x.cacheViewer")
         veraBillboardViewer = cache.string(forKey: "x.billboardViewer")
@@ -462,7 +466,7 @@ final class Stremio {
         discover = nil
         details = nil
         pendingSearch = nil
-        for k in ["state.board", "state.continue_watching_preview", "x.billboard", "x.billboardViewer", "x.cacheViewer", "x.myList", "x.forYou", "x.airing", "x.layout"] {
+        for k in ["state.board", "state.continue_watching_preview", "x.billboard", "x.billboardViewer", "x.cacheViewer", "x.openViewer", "x.myList", "x.forYou", "x.airing", "x.layout"] {
             cache.removeObject(forKey: k)
         }
         if let tag = veraCacheViewer { cache.set(tag, forKey: "x.cacheViewer") }
@@ -504,9 +508,26 @@ final class Stremio {
         }
     }
 
+    /** Account + viewer marker for `x.openViewer` (`v2:<account>|<viewerTag>`). Legacy bare `id:kids` markers never match. */
+    func veraOfflineOpenMarker(for viewerTag: String?) -> String? {
+        guard let viewerTag, !viewerTag.isEmpty else { return nil }
+        let acct: String
+        if let key = account?.accountKey, !key.isEmpty {
+            acct = "a:\(key)"
+        } else if guest && account?.signedIn != true {
+            acct = "guest"
+        } else {
+            return nil
+        }
+        return "v2:\(acct)|\(viewerTag)"
+    }
+
     /** The page can't say who's watching (offline): the last time it could, the viewer whose Home is kept here was free
         to open, with nobody to choose and no PIN */
-    var veraWasOpen: Bool { veraCacheViewer != nil && cache.string(forKey: "x.openViewer") == veraCacheViewer }
+    var veraWasOpen: Bool {
+        guard let expected = veraOfflineOpenMarker(for: veraCacheViewer) else { return false }
+        return cache.string(forKey: "x.openViewer") == expected
+    }
 
     /** Whether a kids profile is in use; before the page has said, the last one that was */
     var kidsNow: Bool { viewer?.kids ?? (veraCacheViewer?.hasSuffix(":1") == true) }

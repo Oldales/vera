@@ -482,11 +482,12 @@ extension Stremio {
         await dx("phone.veraForgetPlayFails") as? JSON
     }
 
-    /** Single session-bound writer for `x.openViewer` so stale replies or PIN-unlocked sessions never authorize offline open */
-    private func updateOfflineOpenMarker(expectedGeneration: Int, expectedViewerTag: String?, allow: Bool) {
-        guard sameProfileSession(expectedGeneration, viewerTag: expectedViewerTag) else { return }
-        if allow, let tag = expectedViewerTag {
-            cache.set(tag, forKey: "x.openViewer")
+    /** Single session-bound writer for `x.openViewer` so stale replies, wrong accounts, or PIN-unlocked sessions never authorize offline open */
+    private func updateOfflineOpenMarker(expectedSession: ProfileWriteSession, expectedMarker: String?, allow: Bool) {
+        guard profileWriteSession == expectedSession else { return }
+        let currentMarker = veraOfflineOpenMarker(for: expectedSession.viewerTag)
+        if allow, let marker = expectedMarker, currentMarker == marker {
+            cache.set(marker, forKey: "x.openViewer")
         } else {
             cache.removeObject(forKey: "x.openViewer")
         }
@@ -500,6 +501,7 @@ extension Stremio {
     // Vera: "Who's watching?" (UI/Profiles/WhoIsWatchingView.swift), with the computer's rules (dx.bi's plugin, phone.vera*)
     func veraWho() async -> JSON? {
         let session = profileWriteSession
+        let marker = veraOfflineOpenMarker(for: session.viewerTag)
         let who = await dx("phone.veraWho") as? JSON
         if let who, profileWriteSession == session {
             let safeOffline = ProfilePolicy.mayMarkOfflineOpen(
@@ -507,7 +509,7 @@ extension Stremio {
                 viewerKids: viewer?.kids,
                 viewerCount: viewers.count
             )
-            updateOfflineOpenMarker(expectedGeneration: session.generation, expectedViewerTag: session.viewerTag, allow: safeOffline)
+            updateOfflineOpenMarker(expectedSession: session, expectedMarker: marker, allow: safeOffline)
         }
         return who
     }
@@ -603,12 +605,12 @@ extension Stremio {
 
     /** Full profile management payload (profiles, kids ages, Stremio profiles & avatars, colour/emoji palettes) */
     func veraProfiles() async -> JSON? {
-        let gen = profilesLane.generation
-        let whoTag = veraTag(viewer)
+        let session = profileWriteSession
+        let marker = veraOfflineOpenMarker(for: session.viewerTag)
         let profiles = await ask("dx", ["method": "phone.veraProfiles", "args": [Any]()], timeout: 30) as? JSON
-        if let profiles {
+        if let profiles, profileWriteSession == session {
             let safeOffline = ProfilePolicy.mayMarkOfflineOpen(profiles: profiles)
-            updateOfflineOpenMarker(expectedGeneration: gen, expectedViewerTag: whoTag, allow: safeOffline)
+            updateOfflineOpenMarker(expectedSession: session, expectedMarker: marker, allow: safeOffline)
         }
         return profiles
     }

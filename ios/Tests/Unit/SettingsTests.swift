@@ -403,7 +403,7 @@ final class SettingsTests: XCTestCase {
             if let priorOpen { defaults.set(priorOpen, forKey: "x.openViewer") } else { defaults.removeObject(forKey: "x.openViewer") }
         }
         let stremio = Stremio()
-        defaults.set("main:0", forKey: "x.openViewer")
+        defaults.set("v2:a:accA|main:0", forKey: "x.openViewer")
         stremio.viewers = [Viewer(id: "main", name: "Sam")]
         let seqBefore = stremio.veraSignOutSeq
         stremio.veraRequireViewerRecheck()
@@ -418,6 +418,53 @@ final class SettingsTests: XCTestCase {
         XCTAssertFalse(ProfilePolicy.canSubmitNewPin("1234", again: "1235", stremio: false))
         XCTAssertEqual(ProfilePolicy.sanitizedName("  Alexandria Bartholomew-Kensington  "), "Alexandria Bartholom")
         XCTAssertEqual(ProfilePolicy.sanitizedPin("12a34-56", maxDigits: 4), "1234")
+    }
+
+    func testOfflineOpenMarkerBindsAccountAndDiscardsLegacy() {
+        let defaults = UserDefaults.standard
+        let priorOpen = defaults.object(forKey: "x.openViewer")
+        let priorCacheViewer = defaults.object(forKey: "x.cacheViewer")
+        let priorGuest = defaults.object(forKey: "guest")
+        defer {
+            if let priorOpen { defaults.set(priorOpen, forKey: "x.openViewer") } else { defaults.removeObject(forKey: "x.openViewer") }
+            if let priorCacheViewer { defaults.set(priorCacheViewer, forKey: "x.cacheViewer") } else { defaults.removeObject(forKey: "x.cacheViewer") }
+            if let priorGuest { defaults.set(priorGuest, forKey: "guest") } else { defaults.removeObject(forKey: "guest") }
+        }
+
+        // Legacy bare viewer-only marker is discarded on launch and never authorizes offline open
+        defaults.set("main:0", forKey: "x.openViewer")
+        defaults.set(false, forKey: "guest")
+        let stremio = Stremio()
+        XCTAssertNil(defaults.string(forKey: "x.openViewer"))
+
+        stremio.veraCacheViewer = "main:0"
+        stremio.account = Account(["signedIn": true, "veraShareAccount": "accA", "user": ["email": "a@example.com"]])
+        defaults.set("main:0", forKey: "x.openViewer")
+        XCTAssertFalse(stremio.veraWasOpen)
+
+        // v2 marker matches only the bound account + viewer
+        let markerA = stremio.veraOfflineOpenMarker(for: "main:0")
+        XCTAssertEqual(markerA, "v2:a:accA|main:0")
+        defaults.set(markerA, forKey: "x.openViewer")
+        XCTAssertTrue(stremio.veraWasOpen)
+
+        // Another signed-in account with the same viewer tag cannot reuse Account A's marker
+        stremio.account = Account(["signedIn": true, "veraShareAccount": "accB", "user": ["email": "b@example.com"]])
+        XCTAssertFalse(stremio.veraWasOpen)
+
+        // Signed-out / guest cannot reuse Account A's marker either
+        stremio.account = nil
+        stremio.guest = true
+        XCTAssertFalse(stremio.veraWasOpen)
+        let guestMarker = stremio.veraOfflineOpenMarker(for: "main:0")
+        XCTAssertEqual(guestMarker, "v2:guest|main:0")
+        defaults.set(guestMarker, forKey: "x.openViewer")
+        XCTAssertTrue(stremio.veraWasOpen)
+
+        // Switching viewers immediately clears x.openViewer
+        stremio.veraOnViewerSwitch(to: Viewer(id: "two", name: "Alexandria"))
+        XCTAssertNil(defaults.string(forKey: "x.openViewer"))
+        XCTAssertFalse(stremio.veraWasOpen)
     }
 
     func testPasswordResetURLMatchesAndroid() {
