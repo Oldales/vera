@@ -68,11 +68,15 @@ sealed interface VeraPlayAnswer {
         }
 
         /**
-         * The class a download keeps after an online answer (Lean reclassify): only a legacy one (saved before P0-A)
-         * takes the class found; a clean or adult one keeps what it was saved as, and nothing found changes nothing
+         * The class a download keeps after an online answer (Lean reclassify): a legacy download takes a found clean or
+         * adult class; a stored clean download becomes adult when found adult online; an adult download stays adult;
+         * nothing found (failed or unknown lookup) changes nothing
          */
-        fun reclassify(stored: Stored, found: Stored?): Stored =
-            if (stored == Stored.LEGACY && found != null && found != Stored.LEGACY) found else stored
+        fun reclassify(stored: Stored, found: Stored?): Stored = when {
+            stored == Stored.LEGACY && (found == Stored.CLEAN || found == Stored.ADULT) -> found
+            stored == Stored.CLEAN && found == Stored.ADULT -> Stored.ADULT
+            else -> stored
+        }
 
         /** [stored] as the downloads keep it ("veraAdult"): null for legacy, which is never written */
         fun storedName(stored: Stored): String? = when (stored) {
@@ -83,7 +87,7 @@ sealed interface VeraPlayAnswer {
 
         /**
          * A download's stream as the app hands it on: what phone.download saved, with the class found online since
-         * ([reclassified], kept apart by Downloads.kt) when it was saved before P0-A. The same rule as [reclassify]
+         * ([reclassified], kept apart by Downloads.kt) applied by the same rule as [reclassify]
          */
         fun withReclassified(stream: JSONObject, reclassified: String?): JSONObject {
             val stored = storedOf(stream)

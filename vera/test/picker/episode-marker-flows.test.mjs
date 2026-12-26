@@ -72,9 +72,12 @@ test("a download on the computer: the episode's own words are no marker, and a f
   assert.deepEqual(await play(ROCK, { veraAdult: "clean" }), ["plays", 1]);
   assert.deepEqual(await play(ROCK, {}), ["plays", 1]);
   assert.deepEqual(await play(null, { veraAdult: "clean" }), ["plays", 1]);
-  assert.deepEqual(await play(null, { veraAdult: "clean", filename: "30.Rock.S02E12.mkv" }), ["plays", 0]);
+  assert.deepEqual(await play(null, { veraAdult: "clean", filename: "30.Rock.S02E12.mkv" }), ["plays", 1], "clean unmarked file still looks up online, and keeps clean when lookup fails");
   assert.deepEqual(await play(null, {}), ["18+ blocked", 1]);
   assert.deepEqual(await play(ADULT, { veraAdult: "clean" }), ["18+ blocked", 1]);
+  // (saved as clean before PR #126 read Stremio core's genre links: looked up online and blocked even with an unmarked file name)
+  const ADULT_LINKS = { ...ROCK, genres: undefined, links: [{ name: "Adult", category: "Genres" }] };
+  assert.deepEqual(await play(ADULT_LINKS, { veraAdult: "clean", filename: "30.Rock.S02E12.mkv" }), ["18+ blocked", 1]);
   assert.deepEqual(await play(ROCK, { veraAdult: "clean", filename: "30.Rock.S02E11.XXX.mkv" }), ["18+ blocked", 1]);
   assert.deepEqual(await play(ROCK, { veraAdult: "adult" }), ["18+ blocked", 0]);
 });

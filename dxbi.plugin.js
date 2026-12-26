@@ -52430,9 +52430,11 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         const allowAdult = typeof viewers !== "undefined" && typeof viewers.allowAdult === "function" && viewers.allowAdult() === true;
         if (!allowAdult) {
           const fakeStream = { title: x.name || "", behaviorHints: { filename: x.filename || "" } };
-          // (a marker word may be the title's own, "MILF Island": looked up before a refusal. When it can't be, what
-          // the file was saved as decides. AdultSafetySpec lookedUp, savedOnline)
-          let verdict = x.veraAdult === "adult" ? "deny" : x.veraAdult === "clean" && !veraStreamAdultMarked(fakeStream, null) ? "allow" : "unavailable";
+          // (a download stored adult stays blocked; any other — including one stored clean — is looked up when online
+          // so a title found adult since it was saved is still refused, and a marker word that is the title's own,
+          // "MILF Island", is checked against its details. When the lookup fails, what it was saved as decides.
+          // AdultSafetySpec lookedUp, savedOnline, desktopSavedPlay)
+          let verdict = x.veraAdult === "adult" ? "deny" : "unavailable";
           if (verdict === "unavailable") {
             const meta = await veraAdultTitleLookup(x.type || "movie", x.metaId).catch(() => null);
             verdict = x.veraAdult === "clean" && veraAdultTitleClass(meta) === "unknown"
@@ -73782,7 +73784,7 @@ function createMoods(deps = {}) {
       // it isn't allowed, "unavailable" when its title couldn't be looked up with 18+ off. Never a link for either.
       // Whenever the title was found, every answer also carries veraAdult ("clean" | "adult", AdultSafetySpec
       // foundStored: a link becomes { link, veraAdult }, null becomes { veraAdult }) for the app to reclassify a
-      // download saved before P0 (Lean reclassify: only legacy ever moves). Never from a title that wasn't found.
+      // download online (Lean reclassify: legacy -> clean|adult, clean -> adult; adult stays adult). Never from a title that wasn't found.
       async veraSavedLink(saved, next) {
         if (!saved || !saved.url || !saved.type || !saved.metaId) return null;
         let metaBase = null;
