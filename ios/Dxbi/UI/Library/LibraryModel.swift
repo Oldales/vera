@@ -175,22 +175,9 @@ enum LibraryStatus: String, Hashable {
 
 /** Adult, Kids, and hidden-title guards applied to every Library read (live and cached) */
 enum LibrarySafety {
-    private static let adultGenres: Set<String> = ["adult", "hentai", "porn", "xxx"]
-    private static let adultRatings: Set<String> = ["xxx", "rx"]
-
-    /** Mirrors vera/phone/controls-bridge.js adultRow */
+    /** Shares HomeTitleFilter.isAdultJSON so Home and Library enforce one identical rule (`genres` + `genre`, flags, ratings) */
     static func isAdult(_ o: JSON) -> Bool {
-        if o.bool("adult") || o.bool("isAdult") { return true }
-        if o.object("behaviorHints")?.bool("adult") == true { return true }
-        if o.strings("genres").contains(where: { adultGenres.contains($0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) }) {
-            return true
-        }
-        for key in ["certification", "rated"] {
-            if let cert = o.text(key)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), adultRatings.contains(cert) {
-                return true
-            }
-        }
-        return false
+        HomeTitleFilter.isAdultJSON(o)
     }
 
     /** Strips adult-marked titles whenever 18+ is off or on a Kids profile */
@@ -208,27 +195,110 @@ enum LibrarySafety {
         case unverified(fallback: [LibraryItem]?)
     }
 
+    /** Thread-safe one-shot race coordinator so a hung `shared.ask("allowed")` never stalls offline Library */
+    private final class AllowedRace: @unchecked Sendable {
+        private let lock = NSLock()
+        private var cont: CheckedContinuation<Set<String>?, Never>?
+        private var resolved = false
+        private var result: Set<String>?
+        private var cancelled = false
+
+        func attach(_ c: CheckedContinuation<Set<String>?, Never>) {
+            let immediate: (Bool, Set<String>?) = lock.withLock {
+                if resolved { return (true, result) }
+                if cancelled { resolved = true; return (true, nil) }
+                cont = c
+                return (false, nil)
+            }
+            if immediate.0 { c.resume(returning: immediate.1) }
+        }
+
+        func finish(_ value: Set<String>?) {
+            let c: CheckedContinuation<Set<String>?, Never>? = lock.withLock {
+                guard !resolved else { return nil }
+                resolved = true
+                result = value
+                let current = cont
+                cont = nil
+                return current
+            }
+            c?.resume(returning: value)
+        }
+
+        func cancel() {
+            let c: CheckedContinuation<Set<String>?, Never>? = lock.withLock {
+                cancelled = true
+                guard !resolved else { return nil }
+                resolved = true
+                let current = cont
+                cont = nil
+                return current
+            }
+            c?.resume(returning: nil)
+        }
+    }
+
+    private static func askAllowedKeys(items: [LibraryItem], shared: VeraShared, timeout: Duration?) async -> Set<String>? {
+        func extract(_ raw: Any?) -> Set<String>? {
+            guard let kept = raw as? [Any] else { return nil }
+            return Set(kept.compactMap { ($0 as? JSON).map { $0.string("type") + ":" + $0.string("id") } })
+        }
+        let wireEntries = items.map { ($0.id, $0.type, $0.name) }
+        guard let timeout else {
+            let payload: [JSON] = wireEntries.map { ["id": $0.0, "type": $0.1, "name": $0.2] }
+            return extract(await shared.ask("allowed", ["titles": payload]))
+        }
+        let race = AllowedRace()
+        let worker = Task<Set<String>?, Never> {
+            let payload: [JSON] = wireEntries.map { ["id": $0.0, "type": $0.1, "name": $0.2] }
+            return extract(await shared.ask("allowed", ["titles": payload]))
+        }
+        let timer = Task<Void, Never> {
+            try? await Task.sleep(for: timeout)
+        }
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { cont in
+                race.attach(cont)
+                Task {
+                    let keys = await worker.value
+                    timer.cancel()
+                    race.finish(keys)
+                }
+                Task {
+                    await timer.value
+                    guard !Task.isCancelled else { return }
+                    worker.cancel()
+                    race.finish(nil)
+                }
+            }
+        } onCancel: {
+            worker.cancel()
+            timer.cancel()
+            race.cancel()
+        }
+    }
+
     /**
      * Applies adult filtering AND, when the shared Kotlin engine is present (`shared.isHere`), calls
      * `shared.ask("allowed", ...)` directly so `nil` (no answer / timeout) stays distinct from `[]` (nothing allowed).
+     * When [timeout] is set, returns `.unverified` promptly if the engine does not answer (e.g. offline launch).
      */
     static func filterReadOutcome(
         _ items: [LibraryItem],
         allowAdult: Bool,
         kids: Bool,
         fromCache: Bool,
+        timeout: Duration? = nil,
         shared: VeraShared = .shared
     ) async -> ReadOutcome {
         let nonAdult = filterAdult(items, allowAdult: allowAdult, kids: kids)
         guard !nonAdult.isEmpty else { return .verified([]) }
         if shared.isHere {
-            let wire = nonAdult.map { ["id": $0.id, "type": $0.type, "name": $0.name] as JSON }
-            guard let kept = await shared.ask("allowed", ["titles": wire]) as? [Any] else {
+            guard let allowedKeys = await askAllowedKeys(items: nonAdult, shared: shared, timeout: timeout) else {
                 // Never trust disk-cached rows without a verified engine answer (a title may have been hidden
                 // or an age cap lowered since the cache was written). On live reads, Kids still fails closed.
                 return .unverified(fallback: (kids || fromCache) ? nil : nonAdult)
             }
-            let allowedKeys = Set(kept.compactMap { ($0 as? JSON).map { $0.string("type") + ":" + $0.string("id") } })
             return .verified(nonAdult.filter { allowedKeys.contains($0.type + ":" + $0.id) })
         }
         // Without the shared engine, never trust disk-cached items on a Kids profile
@@ -242,9 +312,10 @@ enum LibrarySafety {
         allowAdult: Bool,
         kids: Bool,
         fromCache: Bool,
+        timeout: Duration? = nil,
         shared: VeraShared = .shared
     ) async -> [LibraryItem] {
-        switch await filterReadOutcome(items, allowAdult: allowAdult, kids: kids, fromCache: fromCache, shared: shared) {
+        switch await filterReadOutcome(items, allowAdult: allowAdult, kids: kids, fromCache: fromCache, timeout: timeout, shared: shared) {
         case .verified(let items): return items
         case .unverified(let fallback): return fallback ?? []
         }

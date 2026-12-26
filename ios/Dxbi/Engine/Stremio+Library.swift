@@ -58,7 +58,7 @@ final class LibraryLane: LaneState {
         downloadForgetGen += 1
         redownloadSeq.removeAll()
         downloadOnChoose = nil
-        Downloads.shared.onViewerChanged(kids: false)
+        Downloads.shared.onViewerChanged(kids: Downloads.shared.stremio?.kidsNow ?? false)
         loadTask?.cancel()
         loadTask = nil
         searchTask?.cancel()
@@ -244,14 +244,16 @@ extension Stremio {
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
 
-            // 1. Show verified cached items immediately if we have none in memory yet (never display unverified cache)
+            // 1. Show verified cached items immediately if we have none in memory yet (never display unverified cache).
+            //    Bounded timeout ensures opening Library offline never hangs waiting for Kotlin Front.viewer() rules.
             if !force, self.libraryLane.all == nil, let whoTag,
                let cached = LibraryLane.readCached(account: acct, viewerTag: whoTag, defaults: self.cache) {
                 let outcome = await LibrarySafety.filterReadOutcome(
                     cached,
                     allowAdult: self.libraryCachedAllowAdult,
                     kids: kids,
-                    fromCache: true
+                    fromCache: true,
+                    timeout: self.ready ? .seconds(2) : .milliseconds(400)
                 )
                 guard !Task.isCancelled, seq == self.libraryLane.loadSeq,
                       (self.veraTag(self.viewer) ?? self.veraCacheViewer) == whoTag else { return }
@@ -323,7 +325,8 @@ extension Stremio {
                     parsed,
                     allowAdult: allowAdult,
                     kids: finalKids,
-                    fromCache: false
+                    fromCache: false,
+                    timeout: .seconds(10)
                 )
                 guard !Task.isCancelled, seq == self.libraryLane.loadSeq,
                       (self.veraTag(self.viewer) ?? self.veraCacheViewer) == whoTag else { return }
@@ -433,7 +436,8 @@ extension Stremio {
                     parsed,
                     allowAdult: allowAdult,
                     kids: self.viewer?.kids ?? self.kidsNow,
-                    fromCache: false
+                    fromCache: false,
+                    timeout: .seconds(10)
                 )
                 guard !Task.isCancelled, seq == self.libraryLane.searchSeq,
                       (self.veraTag(self.viewer) ?? self.veraCacheViewer) == whoTag else { return }
@@ -486,6 +490,8 @@ extension Stremio {
 
     @discardableResult
     func saveLibraryCategories(_ next: [LibraryCategory]) async -> Bool {
+        // Never save while offline or before categories have loaded for this viewer (would overwrite existing synced categories)
+        guard ready, libraryLane.categoriesLoaded else { return false }
         guard let who = viewer?.id, let whoTag = veraTag(viewer) else { return false }
         let before = libraryLane.categories
         libraryLane.categories = next
@@ -722,6 +728,10 @@ extension Stremio {
         let acct = libraryAccountKey
         libraryLane.downloadStartSeq += 1
         let startSeq = libraryLane.downloadStartSeq
+        // Set synchronously so a rapid second tap sees `downloadBusy` immediately instead of cancelling this batch
+        libraryLane.downloadBusy = ask.videoIds.count > 1
+            ? "Finding streams… 1 of \(ask.videoIds.count)"
+            : "Finding the stream…"
 
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -738,7 +748,9 @@ extension Stremio {
                           currentAccount: self.libraryAccountKey,
                           kidsNow: self.kidsNow
                       ) else {
-                    self.libraryLane.downloadBusy = nil
+                    if startSeq == self.libraryLane.downloadStartSeq {
+                        self.libraryLane.downloadBusy = nil
+                    }
                     return
                 }
                 self.libraryLane.downloadBusy = ask.videoIds.count > 1
@@ -756,17 +768,25 @@ extension Stremio {
                           currentAccount: self.libraryAccountKey,
                           kidsNow: self.kidsNow
                       ) else {
-                    self.libraryLane.downloadBusy = nil
+                    if startSeq == self.libraryLane.downloadStartSeq {
+                        self.libraryLane.downloadBusy = nil
+                    }
                     return
                 }
                 switch result {
                 case .success(let stream):
-                    if Downloads.shared.add(stream, quiet: true) { added += 1 }
+                    if NetGuard.webURL(stream.text("url")) == nil {
+                        if firstProblem == nil { firstProblem = Downloads.torrentOnlyError }
+                    } else if Downloads.shared.add(stream, quiet: true) {
+                        added += 1
+                    }
                 case .failure(let error):
                     if firstProblem == nil { firstProblem = error.localizedDescription }
                 }
             }
+            guard startSeq == self.libraryLane.downloadStartSeq else { return }
             self.libraryLane.downloadBusy = nil
+            guard !self.kidsNow else { return }
             self.show(DownloadRules.batchMessage(added: added, total: ask.videoIds.count, firstProblem: firstProblem))
         }
         libraryLane.setDownloadBatchTask(task)
@@ -779,7 +799,7 @@ extension Stremio {
 
     /** Re-fetches a fresh stream for a paused (post-restart) or failed download, viewer-guarded after every await */
     func redownload(_ item: Downloads.Item) {
-        guard !kidsNow, veraMayOpenDownloads, Downloads.shared.owns(item), Downloads.shared.hasLive(item.id) else { return }
+        guard ready, !kidsNow, veraMayOpenDownloads, Downloads.shared.owns(item), Downloads.shared.hasLive(item.id) else { return }
         let type = item.metaType
         let metaId = item.metaId
         let videoId = item.videoId.isEmpty ? metaId : item.videoId
@@ -816,7 +836,11 @@ extension Stremio {
                   ) else { return }
             switch result {
             case .success(let stream):
-                Downloads.shared.add(stream, replacingPending: true, requireExistingId: item.id)
+                if NetGuard.webURL(stream.text("url")) == nil {
+                    self.show(Downloads.torrentOnlyError)
+                } else {
+                    Downloads.shared.add(stream, replacingPending: true, requireExistingId: item.id)
+                }
             case .failure(let error):
                 self.show(error.localizedDescription)
             }

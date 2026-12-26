@@ -92,10 +92,16 @@ final class Downloads: NSObject {
     private var account: String? = UserDefaults.standard.string(forKey: "downloads.account")
 
     /** For its messages and fresh-stream re-downloads */
-    @ObservationIgnored weak var stremio: Stremio?
+    @ObservationIgnored weak var stremio: Stremio? {
+        didSet {
+            if stremio != nil { watchStremioReadiness() }
+        }
+    }
 
     /** Downloads being got ready (their subtitles, where the stream's address leads), before iOS has them */
     @ObservationIgnored private var preparing: [String: Task<Void, Never>] = [:]
+    /** Per-launch tokens so a cancelled preparing task never clobbers a newer launch for the same id */
+    @ObservationIgnored private var preparingTokens: [String: UUID] = [:]
 
     /** In-memory only (NEVER written to disk): resume blobs produced by URLSessionDownloadTask.cancel(byProducingResumeData:) */
     @ObservationIgnored private var resumeData: [String: Data] = [:]
@@ -106,8 +112,8 @@ final class Downloads: NSObject {
     /** Ids intentionally paused by user or Wi-Fi-only gate so didCompleteWithError doesn't mark them failed */
     @ObservationIgnored private var pausingIds: Set<String> = []
 
-    /** Ids currently awaiting a fresh stream from `Stremio.redownload` so `pumpQueue()` never duplicates requests */
-    @ObservationIgnored private var redownloadingIds: Set<String> = []
+    /** Ids currently awaiting a fresh stream from `Stremio.redownload` (observed so rows show progress while fetching) */
+    private(set) var redownloadingIds: Set<String> = []
 
     /** Generation bumped on viewer switches (including adult -> Kids within the same account) to abort in-flight launches */
     @ObservationIgnored private(set) var viewerGen = 0
@@ -169,6 +175,23 @@ final class Downloads: NSObject {
             }
         }
         pathMonitor.start(queue: pathQueue)
+    }
+
+    /** Re-runs the waiting queue once the page and viewer settle after app launch or profile switch */
+    private func watchStremioReadiness() {
+        guard let stremio else { return }
+        withObservationTracking {
+            _ = stremio.ready
+            _ = stremio.viewer?.id
+            _ = stremio.viewer?.kids
+            _ = stremio.account?.accountId
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.pumpQueue()
+                self.watchStremioReadiness()
+            }
+        }
     }
 
     func updateNetwork(online: Bool, expensive: Bool) {
@@ -302,16 +325,43 @@ final class Downloads: NSObject {
         all.contains { $0.id == id && owns($0) }
     }
 
-    /** Invalidates in-flight subtitle/redirect preparation across viewer switches (including adult -> Kids on the same account) */
+    /** Invalidates in-flight subtitle/redirect preparation across viewer switches (including adult -> Kids on the same account).
+     *  Any item still in `.downloading` while preparing transitions to `.paused` so it frees its parallel slot and never hangs on "Starting…". */
     func onViewerChanged(kids: Bool = false) {
         viewerGen += 1
+        let preparingIds = Array(preparing.keys)
+        for (_, task) in preparing { task.cancel() }
+        preparing.removeAll()
+        preparingTokens.removeAll()
+        for id in preparingIds {
+            if let item = all.first(where: { $0.id == id }), owns(item), item.state == .downloading {
+                update(id) { $0.state = .paused }
+            }
+        }
         if kids {
-            for (_, task) in preparing { task.cancel() }
-            preparing.removeAll()
             queuedPayloads.removeAll()
             redownloadingIds.removeAll()
         }
+        if !kids {
+            pumpQueue()
+        }
     }
+
+    /** Clears an aborted `preparing` launch and transitions a stranded `.downloading` row to `.paused` */
+    private func abortPreparing(id: String, token: UUID) {
+        guard preparingTokens[id] == token else { return }
+        preparing[id] = nil
+        preparingTokens[id] = nil
+        if let item = all.first(where: { $0.id == id }), owns(item), item.state == .downloading {
+            update(id) { $0.state = .paused }
+        }
+        pumpQueue()
+    }
+
+    /** Pure check for whether download status toasts may appear (never leak title names on a Kids profile) */
+    nonisolated static func mayAnnounce(kidsNow: Bool) -> Bool { !kidsNow }
+
+    static let torrentOnlyError = "Only debrid and direct streams can be downloaded"
 
     /** Pure check for committing an in-flight download transfer after an async subtitle/redirect await */
     nonisolated static func canCommitLaunch(
@@ -327,6 +377,7 @@ final class Downloads: NSObject {
 
     private func stop(_ id: String) {
         preparing.removeValue(forKey: id)?.cancel()
+        preparingTokens.removeValue(forKey: id)
         resumeData.removeValue(forKey: id)
         queuedPayloads.removeValue(forKey: id)
         pausingIds.remove(id)
@@ -334,7 +385,10 @@ final class Downloads: NSObject {
         session.getAllTasks { tasks in tasks.filter { $0.taskDescription == id }.forEach { $0.cancel() } }
     }
 
-    private func say(_ text: String) { stremio?.show(text) }
+    private func say(_ text: String) {
+        guard Self.mayAnnounce(kidsNow: stremio?.kidsNow ?? false) else { return }
+        stremio?.show(text)
+    }
 
     // MARK: - Settings & Storage
 
@@ -343,8 +397,17 @@ final class Downloads: NSObject {
         settings = next
         next.save()
         if wifiChanged {
+            // Apple URLSessionConfiguration rule: the more restrictive of session and URLRequest wins.
+            // Cached resumeData bakes in the old URLRequest.allowsExpensiveNetworkAccess, so discard it on toggle
+            // so resumed transfers build a fresh URLRequest with the updated wifiOnly policy.
+            resumeData.removeAll()
             if waitingForNetwork {
-                holdActiveForNetwork()
+                holdActiveForNetwork(keepResumeData: false)
+            } else if next.wifiOnly {
+                // Active tasks started with wifiOnly=false carry allowsExpensiveNetworkAccess=true into background;
+                // bounce them through waiting -> pumpQueue so they restart with allowsExpensiveNetworkAccess=false.
+                holdActiveForNetwork(keepResumeData: false)
+                pumpQueue()
             } else {
                 pumpQueue()
             }
@@ -392,11 +455,28 @@ final class Downloads: NSObject {
         }
     }
 
+    /** Removes stale `video.*` and `sub*` files inside a non-done download folder before a retry/replacement (never deletes `item.json`). */
+    nonisolated static func removeMediaFiles(in folder: URL) {
+        guard let entries = try? FileManager.default.contentsOfDirectory(atPath: folder.path) else { return }
+        for name in entries where name.hasPrefix("video.") || name.hasPrefix("sub") {
+            try? FileManager.default.removeItem(at: folder.appendingPathComponent(name))
+        }
+    }
+
+    /** Moves a finished temporary download into [folder]/[name] ONLY when [safe] and HTTP status is 2xx (never leaves 4xx/5xx error bodies on disk). */
+    nonisolated static func commitDownloadedFile(from location: URL, to folder: URL, name: String, safe: Bool, statusCode: Int?) -> Bool {
+        let httpOk = statusCode.map { (200..<300).contains($0) } ?? true
+        guard safe && httpOk else { return false }
+        let target = folder.appendingPathComponent(name)
+        try? FileManager.default.removeItem(at: target)
+        return (try? FileManager.default.moveItem(at: location, to: target)) != nil
+    }
+
     /** A stream the page handed over (its play payload) */
     @discardableResult
     func add(_ payload: JSON, quiet: Bool = false, replacingPending: Bool = false, requireExistingId: String? = nil) -> Bool {
         guard NetGuard.webURL(payload.text("url")) != nil else {
-            if !quiet { say("Only debrid and direct streams can be downloaded") }
+            if !quiet { say(Self.torrentOnlyError) }
             return false
         }
         // (the same title/episode always gets the same folder; one more when it's another account's already)
@@ -417,11 +497,15 @@ final class Downloads: NSObject {
             return false
         }
         try? FileManager.default.createDirectory(at: Self.folder(id), withIntermediateDirectories: true)
+        if let existing, existing.state != .done {
+            Self.removeMediaFiles(in: Self.folder(id))
+        }
         var item = Item(id: id, payload: SavedDownload.kept(payload.merging(["subtitles": [Any]()]) { $1 }), state: .downloading, account: account)
         item.expected = Self.int64(payload["size"])
         all.removeAll { $0.id == id }
         all.insert(item, at: 0)
         resumeData.removeValue(forKey: id)
+        queuedPayloads.removeValue(forKey: id)
         save(item)
         if !quiet { say("Downloading \(item.title)") }
 
@@ -443,8 +527,10 @@ final class Downloads: NSObject {
         }
         let ownerAccount = account
         let ownerViewerGen = viewerGen
+        let token = UUID()
         update(id) { $0.state = .downloading }
         preparing[id]?.cancel()
+        preparingTokens[id] = token
         preparing[id] = Task {
             // subtitles are small: saved first (up to three, already ordered by language)
             var saved: [JSON] = []
@@ -470,7 +556,7 @@ final class Downloads: NSObject {
                 kidsNow: self.stremio?.kidsNow ?? false,
                 itemStillLive: self.hasLive(id)
             ) else {
-                preparing[id] = nil
+                abortPreparing(id: id, token: token)
                 return
             }
             update(id) { $0.payload = SavedDownload.kept(payload.merging(["subtitles": saved]) { $1 }) }
@@ -480,7 +566,6 @@ final class Downloads: NSObject {
             do {
                 target = try await NetGuard.follow(url, headers: NetGuard.sanitize(payload.object("headers")))
             } catch {
-                preparing[id] = nil
                 guard !Task.isCancelled, Self.canCommitLaunch(
                     ownerAccount: ownerAccount,
                     currentAccount: self.account,
@@ -488,13 +573,19 @@ final class Downloads: NSObject {
                     currentViewerGen: self.viewerGen,
                     kidsNow: self.stremio?.kidsNow ?? false,
                     itemStillLive: self.hasLive(id)
-                ) else { return }
+                ) else {
+                    abortPreparing(id: id, token: token)
+                    return
+                }
+                if preparingTokens[id] == token {
+                    preparing[id] = nil
+                    preparingTokens[id] = nil
+                }
                 update(id) { $0.state = .failed }
                 say("\(item.title) couldn't be downloaded: \(error.localizedDescription)")
                 pumpQueue()
                 return
             }
-            preparing[id] = nil
             guard !Task.isCancelled, Self.canCommitLaunch(
                 ownerAccount: ownerAccount,
                 currentAccount: self.account,
@@ -502,7 +593,14 @@ final class Downloads: NSObject {
                 currentViewerGen: self.viewerGen,
                 kidsNow: self.stremio?.kidsNow ?? false,
                 itemStillLive: self.hasLive(id)
-            ) else { return }
+            ) else {
+                abortPreparing(id: id, token: token)
+                return
+            }
+            if preparingTokens[id] == token {
+                preparing[id] = nil
+                preparingTokens[id] = nil
+            }
             if waitingForNetwork {
                 queuedPayloads[id] = payload
                 update(id) { $0.state = .waiting }
@@ -522,6 +620,7 @@ final class Downloads: NSObject {
         guard owns(item), item.state == .downloading || item.state == .waiting else { return }
         let id = item.id
         preparing.removeValue(forKey: id)?.cancel()
+        preparingTokens.removeValue(forKey: id)
         pausingIds.insert(id)
         update(id) { $0.state = .paused }
         session.getAllTasks { [weak self] tasks in
@@ -570,6 +669,10 @@ final class Downloads: NSObject {
             return
         }
         // Resume data wasn't in memory (e.g., after app restart — never stored on disk): ask plugin for a fresh link
+        guard stremio?.ready == true, stremio?.veraMayOpenDownloads == true else {
+            update(id) { $0.state = .waiting }
+            return
+        }
         stremio?.redownload(item)
     }
 
@@ -598,14 +701,19 @@ final class Downloads: NSObject {
             launchDownload(id: id, payload: queued)
             return
         }
+        guard stremio?.ready == true, stremio?.veraMayOpenDownloads == true else {
+            update(id) { $0.state = .waiting }
+            return
+        }
         stremio?.redownload(item)
     }
 
-    /** Holds active downloads in `.waiting` when connectivity is lost or Wi-Fi-only is active on cellular */
-    private func holdActiveForNetwork() {
+    /** Holds active downloads in `.waiting` when connectivity is lost or Wi-Fi-only policy changes */
+    private func holdActiveForNetwork(keepResumeData: Bool = true) {
         for item in items where item.state == .downloading {
             let id = item.id
             preparing.removeValue(forKey: id)?.cancel()
+            preparingTokens.removeValue(forKey: id)
             pausingIds.insert(id)
             update(id) { $0.state = .waiting }
             session.getAllTasks { [weak self] tasks in
@@ -614,7 +722,7 @@ final class Downloads: NSObject {
                     task.cancel { data in
                         DispatchQueue.main.async {
                             guard let self else { return }
-                            if let data, let current = self.all.first(where: { $0.id == id }), self.owns(current), current.state == .waiting {
+                            if keepResumeData, let data, let current = self.all.first(where: { $0.id == id }), self.owns(current), current.state == .waiting {
                                 self.resumeData[id] = data
                             }
                             self.pausingIds.remove(id)
@@ -629,7 +737,7 @@ final class Downloads: NSObject {
     }
 
     /** Starts queued `.waiting` downloads for the current account up to `maxParallel` */
-    private func pumpQueue() {
+    func pumpQueue() {
         guard !waitingForNetwork, stremio?.kidsNow != true else { return }
         var activeCount = items.filter { $0.state == .downloading || redownloadingIds.contains($0.id) }.count
         guard activeCount < Self.maxParallel else { return }
@@ -649,6 +757,8 @@ final class Downloads: NSObject {
                 #if DEBUG && targetEnvironment(simulator)
                 if VeraFixture.current != nil { continue }
                 #endif
+                // Wait until the web page and viewer have settled rather than timing out on launch
+                guard stremio?.ready == true, stremio?.veraMayOpenDownloads == true else { continue }
                 stremio?.redownload(item)
                 activeCount += 1
             }
@@ -726,12 +836,41 @@ final class Downloads: NSObject {
     /** Where a download was left (the player says when it closes; marks watched at EOF or >= 90% when duration > 60s) */
     func leftAt(_ id: String, ms: Double, durationMs: Double = 0, ended: Bool) {
         let reachedEnd = ended || (durationMs > 60_000 && ms >= durationMs * 0.9)
-        UserDefaults.standard.set(ended ? 0 : ms, forKey: "download.at.\(id)")
+        UserDefaults.standard.set(reachedEnd ? 0 : ms, forKey: "download.at.\(id)")
         if reachedEnd, let item = all.first(where: { $0.id == id }), owns(item), !item.watched {
             update(id) { $0.watchedAt = Int64(Date().timeIntervalSince1970 * 1000) }
             applyAutoDelete()
         }
     }
+
+    #if DEBUG
+    /** Test-only helpers for deterministic unit testing of in-flight preparing, resumeData, and leftAt flows */
+    func seedForTesting(_ item: Item, preparingTask: Task<Void, Never>? = nil, resumeBlob: Data? = nil, queuedPayload: JSON? = nil) {
+        all.removeAll { $0.id == item.id }
+        all.insert(item, at: 0)
+        if let preparingTask {
+            preparing[item.id] = preparingTask
+            preparingTokens[item.id] = UUID()
+        }
+        if let resumeBlob { resumeData[item.id] = resumeBlob }
+        if let queuedPayload { queuedPayloads[item.id] = queuedPayload }
+    }
+
+    func clearForTesting(_ id: String) {
+        preparing.removeValue(forKey: id)?.cancel()
+        preparingTokens.removeValue(forKey: id)
+        resumeData.removeValue(forKey: id)
+        queuedPayloads.removeValue(forKey: id)
+        redownloadingIds.remove(id)
+        all.removeAll { $0.id == id }
+        try? FileManager.default.removeItem(at: Self.folder(id))
+        UserDefaults.standard.removeObject(forKey: "download.at.\(id)")
+    }
+
+    func hasResumeDataForTesting(_ id: String) -> Bool { resumeData[id] != nil }
+    func hasQueuedPayloadForTesting(_ id: String) -> Bool { queuedPayloads[id] != nil }
+    func isPreparingForTesting(_ id: String) -> Bool { preparing[id] != nil }
+    #endif
 
     // MARK: - Simulator fixture seeding (debug simulator only)
 
@@ -782,12 +921,10 @@ extension Downloads: URLSessionDownloadDelegate {
         let original = downloadTask.originalRequest?.url
         let suggested = downloadTask.response?.suggestedFilename
         let name = "video.\(SavedDownload.ending([suggested, original?.lastPathComponent]))"
-        let target = Self.folder(id).appendingPathComponent(name)
-        try? FileManager.default.removeItem(at: target)
-        // (a video that came over http from an https address isn't kept: anyone on the way could have changed it)
+        // (a video that came over http from an https address or a non-2xx HTTP response isn't moved onto disk)
         let safe = original.flatMap { from in downloadTask.response?.url.map { !NetGuard.isDowngrade(from: from, to: $0) } } ?? true
-        let moved = safe && (try? FileManager.default.moveItem(at: location, to: target)) != nil
-        let ok = moved && ((downloadTask.response as? HTTPURLResponse).map { (200..<300).contains($0.statusCode) } ?? true)
+        let statusCode = (downloadTask.response as? HTTPURLResponse)?.statusCode
+        let ok = Self.commitDownloadedFile(from: location, to: Self.folder(id), name: name, safe: safe, statusCode: statusCode)
         MainActor.assumeIsolated {
             resumeData.removeValue(forKey: id)
             queuedPayloads.removeValue(forKey: id)
