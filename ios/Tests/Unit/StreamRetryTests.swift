@@ -618,6 +618,38 @@ final class StreamRetryTests: XCTestCase {
             streaming: true, offlineDownload: false, online: true, rendered: false, hasErrorLog: false,
             positionMs: 2_690_000, durationMs: 2_700_000
         ))
+
+        // End-to-end recovered warning vs unrecovered terminal warning pipeline:
+        // An HLS segment open error at seq=10 followed by clean playback advancement at seq=11 inside the 4 s window
+        // MUST be filtered out so genuine completion marks watched and starts Up Next.
+        let recoveredEntries = [
+            StreamRetry.TimedLog(seq: 10, at: 100.0, line: "[hls] Failed to open segment 42")
+        ]
+        let recoveredTerminal = StreamRetry.terminalEofLogs(recoveredEntries, lastCleanProgressSeq: 11, now: 102.5, windowSeconds: 4.0)
+        XCTAssertTrue(recoveredTerminal.isEmpty)
+        let recoveredInferred = StreamRetry.inferFailureKind(mpvErrorCode: 0, mpvErrorString: nil, logs: recoveredTerminal)
+        XCTAssertFalse(StreamRetry.isPrematureEof(
+            streaming: true, offlineDownload: false, online: true, rendered: true,
+            hasErrorLog: recoveredInferred != .unknown,
+            positionMs: 2_695_000, durationMs: 2_700_000
+        ))
+
+        // Unrecovered HTTP/HLS error strictly after the last clean progress (seq=12 > 11) within 4 s of EOF
+        // MUST stay terminal so premature EOF enters recovery instead of marking watched.
+        let unrecoveredEntries = [
+            StreamRetry.TimedLog(seq: 10, at: 100.0, line: "[hls] Failed to open segment 42"),
+            StreamRetry.TimedLog(seq: 12, at: 102.0, line: "[ffmpeg] HTTP error 403 Forbidden"),
+        ]
+        let unrecoveredTerminal = StreamRetry.terminalEofLogs(unrecoveredEntries, lastCleanProgressSeq: 11, now: 102.5, windowSeconds: 4.0)
+        XCTAssertEqual(unrecoveredTerminal, ["[ffmpeg] HTTP error 403 Forbidden"])
+        let unrecoveredInferred = StreamRetry.inferFailureKind(mpvErrorCode: 0, mpvErrorString: nil, logs: unrecoveredTerminal)
+        XCTAssertEqual(unrecoveredInferred, .httpStatus(403))
+        XCTAssertTrue(StreamRetry.isPrematureEof(
+            streaming: true, offlineDownload: false, online: true, rendered: true,
+            hasErrorLog: unrecoveredInferred != .unknown,
+            positionMs: 2_695_000, durationMs: 2_700_000
+        ))
+
         // Genuine completion: near end of episode, past 90%, short clip, or offline local download (with no terminal error log).
         XCTAssertFalse(StreamRetry.isPrematureEof(
             streaming: true, offlineDownload: false, online: true, rendered: true, hasErrorLog: false,

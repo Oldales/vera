@@ -17,9 +17,10 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   waits up to 120 s offline without burning spares (preserving active waits across prior reopens and in-flight segment
   errors), offers an external player after spares run out on unplayable formats, and routes `play(_ option:)` (with
   unconditional launch-boundary `veraLinkVerdict` validation) and `play(link:)` through `PlayAnswer` so denials stay
-  distinct from failed checks and 18+ off never falls back (bridge defense-in-depth 18+ recheck, manual zero-spare retry
-  guard, scoped timeout start position, offline fallback viewer scoping, and `Page.swift` `veraNextEnd` /
-  `veraOfferOtherApp` wiring complete in the integrator follow-up; `ios/Dxbi/Player/StreamRetry.swift`, `ios/Dxbi/Player/PlayAnswer.swift`, `ios/Dxbi/Player/MPV.swift`,
+  distinct from failed checks and 18+ off never falls back (shared bridge synchronous launch-boundary policy check in
+  `engine-rpc.js` + post-await 18+ re-read in `normalize.js` `veraPlayerLinkVerdict`, manual zero-spare retry guard,
+  scoped timeout start position, offline fallback viewer scoping, and `Page.swift` `veraNextEnd` / `veraOfferOtherApp`
+  wiring complete in the integrator follow-up; `ios/Dxbi/Player/StreamRetry.swift`, `ios/Dxbi/Player/PlayAnswer.swift`, `ios/Dxbi/Player/MPV.swift`,
   `ios/Dxbi/Player/Playback.swift`, `ios/Dxbi/Player/PlayerHost.swift`, `ios/Dxbi/Engine/Stremio+Play.swift`,
   `vera/proofs/StreamRetrySpec.lean`, `ios/Tests/Unit/StreamRetryTests.swift`, `ios/Tests/UI/ScreenTests+Player.swift`).
 - **Watch progress tagged with the starting viewer (iPhone and iPad):** Playback now captures the starting profile id

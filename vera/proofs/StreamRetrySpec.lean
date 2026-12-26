@@ -225,9 +225,28 @@ def hasRenderedCurrentLoad
   else if hasFreshTimePos && !coreIdle then true
   else voConfigured && !coreIdle && !buffering
 
+/-- Whether a warning/error log entry at monotonic event `logSeq` is terminal evidence for `MPV_END_FILE_REASON_EOF`.
+    Any warning followed by clean playback advancement (`logSeq ≤ lastCleanProgressSeq`) or outside the terminal
+    time window is recovered and MUST NOT turn a genuine completion into a retry. -/
+def isTerminalEofLog (logSeq lastCleanProgressSeq : Nat) (withinWindow : Bool) : Bool :=
+  withinWindow && logSeq > lastCleanProgressSeq
+
+/-- A warning followed by clean playback advancement is never terminal EOF evidence. -/
+theorem recovered_warning_not_terminal_eof (logSeq progressSeq : Nat) (withinWindow : Bool)
+    (h : logSeq ≤ progressSeq) :
+    isTerminalEofLog logSeq progressSeq withinWindow = false := by
+  have hgt : ¬ (logSeq > progressSeq) := Nat.not_lt.mpr h
+  cases withinWindow <;> simp [isTerminalEofLog, hgt]
+
+/-- A warning emitted strictly after the last clean progress inside the terminal window counts as terminal EOF evidence. -/
+theorem unrecovered_recent_warning_is_terminal_eof (logSeq progressSeq : Nat)
+    (h : logSeq > progressSeq) :
+    isTerminalEofLog logSeq progressSeq true = true := by
+  simp [isTerminalEofLog, h]
+
 /-- Whether `MPV_END_FILE_REASON_EOF` on a stream is a premature connection/truncation drop rather than
     genuine episode completion. Uses `renderedCurrentLoad` (not prior-load `hasEverRendered`) and
-    `hasTerminalErrorLog` (recent terminal error evidence, not stale recovered warnings). -/
+    `hasTerminalErrorLog` (recent unrecovered terminal error evidence, not stale/recovered warnings). -/
 def isPrematureEof
     (streaming offlineDownload online renderedCurrentLoad hasTerminalErrorLog : Bool)
     (positionMs durationMs : Nat) : Bool :=

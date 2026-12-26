@@ -72,7 +72,13 @@ final class MPV {
     }
     private let queue = DispatchQueue(label: "dxbi.mpv", qos: .userInitiated)
     private let logLock = NSLock()
-    private var recentLogs: [(at: Date, line: String)] = []
+    private var recentLogs: [StreamRetry.TimedLog] = []
+    private var eventSeq: UInt64 = 0
+    private var lastCleanProgressSeq: UInt64 = 0
+    // Owned exclusively by `queue` (`readEvents`) for deterministic FIFO ordering against log messages:
+    private var eventFileLoaded = false
+    private var eventCoreIdle = true
+    private var eventLastTimePos: Double = -1
     private static let maxRecentLogs = 32
 
     static var caBundlePath: String? {
@@ -319,12 +325,26 @@ final class MPV {
     private func recordLog(_ prefix: String, _ text: String) {
         let clean = StreamRetry.sanitizeLogLine(text)
         guard !clean.isEmpty else { return }
-        let entry = (at: Date(), line: "[\(prefix)] \(clean)")
+        let now = Date().timeIntervalSinceReferenceDate
         logLock.lock()
-        recentLogs.append(entry)
+        eventSeq &+= 1
+        recentLogs.append(StreamRetry.TimedLog(seq: eventSeq, at: now, line: "[\(prefix)] \(clean)"))
         if recentLogs.count > Self.maxRecentLogs {
             recentLogs.removeFirst(recentLogs.count - Self.maxRecentLogs)
         }
+        logLock.unlock()
+    }
+
+    private func markCleanProgress() {
+        logLock.lock()
+        eventSeq &+= 1
+        lastCleanProgressSeq = eventSeq
+        logLock.unlock()
+    }
+
+    private func resetProgressSeq() {
+        logLock.lock()
+        lastCleanProgressSeq = 0
         logLock.unlock()
     }
 
@@ -334,17 +354,26 @@ final class MPV {
         return recentLogs.map(\.line)
     }
 
-    /** Logs emitted within the last `windowSeconds` (for terminal EOF evidence, ignoring older recovered warnings). */
+    /** Logs emitted within the last `windowSeconds` AND strictly after the last clean playback advancement
+        (`StreamRetrySpec.isTerminalEofLog`), so recovered warnings never turn a genuine completion into a retry. */
     func recentTerminalErrorLogs(within windowSeconds: TimeInterval = 4) -> [String] {
-        let cutoff = Date().addingTimeInterval(-windowSeconds)
+        let now = Date().timeIntervalSinceReferenceDate
         logLock.lock()
-        defer { logLock.unlock() }
-        return recentLogs.filter { $0.at >= cutoff }.map(\.line)
+        let entries = recentLogs
+        let progressSeq = lastCleanProgressSeq
+        logLock.unlock()
+        return StreamRetry.terminalEofLogs(
+            entries,
+            lastCleanProgressSeq: progressSeq,
+            now: now,
+            windowSeconds: windowSeconds
+        )
     }
 
     private func clearRecentLogs() {
         logLock.lock()
         recentLogs.removeAll(keepingCapacity: true)
+        lastCleanProgressSeq = 0
         logLock.unlock()
     }
 
@@ -460,6 +489,10 @@ final class MPV {
                           let prefix = msg.prefix, let text = msg.text else { break }
                     self.recordLog(String(cString: prefix), String(cString: text))
                 case MPV_EVENT_START_FILE:
+                    self.eventFileLoaded = false
+                    self.eventCoreIdle = true
+                    self.eventLastTimePos = -1
+                    self.resetProgressSeq()
                     DispatchQueue.main.async {
                         if self.pendingLoads > 0 { self.pendingLoads -= 1 }
                         self.fileLoaded = false
@@ -477,6 +510,16 @@ final class MPV {
                     let double = property.format == MPV_FORMAT_DOUBLE ? property.data?.assumingMemoryBound(to: Double.self).pointee : nil
                     let flag = property.format == MPV_FORMAT_FLAG ? (property.data?.assumingMemoryBound(to: Int32.self).pointee ?? 0) != 0 : nil
                     let tracks = name == "track-list" ? self.readTracks() : nil
+                    if name == "core-idle", let flag {
+                        self.eventCoreIdle = flag
+                    } else if name == "time-pos", let double, self.eventFileLoaded, !self.eventCoreIdle {
+                        if self.eventLastTimePos >= 0 && double > self.eventLastTimePos + 0.05 {
+                            self.eventLastTimePos = double
+                            self.markCleanProgress()
+                        } else if self.eventLastTimePos < 0 && double >= 0 {
+                            self.eventLastTimePos = double
+                        }
+                    }
                     DispatchQueue.main.async {
                         if self.pendingLoads > 0 {
                             switch name {
@@ -531,6 +574,7 @@ final class MPV {
                         self.onChange?()
                     }
                 case MPV_EVENT_FILE_LOADED:
+                    self.eventFileLoaded = true
                     var loadedDuration: Double = 0
                     let gotDuration = mpv_get_property(handle, "duration", MPV_FORMAT_DOUBLE, &loadedDuration) >= 0 && loadedDuration > 0
                     DispatchQueue.main.async {
@@ -559,6 +603,7 @@ final class MPV {
                     var time: Double = 0
                     guard mpv_get_property(handle, "time-pos", MPV_FORMAT_DOUBLE, &time) >= 0 else { break }
                     let settled = time
+                    self.eventLastTimePos = settled
                     DispatchQueue.main.async {
                         guard self.pendingLoads == 0 else { return }
                         guard let target = self.pendingSeekTarget, abs(target - settled) < 1 else { return }

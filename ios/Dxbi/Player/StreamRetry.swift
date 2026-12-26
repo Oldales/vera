@@ -428,6 +428,28 @@ enum StreamRetry {
         return voConfigured && !coreIdle && !buffering
     }
 
+    /** Timestamped mpv log entry carrying a monotonic event sequence number for terminal-EOF filtering. */
+    struct TimedLog: Equatable {
+        let seq: UInt64
+        let at: Double
+        let line: String
+    }
+
+    /** Returns only log lines emitted within `windowSeconds` of EOF AND strictly after `lastCleanProgressSeq`
+        (`StreamRetrySpec.isTerminalEofLog`). Warnings followed by clean playback progress are recovered and ignored. */
+    static func terminalEofLogs(
+        _ entries: [TimedLog],
+        lastCleanProgressSeq: UInt64,
+        now: Double,
+        windowSeconds: Double = 4.0
+    ) -> [String] {
+        let cutoff = now - windowSeconds
+        return entries.compactMap { entry in
+            guard entry.at >= cutoff, entry.seq > lastCleanProgressSeq else { return nil }
+            return entry.line
+        }
+    }
+
     /** Whether `MPV_END_FILE_REASON_EOF` on a stream is a premature connection/truncation drop rather than
         genuine episode completion (`StreamRetrySpec.isPrematureEof`). */
     static func isPrematureEof(
