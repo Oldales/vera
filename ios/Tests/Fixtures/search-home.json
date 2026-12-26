@@ -1,5 +1,26 @@
 {
   "from": "home.json",
+  "titles": {
+    "tt99999906": {
+      "state": "Ready",
+      "meta": {
+        "id": "tt99999906",
+        "type": "movie",
+        "name": "Red Line",
+        "poster": "drawn:poster:Red Line",
+        "background": "drawn:wide:Red Line",
+        "logo": "drawn:logo:Red Line",
+        "year": "2025",
+        "runtime": "1h 52min",
+        "genres": ["Thriller"],
+        "description": "A night driver on an empty tram line picks up someone who has been missing for a year.",
+        "cast": ["Tom Okafor", "Lena Fisk"],
+        "directors": ["Ines Duarte"],
+        "videos": []
+      },
+      "streams": [{"state": "Ready", "items": []}]
+    }
+  },
   "dx": {
     "phone.veraSearchConfig": {
       "tmdb": true,
@@ -212,19 +233,37 @@
     },
     "brands": {
       "all": [
-        {"id": "c:1:Northstar", "name": "Northstar", "line": "Films from Northstar", "network": false, "logo": "", "whiteLogo": true, "ground": 4279840043, "light": 4288337354, "grid": {"type": "movie", "preset": "Northstar"}},
-        {"id": "c:2:Lantern", "name": "Lantern", "line": "Animated films from Lantern", "network": false, "logo": "", "whiteLogo": true, "ground": 4279840043, "light": 4288337354, "grid": {"type": "movie", "preset": "Lantern"}},
-        {"id": "n:3:Harbour", "name": "Harbour TV", "line": "Series on Harbour TV", "network": true, "logo": "", "whiteLogo": true, "ground": 4279641905, "light": 4287349980, "grid": {"type": "series", "preset": "Harbour TV"}},
-        {"id": "n:4:Meridian", "name": "Meridian", "line": "Series on Meridian", "network": true, "logo": "", "whiteLogo": true, "ground": 4279641905, "light": 4287349980, "grid": {"type": "series", "preset": "Meridian"}}
+        {"id": "c:1:Northstar", "name": "Northstar", "line": "Films from Northstar", "network": false, "logo": "", "whiteLogo": true, "ground": 4279840043, "light": 4288337354, "grid": {"type": "movie", "preset": "Northstar", "base": {"company": 1, "brand": {"kind": "studio", "name": "Northstar"}}}},
+        {"id": "c:2:Lantern", "name": "Lantern", "line": "Animated films from Lantern", "network": false, "logo": "", "whiteLogo": true, "ground": 4279840043, "light": 4288337354, "grid": {"type": "movie", "preset": "Lantern", "base": {"company": 2, "brand": {"kind": "studio", "name": "Lantern"}}}},
+        {"id": "n:3:Harbour", "name": "Harbour TV", "line": "Series on Harbour TV", "network": true, "logo": "", "whiteLogo": true, "ground": 4279641905, "light": 4287349980, "grid": {"type": "series", "preset": "Harbour TV", "base": {"network": 3, "brand": {"kind": "network", "name": "Harbour TV"}}}},
+        {"id": "n:4:Meridian", "name": "Meridian", "line": "Series on Meridian", "network": true, "logo": "", "whiteLogo": true, "ground": 4279641905, "light": 4287349980, "grid": {"type": "series", "preset": "Meridian", "base": {"network": 4, "brand": {"kind": "network", "name": "Meridian"}}}}
       ],
       "movie": [
-        {"id": "c:1:Northstar", "name": "Northstar", "line": "Films from Northstar", "network": false, "logo": "", "whiteLogo": true, "ground": 4279840043, "light": 4288337354, "grid": {"type": "movie", "preset": "Northstar"}},
-        {"id": "c:2:Lantern", "name": "Lantern", "line": "Animated films from Lantern", "network": false, "logo": "", "whiteLogo": true, "ground": 4279840043, "light": 4288337354, "grid": {"type": "movie", "preset": "Lantern"}}
+        {"id": "c:1:Northstar", "name": "Northstar", "line": "Films from Northstar", "network": false, "logo": "", "whiteLogo": true, "ground": 4279840043, "light": 4288337354, "grid": {"type": "movie", "preset": "Northstar", "base": {"company": 1, "brand": {"kind": "studio", "name": "Northstar"}}}},
+        {"id": "c:2:Lantern", "name": "Lantern", "line": "Animated films from Lantern", "network": false, "logo": "", "whiteLogo": true, "ground": 4279840043, "light": 4288337354, "grid": {"type": "movie", "preset": "Lantern", "base": {"company": 2, "brand": {"kind": "studio", "name": "Lantern"}}}}
       ],
       "series": [
-        {"id": "n:3:Harbour", "name": "Harbour TV", "line": "Series on Harbour TV", "network": true, "logo": "", "whiteLogo": true, "ground": 4279641905, "light": 4287349980, "grid": {"type": "series", "preset": "Harbour TV"}},
-        {"id": "n:4:Meridian", "name": "Meridian", "line": "Series on Meridian", "network": true, "logo": "", "whiteLogo": true, "ground": 4279641905, "light": 4287349980, "grid": {"type": "series", "preset": "Meridian"}}
+        {"id": "n:3:Harbour", "name": "Harbour TV", "line": "Series on Harbour TV", "network": true, "logo": "", "whiteLogo": true, "ground": 4279641905, "light": 4287349980, "grid": {"type": "series", "preset": "Harbour TV", "base": {"network": 3, "brand": {"kind": "network", "name": "Harbour TV"}}}},
+        {"id": "n:4:Meridian", "name": "Meridian", "line": "Series on Meridian", "network": true, "logo": "", "whiteLogo": true, "ground": 4279641905, "light": 4287349980, "grid": {"type": "series", "preset": "Meridian", "base": {"network": 4, "brand": {"kind": "network", "name": "Meridian"}}}}
       ]
+    },
+    "more": {
+      "tt99999902": {
+        "tmdb": true,
+        "like": [
+          {"id": "tt99999906", "type": "movie", "name": "Red Line", "poster": "drawn:poster:Red Line", "background": "drawn:wide:Red Line", "logo": "drawn:logo:Red Line", "year": "2025"}
+        ],
+        "videos": []
+      }
+    },
+    "studio": {
+      "Northstar": {
+        "id": 1,
+        "kind": "company",
+        "name": "Northstar",
+        "headquarters": "Portland, Oregon",
+        "country": "US"
+      }
     },
     "icon": {
       "feelgood": {"fill": ["M12 7a5 5 0 1 0 0 10a5 5 0 1 0 0-10z"], "line": ["M12 7a5 5 0 1 0 0 10a5 5 0 1 0 0-10z", "M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2"], "solid": [], "stroke": 1.8},
@@ -693,6 +732,45 @@
           "order": {"sort": "popular", "reverse": false},
           "opened": {"type": "all", "sort": "popular"},
           "leaveTo": "Browse"
+        }
+      ],
+      "Northstar": [
+        {
+          "grid": {
+            "type": "movie",
+            "sort": "popular",
+            "reverse": false,
+            "genres": {},
+            "decades": [],
+            "languages": [],
+            "rating": 0,
+            "length": "any",
+            "hideWatched": true,
+            "unreleased": false,
+            "preset": "Northstar",
+            "base": {"company": 1, "brand": {"kind": "studio", "name": "Northstar"}}
+          },
+          "atHome": false,
+          "heading": {"title": "Northstar", "line": "Films from Northstar"},
+          "titles": [
+            {"id": "tt99999902", "type": "movie", "name": "The Long Orbit", "poster": "drawn:poster:The Long Orbit", "background": "drawn:wide:The Long Orbit", "logo": "drawn:logo:The Long Orbit", "year": "2025"},
+            {"id": "tt99999950", "type": "movie", "name": "Fog Signal", "poster": "drawn:poster:Fog Signal", "background": "drawn:wide:Fog Signal", "logo": "drawn:logo:Fog Signal", "year": "2021"}
+          ],
+          "loading": false,
+          "more": false,
+          "count": "2 titles",
+          "hidden": 0,
+          "types": ["all", "movie", "series"],
+          "choices": 0,
+          "genres": [
+            {"id": "28", "name": "Action"},
+            {"id": "18", "name": "Drama"},
+            {"id": "878", "name": "Science Fiction"}
+          ],
+          "oneGenre": false,
+          "keyed": true,
+          "order": {"sort": "popular", "reverse": false},
+          "opened": {"type": "movie", "sort": "popular"}
         }
       ],
       "Popular Films": [

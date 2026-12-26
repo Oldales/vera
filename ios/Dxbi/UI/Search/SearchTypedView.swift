@@ -109,106 +109,112 @@ struct SearchTypedView: View {
 
     @ViewBuilder
     private var resultsBody: some View {
-        if let top = page?.top {
-            SearchTopResultCard(item: top, onOpen: { onOpenTitle(top.title) })
-                .padding(.horizontal, VeraSpace.gutter)
-                .padding(.top, VeraSpace.xs)
-                .padding(.bottom, VeraSpace.sm)
-        }
-
-        if hasShortcuts {
-            VStack(spacing: 0) {
-                ForEach(genreShortcuts) { item in
-                    NavigationLink(value: item.route) {
-                        SearchShortcutRowContent(
-                            title: item.name,
-                            subtitle: "Browse all of them",
-                            icon: item.icon,
-                            person: nil
-                        )
-                    }
-                    .buttonStyle(VeraPressStyle(scale: 0.98))
-                    .accessibilityElement(children: .combine)
-                }
-                ForEach(visiblePeople) { person in
-                    Button {
-                        VeraHaptics.tick()
-                        onOpenPerson(person)
-                    } label: {
-                        SearchShortcutRowContent(
-                            title: person.name,
-                            subtitle: "\(person.role) · Browse titles",
-                            icon: "person.fill",
-                            person: person
-                        )
-                    }
-                    .buttonStyle(VeraPressStyle(scale: 0.98))
-                    .accessibilityElement(children: .combine)
-                }
+        LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
+            if let top = page?.top {
+                SearchTopResultCard(item: top, onOpen: { onOpenTitle(top.title) })
+                    .padding(.horizontal, VeraSpace.gutter)
+                    .padding(.top, VeraSpace.xs)
+                    .padding(.bottom, VeraSpace.sm)
             }
-            .padding(.bottom, VeraSpace.xs)
-        }
 
-        typeBar
-
-        if !isFilteredOut {
-            countAndSortRow
-        }
-
-        activeChips
-
-        if let missed = found?.missed {
-            SearchMissedBanner(text: missed, onRetry: onRetry)
-        }
-
-        if let notice = found?.notice {
-            Text(notice)
-                .veraFont(.meta)
-                .foregroundStyle(Dx.quiet)
-                .padding(.horizontal, VeraSpace.gutter)
-                .padding(.bottom, VeraSpace.sm)
-        }
-
-        if lane.shownHiddenWatched > 0 {
-            SearchHiddenWatchedBanner(count: lane.shownHiddenWatched) {
-                var next = choices
-                next.hideWatched = false
-                lane.updateChoices(next)
-            }
-        }
-
-        if isFilteredOut {
-            filteredOutView
-        } else if found?.state == .empty {
-            if !lane.closeTo.isEmpty {
-                searchSectionHead("Close to “\(words)”")
-                ForEach(lane.closeTo) { title in
-                    SearchTitleRow(title: title, kindLabel: title.type == "movie" ? "Film" : "Series", label: nil) {
-                        onOpenTitle(title)
+            if hasShortcuts {
+                VStack(spacing: 0) {
+                    ForEach(genreShortcuts) { item in
+                        NavigationLink(value: item.route) {
+                            SearchShortcutRowContent(
+                                title: item.name,
+                                subtitle: "Browse all of them",
+                                icon: item.icon,
+                                person: nil
+                            )
+                        }
+                        .buttonStyle(VeraPressStyle(scale: 0.98))
+                        .accessibilityElement(children: .combine)
+                    }
+                    ForEach(visiblePeople) { person in
+                        NavigationLink(value: Route.person(PersonRef(person))) {
+                            SearchShortcutRowContent(
+                                title: person.name,
+                                subtitle: "\(person.role) · Browse titles",
+                                icon: "person.fill",
+                                person: person
+                            )
+                        }
+                        .buttonStyle(VeraPressStyle(scale: 0.98))
+                        .simultaneousGesture(TapGesture().onEnded { onOpenPerson(person) })
+                        .accessibilityElement(children: .combine)
                     }
                 }
+                .padding(.bottom, VeraSpace.xs)
             }
-        } else if !shownTitles.isEmpty {
-            LazyVGrid(
-                columns: Array(repeating: GridItem(.flexible(), spacing: VeraSpace.posterGap, alignment: .top), count: VeraSize.columns(screen)),
-                spacing: VeraSpace.gridRowGap
-            ) {
-                ForEach(shownTitles) { item in
-                    cell(item)
-                }
-            }
-            .padding(.horizontal, VeraSpace.gutter)
-            .padding(.top, VeraSpace.xs)
-        } else if page == nil && found?.state == .results {
-            Loading(text: "Searching…")
-        }
 
-        if found?.waiting == true && (page?.count ?? 0) > 0 {
-            Text("Still searching…")
-                .veraFont(.meta)
-                .foregroundStyle(Dx.quiet)
-                .padding(.horizontal, VeraSpace.gutter)
-                .padding(.top, VeraSpace.lg)
+            Section {
+                VStack(alignment: .leading, spacing: 0) {
+                    if !isFilteredOut {
+                        countAndSortRow
+                    }
+
+                    activeChips
+
+                    if let missed = found?.missed {
+                        SearchMissedBanner(text: missed, onRetry: onRetry)
+                    }
+
+                    if let notice = found?.notice {
+                        Text(notice)
+                            .veraFont(.meta)
+                            .foregroundStyle(Dx.quiet)
+                            .padding(.horizontal, VeraSpace.gutter)
+                            .padding(.bottom, VeraSpace.sm)
+                    }
+
+                    if lane.shownHiddenWatched > 0 {
+                        SearchHiddenWatchedBanner(count: lane.shownHiddenWatched) {
+                            var next = choices
+                            next.hideWatched = false
+                            lane.updateChoices(next)
+                        }
+                    }
+
+                    if isFilteredOut {
+                        filteredOutView
+                    } else if found?.state == .empty {
+                        if !lane.closeTo.isEmpty {
+                            searchSectionHead("Close to “\(words)”")
+                            ForEach(lane.closeTo) { title in
+                                SearchTitleRow(title: title, kindLabel: title.type == "movie" ? "Film" : "Series", label: nil) {
+                                    onOpenTitle(title)
+                                }
+                            }
+                        }
+                    } else if !shownTitles.isEmpty {
+                        LazyVGrid(
+                            columns: Array(repeating: GridItem(.flexible(), spacing: VeraSpace.posterGap, alignment: .top), count: VeraSize.columns(screen)),
+                            spacing: VeraSpace.gridRowGap
+                        ) {
+                            ForEach(shownTitles) { item in
+                                cell(item)
+                            }
+                        }
+                        .padding(.horizontal, VeraSpace.gutter)
+                        .padding(.top, VeraSpace.xs)
+                    } else if page == nil && found?.state == .results {
+                        Loading(text: "Searching…")
+                    }
+
+                    if found?.waiting == true && (page?.count ?? 0) > 0 {
+                        Text("Still searching…")
+                            .veraFont(.meta)
+                            .foregroundStyle(Dx.quiet)
+                            .padding(.horizontal, VeraSpace.gutter)
+                            .padding(.top, VeraSpace.lg)
+                    }
+                }
+            } header: {
+                typeBar
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Dx.ground)
+            }
         }
     }
 
@@ -222,7 +228,8 @@ struct SearchTypedView: View {
         return SearchPosterCell(
             title: stremio.homeLane.effectiveTitle(item.title),
             line: line.isEmpty ? nil : line,
-            badge: choices.type == "all" ? item.allTabBadge : nil
+            badge: choices.type == "all" ? item.allTabBadge : nil,
+            openVideoId: item.openVideoId
         ) {
             onOpenTitle(item.title)
         }
@@ -323,7 +330,7 @@ struct SearchTypedView: View {
                 if !loose.isEmpty {
                     searchSectionHead("Without these filters")
                     ForEach(loose) { item in
-                        SearchTitleRow(title: item.title, kindLabel: item.kindLabel, label: item.label) {
+                        SearchTitleRow(title: item.title, kindLabel: item.kindLabel, label: item.label, openVideoId: item.openVideoId) {
                             onOpenTitle(item.title)
                         }
                     }
@@ -346,7 +353,7 @@ struct SearchTypedView: View {
                 if !elsewhere.isEmpty {
                     searchSectionHead("In other types")
                     ForEach(elsewhere) { item in
-                        SearchTitleRow(title: item.title, kindLabel: item.kindLabel, label: item.label) {
+                        SearchTitleRow(title: item.title, kindLabel: item.kindLabel, label: item.label, openVideoId: item.openVideoId) {
                             onOpenTitle(item.title)
                         }
                     }
@@ -421,20 +428,20 @@ private struct SearchTopResultCard: View {
         .background(Dx.raised)
         .veraCard(VeraRadius.sheet)
         .zoomSource(title.id)
-        .homeTitleMenu(title)
+        .homeTitleMenu(title, videoId: item.ref().videoId, canMarkWatched: item.showsWatchedInHoldMenu)
         .accessibilityElement(children: .contain)
     }
 
     @ViewBuilder
     private var actionLinks: some View {
-        NavigationLink(value: Route.title(TitleRef(type: title.type, id: title.id, name: title.name, play: true))) {
+        NavigationLink(value: Route.title(item.ref(play: true))) {
             Label("Play", systemImage: "play.fill")
         }
         .buttonStyle(VeraButtonStyle(kind: .primary, wide: true))
         .simultaneousGesture(TapGesture().onEnded { onOpen() })
         .accessibilityLabel("Play \(title.name)")
 
-        NavigationLink(value: Route.title(title.ref)) {
+        NavigationLink(value: Route.title(item.ref())) {
             Label("More Info", systemImage: "info.circle")
         }
         .buttonStyle(VeraButtonStyle(kind: .secondary, wide: true))
@@ -515,7 +522,14 @@ private struct SearchTitleRow: View {
     var title: Title
     var kindLabel: String
     var label: String?
+    var openVideoId: String? = nil
     var onOpen: () -> Void
+
+    private var targetVideoId: String? { openVideoId.flatMap { $0.isEmpty ? nil : $0 } }
+
+    private var targetRef: TitleRef {
+        TitleRef(type: title.type, id: title.id, name: title.name, videoId: targetVideoId)
+    }
 
     private var subtitle: String {
         let year = title.year.flatMap { y -> String? in
@@ -526,7 +540,7 @@ private struct SearchTitleRow: View {
     }
 
     var body: some View {
-        NavigationLink(value: Route.title(title.ref)) {
+        NavigationLink(value: Route.title(targetRef)) {
             HStack(spacing: VeraSpace.md + VeraSpace.hair) {
                 Color.clear
                     .frame(width: 40, height: 60)
@@ -563,7 +577,7 @@ private struct SearchTitleRow: View {
         }
         .buttonStyle(VeraPressStyle(scale: 0.98))
         .simultaneousGesture(TapGesture().onEnded { onOpen() })
-        .homeTitleMenu(title)
+        .homeTitleMenu(title, videoId: targetVideoId, canMarkWatched: targetVideoId == nil)
     }
 }
 

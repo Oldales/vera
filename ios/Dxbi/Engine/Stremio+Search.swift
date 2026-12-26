@@ -875,6 +875,15 @@ extension FoundTitle {
         guard let y = title.year?.trimmingCharacters(in: .whitespaces), !y.isEmpty else { return nil }
         return y
     }
+
+    /** Navigation target for this result: carries `openVideoId` so a merged season card opens the show at that season */
+    func ref(play: Bool = false) -> TitleRef {
+        let video = openVideoId.flatMap { $0.isEmpty ? nil : $0 }
+        return TitleRef(type: title.type, id: title.id, name: title.name, play: play, videoId: video)
+    }
+
+    /** False on a merged season card: marking it would mark the whole parent show watched (Android's `veraHoldShowsWatched`) */
+    var showsWatchedInHoldMenu: Bool { openVideoId?.isEmpty != false }
 }
 
 private final class SearchPathWatcher: @unchecked Sendable {
@@ -1822,11 +1831,8 @@ final class SearchLane: LaneState {
         return configGenres.filter { $0.name.localizedCaseInsensitiveContains(q) }
     }
 
-    /** People shortcuts still useful to tap: hidden once the search box already holds their full name */
-    var visiblePeople: [SearchPersonShortcut] {
-        let q = activeQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        return people.filter { $0.name.caseInsensitiveCompare(q) != .orderedSame }
-    }
+    /** People shortcuts above typed results (tapping opens `Route.person`, so an exact-name query still shows them) */
+    var visiblePeople: [SearchPersonShortcut] { people }
 
     struct ActiveChip: Identifiable {
         var id: String

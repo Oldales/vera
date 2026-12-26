@@ -33,9 +33,8 @@ struct SearchView: View {
                             lane.recordRecent(searched, opened: title)
                             stremio.noteSearchOpen(title)
                         },
-                        onOpenPerson: { person in
-                            query = person.name
-                            run()
+                        onOpenPerson: { _ in
+                            lane.recordRecent(searched)
                         },
                         onOpenSheet: { tab in sheetTab = tab },
                         onRetry: { lane.retry(stremio: stremio) }
