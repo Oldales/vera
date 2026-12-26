@@ -488,4 +488,60 @@ theorem replayed_rev_rejected (lastRev incomingRev : Nat) (h : incomingRev ≤ l
   unfold acceptUpdateRev
   simp [Nat.not_lt.mpr h]
 
+-- ---- What they get: the switch is the choice, sending it is separate ----
+
+/-- What one account shares: Home, settings, kept up to date. -/
+structure Choice where
+  home : Bool
+  settings : Bool
+  keep : Bool
+deriving DecidableEq, Repr
+
+/-- Each account's saved choice, after `asker` chose `next` while `now` is signed in. It's saved in the same moment, and
+whether the kept links could be told (`sent`) doesn't matter to it: `sync` tells them later. -/
+def chooseOptions (saved : String → Choice) (asker now : String) (next : Choice) (_sent : Bool) : String → Choice :=
+  fun a => if now = asker ∧ a = asker then next else saved a
+
+theorem unsent_choice_stays (saved : String → Choice) (asker : String) (next : Choice) (sent : Bool) :
+    chooseOptions saved asker asker next sent asker = next := by
+  simp [chooseOptions]
+
+theorem choice_never_reaches_another_account (saved : String → Choice) (asker now other : String) (next : Choice)
+    (sent : Bool) (h : other ≠ asker) : chooseOptions saved asker now next sent other = saved other := by
+  simp [chooseOptions, h]
+
+theorem switched_account_saves_nothing (saved : String → Choice) (asker now : String) (next : Choice) (sent : Bool)
+    (h : now ≠ asker) : chooseOptions saved asker now next sent = saved := by
+  funext a
+  simp [chooseOptions, h]
+
+/-- An earlier choice whose sending ends late, well or not, never undoes a later one. -/
+theorem last_choice_wins (saved : String → Choice) (asker : String) (first last : Choice) (s1 s2 : Bool) :
+    chooseOptions (chooseOptions saved asker asker first s1) asker asker last s2 asker = last := by
+  simp [chooseOptions]
+
+/-- Home in an update to one kept link: approved for it, on when the update was built, and still on as it goes out. -/
+def sendsHome (approved : Bool) (built going : Choice) : Bool := approved && built.home && going.home
+
+theorem switched_off_isnt_sent (approved : Bool) (built going : Choice) (h : going.home = false) :
+    sendsHome approved built going = false := by
+  simp [sendsHome, h]
+
+/-- What a kept link is known to have (`vera.shareSent`): forgotten before a send, written down once it went through.
+One whose answer was lost isn't counted as had. -/
+def knownAfterSend (heard : Bool) (payload : Nat) : Option Nat := if heard then some payload else none
+
+/-- It's left out of an update only when it's known to have just that. -/
+def skips (known : Option Nat) (payload : Nat) : Bool := known == some payload
+
+theorem unheard_is_sent_again (payload next : Nat) : skips (knownAfterSend false payload) next = false := by
+  simp [skips, knownAfterSend]
+
+theorem skipped_has_it (heard : Bool) (payload next : Nat) (h : skips (knownAfterSend heard payload) next = true) :
+    heard = true ∧ next = payload := by
+  cases heard <;> simp_all [skips, knownAfterSend]
+
+theorem unapproved_isnt_sent (built going : Choice) : sendsHome false built going = false := by
+  simp [sendsHome]
+
 end Vera.ShareSetup
