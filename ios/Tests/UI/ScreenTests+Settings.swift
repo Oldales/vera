@@ -135,6 +135,7 @@ extension ScreenTests {
         app.buttons["Continue"].firstMatch.tap()
         waitFor("Alexandria's setup")
         waitFor("First Addon")
+        waitFor("You can disconnect anytime.")
         shot("share-preview")
     }
 

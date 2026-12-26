@@ -89,8 +89,7 @@ struct SettingsPageView: View {
         .onChange(of: Json.encode(stremio.profileSettings)) { _, _ in
             stremio.profilesLane.reconcileStremio(stremio.profileSettings)
         }
-        .onChange(of: stremio.profilesLane.generation) { _, _ in sheetTarget = nil }
-        .onChange(of: stremio.veraTag(stremio.viewer)) { _, _ in sheetTarget = nil }
+        .onChange(of: stremio.profileWriteSession) { _, _ in sheetTarget = nil }
         .onChange(of: needsGate) { _, gated in if gated { sheetTarget = nil } }
         .sheet(item: $sheetTarget) { target in
             if !needsGate, target.isCurrent(in: stremio), let s = setting(for: target.key) {
@@ -155,10 +154,6 @@ struct SettingsPageView: View {
 
     private func openSheet(for key: String) {
         guard !needsGate else { return }
-        sheetTarget = SettingSheetTarget(
-            key: key,
-            generation: stremio.profilesLane.generation,
-            viewerTag: stremio.veraTag(stremio.viewer)
-        )
+        sheetTarget = SettingSheetTarget(key: key, session: stremio.profileWriteSession)
     }
 }

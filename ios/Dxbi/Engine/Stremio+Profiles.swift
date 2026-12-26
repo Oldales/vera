@@ -2,6 +2,12 @@ import Foundation
 import Observation
 import UIKit
 
+struct ProfileWriteSession: Hashable {
+    let generation: Int
+    let viewerTag: String?
+    let signOutSeq: Int
+}
+
 /** Profiles' and settings' own state (LaneState, Stremio.swift) */
 @MainActor
 @Observable
@@ -33,6 +39,7 @@ final class ProfilesLane: LaneState {
     @ObservationIgnored private var stremioAsked = 0
     @ObservationIgnored private var stremioAskedFor: [String: Int] = [:]
     @ObservationIgnored private var stremioPendingWrites: JSON = [:]
+    @ObservationIgnored var stremioWriteSession: ProfileWriteSession?
     @ObservationIgnored var stremioWriteTask: Task<Void, Never>?
     @ObservationIgnored private var pluginSaveSeq = 0
     @ObservationIgnored private var pluginSaveFor: [String: Int] = [:]
@@ -136,6 +143,7 @@ final class ProfilesLane: LaneState {
         stremioAsked += 1
         stremioAskedFor = [:]
         stremioPendingWrites = [:]
+        stremioWriteSession = nil
         stremioWriteTask?.cancel()
         stremioWriteTask = nil
         pluginSaveSeq += 1
@@ -208,13 +216,23 @@ extension Stremio {
     }
 
     /** Each returns nil when it worked, else what went wrong */
-    func install(_ addon: Addon) async -> String? { await attempt("addonInstall", ["transportUrl": addon.transportUrl]) }
-    func uninstall(_ addon: Addon) async -> String? { await attempt("addonUninstall", ["transportUrl": addon.transportUrl]) }
-    func install(link: String) async -> String? { await attempt("addonFromUrl", ["url": link]) }
+    func install(_ addon: Addon, session: ProfileWriteSession) async -> String? {
+        await attempt("addonInstall", ["transportUrl": addon.transportUrl], addonSession: session)
+    }
 
-    func attempt(_ op: String, _ args: JSON) async -> String? {
+    func uninstall(_ addon: Addon, session: ProfileWriteSession) async -> String? {
+        await attempt("addonUninstall", ["transportUrl": addon.transportUrl], addonSession: session)
+    }
+
+    func install(link: String, session: ProfileWriteSession? = nil) async -> String? {
+        await attempt("addonFromUrl", ["url": link], addonSession: session ?? profileWriteSession)
+    }
+
+    func attempt(_ op: String, _ args: JSON, addonSession: ProfileWriteSession? = nil) async -> String? {
+        if let addonSession, !canWriteAddons(for: addonSession) { return "Profile changed." }
         do {
             _ = try await page.call(op, args)
+            if let addonSession, !canWriteAddons(for: addonSession) { return "Profile changed." }
             await loadHome()
             return nil
         } catch {
@@ -227,12 +245,22 @@ extension Stremio {
         profilesLane.generation == generation && veraTag(viewer) == viewerTag
     }
 
+    var profileWriteSession: ProfileWriteSession {
+        ProfileWriteSession(generation: profilesLane.generation, viewerTag: veraTag(viewer), signOutSeq: veraSignOutSeq)
+    }
+
+    func canWriteProfile(for session: ProfileWriteSession) -> Bool {
+        veraSwitchDepth == 0 && profileWriteSession == session
+    }
+
+    func canWriteAddons(for session: ProfileWriteSession) -> Bool {
+        canWriteProfile(for: session) && viewer != nil && (viewer?.kids == false || profilesLane.kidsUnlocked)
+    }
+
     func updateSettings(_ changes: JSON) {
-        let gen = profilesLane.generation
-        for (key, value) in changes {
-            profilesLane.enqueueStremioWrite(key, value: value is NSNull ? nil : value)
-        }
-        flushStremioWrites(for: gen)
+        let session = profileWriteSession
+        guard canWriteProfile(for: session) else { return }
+        queueStremioWrites(changes, for: session)
     }
 
     func settings() async -> [Setting] {
@@ -338,30 +366,40 @@ extension Stremio {
     func setStremioSetting(
         _ key: String,
         value: Any?,
-        expectedGeneration: Int? = nil,
-        expectedViewerTag: String? = nil
+        expectedSession: ProfileWriteSession? = nil
     ) {
-        let gen = expectedGeneration ?? profilesLane.generation
-        let whoTag = expectedGeneration != nil ? expectedViewerTag : veraTag(viewer)
-        guard sameProfileSession(gen, viewerTag: whoTag) else { return }
+        let session = expectedSession ?? profileWriteSession
+        guard canWriteProfile(for: session) else { return }
         let token = profilesLane.recordStremioChoice(key, value: value)
-        profilesLane.enqueueStremioWrite(key, value: value)
-        flushStremioWrites(for: gen, viewerTag: whoTag)
+        queueStremioWrites([key: value ?? NSNull()], for: session)
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(5))
-            self?.profilesLane.clearStremioChoiceIfCurrent(key, token: token, sessionGeneration: gen)
+            self?.profilesLane.clearStremioChoiceIfCurrent(key, token: token, sessionGeneration: session.generation)
         }
     }
 
-    private func flushStremioWrites(for generation: Int, viewerTag: String? = nil) {
+    private func queueStremioWrites(_ changes: JSON, for session: ProfileWriteSession) {
+        if profilesLane.stremioWriteSession != session {
+            _ = profilesLane.drainStremioWrites()
+            profilesLane.stremioWriteSession = session
+        }
+        for (key, value) in changes {
+            profilesLane.enqueueStremioWrite(key, value: value)
+        }
+        flushStremioWrites()
+    }
+
+    private func flushStremioWrites() {
         guard profilesLane.stremioWriteTask == nil else { return }
-        let expectedTag = viewerTag ?? veraTag(viewer)
         profilesLane.stremioWriteTask = Task { @MainActor [weak self] in
-            while let self, !Task.isCancelled, self.sameProfileSession(generation, viewerTag: expectedTag),
+            while let self, !Task.isCancelled,
+                  let session = self.profilesLane.stremioWriteSession, self.canWriteProfile(for: session),
                   let batch = self.profilesLane.drainStremioWrites() {
                 await self.ask("updateSettings", ["changes": batch])
             }
-            if let self, self.profilesLane.generation == generation {
+            if let self, !Task.isCancelled {
+                _ = self.profilesLane.drainStremioWrites()
+                self.profilesLane.stremioWriteSession = nil
                 self.profilesLane.stremioWriteTask = nil
             }
         }
@@ -369,9 +407,11 @@ extension Stremio {
 
     /** Re-probes the configured streaming server when Core left it in Err */
     func reloadStreamingServer() {
+        let session = profileWriteSession
         let url = (stremioSettingValue("streamingServerUrl") as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !url.isEmpty, streamingServer?.string("state") == "Err" else { return }
         Task {
+            guard canWriteProfile(for: session) else { return }
             await ask("dispatch", ["action": ["action": "StreamingServer", "args": ["action": "Reload"]] as JSON])
         }
     }
@@ -459,16 +499,15 @@ extension Stremio {
 
     // Vera: "Who's watching?" (UI/Profiles/WhoIsWatchingView.swift), with the computer's rules (dx.bi's plugin, phone.vera*)
     func veraWho() async -> JSON? {
-        let gen = profilesLane.generation
-        let whoTag = veraTag(viewer)
+        let session = profileWriteSession
         let who = await dx("phone.veraWho") as? JSON
-        if let who {
+        if let who, profileWriteSession == session {
             let safeOffline = ProfilePolicy.mayMarkOfflineOpen(
                 who: who,
                 viewerKids: viewer?.kids,
                 viewerCount: viewers.count
             )
-            updateOfflineOpenMarker(expectedGeneration: gen, expectedViewerTag: whoTag, allow: safeOffline)
+            updateOfflineOpenMarker(expectedGeneration: session.generation, expectedViewerTag: session.viewerTag, allow: safeOffline)
         }
         return who
     }

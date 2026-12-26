@@ -52,7 +52,7 @@ struct ShareSetupView: View {
     }
 
     private var sessionKey: String {
-        "\(stremio.profilesLane.generation):\(stremio.veraTag(stremio.viewer) ?? "")"
+        "\(stremio.profilesLane.generation):\(stremio.veraTag(stremio.viewer) ?? ""):\(stremio.veraSignOutSeq)"
     }
 
     var body: some View {
@@ -73,8 +73,7 @@ struct ShareSetupView: View {
             guard !needsGate else { return }
             await loadState()
         }
-        .onChange(of: stremio.profilesLane.generation) { _, _ in resetForSession() }
-        .onChange(of: stremio.veraTag(stremio.viewer)) { _, _ in resetForSession() }
+        .onChange(of: stremio.profileWriteSession) { _, _ in resetForSession() }
         .onChange(of: needsGate) { _, gated in if gated { resetForSession() } }
         .fullScreenCover(item: $flow, onDismiss: { asks += 1 }) { target in
             if !needsGate, target.isCurrent(in: stremio) {
@@ -403,9 +402,8 @@ struct ShareSetupView: View {
     }
 
     private func setOption(_ key: String, on: Bool) {
-        guard var current = state else { return }
-        let gen = stremio.profilesLane.generation
-        let whoTag = stremio.veraTag(stremio.viewer)
+        let session = stremio.profileWriteSession
+        guard !needsGate, stremio.canWriteProfile(for: session), var current = state else { return }
         var opts = current.object("options") ?? [:]
         let tryId = optionTries.begin(key, shown: opts.bool(key))
         opts[key] = on
@@ -413,9 +411,13 @@ struct ShareSetupView: View {
         state = current
         problem = nil
         Task {
-            guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
-            let result = await stremio.veraShare("Options", [key: on] as JSON)
-            guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
+            let result: JSON?
+            if !needsGate, stremio.canWriteProfile(for: session) {
+                result = await stremio.veraShare("Options", [key: on] as JSON)
+            } else {
+                result = nil
+            }
+            guard stremio.profileWriteSession == session else { return }
             let err: String? = if result == nil {
                 "Vera couldn't confirm the new sharing options yet."
             } else {
@@ -1215,10 +1217,6 @@ private struct SharePreviewView: View {
                     if !home && !settings {
                         ShareInfoNote(text: "Only the addons: your Home and settings stay as they are.", symbol: nil)
                     }
-
-                    ShareInfoNote(
-                        text: "Streams come through whatever \(name) set up inside these addons, like a debrid service. You can disconnect anytime."
-                    )
                 }
                 .frame(maxWidth: 680, alignment: .leading)
                 .frame(maxWidth: .infinity)
@@ -1226,10 +1224,15 @@ private struct SharePreviewView: View {
             }
 
             VStack(spacing: VeraSpace.sm) {
+                ShareInfoNote(
+                    text: "Streams come through whatever \(name) set up inside these addons, like a debrid service. You can disconnect anytime."
+                )
+                .fixedSize(horizontal: false, vertical: true)
                 VeraButton(label: "Request setup", kind: .primary, wide: true) { onRequest() }
+                    .padding(.horizontal, VeraSpace.gutter)
                 VeraButton(label: "Not now", wide: true) { onNotNow() }
+                    .padding(.horizontal, VeraSpace.gutter)
             }
-            .padding(.horizontal, VeraSpace.gutter)
             .padding(.top, VeraSpace.md)
             .padding(.bottom, VeraSpace.xl)
             .frame(maxWidth: 680)

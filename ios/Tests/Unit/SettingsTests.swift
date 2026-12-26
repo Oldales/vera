@@ -218,17 +218,68 @@ final class SettingsTests: XCTestCase {
     }
 
     /** A sheet opened under one viewer session cannot remain valid or save after a viewer/account/kids switch */
-    func testSettingsSheetTargetInvalidatesOnGenerationOrViewerTagChange() {
-        let lane = ProfilesLane()
-        let gen = lane.generation
-        let target = SettingSheetTarget(key: "tmdbKey", generation: gen, viewerTag: "main:0")
+    func testSettingsSheetTargetInvalidatesWhenItsSessionChanges() {
+        let stremio = Stremio()
+        let adult = Viewer(id: "main", name: "Sam")
+        stremio.viewer = adult
+        let target = SettingSheetTarget(key: "tmdbKey", session: stremio.profileWriteSession)
 
-        XCTAssertTrue(target.isCurrent(generation: lane.generation, viewerTag: "main:0"))
-        // Changing kids flag on the same viewer ID immediately invalidates the sheet
-        XCTAssertFalse(target.isCurrent(generation: lane.generation, viewerTag: "main:1"))
-        // Switching viewer or account (even back to "main:0") increments generation and invalidates the sheet
-        lane.forget()
-        XCTAssertFalse(target.isCurrent(generation: lane.generation, viewerTag: "main:0"))
+        XCTAssertTrue(target.isCurrent(in: stremio))
+        stremio.viewer = Viewer(id: "main", name: "Sam", kids: true)
+        XCTAssertFalse(target.isCurrent(in: stremio))
+        stremio.viewer = adult
+
+        stremio.veraSignOutSeq += 1
+        XCTAssertFalse(target.isCurrent(in: stremio))
+        stremio.setStremioSetting("subtitlesSize", value: 150, expectedSession: target.session)
+        XCTAssertNil(stremio.profilesLane.stremioWriteTask)
+
+        let nextTarget = SettingSheetTarget(key: "tmdbKey", session: stremio.profileWriteSession)
+        stremio.profilesLane.forget()
+        XCTAssertFalse(nextTarget.isCurrent(in: stremio))
+    }
+
+    func testProfileWritesRequireTheSameViewerAndSignOutSequence() {
+        let stremio = Stremio()
+        stremio.viewer = Viewer(id: "main", name: "Sam")
+        let session = stremio.profileWriteSession
+        XCTAssertTrue(stremio.canWriteProfile(for: session))
+        XCTAssertTrue(stremio.canWriteAddons(for: session))
+
+        stremio.veraSwitchDepth += 1
+        XCTAssertFalse(stremio.canWriteProfile(for: session))
+        XCTAssertFalse(stremio.canWriteAddons(for: session))
+        stremio.setStremioSetting("subtitlesSize", value: 150)
+        stremio.updateSettings(["audioLanguage": "jpn"])
+        XCTAssertNil(stremio.profilesLane.stremioChosen["subtitlesSize"])
+        XCTAssertNil(stremio.profilesLane.stremioWriteTask)
+        stremio.veraSwitchDepth -= 1
+        XCTAssertTrue(stremio.canWriteProfile(for: session))
+
+        stremio.viewer = Viewer(id: "main", name: "Sam", kids: true)
+        XCTAssertFalse(stremio.canWriteProfile(for: session))
+        let kidsSession = stremio.profileWriteSession
+        XCTAssertFalse(stremio.canWriteAddons(for: kidsSession))
+        XCTAssertTrue(stremio.profilesLane.unlockKids(for: kidsSession.generation))
+        XCTAssertTrue(stremio.canWriteAddons(for: kidsSession))
+
+        stremio.veraSignOutSeq += 1
+        XCTAssertFalse(stremio.canWriteProfile(for: kidsSession))
+        XCTAssertFalse(stremio.canWriteAddons(for: kidsSession))
+    }
+
+    func testQueuedStremioWritesDropWhenSignOutSequenceChanges() async {
+        let stremio = Stremio()
+        stremio.viewer = Viewer(id: "main", name: "Sam")
+        stremio.updateSettings(["audioLanguage": "jpn"])
+        let task = stremio.profilesLane.stremioWriteTask
+        XCTAssertNotNil(task)
+
+        stremio.veraSignOutSeq += 1
+        await task?.value
+
+        XCTAssertNil(stremio.profilesLane.stremioWriteTask)
+        XCTAssertNil(stremio.profilesLane.drainStremioWrites())
     }
 
     func testPinWaitFormatting() {
@@ -328,14 +379,22 @@ final class SettingsTests: XCTestCase {
         XCTAssertFalse(ProfilePolicy.mayMarkOfflineOpen(profiles: ["show": false, "mustChoose": true, "instantHomeSafe": true]))
         XCTAssertTrue(ProfilePolicy.mayMarkOfflineOpen(profiles: ["show": false, "mustChoose": false, "instantHomeSafe": true]))
 
-        // Conservative veraWho fallback marker rejects PIN-set, kids, multi-viewer, locked, or picker-shown states
-        XCTAssertTrue(ProfilePolicy.mayMarkOfflineOpen(who: ["show": false, "mustChoose": false, "pinSet": false], viewerKids: false, viewerCount: 1))
-        XCTAssertFalse(ProfilePolicy.mayMarkOfflineOpen(who: ["show": false, "mustChoose": false, "pinSet": true], viewerKids: false, viewerCount: 1))
-        XCTAssertFalse(ProfilePolicy.mayMarkOfflineOpen(who: ["show": false, "mustChoose": false, "pinSet": false], viewerKids: true, viewerCount: 1))
-        XCTAssertFalse(ProfilePolicy.mayMarkOfflineOpen(who: ["show": false, "mustChoose": false, "pinSet": false], viewerKids: nil, viewerCount: 1))
-        XCTAssertFalse(ProfilePolicy.mayMarkOfflineOpen(who: ["show": false, "mustChoose": false, "pinSet": false], viewerKids: false, viewerCount: 2))
-        XCTAssertFalse(ProfilePolicy.mayMarkOfflineOpen(who: ["show": true, "mustChoose": false, "pinSet": false], viewerKids: false, viewerCount: 1))
-        XCTAssertFalse(ProfilePolicy.mayMarkOfflineOpen(who: ["show": false, "mustChoose": true, "pinSet": false], viewerKids: false, viewerCount: 1))
+        // A legacy reply cannot distinguish an unlocked Stremio PIN from a profile without a PIN.
+        let legacy: JSON = ["show": false, "mustChoose": false, "pinSet": false]
+        XCTAssertFalse(ProfilePolicy.mayMarkOfflineOpen(who: legacy, viewerKids: false, viewerCount: 1))
+        var safe = legacy
+        safe["instantHomeSafe"] = false
+        XCTAssertFalse(ProfilePolicy.mayMarkOfflineOpen(who: safe, viewerKids: false, viewerCount: 1))
+        safe["instantHomeSafe"] = true
+        XCTAssertTrue(ProfilePolicy.mayMarkOfflineOpen(who: safe, viewerKids: false, viewerCount: 1))
+        XCTAssertFalse(ProfilePolicy.mayMarkOfflineOpen(who: safe, viewerKids: true, viewerCount: 1))
+        XCTAssertFalse(ProfilePolicy.mayMarkOfflineOpen(who: safe, viewerKids: nil, viewerCount: 1))
+        XCTAssertFalse(ProfilePolicy.mayMarkOfflineOpen(who: safe, viewerKids: false, viewerCount: 2))
+        for key in ["show", "mustChoose", "pinSet"] {
+            var blocked = safe
+            blocked[key] = true
+            XCTAssertFalse(ProfilePolicy.mayMarkOfflineOpen(who: blocked, viewerKids: false, viewerCount: 1))
+        }
 
         // Active-profile deletion recovery clears cached offline open marker, viewers list, and bumps startup recheck seq
         let defaults = UserDefaults.standard

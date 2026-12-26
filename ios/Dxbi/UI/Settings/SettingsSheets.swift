@@ -19,17 +19,12 @@ extension View {
 
 struct SettingSheetTarget: Identifiable, Hashable {
     var key: String
-    var generation: Int
-    var viewerTag: String?
-    var id: String { "\(generation):\(viewerTag ?? ""):\(key)" }
-
-    func isCurrent(generation currentGeneration: Int, viewerTag currentTag: String?) -> Bool {
-        generation == currentGeneration && viewerTag == currentTag
-    }
+    var session: ProfileWriteSession
+    var id: Self { self }
 
     @MainActor
     func isCurrent(in stremio: Stremio) -> Bool {
-        isCurrent(generation: stremio.profilesLane.generation, viewerTag: stremio.veraTag(stremio.viewer))
+        stremio.profileWriteSession == session
     }
 }
 
@@ -297,7 +292,9 @@ struct SettingInfoSheet: View {
 
 /** Typed setting sheet: stream words, AI model, or secret API key (hidden until Show; Clear asks first) */
 struct SettingTextSheet: View {
+    @Environment(Stremio.self) private var stremio
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     var setting: Setting
     var onSave: @MainActor (String) async -> Bool
 
@@ -306,9 +303,7 @@ struct SettingTextSheet: View {
     @State private var confirmClear = false
     @State private var saving = false
     @State private var problem: String?
-    @FocusState private var typing: Box?
-
-    private enum Box { case dots, plain }
+    @FocusState private var typing: Bool
 
     private var isSecret: Bool { DxbiSettingsView.secret.contains(setting.key) }
     private var savedText: String { setting.textValue }
@@ -345,7 +340,7 @@ struct SettingTextSheet: View {
                         if isSecret {
                             Button {
                                 reveal.toggle()
-                                if typing != nil { typing = reveal ? .plain : .dots }
+                                typing = false
                             } label: {
                                 Image(systemName: reveal ? "eye.slash" : "eye")
                                     .font(.system(size: 18))
@@ -393,6 +388,11 @@ struct SettingTextSheet: View {
         }
         .interactiveDismissDisabled(saving)
         .onAppear { draft = savedText }
+        .onChange(of: scenePhase) { _, phase in
+            if isSecret, phase != .active { maskSecret() }
+        }
+        .onChange(of: stremio.profileWriteSession) { _, _ in clearSecret() }
+        .onDisappear { clearSecret() }
         .alert("Clear \(SettingsCatalog.name(of: setting))?", isPresented: $confirmClear) {
             Button("Clear", role: .destructive) {
                 submit("", clearing: true)
@@ -401,6 +401,18 @@ struct SettingTextSheet: View {
         } message: {
             Text(SettingsCatalog.clearWarning(of: setting))
         }
+    }
+
+    private func maskSecret() {
+        reveal = false
+        typing = false
+    }
+
+    private func clearSecret() {
+        guard isSecret else { return }
+        maskSecret()
+        draft = ""
+        confirmClear = false
     }
 
     private func submit(_ text: String, clearing: Bool) {
@@ -419,22 +431,21 @@ struct SettingTextSheet: View {
     }
 
     private var field: some View {
-        let dots = isSecret && !reveal
-        return ZStack {
-            if isSecret {
-                SecureField(placeholder, text: $draft)
-                    .focused($typing, equals: .dots)
+        Group {
+            if !isSecret {
+                TextField(placeholder, text: $draft)
+                    .focused($typing)
+            } else if reveal, scenePhase == .active {
+                Text(verbatim: draft.isEmpty ? placeholder : draft)
+                    .foregroundStyle(draft.isEmpty ? Dx.quiet : Dx.text)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.disabled)
                     .privacySensitive()
-                    .opacity(dots ? 1 : 0)
-                    .allowsHitTesting(dots)
-                    .accessibilityHidden(!dots)
+            } else {
+                SecureField(placeholder, text: $draft)
+                    .focused($typing)
+                    .privacySensitive()
             }
-            TextField(placeholder, text: $draft)
-                .focused($typing, equals: .plain)
-                .privacySensitive(isSecret)
-                .opacity(dots ? 0 : 1)
-                .allowsHitTesting(!dots)
-                .accessibilityHidden(dots)
         }
         .textInputAutocapitalization(.never)
         .autocorrectionDisabled()
@@ -446,8 +457,7 @@ struct StreamingServerSheet: View {
     @Environment(Stremio.self) private var stremio
     @Environment(\.dismiss) private var dismiss
 
-    var generation: Int
-    var viewerTag: String?
+    var session: ProfileWriteSession
     @State private var url = ""
 
     private var savedUrl: String {
@@ -490,8 +500,7 @@ struct StreamingServerSheet: View {
                             stremio.setStremioSetting(
                                 "streamingServerUrl",
                                 value: url.trimmingCharacters(in: .whitespacesAndNewlines),
-                                expectedGeneration: generation,
-                                expectedViewerTag: viewerTag
+                                expectedSession: session
                             )
                             dismiss()
                         }
@@ -499,7 +508,7 @@ struct StreamingServerSheet: View {
 
                         if !savedUrl.isEmpty && serverState == "Err" {
                             VeraButton(label: "Retry", wide: true) {
-                                guard stremio.sameProfileSession(generation, viewerTag: viewerTag) else {
+                                guard stremio.canWriteProfile(for: session) else {
                                     dismiss()
                                     return
                                 }
@@ -519,6 +528,6 @@ struct StreamingServerSheet: View {
             url = savedUrl
             stremio.reloadStreamingServer()
         }
-        .onChange(of: stremio.profilesLane.generation) { _, _ in dismiss() }
+        .onChange(of: stremio.profileWriteSession) { _, _ in dismiss() }
     }
 }
