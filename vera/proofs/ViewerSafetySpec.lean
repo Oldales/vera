@@ -981,4 +981,21 @@ theorem failed_details_as_no_genres (g : Option (List Genre)) :
     verdict [] f child film = some false ∧ warm [] child film .unrated g f = f := by
   exact ⟨rfl, rfl⟩
 
+/-! ## A PIN whose check ends after a switch -/
+
+/-- What the parental PIN opens (Settings, "Allow with PIN"): the viewer it was given for, while they and their account
+are still the ones here. `asked` and `here` are viewer and account; `here` is read in the same step that opens, not when
+the check ended. -/
+def pinOpens (asked here : Nat × Nat) (right : Bool) : Bool := right && asked == here
+
+theorem late_pin_opens_nothing (asked here : Nat × Nat) (right : Bool) (h : asked ≠ here) :
+    pinOpens asked here right = false := by
+  simp [pinOpens, h]
+
+theorem wrong_pin_opens_nothing (asked here : Nat × Nat) : pinOpens asked here false = false := by
+  simp [pinOpens]
+
+theorem right_pin_opens (asked : Nat × Nat) : pinOpens asked asked true = true := by
+  simp [pinOpens]
+
 end Vera.ViewerSafety

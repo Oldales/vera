@@ -28,6 +28,11 @@ Every screen takes its look from here, and writes out no colour, text style or a
 Each part of the app keeps to its own files, so work on two of them never meets. What a part asks of the page, and what it
 keeps, goes in its own `Engine/Stremio+….swift`; its `…Lane` class there is told to `forget()` when another viewer opens Vera.
 
+Still to do here, as on Android (#111, #115): send the viewer who tapped as `viewer` with `watched` and `videoWatched`
+(`WatchProgress.wireViewer`), and `manual` with `play`: `true` for a stream tapped in the list unless it's the one Play would
+take, then `false`. `play` can answer `{ veraDenied: "deny" | "unavailable", message }`: end that request and show the message.
+Copy `veraManual`, `startMs` and `veraFromZero` from the play payload into `pendingClose`.
+
 | Part | Screens | Engine |
 |---|---|---|
 | Home | `UI/Home/` | `Stremio+Home.swift` |
@@ -45,6 +50,13 @@ is added by the part whose list it's in: the rows for Customise Lumi and the app
 What Vera tells of itself (a new version, What's new) is a `NoticeSheet`: as tall as its words, with its buttons always in
 reach. A screen with nothing on it because its sources failed shows `ReachFailure`, Android's *Couldn't reach your addons*.
 Both are in `UI/Notices/`.
+
+Wick–Porcelain Lumi is drawn in `UI/Lumi/` (`LumiArtwork.swift`, `LumiCostume.swift`, `LumiAppearance.swift`,
+`LumiSpiralHop.swift`, `LumiLife.swift`, `LumiFlarePose.swift`, `LumiMarkLife.swift`, `LumiStageArt.swift`,
+`LumiOnScreen.swift`, `LumiMark.swift`) from the same 136-unit model sheet, wardrobe rules and timings as Android.
+`LumiMark` and `LumiCompanion` read the saved device-wide look from `VeraLumiLook` (`Engine/Stremio+Lumi.swift`),
+freeze cleanly under Reduce Motion, stop their display link while resting or clipped, and follow `LumiLineup`
+(`OneLumiSpec.lean`) so only the newest visible Lumi on screen shows.
 
 ### The shared engine (`Shared/`)
 
@@ -103,9 +115,16 @@ open Dxbi.xcodeproj
 (`.github/workflows/ios.yml`): one iPhone for a draft, two iPhones and an iPad once it's ready for review.
 `python tools/ios-check.py` fetches the pictures from any computer.
 
-GitHub gives five Macs for every pull request together, so a run takes one only for what's new. A device that passed on exactly
-the same files before (`Tests/made-from.mjs`: the app, its tests, the page's bundles, the shared engine) isn't run again: its
-pictures are handed on. The shared engine and Kotlin's compilers are kept by `main` (`.github/workflows/ios-engine.yml`). The
+GitHub gives five Macs for every pull request together, so a run takes one only for what's new (`Tests/plan.mjs`):
+
+- **Pictures** depend on the app's own files only, since a made-up account answers in place of the page and the shared engine.
+  A device that passed on exactly the same ones before isn't run again: its pictures are handed on. A pull request that leaves
+  them as they are on `main` takes none.
+- **Unit tests** depend on the page's bundles and the shared engine too. When only those changed, they run by themselves, on one
+  Mac. When they fail, the pictures of that run still count, and the other way round.
+
+`Tests/made-from.mjs` knows what each is made from; `vera/test/platform/ios-lab.test.mjs` fails when a screen gets at the page
+or the engine past the made-up account. The shared engine and Kotlin's compilers are kept by `main` (`.github/workflows/ios-engine.yml`). The
 tests run without the app's animations (`-VeraFixtureStill`), except those that film them (`MotionTests`).
 
 Those runs start from a simulator that has already set iOS up, which halves the wait for it. `.github/workflows/ios-simulator.yml`

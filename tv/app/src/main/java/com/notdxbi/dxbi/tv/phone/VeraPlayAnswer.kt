@@ -22,6 +22,14 @@ sealed interface VeraPlayAnswer {
     /** No answer (the page wasn't up, timed out, or gave nothing to play) */
     data object Missing : VeraPlayAnswer
 
+    /** What the page answered to the separate request to start a player link. */
+    sealed interface Launch {
+        data object Started : Launch
+        data object NotStarted : Launch
+        /** [unavailable]: the title couldn't be checked */
+        data class Refused(val unavailable: Boolean, val message: String) : Launch
+    }
+
     /** How a saved download was stored (phone.download's veraAdult); "legacy" when it was saved before P0-A */
     enum class Stored { ADULT, CLEAN, LEGACY }
 
@@ -53,6 +61,23 @@ sealed interface VeraPlayAnswer {
             else -> Missing
         }
 
+        fun launch(res: Any?): Launch {
+            if (res == true) return Launch.Started
+            val refusal = read(res) as? Denied ?: return Launch.NotStarted
+            return Launch.Refused(refusal.unavailable, refusal.message)
+        }
+
+        /** The page's word for a play it turned down: "deny", else the title couldn't be checked */
+        fun refused(verdict: String): Launch.Refused =
+            if (verdict == "deny") Launch.Refused(false, DENIED_MESSAGE) else Launch.Refused(true, UNAVAILABLE_MESSAGE)
+
+        /**
+         * A saved download whose page link was turned down as it started: the message that ends it, or null when the file
+         * goes on by itself as [savedOutcome] says (the title couldn't be checked; a kids profile has no such way)
+         */
+        fun savedEnds(refusal: Launch.Refused, kids: Boolean): String? =
+            refusal.message.takeIf { kids || !refusal.unavailable }
+
         /**
          * The class phone.veraSavedLink found online for a download's title (Lean foundStored): "clean" or "adult" from
          * a title it found; null for anything else, and always for an "unavailable" answer (the title wasn't found)
@@ -68,11 +93,15 @@ sealed interface VeraPlayAnswer {
         }
 
         /**
-         * The class a download keeps after an online answer (Lean reclassify): only a legacy one (saved before P0-A)
-         * takes the class found; a clean or adult one keeps what it was saved as, and nothing found changes nothing
+         * The class a download keeps after an online answer (Lean reclassify): a legacy download takes a found clean or
+         * adult class; a stored clean download becomes adult when found adult online; an adult download stays adult;
+         * nothing found (failed or unknown lookup) changes nothing
          */
-        fun reclassify(stored: Stored, found: Stored?): Stored =
-            if (stored == Stored.LEGACY && found != null && found != Stored.LEGACY) found else stored
+        fun reclassify(stored: Stored, found: Stored?): Stored = when {
+            stored == Stored.LEGACY && (found == Stored.CLEAN || found == Stored.ADULT) -> found
+            stored == Stored.CLEAN && found == Stored.ADULT -> Stored.ADULT
+            else -> stored
+        }
 
         /** [stored] as the downloads keep it ("veraAdult"): null for legacy, which is never written */
         fun storedName(stored: Stored): String? = when (stored) {
@@ -83,7 +112,7 @@ sealed interface VeraPlayAnswer {
 
         /**
          * A download's stream as the app hands it on: what phone.download saved, with the class found online since
-         * ([reclassified], kept apart by Downloads.kt) when it was saved before P0-A. The same rule as [reclassify]
+         * ([reclassified], kept apart by Downloads.kt) applied by the same rule as [reclassify]
          */
         fun withReclassified(stream: JSONObject, reclassified: String?): JSONObject {
             val stored = storedOf(stream)

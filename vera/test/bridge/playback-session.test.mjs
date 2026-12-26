@@ -104,35 +104,33 @@ describe("vera/bridge/playback-session.js: launch arm/consume/supersede/cancel s
     // Resume NEVER starts at 0:00 even if startZero flag is set
     assert.equal(session.shouldStartAtZero({ pending: { startZero: true, resume: { link: "#/player/b" }, viewer: "v1" }, videoId: "tt1:1:2", viewer: "v1" }), false);
 
-    // Only closes with veraFromZero arm startZeroFor
-    assert.equal(session.carryStartZeroOnSpare({ veraFromZero: false, videoId: "tt1:1:2", viewer: "v1" }), false);
-    assert.equal(session.carryStartZeroOnSpare({ veraFromZero: true, videoId: "tt1:1:2", viewer: "v1" }), true);
+    // Wrong episode, wrong viewer, or Resume do NOT take what was kept for the spare
+    const take = (pending, videoId, viewer) => session.takeSpareStart({ pending, videoId, viewer })?.ms;
+    session.carryStartOnSpare({ videoId: "tt1:1:2", viewer: "v1" }, 0);
+    assert.equal(take({}, "tt1:1:3", "v1"), undefined);
+    assert.equal(take({}, "tt1:1:2", "v2"), undefined);
+    assert.equal(take({ resume: { link: "#/player/b" } }, "tt1:1:2", "v1"), undefined);
+    assert.ok(session.getSpareStart(), "non-matching checks keep it");
 
-    // Wrong episode, wrong viewer, or Resume do NOT consume or trigger spare 0:00
-    assert.equal(session.shouldStartAtZero({ pending: {}, videoId: "tt1:1:3", viewer: "v1" }), false);
-    assert.equal(session.shouldStartAtZero({ pending: {}, videoId: "tt1:1:2", viewer: "v2" }), false);
-    assert.equal(session.shouldStartAtZero({ pending: { resume: { link: "#/player/b" } }, videoId: "tt1:1:2", viewer: "v1" }), false);
-    assert.ok(session.getStartZeroFor(), "non-matching checks preserve spare flag");
+    // Matching episode + viewer takes it ONCE
+    assert.equal(take({}, "tt1:1:2", "v1"), 0);
+    assert.equal(session.getSpareStart(), null);
+    assert.equal(take({}, "tt1:1:2", "v1"), undefined);
 
-    // Matching episode + viewer consumes it ONCE
-    assert.equal(session.shouldStartAtZero({ pending: {}, videoId: "tt1:1:2", viewer: "v1" }), true);
-    assert.equal(session.getStartZeroFor(), null);
-    assert.equal(session.shouldStartAtZero({ pending: {}, videoId: "tt1:1:2", viewer: "v1" }), false);
-
-    // Stale spare flag past TTL does not trigger
-    session.carryStartZeroOnSpare({ veraFromZero: true, videoId: "tt1:1:2", viewer: "v1" });
+    // Stale past its TTL
+    session.carryStartOnSpare({ videoId: "tt1:1:2", viewer: "v1" }, 5000);
     clock += 30001;
-    assert.equal(session.shouldStartAtZero({ pending: {}, videoId: "tt1:1:2", viewer: "v1" }), false);
+    assert.equal(take({}, "tt1:1:2", "v1"), undefined);
 
-    // cancel() and clearResume() clear startZeroFor and armed fromStart/resume
-    session.carryStartZeroOnSpare({ veraFromZero: true, videoId: "tt1:1:2", viewer: "v1" });
+    // cancel() and clearResume() clear it, and armed fromStart/resume
+    session.carryStartOnSpare({ videoId: "tt1:1:2", viewer: "v1" }, 0);
     session.cancel();
-    assert.equal(session.getStartZeroFor(), null);
+    assert.equal(session.getSpareStart(), null);
 
     session.armLaunch({ hash: "#/player/r", nextToken: 5, viewer: "v1", fromStart: true });
-    session.carryStartZeroOnSpare({ veraFromZero: true, videoId: "tt1:1:2", viewer: "v1" });
+    session.carryStartOnSpare({ videoId: "tt1:1:2", viewer: "v1" }, 0);
     session.clearResume();
-    assert.equal(session.getStartZeroFor(), null);
+    assert.equal(session.getSpareStart(), null);
     assert.equal(session.consumeLaunch("#/player/r", "v1").startZero, false);
   });
 

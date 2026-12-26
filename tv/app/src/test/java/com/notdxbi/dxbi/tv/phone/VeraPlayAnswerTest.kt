@@ -28,6 +28,32 @@ class VeraPlayAnswerTest {
     }
 
     @Test
+    fun launchKeepsBooleanCompatibilityAndUsesRefusalMessages() {
+        val launch = VeraPlayAnswer.Companion::launch
+        assertEquals(VeraPlayAnswer.Launch.Started, launch(true))
+        assertEquals(VeraPlayAnswer.Launch.NotStarted, launch(false))
+        assertEquals(VeraPlayAnswer.Launch.NotStarted, launch(null))
+        assertEquals(VeraPlayAnswer.Launch.NotStarted, launch("true"))
+        assertEquals(VeraPlayAnswer.Launch.Refused(false, "Try again."), launch(denied("deny", "Try again.")))
+        assertEquals(VeraPlayAnswer.Launch.Refused(true, VeraPlayAnswer.UNAVAILABLE_MESSAGE), launch(denied("unavailable")))
+        assertEquals(launch(denied("deny")), VeraPlayAnswer.refused("deny"))
+        assertEquals(launch(denied("unavailable")), VeraPlayAnswer.refused("unavailable"))
+    }
+
+    @Test
+    fun aDownloadWhoseTitleCouldNotBeCheckedAsItStartedFollowsItsOwnClass() {
+        val unavailable = VeraPlayAnswer.refused("unavailable")
+        val denied = VeraPlayAnswer.refused("deny")
+        // (null: the file goes on by itself, as savedOutcome says for one that couldn't be checked)
+        assertEquals(null, VeraPlayAnswer.savedEnds(unavailable, kids = false))
+        assertEquals(VeraPlayAnswer.Saved.PlayOffline, VeraPlayAnswer.savedOutcome(false, Stored.CLEAN, VeraPlayAnswer.Missing))
+        assertEquals(VeraPlayAnswer.Saved.Block(VeraPlayAnswer.DENIED_MESSAGE), VeraPlayAnswer.savedOutcome(false, Stored.ADULT, VeraPlayAnswer.Missing))
+        assertEquals(VeraPlayAnswer.Saved.Verify, VeraPlayAnswer.savedOutcome(false, Stored.LEGACY, VeraPlayAnswer.Missing))
+        assertEquals(VeraPlayAnswer.DENIED_MESSAGE, VeraPlayAnswer.savedEnds(denied, kids = false))
+        assertEquals(VeraPlayAnswer.UNAVAILABLE_MESSAGE, VeraPlayAnswer.savedEnds(unavailable, kids = true))
+    }
+
+    @Test
     fun phonePlayNeverFallsBackToTheOptionOnARefusalOrAFailedCheck() {
         for (on in listOf(true, false)) {
             assertNull(VeraPlayAnswer.nativeLink(on, option, VeraPlayAnswer.read(denied("deny"))))
@@ -149,17 +175,36 @@ class VeraPlayAnswerTest {
     }
 
     @Test
-    fun onlyALegacyDownloadIsReclassified() {
+    fun cleanDownloadFoundAdultOnlineBecomesAdult() {
+        val f = VeraPlayAnswer.foundOf(found("adult", denied = "deny"))
+        assertEquals(Stored.ADULT, f)
+        assertEquals(Stored.ADULT, VeraPlayAnswer.reclassify(Stored.CLEAN, f))
+        // (offline later, with 18+ off, it's refused instead of playing as clean)
+        assertEquals(Saved.Block(VeraPlayAnswer.DENIED_MESSAGE), VeraPlayAnswer.savedOutcome(false, VeraPlayAnswer.reclassify(Stored.CLEAN, f), VeraPlayAnswer.Missing))
+        val clean = JSONObject().put("veraAdult", "clean")
+        assertEquals("adult", VeraPlayAnswer.withReclassified(clean, "adult").optString("veraAdult"))
+        // (failed/unavailable lookup leaves a clean download clean)
+        assertEquals(Stored.CLEAN, VeraPlayAnswer.reclassify(Stored.CLEAN, VeraPlayAnswer.foundOf(found("adult", denied = "unavailable"))))
+        assertEquals("clean", VeraPlayAnswer.withReclassified(JSONObject().put("veraAdult", "clean"), null).optString("veraAdult"))
+    }
+
+    @Test
+    fun reclassifyTransitionsFollowTheSpec() {
         for (s in Stored.entries) for (f in listOf(null, Stored.CLEAN, Stored.ADULT, Stored.LEGACY)) {
             val next = VeraPlayAnswer.reclassify(s, f)
-            if (s != Stored.LEGACY) assertEquals(s, next)
-            else assertEquals(if (f == Stored.CLEAN || f == Stored.ADULT) f else Stored.LEGACY, next)
+            val want = when {
+                s == Stored.LEGACY && (f == Stored.CLEAN || f == Stored.ADULT) -> f
+                s == Stored.CLEAN && f == Stored.ADULT -> Stored.ADULT
+                else -> s
+            }
+            assertEquals(want, next)
         }
-        // (a download saved with its class keeps it, whatever was kept beside it)
+        // (an adult download never becomes clean by itself; a clean download upgrades to adult when found adult)
         val adult = JSONObject().put("veraAdult", "adult")
         assertEquals("adult", VeraPlayAnswer.withReclassified(adult, "clean").optString("veraAdult"))
         val clean = JSONObject().put("veraAdult", "clean")
-        assertEquals("clean", VeraPlayAnswer.withReclassified(clean, "adult").optString("veraAdult"))
+        assertEquals("adult", VeraPlayAnswer.withReclassified(clean, "adult").optString("veraAdult"))
+        assertEquals("clean", VeraPlayAnswer.withReclassified(JSONObject().put("veraAdult", "clean"), "clean").optString("veraAdult"))
     }
 
     private fun assertFalse(v: Boolean, why: String) = org.junit.Assert.assertFalse(why, v)
