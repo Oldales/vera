@@ -42,6 +42,13 @@ struct TitleView: View {
     /** Names and pictures for the episodes whose addon has none */
     @State private var found: Kept<[String: Video]>?
     @State private var badge: Kept<ReleaseBadge?>?
+    /** nil inside: asked, and nobody could say */
+    @State private var more: Kept<MoreLike?>?
+    /** The trailers on their own: they're here well before `more` */
+    @State private var clips: Kept<[TitleClip]>?
+    @State private var thumbs: Kept<ThumbVisit>?
+    /** Whether their earlier answer was in as the rows showed: one that comes later doesn't push them down */
+    @State private var ratedInTime: Kept<Bool>?
 
     @State private var sheet: TitleSheet?
     @State private var pinError: String?
@@ -350,6 +357,34 @@ struct TitleView: View {
                 let answer = await VeraShared.shared.releaseBadge(about, streams: current?.items, settled: current?.settled ?? false)
                 if !Task.isCancelled { badge = Kept(page: page, value: answer) }
             }
+            .task(id: askKey) { await readMore() }
+            .task(id: askKey) {
+                guard isHere else { return }
+                let page = pageKey
+                let answer = await VeraShared.shared.trailers(ref.type, id)
+                if !Task.isCancelled { clips = Kept(page: page, value: answer ?? []) }
+            }
+            .task(id: "\(pageKey)-\(canRate)") {
+                guard canRate, mine(thumbs) == nil else { return }
+                let type = ref.type, title = id, name = self.title.name
+                let visit = ThumbVisit { [stremio] kind in
+                    // (asked before the page has its details: the name they give is the better one later)
+                    let loaded = stremio.details.flatMap { $0.metaId == title ? $0.title?.name : nil }
+                    return await stremio.thumb(kind, type: type, id: title, name: loaded ?? name)
+                }
+                thumbs = Kept(page: pageKey, value: visit)
+                await visit.read()
+            }
+            // (it asks once they've settled at the top of the page, and never while they scroll)
+            .task(id: "\(mine(thumbs)?.saved != nil)-\(finished)-\(pastTop)-\(sheet != nil)") {
+                guard finished, !pastTop, sheet == nil, let visit = mine(thumbs), visit.saved != nil else { return }
+                try? await Task.sleep(for: .milliseconds(350))
+                if !Task.isCancelled { visit.offer(finished: finished) }
+            }
+            .onDisappear { mine(thumbs)?.close() }
+            .onChange(of: "\(pageKey)-\(rowsReady)", initial: true) {
+                if rowsReady, mine(ratedInTime) == nil { ratedInTime = Kept(page: pageKey, value: rated) }
+            }
             .task(id: heroPicture) {
                 if let c = await ArtColour.of(heroPicture), !Task.isCancelled {
                     withAnimation(VeraMotion.calm(reduceMotion, VeraMotion.out(VeraMotion.slow))) { tint = c }
@@ -435,6 +470,17 @@ struct TitleView: View {
         })
     }
 
+    private func readMore() async {
+        let page = pageKey
+        let answer: MoreLike?
+        if isHere {
+            answer = await VeraShared.shared.more(ref.type, id)
+        } else {
+            answer = await stremio.moreLike(ref.type, id)
+        }
+        if !Task.isCancelled { more = Kept(page: page, value: answer) }
+    }
+
     private func stopDwell() {
         if let openedAt { dwellMs += max(0, Int(Date().timeIntervalSince(openedAt) * 1000)) }
         openedAt = nil
@@ -510,6 +556,9 @@ struct TitleView: View {
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
+        .onScrollPhaseChange { _, phase in
+            if phase == .interacting { mine(thumbs)?.close() }
+        }
         .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y > top - bar - 90 } action: { _, past in
             withAnimation(VeraMotion.calm(reduceMotion, VeraMotion.standard(VeraMotion.ui))) { pastTop = past }
         }
@@ -538,6 +587,7 @@ struct TitleView: View {
             ready: ready || saved?.state == .done,
             progress: resuming ? resumeProgress : nil,
             canRestart: Stremio.canPlayFromStart,
+            thumbs: mine(thumbs),
             onPlay: { start(next?.id) },
             onRestart: { start(next?.id, fromStart: true) }
         )
@@ -570,7 +620,7 @@ struct TitleView: View {
         if aboutLate || about?.brands.isEmpty == false {
             TitleBrandsRow(heading: about?.brandsHeading ?? "", brands: about?.brands ?? [], waiting: !aboutKnown)
         }
-        if episodic { seriesPart } else { castRow }
+        if episodic { seriesPart } else { rows }
     }
 
     @ViewBuilder
@@ -609,7 +659,7 @@ struct TitleView: View {
                         onStreams: { openStreams($0.id, download: $1) }
                     )
                 } else {
-                    castRow
+                    VStack(alignment: .leading, spacing: VeraSpace.lg) { rows }.padding(.top, VeraSpace.sm)
                 }
             }
         } else {
@@ -624,7 +674,7 @@ struct TitleView: View {
             } else {
                 Loading()
             }
-            if !DetailAnswerRules.seriesCastWaits(isSeries: true, details: words) { castRow }
+            if !DetailAnswerRules.seriesCastWaits(isSeries: true, details: words) { rows }
         }
     }
 
@@ -632,6 +682,34 @@ struct TitleView: View {
     private var castRow: some View {
         if !people.isEmpty {
             TitleCastRow(people: people, onAll: { sheet = .info }, onPerson: { search($0.name) })
+        }
+    }
+
+    /**
+     * How it was, the cast, the trailers, its collection and more like it. Each comes only when those over it are settled, so
+     * none is pushed down: until then the last one's place says something is on its way
+     */
+    @ViewBuilder
+    private var rows: some View {
+        if canRate, finished || (mine(ratedInTime) ?? rated) {
+            // (its place is there before the answer)
+            if let visit = mine(thumbs) { TitleThumbsLine(visit: visit) } else { Color.clear.frame(height: VeraSize.touch) }
+        }
+        if rowsReady { castRow }
+        let known = castSettled ? mine(more) : nil
+        if castSettled, !trailers.isEmpty {
+            TitleClipsRow(clips: trailers) { clip in
+                guard let link = clip.link else { return }
+                stremio.veraNoteSignal(kind: "trailer", type: ref.type, id: id, name: title.name)
+                openURL(link)
+            }
+        }
+        if let known {
+            if let set = collection { TitleCollectionRow(name: set.name, parts: set.parts) }
+            // (nobody could say: nothing is promised)
+            if let answer = known { TitleLikeRow(titles: like(answer), needsKey: answer.needsKey) }
+        } else {
+            TitleLikeRow(titles: nil, needsKey: false)
         }
     }
 
@@ -663,13 +741,48 @@ struct TitleView: View {
         return d.directors.prefix(3).map { TitlePerson(["name": $0, "character": "Director"]) } + d.cast.prefix(15).map { TitlePerson(["name": $0]) }
     }
 
-    private var makers: [String] {
+    /** No one else is coming for the cast's row */
+    private var castSettled: Bool { rowsReady && aboutKnown && words?.state == .ready }
+
+    /** The quick ones stay when the whole answer comes: a row that's being looked at isn't swapped */
+    private var trailers: [TitleClip] {
+        if let quick = mine(clips), !quick.isEmpty { return quick }
+        return (mine(more) ?? nil)?.clips ?? []
+    }
+
+    private var collection: (name: String, parts: [MoreLike.Part])? {
+        guard let set = (mine(more) ?? nil)?.collection, set.parts.count > 1 else { return nil }
+        return set
+    }
+
+    /** Without the collection's own: they're in the row over it */
+    private func like(_ answer: MoreLike) -> [Title] {
+        let shown = Set(collection?.parts.map(\.title.id) ?? [])
+        return answer.titles.filter { !shown.contains($0.id) }
+    }
+
+    private var finished: Bool {
+        guard let d = playable else { return false }
+        return title.watched || (ref.type == "series" && d.videos.contains(where: \.watched))
+    }
+
+    /** What For You learns from: films and series IMDb numbers, and never on a kids profile */
+    private var canRate: Bool {
+        stremio.viewer?.kids == false && !blocked && (ref.type == "movie" || ref.type == "series") && imdbId != nil
+    }
+
+    private var rated: Bool { mine(thumbs)?.saved?.choice != nil }
+
+    /** Whether something is finished is only in Stremio's answer, and that puts a line over the cast: so the cast waits for it */
+    private var rowsReady: Bool { !canRate || playable != nil || waited == askKey }
+
+    private var makers: [TitlePerson] {
         if ref.type == "series" {
-            let named = about?.creatorPeople.map(\.name) ?? []
-            return named.isEmpty ? about?.creators ?? [] : named
+            if let known = about?.creatorPeople, !known.isEmpty { return known }
+            return (about?.creators ?? []).map { TitlePerson(["name": $0]) }
         }
-        let named = about?.directorPeople.map(\.name) ?? []
-        return named.isEmpty ? words?.directors ?? [] : named
+        if let known = about?.directorPeople, !known.isEmpty { return known }
+        return (words?.directors ?? []).map { TitlePerson(["name": $0]) }
     }
 
     private var canCategorise: Bool { TitleWords.canCategorise(title, viewerId: stremio.viewer?.id) }
@@ -728,13 +841,16 @@ struct TitleView: View {
             hidden: access?.hidden == true,
             allowed: access?.allowed == true,
             rows: MoreSheetRules.rows(
+                rating: mine(thumbs)?.canEdit == true,
                 canCategorise: canCategorise,
-                trailer: trailer != nil,
+                // (the page has a row of them, when there are any)
+                trailer: trailer != nil && trailers.isEmpty,
                 otherApp: otherApp != nil,
                 canAllow: access?.canAllow == true,
                 canHide: access != nil
             ),
-            share: shareLink
+            share: shareLink,
+            thumbs: mine(thumbs)
         ) { row in
             switch row {
             case .category: sheet = .category
@@ -747,6 +863,7 @@ struct TitleView: View {
             case .watched:
                 let watched = !title.watched
                 stremio.setWatched(watched)
+                mine(thumbs)?.markWatched(watched)
                 stremio.show(watched ? "Marked as watched" : "Marked as not watched")
             case .trailer: if let trailer { openURL(trailer) }
             case .allowKids: allowForKids()

@@ -56,12 +56,13 @@ enum DetailAnswerRules {
 
 /** What the title page's More lists (MoreSheetRows in VeraDetailAnswer.kt). `trailer` and `otherApp` are the iPhone's own */
 enum MoreRow: Equatable {
-    case watched, category, reviews, trailer, otherApp, allowKids, infoCredits, share, hide
+    case watched, rating, category, reviews, trailer, otherApp, allowKids, infoCredits, share, hide
 }
 
 enum MoreSheetRules {
-    static func rows(canCategorise: Bool, trailer: Bool = false, otherApp: Bool = false, canAllow: Bool, canHide: Bool) -> [MoreRow] {
+    static func rows(rating: Bool = false, canCategorise: Bool, trailer: Bool = false, otherApp: Bool = false, canAllow: Bool, canHide: Bool) -> [MoreRow] {
         var out: [MoreRow] = [.watched]
+        if rating { out.append(.rating) }
         if canCategorise { out.append(.category) }
         out.append(.reviews)
         if trailer { out.append(.trailer) }
@@ -75,7 +76,7 @@ enum MoreSheetRules {
 
     static func group(_ row: MoreRow) -> Int {
         switch row {
-        case .watched: 0
+        case .watched, .rating: 0
         case .category, .reviews, .trailer, .otherApp, .allowKids, .infoCredits, .share: 1
         case .hide: 2
         }
@@ -169,6 +170,12 @@ enum TitleWords {
         if regular > 0 { return "\(regular) Season\(regular == 1 ? "" : "s")" }
         if specials { return "Specials" }
         return "Episodes"
+    }
+
+    /** "Ada Moreau" is "AM" */
+    static func initials(_ name: String) -> String {
+        let words = name.split(separator: " ")
+        return [words.first, words.count > 1 ? words.last : nil].compactMap { $0?.first.map(String.init) }.joined().uppercased()
     }
 
     /** "S1, E2 · Title", without the numbers it doesn't have */

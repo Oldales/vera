@@ -138,6 +138,58 @@ extension ScreenTests {
         }
     }
 
+    /** The rows at the foot of a page, and the pages of who is in it and who made it */
+    func testRowsUnderAFilm() throws {
+        for size in sizes {
+            try open("title-more", title: "movie/tt99999902", text: size)
+            waitFor("Two engineers")
+            waitFor("Less like this")
+            shot("film-rate")
+            app.swipeUp()
+            waitFor("How was it?")
+            waitFor("Building the Ship")
+            shot("film-2")
+            for _ in 0..<4 where !element("More Like This").isHittable { app.swipeUp() }
+            waitFor("The Orbit Collection")
+            waitFor("Red Line")
+            shot("film-3")
+        }
+    }
+
+    func testReviews() throws {
+        for size in sizes {
+            try open("title-more", title: "movie/tt99999902", text: size)
+            waitFor("Two engineers")
+            app.buttons["More"].firstMatch.tap()
+            waitFor("Your rating")
+            shot("film-more-rating")
+            element("Reviews").tap()
+            waitFor("What critics said")
+            shot("reviews")
+        }
+    }
+
+    func testPersonAndStudio() throws {
+        for size in sizes {
+            try open("title-more", title: "movie/tt99999902", text: size)
+            waitFor("Night Ferry Pictures")
+            let studio = app.buttons["Night Ferry Pictures"].firstMatch
+            for _ in 0..<3 where !studio.isHittable { app.swipeUp() }
+            studio.tap()
+            waitFor("Bristol, England")
+            waitFor("8 titles")
+            shot("studio")
+            app.navigationBars.buttons.firstMatch.tap()
+            let person = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Ada Moreau'")).firstMatch
+            XCTAssertTrue(person.waitForExistence(timeout: 10))
+            for _ in 0..<3 where !person.isHittable { app.swipeUp() }
+            person.tap()
+            waitFor("Known for: Acting")
+            waitFor("Red Line")
+            shot("person")
+        }
+    }
+
     func testLongNamesAndNoPictures() throws {
         for size in sizes {
             try open("long", title: "movie/fixture:21", text: size)

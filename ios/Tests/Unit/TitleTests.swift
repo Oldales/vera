@@ -84,6 +84,7 @@ final class TitleTests: XCTestCase {
     func testMoreSheetRowsAndDividers() {
         let rows = MoreSheetRules.rows(canCategorise: true, canAllow: true, canHide: true)
         XCTAssertEqual(rows, [.watched, .category, .reviews, .allowKids, .infoCredits, .share, .hide])
+        XCTAssertEqual(MoreSheetRules.rows(rating: true, canCategorise: true, canAllow: false, canHide: false).prefix(3), [.watched, .rating, .category])
         XCTAssertFalse(MoreSheetRules.dividerBefore(rows, at: 0))
         XCTAssertTrue(MoreSheetRules.dividerBefore(rows, at: 1))
         XCTAssertFalse(MoreSheetRules.dividerBefore(rows, at: 2))
@@ -180,6 +181,109 @@ final class TitleTests: XCTestCase {
         XCTAssertTrue(TitleWords.canCategorise(Title(id: "tt99999901", type: "movie", name: "A"), viewerId: "main"))
         XCTAssertFalse(TitleWords.canCategorise(Title(id: "tt99999901", type: "movie", name: "A"), viewerId: nil))
         XCTAssertFalse(TitleWords.canCategorise(Title(id: "tt99999901", type: "channel", name: "A"), viewerId: "main"))
+    }
+
+    // MARK: - "How was it?" (RatingBarSpec.lean, RatingVisitTest.kt)
+
+    @MainActor
+    private final class Asked {
+        var kinds: [String] = []
+        var answer: ThumbAnswer? = ThumbAnswer(choice: nil, ignored: 0)
+
+        func visit() async -> ThumbVisit {
+            let visit = ThumbVisit { [self] kind in
+                kinds.append(kind)
+                if kind == "rating" || kind == "ratingIgnored" { return answer }
+                return ThumbAnswer(choice: Thumb.allCases.first { $0.signal == kind }, ignored: 0)
+            }
+            await visit.read()
+            return visit
+        }
+    }
+
+    @MainActor
+    func testTheThumbsComeOnlyForAFinishedTitleNotRatedYet() async {
+        for choice in [nil, Thumb.up, Thumb.down] {
+            for ignored in 0...3 {
+                let asked = Asked()
+                asked.answer = ThumbAnswer(choice: choice, ignored: ignored)
+                let visit = await asked.visit()
+                visit.offer(finished: false)
+                XCTAssertFalse(visit.showing)
+                visit.offer(finished: true)
+                XCTAssertEqual(visit.showing, choice == nil && ignored < 3)
+            }
+        }
+    }
+
+    @MainActor
+    func testLettingTheQuestionPassCountsOnce() async {
+        let visit = await Asked().visit()
+        visit.offer(finished: true)
+        XCTAssertTrue(visit.close())
+        XCTAssertTrue(visit.closing)
+        XCTAssertFalse(visit.close())
+        visit.finishClose()
+        visit.offer(finished: true)
+        XCTAssertFalse(visit.showing)
+    }
+
+    @MainActor
+    func testMarkingAsWatchedAsksAgainAndTakingItBackStopsIt() async {
+        let asked = Asked()
+        asked.answer = ThumbAnswer(choice: nil, ignored: 3)
+        let visit = await asked.visit()
+        visit.close()
+        visit.markWatched(true)
+        visit.reveal()
+        XCTAssertTrue(visit.showing)
+        XCTAssertFalse(visit.close())
+        visit.markWatched(true)
+        visit.markWatched(false)
+        visit.reveal()
+        XCTAssertFalse(visit.showing)
+    }
+
+    @MainActor
+    func testAThumbTappedAgainIsTakenBack() async {
+        let asked = Asked()
+        let visit = await asked.visit()
+        await visit.choose(.up, fromBar: true)
+        XCTAssertEqual(asked.kinds, ["rating"])
+        visit.offer(finished: true)
+        await visit.choose(.up, fromBar: true)
+        XCTAssertEqual(visit.confirming, .up)
+        // (the other one isn't there any more)
+        await visit.choose(.down, fromBar: true)
+        XCTAssertEqual(visit.saved?.choice, .up)
+        await visit.choose(.up, fromBar: true)
+        XCTAssertNil(visit.saved?.choice)
+        XCTAssertEqual(asked.kinds, ["rating", "like", "clearLike"])
+        XCTAssertFalse(visit.close())
+    }
+
+    // MARK: - People and companies
+
+    @MainActor
+    func testWhatACardSaysOfSomeone() {
+        let alive = PersonInfo(["name": "Ada Moreau", "department": "Acting", "birthday": "1987-04-02", "place": "Croix-Rousse, Lyon, Rhone, France"])
+        XCTAssertEqual(PersonView.lines(alive).last, "Known for: Acting")
+        XCTAssertTrue(PersonView.lines(alive)[0].hasPrefix("Born "))
+        XCTAssertTrue(PersonView.lines(alive)[0].hasSuffix(" · Croix-Rousse, France"))
+        XCTAssertEqual(PersonView.lines(PersonInfo(["name": "Ada Moreau"])), [])
+
+        let ref = StudioRef(name: "Night Ferry Pictures", id: 301)
+        XCTAssertEqual(StudioView.lines(ref, StudioInfo(["headquarters": "Bristol, England", "country": "GB"])), ["Bristol, England · GB", "Films and series from Night Ferry Pictures"])
+        XCTAssertEqual(StudioView.lines(StudioRef(name: "Channel North", id: 302, network: true), nil), ["Series on Channel North"])
+        XCTAssertEqual(TitleWords.initials("Ada van der Moreau"), "AM")
+        XCTAssertEqual(TitleWords.initials("Mika"), "M")
+        XCTAssertEqual(TitleWords.initials(""), "")
+    }
+
+    func testOnlyYouTubesOwnIdsGoInAnAddress() {
+        XCTAssertEqual(TitleClip(["key": "AbC_-123456"]).link?.absoluteString, "https://www.youtube.com/watch?v=AbC_-123456")
+        XCTAssertNil(TitleClip(["key": "../evil?x=1"]).link)
+        XCTAssertNil(TitleClip(["key": ""]).picture)
     }
 
     // MARK: - StreamListRules
