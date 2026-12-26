@@ -85,7 +85,13 @@ test("a download on the computer: the episode's own words are no marker, and a f
   assert.deepEqual([failedClean.result, failedClean.lookups, failedClean.actions], ["plays", 1, []]);
   const failedCleanUnmarked = await play(null, { veraAdult: "clean", filename: "30.Rock.S02E12.mkv" });
   assert.deepEqual([failedCleanUnmarked.result, failedCleanUnmarked.lookups], ["plays", 1], "clean unmarked file still looks up online, and keeps clean when lookup fails");
-  assert.equal((await play(null, {})).result, "18+ blocked");
+
+  // Legacy download with marked filename ("MILF Island"): failed lookup refuses for now, writes NOTHING (does not poison as "adult"),
+  // so once the title is found online later the same entry plays and is persisted as "clean" (reclassify_failed_keeps).
+  const legacyFailed = await play(null, {});
+  assert.deepEqual([legacyFailed.result, legacyFailed.lookups, legacyFailed.actions, legacyFailed.veraAdult], ["18+ blocked", 1, [], undefined]);
+  const legacyRecovered = await play(ROCK, { veraAdult: legacyFailed.veraAdult });
+  assert.deepEqual([legacyRecovered.result, legacyRecovered.lookups, legacyRecovered.actions, legacyRecovered.veraAdult], ["plays", 1, [["markClean", "dl-1"]], "clean"]);
 
   // Found adult online within the limit: refused AND persisted as "adult" via markAdult
   const foundAdult = await play(ADULT, { veraAdult: "clean" });

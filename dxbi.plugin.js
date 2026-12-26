@@ -52460,7 +52460,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
               verdict = savedClean && metaClass === "unknown"
                 ? "allow"
                 : veraStreamAdultVerdict(fakeStream, meta, { allowAdult: false, videoId: x.videoId });
-              if (verdict === "deny") {
+              if (verdict === "deny" && metaClass !== "unknown") {
                 x.veraAdult = "adult";
                 if (this.api && typeof this.api.action === "function" && x.id) {
                   this.api.action("markAdult", x.id).catch(() => { /* best-effort persist */ });

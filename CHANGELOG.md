@@ -11,6 +11,9 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   they stay refused offline afterward too. On desktop, clean downloads play immediately when offline and cap the online
   re-check at ~4 seconds so slow addons never stall Play (`AdultSafetySpec.lean`, `VeraPlayAnswer.kt`, `Downloads.kt`,
   `dxbi.plugin.js`, `app/src/core/Downloads.ts`, `ios/Dxbi/Player/Downloads.swift`).
+- **A refused download leaves nothing behind (Windows):** When the app turned down a download of the streaming server
+  or FFmpeg (a wrong address, or an error from the site), its empty file could still appear a moment later, after the
+  clean-up. It now waits until the file is closed (`app/src/utils/StreamingServer.ts`).
 - **18+ titles known only by their genre (all platforms):** With 18+ off, a title whose only mark is its genre (Adult,
   Hentai, Porn, XXX) could still play. Stremio's core hands an addon's `genres` on as `links`, and the check read only
   `genres`. It reads both now, and Vera's own lists use the same rule (`vera/core/adult-safety.js`,
