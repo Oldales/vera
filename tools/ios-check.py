@@ -6,8 +6,9 @@
     python tools/ios-check.py --ref D:/shots/home  with Android's picture of the same name first
 
 It waits for the run, saves everything under --out/<branch>, and makes sheets/<screen>.png: the same screen on the
-iPhone, the small iPhone and the iPad (a draft pull request only has the iPhone). Exits 1 if the run failed. Push the
-branch and open its pull request first: only pull requests are built. Needs the GitHub CLI and Pillow.
+iPhone, the small iPhone and the iPad (a draft pull request only has the iPhone). Exits 1 if the run failed. A
+passed run without pictures changed nothing that is in them. Push the branch and open its pull request first: only pull
+requests are built. Needs the GitHub CLI and Pillow.
 """
 import argparse
 import json
@@ -70,12 +71,23 @@ shutil.rmtree(shots, ignore_errors=True)
 shutil.rmtree(folder / "got", ignore_errors=True)
 got = subprocess.run(["gh", "run", "download", str(run["databaseId"]), "--repo", opt.repo, "--pattern", "iphone-lab-*", "--dir", str(folder / "got")],
                      capture_output=True, text=True, encoding="utf-8")
+SAME = "success, and no pictures: they're the same as main's, nothing in them has changed"
+if got.returncode and run["conclusion"] == "success":
+    # (it left nothing at all: it needed no Mac. Pictures GitHub has thrown away since would still be counted)
+    if out("gh", "api", f"repos/{opt.repo}/actions/runs/{run['databaseId']}/artifacts", "--jq", ".total_count") == "0":
+        print(SAME)
+        sys.exit()
 if got.returncode:
     sys.exit(f"{run['conclusion']}, and no pictures: {got.stderr.strip()}")
-# (one folder per device's Mac: joined)
-for part in (folder / "got").iterdir():
+# (one folder per device's Mac: joined, over the ones kept from before)
+for part in sorted((folder / "got").iterdir(), key=lambda part: part.name != "iphone-lab-kept"):
     shutil.copytree(part, shots, dirs_exist_ok=True)
 shutil.rmtree(folder / "got")
+
+# (lab.sh fails when it should have taken some)
+if run["conclusion"] == "success" and not any(shots.glob("*/*.png")):
+    print(SAME)
+    sys.exit()
 
 from PIL import Image, ImageDraw  # noqa: E402 (only once there's something to lay out)
 

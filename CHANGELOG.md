@@ -11,6 +11,13 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   they stay refused offline afterward too. On desktop, clean downloads play immediately when offline and cap the online
   re-check at ~4 seconds so slow addons never stall Play (`AdultSafetySpec.lean`, `VeraPlayAnswer.kt`, `Downloads.kt`,
   `dxbi.plugin.js`, `app/src/core/Downloads.ts`, `ios/Dxbi/Player/Downloads.swift`).
+- **Share your setup keeps to what the switch says (all platforms):** When a change under "What they get" couldn't be
+  sent, the switch went back but the change stayed saved, so the next code could share Home or settings that looked off.
+  The switch now stays where you put it, and people you share with get the change at a later sync. Something switched off
+  while an update is going out isn't sent with it (`vera/sync/share.js`, `ShareSetupSpec.lean`).
+- **A parental PIN counts for the viewer it was given for (phone):** If the viewer changed while the PIN was being
+  checked, it could open the next kids profile's Settings, or allow the title there. Now it opens nothing
+  (`vera/phone/controls-bridge.js`, `ViewerSafetySpec.lean`).
 - **A refused download leaves nothing behind (Windows):** When the app turned down a download of the streaming server
   or FFmpeg (a wrong address, or an error from the site), its empty file could still appear a moment later, after the
   clean-up. It now waits until the file is closed (`app/src/utils/StreamingServer.ts`).
