@@ -76,6 +76,7 @@ class VeraNet private constructor(
             clock: () -> Long = System::currentTimeMillis,
             catalogBaseUrl: String = if (BuildConfig.IS_BETA) VeraCatalogClient.BETA_BASE_URL else VeraCatalogClient.PROD_BASE_URL,
             catalogOrigin: String = if (BuildConfig.IS_BETA) VeraCatalogClient.BETA_ORIGIN else VeraCatalogClient.PROD_ORIGIN,
+            catalogStaticBaseUrl: String = if (catalogBaseUrl.trim().trimEnd('/') == VeraCatalogClient.PROD_BASE_URL || catalogBaseUrl.trim().trimEnd('/') == VeraCatalogClient.BETA_BASE_URL) VeraCatalogClient.STATIC_BASE_URL else "",
             tmdbBaseUrl: String = "https://api.themoviedb.org/3",
             tmdbImageBase: String = "https://image.tmdb.org/t/p",
             tvdbBaseUrl: String = "https://api4.thetvdb.com/v4",
@@ -92,6 +93,7 @@ class VeraNet private constructor(
                 origin = catalogOrigin,
                 clientOverride = clientOverride,
                 clock = clock,
+                staticBaseUrl = catalogStaticBaseUrl,
             )
             val tmdb = VeraTmdbClient(
                 settings = settings,
