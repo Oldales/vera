@@ -147,6 +147,7 @@ extension ScreenTests {
                 waitFor("0 titles")
                 XCTAssertFalse(app.staticTexts["Searching…"].exists)
                 waitFor("Close to “marta”")
+                waitFor("North Station")
                 shot("search-typed-person-empty")
 
                 // Genre shortcut -> Browse -> poster -> title page -> Back twice -> results
