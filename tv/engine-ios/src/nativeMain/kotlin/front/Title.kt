@@ -40,8 +40,8 @@ internal fun Front.titleAsks(): Map<String, suspend (JSONObject) -> Any?> = mapO
     "about" to { o -> net.about.about(o.optString("type"), o.optString("id"))?.let(VeraAbout::from)?.let { aboutJson(it, o.optString("type")) } },
     "more" to { o ->
         val who = viewer()
-        val limits = limits()
-        moreAnswer.more(who, o.optString("type"), o.optString("id"))?.let { moreJson(stillShown(VeraMore.from(it), limits)) }
+        val before = limits()
+        moreAnswer.more(who, o.optString("type"), o.optString("id"))?.let { moreJson(stillShown(VeraMore.from(it), before)) }
     },
     "trailers" to { o -> net.moreLike.videosRaw(o.optString("type"), o.optString("id"))?.map { json("key" to it.key, "name" to it.name, "type" to it.type) } },
     "filled" to { o -> filled(o.optString("id"), o.optJSONArray("videos").objects().map(Video::from)) },
@@ -138,11 +138,21 @@ internal fun titleJson(t: Title): JSONObject = json(
     "inLibrary" to t.inLibrary.takeIf { it }, "watched" to t.watched.takeIf { it }, "trailer" to t.trailer,
 )
 
-/** (it takes seconds to make, and what the viewer may see can change meanwhile) */
-private fun Front.stillShown(m: VeraMore, limits: String) = m.copy(
-    like = m.like.filter { stillShown(it, limits) },
-    collection = m.collection?.let { c -> c.copy(items = c.items.filter { it.current || stillShown(it.title, limits) }) }?.takeIf { c -> c.items.any { !it.current } },
-)
+/** A Kids profile's age limit and what it was allowed besides */
+private fun Front.limits() = rules.value?.let { it.kidsAge to it.allowed }
+
+/**
+ * It takes seconds to make, and what the viewer may see can change meanwhile. The page has looked at the ages itself, so
+ * one that isn't known here is fine, as long as the limits are the ones from [before].
+ */
+private fun Front.stillShown(m: VeraMore, before: Any?): VeraMore {
+    val same = before == limits()
+    fun shown(t: Title) = mayShow(t.type, t.id) ?: same
+    return m.copy(
+        like = m.like.filter(::shown),
+        collection = m.collection?.let { c -> c.copy(items = c.items.filter { it.current || shown(it.title) }) }?.takeIf { c -> c.items.any { !it.current } },
+    )
+}
 
 private fun moreJson(m: VeraMore): JSONObject {
     val today = VeraCollectionRules.localTodayIso()

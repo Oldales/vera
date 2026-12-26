@@ -280,7 +280,59 @@ class FrontTest {
         suspend fun ids(words: String) = f.all("search", json("words" to words)).map { o -> (o as JSONObject).optJSONArray("titles").objects().map { it.optString("id") } }
         assertEquals(listOf("tt0000001"), ids("lighthouse").last())
         f.rules("ann", 0, "series:tt0000001")
-        assertTrue(ids("lighthouse s").none { "tt0000001" in it })
+        val after = ids("lighthouse s")
+        assertTrue(after.none { "tt0000001" in it })
+        // (the season is still theirs to see)
+        assertEquals(listOf("tt0000007"), after.last())
+    }
+
+    @Test
+    fun aShowNoLongerAllowedDoesntComeBackInItsSeasonsPlace() = test {
+        sites["https://addon.example/catalog/movie/top/search="] = { delay(600); metas(json("id" to "tt0000007", "type" to "series", "name" to "Lighthouse Seven")) }
+        page["phone.veraKnownAges"] = { JSONArray("""[["series:tt0000007",6]]""") }
+        val f = front()
+        f.kid(8, "series:tt0000001"); f.addons("kid"); f.ready()
+        until { f.net.ageLookup.known("series", "tt0000007") != com.notdxbi.dxbi.tv.phone.net.AgeState.Unknown }
+        f.net.diskCache?.put("seriesMerge:v1:split:tt0000007", json("split" to "tt0000007", "parent" to "tt0000001", "season" to 7, "video" to "tt0000001:7:1"), 60_000)
+        fun ids(o: Any?) = (o as JSONObject).optJSONArray("titles").objects().map { it.optString("id") }
+        val found = f.all("search", json("words" to "lighthouse")).last() as JSONObject
+        assertEquals(listOf("tt0000001"), ids(found))
+        // (nobody knows the longer show's age: it was there because it was allowed)
+        f.kid(8)
+        assertEquals(emptyList(), ids(f.answer("searchPage", json("found" to found))))
+        val next = f.all("search", json("words" to "lighthouse s")).map(::ids)
+        assertTrue(next.none { "tt0000001" in it })
+        assertEquals(listOf("tt0000007"), next.last())
+        // (and while a search is on)
+        f.kid(8, "series:tt0000001")
+        val on = CopyOnWriteArrayList<List<String>>()
+        val over = CompletableDeferred<Unit>()
+        f.listen("search", json("words" to "lighthouse se").toString(), { on.add(ids(JSONObject(it))) }) { over.complete(Unit) }
+        until { on.any { "tt0000001" in it } }
+        f.kid(8)
+        over.await()
+        assertEquals(listOf("tt0000007"), on.last())
+    }
+
+    @Test
+    fun aSearchWaitsForTheAgesAChangeAsksFor() = test {
+        search(metas(film("tt0000001", "Lighthouse")))
+        val f = front("""{"tmdbKey":"k"}""")
+        f.kid(8, "movie:tt0000001"); f.addons("kid"); f.ready()
+        var asked = false
+        // (ages are asked of Wikidata first, and it's slow; the rest is there at once)
+        sites["https://query.wikidata.org/"] = { asked = true; delay(2_500); null }
+        sites["https://api.themoviedb.org/"] = { "{}" }
+        page["phone.veraSearchMarks"] = { json("marks" to JSONObject()) }
+        val on = CopyOnWriteArrayList<JSONObject>()
+        val over = CompletableDeferred<Unit>()
+        f.listen("search", json("words" to "lighthouse").toString(), { on.add(JSONObject(it)) }) { over.complete(Unit) }
+        until { on.any { it.optJSONArray("titles").objects().isNotEmpty() } }
+        f.kid(8)
+        over.await()
+        assertTrue(asked)
+        assertEquals(0, on.last().optJSONArray("titles").objects().size)
+        assertEquals(false, on.last().optBoolean("waiting"))
     }
 
     @Test

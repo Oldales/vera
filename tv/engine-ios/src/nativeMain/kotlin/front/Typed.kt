@@ -55,25 +55,19 @@ internal class TypedKept(val viewer: String) {
     @Volatile var marks: Map<String, JSONObject> = emptyMap()
     /** The words as typed, and what was found for them */
     @Volatile var last: Pair<String, List<Title>>? = null
-    /** The [limits] that [last] was found under */
-    @Volatile var lastLimits = ""
 }
 
-/** What a Kids profile may see, but for the titles' own ages: another text when its age limit or what was allowed changed */
-internal fun Front.limits(): String = rules.value?.takeIf { it.kidsAge > 0 }?.let { "${it.kidsAge} ${it.allowed.hashCode()}" }.orEmpty()
-
-/**
- * Whether a title found before, under those [limits], may still be shown to who's watching: it can have been hidden since,
- * or the limits changed. One whose age isn't known (a longer show in place of its season) stays while they are the same.
- */
-internal fun Front.stillShown(t: Title, limits: String): Boolean {
+/** Whether who's watching may see a title by the rules of now. Null: they're a Kids profile and its age isn't known */
+internal fun Front.mayShow(type: String, id: String): Boolean? {
     val now = rules.value ?: return false
     val kids = now.kidsAge > 0
     return verdict(
-        now, null, t.type, t.id,
-        if (kids) net.ageLookup.known(t.type, t.id) else AgeState.Unknown, if (kids) net.ageLookup.knownGenres(t.type, t.id) else null,
-    ) ?: (limits == limits())
+        now, null, type, id,
+        if (kids) net.ageLookup.known(type, id) else AgeState.Unknown, if (kids) net.ageLookup.knownGenres(type, id) else null,
+    )
 }
+
+private fun Front.shown(t: Title) = mayShow(t.type, t.id) == true
 
 /**
  * One search, from the words until every answer is in. All that changes, changes in [run]'s own loop: the lookups beside it
@@ -108,7 +102,7 @@ internal class TypedSearch(
         policy.rawRequest = request
         val beside = launch {
             launch { policy.stateFlow.filterNotNull().collect { said.send { } } }
-            launch { front.rules.drop(1).filterNotNull().collect { policy.onRulesChanged(it, { false }, this); said.send { } } }
+            launch { front.rules.drop(1).filterNotNull().collect { now -> said.send { this@coroutineScope.doing("ages", 0) { policy.onRulesChanged(now, { false }, this) } } } }
             launch { delay(policy.lateThresholdMs); policy.markLate(request, who) }
         }
         doing("search", 0) {
@@ -156,17 +150,16 @@ internal class TypedSearch(
         val live = searchRanked(now, query).let { it to searchTops(it, query) }
         settle(live, searching)
         val raw = if (!searching) live else settled.takeIf { it.first.isNotEmpty() }
-            ?: kept.last?.let { (words, titles) -> computeTypedPrefixNarrowing(query, words, titles.filter { front.stillShown(it, kept.lastLimits) }) } ?: settled
+            ?: kept.last?.let { (words, titles) -> computeTypedPrefixNarrowing(query, words, titles.filter(front::shown)) } ?: settled
 
         val shown = listOf(raw.first, raw.second, merges, front.rules.value)
         if (rawShown != shown) {
             rawShown = shown
-            // (the longer show in place of a season can be hidden itself)
-            val limits = front.limits()
-            searchMergeSeries(raw.first, raw.second, { front.net.seriesMerge.verdict(it) }, { front.net.seriesMerge.parentName(it) }).let { (all, tops) ->
-                ranked = all.filter { front.stillShown(it, limits) }
-                exact = tops.filter { front.stillShown(it, limits) }
-            }
+            // (a longer show this viewer may not see, or not as far as is known, doesn't take its season's place)
+            searchMergeSeries(
+                raw.first.filter(front::shown), raw.second.filter(front::shown),
+                { id -> front.net.seriesMerge.verdict(id)?.takeIf { front.mayShow("series", it.parentId) == true } }, { front.net.seriesMerge.parentName(it) },
+            ).let { (all, tops) -> ranked = all; exact = tops }
         }
         val key = ranked.joinToString(",") { keyOf(it) }
         if (!searching) lookUpSeries(raw.first)
@@ -188,10 +181,7 @@ internal class TypedSearch(
         }
         settled = live
         settledAt = TimeSource.Monotonic.markNow()
-        if (query.length >= 2 && live.first.isNotEmpty()) {
-            kept.lastLimits = front.limits()
-            kept.last = query.lowercase() to live.first
-        }
+        if (query.length >= 2 && live.first.isNotEmpty()) kept.last = query.lowercase() to live.first
     }
 
     private fun CoroutineScope.lookUpSeries(titles: List<Title>) {
@@ -269,9 +259,8 @@ internal class TypedSearch(
                 factsFor == key -> facts
                 else -> "loading"
             },
-            // (for searchPage, which gets this back: also whose it is, and what limits it was found under)
+            // (for searchPage, which gets this back: also whose it is)
             "viewer" to who,
-            "limits" to front.limits(),
             "exact" to exact.map(::keyOf),
             "ai" to searchAiKeys(now).filter { it in shownKeys },
         )
@@ -317,8 +306,7 @@ internal fun Front.searchPage(o: JSONObject): JSONObject? {
     val given = found.optJSONArray("titles").objects()
     val byKey = LinkedHashMap<String, Pair<Title, JSONObject>>()
     for (g in given) Title.from(g).copy(veraLabel = g.text("label"), veraOpenVideoId = g.text("openVideoId"), veraMatchName = g.text("match")).let { byKey[keyOf(it)] = it to g }
-    val limits = found.optString("limits")
-    byKey.values.map { it.first }.filterNot { stillShown(it, limits) }.forEach { byKey.remove(keyOf(it)) }
+    byKey.values.map { it.first }.filterNot(::shown).forEach { byKey.remove(keyOf(it)) }
     val ranked = byKey.values.map { it.first }
     val details = byKey.values.associate { (t, g) -> t.id to g.optJSONObject("found") }
     val marks = byKey.values.associate { (t, g) -> t.id to g }

@@ -19,8 +19,9 @@ internal class VeraHttpCache(private val dir: File, private val maxBytes: Long, 
     private var held = -1L
 
     fun put(url: HttpUrl, body: String, policy: VeraHttp.VeraCachePolicy) {
-        // (in the file it's one JSON string, with a stroke before each of these)
-        val size = body.utf8Size() + body.count { it == '"' || it == '\\' || it == '/' || it < ' ' } + OVERHEAD
+        // (in the file it's one JSON string: a stroke before some characters, and six for one like \u0001)
+        val more = body.sumOf { c -> if (c == '"' || c == '\\' || c == '/' || c in "\n\r\t\b\u000C") 1L else if (c < ' ') 5L else 0L }
+        val size = body.utf8Size() + more + OVERHEAD
         if (size > maxBytes / 4) return
         val full = locked(lock) {
             if (held < 0) held = dir.listFiles()?.sumOf { it.length() } ?: 0L
