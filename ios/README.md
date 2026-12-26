@@ -103,9 +103,16 @@ open Dxbi.xcodeproj
 (`.github/workflows/ios.yml`): one iPhone for a draft, two iPhones and an iPad once it's ready for review.
 `python tools/ios-check.py` fetches the pictures from any computer.
 
-GitHub gives five Macs for every pull request together, so a run takes one only for what's new. A device that passed on exactly
-the same files before (`Tests/made-from.mjs`: the app, its tests, the page's bundles, the shared engine) isn't run again: its
-pictures are handed on. The shared engine and Kotlin's compilers are kept by `main` (`.github/workflows/ios-engine.yml`). The
+GitHub gives five Macs for every pull request together, so a run takes one only for what's new (`Tests/plan.mjs`):
+
+- **Pictures** depend on the app's own files only, since a made-up account answers in place of the page and the shared engine.
+  A device that passed on exactly the same ones before isn't run again: its pictures are handed on. A pull request that leaves
+  them as they are on `main` takes none.
+- **Unit tests** depend on the page's bundles and the shared engine too. When only those changed, they run by themselves, on one
+  Mac.
+
+`Tests/made-from.mjs` knows what each is made from; `vera/test/platform/ios-lab.test.mjs` fails when a screen gets at the page
+or the engine past the made-up account. The shared engine and Kotlin's compilers are kept by `main` (`.github/workflows/ios-engine.yml`). The
 tests run without the app's animations (`-VeraFixtureStill`), except those that film them (`MotionTests`).
 
 Those runs start from a simulator that has already set iOS up, which halves the wait for it. `.github/workflows/ios-simulator.yml`

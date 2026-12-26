@@ -5,12 +5,15 @@
 #   ios/Tests/lab.sh iphone         an iPhone 15 (the owner's), the unit tests too
 #   ios/Tests/lab.sh small|ipad     an iPhone SE, an iPad Pro
 #   ios/Tests/lab.sh iphone full    also in the largest text, and a clip of the motion
+#   ios/Tests/lab.sh iphone units   only the unit tests: no pictures
 #
 # Leaves ios/build/lab/: <device>/*.png, motion.mp4, and a .log (every step's time) and .xcresult for each part.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 name=${1:-iphone}
 full=${2:-}
+units=
+if [ "$full" = units ]; then units=yes; full=; fi
 lab="$PWD/build/lab"
 rm -rf "$lab"
 mkdir -p "$lab/$name"
@@ -199,6 +202,7 @@ run() {
   fi
 }
 
+if [ -n "$units" ]; then run units DxbiTests; step finished; exit $failed; fi
 if [ "$name" = iphone ]; then run screens DxbiTests DxbiUITests/ScreenTests; else run screens DxbiUITests/ScreenTests; fi
 if [ "$name" = iphone ] && [ -n "$full" ]; then
   xcrun simctl io "$device" recordVideo --codec h264 --force "$lab/motion.mp4" &

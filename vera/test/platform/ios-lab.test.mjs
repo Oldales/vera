@@ -1,10 +1,12 @@
 // The iPhone app's made-up accounts (ios/Tests/Fixtures, ios/Dxbi/Engine/Fixture.swift): nothing real in them, and
 // nothing of them in the app people install.
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { sources } from "../../../ios/Tests/made-from.mjs";
+import { plan } from "../../../ios/Tests/plan.mjs";
 import { repoRoot } from "../repo.mjs";
 
 const read = (path) => readFileSync(join(repoRoot, path), "utf8").replace(/\r\n/g, "\n");
@@ -46,7 +48,7 @@ test("made-up accounts hold no web address, no real title and no picture that is
 test("a run is only the same again when everything the app is built from is", () => {
   const within = (path, set) => set.filter((s) => !s.startsWith(":!")).some((s) => path === s || path.startsWith(`${s}/`));
   const lab = sources("lab");
-  for (const what of ["lab", "engine", "tests"]) {
+  for (const what of ["lab", "screens", "engine", "tests"]) {
     for (const path of sources(what)) assert.ok(existsSync(join(repoRoot, path.replace(/^:!/, ""))), `${what}: no ${path}`);
   }
   // (from outside ios/. The bundles aren't in git: their contents are added)
@@ -60,6 +62,67 @@ test("a run is only the same again when everything the app is built from is", ()
   // (a failure inside an echo is no failure to the shell: the word would be empty, and pass for every later change)
   for (const file of ["ios", "ios-engine"]) assert.doesNotMatch(read(`.github/workflows/${file}.yml`), /echo .*made-from/, file);
   assert.deepEqual(lab.filter((path) => path.startsWith(":!")), [":!ios/README.md"], "only what no build reads is left out");
+});
+
+// (sources("screens") leaves the page's bundles and the shared engine out)
+test("no picture can hold anything of the page or the shared engine", () => {
+  assert.deepEqual(sources("lab").filter((path) => !sources("screens").includes(path)), sources("engine"), "nothing else is left out");
+  assert.deepEqual(sources("screens").filter((path) => !sources("lab").includes(path)), [":!ios/Tests/Unit"]);
+
+  // every screen test starts the app on a made-up account…
+  const ui = readdirSync(join(repoRoot, "ios/Tests/UI")).map((file) => [file, read(`ios/Tests/UI/${file}`)]);
+  for (const [file, text] of ui) {
+    if (file !== "FixtureCase.swift") assert.doesNotMatch(text, /launchArguments|XCUIApplication\(\)/, `${file}: open it with FixtureCase's open()`);
+  }
+  const start = read("ios/Tests/UI/FixtureCase.swift");
+  assert.match(start, /app\.launchArguments = \["-VeraFixture", file\.path/);
+  assert.equal(start.match(/app\.launchArguments = /g).length, 1);
+  assert.equal(start.match(/\.launch\(\)/g).length, 1);
+
+  // …which stands in for the page and for the engine
+  const page = read("ios/Dxbi/Engine/Page.swift");
+  assert.match(page, /if let fixture = VeraFixture\.current \{\n\s*fixture\.start\(self\)\n\s*return\n\s*\}\n\s*#endif\n\s*webView\.load\(/);
+  assert.match(page, /if let fixture = VeraFixture\.current \{ return try await fixture\.call\(/);
+  assert.match(read("ios/Dxbi/Shared/VeraShared.swift"), /if UserDefaults\.standard\.string\(forKey: "VeraFixture"\) != nil \{ return FixtureEngine\(\) \}\n\s*#endif\n\s*return KotlinEngine\(\)/);
+
+  // and no screen gets at either any other way
+  for (const file of readdirSync(join(repoRoot, "ios/Dxbi"), { recursive: true }).map((name) => String(name).replaceAll("\\", "/"))) {
+    if (!file.endsWith(".swift")) continue;
+    const code = read(`ios/Dxbi/${file}`).replace(/^\s*(\/\/|\*|\/\*).*$/gm, "");
+    if (file !== "Shared/SharedEngine.swift") assert.doesNotMatch(code, /import VeraEngine/, file);
+    if (!/^Shared\/(SharedEngine|VeraShared)\.swift$/.test(file)) assert.doesNotMatch(code, /\bKotlinEngine\(/, file);
+    if (file !== "Engine/Page.swift") assert.doesNotMatch(code, /"dxbi[\w.-]*(\.js)?", withExtension|"dxbi[\w.-]*\.js"/, file);
+    // (this version's notes: only for someone who had Vera before, which a made-up account never did)
+    if (file !== "UI/Notices/WhatsNewView.swift") assert.doesNotMatch(code, /"whats-new/, file);
+  }
+});
+
+test("a Mac only for what's new, and never fewer when something isn't known", () => {
+  const none = { iphone: false, small: false, ipad: false, units: false };
+  const differs = { screens: false, lab: false };
+  const said = (kind, passed, same) => plan({ kind, passed: { ...none, ...passed }, same: { ...differs, ...same } }).map(({ device, only }) => device + (only && `:${only}`));
+
+  assert.deepEqual(said("full"), ["iphone", "small", "ipad"]);
+  assert.deepEqual(said("short"), ["iphone"]);
+  // the same files again
+  assert.deepEqual(said("full", { iphone: true, small: true, ipad: true, units: true }), []);
+  // main came in with a change to the page only
+  assert.deepEqual(said("full", { iphone: true, small: true, ipad: true }), ["iphone:units"]);
+  // one device failed the time before
+  assert.deepEqual(said("full", { iphone: true, units: true, small: true }), ["ipad"]);
+  // the pull request leaves the app as it is on main, and changes the page, or nothing that counts
+  assert.deepEqual(said("full", {}, { screens: true }), ["iphone:units"]);
+  assert.deepEqual(said("full", {}, { screens: true, lab: true }), []);
+  // changed pictures are taken whatever the unit tests did
+  assert.deepEqual(said("short", { units: true }), ["iphone"]);
+
+  const cli = (env) => spawnSync(process.execPath, [join(repoRoot, "ios/Tests/plan.mjs")], { env: { ...process.env, ...env }, encoding: "utf8" });
+  const words = { KIND: "full", SCREENS: "a", LAB: "b" };
+  const everything = [{ device: "iphone", only: "" }, { device: "small", only: "" }, { device: "ipad", only: "" }];
+  // (the step that looks at main failed)
+  assert.deepEqual(JSON.parse(cli({ ...words, MAIN_SCREENS: "", MAIN_LAB: "" }).stdout), everything);
+  assert.deepEqual(JSON.parse(cli({ ...words, MAIN_SCREENS: "a", MAIN_LAB: "b" }).stdout), []);
+  assert.notEqual(cli({ ...words, SCREENS: "", MAIN_SCREENS: "" }).status, 0, "no word is not the same word");
 });
 
 test("only a debug build for the simulator can open on a made-up account", () => {
