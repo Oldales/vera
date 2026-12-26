@@ -19,6 +19,7 @@ import com.notdxbi.dxbi.tv.phone.ui.search.searchAiPending
 import com.notdxbi.dxbi.tv.phone.ui.search.searchBest
 import com.notdxbi.dxbi.tv.phone.ui.search.searchGenresOf
 import com.notdxbi.dxbi.tv.phone.ui.search.searchLatePending
+import com.notdxbi.dxbi.tv.phone.ui.search.searchMatch
 import com.notdxbi.dxbi.tv.phone.ui.search.searchMergeSeries
 import com.notdxbi.dxbi.tv.phone.ui.search.searchRanked
 import com.notdxbi.dxbi.tv.phone.ui.search.searchRating
@@ -268,6 +269,8 @@ internal class TypedSearch(
             "waiting" to (searching || searchLatePending(now) || searchAiPending(now)),
             "missed" to if (again && view == SearchAnswer.View.PartialFailed) SearchAnswer.missedLine(now) else null,
             "notice" to if (notices > 0) veraNoticeLine(notices) else null,
+            "noAddons" to (rows != null && now.isEmpty() && !searching),
+            "noneMatch" to (!searching && !searchLatePending(now) && ranked.isNotEmpty() && ranked.none { searchMatch(it.searchName, query) < 4 }),
             "facts" to when {
                 facts == "off" || ranked.isEmpty() -> "none"
                 factsFor == key -> facts

@@ -40,15 +40,6 @@ extension SearchMood {
     var tint: Color { Color(veraArgb: light != 0 ? light : 0xFF9AD5CA) }
     var backdrop: Color { Color(veraArgb: ground != 0 ? ground : 0xFF192D2B) }
     var displayLine: String { custom ? "Your mood · \(line)" : (line.isEmpty ? SearchMoodCatalog.defaultMoodLine(for: name) : line) }
-    /** Derived from the mood's base grid so Pin sheet disables unsupported types */
-    var supportsMovies: Bool {
-        let t = grid.fields.object("base")?.text("onlyType") ?? grid.fields.text("onlyType")
-        return t != "series"
-    }
-    var supportsSeries: Bool {
-        let t = grid.fields.object("base")?.text("onlyType") ?? grid.fields.text("onlyType")
-        return t != "movie"
-    }
     var defaultType: String {
         if !supportsSeries { return "movie" }
         if !supportsMovies { return "series" }
@@ -420,13 +411,18 @@ struct SearchMoodStateInfo {
     init(_ raw: JSON) {
         self.raw = raw
         aiEnabled = raw.bool("aiEnabled")
-        let pinned = raw.objects("pinnedHome")
-        pinnedCount = pinned.count
+        // (moodsState in vera/reco/moods/state.js: the ids in order, and each one's row options by its id)
+        let pinnedIds = raw.strings("pinnedHome").filter { !$0.isEmpty }
+        pinnedCount = pinnedIds.count
+        let pinCfg = raw.object("pinnedConfig") ?? [:]
         var pinMap: [String: (type: String?, sort: String)] = [:]
-        for item in pinned {
-            let id = item.string("id")
-            guard !id.isEmpty else { continue }
-            pinMap[id] = (item.text("type"), item.text("sort") ?? "popular")
+        for id in pinnedIds {
+            let cfg = pinCfg.object(id)
+            let rawType = cfg?.text("type")
+            let type = (rawType == "all" || rawType == "movie" || rawType == "series") ? rawType : nil
+            let rawSort = cfg?.text("sort")
+            let sort = (rawSort == "newest" || rawSort == "rated") ? rawSort! : "popular"
+            pinMap[id] = (type, sort)
         }
         pinnedById = pinMap
         var customMap: [String: JSON] = [:]
@@ -1167,7 +1163,7 @@ final class SearchLane: LaneState {
             }
         }
         async let picks: Void = loadGenrePicks(stremio: stremio, type: type, generation: gen, viewerTag: whoTag)
-        async let lists: Void = loadLists(type: type, generation: gen, viewerTag: whoTag)
+        async let lists: Void = loadLists(stremio: stremio, type: type, generation: gen, viewerTag: whoTag)
         async let mine: Void = loadMoods(stremio: stremio, wanted: withMoods, generation: gen, viewerTag: whoTag)
         await lists
         await mine
@@ -1196,7 +1192,7 @@ final class SearchLane: LaneState {
         await showMoods(moodsState?.raw)
     }
 
-    private func loadLists(type: String, generation gen: Int, viewerTag whoTag: String?) async {
+    private func loadLists(stremio: Stremio?, type: String, generation gen: Int, viewerTag whoTag: String?) async {
         guard shared.isHere else { return }
         let spots: [JSON]? = await sharedList("spotlights")
         guard isHome(gen, whoTag) else { return }
@@ -1211,24 +1207,36 @@ final class SearchLane: LaneState {
             firstSeen.keep("brands", type: type, made)
         }
         saveFirstSeen()
-        loadSpotTitles(type: type, generation: gen, viewerTag: whoTag)
+        loadSpotTitles(stremio: stremio, type: type, generation: gen, viewerTag: whoTag)
     }
 
     private func sharedList(_ name: String, _ args: [String: Any?] = [:]) async -> [JSON]? {
         (await shared.ask(name, args) as? [Any])?.compactMap { $0 as? JSON }
     }
 
-    /** Each list's own titles, from the grid the card opens: what this viewer may not see isn't in it */
-    private func loadSpotTitles(type: String, generation gen: Int, viewerTag whoTag: String?) {
+    /**
+     * The posters on the Browse card. The page is asked for each list on its own, as on Android: a Browse would call off
+     * the grid the viewer has open, because the page has one at a time.
+     */
+    private func loadSpotTitles(stremio: Stremio?, type: String, generation gen: Int, viewerTag whoTag: String?) {
         spotTask?.cancel()
+        guard let stremio else { return }
         let wanted: [SearchSpotlight] = spotlights.filter { spotTitles[$0.id] == nil }
         guard !wanted.isEmpty else { return }
+        let keyed = hasTmdb
         spotTask = Task { [weak self] in
             await withTaskGroup(of: Void.self) { group in
                 for spot in wanted {
                     group.addTask { @MainActor [weak self] in
-                        guard let self, let titles = await self.firstTitles(of: spot, type: type) else { return }
-                        guard self.isHome(gen, whoTag) else { return }
+                        guard let self else { return }
+                        // (the page looks these up on TMDB: without a key there's only Popular now, from the addons)
+                        let titles: [Title]?
+                        if keyed {
+                            titles = await self.askSpot(spot, stremio: stremio, type: type, generation: gen, viewerTag: whoTag)
+                        } else {
+                            titles = await self.popularFromHome(stremio, type: type, generation: gen, viewerTag: whoTag)
+                        }
+                        guard let titles, self.isHome(gen, whoTag) else { return }
                         self.spotTitles[spot.id] = titles
                     }
                 }
@@ -1236,15 +1244,46 @@ final class SearchLane: LaneState {
         }
     }
 
-    /** nil when there was no answer at all */
-    private func firstTitles(of spot: SearchSpotlight, type: String) async -> [Title]? {
-        var fields: JSON = spot.grid.fields
+    /** What a card's list is asked with: the engine's filter for it, in the type that is on */
+    static func spotFilter(_ spot: SearchSpotlight, type: String) -> JSON {
+        var fields: JSON = spot.filter.fields
         fields["type"] = type
-        for await state in shared.browse(BrowseGrid(fields)).states {
-            if Task.isCancelled { return nil }
-            if !state.loading { return state.titles }
+        return fields
+    }
+
+    /** Up to three times while the page isn't done with it; nil when it never answered */
+    private func askSpot(_ spot: SearchSpotlight, stremio: Stremio, type: String, generation gen: Int, viewerTag whoTag: String?) async -> [Title]? {
+        var best: [Title]?
+        for attempt in 0..<3 {
+            if attempt > 0 { try? await Task.sleep(for: .seconds(3)) }
+            guard isHome(gen, whoTag) else { return nil }
+            guard let answer = await asViewer("phone.veraSearchSpotlight", [Self.spotFilter(spot, type: type)], stremio) as? JSON else { continue }
+            let got: [Title] = answer.objects("items").map(Title.init)
+            if got.count > (best?.count ?? -1) { best = got }
+            if !answer.bool("incomplete") { break }
+        }
+        return best
+    }
+
+    /** Home's own Popular rows, which can come in after Search has opened */
+    private func popularFromHome(_ stremio: Stremio, type: String, generation gen: Int, viewerTag whoTag: String?) async -> [Title]? {
+        for attempt in 0..<10 {
+            if attempt > 0 { try? await Task.sleep(for: .seconds(1)) }
+            guard isHome(gen, whoTag) else { return nil }
+            let home = stremio.homeLane
+            let items: [Title] = Self.popularRows(stremio.allRows, type: type).flatMap { $0.items }
+            let kept: [Title] = HomeTitleFilter.filter(items, rules: home.rules, gone: home.gone, adultMarkedIds: home.adultMarkedIds, kids: stremio.kidsNow)
+            if !kept.isEmpty { return kept }
         }
         return nil
+    }
+
+    /** Never another row in their place: the card says Popular now */
+    static func popularRows(_ rows: [Row], type: String) -> [Row] {
+        rows.filter { row in
+            let fits: Bool = type == "all" ? (row.type == "movie" || row.type == "series") : row.type == type
+            return fits && row.name.localizedCaseInsensitiveContains("popular")
+        }
     }
 
     /** The six genres picked for this viewer. While the page is still working them out it's asked again */
@@ -1605,7 +1644,7 @@ final class SearchLane: LaneState {
 
     func runTypedSearch(_ rawQuery: String, stremio: Stremio?, again: Bool = false, aiLists: Bool = false) {
         let trimmed = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
+        guard trimmed.count >= 2 else {
             clearQuery()
             return
         }
@@ -2026,9 +2065,9 @@ extension Stremio {
         searchLane.asked += 1
     }
 
-    /** Notes a title opened from search for For You personalization (fire-and-forget) */
+    /** A title opened from a search counts for For You (never on a kids profile) */
     func noteSearchOpen(_ title: Title) {
-        guard let id = viewer?.id, !id.isEmpty else { return }
-        Task { await dx("phone.veraNoteSignal", id, "searchOpen", title.type, title.id, title.name) }
+        guard !kidsNow else { return }
+        veraNoteSignal(kind: "searchOpen", type: title.type, id: title.id, name: title.name)
     }
 }

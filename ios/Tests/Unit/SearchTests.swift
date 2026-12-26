@@ -677,17 +677,17 @@ final class SearchTests: XCTestCase {
     func testSearchOpensFilledInFromLastTimeForThatViewerOnly() async {
         let defaults = freshDefaults()
         let engine = FakeSearchEngine(responses: [
-            "spotlights": [#"[{"id":"new","name":"New releases","line":"Just out.","grid":{"type":"all","preset":"New releases"}}]"#],
+            "spotlights": [#"[{"id":"new","name":"New releases","line":"Just out.","grid":{"type":"all","preset":"New releases","base":{"recentDays":60,"fresh":true,"sort":"popular"},"veraSpot":"new"}}]"#],
             "moods": [#"[{"id":"cozy","name":"Cozy","line":"","icon":"cozy","grid":{"type":"all","preset":"Cozy"}}]"#],
             "brands": [#"[{"id":"c:1:Northstar","name":"Northstar","network":false,"grid":{"type":"movie","preset":"Northstar"}}]"#],
-            "browse": [#"{"grid":{"type":"all"},"loading":false,"titles":[{"id":"tt99999941","type":"movie","name":"Glass Meridian"}]}"#],
         ])
         let first = SearchLane(shared: VeraShared(engine), defaults: defaults)
         first.syncViewer(id: "main", tag: "main:0", stremio: nil)
         XCTAssertFalse(first.hasRichHome)
         first.loadSharedHomeSections()
-        await waitUntil { first.homeAsked && !first.spotTitles.isEmpty }
-        XCTAssertEqual(first.spotCards.first?.titles?.map(\.name), ["Glass Meridian"])
+        await waitUntil { first.homeAsked && !first.spotlights.isEmpty }
+        // (a Browse for the card would call off the grid the viewer has open)
+        XCTAssertFalse(engine.asked.map(\.name).contains("browse"))
 
         // Opened again, before anything answered
         let again = SearchLane(shared: VeraShared(FakeSearchEngine()), defaults: defaults)
@@ -701,6 +701,108 @@ final class SearchTests: XCTestCase {
         XCTAssertFalse(again.hasRichHome)
         again.syncViewer(id: "main", tag: "main:1", stremio: nil)
         XCTAssertFalse(again.hasRichHome)
+    }
+
+    /** The Browse card's posters are asked for with the engine's own filter, in the type that is on */
+    func testTheBrowseCardAsksWithTheEnginesFilter() {
+        let spot = SearchSpotlight([
+            "id": "new",
+            "grid": ["type": "all", "base": ["recentDays": 60], "veraSpot": "new"],
+            "filter": ["recentDays": 60, "fresh": true, "sort": "popular"],
+        ])
+        let filter: JSON = SearchLane.spotFilter(spot, type: "movie")
+        XCTAssertEqual(filter.string("type"), "movie")
+        XCTAssertEqual(filter.int("recentDays"), 60)
+        XCTAssertTrue(filter.bool("fresh"))
+        XCTAssertNil(filter["base"])
+        XCTAssertNil(filter["veraSpot"])
+    }
+
+    /** Without a TMDB key Popular now shows Home's Popular rows, and never another row's titles */
+    func testPopularNowTakesOnlyPopularRows() {
+        func row(_ name: String, _ type: String) -> JSON {
+            ["name": name, "type": type, "items": [["id": "tt99999941", "type": type, "name": "Glass Meridian"]]]
+        }
+        let rows: [Row] = Row.list(["catalogs": [row("Popular", "movie"), row("Harbour picks", "movie"), row("Popular", "series"), row("Popular", "channel")]])
+        XCTAssertEqual(SearchLane.popularRows(rows, type: "all").map { $0.type }, ["movie", "series"])
+        XCTAssertEqual(SearchLane.popularRows(rows, type: "series").map { $0.type }, ["series"])
+        XCTAssertTrue(SearchLane.popularRows(rows.filter { $0.name != "Popular" }, type: "all").isEmpty)
+    }
+
+    /** The next page is asked for from the end of the list as it is now, not from where the end was a page ago */
+    func testTheNextPageIsAskedForOnlyAtTheEnd() {
+        let first: [String] = (1...9).map { "movie:\($0)" }
+        // the whole page fits the screen
+        XCTAssertTrue(SearchGridPaging.atEnd(first, seen: Set(first), columns: 3))
+        // the page after it came: what was the end is still on screen, and isn't the end any more
+        let second: [String] = (1...18).map { "movie:\($0)" }
+        XCTAssertFalse(SearchGridPaging.atEnd(second, seen: Set(first), columns: 3))
+        XCTAssertTrue(SearchGridPaging.atEnd(second, seen: ["movie:13"], columns: 3))
+        XCTAssertFalse(SearchGridPaging.atEnd(first, seen: [], columns: 3))
+        XCTAssertFalse(SearchGridPaging.atEnd([], seen: [], columns: 3))
+    }
+
+    /** The pinned moods come as a list of ids, with their row options beside it */
+    func testMoodStateParsesRealPinnedHomeAndPinnedConfigShape() {
+        let info = SearchMoodStateInfo([
+            "aiEnabled": true,
+            "pinnedHome": ["m1", "m2", "m3", "m4"],
+            "pinnedConfig": [
+                "m1": ["type": "movie", "sort": "newest"],
+                "m2": ["type": "series", "sort": "rated"],
+                "m3": ["type": NSNull(), "sort": "popular"],
+            ],
+        ])
+        XCTAssertEqual(info.pinnedCount, 4)
+        XCTAssertEqual(info.pinnedById["m1"]?.type, "movie")
+        XCTAssertEqual(info.pinnedById["m1"]?.sort, "newest")
+        XCTAssertEqual(info.pinnedById["m2"]?.type, "series")
+        XCTAssertEqual(info.pinnedById["m2"]?.sort, "rated")
+        XCTAssertNil(info.pinnedById["m3"]?.type)
+        XCTAssertEqual(info.pinnedById["m3"]?.sort, "popular")
+        XCTAssertNil(info.pinnedById["m4"]?.type)
+        XCTAssertEqual(info.pinnedById["m4"]?.sort, "popular")
+    }
+
+    /** Film-only and series-only moods read `supportsMovies` / `supportsSeries` from the engine */
+    func testMoodSupportedTypesAndDefaultType() {
+        let filmOnly = SearchMood(["id": "a", "name": "A", "supportsMovies": true, "supportsSeries": false, "grid": ["type": "all"]])
+        XCTAssertTrue(filmOnly.supportsMovies)
+        XCTAssertFalse(filmOnly.supportsSeries)
+        XCTAssertEqual(filmOnly.defaultType, "movie")
+
+        let seriesOnly = SearchMood(["id": "b", "name": "B", "supportsMovies": false, "supportsSeries": true, "grid": ["type": "all"]])
+        XCTAssertFalse(seriesOnly.supportsMovies)
+        XCTAssertTrue(seriesOnly.supportsSeries)
+        XCTAssertEqual(seriesOnly.defaultType, "series")
+
+        let both = SearchMood(["id": "c", "name": "C", "grid": ["type": "all"]])
+        XCTAssertTrue(both.supportsMovies)
+        XCTAssertTrue(both.supportsSeries)
+        XCTAssertEqual(both.defaultType, "all")
+    }
+
+    /** A 1-character search never runs or falls back to legacy search */
+    func testOneCharacterSearchStaysIdle() {
+        let engine = FakeSearchEngine()
+        let lane = SearchLane(shared: VeraShared(engine), defaults: freshDefaults())
+        lane.syncViewer(id: "main", tag: "main:0", stremio: nil)
+        lane.runTypedSearch("a", stremio: nil)
+        XCTAssertEqual(lane.activeQuery, "")
+        XCTAssertFalse(lane.usingShared)
+        XCTAssertFalse(lane.sharedPending)
+        XCTAssertTrue(engine.asked.isEmpty)
+    }
+
+    /** `SearchFound` carries `noAddons` and `noneMatch` flags from `Typed.kt` */
+    func testSearchFoundParsesNoAddonsAndNoneMatch() {
+        let noAddons = SearchFound(["words": "orbit", "state": "empty", "noAddons": true])
+        XCTAssertTrue(noAddons.noAddons)
+        XCTAssertFalse(noAddons.noneMatch)
+
+        let unrelated = SearchFound(["words": "zebra", "state": "results", "noneMatch": true])
+        XCTAssertFalse(unrelated.noAddons)
+        XCTAssertTrue(unrelated.noneMatch)
     }
 
     func testAnOpenedStudioStaysWhenItsListIsAnotherTypes() async {

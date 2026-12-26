@@ -11,9 +11,21 @@
         {"id": "35", "name": "Comedy"}
       ]
     },
+    "phone.veraSearchSpotlight": {
+      "items": [
+        {"id": "tt99999961", "type": "movie", "name": "Marble the Otter", "poster": "drawn:poster:Marble the Otter", "background": "drawn:wide:Marble the Otter", "logo": "drawn:logo:Marble the Otter", "year": "2026"},
+        {"id": "tt99999962", "type": "series", "name": "Button Railway", "poster": "drawn:poster:Button Railway", "background": "drawn:wide:Button Railway", "logo": "drawn:logo:Button Railway", "year": "2026-"},
+        {"id": "tt99999963", "type": "movie", "name": "The Kite Bakery", "poster": "drawn:poster:The Kite Bakery", "background": "drawn:wide:The Kite Bakery", "logo": "drawn:logo:The Kite Bakery", "year": "2026"}
+      ],
+      "incomplete": false
+    },
     "phone.veraMoodsState": {
+      "viewer": "kids",
       "aiEnabled": false,
+      "favorites": [],
       "pinnedHome": [],
+      "pinnedConfig": {},
+      "builtins": [],
       "custom": [],
       "suggestions": [],
       "descriptionSearch": {"available": false, "on": false},
@@ -29,7 +41,8 @@
           "line": "Just out. Find your next watch.",
           "dark": 4278921770,
           "light": 4290766556,
-          "grid": {"type": "all", "preset": "New releases", "sort": "newest"}
+          "grid": {"type": "all", "preset": "New releases", "sort": "popular", "base": {"recentDays": 60, "fresh": true, "sort": "popular"}, "veraSpot": "new"},
+          "filter": {"recentDays": 60, "fresh": true, "sort": "popular", "rating": 0, "genres": {}, "preset": "New releases"}
         }
       ]
     },

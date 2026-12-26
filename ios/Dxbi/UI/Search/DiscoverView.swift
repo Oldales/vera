@@ -30,7 +30,7 @@ struct DiscoverView: View {
         VStack(alignment: .leading, spacing: VeraSpace.sm) {
             if d.types.count > 1 {
                 Picker("Type", selection: Binding(get: { d.types.first(where: \.selected)?.link ?? "" }, set: { stremio.discover(link: $0) })) {
-                    ForEach(d.types) { t in Text(t.name == "movie" ? "Movies" : t.name == "series" ? "TV Shows" : typeName(t.name)).tag(t.link ?? "") }
+                    ForEach(d.types) { t in Text(t.name == "movie" ? "Films" : t.name == "series" ? "Series" : typeName(t.name)).tag(t.link ?? "") }
                 }
                 .pickerStyle(.segmented)
                 .padding(.horizontal, VeraSpace.gutter)

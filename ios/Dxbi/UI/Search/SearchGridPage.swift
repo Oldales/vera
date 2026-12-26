@@ -223,22 +223,43 @@ struct SearchGridLines: View {
 
 // MARK: - The titles
 
+/** When a grid goes on to its next page */
+enum SearchGridPaging {
+    /** One of the last two rows is on screen */
+    static func atEnd(_ keys: [String], seen: Set<String>, columns: Int) -> Bool {
+        keys.suffix(columns * 2).contains { seen.contains($0) }
+    }
+}
+
 struct SearchGridResults: View {
+    /** The titles on screen. Not state: it changes with every row that scrolls by, and nothing is drawn from it */
+    @MainActor private final class Seen { var keys: Set<String> = [] }
+
     @Environment(\.veraWidth) private var screen
     var model: SearchGridModel
     var titles: [Title]
+    @State private var seen = Seen()
 
     private var mixed: Bool { model.grid.type == "all" }
     private var today: String { SearchGridDay.today() }
+    private var loadMoreKey: String {
+        "\(model.state?.loading ?? false)|\(model.state?.more ?? false)|\(titles.count)|\(model.state?.error ?? "")"
+    }
 
     var body: some View {
-        if !titles.isEmpty { posters }
-        if let state = model.state {
-            after(state)
-        } else if model.failed {
-            ReachFailure(title: "Couldn't load titles", text: "This list didn't come in. Check your connection, then try again.") { model.retry() }
-        } else {
-            Loading(text: "Loading titles…")
+        Group {
+            if !titles.isEmpty { posters }
+            if let state = model.state {
+                after(state)
+            } else if model.failed {
+                ReachFailure(title: "Couldn't load titles", text: "This list didn't come in. Check your connection, then try again.") { model.retry() }
+            } else {
+                Loading(text: "Loading titles…")
+            }
+        }
+        // (a page that came while the end was already on screen: no title appears then to ask for the next)
+        .onChange(of: loadMoreKey) {
+            if SearchGridPaging.atEnd(titles.map(\.gridKey), seen: seen.keys, columns: VeraSize.columns(screen)) { model.more() }
         }
     }
 
@@ -251,7 +272,13 @@ struct SearchGridResults: View {
             spacing: VeraSpace.gridRowGap
         ) {
             ForEach(titles, id: \.gridKey) { title in
-                cell(title, day).onAppear { if near.contains(title.gridKey) { model.more() } }
+                let key = title.gridKey
+                cell(title, day)
+                    .onAppear {
+                        seen.keys.insert(key)
+                        if near.contains(key) { model.more() }
+                    }
+                    .onDisappear { seen.keys.remove(key) }
             }
         }
         .padding(.horizontal, VeraSpace.gutter)
@@ -279,7 +306,12 @@ struct SearchGridResults: View {
             }
         } else if titles.isEmpty {
             // (a whole page hidden or watched just now: on to the next one)
-            if state.more { Loading().task(id: state.titles.count) { model.more() } } else { nothing }
+            if state.more { Loading().task(id: "\(state.titles.count)|\(state.loading)") { model.more() } } else { nothing }
+        } else if state.more {
+            VeraButton(label: "Load more", kind: .secondary) { model.more() }
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, VeraSpace.gutter)
+                .padding(.top, VeraSpace.lg)
         }
     }
 
