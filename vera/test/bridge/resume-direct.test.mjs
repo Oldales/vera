@@ -850,9 +850,10 @@ test("Share your setup never shares veraAiStreamCheck, and copySettings ignores 
   const shareSrc = readFileSync(new URL("../../sync/share.js", import.meta.url), "utf8");
   const tiers = [["veraAiStreamCheck"], ["veraSkipCredits"], ["veraUpNextCard"], ["tvdbKey"]];
   for (const on of [true, false]) {
+    const kept = {};
     const env = runShare(shareSrc, {
       SYNC_ENDPOINT: "https://sync.test/sync",
-      localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+      localStorage: { getItem: (k) => kept[k] ?? null, setItem(k, v) { kept[k] = v; }, removeItem(k) { delete kept[k]; } },
       settings: { forYou: true, veraAiStreamCheck: on },
       sharedSettings: { generation: 1, loaded: true, keys: () => ["forYou", "veraAiStreamCheck"] },
       store: { get: () => false },
