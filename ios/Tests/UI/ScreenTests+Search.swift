@@ -43,6 +43,17 @@ extension ScreenTests {
         button.tap()
     }
 
+    /** Down the page until [text] can be tapped. A list's rows are only there once they're near the screen */
+    private func scrollTo(_ text: String) {
+        for _ in 0..<8 where !(element(text).exists && element(text).isHittable) { app.swipeUp() }
+        waitFor(text)
+    }
+
+    private func scrollBack(to button: XCUIElement) {
+        for _ in 0..<8 where !(button.exists && button.isHittable) { app.swipeDown() }
+        XCTAssertTrue(button.isHittable, "\(button) isn't on the screen")
+    }
+
     private func filterButton() -> XCUIElement {
         app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Filter and sort")).firstMatch
     }
@@ -303,19 +314,22 @@ extension ScreenTests {
 
             // Scroll to Genres & Studios & networks
             tapScrolled(app.buttons["Films"].firstMatch)
+            scrollTo("Northstar")
             waitFor("Studios")
-            waitFor("Northstar")
             shot("search-home-studios")
 
             if size == .normal {
                 // Switch to Series -> Networks
-                app.buttons["Series"].firstMatch.tap()
+                let series = app.buttons["Series"].firstMatch
+                scrollBack(to: series)
+                series.tap()
+                scrollTo("Harbour TV")
                 waitFor("Networks")
-                waitFor("Harbour TV")
 
                 // Open Create a mood sheet and expand Fine-tune
-                app.swipeDown()
-                tapScrolled(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Create a mood")).firstMatch)
+                let create = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Create a mood")).firstMatch
+                scrollBack(to: create)
+                create.tap()
                 waitFor("What mood are you in?")
                 waitFor("Search by description")
                 shot("search-mood-create")
@@ -369,11 +383,13 @@ extension ScreenTests {
             tab("Search")
 
             waitFor("Together")
-            waitFor("Lantern")
             shot("search-home-kids")
+            scrollTo("Lantern")
 
             if size == .normal {
-                tapScrolled(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Create a mood")).firstMatch)
+                let create = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Create a mood")).firstMatch
+                scrollBack(to: create)
+                create.tap()
                 waitFor("What mood are you in?")
                 XCTAssertFalse(app.staticTexts["Search by description"].exists)
                 XCTAssertFalse(app.staticTexts["Adult (18+) only"].exists)
