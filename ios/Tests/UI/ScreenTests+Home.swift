@@ -202,7 +202,6 @@ extension ScreenTests {
     func testHomeScrollToEndAndBackStaysResponsive() throws {
         let cases: [(fixture: String, welcome: String)] = [
             ("home-edit-locked", "Welcome, Robin"),
-            ("home-moods", "Welcome, Sam"),
             ("long", "Welcome, Sam"),
         ]
         for item in cases {

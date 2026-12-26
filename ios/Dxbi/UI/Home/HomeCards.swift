@@ -186,7 +186,11 @@ struct HomeContinueTile: View {
                 .accessibilityLabel("Details: \(effective.name)")
 
                 Menu {
-                    continueMenuActions
+                    Section("\(effective.name)\n\(continueMeta)") {
+                        continuePrimaryActions
+                    }
+                    Divider()
+                    continueDestructiveAction
                 } label: {
                     Image(systemName: "ellipsis")
                         .rotationEffect(.degrees(90))
@@ -235,6 +239,13 @@ struct HomeContinueTile: View {
 
     @ViewBuilder
     private var continueMenuActions: some View {
+        continuePrimaryActions
+        Divider()
+        continueDestructiveAction
+    }
+
+    @ViewBuilder
+    private var continuePrimaryActions: some View {
         let shown = effective
         NavigationLink(value: Route.title(shown.ref)) {
             Label("Details", systemImage: "info.circle")
@@ -265,7 +276,11 @@ struct HomeContinueTile: View {
         } label: {
             Label(shown.watched ? "Mark as not watched" : "Mark as watched", systemImage: "checkmark")
         }
-        Divider()
+    }
+
+    @ViewBuilder
+    private var continueDestructiveAction: some View {
+        let shown = effective
         Button(role: .destructive) {
             let who = stremio.viewer?.id
             Task {

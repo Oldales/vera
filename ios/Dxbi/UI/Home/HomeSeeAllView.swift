@@ -112,7 +112,7 @@ struct HomeSeeAllView: View {
                     }
                 }
 
-                if let count = browseState?.count {
+                if let count = browseState?.count, !count.isEmpty {
                     Text(count)
                         .veraFont(.meta)
                         .foregroundStyle(Dx.muted)

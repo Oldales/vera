@@ -164,7 +164,7 @@ struct CustomiseHomeView: View {
                             Text(item.subtitle)
                                 .veraFont(.meta)
                                 .foregroundStyle(Dx.muted)
-                                .lineLimit(textSize.isAccessibilitySize ? 2 : 1)
+                                .lineLimit(2)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
 
