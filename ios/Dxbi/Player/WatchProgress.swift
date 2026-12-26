@@ -65,7 +65,8 @@ enum WatchProgress {
 
     /**
      * Guard for `handOver(_:)`: rejects a handoff from another viewer, after sign-out, mid-switch, or
-     * carrying a stale non-zero `nextToken` from an earlier superseded/forgotten play request.
+     * carrying a non-zero `nextToken` without an outstanding matching `pendingSeq` (rejecting superseded,
+     * timed-out, failed, already-consumed, or forgotten play requests).
      * Autonomous handoffs (`payloadToken == 0`, e.g. Play Next or Quality switch) are accepted for the
      * matching viewer.
      */
@@ -74,11 +75,11 @@ enum WatchProgress {
         currentViewer: String?,
         switching: Bool,
         payloadToken: Int = 0,
-        currentRequestSeq: Int = 0
+        pendingSeq: Int? = nil
     ) -> Bool {
         !switching
             && normalize(payloadViewer) == normalize(currentViewer)
-            && (payloadToken == 0 || payloadToken == currentRequestSeq)
+            && (payloadToken == 0 || pendingSeq == payloadToken)
     }
 
     /** True only when a non-zero `payloadToken` matches the armed request's sequence and viewer. */
@@ -94,26 +95,30 @@ enum WatchProgress {
     }
 
     /**
-     * JS cleanup for a handoff that Swift rejected in `handOver(_:)`: releases the rejected `playbackId`
-     * on the hidden page (so `session.getActive()` and `#/player/...` don't stay stuck on it) without
-     * disturbing a different active playback in `window.__dxbiIos.active` or any prior `pendingClose`.
+     * JS cleanup for a handoff that Swift rejected in `handOver(_:)`: parks the page on `#/dxbi`
+     * (only when the page's current `partyVideo` owns the rejected `playbackId` on its hash) before
+     * calling `playerClosed()`, so `closeHandoff` never calls `history.back()` onto an earlier
+     * `#/player/...` history entry and relaunches the previous stream; leaves any different active
+     * playback in `window.__dxbiIos.active` and any prior `pendingClose` intact.
      */
     static func jsRejectHandoff(payload: JSON, owner: Owner) -> String {
         guard !owner.offline, !owner.playbackId.isEmpty else { return "" }
+        let hash = payload.string("hash")
         let close: JSON = [
             "timeMs": 0,
             "durationMs": 0,
             "ended": false,
             "next": false,
             "error": NSNull(),
-            "hash": payload.string("hash"),
+            "hash": hash,
             "videoId": payload.string("videoId"),
             "playbackId": owner.playbackId,
             "viewer": owner.viewerId ?? "",
         ]
         let pid = Json.quote(owner.playbackId)
+        let quotedHash = Json.quote(hash)
         let encoded = Json.quote(Json.encode(close))
-        return "(function(){var ios=window.__dxbiIos;if(!ios)return;var activeId=\"\";try{activeId=(ios.active&&JSON.parse(ios.active).playbackId)||\"\";}catch(_){}if(activeId===\(pid))ios.active=\"\";var prev=ios.pendingClose,c=\(encoded);ios.pendingClose=c;if(window.__dxbiTv&&window.__dxbiTv.playerClosed)window.__dxbiTv.playerClosed();if(ios.pendingClose===c)ios.pendingClose=prev||\"\";else if(prev&&!ios.pendingClose)ios.pendingClose=prev;})();"
+        return "(function(){var ios=window.__dxbiIos,tv=window.__dxbiTv;if(!ios)return;var activeId=\"\";try{activeId=(ios.active&&JSON.parse(ios.active).playbackId)||\"\";}catch(_){}if(activeId===\(pid))ios.active=\"\";var pv=tv&&tv.partyVideo;if(pv&&pv.playbackId===\(pid)&&\(quotedHash)&&location.hash===\(quotedHash))location.replace(\"#/dxbi\");var prev=ios.pendingClose,c=\(encoded);ios.pendingClose=c;if(tv&&tv.playerClosed)tv.playerClosed();if(ios.pendingClose===c)ios.pendingClose=prev||\"\";else if(prev&&!ios.pendingClose)ios.pendingClose=prev;})();"
     }
 
     /** Swift-side gate before queuing `onProgress` / `onPartyTick` to WKWebView. */
@@ -137,6 +142,11 @@ enum WatchProgress {
     static func jsViewerGuard(for viewerId: String?) -> String {
         let expected = Json.quote(wireViewer(viewerId))
         return "if (((window.__dxbi && typeof window.__dxbi.veraViewer === \"function\" && window.__dxbi.veraViewer()) || \"\") === \(expected)) "
+    }
+
+    /** Viewer-guarded error log call so a queued close error cannot be attributed to an incoming viewer. */
+    static func jsErrorLog(for viewerId: String?) -> String {
+        "\(jsViewerGuard(for: viewerId))window.veraLog && window.veraLog.add && window.veraLog.add('player', 'ios')"
     }
 
     struct ClosePayload: Equatable {

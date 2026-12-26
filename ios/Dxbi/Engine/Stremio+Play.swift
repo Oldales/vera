@@ -170,7 +170,7 @@ extension Stremio {
             currentViewer: viewer?.id,
             switching: veraSwitchDepth > 0,
             payloadToken: token,
-            currentRequestSeq: playLane.requestSeq
+            pendingSeq: playLane.pendingRequest?.seq
         ) else {
             let staleOwner = WatchProgress.Owner(payload: payload, startingViewer: payload.text("viewer"))
             let cleanup = WatchProgress.jsRejectHandoff(payload: payload, owner: staleOwner)
@@ -325,7 +325,7 @@ extension Stremio {
             atZero: atZero,
             hasError: error != nil
         )
-        if error != nil, plan.showErrorToast { page.js("window.veraLog?.add('player', 'ios')") }
+        if error != nil, plan.showErrorToast { page.js(WatchProgress.jsErrorLog(for: closingOwner.viewerId)) }
         if let pending = plan.pendingClose {
             var close: JSON = [
                 "timeMs": pending.timeMs,

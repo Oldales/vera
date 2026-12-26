@@ -75,11 +75,11 @@ final class WatchProgressTests: XCTestCase {
             function _emit(type) { (_listeners[type] || []).forEach(function(fn){ fn(); }); }
             var location = {
               get hash(){ return _entries[_entries.length - 1]; },
-              set hash(h){ if (h !== _entries[_entries.length - 1]) { _entries.push(h); _emit("hashchange"); } },
+              set hash(h){ if (h !== _entries[_entries.length - 1]) { _entries.push(h); setTimeout(function(){ _emit("hashchange"); }, 0); } },
               get href(){ return "https://vera-web-cxg.pages.dev/" + this.hash; },
-              replace: function(h){ _entries[_entries.length - 1] = h; }
+              replace: function(h){ if (h !== _entries[_entries.length - 1]) { _entries[_entries.length - 1] = h; setTimeout(function(){ _emit("hashchange"); }, 0); } }
             };
-            var history = { back: function(){ if (_entries.length > 1) { _entries.pop(); _emit("popstate"); } } };
+            var history = { back: function(){ if (_entries.length > 1) { _entries.pop(); setTimeout(function(){ _emit("popstate"); }, 0); } } };
             var navigator = { onLine: true, userAgent: "dxbi-tv/1.0 dxbi-ios" };
             var document = {
               readyState: "complete",
@@ -91,7 +91,7 @@ final class WatchProgressTests: XCTestCase {
               querySelectorAll: function(){ return []; },
               addEventListener: function(){}
             };
-            var _played = [], _dispatched = [], _replies = [];
+            var _played = [], _controls = [], _dispatched = [], _replies = [];
             var _ios = window.__dxbiIos = { settings: {}, plugin: "", active: "", pendingClose: \(Json.quote(initialPendingClose)), utcOffset: 0 };
             var _state = {
               selected: {
@@ -122,7 +122,7 @@ final class WatchProgressTests: XCTestCase {
               play: function(t, json){ _played.push(JSON.parse(json)); },
               activePlayback: function(){ return _ios.active || ""; },
               takePendingClose: function(){ var c = _ios.pendingClose; _ios.pendingClose = ""; return c || ""; },
-              control: function(){},
+              control: function(t, json){ _controls.push(JSON.parse(json)); },
               openExternal: function(){},
               toast: function(){},
               engine: function(t, json){ _replies.push(JSON.parse(json)); },
@@ -242,20 +242,22 @@ final class WatchProgressTests: XCTestCase {
         ))
     }
 
-    func testHandoffRejectsOtherViewerSignOutMidSwitchAndOutOfOrderTokens() {
-        XCTAssertTrue(WatchProgress.acceptHandoff(payloadViewer: "v1", currentViewer: "v1", switching: false, payloadToken: 2, currentRequestSeq: 2))
-        XCTAssertTrue(WatchProgress.acceptHandoff(payloadViewer: "v1", currentViewer: "v1", switching: false, payloadToken: 0, currentRequestSeq: 2))
-        XCTAssertTrue(WatchProgress.acceptHandoff(payloadViewer: nil, currentViewer: nil, switching: false, payloadToken: 0, currentRequestSeq: 0))
+    func testHandoffRejectsOtherViewerSignOutMidSwitchTimedOutAndOutOfOrderTokens() {
+        XCTAssertTrue(WatchProgress.acceptHandoff(payloadViewer: "v1", currentViewer: "v1", switching: false, payloadToken: 2, pendingSeq: 2))
+        XCTAssertTrue(WatchProgress.acceptHandoff(payloadViewer: "v1", currentViewer: "v1", switching: false, payloadToken: 0, pendingSeq: 2))
+        XCTAssertTrue(WatchProgress.acceptHandoff(payloadViewer: nil, currentViewer: nil, switching: false, payloadToken: 0, pendingSeq: nil))
 
-        // Out-of-order request A (token 1) arriving after request B (seq 2) for the SAME viewer -> rejected!
-        XCTAssertFalse(WatchProgress.acceptHandoff(payloadViewer: "v1", currentViewer: "v1", switching: false, payloadToken: 1, currentRequestSeq: 2))
-        // Switch-back v1 -> v2 -> v1 after PlayLane.forget() incremented requestSeq -> rejected!
-        XCTAssertFalse(WatchProgress.acceptHandoff(payloadViewer: "v1", currentViewer: "v1", switching: false, payloadToken: 3, currentRequestSeq: 4))
+        // Out-of-order request A (token 1) arriving after request B (pendingSeq 2) for the SAME viewer -> rejected!
+        XCTAssertFalse(WatchProgress.acceptHandoff(payloadViewer: "v1", currentViewer: "v1", switching: false, payloadToken: 1, pendingSeq: 2))
+        // Timed-out, cleared, or already-consumed request (pendingSeq == nil) with nonzero token -> rejected!
+        XCTAssertFalse(WatchProgress.acceptHandoff(payloadViewer: "v1", currentViewer: "v1", switching: false, payloadToken: 2, pendingSeq: nil))
+        // Switch-back v1 -> v2 -> v1 after PlayLane.forget() cleared pendingSeq -> rejected!
+        XCTAssertFalse(WatchProgress.acceptHandoff(payloadViewer: "v1", currentViewer: "v1", switching: false, payloadToken: 3, pendingSeq: nil))
         // Other viewer, sign-out, guest -> signed-in, mid-switch -> rejected!
-        XCTAssertFalse(WatchProgress.acceptHandoff(payloadViewer: "v1", currentViewer: "v2", switching: false, payloadToken: 0, currentRequestSeq: 0))
-        XCTAssertFalse(WatchProgress.acceptHandoff(payloadViewer: "v1", currentViewer: nil, switching: false, payloadToken: 0, currentRequestSeq: 0))
-        XCTAssertFalse(WatchProgress.acceptHandoff(payloadViewer: nil, currentViewer: "v1", switching: false, payloadToken: 0, currentRequestSeq: 0))
-        XCTAssertFalse(WatchProgress.acceptHandoff(payloadViewer: "v1", currentViewer: "v1", switching: true, payloadToken: 2, currentRequestSeq: 2))
+        XCTAssertFalse(WatchProgress.acceptHandoff(payloadViewer: "v1", currentViewer: "v2", switching: false, payloadToken: 0, pendingSeq: nil))
+        XCTAssertFalse(WatchProgress.acceptHandoff(payloadViewer: "v1", currentViewer: nil, switching: false, payloadToken: 0, pendingSeq: nil))
+        XCTAssertFalse(WatchProgress.acceptHandoff(payloadViewer: nil, currentViewer: "v1", switching: false, payloadToken: 0, pendingSeq: nil))
+        XCTAssertFalse(WatchProgress.acceptHandoff(payloadViewer: "v1", currentViewer: "v1", switching: true, payloadToken: 2, pendingSeq: 2))
     }
 
     // MARK: - Production bridge tests (real shipped dxbi-tv.js + dxbi-engine.js)
@@ -305,21 +307,25 @@ final class WatchProgressTests: XCTestCase {
         XCTAssertEqual(bridge.progressWrites(forCoreProfile: "p2", atTimeMs: 900_000), 0)
     }
 
-    func testProductionBridgeRejectHandoffReleasesPageWithoutDisturbingActivePlayback() throws {
+    func testProductionBridgeRejectHandoffAfterPriorStreamDoesNotRelaunchUnderIncomingViewer() throws {
         let bridge = try ProductionBridge.boot(initialViewer: "v1", initialCoreProfile: "p1")
-        // Page promotes handoff B (nextToken: 1) before Swift receives it
-        _ = bridge.eval("window.__dxbiEngine.handle({ id: 1, op: 'play', args: { link: '#/player/epB', viewer: 'v1', nextToken: 1 } });")
+
+        // 1. Start stream A through the real bridge so history holds ["#/dxbi", "#/player/epA"]
+        _ = bridge.eval("window.__dxbiEngine.handle({ id: 1, op: 'play', args: { link: '#/player/epA', viewer: 'v1', nextToken: 1 } });")
         bridge.drain()
-        let pidB = try XCTUnwrap(bridge.eval("_played[0].playbackId")?.toString())
+        XCTAssertEqual(bridge.eval("_played.length")?.toInt32(), 1)
+        let pidA = try XCTUnwrap(bridge.eval("_played[0].playbackId")?.toString())
+        _ = bridge.eval("window.__dxbiIos.active = JSON.stringify(_played[0]); window.__dxbiIos.pendingClose = JSON.stringify({ playbackId: 'pPrev', viewer: 'v1' });")
+
+        // 2. Start stream B through the real bridge so history holds ["#/dxbi", "#/player/epA", "#/player/epB"]
+        _ = bridge.eval("window.__dxbiEngine.handle({ id: 2, op: 'play', args: { link: '#/player/epB', viewer: 'v1', nextToken: 2 } });")
+        bridge.drain()
+        XCTAssertEqual(bridge.eval("_played.length")?.toInt32(), 2)
+        let pidB = try XCTUnwrap(bridge.eval("_played[1].playbackId")?.toString())
         XCTAssertEqual(bridge.eval("location.hash")?.toString(), "#/player/epB")
 
-        // Meanwhile Swift already has native playback pA active and an existing pendingClose record
-        _ = bridge.eval("""
-        window.__dxbiIos.active = JSON.stringify({ playbackId: 'pA', viewer: 'v1', hash: '#/player/epA' });
-        window.__dxbiIos.pendingClose = JSON.stringify({ playbackId: 'pPrev', viewer: 'v1' });
-        """)
-
-        // Swift rejects handoff B (e.g. out-of-order token 1 while requestSeq is 2)
+        // 3. Viewer switches to v2/p2 before Swift receives & rejects B
+        _ = bridge.eval("_viewer = 'v2'; _coreProfile = 'p2';")
         let payloadB: JSON = ["playbackId": pidB, "viewer": "v1", "hash": "#/player/epB", "videoId": "tt99999911:1:1"]
         let ownerB = WatchProgress.Owner(payload: payloadB, startingViewer: "v1")
         let cleanupJs = WatchProgress.jsRejectHandoff(payload: payloadB, owner: ownerB)
@@ -327,11 +333,13 @@ final class WatchProgressTests: XCTestCase {
         _ = bridge.eval(cleanupJs)
         bridge.drain()
 
-        // Hidden page backed out of #/player/epB, while pA in __dxbiIos.active and pPrev in pendingClose stayed intact!
+        // Must park on #/dxbi without calling history.back() onto #/player/epA (which would relaunch A under v2 with token 0!)
+        XCTAssertEqual(bridge.eval("_played.length")?.toInt32(), 2)
         XCTAssertEqual(bridge.eval("location.hash")?.toString(), "#/dxbi")
-        XCTAssertEqual(bridge.eval("JSON.parse(window.__dxbiIos.active).playbackId")?.toString(), "pA")
+        XCTAssertEqual(bridge.eval("JSON.parse(window.__dxbiIos.active).playbackId")?.toString(), pidA)
         XCTAssertEqual(bridge.eval("JSON.parse(window.__dxbiIos.pendingClose).playbackId")?.toString(), "pPrev")
-        XCTAssertEqual(bridge.progressWrites(forCoreProfile: "p1", atTimeMs: 0), 0)
+        XCTAssertEqual(bridge.eval("_controls.length")?.toInt32(), 0)
+        XCTAssertEqual(bridge.eval("_dispatched.filter(function(d){ return d.veraViewer === 'v2'; }).length")?.toInt32(), 0)
     }
 
     func testProductionBridgeWebViewRestartRecoveryRequiresViewerInPendingClose() throws {
@@ -399,6 +407,32 @@ final class WatchProgressTests: XCTestCase {
         context.evaluateScript("\(WatchProgress.jsViewerGuard(for: tricky))(called += 1)")
         XCTAssertNil(jsException)
         XCTAssertEqual(context.evaluateScript("called")?.toInt32(), 2)
+    }
+
+    func testJsErrorLogDropsQueuedLogAfterViewerSwitch() throws {
+        let context = try XCTUnwrap(JSContext())
+        var jsException: String?
+        context.exceptionHandler = { _, exc in jsException = exc?.toString() }
+
+        context.evaluateScript("""
+        var window = this;
+        var currentViewer = "v1";
+        var logged = [];
+        window.__dxbi = { veraViewer: function () { return currentViewer; } };
+        window.veraLog = { add: function (kind, where) { logged.push({ viewer: currentViewer, kind: kind, where: where }); } };
+        """)
+
+        let queued = WatchProgress.jsErrorLog(for: "v1")
+        context.evaluateScript(queued)
+        XCTAssertNil(jsException)
+        XCTAssertEqual(context.evaluateScript("logged.length")?.toInt32(), 1)
+        XCTAssertEqual(context.evaluateScript("logged[0].viewer")?.toString(), "v1")
+
+        // Viewer switches before queued error log runs -> dropped, never attributed to v2
+        context.evaluateScript("currentViewer = 'v2';")
+        context.evaluateScript(queued)
+        XCTAssertNil(jsException)
+        XCTAssertEqual(context.evaluateScript("logged.length")?.toInt32(), 1)
     }
 
     func testCloseAfterSwitchSuppressesProgressNextAtZeroAndErrorToast() {

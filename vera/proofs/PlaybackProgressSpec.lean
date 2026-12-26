@@ -190,13 +190,14 @@ structure PendingRequest where
   deriving DecidableEq, Repr
 
 /-- Handoff acceptance: rejects viewer mismatch, sign-out, mid-switch, and any non-zero `payloadToken`
-    that does not match `currentRequestSeq` (stale/out-of-order play requests). Autonomous handoffs
-    (`payloadToken = 0`, e.g. Play Next or Quality switch) are accepted for the matching viewer. -/
+    without an outstanding matching `pendingSeq` (rejecting superseded, timed-out, cleared, already
+    consumed, or forgotten play requests). Autonomous handoffs (`payloadToken = 0`, e.g. Play Next or
+    Quality switch) are accepted for the matching viewer. -/
 def acceptHandoff (payloadViewer curViewer : Option String) (switching : Bool)
-    (payloadToken currentRequestSeq : Nat) : Bool :=
+    (payloadToken : Nat) (pendingSeq : Option Nat) : Bool :=
   !switching &&
   normId payloadViewer == normId curViewer &&
-  (payloadToken == 0 || payloadToken == currentRequestSeq)
+  (payloadToken == 0 || pendingSeq == some payloadToken)
 
 /-- True only when a non-zero `payloadToken` matches the armed `PendingRequest`'s sequence and viewer. -/
 def matchesPendingRequest (payloadToken : Nat) (payloadViewer : Option String)
@@ -216,18 +217,18 @@ def takeTarget (pending : Option PendingRequest) (payloadViewer : Option String)
     else
       (.player, some p)
 
-theorem handoff_rejects_other_viewer (pv cv : Option String) (sw : Bool) (tok seq : Nat)
+theorem handoff_rejects_other_viewer (pv cv : Option String) (sw : Bool) (tok : Nat) (pSeq : Option Nat)
     (h : normId pv ≠ normId cv) :
-    acceptHandoff pv cv sw tok seq = false := by
+    acceptHandoff pv cv sw tok pSeq = false := by
   have hne : (normId pv == normId cv) = false := beq_false_of_ne h
   simp [acceptHandoff, hne]
 
-theorem handoff_rejects_after_signout (pv : String) (tok seq : Nat) (hpv : pv.isEmpty = false) :
-    acceptHandoff (some pv) none false tok seq = false := by
+theorem handoff_rejects_after_signout (pv : String) (tok : Nat) (pSeq : Option Nat) (hpv : pv.isEmpty = false) :
+    acceptHandoff (some pv) none false tok pSeq = false := by
   simp [acceptHandoff, normId, hpv]
 
-theorem handoff_rejects_while_switching (pv cv : Option String) (tok seq : Nat) :
-    acceptHandoff pv cv true tok seq = false := by
+theorem handoff_rejects_while_switching (pv cv : Option String) (tok : Nat) (pSeq : Option Nat) :
+    acceptHandoff pv cv true tok pSeq = false := by
   simp [acceptHandoff]
 
 /-- Same-viewer out-of-order requests: request A (`tok = 1`) arriving after request B (`seq = 2`,
@@ -236,11 +237,20 @@ theorem out_of_order_request_rejected_and_preserves_pending_target
     (v : Option String) (tokA seqB : Nat) (targetB : PlayTarget)
     (hpos : tokA > 0) (hlt : tokA ≠ seqB) :
     let pendingB : PendingRequest := { seq := seqB, viewer := v, target := targetB }
-    acceptHandoff v v false tokA seqB = false ∧
+    acceptHandoff v v false tokA (some seqB) = false ∧
     takeTarget (some pendingB) v tokA = (.player, some pendingB) := by
   have h0 : (tokA == 0) = false := beq_false_of_ne (by omega)
   have hne : (tokA == seqB) = false := beq_false_of_ne hlt
-  simp [acceptHandoff, takeTarget, matchesPendingRequest, h0, hne]
+  have hne2 : (some seqB == some tokA) = false := by simp [beq_false_of_ne (Ne.symm hlt)]
+  simp [acceptHandoff, takeTarget, matchesPendingRequest, h0, hne, hne2]
+
+/-- A timed-out, failed, forgotten, or already-consumed request (`pendingSeq = none`) is rejected
+    for any non-zero `payloadToken` and can never fall back to `.player`. -/
+theorem timed_out_or_cleared_request_rejected
+    (v : Option String) (tok : Nat) (hpos : tok > 0) :
+    acceptHandoff v v false tok none = false := by
+  have h0 : (tok == 0) = false := beq_false_of_ne (by omega)
+  simp [acceptHandoff, h0]
 
 /-- Autonomous handoffs (`tok = 0`, e.g. Play Next) never consume an unrelated pending request's target. -/
 theorem autonomous_handoff_never_steals_pending_target
@@ -248,14 +258,12 @@ theorem autonomous_handoff_never_steals_pending_target
     takeTarget (some pending) v 0 = (.player, some pending) := by
   simp [takeTarget, matchesPendingRequest]
 
-/-- Switching `v1 -> v2 -> v1` after `PlayLane.forget()` (`seq` incremented) still rejects `v1`'s
+/-- Switching `v1 -> v2 -> v1` after `PlayLane.forget()` (`pendingSeq = none`) still rejects `v1`'s
     earlier in-flight handoff (`tok = seq`). -/
 theorem handoff_rejects_after_forget_even_if_switched_back
     (v : Option String) (seq : Nat) (hpos : seq > 0) :
-    acceptHandoff v v false seq (seq + 1) = false := by
-  have h0 : (seq == 0) = false := beq_false_of_ne (by omega)
-  have hne : (seq == seq + 1) = false := beq_false_of_ne (by omega)
-  simp [acceptHandoff, h0, hne]
+    acceptHandoff v v false seq none = false :=
+  timed_out_or_cleared_request_rejected v seq hpos
 
 -- ---------------------------------------------------------------------------
 -- 3. Rejected handoff cleanup (`jsRejectHandoff`)
@@ -264,33 +272,52 @@ theorem handoff_rejects_after_forget_even_if_switched_back
 structure RejectHandoffEffect where
   clearNativePlayback : Bool
   clearJsActive : Bool
+  parkPageRoute : Bool
+  usesHistoryBack : Bool
   cancelPagePlaybackId : Option String
   preserveExistingPendingClose : Bool
   deriving DecidableEq, Repr
 
 /-- Models `WatchProgress.jsRejectHandoff`: rejecting handoff `rejected` in `handOver(_:)` never tears
     down an active native playback, clears `window.__dxbiIos.active` ONLY if it holds `rejected`'s own
-    id, preserves any prior `pendingClose`, and still asks the hidden page to close `rejected`'s id so
-    `session.getActive()` / `#/player/...` cannot get stuck on the rejected handoff. -/
-def rejectHandoffEffect (rejected : Owner) (jsActivePlaybackId : Option String) : RejectHandoffEffect :=
+    id, replaces the page route with `#/dxbi` (ONLY when the page's current `partyVideo` owns `rejected`)
+    before calling `playerClosed()` so `closeHandoff` NEVER calls `history.back()` onto an earlier
+    `#/player/...` history entry, preserves any prior `pendingClose`, and cancels `rejected` on the page. -/
+def rejectHandoffEffect (rejected : Owner) (jsActivePlaybackId pageVideoPlaybackId : Option String)
+    (onRejectedHash : Bool) : RejectHandoffEffect :=
   let valid := !rejected.offline && !rejected.playbackId.isEmpty
+  let ownsPage := valid && pageVideoPlaybackId == some rejected.playbackId
   { clearNativePlayback := false
     clearJsActive := valid && jsActivePlaybackId == some rejected.playbackId
+    parkPageRoute := ownsPage && onRejectedHash
+    usesHistoryBack := false
     cancelPagePlaybackId := if valid then some rejected.playbackId else none
     preserveExistingPendingClose := true }
 
-theorem rejected_handoff_cancels_page_only_and_spares_native_playback
+theorem rejected_handoff_cancels_page_only_and_never_pops_prior_player_route
     (rejected : Owner) (activePid : String)
     (hoff : rejected.offline = false) (hpid : rejected.playbackId.isEmpty = false)
     (hdiff : activePid ≠ rejected.playbackId) :
-    let eff := rejectHandoffEffect rejected (some activePid)
+    let eff := rejectHandoffEffect rejected (some activePid) (some rejected.playbackId) true
     eff.clearNativePlayback = false ∧
     eff.clearJsActive = false ∧
+    eff.parkPageRoute = true ∧
+    eff.usesHistoryBack = false ∧
     eff.cancelPagePlaybackId = some rejected.playbackId ∧
     eff.preserveExistingPendingClose = true := by
   have hne : (some activePid == some rejected.playbackId) = false := by
     simp [beq_false_of_ne hdiff]
   simp [rejectHandoffEffect, hoff, hpid, hne]
+
+/-- If a newer playback already owns the page's `partyVideo`, rejecting an older handoff does NOT
+    move `location.hash` away from the newer playback. -/
+theorem rejected_handoff_spares_newer_page_owner
+    (rejected : Owner) (newerPid : String)
+    (hdiff : newerPid ≠ rejected.playbackId) :
+    (rejectHandoffEffect rejected (some newerPid) (some newerPid) true).parkPageRoute = false := by
+  have hne : (some newerPid == some rejected.playbackId) = false := by
+    simp [beq_false_of_ne hdiff]
+  simp [rejectHandoffEffect, hne]
 
 -- ---------------------------------------------------------------------------
 -- 4. Progress reporting & in-flight delivery (Vera viewer + Core profile)
@@ -697,5 +724,19 @@ theorem external_watched_only_for_owner
     normId owner.viewer = normId curViewer ∧ wireViewer owner.viewer = wireViewer pageViewer := by
   simp only [mayMarkWatchedElsewhere, Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq] at h
   exact ⟨h.1.1.1, h.1.1.2, h.1.2, h.2⟩
+
+/-- Error logging on close (`jsErrorLog`) is gated both in Swift (`showErrorToast`) and on the page
+    (`jsViewerMatches`) so an in-flight viewer switch never attributes an error log to the incoming viewer. -/
+def mayLogCloseError (owner : Owner) (activePid curViewer pageViewer : Option String)
+    (sw hasError : Bool) : Bool :=
+  (closeEffect owner activePid curViewer sw 0 0 false false false hasError).showErrorToast &&
+  jsViewerMatches owner.viewer pageViewer
+
+theorem close_error_log_never_attributed_to_other_viewer
+    (owner : Owner) (activePid curViewer pageViewer : Option String) (sw hasError : Bool)
+    (hdiff : wireViewer owner.viewer ≠ wireViewer pageViewer) :
+    mayLogCloseError owner activePid curViewer pageViewer sw hasError = false := by
+  have hjs : jsViewerMatches owner.viewer pageViewer = false := beq_false_of_ne hdiff
+  simp [mayLogCloseError, hjs]
 
 end Vera.PlaybackProgress
