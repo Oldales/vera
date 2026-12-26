@@ -195,6 +195,7 @@ private struct ReleasePill: View {
  * the title in words. The first logo that shows stays: a better one found later would only flicker.
  */
 struct TitleWhiteLogo: View {
+    @Environment(\.dynamicTypeSize) private var textSize
     var title: Title
     var url: URL?
     /** No other logo is coming */
@@ -222,7 +223,7 @@ struct TitleWhiteLogo: View {
                     .veraFont(.hero)
                     .foregroundStyle(Dx.ivory)
                     .multilineTextAlignment(.center)
-                    .lineLimit(4)
+                    .lineLimit(textSize.isAccessibilitySize ? 6 : 4)
                     .minimumScaleFactor(0.5)
                     .opacity(inWords ? 1 : 0)
                     .accessibilityAddTraits(.isHeader)
