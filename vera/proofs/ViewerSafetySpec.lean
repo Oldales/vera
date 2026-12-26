@@ -984,7 +984,8 @@ theorem failed_details_as_no_genres (g : Option (List Genre)) :
 /-! ## A PIN whose check ends after a switch -/
 
 /-- What the parental PIN opens (Settings, "Allow with PIN"): the viewer it was given for, while they and their account
-are still the ones here. `asked` and `here` are viewer and account. -/
+are still the ones here. `asked` and `here` are viewer and account; `here` is read in the same step that opens, not when
+the check ended. -/
 def pinOpens (asked here : Nat × Nat) (right : Bool) : Bool := right && asked == here
 
 theorem late_pin_opens_nothing (asked here : Nat × Nat) (right : Bool) (h : asked ≠ here) :

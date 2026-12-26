@@ -488,7 +488,7 @@ theorem replayed_rev_rejected (lastRev incomingRev : Nat) (h : incomingRev ≤ l
   unfold acceptUpdateRev
   simp [Nat.not_lt.mpr h]
 
--- ---- What they get: a choice counts only when it went through ----
+-- ---- What they get: the switch is the choice, sending it is separate ----
 
 /-- What one account shares: Home, settings, kept up to date. -/
 structure Choice where
@@ -497,14 +497,13 @@ structure Choice where
   keep : Bool
 deriving DecidableEq, Repr
 
-/-- Each account's saved choice, after `asker` chose `next` and `now` is signed in when its turn comes. `sent`: the
-server took it. -/
-def chooseOptions (saved : String → Choice) (asker now : String) (next : Choice) (sent : Bool) : String → Choice :=
-  fun a => if now = asker ∧ sent = true ∧ a = asker then next else saved a
+/-- Each account's saved choice, after `asker` chose `next` while `now` is signed in. It's saved in the same moment, and
+whether the kept links could be told (`sent`) doesn't matter to it: `sync` tells them later. -/
+def chooseOptions (saved : String → Choice) (asker now : String) (next : Choice) (_sent : Bool) : String → Choice :=
+  fun a => if now = asker ∧ a = asker then next else saved a
 
-theorem failed_choice_changes_nothing (saved : String → Choice) (asker now : String) (next : Choice) :
-    chooseOptions saved asker now next false = saved := by
-  funext a
+theorem unsent_choice_stays (saved : String → Choice) (asker : String) (next : Choice) (sent : Bool) :
+    chooseOptions saved asker asker next sent asker = next := by
   simp [chooseOptions]
 
 theorem choice_never_reaches_another_account (saved : String → Choice) (asker now other : String) (next : Choice)
@@ -516,8 +515,19 @@ theorem switched_account_saves_nothing (saved : String → Choice) (asker now : 
   funext a
   simp [chooseOptions, h]
 
-theorem sent_choice_is_saved (saved : String → Choice) (asker : String) (next : Choice) :
-    chooseOptions saved asker asker next true asker = next := by
+/-- An earlier choice whose sending ends late, well or not, never undoes a later one. -/
+theorem last_choice_wins (saved : String → Choice) (asker : String) (first last : Choice) (s1 s2 : Bool) :
+    chooseOptions (chooseOptions saved asker asker first s1) asker asker last s2 asker = last := by
   simp [chooseOptions]
+
+/-- Home in an update to one kept link: approved for it, on when the update was built, and still on as it goes out. -/
+def sendsHome (approved : Bool) (built going : Choice) : Bool := approved && built.home && going.home
+
+theorem switched_off_isnt_sent (approved : Bool) (built going : Choice) (h : going.home = false) :
+    sendsHome approved built going = false := by
+  simp [sendsHome, h]
+
+theorem unapproved_isnt_sent (built going : Choice) : sendsHome false built going = false := by
+  simp [sendsHome]
 
 end Vera.ShareSetup

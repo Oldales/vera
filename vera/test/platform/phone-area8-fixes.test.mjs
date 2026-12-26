@@ -86,7 +86,13 @@ test("a parental PIN checked while the viewer or account changes opens nothing f
     let who = "robin";
     const accountSession = { epoch: 1 };
     const allowed = [];
-    const restrict = { unlocked: false, kidsAge: () => 7, isAllowed: () => false, toggleAllowed: (type, id) => allowed.push([who, id]) };
+    const unlockedFor = [];
+    const restrict = {
+      set unlocked(on) { if (on) unlockedFor.push(`${who}@${accountSession.epoch}`); },
+      get unlocked() { return unlockedFor.length > 0; },
+      kidsAge: () => 7, isAllowed: () => false,
+      toggleAllowed: (type, id) => { allowed.push([who, id]); unlockedFor.push(`${who}@${accountSession.epoch}`); },
+    };
     const api = vm.runInNewContext(`({ ${slice} })`, {
       restrict, accountSession,
       viewers: { current: () => ({ id: who }) },
@@ -94,17 +100,22 @@ test("a parental PIN checked while the viewer or account changes opens nothing f
       parentPin: { verify: async (pin) => { during({ switchTo: (id) => { who = id; }, accountSession }); return { ok: pin === "1234" }; } },
     });
     const answer = await call(api);
-    return { answer: JSON.parse(JSON.stringify(answer)), unlocked: restrict.unlocked, allowed };
+    return { answer: JSON.parse(JSON.stringify(answer)), unlocked: unlockedFor.length > 0 && !allowed.length, allowed, opened: unlockedFor };
   }
   const unlock = (api) => api.veraUnlock("1234");
   const allow = (api) => api.veraAllow("movie", "tt1", "1234");
   const stays = () => {};
-  assert.deepEqual(await run(stays, unlock), { answer: { ok: true }, unlocked: true, allowed: [] });
+  assert.deepEqual(await run(stays, unlock), { answer: { ok: true }, unlocked: true, allowed: [], opened: ["robin@1"] });
   assert.deepEqual((await run(stays, allow)).allowed, [["robin", "tt1"]]);
-  assert.deepEqual(await run(stays, (api) => api.veraUnlock("0000")), { answer: { wrongPin: true }, unlocked: false, allowed: [] });
-  for (const change of [(p) => p.switchTo("lou"), (p) => { p.accountSession.epoch++; }]) {
-    for (const call of [unlock, allow]) {
-      assert.deepEqual(await run(change, call), { answer: { needPin: true }, unlocked: false, allowed: [] });
+  assert.deepEqual(await run(stays, (api) => api.veraUnlock("0000")), { answer: { wrongPin: true }, unlocked: false, allowed: [], opened: [] });
+  const changes = [(p) => p.switchTo("lou"), (p) => { p.accountSession.epoch++; }];
+  for (const change of changes) for (const call of [unlock, allow]) {
+    assert.deepEqual(await run(change, call), { answer: { needPin: true }, unlocked: false, allowed: [], opened: [] });
+    // in each of the steps between the check's answer and what it opens: for the viewer it was given for, or nobody
+    for (let steps = 0; steps < 8; steps++) {
+      const later = (p) => { let after = Promise.resolve(); for (let i = 0; i < steps; i++) after = after.then(() => {}); after.then(() => change(p)); };
+      const { answer, opened } = await run(later, call);
+      assert.deepEqual(opened, answer.ok ? ["robin@1"] : [], `${steps} steps later`);
     }
   }
 });

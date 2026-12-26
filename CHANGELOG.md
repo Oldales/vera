@@ -8,8 +8,8 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 - **Share your setup keeps to what the switch says (all platforms):** When a change under "What they get" couldn't be
   sent, the switch went back but the change stayed saved, so the next code could share Home or settings that looked off.
-  It goes back too now, and a change that was still waiting is never saved in another account
-  (`vera/sync/share.js`, `ShareSetupSpec.lean`).
+  The switch now stays where you put it, and people you share with get the change at a later sync. Something switched off
+  while an update is going out isn't sent with it (`vera/sync/share.js`, `ShareSetupSpec.lean`).
 - **A parental PIN counts for the viewer it was given for (phone):** If the viewer changed while the PIN was being
   checked, it could open the next kids profile's Settings, or allow the title there. Now it opens nothing
   (`vera/phone/controls-bridge.js`, `ViewerSafetySpec.lean`).

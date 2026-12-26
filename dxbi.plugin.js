@@ -71994,35 +71994,30 @@ function createMoods(deps = {}) {
       this._writeJson(this.optionsKey(), out);
       return out;
     },
+    // What they get (ShareSetupSpec.lean): the switch is the choice, saved at once and never undone by a send that fails.
+    // Kept links are told after the answer; what couldn't be sent goes out with a later sync.
     updateOptions(next) {
-      let session;
-      try { session = this.session(); }
-      catch (e) { return Promise.resolve(this.failed(e)); }
-      const update = async () => {
-        let undo = () => {};
+      let session, out;
+      try {
+        session = this.session();
+        out = this.setOptions(next);
+      } catch (e) { return Promise.resolve(this.failed(e)); }
+      const send = async () => {
         try {
-          // it may have waited its turn: a choice made in one account is never saved in another
           this.check(session);
-          const key = this.optionsKey();
-          const before = this._readJson(key, null);
-          undo = () => this._writeJson(key, before);
-          const out = this.setOptions(next);
           // Only push if a kept link ALREADY authorized the toggled scope (never escalate addons-only links!)
           const links = await this.ask("links", {}, session);
           const relevant = links.links.filter((l) => l.keep && ((next?.home !== undefined && l.allowHome) || (next?.settings !== undefined && l.allowSettings)));
           if (relevant.length) await this.pushUpdates(relevant, session);
-          return out;
         } catch (e) {
-          // the switch goes back on screen, so what the next code or update sends has to go back too
-          undo();
-          return this.failed(e);
+          this.nextBgSync = 0; // the next look sends it, not one in 15 minutes
+          log("sharing choice not sent yet", e && e.message);
         }
       };
-      const queued = this.choosing ? this.choosing.then(update, update) : update();
+      const queued = this.choosing ? this.choosing.then(send) : send();
       this.choosing = queued;
-      const clear = () => { if (this.choosing === queued) this.choosing = null; };
-      queued.then(clear, clear);
-      return queued;
+      queued.then(() => { if (this.choosing === queued) this.choosing = null; });
+      return Promise.resolve(out);
     },
 
     async clearLegacyBorrowedKeys() {
@@ -72167,11 +72162,6 @@ function createMoods(deps = {}) {
     async makeCode() {
       try {
         const session = this.session();
-        if (this.choosing) {
-          const choice = await this.choosing;
-          if (choice?.error) return choice;
-        }
-        this.check(session);
         const options = this.options();
         const { payload, preview } = await this.build(session, true, options);
         const addonHashes = await this._addonHashSet(payload.addons);
@@ -72351,8 +72341,10 @@ function createMoods(deps = {}) {
         const rec = this._getLinkRecord("out", l.id, l.since);
         if (!rec) continue;
         // Never send Home or settings to a link whose approved scope did not include them.
-        const allowHome = !!(l.allowHome && rec.allowHome && curOpts.home);
-        const allowSettings = !!(l.allowSettings && rec.allowSettings && curOpts.settings);
+        // (asked again for each link: something switched off since the update was built stays here)
+        const nowOpts = this.options();
+        const allowHome = !!(l.allowHome && rec.allowHome && curOpts.home && nowOpts.home);
+        const allowSettings = !!(l.allowSettings && rec.allowSettings && curOpts.settings && nowOpts.settings);
         const scopedPayload = {
           v: 2,
           keep: true,
@@ -74045,8 +74037,10 @@ function createMoods(deps = {}) {
       // the parental PIN when one is set, and only lets the title through
       async veraAllow(type, id, pin) {
         if (restrict.kidsAge()) {
+          const asked = this.veraPinFor();
           const ok = await this.veraPin(pin);
           if (!ok.ok) return ok;
+          if (this.veraPinFor() !== asked) return { needPin: true };
           if (!restrict.isAllowed(type, id)) restrict.toggleAllowed(type, id);
           return { ok: true, allowed: true };
         }
@@ -74078,9 +74072,17 @@ function createMoods(deps = {}) {
       },
       async veraUnlock(pin) {
         if (!this.veraLocked()) return { ok: true };
+        const asked = this.veraPinFor();
         const ok = await this.veraPin(pin);
-        if (ok.ok) restrict.unlocked = true;
+        if (!ok.ok) return ok;
+        // (in the same step as the unlock: the viewer can change between veraPin's answer and here)
+        if (this.veraPinFor() !== asked) return { needPin: true };
+        restrict.unlocked = true;
         return ok;
+      },
+      // who a PIN is given for: checking it takes a moment, and it opens nothing for the next one (ViewerSafetySpec.lean)
+      veraPinFor() {
+        return JSON.stringify([viewers.current().id, typeof accountSession !== "undefined" && accountSession ? accountSession.epoch : 0]);
       },
       // the parental PIN: { ok } with no PIN set or the right one, else { needPin } or { wrongPin }
       async veraPin(pin) {
@@ -74089,14 +74091,12 @@ function createMoods(deps = {}) {
         const wait = typeof parentPin.lockoutRemaining === "function" ? parentPin.lockoutRemaining() : 0;
         if (wait > 0) return { wrongPin: true, locked: true, retryAfterMs: wait };
         if (pin == null || pin === "") return { needPin: true };
-        const here = () => JSON.stringify([viewers.current().id, typeof accountSession !== "undefined" && accountSession ? accountSession.epoch : 0]);
-        const asked = here();
+        const asked = this.veraPinFor();
         const res = typeof parentPin.verify === "function"
           ? await parentPin.verify(pin, saved)
           : { ok: (await parentPin.hash(String(pin).replace(/\s/g, ""))) === saved };
         if (!res.ok) return { wrongPin: true, ...(res.locked ? { locked: true, retryAfterMs: res.retryAfterMs } : {}) };
-        // checking takes a moment: a PIN given for one viewer opens nothing for the next one (ViewerSafetySpec.lean)
-        if (here() !== asked) return { needPin: true };
+        if (this.veraPinFor() !== asked) return { needPin: true };
         return { ok: true };
       },
 /* VERA:END vera/phone/controls-bridge.js */

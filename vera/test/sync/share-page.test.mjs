@@ -116,6 +116,7 @@ async function world(fn) {
       store, settings, sharedSettings, homeLayout, localStorage,
       API: { saveSetting: async (k, v) => { file[k] = v; } },
       persistSettings() {},
+      log() {},
       core: () => ({ dispatch: (a) => dispatched.push(a) }),
       fetch: (url, init) => globalThis.fetch(url, init),
       crypto: globalThis.crypto,
@@ -484,34 +485,87 @@ describe("Share your setup v2: client E2EE", () => {
     assert.deepEqual(links(collections["key-sam"]), [CINEMETA, SUBS].map((a) => a.transportUrl));
   }));
 
-  test("a choice the server didn't take isn't kept, so the next code doesn't share more than the switch says", () => world(async ({ page, hooks }) => {
-    const alex = page("key-alex", "Alex");
-    assert.deepEqual(await alex.share.updateOptions({ home: false }), { home: false, settings: true, keep: true });
-    hooks.reply = (op) => (op === "links" ? Response.json({ error: "busy" }, { status: 503 }) : null);
-    assert.equal((await alex.share.updateOptions({ home: true })).error, "busy");
-    assert.equal(alex.share.options().home, false, "back to what the screen shows");
-    hooks.reply = null;
-    assert.equal((await alex.share.updateOptions({ home: true })).home, true);
+  const HOME = { layout: { order: ["owner-row"], hidden: [], names: { "owner-row": "Owner Home" } }, values: { ratings: false } };
+  const samHas = (sam) => sam.store.get("homeLayout:main")?.names["owner-row"];
+  const busy = () => Response.json({ error: "busy" }, { status: 503 });
 
-    // nothing saved before: nothing saved after
-    const jo = page("key-jo", "Jo");
-    hooks.reply = () => Response.json({ error: "busy" }, { status: 503 });
-    assert.ok((await jo.share.updateOptions({ keep: false })).error);
-    assert.equal(jo.storage.get("vera.shareOptions:jo"), undefined);
+  test("a choice stays as the switch shows it when it can't be sent, and goes out with a later sync", () => world(async ({ page, hooks }) => {
+    const alex = page("key-alex", "Alex", structuredClone(HOME));
+    const sam = page("key-sam", "Sam");
+    await pair(alex, sam);
+    await finish(sam.share, "alex");
+    assert.equal(samHas(sam), "Owner Home");
+
+    hooks.reply = (op) => (op === "links" || op === "push" ? busy() : null);
+    assert.deepEqual(await alex.share.updateOptions({ home: false }), { home: false, settings: true, keep: true });
+    await alex.share.choosing;
+    assert.equal(alex.share.options().home, false);
+    assert.equal((await alex.share.build(alex.share.session(), true)).payload.home, null, "the next code leaves Home out");
+    assert.equal(alex.share.nextBgSync, 0, "the next look sends it");
+
+    // Alex's Home changes meanwhile. Sam doesn't get it, also not with the late update
+    hooks.reply = null;
+    alex.store.set("homeLayout:main", { order: ["owner-row"], hidden: [], names: { "owner-row": "New Home" } });
+    await alex.share.sync();
+    await sam.share.sync();
+    assert.equal(samHas(sam), "Owner Home");
+
+    // (and back on, it does)
+    assert.equal((await alex.share.updateOptions({ home: true })).home, true);
+    await alex.share.choosing;
+    await sam.share.sync();
+    assert.equal(samHas(sam), "New Home");
   }));
 
-  test("a choice that waited its turn isn't saved in the account signed in meanwhile", () => world(async ({ page, hooks }) => {
+  test("an earlier choice whose sending fails late doesn't undo the last one", () => world(async ({ page, hooks }) => {
     const alex = page("key-alex", "Alex");
     let release;
     const held = new Promise((done) => { release = done; });
-    hooks.reply = async (op) => { if (op === "links") await held; return null; };
-    const first = alex.share.updateOptions({ home: false });
-    const second = alex.share.updateOptions({ settings: false });
+    hooks.reply = async (op) => { if (op !== "links") return null; await held; return busy(); };
+    await alex.share.updateOptions({ home: false });
+    const late = alex.share.choosing;
+    alex.share.resetForEndpoint(); // the sync server changes while it's on its way
+    hooks.reply = null;
+    await alex.share.updateOptions({ home: true });
+    await alex.share.updateOptions({ home: false });
+    release();
+    await Promise.all([late, alex.share.choosing]);
+    assert.equal(alex.share.options().home, false);
+  }));
+
+  test("something switched off while an update is going out isn't in it", () => world(async ({ page }) => {
+    const alex = page("key-alex", "Alex", structuredClone(HOME));
+    const sam = page("key-sam", "Sam");
+    await pair(alex, sam);
+    await finish(sam.share, "alex");
+    alex.store.set("homeLayout:main", { order: ["owner-row"], hidden: [], names: { "owner-row": "New Home" } });
+    const build = alex.share.build;
+    alex.share.build = async function (...args) {
+      const built = await build.apply(this, args);
+      alex.share.build = build;
+      alex.share.setOptions({ home: false });
+      return built;
+    };
+    await alex.share.sync();
+    assert.equal(alex.share.build, build, "an update was built");
+    await sam.share.sync();
+    assert.equal(samHas(sam), "Owner Home");
+  }));
+
+  test("a choice is saved in the account that made it, whoever is signed in when its turn to be sent comes", () => world(async ({ page, hooks }) => {
+    const alex = page("key-alex", "Alex");
+    let release;
+    const held = new Promise((done) => { release = done; });
+    const asked = [];
+    hooks.reply = async (op) => { asked.push(op); if (op === "links") await held; return null; };
+    await alex.share.updateOptions({ home: false });
+    await alex.share.updateOptions({ settings: false });
+    const sending = alex.share.choosing;
     alex.signIn("key-sam");
     release();
-    assert.equal((await first).reason, "accountChanged");
-    assert.equal((await second).reason, "accountChanged");
+    await sending;
     assert.equal(alex.storage.get("vera.shareOptions:sam"), undefined, "Sam chose nothing");
-    assert.equal(alex.storage.get("vera.shareOptions:alex"), undefined, "Alex saw both go back");
+    assert.deepEqual(JSON.parse(alex.storage.get("vera.shareOptions:alex")), { home: false, settings: false, keep: true });
+    assert.deepEqual(asked, ["links"], "nothing more is asked for Alex");
   }));
 });

@@ -489,35 +489,30 @@
       this._writeJson(this.optionsKey(), out);
       return out;
     },
+    // What they get (ShareSetupSpec.lean): the switch is the choice, saved at once and never undone by a send that fails.
+    // Kept links are told after the answer; what couldn't be sent goes out with a later sync.
     updateOptions(next) {
-      let session;
-      try { session = this.session(); }
-      catch (e) { return Promise.resolve(this.failed(e)); }
-      const update = async () => {
-        let undo = () => {};
+      let session, out;
+      try {
+        session = this.session();
+        out = this.setOptions(next);
+      } catch (e) { return Promise.resolve(this.failed(e)); }
+      const send = async () => {
         try {
-          // it may have waited its turn: a choice made in one account is never saved in another
           this.check(session);
-          const key = this.optionsKey();
-          const before = this._readJson(key, null);
-          undo = () => this._writeJson(key, before);
-          const out = this.setOptions(next);
           // Only push if a kept link ALREADY authorized the toggled scope (never escalate addons-only links!)
           const links = await this.ask("links", {}, session);
           const relevant = links.links.filter((l) => l.keep && ((next?.home !== undefined && l.allowHome) || (next?.settings !== undefined && l.allowSettings)));
           if (relevant.length) await this.pushUpdates(relevant, session);
-          return out;
         } catch (e) {
-          // the switch goes back on screen, so what the next code or update sends has to go back too
-          undo();
-          return this.failed(e);
+          this.nextBgSync = 0; // the next look sends it, not one in 15 minutes
+          log("sharing choice not sent yet", e && e.message);
         }
       };
-      const queued = this.choosing ? this.choosing.then(update, update) : update();
+      const queued = this.choosing ? this.choosing.then(send) : send();
       this.choosing = queued;
-      const clear = () => { if (this.choosing === queued) this.choosing = null; };
-      queued.then(clear, clear);
-      return queued;
+      queued.then(() => { if (this.choosing === queued) this.choosing = null; });
+      return Promise.resolve(out);
     },
 
     async clearLegacyBorrowedKeys() {
@@ -662,11 +657,6 @@
     async makeCode() {
       try {
         const session = this.session();
-        if (this.choosing) {
-          const choice = await this.choosing;
-          if (choice?.error) return choice;
-        }
-        this.check(session);
         const options = this.options();
         const { payload, preview } = await this.build(session, true, options);
         const addonHashes = await this._addonHashSet(payload.addons);
@@ -846,8 +836,10 @@
         const rec = this._getLinkRecord("out", l.id, l.since);
         if (!rec) continue;
         // Never send Home or settings to a link whose approved scope did not include them.
-        const allowHome = !!(l.allowHome && rec.allowHome && curOpts.home);
-        const allowSettings = !!(l.allowSettings && rec.allowSettings && curOpts.settings);
+        // (asked again for each link: something switched off since the update was built stays here)
+        const nowOpts = this.options();
+        const allowHome = !!(l.allowHome && rec.allowHome && curOpts.home && nowOpts.home);
+        const allowSettings = !!(l.allowSettings && rec.allowSettings && curOpts.settings && nowOpts.settings);
         const scopedPayload = {
           v: 2,
           keep: true,

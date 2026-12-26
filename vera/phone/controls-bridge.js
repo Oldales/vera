@@ -438,8 +438,10 @@
       // the parental PIN when one is set, and only lets the title through
       async veraAllow(type, id, pin) {
         if (restrict.kidsAge()) {
+          const asked = this.veraPinFor();
           const ok = await this.veraPin(pin);
           if (!ok.ok) return ok;
+          if (this.veraPinFor() !== asked) return { needPin: true };
           if (!restrict.isAllowed(type, id)) restrict.toggleAllowed(type, id);
           return { ok: true, allowed: true };
         }
@@ -471,9 +473,17 @@
       },
       async veraUnlock(pin) {
         if (!this.veraLocked()) return { ok: true };
+        const asked = this.veraPinFor();
         const ok = await this.veraPin(pin);
-        if (ok.ok) restrict.unlocked = true;
+        if (!ok.ok) return ok;
+        // (in the same step as the unlock: the viewer can change between veraPin's answer and here)
+        if (this.veraPinFor() !== asked) return { needPin: true };
+        restrict.unlocked = true;
         return ok;
+      },
+      // who a PIN is given for: checking it takes a moment, and it opens nothing for the next one (ViewerSafetySpec.lean)
+      veraPinFor() {
+        return JSON.stringify([viewers.current().id, typeof accountSession !== "undefined" && accountSession ? accountSession.epoch : 0]);
       },
       // the parental PIN: { ok } with no PIN set or the right one, else { needPin } or { wrongPin }
       async veraPin(pin) {
@@ -482,13 +492,11 @@
         const wait = typeof parentPin.lockoutRemaining === "function" ? parentPin.lockoutRemaining() : 0;
         if (wait > 0) return { wrongPin: true, locked: true, retryAfterMs: wait };
         if (pin == null || pin === "") return { needPin: true };
-        const here = () => JSON.stringify([viewers.current().id, typeof accountSession !== "undefined" && accountSession ? accountSession.epoch : 0]);
-        const asked = here();
+        const asked = this.veraPinFor();
         const res = typeof parentPin.verify === "function"
           ? await parentPin.verify(pin, saved)
           : { ok: (await parentPin.hash(String(pin).replace(/\s/g, ""))) === saved };
         if (!res.ok) return { wrongPin: true, ...(res.locked ? { locked: true, retryAfterMs: res.retryAfterMs } : {}) };
-        // checking takes a moment: a PIN given for one viewer opens nothing for the next one (ViewerSafetySpec.lean)
-        if (here() !== asked) return { needPin: true };
+        if (this.veraPinFor() !== asked) return { needPin: true };
         return { ok: true };
       },
