@@ -129,7 +129,7 @@ export default {
       // save_on_what_is_there). A device that sends nothing gets the values only when there is something new for it.
       for (let attempt = 0; ; attempt++) {
         if (attempt === 8) return reply(request, 503, { error: "Too many changes at once: try again." });
-        const read = await readAccount(env.DB, account, now, { from: entries.length || !v2 ? -1 : window, extra: attempt ? [] : extra });
+        const read = await readAccount(env.DB, account, now, { from: entries.length || !v2 ? -1 : window, extra: attempt ? [] : extra, saving: entries.length > 0 });
         if (extra.length && !attempt) sharing = read.extra[0].results?.[0];
         const stored = read.rows.get("settings");
         const kept = stored && (!v2 || entries.some(e => e.k === "settings")) ? JSON.parse(stored.v) : {};

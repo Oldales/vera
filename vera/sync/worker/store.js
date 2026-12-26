@@ -4,12 +4,13 @@
 //   line breaks in it); newest: the latest s; rev: a random number after every save, so never one the account had before.
 
 /** What the account has: { rev, rows: Map k → { t, s, v, l } (l: what it counts for in the account's size) }, and the results
- *  of `extra`. from: the values are left out (v undefined) when nothing was stored after it. */
-async function readAccount(db, account, now, { from = -1, extra = [] } = {}) {
+ *  of `extra`. from: the values are left out (v undefined) when nothing was stored after it. saving: the visit has to be
+ *  noted, or this fails: what is saved on an account that looks idle would go with the next clean-up. */
+async function readAccount(db, account, now, { from = -1, extra = [], saving = false } = {}) {
   const result = await batchWithActivity(db, [
     db.prepare("SELECT rev, keys, CASE WHEN newest > ? THEN vals END AS vals FROM sync_accounts WHERE account = ?").bind(from, account),
     ...extra,
-  ], account, now, true);
+  ], account, now, !saving);
   const row = result[0].results?.[0], rows = new Map();
   if (row) {
     const keys = JSON.parse(row.keys), vals = row.vals === null ? null : keys.length ? row.vals.split("\n") : [];

@@ -1247,12 +1247,13 @@ async function userOf(key) {
 //   line breaks in it); newest: the latest s; rev: a random number after every save, so never one the account had before.
 
 /** What the account has: { rev, rows: Map k → { t, s, v, l } (l: what it counts for in the account's size) }, and the results
- *  of `extra`. from: the values are left out (v undefined) when nothing was stored after it. */
-async function readAccount(db, account, now, { from = -1, extra = [] } = {}) {
+ *  of `extra`. from: the values are left out (v undefined) when nothing was stored after it. saving: the visit has to be
+ *  noted, or this fails: what is saved on an account that looks idle would go with the next clean-up. */
+async function readAccount(db, account, now, { from = -1, extra = [], saving = false } = {}) {
   const result = await batchWithActivity(db, [
     db.prepare("SELECT rev, keys, CASE WHEN newest > ? THEN vals END AS vals FROM sync_accounts WHERE account = ?").bind(from, account),
     ...extra,
-  ], account, now, true);
+  ], account, now, !saving);
   const row = result[0].results?.[0], rows = new Map();
   if (row) {
     const keys = JSON.parse(row.keys), vals = row.vals === null ? null : keys.length ? row.vals.split("\n") : [];
@@ -3014,7 +3015,7 @@ export default {
       // save_on_what_is_there). A device that sends nothing gets the values only when there is something new for it.
       for (let attempt = 0; ; attempt++) {
         if (attempt === 8) return reply(request, 503, { error: "Too many changes at once: try again." });
-        const read = await readAccount(env.DB, account, now, { from: entries.length || !v2 ? -1 : window, extra: attempt ? [] : extra });
+        const read = await readAccount(env.DB, account, now, { from: entries.length || !v2 ? -1 : window, extra: attempt ? [] : extra, saving: entries.length > 0 });
         if (extra.length && !attempt) sharing = read.extra[0].results?.[0];
         const stored = read.rows.get("settings");
         const kept = stored && (!v2 || entries.some(e => e.k === "settings")) ? JSON.parse(stored.v) : {};

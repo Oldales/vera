@@ -94,6 +94,56 @@ test("a server that wasn't changed over yet: sync and delete say so, neither tak
   assert.equal(answer.deleted, undefined);
 }));
 
+test("a value nested deeper than SQLite reads JSON doesn't stop the way back, and neither does an account with nothing in it", () => {
+  const deep = "[".repeat(5000) + "]".repeat(5000), rows = [["u1", "hidden:x", 5, deep, 6], ["u1", "viewers", 7, "[]", 8], ["u3", "viewers", 9, "null", 9]];
+  const db = before(rows);
+  change(db);
+  db.prepare("INSERT INTO sync_accounts(account, rev, newest, keys, vals) VALUES ('u2', 1, 0, '[]', '')").run();
+  db.exec(sql("rollback/0009_rows_again.sql"));
+  assert.deepEqual(db.prepare("SELECT account, k, t, v, s FROM entries ORDER BY account, k").all().map((r) => Object.values(r)), rows);
+});
+
+test("while the rows are moved, a Worker from before can't say that an account is empty or deleted", () => {
+  const db = before(ROWS), steps = sql(CHANGE).replace(/\r\n/g, "\n").replace(/^--.*$/gm, "").split(/;\n/).filter((s) => s.trim());
+  const from = steps.findIndex((s) => /RENAME TO entries_moving/.test(s)) + 2; // (the next one puts the empty table there)
+  for (const [i, step] of steps.entries()) {
+    db.exec(step);
+    if (i + 1 >= from) for (const ask of OLD_WORKER) assert.throws(() => db.prepare(ask).run(), /no such column|no column named/, step);
+  }
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM sync_accounts").get().n, 2);
+});
+
+test("a save is only taken with the visit noted: the clean-up would delete it otherwise", () => service(async ({ db, send, all }) => {
+  assert.equal((await send([{ k: "viewers", t: 5, v: { list: [] } }])).status, 200);
+  await db.prepare("UPDATE account_activity SET last_seen = ?").bind(Date.now() - 128 * DAY).run();
+  let failed = 0;
+  const DB = { ...db, batch: async (list) => { if (!failed++) throw new Error("D1_ERROR: D1 DB is overloaded"); return db.batch(list); } };
+  assert.equal((await send([{ k: "hidden:main", t: 6, v: [] }], { DB })).status, 503);
+  assert.equal((await send([{ k: "hidden:main", t: 6, v: [] }], { DB })).status, 200);
+  await worker.scheduled({ scheduledTime: Date.now() }, syncEnv(db));
+  assert.equal((await all("SELECT account FROM sync_accounts")).length, 1);
+  // (a device that only reads still gets its answer)
+  failed = 0;
+  assert.equal((await send([], { DB })).entries.length, 2);
+}));
+
+test("an app from before encrypted keys can't write to an account that has them, and one with nothing new to get is answered", () => service(async ({ db, post, send }) => {
+  const now = Date.now(), old = (body) => post("/sync", body);
+  assert.equal((await send([{ k: "settings", t: now, v: { forYou: { v: true, at: 1 } } }])).status, 200);
+  assert.deepEqual((await old({ since: now + 120000, entries: [] })).entries, []);
+  assert.equal((await send([{ k: "settings", t: now + 1, v: { tmdbKey: { v: { enc: 1, iv: "A".repeat(16), ciphertext: "B".repeat(40) }, at: 2 } } }])).status, 200);
+  const was = db.dump();
+  assert.equal((await old({ since: now + 120000, entries: [{ k: "progress:main", t: now, v: 1 }] })).status, 426);
+  assert.deepEqual(db.dump(), was);
+}));
+
+test("whether anything is shared is answered too when the save had to start again", () => service(async ({ db, send }) => {
+  const DB = racing(db, async () => assert.equal((await send([{ k: "hidden:b", t: 5, v: [] }])).status, 200));
+  const answer = await send([{ k: "hidden:a", t: 5, v: [] }], { DB, body: { share: 1 } });
+  assert.equal(answer.status, 200);
+  assert.deepEqual(answer.share, { owner: false, member: false });
+}));
+
 test("two devices saving at the same moment: both changes stay", () => service(async ({ db, send }) => {
   const now = Date.now();
   // (the account's first save, and one of an account that is there)

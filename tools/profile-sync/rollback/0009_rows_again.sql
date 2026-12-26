@@ -11,9 +11,15 @@ CREATE TABLE entries (
   s INTEGER NOT NULL,
   PRIMARY KEY (account, k)
 );
+-- (the values are cut at the line breaks as text: SQLite can't read JSON of a thousand levels, which the Worker takes)
 INSERT INTO entries(account, k, t, v, s)
-  SELECT a.account, m.value ->> 0, m.value ->> 1, ('[' || replace(a.vals, char(10), ',') || ']') -> m.key, m.value ->> 2
-  FROM sync_accounts_moving a, json_each(a.keys) m;
+  WITH RECURSIVE cut(account, i, v, rest) AS (
+    SELECT account, -1, '', vals || char(10) FROM sync_accounts_moving WHERE keys <> '[]'
+    UNION ALL
+    SELECT account, i + 1, substr(rest, 1, instr(rest, char(10)) - 1), substr(rest, instr(rest, char(10)) + 1) FROM cut WHERE rest <> ''
+  )
+  SELECT a.account, a.keys ->> ('$[' || i || '][0]'), a.keys ->> ('$[' || i || '][1]'), v, a.keys ->> ('$[' || i || '][2]')
+  FROM cut JOIN sync_accounts_moving a ON a.account = cut.account WHERE i >= 0;
 DROP TABLE sync_accounts_moving;
 CREATE TRIGGER vera_sync_insert_quota BEFORE INSERT ON entries BEGIN
   SELECT CASE WHEN LENGTH(CAST(NEW.v AS BLOB)) > 102400 THEN RAISE(ABORT, 'VERA_SYNC_QUOTA') END;

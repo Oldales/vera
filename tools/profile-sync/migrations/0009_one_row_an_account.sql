@@ -5,6 +5,9 @@ DROP TRIGGER IF EXISTS vera_sync_limit_check;
 DROP VIEW IF EXISTS vera_sync_limit;
 -- (moved out of the way first: a save of the Worker from before is in it, or fails)
 ALTER TABLE entries RENAME TO entries_moving;
+-- `entries` had a row for each key before this. This empty one is here so that a Worker from before fails on it and says
+-- "try again": without the table, or with an empty one of the old kind, it would take every account for an empty one.
+CREATE TABLE entries (moved TEXT);
 -- What each Stremio account syncs, in one row (vera/sync/worker/store.js, SyncStoreSpec.lean): a save writes one row
 -- whatever it changed.
 CREATE TABLE sync_accounts (
@@ -21,6 +24,3 @@ INSERT INTO sync_accounts(account, rev, newest, keys, vals)
   FROM (SELECT account, k, t, s, CASE WHEN instr(v, char(10)) THEN json(v) ELSE v END AS v FROM entries_moving ORDER BY account, k)
   GROUP BY account;
 DROP TABLE entries_moving;
--- `entries` had a row for each key before this. This empty one is here so that a Worker from before fails on it and says
--- "try again": without the table, or with an empty one of the old kind, it would take every account for an empty one.
-CREATE TABLE entries (moved TEXT);
