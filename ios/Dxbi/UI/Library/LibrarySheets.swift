@@ -857,8 +857,10 @@ struct LibraryCategoryPickSheet: View {
                         let who = stremio.viewer?.id
                         let whoArg: Any = who.map { $0 as Any } ?? NSNull()
                         let item = LibraryItem(title)
-                        let raw = await stremio.veraDxForViewer(who, "phone.veraSearchList", item.bridgePayload, true, whoArg)
+                        let raw = await stremio.dxForViewer(who, "phone.veraSearchList", item.bridgePayload, true, whoArg)
                         let ok = (raw as? JSON)?.bool("ok") == true
+                        // (Home, Search and the title's page show it too: TitleChanged.swift)
+                        if ok { stremio.noteTitleInList(title, inList: true, for: who) }
                         joinedList = ok
                         listFailed = !ok
                         return ok
@@ -886,7 +888,7 @@ struct LibraryCategoryPickSheet: View {
             dismiss()
             return
         }
-        let marksRaw = await stremio.veraDxForViewer(who, "phone.veraSearchMarks", [title.id]) as? JSON
+        let marksRaw = await stremio.dxForViewer(who, "phone.veraSearchMarks", [title.id]) as? JSON
         guard stremio.viewer?.id == who, stremio.veraTag(stremio.viewer) == whoTag else { dismiss(); return }
         if marksRaw?.bool("loading") == true {
             stremio.show("Your library is still loading. Try again in a moment.")
@@ -924,8 +926,9 @@ struct LibraryCategoryPickSheet: View {
                 if didJoin {
                     let item = LibraryItem(title)
                     let whoArg: Any = who.map { $0 as Any } ?? NSNull()
-                    let raw = await stremio.veraDxForViewer(who, "phone.veraSearchList", item.bridgePayload, false, whoArg)
+                    let raw = await stremio.dxForViewer(who, "phone.veraSearchList", item.bridgePayload, false, whoArg)
                     ok = (raw as? JSON)?.bool("ok") == true
+                    if ok { stremio.noteTitleInList(title, inList: false, for: who) }
                 }
                 if ok, let undo {
                     ok = await stremio.saveLibraryCategories(undo)
