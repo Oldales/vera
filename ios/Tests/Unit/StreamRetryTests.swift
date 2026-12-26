@@ -878,6 +878,102 @@ final class StreamRetryTests: XCTestCase {
         ))
     }
 
+    @MainActor
+    private final class StubActivePlayback: PlayLaneActive {
+        var stopCount = 0
+        func stopForViewerSwitch() { stopCount += 1 }
+    }
+
+    @MainActor
+    func testCancelPendingPlayBeforeAnswerBetweenAnswerAndLaunchAndOlderNumber() throws {
+        // 1. Called off before the answer arrives: raises requestSeq, clears pendingRequest, returns same viewer,
+        //    so when phone.play resolves later (link, denial, or missing), mayStartPlay is false (no launch, no message).
+        let lane = PlayLane()
+        let req1 = lane.beginRequest(viewer: "v1", target: .player)
+        XCTAssertEqual(req1, 1)
+        XCTAssertEqual(lane.pendingRequest?.seq, req1)
+
+        let cancelled1 = lane.cancelPendingRequest(req1)
+        XCTAssertEqual(cancelled1, PlayLane.PendingRequest(seq: req1, viewerId: "v1", target: .player))
+        XCTAssertEqual(WatchProgress.wireViewer(cancelled1?.viewerId), "v1")
+        XCTAssertEqual(lane.requestSeq, req1 + 1)
+        XCTAssertNil(lane.pendingRequest)
+        XCTAssertFalse(WatchProgress.mayStartPlay(
+            requestViewer: "v1", currentViewer: "v1",
+            requestSeq: req1, currentSeq: lane.requestSeq, switching: false
+        ), "play called off before phone.play answers must abort without launching or showing a message")
+
+        // Calling off the same token a second time is a no-op and does not bump requestSeq again.
+        let seqAfterCancel1 = lane.requestSeq
+        XCTAssertNil(lane.cancelPendingRequest(req1))
+        XCTAssertEqual(lane.requestSeq, seqAfterCancel1)
+
+        // 2. Called off between the answer and the launch:
+        //    (a) After phone.play answered with a link but before ask("play") / during veraLinkVerdict -> mayStartPlay is false.
+        //    (b) Even if ask("play") already ran and dxbi-tv.js delivers handOver with nextToken == req2 -> acceptHandoff rejects it.
+        let req2 = lane.beginRequest(viewer: "v1", target: .player)
+        let answer2 = PlayAnswer.read("#/player/s1", playerLinksOnly: true)
+        XCTAssertEqual(answer2, .link("#/player/s1"))
+        let cancelled2 = lane.cancelPendingRequest(req2)
+        XCTAssertEqual(cancelled2?.seq, req2)
+        XCTAssertEqual(cancelled2?.viewerId, "v1")
+        XCTAssertNil(lane.pendingRequest)
+        XCTAssertFalse(WatchProgress.mayStartPlay(
+            requestViewer: "v1", currentViewer: "v1",
+            requestSeq: req2, currentSeq: lane.requestSeq, switching: false
+        ), "play called off between answer and launch must not proceed to ask(\"play\")")
+        XCTAssertFalse(WatchProgress.acceptHandoff(
+            payloadViewer: "v1", currentViewer: "v1", switching: false,
+            payloadToken: req2, pendingSeq: lane.pendingRequest?.seq
+        ), "late handOver arriving after cancelPendingPlay must be rejected")
+
+        // Also verify against the real shipped bridge: tv.cancelNext(token) + cleared pendingSeq stops the late launch.
+        let bridge = try RetryBridge.boot(initialViewer: "v1")
+        _ = bridge.eval("window.__dxbiTv.cancelNext(\(req2));")
+        let latePayload = bridge.launch(hash: "#/player/s1", token: req2, viewer: "v1")
+        if let latePayload {
+            XCTAssertFalse(WatchProgress.acceptHandoff(
+                payloadViewer: latePayload.text("viewer"), currentViewer: "v1", switching: false,
+                payloadToken: latePayload.int("nextToken"), pendingSeq: lane.pendingRequest?.seq
+            ))
+        }
+
+        // 3. An older request number, 0, an already-playing video, or an active transition cover does nothing.
+        let reqA = lane.beginRequest(viewer: "v1", target: .player)
+        let reqB = lane.beginRequest(viewer: "v1", target: .otherApp)
+        let seqAtB = lane.requestSeq
+        XCTAssertNil(lane.cancelPendingRequest(0))
+        XCTAssertNil(lane.cancelPendingRequest(reqA), "leaving page A must never cancel newer play reqB started elsewhere")
+        XCTAssertEqual(lane.requestSeq, seqAtB)
+        XCTAssertEqual(lane.pendingRequest, PlayLane.PendingRequest(seq: reqB, viewerId: "v1", target: .otherApp))
+        XCTAssertTrue(WatchProgress.mayStartPlay(
+            requestViewer: "v1", currentViewer: "v1",
+            requestSeq: reqB, currentSeq: lane.requestSeq, switching: false
+        ))
+
+        // Once reqB launches (takeTarget clears pendingRequest and activePlayback is tracked), cancelling reqB touches nothing.
+        let active = StubActivePlayback()
+        XCTAssertEqual(lane.takeTarget(for: "v1", token: reqB), .otherApp)
+        lane.track(active)
+        XCTAssertNil(lane.cancelPendingRequest(reqB), "calling off an already-launched request must never touch active playback")
+        XCTAssertEqual(active.stopCount, 0)
+        XCTAssertTrue(lane.activePlayback === active)
+        XCTAssertEqual(lane.requestSeq, seqAtB)
+
+        // An active transition cover (retry / quality switch / next episode) is NEVER touched by cancelPendingRequest.
+        var transitionCancelled: [Int] = []
+        let transTok = lane.beginTransition(kind: .retry, label: "Trying another stream…", viewer: "v1") {
+            transitionCancelled.append($0)
+        }
+        let seqAtTrans = lane.requestSeq
+        XCTAssertNil(lane.cancelPendingRequest(transTok), "cancelPendingRequest must never touch an active transition cover")
+        XCTAssertEqual(lane.transition?.token, transTok)
+        XCTAssertEqual(lane.pendingRequest?.seq, transTok)
+        XCTAssertEqual(lane.requestSeq, seqAtTrans)
+        XCTAssertTrue(transitionCancelled.isEmpty)
+        XCTAssertEqual(active.stopCount, 0)
+    }
+
     // MARK: - End-to-end ProductionBridge tests (real shipped dxbi-tv.js + dxbi-engine.js)
 
     @MainActor

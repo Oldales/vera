@@ -635,4 +635,108 @@ theorem launch_boundary_denial_distinct_from_unavailable (link : String) :
   intro adultOn
   cases adultOn <;> simp [resolveLaunchLink, readLinkVerdict]
 
+/-! ## Section 5: Calling off a pending Play (`PlayLane.cancelPendingRequest` / `Stremio.cancelPendingPlay`) -/
+
+/-- Minimal `PlayLane` state relevant to calling off an in-flight Play request (e.g. leaving a title page). -/
+structure PendingPlayState where
+  requestSeq : Nat
+  pendingSeq : Option Nat
+  pendingViewer : Option Nat
+  transitionToken : Option Nat
+  hasActivePlayback : Bool
+  deriving DecidableEq, Repr
+
+/--
+Calls off a pending Play request started with token `seq`:
+- Requires `seq > 0`, `pendingSeq == some seq`, and `transitionToken != some seq` (never touches a transition cover).
+- Never modifies `transitionToken` or `hasActivePlayback` (never touches a video that already plays).
+- Raises `requestSeq` (`requestSeq + 1`) and clears `pendingSeq` and `pendingViewer` so neither `mayStartPlay`
+  nor a late `acceptHandoff` can start playback.
+-/
+def cancelPendingRequest (st : PendingPlayState) (seq : Nat) : PendingPlayState × Bool :=
+  if seq == 0 then (st, false)
+  else if st.transitionToken == some seq then (st, false)
+  else if st.pendingSeq == some seq then
+    ({ st with requestSeq := st.requestSeq + 1, pendingSeq := none, pendingViewer := none }, true)
+  else (st, false)
+
+/-- Cancelling a matching non-transition pending request raises `requestSeq` and clears `pendingSeq`. -/
+theorem cancel_pending_raises_seq_and_clears_pending
+    (st : PendingPlayState) (seq : Nat)
+    (hpos : seq > 0)
+    (hpending : st.pendingSeq = some seq)
+    (hnotTrans : st.transitionToken ≠ some seq) :
+    let res := cancelPendingRequest st seq
+    res.2 = true ∧
+    res.1.requestSeq = st.requestSeq + 1 ∧
+    res.1.pendingSeq = none ∧
+    res.1.pendingViewer = none ∧
+    res.1.transitionToken = st.transitionToken ∧
+    res.1.hasActivePlayback = st.hasActivePlayback := by
+  have hzero : (seq == 0) = false := beq_false_of_ne (Nat.ne_of_gt hpos)
+  have htr : (st.transitionToken == some seq) = false := beq_false_of_ne hnotTrans
+  simp [cancelPendingRequest, hzero, htr, hpending]
+
+/-- After cancelling a pending request, any late handoff carrying its token is rejected. -/
+theorem cancel_pending_rejects_late_handoff
+    (st : PendingPlayState) (seq : Nat)
+    (hpos : seq > 0)
+    (hpending : st.pendingSeq = some seq)
+    (hnotTrans : st.transitionToken ≠ some seq)
+    (pv cv : Option Nat) (switching : Bool) :
+    let st' := (cancelPendingRequest st seq).1
+    acceptTransitionHandoff { pendingSeq := st'.pendingSeq, pendingViewer := st'.pendingViewer } seq pv cv switching = false := by
+  have h := cancel_pending_raises_seq_and_clears_pending st seq hpos hpending hnotTrans
+  have hps : (cancelPendingRequest st seq).1.pendingSeq = none := h.2.2.1
+  have hpv : (cancelPendingRequest st seq).1.pendingViewer = none := h.2.2.2.1
+  simp only [hps, hpv]
+  exact cancelled_transition_rejects_late_handoff seq hpos pv cv switching
+
+/-- Calling off a pending Play NEVER touches active playback or a transition cover. -/
+theorem cancel_pending_never_touches_playback_or_transition (st : PendingPlayState) (seq : Nat) :
+    (cancelPendingRequest st seq).1.hasActivePlayback = st.hasActivePlayback ∧
+    (cancelPendingRequest st seq).1.transitionToken = st.transitionToken := by
+  unfold cancelPendingRequest
+  by_cases h0 : (seq == 0) = true
+  · simp [h0]
+  · by_cases h1 : (st.transitionToken == some seq) = true
+    · simp [h0, h1]
+    · by_cases h2 : (st.pendingSeq == some seq) = true
+      · simp [h0, h1, h2]
+      · simp [h0, h1, h2]
+
+/-- An older or mismatched request number is a complete no-op. -/
+theorem cancel_pending_older_number_is_noop
+    (st : PendingPlayState) (cur seq : Nat)
+    (hpending : st.pendingSeq = some cur)
+    (hneq : seq ≠ cur) :
+    cancelPendingRequest st seq = (st, false) := by
+  have hpm : (some cur == some seq) = false := beq_false_of_ne (by intro h; injection h with heq; exact hneq heq.symm)
+  unfold cancelPendingRequest
+  by_cases h0 : (seq == 0) = true
+  · simp [h0]
+  · by_cases h1 : (st.transitionToken == some seq) = true
+    · simp [h0, h1]
+    · simp [h0, h1, hpending, hpm]
+
+/-- Once a video already launched (`pendingSeq = none`), calling off its request number is a no-op. -/
+theorem cancel_pending_already_launched_is_noop
+    (st : PendingPlayState) (seq : Nat) (hnone : st.pendingSeq = none) :
+    cancelPendingRequest st seq = (st, false) := by
+  unfold cancelPendingRequest
+  by_cases h0 : (seq == 0) = true
+  · simp [h0]
+  · by_cases h1 : (st.transitionToken == some seq) = true
+    · simp [h0, h1]
+    · simp [h0, h1, hnone]
+
+/-- Passing an active transition cover's own token is a no-op (never dismisses or clears a transition cover). -/
+theorem cancel_pending_transition_token_is_noop
+    (st : PendingPlayState) (seq : Nat) (htr : st.transitionToken = some seq) :
+    cancelPendingRequest st seq = (st, false) := by
+  unfold cancelPendingRequest
+  by_cases h0 : (seq == 0) = true
+  · simp [h0]
+  · simp [h0, htr]
+
 end StreamRetry

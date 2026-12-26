@@ -92,6 +92,24 @@ final class PlayLane: LaneState {
         if pendingRequest?.seq == seq { pendingRequest = nil }
     }
 
+    /**
+     * Calls off an in-flight Play request started with `seq` (StreamRetrySpec.cancelPendingRequest):
+     * raises `requestSeq` and clears `pendingRequest` only when `seq > 0` matches the current pending
+     * non-transition request, never touching an active video or transition cover.
+     */
+    @discardableResult
+    func cancelPendingRequest(_ seq: Int) -> PendingRequest? {
+        guard seq > 0,
+              transition?.token != seq,
+              let pending = pendingRequest,
+              pending.seq == seq else {
+            return nil
+        }
+        requestSeq += 1
+        pendingRequest = nil
+        return pending
+    }
+
     /** Consumes the pending destination only when `token > 0` matches the armed request and viewer. */
     func takeTarget(for viewer: String?, token: Int) -> Stremio.Target {
         guard let pending = pendingRequest,
@@ -159,9 +177,10 @@ extension Stremio {
         Task { _ = await ask("dx", args) }
     }
 
-    /** Plays one of [streams] (dx.bi keeps the next best ready in case it won't play) */
-    func play(_ option: StreamOption, in target: Target = .player, manual: Bool = false, fromStart: Bool = false) {
-        guard veraSwitchDepth == 0 else { return }
+    /** Plays one of [streams] (dx.bi keeps the next best ready in case it won't play). Returns the request token (0 if ignored). */
+    @discardableResult
+    func play(_ option: StreamOption, in target: Target = .player, manual: Bool = false, fromStart: Bool = false) -> Int {
+        guard veraSwitchDepth == 0 else { return 0 }
         let requestViewer = WatchProgress.normalize(viewer?.id)
         let wireViewer = WatchProgress.wireViewer(requestViewer)
         // (another app and Downloads only once the page has said the viewer isn't a kids profile)
@@ -197,6 +216,7 @@ extension Stremio {
                 isAdult = await adultOn(for: requestViewer)
                 guard isCurrentPlayRequest(viewer: requestViewer, seq: seq) else {
                     playLane.clearPending(ifSeq: seq)
+                    notifyCalledOff(link: option.play, token: seq, wireViewer: wireViewer)
                     return
                 }
             } else {
@@ -242,6 +262,10 @@ extension Stremio {
                     "args": [candidateLink, seq] as [Any],
                     "viewer": wireViewer,
                 ])
+                guard isCurrentPlayRequest(viewer: requestViewer, seq: seq) else {
+                    playLane.clearPending(ifSeq: seq)
+                    return
+                }
                 playLane.clearPending(ifSeq: seq)
                 if StreamRetry.shouldHideHost(hasPlayback: playback != nil, hasTransition: playLane.transition != nil) {
                     PlayerHost.hide()
@@ -259,11 +283,13 @@ extension Stremio {
             if !started {
                 #if DEBUG && targetEnvironment(simulator)
                 if VeraFixture.current != nil,
+                   isCurrentPlayRequest(viewer: requestViewer, seq: seq),
                    let retrySpec = await ask("dx", [
                        "method": "phone.veraFixtureRetry",
                        "args": [Any](),
                        "viewer": wireViewer,
-                   ]) as? JSON {
+                   ]) as? JSON,
+                   isCurrentPlayRequest(viewer: requestViewer, seq: seq) {
                     let label = retrySpec.text("label") ?? "Trying another stream…"
                     _ = playLane.beginTransition(kind: .retry, label: label, viewer: requestViewer)
                     PlayerHost.showTransition(stremio: self)
@@ -277,6 +303,19 @@ extension Stremio {
                 }
             }
         }
+        return seq
+    }
+
+    /**
+     * Calls off a pending Play started with `request` (e.g. leaving a title page while Play is still
+     * probing for its stream). Raises `requestSeq`, clears `pendingRequest`, notifies the page
+     * (`phone.veraCalledOff` with that token and the same viewer plus `tv.cancelNext`), shows no message,
+     * and never touches an active video, a transition cover, or a newer Play request.
+     */
+    func cancelPendingPlay(_ request: Int) {
+        guard let cancelled = playLane.cancelPendingRequest(request) else { return }
+        notifyCalledOff(link: nil, token: request, wireViewer: WatchProgress.wireViewer(cancelled.viewerId))
+        page.js("window.__dxbiTv && window.__dxbiTv.cancelNext && window.__dxbiTv.cancelNext(\(request))")
     }
 
     static let adultDenied = PlayAnswer.deniedMessage
@@ -298,12 +337,13 @@ extension Stremio {
         )
     }
 
-    /** Continue Watching: Stremio's own player link for where they left off, checked under `veraAdultVerdict`. */
-    func play(link: String) {
-        guard veraSwitchDepth == 0 else { return }
+    /** Continue Watching: Stremio's own player link for where they left off, checked under `veraAdultVerdict`. Returns the request token (0 if ignored). */
+    @discardableResult
+    func play(link: String) -> Int {
+        guard veraSwitchDepth == 0 else { return 0 }
         guard link.hasPrefix("#/player/") else {
             show(PlayAnswer.unavailableMessage)
-            return
+            return 0
         }
         let requestViewer = WatchProgress.normalize(viewer?.id)
         let wireViewer = WatchProgress.wireViewer(requestViewer)
@@ -353,6 +393,7 @@ extension Stremio {
                 }
             }
         }
+        return seq
     }
 
     /** Dismisses an in-player transition cover once the page reports no replacement is coming (`veraNextEnd`). */

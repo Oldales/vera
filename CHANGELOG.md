@@ -15,7 +15,9 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   connection-drop EOFs (using current-load render/timing and terminal logs) as recoverable instead of completed episodes,
   reopens once mid-playback preserving backward and offline-waited seeks across repeated drops until render confirms,
   waits up to 120 s offline without burning spares (preserving active waits across prior reopens and in-flight segment
-  errors), offers an external player after spares run out on unplayable formats, and routes `play(_ option:)` (with
+  errors), offers an external player after spares run out on unplayable formats, exposes `cancelPendingPlay(_:)` (with
+  `@discardableResult play(...) -> Int`) so leaving a title page calls off an in-flight Play silently without touching
+  active playback or transition covers, and routes `play(_ option:)` (with
   unconditional launch-boundary `veraLinkVerdict` validation) and `play(link:)` through `PlayAnswer` so denials stay
   distinct from failed checks and 18+ off never falls back (shared bridge synchronous launch-boundary policy check in
   `engine-rpc.js` + post-await 18+ re-read in `normalize.js` `veraPlayerLinkVerdict`, manual zero-spare retry guard,
