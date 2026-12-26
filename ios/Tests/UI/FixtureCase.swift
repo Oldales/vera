@@ -22,14 +22,15 @@ class FixtureCase: XCTestCase {
         if XCUIDevice.shared.orientation != .portrait { XCUIDevice.shared.orientation = .portrait }
     }
 
-    /** [title]: "series/tt99999911", to open on that title's page. [gallery]: a page of UI/Base/Gallery.swift instead of the app */
-    func open(_ fixture: String, title: String? = nil, gallery: String? = nil, text: TextSize = .normal) throws {
+    /** [title]: "series/tt99999911", to open on that title's page. [gallery]: a page of UI/Base/Gallery.swift instead of the app.
+        [still]: false for a test that swipes back, since with iOS's animations off the page doesn't follow the finger at all */
+    func open(_ fixture: String, title: String? = nil, gallery: String? = nil, text: TextSize = .normal, still: Bool? = nil) throws {
         let file = try XCTUnwrap(Bundle(for: FixtureCase.self).url(forResource: fixture, withExtension: "json", subdirectory: "Fixtures"), "no fixture \(fixture)")
         self.text = text
         app.terminate()
         app = XCUIApplication()
         app.launchArguments = ["-VeraFixture", file.path, "-UIPreferredContentSizeCategoryName", text.rawValue]
-        if still { app.launchArguments += ["-VeraFixtureStill", "YES"] }
+        if still ?? self.still { app.launchArguments += ["-VeraFixtureStill", "YES"] }
         if let title { app.launchArguments += ["-VeraFixtureTitle", title] }
         if let gallery { app.launchArguments += ["-VeraGallery", gallery] }
         app.launch()
