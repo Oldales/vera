@@ -109,7 +109,7 @@ final class DownloadsTests: XCTestCase {
         XCTAssertEqual(Downloads.AdultClass.reclassify(.legacy, found: .clean), .clean)
         XCTAssertEqual(Downloads.AdultClass.reclassify(.legacy, found: .adult), .adult)
         XCTAssertEqual(Downloads.AdultClass.reclassify(.legacy, found: nil), .legacy)
-        XCTAssertEqual(Downloads.AdultClass.reclassify(.clean, found: .adult), .clean)
+        XCTAssertEqual(Downloads.AdultClass.reclassify(.clean, found: .adult), .adult)
         XCTAssertEqual(Downloads.AdultClass.reclassify(.adult, found: .clean), .adult)
     }
 

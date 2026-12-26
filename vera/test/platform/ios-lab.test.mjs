@@ -99,47 +99,65 @@ test("no picture can hold anything of the page or the shared engine", () => {
 });
 
 test("a Mac only for what's new, and never fewer when something isn't known", () => {
-  const none = { iphone: false, small: false, ipad: false, units: false };
+  const [yes, no] = [[true, true], [false, false]];
+  const none = { iphone: no, small: no, ipad: no, units: false };
   const differs = { screens: false, lab: false };
-  const said = (kind, passed, same) => plan({ kind, passed: { ...none, ...passed }, same: { ...differs, ...same } }).map(({ device, only }) => device + (only && `:${only}`));
+  const said = (kind, passed, same) => plan({ kind, passed: { ...none, ...passed }, same: { ...differs, ...same } }).map(({ device, half, only }) => device + (half || `:${only}`));
 
-  assert.deepEqual(said("full"), ["iphone", "small", "ipad"]);
-  assert.deepEqual(said("short"), ["iphone"]);
+  assert.deepEqual(said("full"), ["iphone1", "iphone2", "small1", "small2", "ipad1", "ipad2"]);
+  assert.deepEqual(said("short"), ["iphone1", "iphone2"]);
   // the same files again
-  assert.deepEqual(said("full", { iphone: true, small: true, ipad: true, units: true }), []);
+  assert.deepEqual(said("full", { iphone: yes, small: yes, ipad: yes, units: true }), []);
   // main came in with a change to the page only
-  assert.deepEqual(said("full", { iphone: true, small: true, ipad: true }), ["iphone:units"]);
-  // one device failed the time before
-  assert.deepEqual(said("full", { iphone: true, units: true, small: true }), ["ipad"]);
+  assert.deepEqual(said("full", { iphone: yes, small: yes, ipad: yes }), ["iphone:units"]);
+  // one half failed the time before
+  assert.deepEqual(said("full", { iphone: yes, units: true, small: yes, ipad: [true, false] }), ["ipad2"]);
+  assert.deepEqual(said("short", { iphone: [false, true], units: true }), ["iphone1"]);
+  // the unit tests go with the first half, or by themselves
+  assert.deepEqual(said("short", { iphone: [true, false] }), ["iphone:units", "iphone2"]);
   // the pull request leaves the app as it is on main, and changes the page, or nothing that counts
   assert.deepEqual(said("full", {}, { screens: true }), ["iphone:units"]);
   assert.deepEqual(said("full", {}, { screens: true, lab: true }), []);
   // changed pictures are taken whatever the unit tests did
-  assert.deepEqual(said("short", { units: true }), ["iphone"]);
+  assert.deepEqual(said("short", { units: true }), ["iphone1", "iphone2"]);
 
   const cli = (env) => spawnSync(process.execPath, [join(repoRoot, "ios/Tests/plan.mjs")], { env: { ...process.env, ...env }, encoding: "utf8" });
   const words = { KIND: "full", SCREENS: "a", LAB: "b" };
-  const everything = [{ device: "iphone", only: "" }, { device: "small", only: "" }, { device: "ipad", only: "" }];
+  const everything = ["iphone", "small", "ipad"].flatMap((device) => ["1", "2"].map((half) => ({ device, half, only: "" })));
   // (the step that looks at main failed)
   assert.deepEqual(JSON.parse(cli({ ...words, MAIN_SCREENS: "", MAIN_LAB: "" }).stdout), everything);
   assert.deepEqual(JSON.parse(cli({ ...words, MAIN_SCREENS: "a", MAIN_LAB: "b" }).stdout), []);
   assert.notEqual(cli({ ...words, SCREENS: "", MAIN_SCREENS: "" }).status, 0, "no word is not the same word");
 });
 
+test("the two halves together are every screen test, each once", () => {
+  const script = read("ios/Tests/lab.sh");
+  const screens = script.slice(script.indexOf("screens() {"), script.indexOf("\n}\n", script.indexOf("screens() {")) + 3);
+  const half = (n) => spawnSync("bash", ["-s"], { cwd: join(repoRoot, "ios"), input: `half=${n}\n${screens}\nscreens\n`, encoding: "utf8" }).stdout.split(/\r?\n/).filter(Boolean);
+  const tests = readdirSync(join(repoRoot, "ios/Tests/UI")).filter((f) => /^ScreenTests.*\.swift$/.test(f))
+    .flatMap((f) => [...read(`ios/Tests/UI/${f}`).matchAll(/func (test\w+)\(/g)].map((m) => `DxbiUITests/ScreenTests/${m[1]}`)).sort();
+  const [first, second] = [half(1), half(2)];
+  assert.ok(tests.length > 50);
+  assert.deepEqual([...first, ...second].sort(), tests);
+  assert.ok(Math.abs(first.length - second.length) <= 1);
+  assert.deepEqual(half(""), ["DxbiUITests/ScreenTests"]);
+});
+
 // (.github/workflows/ios.yml keeps what these say passed, under what each is made from)
 test("the unit tests and the pictures each pass by themselves, and only when they do", () => {
   const script = read("ios/Tests/lab.sh");
-  const end = script.slice(script.indexOf('if [ "$name" = iphone ]; then\n  run units'));
+  const end = script.slice(script.indexOf("# The screen tests of this half"));
+  assert.ok(end.length > 500 && end.length < script.length);
   // (the script's own last part, with its tests made up)
-  const lab = (args, fails) => {
+  const lab = (args, fails, half = "") => {
     const folder = mkdtempSync(join(tmpdir(), "vera-lab-"));
     const [name, how = ""] = args;
     const made = `set -uo pipefail
-lab=. name=${name} full=${how === "units" ? "" : how} units=${how === "units" ? "yes" : ""} failed=0 device=x
+lab=. name=${name} full=${how === "units" ? "" : how} units=${how === "units" ? "yes" : ""} failed=0 device=x half=${half}
 step() { :; }
 xcrun() { : > motion.mp4; echo clip > motion.mp4; }
 kill() { :; }
-run() { echo "ran $1"; mkdir -p "$name"; case $1 in units) : > "$name/unit.png";; screens) case " ${fails} " in *" nothing "*) ;; *) : > "$name/home.png";; esac;; esac; case " ${fails} " in *" $1 "*) failed=1;; esac; return 0; }
+run() { echo "ran $1"; mkdir -p "$name"; case $1 in units) : > "$name/unit.png";; screens*) case " ${fails} " in *" nothing "*) ;; *) : > "$name/home.png";; esac;; esac; case " ${fails} " in *" $1 "*) failed=1;; esac; return 0; }
 ${end}`;
     const ran = spawnSync("bash", ["-s"], { cwd: folder, input: made, encoding: "utf8" });
     const said = { ran: [...ran.stdout.matchAll(/^ran (\w+)/gm)].map((m) => m[1]).join(" "), ok: ran.status === 0, kept: readdirSync(folder).filter((f) => f.endsWith("-passed")).sort().join(" ") };
@@ -157,6 +175,10 @@ ${end}`;
   assert.deepEqual(lab(["ipad"], "nothing"), { ran: "screens", ok: false, kept: "" });
   assert.deepEqual(lab(["ipad", "full"], ""), { ran: "screens", ok: true, kept: "pictures-passed" });
   assert.deepEqual(lab(["ipad", "full"], "screens"), { ran: "screens", ok: false, kept: "" });
+  // (halves: the unit tests with the first, the clip with the second)
+  assert.deepEqual(lab(["iphone", "full"], "", 1), { ran: "units screens1", ok: true, kept: "pictures-passed units-passed" });
+  assert.deepEqual(lab(["iphone", "full"], "", 2), { ran: "screens2 motion", ok: true, kept: "pictures-passed" });
+  assert.deepEqual(lab(["iphone"], "nothing", 2), { ran: "screens2", ok: false, kept: "" });
 });
 
 test("only a debug build for the simulator can open on a made-up account", () => {
