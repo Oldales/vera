@@ -143,6 +143,188 @@ private struct ArtLoadKey: Equatable {
     let maxPixelSize: Int
 }
 
+/**
+ * How a title fits on a poster without a picture: shrunk until its longest word fits on one line, down to a readable
+ * minimum, and only then cut with "…".
+ */
+struct ArtTitleFit: Equatable {
+    let text: String
+    let size: CGFloat
+    let cut: Bool
+}
+
+private struct ArtTitlePart {
+    let text: String
+    let word: Bool
+}
+
+private func isCjkBreakable(_ ch: Character) -> Bool {
+    !ch.unicodeScalars.isEmpty && ch.unicodeScalars.allSatisfy { s in
+        switch s.value {
+        case 0x3040...0x30FF, 0x3400...0x4DBF, 0x4E00...0x9FFF, 0xF900...0xFAFF, 0x20000...0x2FA1F: true
+        default: false
+        }
+    }
+}
+
+private func veraPosterTitleParts(_ name: String) -> [ArtTitlePart] {
+    var parts: [ArtTitlePart] = []
+    var current = ""
+    var currentIsWord = false
+
+    func flush() {
+        guard !current.isEmpty else { return }
+        parts.append(ArtTitlePart(text: current, word: currentIsWord))
+        current = ""
+    }
+
+    for ch in name {
+        // Non-breaking space stays inside the word, matching CoreText's line breaker
+        if ch.isWhitespace && ch != "\u{00A0}" {
+            if currentIsWord { flush() }
+            currentIsWord = false
+            current.append(ch)
+        } else if isCjkBreakable(ch) {
+            flush()
+            parts.append(ArtTitlePart(text: String(ch), word: true))
+            currentIsWord = false
+        } else {
+            if !currentIsWord { flush() }
+            currentIsWord = true
+            current.append(ch)
+            // CoreText breaks cleanly after hyphens and slashes; keep a leading one attached to its word
+            if (ch == "-" || ch == "/" || ch == "–" || ch == "—"), current.count > 1 {
+                flush()
+            }
+        }
+    }
+    flush()
+    return parts
+}
+
+private func veraTruncateWord(
+    _ word: String,
+    maxWidth: CGFloat,
+    size: CGFloat,
+    measure: (String, CGFloat) -> CGFloat
+) -> String {
+    let ellipsis = "…"
+    let chars = Array(word)
+    var lo = 0
+    var hi = max(chars.count - 1, 0)
+    while lo < hi {
+        let mid = (lo + hi + 1) / 2
+        if measure(String(chars[..<mid]) + ellipsis, size) <= maxWidth {
+            lo = mid
+        } else {
+            hi = mid - 1
+        }
+    }
+    return String(chars[..<lo]) + ellipsis
+}
+
+/**
+ * Fits [name] into [maxWidth]: shrinks from [preferred] until its longest word fits on one line, down to [minimum], and
+ * only then cuts any word that still doesn't fit with "…".
+ */
+func veraPosterTitleFit(
+    _ name: String,
+    maxWidth: CGFloat,
+    preferred: CGFloat,
+    minimum: CGFloat = VeraType.micro.size,
+    measure: (String, CGFloat) -> CGFloat
+) -> ArtTitleFit {
+    guard maxWidth > 0, preferred > 0, minimum > 0 else {
+        return ArtTitleFit(text: name, size: preferred, cut: false)
+    }
+    let parts = veraPosterTitleParts(name)
+    let words = parts.filter(\.word)
+    guard !words.isEmpty else {
+        return ArtTitleFit(text: name, size: preferred, cut: false)
+    }
+
+    let floor = min(minimum, preferred)
+
+    func fits(at size: CGFloat) -> Bool {
+        words.allSatisfy { measure($0.text, size) <= maxWidth }
+    }
+
+    if fits(at: preferred) {
+        return ArtTitleFit(text: name, size: preferred, cut: false)
+    }
+
+    if !fits(at: floor) {
+        var out = ""
+        for (i, part) in parts.enumerated() {
+            if part.word, measure(part.text, floor) > maxWidth {
+                out += veraTruncateWord(part.text, maxWidth: maxWidth, size: floor, measure: measure)
+                // If a hyphenated or mixed chunk lost its break character when cut, keep the next word from gluing onto it
+                if i + 1 < parts.count, parts[i + 1].word {
+                    out += " "
+                }
+            } else {
+                out += part.text
+            }
+        }
+        return ArtTitleFit(text: out, size: floor, cut: true)
+    }
+
+    var lo = floor
+    var hi = preferred
+    while hi - lo > 0.25 {
+        let mid = (lo + hi) / 2
+        if fits(at: mid) {
+            lo = mid
+        } else {
+            hi = mid
+        }
+    }
+    return ArtTitleFit(text: name, size: lo, cut: false)
+}
+
+func veraPosterTitleFit(
+    _ name: String,
+    maxWidth: CGFloat,
+    preferred: CGFloat = VeraType.card.size,
+    minimum: CGFloat = VeraType.micro.size,
+    type: VeraType = .card
+) -> ArtTitleFit {
+    veraPosterTitleFit(name, maxWidth: maxWidth, preferred: preferred, minimum: minimum) { word, size in
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: type.uiFont(size),
+            .tracking: NSNumber(value: Double(type.tracking(at: size))),
+        ]
+        return ceil(NSAttributedString(string: word, attributes: attrs).size().width)
+    }
+}
+
+private struct ArtTitle: View {
+    var name: String
+    @ScaledMetric(relativeTo: .headline) private var preferred = VeraType.card.size
+
+    var body: some View {
+        GeometryReader { geo in
+            // 1 pt of safety margin on each side so CoreText's line breaker never disagrees on a tight word
+            let innerWidth = max(geo.size.width - VeraSpace.sm * 2 - 2, 0)
+            let fit = veraPosterTitleFit(
+                name,
+                maxWidth: innerWidth,
+                preferred: min(preferred, VeraType.editorial.size)
+            )
+            Text(fit.text)
+                .font(.custom(VeraType.card.name, fixedSize: fit.size))
+                .tracking(VeraType.card.tracking(at: fit.size))
+                .lineSpacing(VeraType.card.lineSpacing(at: fit.size))
+                .foregroundStyle(Dx.muted)
+                .multilineTextAlignment(.center)
+                .lineLimit(4)
+                .truncationMode(.tail)
+                .padding(VeraSpace.sm)
+                .frame(width: geo.size.width, height: geo.size.height)
+        }
+    }
+}
+
 /** A picture from the web, kept in decoded memory cache and URLCache on disk so rows scroll without reloading */
 struct Art: View {
     var url: URL?
@@ -167,9 +349,11 @@ struct Art: View {
                 Image(uiImage: img).resizable().aspectRatio(contentMode: contentMode)
             } else {
                 Rectangle().fill(waiting)
-                if let name {
-                    Text(name).veraFont(.card).foregroundStyle(Dx.muted).multilineTextAlignment(.center).lineLimit(4).padding(VeraSpace.sm)
-                }
+                    .overlay {
+                        if let name, !name.isEmpty {
+                            ArtTitle(name: name)
+                        }
+                    }
             }
         }
         .animation(VeraMotion.out(VeraMotion.ui), value: shown != nil)

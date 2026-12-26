@@ -5,10 +5,10 @@ import SwiftUI
  * Every shared part of the base by itself, for its pictures and for a lane looking for one (ios/Tests: testGallery). Only in
  * a debug build for the simulator:
  *
- *     -VeraFixture <home.json> -VeraGallery type|controls|cards|overlays
+ *     -VeraFixture <home.json> -VeraGallery type|controls|cards|overlays|lumi
  */
 struct Gallery: View {
-    enum Page: String, CaseIterable { case type, controls, cards, overlays }
+    enum Page: String, CaseIterable { case type, controls, cards, overlays, lumi }
 
     static var page: Page? { UserDefaults.standard.string(forKey: "VeraGallery").flatMap(Page.init) }
 
@@ -27,6 +27,7 @@ struct Gallery: View {
                 case .controls: ScrollView { controls }
                 case .cards: ScrollView { cards }
                 case .overlays: overlays
+                case .lumi: LumiStageGallery()
                 }
             }
             .screenBackground()
@@ -112,11 +113,20 @@ struct Gallery: View {
 
     private var titles: [Title] { stremio.rows.first { !$0.items.isEmpty }?.items ?? [] }
 
+    /** A poster without art whose longest word has to shrink to stay on one line */
+    private var longWordPoster: Title { Title(id: "gallery:no-art", type: "movie", name: "Winter Constellations") }
+
+    private var galleryPosters: [Title] {
+        var list = titles
+        list.insert(longWordPoster, at: min(2, list.count))
+        return list
+    }
+
     private var cards: some View {
         LazyVStack(alignment: .leading, spacing: VeraSpace.rowBottom) {
             Shelf(title: "Posters", see: .library) {
-                ForEach(Array(titles.enumerated()), id: \.element.id) { i, title in
-                    PosterCard(title: seen(title, i == 1), rank: i == 2 ? 3 : nil, progress: i == 0 ? 0.4 : nil).titleMenu(title)
+                ForEach(Array(galleryPosters.enumerated()), id: \.element.id) { i, title in
+                    PosterCard(title: seen(title, i == 1), rank: i == 1 ? 3 : nil, progress: i == 0 ? 0.4 : nil).titleMenu(title)
                 }
             } more: {
                 Button { } label: { Label("Move up", systemImage: "arrow.up") }
@@ -133,7 +143,7 @@ struct Gallery: View {
                 }
             }
             RowHeader(title: "A grid", see: .library)
-            PosterGrid(items: titles)
+            PosterGrid(items: galleryPosters)
         }
         .padding(.vertical, VeraSpace.sm)
     }

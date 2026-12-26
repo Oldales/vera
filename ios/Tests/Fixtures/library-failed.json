@@ -1,0 +1,7 @@
+{
+  "from": "home.json",
+  "dx": {
+    "phone.veraLibrarySearch": {"$error": "Library did not answer. Try again."},
+    "phone.veraLibraryCategories": {"viewer": "main", "list": []}
+  }
+}

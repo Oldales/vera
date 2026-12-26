@@ -1,0 +1,45 @@
+{
+  "from": "settings.json",
+  "dx": {
+    "phone.veraShareState": {
+      "signedIn": true,
+      "addons": 2,
+      "hasHome": true,
+      "options": {"home": true, "settings": true, "keep": true},
+      "pending": {
+        "code": "K7P4QX9M",
+        "sas": "482 913",
+        "member": {"email": "robin@example.com", "name": "Robin", "pub": "made-up-pub-key"}
+      },
+      "links": [
+        {"id": "link-1", "name": "Alexandria", "email": "alexandria@example.com", "keep": true, "since": 1739404800000, "pulled": 1758412800000, "latest": true, "canPushHere": true},
+        {"id": "link-2", "name": "Robin", "email": "robin@example.com", "keep": false, "since": 1749427200000, "pulled": 0, "latest": false, "canPushHere": true}
+      ],
+      "from": [
+        {"owner": "owner-1", "name": "Jun", "keep": true, "canUpdateHere": true}
+      ]
+    },
+    "phone.veraShareCode": {
+      "code": "K7P4QX9M"
+    },
+    "phone.veraShareCodeState": {
+      "state": "waiting"
+    },
+    "phone.veraShareCancel": {
+      "ok": true
+    },
+    "phone.veraSharePeek": {
+      "name": "Alexandria",
+      "keep": true,
+      "home": true,
+      "settings": true,
+      "addons": [
+        {"id": "addon.one", "name": "First Addon", "host": "lab.invalid", "types": ["movie", "series"]},
+        {"id": "addon.two", "name": "Second Addon", "host": "lab.invalid", "types": ["series"]}
+      ],
+      "mine": [
+        {"id": "addon.sub", "name": "Subtitles for All", "host": "lab.invalid", "types": ["movie"]}
+      ]
+    }
+  }
+}

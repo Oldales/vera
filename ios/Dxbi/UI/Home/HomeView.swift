@@ -14,9 +14,12 @@ struct HomeView: View {
     @State private var pastHeader = false
     /** The title tapped on the billboard (a swipe there has to stay a swipe, so it's no link) */
     @State private var opened: TitleRef?
+    @State private var seeAllMood: HomeMoodRow?
     @State private var showDownloads = false
+    @State private var showCustomiseHome = false
     @State private var ambientColour: Color?
     @State private var billboardEnough = true
+    @State private var screenVisible = true
     @State private var failureNowMs = HomeFailure.nowMs()
 
     private static let topKey = "top"
@@ -85,7 +88,11 @@ struct HomeView: View {
 
     private var resume: [Continue] {
         let allowed = Set(filterTitles(stremio.continueWatching.map(\.title)).map(HomeTitleFilter.key))
-        return stremio.continueWatching.filter { fits($0.title.type) && allowed.contains(HomeTitleFilter.key($0.title)) }
+        return stremio.continueWatching.filter {
+            !stremio.homeLane.dismissedContinue.contains($0.title.id) &&
+                fits($0.title.type) &&
+                allowed.contains(HomeTitleFilter.key($0.title))
+        }
     }
 
     private var filteredCatalogs: [Row] {
@@ -112,11 +119,24 @@ struct HomeView: View {
         return (who, copy.items.isEmpty ? nil : copy)
     }
 
+    private var filteredMoodRows: (who: String, rows: [HomeMoodRow])? {
+        guard let who, let md = stremio.homeLane.moodRows, md.who == who else { return nil }
+        let rows = md.rows.compactMap { mood -> HomeMoodRow? in
+            let items = filterTitles(mood.items)
+            guard !items.isEmpty else { return nil }
+            var copy = mood
+            copy.items = items
+            return copy
+        }
+        return (who, rows)
+    }
+
     private var wantedRows: [HomeRowEntry] {
         HomeRowOrder.build(
             who: who,
             forYou: filteredForYou,
             fresh: filteredFresh,
+            moods: filteredMoodRows,
             catalogs: filteredCatalogs,
             layout: stremio.layout,
             fits: fits
@@ -136,6 +156,9 @@ struct HomeView: View {
             case .newForYou(let name, let items):
                 let kept = filterTitles(items)
                 return kept.isEmpty ? nil : .newForYou(name: name, items: kept)
+            case .moodShelf(let mood, let items):
+                let kept = filterTitles(items)
+                return kept.isEmpty ? nil : .moodShelf(mood, kept)
             case .catalog(let row):
                 guard row.state == .ready else { return .catalog(row) }
                 var copy = row
@@ -175,6 +198,7 @@ struct HomeView: View {
         return stremio.allRows.contains { $0.state == .ready && !$0.items.isEmpty } ||
             (filteredForYou?.row?.items.isEmpty == false) ||
             (filteredFresh?.row?.items.isEmpty == false) ||
+            (filteredMoodRows?.rows.isEmpty == false) ||
             !slides.isEmpty
     }
 
@@ -211,6 +235,7 @@ struct HomeView: View {
             stremio.airing.map { Title(id: $0.id, type: "series", name: $0.name) } +
             (stremio.forYou?.items ?? []) +
             (stremio.homeLane.fresh?.row?.items ?? []) +
+            (stremio.homeLane.moodRows?.rows.flatMap(\.items) ?? []) +
             stremio.rows.flatMap(\.items)
     }
 
@@ -248,7 +273,7 @@ struct HomeView: View {
             let showBillboardSlot = !isFailing && (!slides.isEmpty || waitingForKidsAllowed || (!stremio.homeLane.billboardReady && !isTrulyEmpty))
 
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: .leading, spacing: 0) {
                     headerSection(topInset: g.safeAreaInsets.top)
                         .trackHomeRow(Self.topKey, lane: stremio.homeLane)
 
@@ -262,7 +287,7 @@ struct HomeView: View {
                                         height: cardHeight,
                                         showingFraction: billboardEnough ? 1 : 0,
                                         wide: wide,
-                                        covered: party,
+                                        covered: party || !screenVisible || opened != nil || seeAllMood != nil || showDownloads || showCustomiseHome,
                                         isScrolling: { stremio.homeLane.scrollActive },
                                         seconds: stremio.homeLane.billboardSeconds,
                                         isAllowed: isTitleEligible
@@ -333,10 +358,18 @@ struct HomeView: View {
                     }
 
                     if !isFailing {
-                        ForEach(displayedRows) { entry in
-                            homeRow(entry)
-                                .padding(.bottom, VeraSpace.rowBottom)
-                                .trackHomeRow(entry.itemKey, lane: stremio.homeLane)
+                        let rowsSnapshot = displayedRows
+                        let visibleLayoutKeys = rowsSnapshot.map(\.layoutKey)
+                        if !rowsSnapshot.isEmpty {
+                            LazyVStack(alignment: .leading, spacing: 0) {
+                                ForEach(Array(rowsSnapshot.enumerated()), id: \.element.id) { index, entry in
+                                    homeRow(entry, index: index, total: rowsSnapshot.count, visibleKeys: visibleLayoutKeys)
+                                        .padding(.bottom, VeraSpace.rowBottom)
+                                        .trackHomeRow(entry.itemKey, lane: stremio.homeLane)
+                                }
+                            }
+                            HomeEditEnd()
+                                .trackHomeRow(QuietHome.editKey, lane: stremio.homeLane)
                         }
                     }
                 }
@@ -395,7 +428,9 @@ struct HomeView: View {
             }
         }
         .navigationDestination(item: $opened) { TitleView(ref: $0) }
+        .navigationDestination(item: $seeAllMood) { HomeSeeAllView(mood: $0, initialKind: kind) }
         .navigationDestination(isPresented: $showDownloads) { DownloadsView() }
+        .navigationDestination(isPresented: $showCustomiseHome) { CustomiseHomeView() }
         .sheet(isPresented: $party) { PartyView() }
         .refreshable {
             await stremio.pullRefreshHome()
@@ -407,14 +442,20 @@ struct HomeView: View {
             }
         }
         .onAppear {
+            screenVisible = true
             stremio.hydrateHomeCacheIfNeeded()
             stremio.refreshAllowedIfNeeded(titles: allCandidateTitles)
             reconcileQuietHome()
         }
+        .onDisappear {
+            screenVisible = false
+        }
         .onChange(of: stremio.veraCacheViewer) { oldId, newId in if oldId != nil && oldId != newId { kind = nil; opened = nil; party = false } }
         .onChange(of: stremio.veraCacheViewer) { oldId, newId in
             if oldId != nil && oldId != newId {
+                seeAllMood = nil
                 showDownloads = false
+                showCustomiseHome = false
                 ambientColour = nil
                 stremio.homeLane.rowSpans = [:]
                 stremio.homeLane.visibleRange = (0, 0)
@@ -594,34 +635,87 @@ struct HomeView: View {
     }
 
     @ViewBuilder
-    private func homeRow(_ entry: HomeRowEntry) -> some View {
+    private func homeRow(_ entry: HomeRowEntry, index: Int, total: Int, visibleKeys: [String]) -> some View {
         switch entry {
         case .forYouMovie(let items):
-            titleRow("Films for you", items)
+            titleRow("Films for you", items, entry: entry, meta: HomeRowOrder.rowMeta(type: "movie", from: "Vera"), index: index, total: total, visibleKeys: visibleKeys)
         case .forYouSeries(let items):
-            titleRow("Series for you", items)
+            titleRow("Series for you", items, entry: entry, meta: HomeRowOrder.rowMeta(type: "series", from: "Vera"), index: index, total: total, visibleKeys: visibleKeys)
         case .newForYou(let name, let items):
-            titleRow(name, items)
+            titleRow(name, items, entry: entry, meta: HomeRowOrder.rowMeta(type: nil, from: "Vera"), index: index, total: total, visibleKeys: visibleKeys)
+        case .moodShelf(let mood, let items):
+            let meta = HomeRowOrder.rowMeta(type: mood.filterType, from: "Vera mood")
+            HomeMoodShelf(title: mood.name, onSeeAll: { seeAllMood = mood }) {
+                ForEach(Array(items.prefix(30))) { raw in
+                    let title = stremio.homeLane.effectiveTitle(raw)
+                    NavigationLink(value: Route.title(title.ref)) {
+                        PosterCard(title: title)
+                            .zoomSource(title.id)
+                    }
+                    .buttonStyle(VeraPressStyle())
+                    .homeTitleMenu(title)
+                }
+            } more: {
+                rowMenu(name: mood.name, meta: meta, entry: entry, index: index, total: total, visibleKeys: visibleKeys)
+            }
         case .catalog(let row):
             let title = kind == nil ? row.name + HomeRowOrder.typeSuffix(type: row.type, ambiguous: ambiguousCatalogNames.contains(row.name)) : row.name
+            let meta = HomeRowOrder.rowMeta(type: row.type, from: row.addon)
             if row.state == .ready && !row.items.isEmpty {
-                titleRow(title, row.items, see: row.discover.map { .browse(link: $0, name: title) })
+                titleRow(title, row.items, see: row.discover.map { .browse(link: $0, name: title) }, entry: entry, meta: meta, index: index, total: total, visibleKeys: visibleKeys)
             } else if row.state != .ready {
                 ShelfPlaceholder(title: title)
             }
         }
     }
 
-    private func titleRow(_ name: String, _ items: [Title], see: Route? = nil) -> some View {
+    private func titleRow(_ name: String, _ items: [Title], see: Route? = nil, entry: HomeRowEntry, meta: String?, index: Int, total: Int, visibleKeys: [String]) -> some View {
         Shelf(title: name, see: see) {
-            ForEach(Array(items.prefix(30))) { title in
+            ForEach(Array(items.prefix(30))) { raw in
+                let title = stremio.homeLane.effectiveTitle(raw)
                 NavigationLink(value: Route.title(title.ref)) {
                     PosterCard(title: title)
                         .zoomSource(title.id)
                 }
                 .buttonStyle(VeraPressStyle())
-                .titleMenu(title)
+                .homeTitleMenu(title)
             }
+        } more: {
+            rowMenu(name: name, meta: meta, entry: entry, index: index, total: total, visibleKeys: visibleKeys)
+        }
+    }
+
+    @ViewBuilder
+    private func rowMenu(name: String, meta: String?, entry: HomeRowEntry, index: Int, total: Int, visibleKeys: [String]) -> some View {
+        Section([name, meta].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")) {
+            if index > 0 {
+                Button {
+                    VeraHaptics.tick()
+                    stremio.moveHomeRow(key: entry.layoutKey, by: -1, visibleKeys: visibleKeys)
+                } label: {
+                    Label("Move up", systemImage: "arrow.up")
+                }
+            }
+            if index < total - 1 {
+                Button {
+                    VeraHaptics.tick()
+                    stremio.moveHomeRow(key: entry.layoutKey, by: 1, visibleKeys: visibleKeys)
+                } label: {
+                    Label("Move down", systemImage: "arrow.down")
+                }
+            }
+            Button {
+                stremio.hideHomeRow(key: entry.layoutKey, name: name)
+            } label: {
+                Label("Hide row", systemImage: "eye.slash")
+            }
+        }
+        Divider()
+        Button {
+            VeraHaptics.tick()
+            showCustomiseHome = true
+        } label: {
+            Label("Edit Home", systemImage: "slider.horizontal.3")
         }
     }
 }

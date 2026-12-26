@@ -1,0 +1,62 @@
+{
+  "from": "home.json",
+  "dx": {
+    "phone.veraSearchConfig": {
+      "tmdb": true,
+      "keyed": true,
+      "genres": [
+        {"id": "878", "name": "Science Fiction"}
+      ]
+    },
+    "phone.veraSearchShortcuts": {
+      "people": []
+    }
+  },
+  "shared": {
+    "search": {
+      "orbit": [
+        {
+          "words": "orbit",
+          "state": "results",
+          "waiting": false,
+          "facts": "done",
+          "titles": [
+            {
+              "id": "tt99999902",
+              "type": "movie",
+              "name": "The Long Orbit",
+              "poster": "drawn:poster:The Long Orbit",
+              "background": "drawn:wide:The Long Orbit",
+              "logo": "drawn:logo:The Long Orbit",
+              "year": "2025",
+              "rating": 8.4,
+              "tmdbGenres": ["Science Fiction"]
+            },
+            {
+              "id": "tt99999911",
+              "type": "series",
+              "name": "North Station",
+              "poster": "drawn:poster:North Station",
+              "background": "drawn:wide:North Station",
+              "logo": "drawn:logo:North Station",
+              "year": "2021-",
+              "rating": 8.1,
+              "tmdbGenres": ["Drama"]
+            }
+          ]
+        }
+      ]
+    },
+    "searchPage": {
+      "": {
+        "top": null,
+        "titles": [],
+        "hiddenWatched": 0,
+        "genres": [
+          {"name": "Science Fiction", "count": 1},
+          {"name": "Drama", "count": 1}
+        ]
+      }
+    }
+  }
+}

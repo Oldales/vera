@@ -18,6 +18,7 @@ struct DxbiApp: App {
         #if DEBUG && targetEnvironment(simulator)
         stremio.pendingTitle = VeraFixture.title
         #endif
+        VeraLaunchIntro.shared.claimIfNeeded(skip: stremio.pendingTitle != nil || stremio.pendingAddon != nil)
         _stremio = State(initialValue: stremio)
     }
 
@@ -47,6 +48,13 @@ struct DxbiApp: App {
 final class AppDelegate: NSObject, UIApplicationDelegate {
     /** Upright, apart from the player, which turns the phone sideways */
     static var orientations: UIInterfaceOrientationMask = .portrait
+
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        if launchOptions?[.url] != nil || launchOptions?[.remoteNotification] != nil || launchOptions?[.userActivityDictionary] != nil {
+            MainActor.assumeIsolated { VeraLaunchIntro.shared.skip() }
+        }
+        return true
+    }
 
     func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
         Self.orientations
@@ -82,14 +90,28 @@ struct RootView: View {
     @State private var veraWhoSettled = false
     // Vera: "What's new", once on the first open after an update (UI/Notices/WhatsNewView.swift)
     @State private var news: WhatsNew.News?
+    @State private var launch = VeraLaunchIntro.shared
 
     /** Past the welcome screen: signed in, or browsing without an account */
     private var inside: Bool { stremio.account?.signedIn == true || stremio.guest }
 
-    /** Nothing else is on screen or about to be: signed in, Who's watching done with, no video, no update offer */
-    private var quiet: Bool {
-        inside && veraWhoClear && veraWhoSettled && !veraWho && update == nil && stremio.playback == nil
+    private var launchGate: LaunchGateDecision {
+        LaunchVisibility.resolve(LaunchGateInput(
+            inside: inside,
+            viewerGateClear: veraWhoClear,
+            wantsWhoPicker: veraWho,
+            viewerSettled: veraWhoSettled,
+            launchActive: launch.active,
+            hasUpdateOffer: update != nil,
+            hasWhatsNew: news != nil,
+            hasPlayback: stremio.playback != nil,
+            openedFromLink: stremio.pendingTitle != nil || stremio.pendingAddon != nil,
+            inPictureInPicture: stremio.playback?.pip.active == true
+        ))
     }
+
+    /** Nothing else is on screen or about to be: signed in, Who's watching done with, no video, no update offer */
+    private var quiet: Bool { launchGate.isQuiet }
 
     var body: some View {
         ZStack {
@@ -100,13 +122,15 @@ struct RootView: View {
                 .accessibilityHidden(true)
                 .ignoresSafeArea()
             if inside {
-                if veraWhoClear { tabs } else { LaunchCover().toasts().task { await veraWhoUnanswered() } }
+                if launchGate.showTabs { tabs } else { LaunchCover().toasts().task { await veraWhoUnanswered() } }
             } else {
                 WelcomeView().toasts()
             }
+            VeraLaunchIntroOverlay()
         }
         .screenBackground()
-        .fullScreenCover(isPresented: $veraWho) {
+        .onChange(of: launchGate.skipLaunch, initial: true) { _, skip in if skip { launch.skip() } }
+        .fullScreenCover(isPresented: Binding(get: { launchGate.presentWhoPicker }, set: { if !$0 { veraWho = false } })) {
             WhoIsWatchingView { veraWhoDone() }
                 .environment(stremio)
                 .updateOffer($update, waits: news != nil || !veraWhoStuck)
@@ -149,13 +173,14 @@ struct RootView: View {
             if stremio.ready { stremio.freshen() }
             Task { if let found = await Updates.check(onFailure: { stremio.page.js("window.veraLog?.add('update', 'noRelease')") }) { update = found } }
         }
-        .updateOffer($update, waits: news != nil || veraWho)
+        .updateOffer($update, waits: launchGate.updateWaits)
     }
 
     // MARK: - stremio:// links
 
     /** Who's watching may still be asked, or the player open: an addon waits for that, a title opens underneath */
     private func openLink(_ url: URL) {
+        launch.skip()
         switch StremioLink.read(url) {
         case .addon(let address)?:
             stremio.pendingAddon = address

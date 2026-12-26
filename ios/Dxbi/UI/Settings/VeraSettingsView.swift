@@ -73,8 +73,7 @@ struct DxbiSettingsView: View {
         .onChange(of: Json.encode(stremio.profileSettings)) { _, _ in
             stremio.profilesLane.reconcileStremio(stremio.profileSettings)
         }
-        .onChange(of: stremio.profilesLane.generation) { _, _ in sheetTarget = nil }
-        .onChange(of: stremio.veraTag(stremio.viewer)) { _, _ in sheetTarget = nil }
+        .onChange(of: stremio.profileWriteSession) { _, _ in sheetTarget = nil }
         .onChange(of: needsGate) { _, gated in if gated { sheetTarget = nil } }
         .sheet(item: $sheetTarget) { target in
             if !needsGate, target.isCurrent(in: stremio), let s = setting(for: target.key) {
@@ -98,7 +97,7 @@ struct DxbiSettingsView: View {
                     ForEach(Array(visibleGroups.enumerated()), id: \.element.group.id) { index, entry in
                         SettingsGroupHeading(title: entry.group.title, first: index == 0)
                         ForEach(Array(entry.sections.enumerated()), id: \.element.id) { rowIndex, section in
-                            NavigationLink(value: Route.settingsPage(section.name)) {
+                            NavigationLink(value: section.name == "AI & API keys" ? Route.apiKeys : Route.settingsPage(section.name)) {
                                 SettingsSectionRow(
                                     section: section,
                                     isFirst: rowIndex == 0,
@@ -155,11 +154,7 @@ struct DxbiSettingsView: View {
 
     private func openSheet(for key: String) {
         guard !needsGate else { return }
-        sheetTarget = SettingSheetTarget(
-            key: key,
-            generation: stremio.profilesLane.generation,
-            viewerTag: stremio.veraTag(stremio.viewer)
-        )
+        sheetTarget = SettingSheetTarget(key: key, session: stremio.profileWriteSession)
     }
 
     @ViewBuilder
@@ -175,12 +170,12 @@ enum SettingsActions {
         _ s: Setting,
         json: String,
         stremio: Stremio,
-        generation: Int? = nil,
-        viewerTag: String? = nil
+        expectedSession: ProfileWriteSession? = nil
     ) {
-        let gen = generation ?? stremio.profilesLane.generation
-        let whoTag = generation != nil ? viewerTag : stremio.veraTag(stremio.viewer)
-        guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
+        let session = expectedSession ?? stremio.profileWriteSession
+        let gen = session.generation
+        let whoTag = session.viewerTag
+        guard stremio.canWriteProfile(for: session) else { return }
         if GestureSettings.shared.save(s.key, on: json == "true") { return }
         let decoded = Json.decode(json)
         switch s.key {
@@ -189,14 +184,14 @@ enum SettingsActions {
         case "look.accent":
             if let key = decoded as? String {
                 Task {
-                    guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
+                    guard stremio.canWriteProfile(for: session) else { return }
                     await stremio.veraSetAccent(key, expectedGeneration: gen, expectedViewerTag: whoTag)
                 }
             }
         case "viewer.adultContent":
             let on = (decoded as? Bool) == true
             Task {
-                guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
+                guard stremio.canWriteProfile(for: session) else { return }
                 let ok = await stremio.saveAdultContent(on, expectedGeneration: gen, expectedViewerTag: whoTag)
                 if !ok, stremio.sameProfileSession(gen, viewerTag: whoTag) {
                     stremio.show("Couldn't change Include adult (18+). Try again.")
@@ -208,12 +203,11 @@ enum SettingsActions {
                 stremio.setStremioSetting(
                     stKey,
                     value: decoded is NSNull ? nil : decoded,
-                    expectedGeneration: gen,
-                    expectedViewerTag: whoTag
+                    expectedSession: session
                 )
             } else {
                 Task {
-                    guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
+                    guard stremio.canWriteProfile(for: session) else { return }
                     let ok = await stremio.saveSettingChecked(
                         s.key,
                         json: json,
@@ -255,26 +249,27 @@ enum SettingsActions {
     @ViewBuilder
     static func sheet(for s: Setting, target: SettingSheetTarget, blocked: String?, stremio: Stremio) -> some View {
         if s.key == "go.server" {
-            StreamingServerSheet(generation: target.generation, viewerTag: target.viewerTag)
+            StreamingServerSheet(session: target.session)
         } else if s.type == "select" && s.options.count > 12 {
             SettingLanguageSheet(setting: s) { json in
-                pick(s, json: json, stremio: stremio, generation: target.generation, viewerTag: target.viewerTag)
+                pick(s, json: json, stremio: stremio, expectedSession: target.session)
             }
         } else if s.type == "select" {
             SettingChoiceSheet(setting: s) { json in
-                pick(s, json: json, stremio: stremio, generation: target.generation, viewerTag: target.viewerTag)
+                pick(s, json: json, stremio: stremio, expectedSession: target.session)
             }
         } else if s.type == "toggle" {
             SettingInfoSheet(setting: s, blocked: blocked) { on in
-                pick(s, json: on ? "true" : "false", stremio: stremio, generation: target.generation, viewerTag: target.viewerTag)
+                pick(s, json: on ? "true" : "false", stremio: stremio, expectedSession: target.session)
             }
         } else {
             SettingTextSheet(setting: s) { text in
-                await stremio.saveSettingChecked(
+                guard stremio.canWriteProfile(for: target.session) else { return false }
+                return await stremio.saveSettingChecked(
                     s.key,
                     json: Json.encode(text),
-                    expectedGeneration: target.generation,
-                    expectedViewerTag: target.viewerTag
+                    expectedGeneration: target.session.generation,
+                    expectedViewerTag: target.session.viewerTag
                 )
             }
         }

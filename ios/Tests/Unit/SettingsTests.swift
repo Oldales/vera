@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 @testable import Dxbi
 
@@ -224,22 +225,377 @@ final class SettingsTests: XCTestCase {
     }
 
     /** A sheet opened under one viewer session cannot remain valid or save after a viewer/account/kids switch */
-    func testSettingsSheetTargetInvalidatesOnGenerationOrViewerTagChange() {
-        let lane = ProfilesLane()
-        let gen = lane.generation
-        let target = SettingSheetTarget(key: "tmdbKey", generation: gen, viewerTag: "main:0")
+    func testSettingsSheetTargetInvalidatesWhenItsSessionChanges() {
+        let stremio = Stremio()
+        let adult = Viewer(id: "main", name: "Sam")
+        stremio.viewer = adult
+        let target = SettingSheetTarget(key: "tmdbKey", session: stremio.profileWriteSession)
 
-        XCTAssertTrue(target.isCurrent(generation: lane.generation, viewerTag: "main:0"))
-        // Changing kids flag on the same viewer ID immediately invalidates the sheet
-        XCTAssertFalse(target.isCurrent(generation: lane.generation, viewerTag: "main:1"))
-        // Switching viewer or account (even back to "main:0") increments generation and invalidates the sheet
-        lane.forget()
-        XCTAssertFalse(target.isCurrent(generation: lane.generation, viewerTag: "main:0"))
+        XCTAssertTrue(target.isCurrent(in: stremio))
+        stremio.viewer = Viewer(id: "main", name: "Sam", kids: true)
+        XCTAssertFalse(target.isCurrent(in: stremio))
+        stremio.viewer = adult
+
+        stremio.veraSignOutSeq += 1
+        XCTAssertFalse(target.isCurrent(in: stremio))
+        stremio.setStremioSetting("subtitlesSize", value: 150, expectedSession: target.session)
+        XCTAssertNil(stremio.profilesLane.stremioWriteTask)
+
+        let nextTarget = SettingSheetTarget(key: "tmdbKey", session: stremio.profileWriteSession)
+        stremio.profilesLane.forget()
+        XCTAssertFalse(nextTarget.isCurrent(in: stremio))
+    }
+
+    func testProfileWritesRequireTheSameViewerAndSignOutSequence() {
+        let stremio = Stremio()
+        stremio.viewer = Viewer(id: "main", name: "Sam")
+        let session = stremio.profileWriteSession
+        XCTAssertTrue(stremio.canWriteProfile(for: session))
+        XCTAssertTrue(stremio.canWriteAddons(for: session))
+
+        stremio.veraSwitchDepth += 1
+        XCTAssertFalse(stremio.canWriteProfile(for: session))
+        XCTAssertFalse(stremio.canWriteAddons(for: session))
+        stremio.setStremioSetting("subtitlesSize", value: 150)
+        stremio.updateSettings(["audioLanguage": "jpn"])
+        XCTAssertNil(stremio.profilesLane.stremioChosen["subtitlesSize"])
+        XCTAssertNil(stremio.profilesLane.stremioWriteTask)
+        stremio.veraSwitchDepth -= 1
+        XCTAssertTrue(stremio.canWriteProfile(for: session))
+
+        stremio.viewer = Viewer(id: "main", name: "Sam", kids: true)
+        XCTAssertFalse(stremio.canWriteProfile(for: session))
+        let kidsSession = stremio.profileWriteSession
+        XCTAssertFalse(stremio.canWriteAddons(for: kidsSession))
+        XCTAssertTrue(stremio.profilesLane.unlockKids(for: kidsSession.generation))
+        XCTAssertTrue(stremio.canWriteAddons(for: kidsSession))
+
+        stremio.veraSignOutSeq += 1
+        XCTAssertFalse(stremio.canWriteProfile(for: kidsSession))
+        XCTAssertFalse(stremio.canWriteAddons(for: kidsSession))
+    }
+
+    func testQueuedStremioWritesDropWhenSignOutSequenceChanges() async {
+        let stremio = Stremio()
+        stremio.viewer = Viewer(id: "main", name: "Sam")
+        stremio.updateSettings(["audioLanguage": "jpn"])
+        let task = stremio.profilesLane.stremioWriteTask
+        XCTAssertNotNil(task)
+
+        stremio.veraSignOutSeq += 1
+        await task?.value
+
+        XCTAssertNil(stremio.profilesLane.stremioWriteTask)
+        XCTAssertNil(stremio.profilesLane.drainStremioWrites())
     }
 
     func testPinWaitFormatting() {
         XCTAssertEqual(PinWait.text(12_100), "Too many tries. Wait 13 s.")
         XCTAssertEqual(PinWait.text(90_000), "Too many tries. Wait 2 min.")
         XCTAssertEqual(PinWait.text(0), "Too many tries. Wait 30 s.")
+    }
+
+    func testSharePartsFormattingAndRules() {
+        XCTAssertEqual(ShareParts.code("vera-share:k7p4 qx9m"), "K7P4QX9M")
+        // Strips ambiguous characters I, O, 0, 1 and caps at 8 characters
+        XCTAssertEqual(ShareParts.code("i0o1K7P4-QX9MZZ"), "K7P4QX9M")
+        XCTAssertEqual(ShareParts.shown("K7P4QX9M"), "K7P4 QX9M")
+        XCTAssertEqual(ShareParts.shown("K7P"), "K7P")
+
+        XCTAssertEqual(ShareParts.mask("sam@example.com"), "s••••@example.com")
+        XCTAssertEqual(ShareParts.mask("not-an-email"), "")
+        XCTAssertEqual(ShareParts.mask(nil), "")
+
+        XCTAssertEqual(ShareParts.what(home: false, settings: false), "addons")
+        XCTAssertEqual(ShareParts.what(home: true, settings: false), "addons and Home")
+        XCTAssertEqual(ShareParts.what(home: false, settings: true), "addons and settings")
+        XCTAssertEqual(ShareParts.what(home: true, settings: true), "addons, Home and settings")
+
+        XCTAssertEqual(ShareParts.addonKinds(["movie", "series", "movie"]), "Films, series")
+        XCTAssertEqual(ShareParts.addonKinds([]), "Streams and more")
+
+        XCTAssertNil(ShareParts.note(from: ["links": [Any](), "from": [Any]()]))
+        XCTAssertEqual(ShareParts.note(from: ["links": [["name": "Alexandria"]]]), "Sharing with Alexandria")
+        XCTAssertEqual(
+            ShareParts.note(from: ["links": [["name": "Alexandria"], ["name": "Robin"]]]),
+            "Sharing with Alexandria and Robin"
+        )
+        XCTAssertEqual(
+            ShareParts.note(from: ["links": [["name": "A"], ["name": "B"], ["name": "C"], ["name": "D"]]]),
+            "Sharing with A, B and 2 more"
+        )
+        XCTAssertEqual(
+            ShareParts.note(from: ["links": [Any](), "from": [["name": "Jun"]]]),
+            "You get Jun's setup"
+        )
+
+        XCTAssertFalse(ShareParts.canRetry(reason: "denied"))
+        XCTAssertFalse(ShareParts.canRetry(reason: "ended"))
+        XCTAssertFalse(ShareParts.canRetry(reason: "accountChanged"))
+        XCTAssertTrue(ShareParts.canRetry(reason: "network"))
+        XCTAssertTrue(ShareParts.canRetry(reason: ""))
+
+        XCTAssertNotNil(ShareParts.qrImage(for: "vera-share:K7P4QX9M"))
+    }
+
+    func testShareOptionTriesHandlesOverlappingEditsAndRollback() {
+        let tries = ShareOptionTries()
+
+        // Two quick edits that both fail roll back to the original confirmed state (false)
+        let first = tries.begin("home", shown: false)
+        let second = tries.begin("home", shown: true)
+        XCTAssertNil(tries.end("home", id: first, saved: nil))
+        XCTAssertEqual(tries.end("home", id: second, saved: nil), false)
+
+        // First succeeds (true), second fails -> settles on the last confirmed value (true)
+        let third = tries.begin("settings", shown: false)
+        let fourth = tries.begin("settings", shown: true)
+        XCTAssertNil(tries.end("settings", id: third, saved: true))
+        XCTAssertEqual(tries.end("settings", id: fourth, saved: nil), true)
+
+        // ProfilesLane forgets shareNote and sensitive clipboard ownership on viewer switch
+        let lane = ProfilesLane()
+        lane.shareNote = "Sharing with Alexandria"
+        lane.recordSensitiveClipboardCopy(changeCount: 42)
+        XCTAssertTrue(lane.shouldClearSensitiveClipboard(currentChangeCount: 42))
+        XCTAssertFalse(lane.shouldClearSensitiveClipboard(currentChangeCount: 43))
+        lane.forget()
+        XCTAssertNil(lane.shareNote)
+        XCTAssertFalse(lane.shouldClearSensitiveClipboard(currentChangeCount: 42))
+    }
+
+    func testProfilePolicyRulesAndPinValidation() {
+        XCTAssertTrue(ProfilePolicy.canEditProfiles(mustChoose: false))
+        XCTAssertFalse(ProfilePolicy.canEditProfiles(mustChoose: true))
+
+        XCTAssertTrue(ProfilePolicy.canShowAddProfile(mustChoose: false, isKids: false, canAdd: true, canManage: true, pinVerified: false))
+        XCTAssertFalse(ProfilePolicy.canShowAddProfile(mustChoose: true, isKids: false, canAdd: true, canManage: true, pinVerified: true))
+        XCTAssertFalse(ProfilePolicy.canShowAddProfile(mustChoose: false, isKids: true, canAdd: true, canManage: true, pinVerified: false))
+        XCTAssertTrue(ProfilePolicy.canShowAddProfile(mustChoose: false, isKids: true, canAdd: true, canManage: true, pinVerified: true))
+        XCTAssertFalse(ProfilePolicy.canShowAddProfile(mustChoose: false, isKids: false, canAdd: true, canManage: false, pinVerified: true))
+        XCTAssertFalse(ProfilePolicy.canShowAddProfile(mustChoose: false, isKids: false, canAdd: false, canManage: true, pinVerified: true))
+
+        XCTAssertTrue(ProfilePolicy.canEditStremioPin(limited: false, mustChoose: false))
+        XCTAssertFalse(ProfilePolicy.canEditStremioPin(limited: true, mustChoose: false))
+        XCTAssertFalse(ProfilePolicy.canEditStremioPin(limited: false, mustChoose: true))
+
+        // Offline open marker requires explicit instantHomeSafe (never set for a PIN-unlocked run)
+        XCTAssertFalse(ProfilePolicy.mayMarkOfflineOpen(profiles: ["show": false, "mustChoose": false]))
+        XCTAssertFalse(ProfilePolicy.mayMarkOfflineOpen(profiles: ["show": false, "mustChoose": false, "instantHomeSafe": false]))
+        XCTAssertFalse(ProfilePolicy.mayMarkOfflineOpen(profiles: ["show": true, "mustChoose": false, "instantHomeSafe": true]))
+        XCTAssertFalse(ProfilePolicy.mayMarkOfflineOpen(profiles: ["show": false, "mustChoose": true, "instantHomeSafe": true]))
+        XCTAssertTrue(ProfilePolicy.mayMarkOfflineOpen(profiles: ["show": false, "mustChoose": false, "instantHomeSafe": true]))
+
+        // A legacy reply cannot distinguish an unlocked Stremio PIN from a profile without a PIN.
+        let legacy: JSON = ["show": false, "mustChoose": false, "pinSet": false]
+        XCTAssertFalse(ProfilePolicy.mayMarkOfflineOpen(who: legacy, viewerKids: false, viewerCount: 1))
+        var safe = legacy
+        safe["instantHomeSafe"] = false
+        XCTAssertFalse(ProfilePolicy.mayMarkOfflineOpen(who: safe, viewerKids: false, viewerCount: 1))
+        safe["instantHomeSafe"] = true
+        XCTAssertTrue(ProfilePolicy.mayMarkOfflineOpen(who: safe, viewerKids: false, viewerCount: 1))
+        XCTAssertFalse(ProfilePolicy.mayMarkOfflineOpen(who: safe, viewerKids: true, viewerCount: 1))
+        XCTAssertFalse(ProfilePolicy.mayMarkOfflineOpen(who: safe, viewerKids: nil, viewerCount: 1))
+        XCTAssertFalse(ProfilePolicy.mayMarkOfflineOpen(who: safe, viewerKids: false, viewerCount: 2))
+        for key in ["show", "mustChoose", "pinSet"] {
+            var blocked = safe
+            blocked[key] = true
+            XCTAssertFalse(ProfilePolicy.mayMarkOfflineOpen(who: blocked, viewerKids: false, viewerCount: 1))
+        }
+
+        // Active-profile deletion recovery clears cached offline open marker, viewers list, and bumps startup recheck seq
+        let defaults = UserDefaults.standard
+        let priorOpen = defaults.object(forKey: "x.openViewer")
+        defer {
+            if let priorOpen { defaults.set(priorOpen, forKey: "x.openViewer") } else { defaults.removeObject(forKey: "x.openViewer") }
+        }
+        let stremio = Stremio()
+        defaults.set("v2:a:accA|main:0", forKey: "x.openViewer")
+        stremio.viewers = [Viewer(id: "main", name: "Sam")]
+        let seqBefore = stremio.veraSignOutSeq
+        stremio.veraRequireViewerRecheck()
+        XCTAssertNil(defaults.string(forKey: "x.openViewer"))
+        XCTAssertTrue(stremio.viewers.isEmpty)
+        XCTAssertGreaterThan(stremio.veraSignOutSeq, seqBefore)
+
+        XCTAssertTrue(ProfilePolicy.canSubmitNewPin("1234", again: "1234", stremio: true))
+        XCTAssertFalse(ProfilePolicy.canSubmitNewPin("12345", again: "12345", stremio: true))
+        XCTAssertTrue(ProfilePolicy.canSubmitNewPin("123456", again: "123456", stremio: false))
+        XCTAssertFalse(ProfilePolicy.canSubmitNewPin("123", again: "123", stremio: false))
+        XCTAssertFalse(ProfilePolicy.canSubmitNewPin("1234", again: "1235", stremio: false))
+        XCTAssertEqual(ProfilePolicy.sanitizedName("  Alexandria Bartholomew-Kensington  "), "Alexandria Bartholom")
+        XCTAssertEqual(ProfilePolicy.sanitizedPin("12a34-56", maxDigits: 4), "1234")
+    }
+
+    func testOfflineOpenMarkerBindsAccountAndDiscardsLegacy() {
+        let defaults = UserDefaults.standard
+        let priorOpen = defaults.object(forKey: "x.openViewer")
+        let priorCacheViewer = defaults.object(forKey: "x.cacheViewer")
+        let priorGuest = defaults.object(forKey: "guest")
+        defer {
+            if let priorOpen { defaults.set(priorOpen, forKey: "x.openViewer") } else { defaults.removeObject(forKey: "x.openViewer") }
+            if let priorCacheViewer { defaults.set(priorCacheViewer, forKey: "x.cacheViewer") } else { defaults.removeObject(forKey: "x.cacheViewer") }
+            if let priorGuest { defaults.set(priorGuest, forKey: "guest") } else { defaults.removeObject(forKey: "guest") }
+        }
+
+        // Legacy bare viewer-only marker is discarded on launch and never authorizes offline open
+        defaults.set("main:0", forKey: "x.openViewer")
+        defaults.set(false, forKey: "guest")
+        let stremio = Stremio()
+        XCTAssertNil(defaults.string(forKey: "x.openViewer"))
+
+        stremio.veraCacheViewer = "main:0"
+        stremio.account = Account(["signedIn": true, "veraShareAccount": "accA", "user": ["email": "a@example.com"]])
+        defaults.set("main:0", forKey: "x.openViewer")
+        XCTAssertFalse(stremio.veraWasOpen)
+
+        // v2 marker matches only the bound account + viewer
+        let markerA = stremio.veraOfflineOpenMarker(for: "main:0")
+        XCTAssertEqual(markerA, "v2:a:accA|main:0")
+        defaults.set(markerA, forKey: "x.openViewer")
+        XCTAssertTrue(stremio.veraWasOpen)
+
+        // Another signed-in account with the same viewer tag cannot reuse Account A's marker
+        stremio.account = Account(["signedIn": true, "veraShareAccount": "accB", "user": ["email": "b@example.com"]])
+        XCTAssertFalse(stremio.veraWasOpen)
+
+        // Signed-out / guest cannot reuse Account A's marker either
+        stremio.account = nil
+        stremio.guest = true
+        XCTAssertFalse(stremio.veraWasOpen)
+        let guestMarker = stremio.veraOfflineOpenMarker(for: "main:0")
+        XCTAssertEqual(guestMarker, "v2:guest|main:0")
+        defaults.set(guestMarker, forKey: "x.openViewer")
+        XCTAssertTrue(stremio.veraWasOpen)
+
+        // Switching viewers immediately clears x.openViewer
+        stremio.veraOnViewerSwitch(to: Viewer(id: "two", name: "Alexandria"))
+        XCTAssertNil(defaults.string(forKey: "x.openViewer"))
+        XCTAssertFalse(stremio.veraWasOpen)
+    }
+
+    func testPasswordResetURLMatchesAndroid() {
+        XCTAssertNil(ProfilePolicy.passwordResetURLString(email: ""))
+        XCTAssertNil(ProfilePolicy.passwordResetURLString(email: "no-at-sign"))
+        XCTAssertNil(ProfilePolicy.passwordResetURLString(email: "@example.com"))
+        XCTAssertNil(ProfilePolicy.passwordResetURLString(email: "sam@"))
+        XCTAssertNil(ProfilePolicy.passwordResetURLString(email: "a@b@example.com"))
+        XCTAssertNil(ProfilePolicy.passwordResetURLString(email: "sam doe@example.com"))
+        XCTAssertEqual(
+            ProfilePolicy.passwordResetURLString(email: "  sam+vera@example.com "),
+            "https://www.strem.io/reset-password/sam+vera@example.com"
+        )
+        // Characters outside @._+- (such as slash or non-ASCII) are UTF-8 percent-encoded
+        XCTAssertEqual(
+            ProfilePolicy.passwordResetURLString(email: "sam/1@example.com"),
+            "https://www.strem.io/reset-password/sam%2F1@example.com"
+        )
+        XCTAssertEqual(
+            ProfilePolicy.passwordResetURLString(email: "josé@example.com"),
+            "https://www.strem.io/reset-password/jos%C3%A9@example.com"
+        )
+    }
+
+    func testPhotoCropRectAndEncoding() throws {
+        XCTAssertNil(ProfilePolicy.photoCropRect(width: 0, height: 100))
+        XCTAssertNil(ProfilePolicy.photoCropRect(width: 100, height: 0))
+
+        // Landscape crops centered horizontally
+        let wide = try XCTUnwrap(ProfilePolicy.photoCropRect(width: 800, height: 400))
+        XCTAssertEqual(wide, CGRect(x: 200, y: 0, width: 400, height: 400))
+
+        // Portrait uses top-weighted 25% vertical crop for faces
+        let tall = try XCTUnwrap(ProfilePolicy.photoCropRect(width: 400, height: 800))
+        XCTAssertEqual(tall, CGRect(x: 0, y: 100, width: 400, height: 400))
+
+        // Real UIImage encodes to a valid JPEG data URL under veraPhotoOk's 70,000 char ceiling
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 600, height: 400))
+        let sample = renderer.image { ctx in
+            ctx.cgContext.setFillColor(red: 0.25, green: 0.5, blue: 0.4, alpha: 1)
+            ctx.cgContext.fill(CGRect(x: 0, y: 0, width: 600, height: 400))
+        }
+        let encoded = try XCTUnwrap(ProfilePolicy.encodeProfilePhoto(sample))
+        XCTAssertTrue(encoded.hasPrefix("data:image/jpeg;base64,"))
+        XCTAssertLessThanOrEqual(encoded.count, ProfilePolicy.maxPhotoDataLength)
+    }
+
+    func testProfilesDataParsingAndFallback() {
+        let full = ProfilesData([
+            "current": "main",
+            "mustChoose": false,
+            "stremio": true,
+            "canManage": true,
+            "canAdd": true,
+            "pinSet": true,
+            "editNeedsPin": true,
+            "ages": [["age": 7, "label": "up to 7"], ["age": 12, "label": "up to 12"]],
+            "list": [
+                ["id": "main", "name": "Sam", "colour": "#3f7a68", "kids": 0, "admin": true, "stremioPin": true],
+                ["id": "kid", "name": "Robin", "colour": "#41679a", "kids": 10, "pinToOpen": false],
+            ],
+        ])
+        XCTAssertTrue(full.full)
+        XCTAssertTrue(full.stremio)
+        XCTAssertEqual(full.ages.map(\.age), [7, 12])
+        XCTAssertEqual(full.list.count, 2)
+        XCTAssertTrue(full.list[0].admin)
+        XCTAssertTrue(full.list[0].stremioPin)
+        XCTAssertEqual(full.list[1].kids, 10)
+        XCTAssertEqual(full.list[1].kidsBadgeText, "KIDS 10")
+
+        // Fallback from phone.viewers + phone.veraWho keeps bool kids flag intact
+        let fallback = ProfilesData.fromFallback(
+            viewers: [
+                "current": "main",
+                "list": [
+                    ["id": "main", "name": "Sam", "kids": false, "colour": "#3f7a68"],
+                    ["id": "three", "name": "Robin", "kids": true, "colour": "#41679a"],
+                ],
+            ],
+            who: ["show": true, "mustChoose": false, "canAdd": true]
+        )
+        XCTAssertFalse(fallback.full)
+        XCTAssertEqual(fallback.list.count, 2)
+        XCTAssertFalse(fallback.list[0].isKids)
+        XCTAssertTrue(fallback.list[1].isKids)
+        XCTAssertEqual(fallback.list[1].kidsBadgeText, "KIDS")
+    }
+
+    func testAvatarTileRetryAndPacer() {
+        XCTAssertEqual(AvatarTileRetry.backoffMs(failures: 0), 0)
+        XCTAssertEqual(AvatarTileRetry.backoffMs(failures: 1), 1_000)
+        XCTAssertEqual(AvatarTileRetry.backoffMs(failures: 2), 2_000)
+        XCTAssertEqual(AvatarTileRetry.backoffMs(failures: 3), 4_000)
+        XCTAssertEqual(AvatarTileRetry.backoffMs(failures: 4), 8_000)
+        XCTAssertEqual(AvatarTileRetry.backoffMs(failures: 9), 8_000)
+
+        var st = AvatarTileState()
+        XCTAssertTrue(AvatarTileRetry.tapPicks(st))
+        for expectedFailures in 1...AvatarTileRetry.maxAuto {
+            st = AvatarTileRetry.failed(st)
+            XCTAssertEqual(st.phase, .waiting)
+            XCTAssertEqual(st.failures, expectedFailures)
+            XCTAssertTrue(AvatarTileRetry.tapPicks(st))
+            st = AvatarTileRetry.retryDue(st)
+            XCTAssertEqual(st.phase, .loading)
+            XCTAssertEqual(st.attempt, expectedFailures)
+        }
+        // One more failure after maxAuto flips to .failed and disables pick-on-tap until retried
+        st = AvatarTileRetry.failed(st)
+        XCTAssertEqual(st.phase, .failed)
+        XCTAssertFalse(AvatarTileRetry.tapPicks(st))
+        let retried = AvatarTileRetry.tapped(st)
+        XCTAssertEqual(retried.phase, .loading)
+        XCTAssertEqual(retried.failures, 0)
+        XCTAssertEqual(retried.attempt, st.attempt + 1)
+        let shown = AvatarTileRetry.loaded(retried)
+        XCTAssertEqual(shown.phase, .shown)
+        XCTAssertEqual(shown.failures, 0)
+
+        let pacer = AvatarTilePacer(spacingMs: 125)
+        XCTAssertEqual(pacer.reserve(nowMs: 1_000, earliestMs: 1_500), 1_500)
+        XCTAssertEqual(pacer.reserve(nowMs: 1_000, earliestMs: 1_500), 1_625)
+        XCTAssertEqual(pacer.reserve(nowMs: 1_000, earliestMs: 1_500), 1_750)
+        XCTAssertEqual(pacer.reserve(nowMs: 2_000, earliestMs: 1_500), 2_000)
     }
 }

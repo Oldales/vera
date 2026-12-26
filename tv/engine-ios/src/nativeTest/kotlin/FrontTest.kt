@@ -591,6 +591,52 @@ class FrontTest {
     }
 
     @Test
+    fun aListKnowsWhereItLeadsBackTo() = test {
+        browse(pages = 1)
+        val f = front()
+        f.watching()
+        val popular = (f.answer("spotlights") as JSONArray).objects().single { it.optString("id") == "popular" }.optJSONObject("grid")!!
+        val b = Browse(f, popular)
+        b.loaded(1)
+        assertEquals("Popular now", b.now.optJSONObject("heading")?.optString("title"))
+        assertEquals("popular", b.now.optJSONObject("opened")?.optString("sort"))
+        assertTrue(b.now.isNull("leaveTo"))
+        val cozy = (f.answer("moods") as JSONArray).objects().first { it.optString("id") == "cozy" }.optJSONObject("grid")!!
+        val m = Browse(f, cozy, "m")
+        m.loaded(1)
+        assertEquals("Browse", m.now.optString("leaveTo"))
+        assertEquals("all", m.now.optJSONObject("opened")?.optString("type"))
+        m.act("show", "grid" to JSONObject(m.now.optJSONObject("grid").toString()).put("sort", "newest").put("rating", 7))
+        m.until { it.optJSONObject("order")?.optString("sort") == "newest" && !it.optBoolean("loading") }
+        assertEquals(1, m.now.optInt("choices"))
+        assertEquals("popular", m.now.optJSONObject("opened")?.optString("sort"))
+        m.act("reset")
+        m.until { it.optInt("choices") == 0 && it.optJSONObject("order")?.optString("sort") == "popular" }
+        assertEquals("Cozy", m.now.optJSONObject("heading")?.optString("title"))
+        m.act("leaveList")
+        m.until { it.isNull("leaveTo") && it.optJSONObject("heading")?.optString("title") == "Browse" }
+    }
+
+    @Test
+    fun anAddonsListHasItsOwnGenres() = test {
+        browse(pages = 1)
+        page["phone.veraSearchConfig"] = { _ ->
+            json("keyed" to true, "tmdb" to true, "genres" to listOf(json("id" to "28", "name" to "Action")),
+                "catalogs" to listOf(json("key" to "https://a.invalid|movie|top", "name" to "Top", "acceptsGenre" to true, "genres" to listOf("Noir", "Western"))),
+                "prefs" to json("type" to "movie", "sort" to "popular", "genres" to JSONObject()))
+        }
+        val f = front()
+        f.watching()
+        val row = json("type" to "movie", "sort" to "popular", "genres" to JSONObject(), "preset" to "Top", "catalog" to "https://a.invalid|movie|top",
+            "base" to json("catalog" to "https://a.invalid|movie|top"))
+        val b = Browse(f, row)
+        b.loaded(1)
+        b.until { it.optJSONArray("genres").objects().isNotEmpty() }
+        assertEquals(listOf("Noir", "Western"), b.now.optJSONArray("genres").objects().map { it.optString("name") })
+        assertTrue(b.now.optBoolean("oneGenre"))
+    }
+
+    @Test
     fun anotherViewersBrowseEnds() = test {
         browse()
         val f = front()

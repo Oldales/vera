@@ -80,8 +80,9 @@ describe("the seams", () => {
     assert.match(code("ios/Dxbi/App.swift"), /onChange\(of: stremio\.searchLane\.asked\) \{ tab = \.search \}/);
     // (a page opened beside the path isn't emptied with it: whoever opens one that way closes it)
     const beside = screens.filter((file) => /navigationDestination\((item|isPresented):/.test(code(file)));
-    assert.deepEqual(beside, [`${UI}/Home/HomeView.swift`]);
+    assert.deepEqual(beside, [`${UI}/Home/HomeView.swift`, `${UI}/Search/SearchMoodRows.swift`]);
     assert.match(code(beside[0]), /onChange\(of: stremio\.veraCacheViewer\) \{ oldId, newId in if oldId != nil && oldId != newId \{ kind = nil; opened = nil; party = false \}/);
+    assert.match(code(beside[1]), /onChange\(of: stremio\.veraCacheViewer\) \{ old, new in\s+guard old != nil, old != new else \{ return \}\s+editing = nil\s+pinning = nil\s+made = nil\s+opened = nil/);
   });
 
   test("a screen that isn't built yet can't be opened", () => {

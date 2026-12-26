@@ -36,9 +36,9 @@ enum SettingsCatalog {
         SettingsSectionSpec(
             name: "Look & sound",
             symbol: "paintpalette",
-            summary: "Accent colour, sounds",
+            summary: "Accent colour, Lumi, app logo, sounds",
             groups: [
-                SettingsGroupSpec(name: nil, keys: ["look.accent", "soundVolume"]),
+                SettingsGroupSpec(name: nil, keys: ["look.accent", "go.lumiCustomise", "look.appIcon", "soundVolume"]),
             ]
         ),
         SettingsSectionSpec(
@@ -450,6 +450,8 @@ enum SettingsCatalog {
     static func route(for key: String) -> Route? {
         switch key {
         case "go.customise": .customiseHome
+        case "go.lumiCustomise": .customiseLumi
+        case "look.appIcon": .appIcon
         case "go.syncServer": .syncServer
         case "go.syncVault": .syncVault
         case "go.deleteData": .deleteData
@@ -539,6 +541,16 @@ enum SettingsCatalog {
                 options: accentChoices.map { ($0.key, $0.label) },
                 val: stremio.profilesLane.accentKey
             )
+        case "go.lumiCustomise":
+            return make(type: "link", label: "Customise Lumi", description: "Choose Lumi's size, colours, face and accessories for launch and Little Lumi.")
+        case "look.appIcon":
+            return make(
+                type: "select",
+                label: "App logo",
+                description: "Change Vera's Home Screen icon on this device.",
+                options: VeraAppIcon.options.map { ($0.id, $0.label) },
+                val: VeraAppIcon.resolveId(VeraLumiLook.shared.appIcon)
+            )
         case "playIn":
             let apps: [(Any, String)] = [(NSNull(), "Vera's player")] + OtherApp.all.map { ($0.id, $0.name + ($0.installed ? "" : " (not installed)")) }
             return make(
@@ -608,6 +620,9 @@ enum SettingsCatalog {
     @MainActor
     static func statusChip(for key: String, byKey: [String: Setting], stremio: Stremio) -> (label: String, ok: Bool)? {
         switch key {
+        case "go.lumiCustomise":
+            let look = VeraLumiLook.shared.appearance
+            return (look.summaryLabel(), !look.isDefault)
         case "go.server":
             let url = (stremio.stremioSettingValue("streamingServerUrl") as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             guard !url.isEmpty else { return nil }

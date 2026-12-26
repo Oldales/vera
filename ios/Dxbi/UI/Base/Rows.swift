@@ -5,6 +5,7 @@ import SwiftUI
  * the ⋮ at the right edge ([more], a menu's lines).
  */
 struct RowHeader<More: View>: View {
+    @Environment(\.dynamicTypeSize) private var textSize
     var title: String
     var see: Route?
     @ViewBuilder var more: More
@@ -36,7 +37,12 @@ struct RowHeader<More: View>: View {
 
     private func words(chevron: Bool) -> some View {
         HStack(spacing: VeraSpace.xs) {
-            Text(title).veraFont(.header).foregroundStyle(Dx.text).lineLimit(1).accessibilityAddTraits(.isHeader)
+            Text(title)
+                .veraFont(.header)
+                .foregroundStyle(Dx.text)
+                .lineLimit(textSize.isAccessibilitySize ? 2 : 1)
+                .multilineTextAlignment(.leading)
+                .accessibilityAddTraits(.isHeader)
             if chevron { Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(Dx.muted).accessibilityHidden(true) }
         }
         .frame(minHeight: VeraSize.touch)
@@ -77,9 +83,11 @@ extension Shelf where More == EmptyView {
 
 /** A row that's still on its way: its title, and posters' places */
 struct ShelfPlaceholder: View {
+    @Environment(\.veraWidth) private var screen
     var title: String
     var body: some View {
-        Shelf(title: title) { ForEach(0..<4, id: \.self) { _ in PosterPlaceholder() } }
+        let count = max(VeraSize.columns(screen) + 1, 4)
+        Shelf(title: title) { ForEach(0..<count, id: \.self) { _ in PosterPlaceholder() } }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(title), loading")
     }

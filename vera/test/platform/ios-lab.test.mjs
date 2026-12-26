@@ -32,7 +32,7 @@ test("made-up accounts hold no web address, no real title and no picture that is
     for (const [key, text] of strings(fixture)) {
       if (key === "transportUrl") assert.match(text, /^https:\/\/[a-z.]+\.invalid\//, `${file}: ${text}`);
       else assert.doesNotMatch(text, /https?:/i, `${file}: ${key}`);
-      if (["poster", "background", "logo", "still", "thumbnail", "photo", "image"].includes(key)) assert.match(text, /^(drawn:(poster|wide|logo):.+)?$/, `${file}: ${key}`);
+      if (["poster", "background", "logo", "still", "thumbnail", "photo", "image"].includes(key)) assert.match(text, /^(drawn:(poster|wide|logo|art):.+)?$/, `${file}: ${key}`);
       if (key === "email") assert.match(text, /@example\.com$/);
       // (real IMDb ids are far below these)
       for (const id of text.match(/\btt\d+/g) ?? []) assert.match(id, /^tt999999\d\d$/, `${file}: ${id}`);

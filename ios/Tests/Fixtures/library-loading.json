@@ -1,0 +1,10 @@
+{
+  "from": "home.json",
+  "dx": {
+    "phone.veraLibrarySearch": {"viewer": "main", "items": [], "loading": true},
+    "phone.veraLibraryCategories": {"viewer": "main", "list": []}
+  },
+  "shared": {
+    "allowed": {"": []}
+  }
+}

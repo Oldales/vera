@@ -57,10 +57,13 @@ enum VeraType: CaseIterable {
 
     var name: String { spec.font }
     var size: CGFloat { spec.size }
-    var tracking: CGFloat { spec.tracking * spec.size }
+    var tracking: CGFloat { tracking(at: spec.size) }
     var grows: Font.TextStyle { spec.grows }
     /** Between two lines, over the height the font has by itself (Bricolage 1.2, Inter 1.21) */
-    var lineSpacing: CGFloat { max(spec.line - (spec.font.hasPrefix("Inter") ? 1.21 : 1.2), 0) * spec.size }
+    var lineSpacing: CGFloat { lineSpacing(at: spec.size) }
+
+    func tracking(at size: CGFloat) -> CGFloat { spec.tracking * size }
+    func lineSpacing(at size: CGFloat) -> CGFloat { max(spec.line - (spec.font.hasPrefix("Inter") ? 1.21 : 1.2), 0) * size }
 
     /** In the small styles every digit is as wide as the next, so a count or a time never jitters (as on Android) */
     var font: Font {

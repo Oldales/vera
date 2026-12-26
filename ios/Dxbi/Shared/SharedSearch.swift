@@ -34,6 +34,9 @@ extension VeraShared {
         (await ask("moods", ["saved": saved]) as? [Any])?.compactMap { ($0 as? JSON).map(SearchMood.init) } ?? []
     }
 
+    /** A mood was changed, or what its titles are found with: the grids kept for coming back to are forgotten */
+    func moodsChanged() { tell("moodsChanged") }
+
     /** New releases, Hidden gems, Popular now and Top rated: those this account can load */
     func spotlights() async -> [SearchSpotlight] {
         (await ask("spotlights") as? [Any])?.compactMap { ($0 as? JSON).map(SearchSpotlight.init) } ?? []
@@ -280,15 +283,30 @@ struct BrowseState {
     var choices: Int
     /** The genres to choose from for this type. `id` is what `BrowseGrid.genres` goes by */
     var genres: [(id: String, name: String)]
+    /** One genre at a time: there's no TMDB key, or the list is an addon's own */
+    var oneGenre: Bool
     /** There's a TMDB key: ratings, lengths and languages can be chosen */
     var keyed: Bool
+    /** The order the titles are really in. The grid's own can be one that only TMDB has while TMDB doesn't answer */
+    var order: (sort: String, reverse: Bool)
+    /** The type and order `BrowseSession.reset` goes back to */
+    var opened: (type: String, sort: String)
+    /** What `BrowseSession.leaveList` leads to ("Browse"); nil when there's no list to leave */
+    var leaveTo: String?
+    /** The day a title comes out ("2027-03-14"), by "type:id" */
+    var released: [String: String]
 
     init(_ o: JSON) {
-        grid = BrowseGrid(o.object("grid") ?? [:])
+        let shown = BrowseGrid(o.object("grid") ?? [:])
+        grid = shown
         atHome = o.bool("atHome")
         let head = o.object("heading") ?? [:]
         heading = (name: head.string("title"), line: head.string("line"), dot: (head["dot"] as? NSNumber)?.uint32Value)
-        titles = o.objects("titles").map(Title.init)
+        let rows: [JSON] = o.objects("titles")
+        titles = rows.map(Title.init)
+        var days: [String: String] = [:]
+        for row in rows { days[row.string("type") + ":" + row.string("id")] = row.text("released") }
+        released = days
         loading = o.bool("loading")
         more = o.bool("more")
         error = o.text("error")
@@ -298,6 +316,12 @@ struct BrowseState {
         choices = o.int("choices")
         genres = o.objects("genres").map { (id: $0.string("id"), name: $0.string("name")) }
         keyed = o.bool("keyed")
+        oneGenre = o.bool("oneGenre")
+        let by = o.object("order")
+        order = (sort: by?.text("sort") ?? shown.sort, reverse: by?.bool("reverse") ?? shown.reverse)
+        let first = o.object("opened")
+        opened = (type: first?.text("type") ?? shown.type, sort: first?.text("sort") ?? shown.sort)
+        leaveTo = o.text("leaveTo")
     }
 }
 
@@ -312,7 +336,8 @@ final class BrowseSession {
 
     init(_ shared: VeraShared, _ start: BrowseGrid?) {
         self.shared = shared
-        states = shared.listen("browse", ["session": id, "grid": start?.fields]) { ($0 as? JSON).map(BrowseState.init) }
+        // (the engine doesn't read the name: a made-up account can answer by it)
+        states = shared.listen("browse", ["session": id, "grid": start?.fields, "name": start?.name]) { ($0 as? JSON).map(BrowseState.init) }
     }
 
     /** Another list, or the same with other choices */

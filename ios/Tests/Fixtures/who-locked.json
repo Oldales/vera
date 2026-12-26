@@ -1,0 +1,34 @@
+{
+  "from": "profiles-manage.json",
+  "dx": {
+    "phone.veraWho": {"show": true, "mustChoose": true, "pinSet": true, "canAdd": false},
+    "phone.veraProfiles": {
+      "current": "main",
+      "show": true,
+      "mustChoose": true,
+      "stremio": false,
+      "canManage": false,
+      "pinSet": true,
+      "canAdd": false,
+      "editNeedsPin": true,
+      "avatars": [],
+      "colours": ["#e5a93c", "#4b8fe6", "#32b874"],
+      "pictures": ["🦊", "🐼", "🦉"],
+      "ages": [
+        {"age": 7, "label": "up to 7"},
+        {"age": 12, "label": "up to 12"},
+        {"age": 15, "label": "up to 15"}
+      ],
+      "list": [
+        {"id": "main", "name": "Sam", "colour": "#3f7a68", "icon": null, "image": null, "kids": 0, "pinToOpen": true, "autoplay": true, "admin": true, "stremioPin": false, "manageAddons": true},
+        {"id": "two", "name": "Alexandria", "colour": "#7a4a3f", "icon": null, "image": null, "kids": 0, "pinToOpen": true, "autoplay": true, "admin": false, "stremioPin": false, "manageAddons": true},
+        {"id": "three", "name": "Robin", "colour": "#41679a", "icon": null, "image": null, "kids": 10, "pinToOpen": false, "autoplay": true, "admin": false, "stremioPin": false, "manageAddons": false}
+      ]
+    },
+    "phone.veraChooseViewer": {
+      "ok": false,
+      "needPin": true,
+      "why": "Opening Alexandria needs the parental PIN."
+    }
+  }
+}

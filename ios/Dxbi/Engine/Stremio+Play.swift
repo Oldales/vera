@@ -706,7 +706,7 @@ extension Stremio {
         // a download: it keeps its own place (the page didn't hand it over, so there's nothing to tell it)
         if let id = active?.text("offline") {
             let isCurrentOffline = playback == nil || playback?.payload.text("offline") == id
-            Downloads.shared.leftAt(id, ms: position * 1000, ended: ended)
+            Downloads.shared.leftAt(id, ms: position * 1000, durationMs: duration * 1000, ended: ended)
             if let error, isCurrentOffline { show("That download couldn't be played: \(error)") }
             if isCurrentOffline {
                 playback = nil

@@ -334,6 +334,42 @@ enum HomeTitleFilter {
 
 // MARK: - Unified Home rows & ordering (mirrors VeraHomeRows.kt)
 
+struct HomeMoodRow: Identifiable, Hashable {
+    var id: String
+    var name: String
+    var line: String
+    var light: String
+    var filterType: String
+    var filterRaw: String
+    var items: [Title]
+
+    init(id: String, name: String, line: String = "", light: String = "", filterType: String = "all", filterRaw: String = "{}", items: [Title]) {
+        self.id = id
+        self.name = name
+        self.line = line
+        self.light = light
+        self.filterType = filterType
+        self.filterRaw = filterRaw
+        self.items = items
+    }
+
+    init?(_ o: JSON) {
+        let id = o.string("id")
+        let items = o.objects("items").map(Title.init)
+        guard !id.isEmpty, !items.isEmpty else { return nil }
+        let filter = o.object("filter") ?? [:]
+        self.id = id
+        self.name = o.string("name")
+        self.line = o.string("line")
+        self.light = o.string("light")
+        self.filterType = filter.text("type") ?? "all"
+        self.filterRaw = Json.encode(filter)
+        self.items = items
+    }
+
+    var filterJSON: JSON { (Json.decode(filterRaw) as? JSON) ?? [:] }
+}
+
 enum HomeRowEntry: Identifiable {
     static let forYouMovieKey = "vera:forYou:movie"
     static let forYouSeriesKey = "vera:forYou:series"
@@ -343,6 +379,7 @@ enum HomeRowEntry: Identifiable {
     case forYouMovie([Title])
     case forYouSeries([Title])
     case newForYou(name: String, items: [Title])
+    case moodShelf(HomeMoodRow, [Title])
     case catalog(Row)
 
     var layoutKey: String {
@@ -350,6 +387,7 @@ enum HomeRowEntry: Identifiable {
         case .forYouMovie: Self.forYouMovieKey
         case .forYouSeries: Self.forYouSeriesKey
         case .newForYou: Self.newForYouKey
+        case .moodShelf(let row, _): Self.moodRowKey(row.id)
         case .catalog(let row): row.key
         }
     }
@@ -359,6 +397,7 @@ enum HomeRowEntry: Identifiable {
         case .forYouMovie: "foryou:movie"
         case .forYouSeries: "foryou:series"
         case .newForYou: "verafresh"
+        case .moodShelf(let row, _): "veramood:\(row.id)"
         case .catalog(let row): "row:\(row.key):\(row.index)"
         }
     }
@@ -367,7 +406,7 @@ enum HomeRowEntry: Identifiable {
 
     var titles: [Title] {
         switch self {
-        case .forYouMovie(let items), .forYouSeries(let items), .newForYou(_, let items): items
+        case .forYouMovie(let items), .forYouSeries(let items), .newForYou(_, let items), .moodShelf(_, let items): items
         case .catalog(let row): row.items
         }
     }
@@ -415,6 +454,7 @@ enum HomeRowOrder {
         return layout.order.count + index
     }
 
+    /** Merges visible row keys into `existingOrder`, anchoring unshown blocks beside their original visible neighbor (matches Android's `veraMergeHomeOrder`) */
     static func mergeOrder(existingOrder: [String], visibleKeys: [String]) -> [String] {
         let visible = unique(visibleKeys)
         let visibleSet = Set(visible)
@@ -445,6 +485,7 @@ enum HomeRowOrder {
         who: String?,
         forYou: (who: String, row: ListRow?)?,
         fresh: (who: String, row: ListRow?)?,
+        moods: (who: String, rows: [HomeMoodRow])? = nil,
         catalogs: [Row],
         layout: HomeLayout,
         fits: (String) -> Bool = { _ in true }
@@ -460,13 +501,50 @@ enum HomeRowOrder {
             let items = row.items.filter { fits($0.type) }
             if !items.isEmpty { entries.append(.newForYou(name: row.name, items: items)) }
         }
+        if let md = moods, let who, md.who == who {
+            for mood in md.rows {
+                let items = mood.items.filter { fits($0.type) }
+                if !items.isEmpty { entries.append(.moodShelf(mood, items)) }
+            }
+        }
         for row in catalogs {
+            guard fits(row.type) else { continue }
             if row.state != .ready || !row.items.isEmpty {
                 entries.append(.catalog(row))
             }
         }
         let canonical = entries.filter { $0.layoutKey.hasPrefix("vera:") }.map(\.layoutKey)
         return arrange(entries, layout: layout, keyOf: \.layoutKey, catalogRankOf: { _, i in i }, canonicalVeraOrder: canonical, filterHidden: true)
+    }
+
+    /** Keeps already-shown mood rows in place while a partial refresh is still building the rest */
+    static func mergeMoodRowsSoFar(shown: [HomeMoodRow], built: [HomeMoodRow]) -> [HomeMoodRow] {
+        guard !shown.isEmpty else { return built }
+        let byId = Dictionary(built.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+        var seen: Set<String> = []
+        var out: [HomeMoodRow] = []
+        for row in shown {
+            seen.insert(row.id)
+            out.append(byId[row.id] ?? row)
+        }
+        for row in built where !seen.contains(row.id) {
+            out.append(row)
+        }
+        return out
+    }
+
+    /** "Films · Fixture", "Series · Vera" (mirrors veraRowMeta in VeraRowMenu.kt) */
+    static func rowMeta(type: String?, from: String?) -> String? {
+        let kind: String?
+        switch type {
+        case "movie": kind = "Films"
+        case "series": kind = "Series"
+        case nil, "", "all": kind = nil
+        default: kind = type?.capitalized
+        }
+        let source = from?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = [kind, (source?.isEmpty == false ? source : nil)].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     /** "Popular Films" / "Popular Series" only when two visible catalogs share one name */
@@ -541,6 +619,8 @@ enum HomeQuiet {
         case (.forYouMovie(let x), .forYouMovie(let y)): x == y
         case (.forYouSeries(let x), .forYouSeries(let y)): x == y
         case (.newForYou(let xn, let xi), .newForYou(let yn, let yi)): xn == yn && xi == yi
+        case (.moodShelf(let xr, let xi), .moodShelf(let yr, let yi)):
+            xr.id == yr.id && xr.name == yr.name && xr.line == yr.line && xr.light == yr.light && xr.filterRaw == yr.filterRaw && xi == yi
         case (.catalog(let x), .catalog(let y)): rowsEqual(x, y)
         default: false
         }
@@ -661,6 +741,9 @@ final class QuietHome {
         case .newForYou(let name, let items):
             let kept = items.filter(isAllowed)
             return kept.isEmpty ? nil : .newForYou(name: name, items: kept)
+        case .moodShelf(let row, let items):
+            let kept = items.filter(isAllowed)
+            return kept.isEmpty ? nil : .moodShelf(row, kept)
         case .catalog(let row):
             guard row.state == .ready else { return .catalog(row) }
             var copy = row
@@ -688,6 +771,8 @@ final class QuietHome {
             return .forYouSeries(marks(a, b))
         case (.newForYou(let name, let a), .newForYou(_, let b)):
             return .newForYou(name: name, items: marks(a, b))
+        case (.moodShelf(let row, let a), .moodShelf(_, let b)):
+            return .moodShelf(row, marks(a, b))
         case (.catalog(let a), .catalog(let b)):
             var copy = a
             copy.discover = b.discover ?? a.discover
@@ -761,6 +846,7 @@ final class HomeLane: LaneState {
     var rules: HomeRulesSnapshot?
     var fresh: (who: String, row: ListRow?)?
     var forYouTagged: (who: String, row: ListRow?)?
+    var moodRows: (who: String, rows: [HomeMoodRow])?
     var billboardReady = false
     var billboardSeconds = 9
     var pulled = false
@@ -768,6 +854,9 @@ final class HomeLane: LaneState {
     var homeTurn = 0
     var boardLoaded = false
     var gone: Set<String> = []
+    var dismissedContinue: Set<String> = []
+    var watchedOverrides: [String: Bool] = [:]
+    var libraryOverrides: [String: Bool] = [:]
     /** Adult-marked `"type:id"` keys discovered from raw JSON (adult, isAdult, behaviorHints.adult, certification/rated) */
     var adultMarkedIds: Set<String> = []
     /** Allowed `"type:id"` keys from VeraShared.ask("allowed"), or nil while unanswered / failed */
@@ -798,11 +887,27 @@ final class HomeLane: LaneState {
     }
     @ObservationIgnored var billboardLaterTask: Task<Void, Never>?
     @ObservationIgnored var billboardUpgradeTask: Task<Void, Never>?
+    @ObservationIgnored var moodRowsTask: Task<Void, Never>?
+    @ObservationIgnored var moodRowsTaskGen = 0
     @ObservationIgnored var allowedTask: Task<Void, Never>?
     @ObservationIgnored var allowedTaskGen = 0
+    @ObservationIgnored var layoutSaveGen = 0
+    @ObservationIgnored var layoutSaveTask: Task<Void, Never>?
+    @ObservationIgnored var pendingLayoutSave: (who: String, data: JSON)?
     @ObservationIgnored var allowedSignature = ""
     @ObservationIgnored var hydratedCacheTag: String?
     @ObservationIgnored var homeRowsUnsaved = false
+
+    func effectiveTitle(_ title: Title) -> Title {
+        let key = HomeTitleFilter.key(title)
+        let w = watchedOverrides[key] ?? title.watched
+        let l = libraryOverrides[key] ?? title.inLibrary
+        guard w != title.watched || l != title.inLibrary else { return title }
+        var copy = title
+        copy.watched = w
+        copy.inLibrary = l
+        return copy
+    }
 
     /** Keeps a title's first-shown poster for this opening so 3rd-opening poster rotation never jumps on screen */
     func steady(_ title: Title) -> Title {
@@ -920,10 +1025,61 @@ final class HomeLane: LaneState {
         return task
     }
 
+    /** Reloads pinned Mood rows for `who`, merging partial builds and retrying transient nil replies like Android's `Stremio.refreshMoodRows` */
+    @discardableResult
+    func refreshMoodRows(
+        who: String,
+        isCurrent: @escaping @MainActor () -> Bool = { true },
+        ask: @escaping @MainActor () async -> JSON?,
+        sleepMs: @escaping @MainActor (UInt64) async -> Void = { ms in
+            if ms > 0 { try? await Task.sleep(for: .milliseconds(ms)) }
+        },
+        onRawRows: @escaping @MainActor ([JSON]) -> Void = { _ in },
+        onFinalRows: @escaping @MainActor ([JSON]) -> Void = { _ in }
+    ) -> Task<Void, Never>? {
+        guard !who.isEmpty else { return nil }
+        moodRowsTaskGen += 1
+        let taskGen = moodRowsTaskGen
+        moodRowsTask?.cancel()
+        let askedLimits = limits.now(who: who)
+        if moodRows?.who != who { moodRows = nil }
+        let task = Task { @MainActor [weak self] in
+            for pass in 0..<6 {
+                guard let self, !Task.isCancelled, self.moodRowsTaskGen == taskGen, isCurrent() else { return }
+                let answer = await ask()
+                guard !Task.isCancelled, self.moodRowsTaskGen == taskGen, isCurrent() else { return }
+                guard self.limits.holds(who: who, asked: askedLimits) else { return }
+                guard let answer else {
+                    if pass < 2 {
+                        await sleepMs(2000)
+                        continue
+                    }
+                    return
+                }
+                let rawRows = answer.objects("rows")
+                onRawRows(rawRows)
+                let list = rawRows.compactMap(HomeMoodRow.init)
+                let partial = answer.bool("partial")
+                let merged = (partial && pass < 5)
+                    ? HomeRowOrder.mergeMoodRowsSoFar(shown: self.moodRows?.rows ?? [], built: list)
+                    : list
+                self.moodRows = (who, merged)
+                if !partial {
+                    onFinalRows(rawRows)
+                    return
+                }
+                if pass < 5 { await sleepMs(2500) }
+            }
+        }
+        moodRowsTask = task
+        return task
+    }
+
     func forget() {
         rules = nil
         fresh = nil
         forYouTagged = nil
+        moodRows = nil
         billboardReady = false
         billboardSeconds = 9
         pulled = false
@@ -931,6 +1087,9 @@ final class HomeLane: LaneState {
         homeTurn += 1
         boardLoaded = false
         gone = []
+        dismissedContinue = []
+        watchedOverrides = [:]
+        libraryOverrides = [:]
         adultMarkedIds = []
         allowedIds = nil
         allowedLimits = nil
@@ -956,11 +1115,19 @@ final class HomeLane: LaneState {
         billboardLaterTask = nil
         billboardUpgradeTask?.cancel()
         billboardUpgradeTask = nil
+        moodRowsTaskGen += 1
+        moodRowsTask?.cancel()
+        moodRowsTask = nil
         allowedTask?.cancel()
         allowedTask = nil
+        layoutSaveGen += 1
+        layoutSaveTask?.cancel()
+        layoutSaveTask = nil
+        pendingLayoutSave = nil
         hydratedCacheTag = nil
         homeRowsUnsaved = false
         UserDefaults.standard.removeObject(forKey: "x.fresh")
+        UserDefaults.standard.removeObject(forKey: "x.moods")
         UserDefaults.standard.removeObject(forKey: "x.homeLimits")
         UserDefaults.standard.removeObject(forKey: "x.homeRules")
         UserDefaults.standard.removeObject(forKey: "x.adultMarked")
@@ -1009,8 +1176,10 @@ extension Stremio {
             forYou = nil
             homeLane.forYouTagged = nil
             homeLane.fresh = nil
+            homeLane.moodRows = nil
             cache.removeObject(forKey: "x.forYou")
             cache.removeObject(forKey: "x.fresh")
+            cache.removeObject(forKey: "x.moods")
             cache.removeObject(forKey: "x.homeLimits")
             return
         }
@@ -1031,6 +1200,13 @@ extension Stremio {
                     let row = ListRow(rowJson)
                     if !row.items.isEmpty { homeLane.fresh = (who, row) }
                 }
+                if homeLane.moodRows == nil,
+                   let rawMoods = cache.string(forKey: "x.moods").flatMap({ Json.decode($0) as? JSON }),
+                   rawMoods.string("who") == who,
+                   rawMoods.string("limits") == savedLimits {
+                    let rows = rawMoods.objects("row").compactMap(HomeMoodRow.init)
+                    if !rows.isEmpty { homeLane.moodRows = (who, rows) }
+                }
             } else if homeLane.limits.now(who: who) != nil {
                 forgetSavedHomeRows()
             }
@@ -1044,12 +1220,14 @@ extension Stremio {
         forYou = nil
         homeLane.forYouTagged = nil
         homeLane.fresh = nil
+        homeLane.moodRows = nil
         cache.removeObject(forKey: "x.forYou")
         cache.removeObject(forKey: "x.fresh")
+        cache.removeObject(forKey: "x.moods")
         cache.removeObject(forKey: "x.homeLimits")
     }
 
-    private func saveHomeRow(key: String, who: String, row: JSON?) {
+    private func saveHomeRow(key: String, who: String, row: Any?) {
         guard viewer?.id == who else { return }
         let limits = homeLane.limits.now(who: who)
         if limits == nil { homeLane.homeRowsUnsaved = true }
@@ -1093,6 +1271,9 @@ extension Stremio {
         if let freshObj = cache.string(forKey: "x.fresh").flatMap({ Json.decode($0) as? JSON })?.object("row") {
             found.formUnion(HomeTitleFilter.collectAdultIds(from: freshObj.objects("items")))
         }
+        if let moodRows = cache.string(forKey: "x.moods").flatMap({ Json.decode($0) as? JSON })?.objects("row") {
+            for row in moodRows { found.formUnion(HomeTitleFilter.collectAdultIds(from: row.objects("items"))) }
+        }
         if !found.isEmpty { homeLane.adultMarkedIds.formUnion(found) }
     }
 
@@ -1121,11 +1302,13 @@ extension Stremio {
             forgetSavedHomeRows()
             homeLane.homeTurn += 1
             await refreshForYou(gen: gen, whoTag: whoTag)
+            refreshMoodRows(gen: gen, whoTag: whoTag)
         } else if homeLane.homeRowsUnsaved {
             homeLane.homeRowsUnsaved = false
             if nowLimits != HomeLimits.kids {
                 await refreshForYou(gen: gen, whoTag: whoTag)
             }
+            refreshMoodRows(gen: gen, whoTag: whoTag)
         }
     }
 
@@ -1193,7 +1376,7 @@ extension Stremio {
             group.addTask { @MainActor [weak self] in
                 guard let self else { return }
                 if let l = await self.dx("phone.layout") as? JSON {
-                    guard !Task.isCancelled, gen == self.veraRefreshGen, self.veraTag(self.viewer) == whoTag else { return }
+                    guard !Task.isCancelled, gen == self.veraRefreshGen, self.veraTag(self.viewer) == whoTag, self.homeLane.pendingLayoutSave == nil else { return }
                     self.layout = HomeLayout(l)
                     self.rows = self.layout.arrange(self.allRows)
                     self.cache.set(Json.encode(l), forKey: "x.layout")
@@ -1202,7 +1385,46 @@ extension Stremio {
             }
             group.addTask { @MainActor [weak self] in await self?.refreshHomeRules(gen: gen, whoTag: whoTag) }
             group.addTask { @MainActor [weak self] in await self?.refreshBillboardInterval(gen: gen, whoTag: whoTag) }
+            group.addTask { @MainActor [weak self] in self?.refreshMoodRows(gen: gen, whoTag: whoTag) }
         }
+    }
+
+    /** Reloads only Home's pinned Mood rows for the active viewer (called by Search after pinning, editing, deleting, or restoring a mood) */
+    func refreshMoodRows() async {
+        let gen = veraRefreshGen
+        let whoTag = veraTag(viewer)
+        let task = startMoodRowsRefresh(gen: gen, whoTag: whoTag)
+        await task?.value
+    }
+
+    /** Pinned Mood rows on Home (`phone.veraMoodRows`, polling while partial builds finish) */
+    func refreshMoodRows(gen: Int, whoTag: String?) {
+        _ = startMoodRowsRefresh(gen: gen, whoTag: whoTag)
+    }
+
+    @discardableResult
+    private func startMoodRowsRefresh(gen: Int, whoTag: String?) -> Task<Void, Never>? {
+        let who = viewer?.id ?? ""
+        guard !who.isEmpty else { return nil }
+        return homeLane.refreshMoodRows(
+            who: who,
+            isCurrent: { [weak self] in
+                guard let self else { return false }
+                return self.veraRefreshGen == gen && self.veraTag(self.viewer) == whoTag && self.viewer?.id == who
+            },
+            ask: { [weak self] in
+                guard let self else { return nil }
+                return await self.dxForViewer(who, "phone.veraMoodRows") as? JSON
+            },
+            onRawRows: { [weak self] rawRows in
+                guard let self else { return }
+                for r in rawRows { self.recordAdultMarkers(from: r.objects("items")) }
+            },
+            onFinalRows: { [weak self] rawRows in
+                guard let self else { return }
+                self.saveHomeRow(key: "x.moods", who: who, row: rawRows.isEmpty ? nil : rawRows)
+            }
+        )
     }
 
     func refreshMyList(gen: Int, whoTag: String?) async {
@@ -1398,15 +1620,185 @@ extension Stremio {
 
     func removeFromContinue(_ id: String) { Task { await ask("dismiss", ["id": id]) } }
 
-    func saveLayout(_ layout: HomeLayout) {
-        self.layout = layout
-        rows = layout.arrange(allRows)
-        homeLane.quietHome.arranged(layout)
-        let data: JSON = ["order": layout.order, "hidden": Array(layout.hidden), "names": layout.names]
-        cache.set(Json.encode(data), forKey: "x.layout")
-        Task {
-            await dx("homeLayout.save", data)
-            refreshExtras()
+    // MARK: - Home hold menu, row menu, and quiet layout editing (lane 1, part 2)
+
+    enum HomeWatchedOutcome: Equatable {
+        case done
+        case openTitle
+        case failed
+    }
+
+    /** Calls `dx` with the active viewer id so `vera/bridge/engine-rpc.js` rejects stale writes after a profile switch */
+    @discardableResult
+    func dxForViewer(_ who: String?, _ method: String, _ args: Any...) async -> Any? {
+        var payload: JSON = ["method": method, "args": args]
+        if let who, !who.isEmpty { payload["viewer"] = who }
+        return await ask("dx", payload)
+    }
+
+    func homeMarkWatched(who: String?, title: Title, watched: Bool, undo: Bool = false) async -> HomeWatchedOutcome {
+        guard who == nil || viewer?.id == who else { return .failed }
+        let key = HomeTitleFilter.key(title)
+        let previous = homeLane.watchedOverrides[key]
+        homeLane.watchedOverrides[key] = watched
+        let item: JSON = ["id": title.id, "type": title.type, "name": title.name, "poster": title.poster ?? ""]
+        let reply = await dx("phone.veraSearchWatched", item, watched, who ?? "", undo) as? JSON
+        guard who == nil || viewer?.id == who else { return .failed }
+        if let reply {
+            if reply.bool("direct") { return .done }
+            if let direct = reply["direct"] as? Bool, !direct {
+                if let previous { homeLane.watchedOverrides[key] = previous } else { homeLane.watchedOverrides.removeValue(forKey: key) }
+                return .openTitle
+            }
         }
+        if let previous { homeLane.watchedOverrides[key] = previous } else { homeLane.watchedOverrides.removeValue(forKey: key) }
+        return .failed
+    }
+
+    func homeKeepInList(who: String?, title: Title, add: Bool) async -> Bool {
+        guard who == nil || viewer?.id == who else { return false }
+        let key = HomeTitleFilter.key(title)
+        let previous = homeLane.libraryOverrides[key]
+        homeLane.libraryOverrides[key] = add
+        let item: JSON = [
+            "id": title.id,
+            "type": title.type,
+            "name": title.name,
+            "poster": title.poster ?? "",
+            "background": title.background ?? "",
+        ]
+        let reply = await dx("phone.veraSearchList", item, add, who ?? "") as? JSON
+        guard who == nil || viewer?.id == who else { return false }
+        if let reply, reply.bool("ok") { return true }
+        if let previous { homeLane.libraryOverrides[key] = previous } else { homeLane.libraryOverrides.removeValue(forKey: key) }
+        return false
+    }
+
+    func homeHideTitle(who: String?, title: Title, hidden: Bool) async -> Bool {
+        guard who == nil || viewer?.id == who else { return false }
+        let key = HomeTitleFilter.key(title)
+        let wasGone = homeLane.gone.contains(key)
+        if hidden { homeLane.gone.insert(key) } else { homeLane.gone.remove(key) }
+        let reply = await dxForViewer(who, "phone.veraHide", title.type, title.id, title.name, title.poster ?? "", hidden) as? JSON
+        guard who == nil || viewer?.id == who else { return false }
+        guard let reply, let settled = reply["hidden"] as? Bool, settled == hidden else {
+            if wasGone { homeLane.gone.insert(key) } else { homeLane.gone.remove(key) }
+            return false
+        }
+        if var rules = homeLane.rules {
+            if hidden { rules.hidden.insert(key) } else { rules.hidden.remove(key) }
+            homeLane.rules = rules
+        }
+        return true
+    }
+
+    func homeLikeVibe(who: String?, title: Title) {
+        guard !kidsNow, title.id.hasPrefix("tt"), who == nil || viewer?.id == who else { return }
+        veraNoteSignal(kind: "like", type: title.type, id: title.id, name: title.name)
+    }
+
+    func homeRemoveContinue(who: String?, id: String) async -> Bool {
+        guard who == nil || viewer?.id == who else { return false }
+        homeLane.dismissedContinue.insert(id)
+        let reply = await dx("phone.veraContinueDismiss", id, who ?? "") as? JSON
+        guard who == nil || viewer?.id == who else { return false }
+        if let reply, reply.bool("ok") { return true }
+        homeLane.dismissedContinue.remove(id)
+        return false
+    }
+
+    func homeLocked() async -> Bool? {
+        await dx("phone.veraLocked") as? Bool
+    }
+
+    func homeUnlock(pin: String?) async -> JSON? {
+        if let pin { return await dx("phone.veraUnlock", pin) as? JSON }
+        return await dx("phone.veraUnlock") as? JSON
+    }
+
+    func homeMoodsState(who: String? = nil) async -> JSON? {
+        await dxForViewer(who ?? viewer?.id, "phone.veraMoodsState") as? JSON
+    }
+
+    private func reloadHomeLayoutAfterSaveFailure(who: String, gen: Int) async {
+        guard homeLane.layoutSaveGen == gen, (who.isEmpty || viewer?.id == who) else { return }
+        if let l = await dxForViewer(who, "phone.layout") as? JSON {
+            guard homeLane.layoutSaveGen == gen, (who.isEmpty || viewer?.id == who) else { return }
+            let restored = HomeLayout(l)
+            layout = restored
+            rows = restored.arrange(allRows)
+            homeLane.quietHome.arranged(restored)
+            cache.set(Json.encode(l), forKey: "x.layout")
+            if let tag = veraTag(viewer) { cache.set(tag, forKey: "x.cacheViewer") }
+        }
+    }
+
+    /** Optimistically saves Home layout with debounced `phone.veraSaveLayout` (no full Home refetch storm) */
+    func saveHomeLayoutQuiet(_ next: HomeLayout) {
+        let who = viewer?.id ?? ""
+        homeLane.layoutSaveGen += 1
+        let gen = homeLane.layoutSaveGen
+        layout = next
+        rows = next.arrange(allRows)
+        homeLane.quietHome.arranged(next)
+        let data: JSON = ["order": next.order, "hidden": Array(next.hidden), "names": next.names]
+        cache.set(Json.encode(data), forKey: "x.layout")
+        if let tag = veraTag(viewer) { cache.set(tag, forKey: "x.cacheViewer") }
+        homeLane.pendingLayoutSave = (who, data)
+        homeLane.layoutSaveTask?.cancel()
+        homeLane.layoutSaveTask = Task {
+            try? await Task.sleep(for: .milliseconds(180))
+            guard !Task.isCancelled, homeLane.layoutSaveGen == gen, (who.isEmpty || viewer?.id == who) else { return }
+            homeLane.pendingLayoutSave = nil
+            let res = await dxForViewer(who, "phone.veraSaveLayout", data) as? JSON
+            if res?.bool("ok") != true {
+                await reloadHomeLayoutAfterSaveFailure(who: who, gen: gen)
+            }
+        }
+    }
+
+    func flushHomeLayoutSave() {
+        guard let pending = homeLane.pendingLayoutSave else { return }
+        let gen = homeLane.layoutSaveGen
+        homeLane.pendingLayoutSave = nil
+        homeLane.layoutSaveTask?.cancel()
+        homeLane.layoutSaveTask = nil
+        guard pending.who.isEmpty || viewer?.id == pending.who else { return }
+        homeLane.layoutSaveTask = Task {
+            guard homeLane.layoutSaveGen == gen, (pending.who.isEmpty || viewer?.id == pending.who) else { return }
+            let res = await dxForViewer(pending.who, "phone.veraSaveLayout", pending.data) as? JSON
+            if res?.bool("ok") != true {
+                await reloadHomeLayoutAfterSaveFailure(who: pending.who, gen: gen)
+            }
+        }
+    }
+
+    func moveHomeRow(key: String, by delta: Int, visibleKeys: [String]) {
+        guard let from = visibleKeys.firstIndex(of: key) else { return }
+        let to = from + delta
+        guard visibleKeys.indices.contains(to) else { return }
+        var reordered = visibleKeys
+        reordered.insert(reordered.remove(at: from), at: to)
+        var next = layout
+        next.order = HomeRowOrder.mergeOrder(existingOrder: layout.order, visibleKeys: reordered)
+        saveHomeLayoutQuiet(next)
+    }
+
+    func hideHomeRow(key: String, name: String) {
+        let who = viewer?.id
+        var next = layout
+        next.hidden.insert(key)
+        saveHomeLayoutQuiet(next)
+        VeraHaptics.confirm()
+        show("\(name) hidden") { [weak self] in
+            guard let self, who == nil || self.viewer?.id == who else { return }
+            var back = self.layout
+            back.hidden.remove(key)
+            self.saveHomeLayoutQuiet(back)
+        }
+    }
+
+    func saveLayout(_ layout: HomeLayout) {
+        saveHomeLayoutQuiet(layout)
     }
 }
