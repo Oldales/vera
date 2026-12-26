@@ -844,9 +844,12 @@ extension Stremio {
         let whoTag = veraTag(viewer)
         libraryLane.downloadPlaySeq += 1
         let playSeq = libraryLane.downloadPlaySeq
+        // (the last thing asked for plays: a stream still being looked for is called off, and a Play after this calls this off)
+        let request = playLane.beginRequest(viewer: who, target: .player)
+        playLane.clearPending(ifSeq: request)
 
         func stillValid() -> Bool {
-            playSeq == libraryLane.downloadPlaySeq && LibraryLane.mayContinueDownloadPlay(
+            playSeq == libraryLane.downloadPlaySeq && request == playLane.requestSeq && LibraryLane.mayContinueDownloadPlay(
                 startingViewerId: who,
                 startingViewerTag: whoTag,
                 currentViewerId: viewer?.id,
@@ -880,21 +883,21 @@ extension Stremio {
             if item.adultClass != .legacy { saved["veraAdult"] = item.adultClass.rawValue }
             let answer = await dxForViewer(who, "phone.veraSavedLink", saved, [Any]())
             guard stillValid() else { return }
-            let reply = answer as? JSON
             // (P0-A HIGH 1: the class the page found for the title online, never from one it couldn't find; a legacy
             // download takes it, and a stored clean one upgrades to adult if found adult. AdultSafetySpec foundStored, reclassify)
-            let found = reply.flatMap { r in r.text("veraDenied") == "unavailable" ? nil : Downloads.AdultClass(rawValue: r.string("veraAdult")) }
-            let stored = Downloads.shared.reclassify(item, found: found)
-            if let reply = reply, reply.text("veraDenied") == "deny" {
-                return show(reply.text("message") ?? Self.adultDenied)
-            }
-            let allowed = answer is String || reply?["link"] is String
-            if !allowed, stored != .clean {
+            let stored = Downloads.shared.reclassify(item, found: PlayAnswer.foundOf(answer))
+            let saidNow = PlayAnswer.read(answer)
+            var outcome = PlayAnswer.savedOutcome(adultOn: false, stored: stored, answer: saidNow)
+            // (18+ only matters for what wouldn't play without it: asking can take a while with no connection)
+            if outcome != PlayAnswer.savedOutcome(adultOn: true, stored: stored, answer: saidNow) {
                 let adultAllowed = await adultOn(for: who)
                 guard stillValid() else { return }
-                if !adultAllowed {
-                    return show(stored == .adult ? Self.adultDenied : Self.adultVerify)
-                }
+                outcome = PlayAnswer.savedOutcome(adultOn: adultAllowed, stored: stored, answer: saidNow)
+            }
+            switch outcome {
+            case .playOnline, .playOffline: break
+            case .block(let message): return show(message)
+            case .verify: return show(Self.adultVerify)
             }
             // (the subtitle setting as it is now, not as the download was saved with; the page not answering keeps that)
             var subtitles = payload.objects("subtitles")

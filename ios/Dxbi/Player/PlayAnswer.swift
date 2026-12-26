@@ -1,7 +1,7 @@
 import Foundation
 
 /**
- * Native side of `vera/proofs/AdultSafetySpec.lean` (`nativeLink`, `savedOutcome`, `foundStored`, `reclassify`)
+ * Native side of `vera/proofs/AdultSafetySpec.lean` (`nativeLink`, `savedOutcome`, `foundStored`)
  * and `vera/proofs/StreamRetrySpec.lean` (`readLinkCheck`, `resolveDirectLink`), matching Android's `VeraPlayAnswer.kt`.
  *
  * A refusal (`deny`) stays distinct from a failed/unavailable check (`unavailable`) and from no answer (`missing`).
@@ -16,12 +16,8 @@ enum PlayAnswer: Equatable {
     /** No answer (the page wasn't ready, timed out, or returned nothing). */
     case missing
 
-    /** Stored classification written when a download was saved (`veraAdult`); `.legacy` for pre-P0 downloads. */
-    enum Stored: String, Equatable, CaseIterable {
-        case adult = "adult"
-        case clean = "clean"
-        case legacy = "legacy"
-    }
+    /** What a download was saved as (`veraAdult`). What it becomes after an online check is `Downloads.AdultClass.reclassify` */
+    typealias Stored = Downloads.AdultClass
 
     /** Outcome for a saved download under the viewer's current 18+ setting and page answer. */
     enum Saved: Equatable {
@@ -131,38 +127,6 @@ enum PlayAnswer: Equatable {
     }
 
     /**
-     * Class a download keeps after an online check (`AdultSafetySpec.reclassify`):
-     * only `.legacy` moves to `.clean` or `.adult`; saved `.clean`/`.adult` never change.
-     */
-    static func reclassify(stored: Stored, found: Stored?) -> Stored {
-        if stored == .legacy, let found, found != .legacy { return found }
-        return stored
-    }
-
-    /** Wire value for `veraAdult` (`nil` for `.legacy`, which is never written). */
-    static func storedName(_ stored: Stored) -> String? {
-        switch stored {
-        case .clean: return "clean"
-        case .adult: return "adult"
-        case .legacy: return nil
-        }
-    }
-
-    /** Returns `stream` with `veraAdult` updated only when `stream` was `.legacy` and `reclassified` is clean/adult. */
-    static func withReclassified(_ stream: JSON, reclassified: String?) -> JSON {
-        let stored = storedOf(stream)
-        let candidate = reclassified.flatMap { value -> Stored? in
-            let parsed = storedOf(["veraAdult": value])
-            return parsed == .legacy ? nil : parsed
-        }
-        let next = reclassify(stored: stored, found: candidate)
-        guard next != stored, let name = storedName(next) else { return stream }
-        var copy = stream
-        copy["veraAdult"] = name
-        return copy
-    }
-
-    /**
      * Link `play(_ option:)` hands to the player (`AdultSafetySpec.nativeLink`):
      * - `.link(l)` -> `l`
      * - `.denied` (`deny` or `unavailable`) -> `nil` regardless of `adultOn`
@@ -219,15 +183,6 @@ enum PlayAnswer: Equatable {
     static func messageOf(_ answer: PlayAnswer) -> String {
         if case .denied(_, let message) = answer { return message }
         return unavailableMessage
-    }
-
-    /** Download's stored class (`AdultSafetySpec`): only explicit `"adult"` / `"clean"` count; else `.legacy`. */
-    static func storedOf(_ stream: JSON?) -> Stored {
-        switch stream?.string("veraAdult") {
-        case "adult": return .adult
-        case "clean": return .clean
-        default: return .legacy
-        }
     }
 
     /** Saved download outcome (`AdultSafetySpec.savedOutcome`). */

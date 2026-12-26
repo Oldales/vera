@@ -318,13 +318,11 @@ final class StreamRetryTests: XCTestCase {
             }
         }
 
-        // foundOf ignores unavailable answers; only legacy downloads reclassify.
+        // foundOf ignores unavailable answers (what a download becomes then: DownloadsTests, RulesTests)
         XCTAssertNil(PlayAnswer.foundOf(["veraAdult": "clean", "veraDenied": "unavailable"]))
         XCTAssertEqual(PlayAnswer.foundOf(["veraAdult": "clean", "link": "#/player/x"]), .clean)
-        XCTAssertEqual(PlayAnswer.reclassify(stored: .legacy, found: .clean), .clean)
-        XCTAssertEqual(PlayAnswer.reclassify(stored: .legacy, found: .adult), .adult)
-        XCTAssertEqual(PlayAnswer.reclassify(stored: .adult, found: .clean), .adult)
-        XCTAssertEqual(PlayAnswer.reclassify(stored: .clean, found: .adult), .clean)
+        XCTAssertNil(PlayAnswer.foundOf(["veraAdult": "legacy"]))
+        XCTAssertNil(PlayAnswer.foundOf("https://saved.invalid/video"))
 
         // adultOn requires matching viewer, no age cap, and not a kids profile.
         XCTAssertTrue(PlayAnswer.adultOn(viewerId: "a", rulesViewerId: "a", rulesAdult: true, kidsAge: 0, kids: false))

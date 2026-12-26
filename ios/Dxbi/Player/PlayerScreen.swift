@@ -178,7 +178,8 @@ struct PlayerScreen: View {
             "This stream couldn't play here",
             isPresented: Binding(
                 get: { playback.otherAppOffer != nil },
-                set: { if !$0 { playback.declineOtherAppOffer() } }
+                // (a moment later: SwiftUI may say it's closed before the button's own action, which would refuse the offer)
+                set: { if !$0 { Task { @MainActor in playback.declineOtherAppOffer() } } }
             ),
             presenting: playback.otherAppOffer
         ) { offer in

@@ -26,7 +26,7 @@ final class Downloads: NSObject {
      * P0-A: what a download keeps about itself ("veraAdult" in its payload, AdultSafetySpec Stored). Offline with
      * 18+ off only a clean one plays; one saved before P0-A ("legacy") waits for one connected check.
      */
-    enum AdultClass: String {
+    enum AdultClass: String, CaseIterable {
         case clean, adult, legacy
 
         /** The class a download keeps after a connected check (AdultSafetySpec reclassify): legacy takes a found

@@ -10,6 +10,8 @@ import UIKit
 final class PlayerHost: UIHostingController<AnyView> {
 
     private static weak var shown: PlayerHost?
+    /** On its way out, but still coming up: it goes once it's there */
+    private static weak var leaving: PlayerHost?
     /** Stremio's page: it goes with the player (see PageBox) */
     private static weak var page: WKWebView?
     private static var held: PlayerControlsModel.HeldOrientation = .free
@@ -213,7 +215,7 @@ final class PlayerHost: UIHostingController<AnyView> {
     /** The screen in front, once nothing is coming or going over it; nil: not now */
     @MainActor
     static func front() -> UIViewController? {
-        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first,
+        guard leaving == nil, let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first,
               var top = scene.keyWindow?.rootViewController else { return nil }
         while let next = top.presentedViewController, !next.isBeingDismissed { top = next }
         let busy = top.transitionCoordinator != nil || top.isBeingDismissed || top.isBeingPresented || top.presentedViewController != nil
@@ -230,7 +232,23 @@ final class PlayerHost: UIHostingController<AnyView> {
         AppDelegate.orientations = .portrait
         let presenter = host.presentingViewController
         presenter?.setNeedsUpdateOfSupportedInterfaceOrientations()
-        host.dismiss(animated: true) {
+        takeAway(host, from: presenter, tries: 0)
+    }
+
+    /**
+     * iOS ignores a dismissal while the screen is still coming up (a stream that fails at once), which left it there, black,
+     * with nothing on it: it waits for that. Asked of the screen under it: asked of the player itself, an alert over it
+     * would go and the player stay
+     */
+    @MainActor
+    private static func takeAway(_ host: PlayerHost, from presenter: UIViewController?, tries: Int) {
+        if host.isBeingPresented, tries < 40 {
+            leaving = host
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { takeAway(host, from: presenter, tries: tries + 1) }
+            return
+        }
+        leaving = nil
+        (presenter ?? host).dismiss(animated: true) {
             // the page back under the app's screens, unless another player has it already
             if let page, page.superview === host.view { bringBack(page) }
             presenter?.setNeedsUpdateOfSupportedInterfaceOrientations()
