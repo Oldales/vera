@@ -414,7 +414,7 @@ final class LumiFlarePoseTests: XCTestCase {
             }
             LazyVGrid(columns: cols, spacing: 8) {
                 Self.cell("Bookworm", look: LumiAppearance(eyewearId: "bookworm"))
-                Self.cell("Charcoal+Spec", look: LumiAppearance(bodyId: "charcoal", eyewearId: "bookworm"))
+                Self.cell("Dark+Specs", look: LumiAppearance(bodyId: "charcoal", eyewearId: "bookworm"))
                 Self.cell("Sailor+Specs", look: LumiAppearance(accessoryId: "sailor", eyewearId: "bookworm"))
                 Self.cell("Acorn+Specs", look: LumiAppearance(accessoryId: "acorn", eyewearId: "bookworm"))
                 Self.cell("Director+Air", look: LumiAppearance(bodyId: "sky", flameId: "coral", eyeId: "cozy", smileId: "cat", accessoryId: "beret", earsId: "airmail", eyewearId: "bookworm"))
