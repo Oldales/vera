@@ -167,13 +167,22 @@ extension ScreenTests {
         XCTAssertTrue(app.buttons["Sign Out"].exists)
     }
 
+    /** Normal Who's watching (page is ready, even with a slow veraWho): the release waits until a viewer is chosen */
+    func testUpdateWaitsForNormalWhoIsWatching() throws {
+        try open("update-who-normal")
+        waitFor("Alexandria")
+        XCTAssertFalse(app.buttons["Open the release page"].waitForExistence(timeout: 3))
+        element("Alexandria").tap()
+        waitFor("Vera 2.39.0 is ready")
+    }
+
     /** An update alone (no What's new) arrives while a sheet is open: it waits until that sheet closes */
     func testUpdateAloneWaitsForAnOpenSheet() throws {
         try open("update-busy")
         waitFor("Continue Watching")
         app.buttons["Watch party"].firstMatch.tap()
         waitFor("Watch party didn't load")
-        XCTAssertFalse(app.buttons["Open the release page"].waitForExistence(timeout: 12))
+        XCTAssertFalse(app.buttons["Open the release page"].waitForExistence(timeout: 5))
         XCTAssertTrue(element("Watch party didn't load").exists)
         app.buttons["Done"].firstMatch.tap()
         waitFor("Vera 2.39.0 is ready")

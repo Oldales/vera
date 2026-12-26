@@ -140,15 +140,18 @@ final class NoticesTests: XCTestCase {
         let fixture = VeraFixture([
             "ready": false,
             "states": ["ctx": ["signedIn": false] as JSON] as JSON,
+            "settings": ["theme": "old"] as JSON,
             "dx": [
                 "fail": ["$error": "Bridge refused"] as JSON,
                 "slow": ["$delay": 0.2, "ok": true] as JSON,
                 "timeout": ["$delay": 5.0, "ok": true] as JSON,
                 "text": ["$delay": 0.05, "$value": "FX42QT"] as JSON,
                 "nothing": ["$delay": 0.05, "$value": NSNull()] as JSON,
+                "gated": ["$after": "gate", "ok": true] as JSON,
             ] as JSON,
             "ops": [
                 "signIn": ["$error": "Offline"] as JSON,
+                "settings": ["theme": "override"] as JSON,
             ] as JSON,
         ])
 
@@ -171,7 +174,8 @@ final class NoticesTests: XCTestCase {
         }
 
         let before = Date()
-        let slow = try XCTUnwrap(try await fixture.call("dx", ["method": "slow"]) as? JSON)
+        let slowRaw = try await fixture.call("dx", ["method": "slow"])
+        let slow = try XCTUnwrap(slowRaw as? JSON)
         XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(before), 0.15)
         XCTAssertEqual(slow.bool("ok"), true)
         XCTAssertNil(slow["$delay"])
@@ -187,6 +191,18 @@ final class NoticesTests: XCTestCase {
         XCTAssertEqual(text, "FX42QT")
         let nothing = try await fixture.call("dx", ["method": "nothing"])
         XCTAssertNil(nothing)
+
+        let gatedTask = Task { try await fixture.call("dx", ["method": "gated"]) as? JSON }
+        try await Task.sleep(for: .milliseconds(40))
+        _ = try await fixture.call("dx", ["method": "gate"])
+        let gatedRaw = try await gatedTask.value
+        let gated = try XCTUnwrap(gatedRaw)
+        XCTAssertEqual(gated.bool("ok"), true)
+        XCTAssertNil(gated["$after"])
+
+        let settingsRaw = try await fixture.call("settings", [:])
+        let settings = try XCTUnwrap(settingsRaw as? JSON)
+        XCTAssertEqual(settings.string("theme"), "override")
 
         do {
             _ = try await fixture.call("signIn", [:])

@@ -12,10 +12,11 @@ import UIKit
  *
  * The file (ios/Tests/Fixtures): `from` (a file next to it that this one changes), `ready` (false: the page never
  * starts), `states` (what the page sends for each watched field, as dxbi-engine.js does), `titles` (meta_details by title
- * id), `dx` (answers by method), `ops` (answers by engine op) and `settings`. A `dx` or `ops` entry can carry `$delay`
- * (seconds to wait before answering; past the call's timeout it throws as a silent page), `$error` (throws that message)
- * and `$value` (explicit value when it isn't an object, or null). A picture is `drawn:poster:Name`, `drawn:wide:Name` or
- * `drawn:logo:Name`: a plain coloured card, with the name on it except for a wide one (the app writes over those).
+ * id), `dx` (answers by method), `ops` (answers by engine op) and `settings`. A `dx` or `ops` entry can carry `$after`
+ * (wait until that `dx` method has been asked for), `$delay` (seconds to wait before answering; past the call's timeout
+ * it throws as a silent page), `$error` (throws that message) and `$value` (explicit value when it isn't an object, or
+ * null). A picture is `drawn:poster:Name`, `drawn:wide:Name` or `drawn:logo:Name`: a plain coloured card, with the name
+ * on it except for a wide one (the app writes over those).
  */
 @MainActor
 final class VeraFixture {
@@ -46,6 +47,9 @@ final class VeraFixture {
     private weak var page: Page?
     /** Who was chosen on Who's Watching since the start */
     private var chosen: String?
+    /** `dx` methods the app has asked for so far (for `$after`) */
+    private var seenDx: Set<String> = []
+    private var waiters: [String: [CheckedContinuation<Void, Never>]] = [:]
 
     init(_ file: JSON) {
         let drawn = Self.draw(file) as? JSON ?? [:]
@@ -74,8 +78,9 @@ final class VeraFixture {
         return ops[op] != nil
     }
 
-    /** Async call matching Page.call: supports $delay (including timeout) and $error */
+    /** Async call matching Page.call: supports $after, $delay (including timeout) and $error */
     func call(_ op: String, _ args: JSON, timeout: Double = 20) async throws -> Any? {
+        if op == "dx" { noteDx(args.string("method")) }
         if let entry = rawEntry(op, args) {
             return try await resolve(entry, op: op, args: args, timeout: timeout)
         }
@@ -83,6 +88,7 @@ final class VeraFixture {
     }
 
     func answer(_ op: String, _ args: JSON) -> Any? {
+        if op != "dx", let raw = ops[op] { return unwrap(raw) }
         switch op {
         case "load":
             load(args.string("field"), args.object("args") ?? [:], args)
@@ -91,26 +97,42 @@ final class VeraFixture {
         case "settings": return settings
         case "dx":
             let method = args.string("method")
+            noteDx(method)
             guard let raw = dx[method] else {
                 print("[fixture] no answer for \(method)")
                 return nil
             }
             let answer = unwrap(raw)
             return applyDx(method: method, args: args, answer: answer)
-        default:
-            if let raw = ops[op] { return unwrap(raw) }
-            return nil
+        default: return nil
+        }
+    }
+
+    private func noteDx(_ method: String) {
+        guard !method.isEmpty else { return }
+        seenDx.insert(method)
+        for cont in waiters.removeValue(forKey: method) ?? [] { cont.resume() }
+    }
+
+    private func waitForDx(_ method: String) async {
+        guard !seenDx.contains(method) else { return }
+        await withCheckedContinuation { cont in
+            waiters[method, default: []].append(cont)
         }
     }
 
     private func rawEntry(_ op: String, _ args: JSON) -> JSON? {
         let raw: Any? = op == "dx" ? dx[args.string("method")] : ops[op]
         guard let object = raw as? JSON,
-              object["$delay"] != nil || object["$error"] != nil || object["$value"] != nil else { return nil }
+              object["$after"] != nil || object["$delay"] != nil || object["$error"] != nil || object["$value"] != nil else { return nil }
         return object
     }
 
     private func resolve(_ entry: JSON, op: String, args: JSON, timeout: Double) async throws -> Any? {
+        if let gate = entry.text("$after") {
+            await waitForDx(gate)
+            try Task.checkCancellation()
+        }
         let delay = entry.double("$delay")
         if delay > 0 {
             let wait = min(delay, max(timeout, 0))
@@ -127,10 +149,11 @@ final class VeraFixture {
 
     private func unwrap(_ raw: Any) -> Any? {
         if let object = raw as? JSON,
-           object["$delay"] != nil || object["$error"] != nil || object["$value"] != nil {
+           object["$after"] != nil || object["$delay"] != nil || object["$error"] != nil || object["$value"] != nil {
             if object.text("$error") != nil { return nil }
             if let explicit = object["$value"] { return explicit is NSNull ? nil : explicit }
             var stripped = object
+            stripped.removeValue(forKey: "$after")
             stripped.removeValue(forKey: "$delay")
             return stripped
         }

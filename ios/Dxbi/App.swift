@@ -110,7 +110,8 @@ struct RootView: View {
                 .environment(stremio)
                 .updateOffer($update, waits: news != nil || !veraWhoStuck)
         }
-        .onChange(of: veraWho && veraWhoStuck && news == nil, initial: true) { _, stuck in Updates.desk.overCover = stuck }
+        .onChange(of: veraWho && veraWhoStuck && !stremio.ready && news == nil, initial: true) { _, stuck in Updates.desk.overCover = stuck }
+        .onChange(of: stremio.ready) { _, ready in if ready, update == nil { veraWhoStuck = false } }
         .onChange(of: stremio.veraSignOutSeq) { _, _ in veraWhoReset() }
         .onChange(of: inside) { _, now in if !now { veraWhoReset() } }
         .onChange(of: inside ? stremio.viewers.count : 0, initial: true) { _, count in
@@ -131,6 +132,7 @@ struct RootView: View {
                 }
                 let wanted = who == nil || who?.bool("show") == true || who?.bool("mustChoose") == true
                 if run == veraWhoRun, stremio.veraSignOutSeq == seq, stremio.account?.signedIn == true || stremio.guest {
+                    if who != nil, update == nil { veraWhoStuck = false }
                     veraWhoClear = !wanted
                     veraWho = wanted
                 }
@@ -216,7 +218,7 @@ struct RootView: View {
             veraWhoClear = true
             veraWhoSettled = true
         } else {
-            veraWhoStuck = true
+            veraWhoStuck = !stremio.ready && stremio.viewers.isEmpty
             veraWho = true
         }
     }
