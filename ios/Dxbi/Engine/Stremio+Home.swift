@@ -699,6 +699,25 @@ final class QuietHome {
     }
 }
 
+// MARK: - Shared-engine allowed check (distinguishes nil = no answer from [] = nothing allowed)
+
+enum HomeAllowed {
+    /** Growing retry waits (ms) when the shared engine gives no answer */
+    static let retryDelaysMs: [UInt64] = [1_000, 2_000, 4_000]
+
+    /**
+     * Asks the shared engine which of `titles` may show for the active viewer.
+     * Returns `nil` when the engine gave no answer (timeout/error/unlinked), or a `Set` of `"type:id"` keys
+     * (including an empty `Set` when the engine answered `[]`, meaning nothing is allowed).
+     */
+    static func ask(_ titles: [Title], using shared: VeraShared = .shared) async -> Set<String>? {
+        guard !titles.isEmpty else { return [] }
+        let payload = titles.map { ["id": $0.id, "type": $0.type, "name": $0.name] as JSON }
+        guard let kept = await shared.ask("allowed", ["titles": payload]) as? [Any] else { return nil }
+        return Set(kept.compactMap { ($0 as? JSON).map { $0.string("type") + ":" + $0.string("id") } })
+    }
+}
+
 // MARK: - HomeLane (LaneState, Stremio.swift)
 
 /** Home's own state (LaneState, Stremio.swift) */
@@ -717,8 +736,10 @@ final class HomeLane: LaneState {
     var gone: Set<String> = []
     /** Adult-marked `"type:id"` keys discovered from raw JSON (adult, isAdult, behaviorHints.adult, certification/rated) */
     var adultMarkedIds: Set<String> = []
-    /** Allowed `"type:id"` keys from VeraShared.allowed when the shared engine filters this viewer's lists */
+    /** Allowed `"type:id"` keys from VeraShared.ask("allowed"), or nil while unanswered / failed */
     var allowedIds: Set<String>?
+    /** True when calm retries of `allowed` all got no answer (nil); cleared on retry, foreground, pull, or answer */
+    var allowedFailed = false
     /** True only in simulator fixtures that omit shared.allowed so pre-existing fixtures aren't blanked */
     var allowedFixtureFallback = false
     var quietRows: [HomeRowEntry] = []
@@ -734,6 +755,7 @@ final class HomeLane: LaneState {
     @ObservationIgnored var billboardLaterTask: Task<Void, Never>?
     @ObservationIgnored var billboardUpgradeTask: Task<Void, Never>?
     @ObservationIgnored var allowedTask: Task<Void, Never>?
+    @ObservationIgnored var allowedTaskGen = 0
     @ObservationIgnored var allowedSignature = ""
     @ObservationIgnored var hydratedCacheTag: String?
     @ObservationIgnored var homeRowsUnsaved = false
@@ -755,6 +777,78 @@ final class HomeLane: LaneState {
         return copy
     }
 
+    /** Runs shared-engine `allowed` check on this lane, keeping `nil` (no answer) distinct from `[]` (nothing allowed) */
+    @discardableResult
+    func refreshAllowed(
+        titles: [Title],
+        whoTag: String,
+        kids: Bool,
+        force: Bool = false,
+        using shared: VeraShared = .shared,
+        retryDelaysMs: [UInt64] = HomeAllowed.retryDelaysMs,
+        isCurrent: @escaping @MainActor () -> Bool = { true }
+    ) -> Task<Void, Never>? {
+        guard shared.isHere else {
+            if allowedIds != nil { allowedIds = nil }
+            if allowedFailed { allowedFailed = false }
+            allowedSignature = ""
+            return nil
+        }
+        let isKids = kids || (rules?.kidsAge ?? 0) > 0
+        let needsSharedCheck = isKids || !(rules?.hidden.isEmpty ?? true)
+        guard needsSharedCheck else {
+            if allowedIds != nil { allowedIds = nil }
+            if allowedFailed { allowedFailed = false }
+            allowedTask?.cancel()
+            allowedTask = nil
+            allowedSignature = ""
+            return nil
+        }
+        var seen: Set<String> = []
+        let unique = titles.filter { seen.insert("\($0.type):\($0.id)").inserted }
+        guard !unique.isEmpty else { return nil }
+        let sig = "\(whoTag)|\(rules?.kidsAge ?? 0)|\(rules?.adultContent ?? false)|" + unique.map { "\($0.type):\($0.id)" }.sorted().joined(separator: ",")
+        guard force || sig != allowedSignature else { return allowedTask }
+        allowedSignature = sig
+        allowedFailed = false
+        allowedTaskGen += 1
+        let taskGen = allowedTaskGen
+        allowedTask?.cancel()
+        let task = Task { @MainActor [weak self] in
+            for attempt in 0...retryDelaysMs.count {
+                if attempt > 0 {
+                    let delayMs = retryDelaysMs[attempt - 1]
+                    if delayMs > 0 { try? await Task.sleep(for: .milliseconds(delayMs)) }
+                }
+                guard let self, !Task.isCancelled, self.allowedTaskGen == taskGen, isCurrent() else { return }
+                let ids = await HomeAllowed.ask(unique, using: shared)
+                guard !Task.isCancelled, self.allowedTaskGen == taskGen, isCurrent() else { return }
+                if let ids {
+                    self.allowedFixtureFallback = false
+                    self.allowedFailed = false
+                    self.allowedIds = ids
+                    return
+                }
+                #if DEBUG && targetEnvironment(simulator)
+                // Pre-existing fixtures (home.json, long.json, etc.) omit shared.allowed; don't sleep-retry in fixture mode
+                if VeraFixture.current != nil && shared === VeraShared.shared {
+                    self.allowedFixtureFallback = true
+                    self.allowedFailed = false
+                    return
+                }
+                #endif
+            }
+            guard let self, !Task.isCancelled, self.allowedTaskGen == taskGen, isCurrent() else { return }
+            // No answer after calm retries: clear signature so next foreground/pull/update tries again;
+            // keep Kids closed while keeping an adult's Home open (rules.hidden still applies locally).
+            self.allowedSignature = ""
+            if !isKids { self.allowedIds = nil }
+            self.allowedFailed = true
+        }
+        allowedTask = task
+        return task
+    }
+
     func forget() {
         rules = nil
         fresh = nil
@@ -768,7 +862,9 @@ final class HomeLane: LaneState {
         gone = []
         adultMarkedIds = []
         allowedIds = nil
+        allowedFailed = false
         allowedFixtureFallback = false
+        allowedTaskGen += 1
         allowedSignature = ""
         quietRows = []
         quietAiring = []
@@ -958,55 +1054,37 @@ extension Stremio {
         }
     }
 
-    /** Runs VeraShared.allowed when the shared engine is active so Kids/age/hidden rules hold on every read */
-    func refreshAllowedIfNeeded(titles: [Title]) {
-        guard VeraShared.shared.isHere else {
-            if homeLane.allowedIds != nil { homeLane.allowedIds = nil }
-            return
-        }
+    /** Runs shared-engine `allowed` check, keeping `nil` (no answer) distinct from `[]` (nothing allowed) */
+    @discardableResult
+    func refreshAllowedIfNeeded(
+        titles: [Title],
+        force: Bool = false,
+        using shared: VeraShared = .shared,
+        retryDelaysMs: [UInt64] = HomeAllowed.retryDelaysMs
+    ) -> Task<Void, Never>? {
         let whoTag = veraTag(viewer) ?? veraCacheViewer ?? ""
-        let kids = kidsNow || (homeLane.rules?.kidsAge ?? 0) > 0
-        let rules = homeLane.rules
-        let needsSharedCheck = kids || !(rules?.hidden.isEmpty ?? true)
-        guard needsSharedCheck else {
-            if homeLane.allowedIds != nil { homeLane.allowedIds = nil }
-            homeLane.allowedSignature = ""
-            return
-        }
-        var seen: Set<String> = []
-        let unique = titles.filter { seen.insert("\($0.type):\($0.id)").inserted }
-        let sig = "\(whoTag)|\(rules?.kidsAge ?? 0)|\(rules?.adultContent ?? false)|" + unique.map { "\($0.type):\($0.id)" }.sorted().joined(separator: ",")
-        guard sig != homeLane.allowedSignature else { return }
-        homeLane.allowedSignature = sig
         let gen = veraRefreshGen
-        homeLane.allowedTask?.cancel()
-        homeLane.allowedTask = Task {
-            let kept = await Self.askSharedAllowed(unique)
-            guard !Task.isCancelled, gen == veraRefreshGen, (veraTag(viewer) ?? veraCacheViewer ?? "") == whoTag else { return }
-            if let kept {
-                homeLane.allowedFixtureFallback = false
-                homeLane.allowedIds = Set(kept.map { "\($0.type):\($0.id)" })
-            } else {
-                #if DEBUG && targetEnvironment(simulator)
-                if VeraFixture.current != nil { homeLane.allowedFixtureFallback = true }
-                #endif
-            }
+        return homeLane.refreshAllowed(
+            titles: titles,
+            whoTag: whoTag,
+            kids: kidsNow,
+            force: force,
+            using: shared,
+            retryDelaysMs: retryDelaysMs
+        ) { [weak self] in
+            guard let self else { return false }
+            return self.veraRefreshGen == gen && (self.veraTag(self.viewer) ?? self.veraCacheViewer ?? "") == whoTag
         }
     }
 
-    /** Calls VeraShared.allowed on real builds; in simulator fixtures, respects shared.allowed when the fixture provides one */
-    private static func askSharedAllowed(_ titles: [Title]) async -> [Title]? {
-        guard !titles.isEmpty else { return [] }
-        #if DEBUG && targetEnvironment(simulator)
-        if VeraFixture.current != nil {
-            guard let raw = await VeraShared.shared.ask("allowed", ["titles": titles.map { ["id": $0.id, "type": $0.type, "name": $0.name] as JSON }]) as? [Any] else {
-                return nil
-            }
-            let ids = Set(raw.compactMap { ($0 as? JSON).map { $0.string("type") + ":" + $0.string("id") } })
-            return titles.filter { ids.contains($0.type + ":" + $0.id) }
+    /** Retries a previously unanswered `allowed` check (on foreground return, pull-to-refresh, or Try again) */
+    func retryAllowedCheck(titles: [Title], using shared: VeraShared = .shared) {
+        guard shared.isHere else { return }
+        if homeLane.allowedFailed || homeLane.allowedIds == nil {
+            homeLane.allowedSignature = ""
+            homeLane.allowedFailed = false
+            refreshAllowedIfNeeded(titles: titles, force: true, using: shared)
         }
-        #endif
-        return await VeraShared.shared.allowed(titles)
     }
 
     func refreshLayout(gen: Int, whoTag: String?) async {
@@ -1195,6 +1273,8 @@ extension Stremio {
         let whoTag = veraTag(viewer)
         homeLane.refreshing = true
         homeLane.pulled = true
+        homeLane.allowedSignature = ""
+        homeLane.allowedFailed = false
         defer {
             if veraRefreshGen == gen {
                 homeLane.refreshing = false

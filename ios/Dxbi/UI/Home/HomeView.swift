@@ -8,6 +8,7 @@ import SwiftUI
 struct HomeView: View {
     @Environment(Stremio.self) private var stremio
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     @State private var party = false
     @State private var kind: String?
     @State private var pastHeader = false
@@ -163,20 +164,27 @@ struct HomeView: View {
         return Set(counts.filter { $0.value > 1 }.keys)
     }
 
+    private var waitingForKidsAllowed: Bool {
+        requireSharedAllowed && stremio.homeLane.allowedIds == nil
+    }
+
     private var anyLoaded: Bool {
-        stremio.allRows.contains { $0.state == .ready && !$0.items.isEmpty } ||
+        guard !waitingForKidsAllowed else { return false }
+        return stremio.allRows.contains { $0.state == .ready && !$0.items.isEmpty } ||
             (filteredForYou?.row?.items.isEmpty == false) ||
             (filteredFresh?.row?.items.isEmpty == false) ||
             !slides.isEmpty
     }
 
     private var allFailed: Bool {
-        !stremio.allRows.isEmpty && stremio.allRows.allSatisfy { $0.state == .failed }
+        (!stremio.allRows.isEmpty && stremio.allRows.allSatisfy { $0.state == .failed }) ||
+            (waitingForKidsAllowed && stremio.homeLane.allowedFailed)
     }
 
     /** Stremio answered with zero catalog rows (no catalog addons installed), distinct from network failure */
     private var isTrulyEmpty: Bool {
-        stremio.ready && stremio.homeLane.billboardReady && stremio.allRows.isEmpty && !anyLoaded && resume.isEmpty
+        guard !waitingForKidsAllowed else { return false }
+        return stremio.ready && stremio.homeLane.billboardReady && stremio.allRows.isEmpty && !anyLoaded && resume.isEmpty
     }
 
     private var isFailing: Bool {
@@ -232,7 +240,7 @@ struct HomeView: View {
             let width = g.size.width
             let wide = width > g.size.height
             let cardHeight = billboardHeight(in: g.size, topInset: g.safeAreaInsets.top)
-            let showBillboardSlot = !isFailing && (!slides.isEmpty || (!stremio.homeLane.billboardReady && !isTrulyEmpty))
+            let showBillboardSlot = !isFailing && (!slides.isEmpty || waitingForKidsAllowed || (!stremio.homeLane.billboardReady && !isTrulyEmpty))
 
             ScrollView {
                 ZStack(alignment: .top) {
@@ -287,6 +295,7 @@ struct HomeView: View {
                                 let now = HomeFailure.nowMs()
                                 stremio.homeLane.failure = HomeFailure.retry(nowMs: now)
                                 failureNowMs = now
+                                stremio.retryAllowedCheck(titles: allCandidateTitles)
                                 Task { await stremio.pullRefreshHome() }
                             }
                             .frame(minHeight: g.size.height * (resume.isEmpty ? 0.62 : 0.44))
@@ -373,7 +382,15 @@ struct HomeView: View {
         .navigationDestination(item: $opened) { TitleView(ref: $0) }
         .navigationDestination(isPresented: $showDownloads) { DownloadsView() }
         .sheet(isPresented: $party) { PartyView() }
-        .refreshable { await stremio.pullRefreshHome() }
+        .refreshable {
+            await stremio.pullRefreshHome()
+            stremio.retryAllowedCheck(titles: allCandidateTitles)
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                stremio.retryAllowedCheck(titles: allCandidateTitles)
+            }
+        }
         .onAppear {
             stremio.hydrateHomeCacheIfNeeded()
             stremio.refreshAllowedIfNeeded(titles: allCandidateTitles)
@@ -390,9 +407,11 @@ struct HomeView: View {
             stremio.hydrateHomeCacheIfNeeded()
             reconcileQuietHome()
         }
-        .onChange(of: reconcileSignature) { _, _ in
+        .onChange(of: candidateSignature) { _, _ in
             stremio.scanCachedAdultMarkers()
             stremio.refreshAllowedIfNeeded(titles: allCandidateTitles)
+        }
+        .onChange(of: reconcileSignature) { _, _ in
             reconcileQuietHome()
         }
         .onChange(of: allFailed, initial: true) { _, failed in
@@ -415,10 +434,16 @@ struct HomeView: View {
         var billboardShowing: CGFloat
     }
 
+    private var candidateSignature: String {
+        let keys = allCandidateTitles.map(HomeTitleFilter.key).joined(separator: ",")
+        return "\(who ?? "")|\(stremio.kidsNow)|\(rulesForViewer?.kidsAge ?? 0)|\(rulesForViewer?.adultContent ?? false)|\(rulesForViewer?.hidden.count ?? 0)|\(keys)"
+    }
+
     private var reconcileSignature: String {
         let rowSig = wantedRows.map { "\($0.itemKey):\($0.isFilled):\($0.titles.map { "\($0.id):\($0.watched):\($0.inLibrary)" }.joined(separator: ","))" }.joined(separator: "|")
         let airingSig = filteredAiring.map { "\($0.id):\($0.season):\($0.episode):\($0.out)" }.joined(separator: ",")
-        let ruleSig = "\(rulesForViewer?.kidsAge ?? 0):\(rulesForViewer?.adultContent ?? false):\(rulesForViewer?.hidden.count ?? 0):\(stremio.homeLane.gone.count):\(stremio.homeLane.adultMarkedIds.count):\(stremio.homeLane.allowedIds?.count ?? -1):\(stremio.homeLane.allowedFixtureFallback)"
+        let allowedSig = stremio.homeLane.allowedIds.map { $0.sorted().joined(separator: ",") } ?? "nil"
+        let ruleSig = "\(rulesForViewer?.kidsAge ?? 0):\(rulesForViewer?.adultContent ?? false):\(rulesForViewer?.hidden.count ?? 0):\(stremio.homeLane.gone.count):\(stremio.homeLane.adultMarkedIds.count):\(allowedSig):\(stremio.homeLane.allowedFixtureFallback)"
         return "\(visitKey)#\(stremio.homeLane.pulled)#\(stremio.kidsNow)#\(ruleSig)#\(rowSig)#\(airingSig)#\(stremio.layout.order.joined(separator: ","))#\(stremio.layout.hidden.sorted().joined(separator: ","))"
     }
 

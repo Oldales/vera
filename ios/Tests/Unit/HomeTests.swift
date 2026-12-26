@@ -314,4 +314,121 @@ final class HomeTests: XCTestCase {
         XCTAssertTrue(lane.quietRows.isEmpty)
         XCTAssertTrue(lane.steadyPosters.isEmpty)
     }
+
+    // MARK: - Shared-engine allowed: nil (no answer) vs [] (none allowed) vs viewer switch
+
+    private final class QueuedAllowedEngine: SharedEngine, @unchecked Sendable {
+        let isHere = true
+        private let lock = NSLock()
+        private var responses: [String?]
+        private var delayNs: UInt64
+        private(set) var askCount = 0
+
+        init(_ responses: [String?], delayMs: UInt64 = 0) {
+            self.responses = responses
+            self.delayNs = delayMs * 1_000_000
+        }
+
+        func enqueue(_ response: String?) {
+            lock.withLock { responses.append(response) }
+        }
+
+        func ask(_ name: String, _ args: String) async -> String? {
+            if delayNs > 0 { try? await Task.sleep(nanoseconds: delayNs) }
+            return lock.withLock {
+                askCount += 1
+                guard !responses.isEmpty else { return nil }
+                return responses.removeFirst()
+            }
+        }
+
+        func listen(_ name: String, _ args: String) -> AsyncStream<String> { AsyncStream { $0.finish() } }
+        func tell(_ name: String, _ args: String) {}
+    }
+
+    @MainActor
+    func testAllowedNoAnswerThenAnswerForKids() async {
+        let lane = HomeLane()
+        let one = title("tt99999901"), two = title("tt99999902")
+        // All initial retries return nil (no answer)
+        let engine = QueuedAllowedEngine([nil, nil])
+        let shared = VeraShared(engine)
+
+        await lane.refreshAllowed(titles: [one, two], whoTag: "kid:1", kids: true, using: shared, retryDelaysMs: [0])?.value
+        XCTAssertNil(lane.allowedIds)
+        XCTAssertTrue(lane.allowedFailed)
+        XCTAssertEqual(lane.allowedSignature, "")
+        // Kids stays closed while unanswered, and HomeFailure treats allowedFailed as failing (not empty)
+        XCTAssertTrue(HomeTitleFilter.filter([one, two], rules: nil, allowedIds: lane.allowedIds, kids: true, requireAllowed: true).isEmpty)
+        XCTAssertTrue(HomeFailure.shows(lane.failure, nowMs: HomeFailure.nowMs(), allFailed: true, anyLoaded: false))
+
+        // Next try gets an answer -> Kids opens with only the allowed title
+        engine.enqueue(#"[{"id":"tt99999901","type":"movie"}]"#)
+        await lane.refreshAllowed(titles: [one, two], whoTag: "kid:1", kids: true, using: shared, retryDelaysMs: [0])?.value
+        XCTAssertEqual(lane.allowedIds, ["movie:tt99999901"])
+        XCTAssertFalse(lane.allowedFailed)
+        XCTAssertEqual(
+            HomeTitleFilter.filter([one, two], rules: nil, allowedIds: lane.allowedIds, kids: true, requireAllowed: true).map(\.id),
+            ["tt99999901"]
+        )
+    }
+
+    @MainActor
+    func testAllowedNoAnswerThenAnswerForAdultWithHiddenTitle() async {
+        let lane = HomeLane()
+        let rules = HomeRulesSnapshot(viewerId: "adult", kidsAge: 0, hidden: ["movie:tt99999902"], adultContent: false)
+        lane.rules = rules
+        let one = title("tt99999901"), hidden = title("tt99999902")
+        let engine = QueuedAllowedEngine([nil, nil])
+        let shared = VeraShared(engine)
+
+        // No answer: adult keeps their Home (allowedIds stays nil, NOT empty set), hidden title stays out locally
+        await lane.refreshAllowed(titles: [one, hidden], whoTag: "adult:0", kids: false, using: shared, retryDelaysMs: [0])?.value
+        XCTAssertNil(lane.allowedIds)
+        XCTAssertTrue(lane.allowedFailed)
+        XCTAssertEqual(lane.allowedSignature, "")
+        XCTAssertEqual(
+            HomeTitleFilter.filter([one, hidden], rules: rules, allowedIds: lane.allowedIds, kids: false, requireAllowed: false).map(\.id),
+            ["tt99999901"]
+        )
+
+        // Later answer arrives -> stored and applied
+        engine.enqueue(#"[{"id":"tt99999901","type":"movie"}]"#)
+        await lane.refreshAllowed(titles: [one, hidden], whoTag: "adult:0", kids: false, using: shared, retryDelaysMs: [0])?.value
+        XCTAssertEqual(lane.allowedIds, ["movie:tt99999901"])
+        XCTAssertFalse(lane.allowedFailed)
+    }
+
+    @MainActor
+    func testAllowedEmptyAnswerHidesAllTitles() async {
+        let lane = HomeLane()
+        let one = title("tt99999901")
+        // Explicit "[]" answer means "none allowed" (distinct from nil)
+        let engine = QueuedAllowedEngine(["[]"])
+        let shared = VeraShared(engine)
+
+        await lane.refreshAllowed(titles: [one], whoTag: "kid:1", kids: true, using: shared, retryDelaysMs: [0])?.value
+        XCTAssertEqual(lane.allowedIds, [])
+        XCTAssertFalse(lane.allowedFailed)
+        XCTAssertTrue(HomeTitleFilter.filter([one], rules: nil, allowedIds: lane.allowedIds, kids: true, requireAllowed: true).isEmpty)
+        XCTAssertTrue(HomeTitleFilter.filter([one], rules: nil, allowedIds: lane.allowedIds, kids: false, requireAllowed: false).isEmpty)
+    }
+
+    @MainActor
+    func testAllowedDropsLateAnswerAfterViewerSwitch() async {
+        let lane = HomeLane()
+        let one = title("tt99999901")
+        let engine = QueuedAllowedEngine([#"[{"id":"tt99999901","type":"movie"}]"#], delayMs: 80)
+        let shared = VeraShared(engine)
+        var activeViewer = "kidA:1"
+
+        let task = lane.refreshAllowed(titles: [one], whoTag: "kidA:1", kids: true, using: shared, retryDelaysMs: []) {
+            activeViewer == "kidA:1"
+        }
+        // Switch viewer (both forget() and activeViewer change) before the slow engine responds
+        activeViewer = "kidB:1"
+        lane.forget()
+        await task?.value
+        XCTAssertNil(lane.allowedIds)
+    }
 }
