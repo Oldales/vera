@@ -425,9 +425,9 @@ describe("REV 101 playback TTFF improvements", () => {
     assert.match(detailKt, /if \(!detailsChanged && !isDirect\) return@LaunchedEffect/);
     assert.match(detailKt, /lastFetchedDetails = d/);
 
-    assert.match(titleSwift, /@State private var lastStreamsKey = ""/);
-    assert.match(titleSwift, /if key == lastStreamsKey && !direct \{ return \}/);
-    assert.match(titleSwift, /lastStreamsKey = key/);
+    assert.match(titleSwift, /@State private var read = StreamsRead\(\)/);
+    assert.match(titleSwift, /if !ref\.play, read\.stands\(key: key, for: pressed\) \{ return \}/);
+    assert.match(titleSwift, /read = StreamsRead\(key: key, fromStart: fromStart\)/);
 
     assert.match(phoneAppKt, /composable\("library"\) \{ (?:e ->\s*val veraTab = [^\n]*\n\s*)?LibraryScreen\([^\n]*onPlay = \{ nav\.openTitle\(it, motion, play = true, stremio = stremio\) \}/);
     assert.match(stremioKt, /if \(!ok\) synchronized\(this@Stremio\) \{\s*if \(lastOpenKey == key\) \{\s*lastOpenKey = ""\s*lastOpenAt = 0L\s*\}\s*\}/);
