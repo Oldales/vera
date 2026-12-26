@@ -92,7 +92,7 @@ final class NoticesTests: XCTestCase {
     /** Join or Resume: it opens until it's open, given up on, or not what the party watches any more */
     func testOpeningWhatThePartyWatches() throws {
         let lane = PartyLane()
-        func party(_ title: String, here: Bool = false) -> JSON { ["active": true, "media": ["title": title, "here": here] as JSON] }
+        func party(_ title: String, here: Bool = false) -> JSON { ["active": true, "media": ["videoId": title, "title": "Party video", "here": here] as JSON] }
         lane.heard(party("One"), asked: lane.turn)
         let first = try XCTUnwrap(lane.startOpening("One"))
         XCTAssertNil(lane.startOpening("One"))
@@ -122,6 +122,23 @@ final class NoticesTests: XCTestCase {
         XCTAssertTrue(lane.isOpening(fourth))
         lane.forget()
         XCTAssertFalse(lane.isOpening(fourth))
+    }
+
+    /** A page that doesn't tell the video's id yet: its title is what there is to go by */
+    func testAnOlderPagesVideoGoesByItsTitle() throws {
+        let lane = PartyLane()
+        func party(_ title: String) -> JSON { ["active": true, "media": ["title": title, "here": false] as JSON] }
+        XCTAssertEqual(PartyLane.video(["videoId": "one", "title": "One"]), "one")
+        let first = try XCTUnwrap(lane.startOpening(PartyLane.video(["title": "One"])))
+        lane.heard(party("One"), asked: lane.turn)
+        XCTAssertTrue(lane.isOpening(first))
+        lane.heard(party("Two"), asked: lane.turn)
+        XCTAssertFalse(lane.isOpening(first))
+        let second = try XCTUnwrap(lane.startOpening("Two"))
+        lane.gaveUp(second)
+        XCTAssertEqual(lane.notOpened, "Two")
+        lane.heard(party("Three"), asked: lane.turn)
+        XCTAssertNil(lane.notOpened)
     }
 
     /** Another viewer: how the one before's party went is nothing to them */
