@@ -34,7 +34,7 @@ extension ScreenTests {
             XCTAssertEqual(app.textFields["Your name"].firstMatch.value as? String, "Sam")
             if UIDevice.current.userInterfaceIdiom == .pad, size == .normal {
                 let rejoin = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Rejoin last party")).firstMatch
-                XCTAssertTrue(rejoin.isHittable, "party-lobby collapsed on iPad")
+                assertHittable(rejoin, "party-lobby collapsed on iPad")
             }
             shot("party-lobby")
             // (the made-up page starts none)

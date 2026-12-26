@@ -30,10 +30,7 @@ struct PartyView: View {
                     }
                     .frame(maxWidth: 640)
                     .frame(maxWidth: .infinity)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
-                        let rounded = ceil($0)
-                        if rounded > 0, abs(rounded - tall) >= 2 { tall = rounded }
-                    }
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { tall = $0 }
                 }
             }
             .scrollBounceBehavior(.basedOnSize)

@@ -58,7 +58,7 @@ final class ScreenTests: FixtureCase {
             app.buttons["Open the sheet"].firstMatch.tap()
             waitFor("Mark as watched")
             if UIDevice.current.userInterfaceIdiom == .pad, size == .normal {
-                XCTAssertTrue(app.buttons["Say something here"].firstMatch.isHittable, "gallery-sheet collapsed on iPad")
+                assertHittable(app.buttons["Say something here"].firstMatch, "gallery-sheet collapsed on iPad")
             }
             shot("gallery-sheet")
             // (over the sheet, not behind it)
