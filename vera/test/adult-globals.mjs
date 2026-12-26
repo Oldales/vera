@@ -6,7 +6,7 @@ import * as normalize from "../picker/normalize.js";
 
 const SAFETY = [
   "VERA_ADULT_DENIED_MESSAGE", "VERA_ADULT_UNAVAILABLE_MESSAGE", "VERA_ADULT_VERIFY_MESSAGE",
-  "veraAdultDenial", "veraAdultFound", "veraAdultOptIn", "veraAdultStored", "veraAdultTitleClass", "veraAdultTitleMarked", "veraAdultVerdict",
+  "veraAdultDenial", "veraAdultFound", "veraAdultOptIn", "veraAdultPass", "veraAdultPassHolds", "veraAdultStored", "veraAdultTitleClass", "veraAdultTitleMarked", "veraAdultVerdict",
 ];
 const NORMALIZE = [
   "veraAdultStreamText", "veraAdultTitleLookup", "veraItemAdultVerdict", "veraPlayerLinkRoute", "veraPlayerLinkStream",

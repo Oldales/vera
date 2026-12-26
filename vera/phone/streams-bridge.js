@@ -320,6 +320,13 @@
               spares = veraSparesOf(veraPs.items.filter((x) => !veraBad.has(x)), good);
             }
           }
+          // (18+ may have been switched off while the links were checked)
+          veraAdultNow = veraItemAdultVerdict(veraItem, veraMetaNow, veraEp);
+          veraAdultPass(veraItem.st.deepLinks.player, veraAdultNow);
+          if (veraAdultNow !== "allow") {
+            quickPlay.spares = []; veraLast.pending = null;
+            return veraAdultDenial(veraAdultNow);
+          }
           quickPlay.from = from;
           quickPlay.veraSparesVideoId = veraVid;
           // (Track A: the one problem-log entry for this Play, player.pick, and its trace)

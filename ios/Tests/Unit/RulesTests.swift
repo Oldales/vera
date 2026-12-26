@@ -55,10 +55,18 @@ final class RulesTests: XCTestCase {
         XCTAssertEqual(layout.arrange(rows).first?.name, "Mine")
     }
 
-    func testOnlyALegacyDownloadIsReclassified() {
+    func testDownloadReclassifyRules() {
+        XCTAssertEqual(Downloads.AdultClass.reclassify(.legacy, found: .clean), .clean)
         XCTAssertEqual(Downloads.AdultClass.reclassify(.legacy, found: .adult), .adult)
         XCTAssertEqual(Downloads.AdultClass.reclassify(.legacy, found: nil), .legacy)
+        XCTAssertEqual(Downloads.AdultClass.reclassify(.legacy, found: .legacy), .legacy)
+        XCTAssertEqual(Downloads.AdultClass.reclassify(.clean, found: .adult), .adult)
+        XCTAssertEqual(Downloads.AdultClass.reclassify(.clean, found: .clean), .clean)
+        XCTAssertEqual(Downloads.AdultClass.reclassify(.clean, found: nil), .clean)
+        XCTAssertEqual(Downloads.AdultClass.reclassify(.clean, found: .legacy), .clean)
         XCTAssertEqual(Downloads.AdultClass.reclassify(.adult, found: .clean), .adult)
+        XCTAssertEqual(Downloads.AdultClass.reclassify(.adult, found: .adult), .adult)
+        XCTAssertEqual(Downloads.AdultClass.reclassify(.adult, found: nil), .adult)
     }
 
     /** The bundles the hidden page runs are in the app (project.yml's list) */
