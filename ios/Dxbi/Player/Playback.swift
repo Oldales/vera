@@ -37,6 +37,7 @@ final class Playback: Identifiable {
 
     let id = UUID()
     let payload: JSON
+    let owner: WatchProgress.Owner
     let mpv: MPV
     @ObservationIgnored let pip: PictureInPicture
     @ObservationIgnored private weak var stremio: Stremio?
@@ -89,6 +90,7 @@ final class Playback: Identifiable {
 
     init(payload: JSON, stremio: Stremio) {
         self.payload = payload
+        self.owner = WatchProgress.Owner(payload: payload, startingViewer: stremio.viewer?.id)
         self.stremio = stremio
         title = payload.string("title")
         subtitle = payload.string("subtitle")
@@ -117,6 +119,7 @@ final class Playback: Identifiable {
         let player = MPV()
         mpv = player
         pip = PictureInPicture(mpv: player)
+        stremio.playLane.track(self)
         start()
     }
 
@@ -184,7 +187,7 @@ final class Playback: Identifiable {
         UIApplication.shared.beginReceivingRemoteControlEvents()
         mpv.onChange = { [weak self] in self?.update() }
         mpv.onSeekSettled = { [weak self] position in
-            guard let self, !closing, mpv.started else { return }
+            guard let self, !closing, mpv.started, stremio?.ownsActive(self) == true else { return }
             lastReport = Date()
             stremio?.progress(position: position, duration: mpv.duration, paused: mpv.paused, seek: true)
         }
@@ -328,7 +331,7 @@ final class Playback: Identifiable {
     }
 
     private func tick() {
-        guard !closing else { return }
+        guard !closing, stremio?.ownsActive(self) == true else { return }
         if !paused { claimSound() }
         stremio?.partyTick(position: position, duration: duration, paused: paused, buffering: buffering, rate: speed)
         // Stremio's watch progress, every few seconds (defer while an async seek target is still settling)
@@ -337,6 +340,14 @@ final class Playback: Identifiable {
             stremio?.progress(position: position, duration: duration, paused: paused, seek: false)
         }
         nowPlaying()
+    }
+
+    /** Flushes the latest position to the viewer who started playback before a profile switch or sign-out. */
+    func flushProgress() {
+        guard !closing, mpv.started, stremio?.ownsActive(self) == true else { return }
+        let at = mpv.pendingSeekTarget ?? position
+        lastReport = Date()
+        stremio?.progress(position: at, duration: duration, paused: paused, seek: true)
     }
 
     // MARK: - Skip intro, up next
@@ -423,6 +434,7 @@ final class Playback: Identifiable {
 
     func control(_ c: JSON) {
         if let pid = c.text("playbackId"), !pid.isEmpty, pid != payload.string("playbackId") { return }
+        if let v = c.text("viewer"), WatchProgress.normalize(v) != owner.viewerId { return }
         switch c.string("cmd") {
         case "play": mpv.play()
         case "pause": mpv.pause()
@@ -581,6 +593,7 @@ final class Playback: Identifiable {
     func finish(ended: Bool, error: String? = nil, next: Bool = false) {
         guard !closing else { return }
         closing = true
+        stremio?.playLane.untrack(self)
         timer?.invalidate()
         opening?.cancel()
         artworkTask?.cancel()
@@ -590,7 +603,7 @@ final class Playback: Identifiable {
         let at = (!ended && error == nil && mpv.started) ? (seekTarget ?? position) : position
         let length = duration
         let atZero = !ended && error == nil && mpv.started && at <= 0
-        if seekTarget != nil && mpv.started && error == nil && !ended {
+        if seekTarget != nil && mpv.started && error == nil && !ended, stremio?.ownsActive(self) == true {
             stremio?.progress(position: at, duration: length, paused: true, seek: true)
         }
         pip.end()
@@ -599,7 +612,11 @@ final class Playback: Identifiable {
         UIApplication.shared.isIdleTimerDisabled = false
         clearRemoteCommands()
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-        stremio?.closed(position: at, duration: length, ended: ended, error: error, next: next, atZero: atZero)
+        if stremio?.playback === self {
+            stremio?.closed(position: at, duration: length, ended: ended, error: error, next: next, atZero: atZero)
+        } else {
+            stremio?.closed(position: at, duration: length, ended: ended, error: error, next: next, payload: payload, atZero: atZero, owner: owner)
+        }
     }
 }
 
