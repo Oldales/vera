@@ -51,8 +51,20 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   apply to the dialogue. Signs that move (a scrolling chart, credits, a ticker) move with the picture, and words the
   file hides no longer show. They stay on their place in the picture when paused, and also show right after a jump into
   a scene full of them (`VeraSubtitleLayer.kt`, `VeraFrameClock.kt`, `SubtitleSignSpec.lean`, `SubtitleReadSpec.lean`).
-- **Easier to read over a bright picture (Android phone and tablet, TV):** The outline around subtitles is a little
-  thicker, and grows with the text. Its colour is still yours to choose (`VeraSubtitleEdge.kt`).
+- **Signs exactly as they were made (Android phone and tablet, TV):** Signs are now drawn by libass, as in mpv and VLC, so
+  they come in the file's own fonts, tilted, faded, blurred and cut as their maker meant, and the shapes some fan releases
+  draw over the Japanese text show too. Each is drawn for its frame of the video, a frame ahead. Official subtitles
+  often put an outline far too thick around small signs: that is now a thin, soft edge (`VeraSignStage.kt`, `VeraMkv.kt`,
+  `SubtitleStageSpec.lean`). With Fill or zoom, signs stay on their place in the picture. Android 7, and a device that
+  can't start libass, draw signs as described above, with the thinner edge.
+- **A new look for what people say (Android phone and tablet, TV):** Subtitles are in Inter, with a hairline edge and a soft
+  shade in place of the thick outline, both in step with the text's size. The colours, the size and Bold are still yours to
+  choose, and no outline is still none (`VeraSubtitleEdge.kt`).
+- **Subtitles come back when you turn them on again (Android phone and tablet, TV):** Turned off and on, or changed to another
+  language in the same video file, subtitles could stay away for up to a minute and a half. They now show at once, also the
+  line being said, and the video doesn't stop for it (`VeraOwnText.kt`, `VeraTextTracks.kt`, `SubtitleKeptSpec.lean`).
+- **Subtitles keep the language you picked (Android phone and tablet, TV):** Turned off and on, they come back in the same
+  language, also in the next video, and no longer in your first one (`PlayerTrackController.kt`, `SubtitleAutoSpec.lean`).
 - **Two people talking, with long lines (Android phone and tablet, TV):** When the lower line had wrapped and ended first,
   the one above it dropped down. It now stays where it is (`VeraSubtitleStack.kt`).
 

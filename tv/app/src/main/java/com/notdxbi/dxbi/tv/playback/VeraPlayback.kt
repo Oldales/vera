@@ -280,7 +280,7 @@ internal class VeraPlayback(
         if (!streaming) return
         sources.setLoadErrorHandlingPolicy(policy)
         // (the audio and subtitle tracks not playing aren't loaded: in a 4K file with four audio tracks they took much of the
-        // buffer. Switching to one loads from where the video is, like a short seek)
+        // buffer. Switching to other audio loads from where the video is, like a short seek. Subtitles: VeraOwnText)
         sources.setLoadOnlySelectedTracks(true)
         builder.setLoadControl(loadControl())
     }

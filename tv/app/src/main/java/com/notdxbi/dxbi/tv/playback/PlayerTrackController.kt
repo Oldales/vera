@@ -61,7 +61,8 @@ data class TrackPrefs(
 /**
  * What a title remembers about subtitles: `"off"`, or `"on:<lang>"` with where the viewer last picked one
  * (`file`, `stream`, `addon`) and whether it was signs-only: `"on:eng|addon"`, `"on:eng|file|signs"`.
- * Older values are just `"on:eng"` (no kind) or `"on:"` (language not known).
+ * Older values are just `"on:eng"` (no kind) or `"on:"` (language not known). Off keeps what showed before, for when they
+ * are turned on again: `"off|on:fre|file"`.
  */
 data class SavedSubtitles(val off: Boolean, val lang: String = "", val source: Int? = null, val signs: Boolean = false) {
     companion object {
@@ -70,6 +71,7 @@ data class SavedSubtitles(val off: Boolean, val lang: String = "", val source: I
         fun parse(value: String?): SavedSubtitles? = when {
             value == null -> null
             value == "off" -> SavedSubtitles(off = true)
+            value.startsWith("off|") -> parse(value.removePrefix("off|"))?.copy(off = true)
             value.startsWith("on:") -> {
                 val parts = value.removePrefix("on:").split('|')
                 SavedSubtitles(
@@ -85,6 +87,12 @@ data class SavedSubtitles(val off: Boolean, val lang: String = "", val source: I
         fun on(choice: VeraSubtitleInfo): String =
             "on:" + (choice.lang ?: "") + "|" + (KINDS.getOrNull(choice.source) ?: KINDS[0]) +
                 (if (VeraSubtitles.isSigns(choice)) "|signs" else "")
+
+        /** Turned off while [shown] showed, or, with none, while the title remembered [before] */
+        fun off(shown: VeraSubtitleInfo?, before: String?): String {
+            val on = shown?.let(::on) ?: before?.removePrefix("off|")
+            return if (parse(on)?.lang.isNullOrEmpty()) "off" else "off|$on"
+        }
     }
 }
 
@@ -186,6 +194,9 @@ class PlayerTrackController(
     /** Audio just asked for, until the player's next tracks show it */
     private var audioAsked: AudioTrackOption? = null
 
+    /** The very subtitle the viewer turned off: a file can have two in one language */
+    private var turnedOff: String? = null
+
     /** Phone UI summary flag ("Auto · English" until the viewer picks a specific non-top track). */
     var autoSubs: Boolean = true
         private set
@@ -206,7 +217,7 @@ class PlayerTrackController(
      *  subtitle languages (also when subtitles don't start on their own), the stream's audio language, then
      *  the device's language. */
     fun preferredLanguages(): List<String> = VeraSubtitles.preferredLanguages(
-        SavedSubtitles.parse(prefs.read().subtitles)?.takeIf { !it.off }?.lang,
+        SavedSubtitles.parse(prefs.read().subtitles)?.lang,
         subtitleLanguage,
         subtitleMenuLanguage.takeIf { subtitlesForeign },
         subtitleLanguage2,
@@ -253,8 +264,14 @@ class PlayerTrackController(
     fun disableSubtitles() {
         subsTouched = true
         player.onUserSubtitleAction()
+        turnOff(player.snapshot())
+    }
+
+    private fun turnOff(snap: TrackSnapshot) {
+        val shown = if (snap.subtitlesOn) snap.subtitles.firstOrNull { it.isSelected } else null
+        if (shown != null) turnedOff = shown.id
         player.disableSubtitles()
-        prefs.saveSubtitles("off")
+        prefs.saveSubtitles(SavedSubtitles.off(shown, prefs.read().subtitles))
         player.onStateChanged()
     }
 
@@ -264,13 +281,12 @@ class PlayerTrackController(
         player.onUserSubtitleAction()
         val snap = player.snapshot()
         if (snap.subtitlesOn) {
-            player.disableSubtitles()
-            prefs.saveSubtitles("off")
-            player.onStateChanged()
+            turnOff(snap)
             return ToggleSubtitleResult.TURNED_OFF
         }
-        val saved = SavedSubtitles.parse(prefs.read().subtitles)?.takeIf { !it.off }
-        val pick = ccPick(snap, saved) ?: return ToggleSubtitleResult.NONE_AVAILABLE
+        val saved = SavedSubtitles.parse(prefs.read().subtitles)?.takeIf { !it.off || it.lang.isNotEmpty() }
+        val same = turnedOff?.let { id -> snap.subtitles.firstOrNull { it.id == id } }
+        val pick = same ?: ccPick(snap, saved) ?: return ToggleSubtitleResult.NONE_AVAILABLE
         applySubtitle(pick)
         prefs.saveSubtitles(SavedSubtitles.on(pick))
         player.onStateChanged()
