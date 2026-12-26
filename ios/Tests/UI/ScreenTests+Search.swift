@@ -91,6 +91,8 @@ extension ScreenTests {
             // 2. Filter & Sort sheet + Genres sub-page + Sort reversal
             tapScrolled(filterButton())
             waitFor("Minimum rating")
+            waitFor("Decades")
+            waitFor("Hide what I've watched")
             shot("search-typed-filter")
 
             tapScrolled(app.buttons["7+"].firstMatch)

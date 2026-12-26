@@ -11,6 +11,7 @@ struct SearchView: View {
     @State private var openDiscover = false
 
     private var lane: SearchLane { stremio.searchLane }
+    private var recentKey: String? { guard let id = stremio.viewer?.id, !id.isEmpty else { return nil }; return "recentSearches.\(id)" }
 
     var body: some View {
         ScrollView {
@@ -59,12 +60,8 @@ struct SearchView: View {
         }
         .onChange(of: Who(id: stremio.viewer?.id, tag: stremio.veraCacheViewer), initial: true) { old, new in
             // (another viewer, or theirs made a kids profile; the one kept here from last time is known before the page says who)
-            if old.tag != nil && old.tag != new.tag {
-                query = ""
-                searched = ""
-                sheetTab = nil
-                showDownloads = false
-            }
+            if old.tag != nil && old.tag != new.tag { query = ""; searched = "" }
+            if old.tag != nil && old.tag != new.tag { sheetTab = nil; showDownloads = false; openDiscover = false }
             lane.syncViewer(id: new.id, tag: new.tag, stremio: stremio)
             if old.id == nil, new.id != nil, !searched.isEmpty { stremio.search(searched) }
             if old.id == nil, new.id != nil, !searched.isEmpty, VeraShared.shared.isHere {
