@@ -26,7 +26,9 @@ struct PlayerSettingsSheet: View {
     var body: some View {
         GeometryReader { geo in
             let current = page ?? .main
-            let maxSheetHeight = geo.size.height * (sideways ? 0.84 : 0.60)
+            // (the sheet goes down to the screen's edge: its rows scroll over the home indicator, the last one stops above it)
+            let edge = geo.safeAreaInsets.bottom
+            let maxSheetHeight = geo.size.height * (sideways ? 0.84 : 0.60) + edge
             let sheetWidth: CGFloat? = sideways ? min(geo.size.width * 0.50, 380) : nil
 
             ZStack(alignment: .bottom) {
@@ -44,7 +46,7 @@ struct PlayerSettingsSheet: View {
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { topHeight = $0 }
                     ScrollView {
                         rows(for: current)
-                            .padding(.bottom, VeraSpace.md)
+                            .padding(.bottom, VeraSpace.md + edge)
                             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { rowsHeight = $0 }
                     }
                     .scrollIndicators(.hidden)
@@ -55,13 +57,8 @@ struct PlayerSettingsSheet: View {
                 }
                 .frame(maxWidth: sheetWidth ?? .infinity)
                 .clipShape(sheetShape)
-                // (down to the screen's edge: the rows stay clear of the home indicator, the sheet's colour doesn't)
-                .background { sheetShape.fill(Dx.surface).ignoresSafeArea(edges: .bottom) }
-                .overlay {
-                    sheetShape.strokeBorder(Dx.hairline, lineWidth: 1)
-                        .ignoresSafeArea(edges: .bottom)
-                        .allowsHitTesting(false)
-                }
+                .background { sheetShape.fill(Dx.surface) }
+                .overlay { sheetShape.strokeBorder(Dx.hairline, lineWidth: 1).allowsHitTesting(false) }
                 .offset(y: max(0, dragOffset))
                 .gesture(
                     DragGesture(minimumDistance: 8)
@@ -82,6 +79,7 @@ struct PlayerSettingsSheet: View {
                 )
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+            .ignoresSafeArea(edges: .bottom)
         }
         .onAppear { initSelectedSeason() }
         .onChange(of: page) { _, newPage in
@@ -612,6 +610,8 @@ struct PlayerSettingsSheet: View {
             .foregroundStyle(Dx.secondary)
             .padding(.horizontal, VeraSpace.xl)
             .padding(.vertical, VeraSpace.sm)
+            // (short lines on their own would sit in the middle of the sheet)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .textSelection(.enabled)
     }
 

@@ -33,6 +33,8 @@ extension ScreenTests {
             app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Cancel")).firstMatch.tap()
             XCUIDevice.shared.orientation = .portrait
             waitFor("The Long Orbit")
+            // (the page has turned upright again under the player: give its bar the time to follow)
+            Thread.sleep(forTimeInterval: 2)
             shot("player-retry-cancelled")
         }
     }

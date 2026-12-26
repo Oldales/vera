@@ -21,6 +21,22 @@ final class PlayerHost: UIHostingController<AnyView> {
     override var prefersStatusBarHidden: Bool { true }
     override var prefersHomeIndicatorAutoHidden: Bool { true }
 
+    /**
+     * The page goes under all the player draws. First in the list of views isn't enough: SwiftUI puts its own under it, and
+     * the page, as wide as an upright screen, then showed as a faint edge across a sideways picture
+     */
+    @MainActor
+    private static func lend(_ page: WKWebView, to host: PlayerHost) {
+        PageBox.lend(page, to: host.view)
+        page.layer.zPosition = -1
+    }
+
+    @MainActor
+    private static func bringBack(_ page: WKWebView) {
+        page.layer.zPosition = 0
+        PageBox.bringBack(page)
+    }
+
     @MainActor
     static func setOrientation(_ mask: UIInterfaceOrientationMask) {
         currentMask = mask
@@ -47,11 +63,11 @@ final class PlayerHost: UIHostingController<AnyView> {
         if let existing = shown, existing.presentingViewController != nil, !existing.isBeingDismissed {
             setOrientation(asked ?? currentMask)
             page = stremio.page.webView
-            if let page, page.superview !== existing.view { PageBox.lend(page, to: existing.view) }
+            if let page, page.superview !== existing.view { lend(page, to: existing) }
             return
         }
         if let old = shown {
-            if let page, page.superview === old.view { PageBox.bringBack(page) }
+            if let page, page.superview === old.view { bringBack(page) }
             old.dismiss(animated: false)
         }
         currentMask = asked ?? .landscape
@@ -73,7 +89,7 @@ final class PlayerHost: UIHostingController<AnyView> {
             return
         }
         if let old = shown {
-            if let page, page.superview === old.view { PageBox.bringBack(page) }
+            if let page, page.superview === old.view { bringBack(page) }
             old.dismiss(animated: false)
         }
         currentMask = .landscape
@@ -99,7 +115,7 @@ final class PlayerHost: UIHostingController<AnyView> {
             return
         }
         AppDelegate.orientations = currentMask
-        if let page { PageBox.lend(page, to: host.view) }
+        if let page { lend(page, to: host) }
         top.present(host, animated: true)
     }
 
@@ -118,7 +134,7 @@ final class PlayerHost: UIHostingController<AnyView> {
         }
         // (apply the player's requested orientation once it's ready to present)
         AppDelegate.orientations = currentMask
-        if let page { PageBox.lend(page, to: host.view) }
+        if let page { lend(page, to: host) }
         top.present(host, animated: true)
     }
 
@@ -142,7 +158,7 @@ final class PlayerHost: UIHostingController<AnyView> {
         presenter?.setNeedsUpdateOfSupportedInterfaceOrientations()
         host.dismiss(animated: true) {
             // the page back under the app's screens, unless another player has it already
-            if let page, page.superview === host.view { PageBox.bringBack(page) }
+            if let page, page.superview === host.view { bringBack(page) }
             presenter?.setNeedsUpdateOfSupportedInterfaceOrientations()
             (presenter?.view.window?.windowScene)?.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) { _ in }
         }
