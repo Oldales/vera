@@ -101,6 +101,11 @@ struct SearchMoodRows: View {
     }
 }
 
+extension EnvironmentValues {
+    /** Opening a title from a grid pushed with `navigationDestination(item:)` where `NavigationLink(value:)` does not fire */
+    @Entry var searchOpenTitle: ((TitleRef) -> Void)?
+}
+
 extension View {
     /** The mood editor and the sheet for a mood's row on Home. A mood just made opens its grid, as on Android */
     func moodSheets(lane: SearchLane, editing: Binding<SearchMoodEdit?>, pinning: Binding<SearchMood?>) -> some View {
@@ -120,7 +125,7 @@ private struct SearchMoodSheets: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .navigationDestination(item: $opened) { MoodView(id: $0.id) }
+            .navigationDestination(item: $opened) { SearchMadeMoodView(id: $0.id) }
             .sheet(item: $editing, onDismiss: openMade) { edit in
                 SearchCreateMoodSheet(lane: lane, editing: edit.mood, onSaved: saved)
             }
@@ -147,5 +152,21 @@ private struct SearchMoodSheets: ViewModifier {
     private func openMade() {
         opened = made
         made = nil
+    }
+}
+
+/** One mood grid opened after creation; owns its title push so tapping a poster works above an item-based destination */
+private struct SearchMadeMoodView: View {
+    @Environment(Stremio.self) private var stremio
+    var id: String
+    @State private var openedTitle: TitleRef?
+
+    var body: some View {
+        MoodView(id: id)
+            .environment(\.searchOpenTitle) { openedTitle = $0 }
+            .navigationDestination(item: $openedTitle) { TitleView(ref: $0) }
+            .onChange(of: stremio.veraCacheViewer) { old, new in
+                if old != nil && old != new { openedTitle = nil }
+            }
     }
 }

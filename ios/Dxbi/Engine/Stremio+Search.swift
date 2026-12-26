@@ -1331,8 +1331,10 @@ final class SearchLane: LaneState {
                 Task { [weak self] in
                     guard let self else { return }
                     let iconName = await self.shared.genreIcon(name)
-                    self.genreIconNames[name] = iconName
-                    self.ensureIcon(name: iconName, small: false)
+                    let fallback = Self.fallbackGenreIconName(name)
+                    let resolved = (iconName == "tvmovie" && fallback != "tvmovie") ? fallback : iconName
+                    self.genreIconNames[name] = resolved
+                    self.ensureIcon(name: resolved, small: false)
                 }
             } else if let iconName = genreIconNames[name] {
                 ensureIcon(name: iconName, small: false)

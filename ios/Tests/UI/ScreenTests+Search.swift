@@ -494,7 +494,7 @@ extension ScreenTests {
     func testSeeAllOfARow() throws {
         try open("search-home", text: .normal)
         waitFor("Continue Watching")
-        tapScrolled(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Popular Movies")).firstMatch)
+        tapScrolled(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Popular Films")).firstMatch)
         waitFor("Copper Weather")
         shot("browse-row")
         tapScrolled(filterButton())

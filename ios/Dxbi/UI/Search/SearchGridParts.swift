@@ -195,6 +195,7 @@ struct SearchHiddenWatchedBanner: View {
 /** A poster in Search's grids, with its name and a line under it */
 struct SearchPosterCell: View {
     @Environment(\.dynamicTypeSize) private var textSize
+    @Environment(\.searchOpenTitle) private var openTitle
     var title: Title
     /** "2024", "Season 7 · 2024" */
     var line: String?
@@ -211,17 +212,30 @@ struct SearchPosterCell: View {
     }
 
     var body: some View {
-        NavigationLink(value: Route.title(title.ref)) {
-            VStack(alignment: .leading, spacing: VeraSpace.xs) {
-                poster
-                words
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+        if let openTitle {
+            Button {
+                VeraHaptics.tick()
+                onOpen()
+                openTitle(title.ref)
+            } label: { card }
+            .buttonStyle(VeraPressStyle())
+            .accessibilityLabel(spoken)
+            .homeTitleMenu(title)
+        } else {
+            NavigationLink(value: Route.title(title.ref)) { card }
+            .buttonStyle(VeraPressStyle())
+            .simultaneousGesture(TapGesture().onEnded { onOpen() })
+            .accessibilityLabel(spoken)
+            .homeTitleMenu(title)
         }
-        .buttonStyle(VeraPressStyle())
-        .simultaneousGesture(TapGesture().onEnded { onOpen() })
-        .accessibilityLabel(spoken)
-        .homeTitleMenu(title)
+    }
+
+    private var card: some View {
+        VStack(alignment: .leading, spacing: VeraSpace.xs) {
+            poster
+            words
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var poster: some View {
