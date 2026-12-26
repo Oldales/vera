@@ -10,7 +10,9 @@ import com.notdxbi.dxbi.tv.phone.net.RulesSnapshot
 import com.notdxbi.dxbi.tv.phone.net.VeraAddonClient
 import com.notdxbi.dxbi.tv.phone.net.VeraMoreLikeEngine
 import com.notdxbi.dxbi.tv.phone.net.VeraNet
+import com.notdxbi.dxbi.tv.phone.net.veraNet
 import com.notdxbi.dxbi.tv.phone.net.VeraPluginSettings
+import com.notdxbi.dxbi.tv.phone.net.veraPluginSettings
 import com.notdxbi.dxbi.tv.phone.net.VeraTmdbClient
 import com.notdxbi.dxbi.tv.phone.net.parseAddonBundle
 import com.notdxbi.dxbi.tv.phone.net.sanitizeAddonName
@@ -121,7 +123,7 @@ class Stremio(
         return flow
     }
 
-    private val net = VeraNet.get(app)
+    private val net = veraNet(app)
     private val addonBundle: StateFlow<AddonBundle?> = engine.addons
         .map(::parseAddonBundle)
         .stateIn(scope, SharingStarted.Eagerly, parseAddonBundle(engine.addons.value))
@@ -2431,7 +2433,7 @@ class Stremio(
     }
     /** Seconds between the phone card's titles, 0: it doesn't change. It follows the saved setting, so Home never asks the page */
     val veraBillboardSeconds = MutableStateFlow(veraReadBillboardSeconds())
-    // (from what is saved now, not VeraPluginSettings.read: synced settings are saved one after another, and its cache can
+    // (from what is saved now, not veraPluginSettings: synced settings are saved one after another, and its cache can
     // keep the values from before the last one)
     private fun veraReadBillboardSeconds(): Int = VeraPluginSettings.fromJson(veraPluginPrefs.getString("dxbi", null)).billboardSeconds
     init {
@@ -2441,7 +2443,7 @@ class Stremio(
 
     private fun veraReadKeyPrints(): Map<String, String> {
         val raw = veraPluginPrefs.getString("dxbi", null)
-        val effective = VeraPluginSettings.read(app)
+        val effective = veraPluginSettings(app)
         val model = runCatching { JSONObject(raw ?: "{}").optString("veraAiModel", "") }.getOrDefault("")
         return mapOf(
             "tmdbKey" to effective.tmdbKey,
@@ -2787,7 +2789,7 @@ class Stremio(
 
     suspend fun veraMore(viewerId: String?, type: String, id: String): JSONObject? {
         if (viewerId.isNullOrEmpty() || viewer.value?.id != viewerId) return null
-        val s = VeraPluginSettings.read(app)
+        val s = veraPluginSettings(app)
         val aiMore = s.veraOpenRouterKey.isNotEmpty() && s.veraAiRerank
         if (aiMore) {
             repeat(2) { attempt ->

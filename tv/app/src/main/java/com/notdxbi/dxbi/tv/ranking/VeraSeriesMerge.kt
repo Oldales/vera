@@ -352,7 +352,7 @@ object VeraSeriesMerge {
      * ones that end on a filler word ("Pokémon Horizons: The Series" → "Pokémon Horizons", "Pokémon").
      */
     fun shortQueries(name: String, max: Int = 2): List<String> {
-        val words = Regex("[\\p{L}\\p{N}'’]+").findAll(name).map { it.value }.toList()
+        val words = Regex("[\\p{L}\\p{Nd}\\p{Nl}\\p{No}'’]+").findAll(name).map { it.value }.toList()
         val out = ArrayList<String>()
         for (n in words.size - 1 downTo 1) {
             val last = fold(words[n - 1])

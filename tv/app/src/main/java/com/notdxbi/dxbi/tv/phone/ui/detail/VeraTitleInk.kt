@@ -11,7 +11,7 @@ import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
 import com.notdxbi.dxbi.tv.phone.Title
-import com.notdxbi.dxbi.tv.phone.net.VeraNet
+import com.notdxbi.dxbi.tv.phone.net.veraNet
 import com.notdxbi.dxbi.tv.phone.ui.home.VeraLogoPick
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -200,9 +200,9 @@ internal open class VeraLogoDecider(
 }
 
 private object VeraLogoPictures : VeraLogoSource {
-    override suspend fun logos(context: Context, t: Title) = VeraNet.get(context).tmdb.logosOrNull(t.type, t.id)
+    override suspend fun logos(context: Context, t: Title) = veraNet(context).tmdb.logosOrNull(t.type, t.id)
 
-    override fun keyed(context: Context) = VeraNet.get(context).tmdb.keyed
+    override fun keyed(context: Context) = veraNet(context).tmdb.keyed
 
     override suspend fun ink(context: Context, url: String): VeraLogoInk? =
         VeraLogoPick.bitmap(context, url, 320)?.let { ink(it) ?: VeraLogoInk.NONE }
