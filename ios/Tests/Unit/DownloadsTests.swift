@@ -151,6 +151,13 @@ final class DownloadsTests: XCTestCase {
         downloads.setAccount("")
         XCTAssertFalse(downloads.owns(itemA))
         XCTAssertFalse(downloads.owns(itemB))
+
+        // Pause, resume, retry, setWatched, and remove on unowned items must be safe no-ops
+        downloads.pause(itemA)
+        downloads.resume(itemB)
+        downloads.retry(itemB)
+        downloads.setWatched(itemA, true)
+        downloads.remove(itemA)
     }
 
     func testMayStartDownloadRejectsViewerSwitchKidsAndAccountChange() {
