@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { veraOnlyThisEpisode, veraStreamAdultVerdict, veraStreamMatchesVideo, veraWrongStreamLinks } from "../../picker/normalize.js";
+import { isAdultMetaRow } from "../../reco/host.js";
 import { veraAdultDenial, veraAdultTitleClass, veraAdultVerdict, VERA_ADULT_VERIFY_MESSAGE } from "../../core/adult-safety.js";
 
 const mk = (fn, extra = {}) => ({ st: { name: "AIOStreams", description: fn, behaviorHints: { filename: fn }, ...extra }, d: {} });
@@ -48,6 +49,20 @@ describe("shared verdict (AdultSafetySpec.verdict)", () => {
     assert.equal(veraAdultTitleClass({ ...ARRIVAL, genres: [{ id: 18, name: "Drama" }] }), "clean");
     assert.equal(veraAdultTitleClass({ id: "tt1", type: "movie", name: "" }), "unknown");
     assert.equal(veraAdultTitleClass(null), "unknown");
+  });
+  test("Stremio's core hands genres on as links: the title keeps its class (AdultSafetySpec through_core_same_class)", () => {
+    const { genres: _, ...bare } = ARRIVAL;
+    const core = (...names) => ({ ...bare, links: names.map((name) => ({ name, category: "Genres", url: "stremio:///discover" })) });
+    assert.equal(veraAdultTitleClass(core("Adult")), "adult");
+    assert.equal(veraAdultTitleClass(core("Drama", " hentai ")), "adult");
+    assert.equal(veraAdultTitleClass({ ...core("Adult"), genres: ["Drama"] }), "adult");
+    assert.equal(veraAdultTitleClass(core("Drama", "Adult Animation")), "clean");
+    assert.equal(veraAdultTitleClass({ ...core("Drama"), name: "" }), "clean");
+    assert.equal(veraAdultTitleClass({ ...bare, name: "", links: [{ name: "Adult", category: "Cast" }] }), "unknown");
+    assert.equal(veraAdultTitleClass({ ...bare, links: [{ name: "Adult", category: "Cast" }, null] }), "clean");
+    assert.equal(isAdultMetaRow(core("Adult")), true);
+    assert.equal(isAdultMetaRow(core("Drama")), false);
+    assert.equal(fate(core("Adult"), ["Night.Shift.2019.1080p.WEB-DL.mkv"])[0], "drop");
   });
   test("denial objects tell a refusal from a failed lookup", () => {
     assert.equal(veraAdultDenial("allow"), null);

@@ -3,6 +3,7 @@
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { createMoodAi } from "../ai/moods.js";
+import { veraAdultTitleMarked } from "../core/adult-safety.js";
 import { createOpenRouterClient } from "../ai/openrouter.js";
 import { moduleScript } from "../module-script.mjs";
 import { veraGenres } from "../reco/genres.js";
@@ -52,6 +53,7 @@ export function moodApp({
   const settings = { tmdbKey: "k", veraOpenRouterKey: aiKey, veraVectorMoods: on };
   const posts = [], requests = [];
   const ctx = vm.createContext({
+    veraAdultTitleMarked,
     URL, Date, Math, JSON, Promise, Number, Set, Map, Array, Object, String, RegExp, Error, AbortSignal, setTimeout, clearTimeout, console,
     settings,
     localStorage: { getItem: (k) => disk.get(k) ?? null, setItem: (k, v) => disk.set(k, String(v)), removeItem: (k) => disk.delete(k) },

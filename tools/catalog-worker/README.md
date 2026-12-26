@@ -39,6 +39,7 @@ To keep default-audience catalog reads off the dynamic Worker (0 Worker invocati
 - Restricted (`kidsSafe`, `maxAge`) and 18+ (`includeAdult=1`) requests for neighbors, franchises, and Browse never read static files — they always hit live D1 on `vera-catalog`.
 - Every shard exists (empty buckets write `{}`), so HTTP `200 {}` with an absent key is a terminal miss with 0 Worker fallback calls; any non-200, network error, corrupt JSON, or active static cooldown fails open to `vera-catalog`.
 - Static and Worker cooldowns are independent so a blip on either host never blocks the other.
+- The daily schedule and the keys are in a private repo whose `catalog-sync.yml` and `catalog-vectors.yml` only call the ones here (`workflow_call`, on `main`), so a change to a step or to the builder goes live from `main` with the next run. In this repo the scheduled run is skipped (`VERA_CATALOG_SYNC` isn't set).
 - `catalog-sync.yml` rebuilds and deploys `vera-catalog-static` daily after D1 updates (using `cache/r2-blobs.tar.gz` + `cache/semantic-neighbors.tar.gz` with `--require-r2`, skipping deploy if `r2-blobs.tar.gz` is absent so the previous good deploy stays live); `catalog-vectors.yml` verifies `/v1/health` `catalogVersion` still matches before refreshing it. Keeping static assets in `wrangler.static.toml` ensures code deploys to `vera-catalog` / `vera-catalog-beta` never overwrite static shards.
 
 ## D1 writes and Layer 2 enrichment
