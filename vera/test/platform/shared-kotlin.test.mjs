@@ -36,6 +36,13 @@ describe("the Kotlin shared with the iPhone app", () => {
   }
 });
 
+// (Android 13 has the overloads that take a Charset, older phones close the app there: the name works on every version)
+test("a season pack's file names are decoded on every Android version", () => {
+  const kotlin = code(read(`${root}/phone/AddonFiles.kt`));
+  assert.match(kotlin, /URLDecoder\.decode\([^\n]*, "UTF-8"\)/);
+  assert.ok(!/StandardCharsets|Charsets\./.test(kotlin));
+});
+
 describe("VeraShared", () => {
   const swift = readdirSync(join(repoRoot, "ios/Dxbi/Shared")).filter((name) => name.endsWith(".swift")).map((name) => read(`ios/Dxbi/Shared/${name}`)).join("\n");
 
@@ -43,7 +50,7 @@ describe("VeraShared", () => {
     const asked = [...swift.matchAll(/\b(?:ask|listen|tell)\("(\w+)"/g)].map((m) => m[1]);
     assert.deepEqual([...new Set(asked)].sort(), [
       "about", "account", "allowed", "avatarFaces", "avatarShows", "brands", "browse", "categoryProblem", "closeTo", "details", "filled", "genreIcon", "icon", "moods",
-      "more", "page", "person", "personGrid", "releaseBadge", "reviews", "rowGrid", "search", "searchPage", "settings", "skipTimes", "sorted", "split", "splitEpisode",
+      "more", "pack", "page", "person", "personGrid", "releaseBadge", "reviews", "rowGrid", "search", "searchPage", "settings", "skipTimes", "sorted", "split", "splitEpisode",
       "spotlights", "studio", "studioGrid", "trailers", "watched",
     ], "the list is frozen: add to it, and to this test, but don't rename or drop one");
   });

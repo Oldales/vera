@@ -87,9 +87,15 @@ class AddonFilesTest {
         val broken = AddonFile.from(video("Season 1/100% Real S01E05.mkv"))
         assertEquals(1, broken.season)
         assertEquals(5, broken.episode)
-        // (URLDecoder.decode(String, Charset) needs Android 13; the one taking a name is on every version)
-        val source = java.io.File("src/main/java/com/notdxbi/dxbi/tv/phone/AddonFiles.kt").readText()
-        assertEquals(false, source.contains("StandardCharsets"))
+    }
+
+    @Test
+    fun filesWithoutANumberGoByTheNumbersInTheirNames() {
+        val names = listOf("Clip 10b.mkv", "Clip 9b.mkv", "Clip 0009a.mkv", "Clip 123456789012345678901b.mkv", "Clip 99999999999999999999b.mkv")
+        assertEquals(
+            listOf("Clip 0009a.mkv", "Clip 9b.mkv", "Clip 10b.mkv", "Clip 99999999999999999999b.mkv", "Clip 123456789012345678901b.mkv"),
+            AddonFiles.asEpisodes(names.map { video(it) }).map { it.title },
+        )
     }
 
     @Test

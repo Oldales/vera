@@ -1,4 +1,5 @@
 # The Kotlin files the iPhone app shares, under tv/app/src/main/java/com/notdxbi/dxbi/tv/ (see AGENTS.md, "Shared with the iPhone app")
+phone/AddonFiles.kt
 phone/CatalogAgePipeline.kt
 phone/DetailsResumeController.kt
 phone/Models.kt
