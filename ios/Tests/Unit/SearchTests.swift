@@ -406,4 +406,63 @@ final class SearchTests: XCTestCase {
         XCTAssertEqual(lane.choices.order, .best)
         XCTAssertFalse(lane.choices.reverse)
     }
+
+    /** A person or genre shortcut with 0 titles settles to `.empty` ("0 titles", not "Searching…") and loads Close to */
+    func testPersonShortcutWithEmptyTitlesIsNotSearchingAndLoadsCloseTo() async {
+        let engine = FakeSearchEngine(responses: [
+            "search": [#"{"words":"marta","state":"empty","waiting":false,"titles":[]}"#],
+            "closeTo": [#"[{"id":"tt99999911","type":"series","name":"North Station","year":"2021-"}]"#],
+        ])
+        let lane = SearchLane(shared: VeraShared(engine), defaults: freshDefaults())
+        lane.syncViewer(id: "main", tag: "main:0", stremio: nil)
+        lane.runTypedSearch("marta", stremio: nil)
+
+        await waitUntil { lane.found?.state == .empty && !lane.closeTo.isEmpty }
+        lane.applyShortcuts(["people": [["id": 102, "name": "Marta Lind", "role": "Acting"]]], for: "marta")
+        XCTAssertNil(lane.page)
+        XCTAssertFalse(lane.isSearchingTitles)
+        XCTAssertEqual(lane.visiblePeople.map(\.name), ["Marta Lind"])
+        XCTAssertEqual(lane.closeTo.map(\.name), ["North Station"])
+    }
+
+    /** Once the search box already holds a person's full name, the person shortcut row hides itself */
+    func testVisiblePeopleHidesExactNameMatch() async {
+        let engine = FakeSearchEngine(responses: [
+            "search": [#"{"words":"ada","state":"results","waiting":false,"titles":[]}"#],
+            "searchPage": [#"{"top":null,"titles":[],"hiddenWatched":0,"genres":[]}"#],
+        ])
+        let lane = SearchLane(shared: VeraShared(engine), defaults: freshDefaults())
+        lane.syncViewer(id: "main", tag: "main:0", stremio: nil)
+        lane.runTypedSearch("ada", stremio: nil)
+        lane.applyShortcuts(["people": [["id": 101, "name": "Ada Moreau", "role": "Acting"]]], for: "ada")
+        XCTAssertEqual(lane.visiblePeople.map(\.name), ["Ada Moreau"])
+
+        lane.runTypedSearch("Ada Moreau", stremio: nil)
+        lane.applyShortcuts(["people": [["id": 101, "name": "Ada Moreau", "role": "Acting"]]], for: "Ada Moreau")
+        XCTAssertTrue(lane.visiblePeople.isEmpty)
+    }
+
+    /** Genre shortcut Discover link preserves the requested type and prevents `discoverStart()` from overwriting it */
+    func testDiscoverGenreLinkAndAutoStartGuard() {
+        let movieRow = Row(["index": 0, "key": "popular", "name": "Popular", "type": "movie", "addon": "Fixture", "discover": "#/discover/fixture/movie/popular?genre=Drama", "state": "Ready"])
+        let seriesRow = Row(["index": 1, "key": "popular-s", "name": "Popular", "type": "series", "addon": "Fixture", "discover": "#/discover/fixture/series/popular", "state": "Ready"])
+
+        XCTAssertEqual(
+            SearchLane.genreDiscoverLink(from: [movieRow, seriesRow], type: "movie", genre: "Science Fiction"),
+            "#/discover/fixture/movie/popular?genre=Science%20Fiction"
+        )
+        XCTAssertEqual(
+            SearchLane.genreDiscoverLink(from: [movieRow, seriesRow], type: "series", genre: "Mystery"),
+            "#/discover/fixture/series/popular?genre=Mystery"
+        )
+        // Never falls back to another type's catalog
+        XCTAssertNil(SearchLane.genreDiscoverLink(from: [movieRow], type: "series", genre: "Mystery"))
+
+        let lane = SearchLane(shared: VeraShared(NoEngineYet()), defaults: freshDefaults())
+        XCTAssertTrue(lane.shouldAutoStartDiscover(hasRequest: false))
+        lane.discoverRequested = true
+        XCTAssertFalse(lane.shouldAutoStartDiscover(hasRequest: false))
+        lane.forget()
+        XCTAssertTrue(lane.shouldAutoStartDiscover(hasRequest: false))
+    }
 }

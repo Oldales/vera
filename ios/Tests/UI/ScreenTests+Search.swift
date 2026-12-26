@@ -131,7 +131,7 @@ extension ScreenTests {
                 waitFor("orbit")
             }
 
-            // 4. Person shortcut: verify row and tap expands query to full name
+            // 4. Person shortcut: verify row, tap expands query to full name and hides the row
             typeSearch("ada")
             waitFor("Ada Moreau")
             waitFor("Acting · Browse titles")
@@ -139,6 +139,28 @@ extension ScreenTests {
             if size == .normal {
                 app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Ada Moreau")).firstMatch.tap()
                 XCTAssertEqual(searchField().value as? String, "Ada Moreau")
+                XCTAssertFalse(app.staticTexts["Acting · Browse titles"].waitForExistence(timeout: 1))
+
+                // Person shortcut with 0 titles: shows "0 titles" (never stuck on "Searching…") and "Close to"
+                typeSearch("marta")
+                waitFor("Marta Lind")
+                waitFor("0 titles")
+                XCTAssertFalse(app.staticTexts["Searching…"].exists)
+                waitFor("Close to “marta”")
+                shot("search-typed-person-empty")
+
+                // Genre shortcut -> Browse -> poster -> title page -> Back twice -> results
+                typeSearch("mystery")
+                waitFor("Mystery films")
+                app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Mystery films")).firstMatch.tap()
+                waitFor("Mystery")
+                waitFor("The Long Orbit")
+                app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "The Long Orbit")).firstMatch.tap()
+                waitFor("Two engineers")
+                app.navigationBars.buttons.firstMatch.tap()
+                waitFor("Mystery")
+                app.navigationBars.buttons.firstMatch.tap()
+                waitFor("Mystery films")
             }
 
             // 5. Typo help ("Close to") + notice + missed banner
@@ -159,12 +181,18 @@ extension ScreenTests {
                 shot("search-typed-loading")
             }
 
-            // 7. ReachFailure ("Couldn't reach your addons") inside scroll view
+            // 7. ReachFailure ("Couldn't reach your addons") inside scroll view + Downloads push & back
             typeSearch("offline")
             waitFor("Couldn't reach your addons")
             waitFor("Try again")
             waitFor("Downloads")
             shot("search-typed-failed")
+            if size == .normal {
+                tapScrolled(app.buttons["Downloads"].firstMatch)
+                waitFor("No Downloads")
+                app.navigationBars.buttons.firstMatch.tap()
+                waitFor("Couldn't reach your addons")
+            }
         }
     }
 

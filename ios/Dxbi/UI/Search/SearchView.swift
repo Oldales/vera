@@ -7,8 +7,6 @@ struct SearchView: View {
     @State private var query = ""
     @State private var searched = ""
     @State private var sheetTab: SearchSheetTab?
-    @State private var showDownloads = false
-    @State private var openDiscover = false
 
     private var lane: SearchLane { stremio.searchLane }
     private var recentKey: String? { guard let id = stremio.viewer?.id, !id.isEmpty else { return nil }; return "recentSearches.\(id)" }
@@ -25,26 +23,17 @@ struct SearchView: View {
                         stremio.noteSearchOpen(title)
                     },
                     onOpenPerson: { person in
-                        if query.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(person.name) != .orderedSame {
-                            query = person.name
-                            run()
-                        } else {
-                            stremio.show("Full credits for \(person.name) arrive with Browse grids")
-                        }
-                    },
-                    onOpenGenre: { genre, type in
-                        if stremio.discoverForGenre(type: type, genre: genre.name) {
-                            openDiscover = true
-                        } else {
-                            stremio.show("No \(type == "movie" ? "film" : "series") catalog available for \(genre.name)")
-                        }
+                        query = person.name
+                        run()
                     },
                     onOpenSheet: { tab in sheetTab = tab },
-                    onRetry: { lane.retry(stremio: stremio) },
-                    onOpenDownloads: stremio.veraMayOpenDownloads ? { showDownloads = true } : nil
+                    onRetry: { lane.retry(stremio: stremio) }
                 )
             } else {
                 legacyResults
+                    .onChange(of: stremio.ready) { _, ready in
+                        if ready, !searched.isEmpty { stremio.search(searched) }
+                    }
             }
         }
         .padding(.bottom, VeraSpace.section)
@@ -69,20 +58,19 @@ struct SearchView: View {
         .onChange(of: Who(id: stremio.viewer?.id, tag: stremio.veraCacheViewer), initial: true) { old, new in
             // (another viewer, or theirs made a kids profile; the one kept here from last time is known before the page says who)
             if old.tag != nil && old.tag != new.tag { query = ""; searched = "" }
-            if old.tag != nil && old.tag != new.tag { sheetTab = nil; showDownloads = false; openDiscover = false }
+            if old.tag != nil && old.tag != new.tag { sheetTab = nil }
             lane.syncViewer(id: new.id, tag: new.tag, stremio: stremio)
-            if old.id == nil, new.id != nil, !searched.isEmpty { stremio.search(searched) }
-            if old.id == nil, new.id != nil, !searched.isEmpty, VeraShared.shared.isHere {
-                lane.runTypedSearch(searched, stremio: stremio)
+            if VeraShared.shared.isHere {
+                if old.id == nil, new.id != nil, !searched.isEmpty { lane.runTypedSearch(searched, stremio: stremio) }
+            } else {
+                if old.id == nil, new.id != nil, !searched.isEmpty { stremio.search(searched) }
             }
         }
         .onChange(of: stremio.ready) { _, ready in
-            if ready, !searched.isEmpty { stremio.search(searched) }
-            if ready {
-                lane.loadConfig(stremio: stremio)
-                if !searched.isEmpty, VeraShared.shared.isHere {
-                    lane.runTypedSearch(searched, stremio: stremio)
-                }
+            guard ready else { return }
+            lane.loadConfig(stremio: stremio)
+            if !searched.isEmpty, VeraShared.shared.isHere {
+                lane.runTypedSearch(searched, stremio: stremio)
             }
         }
         .onAppear {
@@ -101,16 +89,6 @@ struct SearchView: View {
         }
         .sheet(item: $sheetTab) { tab in
             SearchTypedSheet(lane: lane, tab: tab)
-        }
-        .sheet(isPresented: $showDownloads) {
-            VeraSheet(title: "Downloads", detents: [.large]) {
-                DownloadsView()
-            }
-        }
-        .sheet(isPresented: $openDiscover) {
-            VeraSheet(title: "Browse", detents: [.large]) {
-                DiscoverView()
-            }
         }
     }
 

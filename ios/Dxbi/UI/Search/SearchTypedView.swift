@@ -13,17 +13,31 @@ struct SearchTypedView: View {
     var lane: SearchLane
     var onOpenTitle: (Title) -> Void
     var onOpenPerson: (SearchPersonShortcut) -> Void
-    var onOpenGenre: (SearchGenreShortcut, String) -> Void
     var onOpenSheet: (SearchSheetTab) -> Void
     var onRetry: () -> Void
-    var onOpenDownloads: (() -> Void)?
 
     private var found: SearchFound? { lane.found }
     private var page: SearchPage? { lane.page }
     private var choices: SearchChoices { lane.choices }
     private var words: String { lane.activeQuery }
 
-    private var hasShortcuts: Bool { !lane.people.isEmpty || !lane.matchingGenres.isEmpty }
+    private struct GenreShortcutRowItem: Identifiable {
+        var genre: SearchGenreShortcut
+        var type: String
+        var label: String
+        var icon: String
+        var id: String { "\(genre.id):\(type)" }
+    }
+
+    private var visiblePeople: [SearchPersonShortcut] { lane.visiblePeople }
+    private var genreShortcuts: [GenreShortcutRowItem] {
+        lane.matchingGenres.flatMap { genre in
+            [("movie", "films", "film"), ("series", "series", "tv")].compactMap { type, label, icon in
+                stremio.hasDiscoverCatalog(for: type) ? GenreShortcutRowItem(genre: genre, type: type, label: label, icon: icon) : nil
+            }
+        }
+    }
+    private var hasShortcuts: Bool { !visiblePeople.isEmpty || !genreShortcuts.isEmpty }
 
     private var isInitialLoading: Bool {
         if lane.sharedPending { return true }
@@ -58,9 +72,18 @@ struct SearchTypedView: View {
                     text: lane.isOffline
                         ? "You're offline. Search tries again by itself when you're back online. Downloads still play."
                         : "None of them answered. Check your connection. Search tries again by itself when you're back online.",
-                    second: onOpenDownloads.map { action in ReachFailure.Second(action: action) },
+                    second: nil,
                     retry: onRetry
                 )
+                if stremio.veraMayOpenDownloads {
+                    NavigationLink(value: Route.downloads) {
+                        Label("Downloads", systemImage: "arrow.down.circle")
+                    }
+                    .buttonStyle(VeraButtonStyle())
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, -(VeraSpace.xxxl + VeraSpace.sm))
+                    .padding(.bottom, VeraSpace.xxxl)
+                }
             } else if isTrueEmpty {
                 typeBar
                 activeChips
@@ -85,27 +108,36 @@ struct SearchTypedView: View {
 
         if hasShortcuts {
             VStack(spacing: 0) {
-                ForEach(lane.matchingGenres) { genre in
-                    SearchShortcutRow(
-                        title: "\(genre.name) films",
-                        subtitle: "Browse all of them",
-                        icon: "film",
-                        person: nil
-                    ) { onOpenGenre(genre, "movie") }
-                    SearchShortcutRow(
-                        title: "\(genre.name) series",
-                        subtitle: "Browse all of them",
-                        icon: "tv",
-                        person: nil
-                    ) { onOpenGenre(genre, "series") }
+                ForEach(genreShortcuts) { item in
+                    NavigationLink(value: Route.discover) {
+                        SearchShortcutRowContent(
+                            title: "\(item.genre.name) \(item.label)",
+                            subtitle: "Browse all of them",
+                            icon: item.icon,
+                            person: nil
+                        )
+                    }
+                    .buttonStyle(VeraPressStyle(scale: 0.98))
+                    .simultaneousGesture(TapGesture().onEnded {
+                        VeraHaptics.tick()
+                        stremio.discoverForGenre(type: item.type, genre: item.genre.name)
+                    })
+                    .accessibilityElement(children: .combine)
                 }
-                ForEach(lane.people) { person in
-                    SearchShortcutRow(
-                        title: person.name,
-                        subtitle: "\(person.role) · Browse titles",
-                        icon: "person.fill",
-                        person: person
-                    ) { onOpenPerson(person) }
+                ForEach(visiblePeople) { person in
+                    Button {
+                        VeraHaptics.tick()
+                        onOpenPerson(person)
+                    } label: {
+                        SearchShortcutRowContent(
+                            title: person.name,
+                            subtitle: "\(person.role) · Browse titles",
+                            icon: "person.fill",
+                            person: person
+                        )
+                    }
+                    .buttonStyle(VeraPressStyle(scale: 0.98))
+                    .accessibilityElement(children: .combine)
                 }
             }
             .padding(.bottom, VeraSpace.xs)
@@ -141,6 +173,15 @@ struct SearchTypedView: View {
 
         if isFilteredOut {
             filteredOutView
+        } else if found?.state == .empty {
+            if !lane.closeTo.isEmpty {
+                searchSectionHead("Close to “\(words)”")
+                ForEach(lane.closeTo) { title in
+                    SearchTitleRow(title: title, kindLabel: title.type == "movie" ? "Film" : "Series", label: nil) {
+                        onOpenTitle(title)
+                    }
+                }
+            }
         } else if let items = page?.titles, !items.isEmpty {
             LazyVGrid(
                 columns: Array(repeating: GridItem(.flexible(), spacing: VeraSpace.posterGap), count: VeraSize.columns(screen)),
@@ -239,8 +280,7 @@ struct SearchTypedView: View {
 
     private var countAndSortRow: some View {
         let count = page?.count ?? 0
-        let searching = (found?.waiting == true || page == nil) && count == 0
-        let countText = searching ? "Searching…" : "\(count.formatted()) \(count == 1 ? "title" : "titles")"
+        let countText = lane.isSearchingTitles ? "Searching…" : "\(count.formatted()) \(count == 1 ? "title" : "titles")"
         let layout = textSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: VeraSpace.xs))
             : AnyLayout(HStackLayout(spacing: VeraSpace.sm))
@@ -526,45 +566,37 @@ private struct SearchTypedPosterCell: View {
     }
 }
 
-// MARK: - People & Genre shortcut row
+// MARK: - People & Genre shortcut row content
 
-private struct SearchShortcutRow: View {
+private struct SearchShortcutRowContent: View {
     var title: String
     var subtitle: String
     var icon: String
     var person: SearchPersonShortcut?
-    var action: () -> Void
 
     var body: some View {
-        Button {
-            VeraHaptics.tick()
-            action()
-        } label: {
-            HStack(spacing: VeraSpace.md + VeraSpace.hair) {
-                leading
-                VStack(alignment: .leading, spacing: VeraSpace.hair) {
-                    Text(title)
-                        .veraFont(.card)
-                        .foregroundStyle(Dx.text)
-                        .lineLimit(1)
-                    Text(subtitle)
-                        .veraFont(.meta)
-                        .foregroundStyle(Dx.muted)
-                        .lineLimit(1)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 13, weight: .semibold))
+        HStack(spacing: VeraSpace.md + VeraSpace.hair) {
+            leading
+            VStack(alignment: .leading, spacing: VeraSpace.hair) {
+                Text(title)
+                    .veraFont(.card)
+                    .foregroundStyle(Dx.text)
+                    .lineLimit(1)
+                Text(subtitle)
+                    .veraFont(.meta)
                     .foregroundStyle(Dx.muted)
-                    .accessibilityHidden(true)
+                    .lineLimit(1)
             }
-            .padding(.horizontal, VeraSpace.gutter)
-            .padding(.vertical, VeraSpace.sm)
-            .frame(minHeight: 56)
-            .contentShape(.rect)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Image(systemName: "chevron.right")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Dx.muted)
+                .accessibilityHidden(true)
         }
-        .buttonStyle(VeraPressStyle(scale: 0.98))
-        .accessibilityElement(children: .combine)
+        .padding(.horizontal, VeraSpace.gutter)
+        .padding(.vertical, VeraSpace.sm)
+        .frame(minHeight: 56)
+        .contentShape(.rect)
     }
 
     @ViewBuilder
