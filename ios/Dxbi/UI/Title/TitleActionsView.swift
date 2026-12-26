@@ -94,6 +94,8 @@ struct TitleActionRow: View {
                 HStack(alignment: .top, spacing: VeraSpace.lg) { actions }.padding(.horizontal, VeraSpace.gutter)
             }
             .scrollIndicators(.hidden)
+            // (an iPad has room for them all: under Play, not at the edge)
+            .defaultScrollAnchor(.center, for: .alignment)
         } else {
             HStack(alignment: .top, spacing: 0) { actions }
                 .padding(.horizontal, VeraSpace.md)
