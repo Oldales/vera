@@ -52430,16 +52430,48 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         const allowAdult = typeof viewers !== "undefined" && typeof viewers.allowAdult === "function" && viewers.allowAdult() === true;
         if (!allowAdult) {
           const fakeStream = { title: x.name || "", behaviorHints: { filename: x.filename || "" } };
-          // (a download stored adult stays blocked; any other — including one stored clean — is looked up when online
-          // so a title found adult since it was saved is still refused, and a marker word that is the title's own,
-          // "MILF Island", is checked against its details. When the lookup fails, what it was saved as decides.
-          // AdultSafetySpec lookedUp, savedOnline, desktopSavedPlay)
+          // (a download stored adult stays blocked; a clean one plays at once when offline, and online gets one
+          // ~4 s lookup limit so a slow/dead addon never stalls Play on a saved file — if found adult within the
+          // limit it is refused and persisted as "adult" via downloads.action("markAdult", id) so it stays blocked
+          // offline later too. Unknown ("legacy") ones keep the full lookup. AdultSafetySpec desktopSavedPlay)
+          const savedClean = x.veraAdult === "clean";
           let verdict = x.veraAdult === "adult" ? "deny" : "unavailable";
           if (verdict === "unavailable") {
-            const meta = await veraAdultTitleLookup(x.type || "movie", x.metaId).catch(() => null);
-            verdict = x.veraAdult === "clean" && veraAdultTitleClass(meta) === "unknown"
-              ? "allow"
-              : veraStreamAdultVerdict(fakeStream, meta, { allowAdult: false, videoId: x.videoId });
+            if (savedClean && typeof navigator !== "undefined" && navigator.onLine === false) {
+              verdict = "allow";
+            } else {
+              const lookup = veraAdultTitleLookup(x.type || "movie", x.metaId).catch(() => null);
+              let meta = null;
+              if (savedClean) {
+                const limitMs = typeof this.cleanLookupMs === "number" && this.cleanLookupMs > 0 ? this.cleanLookupMs : 4000;
+                let timer = null;
+                try {
+                  meta = await Promise.race([
+                    lookup,
+                    new Promise((resolve) => { timer = setTimeout(() => resolve(null), limitMs); }),
+                  ]);
+                } finally {
+                  if (timer !== null) clearTimeout(timer);
+                }
+              } else {
+                meta = await lookup;
+              }
+              const metaClass = veraAdultTitleClass(meta);
+              verdict = savedClean && metaClass === "unknown"
+                ? "allow"
+                : veraStreamAdultVerdict(fakeStream, meta, { allowAdult: false, videoId: x.videoId });
+              if (verdict === "deny") {
+                x.veraAdult = "adult";
+                if (this.api && typeof this.api.action === "function" && x.id) {
+                  this.api.action("markAdult", x.id).catch(() => { /* best-effort persist */ });
+                }
+              } else if (!savedClean && verdict === "allow" && metaClass === "clean") {
+                x.veraAdult = "clean";
+                if (this.api && typeof this.api.action === "function" && x.id) {
+                  this.api.action("markClean", x.id).catch(() => { /* best-effort persist */ });
+                }
+              }
+            }
           }
           if (verdict !== "allow") {
             const msg = verdict === "deny"

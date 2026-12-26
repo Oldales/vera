@@ -60,24 +60,77 @@ test("a saved copy on the phone: looked up, and what it was saved as decides whe
   assert.deepEqual(await ask(null, "adult"), ["deny", 0]);
 });
 test("a download on the computer: the episode's own words are no marker, and a failed lookup leaves what it was saved as", async () => {
-  const play = async (meta, x) => {
-    const l = lookups(meta), alerts = [], location = { hash: "" };
+  const play = async (meta, x, opts = {}) => {
+    const l = lookups(meta), alerts = [], actions = [], location = { hash: "" };
+    const lookupFn = opts.lookup || l.veraAdultTitleLookup;
     const api = vm.runInNewContext(`({ ${sliceBetween(plugin, "    async play(x) {", "    // Plain playback runs no page passes")} encode: async () => "enc", close() {}, watchPlaying() {} })`, {
-      ...adultCtx({ veraAdultTitleLookup: l.veraAdultTitleLookup }), viewers: { allowAdult: () => false }, core: () => away, location, log() {}, navigate: (h) => { location.hash = h; },
+      ...adultCtx({ veraAdultTitleLookup: lookupFn }), viewers: { allowAdult: () => false }, core: () => away, location, log() {}, navigate: (h) => { location.hash = h; },
+      navigator: { onLine: opts.onLine !== undefined ? opts.onLine : true },
+      setTimeout, clearTimeout,
       window: { StremioEnhancedAPI: { showAlert: async (_k, title) => { alerts.push(title); } }, location },
     });
-    await api.play({ play: { url: "http://127.0.0.1/f" }, type: "series", metaId: ROCK.id, videoId: E11, name: "30 Rock", filename: F, ...x });
-    return [location.hash ? "plays" : alerts[0], l.seen.length];
+    if (opts.cleanLookupMs !== undefined) api.cleanLookupMs = opts.cleanLookupMs;
+    api.api = { action: async (act, id) => { actions.push([act, id]); return true; } };
+    const entry = { id: "dl-1", play: { url: "http://127.0.0.1/f" }, type: "series", metaId: ROCK.id, videoId: E11, name: "30 Rock", filename: F, ...x };
+    await api.play(entry);
+    return { result: location.hash ? "plays" : alerts[0], lookups: l.seen.length, actions, veraAdult: entry.veraAdult };
   };
-  assert.deepEqual(await play(ROCK, { veraAdult: "clean" }), ["plays", 1]);
-  assert.deepEqual(await play(ROCK, {}), ["plays", 1]);
-  assert.deepEqual(await play(null, { veraAdult: "clean" }), ["plays", 1]);
-  assert.deepEqual(await play(null, { veraAdult: "clean", filename: "30.Rock.S02E12.mkv" }), ["plays", 1], "clean unmarked file still looks up online, and keeps clean when lookup fails");
-  assert.deepEqual(await play(null, {}), ["18+ blocked", 1]);
-  assert.deepEqual(await play(ADULT, { veraAdult: "clean" }), ["18+ blocked", 1]);
-  // (saved as clean before PR #126 read Stremio core's genre links: looked up online and blocked even with an unmarked file name)
+  assert.deepEqual([(await play(ROCK, { veraAdult: "clean" })).result, (await play(ROCK, { veraAdult: "clean" })).lookups], ["plays", 1]);
+  const legacyClean = await play(ROCK, {});
+  assert.equal(legacyClean.result, "plays");
+  assert.equal(legacyClean.lookups, 1);
+  assert.deepEqual(legacyClean.actions, [["markClean", "dl-1"]]);
+
+  const failedClean = await play(null, { veraAdult: "clean" });
+  assert.deepEqual([failedClean.result, failedClean.lookups, failedClean.actions], ["plays", 1, []]);
+  const failedCleanUnmarked = await play(null, { veraAdult: "clean", filename: "30.Rock.S02E12.mkv" });
+  assert.deepEqual([failedCleanUnmarked.result, failedCleanUnmarked.lookups], ["plays", 1], "clean unmarked file still looks up online, and keeps clean when lookup fails");
+  assert.equal((await play(null, {})).result, "18+ blocked");
+
+  // Found adult online within the limit: refused AND persisted as "adult" via markAdult
+  const foundAdult = await play(ADULT, { veraAdult: "clean" });
+  assert.deepEqual([foundAdult.result, foundAdult.lookups, foundAdult.veraAdult], ["18+ blocked", 1, "adult"]);
+  assert.deepEqual(foundAdult.actions, [["markAdult", "dl-1"]]);
+
+  // Saved as clean before PR #126 read Stremio core's genre links: looked up online, blocked, and persisted as "adult"
   const ADULT_LINKS = { ...ROCK, genres: undefined, links: [{ name: "Adult", category: "Genres" }] };
-  assert.deepEqual(await play(ADULT_LINKS, { veraAdult: "clean", filename: "30.Rock.S02E12.mkv" }), ["18+ blocked", 1]);
-  assert.deepEqual(await play(ROCK, { veraAdult: "clean", filename: "30.Rock.S02E11.XXX.mkv" }), ["18+ blocked", 1]);
-  assert.deepEqual(await play(ROCK, { veraAdult: "adult" }), ["18+ blocked", 0]);
+  const foundLinks = await play(ADULT_LINKS, { veraAdult: "clean", filename: "30.Rock.S02E12.mkv" });
+  assert.deepEqual([foundLinks.result, foundLinks.lookups, foundLinks.veraAdult], ["18+ blocked", 1, "adult"]);
+  assert.deepEqual(foundLinks.actions, [["markAdult", "dl-1"]]);
+
+  // Once reclassified as "adult", playing offline later stays refused with 0 lookups
+  const offlineAfterReclass = await play(ROCK, { veraAdult: foundLinks.veraAdult }, { onLine: false });
+  assert.deepEqual([offlineAfterReclass.result, offlineAfterReclass.lookups], ["18+ blocked", 0]);
+
+  const markedFile = await play(ROCK, { veraAdult: "clean", filename: "30.Rock.S02E11.XXX.mkv" });
+  assert.deepEqual([markedFile.result, markedFile.lookups, markedFile.actions], ["18+ blocked", 1, [["markAdult", "dl-1"]]]);
+
+  const savedAdult = await play(ROCK, { veraAdult: "adult" });
+  assert.deepEqual([savedAdult.result, savedAdult.lookups, savedAdult.actions], ["18+ blocked", 0, []]);
+
+  // Offline (navigator.onLine === false): clean download plays at once with 0 lookups; legacy still refuses
+  const offlineClean = await play(ADULT_LINKS, { veraAdult: "clean", filename: "30.Rock.S02E12.mkv" }, { onLine: false });
+  assert.deepEqual([offlineClean.result, offlineClean.lookups, offlineClean.actions], ["plays", 0, []]);
+  const offlineLegacy = await play(null, {}, { onLine: false });
+  assert.deepEqual([offlineLegacy.result, offlineLegacy.lookups], ["18+ blocked", 1]);
+
+  // Slow / hanging lookup: clean download does not hang — plays after the limit
+  let started = 0;
+  const hangingLookup = () => { started++; return new Promise(() => {}); };
+  const t0 = Date.now();
+  const timedOut = await play(null, { veraAdult: "clean", filename: "30.Rock.S02E12.mkv" }, { lookup: hangingLookup, cleanLookupMs: 25 });
+  const elapsed = Date.now() - t0;
+  assert.equal(started, 1);
+  assert.equal(timedOut.result, "plays");
+  assert.deepEqual(timedOut.actions, []);
+  assert.ok(elapsed < 1000, `expected timeout well under 1s, got ${elapsed}ms`);
+
+  // Found adult within the limit (async lookup faster than limit): refused and persisted as adult
+  const fastAdult = await play(null, { veraAdult: "clean", filename: "30.Rock.S02E12.mkv" }, {
+    lookup: async () => { await new Promise((r) => setTimeout(r, 10)); return ADULT_LINKS; },
+    cleanLookupMs: 200,
+  });
+  assert.equal(fastAdult.result, "18+ blocked");
+  assert.equal(fastAdult.veraAdult, "adult");
+  assert.deepEqual(fastAdult.actions, [["markAdult", "dl-1"]]);
 });

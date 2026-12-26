@@ -6,6 +6,11 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Saved downloads reclassified when found adult online (all platforms):** Downloads saved as `"clean"` before genre
+  `links` were read are now re-checked online with 18+ off and reclassified to `"adult"` (never back to `"clean"`), so
+  they stay refused offline afterward too. On desktop, clean downloads play immediately when offline and cap the online
+  re-check at ~4 seconds so slow addons never stall Play (`AdultSafetySpec.lean`, `VeraPlayAnswer.kt`, `Downloads.kt`,
+  `dxbi.plugin.js`, `app/src/core/Downloads.ts`, `ios/Dxbi/Player/Downloads.swift`).
 - **18+ titles known only by their genre (all platforms):** With 18+ off, a title whose only mark is its genre (Adult,
   Hentai, Porn, XXX) could still play. Stremio's core hands an addon's `genres` on as `links`, and the check read only
   `genres`. It reads both now, and Vera's own lists use the same rule (`vera/core/adult-safety.js`,

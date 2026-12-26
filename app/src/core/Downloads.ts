@@ -589,6 +589,15 @@ class DownloadsImpl {
             case "unwatched":
                 e.watchedAt = 0;
                 break;
+            // (reclassify from an online 18+ check; AdultSafetySpec reclassify — adult never becomes clean)
+            case "markAdult":
+                if (e.veraAdult === "adult") return true;
+                e.veraAdult = "adult";
+                break;
+            case "markClean":
+                if (e.veraAdult !== "legacy") return true;
+                e.veraAdult = "clean";
+                break;
             default:
                 return false;
         }
