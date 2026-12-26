@@ -64,6 +64,10 @@ More Like This, reviews, moods and the rest. Its functions are listed by part of
   answers in its place, so a screen can be built and tested now:
   `"shared": {"about": {"tt99999901": {"awards": "…"}}, "search": {"": [{…}, {…}]}}`, by the function, then the title's id or the
   words asked for (`""` for any other). A function that answers as it goes has a list of its answers.
+- **The engine itself** is `tv/engine-ios`, which builds the Android app's own files (`files.txt`) for the iPhone. What they use
+  of Java is written for it in `src/nativeMain` (a lock for each object, web addresses read as OkHttp reads them, JSON,
+  files), and what an iPhone does its own way in `src/appleMain` (Unicode, dates and numbers in the phone's language).
+  `./gradlew -p engine-ios mingwX64Test` (or `linuxX64Test`) in `tv/` runs Android's tests on it, without a Mac.
 - `nil` is "couldn't be found out", an empty list is "nothing there". Every function works off the main thread.
 
 A screen that isn't built yet already has its file and its `Route`, and says `ComingScreen`. Nothing in the app may open one

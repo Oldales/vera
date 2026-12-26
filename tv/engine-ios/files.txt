@@ -15,6 +15,7 @@ phone/net/VeraAheadBudget.kt
 phone/net/VeraAvatarClient.kt
 phone/net/VeraCatalogClient.kt
 phone/net/VeraCollectionRules.kt
+phone/net/VeraDiskCache.kt
 phone/net/VeraFranchiseResolver.kt
 phone/net/VeraMetaKeep.kt
 phone/net/VeraMoreLikeEngine.kt
