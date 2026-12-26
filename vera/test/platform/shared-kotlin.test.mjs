@@ -56,6 +56,13 @@ describe("VeraShared", () => {
     }
   });
 
+  test("is built before the app wherever the app is", () => {
+    const folder = ".github/workflows";
+    const builds = [...readdirSync(join(repoRoot, folder)).map((name) => `${folder}/${name}`), "ios/Tests/lab.sh"].filter((file) => /^\s*xcodegen generate/m.test(read(file)));
+    assert.ok(builds.length >= 3, "build.yml, beta.yml and lab.sh");
+    for (const file of builds) assert.match(read(file).split(/^\s*xcodegen generate/m)[0], /^\s*bash engine\.sh (device|simulator)/m, `${file}: ios/engine.sh first, or the app doesn't link`);
+  });
+
   test("shows nothing of Kotlin to the screens", () => {
     const screens = readdirSync(join(repoRoot, "ios/Dxbi"), { recursive: true }).map(String).filter((name) => name.endsWith(".swift") && !/^Shared[\\/]/.test(name));
     for (const name of screens) assert.ok(!/^import VeraEngine\b/m.test(read(`ios/Dxbi/${name}`)), `${name}: only ios/Dxbi/Shared imports the engine`);
