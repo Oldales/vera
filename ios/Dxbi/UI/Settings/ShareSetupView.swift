@@ -916,12 +916,14 @@ private struct ShareCodeView: View {
 
     private func approveNow() {
         guard let code, !busyAction else { return }
+        let gen = generation
+        let whoTag = viewerTag
         busyAction = true
         let pub = member?.string("pub") ?? ""
         Task {
             guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
             let r = await stremio.veraShare("Approve", code, pub)
-            guard stremio.sameProfileSession(generation, viewerTag: viewerTag) else { return }
+            guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
             busyAction = false
             if r?.bool("ok") == true {
                 stage = .approved
@@ -933,11 +935,13 @@ private struct ShareCodeView: View {
 
     private func denyNow() {
         guard let code, !busyAction else { return }
+        let gen = generation
+        let whoTag = viewerTag
         busyAction = true
         Task {
             guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
             let r = await stremio.veraShare("Deny", code)
-            guard stremio.sameProfileSession(generation, viewerTag: viewerTag) else { return }
+            guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
             busyAction = false
             if r?.bool("ok") == true {
                 stage = .denied
@@ -949,10 +953,13 @@ private struct ShareCodeView: View {
 
     private func cancelCode() {
         guard let code, !busyAction else { return }
+        let gen = generation
+        let whoTag = viewerTag
         busyAction = true
         Task {
+            guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
             let r = await stremio.veraShare("Cancel", code)
-            guard stremio.sameProfileSession(generation, viewerTag: viewerTag) else { return }
+            guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
             busyAction = false
             if r?.bool("ok") == true {
                 onClose()

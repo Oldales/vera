@@ -121,7 +121,7 @@ extension ScreenTests {
         shot("share")
 
         tapRow("Make a code")
-        waitFor("K7P4 QX9M")
+        waitFor("Code K 7 P 4 Q X 9 M")
         shot("share-code")
         app.buttons["Close"].firstMatch.tap()
         waitFor("What they get")
