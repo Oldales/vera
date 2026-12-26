@@ -465,11 +465,12 @@ struct StreamingServerSheet: View {
 
                     VStack(spacing: VeraSpace.sm) {
                         VeraButton(label: "Save", kind: .primary, wide: true) {
-                            guard stremio.sameProfileSession(generation, viewerTag: viewerTag) else {
-                                dismiss()
-                                return
-                            }
-                            stremio.setStremioSetting("streamingServerUrl", value: url.trimmingCharacters(in: .whitespacesAndNewlines))
+                            stremio.setStremioSetting(
+                                "streamingServerUrl",
+                                value: url.trimmingCharacters(in: .whitespacesAndNewlines),
+                                expectedGeneration: generation,
+                                expectedViewerTag: viewerTag
+                            )
                             dismiss()
                         }
                         .disabled(url.trimmingCharacters(in: .whitespacesAndNewlines) == savedUrl)

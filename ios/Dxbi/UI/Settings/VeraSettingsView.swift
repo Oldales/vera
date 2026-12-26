@@ -171,29 +171,57 @@ struct DxbiSettingsView: View {
 /** Shared handlers used by both Settings search results and individual section pages */
 @MainActor
 enum SettingsActions {
-    static func pick(_ s: Setting, json: String, stremio: Stremio) {
+    static func pick(
+        _ s: Setting,
+        json: String,
+        stremio: Stremio,
+        generation: Int? = nil,
+        viewerTag: String? = nil
+    ) {
+        let gen = generation ?? stremio.profilesLane.generation
+        let whoTag = generation != nil ? viewerTag : stremio.veraTag(stremio.viewer)
+        guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
         let decoded = Json.decode(json)
         switch s.key {
         case "playIn":
             stremio.otherApp = decoded as? String
         case "look.accent":
             if let key = decoded as? String {
-                Task { await stremio.veraSetAccent(key) }
+                Task {
+                    guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
+                    await stremio.veraSetAccent(key, expectedGeneration: gen, expectedViewerTag: whoTag)
+                }
             }
         case "viewer.adultContent":
             let on = (decoded as? Bool) == true
             Task {
-                let ok = await stremio.saveAdultContent(on)
-                if !ok { stremio.show("Couldn't change Include adult (18+). Try again.") }
+                guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
+                let ok = await stremio.saveAdultContent(on, expectedGeneration: gen, expectedViewerTag: whoTag)
+                if !ok, stremio.sameProfileSession(gen, viewerTag: whoTag) {
+                    stremio.show("Couldn't change Include adult (18+). Try again.")
+                }
             }
         default:
             if s.key.hasPrefix("st.") {
                 let stKey = String(s.key.dropFirst(3))
-                stremio.setStremioSetting(stKey, value: decoded is NSNull ? nil : decoded)
+                stremio.setStremioSetting(
+                    stKey,
+                    value: decoded is NSNull ? nil : decoded,
+                    expectedGeneration: gen,
+                    expectedViewerTag: whoTag
+                )
             } else {
                 Task {
-                    let ok = await stremio.saveSettingChecked(s.key, json: json)
-                    if !ok { stremio.show("Couldn't save \(SettingsCatalog.name(of: s)). Try again.") }
+                    guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
+                    let ok = await stremio.saveSettingChecked(
+                        s.key,
+                        json: json,
+                        expectedGeneration: gen,
+                        expectedViewerTag: whoTag
+                    )
+                    if !ok, stremio.sameProfileSession(gen, viewerTag: whoTag) {
+                        stremio.show("Couldn't save \(SettingsCatalog.name(of: s)). Try again.")
+                    }
                 }
             }
         }
@@ -202,8 +230,12 @@ enum SettingsActions {
     /** Handles direct action rows that don't open a sheet or push a route. Returns true if handled. */
     static func handleDirectLink(_ s: Setting, stremio: Stremio) -> Bool {
         guard s.key == "go.forgetFails" else { return false }
+        let gen = stremio.profilesLane.generation
+        let whoTag = stremio.veraTag(stremio.viewer)
         Task {
+            guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
             let result = await stremio.veraForgetPlayFails()
+            guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
             let text: String
             if let result {
                 let skipped = result.int("skipped")
@@ -224,23 +256,24 @@ enum SettingsActions {
             StreamingServerSheet(generation: target.generation, viewerTag: target.viewerTag)
         } else if s.type == "select" && s.options.count > 12 {
             SettingLanguageSheet(setting: s) { json in
-                guard target.isCurrent(in: stremio) else { return }
-                pick(s, json: json, stremio: stremio)
+                pick(s, json: json, stremio: stremio, generation: target.generation, viewerTag: target.viewerTag)
             }
         } else if s.type == "select" {
             SettingChoiceSheet(setting: s) { json in
-                guard target.isCurrent(in: stremio) else { return }
-                pick(s, json: json, stremio: stremio)
+                pick(s, json: json, stremio: stremio, generation: target.generation, viewerTag: target.viewerTag)
             }
         } else if s.type == "toggle" {
             SettingInfoSheet(setting: s, blocked: blocked) { on in
-                guard target.isCurrent(in: stremio) else { return }
-                pick(s, json: on ? "true" : "false", stremio: stremio)
+                pick(s, json: on ? "true" : "false", stremio: stremio, generation: target.generation, viewerTag: target.viewerTag)
             }
         } else {
             SettingTextSheet(setting: s) { text in
-                guard target.isCurrent(in: stremio) else { return false }
-                return await stremio.saveSettingChecked(s.key, json: Json.encode(text))
+                await stremio.saveSettingChecked(
+                    s.key,
+                    json: Json.encode(text),
+                    expectedGeneration: target.generation,
+                    expectedViewerTag: target.viewerTag
+                )
             }
         }
     }
