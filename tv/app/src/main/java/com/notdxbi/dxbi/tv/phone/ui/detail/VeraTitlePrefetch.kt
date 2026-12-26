@@ -16,7 +16,7 @@ import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import com.notdxbi.dxbi.tv.phone.Title
 import com.notdxbi.dxbi.tv.phone.net.AddonDescriptor
-import com.notdxbi.dxbi.tv.phone.net.VeraNet
+import com.notdxbi.dxbi.tv.phone.net.veraNet
 import com.notdxbi.dxbi.tv.phone.net.VeraPreload
 import com.notdxbi.dxbi.tv.phone.net.VeraStreamsAhead
 import kotlinx.coroutines.CoroutineScope
@@ -109,7 +109,7 @@ internal object VeraTitlePrefetch {
         // warm addon meta on Likely always, and on Pressed only when unmetered.
         val pressed = pressedMeta.remove(key)
         val wantMeta = (likely || (pressed && !onMetered)) && addonsSnap.isNotEmpty()
-        val net = VeraNet.get(context)
+        val net = veraNet(context)
         // Run About, likely/unmetered-pressed Meta (episodes/seasons), and Wikidata review warm in parallel instead of serially.
         val about = coroutineScope {
             val metaJob = if (wantMeta) launch {

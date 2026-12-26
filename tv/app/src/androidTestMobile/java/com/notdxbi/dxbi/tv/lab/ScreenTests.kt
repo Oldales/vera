@@ -520,16 +520,12 @@ class ScreenTests : ScreenCase() {
         shot("player-gestures")
         tap("Got it")
         gone("Gestures in the player")
-        controls()
-        tap("Subtitles on")
-        waitFor("Subtitles off")
+        press("Subtitles on") { shows("Subtitles off", 0) }
         SystemClock.sleep(6_000)
         keep("player-watching")
         moment("player")
-        controls()
-        tap("Sideways")
         // (by how the screen is, not by its button: the buttons hide themselves after 5 s)
-        if (!until { device.displayWidth > device.displayHeight }) throw AssertionError("the player never turned sideways")
+        press("Sideways") { device.displayWidth > device.displayHeight }
         moment("player-sideways")
         lock()
         SystemClock.sleep(400)
@@ -539,9 +535,7 @@ class ScreenTests : ScreenCase() {
     @Test
     fun playerSheets() {
         play(startMs = 600_000)
-        controls()
-        tap("Settings")
-        waitFor("Stream info")
+        press("Settings") { shows("Stream info", 0) }
         shot("player-settings")
         for (page in listOf("Subtitles", "Audio", "Speed", "Quality", "Picture", "Stream info")) {
             tap(page)
@@ -597,6 +591,17 @@ class ScreenTests : ScreenCase() {
             device.click(device.displayWidth / 2, device.displayHeight / 4)
         }
         waitFor("Lock the screen")
+    }
+
+    /** One of the player's buttons, until it has [done] its work: on a slow phone they're gone again before the tap */
+    private fun press(button: String, done: () -> Boolean) {
+        repeat(10) {
+            controls()
+            runCatching { find(button)?.click() }
+            if (until(4_000, done)) return
+        }
+        keep("failed-player")
+        throw AssertionError("\"$button\" of the player did nothing. On screen: ${words()}")
     }
 
     /** Locked, with the button that unlocks it. Again when the button was gone before the tap reached it */

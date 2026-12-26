@@ -531,8 +531,8 @@ class VeraAgeLookup(
 
     companion object {
         /** Wikidata's User-Agent when no version is known (VeraNet adds the app's) */
-        const val WIKIDATA_USER_AGENT = "Vera (Android; https://github.com/Oldales/vera)"
-        fun wikidataUserAgent(version: String): String = "Vera/$version (Android; https://github.com/Oldales/vera)"
+        const val WIKIDATA_USER_AGENT = "Vera ($VERA_DEVICE; https://github.com/Oldales/vera)"
+        fun wikidataUserAgent(version: String): String = "Vera/$version ($VERA_DEVICE; https://github.com/Oldales/vera)"
         private const val MAX_MEMORY_ENTRIES = 16_384
         private const val AGE_TTL_MS = 30L * 86400_000L
         private const val AGE_CACHE_PREFIX = "age:v1:"

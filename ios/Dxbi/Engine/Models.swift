@@ -177,6 +177,11 @@ struct StreamOption: Identifiable, Hashable {
     var seeds: Int
     var source: String
     var langs: [String]
+    /** Best match's score, and a source the viewer prefers (vera/picker) */
+    var veraRank: Double
+    var veraPrefer: Bool
+    /** A trailer or a short piece, not the film */
+    var clip: Bool
     var id: Int { index }
 
     init(_ i: Int, _ o: JSON) {
@@ -199,6 +204,9 @@ struct StreamOption: Identifiable, Hashable {
         seeds = o.int("seeds", -1)
         source = o.string("source")
         langs = o.strings("langs")
+        veraRank = o.double("veraRank")
+        veraPrefer = o.bool("veraPrefer")
+        clip = o.bool("clip")
     }
 
     var quality: String {

@@ -46,7 +46,7 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import com.notdxbi.dxbi.tv.phone.net.VeraNet
+import com.notdxbi.dxbi.tv.phone.net.veraNet
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -62,7 +62,6 @@ import com.notdxbi.dxbi.tv.phone.Stremio
 import com.notdxbi.dxbi.tv.phone.Title
 import com.notdxbi.dxbi.tv.phone.net.VeraTmdbClient
 import com.notdxbi.dxbi.tv.phone.objects
-import com.notdxbi.dxbi.tv.phone.strings
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -89,73 +88,6 @@ import com.notdxbi.dxbi.tv.phone.ui.shared.rememberVeraTabPager
 import com.notdxbi.dxbi.tv.phone.ui.shared.veraPress
 import com.notdxbi.dxbi.tv.phone.ui.shared.veraTabStill
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraUiIcons
-
-internal val typedSorts =
-    linkedMapOf("best" to "Best match", "rated" to "Highest rated", "newest" to "Newest", "oldest" to "Oldest", "az" to "A–Z")
-
-/** The typed Sort tab's orders: Highest rated only with a TMDB key (the rating is TMDB's) */
-internal fun typedSortsFor(tmdb: Boolean) = typedSorts.filterKeys { tmdb || it != "rated" }
-
-/** What the count line calls typed results' order: Highest rated turned around is "Lowest rated" */
-internal fun typedSortLabel(f: TypedFilters) =
-    if (f.sort == "rated" && f.reverse) "Lowest rated" else typedSorts[f.sort] ?: "Best match"
-
-/**
- * Highest rated's order: by [rating], highest first or ([lowFirst]) lowest first, and the titles with no rating last
- * either way, in the order they came (both sorts are stable).
- */
-internal fun <T> typedRatedOrder(list: List<T>, lowFirst: Boolean, rating: (T) -> Double?): List<T> {
-    val (rated, unrated) = list.partition { rating(it) != null }
-    val ordered = if (lowFirst) rated.sortedBy { rating(it)!! } else rated.sortedByDescending { rating(it)!! }
-    return ordered + unrated
-}
-
-/** A title's TMDB rating, or null when TMDB has none */
-private fun searchRating(t: Title, details: Map<String, JSONObject?>) =
-    details[t.id]?.takeUnless { it.isNull("rating") }?.optDouble("rating")?.takeUnless { it.isNaN() }
-
-internal fun searchKind(t: Title, details: Map<String, JSONObject?>) =
-    when {
-        t.id.startsWith("kitsu:") || t.genres.contains("Anime") ||
-            details[t.id]?.optBoolean("anime") == true -> "anime"
-        t.type == "movie" -> "movie"
-        else -> "series"
-    }
-
-/** Typed results' tab for a title: Films or Series (an anime is in the one it is) */
-internal fun searchTab(t: Title) = if (t.type == "movie") "movie" else "series"
-
-internal fun searchGenresOf(t: Title, details: Map<String, JSONObject?>) =
-    details[t.id]?.optJSONArray("genres").strings()
-
-/** [list] with the filters on, except [ignore] (to count what each option of that one would give) */
-internal fun searchTyped(
-    list: List<Title>,
-    f: TypedFilters,
-    details: Map<String, JSONObject?>,
-    marks: Map<String, JSONObject>,
-    ignore: String? = null,
-): List<Title> {
-    val kept =
-        list.filter { t ->
-            (ignore == "type" || f.type == "all" || searchTab(t) == f.type) &&
-                (ignore == "decades" || f.decades.isEmpty() ||
-                    searchYear(t)?.let { (it / 10 * 10).let { d -> if (d < 1930) 1900 else d } } in f.decades) &&
-                (ignore == "genres" || f.genres.all { (g, v) ->
-                    (g in searchGenresOf(t, details)) == (v == 1)
-                }) &&
-                (ignore == "rating" || f.rating == 0 || (searchRating(t, details) ?: 0.0) >= f.rating) &&
-                (!f.hideWatched || marks[t.id]?.optBoolean("watched") != true)
-        }
-    return when (f.sort) {
-        // (highest first, or lowest first turned around; unrated last either way, in the order they came)
-        "rated" -> typedRatedOrder(kept, f.reverse) { searchRating(it, details) }
-        "newest" -> kept.sortedByDescending { searchYear(it) ?: -1 }
-        "oldest" -> kept.sortedBy { searchYear(it) ?: Int.MAX_VALUE }
-        "az" -> kept.sortedBy { it.name.removePrefix("The ").lowercase(java.util.Locale.ROOT) }
-        else -> kept
-    }
-}
 
 /** The exact match, big, like Home's billboard: Play and More Info right there */
 @OptIn(ExperimentalFoundationApi::class)
@@ -742,7 +674,7 @@ internal fun veraNoticeLine(n: Int) = if (n == 1) "1 addon couldn't search" else
 internal fun SearchCloseToSection(asked: String, kids: Boolean, onOpen: (Title) -> Unit) {
     val context = LocalContext.current
     val near by produceState(emptyList<Title>(), asked, kids) {
-        value = SearchCloseTo.find(asked) { VeraNet.get(context).catalog.fetchNear(it, kidsSafe = kids) }
+        value = SearchCloseTo.find(asked) { veraNet(context).catalog.fetchNear(it, kidsSafe = kids) }
     }
     if (near.isNotEmpty()) {
         SearchSectionHead("Close to “$asked”")
