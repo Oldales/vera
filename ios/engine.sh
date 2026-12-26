@@ -29,7 +29,8 @@ if [ -d "$out/VeraEngine.framework" ] && [ "$(cat "$out/made-from" 2>/dev/null)"
   exit 0
 fi
 
-(cd tv && ./gradlew -p engine-ios ":framework:$task" --console=plain)
+# (without a daemon: one stays in memory afterwards, and GitHub's Macs have none to spare for it while the tests run)
+(cd tv && ./gradlew -p engine-ios ":framework:$task" --console=plain --no-daemon)
 rm -rf "$out"
 mkdir -p "$out"
 cp -R "tv/engine-ios/framework/build/bin/$target/releaseFramework/VeraEngine.framework" "$out/"
