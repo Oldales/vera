@@ -33,6 +33,7 @@
     syncing: null,
     publishing: null,
     choosing: null,
+    lastSent: new Map(), // (link → the newest update that went through)
     keyWrite: null,
     nextBgSync: 0,
     bgSession: "",
@@ -875,6 +876,9 @@
         if (!sealed) continue;
         had(slot, "");
         await this.ask("push", { member: l.id, since: l.since, rev: nextRev, iv: sealed.iv, ciphertext: sealed.ciphertext, name }, session);
+        // (an older update's answer can come after a newer one's: it says nothing about what they have now)
+        if (nextRev < (this.lastSent.get(slot) || 0)) continue;
+        this.lastSent.set(slot, nextRev);
         had(slot, digest);
       }
     },

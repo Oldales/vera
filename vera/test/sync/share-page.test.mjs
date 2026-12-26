@@ -599,6 +599,33 @@ describe("Share your setup v2: client E2EE", () => {
     }
   }));
 
+  test("an older update's answer that comes last doesn't stop the next one", () => world(async ({ page }) => {
+    const alex = page("key-alex", "Alex", structuredClone(HOME));
+    const sam = page("key-sam", "Sam");
+    await pair(alex, sam);
+    await finish(sam.share, "alex");
+    alex.store.set("homeLayout:main", { order: ["owner-row"], hidden: [], names: { "owner-row": "New Home" } });
+    const ask = alex.share.ask;
+    let release, first = true;
+    const held = new Promise((done) => { release = done; });
+    alex.share.ask = async function (op, ...rest) {
+      const answer = await ask.call(this, op, ...rest);
+      if (op === "push" && first) { first = false; await held; }
+      return answer;
+    };
+    const session = alex.share.session();
+    const older = alex.share.pushUpdates((await alex.share.ask("links", {}, session)).links, session);
+    while (first) await new Promise((r) => setTimeout(r, 1));
+    await alex.share.updateOptions({ home: false });
+    await alex.share.choosing;
+    release();
+    await older;
+    await alex.share.updateOptions({ home: true });
+    await alex.share.choosing;
+    await sam.share.sync();
+    assert.equal(samHas(sam), "New Home");
+  }));
+
   test("a choice this device can't save isn't answered as if it was", () => world(async ({ page }) => {
     const alex = page("key-alex", "Alex", structuredClone(HOME));
     const set = alex.storage.set;
