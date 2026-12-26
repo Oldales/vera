@@ -705,9 +705,14 @@ func librarySearchCount(shown: Int, raw: Int) -> String {
     return "In your library · \(tail)"
 }
 
-/** Hold menu subtitle line: "Movie · 42% in · Downloaded" (never "0% in") */
+/** Hold menu subtitle line: "Film · 42% in · Downloaded" (never "0% in") */
 func libraryHoldMeta(_ item: LibraryItem, downloaded: Bool) -> String {
-    var parts: [String] = [typeName(item.type)]
+    let kind: String = switch item.type {
+    case "movie": "Film"
+    case "series": "Series"
+    default: typeName(item.type)
+    }
+    var parts: [String] = [kind]
     if item.watched {
         parts.append("Watched")
     } else if item.started {

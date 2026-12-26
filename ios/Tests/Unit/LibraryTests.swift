@@ -215,11 +215,11 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(librarySearchCount(shown: 4, raw: 4), "In your library · 4")
 
         let watchedDl = LibraryItem(id: "1", type: "movie", name: "A", watched: true)
-        XCTAssertEqual(libraryHoldMeta(watchedDl, downloaded: true), "Movie · Watched · Downloaded")
+        XCTAssertEqual(libraryHoldMeta(watchedDl, downloaded: true), "Film · Watched · Downloaded")
         let zeroProgress = LibraryItem(id: "2", type: "series", name: "B", started: true, progress: 0.0)
-        XCTAssertEqual(libraryHoldMeta(zeroProgress, downloaded: false), "TV Show · In progress")
+        XCTAssertEqual(libraryHoldMeta(zeroProgress, downloaded: false), "Series · In progress")
         let midProgress = LibraryItem(id: "3", type: "series", name: "C", started: true, progress: 0.42)
-        XCTAssertEqual(libraryHoldMeta(midProgress, downloaded: false), "TV Show · 42% in")
+        XCTAssertEqual(libraryHoldMeta(midProgress, downloaded: false), "Series · 42% in")
     }
 
     // MARK: - Kids, Hidden Titles & 18+ Safety on Every Read (Saved Ones Too)
