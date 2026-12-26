@@ -658,6 +658,35 @@ describe("the other ways a viewer changes", () => {
   });
 });
 
+test("Join says how it went, and the party's video goes by its id", async () => {
+  const more = {
+    location: { hash: "#/player/mine" }, history: { state: null, replaceState(_, __, hash) { more.location.hash = hash; } },
+    navigate() { throw new Error("no page"); }, PopStateEvent: class {},
+  };
+  const d = device({ more });
+  assert.equal(await d.phone.rejoin(), "nothing");
+  await d.phone.start("Sam");
+  d.party.state = { rev: 1, by: "x", at: 0, t: 0, playing: false, media: { type: "movie", metaId: "tt99999901", videoId: "tt99999901", title: "" } };
+  assert.equal(d.phone.state().media.videoId, "tt99999901");
+  // (there is no page here to look for a stream on)
+  assert.equal(await d.phone.rejoin(), "failed");
+  Object.assign(d.restrict, { kidsAge: () => 7, decide: async () => false });
+  assert.equal(await d.phone.rejoin(), "notAllowed");
+  d.restrict.kidsAge = () => 0;
+  // (the player it was to take over is closed meanwhile: nothing will open, though the party is still on that title)
+  d.window.dispatchEvent = () => {};
+  Object.assign(d.window.__dxbiTv, {
+    partyVideo: { videoId: "tt99999902" }, partyHolding: () => true,
+    holdPartyRoute: () => Object.assign(() => {}, { current: () => false }),
+  });
+  d.restrict.kidsAge = () => 7;
+  d.restrict.decide = async () => true;
+  assert.equal(await d.phone.rejoin(), "closed");
+  // (and left while that was looked up)
+  d.restrict.decide = async () => { d.party.leave(true); return true; };
+  assert.equal(await d.phone.rejoin(), "overtaken");
+});
+
 test("PartySpec.lean's cases: whatever order viewers, starts and leaves come in", async () => {
   assert.ok(fixture.viewer.length >= 300);
   // (the room's key takes 150,000 rounds on purpose; one is enough here)

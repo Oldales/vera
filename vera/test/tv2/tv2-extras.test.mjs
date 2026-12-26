@@ -369,6 +369,79 @@ function fakeParty() {
   return phone;
 }
 
+test("Watch party: Rejoin joins the last party by its code, asking for a name first", async () => {
+  const phone = fakeParty();
+  const p = boot({ watchParty: { phone } });
+  p.ex.openWatchParty(null);
+  p.click("rejoin");
+  assert.match(p.html(), /<h2>Your name<\/h2>/);
+  assert.match(p.html(), /data-act="name-done">Rejoin</);
+  p.type("Sam");
+  p.click("name-done");
+  await settle();
+  assert.deepEqual(phone.log, [["join", "ABCD-EFGH-JKLM", "Sam"]]);
+});
+
+test("Watch party: what was drawn or typed for one viewer isn't done for the next", async () => {
+  let who = "v1", epoch = 0, held = false;
+  const phone = fakeParty();
+  const theirs = { v1: "ABCD-EFGH-JKLM", v2: "WXYZ-2345-6789" };
+  const state = phone.state;
+  phone.state = () => ({ ...state(), lastCode: theirs[who] });
+  const lobby = () => {
+    const p = boot({
+      watchParty: { phone }, accountSession: { get epoch() { return epoch; } },
+      viewers: { current: () => ({ id: who, name: who }), held: () => held, list: () => ({ list: [{ id: "v1" }, { id: "v2" }] }) },
+    });
+    p.ex.openWatchParty(null);
+    return p;
+  };
+  for (const change of [() => { who = "v2"; }, () => { epoch++; }]) {
+    // the button was drawn for the last one
+    who = "v1";
+    phone.st.name = "Sam";
+    let p = lobby();
+    change();
+    p.click("rejoin");
+    await settle();
+    assert.deepEqual(phone.log, []);
+    assert.match(p.html(), new RegExp(`Rejoin ${theirs[who]}`));
+    p.click("rejoin");
+    await settle();
+    assert.deepEqual(phone.log.splice(0), [["join", theirs[who], "Sam"]]);
+    Object.assign(phone.st, { active: false, name: "" });
+    // and so was the question for a name
+    who = "v1";
+    p = lobby();
+    p.click("rejoin");
+    p.type("Sam");
+    change();
+    p.click("name-done");
+    await settle();
+    assert.deepEqual(phone.log, []);
+    assert.doesNotMatch(p.html(), /Your name<\/h2>/);
+    p.click("rejoin");
+    assert.match(p.html(), /Type your name/, "the next one is asked for theirs");
+  }
+  // deleted on another device, and only held here for their age limit: the same id, but nobody
+  who = "v1";
+  let p = lobby();
+  p.click("rejoin");
+  p.type("Sam");
+  held = true;
+  p.click("name-done");
+  await settle();
+  assert.deepEqual(phone.log, []);
+  assert.doesNotMatch(p.html(), /Sam/);
+  held = false;
+  // the next one has Watch party off: the remote is on what turns it on, as when the window opens
+  p = lobby();
+  who = "v2";
+  p.sandbox.settings.watchParty = false;
+  p.click("rejoin");
+  assert.equal(p.focused(), "party-on");
+});
+
 test("Watch party idle: name first, then Start; the room shows code, connection, film, members with Host; toggles save settings", async () => {
   const phone = fakeParty();
   const p = boot({ watchParty: { phone } });
