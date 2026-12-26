@@ -18,12 +18,29 @@ final class PlayLane: LaneState {
         let target: Stremio.Target
     }
 
+    struct Transition: Equatable {
+        let token: Int
+        let kind: StreamRetry.TransitionKind
+        let label: String
+        let viewerId: String?
+    }
+
+    var transition: Transition?
+
     @ObservationIgnored var requestSeq = 0
     @ObservationIgnored var pendingRequest: PendingRequest?
     @ObservationIgnored weak var activePlayback: (any PlayLaneActive)?
+    @ObservationIgnored var transitionTask: Task<Void, Never>?
+    @ObservationIgnored var onCancelTransition: ((Int) -> Void)?
 
     @discardableResult
     func beginRequest(viewer: String?, target: Stremio.Target) -> Int {
+        if let activeTransition = clearTransition() {
+            activeTransition.cancel?(activeTransition.token)
+            if StreamRetry.shouldHideHost(hasPlayback: activePlayback != nil, hasTransition: false) {
+                PlayerHost.hide()
+            }
+        }
         requestSeq += 1
         pendingRequest = PendingRequest(
             seq: requestSeq,
@@ -31,6 +48,44 @@ final class PlayLane: LaneState {
             target: target
         )
         return requestSeq
+    }
+
+    /** Allocates a monotonic token from the shared request sequence and holds a seamless transition cover. */
+    @discardableResult
+    func beginTransition(
+        kind: StreamRetry.TransitionKind,
+        label: String,
+        viewer: String?,
+        onCancel: ((Int) -> Void)? = nil
+    ) -> Int {
+        transitionTask?.cancel()
+        transitionTask = nil
+        let normalizedViewer = WatchProgress.normalize(viewer)
+        requestSeq += 1
+        pendingRequest = PendingRequest(
+            seq: requestSeq,
+            viewerId: normalizedViewer,
+            target: .player
+        )
+        transition = Transition(
+            token: requestSeq,
+            kind: kind,
+            label: label,
+            viewerId: normalizedViewer
+        )
+        onCancelTransition = onCancel
+        return requestSeq
+    }
+
+    @discardableResult
+    func clearTransition(ifToken token: Int? = nil) -> (token: Int, cancel: ((Int) -> Void)?)? {
+        guard let current = transition, token == nil || current.token == token else { return nil }
+        let cancel = onCancelTransition
+        transitionTask?.cancel()
+        transitionTask = nil
+        transition = nil
+        onCancelTransition = nil
+        return (current.token, cancel)
     }
 
     func clearPending(ifSeq seq: Int) {
@@ -61,11 +116,16 @@ final class PlayLane: LaneState {
     }
 
     func forget() {
+        let abandoned = clearTransition()
         requestSeq += 1
         pendingRequest = nil
         let open = activePlayback
         activePlayback = nil
         open?.stopForViewerSwitch()
+        if let abandoned {
+            abandoned.cancel?(abandoned.token)
+            if open == nil { PlayerHost.hide() }
+        }
     }
 }
 
@@ -81,8 +141,26 @@ extension Stremio {
         )
     }
 
+    private func destinationName(for target: Target) -> String {
+        switch target {
+        case .download: return "Download"
+        case .otherApp: return "External"
+        case .player: return "Player"
+        }
+    }
+
+    private func notifyCalledOff(link: String?, token: Int, wireViewer: String) {
+        guard token > 0 else { return }
+        let args: JSON = [
+            "method": "phone.veraCalledOff",
+            "args": [link ?? NSNull(), token] as [Any],
+            "viewer": wireViewer,
+        ]
+        Task { _ = await ask("dx", args) }
+    }
+
     /** Plays one of [streams] (dx.bi keeps the next best ready in case it won't play) */
-    func play(_ option: StreamOption, in target: Target = .player) {
+    func play(_ option: StreamOption, in target: Target = .player, manual: Bool = false, fromStart: Bool = false) {
         guard veraSwitchDepth == 0 else { return }
         let requestViewer = WatchProgress.normalize(viewer?.id)
         let wireViewer = WatchProgress.wireViewer(requestViewer)
@@ -91,41 +169,119 @@ extension Stremio {
         let desired: Target = !allowOther && (target == .otherApp || target == .download)
             ? .player
             : (target == .player && allowOther && otherApp != nil ? .otherApp : target)
+        let destination = destinationName(for: desired)
         let seq = playLane.beginRequest(viewer: requestViewer, target: desired)
+        let want: JSON = [
+            "play": option.play,
+            "addon": option.addon,
+            "filename": option.filename,
+        ]
         Task {
-            let dxArgs: JSON = ["method": "phone.play", "args": [option.index], "viewer": wireViewer]
-            // (P0-A: a denial or a failed check never plays; the listed link stands in only with 18+ on)
-            let answer = await ask("dx", dxArgs)
+            let dxArgs: JSON = [
+                "method": "phone.play",
+                "args": [option.index, manual, want, seq, false, destination] as [Any],
+                "viewer": wireViewer,
+            ]
+            // (P0-A: a denial or a failed check never plays; the listed link stands in only on a plain missing answer with 18+ on)
+            let rawAnswer = await ask("dx", dxArgs)
+            let parsed = PlayAnswer.read(rawAnswer, playerLinksOnly: true)
             guard isCurrentPlayRequest(viewer: requestViewer, seq: seq) else {
                 playLane.clearPending(ifSeq: seq)
+                let linkForCancel: String?
+                if case .link(let l) = parsed { linkForCancel = l } else { linkForCancel = option.play }
+                notifyCalledOff(link: linkForCancel, token: seq, wireViewer: wireViewer)
                 return
             }
-            if let link = answer as? String {
-                let started = (await ask("play", ["link": link, "viewer": wireViewer, "nextToken": seq]) as? Bool) == true
-                if !started { playLane.clearPending(ifSeq: seq) }
+            let isAdult: Bool
+            if parsed == .missing {
+                isAdult = await adultOn(for: requestViewer)
+                guard isCurrentPlayRequest(viewer: requestViewer, seq: seq) else {
+                    playLane.clearPending(ifSeq: seq)
+                    return
+                }
+            } else {
+                isAdult = false
+            }
+            guard let candidateLink = PlayAnswer.nativeLink(adultOn: isAdult, optionPlay: option.play, answer: parsed),
+                  candidateLink.hasPrefix("#/player/") else {
+                playLane.clearPending(ifSeq: seq)
+                if StreamRetry.shouldHideHost(hasPlayback: playback != nil, hasTransition: playLane.transition != nil) {
+                    PlayerHost.hide()
+                }
+                show(PlayAnswer.messageOf(parsed))
                 return
             }
-            if let denied = answer as? JSON, let kind = denied.text("veraDenied") {
-                playLane.clearPending(ifSeq: seq)
-                return show(denied.text("message") ?? (kind == "deny" ? Self.adultDenied : Self.adultUnavailable))
-            }
-            guard await adultOn(for: requestViewer) else {
-                playLane.clearPending(ifSeq: seq)
-                guard isCurrentPlayRequest(viewer: requestViewer, seq: seq) else { return }
-                return show(Self.adultUnavailable)
-            }
+            // (StreamRetrySpec.resolveLaunchLink: validate the selected link unconditionally at the launch boundary via
+            //  window.__dxbi.veraLinkVerdict so any 18+ toggle sequence before/during probing cannot launch a denied title)
+            let rawVerdict = await ask("dx", [
+                "method": "veraLinkVerdict",
+                "args": [candidateLink],
+                "viewer": wireViewer,
+            ])
             guard isCurrentPlayRequest(viewer: requestViewer, seq: seq) else {
                 playLane.clearPending(ifSeq: seq)
+                notifyCalledOff(link: candidateLink, token: seq, wireViewer: wireViewer)
                 return
             }
-            let started = (await ask("play", ["link": option.play, "viewer": wireViewer, "nextToken": seq]) as? Bool) == true
-            if !started { playLane.clearPending(ifSeq: seq) }
+            let launchAnswer = PlayAnswer.readLinkVerdict(rawVerdict, link: candidateLink)
+            let launchAdult: Bool
+            if launchAnswer == .missing {
+                launchAdult = await adultOn(for: requestViewer)
+                guard isCurrentPlayRequest(viewer: requestViewer, seq: seq) else {
+                    playLane.clearPending(ifSeq: seq)
+                    notifyCalledOff(link: candidateLink, token: seq, wireViewer: wireViewer)
+                    return
+                }
+            } else {
+                launchAdult = false
+            }
+            guard let link = PlayAnswer.nativeLink(adultOn: launchAdult, optionPlay: candidateLink, answer: launchAnswer),
+                  link.hasPrefix("#/player/") else {
+                _ = await ask("dx", [
+                    "method": "phone.veraCalledOff",
+                    "args": [candidateLink, seq] as [Any],
+                    "viewer": wireViewer,
+                ])
+                playLane.clearPending(ifSeq: seq)
+                if StreamRetry.shouldHideHost(hasPlayback: playback != nil, hasTransition: playLane.transition != nil) {
+                    PlayerHost.hide()
+                }
+                show(PlayAnswer.messageOf(launchAnswer))
+                return
+            }
+            let started = (await ask("play", [
+                "link": link,
+                "fromStart": fromStart,
+                "viewer": wireViewer,
+                "nextToken": seq,
+                "target": destination,
+            ]) as? Bool) == true
+            if !started {
+                #if DEBUG && targetEnvironment(simulator)
+                if VeraFixture.current != nil,
+                   let retrySpec = await ask("dx", [
+                       "method": "phone.veraFixtureRetry",
+                       "args": [Any](),
+                       "viewer": wireViewer,
+                   ]) as? JSON {
+                    let label = retrySpec.text("label") ?? "Trying another stream…"
+                    _ = playLane.beginTransition(kind: .retry, label: label, viewer: requestViewer)
+                    PlayerHost.showTransition(stremio: self)
+                    return
+                }
+                #endif
+                playLane.clearPending(ifSeq: seq)
+                notifyCalledOff(link: link, token: seq, wireViewer: wireViewer)
+                if StreamRetry.shouldHideHost(hasPlayback: playback != nil, hasTransition: playLane.transition != nil) {
+                    PlayerHost.hide()
+                }
+            }
         }
     }
 
-    static let adultDenied = "That isn't available on this profile."
-    static let adultUnavailable = "Couldn't check that title. Try again."
-    static let adultVerify = "Connect once to verify this download"
+    static let adultDenied = PlayAnswer.deniedMessage
+    static let adultUnavailable = PlayAnswer.unavailableMessage
+    static let adultVerify = PlayAnswer.verifyMessage
 
     /** 18+ is on for the viewer on screen now (the page's own rules; unreadable means off) */
     func adultOn(for expectedViewer: String? = nil) async -> Bool {
@@ -142,20 +298,102 @@ extension Stremio {
         )
     }
 
-    /** Continue Watching: Stremio's own player link for where they left off */
+    /** Continue Watching: Stremio's own player link for where they left off, checked under `veraAdultVerdict`. */
     func play(link: String) {
         guard veraSwitchDepth == 0 else { return }
+        guard link.hasPrefix("#/player/") else {
+            show(PlayAnswer.unavailableMessage)
+            return
+        }
         let requestViewer = WatchProgress.normalize(viewer?.id)
         let wireViewer = WatchProgress.wireViewer(requestViewer)
         let desired: Target = viewer?.kids == false && otherApp != nil ? .otherApp : .player
+        let destination = destinationName(for: desired)
         let seq = playLane.beginRequest(viewer: requestViewer, target: desired)
         Task {
+            let checkArgs: JSON = [
+                "method": "phone.veraLinkHidden",
+                "args": [link],
+                "viewer": wireViewer,
+            ]
+            let rawCheck = await ask("dx", checkArgs)
             guard isCurrentPlayRequest(viewer: requestViewer, seq: seq) else {
                 playLane.clearPending(ifSeq: seq)
                 return
             }
-            let started = (await ask("play", ["link": link, "viewer": wireViewer, "nextToken": seq]) as? Bool) == true
-            if !started { playLane.clearPending(ifSeq: seq) }
+            let parsed = PlayAnswer.readLinkCheck(rawCheck, link: link)
+            let isAdult: Bool
+            if parsed == .missing {
+                isAdult = await adultOn(for: requestViewer)
+                guard isCurrentPlayRequest(viewer: requestViewer, seq: seq) else {
+                    playLane.clearPending(ifSeq: seq)
+                    return
+                }
+            } else {
+                isAdult = false
+            }
+            guard let resolved = PlayAnswer.nativeLink(adultOn: isAdult, optionPlay: link, answer: parsed) else {
+                playLane.clearPending(ifSeq: seq)
+                if StreamRetry.shouldHideHost(hasPlayback: playback != nil, hasTransition: playLane.transition != nil) {
+                    PlayerHost.hide()
+                }
+                show(PlayAnswer.messageOf(parsed))
+                return
+            }
+            let started = (await ask("play", [
+                "link": resolved,
+                "viewer": wireViewer,
+                "nextToken": seq,
+                "target": destination,
+            ]) as? Bool) == true
+            if !started {
+                playLane.clearPending(ifSeq: seq)
+                if StreamRetry.shouldHideHost(hasPlayback: playback != nil, hasTransition: playLane.transition != nil) {
+                    PlayerHost.hide()
+                }
+            }
+        }
+    }
+
+    /** Dismisses an in-player transition cover once the page reports no replacement is coming (`veraNextEnd`). */
+    func endTransition(_ token: Int) {
+        guard token > 0, playLane.transition?.token == token else { return }
+        _ = playLane.clearTransition(ifToken: token)
+        playLane.clearPending(ifSeq: token)
+        if playback == nil { PlayerHost.hide() }
+    }
+
+    /** Cancels an active in-player transition cover and tells `dxbi-tv.js` (`tv.cancelNext`) to abort replacement. */
+    func cancelTransition(_ token: Int? = nil) {
+        guard let activeToken = token ?? playLane.transition?.token, activeToken > 0 else { return }
+        _ = playLane.clearTransition(ifToken: activeToken)
+        playLane.clearPending(ifSeq: activeToken)
+        page.js("window.__dxbiTv && window.__dxbiTv.cancelNext && window.__dxbiTv.cancelNext(\(activeToken))")
+        if playback == nil { PlayerHost.hide() }
+    }
+
+    private func watchTransition(token: Int, kind: StreamRetry.TransitionKind) {
+        playLane.transitionTask?.cancel()
+        playLane.transitionTask = Task { [weak self] in
+            let deadline = Date().addingTimeInterval(StreamRetry.transitionTimeoutSeconds)
+            if kind == .retry || kind == .qualitySwitch {
+                try? await Task.sleep(for: .milliseconds(500))
+                while !Task.isCancelled, Date() < deadline {
+                    guard let self, self.playLane.transition?.token == token else { return }
+                    if let route = await self.ask("route") as? String,
+                       !route.isEmpty,
+                       !route.hasPrefix("#/player/") {
+                        self.endTransition(token)
+                        return
+                    }
+                    try? await Task.sleep(for: .milliseconds(400))
+                }
+            } else {
+                let remaining = max(0, deadline.timeIntervalSinceNow)
+                try? await Task.sleep(for: .seconds(remaining))
+            }
+            guard let self, !Task.isCancelled, self.playLane.transition?.token == token else { return }
+            self.cancelTransition(token)
         }
     }
 
@@ -177,6 +415,7 @@ extension Stremio {
             if !cleanup.isEmpty { page.js(cleanup) }
             return
         }
+        _ = playLane.clearTransition()
         // (a video still playing ends first: replaced, it would play on with nothing to stop it)
         playback?.finish(ended: false)
         // (a kids profile has neither another app nor Downloads: no buttons for them, and none here either; nor before
@@ -246,6 +485,27 @@ extension Stremio {
         UIApplication.shared.open(url)
     }
 
+    /** Hands a stream that failed with a decode/format error (with no spares left) to an external app without progress or error retry. */
+    func handOffFailedStreamToOtherApp(_ playback: Playback, app: OtherApp) {
+        guard viewer?.kids == false else { return }
+        if playback.payload.text("offline") != nil { return playback.show("Downloads play here only") }
+        guard ownsActive(playback),
+              WatchProgress.mayLaunchExternalPlayer(
+                  owner: playback.owner,
+                  activePlaybackId: self.playback?.owner.playbackId,
+                  currentViewer: viewer?.id,
+                  switching: veraSwitchDepth > 0
+              ),
+              let url = app.link(playback.payload) else {
+            playback.finish(ended: false, error: "it couldn't be played")
+            return
+        }
+        watchedElsewhere(playback.payload, owner: playback.owner)
+        playback.suppressProgressOnClose = true
+        playback.finish(ended: false)
+        UIApplication.shared.open(url)
+    }
+
     /**
      * Played in another app: it keeps no watch progress here, so the episode (or film) counts as
      * watched once it's opened there
@@ -286,7 +546,7 @@ extension Stremio {
         page.js("\(viewerGuard)window.__dxbiTv && window.__dxbiTv.onPartyTick(\(Int(position * 1000)), \(Int(duration * 1000)), \(paused), \(buffering), \(rate), \(playbackId))")
     }
 
-    /** The player closed: the page records where it got to, and goes on to the next episode when asked */
+    /** The player closed: the page records where it got to, and goes on to the next episode or spare stream when asked */
     func closed(
         position: Double,
         duration: Double,
@@ -295,7 +555,8 @@ extension Stremio {
         next: Bool = false,
         payload: JSON? = nil,
         atZero: Bool = false,
-        owner: WatchProgress.Owner? = nil
+        owner: WatchProgress.Owner? = nil,
+        closeContext: StreamRetry.CloseContext? = nil
     ) {
         let active = payload ?? playback?.payload
         // a download: it keeps its own place (the page didn't hand it over, so there's nothing to tell it)
@@ -309,22 +570,50 @@ extension Stremio {
             }
             return
         }
+        let ctx = closeContext ?? (payload == nil ? playback?.closeContext : nil) ?? StreamRetry.CloseContext()
         let closingOwner = owner
             ?? (payload == nil ? playback?.owner : nil)
             ?? active.map { WatchProgress.Owner(payload: $0, startingViewer: viewer?.id) }
             ?? WatchProgress.Owner(playbackId: "", viewerId: viewer?.id, offline: false)
+        let effectiveTimeMs = ctx.suppressProgress ? 0 : Int(position * 1000)
+        let effectiveAtZero = ctx.suppressProgress ? false : atZero
         let plan = WatchProgress.planClose(
             owner: closingOwner,
             activePlaybackId: playback?.owner.playbackId,
             currentViewer: viewer?.id,
             switching: veraSwitchDepth > 0,
-            timeMs: Int(position * 1000),
+            timeMs: effectiveTimeMs,
             durationMs: Int(duration * 1000),
             ended: ended,
             next: next,
-            atZero: atZero,
+            atZero: effectiveAtZero,
             hasError: error != nil
         )
+        let transitionPlan = StreamRetry.planCloseTransition(
+            sameViewer: plan.sameViewer && plan.clearNativePlayback && payload == nil,
+            switching: veraSwitchDepth > 0,
+            offline: closingOwner.offline,
+            online: ctx.online,
+            guestInParty: ctx.guestInParty,
+            hasError: error != nil,
+            ended: ended,
+            next: next,
+            switchLink: ctx.veraSwitch,
+            switchLabel: ctx.veraSwitchLabel,
+            nextTitle: ctx.nextTitle,
+            classifiedFailure: ctx.veraFailed
+        )
+        var transitionToken = 0
+        if transitionPlan.allocateToken, let kind = transitionPlan.kind, let label = transitionPlan.label {
+            transitionToken = playLane.beginTransition(
+                kind: kind,
+                label: label,
+                viewer: closingOwner.viewerId,
+                onCancel: { [weak self] cancelledToken in
+                    self?.page.js("window.__dxbiTv && window.__dxbiTv.cancelNext && window.__dxbiTv.cancelNext(\(cancelledToken))")
+                }
+            )
+        }
         if error != nil, plan.showErrorToast { page.js(WatchProgress.jsErrorLog(for: closingOwner.viewerId)) }
         if let pending = plan.pendingClose {
             var close: JSON = [
@@ -341,15 +630,35 @@ extension Stremio {
             if let title = active?.text("veraTitle") { close["veraTitle"] = title }
             if plan.sameViewer {
                 if atZero { close["veraAtZero"] = true }
+                if ctx.suppressProgress { close["veraAtZero"] = nil }
             }
+            StreamRetry.enrichPendingClose(
+                &close,
+                active: active,
+                plan: transitionPlan,
+                context: ctx,
+                nextToken: transitionToken,
+                sameViewer: plan.sameViewer
+            )
+            let clearSpares = StreamRetry.shouldClearPageSparesOnClose(
+                sameViewer: plan.sameViewer,
+                switching: veraSwitchDepth > 0,
+                offlineDownload: closingOwner.offline,
+                online: ctx.online,
+                hasError: error != nil
+            ) ? StreamRetry.jsClearPageSpares(for: closingOwner.viewerId) : ""
             let clearActive = plan.clearJsActive ? "window.__dxbiIos.active = ''; " : ""
-            page.js("\(clearActive)window.__dxbiIos.pendingClose = \(Json.quote(Json.encode(close))); window.__dxbiTv && window.__dxbiTv.playerClosed && window.__dxbiTv.playerClosed()")
+            page.js("\(clearSpares)\(clearActive)window.__dxbiIos.pendingClose = \(Json.quote(Json.encode(close))); window.__dxbiTv && window.__dxbiTv.playerClosed && window.__dxbiTv.playerClosed()")
         } else if plan.clearJsActive {
             page.js("window.__dxbiIos.active = ''")
         }
         if plan.clearNativePlayback {
             playback = nil
-            PlayerHost.hide()
+            if transitionToken > 0, let kind = transitionPlan.kind {
+                watchTransition(token: transitionToken, kind: kind)
+            } else if playLane.transition == nil {
+                PlayerHost.hide()
+            }
         }
     }
 }

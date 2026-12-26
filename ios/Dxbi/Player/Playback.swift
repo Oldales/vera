@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 import MediaPlayer
+import Network
 import Observation
 import UIKit
 
@@ -33,6 +34,13 @@ final class Playback: Identifiable, PlayLaneActive {
     enum Fit: String, CaseIterable {
         case fit = "Fit", fill = "Fill", stretch = "Stretch"
         var gravity: AVLayerVideoGravity { self == .fit ? .resizeAspect : self == .fill ? .resizeAspectFill : .resize }
+    }
+
+    /** Offer shown when this player can't decode/parse the stream and no untried spares remain. */
+    struct OtherAppOffer: Equatable {
+        let app: OtherApp
+        let reason: String
+        let retryCode: String?
     }
 
     let id = UUID()
@@ -75,6 +83,30 @@ final class Playback: Identifiable, PlayLaneActive {
     }
     var party: (code: String, people: [String])?
     var flash: String?
+    /** Connection recovery status shown while reconnecting or waiting offline ("Waiting for the connection…", "Reconnecting…"). */
+    var connectionBanner: String?
+    /** Non-nil when a decode/format error exhausted all untried spares and an external player is available. */
+    var otherAppOffer: OtherAppOffer?
+
+    @ObservationIgnored var closeContext = StreamRetry.CloseContext()
+    @ObservationIgnored var suppressProgressOnClose = false
+    @ObservationIgnored private var hasEverRendered = false
+    @ObservationIgnored private var awaitingReopenFrame = false
+    @ObservationIgnored private var savedOfflineSeekTarget: Double?
+    @ObservationIgnored private var lastLoadedAddress: String?
+    @ObservationIgnored private var lastLoadedHeaders: [String: String] = [:]
+    @ObservationIgnored private var pendingSwitch: (link: String, label: String)?
+    @ObservationIgnored private var pendingFailureCode: String?
+    @ObservationIgnored private var online = true
+    @ObservationIgnored private var offlineSince: Date?
+    @ObservationIgnored private var reopened = false
+    @ObservationIgnored private var waitingForNetwork = false
+    @ObservationIgnored private var pendingOfflineFailure: StreamRetry.ClassifiedFailure?
+    @ObservationIgnored private var pathMonitor: NWPathMonitor?
+    @ObservationIgnored private var startupTask: Task<Void, Never>?
+    @ObservationIgnored private var reopenWatchdogTask: Task<Void, Never>?
+    @ObservationIgnored private var offlineGiveUpTask: Task<Void, Never>?
+    @ObservationIgnored private var reopenCooldownTask: Task<Void, Never>?
 
     @ObservationIgnored private var timer: Timer?
     @ObservationIgnored private var lastReport: Date = .distantPast
@@ -179,23 +211,34 @@ final class Playback: Identifiable, PlayLaneActive {
         if !mpv.paused { mpv.pause() }
     }
 
+    private var isOfflineDownload: Bool { payload.text("offline") != nil }
+    private var isTorrent: Bool { payload.bool("torrent") }
+    private var isStreamingOnline: Bool { !isOfflineDownload && !isTorrent }
+    private var isGuestInParty: Bool { payload.bool("party") && !payload.bool("partyHost") }
+
     private func start() {
         claimSound()
         try? AVAudioSession.sharedInstance().setActive(true)
         watchSound()
+        if isStreamingOnline { watchNetwork() }
         UIApplication.shared.isIdleTimerDisabled = true
         UIApplication.shared.beginReceivingRemoteControlEvents()
         mpv.onChange = { [weak self] in self?.update() }
+        mpv.onSeekRequested = { [weak self] target in
+            guard let self, !self.closing else { return }
+            if !self.online || self.waitingForNetwork {
+                self.savedOfflineSeekTarget = target
+            }
+        }
         mpv.onSeekSettled = { [weak self] position in
             guard let self, !closing, mpv.started, stremio?.ownsActive(self) == true else { return }
+            self.savedOfflineSeekTarget = nil
             lastReport = Date()
             stremio?.progress(position: position, duration: mpv.duration, paused: mpv.paused, seek: true)
         }
         mpv.onLoaded = { [weak self] in self?.loaded() }
-        mpv.onEnd = { [weak self] ended, error in
-            guard let self else { return }
-            if ended { self.finish(ended: true, next: self.nextTitle != nil && self.upNextSeconds > 0) }
-            else { self.finish(ended: false, error: error) }
+        mpv.onEndDetail = { [weak self] ended, code, error, logs in
+            self?.handleEnd(ended: ended, code: code, error: error, logs: logs)
         }
         if let size = payload.object("subtitleStyle")?.double("size"), size > 0 { mpv.subtitleScale(size / 100) }
         mpv.gravity(fit.gravity)
@@ -206,6 +249,280 @@ final class Playback: Identifiable, PlayLaneActive {
         remoteCommands()
         nowPlaying()
         loadArtwork()
+    }
+
+    private func watchNetwork() {
+        let monitor = NWPathMonitor()
+        pathMonitor = monitor
+        monitor.pathUpdateHandler = { [weak self] path in
+            let available = path.status == .satisfied
+            Task { @MainActor [weak self] in
+                self?.handleNetwork(available: available)
+            }
+        }
+        monitor.start(queue: DispatchQueue(label: "dxbi.playback.net", qos: .utility))
+    }
+
+    private func snapshotOfflineSeekTarget() {
+        if let pending = mpv.pendingSeekTarget, pending.isFinite {
+            savedOfflineSeekTarget = max(0, pending)
+        }
+    }
+
+    private func handleNetwork(available: Bool) {
+        guard !closing, available != online else { return }
+        online = available
+        if !available {
+            if offlineSince == nil { offlineSince = Date() }
+            snapshotOfflineSeekTarget()
+            startupTask?.cancel()
+            startupTask = nil
+            reopenWatchdogTask?.cancel()
+            reopenWatchdogTask = nil
+            if !hasEverRendered || awaitingReopenFrame || buffering || waitingForNetwork {
+                let offlineFailure = pendingOfflineFailure ?? StreamRetry.classify(kind: .networkConnectionFailed, online: false, hasSpare: false)
+                let elapsed = offlineSince.map { max(0, Int(Date().timeIntervalSince($0) * 1000)) } ?? 0
+                let remaining = max(1, StreamRetry.offlineWaitLimitMs - elapsed)
+                beginOfflineWait(failure: offlineFailure, remainingMs: remaining)
+            }
+        } else {
+            offlineSince = nil
+            offlineGiveUpTask?.cancel()
+            offlineGiveUpTask = nil
+            if waitingForNetwork {
+                waitingForNetwork = false
+                pendingOfflineFailure = nil
+                reopened = true
+                scheduleReopenCooldown()
+                reopenCurrentStream()
+            } else {
+                connectionBanner = nil
+                if awaitingReopenFrame {
+                    armReopenWatchdog()
+                } else if !hasEverRendered && lastLoadedAddress != nil {
+                    armStartupTimeout()
+                }
+            }
+        }
+    }
+
+    private func armStartupTimeout() {
+        startupTask?.cancel()
+        startupTask = nil
+        guard !closing, isStreamingOnline, !hasEverRendered, online else { return }
+        startupTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(StreamRetry.startupTimeoutSeconds))
+            guard let self, !Task.isCancelled, !self.closing else { return }
+            self.handleStartupTimeout()
+        }
+    }
+
+    private func armReopenWatchdog() {
+        reopenWatchdogTask?.cancel()
+        reopenWatchdogTask = nil
+        guard !closing, isStreamingOnline, awaitingReopenFrame, online else { return }
+        reopenWatchdogTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(StreamRetry.startupTimeoutSeconds))
+            guard let self, !Task.isCancelled, !self.closing else { return }
+            self.handleReopenTimeout()
+        }
+    }
+
+    private func handleStartupTimeout() {
+        startupTask = nil
+        guard !closing, !hasEverRendered, !mpv.rendered, !mpv.paused else { return }
+        if !online {
+            let offlineFailure = StreamRetry.classify(kind: .startupTimeout, online: false, hasSpare: false)
+            beginOfflineWait(failure: offlineFailure)
+            return
+        }
+        let logs = mpv.recentErrorLogs()
+        let kind = StreamRetry.inferFailureKind(
+            mpvErrorCode: 0,
+            mpvErrorString: "timed out",
+            logs: logs,
+            startupTimedOut: true
+        )
+        let classified = StreamRetry.classify(
+            kind: kind,
+            online: true,
+            hasSpare: StreamRetry.hasVeraSpare(in: payload)
+        )
+        failOrOffer(classified)
+    }
+
+    private func handleReopenTimeout() {
+        reopenWatchdogTask = nil
+        guard !closing, awaitingReopenFrame, !mpv.rendered, !mpv.paused else { return }
+        awaitingReopenFrame = false
+        if !online {
+            let offlineFailure = StreamRetry.classify(kind: .startupTimeout, online: false, hasSpare: false)
+            beginOfflineWait(failure: offlineFailure)
+            return
+        }
+        let logs = mpv.recentErrorLogs()
+        let kind = StreamRetry.inferFailureKind(
+            mpvErrorCode: 0,
+            mpvErrorString: "timed out",
+            logs: logs,
+            startupTimedOut: true
+        )
+        let classified = StreamRetry.classify(
+            kind: kind,
+            online: true,
+            hasSpare: StreamRetry.hasVeraSpare(in: payload)
+        )
+        failOrOffer(classified)
+    }
+
+    private func handleEnd(ended: Bool, code: Int32, error: String?, logs: [String]) {
+        guard !closing else { return }
+        startupTask?.cancel()
+        startupTask = nil
+        reopenWatchdogTask?.cancel()
+        reopenWatchdogTask = nil
+        awaitingReopenFrame = false
+        if isOfflineDownload {
+            if ended { finish(ended: true, next: nextTitle != nil && upNextSeconds > 0) }
+            else { finish(ended: false, error: error ?? "it couldn't be opened") }
+            return
+        }
+        let hasSpare = StreamRetry.hasVeraSpare(in: payload)
+        let kind: StreamRetry.FailureKind
+        let effectiveError: String?
+        if ended {
+            let inferredFromLogs = StreamRetry.inferFailureKind(mpvErrorCode: 0, mpvErrorString: nil, logs: logs)
+            let premature = StreamRetry.isPrematureEof(
+                streaming: isStreamingOnline,
+                offlineDownload: isOfflineDownload,
+                online: online,
+                rendered: mpv.rendered,
+                hasErrorLog: inferredFromLogs != .unknown,
+                positionMs: Int(max(0, mpv.currentLoadPosition) * 1000),
+                durationMs: Int(max(0, mpv.currentLoadDuration) * 1000)
+            )
+            if !premature {
+                finish(ended: true, next: nextTitle != nil && upNextSeconds > 0)
+                return
+            }
+            kind = inferredFromLogs != .unknown ? inferredFromLogs : .networkConnectionFailed
+            effectiveError = "connection interrupted"
+        } else {
+            kind = StreamRetry.inferFailureKind(mpvErrorCode: code, mpvErrorString: error, logs: logs)
+            effectiveError = error
+        }
+        let classified = StreamRetry.classify(kind: kind, online: online, hasSpare: hasSpare, rawMessage: effectiveError)
+        let offlineElapsedMs = offlineSince.map { max(0, Int(Date().timeIntervalSince($0) * 1000)) } ?? 0
+        switch StreamRetry.decideRecovery(
+            streaming: isStreamingOnline,
+            rendered: hasEverRendered,
+            online: online,
+            reopened: reopened,
+            waitingForNetwork: waitingForNetwork,
+            isTransient: classified.isTransient,
+            offlineElapsedMs: offlineElapsedMs
+        ) {
+        case .reopenNow:
+            reopened = true
+            scheduleReopenCooldown()
+            reopenCurrentStream()
+        case .waitOffline(let remainingMs):
+            beginOfflineWait(failure: classified, remainingMs: remainingMs)
+        case .giveUp:
+            failOrOffer(classified)
+        }
+    }
+
+    private func scheduleReopenCooldown() {
+        reopenCooldownTask?.cancel()
+        reopenCooldownTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(StreamRetry.reopenCooldownSeconds))
+            guard let self, !Task.isCancelled, !self.closing else { return }
+            self.reopened = false
+        }
+    }
+
+    private func reopenCurrentStream() {
+        guard !closing, let address = lastLoadedAddress else { return }
+        connectionBanner = "Reconnecting…"
+        awaitingReopenFrame = true
+        let resumeAt = StreamRetry.reconnectStartSeconds(
+            started: hasEverRendered || mpv.started,
+            position: position,
+            pendingSeekTarget: mpv.pendingSeekTarget,
+            savedOfflineSeekTarget: savedOfflineSeekTarget,
+            initialStartMs: payload.double("startMs")
+        )
+        // Keep the saved seek target until the reopened load confirms frame delivery or settles the seek,
+        // so a second network drop mid-reopen never falls back to the stale position.
+        savedOfflineSeekTarget = StreamRetry.savedSeekAfterReopenStart(
+            pendingSeekTarget: mpv.pendingSeekTarget,
+            savedOfflineSeekTarget: savedOfflineSeekTarget
+        )
+        mpv.load(
+            address,
+            start: resumeAt,
+            headers: lastLoadedHeaders,
+            audioLanguage: payload.text("audioLanguage"),
+            subtitleLanguage: payload.text("subtitleLanguage")
+        )
+        if isStreamingOnline { armReopenWatchdog() }
+    }
+
+    private func beginOfflineWait(failure: StreamRetry.ClassifiedFailure, remainingMs: Int = StreamRetry.offlineWaitLimitMs) {
+        if offlineSince == nil { offlineSince = Date() }
+        snapshotOfflineSeekTarget()
+        waitingForNetwork = true
+        pendingOfflineFailure = failure
+        connectionBanner = "Waiting for the connection…"
+        offlineGiveUpTask?.cancel()
+        offlineGiveUpTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(max(1, remainingMs)))
+            guard let self, !Task.isCancelled, !self.closing, self.waitingForNetwork else { return }
+            self.waitingForNetwork = false
+            let f = self.pendingOfflineFailure ?? failure
+            self.pendingOfflineFailure = nil
+            self.pendingFailureCode = nil
+            self.finish(ended: false, error: f.message)
+        }
+    }
+
+    private func failOrOffer(_ classified: StreamRetry.ClassifiedFailure) {
+        let kids = stremio?.viewer?.kids != false
+        let app = (!kids && !isOfflineDownload && !isTorrent) ? OtherApp.find(stremio?.otherApp) : nil
+        if let app, StreamRetry.shouldOfferOtherApp(
+            veraFailed: classified.retryCode?.rawValue,
+            offline: isOfflineDownload,
+            torrent: isTorrent,
+            hasSpare: StreamRetry.hasVeraSpare(in: payload),
+            kids: kids,
+            hasExternalApp: true
+        ) {
+            otherAppOffer = OtherAppOffer(app: app, reason: classified.message, retryCode: classified.retryCode?.rawValue)
+            return
+        }
+        pendingFailureCode = classified.retryCode?.rawValue
+        finish(ended: false, error: classified.message)
+    }
+
+    func acceptOtherAppOffer() {
+        guard !closing, let offer = otherAppOffer, let stremio else { return }
+        otherAppOffer = nil
+        stremio.handOffFailedStreamToOtherApp(self, app: offer.app)
+    }
+
+    func declineOtherAppOffer() {
+        guard !closing, let offer = otherAppOffer else { return }
+        otherAppOffer = nil
+        pendingFailureCode = offer.retryCode
+        finish(ended: false, error: offer.reason)
+    }
+
+    /** Switches to another quality's `#/player/...` link from the same position. */
+    func switchQuality(to link: String, label: String) {
+        guard !closing, link.hasPrefix("#/player/") else { return }
+        pendingSwitch = (link, label)
+        finish(ended: false)
     }
 
     /**
@@ -243,15 +560,22 @@ final class Playback: Identifiable, PlayLaneActive {
         let plain = address.trimmingCharacters(in: .whitespacesAndNewlines)
         let broken = !plain.hasPrefix("/") && plain.utf8.contains { $0 <= 32 || $0 == 127 }
         guard let address = broken ? NetGuard.webURL(plain)?.absoluteString : plain else { return cantOpen() }
+        lastLoadedAddress = address
+        lastLoadedHeaders = headers
         mpv.load(address, start: payload.double("startMs") / 1000, headers: headers,
                  audioLanguage: payload.text("audioLanguage"), subtitleLanguage: payload.text("subtitleLanguage"))
+        if isStreamingOnline { armStartupTimeout() }
     }
 
     /** (a moment later: this is still being made, and nothing shows it yet) */
     private func cantOpen() {
         opening = Task { [weak self] in
             await Task.yield()
-            self?.finish(ended: false, error: "its address can't be opened")
+            guard let self, !self.closing else { return }
+            if !self.isOfflineDownload && self.online {
+                self.pendingFailureCode = StreamRetry.RetryCode.ioFileNotFound.rawValue
+            }
+            self.finish(ended: false, error: "its address can't be opened")
         }
     }
 
@@ -319,10 +643,39 @@ final class Playback: Identifiable, PlayLaneActive {
 
     private func update() {
         // (only what changed: each change redraws what shows it, open menus included)
+        if mpv.rendered {
+            if !hasEverRendered {
+                hasEverRendered = true
+                startupTask?.cancel()
+                startupTask = nil
+                connectionBanner = nil
+                savedOfflineSeekTarget = nil
+            }
+            if awaitingReopenFrame {
+                awaitingReopenFrame = false
+                reopenWatchdogTask?.cancel()
+                reopenWatchdogTask = nil
+                connectionBanner = nil
+                savedOfflineSeekTarget = nil
+            }
+        }
         if position != mpv.position { position = mpv.position }
         if duration != mpv.duration { duration = mpv.duration }
-        if paused != mpv.paused { paused = mpv.paused; nowPlaying() }
-        if buffering != mpv.buffering { buffering = mpv.buffering }
+        if paused != mpv.paused {
+            paused = mpv.paused
+            nowPlaying()
+            if !paused {
+                if awaitingReopenFrame && reopenWatchdogTask == nil {
+                    armReopenWatchdog()
+                } else if !hasEverRendered && startupTask == nil && lastLoadedAddress != nil {
+                    armStartupTimeout()
+                }
+            }
+        }
+        if buffering != mpv.buffering {
+            buffering = mpv.buffering
+            if !buffering && connectionBanner == "Reconnecting…" { connectionBanner = nil }
+        }
         if speed != mpv.speed { speed = mpv.speed; nowPlaying() }
         if startedWith != mpv.tracks { startSubtitles() }
         if tracks != mpv.tracks { settleTracks() }
@@ -600,6 +953,19 @@ final class Playback: Identifiable, PlayLaneActive {
         stremio?.playLane.untrack(self)
         timer?.invalidate()
         opening?.cancel()
+        startupTask?.cancel()
+        startupTask = nil
+        reopenWatchdogTask?.cancel()
+        reopenWatchdogTask = nil
+        awaitingReopenFrame = false
+        offlineGiveUpTask?.cancel()
+        offlineGiveUpTask = nil
+        reopenCooldownTask?.cancel()
+        reopenCooldownTask = nil
+        pathMonitor?.cancel()
+        pathMonitor = nil
+        otherAppOffer = nil
+        connectionBanner = nil
         artworkTask?.cancel()
         for watch in soundWatch { NotificationCenter.default.removeObserver(watch) }
         soundWatch = []
@@ -607,7 +973,24 @@ final class Playback: Identifiable, PlayLaneActive {
         let at = (!ended && error == nil && mpv.started) ? (seekTarget ?? position) : position
         let length = duration
         let atZero = !ended && error == nil && mpv.started && at <= 0
-        if seekTarget != nil && mpv.started && error == nil && !ended, stremio?.ownsActive(self) == true {
+        let creditsAt = StreamRetry.creditsStart(
+            in: segments.map { ($0.type, $0.start) },
+            duration: length,
+            hasError: error != nil
+        )
+        closeContext = StreamRetry.CloseContext(
+            veraFailed: error != nil ? pendingFailureCode : nil,
+            veraRendered: hasEverRendered || mpv.rendered,
+            veraLogCode: nil,
+            creditsAt: creditsAt,
+            veraSwitch: (error == nil && !ended) ? pendingSwitch?.link : nil,
+            veraSwitchLabel: (error == nil && !ended) ? pendingSwitch?.label : nil,
+            online: online,
+            guestInParty: isGuestInParty,
+            nextTitle: nextTitle,
+            suppressProgress: suppressProgressOnClose
+        )
+        if seekTarget != nil && mpv.started && error == nil && !ended && !suppressProgressOnClose, stremio?.ownsActive(self) == true {
             stremio?.progress(position: at, duration: length, paused: true, seek: true)
         }
         pip.end()
@@ -619,7 +1002,7 @@ final class Playback: Identifiable, PlayLaneActive {
         if stremio?.playback === self {
             stremio?.closed(position: at, duration: length, ended: ended, error: error, next: next, atZero: atZero)
         } else {
-            stremio?.closed(position: at, duration: length, ended: ended, error: error, next: next, payload: payload, atZero: atZero, owner: owner)
+            stremio?.closed(position: at, duration: length, ended: ended, error: error, next: next, payload: payload, atZero: atZero, owner: owner, closeContext: closeContext)
         }
     }
 }

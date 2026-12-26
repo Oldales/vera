@@ -27,18 +27,30 @@ final class MPV {
     var onChange: (() -> Void)?
     /** The file ended (true) or couldn't play (the reason) */
     var onEnd: ((Bool, String?) -> Void)?
+    /** Detailed end callback with mpv's numeric error code and recent sanitized warn/error logs. */
+    var onEndDetail: ((Bool, Int32, String?, [String]) -> Void)?
     var onLoaded: (() -> Void)?
+    var onSeekRequested: ((Double) -> Void)?
     var onSeekSettled: ((Double) -> Void)?
     /** About to play again, whoever asked (the screen, the lock screen, picture in picture, a watch party) */
     var beforePlay: (() -> Void)?
 
     private(set) var position: Double = 0
     private(set) var duration: Double = 0
+    /** Position and duration observed strictly for the current `load(...)` (never inherited from a previous load). */
+    private(set) var currentLoadPosition: Double = 0
+    private(set) var currentLoadDuration: Double = 0
     private(set) var paused = false
     private(set) var buffering = true
     private(set) var speed: Double = 1
     private(set) var tracks: [Track] = []
     private(set) var started = false
+    private(set) var rendered = false
+    private var voConfigured = false
+    private var coreIdle = true
+    private var fileLoaded = false
+    private var hasFreshTimePos = false
+    private var pendingLoads = 0
     /// Non-empty only if mpv rejected a startup option or failed to initialize (checked by unit tests).
     private(set) var initOptionErrors: [String] = []
     private var pendingSeek: (target: Double, requested: Date)?
@@ -59,6 +71,8 @@ final class MPV {
         return opened
     }
     private let queue = DispatchQueue(label: "dxbi.mpv", qos: .userInitiated)
+    private let logLock = NSLock()
+    private var logTracker = StreamRetry.MpvLogTracker()
 
     static var caBundlePath: String? {
         Bundle.main.path(forResource: "cacert", ofType: "pem")
@@ -103,14 +117,14 @@ final class MPV {
         } else {
             initOptionErrors.append("tls-ca-file: missing bundled cacert.pem")
         }
-        mpv_request_log_messages(mpv, "no")
+        mpv_request_log_messages(mpv, "warn")
         let initStatus = mpv_initialize(mpv)
         if initStatus < 0 {
             initOptionErrors.append("mpv_initialize: \(String(cString: mpv_error_string(initStatus)))")
         }
         for (name, format) in [("time-pos", MPV_FORMAT_DOUBLE), ("duration", MPV_FORMAT_DOUBLE), ("pause", MPV_FORMAT_FLAG),
                                ("paused-for-cache", MPV_FORMAT_FLAG), ("speed", MPV_FORMAT_DOUBLE), ("track-list", MPV_FORMAT_NONE),
-                               ("seeking", MPV_FORMAT_FLAG), ("core-idle", MPV_FORMAT_FLAG)] {
+                               ("seeking", MPV_FORMAT_FLAG), ("core-idle", MPV_FORMAT_FLAG), ("vo-configured", MPV_FORMAT_FLAG)] {
             mpv_observe_property(mpv, 0, name, format)
         }
         mpv_set_wakeup_callback(mpv, { context in
@@ -301,11 +315,58 @@ final class MPV {
         return String(cString: c)
     }
 
+    func recentErrorLogs() -> [String] {
+        logLock.lock()
+        defer { logLock.unlock() }
+        return logTracker.allLogs()
+    }
+
+    private func clearRecentLogs() {
+        logLock.lock()
+        logTracker.resetAll()
+        logLock.unlock()
+    }
+
+    private func applyStartFileResetOnMain() {
+        if self.pendingLoads > 0 { self.pendingLoads -= 1 }
+        self.fileLoaded = false
+        self.hasFreshTimePos = false
+        self.currentLoadPosition = 0
+        self.currentLoadDuration = 0
+        self.coreIdle = true
+        self.rendered = false
+        self.buffering = true
+        self.onChange?()
+    }
+
+    private func deliverDrainedEndOnMain(_ drained: StreamRetry.DrainedEnd) {
+        guard self.pendingLoads == 0 else { return }
+        if drained.ended {
+            if let onEndDetail = self.onEndDetail { onEndDetail(true, 0, nil, drained.logs) }
+            else { self.onEnd?(true, nil) }
+        } else {
+            let message = drained.error ?? "it couldn't be opened"
+            if let onEndDetail = self.onEndDetail { onEndDetail(false, drained.code, message, drained.logs) }
+            else { self.onEnd?(false, message) }
+        }
+    }
+
     // MARK: - Playing
 
     /** [headers]: only the ones [url] itself may get (Playback.open follows its redirects first): mpv sends them with everything
         it opens for the video. They're sanitized here again, whoever calls this */
     func load(_ url: String, start: Double, headers: [String: String], audioLanguage: String?, subtitleLanguage: String? = nil) {
+        clearRecentLogs()
+        pendingLoads += 1
+        fileLoaded = false
+        hasFreshTimePos = false
+        currentLoadPosition = 0
+        currentLoadDuration = 0
+        coreIdle = true
+        started = false
+        rendered = false
+        voConfigured = false
+        buffering = true
         // (mpv's list has commas between the headers, so the two that may have one in them get their own setting)
         var fields: [String] = []
         for (name, value) in NetGuard.sanitize(headers) {
@@ -320,7 +381,20 @@ final class MPV {
         if let audioLanguage, !audioLanguage.isEmpty { property("alang", "\(audioLanguage),eng,en") }
         // (a subtitle in the video itself, in Stremio's subtitle language, starts on)
         property("slang", subtitleLanguage ?? "")
-        command(["loadfile", url, "replace"])
+        let args = ["loadfile", url, "replace"]
+        control.async { [weak self] in
+            guard let self, let handle = self.handle else { return }
+            let status = Self.withCArgs(args) { cargs in mpv_command(handle, &cargs) }
+            if status < 0 {
+                let message = String(cString: mpv_error_string(status))
+                let logs = self.recentErrorLogs()
+                DispatchQueue.main.async {
+                    if self.pendingLoads > 0 { self.pendingLoads -= 1 }
+                    if let onEndDetail = self.onEndDetail { onEndDetail(false, status, message, logs) }
+                    else { self.onEnd?(false, message) }
+                }
+            }
+        }
     }
 
     /** A subtitle file on the phone (never an address: mpv would send it the stream's headers, set in load; Playback
@@ -338,6 +412,7 @@ final class MPV {
         let target = max(0, duration > 0 ? min(duration, seconds) : seconds)
         guard target != position || pendingSeekTarget != nil else { return }
         pendingSeek = (target, Date())
+        onSeekRequested?(target)
         command(["seek", String(format: "%.3f", target), "absolute+exact"])
     }
     func seek(by seconds: Double) {
@@ -380,33 +455,135 @@ final class MPV {
     private func readEvents() {
         queue.async { [weak self] in
             guard let self else { return }
+            // Once an END_FILE arrives in a drain, defer all subsequent START_FILE / property / END_FILE actions
+            // through `logTracker`'s ordered DrainAction list so every transition executes on main in exact order
+            // after trailing buffered logs have arrived at MPV_EVENT_NONE.
+            var deferredMainUpdates: [() -> Void] = []
+            let onMain: (@escaping () -> Void) -> Void = { block in
+                self.logLock.lock()
+                let deferring = self.logTracker.isDeferringMain
+                if deferring {
+                    let slot = deferredMainUpdates.count
+                    deferredMainUpdates.append(block)
+                    self.logTracker.onDeferredMainSlot(slot)
+                }
+                self.logLock.unlock()
+                if !deferring {
+                    DispatchQueue.main.async(execute: block)
+                }
+            }
             while let handle = self.handle {
                 guard let event = mpv_wait_event(handle, 0)?.pointee, event.event_id != MPV_EVENT_NONE else { break }
                 switch event.event_id {
+                case MPV_EVENT_LOG_MESSAGE:
+                    guard let msg = event.data?.assumingMemoryBound(to: mpv_event_log_message.self).pointee,
+                          let prefix = msg.prefix, let text = msg.text else { break }
+                    let now = Date().timeIntervalSinceReferenceDate
+                    self.logLock.lock()
+                    self.logTracker.onLog(prefix: String(cString: prefix), text: String(cString: text), now: now)
+                    self.logLock.unlock()
+                case MPV_EVENT_START_FILE:
+                    self.logLock.lock()
+                    let deferred = self.logTracker.onStartFile()
+                    self.logLock.unlock()
+                    if !deferred {
+                        DispatchQueue.main.async {
+                            self.applyStartFileResetOnMain()
+                        }
+                    }
                 case MPV_EVENT_PROPERTY_CHANGE:
                     guard let property = UnsafePointer<mpv_event_property>(OpaquePointer(event.data))?.pointee else { break }
                     let name = String(cString: property.name)
                     let double = property.format == MPV_FORMAT_DOUBLE ? property.data?.assumingMemoryBound(to: Double.self).pointee : nil
                     let flag = property.format == MPV_FORMAT_FLAG ? (property.data?.assumingMemoryBound(to: Int32.self).pointee ?? 0) != 0 : nil
                     let tracks = name == "track-list" ? self.readTracks() : nil
-                    DispatchQueue.main.async {
+                    if name == "core-idle", let flag {
+                        self.logLock.lock()
+                        self.logTracker.onCoreIdle(flag)
+                        self.logLock.unlock()
+                    } else if name == "time-pos", let double {
+                        self.logLock.lock()
+                        self.logTracker.onTimePos(double)
+                        self.logLock.unlock()
+                    }
+                    onMain {
+                        if self.pendingLoads > 0 {
+                            switch name {
+                            case "pause": if let flag { self.paused = flag }
+                            case "speed": if let double { self.speed = double }
+                            default: break
+                            }
+                            self.onChange?()
+                            return
+                        }
                         switch name {
-                        case "time-pos": if let double { self.position = double; if double > 0 { self.started = true } }
-                        case "duration": if let double { self.duration = double }
+                        case "time-pos":
+                            if let double {
+                                self.position = double
+                                if self.fileLoaded && double >= 0 {
+                                    self.currentLoadPosition = double
+                                    self.hasFreshTimePos = true
+                                    if double > 0 { self.started = true }
+                                }
+                            }
+                        case "duration":
+                            if let double {
+                                self.duration = double
+                                if double > 0 { self.currentLoadDuration = double }
+                            }
                         case "pause": if let flag { self.paused = flag }
                         case "paused-for-cache": if let flag { self.buffering = flag }
                         case "seeking": if let flag, flag { self.buffering = true }
-                        case "core-idle": if let flag, !flag { self.buffering = false }
+                        case "core-idle":
+                            if let flag {
+                                self.coreIdle = flag
+                                if !flag { self.buffering = false }
+                            }
+                        case "vo-configured":
+                            if let flag { self.voConfigured = flag }
                         case "speed": if let double { self.speed = double }
                         case "track-list": if let tracks { self.tracks = tracks }
                         default: break
+                        }
+                        if !self.rendered && StreamRetry.hasRenderedCurrentLoad(
+                            pendingLoads: self.pendingLoads,
+                            fileLoaded: self.fileLoaded,
+                            voConfigured: self.voConfigured,
+                            coreIdle: self.coreIdle,
+                            buffering: self.buffering,
+                            hasFreshTimePos: self.hasFreshTimePos
+                        ) {
+                            self.rendered = true
+                            self.started = true
                         }
                         self.clock()
                         self.onChange?()
                     }
                 case MPV_EVENT_FILE_LOADED:
-                    DispatchQueue.main.async {
+                    self.logLock.lock()
+                    self.logTracker.onFileLoaded()
+                    self.logLock.unlock()
+                    var loadedDuration: Double = 0
+                    let gotDuration = mpv_get_property(handle, "duration", MPV_FORMAT_DOUBLE, &loadedDuration) >= 0 && loadedDuration > 0
+                    onMain {
+                        guard self.pendingLoads == 0 else { return }
+                        self.fileLoaded = true
                         self.buffering = false
+                        if gotDuration {
+                            self.duration = loadedDuration
+                            self.currentLoadDuration = loadedDuration
+                        }
+                        if !self.rendered && StreamRetry.hasRenderedCurrentLoad(
+                            pendingLoads: self.pendingLoads,
+                            fileLoaded: self.fileLoaded,
+                            voConfigured: self.voConfigured,
+                            coreIdle: self.coreIdle,
+                            buffering: self.buffering,
+                            hasFreshTimePos: self.hasFreshTimePos
+                        ) {
+                            self.rendered = true
+                            self.started = true
+                        }
                         self.onLoaded?()
                         self.onChange?()
                     }
@@ -414,7 +591,11 @@ final class MPV {
                     var time: Double = 0
                     guard mpv_get_property(handle, "time-pos", MPV_FORMAT_DOUBLE, &time) >= 0 else { break }
                     let settled = time
-                    DispatchQueue.main.async {
+                    self.logLock.lock()
+                    self.logTracker.onSeekSettled(settled)
+                    self.logLock.unlock()
+                    onMain {
+                        guard self.pendingLoads == 0 else { return }
                         guard let target = self.pendingSeekTarget, abs(target - settled) < 1 else { return }
                         self.pendingSeek = nil
                         self.position = settled
@@ -425,15 +606,42 @@ final class MPV {
                 case MPV_EVENT_END_FILE:
                     guard let end = UnsafePointer<mpv_event_end_file>(OpaquePointer(event.data))?.pointee else { break }
                     let reason = end.reason
-                    let error = end.error < 0 ? String(cString: mpv_error_string(end.error)) : nil
-                    DispatchQueue.main.async {
-                        if reason == MPV_END_FILE_REASON_EOF { self.onEnd?(true, nil) }
-                        else if reason == MPV_END_FILE_REASON_ERROR { self.onEnd?(false, error ?? "it couldn't be opened") }
+                    let code = end.error
+                    let error = code < 0 ? String(cString: mpv_error_string(code)) : nil
+                    if reason == MPV_END_FILE_REASON_EOF {
+                        self.logLock.lock()
+                        self.logTracker.onEnd(ended: true, code: 0, error: nil)
+                        self.logLock.unlock()
+                    } else if reason == MPV_END_FILE_REASON_ERROR {
+                        self.logLock.lock()
+                        self.logTracker.onEnd(ended: false, code: code, error: error ?? "it couldn't be opened")
+                        self.logLock.unlock()
                     }
                 case MPV_EVENT_SHUTDOWN:
                     return
                 default:
                     break
+                }
+            }
+            // Finalize the drain cycle strictly at MPV_EVENT_NONE (after libmpv has delivered queued events,
+            // property changes, AND buffered log messages in its priority order).
+            let now = Date().timeIntervalSinceReferenceDate
+            self.logLock.lock()
+            let actions = self.logTracker.finishDrain(now: now)
+            self.logLock.unlock()
+            let postEnd = deferredMainUpdates
+            if !actions.isEmpty {
+                DispatchQueue.main.async {
+                    for action in actions {
+                        switch action {
+                        case .end(let drained):
+                            self.deliverDrainedEndOnMain(drained)
+                        case .startFile:
+                            self.applyStartFileResetOnMain()
+                        case .mainSlot(let idx):
+                            if idx < postEnd.count { postEnd[idx]() }
+                        }
+                    }
                 }
             }
         }

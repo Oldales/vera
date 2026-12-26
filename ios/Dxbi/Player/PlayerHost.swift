@@ -20,16 +20,62 @@ final class PlayerHost: UIHostingController<AnyView> {
 
     @MainActor
     static func show(_ playback: Playback, stremio: Stremio) {
+        // Seamless replacement: keep the already-presented landscape host up so stream retry,
+        // Quality switch, and Play Next never flash the screen underneath.
+        if let existing = shown, existing.presentingViewController != nil, !existing.isBeingDismissed {
+            AppDelegate.orientations = .landscape
+            page = stremio.page.webView
+            if let page, page.superview !== existing.view { PageBox.lend(page, to: existing.view) }
+            return
+        }
         if let old = shown {
             if let page, page.superview === old.view { PageBox.bringBack(page) }
             old.dismiss(animated: false)
         }
-        let host = PlayerHost(rootView: AnyView(PlayerScreen(playback: playback).environment(stremio).preferredColorScheme(.dark)))
+        let host = PlayerHost(rootView: AnyView(PlayerStage().environment(stremio).preferredColorScheme(.dark)))
         host.modalPresentationStyle = .fullScreen
         host.view.backgroundColor = .black
         shown = host
         page = stremio.page.webView
         present(host, playback: playback, tries: 0)
+    }
+
+    /** Presents `PlayerHost` directly on an active transition cover (e.g. simulator retry fixture). */
+    @MainActor
+    static func showTransition(stremio: Stremio) {
+        guard stremio.playLane.transition != nil else { return }
+        if let existing = shown, existing.presentingViewController != nil, !existing.isBeingDismissed {
+            AppDelegate.orientations = .landscape
+            return
+        }
+        if let old = shown {
+            if let page, page.superview === old.view { PageBox.bringBack(page) }
+            old.dismiss(animated: false)
+        }
+        let host = PlayerHost(rootView: AnyView(PlayerStage().environment(stremio).preferredColorScheme(.dark)))
+        host.modalPresentationStyle = .fullScreen
+        host.view.backgroundColor = .black
+        shown = host
+        page = stremio.page.webView
+        presentTransition(host, stremio: stremio, tries: 0)
+    }
+
+    @MainActor
+    private static func presentTransition(_ host: PlayerHost, stremio: Stremio, tries: Int) {
+        guard shown === host, host.presentingViewController == nil, stremio.playLane.transition != nil else { return }
+        guard let top = Self.front() else {
+            guard tries < 40 else {
+                stremio.cancelTransition()
+                return
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                presentTransition(host, stremio: stremio, tries: tries + 1)
+            }
+            return
+        }
+        AppDelegate.orientations = .landscape
+        if let page { PageBox.lend(page, to: host.view) }
+        top.present(host, animated: true)
     }
 
     /**
@@ -67,11 +113,71 @@ final class PlayerHost: UIHostingController<AnyView> {
         shown = nil
         AppDelegate.orientations = .portrait
         let presenter = host.presentingViewController
+        presenter?.setNeedsUpdateOfSupportedInterfaceOrientations()
         host.dismiss(animated: true) {
             // the page back under the app's screens, unless another player has it already
             if let page, page.superview === host.view { PageBox.bringBack(page) }
             presenter?.setNeedsUpdateOfSupportedInterfaceOrientations()
             (presenter?.view.window?.windowScene)?.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) { _ in }
         }
+    }
+}
+
+/** Reactive player stage hosted inside `PlayerHost`: renders either live `Playback` or a seamless transition cover. */
+private struct PlayerStage: View {
+    @Environment(Stremio.self) private var stremio
+
+    private var empty: Bool {
+        StreamRetry.shouldHideHost(hasPlayback: stremio.playback != nil, hasTransition: stremio.playLane.transition != nil)
+    }
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            if let playback = stremio.playback {
+                PlayerScreen(playback: playback).id(playback.id)
+            } else if let transition = stremio.playLane.transition {
+                PlayerTransitionCover(transition: transition)
+            }
+        }
+        .onAppear {
+            if empty { PlayerHost.hide() }
+        }
+        .onChange(of: empty) { _, isEmpty in
+            if isEmpty { PlayerHost.hide() }
+        }
+    }
+}
+
+/** Solid-black in-player cover held during stream replacement, Quality switch, or Play Next. */
+private struct PlayerTransitionCover: View {
+    @Environment(Stremio.self) private var stremio
+    let transition: PlayLane.Transition
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            VStack(spacing: VeraSpace.lg) {
+                ProgressView()
+                    .controlSize(.large)
+                    .tint(Dx.text)
+                Text(transition.label)
+                    .veraFont(.header)
+                    .foregroundStyle(Dx.text)
+                    .multilineTextAlignment(.center)
+                Button("Cancel") {
+                    stremio.cancelTransition(transition.token)
+                }
+                .veraFont(.control)
+                .foregroundStyle(Dx.text)
+                .padding(.horizontal, VeraSpace.lg)
+                .frame(minHeight: VeraSize.touch)
+                .dxGlass(interactive: true, in: .capsule)
+                .accessibilityLabel("Cancel \(transition.label)")
+            }
+            .padding(VeraSpace.xl)
+        }
+        .statusBarHidden(true)
+        .persistentSystemOverlays(.hidden)
     }
 }
