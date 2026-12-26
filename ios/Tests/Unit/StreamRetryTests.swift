@@ -981,6 +981,12 @@ final class StreamRetryTests: XCTestCase {
         XCTAssertEqual(PlayAnswer.launch(false), .notStarted)
         XCTAssertEqual(PlayAnswer.launch(NSNumber(value: false)), .notStarted)
         XCTAssertEqual(PlayAnswer.launch(NSNumber(value: 1)), .notStarted, "numeric 1 must not be treated as boolean true")
+        // (nor a 0 as "not hidden": that would let an 18+ link through)
+        XCTAssertEqual(PlayAnswer.readLinkCheck(false, link: "#/player/made-up"), .link("#/player/made-up"))
+        XCTAssertEqual(
+            PlayAnswer.readLinkCheck(NSNumber(value: 0), link: "#/player/made-up"),
+            .denied(unavailable: true, message: PlayAnswer.unavailableMessage)
+        )
         XCTAssertEqual(PlayAnswer.launch(nil), .notStarted)
         XCTAssertEqual(
             PlayAnswer.launch(["veraDenied": "deny", "message": "That isn't available on this profile."]),

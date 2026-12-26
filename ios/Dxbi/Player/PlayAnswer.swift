@@ -71,6 +71,12 @@ enum PlayAnswer: Equatable {
         return .missing
     }
 
+    /** A real true or false. Not `as? Bool`: that takes the numbers 0 and 1 for one too, and a 0 must not count as allowed */
+    private static func flag(_ res: Any?) -> Bool? {
+        guard let num = res as? NSNumber, CFGetTypeID(num) == CFBooleanGetTypeID() else { return nil }
+        return num.boolValue
+    }
+
     /**
      * Parses the bridge's `play` RPC reply (`VeraPlayAnswer.launch` / `StreamRetrySpec.parsePlayLaunch`):
      * - boolean `true` -> `.started`
@@ -78,12 +84,7 @@ enum PlayAnswer: Equatable {
      * - boolean `false` / `nil` / anything else -> `.notStarted`
      */
     static func launch(_ res: Any?) -> Launch {
-        if let num = res as? NSNumber, CFGetTypeID(num) == CFBooleanGetTypeID() {
-            return num.boolValue ? .started : .notStarted
-        }
-        if let flag = res as? Bool {
-            return flag ? .started : .notStarted
-        }
+        if let started = flag(res) { return started ? .started : .notStarted }
         if case .denied(_, let message) = read(res) {
             return .refused(message: message)
         }
@@ -105,16 +106,7 @@ enum PlayAnswer: Equatable {
         if res == nil || res is NSNull {
             return .missing
         }
-        if let num = res as? NSNumber, CFGetTypeID(num) == CFBooleanGetTypeID() {
-            return num.boolValue
-                ? .denied(unavailable: true, message: unavailableMessage)
-                : .link(link)
-        }
-        if let flag = res as? Bool {
-            return flag
-                ? .denied(unavailable: true, message: unavailableMessage)
-                : .link(link)
-        }
+        if let hidden = flag(res) { return hidden ? .denied(unavailable: true, message: unavailableMessage) : .link(link) }
         if let text = res as? String {
             if text == "settings" {
                 return .denied(unavailable: false, message: deniedMessage)
