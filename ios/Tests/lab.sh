@@ -46,39 +46,91 @@ xcode_test() {
 }
 
 # Prints each failed test from an xcodebuild log as Target/Class/method (what -only-testing takes).
-# Exits 1 if any requested suite never finished, so an aborted run is never hidden behind a partial retry.
+# Exits 1 if the run crashed/aborted, a requested suite never finished, any failure couldn't be matched, or counts don't
+# match XCTest's summary and .xcresult — so an incomplete or unrecognized failure is never hidden behind a partial retry.
 failed_tests() {
   python3 - "$@" <<'PY'
-import re, sys
+import json, os, re, shutil, subprocess, sys
 
-log_path, targets = sys.argv[1], sys.argv[2:]
+log_path, xcresult_path, targets = sys.argv[1], sys.argv[2], sys.argv[3:]
 text = open(log_path, encoding="utf-8", errors="replace").read()
 
+if "** TEST EXECUTE FAILED **" not in text:
+    sys.exit(1)
+
+abort_markers = (
+    "Restarting after unexpected exit",
+    "Early unexpected exit",
+    "Lost connection to testmanagerd",
+    "Test session exited",
+    "exceeded the maximum number of restarts",
+)
+if any(marker in text for marker in abort_markers):
+    sys.exit(1)
+
+reported_executed = 0
+reported_failures = 0
 for target in targets:
     parts = target.split("/")
     suite = parts[1] if len(parts) >= 2 else f"{parts[0]}.xctest"
-    if not re.search(rf"^Test Suite '{re.escape(suite)}' (?:passed|failed) at ", text, re.M):
+    m = re.search(
+        rf"^Test Suite '{re.escape(suite)}' (?:passed|failed) at .*\n"
+        rf"\s*Executed (\d+) tests?, with (?:\d+ tests? skipped and )?(\d+) failures? \(\d+ unexpected\)",
+        text,
+        re.M,
+    )
+    if not m:
         sys.exit(1)
+    reported_executed += int(m.group(1))
+    reported_failures += int(m.group(2))
 
-started, finished_ok, bad = [], set(), []
-pat = re.compile(
-    r"^Test Case '-\[([A-Za-z0-9_]+)\.([A-Za-z0-9_]+) ([A-Za-z0-9_]+)\]' (started\.|(?:passed|failed|skipped) \()",
-    re.M,
-)
-for m in pat.finditer(text):
-    ident = f"{m.group(1)}/{m.group(2)}/{m.group(3)}"
-    state = m.group(4)
+started, finished, bad = [], set(), []
+case_pat = re.compile(r"^Test Case '([^']+)' (started\.|(?:passed|failed|skipped) \()", re.M)
+swift_pat = re.compile(r"^-\[([A-Za-z0-9_]+)\.([A-Za-z0-9_]+) ([A-Za-z0-9_]+)\]$")
+for m in case_pat.finditer(text):
+    raw, state = m.group(1), m.group(2)
     if state == "started.":
-        if ident not in started:
-            started.append(ident)
-    elif state.startswith(("passed", "skipped")):
-        finished_ok.add(ident)
-    elif ident not in bad:
-        bad.append(ident)
+        if raw not in started:
+            started.append(raw)
+        continue
+    finished.add(raw)
+    if state.startswith("failed"):
+        sm = swift_pat.match(raw)
+        if not sm:
+            sys.exit(1)
+        ident = f"{sm.group(1)}/{sm.group(2)}/{sm.group(3)}"
+        if ident not in bad:
+            bad.append(ident)
 
-for ident in started:
-    if ident not in finished_ok and ident not in bad:
-        bad.append(ident)
+# Refuse recovery if any started test never reached a terminal result or counts disagree.
+if any(raw not in finished for raw in started):
+    sys.exit(1)
+if not bad or len(bad) != reported_failures:
+    sys.exit(1)
+
+if shutil.which("xcrun"):
+    if not xcresult_path or not os.path.exists(xcresult_path):
+        sys.exit(1)
+    res = subprocess.run(
+        ["xcrun", "xcresulttool", "get", "test-results", "summary", "--path", xcresult_path],
+        capture_output=True,
+        text=True,
+    )
+    if res.returncode != 0:
+        sys.exit(1)
+    try:
+        summary = json.loads(res.stdout)
+    except Exception:
+        sys.exit(1)
+    if summary.get("result") != "Failed" or summary.get("failedTests") != len(bad):
+        sys.exit(1)
+    if any(not f.get("testName") for f in summary.get("testFailures", [])):
+        sys.exit(1)
+    total = summary.get("totalTestCount")
+    expected = summary.get("expectedFailures", summary.get("expectedFailureTests", 0))
+    counted = summary.get("passedTests", 0) + summary.get("failedTests", 0) + summary.get("skippedTests", 0) + expected
+    if total != counted or total != reported_executed:
+        sys.exit(1)
 
 for ident in bad:
     print(ident)
@@ -108,8 +160,9 @@ run() {
   if xcode_test "$part" "${targets[@]}"; then return 0; fi
 
   local log="$lab/$name-$part.log"
+  local xcresult="$lab/$name-$part.xcresult"
   local retries_out
-  if ! retries_out=$(failed_tests "$log" "${targets[@]}"); then
+  if ! retries_out=$(failed_tests "$log" "$xcresult" "${targets[@]}"); then
     echo "::error::$part did not finish cleanly on $name; not retrying"
     failed=1
     return 0
