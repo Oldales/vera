@@ -34,18 +34,113 @@ xcrun simctl status_bar "$device" override --time 9:41 --batteryState charged --
 
 failed=0
 # (the test runner gets TEST_RUNNER_X as X. Without "never", Xcode spends a minute or more gathering logs after a failure.
-# A failed test gets one more try: an overloaded simulator sometimes misses a screenshot. One that needed it is named)
-run() {
-  local part=$1 only=(); shift
+# Xcode's -retry-tests-on-failure with relaunch re-runs the whole test suite on Xcode 26, pushing jobs over their time
+# limit; instead, retry only the failed test(s) once here, and still fail if any fails twice or a suite never finishes.)
+xcode_test() {
+  local tag=$1; shift
+  local only=()
   for test in "$@"; do only+=("-only-testing:$test"); done
-  step "$part"
   TEST_RUNNER_VERA_SHOTS="$lab/$name" TEST_RUNNER_VERA_FULL="$full" xcodebuild test-without-building "${common[@]}" \
     -destination "id=$device" -parallel-testing-enabled NO -collect-test-diagnostics never \
-    -retry-tests-on-failure -test-iterations 2 -test-repetition-relaunch-enabled YES \
-    -resultBundlePath "$lab/$name-$part.xcresult" "${only[@]}" 2>&1 | tee "$lab/$name-$part.log" | pretty || failed=1
-  sed -nE "s/^Test Case '-\[[^ ]+ ([^]]+)\]' failed .*/\1/p" "$lab/$name-$part.log" | sort -u | while read -r test; do
-    if grep -qE "^Test Case '.* $test\]' passed" "$lab/$name-$part.log"; then echo "::warning::$test failed once on $name, then passed"; fi
-  done
+    -resultBundlePath "$lab/$name-$tag.xcresult" "${only[@]}" 2>&1 | tee "$lab/$name-$tag.log" | pretty
+}
+
+# Prints each failed test from an xcodebuild log as Target/Class/method (what -only-testing takes).
+# Exits 1 if any requested suite never finished, so an aborted run is never hidden behind a partial retry.
+failed_tests() {
+  python3 - "$@" <<'PY'
+import re, sys
+
+log_path, targets = sys.argv[1], sys.argv[2:]
+text = open(log_path, encoding="utf-8", errors="replace").read()
+
+for target in targets:
+    parts = target.split("/")
+    suite = parts[1] if len(parts) >= 2 else f"{parts[0]}.xctest"
+    if not re.search(rf"^Test Suite '{re.escape(suite)}' (?:passed|failed) at ", text, re.M):
+        sys.exit(1)
+
+started, finished_ok, bad = [], set(), []
+pat = re.compile(
+    r"^Test Case '-\[([A-Za-z0-9_]+)\.([A-Za-z0-9_]+) ([A-Za-z0-9_]+)\]' (started\.|(?:passed|failed|skipped) \()",
+    re.M,
+)
+for m in pat.finditer(text):
+    ident = f"{m.group(1)}/{m.group(2)}/{m.group(3)}"
+    state = m.group(4)
+    if state == "started.":
+        if ident not in started:
+            started.append(ident)
+    elif state.startswith(("passed", "skipped")):
+        finished_ok.add(ident)
+    elif ident not in bad:
+        bad.append(ident)
+
+for ident in started:
+    if ident not in finished_ok and ident not in bad:
+        bad.append(ident)
+
+for ident in bad:
+    print(ident)
+PY
+}
+
+# Checks that every retried Target/Class/method actually passed in the retry log (guards against empty -only-testing matches).
+retry_results() {
+  python3 - "$@" <<'PY'
+import re, sys
+
+log_path, expected = sys.argv[1], sys.argv[2:]
+text = open(log_path, encoding="utf-8", errors="replace").read()
+passed = set()
+for m in re.finditer(r"^Test Case '-\[([A-Za-z0-9_]+)\.([A-Za-z0-9_]+) ([A-Za-z0-9_]+)\]' passed \(", text, re.M):
+    passed.add(f"{m.group(1)}/{m.group(2)}/{m.group(3)}")
+for ident in expected:
+    print(f"{'PASSED' if ident in passed else 'FAILED'} {ident}")
+sys.exit(0 if expected and all(i in passed for i in expected) else 1)
+PY
+}
+
+run() {
+  local part=$1; shift
+  local targets=("$@")
+  step "$part"
+  if xcode_test "$part" "${targets[@]}"; then return 0; fi
+
+  local log="$lab/$name-$part.log"
+  local retries_out
+  if ! retries_out=$(failed_tests "$log" "${targets[@]}"); then
+    echo "::error::$part did not finish cleanly on $name; not retrying"
+    failed=1
+    return 0
+  fi
+
+  local retries=()
+  while IFS= read -r id; do
+    [ -n "$id" ] && retries+=("$id")
+  done <<< "$retries_out"
+
+  if [ "${#retries[@]}" -eq 0 ]; then
+    echo "::error::$part failed on $name with no failed test case to retry"
+    failed=1
+    return 0
+  fi
+
+  step "retry $part (${retries[*]})"
+  if [ "$failed" -eq 0 ]; then rm -f "$lab/$name"/missing*.png; fi
+  local retry_rc=0
+  xcode_test "$part-retry" "${retries[@]}" || retry_rc=$?
+
+  local check_out check_rc=0
+  check_out=$(retry_results "$lab/$name-$part-retry.log" "${retries[@]}") || check_rc=$?
+  local status ident
+  while read -r status ident; do
+    [ "$status" = "PASSED" ] && echo "::warning::$ident failed once on $name, then passed"
+  done <<< "$check_out"
+
+  if [ "$retry_rc" -ne 0 ] || [ "$check_rc" -ne 0 ]; then
+    failed=1
+  fi
 }
 
 if [ "$name" = iphone ]; then run screens DxbiTests DxbiUITests/ScreenTests; else run screens DxbiUITests/ScreenTests; fi
