@@ -73,7 +73,8 @@ struct TitleView: View {
     @State private var pinError: String?
 
     @State private var choices: StreamChoices?
-    @State private var lastStreamsKey = ""
+    /** What `choices` was read for */
+    @State private var read = StreamsRead()
     /** Goes up to have the streams read again when no addon said anything new */
     @State private var streamsAsk = 0
     /** The page had no answer about the streams: said, with a way to ask again */
@@ -82,8 +83,6 @@ struct TitleView: View {
     @State private var splitAsking: String?
     /** Play was pressed: dx.bi's pick plays as soon as it's sure */
     @State private var pressed = PlayWait()
-    /** The streams were read for a Play from the beginning, or not: a Play of the other kind doesn't go by them */
-    @State private var choicesFromStart = false
     /** The last stream played was a Restart's: one picked in its place starts from the beginning too */
     @State private var playedFromStart = false
     /** The Play that may still be looking for its stream: called off when they leave */
@@ -374,20 +373,19 @@ struct TitleView: View {
             .task(id: "\(details?.streamsKey ?? "")-\(ref.play || pressed.target != nil)-\(pressed.fromStart)-\(blocked)-\(streamsAsk)") {
                 guard !blocked, let key = details?.streamsKey, details?.videoId != nil else { return }
                 let direct = ref.play || pressed.target != nil
-                if key == lastStreamsKey && !direct { return }
+                if !ref.play, read.stands(key: key, for: pressed) { return }
                 let fromStart = pressed.fromStart
                 let answer = await stremio.streams(immediate: direct, fromStart: fromStart, resuming: pressed.resuming)
                 guard !Task.isCancelled else { return }
                 streamsFailed = answer == nil
                 guard let answer else {
                     // (asked again at the next word from an addon, by Try again, or when Streams is opened again)
-                    lastStreamsKey = ""
+                    read.key = ""
                     choices = nil
                     return
                 }
-                lastStreamsKey = key
+                read = StreamsRead(key: key, fromStart: fromStart)
                 choices = answer
-                choicesFromStart = fromStart
                 justPlayIfSure()
             }
             .onChange(of: stremio.titleLane.pickFailed) { _, failed in
@@ -1296,12 +1294,12 @@ struct TitleView: View {
 
     private func forgetStreams() {
         choices = nil
-        lastStreamsKey = ""
+        read.key = ""
         streamsFailed = false
     }
 
     private func askStreamsAgain() {
-        lastStreamsKey = ""
+        read.key = ""
         streamsFailed = false
         streamsAsk += 1
     }
@@ -1309,10 +1307,9 @@ struct TitleView: View {
     private func openStreams(_ videoId: String?, download: Bool = false) {
         guard !blocked else { return }
         pick(videoId)
-        // (read for a Restart: this list is for going on where they were)
-        if streamsFailed || choicesFromStart { askStreamsAgain() }
+        if streamsFailed { askStreamsAgain() }
         downloading = download
-        // (a list opened by hand isn't Restart's, also when a Play was still waiting)
+        // (a list opened by hand isn't Restart's, also when a Play was still waiting: one read for it is read again)
         pressed.end()
         sheet = .streams
     }
@@ -1362,7 +1359,7 @@ struct TitleView: View {
 
     /** Just press Play: the stream chosen last time plays at once, anything else once it's sure (PlayWait.sure) */
     private func justPlayIfSure() {
-        guard !blocked, let c = current, c.justPlay, waitingMatches(c), choicesFromStart == pressed.fromStart, let pick = c.picked else { return }
+        guard !blocked, let c = current, c.justPlay, waitingMatches(c), read.fits(pressed), let pick = c.picked else { return }
         if pressed.sure(sameAsLastTime: c.sameAsLastTime, settled: c.settled) { play(pick) }
     }
 

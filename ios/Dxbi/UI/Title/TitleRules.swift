@@ -345,6 +345,21 @@ struct PlayWait: Equatable {
     }
 }
 
+/** What the page's list of streams was read for. One for a Restart is another list than one for going on (DetailScreen.kt, choicesFromStart) */
+struct StreamsRead: Equatable {
+    /** The streams there were (`Details.streamsKey`); empty: nothing was read */
+    var key = ""
+    var fromStart = false
+
+    /** Nothing to ask again: the same streams, nothing waits, and it wasn't read for a Restart that was called off since */
+    func stands(key: String, for pressed: PlayWait) -> Bool {
+        self.key == key && pressed.target == nil && fits(pressed)
+    }
+
+    /** Whether its pick is the one this Play is for */
+    func fits(_ pressed: PlayWait) -> Bool { fromStart == pressed.fromStart }
+}
+
 /** One line of a list whose own ids can come twice: SwiftUI leaves lines out, or draws the wrong one, when two are the same */
 struct TitleLine<Value>: Identifiable {
     var id: String

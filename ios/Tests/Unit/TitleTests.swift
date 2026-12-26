@@ -610,6 +610,28 @@ final class TitleTests: XCTestCase {
         XCTAssertFalse(pressed.resuming)
     }
 
+    func testARestartNeverPlaysThePickOfAListForGoingOn() {
+        let restart = PlayWait(target: "tt99999902", fromStart: true), resume = PlayWait(target: "tt99999902", resuming: true)
+        XCTAssertFalse(StreamsRead(key: "a").fits(restart))
+        XCTAssertTrue(StreamsRead(key: "a", fromStart: true).fits(restart))
+        XCTAssertTrue(StreamsRead(key: "a").fits(resume))
+        XCTAssertFalse(StreamsRead(key: "a", fromStart: true).fits(resume))
+    }
+
+    func testAListReadForACalledOffRestartIsReadAgain() {
+        var pressed = PlayWait(target: "tt99999902", fromStart: true)
+        let read = StreamsRead(key: "a", fromStart: true)
+        // (Play waits: asked again at every word from an addon)
+        XCTAssertFalse(read.stands(key: "a", for: pressed))
+        pressed.end()
+        XCTAssertFalse(read.stands(key: "a", for: pressed))
+        // (read again, for going on: that one stays until there are other streams)
+        XCTAssertTrue(StreamsRead(key: "a").stands(key: "a", for: pressed))
+        XCTAssertFalse(StreamsRead(key: "a").stands(key: "b", for: pressed))
+        // (the stream of a Restart didn't play: the list to pick another from is Restart's too)
+        XCTAssertFalse(StreamsRead(key: "a").stands(key: "a", for: PlayWait(fromStart: true)))
+    }
+
     func testPlayDoesntWaitForEveryAddonOnceItIsLate() {
         var pressed = PlayWait(target: "tt99999902")
         XCTAssertFalse(pressed.sure(sameAsLastTime: false, settled: false))
