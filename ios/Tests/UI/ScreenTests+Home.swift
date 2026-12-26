@@ -11,7 +11,7 @@ extension ScreenTests {
             XCTAssertTrue(app.buttons["More Info"].firstMatch.exists)
             shot("home-top")
 
-            // Pause and resume rotation toggle on the billboard
+            // Pause/resume toggle and Series filter while at the top of Home
             if size == .normal {
                 let pause = app.buttons["Pause rotation"].firstMatch
                 if pause.waitForExistence(timeout: 5) {
@@ -20,6 +20,14 @@ extension ScreenTests {
                     app.buttons["Resume rotation"].firstMatch.tap()
                     waitFor("Pause rotation")
                 }
+
+                let seriesChip = app.buttons["Series"].firstMatch
+                XCTAssertTrue(seriesChip.waitForExistence(timeout: 5))
+                seriesChip.tap()
+                waitFor("Continue Watching")
+                shot("home-series")
+                app.buttons["All"].firstMatch.tap()
+                waitFor("Welcome, Sam")
             }
 
             // Scroll through Airing This Week, For you, and addon catalog rows
@@ -29,20 +37,6 @@ extension ScreenTests {
             app.swipeUp()
             waitFor("Popular Films")
             shot("home-rows-2")
-
-            // Filter by Series and return to full Home
-            if size == .normal {
-                app.swipeDown()
-                app.swipeDown()
-                let seriesChip = app.buttons["Series"].firstMatch
-                if seriesChip.waitForExistence(timeout: 5) {
-                    seriesChip.tap()
-                    waitFor("Popular")
-                    shot("home-series")
-                    app.buttons["All"].firstMatch.tap()
-                    waitFor("Welcome, Sam")
-                }
-            }
         }
     }
 

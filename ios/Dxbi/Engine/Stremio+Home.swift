@@ -935,7 +935,7 @@ extension Stremio {
             return
         }
         let mapped = list.compactMap { $0 as? JSON }.map(Title.init)
-        if disabled || !mapped.isEmpty || billboard.isEmpty || veraBillboardViewer != whoTag {
+        if !mapped.isEmpty || billboard.isEmpty || veraBillboardViewer != whoTag || disabled {
             homeLane.billboardGen += 1
             let bGen = homeLane.billboardGen
             homeLane.billboardLaterTask?.cancel()

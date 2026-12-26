@@ -297,7 +297,7 @@ struct HomeView: View {
         .toolbarBackgroundVisibility(.hidden, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .principal) {
-                Text(headerTitle)
+                Text(kind == nil ? "Home" : headerTitle)
                     .veraFont(.header)
                     .foregroundStyle(Dx.ivory)
                     .lineLimit(1)
@@ -408,7 +408,7 @@ struct HomeView: View {
                         Text(headerTitle)
                             .veraFont(.screen)
                             .foregroundStyle(Dx.ivory)
-                            .lineLimit(1)
+                            .lineLimit(2)
                     }
                     .buttonStyle(VeraPressStyle(scale: 0.96))
                     .accessibilityHint("Show all of Home")
@@ -416,7 +416,7 @@ struct HomeView: View {
                     Text(headerTitle)
                         .veraFont(.screen)
                         .foregroundStyle(Dx.ivory)
-                        .lineLimit(1)
+                        .lineLimit(2)
                 }
             }
             .accessibilityAddTraits(.isHeader)
@@ -736,6 +736,7 @@ private struct Billboard: View {
                 if let page {
                     Text("\(page) / \(titles.count)")
                         .veraFont(.label)
+                        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
                         .foregroundStyle(Dx.secondary)
                         .padding(.horizontal, VeraSpace.sm)
                         .padding(.vertical, VeraSpace.xs)
@@ -795,7 +796,8 @@ private struct Billboard: View {
                     Text(shownGenres.joined(separator: "  •  "))
                         .veraFont(.small)
                         .foregroundStyle(Dx.text)
-                        .lineLimit(1)
+                        .multilineTextAlignment(wide ? .leading : .center)
+                        .lineLimit(2)
                         .accessibilityLabel(shownGenres.joined(separator: ", "))
                 }
             }
