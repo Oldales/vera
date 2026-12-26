@@ -202,16 +202,18 @@ inductive RecoveryAction where
 Recovery decision on a failure while playing an online HTTP stream (mirrors `PlaybackHealthEngine.onFailed`).
 - Failures before first frame while online give up immediately so spare replacement runs without stalling.
 - Mid-playback transient drops while online reopen once (bounded by cooldown).
-- Offline failures wait up to `offlineWaitLimitMs` (120 s) instead of burning spares.
+- Offline failures wait up to `offlineWaitLimitMs` (120 s) instead of burning spares; an active offline wait
+  (`waitingForNetwork`) is preserved even when an in-flight load reports an HLS segment/manifest error.
 -/
 def decideRecovery
-    (streaming rendered online reopened isTransient : Bool)
+    (streaming rendered online reopened waitingForNetwork isTransient : Bool)
     (offlineElapsedMs : Nat) : RecoveryAction :=
-  if !streaming || !isTransient then .giveUp
+  if !streaming then .giveUp
   else if !online then
-    if offlineElapsedMs < offlineWaitLimitMs then .waitOffline (offlineWaitLimitMs - offlineElapsedMs)
+    if offlineElapsedMs < offlineWaitLimitMs && (waitingForNetwork || isTransient) then
+      .waitOffline (offlineWaitLimitMs - offlineElapsedMs)
     else .giveUp
-  else if reopened then .giveUp
+  else if !isTransient || reopened then .giveUp
   else if rendered then .reopenNow
   else .giveUp
 
@@ -224,12 +226,13 @@ def hasRenderedCurrentLoad
   else voConfigured && !coreIdle && !buffering
 
 /-- Whether `MPV_END_FILE_REASON_EOF` on a stream is a premature connection/truncation drop rather than
-    genuine episode completion. -/
+    genuine episode completion. Uses `renderedCurrentLoad` (not prior-load `hasEverRendered`) and
+    `hasTerminalErrorLog` (recent terminal error evidence, not stale recovered warnings). -/
 def isPrematureEof
-    (streaming offlineDownload online rendered hasErrorLog : Bool)
+    (streaming offlineDownload online renderedCurrentLoad hasTerminalErrorLog : Bool)
     (positionMs durationMs : Nat) : Bool :=
   if !streaming || offlineDownload then false
-  else if !online || !rendered || hasErrorLog then true
+  else if !online || !renderedCurrentLoad || hasTerminalErrorLog then true
   else if durationMs >= 60000 && positionMs + 30000 < durationMs && positionMs * 10 < durationMs * 9 then true
   else false
 
@@ -243,6 +246,16 @@ def reconnectStartMs
     match savedOfflineSeekMs with
     | some saved => saved
     | none => if started then positionMs else initialStartMs
+
+/-- Saved seek target kept across a reopen attempt until the reopened load renders or settles the seek. -/
+def savedSeekAfterReopenStart (pendingSeekMs savedOfflineSeekMs : Option Nat) : Option Nat :=
+  match pendingSeekMs with
+  | some target => some target
+  | none => savedOfflineSeekMs
+
+/-- A second drop before the reopen renders keeps the saved seek target intact. -/
+theorem second_drop_before_render_keeps_saved_seek (saved : Nat) :
+    savedSeekAfterReopenStart none (some saved) = some saved := rfl
 
 /-- A pending seek target always wins on reconnect. -/
 theorem reconnect_preserves_pending_seek (started : Bool) (pos target init : Nat) (saved : Option Nat) :
@@ -278,47 +291,58 @@ theorem stalled_vo_never_disarms_watchdog
     hasRenderedCurrentLoad 0 true voConfigured true buffering hasFreshTimePos = false := by
   cases voConfigured <;> cases buffering <;> cases hasFreshTimePos <;> simp [hasRenderedCurrentLoad]
 
-/-- An online EOF while offline, unrendered, or accompanied by error logs is never treated as a completed episode. -/
+/-- A no-frame EOF on a reopened load is ALWAYS premature even near the end of the episode. -/
+theorem no_frame_reopen_eof_is_premature (online hasTerminalErrorLog : Bool) (pos dur : Nat) :
+    isPrematureEof true false online false hasTerminalErrorLog pos dur = true := by
+  cases online <;> cases hasTerminalErrorLog <;> simp [isPrematureEof]
+
+/-- An online EOF while offline, unrendered on the current load, or accompanied by terminal error logs is premature. -/
 theorem offline_or_unrendered_eof_is_premature
-    (online rendered hasErrorLog : Bool) (pos dur : Nat)
-    (h : online = false ∨ rendered = false ∨ hasErrorLog = true) :
-    isPrematureEof true false online rendered hasErrorLog pos dur = true := by
+    (online renderedCurrentLoad hasTerminalErrorLog : Bool) (pos dur : Nat)
+    (h : online = false ∨ renderedCurrentLoad = false ∨ hasTerminalErrorLog = true) :
+    isPrematureEof true false online renderedCurrentLoad hasTerminalErrorLog pos dur = true := by
   rcases h with rfl | rfl | rfl <;> simp [isPrematureEof]
 
 /-- Local offline downloads treat EOF as genuine completion. -/
 theorem offline_download_eof_is_genuine
-    (streaming online rendered hasErrorLog : Bool) (pos dur : Nat) :
-    isPrematureEof streaming true online rendered hasErrorLog pos dur = false := by
+    (streaming online renderedCurrentLoad hasTerminalErrorLog : Bool) (pos dur : Nat) :
+    isPrematureEof streaming true online renderedCurrentLoad hasTerminalErrorLog pos dur = false := by
   cases streaming <;> simp [isPrematureEof]
 
 /-- Online failures before the first frame give up immediately so `dxbi-tv.js` tries the next stream. -/
 theorem startup_online_failure_gives_up
-    (streaming reopened isTransient : Bool) (elapsed : Nat) :
-    decideRecovery streaming false true reopened isTransient elapsed = .giveUp := by
+    (streaming reopened waitingForNetwork isTransient : Bool) (elapsed : Nat) :
+    decideRecovery streaming false true reopened waitingForNetwork isTransient elapsed = .giveUp := by
   cases streaming <;> cases isTransient <;> cases reopened <;> simp [decideRecovery]
 
 /-- Once a reopen has already been consumed in the current cooldown window, another ONLINE failure gives up (no loop). -/
 theorem second_online_failure_in_cooldown_gives_up
-    (streaming rendered isTransient : Bool) (elapsed : Nat) :
-    decideRecovery streaming rendered true true isTransient elapsed = .giveUp := by
+    (streaming rendered waitingForNetwork isTransient : Bool) (elapsed : Nat) :
+    decideRecovery streaming rendered true true waitingForNetwork isTransient elapsed = .giveUp := by
   cases streaming <;> cases isTransient <;> simp [decideRecovery]
+
+/-- Active offline wait stays in the 120 s wait even when an in-flight load fails with a non-transient HLS segment error. -/
+theorem active_offline_wait_preserved_on_in_flight_error
+    (rendered reopened isTransient : Bool) (elapsed : Nat) (h : elapsed < offlineWaitLimitMs) :
+    decideRecovery true rendered false reopened true isTransient elapsed = .waitOffline (offlineWaitLimitMs - elapsed) := by
+  cases reopened <;> cases isTransient <;> simp [decideRecovery, h]
 
 /-- Offline transient failures within 120 s wait for the connection EVEN if an inline reopen already ran earlier. -/
 theorem offline_within_limit_waits_even_after_reopen
-    (rendered reopened : Bool) (elapsed : Nat) (h : elapsed < offlineWaitLimitMs) :
-    decideRecovery true rendered false reopened true elapsed = .waitOffline (offlineWaitLimitMs - elapsed) := by
-  cases reopened <;> simp [decideRecovery, h]
+    (rendered reopened waitingForNetwork : Bool) (elapsed : Nat) (h : elapsed < offlineWaitLimitMs) :
+    decideRecovery true rendered false reopened waitingForNetwork true elapsed = .waitOffline (offlineWaitLimitMs - elapsed) := by
+  cases reopened <;> cases waitingForNetwork <;> simp [decideRecovery, h]
 
 /-- Offline waits stop once the 120 s budget is exhausted. -/
 theorem offline_past_limit_gives_up
-    (rendered reopened : Bool) (elapsed : Nat) (h : ¬ elapsed < offlineWaitLimitMs) :
-    decideRecovery true rendered false reopened true elapsed = .giveUp := by
-  cases reopened <;> simp [decideRecovery, h]
+    (rendered reopened waitingForNetwork isTransient : Bool) (elapsed : Nat) (h : ¬ elapsed < offlineWaitLimitMs) :
+    decideRecovery true rendered false reopened waitingForNetwork isTransient elapsed = .giveUp := by
+  cases reopened <;> cases waitingForNetwork <;> cases isTransient <;> simp [decideRecovery, h]
 
-/-- Non-transient errors never loop in inline reopen. -/
-theorem non_transient_always_gives_up
-    (streaming rendered online reopened : Bool) (elapsed : Nat) :
-    decideRecovery streaming rendered online reopened false elapsed = .giveUp := by
+/-- Non-transient ONLINE errors never loop in inline reopen. -/
+theorem non_transient_online_always_gives_up
+    (streaming rendered reopened waitingForNetwork : Bool) (elapsed : Nat) :
+    decideRecovery streaming rendered true reopened waitingForNetwork false elapsed = .giveUp := by
   cases streaming <;> simp [decideRecovery]
 
 /-! ## Section 3: Close transition planning, offline spare cleanup & host visibility -/
@@ -499,17 +523,47 @@ theorem direct_link_denial_distinct_from_unavailable (link : String) :
   intro adultOn
   cases adultOn <;> simp [resolveDirectLink, readLinkCheck]
 
-/-- If 18+ was on when `phone.play` started and turned off before its probe resolved with a link,
-    the native caller MUST call off the stale result and re-check under 18+ off. -/
-def needsAdultRecheck (adultBefore adultAfter gotLink : Bool) : Bool :=
-  gotLink && adultBefore && !adultAfter
+/-- Unconditional launch-boundary validation of a selected `#/player/...` link via `window.__dxbi.veraLinkVerdict`.
+    Prevents launching an adult or unverifiable link regardless of any earlier 18+ toggle sequence during probing. -/
+inductive LinkVerdictRaw where
+  | allow
+  | deny
+  | unavailable
+  | missing
+  deriving DecidableEq, Repr
 
-theorem mid_probe_adult_off_forces_recheck :
-    needsAdultRecheck true false true = true := rfl
+def readLinkVerdict (link : String) (validPlayerLink : Bool) (raw : LinkVerdictRaw) : LinkCheckAnswer :=
+  if !validPlayerLink then .unavailable
+  else match raw with
+    | .allow => .allow link
+    | .deny => .deny
+    | .unavailable => .unavailable
+    | .missing => .missing
 
-theorem already_off_or_still_on_skips_recheck (gotLink : Bool) :
-    needsAdultRecheck false false gotLink = false ∧
-    needsAdultRecheck true true gotLink = false := by
-  cases gotLink <;> simp [needsAdultRecheck]
+def resolveLaunchLink (adultOn : Bool) (link : String) (validPlayerLink : Bool) (raw : LinkVerdictRaw) : Option String :=
+  match readLinkVerdict link validPlayerLink raw with
+  | .allow l => some l
+  | .deny => none
+  | .unavailable => none
+  | .missing => if adultOn && validPlayerLink then some link else none
+
+/-- At the launch boundary with 18+ off, ONLY an explicit `"allow"` verdict can launch playback. -/
+theorem launch_boundary_off_requires_explicit_allow
+    (link l : String) (valid : Bool) (raw : LinkVerdictRaw)
+    (h : resolveLaunchLink false link valid raw = some l) :
+    raw = .allow ∧ valid = true ∧ l = link := by
+  cases valid
+  · simp [resolveLaunchLink, readLinkVerdict] at h
+  · cases raw <;> simp [resolveLaunchLink, readLinkVerdict] at h
+    exact ⟨rfl, rfl, h.symm⟩
+
+/-- At the launch boundary, `"deny"` and `"unavailable"` stay distinct and NEVER launch regardless of 18+. -/
+theorem launch_boundary_denial_distinct_from_unavailable (link : String) :
+    readLinkVerdict link true .deny ≠ readLinkVerdict link true .unavailable ∧
+    ∀ adultOn, resolveLaunchLink adultOn link true .deny = none ∧
+               resolveLaunchLink adultOn link true .unavailable = none := by
+  refine ⟨by simp [readLinkVerdict], ?_⟩
+  intro adultOn
+  cases adultOn <;> simp [resolveLaunchLink, readLinkVerdict]
 
 end StreamRetry

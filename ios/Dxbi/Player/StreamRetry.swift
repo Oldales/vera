@@ -369,8 +369,12 @@ enum StreamRetry {
         case .networkConnectionFailed, .networkTimeout, .startupTimeout:
             isTransient = true
         case .httpStatus(let s):
-            isTransient = s == 429 || s >= 500
-        default:
+            isTransient = !online || s == 429 || s >= 500
+        case .fileNotFound, .invalidContentType, .containerMalformed, .containerUnsupported,
+             .manifestMalformed, .manifestUnsupported, .bandwidthStall, .unknown:
+            // Fetching segments/manifests/headers while offline cannot prove the stream is broken.
+            isTransient = !online
+        case .videoDecoderFailed, .videoFormatUnsupported, .videoOutputInitFailed, .audioTrackFailed:
             isTransient = false
         }
 
@@ -466,6 +470,20 @@ enum StreamRetry {
         return max(0, initial)
     }
 
+    /** Saved seek target kept across a reopen attempt until the reopened load confirms frame delivery or settles the seek (`StreamRetrySpec.savedSeekAfterReopenStart`). */
+    static func savedSeekAfterReopenStart(
+        pendingSeekTarget: Double?,
+        savedOfflineSeekTarget: Double?
+    ) -> Double? {
+        if let target = pendingSeekTarget, target.isFinite {
+            return max(0, target)
+        }
+        if let saved = savedOfflineSeekTarget, saved.isFinite {
+            return max(0, saved)
+        }
+        return nil
+    }
+
     /** Clears page `quickPlay.spares` before `playerClosed()` on same-viewer offline error closes (`StreamRetrySpec.shouldClearPageSparesOnClose`). */
     static func shouldClearPageSparesOnClose(
         sameViewer: Bool,
@@ -493,17 +511,18 @@ enum StreamRetry {
         rendered: Bool,
         online: Bool,
         reopened: Bool,
+        waitingForNetwork: Bool = false,
         isTransient: Bool,
         offlineElapsedMs: Int
     ) -> RecoveryAction {
-        if !streaming || !isTransient { return .giveUp }
+        if !streaming { return .giveUp }
         if !online {
-            if offlineElapsedMs < offlineWaitLimitMs {
+            if offlineElapsedMs < offlineWaitLimitMs && (waitingForNetwork || isTransient) {
                 return .waitOffline(remainingMs: offlineWaitLimitMs - offlineElapsedMs)
             }
             return .giveUp
         }
-        if reopened { return .giveUp }
+        if !isTransient || reopened { return .giveUp }
         return rendered ? .reopenNow : .giveUp
     }
 

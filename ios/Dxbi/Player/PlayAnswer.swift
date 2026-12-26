@@ -167,10 +167,34 @@ enum PlayAnswer: Equatable {
         return nativeLink(adultOn: adultOn, optionPlay: link.hasPrefix("#/player/") ? link : "", answer: answer)
     }
 
-    /** Whether a resolved `phone.play` link must be called off and re-checked because 18+ turned off mid-probe (`StreamRetrySpec.needsAdultRecheck`). */
-    static func needsAdultRecheck(adultBefore: Bool, adultAfter: Bool, answer: PlayAnswer) -> Bool {
-        guard case .link = answer else { return false }
-        return adultBefore && !adultAfter
+    /**
+     * Parses `window.__dxbi.veraLinkVerdict(link)` at the launch boundary (`StreamRetrySpec.readLinkVerdict`):
+     * - `"allow"` -> `.link(link)`
+     * - `"deny"` -> `.denied(unavailable: false, message: deniedMessage)`
+     * - `"unavailable"` -> `.denied(unavailable: true, message: unavailableMessage)`
+     * - `nil` / unexpected -> `.missing` (never launches with 18+ off)
+     */
+    static func readLinkVerdict(_ res: Any?, link: String) -> PlayAnswer {
+        guard link.hasPrefix("#/player/") else {
+            return .denied(unavailable: true, message: unavailableMessage)
+        }
+        guard let text = res as? String else { return .missing }
+        switch text {
+        case "allow":
+            return .link(link)
+        case "deny":
+            return .denied(unavailable: false, message: deniedMessage)
+        case "unavailable":
+            return .denied(unavailable: true, message: unavailableMessage)
+        default:
+            return .missing
+        }
+    }
+
+    /** Resolves a selected `#/player/` link at the launch boundary (`StreamRetrySpec.resolveLaunchLink`). */
+    static func resolveLaunchLink(adultOn: Bool, link: String, verdict: Any?) -> String? {
+        let answer = readLinkVerdict(verdict, link: link)
+        return nativeLink(adultOn: adultOn, optionPlay: link.hasPrefix("#/player/") ? link : "", answer: answer)
     }
 
     /** User-facing message when `nativeLink` returns `nil`, keeping denial distinct from unavailable. */

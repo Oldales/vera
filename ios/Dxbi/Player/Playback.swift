@@ -396,10 +396,10 @@ final class Playback: Identifiable, PlayLaneActive {
                 streaming: isStreamingOnline,
                 offlineDownload: isOfflineDownload,
                 online: online,
-                rendered: hasEverRendered || mpv.rendered,
+                rendered: mpv.rendered,
                 hasErrorLog: inferredFromLogs != .unknown,
-                positionMs: Int(max(0, position) * 1000),
-                durationMs: Int(max(0, duration) * 1000)
+                positionMs: Int(max(0, mpv.currentLoadPosition) * 1000),
+                durationMs: Int(max(0, mpv.currentLoadDuration) * 1000)
             )
             if !premature {
                 finish(ended: true, next: nextTitle != nil && upNextSeconds > 0)
@@ -418,6 +418,7 @@ final class Playback: Identifiable, PlayLaneActive {
             rendered: hasEverRendered,
             online: online,
             reopened: reopened,
+            waitingForNetwork: waitingForNetwork,
             isTransient: classified.isTransient,
             offlineElapsedMs: offlineElapsedMs
         ) {
@@ -452,7 +453,12 @@ final class Playback: Identifiable, PlayLaneActive {
             savedOfflineSeekTarget: savedOfflineSeekTarget,
             initialStartMs: payload.double("startMs")
         )
-        savedOfflineSeekTarget = nil
+        // Keep the saved seek target until the reopened load confirms frame delivery or settles the seek,
+        // so a second network drop mid-reopen never falls back to the stale position.
+        savedOfflineSeekTarget = StreamRetry.savedSeekAfterReopenStart(
+            pendingSeekTarget: mpv.pendingSeekTarget,
+            savedOfflineSeekTarget: savedOfflineSeekTarget
+        )
         mpv.load(
             address,
             start: resumeAt,

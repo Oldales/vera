@@ -37,6 +37,9 @@ final class MPV {
 
     private(set) var position: Double = 0
     private(set) var duration: Double = 0
+    /** Position and duration observed strictly for the current `load(...)` (never inherited from a previous load). */
+    private(set) var currentLoadPosition: Double = 0
+    private(set) var currentLoadDuration: Double = 0
     private(set) var paused = false
     private(set) var buffering = true
     private(set) var speed: Double = 1
@@ -69,7 +72,7 @@ final class MPV {
     }
     private let queue = DispatchQueue(label: "dxbi.mpv", qos: .userInitiated)
     private let logLock = NSLock()
-    private var recentLogs: [String] = []
+    private var recentLogs: [(at: Date, line: String)] = []
     private static let maxRecentLogs = 32
 
     static var caBundlePath: String? {
@@ -316,8 +319,9 @@ final class MPV {
     private func recordLog(_ prefix: String, _ text: String) {
         let clean = StreamRetry.sanitizeLogLine(text)
         guard !clean.isEmpty else { return }
+        let entry = (at: Date(), line: "[\(prefix)] \(clean)")
         logLock.lock()
-        recentLogs.append("[\(prefix)] \(clean)")
+        recentLogs.append(entry)
         if recentLogs.count > Self.maxRecentLogs {
             recentLogs.removeFirst(recentLogs.count - Self.maxRecentLogs)
         }
@@ -327,7 +331,15 @@ final class MPV {
     func recentErrorLogs() -> [String] {
         logLock.lock()
         defer { logLock.unlock() }
-        return recentLogs
+        return recentLogs.map(\.line)
+    }
+
+    /** Logs emitted within the last `windowSeconds` (for terminal EOF evidence, ignoring older recovered warnings). */
+    func recentTerminalErrorLogs(within windowSeconds: TimeInterval = 4) -> [String] {
+        let cutoff = Date().addingTimeInterval(-windowSeconds)
+        logLock.lock()
+        defer { logLock.unlock() }
+        return recentLogs.filter { $0.at >= cutoff }.map(\.line)
     }
 
     private func clearRecentLogs() {
@@ -345,6 +357,8 @@ final class MPV {
         pendingLoads += 1
         fileLoaded = false
         hasFreshTimePos = false
+        currentLoadPosition = 0
+        currentLoadDuration = 0
         coreIdle = true
         started = false
         rendered = false
@@ -450,6 +464,8 @@ final class MPV {
                         if self.pendingLoads > 0 { self.pendingLoads -= 1 }
                         self.fileLoaded = false
                         self.hasFreshTimePos = false
+                        self.currentLoadPosition = 0
+                        self.currentLoadDuration = 0
                         self.coreIdle = true
                         self.rendered = false
                         self.buffering = true
@@ -476,11 +492,16 @@ final class MPV {
                             if let double {
                                 self.position = double
                                 if self.fileLoaded && double >= 0 {
+                                    self.currentLoadPosition = double
                                     self.hasFreshTimePos = true
                                     if double > 0 { self.started = true }
                                 }
                             }
-                        case "duration": if let double { self.duration = double }
+                        case "duration":
+                            if let double {
+                                self.duration = double
+                                if double > 0 { self.currentLoadDuration = double }
+                            }
                         case "pause": if let flag { self.paused = flag }
                         case "paused-for-cache": if let flag { self.buffering = flag }
                         case "seeking": if let flag, flag { self.buffering = true }
@@ -510,10 +531,16 @@ final class MPV {
                         self.onChange?()
                     }
                 case MPV_EVENT_FILE_LOADED:
+                    var loadedDuration: Double = 0
+                    let gotDuration = mpv_get_property(handle, "duration", MPV_FORMAT_DOUBLE, &loadedDuration) >= 0 && loadedDuration > 0
                     DispatchQueue.main.async {
                         guard self.pendingLoads == 0 else { return }
                         self.fileLoaded = true
                         self.buffering = false
+                        if gotDuration {
+                            self.duration = loadedDuration
+                            self.currentLoadDuration = loadedDuration
+                        }
                         if !self.rendered && StreamRetry.hasRenderedCurrentLoad(
                             pendingLoads: self.pendingLoads,
                             fileLoaded: self.fileLoaded,
@@ -546,7 +573,9 @@ final class MPV {
                     let reason = end.reason
                     let code = end.error
                     let error = code < 0 ? String(cString: mpv_error_string(code)) : nil
-                    let logs = self.recentErrorLogs()
+                    let logs = reason == MPV_END_FILE_REASON_EOF
+                        ? self.recentTerminalErrorLogs(within: 4)
+                        : self.recentErrorLogs()
                     DispatchQueue.main.async {
                         guard self.pendingLoads == 0 else { return }
                         if reason == MPV_END_FILE_REASON_EOF {
