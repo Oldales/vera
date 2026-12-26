@@ -9,7 +9,6 @@ struct TitlePlayRow: View {
     var ready: Bool
     /** How far into it they are; nil when it starts at the beginning */
     var progress: Double?
-    var canRestart: Bool
     /** The question how it was, for what can be rated by whoever is watching */
     var thumbs: ThumbVisit?
     var onPlay: () -> Void
@@ -38,7 +37,7 @@ struct TitlePlayRow: View {
             }
             .buttonStyle(VeraPressStyle(scale: 0.97))
             if let thumbs { TitleThumbs(visit: thumbs) }
-            if canRestart && progress != nil {
+            if progress != nil {
                 CircleButton(icon: "arrow.counterclockwise", label: "Restart from beginning", action: onRestart).padding(.leading, VeraSpace.md)
             }
         }

@@ -128,4 +128,13 @@ final class LumiCustomiseTests: XCTestCase {
         XCTAssertEqual(SettingsCatalog.route(for: "look.appIcon"), .appIcon)
         XCTAssertEqual(SettingsCatalog.sections.flatMap(\.keys).contains("look.startScreen"), VeraLumiLook.stagesInPlayer)
     }
+
+    func testVeraLumiLookReadsLiveSystemAppIconOnInit() {
+        let suite = "VeraLumiLookIconTest.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("alt1", forKey: VeraLumiLook.appIconKey)
+        let look = VeraLumiLook(defaults: defaults, systemAppIcon: { "luminous_lumi" })
+        XCTAssertEqual(look.appIcon, "luminous_lumi")
+    }
 }

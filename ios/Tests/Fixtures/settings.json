@@ -788,6 +788,41 @@
       "value": "10"
     },
     {
+      "key": "veraUpNextCard",
+      "type": "select",
+      "label": "When credit times aren't known",
+      "description": "How long before the end the Up next card shows when an episode's credits aren't known.",
+      "defaultValue": "50",
+      "options": [
+        {
+          "label": "Off",
+          "value": "0"
+        },
+        {
+          "label": "10 s before the end",
+          "value": "10"
+        },
+        {
+          "label": "20 s before the end",
+          "value": "20"
+        },
+        {
+          "label": "35 s before the end",
+          "value": "35"
+        },
+        {
+          "label": "50 s before the end",
+          "value": "50"
+        },
+        {
+          "label": "60 s before the end",
+          "value": "60"
+        }
+      ],
+      "group": "Episodes & skipping",
+      "value": "50"
+    },
+    {
       "key": "fillerGuide",
       "type": "toggle",
       "label": "Anime filler guide",

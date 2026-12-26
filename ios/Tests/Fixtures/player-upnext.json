@@ -1,0 +1,24 @@
+{
+  "from": "player-controls.json",
+  "dx": {
+    "phone.veraFixturePlayer": {
+      "title": "North Station",
+      "subtitle": "S1 E3 · The Signal",
+      "veraTitle": "tt99999911",
+      "metaType": "series",
+      "videoId": "tt99999911:1:3",
+      "accent": "#E5A93C",
+      "clock": true,
+      "next": { "title": "The Long Way Round", "thumbnail": "" },
+      "upNext": "10",
+      "skips": [
+        { "type": "intro", "start": 45, "end": 135 },
+        { "type": "credits", "start": 2760, "end": 2880 }
+      ],
+      "_veraPosition": 2820,
+      "_veraDuration": 2880,
+      "_veraUpNextLeft": 6,
+      "_veraControls": false
+    }
+  }
+}

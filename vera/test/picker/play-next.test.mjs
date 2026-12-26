@@ -1728,6 +1728,7 @@ describe("REV 128 Play Next picker, short-show timing, Watch Party & lifecycle r
     assert.match(plugin, /"upNext","veraUpNextCard"/);
     const swift = read(repoRoot, "ios/Dxbi/UI/Settings/VeraSettingsView.swift");
     const webOnly = swift.slice(swift.indexOf("private static let webOnly"), swift.indexOf("]", swift.indexOf("private static let webOnly")));
-    assert.match(webOnly, /"veraUpNextCard"/);
+    assert.match(webOnly, /"liteMode"/);
+    assert.doesNotMatch(webOnly, /"veraUpNextCard"/, "the iPhone's player follows it, so its Settings show it");
   });
 });

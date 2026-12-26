@@ -140,11 +140,15 @@ struct Stack<Content: View>: View {
     var body: some View {
         NavigationStack(path: $path) {
             content
+                .lumiPage(host: "stack", page: "root")
                 .navigationDestination(for: Route.self) { route in
                     if case .title(let ref) = route {
-                        route.screen.navigationTransition(.zoom(sourceID: ref.id, in: zoom))
+                        route.screen
+                            .lumiPage(host: "stack", page: "route-\(route.hashValue)")
+                            .navigationTransition(.zoom(sourceID: ref.id, in: zoom))
                     } else {
                         route.screen
+                            .lumiPage(host: "stack", page: "route-\(route.hashValue)")
                     }
                 }
         }

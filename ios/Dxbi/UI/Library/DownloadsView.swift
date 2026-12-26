@@ -135,34 +135,36 @@ struct DownloadsView: View {
             items.isEmpty ? "Downloads" : "Downloads (\(items.count))",
             "Settings",
         ]
-        return HStack(spacing: VeraSpace.xl) {
-            ForEach(Array(labels.enumerated()), id: \.offset) { index, label in
-                let selected = tab == index
-                Button {
-                    VeraHaptics.tick()
-                    withAnimation(VeraMotion.calm(reduceMotion, VeraMotion.standard(VeraMotion.ui))) {
-                        tab = index
+        return ScrollView(.horizontal) {
+            HStack(spacing: VeraSpace.xl) {
+                ForEach(Array(labels.enumerated()), id: \.offset) { index, label in
+                    let selected = tab == index
+                    Button {
+                        VeraHaptics.tick()
+                        withAnimation(VeraMotion.calm(reduceMotion, VeraMotion.standard(VeraMotion.ui))) {
+                            tab = index
+                        }
+                    } label: {
+                        VStack(spacing: VeraSpace.xs + VeraSpace.hair) {
+                            Text(label)
+                                .veraFont(.control)
+                                .foregroundStyle(selected ? Dx.ivory : Dx.muted)
+                                .lineLimit(1)
+                            Capsule()
+                                .fill(selected ? Dx.accent : Color.clear)
+                                .frame(height: 3)
+                        }
+                        .fixedSize(horizontal: true, vertical: false)
+                        .frame(minWidth: VeraSize.touch, minHeight: VeraSize.touch)
+                        .contentShape(.rect)
                     }
-                } label: {
-                    VStack(spacing: VeraSpace.xs + VeraSpace.hair) {
-                        Text(label)
-                            .veraFont(.control)
-                            .foregroundStyle(selected ? Dx.ivory : Dx.muted)
-                            .lineLimit(1)
-                        Capsule()
-                            .fill(selected ? Dx.accent : Color.clear)
-                            .frame(height: 3)
-                    }
-                    .fixedSize(horizontal: true, vertical: false)
-                    .frame(minWidth: VeraSize.touch, minHeight: VeraSize.touch)
-                    .contentShape(.rect)
+                    .buttonStyle(VeraPressStyle(scale: 0.96))
+                    .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
                 }
-                .buttonStyle(VeraPressStyle(scale: 0.96))
-                .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
             }
-            Spacer(minLength: 0)
+            .padding(.horizontal, VeraSpace.gutter)
         }
-        .padding(.horizontal, VeraSpace.gutter)
+        .scrollIndicators(.hidden)
         .padding(.bottom, VeraSpace.sm)
     }
 
@@ -292,7 +294,8 @@ struct DownloadsView: View {
         let status = DownloadRules.statusText(
             for: item,
             waitingForNetwork: downloads.waitingForNetwork,
-            wifiOnly: downloads.settings.wifiOnly
+            wifiOnly: downloads.settings.wifiOnly,
+            fetching: downloads.isRedownloading(item.id)
         )
         let tech = [item.quality, item.provider].filter { !$0.isEmpty }.joined(separator: " · ")
 
@@ -300,34 +303,30 @@ struct DownloadsView: View {
         // so status lines like "Downloading 42% of 1.6 GB" and "Waiting for Wi-Fi · 32%" stay on one line.
         Group {
             if textSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: VeraSpace.sm) {
-                    HStack(alignment: .top, spacing: VeraSpace.sm) {
-                        Button {
-                            if item.state == .done {
-                                VeraHaptics.tick()
-                                stremio.play(download: item)
-                            }
-                        } label: {
+                Button {
+                    if item.state == .done {
+                        VeraHaptics.tick()
+                        stremio.play(download: item)
+                    }
+                } label: {
+                    VStack(alignment: .leading, spacing: VeraSpace.sm) {
+                        HStack(alignment: .top, spacing: VeraSpace.sm) {
                             downloadThumb(item)
+                            Spacer(minLength: VeraSize.touch + VeraSpace.sm)
                         }
-                        .buttonStyle(VeraPressStyle(scale: 0.98))
-                        .disabled(item.state != .done)
-
-                        Spacer(minLength: 0)
-                        rowMoreMenu(item)
-                    }
-
-                    Button {
-                        if item.state == .done {
-                            VeraHaptics.tick()
-                            stremio.play(download: item)
-                        }
-                    } label: {
                         downloadMeta(item, status: status, tech: tech)
-                            .contentShape(.rect)
                     }
-                    .buttonStyle(VeraPressStyle(scale: 0.98))
-                    .disabled(item.state != .done)
+                    .contentShape(.rect)
+                }
+                .buttonStyle(VeraPressStyle(scale: 0.98))
+                .disabled(item.state != .done)
+                .padding(.leading, VeraSpace.gutter)
+                .padding(.trailing, VeraSpace.gutter)
+                .padding(.vertical, VeraSpace.sm)
+                .overlay(alignment: .topTrailing) {
+                    rowMoreMenu(item)
+                        .padding(.top, VeraSpace.sm)
+                        .padding(.trailing, VeraSpace.sm)
                 }
             } else {
                 HStack(spacing: VeraSpace.xs) {
@@ -348,11 +347,11 @@ struct DownloadsView: View {
 
                     rowMoreMenu(item)
                 }
+                .padding(.leading, VeraSpace.gutter)
+                .padding(.trailing, VeraSpace.sm)
+                .padding(.vertical, VeraSpace.sm)
             }
         }
-        .padding(.leading, VeraSpace.gutter)
-        .padding(.trailing, VeraSpace.sm)
-        .padding(.vertical, VeraSpace.sm)
         .holdMenu(item.title, meta: item.subtitle) {
             rowMenuItems(item)
         }
@@ -368,6 +367,7 @@ struct DownloadsView: View {
                     .font(.system(size: 28))
                     .symbolRenderingMode(.palette)
                     .foregroundStyle(Dx.ink, Dx.ivory)
+                    .accessibilityHidden(true)
             }
         }
         .overlay(alignment: .bottom) {
@@ -376,6 +376,7 @@ struct DownloadsView: View {
             }
         }
         .clipShape(.rect(cornerRadius: VeraRadius.small))
+        .accessibilityHidden(true)
     }
 
     private func downloadMeta(_ item: Downloads.Item, status: String, tech: String) -> some View {
@@ -383,17 +384,18 @@ struct DownloadsView: View {
             Text(item.subtitle.isEmpty ? item.title : item.subtitle)
                 .veraFont(.card)
                 .foregroundStyle(Dx.text)
-                .lineLimit(2)
+                .lineLimit(textSize.isAccessibilitySize ? nil : 2)
+                .fixedSize(horizontal: false, vertical: true)
             if !tech.isEmpty {
                 Text(tech)
                     .veraFont(.meta)
                     .foregroundStyle(Dx.quiet)
-                    .lineLimit(1)
+                    .lineLimit(textSize.isAccessibilitySize ? nil : 1)
             }
             Text(status)
                 .veraFont(.meta)
                 .foregroundStyle(item.state == .failed ? Dx.danger : Dx.muted)
-                .lineLimit(3)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }

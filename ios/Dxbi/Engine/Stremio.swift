@@ -97,6 +97,7 @@ final class Stremio {
     @ObservationIgnored var nextTarget = Target.player
     @ObservationIgnored private var extrasTask: Task<Void, Never>?
     @ObservationIgnored private var lastContinue: String?
+    @ObservationIgnored var onVeraPickFailed: ((String) -> Void)?
 
     /** Where the page waits, out of sight: a screen Stremio has nothing on */
     private static let parked = "#/dxbi"
@@ -130,6 +131,7 @@ final class Stremio {
         }
 
         page.onState = { [weak self] field, data in self?.apply(field, data, save: true) }
+        page.onPageEvent = { [weak self] event, args in self?.handlePageEvent(event, args) }
         page.onReady = { [weak self] in self?.started() }
         page.onGone = { [weak self] in self?.ready = false }
         page.onToast = { [weak self] text in self?.show(text) }
@@ -150,6 +152,14 @@ final class Stremio {
             // (VoiceOver needs longer to get to the button)
             try? await Task.sleep(for: .seconds(undo != nil && UIAccessibility.isVoiceOverRunning ? 20 : shown.seconds))
             if toast?.id == shown.id { toast = nil }
+        }
+    }
+
+    /** Permanent page-event dispatch (survives temporary listeners like `signIn` clearing `page.onEvent`). */
+    func handlePageEvent(_ event: String, _ args: JSON?) {
+        if event == "VeraPickFailed", let videoId = args?.text("videoId"), !videoId.isEmpty {
+            onVeraPickFailed?(videoId)
+            veraPickFailed(videoId)
         }
     }
 
@@ -500,6 +510,8 @@ final class Stremio {
         for k in cache.dictionaryRepresentation().keys where k.hasPrefix("recentSearches.") {
             cache.removeObject(forKey: k)
         }
+        // (the player's sound, speed and subtitles too; its gestures are this phone's and stay)
+        PlayerControlsModel.Prefs.clearViewerPrefs(defaults: cache)
         LibraryLane.clearCached(defaults: cache)
         LibraryChoice.clearAll(defaults: cache)
         TitleLane.clearEpisodePrefs(defaults: cache)

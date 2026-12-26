@@ -54,13 +54,58 @@ extension ScreenTests {
                 waitFor("By title")
                 shot("downloads-storage")
                 app.buttons["Done"].firstMatch.tap()
+
+                // Mark finished film as not watched via its row menu
+                let filmMore = app.buttons["More for Harbour Lights"].firstMatch
+                XCTAssertTrue(filmMore.waitForExistence(timeout: 5))
+                filmMore.tap()
+                let unwatch = app.buttons["Mark as not watched"].firstMatch
+                XCTAssertTrue(unwatch.waitForExistence(timeout: 5))
+                unwatch.tap()
+                let deleteWatched = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Delete watched")).firstMatch
+                for _ in 0..<15 where deleteWatched.exists { Thread.sleep(forTimeInterval: 0.2) }
+                XCTAssertFalse(deleteWatched.exists)
+
+                // Remove failed download via its row menu and confirmation alert
+                let failedMore = app.buttons["More for S2 E4 · Blackout"].firstMatch
+                for _ in 0..<3 where !failedMore.isHittable { app.swipeUp() }
+                XCTAssertTrue(failedMore.waitForExistence(timeout: 5))
+                failedMore.tap()
+                let removeBtn = app.buttons["Remove"].firstMatch
+                XCTAssertTrue(removeBtn.waitForExistence(timeout: 5))
+                removeBtn.tap()
+                let confirmDelete = app.alerts.buttons["Delete"].firstMatch
+                XCTAssertTrue(confirmDelete.waitForExistence(timeout: 5))
+                confirmDelete.tap()
+                let deletedRow = element("S2 E4 · Blackout")
+                for _ in 0..<15 where deletedRow.exists { Thread.sleep(forTimeInterval: 0.2) }
+                XCTAssertFalse(deletedRow.exists)
             }
         }
     }
 
     func testDownloadsWaitingForWifi() throws {
-        try openDownloads("downloads-waiting", text: .normal)
-        waitFor("Waiting for Wi-Fi · 32%")
-        shot("downloads-wifi-waiting")
+        for size in sizes {
+            try openDownloads("downloads-waiting", text: size)
+            waitFor("Waiting for Wi-Fi · 32%")
+            shot("downloads-wifi-waiting")
+
+            if size == .normal {
+                // Pause then Resume via row menu
+                let more = app.buttons["More for Paper Tigers"].firstMatch
+                XCTAssertTrue(more.waitForExistence(timeout: 5))
+                more.tap()
+                let pauseBtn = app.buttons["Pause"].firstMatch
+                XCTAssertTrue(pauseBtn.waitForExistence(timeout: 5))
+                pauseBtn.tap()
+                waitFor("Paused · 32%")
+
+                more.tap()
+                let resumeBtn = app.buttons["Resume"].firstMatch
+                XCTAssertTrue(resumeBtn.waitForExistence(timeout: 5))
+                resumeBtn.tap()
+                waitFor("Waiting for Wi-Fi · 32%")
+            }
+        }
     }
 }

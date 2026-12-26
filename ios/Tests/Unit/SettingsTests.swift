@@ -119,6 +119,13 @@ final class SettingsTests: XCTestCase {
         XCTAssertNil(SettingsCatalog.whyBlocked("veraAiBillboard", in: withOpenRouter))
     }
 
+    /** What the player goes by (`Playback`: the clock, the Up Next card and the credits' button) can be set on the phone */
+    func testWhatThePlayerFollowsCanBeSet() {
+        for key in ["playerClock", "upNext", "veraUpNextCard", "skipButtons", "autoSkip", "veraSkipCredits"] {
+            XCTAssertFalse(DxbiSettingsView.leaveOut.contains(key), key)
+        }
+    }
+
     func testNamesShortLabelsAndSummaries() {
         XCTAssertEqual(SettingsCatalog.shortLabel("Watch party: follow the host"), "Follow the host")
         XCTAssertEqual(SettingsCatalog.shortLabel("Reviews: critics"), "Critics")

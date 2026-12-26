@@ -56,6 +56,12 @@ struct StreamAlias: Equatable {
     var parent: String
 }
 
+/** A stream the viewer picked for `videoId` didn't play. `count`: the same one can fail twice */
+struct PickFailed: Equatable {
+    var videoId: String
+    var count: Int
+}
+
 /** The title page's own state (LaneState, Stremio.swift) */
 @MainActor
 @Observable
@@ -63,6 +69,7 @@ final class TitleLane: LaneState {
     /** What `VeraShared.about` said, for a page that's opened again */
     private var abouts: [String: TitleAbout] = [:]
     fileprivate(set) var streamAlias: StreamAlias?
+    fileprivate(set) var pickFailed: PickFailed?
     var pages = TitlePages()
     /** Titles a title's page or a grid showed: one that opens from there has its poster and facts at once */
     @ObservationIgnored private var seen: [String: Title] = [:]
@@ -72,11 +79,12 @@ final class TitleLane: LaneState {
     func forget() {
         abouts = [:]
         streamAlias = nil
+        pickFailed = nil
         seen = [:]
         hidden = []
     }
 
-    fileprivate func hide(_ id: String, _ on: Bool) {
+    func hide(_ id: String, _ on: Bool) {
         if on { hidden.insert(id) } else { hidden.remove(id) }
     }
 
@@ -115,10 +123,13 @@ final class TitleLane: LaneState {
 /** A title's page and its streams (lane 2) */
 extension Stremio {
     /**
-     * Restart (play from the beginning) has to be said to the page with Play itself, which only Stremio+Play.swift does. It
-     * can't yet, so the page has no Restart until it does: it would start where they left off
+     * The page's `VeraPickFailed`: a stream the viewer picked themselves couldn't play. The page of [videoId] opens its list
+     * again, to pick another
      */
-    static let canPlayFromStart = false
+    func veraPickFailed(_ videoId: String) {
+        guard !videoId.isEmpty else { return }
+        titleLane.pickFailed = PickFailed(videoId: videoId, count: (titleLane.pickFailed?.count ?? 0) + 1)
+    }
 
     private func path(_ resource: String, _ type: String, _ id: String) -> JSON {
         ["resource": resource, "type": type, "id": id, "extra": [Any]()]
@@ -188,40 +199,62 @@ extension Stremio {
     var shownVideoId: String? { aliasNow?.parent ?? details?.videoId }
 
     func setInLibrary(_ add: Bool) {
+        let who = viewer?.id, stamp = titleViewerStamp(), title = details?.title
+        let undoChange = title.flatMap { noteTitleInList($0, inList: add, for: who, stamp: stamp) }
         Task {
-            await ask("library", ["add": add])
+            do {
+                _ = try await page.call("library", ["add": add])
+            } catch {
+                print("[dx.bi] library failed: \(error.localizedDescription)")
+                undoChange?.undo()
+                return
+            }
+            guard sameTitleViewer(stamp) else { return }
             refreshExtras()
         }
     }
 
     /** Adds a title that isn't open (Home's +): Stremio wants the whole title, so it's opened first */
     func setInLibrary(_ title: Title, _ add: Bool) {
+        let who = viewer?.id, stamp = titleViewerStamp()
         open(title.type, title.id)
         Task {
             for _ in 0..<40 where !(details?.metaId == title.id && details?.state == .ready) {
                 try? await Task.sleep(for: .milliseconds(150))
             }
-            guard details?.metaId == title.id else { return show("Couldn't reach Stremio. Try again.") }
-            await ask("library", ["add": add])
-            if let i = billboard.firstIndex(where: { $0.id == title.id }) { billboard[i].inLibrary = add }
+            guard sameTitleViewer(stamp), details?.metaId == title.id else {
+                if sameTitleViewer(stamp) { show("Couldn't reach Stremio. Try again.") }
+                return
+            }
+            let undoChange = noteTitleInList(title, inList: add, for: who, stamp: stamp)
+            do {
+                _ = try await page.call("library", ["add": add])
+            } catch {
+                print("[dx.bi] library failed: \(error.localizedDescription)")
+                undoChange?.undo()
+                return
+            }
+            guard sameTitleViewer(stamp) else { return }
             refreshExtras()
         }
     }
 
     /** The open title watched or not, for who's watching at the tap: the page marks nothing once that's someone else */
     func setWatched(_ watched: Bool) {
-        let who = viewer?.id, title = details?.title
+        let who = viewer?.id, stamp = titleViewerStamp(), title = details?.title
         Task {
             let answer = await ask("watched", ["value": watched, "viewer": WatchProgress.wireViewer(who)])
-            marked(answer, title, watched, for: who)
+            marked(answer, title, watched, for: who, stamp: stamp)
         }
     }
 
     /** Grids that were kept show it too, once the page has marked it (Android's VeraSearchMemory.onTitleWatched) */
-    private func marked(_ answer: Any?, _ title: Title?, _ watched: Bool, for who: String?) {
-        guard let answer = answer as? JSON, answer.bool("ok"), viewer?.id == who, let id = answer.text("titleId") ?? title?.id, !id.isEmpty else { return }
+    private func marked(_ answer: Any?, _ title: Title?, _ watched: Bool, for who: String?, stamp: TitleViewerStamp) {
+        guard let answer = answer as? JSON, answer.bool("ok"), sameTitleViewer(stamp), let id = answer.text("titleId") ?? title?.id, !id.isEmpty else { return }
         let whole = answer["watched"] == nil ? watched : answer.bool("watched")
-        VeraShared.shared.watched(answer.text("titleType") ?? title?.type ?? "", id, whole)
+        let type = answer.text("titleType") ?? title?.type ?? ""
+        let target = title.map { $0.id == id ? $0 : Title(id: id, type: type, name: $0.name) } ?? Title(id: id, type: type, name: "")
+        noteTitleWatched(target, watched: whole, for: who, stamp: stamp)
     }
 
     /** RecSys v3: passive title-page dwell and explicit taste signals (non-kids viewers) */
@@ -266,12 +299,13 @@ extension Stremio {
 
     /** Hides a title from the viewer's lists, or shows it again. Whether it's hidden now; nil when that's not known */
     func veraHide(_ title: Title, hidden: Bool) async -> Bool? {
-        let who = viewer?.id
+        let who = viewer?.id, stamp = titleViewerStamp()
         let answer = await dx("phone.veraHide", title.type, title.id, title.name, title.poster ?? "", hidden)
-        guard let said = answer as? JSON, viewer?.id == who else { return nil }
+        guard let said = answer as? JSON, sameTitleViewer(stamp) else { return nil }
+        let now = said.bool("hidden")
+        noteTitleHidden(title, hidden: now, for: who, stamp: stamp)
         refreshExtras()
-        titleLane.hide(title.id, said.bool("hidden"))
-        return said.bool("hidden")
+        return now
     }
 
     /** Allows a title for kids profiles, or takes that back. On a kids profile it asks for the PIN: `needPin`, `wrongPin` */
@@ -357,10 +391,10 @@ extension Stremio {
 
     /** One video of the open title watched or not (a film: its own id); [upTo]: and the episodes before it in its season */
     func setWatched(video id: String, _ watched: Bool, upTo: Bool = false) {
-        let who = viewer?.id, title = details?.title
+        let who = viewer?.id, stamp = titleViewerStamp(), title = details?.title
         Task {
             let answer = await ask("videoWatched", ["id": id, "value": watched, "upTo": upTo, "viewer": WatchProgress.wireViewer(who)])
-            marked(answer, title, watched, for: who)
+            marked(answer, title, watched, for: who, stamp: stamp)
         }
     }
 
