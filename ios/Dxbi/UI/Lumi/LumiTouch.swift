@@ -191,6 +191,10 @@ struct LumiStageTouchOverlay: UIViewRepresentable {
         }
     }
 
+    static func dismantleUIView(_ uiView: UIView, coordinator: Coordinator) {
+        coordinator.gesture?.releaseIfActive()
+    }
+
     private func updateGesture(_ gesture: LumiStageGestureRecognizer) {
         gesture.physics = physics
         gesture.hit = hit
@@ -201,7 +205,7 @@ struct LumiStageTouchOverlay: UIViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
-        weak var gesture: LumiStageGestureRecognizer?
+        fileprivate weak var gesture: LumiStageGestureRecognizer?
         var consumeDrag = false
 
         func gestureRecognizer(
@@ -213,7 +217,7 @@ struct LumiStageTouchOverlay: UIViewRepresentable {
     }
 }
 
-private final class LumiStageGestureRecognizer: UIGestureRecognizer {
+fileprivate final class LumiStageGestureRecognizer: UIGestureRecognizer {
     weak var physics: LumiStagePhysics?
     weak var hit: LumiHit?
     var consumeDrag = false
@@ -303,12 +307,24 @@ private final class LumiStageGestureRecognizer: UIGestureRecognizer {
 
     override func reset() {
         super.reset()
+        releaseIfActive()
+    }
+
+    func releaseIfActive() {
+        guard activeTouch != nil else { return }
+        let wasBody = onBody
         activeTouch = nil
         onStar = false
         onBody = false
         replays = false
         moved = false
         woke = false
+        if let physics {
+            physics.pointerActive = false
+            if wasBody {
+                physics.releaseBody(lifted: false, heldMs: 0)
+            }
+        }
     }
 
     private func finish(lifted: Bool, heldMs: Int64) {
@@ -402,18 +418,18 @@ private struct LumiStageBeamArt: View {
                     cg.drawRadialGradient(grad, startCenter: center, startRadius: 0, endCenter: center, endRadius: ambientR, options: [])
                 }
 
-                func cone(_ topHalf: Float, _ botHalf: Float, _ endY: Float, _ stops: [(CGFloat, LumiARGB)]) {
+                func cone(_ topHalf: Float, _ botHalf: Float, _ clipEndY: Float, _ gradEndY: Float, _ stops: [(CGFloat, LumiARGB)]) {
                     let path = CGMutablePath()
                     path.move(to: CGPoint(x: CGFloat(cx - topHalf), y: 0))
                     path.addLine(to: CGPoint(x: CGFloat(cx + topHalf), y: 0))
-                    path.addLine(to: CGPoint(x: CGFloat(cx + botHalf), y: CGFloat(endY)))
-                    path.addLine(to: CGPoint(x: CGFloat(cx - botHalf), y: CGFloat(endY)))
+                    path.addLine(to: CGPoint(x: CGFloat(cx + botHalf), y: CGFloat(clipEndY)))
+                    path.addLine(to: CGPoint(x: CGFloat(cx - botHalf), y: CGFloat(clipEndY)))
                     path.closeSubpath()
                     guard let grad = lumiLinearGradient(stops) else { return }
                     cg.saveGState()
                     cg.addPath(path)
                     cg.clip()
-                    cg.drawLinearGradient(grad, start: CGPoint(x: 0, y: 0), end: CGPoint(x: 0, y: CGFloat(endY)), options: [])
+                    cg.drawLinearGradient(grad, start: CGPoint(x: 0, y: 0), end: CGPoint(x: 0, y: CGFloat(gradEndY)), options: [])
                     cg.restoreGState()
                 }
 
@@ -437,9 +453,9 @@ private struct LumiStageBeamArt: View {
                     (0.62, beamPrimary.withAlpha(isSad ? 0.05 : 0.13)),
                     (0.92, beamPrimary.withAlpha(0)),
                 ]
-                cone(domeW * 0.30, domeW * 0.52, beamEndY, outerStops)
-                cone(domeW * 0.21, domeW * 0.40, beamEndY, midStops)
-                cone(domeW * 0.12, domeW * 0.26, beamEndY - domeH * 0.06, coreStops)
+                cone(domeW * 0.30, domeW * 0.52, beamEndY, beamEndY, outerStops)
+                cone(domeW * 0.21, domeW * 0.40, beamEndY, beamEndY, midStops)
+                cone(domeW * 0.12, domeW * 0.26, beamEndY - domeH * 0.06, beamEndY, coreStops)
             }
         }
     }

@@ -134,6 +134,25 @@ final class LumiLaunchTests: XCTestCase {
         XCTAssertTrue(intro.holdsPicker)
         intro.finished()
         XCTAssertFalse(intro.holdsPicker)
+        XCTAssertFalse(intro.hasCoverPlayed)
+        intro.markCoverPlayed()
+        XCTAssertTrue(intro.hasCoverPlayed)
+
+        // Calm default launch settles with zero display-link loop; mid-flight Reduce Motion stops cleanly.
+        let calmDriver = LaunchIntroDriver()
+        var calmDone = false
+        calmDriver.start(look: .default, calm: true, onFinished: { _ in calmDone = true })
+        XCTAssertTrue(calmDone)
+        XCTAssertFalse(calmDriver.isRunning)
+
+        let liveDriver = LaunchIntroDriver()
+        var liveDone = false
+        liveDriver.start(look: .default, calm: false, onFinished: { _ in liveDone = true })
+        liveDriver.setCalm(true)
+        XCTAssertTrue(liveDriver.isCalm)
+        XCTAssertTrue(liveDone)
+        XCTAssertFalse(liveDriver.isRunning)
+        liveDriver.stop()
     }
 
     // MARK: - Visual keyframe strip (side-by-side against Android launch-frames.png)
