@@ -86,6 +86,8 @@ targets:
           - inter_500.ttf
           - inter_600.ttf
         UIUserInterfaceStyle: Dark
+        # (without it an iPhone draws at 60 frames a second at most: Lumi's stages ask for 120)
+        CADisableMinimumFrameDurationOnPhone: true
         ITSAppUsesNonExemptEncryption: false
         # A streaming server on the network (Stremio or dx.bi on a computer) plays torrents for the phone
         NSLocalNetworkUsageDescription: Vera looks for a Stremio streaming server on your network to play torrents.

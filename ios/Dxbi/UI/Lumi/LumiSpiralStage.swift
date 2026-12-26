@@ -14,6 +14,8 @@ struct VeraLumiSpiralStage: View {
     var consumeDrag: Bool = false
     var coversScreen: Bool = true
     var stillOverride: Bool? = nil
+    /** Off for a drawing of the stage: ImageRenderer can't draw the layer that takes the touches */
+    var touch: Bool = true
     var exit: () -> Float = { 0 }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -38,7 +40,7 @@ struct VeraLumiSpiralStage: View {
                 calm: isCalm,
                 exit: exit
             )
-            if !isCalm {
+            if touch && !isCalm {
                 LumiStageTouchOverlay(
                     physics: physics,
                     hit: hit,
@@ -301,6 +303,8 @@ struct LumiLoadingStage: View {
     var consumeDrag: Bool = false
     var coversScreen: Bool = true
     var stillOverride: Bool? = nil
+    /** Off for a drawing of the stage: ImageRenderer can't draw the layer that takes the touches */
+    var touch: Bool = true
     var exit: () -> Float = { 0 }
 
     var body: some View {
@@ -313,6 +317,7 @@ struct LumiLoadingStage: View {
                 consumeDrag: consumeDrag,
                 coversScreen: coversScreen,
                 stillOverride: stillOverride,
+                touch: touch,
                 exit: exit
             )
         case "lumi_spiral":
@@ -323,6 +328,7 @@ struct LumiLoadingStage: View {
                 consumeDrag: consumeDrag,
                 coversScreen: coversScreen,
                 stillOverride: stillOverride,
+                touch: touch,
                 exit: exit
             )
         default:
@@ -333,6 +339,7 @@ struct LumiLoadingStage: View {
                 consumeDrag: consumeDrag,
                 coversScreen: coversScreen,
                 stillOverride: stillOverride,
+                touch: touch,
                 exit: exit
             )
         }

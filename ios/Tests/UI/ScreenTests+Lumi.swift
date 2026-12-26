@@ -38,4 +38,26 @@ extension ScreenTests {
             shot("lumi-custom-library")
         }
     }
+
+    /** The screen this moment. `shot` waits for it to stand still, and by then Lumi's face is back to calm (4.2 s) */
+    private func snap(_ name: String) throws {
+        let png = XCUIScreen.main.screenshot().pngRepresentation
+        guard let folder = ProcessInfo.processInfo.environment["VERA_SHOTS"] else { return }
+        try png.write(to: URL(fileURLWithPath: folder).appendingPathComponent("\(name).png"))
+    }
+
+    /** The three loading stages as they play: at rest after their intro, then with the face a tap gives Lumi */
+    func testLumiStages() throws {
+        try open("home", gallery: "lumi")
+        for (name, style) in [("Lumi flare", "lumi_flare"), ("Lumi", "lumi"), ("Lumi spiral", "lumi_spiral")] {
+            app.buttons[name].firstMatch.tap()
+            waitFor("\(style): awe")
+            // (Flare's intro is the longest, 4.73 s: a tap before its end does nothing)
+            Thread.sleep(forTimeInterval: 5.5)
+            shot("lumi-stage-\(style)")
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)).tap()
+            waitFor("\(style): awe happy")
+            try snap("lumi-stage-\(style)-tapped")
+        }
+    }
 }

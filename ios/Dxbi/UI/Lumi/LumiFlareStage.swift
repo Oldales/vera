@@ -317,6 +317,8 @@ struct VeraLumiFlareStage: View {
     var consumeDrag: Bool = false
     var coversScreen: Bool = true
     var stillOverride: Bool? = nil
+    /** Off for a drawing of the stage: ImageRenderer can't draw the layer that takes the touches */
+    var touch: Bool = true
     var exit: () -> Float = { 0 }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -349,7 +351,7 @@ struct VeraLumiFlareStage: View {
                 calm: isCalm,
                 exit: exit
             )
-            if !isCalm {
+            if touch && !isCalm {
                 LumiStageTouchOverlay(
                     physics: physics,
                     hit: hit,
