@@ -1228,7 +1228,7 @@ final class Playback: Identifiable, PlayLaneActive {
         let showName = title
         let epCode: String = {
             if let s = episode.season, let e = episode.episode {
-                return episode.title.isEmpty ? "S\(s), E\(e)" : "S\(s), E\(e) · \(episode.title)"
+                return PlayerControlsModel.formatEpisodeLine(episode.title.isEmpty ? "S\(s) E\(e)" : "S\(s) E\(e) · \(episode.title)")
             }
             return episode.title.isEmpty ? showName : episode.title
         }()

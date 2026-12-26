@@ -882,11 +882,11 @@ final class StreamRetryTests: XCTestCase {
     @MainActor
     func testTheCoversOwnRequestKeepsItAndCancelStopsThatRequest() {
         let lane = PlayLane()
-        let cover = lane.beginTransition(kind: .nextEpisode, label: "Loading S1, E4…", viewer: "v1")
+        let cover = lane.beginTransition(kind: .nextEpisode, label: "Loading S1 · E4…", viewer: "v1")
         let request = lane.beginRequest(viewer: "v1", target: .player, carrying: cover)
         XCTAssertGreaterThan(request, cover)
         XCTAssertEqual(lane.transition?.token, request)
-        XCTAssertEqual(lane.transition?.label, "Loading S1, E4…")
+        XCTAssertEqual(lane.transition?.label, "Loading S1 · E4…")
         XCTAssertFalse(StreamRetry.shouldHideHost(hasPlayback: false, hasTransition: lane.transition != nil))
         XCTAssertTrue(WatchProgress.acceptHandoff(
             payloadViewer: "v1", currentViewer: "v1", switching: false,
