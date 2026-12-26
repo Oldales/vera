@@ -850,9 +850,10 @@ test("Share your setup never shares veraAiStreamCheck, and copySettings ignores 
   const shareSrc = readFileSync(new URL("../../sync/share.js", import.meta.url), "utf8");
   const tiers = [["veraAiStreamCheck"], ["veraSkipCredits"], ["veraUpNextCard"], ["tvdbKey"]];
   for (const on of [true, false]) {
+    const kept = {};
     const env = runShare(shareSrc, {
       SYNC_ENDPOINT: "https://sync.test/sync",
-      localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+      localStorage: { getItem: (k) => kept[k] ?? null, setItem(k, v) { kept[k] = v; }, removeItem(k) { delete kept[k]; } },
       settings: { forYou: true, veraAiStreamCheck: on },
       sharedSettings: { generation: 1, loaded: true, keys: () => ["forYou", "veraAiStreamCheck"] },
       store: { get: () => false },
@@ -2487,7 +2488,7 @@ test("M4: a Resume tapped again during a transient cooldown, with no record of V
 
 test("M5: a Restart called off while the player gets ready never starts the next Resume of that route at 0:00", async () => {
   const link = request.link;
-  const engineMethods = between(engine, "    play({ link, fromStart, nextToken, target, viewer, savedReplay, veraCastAuto }) {", "    // dx.bi's own features (window.__dxbi)");
+  const engineMethods = between(engine, "    async play({ link, fromStart, nextToken,", "    // dx.bi's own features (window.__dxbi)");
   const session = createPlaybackSession();
   const window = {
     __dxbi: { veraViewer: () => request.viewer, phone: { veraLinkHidden: async () => false } },
@@ -2504,7 +2505,7 @@ test("M5: a Restart called off while the player gets ready never starts the next
   const run = vm.runInNewContext(`
     let veraPlaybackRequest = 0;
     const engine = { ${engineMethods} };
-    ({ engine })`, { window, location: { hash: "#/board" }, Date });
+    ({ engine })`, { window, location: { hash: "#/board" }, Date, veraAdultStartVerdict: async () => "allow", playCheckMs: 100 });
   const start = (hash) => {
     const launch = session.consumeLaunch(hash, request.viewer);
     const pending = { hash, viewer: launch.viewer, nextToken: launch.nextToken, resume: launch.resume, startZero: launch.startZero };
@@ -2514,7 +2515,7 @@ test("M5: a Restart called off while the player gets ready never starts the next
   const startsAt = (pending, videoId) => (session.shouldStartAtZero({ pending, videoId, viewer: pending.viewer }) ? 0 : "saved");
 
   // (Restart, its hand-over started and then called off; then Resume of the same route)
-  run.engine.play({ link, fromStart: true });
+  await run.engine.play({ link, fromStart: true });
   const restart = start(link);
   assert.equal(startsAt(restart, request.videoId), 0, "the Restart itself starts at 0:00");
   session.cancel();
@@ -2523,12 +2524,12 @@ test("M5: a Restart called off while the player gets ready never starts the next
   assert.ok(resumed.resume, "the Resume's own request");
   assert.equal(startsAt(resumed, request.videoId), "saved", "Resume keeps its saved place");
   // (called off before its hand-over even started: the same)
-  run.engine.play({ link, fromStart: true });
+  await run.engine.play({ link, fromStart: true });
   session.cancel();
   await run.engine.veraResume({ ...request, nextToken: 0 });
   assert.equal(startsAt(start(link), request.videoId), "saved");
   // (no cancel at all, Resume tapped while the Restart's flag was still up: the Resume's place, never 0:00)
-  run.engine.play({ link, fromStart: true });
+  await run.engine.play({ link, fromStart: true });
   await run.engine.veraResume({ ...request, nextToken: 0 });
   assert.equal(startsAt(start(link), request.videoId), "saved");
 });

@@ -116,6 +116,7 @@ async function world(fn) {
       store, settings, sharedSettings, homeLayout, localStorage,
       API: { saveSetting: async (k, v) => { file[k] = v; } },
       persistSettings() {},
+      log() {},
       core: () => ({ dispatch: (a) => dispatched.push(a) }),
       fetch: (url, init) => globalThis.fetch(url, init),
       crypto: globalThis.crypto,
@@ -482,5 +483,173 @@ describe("Share your setup v2: client E2EE", () => {
     await alex.share.stop("sam");
     assert.deepEqual(await samKids.share.sync(), { changed: true }, "kids locked profile still removes stopped addons");
     assert.deepEqual(links(collections["key-sam"]), [CINEMETA, SUBS].map((a) => a.transportUrl));
+  }));
+
+  const HOME = { layout: { order: ["owner-row"], hidden: [], names: { "owner-row": "Owner Home" } }, values: { ratings: false } };
+  const samHas = (sam) => sam.store.get("homeLayout:main")?.names["owner-row"];
+  const busy = () => Response.json({ error: "busy" }, { status: 503 });
+
+  test("a choice stays as the switch shows it when it can't be sent, and goes out with a later sync", () => world(async ({ page, hooks }) => {
+    const alex = page("key-alex", "Alex", structuredClone(HOME));
+    const sam = page("key-sam", "Sam");
+    await pair(alex, sam);
+    await finish(sam.share, "alex");
+    assert.equal(samHas(sam), "Owner Home");
+
+    hooks.reply = (op) => (op === "links" || op === "push" ? busy() : null);
+    assert.deepEqual(await alex.share.updateOptions({ home: false }), { home: false, settings: true, keep: true });
+    await alex.share.choosing;
+    assert.equal(alex.share.options().home, false);
+    assert.equal((await alex.share.build(alex.share.session(), true)).payload.home, null, "the next code leaves Home out");
+    assert.equal(alex.share.nextBgSync, 0, "the next look sends it");
+
+    // Alex's Home changes meanwhile. Sam doesn't get it, also not with the late update
+    hooks.reply = null;
+    alex.store.set("homeLayout:main", { order: ["owner-row"], hidden: [], names: { "owner-row": "New Home" } });
+    await alex.share.sync();
+    await sam.share.sync();
+    assert.equal(samHas(sam), "Owner Home");
+
+    // (and back on, it does)
+    assert.equal((await alex.share.updateOptions({ home: true })).home, true);
+    await alex.share.choosing;
+    await sam.share.sync();
+    assert.equal(samHas(sam), "New Home");
+  }));
+
+  test("an earlier choice whose sending fails late doesn't undo the last one", () => world(async ({ page, hooks }) => {
+    const alex = page("key-alex", "Alex");
+    let release;
+    const held = new Promise((done) => { release = done; });
+    hooks.reply = async (op) => { if (op !== "links") return null; await held; return busy(); };
+    await alex.share.updateOptions({ home: false });
+    const late = alex.share.choosing;
+    alex.share.resetForEndpoint(); // the sync server changes while it's on its way
+    hooks.reply = null;
+    await alex.share.updateOptions({ home: true });
+    await alex.share.updateOptions({ home: false });
+    release();
+    await Promise.all([late, alex.share.choosing]);
+    assert.equal(alex.share.options().home, false);
+  }));
+
+  test("something switched off while an update is going out isn't in it", () => world(async ({ page }) => {
+    const alex = page("key-alex", "Alex", structuredClone(HOME));
+    const sam = page("key-sam", "Sam");
+    await pair(alex, sam);
+    await finish(sam.share, "alex");
+    alex.store.set("homeLayout:main", { order: ["owner-row"], hidden: [], names: { "owner-row": "New Home" } });
+    const build = alex.share.build;
+    alex.share.build = async function (...args) {
+      const built = await build.apply(this, args);
+      alex.share.build = build;
+      alex.share.setOptions({ home: false });
+      return built;
+    };
+    await alex.share.sync();
+    assert.equal(alex.share.build, build, "an update was built");
+    await sam.share.sync();
+    assert.equal(samHas(sam), "Owner Home");
+  }));
+
+  test("nor when it's switched off while the update is being sealed", () => world(async ({ page }) => {
+    const alex = page("key-alex", "Alex", structuredClone(HOME));
+    const sam = page("key-sam", "Sam");
+    await pair(alex, sam);
+    await finish(sam.share, "alex");
+    alex.store.set("homeLayout:main", { order: ["owner-row"], hidden: [], names: { "owner-row": "New Home" } });
+    const seal = alex.share.encryptEnvelope;
+    const sealed = [];
+    alex.share.encryptEnvelope = async function (key, aad, payload) {
+      sealed.push(!!payload.home);
+      const out = await seal.call(this, key, aad, payload);
+      if (sealed.length === 1) this.setOptions({ home: false });
+      return out;
+    };
+    await alex.share.sync();
+    assert.deepEqual(sealed, [true, false], "sealed again without it");
+    await sam.share.sync();
+    assert.equal(samHas(sam), "Owner Home");
+  }));
+
+  test("a send that fails for one person doesn't leave another behind for good", () => world(async ({ page, hooks }) => {
+    const home = (name) => ({ order: ["owner-row"], hidden: [], names: { "owner-row": name } });
+    const alex = page("key-alex", "Alex", structuredClone(HOME));
+    const sam = page("key-sam", "Sam");
+    const jo = page("key-jo", "Jo");
+    await pair(alex, sam);
+    await finish(sam.share, "alex");
+    await pair(alex, jo);
+    await finish(jo.share, "alex");
+    alex.store.set("homeLayout:main", home("New Home"));
+    await alex.share.sync(); // (told, not fetched yet)
+
+    let pushes = 0;
+    hooks.reply = (op) => (op === "push" && ++pushes === 2 ? busy() : null);
+    await alex.share.updateOptions({ home: false });
+    await alex.share.choosing;
+    assert.equal(pushes, 2, "one went through, one failed");
+    hooks.reply = null;
+    await alex.share.updateOptions({ home: true });
+    await alex.share.choosing;
+    await alex.share.sync();
+    for (const member of [sam, jo]) {
+      await member.share.sync();
+      assert.equal(samHas(member), "New Home");
+    }
+  }));
+
+  test("an older update's answer that comes last doesn't stop the next one", () => world(async ({ page }) => {
+    const alex = page("key-alex", "Alex", structuredClone(HOME));
+    const sam = page("key-sam", "Sam");
+    await pair(alex, sam);
+    await finish(sam.share, "alex");
+    alex.store.set("homeLayout:main", { order: ["owner-row"], hidden: [], names: { "owner-row": "New Home" } });
+    const ask = alex.share.ask;
+    let release, first = true;
+    const held = new Promise((done) => { release = done; });
+    alex.share.ask = async function (op, ...rest) {
+      const answer = await ask.call(this, op, ...rest);
+      if (op === "push" && first) { first = false; await held; }
+      return answer;
+    };
+    const session = alex.share.session();
+    const older = alex.share.pushUpdates((await alex.share.ask("links", {}, session)).links, session);
+    while (first) await new Promise((r) => setTimeout(r, 1));
+    await alex.share.updateOptions({ home: false });
+    await alex.share.choosing;
+    release();
+    await older;
+    await alex.share.updateOptions({ home: true });
+    await alex.share.choosing;
+    await sam.share.sync();
+    assert.equal(samHas(sam), "New Home");
+  }));
+
+  test("a choice this device can't save isn't answered as if it was", () => world(async ({ page }) => {
+    const alex = page("key-alex", "Alex", structuredClone(HOME));
+    const set = alex.storage.set;
+    alex.storage.set = function (k, v) { if (k.startsWith("vera.shareOptions")) throw new Error("full"); return set.call(this, k, v); };
+    assert.match((await alex.share.updateOptions({ home: false })).error, /Couldn't save that/);
+    assert.equal(alex.share.options().home, true);
+    alex.storage.set = set;
+    assert.equal((await alex.share.updateOptions({ home: false })).home, false);
+  }));
+
+  test("a choice is saved in the account that made it, whoever is signed in when its turn to be sent comes", () => world(async ({ page, hooks }) => {
+    const alex = page("key-alex", "Alex");
+    let release;
+    const held = new Promise((done) => { release = done; });
+    const asked = [];
+    hooks.reply = async (op) => { asked.push(op); if (op === "links") await held; return null; };
+    await alex.share.updateOptions({ home: false });
+    await alex.share.updateOptions({ settings: false });
+    const sending = alex.share.choosing;
+    alex.signIn("key-sam");
+    release();
+    await sending;
+    assert.equal(alex.storage.get("vera.shareOptions:sam"), undefined, "Sam chose nothing");
+    assert.deepEqual(JSON.parse(alex.storage.get("vera.shareOptions:alex")), { home: false, settings: false, keep: true });
+    assert.deepEqual(asked, ["links"], "nothing more is asked for Alex");
   }));
 });

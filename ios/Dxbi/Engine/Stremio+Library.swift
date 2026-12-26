@@ -679,7 +679,7 @@ extension Stremio {
             guard stillValid() else { return }
             let reply = answer as? JSON
             // (P0-A HIGH 1: the class the page found for the title online, never from one it couldn't find; a legacy
-            // download keeps it. AdultSafetySpec foundStored, reclassify)
+            // download takes it, and a stored clean one upgrades to adult if found adult. AdultSafetySpec foundStored, reclassify)
             let found = reply.flatMap { r in r.text("veraDenied") == "unavailable" ? nil : Downloads.AdultClass(rawValue: r.string("veraAdult")) }
             let stored = Downloads.shared.reclassify(item, found: found)
             if let reply = reply, reply.text("veraDenied") == "deny" {

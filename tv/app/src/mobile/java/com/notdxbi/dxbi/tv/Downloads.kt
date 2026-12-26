@@ -554,10 +554,10 @@ object Downloads {
     }
 
     /**
-     * P0-A: the class phone.veraSavedLink found online for [item]'s title ([found]; null when it found none). A download
-     * saved before P0-A ("legacy") keeps it from now on (AdultSafetySpec reclassify: legacy only, never from a title
-     * that wasn't found; a clean or adult download keeps what it was saved as). Kept beside the download (its request
-     * can't be changed without starting it again). Returns the class it has now.
+     * P0-A: the class phone.veraSavedLink found online for [item]'s title ([found]; null when it found none). A legacy
+     * download takes a found clean or adult class, and a stored clean download becomes adult when found adult online
+     * (AdultSafetySpec reclassify: adult never becomes clean, and a failed or unknown lookup changes nothing). Kept
+     * beside the download (its request can't be changed without starting it again). Returns the class it has now.
      */
     fun reclassify(context: Context, item: Item, found: VeraPlayAnswer.Stored?): VeraPlayAnswer.Stored {
         val stored = VeraPlayAnswer.storedOf(item.stream)
@@ -717,7 +717,7 @@ object Downloads {
                 m.downloadIndex.getDownloads().use { c ->
                     while (c.moveToNext()) {
                         val d = c.download
-                        // (P0-A: a download saved before P0-A carries the class found for its title online since, if any)
+                        // (P0-A: apply any class found for the download's title online since it was saved)
                         val stream = VeraPlayAnswer.withReclassified(
                             runCatching { JSONObject(String(d.request.data)) }.getOrDefault(JSONObject()),
                             p.getString("veraAdult:${d.request.id}", null),

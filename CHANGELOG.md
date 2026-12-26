@@ -13,6 +13,18 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   category*, *Remove from My List*, *Not interested* with Undo), and loading, empty, offline, and *Couldn't reach your
   addons* states. Kids age caps, hidden titles, and 18+ rules are enforced on live and cached reads
   (`ios/Dxbi/UI/Library/`, `ios/Dxbi/Engine/Stremio+Library.swift`).
+- **Saved downloads reclassified when found adult online (all platforms):** Downloads saved as `"clean"` before genre
+  `links` were read are now re-checked online with 18+ off and reclassified to `"adult"` (never back to `"clean"`), so
+  they stay refused offline afterward too. On desktop, clean downloads play immediately when offline and cap the online
+  re-check at ~4 seconds so slow addons never stall Play (`AdultSafetySpec.lean`, `VeraPlayAnswer.kt`, `Downloads.kt`,
+  `dxbi.plugin.js`, `app/src/core/Downloads.ts`, `ios/Dxbi/Player/Downloads.swift`).
+- **Share your setup keeps to what the switch says (all platforms):** When a change under "What they get" couldn't be
+  sent, the switch went back but the change stayed saved, so the next code could share Home or settings that looked off.
+  The switch now stays where you put it, and people you share with get the change at a later sync. Something switched off
+  while an update is going out isn't sent with it (`vera/sync/share.js`, `ShareSetupSpec.lean`).
+- **A parental PIN counts for the viewer it was given for (phone):** If the viewer changed while the PIN was being
+  checked, it could open the next kids profile's Settings, or allow the title there. Now it opens nothing
+  (`vera/phone/controls-bridge.js`, `ViewerSafetySpec.lean`).
 - **A refused download leaves nothing behind (Windows):** When the app turned down a download of the streaming server
   or FFmpeg (a wrong address, or an error from the site), its empty file could still appear a moment later, after the
   clean-up. It now waits until the file is closed (`app/src/utils/StreamingServer.ts`).
@@ -59,6 +71,16 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   `pendingClose` for WebView-restart recovery (full Core-profile-lag and WebView-termination persistence complete in the
   integrator bridge/Page follow-up; `ios/Dxbi/Player/WatchProgress.swift`, `ios/Dxbi/Engine/Stremio+Play.swift`,
   `ios/Dxbi/Player/Playback.swift`, `vera/proofs/PlaybackProgressSpec.lean`, `ios/Tests/Unit/WatchProgressTests.swift`).
+- **Your place stays yours when someone switches profile** — A video's place and watched marks no longer land on the next
+  profile while Vera changes over. Marking a season watched stops at a switch.
+- **A video that keeps playing keeps its place** — When the next video can't start, the one still playing stays in charge.
+  Back on a TV no longer starts an older video.
+- **18+ counts when a video starts** — With 18+ off, Vera checks again right before a video, a YouTube trailer or another
+  app opens, and says so when it doesn't start one.
+- **A stream you picked yourself stays selected** — On Android phone and tablet, Vera opens the stream list again if a stream
+  you tapped fails, instead of playing another one.
+- **A replacement stream keeps your place** — It goes on where the first one stopped, and at 0:00 after a Restart or when you
+  went back to the start. Vera doesn't try another stream while offline.
 - **Newer video player on iPhone and iPad:** Upgraded the built-in iOS player (`streamyfin/MPVKit` `1.1.1-av1`) to
   mpv 0.42.0 and FFmpeg 9.1 (LGPL-3.0-or-later), reusing connections across HLS segments, falling back to stereo on
   audio routes whose channel layout mpv cannot use, and verifying HTTPS stream certificates against Mozilla's CA root
