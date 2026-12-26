@@ -1,0 +1,24 @@
+# Android's own unit tests that also run on the iPhone's build, under tv/app/src/test/java/com/notdxbi/dxbi/tv/
+# (only what is in files.txt, JUnit's asserts, JSON and coroutines: nothing of the JVM's)
+EngineStandInsTest.kt
+VeraSearchRankingCoreTest.kt
+phone/CatalogAgePipelineTest.kt
+phone/DetailsResumeControllerTest.kt
+phone/VeraHomeLimitsTest.kt
+phone/VeraNavTest.kt
+phone/VeraPlayAnswerTest.kt
+phone/net/CoalescedCacheTest.kt
+phone/net/VeraAddonUrlAndRestrictTest.kt
+phone/net/VeraAheadBudgetTest.kt
+phone/net/VeraFranchiseAndMoreLikePortsTest.kt
+phone/net/VeraMetaKeepTest.kt
+phone/net/VeraMoreLikeVideosTest.kt
+phone/ui/SearchAnswerTest.kt
+phone/ui/SearchCloseToTest.kt
+phone/ui/SearchSessionReducerTest.kt
+phone/ui/VeraEpisodeFillTest.kt
+phone/ui/VeraHomeFailureTest.kt
+phone/ui/VeraPrefetchQueueTest.kt
+phone/ui/VeraSearchAiWaitTest.kt
+phone/ui/VeraStreamSortTest.kt
+phone/ui/settings/VeraAvatarRetryTest.kt
