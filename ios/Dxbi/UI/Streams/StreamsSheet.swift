@@ -13,6 +13,9 @@ struct StreamsSheet: View {
     var downloading = false
     /** A film that isn't out for home yet says so above the list */
     var badge: ReleaseBadge?
+    /** The page had no answer at all: said, rather than waiting on */
+    var failed = false
+    var onRetry: () -> Void = {}
     /** Keeps a file out of the lists from now on. Whether that was saved */
     var onWrong: ((StreamOption) async -> Bool)?
     var onPlay: (StreamOption, Stremio.Target) -> Void
@@ -247,7 +250,8 @@ struct StreamsSheet: View {
                     .frame(width: VeraSize.touch, height: VeraSize.touch)
                     .contentShape(.circle)
             }
-            .accessibilityLabel("More ways to play")
+            // (which stream it's for: every row has this button)
+            .accessibilityLabel(["More ways to play", s.quality, s.provider, s.sizeText].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", "))
         }
     }
 
@@ -279,7 +283,13 @@ struct StreamsSheet: View {
 
     @ViewBuilder
     private var status: some View {
-        if choices == nil || choices?.settled == false {
+        if failed {
+            ReachFailure(
+                title: "Couldn't load the streams",
+                text: "Your addons may still have this one. Check your connection, then try again.",
+                retry: onRetry
+            )
+        } else if choices == nil || choices?.settled == false {
             Loading(text: all.isEmpty ? "Finding streams…" : "More addons answering…")
         } else if all.isEmpty {
             if badge == nil {

@@ -50,8 +50,10 @@ struct TitleView: View {
     @State private var lastStreamsKey = ""
     /** Goes up to have the streams read again when no addon said anything new */
     @State private var streamsAsk = 0
-    /** The same episode is being asked for under its season's own series */
-    @State private var splitAsking = false
+    /** The page had no answer about the streams: said, with a way to ask again */
+    @State private var streamsFailed = false
+    /** The episode being asked for under its season's own series */
+    @State private var splitAsking: String?
     /** Play was pressed for this video: dx.bi's pick plays as soon as it's sure */
     @State private var waitingFor: String?
     @State private var waitingFromStart = false
@@ -130,10 +132,14 @@ struct TitleView: View {
 
     private var videos: [Video] { TitleWords.filled(words?.videos ?? [], with: mine(found) ?? [:]) }
 
-    private var current: StreamChoices? {
-        guard !splitAsking, let c = choices, let v = details?.videoId, c.videoId == v else { return nil }
+    /** The streams, when they're the ones of the film or episode picked */
+    private var answered: StreamChoices? {
+        guard let c = choices, let v = details?.videoId, c.videoId == v else { return nil }
         return c
     }
+    /** The same, but nothing while they're asked for once more: an empty list isn't the last word then */
+    private var current: StreamChoices? { splitAsking != nil && splitAsking == details?.videoId ? nil : answered }
+    private var nothingFound: Bool { answered?.settled == true && answered?.items.isEmpty == true }
 
     // MARK: - When its addons can't be reached
 
@@ -211,6 +217,9 @@ struct TitleView: View {
                 stopDwell()
                 if !ref.play { stremio.veraNoteDwell(type: ref.type, id: id, name: title.name, ms: dwellMs) }
                 dwellMs = 0
+                // (Stremio's page keeps one list of streams, and a tap says only which one of it: another title's may be
+                // there by the time this page is back)
+                forgetStreams()
             }
             .onChange(of: pageKey) { readEpisodePrefs() }
             .onChange(of: episodeFilter) { keepEpisodePrefs() }
@@ -237,16 +246,28 @@ struct TitleView: View {
                 if key == lastStreamsKey && !direct { return }
                 let answer = await stremio.streams(immediate: direct, fromStart: waitingFromStart, resuming: waitingResuming)
                 guard !Task.isCancelled else { return }
+                streamsFailed = answer == nil
+                guard let answer else {
+                    // (asked again at the next word from an addon, by Try again, or when Streams is opened again)
+                    lastStreamsKey = ""
+                    choices = nil
+                    return
+                }
                 lastStreamsKey = key
                 choices = answer
                 justPlayIfSure()
             }
             // Every addon answered and none has it: some only have it under its season's own series
-            .task(id: "\(details?.videoId ?? "")-\(current?.settled == true && current?.items.isEmpty == true)") {
-                guard ref.type == "series", let c = current, c.settled, c.items.isEmpty, let video = c.videoId else { return }
-                splitAsking = true
-                if await stremio.openSplitStreams(show: id, videoId: video) { choices = nil }
-                splitAsking = false
+            // (not by `current`: that's nothing while this asks, which would end the asking)
+            .task(id: "\(details?.videoId ?? "")-\(nothingFound)") {
+                guard ref.type == "series", nothingFound, let video = details?.videoId else { return }
+                splitAsking = video
+                if await stremio.openSplitStreams(show: id, videoId: video), details?.videoId == video {
+                    // (its answer may be in already: read once more, never waited for)
+                    forgetStreams()
+                    streamsAsk += 1
+                }
+                if splitAsking == video { splitAsking = nil }
             }
             .task(id: blocked ? nil : waitingFor) {
                 guard waitingFor != nil, !blocked else { return }
@@ -679,10 +700,11 @@ struct TitleView: View {
                 subheading: downloading ? [title.name, episodeLine].compactMap { $0 }.joined(separator: " · ") : episodeLine,
                 downloading: downloading,
                 badge: mine(badge) ?? nil,
+                failed: streamsFailed,
+                onRetry: { askStreamsAgain() },
                 onWrong: { option in
                     guard await stremio.veraWrongVideo(option) else { return false }
-                    lastStreamsKey = ""
-                    streamsAsk += 1
+                    askStreamsAgain()
                     return true
                 }
             ) { option, target in play(option, in: target) }
@@ -793,8 +815,7 @@ struct TitleView: View {
         if let block {
             // (the PIN is asked for on a blocked page)
             if sheet != .pin { sheet = nil }
-            choices = nil
-            lastStreamsKey = ""
+            forgetStreams()
             if block != "pending" { waitingFor = nil }
             return
         }
@@ -912,13 +933,26 @@ struct TitleView: View {
     /** Picks an episode, when it isn't the one the page has */
     private func pick(_ videoId: String?) {
         guard episodic, let videoId, videoId != details?.videoId else { return }
-        choices = nil
+        forgetStreams()
         stremio.open(ref.type, id, videoId: videoId)
+    }
+
+    private func forgetStreams() {
+        choices = nil
+        lastStreamsKey = ""
+        streamsFailed = false
+    }
+
+    private func askStreamsAgain() {
+        lastStreamsKey = ""
+        streamsFailed = false
+        streamsAsk += 1
     }
 
     private func openStreams(_ videoId: String?, download: Bool = false) {
         guard !blocked else { return }
         pick(videoId)
+        if streamsFailed { askStreamsAgain() }
         downloading = download
         waitingFor = nil
         sheet = .streams
@@ -932,6 +966,7 @@ struct TitleView: View {
         waitingResuming = !fromStart && resuming && (!episodic || target == playable?.resumeVideoId)
         waitingFromStart = fromStart
         pick(videoId)
+        if streamsFailed { askStreamsAgain() }
         downloading = false
         waitingFor = target
         sheet = .streams

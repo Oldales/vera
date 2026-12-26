@@ -22,12 +22,15 @@ struct TitleAccess: Equatable {
 
     /**
      * Why a title may not open, nil when it may. The page's details and `phone.veraTitle` both say; either one's no is a no.
-     * On a kids profile nothing said yet is "pending", never a yes: Android's `details.vera.block ?: pending`
+     * "pending" isn't an answer yet: then it's the page's details that count, which go on changing, while `phone.veraTitle`
+     * is asked once. On a kids profile nothing said yet is "pending", never a yes: Android's `details.vera.block ?: pending`
      */
     static func block(details: Details?, access: TitleAccess?, kids: Bool) -> String? {
-        if let block = details?.veraBlock ?? access?.block { return block }
-        let answered = access != nil || details.map { !$0.veraViewer.isEmpty } == true
-        return kids && !answered ? "pending" : nil
+        let said = [details?.veraBlock, access?.block].compactMap { $0 }
+        if let no = said.first(where: { $0 != "pending" }) { return no }
+        if let details, details.veraBlock != nil || !details.veraViewer.isEmpty { return details.veraBlock }
+        if let access { return access.block }
+        return kids ? "pending" : nil
     }
 }
 

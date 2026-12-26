@@ -127,6 +127,14 @@ extension ScreenTests {
             app.buttons["Streams"].firstMatch.tap()
             waitFor("still in theaters")
             shot("streams-empty")
+
+            // The page has no answer about the streams
+            try open("title-streams-failed", title: "movie/tt99999902", text: size)
+            waitFor("Two engineers")
+            app.buttons["Streams"].firstMatch.tap()
+            waitFor("Couldn't load the streams")
+            XCTAssertTrue(app.buttons["Try again"].firstMatch.exists)
+            shot("streams-failed")
         }
     }
 
@@ -172,7 +180,7 @@ extension ScreenTests {
             shot("film-kids-allowed")
             app.buttons["Streams"].firstMatch.tap()
             waitFor("Play the best stream")
-            app.buttons["More ways to play"].firstMatch.tap()
+            app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'More ways to play, '")).firstMatch.tap()
             waitFor("Copy file name")
             XCTAssertFalse(element("external player").exists)
             shot("streams-kids")

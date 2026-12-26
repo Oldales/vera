@@ -57,6 +57,8 @@ free of any view (`Tests/Unit/TitleTests.swift`).
 - **Nothing on screen moves.** What the extras fill (the scores, who made it, the studios) has its place held from the start, and
   how tall the top is gets decided once, as the page opens.
 - **Whether it may open** is `TitleAccess.block`: either no is a no, and a kids profile waits until someone has answered.
+- **The streams are read again** whenever the page comes back: Stremio's page keeps one list of them, and a tap only says which
+  one of that list. No answer at all is said, with Try again.
 - **One sheet at a time:** `TitleSheet`. A sheet never closes itself to open another.
 - **Restart** is written and stays hidden until Play can be told to start at the beginning (`Stremio.canPlayFromStart`).
 

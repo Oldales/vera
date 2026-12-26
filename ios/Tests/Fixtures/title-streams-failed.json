@@ -1,0 +1,6 @@
+{
+  "from": "title-rich.json",
+  "dx": {
+    "phone.streams": {"$error": "The page didn't answer"}
+  }
+}
