@@ -520,11 +520,123 @@ extension Stremio {
     }
 
     /** Adds a viewer. The page can ask for the parental PIN first ({ needPin }, then { wrongPin, locked, retryAfterMs }) */
-    func veraAddViewer(_ name: String, pin: String? = nil) async -> JSON? {
+    func veraAddViewer(
+        _ name: String,
+        pin: String? = nil,
+        expectedGeneration: Int? = nil,
+        expectedViewerTag: String? = nil
+    ) async -> JSON? {
+        let gen = expectedGeneration ?? profilesLane.generation
+        let whoTag = expectedGeneration != nil ? expectedViewerTag : veraTag(viewer)
+        guard sameProfileSession(gen, viewerTag: whoTag) else { return nil }
         var args: [Any] = [name]
         if let pin, !pin.isEmpty { args.append(pin) }
         let r = await ask("dx", ["method": "phone.veraAddViewer", "args": args]) as? JSON
+        guard sameProfileSession(gen, viewerTag: whoTag) else { return nil }
         if r?.bool("ok") == true { refreshExtras() }
         return r
+    }
+
+    /** Full profile management payload (profiles, kids ages, Stremio profiles & avatars, colour/emoji palettes) */
+    func veraProfiles() async -> JSON? {
+        let profiles = await ask("dx", ["method": "phone.veraProfiles", "args": [Any]()], timeout: 30) as? JSON
+        if let profiles {
+            let open = !profiles.bool("show") && !profiles.bool("mustChoose")
+            cache.set(open ? veraTag(viewer) : nil, forKey: "x.openViewer")
+        }
+        return profiles
+    }
+
+    /** Verifies the parental PIN for profile management ({ ok }, or { ok: false, locked, retryAfterMs }) */
+    func veraPinCheck(_ pin: String) async -> JSON? {
+        await dx("phone.veraPinCheck", pin) as? JSON
+    }
+
+    /** Saves profile edits (name, picture/colour/icon, kids age, pinToOpen, autoplay, manageAddons) */
+    func veraSaveProfile(
+        _ id: String,
+        change: JSON,
+        pin: String?,
+        expectedGeneration: Int? = nil,
+        expectedViewerTag: String? = nil
+    ) async -> JSON? {
+        let gen = expectedGeneration ?? profilesLane.generation
+        let whoTag = expectedGeneration != nil ? expectedViewerTag : veraTag(viewer)
+        guard sameProfileSession(gen, viewerTag: whoTag) else { return nil }
+        let r = await ask("dx", ["method": "phone.veraSaveProfile", "args": [id, change, pin ?? NSNull()]], timeout: 30) as? JSON
+        guard sameProfileSession(gen, viewerTag: whoTag) else { return nil }
+        if r?.bool("ok") == true { refreshExtras() }
+        return r
+    }
+
+    /** Saves a cropped JPEG data URL photo for a profile */
+    func veraSaveProfilePhoto(
+        _ id: String,
+        data: String,
+        pin: String?,
+        expectedGeneration: Int? = nil,
+        expectedViewerTag: String? = nil
+    ) async -> JSON? {
+        let gen = expectedGeneration ?? profilesLane.generation
+        let whoTag = expectedGeneration != nil ? expectedViewerTag : veraTag(viewer)
+        guard sameProfileSession(gen, viewerTag: whoTag) else { return nil }
+        let r = await ask("dx", ["method": "phone.veraSaveProfilePhoto", "args": [id, data, pin ?? NSNull()]], timeout: 30) as? JSON
+        guard sameProfileSession(gen, viewerTag: whoTag) else { return nil }
+        if r?.bool("ok") == true { refreshExtras() }
+        return r
+    }
+
+    /** Deletes a profile (clearing active viewer caches immediately when deleting the current profile) */
+    func veraRemoveProfile(
+        _ id: String,
+        pin: String?,
+        expectedGeneration: Int? = nil,
+        expectedViewerTag: String? = nil
+    ) async -> JSON? {
+        let gen = expectedGeneration ?? profilesLane.generation
+        let whoTag = expectedGeneration != nil ? expectedViewerTag : veraTag(viewer)
+        guard sameProfileSession(gen, viewerTag: whoTag) else { return nil }
+        let wasActive = viewer?.id == id
+        let r = await ask("dx", ["method": "phone.veraRemoveProfile", "args": [id, pin ?? NSNull()]], timeout: 30) as? JSON
+        guard sameProfileSession(gen, viewerTag: whoTag) else { return nil }
+        if r?.bool("ok") == true {
+            if wasActive { veraOnViewerSwitch(to: nil) }
+            refreshExtras()
+        }
+        return r
+    }
+
+    /** Sets or removes (empty string) a Stremio profile's 4-digit PIN */
+    func veraStremioPin(
+        _ id: String,
+        pin: String,
+        expectedGeneration: Int? = nil,
+        expectedViewerTag: String? = nil
+    ) async -> JSON? {
+        let gen = expectedGeneration ?? profilesLane.generation
+        let whoTag = expectedGeneration != nil ? expectedViewerTag : veraTag(viewer)
+        guard sameProfileSession(gen, viewerTag: whoTag) else { return nil }
+        let r = await ask("dx", ["method": "phone.veraStremioPin", "args": [id, pin]], timeout: 30) as? JSON
+        guard sameProfileSession(gen, viewerTag: whoTag) else { return nil }
+        return r
+    }
+
+    /** Creates the device's parental PIN (4-8 digits) when none is set yet */
+    func veraSetParentPin(
+        _ pin: String,
+        expectedGeneration: Int? = nil,
+        expectedViewerTag: String? = nil
+    ) async -> JSON? {
+        let gen = expectedGeneration ?? profilesLane.generation
+        let whoTag = expectedGeneration != nil ? expectedViewerTag : veraTag(viewer)
+        guard sameProfileSession(gen, viewerTag: whoTag) else { return nil }
+        let r = await ask("dx", ["method": "phone.veraSetParentPin", "args": [pin]], timeout: 30) as? JSON
+        guard sameProfileSession(gen, viewerTag: whoTag) else { return nil }
+        return r
+    }
+
+    /** The plugin's curated illustrated avatar list */
+    func veraIllustrated() async -> [String] {
+        (await dx("phone.veraIllustrated") as? [Any])?.compactMap { $0 as? String }.filter { !$0.isEmpty } ?? []
     }
 }

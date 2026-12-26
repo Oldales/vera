@@ -304,4 +304,115 @@ final class SettingsTests: XCTestCase {
         XCTAssertNil(lane.shareNote)
         XCTAssertFalse(lane.shouldClearSensitiveClipboard(currentChangeCount: 42))
     }
+
+    func testProfilePolicyRulesAndPinValidation() {
+        XCTAssertTrue(ProfilePolicy.canEditProfiles(mustChoose: false))
+        XCTAssertFalse(ProfilePolicy.canEditProfiles(mustChoose: true))
+
+        XCTAssertTrue(ProfilePolicy.canShowAddProfile(mustChoose: false, isKids: false, canAdd: true, canManage: true, pinVerified: false))
+        XCTAssertFalse(ProfilePolicy.canShowAddProfile(mustChoose: true, isKids: false, canAdd: true, canManage: true, pinVerified: true))
+        XCTAssertFalse(ProfilePolicy.canShowAddProfile(mustChoose: false, isKids: true, canAdd: true, canManage: true, pinVerified: false))
+        XCTAssertTrue(ProfilePolicy.canShowAddProfile(mustChoose: false, isKids: true, canAdd: true, canManage: true, pinVerified: true))
+        XCTAssertFalse(ProfilePolicy.canShowAddProfile(mustChoose: false, isKids: false, canAdd: true, canManage: false, pinVerified: true))
+        XCTAssertFalse(ProfilePolicy.canShowAddProfile(mustChoose: false, isKids: false, canAdd: false, canManage: true, pinVerified: true))
+
+        XCTAssertTrue(ProfilePolicy.canEditStremioPin(limited: false, mustChoose: false))
+        XCTAssertFalse(ProfilePolicy.canEditStremioPin(limited: true, mustChoose: false))
+        XCTAssertFalse(ProfilePolicy.canEditStremioPin(limited: false, mustChoose: true))
+
+        XCTAssertTrue(ProfilePolicy.canSubmitNewPin("1234", again: "1234", stremio: true))
+        XCTAssertFalse(ProfilePolicy.canSubmitNewPin("12345", again: "12345", stremio: true))
+        XCTAssertTrue(ProfilePolicy.canSubmitNewPin("123456", again: "123456", stremio: false))
+        XCTAssertFalse(ProfilePolicy.canSubmitNewPin("123", again: "123", stremio: false))
+        XCTAssertFalse(ProfilePolicy.canSubmitNewPin("1234", again: "1235", stremio: false))
+        XCTAssertEqual(ProfilePolicy.sanitizedName("  Alexandria Bartholomew-Kensington  "), "Alexandria Bartholom")
+        XCTAssertEqual(ProfilePolicy.sanitizedPin("12a34-56", maxDigits: 4), "1234")
+    }
+
+    func testPasswordResetURLMatchesAndroid() {
+        XCTAssertNil(ProfilePolicy.passwordResetURLString(email: ""))
+        XCTAssertNil(ProfilePolicy.passwordResetURLString(email: "no-at-sign"))
+        XCTAssertNil(ProfilePolicy.passwordResetURLString(email: "@example.com"))
+        XCTAssertNil(ProfilePolicy.passwordResetURLString(email: "sam@"))
+        XCTAssertNil(ProfilePolicy.passwordResetURLString(email: "a@b@example.com"))
+        XCTAssertNil(ProfilePolicy.passwordResetURLString(email: "sam doe@example.com"))
+        XCTAssertEqual(
+            ProfilePolicy.passwordResetURLString(email: "  sam+vera@example.com "),
+            "https://www.strem.io/reset-password/sam+vera@example.com"
+        )
+        // Characters outside @._+- (such as slash or non-ASCII) are UTF-8 percent-encoded
+        XCTAssertEqual(
+            ProfilePolicy.passwordResetURLString(email: "sam/1@example.com"),
+            "https://www.strem.io/reset-password/sam%2F1@example.com"
+        )
+        XCTAssertEqual(
+            ProfilePolicy.passwordResetURLString(email: "josé@example.com"),
+            "https://www.strem.io/reset-password/jos%C3%A9@example.com"
+        )
+    }
+
+    func testPhotoCropRectAndEncoding() throws {
+        XCTAssertNil(ProfilePolicy.photoCropRect(width: 0, height: 100))
+        XCTAssertNil(ProfilePolicy.photoCropRect(width: 100, height: 0))
+
+        // Landscape crops centered horizontally
+        let wide = try XCTUnwrap(ProfilePolicy.photoCropRect(width: 800, height: 400))
+        XCTAssertEqual(wide, CGRect(x: 200, y: 0, width: 400, height: 400))
+
+        // Portrait uses top-weighted 25% vertical crop for faces
+        let tall = try XCTUnwrap(ProfilePolicy.photoCropRect(width: 400, height: 800))
+        XCTAssertEqual(tall, CGRect(x: 0, y: 100, width: 400, height: 400))
+
+        // Real UIImage encodes to a valid JPEG data URL under veraPhotoOk's 70,000 char ceiling
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 600, height: 400))
+        let sample = renderer.image { ctx in
+            ctx.cgContext.setFillColor(red: 0.25, green: 0.5, blue: 0.4, alpha: 1)
+            ctx.cgContext.fill(CGRect(x: 0, y: 0, width: 600, height: 400))
+        }
+        let encoded = try XCTUnwrap(ProfilePolicy.encodeProfilePhoto(sample))
+        XCTAssertTrue(encoded.hasPrefix("data:image/jpeg;base64,"))
+        XCTAssertLessThanOrEqual(encoded.count, ProfilePolicy.maxPhotoDataLength)
+    }
+
+    func testProfilesDataParsingAndFallback() {
+        let full = ProfilesData([
+            "current": "main",
+            "mustChoose": false,
+            "stremio": true,
+            "canManage": true,
+            "canAdd": true,
+            "pinSet": true,
+            "editNeedsPin": true,
+            "ages": [["age": 7, "label": "up to 7"], ["age": 12, "label": "up to 12"]],
+            "list": [
+                ["id": "main", "name": "Sam", "colour": "#3f7a68", "kids": 0, "admin": true, "stremioPin": true],
+                ["id": "kid", "name": "Robin", "colour": "#41679a", "kids": 10, "pinToOpen": false],
+            ],
+        ])
+        XCTAssertTrue(full.full)
+        XCTAssertTrue(full.stremio)
+        XCTAssertEqual(full.ages.map(\.age), [7, 12])
+        XCTAssertEqual(full.list.count, 2)
+        XCTAssertTrue(full.list[0].admin)
+        XCTAssertTrue(full.list[0].stremioPin)
+        XCTAssertEqual(full.list[1].kids, 10)
+        XCTAssertEqual(full.list[1].kidsBadgeText, "KIDS 10")
+
+        // Fallback from phone.viewers + phone.veraWho keeps bool kids flag intact
+        let fallback = ProfilesData.fromFallback(
+            viewers: [
+                "current": "main",
+                "list": [
+                    ["id": "main", "name": "Sam", "kids": false, "colour": "#3f7a68"],
+                    ["id": "three", "name": "Robin", "kids": true, "colour": "#41679a"],
+                ],
+            ],
+            who: ["show": true, "mustChoose": false, "canAdd": true]
+        )
+        XCTAssertFalse(fallback.full)
+        XCTAssertEqual(fallback.list.count, 2)
+        XCTAssertFalse(fallback.list[0].isKids)
+        XCTAssertTrue(fallback.list[1].isKids)
+        XCTAssertEqual(fallback.list[1].kidsBadgeText, "KIDS")
+    }
 }

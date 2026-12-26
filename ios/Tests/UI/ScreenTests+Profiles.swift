@@ -23,15 +23,52 @@ extension ScreenTests {
         try open("another-viewer", title: "series/tt99999911")
         waitFor("Resume S2, E3")
         tab("Profile")
-        waitFor("Switch profile")
-        app.buttons["Switch profile"].firstMatch.tap()
+        waitFor("Edit profile")
+        let avatar = app.buttons["Sam. Switch profile"].firstMatch
+        XCTAssertTrue(avatar.waitForExistence(timeout: 10))
+        avatar.tap()
         waitFor("Alexandria")
         element("Alexandria").tap()
-        waitFor("Stremio account")
+        waitFor("Edit profile")
         tab("Home")
         waitFor("Continue Watching")
         XCTAssertFalse(element("Resume S2, E3").exists)
         shot("home-another-viewer")
+    }
+
+    /** Edit profile (name, Kids age chips, PIN, autoplay, delete) and Picture & Colour chooser */
+    func testEditProfileAndPictureChooser() throws {
+        try open("profiles-manage", text: .normal)
+        waitFor("Continue Watching")
+        tab("Profile")
+        waitFor("Edit profile")
+        app.buttons["Edit profile"].firstMatch.tap()
+        waitFor("Autoplay next episode")
+        shot("profile-edit")
+
+        let changePic = app.buttons["Change picture"].firstMatch
+        XCTAssertTrue(changePic.waitForExistence(timeout: 10))
+        changePic.tap()
+        waitFor("Choose a picture")
+        waitFor("Use your own photo")
+        shot("profile-picture")
+
+        app.buttons["Colour"].firstMatch.tap()
+        waitFor("Use this picture")
+        shot("profile-picture-colour")
+        app.buttons["Done"].firstMatch.tap()
+    }
+
+    /** Locked viewer at start (`mustChoose`): Edit is hidden, Sign Out shows, and picking a locked profile prompts for PIN */
+    func testWhoIsWatchingLockedAndPin() throws {
+        try open("who-locked", text: .normal)
+        waitFor("Choose a profile to continue.")
+        waitFor("KIDS 10")
+        XCTAssertFalse(app.buttons["Edit profiles"].firstMatch.exists)
+        XCTAssertTrue(app.buttons["Sign Out"].firstMatch.exists)
+        element("Alexandria").tap()
+        waitFor("Parental PIN")
+        shot("who-pin")
     }
 
     /** Kids profile hides Downloads, Sign out and Support Vera, and gates Settings & Addons behind the Parental PIN */

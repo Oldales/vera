@@ -163,15 +163,12 @@ struct ProfileView: View {
                     }
                 }
 
-                Button {
-                    VeraHaptics.tick()
-                    veraWho = true
-                } label: {
+                NavigationLink(value: Route.editProfile(id: me.id)) {
                     HStack(spacing: VeraSpace.xs + VeraSpace.hair) {
-                        Image(systemName: "person.2")
+                        Image(systemName: "pencil")
                             .font(.system(size: 14, weight: .semibold))
                             .accessibilityHidden(true)
-                        Text("Switch profile")
+                        Text("Edit profile")
                             .veraFont(.control)
                     }
                     .foregroundStyle(Dx.text)
