@@ -1205,13 +1205,15 @@ final class StreamRetryTests: XCTestCase {
     }
 
     func testProductionBridgeRetryRespectsAdultVerdictAndSkipsDeniedSpare() throws {
-        // Spare #2 is denied by veraQualityLink/veraAdultVerdict; spare #3 is allowed.
+        // Stream #1 and spare #3 are allowed; spare #2 is denied by veraLinkVerdict/veraQualityLink (#121).
         let bridge = try RetryBridge.boot(
             initialViewer: "v1",
             streamNext: ["#/player/s1", "#/player/denied", "#/player/allowed"],
-            allowedLinks: ["#/player/allowed"]
+            allowedLinks: ["#/player/s1", "#/player/allowed"]
         )
-        let first = try XCTUnwrap(bridge.launch(hash: "#/player/s1", token: 1))
+        // Direct launch of a denied link is refused by the play RPC with veraDenied ("deny") before handoff.
+        XCTAssertNil(bridge.launch(hash: "#/player/denied", token: 1))
+        let first = try XCTUnwrap(bridge.launch(hash: "#/player/s1", token: 2))
         let classified = StreamRetry.classify(kind: .httpStatus(404), online: true, hasSpare: true)
         let tPlan = StreamRetry.planCloseTransition(
             sameViewer: true, switching: false, offline: false, online: true,
@@ -1230,7 +1232,7 @@ final class StreamRetryTests: XCTestCase {
             active: first,
             plan: tPlan,
             context: StreamRetry.CloseContext(veraFailed: classified.retryCode?.rawValue, veraRendered: false, online: true),
-            nextToken: 2,
+            nextToken: 3,
             sameViewer: true
         )
         bridge.dispatchPendingClose(close)
