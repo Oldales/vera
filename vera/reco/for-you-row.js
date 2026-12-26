@@ -179,7 +179,7 @@
         // Vera (REV 117): another device or app may have made this profile's list already: Vera's sync service is
         // asked first (for a few seconds at most), and a list from it is shown rather than made again here
         // (REV 167: after a pull, only one made since then)
-        if (typeof cloudSync !== "undefined" && cloudSync.on() && Date.now() - (cloudSync.lastOk || 0) > 60e3) {
+        if (typeof cloudSync !== "undefined" && cloudSync.on() && cloudSync.due("back")) {
           await Promise.race([Promise.resolve(cloudSync.run()).catch(() => {}), new Promise((resolve) => setTimeout(resolve, 5000))]);
           if (!active()) return;
           if (this.saved(sig)) { this.built = null; scheduleSync(); return; }

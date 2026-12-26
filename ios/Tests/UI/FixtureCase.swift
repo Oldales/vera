@@ -42,6 +42,13 @@ class FixtureCase: XCTestCase {
         XCTFail("\"\(text)\" never showed", file: file, line: line)
     }
 
+    /** Fails if [element] isn't reachable without scrolling within [timeout] seconds */
+    func assertHittable(_ element: XCUIElement, _ message: String, timeout: TimeInterval = 3, file: StaticString = #filePath, line: UInt = #line) {
+        let end = Date(timeIntervalSinceNow: timeout)
+        while !element.isHittable, Date() < end { Thread.sleep(forTimeInterval: 0.2) }
+        XCTAssertTrue(element.isHittable, message, file: file, line: line)
+    }
+
     /** Along the bottom on an iPhone, along the top on an iPad */
     func tab(_ name: String) {
         let bar = app.tabBars.buttons[name].firstMatch

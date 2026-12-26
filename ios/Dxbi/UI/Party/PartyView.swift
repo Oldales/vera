@@ -11,7 +11,7 @@ struct PartyView: View {
 
     var body: some View {
         // (as tall as what's on it; taller by hand, or for the keyboard)
-        VeraSheet(title: "Watch party", meta: "Watch in sync with friends", detents: [.height(tall + VeraSize.bar + VeraSpace.xl), .large]) {
+        VeraSheet(title: "Watch party", meta: "Watch in sync with friends", detents: [.height(tall + VeraSize.bar + VeraSpace.xl), .large], contentHeight: tall) {
             ScrollViewReader { scroll in
                 ScrollView {
                     Group {

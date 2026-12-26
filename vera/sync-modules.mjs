@@ -84,6 +84,8 @@ const pluginModules = [
     ["vera/core/credentials.js", stripEsmSyntax],
     ["vera/sync/vault.mjs", stripEsmSyntax],
     ["vera/sync/session.js", stripEsmSyntax],
+    ["vera/sync/pace.js", stripEsmSyntax],
+    ["vera/sync/pack.js", stripEsmSyntax],
     ["vera/sync/shared-settings.js"],
     ["vera/sync/cloud-sync.js"],
     ["vera/profiles/avatars.js"],
@@ -143,6 +145,7 @@ const workerOriginal = readLf(workerPath);
 let workerNext = workerOriginal;
 workerNext = replaceBlock(workerNext, "vera/sync/log-redact.js", readLf(join(root, "vera/sync/log-redact.js")), "tools/profile-sync/worker.js");
 const workerFiles = [
+    "vera/sync/pack.js",
     "vera/sync/worker/common.js",
     "vera/sync/worker/share.js",
     "vera/sync/worker/logs.js",
@@ -151,8 +154,8 @@ const workerFiles = [
     "vera/sync/worker/erase.js",
     "vera/sync/worker/index.js",
 ];
-// (the Worker files are joined as plain script: the vera/stats modules, which the plugin shares, lose their exports)
-const workerPart = (rel) => (STATS_WORKER_FILES.includes(rel) ? stripEsmSyntax(readLf(join(root, rel))) : readLf(join(root, rel)));
+// (the Worker files are joined as plain script: the modules the plugin shares, vera/stats' and pack.js, lose their exports)
+const workerPart = (rel) => (STATS_WORKER_FILES.includes(rel) || rel === "vera/sync/pack.js" ? stripEsmSyntax(readLf(join(root, rel))) : readLf(join(root, rel)));
 const workerSrc = workerFiles
     .map((rel) => `/* VERA:SUBMODULE ${rel} */\n${workerPart(rel).trim()}`)
     .join("\n\n");

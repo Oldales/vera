@@ -4,6 +4,8 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CREDENTIAL_KEYS, LOCAL_SECRET_SETTINGS, SHAREABLE_CREDENTIAL_KEYS } from "../core/credentials.js";
 import { createAccountSession, createWorkerTransport } from "../sync/session.js";
+import { syncPace } from "../sync/pace.js";
+import { syncPack, SYNC_PACK_KEYS } from "../sync/pack.js";
 
 export const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 export const androidRoot = process.env.VERA_ANDROID_BUILD ? resolve(process.env.VERA_ANDROID_BUILD) : repoRoot;
@@ -54,6 +56,7 @@ export function androidKtPath(name) {
 export function withAccountGlobals(context, { readAuth = () => null } = {}) {
     const given = { CREDENTIAL_KEYS, SHAREABLE_CREDENTIAL_KEYS, LOCAL_SECRET_SETTINGS };
     for (const [name, value] of Object.entries(given)) if (!(name in context)) context[name] = value;
+    if (!("syncPace" in context)) Object.assign(context, { syncPace, syncPack, SYNC_PACK_KEYS });
     if (!("accountSession" in context)) context.accountSession = createAccountSession({ readAuth });
     if (!("workerTransport" in context)) {
         context.workerTransport = createWorkerTransport({

@@ -894,6 +894,72 @@ function veraLogText(kind, code, details) {
 /* VERA:END vera/sync/log-redact.js */
 
 /* VERA:BEGIN vera/sync/worker.js */
+/* VERA:SUBMODULE vera/sync/pack.js */
+// Packed sync values: the big ones (For you, its signals, Watch stats, places) are packed by the app that sends them, stored
+// as they came ({"$z": base64 of the value's JSON, deflated}) and unpacked by the app that reads them. The service
+// unpacks one only for an app that doesn't say it can. Shared by the plugin and the Worker.
+// Proved in vera/proofs/SyncPaceSpec.lean (everyone_reads_it, never_unreadable).
+
+const SYNC_PACK_KEYS = /^(forYou|forYouSignals|statsShare|watchMarks|progress|cwDismissed):/;
+const SYNC_PACK_FROM = 1024; // (a smaller value gains nothing)
+const SYNC_PACK_MAX = 100 * 1024; // (the value's own size, SYNC_MAX_VALUE: a packed one can't be unpacked into more)
+
+const syncPack = {
+  able() {
+    return typeof CompressionStream === "function" && typeof DecompressionStream === "function";
+  },
+
+  isPacked(v) {
+    return v !== null && typeof v === "object" && Object.prototype.hasOwnProperty.call(v, "$z");
+  },
+
+  valid(v) {
+    return Object.keys(v).length === 1 && typeof v.$z === "string" && v.$z.length % 4 === 0 && /^[A-Za-z0-9+/]{8,}={0,2}$/.test(v.$z);
+  },
+
+  async through(stream, bytes, max) {
+    const writer = stream.writable.getWriter();
+    // (a failure is reported by the reading side)
+    writer.write(bytes).then(() => writer.close()).catch(() => {});
+    const reader = stream.readable.getReader(), chunks = [];
+    let size = 0;
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > max) {
+        await reader.cancel();
+        throw new Error("Packed sync value is too big.");
+      }
+      chunks.push(value);
+    }
+    const out = new Uint8Array(size);
+    let at = 0;
+    for (const chunk of chunks) { out.set(chunk, at); at += chunk.byteLength; }
+    return out;
+  },
+
+  // The value as it goes up: packed when that makes it smaller
+  async pack(v) {
+    const json = JSON.stringify(v);
+    if (json === undefined || json.length < SYNC_PACK_FROM) return v;
+    const bytes = await this.through(new CompressionStream("deflate"), new TextEncoder().encode(json), Infinity);
+    let text = "";
+    for (let i = 0; i < bytes.length; i += 8192) text += String.fromCharCode(...bytes.subarray(i, i + 8192));
+    const packed = { $z: btoa(text) };
+    return packed.$z.length + 8 < json.length ? packed : v;
+  },
+
+  // The JSON of a packed value. Throws on one that is damaged or too big.
+  async text(v) {
+    if (!this.valid(v)) throw new Error("Packed sync value is damaged.");
+    const bytes = Uint8Array.from(atob(v.$z), (c) => c.charCodeAt(0));
+    const json = new TextDecoder("utf-8", { fatal: true }).decode(await this.through(new DecompressionStream("deflate"), bytes, SYNC_PACK_MAX));
+    JSON.parse(json);
+    return json;
+  },
+};
+
 /* VERA:SUBMODULE vera/sync/worker/common.js */
 // Vera sync hardening, based on dx.bi's GPL-3.0 tools/profile-sync/worker.js.
 // Assembled into tools/profile-sync/worker.js by vera/sync-modules.mjs. Family-profile sharing is intentional.
@@ -1078,21 +1144,43 @@ function headers(request, status = 200) {
 const replyText = (req, status, text) => new Response(text, { status, headers: headers(req, status) });
 const reply = (req, status, body) => replyText(req, status, JSON.stringify(body));
 
+// A request without an Authorization header can carry the session first in its body ({"auth":"<key>",…, sent as text/plain:
+// vera/sync/session.js), which a browser sends without asking first. The rest is read once Stremio knows the session.
+const BODY_SESSION = /^\{"auth":"([^"\\]{1,200})"[,}]/, SESSION_WITHIN = 256;
+
+const reading = request => ({ reader: request.body?.getReader(), chunks: [], size: 0, done: !request.body });
+async function readMore(from) {
+  const { value, done } = await from.reader.read();
+  if (done) from.done = true;
+  else { from.chunks.push(value); from.size += value.byteLength; }
+}
+function bytesOf({ chunks, size }) {
+  const raw = new Uint8Array(size); let at = 0;
+  for (const chunk of chunks) { raw.set(chunk, at); at += chunk.byteLength; }
+  return raw;
+}
+
+/** As much of the body as can hold the session (start), and where the rest is read from. */
+async function startOf(request) {
+  const from = reading(request);
+  try { while (!from.done && from.size < SESSION_WITHIN) await readMore(from); } catch { return { ...from, start: "", failed: true }; }
+  return { ...from, start: new TextDecoder().decode(bytesOf(from).subarray(0, SESSION_WITHIN)) };
+}
+
+/** The request's JSON. request.sent: its body as startOf began to read it. */
 async function bodyOf(request, max = MAX_BODY) {
   if (Number(request.headers.get("Content-Length")) > max) return { status: 413 };
-  const reader = request.body?.getReader();
-  if (!reader) return { body: {} };
-  const chunks = []; let size = 0;
+  const from = request.sent || reading(request);
   try {
-    while (true) {
-      const { value, done } = await reader.read(); if (done) break;
-      size += value.byteLength;
-      if (size > max) { await reader.cancel(); return { status: 413 }; }
-      chunks.push(value);
+    if (from.failed) return { status: 400 };
+    for (;;) {
+      if (from.size > max) { if (!from.done) await from.reader.cancel(); return { status: 413 }; }
+      if (from.done) break;
+      await readMore(from);
     }
-    const raw = new Uint8Array(size); let at = 0;
-    for (const chunk of chunks) { raw.set(chunk, at); at += chunk.byteLength; }
-    return { body: JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(raw) || "{}") };
+    const body = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytesOf(from)) || "{}");
+    if (request.sent && object(body)) delete body.auth;
+    return { body };
   } catch { return { status: 400 }; }
 }
 
@@ -2770,7 +2858,13 @@ export default {
     if (url.pathname === "/log" && !envBool(env?.ENABLE_REMOTE_LOG, false)) {
       return reply(request, 403, { error: "Remote problem logging is disabled on this sync server.", reason: "remoteLogDisabled" });
     }
-    const auth = request.headers.get("Authorization") || "", key = auth.startsWith("Stremio ") ? auth.slice(8).trim() : "";
+    const auth = request.headers.get("Authorization") || "";
+    let key = auth.startsWith("Stremio ") ? auth.slice(8).trim() : "";
+    if (!auth && /^text\/plain\b/i.test(request.headers.get("Content-Type") || "")) {
+      const sent = await startOf(request);
+      key = BODY_SESSION.exec(sent.start)?.[1].trim() || "";
+      request = { url: request.url, method: request.method, headers: request.headers, sent };
+    }
     if (!key || key.length > 200) return reply(request, 401, { error: "Sign in to Stremio to sync profiles." });
     let user;
     try { user = await userOf(key); } catch { return reply(request, 503, { error: "Stremio can't be reached right now." }); }
@@ -2802,6 +2896,7 @@ export default {
       seen.add(e.k);
       const raw = e.v === undefined ? null : e.v;
       const t = Number(e.t), v = JSON.stringify(raw);
+      if (SYNC_PACK_KEYS.test(e.k) && syncPack.isPacked(raw) && !syncPack.valid(raw)) return reply(request, 400, { error: "That isn't a Vera sync." });
       if (!Number.isFinite(t) || t <= 0 || t > now + 86400000) return reply(request, 400, { error: "Invalid sync revision." });
       if (bytes(v) > MAX_VALUE) return reply(request, 413, { error: `Too big to sync: ${e.k}` });
       if (e.k === "settings" && !validSettings(e.v, now)) return reply(request, 400, { error: "Invalid settings schema or revision." });
@@ -2815,22 +2910,14 @@ export default {
     try {
       // Protocol-2 read-only requests go straight to indexed deltas; clients decode envelopes and cannot write/downgrade.
       let current = null, initialStored = null;
+      // What the account has of these keys (and its settings), or all of it.
+      const inventory = async (all) => (await env.DB.prepare(
+        "SELECT k, t, LENGTH(CAST(k AS BLOB)) + LENGTH(CAST(v AS BLOB)) + 64 AS l, CASE WHEN k = 'settings' THEN v ELSE NULL END AS v FROM entries WHERE account = ?" +
+        (all ? "" : " AND k IN (SELECT value FROM json_each(?))"),
+      ).bind(account, ...(all ? [] : [JSON.stringify(["settings", ...entries.map(e => e.k).filter(k => k !== "settings")])])).all()).results || [];
       if (entries.length) {
-        const initRows = (await env.DB.prepare(
-          "SELECT 0 AS meta, name AS k, 0 AS t, 0 AS l, NULL AS v FROM sqlite_master " +
-          "WHERE type = 'trigger' AND name IN ('vera_sync_insert_quota', 'vera_sync_update_quota', 'vera_sync_no_downgrade') " +
-          "UNION ALL " +
-          "SELECT 1 AS meta, k, t, LENGTH(CAST(k AS BLOB)) + LENGTH(CAST(v AS BLOB)) + 64 AS l, CASE WHEN k = 'settings' THEN v ELSE NULL END AS v FROM entries WHERE account = ?",
-        ).bind(account).all()).results || [];
-        let triggerCount = 0;
-        initialStored = [];
-        for (const r of initRows) {
-          if (r.meta === 0) triggerCount++;
-          else {
-            if (r.k === "settings") current = r;
-            initialStored.push(r);
-          }
-        }
+        initialStored = await inventory(false);
+        current = initialStored.find(r => r.k === "settings") || null;
         const currentSettings = current ? JSON.parse(current.v) : {};
         if (hasEncryptedKeys(currentSettings)) {
           if (!v2) return reply(request, 426, { error: "Update Vera to use this account's encrypted API-key sync." });
@@ -2842,7 +2929,6 @@ export default {
         }
         if (entries.some(e => e.k === "settings" && hasEncryptedKeys(e.raw)) && !v2)
           return reply(request, 426, { error: "Encrypted API keys require Vera sync protocol 2." });
-        if (triggerCount !== 3) return reply(request, 503, { error: "Sync quota migration is required." });
       } else if (!v2) {
         current = (await env.DB.prepare("SELECT v FROM entries WHERE account = ? AND k = 'settings'").bind(account).all()).results?.[0] || null;
         const currentSettings = current ? JSON.parse(current.v) : {};
@@ -2858,7 +2944,11 @@ export default {
         // over as if this device had seen it. (Older clients would merge it with the copy that is gone.)
         if (reset && partial) for (const e of entries) if (e.b) e.b = 0;
       }
-      let changed = null;
+      // share: whether this account shares its setup or has one from someone (a stopped one too, until its addons are
+      // off), in the same call: an app with neither asks nothing of /share (vera/sync/share.js, heard)
+      const extra = body.share === 1 ? [env.DB.prepare("SELECT EXISTS(SELECT 1 FROM share_links WHERE owner = ?1 AND stopped IS NULL) AS owner, " +
+        "EXISTS(SELECT 1 FROM share_links WHERE member = ?1) AS member").bind(account)] : [];
+      let changed = null, sharing = null;
       let echoSettings = false, written = new Map(), behind = new Set(), refused = [];
       // What this device doesn't have yet. landed: its own writes, already in the table when this is read.
       const changedSince = (landed = []) => {
@@ -2870,11 +2960,12 @@ export default {
           (landed.length ? " AND NOT EXISTS (SELECT 1 FROM json_each(?) w WHERE w.value ->> 0 = k AND w.value ->> 1 = t)" : ""))
           .bind(account, Math.max(0, since - 60000), ...again, ...(landed.length ? [JSON.stringify(landed)] : []));
       };
+      // First everything is written and the account's size checked once, at the end of the same transaction. Only when it
+      // doesn't fit is the whole account read, to say what is refused. Same answer: SyncQuotaSpec.lean, quick_refuses_nothing.
+      let careful = false;
       for (let attempt = 0; entries.length; attempt++) {
         if (attempt === 8) return reply(request, 503, { error: "Too many changes at once: try again." });
-        const stored = attempt === 0
-          ? initialStored
-          : (await env.DB.prepare("SELECT k, t, LENGTH(CAST(k AS BLOB)) + LENGTH(CAST(v AS BLOB)) + 64 AS l, CASE WHEN k = 'settings' THEN v ELSE NULL END AS v FROM entries WHERE account = ?").bind(account).all()).results || [];
+        const stored = attempt === 0 ? initialStored : await inventory(careful);
         const have = new Map(stored.map(r => [r.k, r]));
         let size = stored.reduce((n, r) => n + r.l, 0);
         let rowCount = stored.length;
@@ -2931,6 +3022,7 @@ export default {
           let room = stored.reduce((n, r) => n + r.l, 0), rows = stored.length;
           const rank = w => w.delta <= 0 ? 0 : URGENT.test(w.k) ? 1 : 2;
           writes = writes.sort((a, b) => rank(a) - rank(b) || a.delta - b.delta).filter(w => {
+            if (!careful) return true;
             const keep = URGENT.test(w.k) ? 0 : 1;
             if ((w.delta > 0 && room + w.delta > MAX_ACCOUNT - keep * URGENT_BYTES) || (w.added && rows >= MAX_ACCOUNT_ROWS - keep * URGENT_ROWS)) {
               refused.push(w.k);
@@ -2941,17 +3033,27 @@ export default {
             if (w.added) rows++;
             return true;
           });
-        } else if (size > MAX_ACCOUNT || (addedRows > 0 && rowCount > MAX_ACCOUNT_ROWS)) return reply(request, 413, { error: "These profiles are too big to sync." });
+        } else if (careful && (size > MAX_ACCOUNT || (addedRows > 0 && rowCount > MAX_ACCOUNT_ROWS))) return reply(request, 413, { error: "These profiles are too big to sync." });
         if (writes.length) {
-          // Quota triggers run per row: free up space before growing the account.
-          writes.sort((a, b) => a.delta - b.delta);
+          // What ordinary items leave free is for the urgent ones (partial, above).
+          const keep = (list) => partial && !careful && list.some(w => !URGENT.test(w.k)) ? 1 : 0;
+          const grown = writes.filter(w => w.delta > 0), added = writes.filter(w => w.added);
+          const limit = env.DB.prepare("INSERT INTO vera_sync_limit(account, max_bytes, max_rows) VALUES(?,?,?)")
+            .bind(account, MAX_ACCOUNT - keep(grown) * URGENT_BYTES, added.length ? MAX_ACCOUNT_ROWS - keep(added) * URGENT_ROWS : null);
           const settingsIndex = writes.findIndex(e => e.k === "settings");
           // Writes and answer in one call to D1. The answer leaves out what was just written; if a write lost to another
           // device after all, it is read again below. Proved in SyncEndpointSpec.lean (one_call_same_answer).
           const landed = writes.filter(e => e.k !== "settings" || written.has(e.k)).map(e => [e.k, e.t]);
-          const result = await batchWithActivity(env.DB, [...writes.map(e => e.statement), changedSince(landed)], account, now);
+          let result;
+          try { result = await batchWithActivity(env.DB, [...writes.map(e => e.statement), limit, changedSince(landed), ...extra], account, now); }
+          catch (error) {
+            if (careful || !String(error?.message).includes("VERA_SYNC_QUOTA")) throw error;
+            careful = true;
+            continue;
+          }
           if (settingsIndex >= 0 && Number(result[settingsIndex]?.meta?.changes) !== 1) continue;
-          if (writes.every((_, index) => Number(result[index]?.meta?.changes) === 1)) changed = result[writes.length].results || [];
+          if (writes.every((_, index) => Number(result[index]?.meta?.changes) === 1)) changed = result[writes.length + 1].results || [];
+          if (extra.length) sharing = result[writes.length + 2].results?.[0];
           for (const [index, e] of writes.entries()) {
             if (e.k !== "settings" && Number(result[index]?.meta?.changes) === 1) written.set(e.k, e.t);
             else if (e.k !== "settings" && (e.b !== undefined || REQUIRE_BASE.test(e.k))) behind.add(e.k);
@@ -2959,16 +3061,31 @@ export default {
         }
         break;
       }
-      changed ??= (await batchWithActivity(env.DB, [changedSince()], account, now, true))[0].results || [];
-      const out = changed.filter(r => written.get(r.k) !== r.t);
+      if (!changed) {
+        const result = await batchWithActivity(env.DB, [changedSince(), ...extra], account, now, true);
+        changed = result[0].results || [];
+        if (extra.length) sharing = result[1].results?.[0];
+      }
+      let out = changed.filter(r => written.get(r.k) !== r.t);
+      // An app that doesn't say it can unpack gets the value itself; one that is damaged is left out.
+      if (body.pack !== 1 && out.some(r => SYNC_PACK_KEYS.test(r.k) && r.v.startsWith('{"$z":'))) {
+        out = (await Promise.all(out.map(async r => {
+          if (!SYNC_PACK_KEYS.test(r.k) || !r.v.startsWith('{"$z":')) return r;
+          try { return { ...r, v: await syncPack.text(JSON.parse(r.v)) }; } catch { return null; }
+        }))).filter(Boolean);
+      }
       if (!v2 && out.some(r => r.k === "settings" && hasEncryptedKeys(JSON.parse(r.v))))
         return reply(request, 426, { error: "Update Vera to use this account's encrypted API-key sync." });
       // v is stored as JSON: it goes out as it is.
       return replyText(request, 200, `{"now":${now},"entries":[` +
         out.map(r => `{"k":${JSON.stringify(r.k)},"t":${r.t},"v":${r.v}}`).join(",") + "]" +
-        (refused.length ? `,"refused":${JSON.stringify(refused)}` : "") + (reset ? ',"reset":true' : "") + "}");
+        (refused.length ? `,"refused":${JSON.stringify(refused)}` : "") + (reset ? ',"reset":true' : "") +
+        // api 3: takes the session in the body and packed values. log: whether it keeps problem logs.
+        `,"api":3,"log":${envBool(env?.ENABLE_REMOTE_LOG, false)}` +
+        (sharing ? `,"share":${JSON.stringify({ owner: !!sharing.owner, member: !!sharing.member })}` : "") + "}");
     } catch (error) {
       if (String(error?.message).includes("VERA_SYNC_QUOTA")) return reply(request, 413, { error: "These profiles are too big to sync." });
+      if (String(error?.message).includes("no such table: vera_sync_limit")) return reply(request, 503, { error: "Sync quota migration is required." });
       if (String(error?.message).includes("VERA_SYNC_ENCRYPTION")) return reply(request, 409, { error: "Encrypted API keys cannot be replaced by plaintext." });
       return reply(request, 503, { error: "Sync storage is unavailable. Try again." });
     }

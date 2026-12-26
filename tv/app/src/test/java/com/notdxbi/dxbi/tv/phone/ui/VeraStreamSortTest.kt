@@ -21,13 +21,13 @@ class VeraStreamSortTest {
     }
 
     @Test
-    fun `without one, preferred streams come first unless only the others are ready`() {
+    fun `without one preferred streams come first unless only the others are ready`() {
         assertEquals(listOf(1, 0), listOf(stream(0, res = 2160), stream(1, prefer = true)).order(StreamSort.Match))
         assertEquals(listOf(0, 1), listOf(stream(0, res = 2160), stream(1, prefer = true, instant = false)).order(StreamSort.Match))
     }
 
     @Test
-    fun `every other order, and an unknown size last among the smallest`() {
+    fun `every other order and an unknown size last among the smallest`() {
         val list = listOf(stream(0, res = 720, size = 0.0, seeds = 9), stream(1, res = 2160, size = 5e9, seeds = 1), stream(2, size = 2e9, seeds = 5))
         assertEquals(listOf(1, 2, 0), list.order(StreamSort.Best))
         assertEquals(listOf(0, 2, 1), list.order(StreamSort.Seeds))
@@ -52,7 +52,7 @@ class VeraStreamSortTest {
     }
 
     @Test
-    fun `for a TV its own best one comes first, whatever was filtered for the phone`() {
+    fun `for a TV its own best one comes first whatever was filtered for the phone`() {
         val list = listOf(stream(0, res = 2160, provider = "A"), stream(1, provider = "B", instant = false), stream(2, res = 720, provider = "B"))
         assertEquals(listOf(2, 0, 1), list.forTv(StreamSort.Match, null, list[2]).map { it.index })
         assertEquals(listOf(0, 1, 2), list.forTv(StreamSort.Addon, null, null).map { it.index })

@@ -14,13 +14,14 @@ import Foundation
  *   TMDB and the catalog mark as adult isn't there either; an addon's own titles have no such mark, as on Android, so the
  *   page's check before playing is still the one that counts.
  *
- * `isHere` is false until the engine itself is in the app. Until then nothing has an answer, except on a made-up account
- * (Fixture.swift), whose file has them under `shared`: by a function's name here, then the title's id or the words asked for.
+ * Behind it is `KotlinEngine` (SharedEngine.swift), started by the first thing asked of it or told to it (SharedPage.swift). A
+ * made-up account (Fixture.swift) has its answers in its file, under `shared`: by a function's name here, then the title's
+ * id or the words asked for.
  */
 final class VeraShared: Sendable {
     static let shared = VeraShared(built)
 
-    private let engine: any SharedEngine
+    let engine: any SharedEngine
 
     init(_ engine: any SharedEngine) { self.engine = engine }
 
@@ -28,7 +29,7 @@ final class VeraShared: Sendable {
         #if DEBUG && targetEnvironment(simulator)
         if UserDefaults.standard.string(forKey: "VeraFixture") != nil { return FixtureEngine() }
         #endif
-        return NoEngineYet()
+        return KotlinEngine()
     }
 
     /** Whether the shared engine is in this app. False: use what the page can do instead */
@@ -73,19 +74,25 @@ protocol SharedEngine: Sendable {
     /** Ending the stream stops the work */
     func listen(_ name: String, _ args: String) -> AsyncStream<String>
     func tell(_ name: String, _ args: String)
+    /** The page to ask, and how wide a grid's poster is in the screen's own dots */
+    @MainActor func join(_ page: any EnginePage, posterPx: Float)
 }
 
-/** The shared engine isn't in the app yet: no answers, and the log says what was asked for */
-struct NoEngineYet: SharedEngine {
+extension SharedEngine {
+    @MainActor func join(_ page: any EnginePage, posterPx: Float) {}
+}
+
+/** No answers, and the log says what was asked for */
+struct NoEngine: SharedEngine {
     let isHere = false
 
     func ask(_ name: String, _ args: String) async -> String? {
-        print("[shared] \(name): the shared engine isn't in the app yet")
+        print("[shared] \(name): there's no shared engine")
         return nil
     }
 
     func listen(_ name: String, _ args: String) -> AsyncStream<String> {
-        print("[shared] \(name): the shared engine isn't in the app yet")
+        print("[shared] \(name): there's no shared engine")
         return AsyncStream { $0.finish() }
     }
 

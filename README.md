@@ -114,7 +114,7 @@ None of these are needed; each one only adds extras. On the phone they're all in
 <details>
 <summary>Cloud sync, self-hosting & privacy</summary>
 
-Vera can sync profiles, settings, moods, and watch stats between your devices. Read [PRIVACY.md](PRIVACY.md) for exactly what is stored and where.
+Vera can sync profiles, settings, moods, and watch stats between your devices. It asks the server only when there can be something new: about once a day on an only device, within seconds to minutes while several are in use. Read [PRIVACY.md](PRIVACY.md) for exactly what is stored and where.
 
 - **Local only:** *Settings → Privacy & sync* → turn off **Cloud sync**. Nothing goes to a Vera server.
 - **Your own server:** deploy the sync Worker to your Cloudflare account, then enter its URL under *Settings → Privacy & sync → Sync server*.
@@ -122,7 +122,7 @@ Vera can sync profiles, settings, moods, and watch stats between your devices. R
   [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/Oldales/vera/tree/main/tools/profile-sync)
 
   Manual steps are in [tools/profile-sync/README.md](tools/profile-sync/README.md).
-- **Delete my data:** deletes what the sync server keeps for your Stremio account and turns Cloud sync off on that device. On Android it's in *Settings → Privacy & sync*, on Windows on *Who's watching?*, on TV in *Who's watching? → Manage profiles*, and on iPhone and iPad in *Profile*. With Stremio profiles, only the account's main one can use it.
+- **Delete my data:** deletes what the sync server keeps for your Stremio account and turns Cloud sync off on that device. On Android, iPhone and iPad it's in *Settings → Privacy & sync*, on Windows on *Who's watching?*, and on TV in *Who's watching? → Manage profiles*. With Stremio profiles, only the account's main one can use it.
 - **Encrypted API keys:** API keys never sync unless you turn on **Encrypted API-key sync**, which encrypts them on your device first.
 
 </details>
@@ -178,7 +178,7 @@ Yes, Vera is a fork of dx.bi. On Android and iPhone / iPad it installs next to d
 
 ## Support Vera
 
-Vera is free and has no ads. If you like it and want to help keep it going, you can leave a tip on [Ko-fi](https://ko-fi.com/oldales). The Android app has the same link at the bottom of **Profile → Support Vera**.
+Vera is free and has no ads. If you like it and want to help keep it going, you can leave a tip on [Ko-fi](https://ko-fi.com/oldales). The Android and iPhone / iPad apps have the same link at the bottom of **Profile → Support Vera**.
 
 <a href="https://ko-fi.com/oldales"><img src="https://ko-fi.com/img/githubbutton_sm.svg" alt="Support Vera on Ko-fi" height="36" /></a>
 
