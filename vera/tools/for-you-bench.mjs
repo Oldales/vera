@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { runInNewContext } from "node:vm";
 import { CREDENTIAL_KEYS, LOCAL_SECRET_SETTINGS, SHAREABLE_CREDENTIAL_KEYS } from "../core/credentials.js";
+import { veraAdultTitleMarked } from "../core/adult-safety.js";
 import { createAccountSession } from "../sync/session.js";
 
 const DAY = 86400000;
@@ -438,6 +439,8 @@ export function createSandbox(pluginSource, profile, extraSettings = null, catal
     SHAREABLE_CREDENTIAL_KEYS,
     LOCAL_SECRET_SETTINGS,
     accountSession: createAccountSession({ readAuth: () => null }),
+    // (the 18+ rule the lists share with Play)
+    veraAdultTitleMarked,
   };
 
   const code = `${pluginSource.slice(keyStart, keyEnd)}\n${pluginSource.slice(sliceStart, sliceEnd)}\n({ veraSearch, veraWatch, veraCatalog: typeof veraCatalog !== "undefined" ? veraCatalog : null, veraAi: typeof veraAi !== "undefined" ? veraAi : null, veraTags: typeof veraTags !== "undefined" ? veraTags : null, veraMood: typeof veraMood !== "undefined" ? veraMood : null, veraTaste: typeof veraTaste !== "undefined" ? veraTaste : null })`;
