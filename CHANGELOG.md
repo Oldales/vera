@@ -10,6 +10,9 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   and physics as Android. Little Lumi now appears on empty screens, Watch party, update and What's new sheets, and
   offline failures, with tap hops, triple-tap star-eye cheers, hold-to-pet, calm Reduce Motion, zero-frame idle sleep,
   and OneLumi keeping one moving Lumi on screen at a time (`ios/Dxbi/UI/Lumi/`, `ios/Dxbi/Engine/Stremio+Lumi.swift`).
+- **A refused download leaves nothing behind (Windows):** When the app turned down a download of the streaming server
+  or FFmpeg (a wrong address, or an error from the site), its empty file could still appear a moment later, after the
+  clean-up. It now waits until the file is closed (`app/src/utils/StreamingServer.ts`).
 - **18+ titles known only by their genre (all platforms):** With 18+ off, a title whose only mark is its genre (Adult,
   Hentai, Porn, XXX) could still play. Stremio's core hands an addon's `genres` on as `links`, and the check read only
   `genres`. It reads both now, and Vera's own lists use the same rule (`vera/core/adult-safety.js`,
