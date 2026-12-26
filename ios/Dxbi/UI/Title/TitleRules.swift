@@ -278,6 +278,26 @@ enum TitleWords {
         }
     }
 
+    /**
+     * A season pack's files in the order and the seasons they belong to ([files], AddonFiles.kt). One that isn't in there stays,
+     * at the end, and what has no season is in the first
+     */
+    static func packed(_ videos: [Video], as files: [PackFile]) -> [Video] {
+        var left = Dictionary(videos.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var out: [Video] = files.compactMap { file in
+            guard var video = left.removeValue(forKey: file.id) else { return nil }
+            video.season = file.season ?? 1
+            video.episode = file.episode
+            return video
+        }
+        for video in videos {
+            guard var video = left.removeValue(forKey: video.id) else { continue }
+            video.season = video.season ?? 1
+            out.append(video)
+        }
+        return out
+    }
+
     /** Merge loaded details with preview so the title never flashes back to empty fields */
     static func mergeTitle(loaded: Title?, preview: Title) -> Title {
         guard var t = loaded else { return preview }

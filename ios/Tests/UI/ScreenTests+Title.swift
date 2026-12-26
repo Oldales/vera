@@ -90,6 +90,36 @@ extension ScreenTests {
         }
     }
 
+    /** The bar stays at the top, a swipe goes to the tab beside it and back, and never plays the episode it started on */
+    func testSwipeBetweenAShowsTabs() throws {
+        for size in sizes {
+            try open("title-rich", title: "series/tt99999911", text: size)
+            waitFor("Resume S2, E3")
+            let first = element("Season 1")
+            for _ in 0..<5 where !(first.exists && first.isHittable) { app.swipeUp() }
+            first.tap()
+            waitFor("Platform Nine")
+            app.swipeUp()
+            app.swipeUp()
+            let tab = app.buttons["Cast, Extras & More"].firstMatch
+            assertHittable(tab, "the tabs don't stay at the top")
+            shot("series-pinned")
+
+            let low = app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.6))
+            low.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.6)))
+            waitFor("Inspector Hall")
+            XCTAssertTrue(tab.isSelected)
+            XCTAssertFalse(app.staticTexts["Play the best stream"].exists)
+            shot("series-swiped")
+
+            // (from the edge that's Back's, and on the row itself it's the row's)
+            let heading = element("Cast & Crew").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            heading.press(forDuration: 0.05, thenDragTo: heading.withOffset(CGVector(dx: 280, dy: 0)))
+            XCTAssertTrue(element("Inspector Hall").waitForNonExistence(timeout: 5))
+            XCTAssertTrue(app.buttons["Episodes"].firstMatch.isSelected)
+        }
+    }
+
     func testSplitSeries() throws {
         for size in sizes {
             try open("title-split", title: "series/tt99999912", text: size)
@@ -99,6 +129,22 @@ extension ScreenTests {
             app.swipeUp()
             waitFor("Signal Failure")
             shot("series-split")
+        }
+    }
+
+    /** A library addon's pack: its files as seasons and episodes, whatever order and folders they came in */
+    func testSeasonPack() throws {
+        for size in sizes {
+            try open("title-pack", title: "other/pack-tt99999931", text: size)
+            waitFor("Harbour Lights")
+            waitFor("Play S1, E1")
+            let heading = element("2 Seasons + Specials"), first = element("Season 1")
+            for _ in 0..<5 where !(first.exists && first.isHittable) { app.swipeUp() }
+            XCTAssertTrue(heading.exists)
+            shot("pack-seasons")
+            first.tap()
+            waitFor("S01E02")
+            shot("pack-episodes")
         }
     }
 

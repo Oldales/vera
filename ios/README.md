@@ -75,6 +75,11 @@ free of any view (`Tests/Unit/TitleTests.swift`).
   kids profile, and not again after they were let pass three times.
 - **A person's and a studio's page** are a card over `TitleScopeGrid`, which is one `BrowseSession`. A name TMDB has no id for
   is searched for instead (`PersonLink`).
+- **A show's two tabs** (`TitleSeriesTabs.swift`): `TitleTabs` knows which is chosen, how far a swipe is and how far the page is
+  scrolled. The one that comes is drawn as much lower as the page has to go up for it, so nothing jumps when it's the one shown.
+  The bar in the page goes on under a copy of itself once it's at the top. A swipe that ends on an episode is no tap (`quiet`).
+- **A season pack** (type `other`, from a library addon): `VeraShared.pack` says where its files belong (`AddonFiles.kt`), and
+  nothing of them shows before that. `TitleWords.packed` puts them there on every read.
 - **One sheet at a time:** `TitleSheet`. A sheet never closes itself to open another.
 - **A stream the viewer picked themselves** (another one than Play would take) is said to be so (`manual`): when it won't play,
   the page sends `VeraPickFailed` in place of trying the next one, and the list opens again.

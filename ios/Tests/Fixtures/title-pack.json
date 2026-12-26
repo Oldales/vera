@@ -1,0 +1,128 @@
+{
+  "from": "title-rich.json",
+  "titles": {
+    "pack-tt99999931": {
+      "state": "Ready",
+      "meta": {
+        "id": "pack-tt99999931",
+        "type": "other",
+        "name": "Harbour Lights (pack)",
+        "background": "drawn:wide:Harbour Lights",
+        "description": "A season pack from a library addon.",
+        "cast": [],
+        "directors": [],
+        "videos": [
+          {
+            "id": "pack:tt99999931:Harbour Lights S02E01.mkv",
+            "title": "Season 2/Harbour Lights S02E01.mkv",
+            "season": null,
+            "episode": null,
+            "thumbnail": null,
+            "released": null,
+            "overview": null,
+            "watched": false,
+            "progress": null,
+            "upcoming": false
+          },
+          {
+            "id": "pack:tt99999931:NCOP.mkv",
+            "title": "Extras/NCOP.mkv",
+            "season": null,
+            "episode": null,
+            "thumbnail": null,
+            "released": null,
+            "overview": null,
+            "watched": false,
+            "progress": null,
+            "upcoming": false
+          },
+          {
+            "id": "pack:tt99999931:Harbour Lights S01E03.mkv",
+            "title": "Season 1/Harbour Lights S01E03.mkv",
+            "season": null,
+            "episode": null,
+            "thumbnail": null,
+            "released": null,
+            "overview": null,
+            "watched": false,
+            "progress": null,
+            "upcoming": false
+          },
+          {
+            "id": "pack:tt99999931:Harbour Lights S01E01.mkv",
+            "title": "Season 1/Harbour Lights S01E01.mkv",
+            "season": null,
+            "episode": null,
+            "thumbnail": null,
+            "released": null,
+            "overview": null,
+            "watched": false,
+            "progress": null,
+            "upcoming": false
+          },
+          {
+            "id": "pack:tt99999931:Harbour Lights S01E02.mkv",
+            "title": "Season 1/Harbour Lights S01E02.mkv",
+            "season": null,
+            "episode": null,
+            "thumbnail": null,
+            "released": null,
+            "overview": null,
+            "watched": false,
+            "progress": null,
+            "upcoming": false
+          },
+          {
+            "id": "pack:tt99999931:Harbour Lights S02E02.mkv",
+            "title": "Season 2/Harbour Lights S02E02.mkv",
+            "season": null,
+            "episode": null,
+            "thumbnail": null,
+            "released": null,
+            "overview": null,
+            "watched": false,
+            "progress": null,
+            "upcoming": false
+          }
+        ]
+      },
+      "streams": []
+    }
+  },
+  "shared": {
+    "pack": {
+      "": [
+        {
+          "id": "pack:tt99999931:Harbour Lights S01E01.mkv",
+          "season": 1,
+          "episode": 1
+        },
+        {
+          "id": "pack:tt99999931:Harbour Lights S01E02.mkv",
+          "season": 1,
+          "episode": 2
+        },
+        {
+          "id": "pack:tt99999931:Harbour Lights S01E03.mkv",
+          "season": 1,
+          "episode": 3
+        },
+        {
+          "id": "pack:tt99999931:Harbour Lights S02E01.mkv",
+          "season": 2,
+          "episode": 1
+        },
+        {
+          "id": "pack:tt99999931:Harbour Lights S02E02.mkv",
+          "season": 2,
+          "episode": 2
+        },
+        {
+          "id": "pack:tt99999931:NCOP.mkv",
+          "season": 0,
+          "episode": null
+        }
+      ]
+    }
+  }
+}

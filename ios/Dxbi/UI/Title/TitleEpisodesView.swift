@@ -1,7 +1,7 @@
 import SwiftUI
 
 // A show's seasons and episodes (VeraSeriesPage.kt): first its seasons as posters, then the one tapped as a list, with the cast
-// on a tab beside it.
+// on a tab beside it (TitleSeriesTabs.swift).
 
 /** The seasons as posters */
 struct TitleSeasonsShelf: View {
@@ -95,49 +95,6 @@ struct TitleSeasonsShelf: View {
         }
         .buttonStyle(VeraPressStyle())
         .accessibilityElement(children: .combine)
-    }
-}
-
-/** The 2-tab bar shown once a season is expanded: Episodes | Cast, Extras & More */
-struct TitleSeriesTabBar: View {
-    enum Tab: String, CaseIterable {
-        case episodes = "Episodes"
-        case extras = "Cast, Extras & More"
-    }
-
-    @Binding var selected: Tab
-
-    var body: some View {
-        VStack(spacing: 0) {
-            ScrollView(.horizontal) {
-                HStack(spacing: VeraSpace.xl) {
-                    ForEach(Tab.allCases, id: \.self) { tab in
-                        let on = selected == tab
-                        Button {
-                            VeraHaptics.tick()
-                            selected = tab
-                        } label: {
-                            VStack(spacing: VeraSpace.sm) {
-                                Text(tab.rawValue)
-                                    .veraFont(.card)
-                                    .foregroundStyle(on ? Dx.ivory : Dx.muted)
-                                    .lineLimit(1)
-                                Rectangle()
-                                    .fill(on ? Dx.accent : Color.clear)
-                                    .frame(height: 2.5)
-                            }
-                            .frame(minHeight: VeraSize.touch)
-                            .contentShape(.rect)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityAddTraits(on ? .isSelected : [])
-                    }
-                }
-                .padding(.horizontal, VeraSpace.gutter)
-            }
-            .scrollIndicators(.hidden)
-            Rectangle().fill(Dx.hairline).frame(height: 1)
-        }
     }
 }
 

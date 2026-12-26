@@ -51,6 +51,97 @@ final class TitleTests: XCTestCase {
         XCTAssertTrue(DetailAnswerRules.tallHero(asks: true, titleWide: false, background: "b", about: some))
     }
 
+    // MARK: - Season packs
+
+    func testAPacksFilesGoWhereTheyBelong() {
+        func video(_ id: String, season: Int? = nil, watched: Bool = false) -> Video {
+            Video(VeraShared.object(["id": id, "title": "File \(id)", "season": season, "episode": nil, "watched": watched]))
+        }
+        func file(_ id: String, _ season: Int?, _ episode: Int?) -> PackFile {
+            PackFile(VeraShared.object(["id": id, "season": season, "episode": episode]))
+        }
+        let files = [video("c"), video("special"), video("a", watched: true), video("b"), video("a"), video("new")]
+        let packed = TitleWords.packed(files, as: [file("a", 1, 1), file("b", 1, 2), file("gone", 1, 3), file("c", 2, 1), file("special", 0, nil)])
+        XCTAssertEqual(packed.map(\.id), ["a", "b", "c", "special", "new"])
+        XCTAssertEqual(packed.map(\.season), [1, 1, 2, 0, 1])
+        XCTAssertEqual(packed.map(\.episode), [1, 2, 1, nil, nil])
+        // (what's watched and what it's called are still the addon's)
+        XCTAssertTrue(packed[0].watched)
+        XCTAssertEqual(packed[0].title, "File a")
+        XCTAssertEqual(TitleWords.packed(files, as: []).map(\.id), ["c", "special", "a", "b", "new"])
+    }
+
+    // MARK: - A show's two tabs
+
+    func testTheOtherTabIsWhereItWasLeftOnceTheBarIsPinned() {
+        // (what's over the tabs shows: it stays put)
+        XCTAssertNil(TitleTabRules.target(now: 100, pinAt: 400, kept: 900))
+        XCTAssertEqual(TitleTabRules.target(now: 400, pinAt: 400, kept: nil), 400)
+        XCTAssertEqual(TitleTabRules.target(now: 1200, pinAt: 400, kept: nil), 400)
+        XCTAssertEqual(TitleTabRules.target(now: 1200, pinAt: 400, kept: 900), 900)
+        // (left before the bar was pinned: at its start, or the bar would come loose)
+        XCTAssertEqual(TitleTabRules.target(now: 1200, pinAt: 400, kept: 80), 400)
+    }
+
+    func testASwipeGoesOverPastHalfOrWithAFlick() {
+        func goes(_ drag: CGFloat, _ side: CGFloat, _ velocity: CGFloat = 0) -> Bool { TitleTabRules.goes(drag: drag, side: side, width: 400, velocity: velocity) }
+        XCTAssertFalse(goes(-199, -1))
+        XCTAssertTrue(goes(-201, -1))
+        XCTAssertTrue(goes(201, 1))
+        XCTAssertTrue(goes(-30, -1, -900))
+        // (flicked back, also from past half)
+        XCTAssertFalse(goes(-300, -1, 900))
+        XCTAssertFalse(goes(0, -1, -900))
+        XCTAssertFalse(TitleTabRules.goes(drag: 10, side: 1, width: 0, velocity: 900))
+    }
+
+    @MainActor
+    func testTheTabsFollowTheFingerAndTheBarStays() {
+        let tabs = TitleTabs()
+        tabs.room(400)
+        tabs.placed(at: 500, under: 100)
+        tabs.scrolled(to: 200)
+        XCTAssertFalse(tabs.pinned)
+        // (nothing on that side: the swipe is Back's)
+        XCTAssertNil(tabs.beside(1))
+        XCTAssertEqual(tabs.beside(-1), .extras)
+
+        tabs.scrolled(to: 1000)
+        XCTAssertTrue(tabs.pinned)
+        tabs.begin(.extras)
+        XCTAssertTrue(tabs.quiet)
+        XCTAssertNil(tabs.beside(-1))
+        tabs.move(-100)
+        XCTAssertEqual(tabs.progress, 0.25)
+        XCTAssertEqual(tabs.x(.episodes), -100)
+        XCTAssertEqual(tabs.x(.extras), 300)
+        XCTAssertEqual(tabs.drop, 600)
+        // (not past its own place, nor the other way)
+        tabs.move(-900)
+        XCTAssertEqual(tabs.x(.extras), 0)
+        tabs.move(50)
+        XCTAssertEqual(tabs.x(.episodes), 0)
+        tabs.end(velocity: 0, calm: true)
+        XCTAssertEqual(tabs.selected, .episodes)
+        XCTAssertNil(tabs.coming)
+
+        tabs.go(to: .extras, calm: true)
+        XCTAssertEqual(tabs.selected, .extras)
+        XCTAssertEqual(tabs.progress, 1)
+        XCTAssertEqual(tabs.x(.extras), 0)
+        tabs.scrolled(to: 400)
+        XCTAssertTrue(tabs.pinned)
+        // (back where the episodes were left)
+        tabs.begin(.episodes)
+        XCTAssertEqual(tabs.drop, -600)
+        tabs.move(300)
+        XCTAssertEqual(tabs.progress, 0.25)
+        tabs.end(velocity: 0, calm: true)
+        XCTAssertEqual(tabs.selected, .episodes)
+        tabs.reset()
+        XCTAssertEqual(tabs.drop, 0)
+    }
+
     // MARK: - Who may open it
 
     func testAKidsProfileWaitsForAnAnswerAndEitherNoIsANo() {

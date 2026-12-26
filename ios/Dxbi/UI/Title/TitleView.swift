@@ -58,6 +58,8 @@ struct TitleView: View {
     @State private var cast: Kept<[TitlePerson]>?
     /** Names and pictures for the episodes whose addon has none */
     @State private var found: Kept<[String: Video]>?
+    /** Where a season pack's files belong. nil inside: asked, and it couldn't be read */
+    @State private var pack: Kept<[PackFile]?>?
     @State private var badge: Kept<ReleaseBadge?>?
     /** nil inside: asked, and nobody could say */
     @State private var more: Kept<MoreLike?>?
@@ -95,7 +97,7 @@ struct TitleView: View {
 
     @State private var season: Int?
     @State private var seasonsOpen = false
-    @State private var seriesTab = TitleSeriesTabBar.Tab.episodes
+    @State private var tabs = TitleTabs()
     @State private var episodeFilter = EpisodeFilter.all
     @State private var episodeOrder = EpisodeOrder.firstToLast
 
@@ -146,10 +148,32 @@ struct TitleView: View {
     private var blocked: Bool { block != nil }
 
     /** What Play goes by: where they left off is only Stremio's to say, so its answer is waited for, unless it failed */
-    private var playable: Details? {
+    private var playable: Details? { source.flatMap(packed) }
+
+    private var source: Details? {
         if let details, details.state == .ready { return details }
         if details?.state == .failed, let own = mine(own), own.state == .ready { return own }
         return mine(last)
+    }
+
+    /** A library addon's season pack: its files are asked where they belong (AddonFiles.kt) before any of them shows */
+    private var isPack: Bool { ref.type == "other" && isHere }
+    private var packFiles: [Video] {
+        guard isPack else { return [] }
+        if let source { return source.videos }
+        if let own = mine(own), own.state == .ready { return own.videos }
+        return []
+    }
+    private var packWaits: Bool { !packFiles.isEmpty && mine(pack) == nil }
+
+    /** [d] with its files as seasons and episodes. nil until that's known: until then there's no saying what Play starts */
+    private func packed(_ d: Details) -> Details? {
+        guard isPack, !d.videos.isEmpty else { return d }
+        guard let answer = mine(pack) else { return nil }
+        guard let files = answer else { return d }
+        var d = d
+        d.videos = TitleWords.packed(d.videos, as: files)
+        return d
     }
 
     /** Stremio has this title open: what changes "the title that's open" would change another one otherwise */
@@ -172,8 +196,11 @@ struct TitleView: View {
     /** What the page says it is: the first answer there is */
     private var words: Details? {
         if let playable { return playable }
-        if let own = mine(own), own.state == .ready { return own }
-        return details
+        if let own = mine(own), own.state == .ready, let sorted = packed(own) { return sorted }
+        // (its words are there already; its files aren't sorted yet)
+        guard packWaits, var d = source ?? mine(own) else { return details }
+        d.videos = []
+        return d
     }
 
     private var title: Title {
@@ -455,6 +482,12 @@ struct TitleView: View {
                 if !Task.isCancelled { ratingsWaited = page }
             }
             .task(id: "\(pageKey)-\(words?.state == .ready)-\(aboutKnown)") { await readCast() }
+            .task(id: "\(pageKey)-\(packFiles.count)") {
+                let files = packFiles, page = pageKey
+                guard !files.isEmpty else { return }
+                let answer = await VeraShared.shared.pack(files)
+                if !Task.isCancelled { pack = Kept(page: page, value: answer) }
+            }
             .task(id: "\(pageKey)-\(words?.videos.count ?? 0)") {
                 let asked = (words?.videos ?? []).filter { TitleWords.episodeUnnamed($0) || $0.thumbnail == nil }
                 guard isHere, !asked.isEmpty else { return }
@@ -672,13 +705,15 @@ struct TitleView: View {
                 if failed {
                     unreachable
                 } else {
-                    VStack(alignment: .leading, spacing: VeraSpace.lg) { below }
+                    VStack(alignment: .leading, spacing: VeraSpace.lg) { below(bar: bar, height: height) }
                         .padding(.top, VeraSpace.xs)
                         .padding(.bottom, VeraSpace.xxxl + VeraSpace.lg)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
+            .coordinateSpace(.named(Self.whole))
         }
+        .scrollPosition($tabs.place)
         .scrollIndicators(.hidden)
         .dxScrollEdgeEffectHidden(true)
         .ignoresSafeArea(edges: .top)
@@ -686,13 +721,19 @@ struct TitleView: View {
         .overlay(alignment: .top) {
             Dx.ground
                 .frame(height: bar)
-                .overlay(alignment: .bottom) { Dx.hairline.frame(height: 1) }
+                .overlay(alignment: .bottom) { Dx.hairline.frame(height: 1).opacity(tabsPinned ? 0 : 1) }
                 .frame(maxHeight: .infinity, alignment: .top)
                 .ignoresSafeArea(edges: .top)
                 .opacity(pastTop ? 1 : 0)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
+        // (its own copy, over the one in the page that goes on under it)
+        .overlay(alignment: .top) {
+            if tabsPinned { TitleSeriesTabBar(tabs: tabs).background(Dx.ground) }
+        }
+        .onChange(of: width, initial: true) { _, width in tabs.room(width) }
+        .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { _, y in tabs.scrolled(to: y) }
         .onScrollPhaseChange { _, phase in
             if phase == .interacting { mine(thumbs)?.close() }
         }
@@ -700,6 +741,13 @@ struct TitleView: View {
             withAnimation(VeraMotion.calm(reduceMotion, VeraMotion.standard(VeraMotion.ui))) { pastTop = past }
         }
     }
+
+    /** The page from its very top, however far it's scrolled */
+    private static let whole = "titlePage"
+
+    /** A season is open, or its episodes are in none: the tabs are there */
+    private var tabbed: Bool { episodic && !failed && !videos.isEmpty && (seasonsOpen || videos.allSatisfy { $0.season == nil }) }
+    private var tabsPinned: Bool { tabs.pinned && tabbed }
 
     /**
      * A picture without words at the top; before that's known nothing (it would change under them), then the backdrop. One that
@@ -734,7 +782,7 @@ struct TitleView: View {
     }
 
     @ViewBuilder
-    private var below: some View {
+    private func below(bar: CGFloat, height: CGFloat) -> some View {
         let ready = playable != nil
         let next = nextVideo
         let saved = self.saved(next?.id)
@@ -775,7 +823,7 @@ struct TitleView: View {
         if aboutLate || about?.brands.isEmpty == false {
             TitleBrandsRow(heading: about?.brandsHeading ?? "", brands: about?.brands ?? [], waiting: !aboutKnown)
         }
-        if episodic { seriesPart } else { rows }
+        if episodic { seriesPart(bar: bar, height: height) } else { rows }
     }
 
     @ViewBuilder
@@ -793,13 +841,15 @@ struct TitleView: View {
     }
 
     @ViewBuilder
-    private var seriesPart: some View {
+    private func seriesPart(bar: CGFloat, height: CGFloat) -> some View {
         let videos = self.videos
         let seasons = Array(Set(videos.compactMap(\.season))).sorted { a, b in a == 0 ? false : b == 0 ? true : a < b }
-        if !videos.isEmpty && (seasonsOpen || seasons.isEmpty) {
+        if tabbed {
             VStack(alignment: .leading, spacing: VeraSpace.sm) {
-                TitleSeriesTabBar(selected: $seriesTab)
-                if seriesTab == .episodes {
+                TitleSeriesTabBar(tabs: tabs)
+                    .accessibilityHidden(tabs.pinned)
+                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(Self.whole)).minY } action: { tabs.placed(at: $0, under: bar) }
+                TitleTabPages(tabs: tabs, room: height - bar - VeraSize.touch - VeraSpace.sm) {
                     TitleEpisodesList(
                         title: title,
                         details: playable,
@@ -810,11 +860,11 @@ struct TitleView: View {
                         order: $episodeOrder,
                         onAllSeasons: { seasonsOpen = false },
                         onSeason: { season = $0 },
-                        onPlay: { start($0.id) },
+                        onPlay: { if !tabs.quiet { start($0.id) } },
                         onStreams: { openStreams($0.id, download: $1) },
                         onWatched: { video, watched, upTo in whenLive { stremio.setWatched(video: video.id, watched, upTo: upTo) } }
                     )
-                } else {
+                } extras: {
                     VStack(alignment: .leading, spacing: VeraSpace.lg) { rows }.padding(.top, VeraSpace.sm)
                 }
             }
@@ -822,22 +872,22 @@ struct TitleView: View {
             if !seasons.isEmpty {
                 TitleSeasonsShelf(seasons: seasons, videos: videos, posters: about?.seasonPosters ?? [:], fallback: title.art) { picked in
                     season = picked
-                    seriesTab = .episodes
+                    tabs.reset()
                     seasonsOpen = true
                 }
-            } else if words?.state == .ready {
+            } else if words?.state == .ready, !packWaits {
                 Text("No episodes available yet.").veraFont(.small).foregroundStyle(Dx.muted).padding(.horizontal, VeraSpace.gutter)
             } else {
                 Loading()
             }
-            if !DetailAnswerRules.seriesCastWaits(isSeries: true, details: words) { rows }
+            if !packWaits, !DetailAnswerRules.seriesCastWaits(isSeries: true, details: words) { rows }
         }
     }
 
     @ViewBuilder
     private var castRow: some View {
         if !people.isEmpty {
-            TitleCastRow(people: people, onAll: { sheet = .info }, onPerson: { search($0.name) })
+            TitleCastRow(people: people, onAll: { if !tabs.quiet { sheet = .info } }, onPerson: { if !tabs.quiet { search($0.name) } })
         }
     }
 
@@ -855,7 +905,7 @@ struct TitleView: View {
         let known = castSettled ? mine(more) : nil
         if castSettled, !trailers.isEmpty {
             TitleClipsRow(clips: trailers) { clip in
-                guard let link = clip.link else { return }
+                guard !tabs.quiet, let link = clip.link else { return }
                 stremio.veraNoteSignal(kind: "trailer", type: ref.type, id: id, name: title.name)
                 openURL(link)
             }
