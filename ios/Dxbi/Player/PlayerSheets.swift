@@ -85,6 +85,9 @@ struct PlayerSettingsSheet: View {
         .onChange(of: page) { _, newPage in
             if newPage == .episodes { initSelectedSeason() }
         }
+        .onChange(of: playback.isGuestInParty) { _, isGuest in
+            if isGuest && page == .episodes { page = .main }
+        }
         // (the numbers move while they're being looked at)
         .task(id: page == .info) {
             while page == .info, !Task.isCancelled {
@@ -211,7 +214,7 @@ struct PlayerSettingsSheet: View {
         ) {
             navigate(to: .picture)
         }
-        if !playback.availableEpisodes.isEmpty {
+        if !playback.availableEpisodes.isEmpty && !playback.isGuestInParty {
             sheetRow(
                 icon: "list.bullet.rectangle",
                 label: "Episodes",
@@ -538,13 +541,17 @@ struct PlayerSettingsSheet: View {
         ForEach(filtered) { ep in
             let isCurrent = ep.id == playback.currentVideoId
             let prefix = ep.episode.map { "E\($0) · " } ?? ""
-            let detail = ep.watched ? "Watched" : (ep.progress.map { "\(Int($0 * 100))% watched" } ?? "")
+            let detail = ep.upcoming
+                ? "Coming soon"
+                : (ep.watched ? "Watched" : (ep.progress.map { "\(Int($0 * 100))% watched" } ?? ""))
             pickRow(
                 tag: isCurrent ? "Playing" : nil,
                 label: prefix + ep.title,
                 detail: detail,
-                selected: isCurrent
+                selected: isCurrent,
+                enabled: !ep.upcoming
             ) {
+                guard !ep.upcoming else { return }
                 dismissSheet()
                 playback.switchEpisode(ep)
             }
@@ -649,7 +656,7 @@ struct PlayerSettingsSheet: View {
         .buttonStyle(VeraPressStyle(scale: 0.985))
     }
 
-    private func pickRow(tag: String?, label: String, detail: String, selected: Bool, action: @escaping () -> Void) -> some View {
+    private func pickRow(tag: String?, label: String, detail: String, selected: Bool, enabled: Bool = true, action: @escaping () -> Void) -> some View {
         Button {
             VeraHaptics.tick()
             action()
@@ -693,8 +700,10 @@ struct PlayerSettingsSheet: View {
             .padding(.vertical, VeraSpace.xs + 2)
             .frame(minHeight: VeraSize.touch)
             .contentShape(.rect)
+            .opacity(enabled ? 1 : 0.45)
         }
         .buttonStyle(VeraPressStyle(scale: 0.985))
+        .disabled(!enabled)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 

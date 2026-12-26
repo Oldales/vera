@@ -433,4 +433,86 @@ theorem another_language_is_never_shown (isSigns wantsSigns sameSource : Bool) (
   | none => simp [savedStep, savedFit]
   | some n => by_cases h : n = 0 <;> simp [savedStep, savedFit, h]
 
+/-! ## Section 8: Episode switching, auto-skip order, EOF rewind pause, reload track picks, orientation hold -/
+
+/-- Switching episodes is forbidden while closing, for a watch party guest, for an unreleased episode, or for the current one. -/
+def canSwitchEpisode (closing isGuest upcoming isCurrent : Bool) : Bool :=
+  !closing && !isGuest && !upcoming && !isCurrent
+
+theorem guest_cannot_switch_episode (closing upcoming isCurrent : Bool) :
+    canSwitchEpisode closing true upcoming isCurrent = false := by
+  simp [canSwitchEpisode]
+
+theorem upcoming_episode_cannot_switch (closing isGuest isCurrent : Bool) :
+    canSwitchEpisode closing isGuest true isCurrent = false := by
+  simp [canSwitchEpisode]
+
+inductive UpdateAction where
+  | autoSkip
+  | openUpNext
+  | none
+  deriving DecidableEq, Repr
+
+/-- Auto-skip runs before Up Next (`PlayerActivity.kt:386`): when credits auto-skip is due,
+    it fires before Up Next opens and suppresses it. -/
+def updateOrder (skipDue upNextDue : Bool) : UpdateAction :=
+  if skipDue then .autoSkip
+  else if upNextDue then .openUpNext
+  else .none
+
+theorem auto_skip_wins_over_up_next (upNextDue : Bool) :
+    updateOrder true upNextDue = .autoSkip := rfl
+
+/-- Seeking back from end-of-episode (e.g. a party guest receiving `pause` then `seek`)
+    keeps playback paused when `preservePause` is set. -/
+def pauseAfterPlayAgain (wasPaused preservePause : Bool) : Bool :=
+  if preservePause then wasPaused else false
+
+theorem party_seek_from_eof_preserves_pause :
+    pauseAfterPlayAgain true true = true := rfl
+
+inductive KeptSub where
+  | none
+  | off
+  | track (id : Nat)
+  deriving DecidableEq, Repr
+
+/-- Picking a subtitle while a reconnect/reload is still pending updates `keptSubtitle`
+    instead of clearing it, so `putBackTracks` applies the user's pick after tracks reload. -/
+def keptAfterSubtitlePick (reloading : Bool) (picked : Option Nat) : KeptSub :=
+  if !reloading then .none
+  else match picked with
+    | none => .off
+    | some id => .track id
+
+theorem subtitle_pick_during_reload_is_kept (id : Nat) :
+    keptAfterSubtitlePick true (some id) = .track id := rfl
+
+theorem subtitle_off_during_reload_is_kept :
+    keptAfterSubtitlePick true none = .off := rfl
+
+inductive HeldOrientation where
+  | free
+  | portrait
+  | landscape
+  deriving DecidableEq, Repr
+
+/-- Once the physical device rotates into the manually held family, the hold releases so the
+    player follows physical rotation again (`PhoneControls.kt:198`). -/
+def releaseHeldOrientation (held : HeldOrientation) (devicePortrait deviceLandscape : Bool) : HeldOrientation :=
+  match held with
+  | .free => .free
+  | .portrait => if devicePortrait then .free else .portrait
+  | .landscape => if deviceLandscape then .free else .landscape
+
+theorem turning_into_held_portrait_releases_hold (l : Bool) :
+    releaseHeldOrientation .portrait true l = .free := rfl
+
+theorem turning_into_held_landscape_releases_hold (p : Bool) :
+    releaseHeldOrientation .landscape p true = .free := rfl
+
+theorem opposite_orientation_keeps_hold :
+    releaseHeldOrientation .portrait false true = .portrait ∧
+    releaseHeldOrientation .landscape true false = .landscape := ⟨rfl, rfl⟩
+
 end PlayerControls

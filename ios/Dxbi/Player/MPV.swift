@@ -429,6 +429,7 @@ final class MPV {
     func gravity(_ g: AVLayerVideoGravity) { layer.videoGravity = g }
     func subtitleScale(_ scale: Double) { property("sub-scale", String(format: "%.2f", scale)) }
     func subtitleDelay(_ seconds: Double) { property("sub-delay", String(format: "%.2f", seconds)) }
+    func subtitleMarginY(_ margin: Int) { property("sub-margin-y", String(max(0, margin))) }
     func audioFilter(_ filter: String) { property("af", filter) }
 
     /** Applies Stremio's `subtitleStyle` dictionary (bold, colours, vertical offset) to mpv. */

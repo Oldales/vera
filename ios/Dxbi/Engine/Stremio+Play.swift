@@ -529,9 +529,18 @@ extension Stremio {
         }
         if target == .otherApp {
             if let app = OtherApp.find(otherApp), let url = app.link(payload) {
-                UIApplication.shared.open(url)
-                watchedElsewhere(payload, owner: WatchProgress.Owner(payload: payload, startingViewer: viewer?.id))
-                closed(position: 0, duration: 0, ended: false, error: nil, payload: payload)
+                let owner = WatchProgress.Owner(payload: payload, startingViewer: viewer?.id)
+                UIApplication.shared.open(url, options: [:]) { [weak self] opened in
+                    Task { @MainActor [weak self] in
+                        guard let self else { return }
+                        if opened {
+                            self.watchedElsewhere(payload, owner: owner)
+                        } else {
+                            self.show("Couldn't open \(app.name).")
+                        }
+                        self.closed(position: 0, duration: 0, ended: false, error: nil, payload: payload)
+                    }
+                }
                 return
             }
             show("No external player found: install Infuse, VLC, Outplayer or SenPlayer. Playing it here.")
@@ -563,7 +572,7 @@ extension Stremio {
         playback?.flushProgress()
     }
 
-    /** The player's external player button: carries on in another app */
+    /** The player's external player button: pauses, flushes progress, and closes only once iOS confirms the other app opened. */
     func playExternally(_ playback: Playback) {
         guard viewer?.kids == false else { return }
         if playback.payload.text("offline") != nil { return playback.show("Downloads play here only") }
@@ -575,15 +584,37 @@ extension Stremio {
                   switching: veraSwitchDepth > 0
               ) else { return }
         guard let app = OtherApp.find(otherApp), let url = app.link(playback.payload) else {
-            show("No external player found: install Infuse, VLC, Outplayer or SenPlayer.")
+            playback.show("No external player found: install Infuse, VLC, Outplayer or SenPlayer.")
             return
         }
-        watchedElsewhere(playback.payload, owner: playback.owner)
-        playback.finish(ended: false)
-        UIApplication.shared.open(url)
+        // iOS external-player URL schemes neither accept nor return a watch position: if the viewer already watched
+        // part of this title in Vera, keep their saved position via finish(ended: false) instead of marking it watched.
+        let shouldMarkWatched = PlayerControlsModel.shouldMarkWatchedOnExternalOpen(position: playback.position)
+        playback.mpv.pause()
+        playback.flushProgress()
+        UIApplication.shared.open(url, options: [:]) { [weak self] opened in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                guard opened else {
+                    playback.show("Couldn't open \(app.name)")
+                    return
+                }
+                guard self.ownsActive(playback),
+                      WatchProgress.mayLaunchExternalPlayer(
+                          owner: playback.owner,
+                          activePlaybackId: self.playback?.owner.playbackId,
+                          currentViewer: self.viewer?.id,
+                          switching: self.veraSwitchDepth > 0
+                      ) else { return }
+                if shouldMarkWatched {
+                    self.watchedElsewhere(playback.payload, owner: playback.owner)
+                }
+                playback.finish(ended: false)
+            }
+        }
     }
 
-    /** Hands a stream that failed with a decode/format error (with no spares left) to an external app without progress or error retry. */
+    /** Hands a stream that failed with a decode/format error (with no spares left) to an external app once iOS confirms it opened. */
     func handOffFailedStreamToOtherApp(_ playback: Playback, app: OtherApp) {
         guard viewer?.kids == false else { return }
         if playback.payload.text("offline") != nil { return playback.show("Downloads play here only") }
@@ -598,10 +629,25 @@ extension Stremio {
             playback.finish(ended: false, error: "it couldn't be played")
             return
         }
-        watchedElsewhere(playback.payload, owner: playback.owner)
-        playback.suppressProgressOnClose = true
-        playback.finish(ended: false)
-        UIApplication.shared.open(url)
+        UIApplication.shared.open(url, options: [:]) { [weak self] opened in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                guard opened else {
+                    playback.finish(ended: false, error: "Couldn't open \(app.name)")
+                    return
+                }
+                guard self.ownsActive(playback),
+                      WatchProgress.mayLaunchExternalPlayer(
+                          owner: playback.owner,
+                          activePlaybackId: self.playback?.owner.playbackId,
+                          currentViewer: self.viewer?.id,
+                          switching: self.veraSwitchDepth > 0
+                      ) else { return }
+                self.watchedElsewhere(playback.payload, owner: playback.owner)
+                playback.suppressProgressOnClose = true
+                playback.finish(ended: false)
+            }
+        }
     }
 
     /**

@@ -47,6 +47,7 @@ struct PlayerScreen: View {
     var body: some View {
         GeometryReader { geo in
             let sideways = geo.size.width > geo.size.height
+            let barVisible = visible && !locked && activeSheet == nil && !guideShown
             let upNextVisible = PlayerControlsModel.showUpNextCard(
                 upNextDue: playback.upNext.isOpen,
                 dismissed: playback.upNext.dismissed,
@@ -81,7 +82,7 @@ struct PlayerScreen: View {
                             .padding(.horizontal, VeraSpace.sm)
                             .padding(.vertical, VeraSpace.xs)
                             .background(Color.black.opacity(0.75), in: .rect(cornerRadius: VeraRadius.micro))
-                            .padding(.bottom, (visible && !locked && activeSheet == nil) ? 104 : 24)
+                            .padding(.bottom, barVisible ? 104 : 24)
                     }
                     .allowsHitTesting(false)
                 }
@@ -91,12 +92,12 @@ struct PlayerScreen: View {
                     .ignoresSafeArea()
 
                 if rebufferShown && seekPreview == nil && activeSheet == nil && !guideShown {
-                    rebufferOverlay(barVisible: visible && !locked)
+                    rebufferOverlay(barVisible: barVisible)
                         .allowsHitTesting(false)
                         .transition(.opacity)
                 }
 
-                if visible && !locked && activeSheet == nil && !guideShown {
+                if barVisible {
                     controlsOverlay(sideways: sideways)
                         .transition(.opacity)
                 }
@@ -122,8 +123,13 @@ struct PlayerScreen: View {
             .animation(VeraMotion.calm(reduceMotion, VeraMotion.out(VeraMotion.ui)), value: activeSheet != nil)
             .animation(VeraMotion.calm(reduceMotion, VeraMotion.out(VeraMotion.ui)), value: guideShown)
             .animation(VeraMotion.calm(reduceMotion, VeraMotion.out(VeraMotion.ui)), value: rebufferShown)
-            .onAppear { playback.upNextCardVisible = upNextVisible }
+            .onAppear {
+                playback.upNextCardVisible = upNextVisible
+                playback.setControlsBarVisible(barVisible, sideways: sideways)
+            }
             .onChange(of: upNextVisible) { _, shown in playback.upNextCardVisible = shown }
+            .onChange(of: barVisible) { _, shown in playback.setControlsBarVisible(shown, sideways: sideways) }
+            .onChange(of: sideways) { _, isSideways in playback.setControlsBarVisible(barVisible, sideways: isSideways) }
         }
         // (the card takes the controls' place as it comes, and an open sheet's: under them nobody would see it)
         .onChange(of: playback.upNext.isOpen) { _, isOpen in
@@ -1025,7 +1031,7 @@ private struct PlayerSeekBar: View {
                         .offset(x: min(max(w * f - 32, 0), max(0, w - 72)), y: -30)
                 }
             }
-            .frame(height: 28)
+            .frame(width: w, height: 28, alignment: .leading)
             .contentShape(.rect)
             .gesture(
                 DragGesture(minimumDistance: 0)

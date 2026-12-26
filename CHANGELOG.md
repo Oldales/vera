@@ -24,10 +24,12 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   player preferences (`ios/Dxbi/Player/PlayerControlsModel.swift`, `ios/Dxbi/Player/PlayerSheets.swift`,
   `ios/Dxbi/Player/PlayerScreen.swift`, `ios/Dxbi/Player/PlayerHost.swift`, `ios/Dxbi/Player/Playback.swift`,
   `ios/Dxbi/Player/MPV.swift`, `vera/proofs/PlayerControlsSpec.lean`, `ios/Tests/Unit/PlayerControlsTests.swift`,
-  `ios/Tests/UI/ScreenTests+Player.swift`). The iPhone has no `Night mode`: it needs a compressor, and the FFmpeg in
-  MPVKit is built without one. `Dialogue boost` is therefore the tone part only (speech up, deep bass down). *Show the
-  time in the player*, *When credit times aren't known* and *Skip credits button* are in the iPhone's Settings now, with
-  Android's words and defaults, and signing out forgets what each viewer picked in the player.
+  `ios/Tests/UI/ScreenTests+Player.swift`). The iPhone has no `Night mode` (it needs a compressor, and the FFmpeg in
+  MPVKit is built without one; `Dialogue boost` is therefore the tone part only) and no `Remove black bars` picture mode
+  (`AVSampleBufferDisplayLayer` does not expose decoded frame pixels to measure letterbox bars, matching Android's
+  `zoom.canMeasure` gate). *Show the time in the player*, *When credit times aren't known* and *Skip credits button* are
+  in the iPhone's Settings now, with Android's words and defaults, and signing out forgets what each viewer picked in the
+  player.
 - **Automatic stream replacement, reconnect, and `veraAdultVerdict` checks (iPhone and iPad):** The built-in player now
   classifies mpv startup, HTTP, container/manifest, and decoder failures into Android's `VERA_TRY_NEXT` /
   `VERA_OFFER_ELSEWHERE` codes (keeping video-output init and software-decode fallbacks separate from codec penalties),

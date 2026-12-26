@@ -569,4 +569,48 @@ final class PlayerControlsTests: XCTestCase {
         XCTAssertEqual(step2.nextRemaining, 0)
         XCTAssertTrue(step2.shouldAdvance)
     }
+
+    // MARK: - Codex review fixes (`PlayerControlsSpec` Section 8)
+
+    func testEpisodeSwitchBlocksGuestsUpcomingAndCurrentEpisode() {
+        XCTAssertTrue(PlayerControlsModel.canSwitchEpisode(closing: false, isGuest: false, upcoming: false, isCurrent: false))
+        XCTAssertFalse(PlayerControlsModel.canSwitchEpisode(closing: false, isGuest: true, upcoming: false, isCurrent: false))
+        XCTAssertFalse(PlayerControlsModel.canSwitchEpisode(closing: false, isGuest: false, upcoming: true, isCurrent: false))
+        XCTAssertFalse(PlayerControlsModel.canSwitchEpisode(closing: false, isGuest: false, upcoming: false, isCurrent: true))
+        XCTAssertFalse(PlayerControlsModel.canSwitchEpisode(closing: true, isGuest: false, upcoming: false, isCurrent: false))
+    }
+
+    func testPhysicalRotationReleasesMatchingManualHoldOnly() {
+        XCTAssertEqual(
+            PlayerControlsModel.releaseHeldOrientation(.portrait, devicePortrait: true, deviceLandscape: false),
+            .free
+        )
+        XCTAssertEqual(
+            PlayerControlsModel.releaseHeldOrientation(.portrait, devicePortrait: false, deviceLandscape: true),
+            .portrait
+        )
+        XCTAssertEqual(
+            PlayerControlsModel.releaseHeldOrientation(.landscape, devicePortrait: false, deviceLandscape: true),
+            .free
+        )
+        XCTAssertEqual(
+            PlayerControlsModel.releaseHeldOrientation(.landscape, devicePortrait: true, deviceLandscape: false),
+            .landscape
+        )
+        XCTAssertEqual(
+            PlayerControlsModel.releaseHeldOrientation(.free, devicePortrait: true, deviceLandscape: false),
+            .free
+        )
+    }
+
+    func testSubtitleMarginLiftsAboveControlsAndExternalOpenPreservesMidPlaybackProgress() {
+        let hidden = PlayerControlsModel.subtitleMarginY(controlsVisible: false, sideways: true)
+        let shownLandscape = PlayerControlsModel.subtitleMarginY(controlsVisible: true, sideways: true)
+        let shownPortrait = PlayerControlsModel.subtitleMarginY(controlsVisible: true, sideways: false)
+        XCTAssertGreaterThan(shownLandscape, hidden)
+        XCTAssertGreaterThan(shownPortrait, hidden)
+
+        XCTAssertTrue(PlayerControlsModel.shouldMarkWatchedOnExternalOpen(position: 0))
+        XCTAssertFalse(PlayerControlsModel.shouldMarkWatchedOnExternalOpen(position: 42))
+    }
 }

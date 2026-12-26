@@ -859,6 +859,41 @@ enum PlayerControlsModel {
         wasGuest && !isGuest && waiting
     }
 
+    /** `PlayerControlsSpec` Section 8: only non-guests can switch to another released episode. */
+    static func canSwitchEpisode(closing: Bool, isGuest: Bool, upcoming: Bool, isCurrent: Bool) -> Bool {
+        !closing && !isGuest && !upcoming && !isCurrent
+    }
+
+    /** `PlayerControlsSpec` Section 8: manual upright/sideways hold until the device physically turns that way. */
+    enum HeldOrientation: Equatable {
+        case free
+        case portrait
+        case landscape
+    }
+
+    static func releaseHeldOrientation(
+        _ held: HeldOrientation,
+        devicePortrait: Bool,
+        deviceLandscape: Bool
+    ) -> HeldOrientation {
+        switch held {
+        case .free: return .free
+        case .portrait: return devicePortrait ? .free : .portrait
+        case .landscape: return deviceLandscape ? .free : .landscape
+        }
+    }
+
+    /** Bottom margin (in mpv's 720p-scaled units) lifting live mpv captions above the transport bar (`PhoneControls.kt:383`). */
+    static func subtitleMarginY(controlsVisible: Bool, sideways: Bool) -> Int {
+        guard controlsVisible else { return 22 }
+        return sideways ? 96 : 112
+    }
+
+    /** Marks watched on external-player handoff only when starting from 0; mid-playback switches keep Vera's saved place. */
+    static func shouldMarkWatchedOnExternalOpen(position: Double) -> Bool {
+        position <= 0
+    }
+
     struct UpNextState: Equatable {
         var isOpen = false
         var dismissed = false
