@@ -17,6 +17,7 @@ struct HomeView: View {
     @State private var seeAllMood: HomeMoodRow?
     @State private var showDownloads = false
     @State private var showCustomiseHome = false
+    @State private var pendingPinAction: (@MainActor () -> Void)?
     @State private var ambientColour: Color?
     @State private var billboardEnough = true
     @State private var screenVisible = true
@@ -89,7 +90,7 @@ struct HomeView: View {
     private var resume: [Continue] {
         let allowed = Set(filterTitles(stremio.continueWatching.map(\.title)).map(HomeTitleFilter.key))
         return stremio.continueWatching.filter {
-            !stremio.homeLane.dismissedContinue.contains($0.title.id) &&
+            stremio.homeLane.showsContinue($0.title.id) &&
                 fits($0.title.type) &&
                 allowed.contains(HomeTitleFilter.key($0.title))
         }
@@ -287,10 +288,18 @@ struct HomeView: View {
                                         height: cardHeight,
                                         showingFraction: billboardEnough ? 1 : 0,
                                         wide: wide,
-                                        covered: party || !screenVisible || opened != nil || seeAllMood != nil || showDownloads || showCustomiseHome,
+                                        covered: party || pendingPinAction != nil || !screenVisible || opened != nil || seeAllMood != nil || showDownloads || showCustomiseHome,
                                         isScrolling: { stremio.homeLane.scrollActive },
                                         seconds: stremio.homeLane.billboardSeconds,
-                                        isAllowed: isTitleEligible
+                                        isAllowed: isTitleEligible,
+                                        onStopRotating: { onDone in
+                                            homeGate { scope in
+                                                Task {
+                                                    await stremio.stopBillboardRotation(scope: scope)
+                                                    if stremio.sameHomeViewer(scope) { onDone() }
+                                                }
+                                            }
+                                        }
                                     ),
                                     opened: $opened,
                                     ambientColour: $ambientColour
@@ -300,8 +309,8 @@ struct HomeView: View {
                                 HomeBillboardPlaceholder(height: cardHeight)
                             }
                         }
-                        .padding(.bottom, VeraSpace.billboardGap)
                         .trackHomeRow("billboard", lane: stremio.homeLane)
+                        .padding(.bottom, VeraSpace.billboardGap)
                     }
 
                     if !resume.isEmpty {
@@ -382,15 +391,23 @@ struct HomeView: View {
             }
             .scrollIndicators(.hidden)
             .onScrollGeometryChange(for: ScrollMetrics.self) { geo in
+                // (the page goes up under the bar, so its own insets don't count the bar's)
                 let y = geo.contentOffset.y
-                let past = y > max(g.safeAreaInsets.top + 36, VeraSize.touch)
-                let shown: CGFloat = cardHeight > 0 ? min(max((cardHeight + 96 - y) / cardHeight, 0), 1) : 0
+                let topInset = g.safeAreaInsets.top
+                let past = y > max(topInset + 36, VeraSize.touch)
                 let minB = Int((geo.visibleRect.minY / 48).rounded())
                 let maxB = Int((geo.visibleRect.maxY / 48).rounded())
-                return ScrollMetrics(pastHeader: past, billboardEnough: shown >= 0.5, minBucket: minB, maxBucket: maxB)
+                let visTop = Int(((y + topInset) / 8).rounded()) * 8
+                let visBottom = Int((geo.visibleRect.maxY / 8).rounded()) * 8
+                return ScrollMetrics(pastHeader: past, visibleTop: visTop, visibleBottom: visBottom, minBucket: minB, maxBucket: maxB)
             } action: { old, next in
                 if pastHeader != next.pastHeader { pastHeader = next.pastHeader }
-                if billboardEnough != next.billboardEnough { billboardEnough = next.billboardEnough }
+                let enough = HomeBillboardRules.isEnoughVisible(
+                    span: stremio.homeLane.rowSpans["billboard"],
+                    visibleTop: CGFloat(next.visibleTop),
+                    visibleBottom: CGFloat(next.visibleBottom)
+                )
+                if billboardEnough != enough { billboardEnough = enough }
                 let hadRange = stremio.homeLane.visibleRange.maxY > 0
                 stremio.homeLane.visibleRange = (CGFloat(next.minBucket * 48), CGFloat(next.maxBucket * 48))
                 if hadRange && (old.minBucket != next.minBucket || old.maxBucket != next.maxBucket) {
@@ -429,27 +446,52 @@ struct HomeView: View {
             }
         }
         .navigationDestination(item: $opened) { TitleView(ref: $0) }
-        .navigationDestination(item: $seeAllMood) { HomeSeeAllView(mood: $0, initialKind: kind) }
+        .navigationDestination(item: $seeAllMood) { mood in
+            // (Search's own grid, as on Android: its choices, its pages and the place in them are kept there)
+            SearchGridPage(id: "home-mood:\(mood.id):\(kind ?? "")", start: HomeMoodGrid.target(mood, kind: kind))
+        }
         .navigationDestination(isPresented: $showDownloads) { DownloadsView() }
         .navigationDestination(isPresented: $showCustomiseHome) { CustomiseHomeView() }
         .sheet(isPresented: $party) { PartyView() }
+        .sheet(isPresented: Binding(get: { pendingPinAction != nil }, set: { if !$0 { pendingPinAction = nil } })) {
+            VeraSheet(title: "Parental PIN", detents: [.medium, .large], done: false) {
+                KidsPinGateView(
+                    reason: "Settings need the parental PIN.",
+                    onUnlocked: {
+                        let go = pendingPinAction
+                        pendingPinAction = nil
+                        go?()
+                    },
+                    onCancel: { pendingPinAction = nil }
+                )
+            }
+        }
         .refreshable {
             await stremio.pullRefreshHome()
             stremio.retryAllowedCheck(titles: allCandidateTitles)
+            stremio.refreshHomeMarks(for: allCandidateTitles.map(\.id))
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
                 stremio.retryAllowedCheck(titles: allCandidateTitles)
+                stremio.refreshHomeMarks(for: allCandidateTitles.map(\.id))
             }
         }
         .onAppear {
             screenVisible = true
             stremio.hydrateHomeCacheIfNeeded()
             stremio.refreshAllowedIfNeeded(titles: allCandidateTitles)
+            stremio.refreshHomeMarks(for: allCandidateTitles.map(\.id))
             reconcileQuietHome()
+            stremio.homeLane.backHome()
+        }
+        .onChange(of: stremio.currentHomeViewer) {
+            // (at a start the saved Home shows before anybody is known: nothing could be asked for them yet)
+            stremio.refreshHomeMarks(for: allCandidateTitles.map(\.id))
         }
         .onDisappear {
             screenVisible = false
+            stremio.homeLane.leaveHome()
         }
         .onChange(of: stremio.veraCacheViewer) { oldId, newId in if oldId != nil && oldId != newId { kind = nil; opened = nil; party = false } }
         .onChange(of: stremio.veraCacheViewer) { oldId, newId in
@@ -457,9 +499,10 @@ struct HomeView: View {
                 seeAllMood = nil
                 showDownloads = false
                 showCustomiseHome = false
+                pendingPinAction = nil
                 ambientColour = nil
-                stremio.homeLane.rowSpans = [:]
-                stremio.homeLane.visibleRange = (0, 0)
+                // (the header and the big picture stay where they are, and wouldn't be measured again)
+                stremio.homeLane.rowSpans = stremio.homeLane.rowSpans.filter { $0.key == Self.topKey || $0.key == "billboard" }
                 stremio.homeLane.scrollActive = false
                 stremio.homeLane.scrollIdleTask?.cancel()
                 stremio.homeLane.scrollIdleTask = nil
@@ -471,6 +514,7 @@ struct HomeView: View {
         .onChange(of: candidateSignature) { _, _ in
             stremio.scanCachedAdultMarkers()
             stremio.refreshAllowedIfNeeded(titles: allCandidateTitles)
+            stremio.refreshHomeMarks(for: allCandidateTitles.map(\.id), unknown: true)
         }
         .onChange(of: reconcileSignature) { _, _ in
             reconcileQuietHome()
@@ -492,7 +536,8 @@ struct HomeView: View {
 
     private struct ScrollMetrics: Equatable, Sendable {
         var pastHeader: Bool
-        var billboardEnough: Bool
+        var visibleTop: Int
+        var visibleBottom: Int
         var minBucket: Int
         var maxBucket: Int
     }
@@ -508,6 +553,26 @@ struct HomeView: View {
         let allowedSig = activeAllowedIds.map { $0.sorted().joined(separator: ",") } ?? "nil"
         let ruleSig = "\(rulesForViewer?.kidsAge ?? 0):\(rulesForViewer?.adultContent ?? false):\(rulesForViewer?.hidden.count ?? 0):\(stremio.homeLane.gone.count):\(stremio.homeLane.adultMarkedIds.count):\(allowedSig):\(stremio.homeLane.allowedFixtureFallback)"
         return "\(visitKey)#\(stremio.homeLane.pulled)#\(stremio.kidsNow)#\(ruleSig)#\(rowSig)#\(airingSig)#\(stremio.layout.order.joined(separator: ","))#\(stremio.layout.hidden.sorted().joined(separator: ","))"
+    }
+
+    /** The parental PIN first, on a locked profile (Android's `veraGate`). What it opens is for whoever asked */
+    private func homeGate(_ then: @escaping @MainActor (TitleViewerStamp) -> Void) {
+        guard let scope = stremio.homeViewerOrSay() else { return }
+        let go: @MainActor () -> Void = { then(scope) }
+        Task {
+            switch await stremio.veraLocked() {
+            case nil:
+                if stremio.sameHomeViewer(scope) {
+                    stremio.show("Vera isn't ready yet. Try again in a moment.")
+                }
+            case false:
+                if stremio.sameHomeViewer(scope) { go() }
+            case true:
+                let ok = (await stremio.veraUnlock(nil))?.bool("ok") == true
+                guard stremio.sameHomeViewer(scope) else { return }
+                if ok { go() } else { pendingPinAction = go }
+            }
+        }
     }
 
     private func reconcileQuietHome() {
@@ -647,8 +712,9 @@ struct HomeView: View {
         case .moodShelf(let mood, let items):
             let meta = HomeRowOrder.rowMeta(type: mood.filterType, from: "Vera mood")
             HomeMoodShelf(title: mood.name, onSeeAll: { seeAllMood = mood }) {
+                // (as on Android, Home's posters don't say what was watched: the menu does)
                 ForEach(veraUniqueTitles(Array(items.prefix(30)))) { entry in
-                    let title = stremio.homeLane.effectiveTitle(entry.item)
+                    let title = entry.item
                     NavigationLink(value: Route.title(title.ref)) {
                         PosterCard(title: title)
                             .zoomSource(title.id)
@@ -673,7 +739,7 @@ struct HomeView: View {
     private func titleRow(_ name: String, _ items: [Title], see: Route? = nil, entry: HomeRowEntry, meta: String?, index: Int, total: Int, visibleKeys: [String]) -> some View {
         Shelf(title: name, see: see) {
             ForEach(veraUniqueTitles(Array(items.prefix(30)))) { entry in
-                let title = stremio.homeLane.effectiveTitle(entry.item)
+                let title = entry.item
                 NavigationLink(value: Route.title(title.ref)) {
                     PosterCard(title: title)
                         .zoomSource(title.id)
@@ -982,8 +1048,7 @@ private struct Billboard: View {
                         }
                         if !intervalZero {
                             Button {
-                                Task {
-                                    await stremio.stopBillboardRotation()
+                                props.onStopRotating {
                                     turn.sessionResume = false
                                     turn.rotation = .auto
                                     turn.interactionKey += 1
@@ -992,10 +1057,8 @@ private struct Billboard: View {
                                 Label("Stop rotating", systemImage: "stop.circle")
                             }
                         }
-                        if !stremio.kidsNow {
-                            NavigationLink(value: Route.settings) {
-                                Label("Billboard settings…", systemImage: "gearshape")
-                            }
+                        NavigationLink(value: Route.settingsPage("Home")) {
+                            Label("Billboard settings…", systemImage: "gearshape")
                         }
                     }
                 }
@@ -1059,6 +1122,7 @@ private struct BillboardProps {
     var isScrolling: @MainActor () -> Bool
     var seconds: Int
     var isAllowed: (Title) -> Bool
+    var onStopRotating: (@escaping @MainActor () -> Void) -> Void
 }
 
 private struct TurnState {

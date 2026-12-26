@@ -328,7 +328,10 @@ final class Stremio {
         await ask("dx", ["method": method, "args": args])
     }
 
-    /** Calls `dx` tagged with `viewer` so `vera/bridge/engine-rpc.js` rejects stale calls after a profile switch */
+    /**
+     * Calls `dx` for one viewer: the page does it only while that viewer is on and their profile has settled
+     * (`dx` in `vera/bridge/engine-rpc.js`). Nobody known yet: it isn't asked at all, as Android's `veraCallForViewer`
+     */
     @discardableResult
     func dxForViewer(_ viewerId: String?, _ method: String, _ args: Any..., timeout: Double = 20) async -> Any? {
         await dxForViewerArray(viewerId, method, args, timeout: timeout)
@@ -337,12 +340,14 @@ final class Stremio {
     /** Array-argument form of `dxForViewer` for callers that build their own argument list */
     @discardableResult
     func dxForViewerArray(_ viewerId: String?, _ method: String, _ args: [Any], timeout: Double = 20) async -> Any? {
-        var payload: JSON = ["method": method, "args": args]
-        if let viewerId, !viewerId.isEmpty { payload["viewer"] = viewerId }
-        return await ask("dx", payload, timeout: timeout)
+        guard let viewerId, !viewerId.isEmpty else { return nil }
+        return await ask("dx", ["method": method, "args": args, "viewer": viewerId], timeout: timeout)
     }
 
-    /** Same as `dxForViewer`, preserving the thrown error for offline / reach failure states */
+    /**
+     * For a read that has to say why it failed (Library): throws what went wrong. Asked before anyone is known it goes without
+     * a viewer, and its caller checks who the answer says it's for
+     */
     func dxForViewerThrowing(_ viewerId: String?, _ method: String, _ args: Any..., timeout: Double = 20) async throws -> Any? {
         var payload: JSON = ["method": method, "args": args]
         if let viewerId, !viewerId.isEmpty { payload["viewer"] = viewerId }

@@ -356,6 +356,49 @@ extension ScreenTests {
         }
     }
 
+    /** Someone tapped in Cast & Info opens their page, as in the row under the film */
+    func testAPersonFromCastAndInfo() throws {
+        try open("title-more", title: "movie/tt99999902")
+        waitFor("Two engineers")
+        app.buttons["More"].firstMatch.tap()
+        waitFor("Info & Credits")
+        element("Info & Credits").tap()
+        waitFor("Cast & Info")
+        // (the film's own row is under the sheet)
+        let people = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Ada Moreau'"))
+        XCTAssertTrue(people.firstMatch.waitForExistence(timeout: 10))
+        let person = people.allElementsBoundByIndex.first(where: \.isHittable)
+        XCTAssertNotNil(person)
+        person?.tap()
+        waitFor("Known for: Acting")
+        shot("person-from-info")
+        app.navigationBars.buttons.firstMatch.tap()
+        waitFor("Two engineers")
+    }
+
+    func testMarkedAsWatchedIsSaid() throws {
+        try open("title-rich", title: "movie/tt99999902")
+        waitFor("Two engineers")
+        app.buttons["More"].firstMatch.tap()
+        waitFor("Mark as watched")
+        element("Mark as watched").tap()
+        waitFor("Marked as watched")
+    }
+
+    /** A kids page left for another title keeps nothing, and opens again once it's said that it may */
+    func testBackOnAKidsPage() throws {
+        try open("title-kids-more", title: "movie/tt99999902")
+        waitFor("Two engineers")
+        let red = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Red Line'")).firstMatch
+        for _ in 0..<5 where !(red.exists && red.isHittable) { app.swipeUp() }
+        red.tap()
+        waitFor("A night driver")
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["The Long Orbit"].waitForExistence(timeout: 10))
+        XCTAssertTrue(red.waitForExistence(timeout: 10))
+        shot("film-kids-back")
+    }
+
     func testLongNamesAndNoPictures() throws {
         for size in sizes {
             try open("long", title: "movie/fixture:21", text: size)

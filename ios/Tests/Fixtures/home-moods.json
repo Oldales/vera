@@ -3,6 +3,12 @@
   "dx": {
     "phone.veraLocked": false,
     "phone.veraSaveLayout": {"ok": true},
+    "phone.veraSearchMarks": {
+      "marks": {
+        "tt99999911": {"watched": false, "inList": true},
+        "tt99999901": {"watched": false, "inList": true}
+      }
+    },
     "phone.veraSearchWatched": {"direct": true},
     "phone.veraSearchList": {"ok": true},
     "phone.veraHide": {"hidden": true},

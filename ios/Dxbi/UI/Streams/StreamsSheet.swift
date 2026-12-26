@@ -16,8 +16,8 @@ struct StreamsSheet: View {
     /** The page had no answer at all: said, rather than waiting on */
     var failed = false
     var onRetry: () -> Void = {}
-    /** Keeps a file out of the lists from now on. Whether that was saved */
-    var onWrong: ((StreamOption) async -> Bool)?
+    /** Keeps a file out of the lists from now on */
+    var onWrong: ((StreamOption) async -> TitleSaved)?
     var onPlay: (StreamOption, Stremio.Target) -> Void
 
     @State private var sort: StreamOrder = .match
@@ -267,10 +267,11 @@ struct StreamsSheet: View {
             Divider()
             Button(role: .destructive) {
                 Task {
-                    let ok = await onWrong(s)
-                    stremio.show(ok
-                        ? "Hidden. Undo in Settings → Streams → Hide streams with"
-                        : "Couldn't hide this file. Check Hide streams with for space.")
+                    switch await onWrong(s) {
+                    case .done: stremio.show("Hidden. Undo in Settings → Streams → Hide streams with")
+                    case .failed: stremio.show("Couldn't hide this file. Check Hide streams with for space.")
+                    case .gone: break
+                    }
                 }
             } label: {
                 Label("Wrong video", systemImage: "eye.slash")

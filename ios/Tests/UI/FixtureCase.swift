@@ -24,7 +24,7 @@ class FixtureCase: XCTestCase {
 
     /** [title]: "series/tt99999911", to open on that title's page. [gallery]: a page of UI/Base/Gallery.swift instead of the app.
         [still]: false for a test that swipes back, since with iOS's animations off the page doesn't follow the finger at all */
-    func open(_ fixture: String, title: String? = nil, gallery: String? = nil, text: TextSize = .normal, still: Bool? = nil) throws {
+    func open(_ fixture: String, title: String? = nil, gallery: String? = nil, text: TextSize = .normal, still: Bool? = nil, posterTitles: Bool = false) throws {
         let file = try XCTUnwrap(Bundle(for: FixtureCase.self).url(forResource: fixture, withExtension: "json", subdirectory: "Fixtures"), "no fixture \(fixture)")
         self.text = text
         app.terminate()
@@ -33,6 +33,7 @@ class FixtureCase: XCTestCase {
         if still ?? self.still { app.launchArguments += ["-VeraFixtureStill", "YES"] }
         if let title { app.launchArguments += ["-VeraFixtureTitle", title] }
         if let gallery { app.launchArguments += ["-VeraGallery", gallery] }
+        if posterTitles { app.launchArguments += ["-posterLabels", "YES"] }
         app.launch()
     }
 
