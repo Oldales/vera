@@ -26,27 +26,37 @@ final class LibraryLane: LaneState {
     var tabKey = "all"
     /** Picking several titles for categories */
     let selection = LibrarySelection()
+    /** Pending quality prompt for a film, episode, or whole season */
+    var downloadAsk: DownloadAsk?
+    /** Progress text while resolving streams for a download or whole season */
+    var downloadBusy: String?
 
     /** Tag ("id:kids") that `all`, `categories` and `searchMatches` belong to */
     @ObservationIgnored var loadedForTag: String?
     @ObservationIgnored private var loadTask: Task<Void, Never>?
     @ObservationIgnored private var searchTask: Task<Void, Never>?
     @ObservationIgnored private var categoriesTask: Task<Void, Never>?
+    @ObservationIgnored private var downloadBatchTask: Task<Void, Never>?
     @ObservationIgnored var loadSeq = 0
     @ObservationIgnored var searchSeq = 0
     /** Monotonic token guarding async download-play launches against viewer switches */
     @ObservationIgnored var downloadPlaySeq = 0
+    /** Monotonic token guarding async download-start / season-queue tasks against viewer switches */
+    @ObservationIgnored var downloadStartSeq = 0
 
     func forget() {
         loadSeq += 1
         searchSeq += 1
         downloadPlaySeq += 1
+        downloadStartSeq += 1
         loadTask?.cancel()
         loadTask = nil
         searchTask?.cancel()
         searchTask = nil
         categoriesTask?.cancel()
         categoriesTask = nil
+        downloadBatchTask?.cancel()
+        downloadBatchTask = nil
         loadedForTag = nil
         all = nil
         loadError = nil
@@ -60,6 +70,13 @@ final class LibraryLane: LaneState {
         choice = LibraryChoice()
         tabKey = "all"
         selection.leave()
+        downloadAsk = nil
+        downloadBusy = nil
+    }
+
+    func setDownloadBatchTask(_ task: Task<Void, Never>) {
+        downloadBatchTask?.cancel()
+        downloadBatchTask = task
     }
 
     func setLoadTask(_ task: Task<Void, Never>) {
@@ -633,6 +650,174 @@ extension Stremio {
 
     /** What a kids profile sees for a saved title that isn't for it (as on Android, VeraSaved.kt) */
     static let kidsDenied = "This title isn't allowed on a kids profile."
+
+    // MARK: - Single-item, whole-season, and fresh-stream downloads (viewer-checked after every await)
+
+    /**
+     * Asks to download a film, one episode, or a whole season (`videoIds`).
+     * Skips episodes already downloaded or active. Uses saved quality when set, else opens `DownloadQualitySheet`.
+     */
+    func requestDownload(
+        type: String,
+        metaId: String,
+        videoIds: [String],
+        title: String,
+        detail: String,
+        onChoose: ((String) -> Void)? = nil
+    ) {
+        guard !kidsNow, veraMayOpenDownloads else {
+            show("Downloads aren't available on a kids profile.")
+            return
+        }
+        let todo = DownloadRules.pendingVideoIds(metaId: metaId, videoIds: videoIds, existing: Downloads.shared.items)
+        guard !todo.isEmpty else {
+            show("Already downloaded")
+            return
+        }
+        let ask = DownloadAsk(type: type, metaId: metaId, videoIds: todo, title: title, detail: detail)
+        let savedQuality = Downloads.shared.settings.quality
+        if savedQuality != "ask" {
+            startDownload(ask, quality: savedQuality, onChoose: onChoose)
+        } else {
+            libraryLane.downloadAsk = ask
+        }
+    }
+
+    /**
+     * Resolves streams for one film/episode or a whole season in sequence, re-verifying the starting viewer and
+     * account after every `await` so a viewer switch never queues a download for the wrong viewer.
+     */
+    func startDownload(_ ask: DownloadAsk, quality: String, onChoose: ((String) -> Void)? = nil) {
+        libraryLane.downloadAsk = nil
+        if quality == "choose" {
+            if let first = ask.videoIds.first { onChoose?(first) }
+            return
+        }
+        guard !kidsNow, veraMayOpenDownloads else {
+            show("Downloads aren't available on a kids profile.")
+            return
+        }
+        let who = viewer?.id
+        let whoTag = veraTag(viewer)
+        let acct = libraryAccountKey
+        libraryLane.downloadStartSeq += 1
+        let startSeq = libraryLane.downloadStartSeq
+
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            var added = 0
+            var firstProblem: String?
+            for (index, videoId) in ask.videoIds.enumerated() {
+                guard !Task.isCancelled, startSeq == self.libraryLane.downloadStartSeq,
+                      DownloadRules.mayStartDownload(
+                          startingViewerId: who,
+                          startingViewerTag: whoTag,
+                          startingAccount: acct,
+                          currentViewerId: self.viewer?.id,
+                          currentViewerTag: self.veraTag(self.viewer),
+                          currentAccount: self.libraryAccountKey,
+                          kidsNow: self.kidsNow
+                      ) else {
+                    self.libraryLane.downloadBusy = nil
+                    return
+                }
+                self.libraryLane.downloadBusy = ask.videoIds.count > 1
+                    ? "Finding streams… \(index + 1) of \(ask.videoIds.count)"
+                    : "Finding the stream…"
+                let result = await self.fetchDownloadStream(type: ask.type, metaId: ask.metaId, videoId: videoId, quality: quality, for: who)
+                // Re-check viewer & account AFTER await before adding to Downloads
+                guard !Task.isCancelled, startSeq == self.libraryLane.downloadStartSeq,
+                      DownloadRules.mayStartDownload(
+                          startingViewerId: who,
+                          startingViewerTag: whoTag,
+                          startingAccount: acct,
+                          currentViewerId: self.viewer?.id,
+                          currentViewerTag: self.veraTag(self.viewer),
+                          currentAccount: self.libraryAccountKey,
+                          kidsNow: self.kidsNow
+                      ) else {
+                    self.libraryLane.downloadBusy = nil
+                    return
+                }
+                switch result {
+                case .success(let stream):
+                    if Downloads.shared.add(stream, quiet: true) { added += 1 }
+                case .failure(let error):
+                    if firstProblem == nil { firstProblem = error.localizedDescription }
+                }
+            }
+            self.libraryLane.downloadBusy = nil
+            self.show(DownloadRules.batchMessage(added: added, total: ask.videoIds.count, firstProblem: firstProblem))
+        }
+        libraryLane.setDownloadBatchTask(task)
+    }
+
+    /** Re-fetches a fresh stream for a paused (post-restart) or failed download, viewer-guarded after every await */
+    func redownload(_ item: Downloads.Item) {
+        guard !kidsNow, veraMayOpenDownloads, Downloads.shared.owns(item) else { return }
+        let type = item.metaType
+        let metaId = item.metaId
+        let videoId = item.videoId.isEmpty ? metaId : item.videoId
+        guard !type.isEmpty, !metaId.isEmpty else {
+            show("Couldn't retry \(item.title). Try downloading it from its title page.")
+            return
+        }
+        let quality = Downloads.shared.settings.quality == "ask" ? "best" : Downloads.shared.settings.quality
+        let who = viewer?.id
+        let whoTag = veraTag(viewer)
+        let acct = libraryAccountKey
+        libraryLane.downloadStartSeq += 1
+        let startSeq = libraryLane.downloadStartSeq
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let result = await self.fetchDownloadStream(type: type, metaId: metaId, videoId: videoId, quality: quality, for: who)
+            guard !Task.isCancelled, startSeq == self.libraryLane.downloadStartSeq,
+                  Downloads.shared.owns(item),
+                  DownloadRules.mayStartDownload(
+                      startingViewerId: who,
+                      startingViewerTag: whoTag,
+                      startingAccount: acct,
+                      currentViewerId: self.viewer?.id,
+                      currentViewerTag: self.veraTag(self.viewer),
+                      currentAccount: self.libraryAccountKey,
+                      kidsNow: self.kidsNow
+                  ) else { return }
+            switch result {
+            case .success(let stream):
+                Downloads.shared.add(stream)
+            case .failure(let error):
+                self.show(error.localizedDescription)
+            }
+        }
+    }
+
+    private func fetchDownloadStream(
+        type: String,
+        metaId: String,
+        videoId: String,
+        quality: String,
+        for who: String?
+    ) async -> Result<JSON, Page.Failure> {
+        guard !kidsNow else { return .failure(Page.Failure(message: "Downloads aren't available on a kids profile.")) }
+        guard let answer = await veraDxForViewer(who, "phone.download", type, metaId, videoId, quality, timeout: 60) as? JSON else {
+            return .failure(Page.Failure(message: "Vera didn't answer. Try again."))
+        }
+        if let stream = answer.object("stream") {
+            return .success(stream)
+        }
+        return .failure(Page.Failure(message: answer.text("error") ?? "Couldn't find a stream to download."))
+    }
+
+    #if DEBUG && targetEnvironment(simulator)
+    /** Seeds Downloads from a fixture's `dx["phone.veraFixtureDownloads"]` when present */
+    func loadFixtureDownloadsIfPresent() async {
+        guard let fixture = VeraFixture.current, fixture.has("dx", method: "phone.veraFixtureDownloads") else { return }
+        if let raw = await dx("phone.veraFixtureDownloads") as? JSON {
+            Downloads.shared.applyFixtureDownloads(raw)
+        }
+    }
+    #endif
 
     /** A download, from the phone — re-checks the viewer and ownership after every await before launching */
     func play(download item: Downloads.Item) {

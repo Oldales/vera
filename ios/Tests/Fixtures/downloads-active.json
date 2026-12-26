@@ -1,0 +1,112 @@
+{
+  "from": "library-full.json",
+  "dx": {
+    "phone.veraFixtureDownloads": {
+      "isOnline": true,
+      "isExpensive": false,
+      "settings": {"quality": "1080", "autoDelete": "off", "wifiOnly": false},
+      "items": [
+        {
+          "id": "dl-film-1",
+          "state": "done",
+          "written": 2400000000,
+          "expected": 2400000000,
+          "file": "video.mkv",
+          "watchedAt": 1735000000000,
+          "payload": {
+            "title": "Harbour Lights",
+            "subtitle": "",
+            "metaType": "movie",
+            "veraTitle": "tt99999901",
+            "videoId": "tt99999901",
+            "poster": "drawn:poster:Harbour Lights",
+            "background": "drawn:wide:Harbour Lights",
+            "quality": "1080p",
+            "provider": "Fixture",
+            "veraAdult": "clean"
+          }
+        },
+        {
+          "id": "dl-ep-1",
+          "state": "downloading",
+          "written": 672000000,
+          "expected": 1600000000,
+          "payload": {
+            "title": "North Station",
+            "subtitle": "S2, E1 · Cold Line",
+            "metaType": "series",
+            "veraTitle": "tt99999911",
+            "videoId": "tt99999911:2:1",
+            "season": 2,
+            "number": 1,
+            "poster": "drawn:poster:North Station",
+            "background": "drawn:wide:North Station",
+            "quality": "1080p",
+            "provider": "Fixture",
+            "veraAdult": "clean"
+          }
+        },
+        {
+          "id": "dl-ep-2",
+          "state": "paused",
+          "written": 410000000,
+          "expected": 1000000000,
+          "payload": {
+            "title": "North Station",
+            "subtitle": "S2, E2 · Last Signal",
+            "metaType": "series",
+            "veraTitle": "tt99999911",
+            "videoId": "tt99999911:2:2",
+            "season": 2,
+            "number": 2,
+            "poster": "drawn:poster:North Station",
+            "background": "drawn:wide:North Station",
+            "quality": "1080p",
+            "provider": "Fixture",
+            "veraAdult": "clean"
+          }
+        },
+        {
+          "id": "dl-ep-3",
+          "state": "waiting",
+          "written": 0,
+          "expected": 1100000000,
+          "payload": {
+            "title": "North Station",
+            "subtitle": "S2, E3 · The Night Shift",
+            "metaType": "series",
+            "veraTitle": "tt99999911",
+            "videoId": "tt99999911:2:3",
+            "season": 2,
+            "number": 3,
+            "poster": "drawn:poster:North Station",
+            "background": "drawn:wide:North Station",
+            "quality": "1080p",
+            "provider": "Fixture",
+            "veraAdult": "clean"
+          }
+        },
+        {
+          "id": "dl-ep-4",
+          "state": "failed",
+          "written": 120000000,
+          "expected": 1200000000,
+          "payload": {
+            "title": "North Station",
+            "subtitle": "S2, E4 · Blackout",
+            "metaType": "series",
+            "veraTitle": "tt99999911",
+            "videoId": "tt99999911:2:4",
+            "season": 2,
+            "number": 4,
+            "poster": "drawn:poster:North Station",
+            "background": "drawn:wide:North Station",
+            "quality": "1080p",
+            "provider": "Fixture",
+            "veraAdult": "clean"
+          }
+        }
+      ]
+    }
+  }
+}
