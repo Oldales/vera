@@ -1409,7 +1409,9 @@
           for (const x of (merged.value && merged.value.list) || []) {
             if (x && x.id && (Number(x.kids) > 0 || Number(x.maxAge) > 0) && store.get(`adultContent:${x.id}`, null) != null) store.set(`adultContent:${x.id}`, null);
           }
-          if (!this.keep(key, e, before, merged.value, syncMerge.shared)) continue;
+          const kept = this.keep(key, e, before, merged.value, syncMerge.shared);
+          if (typeof watchParty !== "undefined") watchParty.party.look(); // (the viewer in a party may be gone)
+          if (!kept) continue;
         } else if (key === "libraryOwners" && e.v && typeof e.v === "object") {
           const merged = syncMerge.owners(before, e.v, newer, aliases, base && base.v);
           if (!this.keep(key, e, before, merged)) continue;

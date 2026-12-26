@@ -12573,7 +12573,8 @@ function veraWarmStreamChecks(rawEntries, filterStreams, meta, video, aliases, o
     // Vera: a party is the viewer's who joined it (PartySpec.lean section 7), and so is the code "Rejoin last party"
     // offers. One code for the whole device offered a viewer the last one's. That code (dxParty.lastCode) is let go:
     // whose it was isn't known
-    const viewerNow = () => viewers.current().id;
+    // (nobody, while a viewer deleted on another device only holds its age limit here: viewers.held)
+    const viewerNow = () => (viewers.held() ? null : viewers.current().id);
     const lastCodes = {
       all() {
         try {
@@ -12672,42 +12673,40 @@ function veraWarmStreamChecks(rawEntries, filterStreams, meta, video, aliases, o
 
     // Keys are kept per party, so you're still the same person when you come back, and no two
     // parties can link you. The last few are kept.
+    // Vera: and per viewer, so someone else on this device joining the same party is themselves there, not its host. A
+    // key saved before has no viewer: whose it was isn't known, so it's let go
     function savedKeys() {
       try { return JSON.parse(store.get("keys") || "[]"); } catch (_) { return []; }
     }
 
-    // Vera: and per viewer, so someone else on this device joining the same party is themselves there, not its host.
-    // (A key saved before has no viewer and still counts for its party)
-    const keyOf = (code, viewer) => (k) => k.code === code && (!k.viewer || k.viewer === viewer);
-
-    async function keepKey(code, pair, viewer) {
-      const entry = { code, viewer, pub: await crypto.subtle.exportKey("jwk", pair.publicKey), key: await crypto.subtle.exportKey("jwk", pair.privateKey) };
-      store.set("keys", JSON.stringify([entry, ...savedKeys().filter((k) => !keyOf(code, viewer)(k))].slice(0, 12)));
+    // (at once, for the viewer whose party it now is: a key written later came back after signing out)
+    function keepKey(entry) {
+      const theirs = savedKeys().filter((k) => k.viewer === entry.viewer && k.code !== entry.code).slice(0, 11);
+      store.set("keys", JSON.stringify([entry, ...theirs, ...savedKeys().filter((k) => k.viewer && k.viewer !== entry.viewer)]));
     }
 
     function makePair() {
       return crypto.subtle.generateKey(ECDSA, true, ["sign", "verify"]);
     }
 
-    async function keyFor(code, viewer) {
-      const saved = savedKeys().find(keyOf(code, viewer));
+    // Who [viewer] is in the party: the key they had there, or [made] (a new party's), or a new one. fresh: what to keep
+    async function keyFor(code, viewer, made = null) {
+      const saved = made ? null : savedKeys().find((k) => k.code === code && k.viewer === viewer);
       if (saved) {
-        return identity({
+        return { self: await identity({
           publicKey: await crypto.subtle.importKey("jwk", saved.pub, ECDSA, true, ["verify"]),
           privateKey: await crypto.subtle.importKey("jwk", saved.key, ECDSA, true, ["sign"]),
-        });
+        }), fresh: null };
       }
-      const pair = await makePair();
-      await keepKey(code, pair, viewer);
-      return identity(pair);
+      const pair = made || await makePair();
+      const fresh = { code, pub: await crypto.subtle.exportKey("jwk", pair.publicKey), key: await crypto.subtle.exportKey("jwk", pair.privateKey) };
+      return { self: await identity(pair), fresh };
     }
 
     // A new party: the code comes from the host's key
-    async function ownedCode(viewer) {
+    async function ownedCode() {
       const pair = await makePair();
-      const code = await codeOf(new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey)));
-      await keepKey(code, pair, viewer);
-      return code;
+      return { pair, code: await codeOf(new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey))) };
     }
 
     /* VERA:BEGIN vera/party/rules.js */
@@ -13214,7 +13213,10 @@ const partyRules = {
       // another viewer was chosen, or after leaving, is dropped (PartySpec.lean: party_is_current)
       begin() {
         this.leave(true);
-        this.viewer = viewerNow();
+        const viewer = viewerNow();
+        // (a room with a short code knows people by this id alone)
+        if (viewer !== this.viewer) this.me = randomId(8);
+        this.viewer = viewer;
         this.connecting = true;
         ui.render();
         return ++this.turn;
@@ -13222,8 +13224,8 @@ const partyRules = {
 
       async create(name) {
         const turn = this.begin();
-        const code = await this.during(turn, ownedCode(this.viewer));
-        if (turn === this.turn) await this.start(code, name, true, turn);
+        const { code, pair } = await this.during(turn, ownedCode());
+        if (turn === this.turn) await this.start(code, name, true, turn, pair);
       },
 
       // (a step of a start: when it fails, the party isn't on its way any more)
@@ -13245,15 +13247,22 @@ const partyRules = {
         if (was) ui.toast("You left the watch party when you switched profiles", "leave");
       },
 
-      async start(code, name, creator, turn = this.begin()) {
+      // (after the viewers changed: another one's party ends, and an open lobby shows this one's name and code)
+      look() {
+        this.nowWith(viewerNow());
+        ui.render();
+      },
+
+      async start(code, name, creator, turn = this.begin(), made = null) {
         const owned = code.length === OWNED_CODE_LENGTH;
-        const viewer = this.viewer;
-        const [room, self, isOwner] = await this.during(turn, (async () => {
+        const [room, self, isOwner, fresh] = await this.during(turn, (async () => {
           const room = await deriveRoom(code);
-          const self = owned ? await keyFor(code, viewer) : null;
-          return [room, self, !!self && (await codeOf(self.raw)) === code];
+          const { self, fresh } = owned ? await keyFor(code, this.viewer, made) : {};
+          return [room, self || null, !!self && (await codeOf(self.raw)) === code, fresh];
         })());
+        if (turn === this.turn) this.nowWith(viewerNow());
         if (turn !== this.turn) return;
+        if (fresh) keepKey({ ...fresh, viewer: this.viewer });
         this.owned = owned;
         this.self = self;
         this.ownerId = null;
@@ -13352,13 +13361,12 @@ const partyRules = {
 
       async send(msg) {
         if (!this.key) return;
-        const key = this.key;
-        const links = this.links;
+        const { key, links, self } = this;
         let body = { ...msg, v: 1, from: this.me, sid: this.sid, ts: Date.now(), name: this.name, joinedAt: this.joinedAt, creator: this.creator, n: ++this.seq };
         if (this.owned) {
           const signed = JSON.stringify(body);
-          const sig = new Uint8Array(await crypto.subtle.sign(SIGNING, this.self.sign, enc.encode(signed)));
-          body = { signed, pub: this.self.pub, sig: toB64(sig) };
+          const sig = new Uint8Array(await crypto.subtle.sign(SIGNING, self.sign, enc.encode(signed)));
+          body = { signed, pub: self.pub, sig: toB64(sig) };
         }
         const bytes = await seal(key, body);
         // Vera: (a goodbye goes out on the links it was said on: by now the party is left, and friends saw this person
@@ -13524,6 +13532,7 @@ const partyRules = {
           this.peers.set(msg.from, p);
         }
         p.name = String(msg.name || "Friend").slice(0, 24);
+        p.sid = msg.sid;
         p.lastSeen = now;
         if (typeof msg.joinedAt === "number" && Number.isFinite(msg.joinedAt)) {
           // Clamp sender-supplied joinedAt so a peer cannot backdate it earlier than local firstSeen/room start.
@@ -13541,7 +13550,7 @@ const partyRules = {
       handle(msg) {
         if (msg.type === "bye") {
           const p = this.peers.get(msg.from);
-          if (p) {
+          if (p && p.sid === msg.sid) { // Vera: (not the goodbye of before they came back)
             this.peers.delete(msg.from);
             ui.toast(`${p.name} left`, "leave");
             ui.render();
@@ -14543,9 +14552,12 @@ const partyRules = {
         if (!this.open) return;
         const active = document.activeElement;
         const focused = active && this.panel.contains(active) && active.classList.length ? active.classList[active.classList.length - 1] : null;
-        const draft = this.panel.querySelector(".dxp-say")?.value || "";
-        const codeDraft = this.panel.querySelector(".dxp-join-code")?.value || "";
-        const nameDraft = this.panel.querySelector(".dxp-name")?.value;
+        // Vera: (what another viewer was typing isn't put back)
+        const theirs = this.drawnFor !== undefined && this.drawnFor !== viewerNow();
+        this.drawnFor = viewerNow();
+        const draft = !theirs && this.panel.querySelector(".dxp-say")?.value || "";
+        const codeDraft = !theirs && this.panel.querySelector(".dxp-join-code")?.value || "";
+        const nameDraft = theirs ? undefined : this.panel.querySelector(".dxp-name")?.value;
         this.panel.innerHTML = party.active ? this.partyHtml() : this.lobbyHtml();
         const say = this.panel.querySelector(".dxp-say");
         if (say) say.value = draft;
@@ -14865,6 +14877,7 @@ const partyRules = {
       // Called from the main sync loop
       ensure() {
         if (!settings.watchParty) {
+          party.leave(true); // Vera: (started from the TV's own screens, it isn't on this panel)
           if (mounted) this.stop();
           return;
         }
@@ -19867,7 +19880,9 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
           for (const x of (merged.value && merged.value.list) || []) {
             if (x && x.id && (Number(x.kids) > 0 || Number(x.maxAge) > 0) && store.get(`adultContent:${x.id}`, null) != null) store.set(`adultContent:${x.id}`, null);
           }
-          if (!this.keep(key, e, before, merged.value, syncMerge.shared)) continue;
+          const kept = this.keep(key, e, before, merged.value, syncMerge.shared);
+          if (typeof watchParty !== "undefined") watchParty.party.look(); // (the viewer in a party may be gone)
+          if (!kept) continue;
         } else if (key === "libraryOwners" && e.v && typeof e.v === "object") {
           const merged = syncMerge.owners(before, e.v, newer, aliases, base && base.v);
           if (!this.keep(key, e, before, merged)) continue;
@@ -20347,6 +20362,7 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
       this.save({ ...picked, current: id }, { mirror: true }); // Vera: (only this device's picked viewer changed)
       // the watch party introduces you by this name
       try { localStorage.setItem("dxParty.name", this.current().name); } catch (_) { /* ignore */ }
+      if (typeof watchParty !== "undefined") watchParty.party.look(); // Vera
       stats.load();
       playback.applied = null;
       // a kids profile (or leaving one) changes what's on show, the billboard included
