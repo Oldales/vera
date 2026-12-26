@@ -482,6 +482,92 @@ describe("Wave A2: P3-5 addonsLocked retry & bail", () => {
     locked = false;
     const ok = await ensureAddonsUnlocked({ profile: { addonsLocked: true, addons: [] } });
     assert.ok(ok && ok.addonsLocked === false);
+
+    // Track B F-3: addonsLoading without addonsLocked waits for the active switch pull
+    // without dispatching a duplicate PullAddonsFromAPI, and returns null if still loading.
+    let loading = true;
+    const loadingDispatched = [];
+    const loadingListeners = [];
+    const ensureLoading = vm.runInNewContext(`${fnSrc}\nensureAddonsUnlocked`, {
+      window: { __veraOnCoreEvent(fn) { loadingListeners.push(fn); return () => {}; } },
+      setTimeout, clearTimeout, Promise, Array,
+      core: () => ({
+        getState: async () => ({ profile: { addonsLocked: false, addonsLoading: loading, addons: [] } }),
+        dispatch: async (a) => { loadingDispatched.push(a); },
+      }),
+    });
+    const pending = ensureLoading({ profile: { addonsLocked: false, addonsLoading: true, addons: [] } });
+    setTimeout(() => {
+      loading = false;
+      for (const l of loadingListeners) l({ name: "CoreEvent", args: { event: "AddonsPulledFromAPI" } });
+    }, 5);
+    const settled = await pending;
+    assert.ok(settled && settled.addonsLoading === false);
+    assert.equal(loadingDispatched.length, 0, "does not dispatch duplicate PullAddonsFromAPI while addonsLoading");
+  });
+
+  test("dxbi-engine.js waits for addonsLoading without duplicate PullAddonsFromAPI and throws if still loading", async () => {
+    const runLoading = async (clearsLoading) => {
+      const dispatched = [];
+      let loading = true;
+      const replies = [];
+      const win = {
+        __dxbi: { veraEnsureCore() {}, version: "2.38.541", phone: { veraVerdict: () => true } },
+        DxbiTV: { engine: (_tok, raw) => replies.push(JSON.parse(raw)) },
+        core: {
+          getState: async (name) => {
+            if (name === "ctx") return {
+              profile: { addonsLocked: false, addonsLoading: loading, addons: [] },
+              userProfiles: [{ _id: "profile-a", selected: true }],
+            };
+            if (name === "remote_addons") return { catalog: { content: { type: "Ready", content: [{ transportUrl: "https://b.test/manifest.json", manifest: { id: "b", name: "B" }, flags: {} }] } } };
+            return {};
+          },
+          dispatch: async (action) => { dispatched.push(action); },
+        },
+        addEventListener() {},
+        location: { hash: "#/" },
+      };
+      const timers = new Set();
+      const trackTimeout = (fn, ms) => {
+        const id = setTimeout(() => { timers.delete(id); fn(); }, ms);
+        timers.add(id);
+        return id;
+      };
+      const trackClear = (id) => { timers.delete(id); clearTimeout(id); };
+      const ctx = {
+        window: win, document: { readyState: "complete", addEventListener() {} },
+        navigator: { onLine: true },
+        localStorage: makeStorage(),
+        setTimeout: trackTimeout, clearTimeout: trackClear, setInterval: () => 0, clearInterval() {},
+        Promise, JSON, Date, Array, Object, String, Number, Boolean, Error, Map, Set, RegExp, URL, encodeURIComponent,
+        console,
+      };
+      try {
+        createCoreHub(win, { setTimeout: trackTimeout });
+        vm.runInNewContext(engineSource, ctx);
+        await new Promise((r) => setTimeout(r, 30));
+        const req = win.__dxbiEngine.handle({ id: "req-load", op: "addonInstall", args: { transportUrl: "https://b.test/manifest.json" } });
+        setTimeout(() => {
+          if (clearsLoading) loading = false;
+          win.onCoreEvent?.({ name: "CoreEvent", args: { event: "AddonsPulledFromAPI" } });
+        }, 10);
+        await req;
+        return { reply: replies.find((r) => r.id === "req-load"), dispatched };
+      } finally {
+        for (const id of timers) clearTimeout(id);
+      }
+    };
+
+    const stillLoading = await runLoading(false);
+    assert.equal(stillLoading.reply.error, "Stremio didn't answer");
+    assert.equal(stillLoading.dispatched.some((a) => a.args?.action === "PullAddonsFromAPI"), false);
+    assert.equal(stillLoading.dispatched.some((a) => a.args?.action === "InstallAddon"), false);
+
+    const finished = await runLoading(true);
+    assert.equal(finished.reply.error, undefined);
+    assert.equal(finished.dispatched.some((a) => a.args?.action === "PullAddonsFromAPI"), false);
+    assert.equal(finished.dispatched.some((a) => a.args?.action === "InstallAddon"), true);
   });
 });
 
