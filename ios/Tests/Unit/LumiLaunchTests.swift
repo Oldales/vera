@@ -125,18 +125,32 @@ final class LumiLaunchTests: XCTestCase {
         let intro = VeraLaunchIntro()
         XCTAssertTrue(intro.claim())
         XCTAssertFalse(intro.claim())
+        XCTAssertTrue(intro.active)
+        XCTAssertTrue(intro.wasClaimed)
         XCTAssertTrue(intro.holdsHome)
         XCTAssertTrue(intro.holdsPicker)
         XCTAssertTrue(intro.takePlay())
         XCTAssertFalse(intro.takePlay())
         intro.releaseHome()
         XCTAssertFalse(intro.holdsHome)
+        XCTAssertTrue(intro.didCover)
         XCTAssertTrue(intro.holdsPicker)
-        intro.finished()
+        intro.finished(draws: 42)
+        XCTAssertFalse(intro.active)
         XCTAssertFalse(intro.holdsPicker)
+        XCTAssertEqual(intro.lastCompletedDraws, 42)
         XCTAssertFalse(intro.hasCoverPlayed)
         intro.markCoverPlayed()
         XCTAssertTrue(intro.hasCoverPlayed)
+
+        // Skipping clears active and holds immediately (e.g. backgrounding, link, notification, PiP)
+        let skipped = VeraLaunchIntro()
+        XCTAssertTrue(skipped.claim())
+        skipped.skip()
+        XCTAssertFalse(skipped.active)
+        XCTAssertFalse(skipped.holdsHome)
+        XCTAssertFalse(skipped.holdsPicker)
+        XCTAssertFalse(skipped.claim())
 
         // Calm default launch paints without a display-link loop, then settles cleanly; mid-flight Reduce Motion stops cleanly.
         let calmDriver = LaunchIntroDriver()
@@ -156,6 +170,79 @@ final class LumiLaunchTests: XCTestCase {
         XCTAssertTrue(liveDone)
         XCTAssertFalse(liveDriver.isRunning)
         liveDriver.stop()
+    }
+
+    func testLaunchVisibilityRules() {
+        // Fast Home during launch: tabs mount underneath to load, but quiet & update wait until launch ends.
+        let fastHome = LaunchVisibility.resolve(LaunchGateInput(
+            inside: true, viewerGateClear: true, wantsWhoPicker: false, viewerSettled: true,
+            launchActive: true, hasUpdateOffer: false, hasWhatsNew: false, hasPlayback: false
+        ))
+        XCTAssertFalse(fastHome.skipLaunch)
+        XCTAssertTrue(fastHome.showTabs)
+        XCTAssertFalse(fastHome.presentWhoPicker)
+        XCTAssertFalse(fastHome.isQuiet)
+        XCTAssertTrue(fastHome.updateWaits)
+
+        // After launch finishes on Home: tabs stay shown, quiet opens, update no longer held by launch.
+        let afterHome = LaunchVisibility.resolve(LaunchGateInput(
+            inside: true, viewerGateClear: true, wantsWhoPicker: false, viewerSettled: true,
+            launchActive: false, hasUpdateOffer: false, hasWhatsNew: false, hasPlayback: false
+        ))
+        XCTAssertTrue(afterHome.showTabs)
+        XCTAssertTrue(afterHome.isQuiet)
+        XCTAssertFalse(afterHome.updateWaits)
+
+        // Fast Who's watching (locked / kids / multi-viewer gate): tabs NEVER mount; picker waits until launch ends.
+        let fastWho = LaunchVisibility.resolve(LaunchGateInput(
+            inside: true, viewerGateClear: false, wantsWhoPicker: true, viewerSettled: true,
+            launchActive: true, hasUpdateOffer: false, hasWhatsNew: false, hasPlayback: false
+        ))
+        XCTAssertFalse(fastWho.showTabs)
+        XCTAssertFalse(fastWho.presentWhoPicker)
+        XCTAssertFalse(fastWho.isQuiet)
+        XCTAssertTrue(fastWho.updateWaits)
+
+        // Once launch ends with gate still closed: Who's watching presents, tabs still NEVER mount.
+        let afterWho = LaunchVisibility.resolve(LaunchGateInput(
+            inside: true, viewerGateClear: false, wantsWhoPicker: true, viewerSettled: true,
+            launchActive: false, hasUpdateOffer: false, hasWhatsNew: false, hasPlayback: false
+        ))
+        XCTAssertFalse(afterWho.showTabs)
+        XCTAssertTrue(afterWho.presentWhoPicker)
+        XCTAssertFalse(afterWho.isQuiet)
+        XCTAssertTrue(afterWho.updateWaits)
+
+        // Slow startup (veraWho unanswered): LaunchCover stays underneath after launch ends.
+        let slowStart = LaunchVisibility.resolve(LaunchGateInput(
+            inside: true, viewerGateClear: false, wantsWhoPicker: false, viewerSettled: false,
+            launchActive: false, hasUpdateOffer: false, hasWhatsNew: false, hasPlayback: false
+        ))
+        XCTAssertFalse(slowStart.showTabs)
+        XCTAssertFalse(slowStart.presentWhoPicker)
+        XCTAssertFalse(slowStart.isQuiet)
+        XCTAssertFalse(slowStart.updateWaits)
+
+        // Signed out: WelcomeView is shown, tabs never mount.
+        let signedOut = LaunchVisibility.resolve(LaunchGateInput(
+            inside: false, viewerGateClear: true, wantsWhoPicker: false, viewerSettled: true,
+            launchActive: true, hasUpdateOffer: false, hasWhatsNew: false, hasPlayback: false
+        ))
+        XCTAssertFalse(signedOut.showTabs)
+        XCTAssertFalse(signedOut.isQuiet)
+        XCTAssertTrue(signedOut.updateWaits)
+
+        // Opening from a link, notification, or PiP skips launch immediately while keeping the viewer gate intact.
+        for trigger in [
+            LaunchGateInput(inside: true, viewerGateClear: false, wantsWhoPicker: true, viewerSettled: true, launchActive: true, hasUpdateOffer: false, hasWhatsNew: false, hasPlayback: false, openedFromLink: true),
+            LaunchGateInput(inside: true, viewerGateClear: false, wantsWhoPicker: true, viewerSettled: true, launchActive: true, hasUpdateOffer: false, hasWhatsNew: false, hasPlayback: false, openedFromNotification: true),
+            LaunchGateInput(inside: true, viewerGateClear: false, wantsWhoPicker: true, viewerSettled: true, launchActive: true, hasUpdateOffer: false, hasWhatsNew: false, hasPlayback: true, inPictureInPicture: true),
+        ] {
+            let decision = LaunchVisibility.resolve(trigger)
+            XCTAssertTrue(decision.skipLaunch)
+            XCTAssertFalse(decision.showTabs)
+            XCTAssertTrue(decision.presentWhoPicker)
+        }
     }
 
     // MARK: - Visual keyframe strip (side-by-side against Android launch-frames.png)

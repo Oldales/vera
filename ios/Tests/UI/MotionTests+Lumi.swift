@@ -43,17 +43,18 @@ extension MotionTests {
 
     func testLaunchCoverIntro() throws {
         try open("lumi-launch")
-        let cover = app.otherElements["Starting"].firstMatch
-        XCTAssertTrue(cover.waitForExistence(timeout: 10), "LaunchCover Starting element missing")
-        let pred = NSPredicate(format: "value CONTAINS %@", "phase=waiting")
-        let exp = XCTNSPredicateExpectation(predicate: pred, object: cover)
-        XCTAssertEqual(XCTWaiter.wait(for: [exp], timeout: 6), .completed, "LaunchCover did not finish intro: \(cover.value ?? "")")
-        let val = cover.value as? String ?? ""
+        let status = app.descendants(matching: .any)["LaunchIntroStatus"].firstMatch
+        XCTAssertTrue(status.waitForExistence(timeout: 10), "LaunchIntroStatus missing")
+        let pred = NSPredicate(format: "value CONTAINS %@", "done=1,covered=1")
+        let exp = XCTNSPredicateExpectation(predicate: pred, object: status)
+        XCTAssertEqual(XCTWaiter.wait(for: [exp], timeout: 8), .completed, "LaunchIntro did not finish: \(status.value ?? "")")
+        let val = status.value as? String ?? ""
         let draws = val
             .split(separator: ",")
             .first { $0.hasPrefix("draws=") }
             .flatMap { Int($0.dropFirst("draws=".count)) } ?? 0
         XCTAssertGreaterThan(draws, 20, "LaunchIntro Canvas must redraw live frames: \(val)")
+        XCTAssertTrue(app.otherElements["Starting"].firstMatch.waitForExistence(timeout: 5), "LaunchCover waiting view missing after intro")
         Thread.sleep(forTimeInterval: 0.6)
     }
 }

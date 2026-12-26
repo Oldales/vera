@@ -41,23 +41,94 @@ extension ScreenTests {
 
     /** The screen this moment. `shot` waits for it to stand still, and by then Lumi's face is back to calm (4.2 s) */
     private func snap(_ name: String) throws {
-        let png = XCUIScreen.main.screenshot().pngRepresentation
+        let picture = XCUIScreen.main.screenshot()
+        let attached = XCTAttachment(screenshot: picture)
+        attached.name = name
+        attached.lifetime = .keepAlways
+        add(attached)
         guard let folder = ProcessInfo.processInfo.environment["VERA_SHOTS"] else { return }
-        try png.write(to: URL(fileURLWithPath: folder).appendingPathComponent("\(name).png"))
+        try picture.pngRepresentation.write(to: URL(fileURLWithPath: folder).appendingPathComponent("\(name).png"))
     }
 
-    /** The three loading stages as they play: at rest after their intro, then with the face a tap gives Lumi */
+    private func waitStatus(_ identifier: String, contains needle: String, timeout: TimeInterval = 15, file: StaticString = #filePath, line: UInt = #line) -> String {
+        let el = app.descendants(matching: .any)[identifier].firstMatch
+        XCTAssertTrue(el.waitForExistence(timeout: timeout), "\(identifier) missing", file: file, line: line)
+        let pred = NSPredicate(format: "value CONTAINS %@", needle)
+        let exp = XCTNSPredicateExpectation(predicate: pred, object: el)
+        XCTAssertEqual(XCTWaiter.wait(for: [exp], timeout: timeout), .completed, "\(identifier) never contained \"\(needle)\": \(el.value ?? "")", file: file, line: line)
+        return el.value as? String ?? ""
+    }
+
+    private func intField(_ name: String, in status: String) -> Int {
+        status.split(separator: ",")
+            .first { $0.hasPrefix("\(name)=") }
+            .flatMap { Int($0.dropFirst(name.count + 1)) } ?? 0
+    }
+
+    private func coordCenter(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) -> XCUICoordinate {
+        let frame = element.frame
+        XCTAssertGreaterThan(frame.width, 0, "target has zero width", file: file, line: line)
+        XCTAssertGreaterThan(frame.height, 0, "target has zero height", file: file, line: line)
+        return app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: frame.midX, dy: frame.midY))
+    }
+
+    /** Launch overlay over Home (picture + tap block), fast Home reveal, and fast Who's watching reveal (viewer gate kept). */
+    func testLaunchOverHomeAndWho() throws {
+        // 1. Frozen mid-hop launch overlay over Home: proves the overlay paints over Home and blocks taps underneath.
+        try open("lumi-launch-over-home")
+        let overlay = app.descendants(matching: .any)["LaunchIntroOverlay"].firstMatch
+        XCTAssertTrue(overlay.waitForExistence(timeout: 10), "LaunchIntroOverlay missing over Home")
+        try snap("lumi-launch-over-home")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(overlay.exists, "LaunchIntroOverlay disappeared on tap")
+        XCTAssertFalse(element("Continue Watching").isHittable, "Home took a tap through LaunchIntroOverlay")
+
+        // 2. Fast Home startup: launch finishes its flight (not cut short), then reveals interactive Home.
+        try open("lumi-launch-home")
+        let homeStatus = waitStatus("LaunchIntroStatus", contains: "done=1,covered=1", timeout: 10)
+        XCTAssertGreaterThan(intField("draws", in: homeStatus), 20, "Fast Home cut launch short: \(homeStatus)")
+        waitFor("Continue Watching")
+        assertHittable(element("Continue Watching"), "Home not interactive after launch reveal")
+
+        // 3. Fast Who's watching startup: launch finishes its flight, reveals picker, and never leaks Home.
+        try open("lumi-launch-who")
+        let whoStatus = waitStatus("LaunchIntroStatus", contains: "done=1,covered=1", timeout: 10)
+        XCTAssertGreaterThan(intField("draws", in: whoStatus), 20, "Fast Who's watching cut launch short: \(whoStatus)")
+        waitFor("Who's watching?")
+        XCTAssertFalse(element("Continue Watching").exists, "Viewer gate leaked Home before Who's watching")
+    }
+
+    /** The three loading stages: touch-ready at rest, exact body tap, hold-to-pet, star throw, and Calm display-link stop. */
     func testLumiStages() throws {
         try open("home", gallery: "lumi")
         for (name, style) in [("Lumi flare", "lumi_flare"), ("Lumi", "lumi"), ("Lumi spiral", "lumi_spiral")] {
             app.buttons[name].firstMatch.tap()
-            waitFor("\(style): awe")
-            // (Flare's intro is the longest, 4.73 s: a tap before its end does nothing)
-            Thread.sleep(forTimeInterval: 5.5)
-            shot("lumi-stage-\(style)")
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)).tap()
-            waitFor("\(style): awe happy")
+            _ = waitStatus("LumiStageStatus", contains: "style=\(style),ready=1", timeout: 15)
+            try snap("lumi-stage-\(style)")
+
+            let body = app.otherElements["LumiBodyTarget"].firstMatch
+            XCTAssertTrue(body.waitForExistence(timeout: 5), "LumiBodyTarget missing on \(style)")
+            coordCenter(body).tap()
+            _ = waitStatus("LumiStageStatus", contains: "faces=awe happy", timeout: 5)
             try snap("lumi-stage-\(style)-tapped")
+
+            if style == "lumi_flare" {
+                coordCenter(body).press(forDuration: 0.85)
+                _ = waitStatus("LumiStageStatus", contains: "pet=1", timeout: 5)
+
+                let star = app.otherElements["LumiStarTarget"].firstMatch
+                XCTAssertTrue(star.waitForExistence(timeout: 5), "LumiStarTarget missing on \(style)")
+                coordCenter(star).tap()
+                _ = waitStatus("LumiStageStatus", contains: "star=1", timeout: 5)
+
+                app.buttons["Calm"].firstMatch.tap()
+                let calmStart = waitStatus("LumiStageStatus", contains: "calm=1,running=0", timeout: 5)
+                let drawsBefore = intField("draws", in: calmStart)
+                Thread.sleep(forTimeInterval: 0.45)
+                let calmAfter = app.descendants(matching: .any)["LumiStageStatus"].firstMatch.value as? String ?? ""
+                let drawsAfter = intField("draws", in: calmAfter)
+                XCTAssertLessThanOrEqual(drawsAfter - drawsBefore, 1, "Calm stage kept ticking display link: \(calmStart) -> \(calmAfter)")
+            }
         }
     }
 }

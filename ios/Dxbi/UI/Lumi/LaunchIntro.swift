@@ -4,9 +4,61 @@ import Observation
 import QuartzCore
 import SwiftUI
 
+/** Pure visibility and launch-gating rules for `RootView` (tested in `LumiLaunchTests`). */
+struct LaunchGateInput: Equatable, Sendable {
+    var inside: Bool
+    var viewerGateClear: Bool
+    var wantsWhoPicker: Bool
+    var viewerSettled: Bool
+    var launchActive: Bool
+    var hasUpdateOffer: Bool
+    var hasWhatsNew: Bool
+    var hasPlayback: Bool
+    var openedFromLink: Bool = false
+    var openedFromNotification: Bool = false
+    var inPictureInPicture: Bool = false
+}
+
+struct LaunchGateDecision: Equatable, Sendable {
+    /** Skip or dismiss the launch intro when opening directly into a link, notification, or PiP. */
+    var skipLaunch: Bool
+    /** Mount `tabs` underneath as soon as the viewer gate allows; never true while locked or unclear. */
+    var showTabs: Bool
+    /** Hold back the `Who's watching?` cover while the launch intro plays. */
+    var presentWhoPicker: Bool
+    /** Hold back `quiet` notices (What's new, pending addon prompts) while the launch intro plays. */
+    var isQuiet: Bool
+    /** Hold back the update offer while the launch intro, picker, or What's new is up. */
+    var updateWaits: Bool
+}
+
+enum LaunchVisibility {
+    static func resolve(_ input: LaunchGateInput) -> LaunchGateDecision {
+        let skip = input.openedFromLink || input.openedFromNotification || input.inPictureInPicture
+        let launchUp = input.launchActive && !skip
+        let showTabs = input.inside && input.viewerGateClear
+        let presentWho = input.wantsWhoPicker && !launchUp
+        let isQuiet = input.inside
+            && input.viewerGateClear
+            && input.viewerSettled
+            && !input.wantsWhoPicker
+            && !launchUp
+            && !input.hasUpdateOffer
+            && !input.hasPlayback
+        let updateWaits = input.hasWhatsNew || input.wantsWhoPicker || launchUp
+        return LaunchGateDecision(
+            skipLaunch: skip,
+            showTabs: showTabs,
+            presentWhoPicker: presentWho,
+            isQuiet: isQuiet,
+            updateWaits: updateWaits
+        )
+    }
+}
+
 /**
  * Cold-start launch intro coordinator matching `VeraLaunchIntro` (`VeraLaunchIntro.kt`).
- * Ready for `App.swift` to claim once per process if mounted as a top-level overlay.
+ * Claimed once per process in `DxbiApp.init()` and mounted over `RootView`.
  */
 @MainActor
 @Observable
@@ -17,17 +69,65 @@ final class VeraLaunchIntro {
     private var toPlay = false
     private var coverPlayed = false
 
+    private(set) var active = false
+    private(set) var wasClaimed = false
+    private(set) var didCover = false
+    private(set) var lastCompletedDraws: UInt64 = 0
     private(set) var holdsHome = false
     private(set) var holdsPicker = false
+
+    static var fixtureFreezeMs: Double? {
+        #if DEBUG && targetEnvironment(simulator)
+        guard let fixture = VeraFixture.current,
+              fixture.has("dx", method: "vera.launchFreezeMs") else { return nil }
+        let value = fixture.answer("dx", ["method": "vera.launchFreezeMs"])
+        if let d = value as? Double { return d }
+        if let i = value as? Int { return Double(i) }
+        return nil
+        #else
+        return nil
+        #endif
+    }
+
+    @discardableResult
+    func claimIfNeeded(skip shouldSkip: Bool = false) -> Bool {
+        if shouldSkip {
+            skip()
+            return false
+        }
+        #if DEBUG && targetEnvironment(simulator)
+        if let fixture = VeraFixture.current {
+            let play = fixture.has("dx", method: "vera.playLaunchIntro")
+                && (fixture.answer("dx", ["method": "vera.playLaunchIntro"]) as? Bool) == true
+            if !play {
+                skip()
+                return false
+            }
+        }
+        #endif
+        return claim()
+    }
 
     @discardableResult
     func claim() -> Bool {
         guard !claimed else { return false }
         claimed = true
+        wasClaimed = true
         toPlay = true
+        active = true
+        didCover = false
+        lastCompletedDraws = 0
         holdsHome = true
         holdsPicker = true
         return true
+    }
+
+    func skip() {
+        claimed = true
+        toPlay = false
+        active = false
+        holdsHome = false
+        holdsPicker = false
     }
 
     func takePlay() -> Bool {
@@ -44,6 +144,7 @@ final class VeraLaunchIntro {
     }
 
     func releaseHome() {
+        didCover = true
         if holdsHome { holdsHome = false }
     }
 
@@ -52,7 +153,9 @@ final class VeraLaunchIntro {
         if holdsPicker { holdsPicker = false }
     }
 
-    func finished() {
+    func finished(draws: UInt64 = 0) {
+        if draws > 0 { lastCompletedDraws = draws }
+        active = false
         releasePicker()
     }
 }
@@ -822,22 +925,58 @@ private struct LaunchIntroCanvas: View {
 /** Once-per-process cold-start overlay matching Android's `VeraLaunchIntroOverlay`. */
 struct VeraLaunchIntroOverlay: View {
     var lively: Bool = true
-    @State private var active = VeraLaunchIntro.shared.takePlay()
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var launch = VeraLaunchIntro.shared
 
     var body: some View {
-        if active {
-            LaunchIntroView(
-                lively: lively,
-                fadeOutOnEnd: true,
-                onCovered: { VeraLaunchIntro.shared.releaseHome() },
-                onFinished: { _ in
-                    VeraLaunchIntro.shared.finished()
-                    active = false
-                }
-            )
-            .allowsHitTesting(true)
-            .accessibilityHidden(true)
-            .onDisappear { VeraLaunchIntro.shared.finished() }
+        ZStack {
+            if launch.active {
+                LaunchIntroView(
+                    lively: lively,
+                    fadeOutOnEnd: true,
+                    fixedTimeMs: VeraLaunchIntro.fixtureFreezeMs,
+                    onCovered: { launch.releaseHome() },
+                    onFinished: { draws in launch.finished(draws: draws) }
+                )
+                .contentShape(.rect)
+                .highPriorityGesture(DragGesture(minimumDistance: 0).onChanged { _ in }.onEnded { _ in })
+                .allowsHitTesting(true)
+                .modifier(LaunchIntroOverlayAccessibility())
+                .onDisappear { launch.finished() }
+            }
+            #if DEBUG && targetEnvironment(simulator)
+            if VeraFixture.current != nil && launch.wasClaimed {
+                Color.clear
+                    .frame(width: 1, height: 1)
+                    .allowsHitTesting(false)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityIdentifier("LaunchIntroStatus")
+                    .accessibilityLabel("LaunchIntroStatus")
+                    .accessibilityValue("active=\(launch.active ? 1 : 0),done=\(launch.active ? 0 : 1),covered=\(launch.didCover ? 1 : 0),draws=\(launch.lastCompletedDraws)")
+            }
+            #endif
         }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background && launch.active {
+                launch.skip()
+            }
+        }
+    }
+}
+
+private struct LaunchIntroOverlayAccessibility: ViewModifier {
+    func body(content: Content) -> some View {
+        #if DEBUG && targetEnvironment(simulator)
+        if VeraFixture.current != nil {
+            content
+                .accessibilityElement(children: .ignore)
+                .accessibilityIdentifier("LaunchIntroOverlay")
+                .accessibilityLabel("Launch intro")
+        } else {
+            content.accessibilityHidden(true)
+        }
+        #else
+        content.accessibilityHidden(true)
+        #endif
     }
 }

@@ -15,19 +15,25 @@ struct VeraLumiStage: View {
     var stillOverride: Bool? = nil
     /** Off for a drawing of the stage: ImageRenderer can't draw the layer that takes the touches */
     var touch: Bool = true
+    var hitBox: LumiHit? = nil
+    var driverBox: LumiStageDriver? = nil
     var exit: () -> Float = { 0 }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var driver = LumiStageDriver()
-    @State private var hit = LumiHit()
+    @State private var ownedDriver = LumiStageDriver()
+    @State private var ownedHit = LumiHit()
     @State private var cache = LumiPeekCache()
 
+    private var activeDriver: LumiStageDriver { driverBox ?? ownedDriver }
+    private var activeHit: LumiHit { hitBox ?? ownedHit }
     private var calm: Bool { stillOverride ?? reduceMotion }
     private var look: LumiAppearance { appearance ?? VeraLumiLook.shared.appearance }
 
     var body: some View {
         let currentLook = look
         let isCalm = calm
+        let driver = activeDriver
+        let hit = activeHit
         ZStack {
             LumiPeekBeams(
                 driver: driver,
@@ -58,10 +64,10 @@ struct VeraLumiStage: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background { if coversScreen { LumiCoversScreen() } }
         .accessibilityHidden(true)
-        .onAppear { driver.bind(physics: physics, calm: isCalm) }
-        .onDisappear { driver.stop() }
-        .onChange(of: ObjectIdentifier(physics)) { _, _ in driver.bind(physics: physics, calm: isCalm) }
-        .onChange(of: isCalm) { _, next in driver.bind(physics: physics, calm: next) }
+        .onAppear { activeDriver.bind(physics: physics, calm: isCalm) }
+        .onDisappear { activeDriver.stop() }
+        .onChange(of: ObjectIdentifier(physics)) { _, _ in activeDriver.bind(physics: physics, calm: isCalm) }
+        .onChange(of: isCalm) { _, next in activeDriver.bind(physics: physics, calm: next) }
     }
 }
 
