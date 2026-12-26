@@ -25,7 +25,9 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   find others with the same name; it now reads a few rows, and answers sooner. Apps in a browser window keep "not in the
   catalog" for 6 hours. The sync server does the same work in fewer steps, about a third less processing per sync in a local
   test. What the apps get stays the same (`tools/catalog-worker/README.md`, `one_call_same_answer` in
-  `SyncEndpointSpec.lean`).
+  `SyncEndpointSpec.lean`). It also adds up an account's size once a save instead of several times for every item: saving one
+  item reads 285 rows instead of 619 on an account with 138 of them, and 19 instead of 87 on one with 5
+  (`SyncQuotaSpec.lean`). A sync server you run yourself needs `npm run deploy` for it.
 - **Development (nothing changes in the apps):** Pull requests that touch the iPhone app now build it on a Mac, run its first
   tests and take pictures of every screen on two iPhones and an iPad (`.github/workflows/ios.yml`, `ios/Tests`,
   `tools/ios-check.py`).

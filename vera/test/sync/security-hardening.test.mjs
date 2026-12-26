@@ -101,7 +101,13 @@ test("Sync schema: 500-row cap and key/row overhead stop tiny-row quota bypass",
   db.exec(schema);
   const ins = db.prepare("INSERT INTO entries(account, k, t, v, s) VALUES (?, ?, ?, ?, ?)");
   for (let i = 0; i < 500; i++) ins.run("attacker", `progress:k${i}`, 1, "0", 1);
-  assert.throws(() => ins.run("attacker", "progress:k500", 1, "0", 1), /VERA_SYNC_QUOTA/);
+  const check = () => db.prepare("INSERT INTO vera_sync_limit(account, max_bytes, max_rows) VALUES (?, ?, ?)").run("attacker", 1048576, 500);
+  assert.doesNotThrow(check);
+  ins.run("attacker", "progress:k500", 1, "0", 1);
+  assert.throws(check, /VERA_SYNC_QUOTA/);
+  // (one value, whoever writes it)
+  assert.throws(() => ins.run("other", "progress:big", 1, "x".repeat(102401), 1), /VERA_SYNC_QUOTA/);
+  assert.throws(() => db.prepare("UPDATE entries SET v = ? WHERE k = 'progress:k0'").run("x".repeat(102401)), /VERA_SYNC_QUOTA/);
 });
 
 test("Share worker: one-time copy cannot be promoted to keep=true, unconsented scopes stripped, AI settings excluded, member can disconnect", async () => {
@@ -405,8 +411,12 @@ test("Pass 2C/2D Catalog & Log hardening: query plans, vibe noStore fallback, ca
     sdb.prepare("INSERT INTO entries(account, k, t, v, s) VALUES (?, ?, ?, ?, ?) ON CONFLICT(account,k) DO UPDATE SET t=excluded.t, v=excluded.v, s=excluded.s")
       .run("legacy", "progress:k0", 2, "1", 2);
   });
-  // Inserting a 501st brand-new key still aborts
-  assert.throws(() => ins.run("legacy", "progress:k500", 1, "0", 1), /VERA_SYNC_QUOTA/);
+  // Inserting a 501st brand-new key still aborts. A save that adds none gives no row limit, so an account over it keeps working
+  const check = (rows) => sdb.prepare("INSERT INTO vera_sync_limit(account, max_bytes, max_rows) VALUES (?, ?, ?)").run("legacy", 1048576, rows);
+  assert.doesNotThrow(() => check(500));
+  ins.run("legacy", "progress:k500", 1, "0", 1);
+  assert.throws(() => check(500), /VERA_SYNC_QUOTA/);
+  assert.doesNotThrow(() => check(null));
 });
 
 test("Pass 2B Plugin hardening: mpv command('stop'), persisted PIN lockout, maxAge switch, Watch Party protocol guards, case-insensitive AniList kids blocklist", async () => {

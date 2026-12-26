@@ -1,13 +1,16 @@
--- Apply before deploying the hardened Worker. Triggers enforce byte and row limits inside
--- the same SQLite transaction as writes, including simultaneous requests.
+-- Apply before deploying the hardened Worker. The limits are checked inside the same SQLite transaction as the writes,
+-- including simultaneous requests: one value by the triggers, the whole account by vera_sync_limit.
 DROP TRIGGER IF EXISTS vera_sync_insert_quota;
 CREATE TRIGGER vera_sync_insert_quota BEFORE INSERT ON entries BEGIN
-  SELECT CASE WHEN LENGTH(CAST(NEW.v AS BLOB)) > 102400 OR
-    (NOT EXISTS (SELECT 1 FROM entries WHERE account=NEW.account AND k=NEW.k)
-      AND (SELECT COUNT(*) FROM entries WHERE account=NEW.account) >= 500) OR
-    COALESCE((SELECT SUM(LENGTH(CAST(k AS BLOB)) + LENGTH(CAST(v AS BLOB)) + 64) FROM entries WHERE account=NEW.account AND k<>NEW.k),0)
-      + LENGTH(CAST(NEW.k AS BLOB)) + LENGTH(CAST(NEW.v AS BLOB)) + 64 > 1048576
-    THEN RAISE(ABORT, 'VERA_SYNC_QUOTA') END;
+  SELECT CASE WHEN LENGTH(CAST(NEW.v AS BLOB)) > 102400 THEN RAISE(ABORT, 'VERA_SYNC_QUOTA') END;
+END;
+-- The Worker's last write of a save goes in here: it stores nothing, and undoes the save when the account is over the
+-- limits it gives (no row limit: NULL). Once a save, because it reads the whole account and D1 counts every row.
+DROP VIEW IF EXISTS vera_sync_limit;
+CREATE VIEW vera_sync_limit AS SELECT '' AS account, 0 AS max_bytes, 0 AS max_rows WHERE 0;
+CREATE TRIGGER vera_sync_limit_check INSTEAD OF INSERT ON vera_sync_limit BEGIN
+  SELECT CASE WHEN SUM(LENGTH(CAST(k AS BLOB)) + LENGTH(CAST(v AS BLOB)) + 64) > NEW.max_bytes OR COUNT(*) > NEW.max_rows
+    THEN RAISE(ABORT, 'VERA_SYNC_QUOTA') END FROM entries WHERE account = NEW.account;
 END;
 -- Protect against a stale plaintext request that passed its checks before a
 -- concurrent request enabled encryption. This is in the write transaction.
@@ -23,10 +26,7 @@ WHEN OLD.k = 'settings' AND (
 END;
 DROP TRIGGER IF EXISTS vera_sync_update_quota;
 CREATE TRIGGER vera_sync_update_quota BEFORE UPDATE OF v ON entries BEGIN
-  SELECT CASE WHEN LENGTH(CAST(NEW.v AS BLOB)) > 102400 OR
-    COALESCE((SELECT SUM(LENGTH(CAST(k AS BLOB)) + LENGTH(CAST(v AS BLOB)) + 64) FROM entries WHERE account=NEW.account AND k<>NEW.k),0)
-      + LENGTH(CAST(NEW.k AS BLOB)) + LENGTH(CAST(NEW.v AS BLOB)) + 64 > 1048576
-    THEN RAISE(ABORT, 'VERA_SYNC_QUOTA') END;
+  SELECT CASE WHEN LENGTH(CAST(NEW.v AS BLOB)) > 102400 THEN RAISE(ABORT, 'VERA_SYNC_QUOTA') END;
 END;
 -- Per-account activity timestamp updated throttled on sync reads/writes so idle-account
 -- pruning never deletes active accounts that read without writing settings.

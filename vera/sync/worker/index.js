@@ -122,22 +122,14 @@ export default {
     try {
       // Protocol-2 read-only requests go straight to indexed deltas; clients decode envelopes and cannot write/downgrade.
       let current = null, initialStored = null;
+      // What the account has of these keys (and its settings), or all of it.
+      const inventory = async (all) => (await env.DB.prepare(
+        "SELECT k, t, LENGTH(CAST(k AS BLOB)) + LENGTH(CAST(v AS BLOB)) + 64 AS l, CASE WHEN k = 'settings' THEN v ELSE NULL END AS v FROM entries WHERE account = ?" +
+        (all ? "" : " AND k IN (SELECT value FROM json_each(?))"),
+      ).bind(account, ...(all ? [] : [JSON.stringify(["settings", ...entries.map(e => e.k).filter(k => k !== "settings")])])).all()).results || [];
       if (entries.length) {
-        const initRows = (await env.DB.prepare(
-          "SELECT 0 AS meta, name AS k, 0 AS t, 0 AS l, NULL AS v FROM sqlite_master " +
-          "WHERE type = 'trigger' AND name IN ('vera_sync_insert_quota', 'vera_sync_update_quota', 'vera_sync_no_downgrade') " +
-          "UNION ALL " +
-          "SELECT 1 AS meta, k, t, LENGTH(CAST(k AS BLOB)) + LENGTH(CAST(v AS BLOB)) + 64 AS l, CASE WHEN k = 'settings' THEN v ELSE NULL END AS v FROM entries WHERE account = ?",
-        ).bind(account).all()).results || [];
-        let triggerCount = 0;
-        initialStored = [];
-        for (const r of initRows) {
-          if (r.meta === 0) triggerCount++;
-          else {
-            if (r.k === "settings") current = r;
-            initialStored.push(r);
-          }
-        }
+        initialStored = await inventory(false);
+        current = initialStored.find(r => r.k === "settings") || null;
         const currentSettings = current ? JSON.parse(current.v) : {};
         if (hasEncryptedKeys(currentSettings)) {
           if (!v2) return reply(request, 426, { error: "Update Vera to use this account's encrypted API-key sync." });
@@ -149,7 +141,6 @@ export default {
         }
         if (entries.some(e => e.k === "settings" && hasEncryptedKeys(e.raw)) && !v2)
           return reply(request, 426, { error: "Encrypted API keys require Vera sync protocol 2." });
-        if (triggerCount !== 3) return reply(request, 503, { error: "Sync quota migration is required." });
       } else if (!v2) {
         current = (await env.DB.prepare("SELECT v FROM entries WHERE account = ? AND k = 'settings'").bind(account).all()).results?.[0] || null;
         const currentSettings = current ? JSON.parse(current.v) : {};
@@ -180,11 +171,12 @@ export default {
           (landed.length ? " AND NOT EXISTS (SELECT 1 FROM json_each(?) w WHERE w.value ->> 0 = k AND w.value ->> 1 = t)" : ""))
           .bind(account, Math.max(0, since - 60000), ...again, ...(landed.length ? [JSON.stringify(landed)] : []));
       };
+      // First everything is written and the account's size checked once, at the end of the same transaction. Only when it
+      // doesn't fit is the whole account read, to say what is refused. Same answer: SyncQuotaSpec.lean, quick_refuses_nothing.
+      let careful = false;
       for (let attempt = 0; entries.length; attempt++) {
         if (attempt === 8) return reply(request, 503, { error: "Too many changes at once: try again." });
-        const stored = attempt === 0
-          ? initialStored
-          : (await env.DB.prepare("SELECT k, t, LENGTH(CAST(k AS BLOB)) + LENGTH(CAST(v AS BLOB)) + 64 AS l, CASE WHEN k = 'settings' THEN v ELSE NULL END AS v FROM entries WHERE account = ?").bind(account).all()).results || [];
+        const stored = attempt === 0 ? initialStored : await inventory(careful);
         const have = new Map(stored.map(r => [r.k, r]));
         let size = stored.reduce((n, r) => n + r.l, 0);
         let rowCount = stored.length;
@@ -241,6 +233,7 @@ export default {
           let room = stored.reduce((n, r) => n + r.l, 0), rows = stored.length;
           const rank = w => w.delta <= 0 ? 0 : URGENT.test(w.k) ? 1 : 2;
           writes = writes.sort((a, b) => rank(a) - rank(b) || a.delta - b.delta).filter(w => {
+            if (!careful) return true;
             const keep = URGENT.test(w.k) ? 0 : 1;
             if ((w.delta > 0 && room + w.delta > MAX_ACCOUNT - keep * URGENT_BYTES) || (w.added && rows >= MAX_ACCOUNT_ROWS - keep * URGENT_ROWS)) {
               refused.push(w.k);
@@ -251,18 +244,27 @@ export default {
             if (w.added) rows++;
             return true;
           });
-        } else if (size > MAX_ACCOUNT || (addedRows > 0 && rowCount > MAX_ACCOUNT_ROWS)) return reply(request, 413, { error: "These profiles are too big to sync." });
+        } else if (careful && (size > MAX_ACCOUNT || (addedRows > 0 && rowCount > MAX_ACCOUNT_ROWS))) return reply(request, 413, { error: "These profiles are too big to sync." });
         if (writes.length) {
-          // Quota triggers run per row: free up space before growing the account.
-          writes.sort((a, b) => a.delta - b.delta);
+          // What ordinary items leave free is for the urgent ones (partial, above).
+          const keep = (list) => partial && !careful && list.some(w => !URGENT.test(w.k)) ? 1 : 0;
+          const grown = writes.filter(w => w.delta > 0), added = writes.filter(w => w.added);
+          const limit = env.DB.prepare("INSERT INTO vera_sync_limit(account, max_bytes, max_rows) VALUES(?,?,?)")
+            .bind(account, MAX_ACCOUNT - keep(grown) * URGENT_BYTES, added.length ? MAX_ACCOUNT_ROWS - keep(added) * URGENT_ROWS : null);
           const settingsIndex = writes.findIndex(e => e.k === "settings");
           // Writes and answer in one call to D1. The answer leaves out what was just written; if a write lost to another
           // device after all, it is read again below. Proved in SyncEndpointSpec.lean (one_call_same_answer).
           const landed = writes.filter(e => e.k !== "settings" || written.has(e.k)).map(e => [e.k, e.t]);
-          const result = await batchWithActivity(env.DB, [...writes.map(e => e.statement), changedSince(landed), ...extra], account, now);
+          let result;
+          try { result = await batchWithActivity(env.DB, [...writes.map(e => e.statement), limit, changedSince(landed), ...extra], account, now); }
+          catch (error) {
+            if (careful || !String(error?.message).includes("VERA_SYNC_QUOTA")) throw error;
+            careful = true;
+            continue;
+          }
           if (settingsIndex >= 0 && Number(result[settingsIndex]?.meta?.changes) !== 1) continue;
-          if (writes.every((_, index) => Number(result[index]?.meta?.changes) === 1)) changed = result[writes.length].results || [];
-          if (extra.length) sharing = result[writes.length + 1].results?.[0];
+          if (writes.every((_, index) => Number(result[index]?.meta?.changes) === 1)) changed = result[writes.length + 1].results || [];
+          if (extra.length) sharing = result[writes.length + 2].results?.[0];
           for (const [index, e] of writes.entries()) {
             if (e.k !== "settings" && Number(result[index]?.meta?.changes) === 1) written.set(e.k, e.t);
             else if (e.k !== "settings" && (e.b !== undefined || REQUIRE_BASE.test(e.k))) behind.add(e.k);
@@ -302,6 +304,7 @@ export default {
         (shared ? `,"share":${JSON.stringify(shared)}` : "") + "}");
     } catch (error) {
       if (String(error?.message).includes("VERA_SYNC_QUOTA")) return reply(request, 413, { error: "These profiles are too big to sync." });
+      if (String(error?.message).includes("no such table: vera_sync_limit")) return reply(request, 503, { error: "Sync quota migration is required." });
       if (String(error?.message).includes("VERA_SYNC_ENCRYPTION")) return reply(request, 409, { error: "Encrypted API keys cannot be replaced by plaintext." });
       return reply(request, 503, { error: "Sync storage is unavailable. Try again." });
     }
