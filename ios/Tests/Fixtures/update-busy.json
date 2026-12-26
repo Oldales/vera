@@ -1,0 +1,8 @@
+{
+  "from": "update.json",
+  "dx": {
+    "vera.release": {
+      "$delay": 10
+    }
+  }
+}

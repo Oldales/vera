@@ -70,6 +70,8 @@ struct RootView: View {
     @Environment(\.scenePhase) private var scenePhase
     // Vera: "Who's watching?" once at start when there's more than one viewer (UI/Profiles/WhoIsWatchingView.swift)
     @State private var veraWho = false
+    /** Who's watching opened because the page never answered: an update may show over it */
+    @State private var veraWhoStuck = false
     @State private var veraWhoAsked = false
     /** The screens may show: nobody has to choose, or someone has. Until then a cover stands in for them, so the Home kept
         from last time (maybe a viewer's behind a PIN) never shows first */
@@ -103,10 +105,16 @@ struct RootView: View {
             }
         }
         .screenBackground()
-        .fullScreenCover(isPresented: $veraWho) { WhoIsWatchingView { veraWhoDone() }.environment(stremio) }
+        .fullScreenCover(isPresented: $veraWho) {
+            WhoIsWatchingView { veraWhoDone() }
+                .environment(stremio)
+                .updateOffer($update, waits: news != nil || !veraWhoStuck)
+        }
+        .onChange(of: veraWho && veraWhoStuck && news == nil, initial: true) { _, stuck in Updates.desk.overCover = stuck }
         .onChange(of: stremio.veraSignOutSeq) { _, _ in veraWhoReset() }
         .onChange(of: inside) { _, now in if !now { veraWhoReset() } }
         .onChange(of: inside ? stremio.viewers.count : 0, initial: true) { _, count in
+            if count > 0, update == nil { veraWhoStuck = false }
             guard !veraWhoAsked, count > 0 else { return }
             veraWhoAsked = true
             let seq = stremio.veraSignOutSeq
@@ -138,7 +146,7 @@ struct RootView: View {
             if stremio.ready { stremio.freshen() }
             Task { if let found = await Updates.check(onFailure: { stremio.page.js("window.veraLog?.add('update', 'noRelease')") }) { update = found } }
         }
-        .updateOffer($update, waits: news != nil)
+        .updateOffer($update, waits: news != nil || veraWho)
     }
 
     // MARK: - stremio:// links
@@ -186,6 +194,7 @@ struct RootView: View {
         veraWhoAsked = false
         veraWhoClear = false
         veraWhoSettled = false
+        veraWhoStuck = false
         veraWho = false
     }
 
@@ -193,6 +202,7 @@ struct RootView: View {
     private func veraWhoDone() {
         veraWhoRun += 1
         veraWho = false
+        veraWhoStuck = false
         veraWhoClear = inside
         veraWhoSettled = true
     }
@@ -206,6 +216,7 @@ struct RootView: View {
             veraWhoClear = true
             veraWhoSettled = true
         } else {
+            veraWhoStuck = true
             veraWho = true
         }
     }

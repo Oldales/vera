@@ -10,10 +10,12 @@ import UIKit
  *     -VeraFixture <path to a JSON file>   (or `none`: the page answers, with nothing)
  *     -VeraFixtureTitle series/tt99999911   (opens that title's page)
  *
- * The file (ios/Tests/Fixtures): `from` (a file next to it that this one changes), `states` (what the page sends for each
- * watched field, as dxbi-engine.js does), `titles` (meta_details by title id), `dx` (answers by method) and `settings`.
- * A picture is `drawn:poster:Name`, `drawn:wide:Name` or `drawn:logo:Name`: a plain coloured card,
- * with the name on it except for a wide one (the app writes over those).
+ * The file (ios/Tests/Fixtures): `from` (a file next to it that this one changes), `ready` (false: the page never
+ * starts), `states` (what the page sends for each watched field, as dxbi-engine.js does), `titles` (meta_details by title
+ * id), `dx` (answers by method), `ops` (answers by engine op) and `settings`. A `dx` or `ops` entry can carry `$delay`
+ * (seconds to wait before answering; past the call's timeout it throws as a silent page), `$error` (throws that message)
+ * and `$value` (explicit value when it isn't an object, or null). A picture is `drawn:poster:Name`, `drawn:wide:Name` or
+ * `drawn:logo:Name`: a plain coloured card, with the name on it except for a wide one (the app writes over those).
  */
 @MainActor
 final class VeraFixture {
@@ -35,19 +37,23 @@ final class VeraFixture {
         return TitleRef(type: String(parts[0]), id: String(parts[1]))
     }
 
+    private let ready: Bool
     private let states: JSON
     private let titles: JSON
     private let dx: JSON
+    private let ops: JSON
     private let settings: Any?
     private weak var page: Page?
     /** Who was chosen on Who's Watching since the start */
     private var chosen: String?
 
-    private init(_ file: JSON) {
+    init(_ file: JSON) {
         let drawn = Self.draw(file) as? JSON ?? [:]
+        ready = (drawn["ready"] as? Bool) ?? true
         states = drawn.object("states") ?? [:]
         titles = drawn.object("titles") ?? [:]
         dx = drawn.object("dx") ?? [:]
+        ops = drawn.object("ops") ?? [:]
         settings = drawn["settings"]
     }
 
@@ -58,8 +64,22 @@ final class VeraFixture {
         // (Stremio.swift listens once it has made the page: not before this turn is over)
         Task { @MainActor in
             send("ctx")
-            page.onReady?()
+            if ready { page.onReady?() }
         }
+    }
+
+    /** Whether the fixture defines an answer (even a delayed or failing one) for [op]/[method] */
+    func has(_ op: String, method: String? = nil) -> Bool {
+        if op == "dx", let method { return dx[method] != nil }
+        return ops[op] != nil
+    }
+
+    /** Async call matching Page.call: supports $delay (including timeout) and $error */
+    func call(_ op: String, _ args: JSON, timeout: Double = 20) async throws -> Any? {
+        if let entry = rawEntry(op, args) {
+            return try await resolve(entry, op: op, args: args, timeout: timeout)
+        }
+        return answer(op, args)
     }
 
     func answer(_ op: String, _ args: JSON) -> Any? {
@@ -71,18 +91,59 @@ final class VeraFixture {
         case "settings": return settings
         case "dx":
             let method = args.string("method")
-            guard let answer = dx[method] else {
+            guard let raw = dx[method] else {
                 print("[fixture] no answer for \(method)")
                 return nil
             }
-            if method == "phone.veraChooseViewer" { chosen = (args["args"] as? [Any])?.first as? String }
-            if method == "phone.viewers", let chosen, var viewers = answer as? JSON {
-                viewers["current"] = chosen
-                return viewers
-            }
-            return answer is NSNull ? nil : answer
-        default: return nil
+            let answer = unwrap(raw)
+            return applyDx(method: method, args: args, answer: answer)
+        default:
+            if let raw = ops[op] { return unwrap(raw) }
+            return nil
         }
+    }
+
+    private func rawEntry(_ op: String, _ args: JSON) -> JSON? {
+        let raw: Any? = op == "dx" ? dx[args.string("method")] : ops[op]
+        guard let object = raw as? JSON,
+              object["$delay"] != nil || object["$error"] != nil || object["$value"] != nil else { return nil }
+        return object
+    }
+
+    private func resolve(_ entry: JSON, op: String, args: JSON, timeout: Double) async throws -> Any? {
+        let delay = entry.double("$delay")
+        if delay > 0 {
+            let wait = min(delay, max(timeout, 0))
+            if wait > 0 { try await Task.sleep(for: .seconds(wait)) }
+            if delay >= timeout { throw Page.Failure(message: "The page didn't answer") }
+        }
+        if let message = entry.text("$error") {
+            throw Page.Failure(message: message)
+        }
+        let value = unwrap(entry)
+        if op == "dx" { return applyDx(method: args.string("method"), args: args, answer: value) }
+        return value
+    }
+
+    private func unwrap(_ raw: Any) -> Any? {
+        if let object = raw as? JSON,
+           object["$delay"] != nil || object["$error"] != nil || object["$value"] != nil {
+            if object.text("$error") != nil { return nil }
+            if let explicit = object["$value"] { return explicit is NSNull ? nil : explicit }
+            var stripped = object
+            stripped.removeValue(forKey: "$delay")
+            return stripped
+        }
+        return raw is NSNull ? nil : raw
+    }
+
+    private func applyDx(method: String, args: JSON, answer: Any?) -> Any? {
+        if method == "phone.veraChooseViewer" { chosen = (args["args"] as? [Any])?.first as? String }
+        if method == "phone.viewers", let chosen, var viewers = answer as? JSON {
+            viewers["current"] = chosen
+            return viewers
+        }
+        return answer
     }
 
     private func send(_ field: String) {

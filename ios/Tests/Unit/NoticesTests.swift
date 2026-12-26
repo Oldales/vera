@@ -134,6 +134,69 @@ final class NoticesTests: XCTestCase {
         XCTAssertNil(lane.state)
     }
 
+    #if DEBUG && targetEnvironment(simulator)
+    /** The made-up page can fail, answer late (or time out), and stay not ready */
+    func testFixtureErrorDelayAndNotReady() async throws {
+        let fixture = VeraFixture([
+            "ready": false,
+            "states": ["ctx": ["signedIn": false] as JSON] as JSON,
+            "dx": [
+                "fail": ["$error": "Bridge refused"] as JSON,
+                "slow": ["$delay": 0.2, "ok": true] as JSON,
+                "timeout": ["$delay": 5.0, "ok": true] as JSON,
+                "text": ["$delay": 0.05, "$value": "FX42QT"] as JSON,
+                "nothing": ["$delay": 0.05, "$value": NSNull()] as JSON,
+            ] as JSON,
+            "ops": [
+                "signIn": ["$error": "Offline"] as JSON,
+            ] as JSON,
+        ])
+
+        let page = Page()
+        try await Task.sleep(for: .milliseconds(50))
+        var sawReady = false
+        var sawCtx = false
+        page.onReady = { sawReady = true }
+        page.onState = { field, _ in if field == "ctx" { sawCtx = true } }
+        fixture.start(page)
+        try await Task.sleep(for: .milliseconds(80))
+        XCTAssertTrue(sawCtx)
+        XCTAssertFalse(sawReady)
+
+        do {
+            _ = try await fixture.call("dx", ["method": "fail"])
+            XCTFail("expected error")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, "Bridge refused")
+        }
+
+        let before = Date()
+        let slow = try XCTUnwrap(try await fixture.call("dx", ["method": "slow"]) as? JSON)
+        XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(before), 0.15)
+        XCTAssertEqual(slow.bool("ok"), true)
+        XCTAssertNil(slow["$delay"])
+
+        do {
+            _ = try await fixture.call("dx", ["method": "timeout"], timeout: 0.15)
+            XCTFail("expected timeout")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, "The page didn't answer")
+        }
+
+        let text = try await fixture.call("dx", ["method": "text"]) as? String
+        XCTAssertEqual(text, "FX42QT")
+        let nothing = try await fixture.call("dx", ["method": "nothing"])
+        XCTAssertNil(nothing)
+
+        do {
+            _ = try await fixture.call("signIn", [:])
+            XCTFail("expected op error")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, "Offline")
+        }
+    }
+    #endif
+
     /** No screen shows it yet (Home, Search and the title page will): its picture is taken here */
     func testReachFailurePicture() throws {
         guard let folder = ProcessInfo.processInfo.environment["VERA_SHOTS"] else { return }

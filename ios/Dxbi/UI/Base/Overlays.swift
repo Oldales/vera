@@ -9,6 +9,7 @@ import UIKit
  */
 struct VeraSheet<Content: View>: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     var title: String
     var meta: String?
     var detents: Set<PresentationDetent> = [.medium, .large]
@@ -35,7 +36,9 @@ struct VeraSheet<Content: View>: View {
         }
         // (the screen's own message is behind the sheet)
         .toasts()
-        .presentationDetents(detents)
+        // (on iPad, .form caps sheets around 620 pt so a full party scrolls; .page uses the screen's room)
+        .presentationSizing(.page)
+        .presentationDetents(horizontalSizeClass == .regular ? [.large] : detents)
         .presentationDragIndicator(.visible)
         .presentationBackground(Dx.surface)
         .environment(\.inSheet, true)
