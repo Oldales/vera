@@ -60,22 +60,22 @@ struct SearchTypedSheet: View {
                     }
                 } label: {
                     VStack(spacing: 0) {
-                        Spacer(minLength: 0)
                         Text(item.label)
                             .veraFont(.control)
                             .foregroundStyle(selected ? Dx.ivory : Dx.muted)
-                        Spacer(minLength: 0)
+                            .frame(maxWidth: .infinity, minHeight: VeraSize.touch)
                         Capsule()
                             .fill(selected ? Dx.accent : Color.clear)
                             .frame(width: 44, height: VeraSize.progress)
                     }
-                    .frame(maxWidth: .infinity, minHeight: VeraSize.button)
+                    .frame(maxWidth: .infinity)
                     .contentShape(.rect)
                 }
                 .buttonStyle(VeraPressStyle(scale: 0.96))
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     // MARK: - Filter tab

@@ -378,7 +378,10 @@ struct SearchTypedView: View {
                     }
                 }
 
-                let elsewhere = Array((found?.titles ?? []).prefix(3))
+                let elsewhere = Array((found?.titles ?? []).filter { item in
+                    let tab = item.title.type == "movie" ? "movie" : "series"
+                    return choices.type == "all" || tab != choices.type
+                }.prefix(3))
                 if !elsewhere.isEmpty {
                     searchSectionHead("In other types")
                     ForEach(elsewhere) { item in
