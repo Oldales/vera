@@ -28,6 +28,7 @@ class VeraCatalogClient(
     origin: String = if (BuildConfig.IS_BETA) BETA_ORIGIN else PROD_ORIGIN,
     private val clientOverride: OkHttpClient? = null,
     private val clock: () -> Long = System::currentTimeMillis,
+    staticBaseUrl: String = if (baseUrl.trim().trimEnd('/') == PROD_BASE_URL || baseUrl.trim().trimEnd('/') == BETA_BASE_URL) STATIC_BASE_URL else "",
 ) {
     data class CatalogNeighbor(
         val tmdbId: Int,
@@ -95,6 +96,7 @@ class VeraCatalogClient(
     )
 
     private val normalizedBase = baseUrl.trim().trimEnd('/')
+    private val normalizedStaticBase = staticBaseUrl.trim().trimEnd('/')
     private val normalizedOrigin = origin.trim()
     private val titleCache = CoalescedCache<String, JSONObject>(
         maxSize = TITLE_RAM_MAX_ENTRIES,
@@ -102,20 +104,34 @@ class VeraCatalogClient(
         mode = CoalescingMode.DETACHED_SHARED,
         clock = clock,
     )
+    private val shardCache = CoalescedCache<String, JSONObject>(
+        maxSize = SHARD_RAM_MAX_ENTRIES,
+        defaultTtlMs = SHARD_RAM_TTL_MS,
+        mode = CoalescingMode.DETACHED_SHARED,
+        clock = clock,
+    )
 
     @Volatile
     private var cooldownUntilMs: Long = 0L
 
+    @Volatile
+    private var staticCooldownUntilMs: Long = 0L
+
     fun enabled(nowMs: Long = clock()): Boolean = normalizedBase.isNotEmpty() && nowMs >= cooldownUntilMs
+
+    fun staticEnabled(nowMs: Long = clock()): Boolean = normalizedStaticBase.isNotEmpty() && nowMs >= staticCooldownUntilMs
 
     fun resetCooldown() {
         cooldownUntilMs = 0L
+        staticCooldownUntilMs = 0L
     }
 
-    /** Clears in-memory title cache, cancels pending coalesced requests, and resets cooldown. */
+    /** Clears in-memory title and static shard caches, cancels pending coalesced requests, and resets cooldowns. */
     fun clearMemory() {
         cooldownUntilMs = 0L
+        staticCooldownUntilMs = 0L
         titleCache.clear(cancelInFlight = true)
+        shardCache.clear(cancelInFlight = true)
     }
 
     /** Non-blocking RAM lookup for a title's cached `/v1/title/:id` payload (returns null on miss/expiry). */
@@ -150,7 +166,7 @@ class VeraCatalogClient(
         timeoutMs: Long = TITLE_TIMEOUT_MS,
     ): TitleIntelResult {
         val clean = normalizeTitleId(id) ?: return TitleIntelResult(null, failed = false)
-        if (normalizedBase.isEmpty()) return TitleIntelResult(null, failed = false)
+        if (normalizedBase.isEmpty() && normalizedStaticBase.isEmpty()) return TitleIntelResult(null, failed = false)
         val memKey = if (episodes) "$clean:ep" else clean
         cachedTitleIntel(clean, episodes)?.let { return TitleIntelResult(it, failed = false) }
 
@@ -159,7 +175,7 @@ class VeraCatalogClient(
             titleCache.put(memKey, saved)
             return TitleIntelResult(saved, failed = false)
         }
-        if (!enabled()) return TitleIntelResult(null, failed = true)
+        if (!enabled() && !staticEnabled()) return TitleIntelResult(null, failed = true)
 
         return try {
             titleCache.getOrFetchMapped(
@@ -168,9 +184,14 @@ class VeraCatalogClient(
                 extractCacheValue = { it.title },
                 onFlightCancelled = { TitleIntelResult(null, failed = true) },
             ) { startGen ->
-                val query = if (episodes) "?episodes=1" else ""
-                val url = "$normalizedBase/v1/title/$clean$query"
-                val res = fetchTitleBlocking(url, timeoutMs)
+                val staticRes = if (staticEnabled()) fetchTitleStatic(clean, episodes, timeoutMs) else null
+                val res = staticRes ?: if (enabled()) {
+                    val query = if (episodes) "?episodes=1" else ""
+                    val url = "$normalizedBase/v1/title/$clean$query"
+                    fetchTitleBlocking(url, timeoutMs)
+                } else {
+                    TitleIntelResult(null, failed = true)
+                }
                 if (res.title != null && titleCache.generation() == startGen) {
                     diskCache?.put(diskKey, res.title, TITLE_DISK_TTL_MS)
                 }
@@ -196,13 +217,19 @@ class VeraCatalogClient(
         maxAge: Int? = null,
         includeAdult: Boolean = false,
     ): FranchiseResult {
-        if (normalizedBase.isEmpty()) return FranchiseResult(null, null, emptyList(), failed = false)
+        if (normalizedBase.isEmpty() && normalizedStaticBase.isEmpty()) return FranchiseResult(null, null, emptyList(), failed = false)
         val clean = collectionOrTitleId.trim()
         if (clean.isEmpty() || clean.length > 64) return FranchiseResult(null, null, emptyList(), failed = false)
+
+        val (audienceParam, noCache) = audienceQuery(kidsSafe = kidsSafe, maxAge = maxAge, includeAdult = includeAdult)
+        // Default audience reads free static shards (`CatalogStaticSpec.lean`); kids/maxAge/18+ stay on live D1.
+        if (!noCache && staticEnabled()) {
+            fetchFranchiseStatic(clean, timeoutMs)?.let { return it }
+        }
+        if (normalizedBase.isEmpty()) return FranchiseResult(null, null, emptyList(), failed = true)
         if (!enabled()) return FranchiseResult(null, null, emptyList(), failed = true)
 
         val encoded = java.net.URLEncoder.encode(clean, "UTF-8").replace("+", "%20")
-        val (audienceParam, noCache) = audienceQuery(kidsSafe = kidsSafe, maxAge = maxAge, includeAdult = includeAdult)
         val url = if (audienceParam.isEmpty()) "$normalizedBase/v1/franchise/$encoded"
         else "$normalizedBase/v1/franchise/$encoded?$audienceParam"
         val cachePolicy = if (noCache) VeraHttp.VeraCachePolicy(maxAgeSeconds = 0, staleOnErrorSeconds = 0)
@@ -239,34 +266,7 @@ class VeraCatalogClient(
                 else -> {
                     val body = parseJsonObjectOrNull(resp.body)
                         ?: return@withContext FranchiseResult(null, null, emptyList(), failed = true)
-                    val cid = body.optNonBlank("collectionId")
-                    val name = body.optNonBlank("name")
-                    val arr = body.optJSONArray("items")
-                    val out = ArrayList<FranchiseItem>(arr?.length() ?: 0)
-                    if (arr != null) {
-                        for (i in 0 until arr.length()) {
-                            val obj = arr.optJSONObject(i) ?: continue
-                            val imdb = obj.optNonBlank("imdbId") ?: obj.optNonBlank("id") ?: continue
-                            if (!IMDB_ID_RE.matches(imdb)) continue
-                            val itType = if (obj.optStr("type") == "movie" || obj.optStr("media") == "movie") "movie" else "series"
-                            val yearRaw = if (obj.isNull("year")) null else obj.optInt("year", 0).takeIf { it > 0 }?.toString()
-                            out.add(
-                                FranchiseItem(
-                                    id = imdb,
-                                    type = itType,
-                                    tmdbId = obj.optInt("tmdbId", 0),
-                                    name = obj.optStr("title").ifEmpty { obj.optStr("name") },
-                                    year = yearRaw,
-                                    releaseDate = obj.optNonBlank("releaseDate"),
-                                    posterPath = obj.optNonBlank("posterPath"),
-                                    posterUrl = obj.optNonBlank("posterUrl"),
-                                    tmdbCol = obj.optNonBlank("tmdbCol"),
-                                    isAdult = obj.optBoolean("isAdult", false),
-                                ),
-                            )
-                        }
-                    }
-                    FranchiseResult(cid, name, out, failed = false)
+                    parseFranchiseBody(body)
                 }
             }
         }
@@ -287,13 +287,19 @@ class VeraCatalogClient(
         maxAge: Int? = null,
         includeAdult: Boolean = false,
     ): NeighborResult {
-        if (normalizedBase.isEmpty()) return NeighborResult(emptyList(), failed = false)
+        if (normalizedBase.isEmpty() && normalizedStaticBase.isEmpty()) return NeighborResult(emptyList(), failed = false)
         val m = if (media == "tv" || media == "series") "tv" else "movie"
         if (tmdbId <= 0) return NeighborResult(emptyList(), failed = false)
-        if (!enabled()) return NeighborResult(emptyList(), failed = true)
 
         val lim = limit.coerceIn(1, 24)
         val (audienceParam, noCache) = audienceQuery(kidsSafe = kidsSafe, maxAge = maxAge, includeAdult = includeAdult)
+        // Default audience reads free static shards (`CatalogStaticSpec.lean`); kids/maxAge/18+ stay on live D1.
+        if (!noCache && staticEnabled()) {
+            fetchNeighborsStatic(m, tmdbId, lim, timeoutMs)?.let { return it }
+        }
+        if (normalizedBase.isEmpty()) return NeighborResult(emptyList(), failed = true)
+        if (!enabled()) return NeighborResult(emptyList(), failed = true)
+
         val url = if (audienceParam.isEmpty()) "$normalizedBase/v1/neighbors/$m:$tmdbId?limit=$lim&media=$m"
         else "$normalizedBase/v1/neighbors/$m:$tmdbId?limit=$lim&media=$m&$audienceParam"
         val cachePolicy = if (noCache) VeraHttp.VeraCachePolicy(maxAgeSeconds = 0, staleOnErrorSeconds = 0)
@@ -376,6 +382,139 @@ class VeraCatalogClient(
             val items = parseJsonObjectOrNull(resp.body)?.optJSONArray("items") ?: return@withContext emptyList()
             (0 until items.length()).mapNotNull { items.optJSONObject(it) }
         }
+    }
+
+    private suspend fun fetchStaticShard(path: String, timeoutMs: Long): JSONObject? {
+        if (!staticEnabled()) return null
+        shardCache.get(path)?.let { return it }
+        return try {
+            shardCache.getOrFetchMapped(
+                key = path,
+                fromCached = { it },
+                extractCacheValue = { it },
+                onFlightCancelled = { null },
+            ) {
+                fetchStaticShardBlocking(path, timeoutMs)
+            }
+        } catch (ce: CancellationException) {
+            currentCoroutineContext().ensureActive()
+            null
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private suspend fun fetchStaticShardBlocking(path: String, timeoutMs: Long): JSONObject? = withContext(Dispatchers.IO) {
+        var failureCause: String? = null
+        val resp = try {
+            VeraHttp.getCached(
+                url = "$normalizedStaticBase$path",
+                policy = VeraHttp.VeraCachePolicy(maxAgeSeconds = STATIC_HTTP_MAX_AGE_SEC, staleOnErrorSeconds = 0),
+                headers = mapOf("Accept" to "application/json"),
+                timeoutMs = timeoutMs.toInt().coerceAtLeast(250),
+                clientOverride = clientOverride,
+                onFailureCause = { failureCause = it },
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: IOException) {
+            if (!isTimeoutException(e)) staticCooldownUntilMs = clock() + COOLDOWN_MS
+            return@withContext null
+        }
+        if (resp == null) {
+            if (failureCause != "timed out") staticCooldownUntilMs = clock() + COOLDOWN_MS
+            return@withContext null
+        }
+        if (resp.code != 200) {
+            staticCooldownUntilMs = clock() + COOLDOWN_MS
+            return@withContext null
+        }
+        val parsed = parseJsonObjectOrNull(resp.body)
+        if (parsed == null) {
+            staticCooldownUntilMs = clock() + COOLDOWN_MS
+            return@withContext null
+        }
+        parsed
+    }
+
+    private suspend fun fetchTitleStatic(cleanId: String, episodes: Boolean, timeoutMs: Long): TitleIntelResult? {
+        val shard = fetchStaticShard("/s/v1/t/${shardOf(cleanId, 12)}.json", timeoutMs) ?: return null
+        if (!shard.has(cleanId) || shard.isNull(cleanId)) return TitleIntelResult(null, failed = false)
+        val raw = shard.optJSONObject(cleanId) ?: return TitleIntelResult(null, failed = false)
+        if (!episodes || raw.optStr("media") != "tv") return TitleIntelResult(raw, failed = false)
+        val catalogId = raw.optNonBlank("catalogId") ?: raw.optNonBlank("id") ?: return TitleIntelResult(raw, failed = false)
+        val epShard = fetchStaticShard("/s/v1/ep/${shardOf(catalogId, 10)}.json", timeoutMs) ?: return null
+        val copy = JSONObject(raw.toString())
+        val curve = if (epShard.has(catalogId) && !epShard.isNull(catalogId)) epShard.opt(catalogId) else JSONObject.NULL
+        copy.put("episodeCurve", curve)
+        return TitleIntelResult(copy, failed = false)
+    }
+
+    private suspend fun fetchNeighborsStatic(media: String, tmdbId: Int, limit: Int, timeoutMs: Long): NeighborResult? {
+        val key = "$media:$tmdbId"
+        val shard = fetchStaticShard("/s/v1/nb/${shardOf(key, 12)}.json", timeoutMs) ?: return null
+        if (!shard.has(key) || shard.isNull(key)) return NeighborResult(emptyList(), failed = false)
+        val entry = shard.optJSONObject(key) ?: return NeighborResult(emptyList(), failed = false)
+        val arr = entry.optJSONArray("neighbors")
+        val out = ArrayList<CatalogNeighbor>(arr?.length() ?: 0)
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val row = parseNeighborRow(arr.optJSONObject(i)) ?: continue
+                if (row.media == media) {
+                    out.add(row)
+                    if (out.size >= limit) break
+                }
+            }
+        }
+        return NeighborResult(out, failed = false)
+    }
+
+    private suspend fun fetchFranchiseStatic(clean: String, timeoutMs: Long): FranchiseResult? {
+        val isTitleLookup = VALID_TITLE_ID_RE.matches(clean)
+        var targetCid = clean
+        if (isTitleLookup || clean.startsWith("tmdb_col:")) {
+            val frt = fetchStaticShard("/s/v1/frt/${shardOf(clean, 10)}.json", timeoutMs) ?: return null
+            val mapped = frt.optNonBlank(clean)
+            if (mapped != null) {
+                targetCid = mapped
+            } else if (isTitleLookup) {
+                return FranchiseResult(null, null, emptyList(), failed = false)
+            }
+        }
+        val fr = fetchStaticShard("/s/v1/fr/${shardOf(targetCid, 10)}.json", timeoutMs) ?: return null
+        val body = fr.optJSONObject(targetCid) ?: return FranchiseResult(null, null, emptyList(), failed = false)
+        return parseFranchiseBody(body)
+    }
+
+    private fun parseFranchiseBody(body: JSONObject): FranchiseResult {
+        val cid = body.optNonBlank("collectionId")
+        val name = body.optNonBlank("name")
+        val arr = body.optJSONArray("items")
+        val out = ArrayList<FranchiseItem>(arr?.length() ?: 0)
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val imdb = obj.optNonBlank("imdbId") ?: obj.optNonBlank("id") ?: continue
+                if (!IMDB_ID_RE.matches(imdb)) continue
+                val itType = if (obj.optStr("type") == "movie" || obj.optStr("media") == "movie") "movie" else "series"
+                val yearRaw = if (obj.isNull("year")) null else obj.optInt("year", 0).takeIf { it > 0 }?.toString()
+                out.add(
+                    FranchiseItem(
+                        id = imdb,
+                        type = itType,
+                        tmdbId = obj.optInt("tmdbId", 0),
+                        name = obj.optStr("title").ifEmpty { obj.optStr("name") },
+                        year = yearRaw,
+                        releaseDate = obj.optNonBlank("releaseDate"),
+                        posterPath = obj.optNonBlank("posterPath"),
+                        posterUrl = obj.optNonBlank("posterUrl"),
+                        tmdbCol = obj.optNonBlank("tmdbCol"),
+                        isAdult = obj.optBoolean("isAdult", false),
+                    ),
+                )
+            }
+        }
+        return FranchiseResult(cid, name, out, failed = false)
     }
 
     private fun fetchTitleBlocking(url: String, timeoutMs: Long): TitleIntelResult {
@@ -493,6 +632,7 @@ class VeraCatalogClient(
     companion object {
         const val PROD_BASE_URL = "https://vera-catalog.vera-sync.workers.dev"
         const val BETA_BASE_URL = "https://vera-catalog-beta.vera-sync.workers.dev"
+        const val STATIC_BASE_URL = "https://vera-catalog-static.vera-sync.workers.dev"
         const val PROD_ORIGIN = "https://vera-web-cxg.pages.dev"
         const val BETA_ORIGIN = "https://beta.vera-web-cxg.pages.dev"
 
@@ -503,6 +643,9 @@ class VeraCatalogClient(
         private const val TITLE_RAM_MAX_ENTRIES = 128
         private const val TITLE_RAM_TTL_MS = 30L * 60L * 1000L
         private const val TITLE_DISK_TTL_MS = 6L * 3600L * 1000L
+        private const val SHARD_RAM_MAX_ENTRIES = 64
+        private const val SHARD_RAM_TTL_MS = 6L * 3600L * 1000L
+        private const val STATIC_HTTP_MAX_AGE_SEC = 6 * 3600
         private const val TITLE_DISK_PREFIX = "veraCatalogTitle:v1:"
 
         private val VALID_TITLE_ID_RE = Regex("^(?:tt\\d{5,12}|(?:movie|tv):\\d+)$")
@@ -510,6 +653,22 @@ class VeraCatalogClient(
         internal fun normalizeTitleId(raw: String?): String? {
             val s = raw?.trim() ?: return null
             return if (VALID_TITLE_ID_RE.matches(s)) s else null
+        }
+
+        /** 3-hex-char deterministic shard hash (FNV-1a + Murmur3 finalizer), 1:1 with `tools/catalog-shared/taxonomy.mjs`. */
+        internal fun shardOf(key: String, bits: Int = 10): String {
+            var h = 0x811c9dc5.toInt()
+            for (i in 0 until key.length) {
+                h = h xor key[i].code
+                h *= 0x01000193
+            }
+            h = h xor (h ushr 16)
+            h *= 0x85ebca6b.toInt()
+            h = h xor (h ushr 13)
+            h *= 0xc2b2ae35.toInt()
+            h = h xor (h ushr 16)
+            val mask = if (bits == 12) 0xfff else 0x3ff
+            return (h and mask).toString(16).padStart(3, '0')
         }
 
         private fun isTimeoutException(e: Throwable): Boolean {

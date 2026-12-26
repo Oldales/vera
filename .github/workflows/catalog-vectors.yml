@@ -175,3 +175,34 @@ jobs:
           [ -f .vectors/vectors.sqlite ] || { echo "No vectors to save."; exit 0; }
           gzip -c .vectors/vectors.sqlite > .vectors/vectors.sqlite.gz
           npx wrangler@4.154.0 r2 object put "$R2_BUCKET/cache/vectors.sqlite.gz" --file .vectors/vectors.sqlite.gz --content-type application/gzip --remote
+
+      - name: Refresh static catalog assets with updated semantic neighbors
+        if: env.COMMAND == 'publish' && env.SKIP_SYNC != 'true' && env.NEIGHBORS == 'true'
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          if [ -d .vectors/out/semantic ]; then
+            tar -czf .vectors/semantic-neighbors.tar.gz -C .vectors/out/semantic .
+            npx wrangler@4.154.0 r2 object put "$R2_BUCKET/cache/semantic-neighbors.tar.gz" --file .vectors/semantic-neighbors.tar.gz --content-type application/gzip --remote
+          fi
+          fetch_opt_r2() {
+            local key="$1" dest="$2" out rc=0
+            out=$(npx wrangler@4.154.0 r2 object get "$R2_BUCKET/$key" --file "$dest" --remote 2>&1) || rc=$?
+            if [ "$rc" -ne 0 ]; then rm -f "$dest"; fi
+          }
+          fetch_opt_r2 "vectors/active.json" ".vectors/active.json"
+          fetch_opt_r2 "cache/r2-blobs.tar.gz" ".vectors/r2-blobs.tar.gz"
+          if [ -f .vectors/catalog.sqlite ] && [ -f .vectors/r2-blobs.tar.gz ] && [ -f .vectors/active.json ]; then
+            mkdir -p .vectors/r2-blobs
+            tar -xzf .vectors/r2-blobs.tar.gz -C .vectors/r2-blobs
+            SLOT=$(node -e 'const m=JSON.parse(require("fs").readFileSync(".vectors/active.json","utf8")); console.log((m.neighbors&&m.neighbors.slot)||m.slot||"");')
+            ARGS=("--db=.vectors/catalog.sqlite" "--r2=.vectors/r2-blobs" "--active=.vectors/active.json" "--out=.catalog-static-out")
+            if [ -n "$SLOT" ] && [ -d ".vectors/out/semantic/$SLOT" ]; then
+              ARGS+=("--semantic=.vectors/out/semantic/$SLOT")
+            fi
+            node tools/catalog-builder/static-assets.mjs "${ARGS[@]}"
+            npx wrangler@4.154.0 deploy --config tools/catalog-worker/wrangler.static.toml
+          fi

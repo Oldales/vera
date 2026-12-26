@@ -655,6 +655,7 @@ const VERA_LOG_SITES = {
   "haglund.dev": "ARM", "github.com": "GitHub", "githubusercontent.com": "GitHub", "youtube.com": "YouTube",
   "ytimg.com": "YouTube", "vera-catalog.vera-sync.workers.dev": "Vera Catalog",
   "vera-catalog-beta.vera-sync.workers.dev": "Vera Catalog Beta",
+  "vera-catalog-static.vera-sync.workers.dev": "Vera Catalog Static",
   "vera-sync-public.workers.dev": "Vera Sync",
 };
 const VERA_LOG_SITE_NAMES = new Set([...Object.values(VERA_LOG_SITES), "an addon", "another site"]);

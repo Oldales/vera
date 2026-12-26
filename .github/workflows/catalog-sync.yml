@@ -254,6 +254,8 @@ jobs:
           npx wrangler@4.154.0 r2 object put "$R2_BUCKET/snapshots/latest-hashes.json" --file .catalog-out/latest-hashes.json --content-type application/json --remote
           if node -e 'const s = JSON.parse(require("fs").readFileSync(".catalog-out/summary.json","utf8")); process.exit(s.r2Updated ? 0 : 1);'; then
             npx wrangler@4.154.0 r2 object put "$R2_BUCKET/snapshots/r2-manifest.json" --file .catalog-out/r2-manifest.json --content-type application/json --remote
+            tar -czf .catalog-cache/r2-blobs.tar.gz -C .catalog-out/r2 .
+            npx wrangler@4.154.0 r2 object put "$R2_BUCKET/cache/r2-blobs.tar.gz" --file .catalog-cache/r2-blobs.tar.gz --content-type application/gzip --remote
           fi
           gzip -c .catalog-out/catalog.sqlite > .catalog-cache/catalog.sqlite.gz
           npx wrangler@4.154.0 r2 object put "$R2_BUCKET/cache/catalog.sqlite.gz" --file .catalog-cache/catalog.sqlite.gz --content-type application/gzip --remote
@@ -261,3 +263,56 @@ jobs:
             gzip -c .catalog-cache/tmdb-cache.sqlite > .catalog-cache/tmdb-cache.sqlite.gz
             npx wrangler@4.154.0 r2 object put "$R2_BUCKET/cache/tmdb-cache.sqlite.gz" --file .catalog-cache/tmdb-cache.sqlite.gz --content-type application/gzip --remote
           fi
+
+      - name: Build and deploy daily static catalog assets (vera-catalog-static)
+        if: steps.cfg.outputs.dry_run != 'true'
+        shell: bash
+        env:
+          NODE_OPTIONS: "--max-old-space-size=4096"
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          fetch_opt_r2() {
+            local key="$1" dest="$2" out rc=0
+            out=$(npx wrangler@4.154.0 r2 object get "$R2_BUCKET/$key" --file "$dest" --remote 2>&1) || rc=$?
+            if [ "$rc" -ne 0 ]; then
+              rm -f "$dest"
+              if echo "$out" | grep -qiE "specified key does not exist|NoSuchKey|404"; then
+                echo "Optional R2 object $key not present yet."
+              else
+                echo "::warning::Optional R2 fetch $key failed (rc=$rc): $out"
+              fi
+            fi
+          }
+          R2_DIR=".catalog-out/r2"
+          if ! node -e 'const s = JSON.parse(require("fs").readFileSync(".catalog-out/summary.json","utf8")); process.exit(s.r2Updated ? 0 : 1);'; then
+            mkdir -p .catalog-cache/r2-blobs
+            fetch_opt_r2 "cache/r2-blobs.tar.gz" ".catalog-cache/r2-blobs.tar.gz"
+            if [ -f .catalog-cache/r2-blobs.tar.gz ]; then
+              tar -xzf .catalog-cache/r2-blobs.tar.gz -C .catalog-cache/r2-blobs
+              R2_DIR=".catalog-cache/r2-blobs"
+            fi
+          fi
+          fetch_opt_r2 "vectors/active.json" ".catalog-cache/active.json"
+          fetch_opt_r2 "cache/semantic-neighbors.tar.gz" ".catalog-cache/semantic-neighbors.tar.gz"
+          ARGS=(
+            "--db=.catalog-out/catalog.sqlite"
+            "--r2=$R2_DIR"
+            "--out=.catalog-static-out"
+          )
+          if [ -f .catalog-cache/active.json ]; then
+            ARGS+=("--active=.catalog-cache/active.json")
+            if [ -f .catalog-cache/semantic-neighbors.tar.gz ]; then
+              mkdir -p .catalog-cache/semantic
+              tar -xzf .catalog-cache/semantic-neighbors.tar.gz -C .catalog-cache/semantic
+              SLOT=$(node -e 'const m=JSON.parse(require("fs").readFileSync(".catalog-cache/active.json","utf8")); console.log((m.neighbors&&m.neighbors.slot)||m.slot||"");')
+              if [ -n "$SLOT" ] && [ -d ".catalog-cache/semantic/$SLOT" ]; then
+                ARGS+=("--semantic=.catalog-cache/semantic/$SLOT")
+              elif [ -d ".catalog-cache/semantic" ]; then
+                ARGS+=("--semantic=.catalog-cache/semantic")
+              fi
+            fi
+          fi
+          node tools/catalog-builder/static-assets.mjs "${ARGS[@]}"
+          npx wrangler@4.154.0 deploy --config tools/catalog-worker/wrangler.static.toml

@@ -841,4 +841,127 @@ class VeraCatalogClientTest {
             }
         }
     }
+
+    @Test
+    fun `shardOf matches JS catalog-shared taxonomy hashes 1 to 1`() {
+        assertEquals("5a8", VeraCatalogClient.shardOf("tt0468569", 12))
+        assertEquals("b67", VeraCatalogClient.shardOf("movie:155", 12))
+        assertEquals("9c4", VeraCatalogClient.shardOf("tv:1399", 12))
+        assertEquals("1c4", VeraCatalogClient.shardOf("tv:1399", 10))
+        assertEquals("038", VeraCatalogClient.shardOf("tvdb:8116", 10))
+        assertEquals("2c6", VeraCatalogClient.shardOf("tmdb_col:86311", 10))
+    }
+
+    @Test
+    fun `static-first routing serves default title, neighbors, franchise with 0 worker calls and bypasses static for restricted or adult`() = runBlocking {
+        val now = AtomicLong(1_760_000_000_000L)
+        val tShard = VeraCatalogClient.shardOf("tv:1399", 12)
+        val epShard = VeraCatalogClient.shardOf("tv:1399", 10)
+        val missShard = VeraCatalogClient.shardOf("tt9999999", 12)
+        val nbShard = VeraCatalogClient.shardOf("movie:155", 12)
+        val frtShard = VeraCatalogClient.shardOf("tt0468569", 10)
+        val frShard = VeraCatalogClient.shardOf("tvdb:100", 10)
+
+        val staticSrv = LocalHttpServer { _, path, _, _ ->
+            when (path) {
+                "/s/v1/t/$tShard.json" -> Triple(
+                    200,
+                    mapOf("Content-Type" to "application/json"),
+                    """{"tv:1399":{"id":"tt0944947","catalogId":"tv:1399","media":"tv","tmdbId":1399,"imdbId":"tt0944947","title":"Game of Thrones","year":2011}}""".toByteArray(),
+                )
+                "/s/v1/ep/$epShard.json" -> Triple(
+                    200,
+                    mapOf("Content-Type" to "application/json"),
+                    """{"tv:1399":{"seasons":[{"s":1,"avg":9.1}]}}""".toByteArray(),
+                )
+                "/s/v1/t/$missShard.json" -> Triple(200, mapOf("Content-Type" to "application/json"), "{}".toByteArray())
+                "/s/v1/nb/$nbShard.json" -> Triple(
+                    200,
+                    mapOf("Content-Type" to "application/json"),
+                    """{"movie:155":{"id":"tt0468569","catalogId":"movie:155","neighbors":[{"tmdbId":49026,"media":"movie","imdbId":"tt1345836","title":"TDKR","releaseDate":"2012-07-20","score":840,"sim":910,"why":["franchise"]},{"tmdbId":1399,"media":"tv","imdbId":"tt0944947","title":"GoT","releaseDate":"2011-04-17","score":910,"sim":700}]}}""".toByteArray(),
+                )
+                "/s/v1/frt/$frtShard.json" -> Triple(200, mapOf("Content-Type" to "application/json"), """{"tt0468569":"tvdb:100"}""".toByteArray())
+                "/s/v1/fr/$frShard.json" -> Triple(
+                    200,
+                    mapOf("Content-Type" to "application/json"),
+                    """{"tvdb:100":{"schemaVersion":1,"collectionId":"tvdb:100","name":"TDK Static","items":[{"imdbId":"tt0468569","media":"movie","tmdbId":155,"title":"The Dark Knight","year":2008,"isAdult":false}]}}""".toByteArray(),
+                )
+                else -> Triple(500, mapOf("Content-Type" to "application/json"), """{"error":"static boom"}""".toByteArray())
+            }
+        }
+        val workerSrv = LocalHttpServer { _, path, _, _ ->
+            when {
+                path.startsWith("/v1/title/") -> Triple(
+                    200,
+                    mapOf("Content-Type" to "application/json"),
+                    """{"title":{"id":"movie:999","media":"movie","tmdbId":999,"title":"From Worker"}}""".toByteArray(),
+                )
+                path.startsWith("/v1/neighbors/") -> Triple(
+                    200,
+                    mapOf("Content-Type" to "application/json"),
+                    """{"neighbors":[{"tmdbId":77,"media":"movie","imdbId":"tt0000077","title":"Worker NB","releaseDate":"2020-01-01","score":800,"sim":800}]}""".toByteArray(),
+                )
+                path.startsWith("/v1/franchise/") -> Triple(
+                    200,
+                    mapOf("Content-Type" to "application/json"),
+                    """{"collectionId":"tvdb:100","name":"Worker FR","items":[{"imdbId":"tt0468569","media":"movie","tmdbId":155,"title":"The Dark Knight","year":2008}]}""".toByteArray(),
+                )
+                else -> Triple(404, mapOf("Content-Type" to "application/json"), "{}".toByteArray())
+            }
+        }
+
+        staticSrv.use { s ->
+            workerSrv.use { w ->
+                val client = VeraCatalogClient(
+                    diskCache = null,
+                    baseUrl = "http://127.0.0.1:${w.port}",
+                    staticBaseUrl = "http://127.0.0.1:${s.port}",
+                    clientOverride = OkHttpClient(),
+                    clock = { now.get() },
+                )
+
+                // 1. Default title + episodes hit static only (no Origin header, 0 worker calls)
+                val title = client.fetchTitleIntelStatus("tv:1399", episodes = true)
+                assertFalse(title.failed)
+                assertEquals("Game of Thrones", title.title?.optString("title"))
+                assertNotNull(title.title?.optJSONObject("episodeCurve"))
+                assertEquals(0, w.recorded.size)
+                assertFalse("static requests omit Origin", s.recorded.first().headers.containsKey("origin"))
+
+                // 2. Terminal static miss (200 {}) never falls back to Worker
+                val miss = client.fetchTitleIntelStatus("tt9999999")
+                assertFalse(miss.failed)
+                assertNull(miss.title)
+                assertEquals(0, w.recorded.size)
+
+                // 3. Default neighbors + franchise hit static only (and filter by media)
+                val nb = client.fetchNeighbors("movie", 155, limit = 18)
+                assertFalse(nb.failed)
+                assertEquals(1, nb.items.size)
+                assertEquals(49026, nb.items[0].tmdbId)
+                val fr = client.fetchFranchise("tt0468569")
+                assertFalse(fr.failed)
+                assertEquals("TDK Static", fr.name)
+                assertEquals(0, w.recorded.size)
+
+                // 4. Restricted & adult audiences bypass static and always hit Worker
+                val staticCountBefore = s.recorded.size
+                assertFalse(client.fetchNeighbors("movie", 155, kidsSafe = true).failed)
+                assertFalse(client.fetchNeighbors("movie", 155, maxAge = 12).failed)
+                assertFalse(client.fetchNeighbors("movie", 155, includeAdult = true).failed)
+                assertFalse(client.fetchFranchise("tt0468569", kidsSafe = true).failed)
+                assertFalse(client.fetchFranchise("tt0468569", maxAge = 12).failed)
+                assertFalse(client.fetchFranchise("tt0468569", includeAdult = true).failed)
+                assertEquals("restricted/adult calls must not hit static", staticCountBefore, s.recorded.size)
+                assertEquals(6, w.recorded.size)
+
+                // 5. Static 500 fails open to Worker and trips ONLY static cooldown
+                val fallback = client.fetchTitleIntelStatus("movie:999")
+                assertFalse(fallback.failed)
+                assertEquals("From Worker", fallback.title?.optString("title"))
+                assertFalse(client.staticEnabled())
+                assertTrue(client.enabled())
+            }
+        }
+    }
 }

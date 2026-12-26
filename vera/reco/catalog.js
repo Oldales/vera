@@ -19,13 +19,125 @@ export function createCatalog(deps = {}) {
     if (typeof deps.endpoint === "string") return deps.endpoint.replace(/\/+$/, "");
     return String(host.catalogEndpoint() || "").replace(/\/+$/, "");
   };
+  // Static edge assets (`vera-catalog-static`). Hermetic unit tests that inject a custom `deps.endpoint`
+  // without `deps.staticEndpoint` stay off the live static host.
+  const getStaticEndpoint = () => {
+    if (typeof deps.staticEndpoint === "function") return String(deps.staticEndpoint() || "").replace(/\/+$/, "");
+    if (typeof deps.staticEndpoint === "string") return deps.staticEndpoint.replace(/\/+$/, "");
+    if (deps.endpoint !== undefined) return "";
+    return host && typeof host.catalogStaticEndpoint === "function"
+      ? String(host.catalogStaticEndpoint() || "").replace(/\/+$/, "")
+      : "";
+  };
 
   const COOLDOWN_MS = 60 * 1000;
   const QUERY_TIMEOUT_MS = 4500;
   const BATCH_TIMEOUT_MS = 3500;
   const MAX_CATALOG_PAGE = 50;
+  const STATIC_SHARD_TTL_MS = 6 * 3600 * 1000;
+  const STATIC_SHARD_KEEP = 64;
+  const STATIC_TV_NOISE = "10767,10763,10766";
+  const STATIC_BROWSE_SORTS = new Set(["score", "popular", "newest", "gem"]);
+  const STATIC_BROWSE_BASE_KEYS = new Set(["media", "sort", "dir", "page", "limit", "hasImdb", "releasedBefore", "isAnime", "excludeTvGenres"]);
 
   let cooldownUntil = 0;
+  // Independent cooldown for static asset host (`CatalogStaticSpec.lean` static_cooldown_preserves_worker).
+  let staticCooldownUntil = 0;
+  const staticShardCache = new Map();
+  const staticShardInFlight = new Map();
+  let staticShardGen = 0;
+
+  // Deterministic 3-hex-char shard hash (FNV-1a + Murmur3 finalizer), 1:1 with `tools/catalog-shared/taxonomy.mjs`.
+  const shardOf = (key, bits = 10) => {
+    const s = String(key || "");
+    let h = 0x811c9dc5;
+    for (let i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 0x01000193);
+    }
+    h ^= h >>> 16;
+    h = Math.imul(h, 0x85ebca6b);
+    h ^= h >>> 13;
+    h = Math.imul(h, 0xc2b2ae35);
+    h ^= h >>> 16;
+    const b = bits === 12 ? 12 : 10;
+    return ((h >>> 0) & ((1 << b) - 1)).toString(16).padStart(3, "0");
+  };
+
+  const isDefaultAudience = ({ kidsAge = 0, isKids = false, includeAdult = false } = {}) =>
+    !(Number(kidsAge) > 0) && !isKids && includeAdult !== true;
+
+  // Matches `CatalogStaticSpec.browseStaticEligible` and `static-assets.mjs` presets.
+  const browseStaticPreset = (params, nowMs = Date.now()) => {
+    if (!params || typeof params !== "object") return null;
+    if (params.kidsSafe || params.maxAge || params.includeAdult) return null;
+    for (const k of Object.keys(params)) {
+      if (!STATIC_BROWSE_BASE_KEYS.has(k)) return null;
+    }
+    if (params.dir !== "desc" || params.hasImdb !== "1") return null;
+    if (Number(params.limit) !== 24) return null;
+    const pg = Number(params.page);
+    if (pg !== 1 && pg !== 2 && pg !== 3) return null;
+    if (!STATIC_BROWSE_SORTS.has(params.sort)) return null;
+    if (params.releasedBefore !== isoDaysOffset(0, nowMs)) return null;
+    let mediaKey = null;
+    if (params.isAnime === "1") {
+      if (params.media !== "tv" || params.excludeTvGenres !== STATIC_TV_NOISE) return null;
+      mediaKey = "anime";
+    } else if (params.media === "movie") {
+      if (params.excludeTvGenres) return null;
+      mediaKey = "movie";
+    } else if (params.media === "tv" || params.media === "all") {
+      if (params.excludeTvGenres !== STATIC_TV_NOISE) return null;
+      mediaKey = params.media;
+    } else {
+      return null;
+    }
+    return `/s/v1/browse/${mediaKey}-${params.sort}-p${pg}.json`;
+  };
+
+  const fetchStaticJson = async (path, { timeoutMs = QUERY_TIMEOUT_MS, force = false } = {}) => {
+    const base = getStaticEndpoint();
+    const fn = getFetch();
+    if (!base || !fn || (!force && Date.now() < staticCooldownUntil)) return { ok: false, data: null };
+    const hit = staticShardCache.get(path);
+    if (hit && Date.now() - hit.at < STATIC_SHARD_TTL_MS) {
+      staticShardCache.delete(path);
+      staticShardCache.set(path, hit);
+      return { ok: true, data: hit.data };
+    }
+    if (hit) staticShardCache.delete(path);
+    if (staticShardInFlight.has(path)) return staticShardInFlight.get(path);
+    const gen = staticShardGen;
+    const p = (async () => {
+      try {
+        const res = await fn(`${base}${path}`, {
+          method: "GET",
+          headers: { Accept: "application/json" },
+          signal: makeSignal(timeoutMs),
+        });
+        if (!res || res.status !== 200) {
+          staticCooldownUntil = Date.now() + COOLDOWN_MS;
+          return { ok: false, data: null };
+        }
+        const data = await res.json();
+        if (!data || typeof data !== "object" || Array.isArray(data)) {
+          staticCooldownUntil = Date.now() + COOLDOWN_MS;
+          return { ok: false, data: null };
+        }
+        if (staticShardGen === gen) {
+          staticShardCache.set(path, { at: Date.now(), data });
+          while (staticShardCache.size > STATIC_SHARD_KEEP) staticShardCache.delete(staticShardCache.keys().next().value);
+        }
+        return { ok: true, data };
+      } catch (err) {
+        if (!isAbortOrTimeout(err)) staticCooldownUntil = Date.now() + COOLDOWN_MS;
+        return { ok: false, data: null };
+      }
+    })().finally(() => { if (staticShardInFlight.get(path) === p) staticShardInFlight.delete(path); });
+    staticShardInFlight.set(path, p);
+    return p;
+  };
 
   // Description search keeps its own quiet time: when it's down, the rest of the catalog goes on as before.
   // "disabled" and an older Worker can last for days, the day's budget until midnight, the rest a minute.
@@ -142,13 +254,21 @@ export function createCatalog(deps = {}) {
       return !!getEndpoint() && !!getFetch() && now >= cooldownUntil;
     },
 
+    staticEnabled(now = Date.now()) {
+      return !!getStaticEndpoint() && !!getFetch() && now >= staticCooldownUntil;
+    },
+
     resetCooldown() {
       cooldownUntil = 0;
+      staticCooldownUntil = 0;
       forYouQuietUntil = 0;
       forYouDisabledUntil = 0;
       titleIntelGen += 1;
       titleIntelCache.clear();
       titleIntelInFlight.clear();
+      staticShardGen += 1;
+      staticShardCache.clear();
+      staticShardInFlight.clear();
     },
 
     async getJsonStatus(path, params = {}, { timeoutMs = QUERY_TIMEOUT_MS, force = false } = {}) {
@@ -342,14 +462,26 @@ export function createCatalog(deps = {}) {
 
     async browsePage(f, page = 1, { kidsAge = 0, isKids = false, includeAdult = viewerAllowsAdult(), limit = 24, check = () => {}, force = false } = {}) {
       // (`force` skips only the cooldown: an endpoint and fetch are still needed)
-      if (!this.enabled(force ? Infinity : Date.now())) return null;
+      const now = Date.now();
+      const canWorker = this.enabled(force ? Infinity : now);
+      const canStatic = this.staticEnabled(force ? Infinity : now);
+      if (!canWorker && !canStatic) return null;
       const pg = Math.floor(Number(page) || 1);
       if (pg > MAX_CATALOG_PAGE) {
         return { rows: [], more: false, total: null, fromCatalog: true };
       }
-      const params = this.browseQueryParams(f, pg, { kidsAge, isKids, includeAdult, limit });
+      const params = this.browseQueryParams(f, pg, { kidsAge, isKids, includeAdult, limit, nowMs: now });
       if (!params) return null;
-      const data = await this.getJson("/v1/query", params, { force });
+      let data = null;
+      const presetPath = canStatic ? browseStaticPreset(params, now) : null;
+      if (presetPath) {
+        const st = await fetchStaticJson(presetPath, { timeoutMs: QUERY_TIMEOUT_MS, force });
+        if (st.ok) data = st.data;
+      }
+      if (!data) {
+        if (!canWorker) return null;
+        data = await this.getJson("/v1/query", params, { force });
+      }
       check();
       if (!data || !Array.isArray(data.items)) return null;
       // (an older Worker ignores gems=1 and answers the plain sort: not the gem set, so not an answer)
@@ -750,6 +882,9 @@ export function createCatalog(deps = {}) {
       titleIntelGen += 1;
       titleIntelCache.clear();
       titleIntelInFlight.clear();
+      staticShardGen += 1;
+      staticShardCache.clear();
+      staticShardInFlight.clear();
       moodSearches.length = 0;
     },
 
@@ -845,7 +980,7 @@ export function createCatalog(deps = {}) {
      */
     async enrichBatch(jobs, { tagsMax = 12 } = {}) {
       const out = new Map();
-      if (!this.enabled() || !Array.isArray(jobs) || !jobs.length) return out;
+      if ((!this.enabled() && !this.staticEnabled()) || !Array.isArray(jobs) || !jobs.length) return out;
       const ids = [];
       const seen = new Set();
       for (const j of jobs.slice(0, 60)) {
@@ -857,8 +992,24 @@ export function createCatalog(deps = {}) {
         ids.push(cid);
       }
       if (!ids.length) return out;
-      const data = await this.getJson("/v1/titles", { ids: ids.join(",") }, { timeoutMs: BATCH_TIMEOUT_MS });
-      const map = data && data.items && typeof data.items === "object" ? data.items : null;
+      let map = null;
+      // Small batches (<= 3) resolve from static title shards; larger batches keep 1 single /v1/titles request.
+      if (this.staticEnabled() && ids.length <= 3) {
+        const staticMap = {};
+        let staticOk = true;
+        const results = await Promise.all(ids.map((cid) => fetchStaticJson(`/s/v1/t/${shardOf(cid, 12)}.json`, { timeoutMs: BATCH_TIMEOUT_MS })));
+        for (let i = 0; i < ids.length; i++) {
+          if (!results[i].ok) { staticOk = false; break; }
+          const hit = results[i].data[ids[i]];
+          if (hit) staticMap[ids[i]] = hit;
+        }
+        if (staticOk) map = staticMap;
+      }
+      if (!map) {
+        if (!this.enabled()) return out;
+        const data = await this.getJson("/v1/titles", { ids: ids.join(",") }, { timeoutMs: BATCH_TIMEOUT_MS });
+        map = data && data.items && typeof data.items === "object" ? data.items : null;
+      }
       if (!map) return out;
 
       const items = Object.values(map);
@@ -887,10 +1038,20 @@ export function createCatalog(deps = {}) {
       return out;
     },
 
-    /** Fetches a movie's original release year by IMDb ID from `/v1/titles?ids=<tt>` (keyless fallback for the picker). */
+    /** Fetches a movie's original release year by IMDb ID from static title shards (or `/v1/titles?ids=<tt>`). */
     async fetchFilmYear(imdbId) {
       const id = String(imdbId || "");
-      if (!this.enabled() || !/^tt\d+$/.test(id)) return 0;
+      if (!/^tt\d+$/.test(id)) return 0;
+      if (this.staticEnabled()) {
+        const st = await fetchStaticJson(`/s/v1/t/${shardOf(id, 12)}.json`, { timeoutMs: 2500 });
+        if (st.ok) {
+          const hit = st.data[id];
+          if (!hit || (hit.media && hit.media !== "movie")) return 0;
+          const m = /(19\d\d|20\d\d)/.exec(String(hit.releaseDate || hit.year || ""));
+          return m ? Number(m[1]) : 0;
+        }
+      }
+      if (!this.enabled()) return 0;
       const data = await this.getJson("/v1/titles", { ids: id }, { timeoutMs: 2500 });
       const map = data && data.items && typeof data.items === "object" ? data.items : null;
       const hit = map && (map[id] || Object.values(map).find((x) => x && x.imdbId === id));
@@ -921,16 +1082,48 @@ export function createCatalog(deps = {}) {
 
     async _neighborLists(media, tmdbId, { kidsAge = 0, isKids = false, includeAdult = viewerAllowsAdult(), sameMedia = false, limit = 18, timeoutMs = 3000, onFailure = null, semantic = false } = {}) {
       const none = { neighbors: [], semantic: [] };
-      if (!getEndpoint() || !getFetch()) return none;
+      if ((!getEndpoint() && !getStaticEndpoint()) || !getFetch()) return none;
+      const m = media === "tv" || media === "series" ? "tv" : "movie";
+      const id = Number(tmdbId);
+      if (!Number.isInteger(id) || id <= 0) return none;
+      const lim = Math.max(1, Math.min(24, Math.floor(Number(limit) || 18)));
+      const rowsOf = (list, extra) => {
+        const out = [];
+        for (const n of Array.isArray(list) ? list : []) {
+          const row = neighborRow(n);
+          if (row && (!sameMedia || row._media === m)) {
+            out.push({ ...row, ...extra(n) });
+            if (out.length >= lim) break;
+          }
+        }
+        return out;
+      };
+      // Default audience reads free static shards (`CatalogStaticSpec.lean`); kids/maxAge/18+ stay on live D1.
+      if (isDefaultAudience({ kidsAge, isKids, includeAdult: includeAdult === true }) && this.staticEnabled()) {
+        const cid = `${m}:${id}`;
+        const st = await fetchStaticJson(`/s/v1/nb/${shardOf(cid, 12)}.json`, { timeoutMs });
+        if (st.ok) {
+          const entry = st.data[cid];
+          if (!entry) return none;
+          if (!semantic || Array.isArray(entry.semantic)) {
+            return {
+              neighbors: rowsOf(entry.neighbors, (n) => ({
+                _catalogSim: Number(n.sim) || 0,
+                _catalogWhy: Array.isArray(n.why) ? n.why.filter(Boolean) : [],
+                _catalogRel: n.rel || null,
+              })),
+              semantic: semantic ? rowsOf(entry.semantic, (n) => ({ _semanticSim: Number(n.sim) || 0 })) : [],
+            };
+          }
+        }
+      }
+      if (!getEndpoint()) return none;
       if (!this.enabled()) {
         if (typeof onFailure === "function") onFailure();
         return none;
       }
-      const m = media === "tv" || media === "series" ? "tv" : "movie";
-      const id = Number(tmdbId);
-      if (!Number.isInteger(id) || id <= 0) return none;
       const params = {
-        limit: Math.max(1, Math.min(24, Math.floor(Number(limit) || 18))),
+        limit: lim,
         ...audienceParams({ kidsAge, isKids, includeAdult: includeAdult === true }),
       };
       if (sameMedia) params.media = m;
@@ -940,14 +1133,6 @@ export function createCatalog(deps = {}) {
         if (res.failed && typeof onFailure === "function") onFailure();
         return none;
       }
-      const rowsOf = (list, extra) => {
-        const out = [];
-        for (const n of Array.isArray(list) ? list : []) {
-          const row = neighborRow(n);
-          if (row && (!sameMedia || row._media === m)) out.push({ ...row, ...extra(n) });
-        }
-        return out;
-      };
       const data = res.data || {};
       // (null: the Worker has a semantic list for this title and couldn't read it; no key at all: it has the list off)
       if (semantic && data.semantic === null && typeof onFailure === "function") onFailure();
@@ -1019,8 +1204,8 @@ export function createCatalog(deps = {}) {
       const hit = titleIntelCache.get(key);
       if (hit && Date.now() - hit.at < TITLE_INTEL_TTL) return hit.title;
       if (hit) titleIntelCache.delete(key);
-      if (!getEndpoint() || !getFetch()) return null;
-      if (!this.enabled()) {
+      if ((!getEndpoint() && !getStaticEndpoint()) || !getFetch()) return null;
+      if (!this.enabled() && !this.staticEnabled()) {
         if (typeof onFailure === "function") onFailure();
         return null;
       }
@@ -1030,10 +1215,38 @@ export function createCatalog(deps = {}) {
         return res.title;
       }
       const gen = titleIntelGen;
-      const p = this.getJsonStatus(`/v1/title/${pathId}`, episodes ? { episodes: "1" } : {}, { timeoutMs })
+      const fetchOne = async () => {
+        if (this.staticEnabled()) {
+          const st = await fetchStaticJson(`/s/v1/t/${shardOf(pathId, 12)}.json`, { timeoutMs });
+          if (st.ok) {
+            const rawTitle = st.data[pathId];
+            if (!rawTitle) return { title: null, failed: false };
+            const title = { ...rawTitle };
+            const epKey = title.catalogId || title.id;
+            if (episodes && title.media === "tv" && epKey) {
+              const ep = await fetchStaticJson(`/s/v1/ep/${shardOf(epKey, 10)}.json`, { timeoutMs });
+              if (!ep.ok) {
+                // Fail open to Worker if episode shard failed.
+                if (this.enabled()) {
+                  const w = await this.getJsonStatus(`/v1/title/${pathId}`, { episodes: "1" }, { timeoutMs });
+                  return w.ok ? { title: (w.data && w.data.title) || null, failed: false } : { title: null, failed: !!w.failed };
+                }
+                return { title: null, failed: true };
+              }
+              title.episodeCurve = Object.prototype.hasOwnProperty.call(ep.data, epKey) ? ep.data[epKey] : null;
+            }
+            return { title, failed: false };
+          }
+        }
+        if (!getEndpoint()) return { title: null, failed: true };
+        if (!this.enabled()) return { title: null, failed: true };
+        const res = await this.getJsonStatus(`/v1/title/${pathId}`, episodes ? { episodes: "1" } : {}, { timeoutMs });
+        if (!res.ok) return { title: null, failed: !!res.failed };
+        return { title: (res.data && res.data.title) || null, failed: false };
+      };
+      const p = fetchOne()
         .then((res) => {
-          if (!res.ok) return { title: null, failed: !!res.failed };
-          const title = (res.data && res.data.title) || null;
+          const title = res.title;
           if (title && titleIntelGen === gen) {
             if (titleIntelCache.has(key)) titleIntelCache.delete(key);
             titleIntelCache.set(key, { at: Date.now(), title });
@@ -1053,7 +1266,7 @@ export function createCatalog(deps = {}) {
               } catch (_) { /* optional picker cache */ }
             }
           }
-          return { title, failed: false };
+          return res;
         })
         .catch(() => ({ title: null, failed: true }))
         .finally(() => { if (titleIntelInFlight.get(key) === p) titleIntelInFlight.delete(key); });
@@ -1069,9 +1282,38 @@ export function createCatalog(deps = {}) {
      * Reports transient/cooldown failures via `onFailure` (NOT 404 misses or unconfigured endpoint).
      */
     async fetchFranchise(collectionOrTitleId, { kidsAge = 0, isKids = false, includeAdult = viewerAllowsAdult(), timeoutMs = 2000, onFailure = null } = {}) {
-      if (!getEndpoint() || !getFetch()) return null;
+      if ((!getEndpoint() && !getStaticEndpoint()) || !getFetch()) return null;
       const cid = String(collectionOrTitleId || "").trim();
       if (!cid || cid.length > 64) return null;
+      if (isDefaultAudience({ kidsAge, isKids, includeAdult: includeAdult === true }) && this.staticEnabled()) {
+        const isTitleLookup = /^(?:tt\d{5,12}|(?:movie|tv):\d+)$/.test(cid);
+        let targetCid = cid;
+        let staticFailed = false;
+        if (isTitleLookup || cid.startsWith("tmdb_col:")) {
+          const frt = await fetchStaticJson(`/s/v1/frt/${shardOf(cid, 10)}.json`, { timeoutMs });
+          if (!frt.ok) {
+            staticFailed = true;
+          } else {
+            const mapped = Object.prototype.hasOwnProperty.call(frt.data, cid) ? frt.data[cid] : null;
+            if (typeof mapped === "string" && mapped.trim()) {
+              targetCid = mapped.trim();
+            } else if (isTitleLookup) {
+              return null;
+            }
+          }
+        }
+        if (!staticFailed) {
+          const fr = await fetchStaticJson(`/s/v1/fr/${shardOf(targetCid, 10)}.json`, { timeoutMs });
+          if (fr.ok) {
+            const data = Object.prototype.hasOwnProperty.call(fr.data, targetCid) ? fr.data[targetCid] : null;
+            return data && Array.isArray(data.items) ? data : null;
+          }
+        }
+      }
+      if (!getEndpoint()) {
+        if (typeof onFailure === "function") onFailure();
+        return null;
+      }
       if (!this.enabled()) {
         if (typeof onFailure === "function") onFailure();
         return null;

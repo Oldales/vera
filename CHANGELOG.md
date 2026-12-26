@@ -6,6 +6,12 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Daily static catalog files (all platforms):** Default-audience title details, More Like This neighbors (including
+  semantic neighbors), franchise rosters, and top unfiltered Browse pages now read from daily prebuilt static JSON
+  shards on Cloudflare Workers Static Assets (`vera-catalog-static`, `tools/catalog-builder/static-assets.mjs`,
+  `CatalogStaticSpec.lean`), cutting most catalog traffic off the dynamic Worker and D1 while failing open seamlessly
+  if static files are unavailable. Kids, age-capped, 18+, filtered Browse, Moods, search, and For You stay on the live
+  Worker as before, and browser cache TTL on cacheable Worker responses rose from 5 minutes to 1 hour.
 - **Quieter sync (all platforms):** Vera asks the sync server only when it can have something new. On an account's only
   device that is about once a day while the app stays open, and when it is started again after 15 minutes; with a second
   device about, it asks within 15 seconds to 5 minutes of coming back to the front, as often as before while both are in
