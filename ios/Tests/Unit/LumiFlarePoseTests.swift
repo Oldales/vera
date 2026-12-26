@@ -359,7 +359,7 @@ final class LumiFlarePoseTests: XCTestCase {
         try png.write(to: URL(fileURLWithPath: folder).appendingPathComponent("\(name).png"))
     }
 
-    private func cell(_ label: String, look: LumiAppearance, size: CGFloat = 68) -> some View {
+    private static func cell(_ label: String, look: LumiAppearance, size: CGFloat = 68) -> some View {
         VStack(spacing: 4) {
             LumiMark(size: size, mood: .idle, interactive: false, still: true, appearance: look, managed: false)
             Text(label).veraFont(.micro).foregroundStyle(Dx.secondary).lineLimit(1)
@@ -375,23 +375,23 @@ final class LumiFlarePoseTests: XCTestCase {
             Text("Lumi — Bodies, Stars, Eyes, Smiles, Sizes").veraFont(.header).foregroundStyle(Dx.ivory)
             LazyVGrid(columns: cols, spacing: 8) {
                 ForEach(LumiCatalog.bodies, id: \.id) { b in
-                    cell(b.label, look: LumiAppearance(bodyId: b.id))
+                    Self.cell(b.label, look: LumiAppearance(bodyId: b.id))
                 }
             }
             LazyVGrid(columns: cols, spacing: 8) {
                 ForEach(LumiCatalog.flames, id: \.id) { f in
-                    cell(f.label, look: LumiAppearance(flameId: f.id))
+                    Self.cell(f.label, look: LumiAppearance(flameId: f.id))
                 }
                 ForEach(LumiCatalog.eyes, id: \.id) { e in
-                    cell("Eye: \(e.label)", look: LumiAppearance(eyeId: e.id))
+                    Self.cell("Eye: \(e.label)", look: LumiAppearance(eyeId: e.id))
                 }
                 ForEach(LumiCatalog.smiles, id: \.id) { s in
-                    cell("Mouth: \(s.label)", look: LumiAppearance(smileId: s.id))
+                    Self.cell("Mouth: \(s.label)", look: LumiAppearance(smileId: s.id))
                 }
             }
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 5), spacing: 6) {
                 ForEach(LumiBodySize.allCases, id: \.id) { sz in
-                    cell(sz.label, look: LumiAppearance(sizeId: sz.id), size: 58)
+                    Self.cell(sz.label, look: LumiAppearance(sizeId: sz.id), size: 58)
                 }
             }
         }
@@ -404,23 +404,23 @@ final class LumiFlarePoseTests: XCTestCase {
             Text("Lumi — Headwear, Ears & Wings, Glasses").veraFont(.header).foregroundStyle(Dx.ivory)
             LazyVGrid(columns: cols, spacing: 8) {
                 ForEach(LumiCatalog.accessories, id: \.id) { h in
-                    cell(h.label, look: LumiAppearance(accessoryId: h.id))
+                    Self.cell(h.label, look: LumiAppearance(accessoryId: h.id))
                 }
             }
             LazyVGrid(columns: cols, spacing: 8) {
                 ForEach(LumiCatalog.ears.filter { $0.id != "none" }, id: \.id) { e in
-                    cell(e.label, look: LumiAppearance(earsId: e.id))
+                    Self.cell(e.label, look: LumiAppearance(earsId: e.id))
                 }
             }
             LazyVGrid(columns: cols, spacing: 8) {
-                cell("Bookworm", look: LumiAppearance(eyewearId: "bookworm"))
-                cell("Charcoal+Specs", look: LumiAppearance(bodyId: "charcoal", eyewearId: "bookworm"))
-                cell("Sailor+Specs", look: LumiAppearance(accessoryId: "sailor", eyewearId: "bookworm"))
-                cell("Acorn+Specs", look: LumiAppearance(accessoryId: "acorn", eyewearId: "bookworm"))
-                cell("Director+Air", look: LumiAppearance(bodyId: "sky", flameId: "coral", eyeId: "cozy", smileId: "cat", accessoryId: "beret", earsId: "airmail", eyewearId: "bookworm"))
-                cell("Seed+Axolotl", look: LumiAppearance(bodyId: "mint", flameId: "lemon", accessoryId: "seedling", earsId: "axolotl"))
-                cell("Matinee+Air", look: LumiAppearance(bodyId: "pink", flameId: "rose", accessoryId: "matinee", earsId: "airmail"))
-                cell("Luna+Periw.", look: LumiAppearance(bodyId: "periwinkle", flameId: "blue", earsId: "luna"))
+                Self.cell("Bookworm", look: LumiAppearance(eyewearId: "bookworm"))
+                Self.cell("Charcoal+Specs", look: LumiAppearance(bodyId: "charcoal", eyewearId: "bookworm"))
+                Self.cell("Sailor+Specs", look: LumiAppearance(accessoryId: "sailor", eyewearId: "bookworm"))
+                Self.cell("Acorn+Specs", look: LumiAppearance(accessoryId: "acorn", eyewearId: "bookworm"))
+                Self.cell("Director+Air", look: LumiAppearance(bodyId: "sky", flameId: "coral", eyeId: "cozy", smileId: "cat", accessoryId: "beret", earsId: "airmail", eyewearId: "bookworm"))
+                Self.cell("Seed+Axolotl", look: LumiAppearance(bodyId: "mint", flameId: "lemon", accessoryId: "seedling", earsId: "axolotl"))
+                Self.cell("Matinee+Air", look: LumiAppearance(bodyId: "pink", flameId: "rose", accessoryId: "matinee", earsId: "airmail"))
+                Self.cell("Luna+Periw.", look: LumiAppearance(bodyId: "periwinkle", flameId: "blue", earsId: "luna"))
             }
         }
         .padding(.horizontal, 14)

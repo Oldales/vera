@@ -176,7 +176,16 @@ final class LumiMarkPhysicsTests: XCTestCase {
     private func run(
         _ p: LumiMarkPhysics, mood: LumiMood, seconds: Float,
         at events: [(Float, () -> Void)] = [],
-        frame: (() -> Float)? = nil,
+        each: (Float) -> Void = { _ in }
+    ) -> Float {
+        run(p, mood: mood, seconds: seconds, at: events, frame: nil, each: each)
+    }
+
+    @discardableResult
+    private func run(
+        _ p: LumiMarkPhysics, mood: LumiMood, seconds: Float,
+        at events: [(Float, () -> Void)] = [],
+        frame: (() -> Float)?,
         each: (Float) -> Void = { _ in }
     ) -> Float {
         let sorted = events.sorted { $0.0 < $1.0 }
