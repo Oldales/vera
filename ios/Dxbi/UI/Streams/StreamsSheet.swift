@@ -69,6 +69,7 @@ struct StreamsSheet: View {
                 .padding(.horizontal, VeraSpace.gutter)
                 .padding(.bottom, VeraSpace.section)
             }
+            .fitsSheet()
         }
         .task(id: list) {
             let list = self.list, all = self.all

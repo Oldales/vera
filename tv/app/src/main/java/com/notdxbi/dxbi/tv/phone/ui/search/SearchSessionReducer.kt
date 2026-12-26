@@ -701,6 +701,25 @@ internal val SEARCH_TYPES = listOf("movie" to "Films", "series" to "Series")
 /** The grid's types: All (films and series together), Films, Series */
 internal val SEARCH_GRID_TYPES = listOf("all" to "All", "movie" to "Films", "series" to "Series")
 
+private fun isTvOnlyNetwork(f: JSONObject?) =
+    f?.optJSONObject("base")?.let { it.has("network") && !it.has("company") } == true
+
+/** The grid's tabs: All · Films · Series; a Home row's list, only the types it has, All when both, none until known */
+internal fun searchGridTabs(f: JSONObject?, rowTabs: List<String>?): List<Pair<String, String>> =
+    when {
+        rowTabs != null -> SEARCH_GRID_TYPES.filter { it.first in rowTabs }.takeIf { it.size >= 2 }.orEmpty()
+        f?.optJSONObject("base")?.has("catalog") == true || isTvOnlyNetwork(f) -> emptyList()
+        else -> SEARCH_GRID_TYPES
+    }
+
+/** What a grid without a mood or list goes by: its person, its catalog in [config]'s list, or its only genre */
+internal fun searchGridName(f: JSONObject, config: JSONObject?): String? =
+    f.optJSONObject("person")?.optString("name")?.ifEmpty { null }
+        ?: (if (f.isNull("catalog")) null else config?.optJSONArray("catalogs").objects().find { it.optString("key") == f.optString("catalog") }?.optString("name"))
+        ?: f.optJSONObject("genres")?.let { g ->
+            g.keys().asSequence().filter { g.optInt(it) == 1 }.toList().singleOrNull()?.let { id -> searchGenreName(f, config, id) }
+        }
+
 /** A type saved before Anime went comes back as Series, with nothing chosen of its own. */
 internal fun searchNoAnime(p: JSONObject): JSONObject {
     if (p.optString("type") == "anime") {
@@ -901,7 +920,7 @@ internal class SearchGridKept(
         fun onTitleHidden(viewerId: String?, titleType: String, titleId: String, hidden: Boolean): Unit = synchronized(this) {
             if (titleId.isEmpty()) return
             val prefix = "$viewerId|"
-            for ((k, e) in kept.entries.toList()) {
+            for ((k, e) in kept.toList()) {
                 if (!k.startsWith(prefix)) continue
                 val nextRemoved = LinkedHashMap(e.removed)
                 var changed = false
@@ -955,7 +974,7 @@ internal class SearchGridKept(
         fun onTitleWatched(viewerId: String?, titleType: String, titleId: String, watched: Boolean): Unit = synchronized(this) {
             if (titleId.isEmpty()) return
             val prefix = "$viewerId|"
-            for ((k, e) in kept.entries.toList()) {
+            for ((k, e) in kept.toList()) {
                 if (!k.startsWith(prefix)) continue
                 val nextRemoved = LinkedHashMap(e.removed)
                 var nextHidden = e.hidden

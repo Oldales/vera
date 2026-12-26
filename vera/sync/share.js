@@ -36,6 +36,28 @@
     keyWrite: null,
     nextBgSync: 0,
     bgSession: "",
+    turn: 0, // moves on with everything asked of /share: a sync answer from before it says nothing any more
+
+    // Most accounts share nothing. The sync answer says so (api 3: `share`, { owner: this account shares with someone,
+    // member: someone shares with it }), and sync() below then asks nothing of /share. Kept for the service that said it,
+    // and only while syncing is on: with it off nothing would say when that changes. Proved in SyncPaceSpec.lean
+    // (change_asks_again).
+    TOLD: "vera.shareTold:",
+    nothingShared(id = this._acctId()) {
+      const service = cloudSync.service?.() || {};
+      if (!(service.api >= 3) || !cloudSync.on?.()) return false;
+      try { return localStorage.getItem(this.TOLD + id) === "0 " + service.at; } catch (_) { return false; }
+    },
+    noteNothingShared(nothing, id = this._acctId()) {
+      try {
+        if (nothing) localStorage.setItem(this.TOLD + id, "0 " + cloudSync.activeEndpoint());
+        else localStorage.removeItem(this.TOLD + id);
+      } catch (_) { /* storage may be blocked: asked as before */ }
+    },
+    // (undefined: the service left it out)
+    heard(share, turn) {
+      if (turn === this.turn) this.noteNothingShared(!!share && share.owner === false && share.member === false);
+    },
 
     resetForAccount() {
       this.taken.clear();
@@ -49,6 +71,8 @@
 
     resetForEndpoint() {
       this.resetForAccount();
+      this.turn++;
+      this.noteNothingShared(false);
       for (const k of [this.sentKey(), this.pendingInviteKey(), this.pendingClaimKey(), this.linkKeysKey()]) {
         try { localStorage.removeItem(k); } catch (_) { /* ignore */ }
       }
@@ -339,6 +363,8 @@
       }
     },
     async ask(op, body = {}, session = this.session()) {
+      this.turn++;
+      if (op !== "pull" && op !== "links") this.noteNothingShared(false, session.id);
       const r = await (session.transport || workerTransport).post("/share", {
         session, body: JSON.stringify({ ...body, op }), timeoutMs: 20000,
         guard: (s) => this.check(s), before: op !== "unlock", after: op !== "unlock" && op !== "lock",
@@ -1245,6 +1271,11 @@
         try { this.check(this.syncing.session); }
         catch (_) { return this.syncing.promise.then(() => this.sync()); }
         return this.syncing.promise;
+      }
+      // (as Vera opens and at times after. A code on its way or a link's key left here is looked at all the same)
+      if (this.nothingShared(session.id) && !this._readJson(this.pendingClaimKey(), null)) {
+        const keys = this._linkKeys();
+        if (!Object.keys(keys.in).length && !Object.keys(keys.out).length) return { changed: false };
       }
       let changed = false;
       const promise = (async () => {

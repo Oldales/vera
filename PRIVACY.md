@@ -15,7 +15,7 @@ Cloud Sync is on by default once you're signed in to Stremio; you can turn it of
 
 ### How your account is verified
 
-- Each `/sync`, `/share`, `/delete`, and (when enabled on self-hosted servers) `/log` request sends your Stremio session token in the `Authorization` header so the sync server can verify your account identity live via `POST https://api.strem.io/api/getUser`.
+- Each `/sync`, `/share`, `/delete`, and (when enabled on self-hosted servers) `/log` request sends your Stremio session token, over HTTPS, in the `Authorization` header or at the start of the request's body (never in the address), so the sync server can verify your account identity live via `POST https://api.strem.io/api/getUser`.
 - The sync server **never stores** your Stremio session token in its database or cache.
 - Because the sync server receives your Stremio session token in transit, **only configure a custom sync server URL that you run yourself or completely trust.**
 
@@ -24,6 +24,7 @@ Cloud Sync is on by default once you're signed in to Stremio; you can turn it of
 - **Viewer profiles & ownership:** profile names, colors, avatars, kids/age limits, salted PBKDF2 parental PIN hash (optional), library ownership (`libraryOwners`), hidden titles (`hidden:<profile>`), stats-hidden titles (`statsHidden:<profile>`), kids allowlist (`kidsAllow`), Continue Watching dismissals (`cwDismissed:<profile>`), Home layouts (`homeLayout:<profile>`), library categories (`libraryCategories:<profile>`), and per-profile progress (`progress:<profile>`).
 - **Non-secret shared settings:** UI, Home, playback, and skipping preferences (`settings`).
 - **Recommendations & stats:** custom moods (`veraMoods:<profile>`), For You caches (`forYou:<profile>`), watch-history marks (`watchMarks:<profile>_<device>`), per-device watch stats (`statsShare:<profile>_<device>`), and recommendation signals (`forYouSignals:<profile>_<device>`).
+- **Compressed, not encrypted:** the larger of these (For You, signals, watch stats, watch marks, progress, dismissals) are compressed before they are sent and stored that way. Whoever runs the sync server can still read them.
 - **When each of these changed:** the time of the change on your device and the time the server received it.
 - **Activity timestamp:** a throttled `account_activity.last_seen` timestamp (updated at most once every 24 hours on sync reads or writes) used solely for idle-account cleanup.
 

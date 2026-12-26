@@ -2,11 +2,33 @@ import SwiftUI
 
 struct AddonsView: View {
     @Environment(Stremio.self) private var stremio
+    @Environment(\.dismiss) private var dismiss
     @State private var list = "installed"
     @State private var link = ""
     @State private var busy: String?
 
+    private var needsGate: Bool {
+        stremio.viewer == nil || (stremio.viewer?.kids == true && !stremio.profilesLane.kidsUnlocked)
+    }
+
     var body: some View {
+        Group {
+            if needsGate {
+                KidsPinGateView(
+                    reason: "Addons need the parental PIN.",
+                    onUnlocked: { stremio.loadAddons() },
+                    onCancel: { dismiss() }
+                )
+            } else {
+                addonsList
+            }
+        }
+        .navigationTitle("Addons")
+        .onAppear { if !needsGate { stremio.loadAddons() } }
+        .onChange(of: list) { _, l in if !needsGate, l != "installed" { stremio.loadRemoteAddons(l) } }
+    }
+
+    private var addonsList: some View {
         VeraList {
             Section {
                 Picker("List", selection: $list) {
@@ -35,9 +57,6 @@ struct AddonsView: View {
                 ForEach(addons) { addon in row(addon) }
             }
         }
-        .navigationTitle("Addons")
-        .onAppear { stremio.loadAddons() }
-        .onChange(of: list) { _, l in if l != "installed" { stremio.loadRemoteAddons(l) } }
     }
 
     private func row(_ addon: Addon) -> some View {

@@ -17664,7 +17664,7 @@ const partyRules = {
   const SYNCED = /^(viewers|libraryOwners|kidsAllow|settings|parentPin|(homeLayout|hidden|cwDismissed|avatarPhoto|veraMoods|forYou|forYouSignals|statsShare|watchMarks|libraryCategories|statsHidden|progress):[\w-]{1,40})$/;
   // Vera: what two devices can change at once and is merged, not replaced: the copy the account had when this
   // device's was made (base) goes with it, so the service keeps a newer one and sends it back to merge
-  const SYNC_BASED = /^(viewers|libraryOwners|kidsAllow|(hidden|veraMoods|statsHidden|progress|cwDismissed):[\w-]{1,40})$/;
+  const SYNC_BASED = /^(viewers|libraryOwners|kidsAllow|(hidden|veraMoods|statsHidden|progress|cwDismissed|homeLayout|libraryCategories):[\w-]{1,40})$/;
   const SYNC_MAX_VALUE = 100 * 1024;
   // Vera: one device's own copy for a profile's other devices, <viewer>_<device> (statsShare: REV 41; forYouSignals: REV 117)
   const SYNC_PER_DEVICE = /^(statsShare|forYouSignals|watchMarks):/;
@@ -17957,9 +17957,21 @@ function createAccountSession({ readAuth, phases = ACCOUNT_PHASES } = {}) {
   };
 }
 
+// The body with the session first ({"auth":"<key>",…): the Worker finds it there without reading the rest. null: this
+// body or key can't carry it.
+function sessionInBody(body, key) {
+  if (typeof body !== "string" || !body.startsWith("{") || !/^[\x21\x23-\x5b\x5d-\x7e]{1,200}$/.test(key)) return null;
+  const rest = body.slice(1).trimStart();
+  return `{"auth":"${key}"${rest.startsWith("}") ? "" : ","}${rest}`;
+}
+
 // endpoint(): the Worker's /sync address, read on every request (tests that run a slice of the plugin have none).
 // session: the AccountSession whose isCurrent() is the default drift guard.
-function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms) => AbortSignal.timeout(ms) } = {}) {
+// takesBody(): the service has said it reads the session from the body (cloudSync.service). Then a request is one a browser
+// sends as it is: with an Authorization header it first asks for permission, a second request each time. forgetBody():
+// that service no longer does (put back to an older version), so this request and the next ones use the header.
+// Proved in vera/proofs/SyncPaceSpec.lean (older_service_still_answers).
+function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms) => AbortSignal.timeout(ms), takesBody = () => false, forgetBody = () => {} } = {}) {
   if (typeof endpoint !== "function") throw new TypeError("createWorkerTransport needs endpoint()");
   if (typeof fetch !== "function") throw new TypeError("createWorkerTransport needs fetch()");
   const defaultGuard = session ? (s) => session.isCurrent(s) : null;
@@ -17981,13 +17993,20 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
       if (!s || !s.key) throw accountDrift(drift);
       const check = () => { if (guard && guard(s) === false) throw accountDrift(drift); };
       if (before) check();
-      const init = { method: "POST", headers: this.headers(s), body };
+      const init = { method: "POST" };
       const sig = signal || (timeoutMs > 0 ? timeout(timeoutMs) : undefined);
       if (sig) init.signal = sig;
       if (keepalive !== undefined) init.keepalive = !!keepalive;
+      const withHeader = () => fetch(this.url(path), { ...init, headers: this.headers(s), body });
+      const inBody = takesBody() ? sessionInBody(body, s.key) : null;
       let response;
       try {
-        response = await fetch(this.url(path), init);
+        response = inBody === null ? await withHeader() : await fetch(this.url(path), { ...init, headers: { "Content-Type": "text/plain" }, body: inBody });
+        if (inBody !== null && response.status === 401) {
+          forgetBody();
+          if (before) check();
+          response = await withHeader();
+        }
       } catch (error) {
         if (after) check();
         throw error;
@@ -17998,6 +18017,128 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
   };
 }
 /* VERA:END vera/sync/session.js */
+/* VERA:BEGIN vera/sync/pace.js */
+// When a device talks to the sync service. Pure rules, in seconds; cloudSync keeps the times and the timers.
+// Most accounts have one device: nothing ever comes back for it, so it asks at most once a day while it stays open and
+// sends what changed there. One that heard another device lately asks as often as it always did.
+// Proved in vera/proofs/SyncPaceSpec.lean (asks_daily, heard_then_quick, goes_within_half_hour,
+// goes_within_three_hours).
+
+const DAY_SECONDS = 86400;
+const SYNC_ACTIVE_FOR = 1800, SYNC_KNOWN_FOR = 30 * DAY_SECONDS;
+// What playing makes waits for the pause or the end, at most this long. On an account's only device nobody waits for it, and
+// it is kept on the device all the while, so a whole film goes at once.
+const SYNC_HOLD_MAX = 1800, SYNC_HOLD_ALONE = 3 * 3600;
+
+const syncPace = {
+  // "active", "known" or "alone": what this device knows of the account's others. ago: how long ago another one changed
+  // something (null: never heard).
+  others(ago) {
+    if (ago !== null && ago <= SYNC_ACTIVE_FOR) return "active";
+    return ago !== null && ago <= SYNC_KNOWN_FOR ? "known" : "alone";
+  },
+
+  // How long after the last exchange it asks again. moment: "start" (the app starts), "back" (in front again), "open"
+  // (it stays open)
+  every(others, moment, playing) {
+    if (others === "alone") return moment === "start" ? 900 : DAY_SECONDS;
+    if (moment !== "open") return others === "active" ? 15 : 300;
+    if (others === "active") return playing ? 900 : 180;
+    return playing ? 1800 : 900;
+  },
+
+  due(others, moment, playing, since) {
+    return since >= this.every(others, moment, playing);
+  },
+
+  // settings; watching: places, viewing time and watched marks; made: what Vera makes by itself; edit: the rest, which
+  // someone did
+  kind(key) {
+    if (key === "settings") return "settings";
+    if (/^(progress|statsShare|watchMarks):/.test(key)) return "watching";
+    return /^(forYou|forYouSignals):/.test(key) ? "made" : "edit";
+  },
+
+  // How long a change waits after the last one to the same thing (and atMost after the first). null: until something
+  // else goes, or the next exchange.
+  wait(kind, others, playing) {
+    if (kind === "made" && others === "alone") return null;
+    if (playing && (kind === "watching" || kind === "made")) return others === "alone" ? SYNC_HOLD_ALONE : SYNC_HOLD_MAX;
+    if (others === "alone") return 60;
+    return kind === "settings" ? 2 : 20;
+  },
+
+  atMost(wait) {
+    return Math.max(60, wait);
+  },
+};
+/* VERA:END vera/sync/pace.js */
+/* VERA:BEGIN vera/sync/pack.js */
+// Packed sync values: the big ones (For you, its signals, Watch stats, places) are packed by the app that sends them, stored
+// as they came ({"$z": base64 of the value's JSON, deflated}) and unpacked by the app that reads them. The service
+// unpacks one only for an app that doesn't say it can. Shared by the plugin and the Worker.
+// Proved in vera/proofs/SyncPaceSpec.lean (everyone_reads_it, never_unreadable).
+
+const SYNC_PACK_KEYS = /^(forYou|forYouSignals|statsShare|watchMarks|progress|cwDismissed):/;
+const SYNC_PACK_FROM = 1024; // (a smaller value gains nothing)
+const SYNC_PACK_MAX = 100 * 1024; // (the value's own size, SYNC_MAX_VALUE: a packed one can't be unpacked into more)
+
+const syncPack = {
+  able() {
+    return typeof CompressionStream === "function" && typeof DecompressionStream === "function";
+  },
+
+  isPacked(v) {
+    return v !== null && typeof v === "object" && Object.prototype.hasOwnProperty.call(v, "$z");
+  },
+
+  valid(v) {
+    return Object.keys(v).length === 1 && typeof v.$z === "string" && v.$z.length % 4 === 0 && /^[A-Za-z0-9+/]{8,}={0,2}$/.test(v.$z);
+  },
+
+  async through(stream, bytes, max) {
+    const writer = stream.writable.getWriter();
+    // (a failure is reported by the reading side)
+    writer.write(bytes).then(() => writer.close()).catch(() => {});
+    const reader = stream.readable.getReader(), chunks = [];
+    let size = 0;
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > max) {
+        await reader.cancel();
+        throw new Error("Packed sync value is too big.");
+      }
+      chunks.push(value);
+    }
+    const out = new Uint8Array(size);
+    let at = 0;
+    for (const chunk of chunks) { out.set(chunk, at); at += chunk.byteLength; }
+    return out;
+  },
+
+  // The value as it goes up: packed when that makes it smaller
+  async pack(v) {
+    const json = JSON.stringify(v);
+    if (json === undefined || json.length < SYNC_PACK_FROM) return v;
+    const bytes = await this.through(new CompressionStream("deflate"), new TextEncoder().encode(json), Infinity);
+    let text = "";
+    for (let i = 0; i < bytes.length; i += 8192) text += String.fromCharCode(...bytes.subarray(i, i + 8192));
+    const packed = { $z: btoa(text) };
+    return packed.$z.length + 8 < json.length ? packed : v;
+  },
+
+  // The JSON of a packed value. Throws on one that is damaged or too big.
+  async text(v) {
+    if (!this.valid(v)) throw new Error("Packed sync value is damaged.");
+    const bytes = Uint8Array.from(atob(v.$z), (c) => c.charCodeAt(0));
+    const json = new TextDecoder("utf-8", { fatal: true }).decode(await this.through(new DecompressionStream("deflate"), bytes, SYNC_PACK_MAX));
+    JSON.parse(json);
+    return json;
+  },
+};
+/* VERA:END vera/sync/pack.js */
   // Vera: whose Stremio account this page has, its epoch and what each part of Vera forgets when it changes
   // (vera/sync/session.js). cloudSync.switchAccount runs accountSession.reset(); each part registers its own reset
   // with accountSession.onAccountSwitch next to where it is made. cloudSync (/sync), veraShare (/share) and veraLog
@@ -18014,7 +18155,10 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
     request.then(done, done);
     return request;
   };
-  const workerTransport = createWorkerTransport({ endpoint: () => cloudSync.activeEndpoint(), fetch: workerFetch, session: accountSession });
+  const workerTransport = createWorkerTransport({
+    endpoint: () => cloudSync.activeEndpoint(), fetch: workerFetch, session: accountSession,
+    takesBody: () => cloudSync.service().api >= 3, forgetBody: () => cloudSync.forgetService(),
+  });
   // (parts made before this point register here)
   accountSession.onAccountSwitch("cloudSync", () => cloudSync.forgetAccountStorage(), { phase: "storage" });
   accountSession.onAccountSwitch("hero", () => {
@@ -18041,7 +18185,8 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
       const session = accountSession.snapshot();
       if (!session || session.id !== id) throw new Error("Account changed. Try again.");
       const r = await workerTransport.post("/sync", {
-        session, body: JSON.stringify({ since: 0, entries: [], protocol: 2 }), timeoutMs: 15000, drift: "Account changed. Try again.",
+        session, body: JSON.stringify({ since: 0, entries: [], protocol: 2, pack: 1 }), timeoutMs: 15000, // (only the settings are read)
+        drift: "Account changed. Try again.",
       });
       if (!r.ok) throw new Error("Cannot verify the account's encrypted sync right now.");
       if (r.headers.get("X-Vera-Sync") !== "2") throw new Error("This sync server needs the encryption update first. Recovery key was not saved.");
@@ -18729,6 +18874,44 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
       return this.list(base, mine, theirs, theirsNewer, (x) => (x && typeof x === "object" ? x.key : x));
     },
 
+    // Vera: a profile's Home rows (homeLayout) and Library categories, part by part: a device that asks once a day can
+    // change one thing on a copy another device has changed since. Both parts stay, and the newer copy wins what both
+    // changed. Two first copies, neither device having seen the other's, are both made from nothing.
+    // Proved in SyncPaceSpec.lean (both_edits_stay, first_copies_both_stay)
+    // (null is a copy with everything taken out: no rows arranged, no categories)
+    layout(base, mine, theirs, theirsNewer) {
+      if (this.same(mine, base.v) || this.same(theirs, base.v)) return this.three(base.v, mine, theirs, theirsNewer); // (as it is)
+      const o = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+      const full = (v) => ({ order: [], hidden: [], names: {}, ...(o(v) ? v : {}) });
+      const b = full(base.v), m = full(mine), t = full(theirs), out = {};
+      for (const k of new Set([...Object.keys(b), ...Object.keys(t), ...Object.keys(m)])) {
+        let v;
+        if (k === "hidden") v = this.titles(b[k], m[k], t[k], theirsNewer);
+        else if (k === "names") {
+          v = {};
+          for (const n of new Set([...Object.keys(t[k] || {}), ...Object.keys(m[k] || {})])) {
+            const name = this.three((b[k] || {})[n], (m[k] || {})[n], (t[k] || {})[n], theirsNewer);
+            if (name !== undefined) v[n] = name;
+          }
+        } else if (k === "order" || (o(mine) && o(theirs))) v = this.three(b[k], m[k], t[k], theirsNewer);
+        else v = o(mine) ? m[k] : t[k]; // (a mark beside the rows, vera42: an emptied copy says nothing of it)
+        if (v !== undefined) out[k] = v;
+      }
+      return (out.order || []).length || out.hidden.length || Object.keys(out.names).length ? out : null;
+    },
+    categories(base, mine, theirs, theirsNewer) {
+      if (this.same(mine, base.v) || this.same(theirs, base.v)) return this.three(base.v, mine, theirs, theirsNewer);
+      const id = (c) => (c && typeof c === "object" && c.id) || null;
+      const of = (v) => (v && Array.isArray(v.list) ? v.list : []);
+      const by = (v) => new Map(of(v).filter(id).map((c) => [c.id, c]));
+      const b = by(base.v), m = by(mine), t = by(theirs);
+      const list = this.list(of(base.v), of(mine), of(theirs), theirsNewer, id).map((c) => {
+        const bb = b.get(c.id), mm = m.get(c.id), tt = t.get(c.id);
+        return mm && tt ? { ...c, name: this.three(bb && bb.name, mm.name, tt.name, theirsNewer), ids: this.titles(bb && bb.ids, mm.ids, tt.ids, theirsNewer) } : c;
+      });
+      return list.length ? { list } : null;
+    },
+
     // Vera: a list item by item, by id(item) (titles above; REV 117's moods)
     list(base, mine, theirs, theirsNewer, id) {
       const arr = (list) => (Array.isArray(list) ? list : []);
@@ -18838,7 +19021,8 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
   const cloudSync = {
     dirty: new Set(),
     timer: 0,
-    firstDirty: 0,
+    ranAt: 0, // when the last run ended: the next one by itself leaves some time (sendAt)
+    waiting: new Map(), // key -> { first, last }: when it began to wait, and when it last changed (schedule)
     busy: false,
     lastTry: 0,
     retryAt: 0,
@@ -19112,8 +19296,87 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
       this.tooBig.delete(key); // (REV 195: changed: measured again)
       if (this.urgent(key)) this.noRoom.delete(key);
       this.dirty.add(key);
+      const now = Date.now(), had = this.waiting.get(key);
+      this.waiting.set(key, { first: had ? had.first : now, last: now });
       this.saveQueue();
-      if (this.on()) this.schedule(key === "settings");
+      if (this.on()) this.schedule();
+    },
+
+    // What the service said of itself in its last answer (vera.syncService, for the address in use only): api 3 takes the
+    // session in the body and packed values, and says in its answer whether anything is shared with this account; log: whether it
+    // keeps problem logs. {}: an older service, or one not heard yet.
+    SERVICE: "vera.syncService",
+    _serviceRaw: null,
+    _serviceVal: {},
+    service() {
+      const raw = this.local(this.SERVICE);
+      if (raw !== this._serviceRaw) {
+        let v = null;
+        try { v = JSON.parse(raw || "null"); } catch (_) { v = null; }
+        this._serviceRaw = raw;
+        this._serviceVal = v && typeof v === "object" ? v : {};
+      }
+      return this._serviceVal.at && this._serviceVal.at === this.activeEndpoint() ? this._serviceVal : {};
+    },
+    noteService(answer, endpoint) {
+      const next = Number(answer.api) >= 3 ? JSON.stringify({ at: endpoint, api: Number(answer.api), log: answer.log !== false }) : null;
+      if (next !== this.local(this.SERVICE)) this.local(this.SERVICE, next);
+    },
+    forgetService() { this.local(this.SERVICE, null); },
+
+    // The pace (vera/sync/pace.js): how often this device asks, and how long a change waits
+    OTHERS: "vera.syncOthers:", // when another device of the account last changed something, by the service's clock
+    SYNCED_AT: "vera.syncAt:", // when this device last had an answer, by its own clock
+    player: { on: false, at: 0 }, // whether the player plays, and when it last said so
+    // (a player that stopped saying where it is has gone)
+    playing() { return this.player.on && Math.abs(Date.now() - this.player.at) < 120000; },
+    others() {
+      const id = (this.auth() || {}).id || "";
+      let at = Number(this.local(this.OTHERS + id)) || 0;
+      if (!at) {
+        // (a device from before this rule: the copies the account's other devices keep here say when they were made)
+        const mine = "_" + (store.get("statsDevice", null) || "");
+        for (const [k, e] of Object.entries(store.data)) if (SYNC_PER_DEVICE.test(k) && e && e.v && !k.endsWith(mine)) at = Math.max(at, Number(e.t) || 0);
+      }
+      const now = this.serverNow(Number(this.local("vera.syncSince:" + id)) || 0);
+      return syncPace.others(at ? Math.max(0, ((Number.isFinite(now) ? now : Date.now()) - at) / 1000) : null);
+    },
+    // Entries another device changed. A first exchange brings the account as it is, this device's own from before a
+    // sign-out too: that counts as another device for three days, and whatever one changes after that goes on from there.
+    heardOthers(received, first, now, id) {
+      let at = Number(this.local(this.OTHERS + id)) || 0;
+      for (const e of received) {
+        const own = e && store.data[e.k];
+        if (e && Number(e.t) > 0 && !(own && (own.t === e.t || syncMerge.same(own.v, e.v)))) at = Math.max(at, Math.min(Number(e.t), now));
+      }
+      if (first && at) at = Math.min(at, now - 27 * 86400000);
+      if (at) this.local(this.OTHERS + id, String(at));
+    },
+    // Seconds since this device last had an answer. (A clock set back says nothing.)
+    sinceSynced() {
+      const at = Number(this.local(this.SYNCED_AT + ((this.auth() || {}).id || ""))) || 0;
+      return at && Date.now() >= at ? (Date.now() - at) / 1000 : Infinity;
+    },
+    due(moment) {
+      return syncPace.due(this.others(), moment, this.playing(), this.sinceSynced());
+    },
+    // The app started, is in front again, or stays open: asks when it's time to
+    look(moment) {
+      if (!this.on() || this.busy || Date.now() - this.lastTry <= 15000 || !this.due(moment)) return;
+      this.run();
+    },
+    // What Stremio's page tells its core of the player (every app's player goes through it)
+    observe(a, model) {
+      const was = this.playing(), now = Date.now();
+      if (a && a.action === "Unload" && (!model || model === "player")) this.player = { on: false, at: now };
+      else if (a && a.action === "Load" && a.args && a.args.model === "Player") this.player = { on: true, at: now };
+      else if (a && a.action === "Player" && a.args) {
+        const { action, args } = a.args;
+        if (action === "PausedChanged") this.player = { on: !(args && args.paused), at: now };
+        else if (action === "TimeChanged") this.player = { ...this.player, at: now };
+      }
+      // (paused or closed: what waited for that goes soon)
+      if (was && !this.playing() && this.dirty.size && this.on()) this.schedule();
     },
 
     QUEUE: "vera.syncQueue:",
@@ -19237,13 +19500,36 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
       return cleared;
     },
 
-    // Discrete settings: 2 s. Frequent progress changes: 20 s.
-    schedule(fast = false) {
-      this.fastDirty = this.fastDirty || fast;
-      const now = Date.now();
-      if (!this.firstDirty) this.firstDirty = now;
+    // When what waits goes up: null when nothing does by itself (syncPace.wait)
+    sendAt() {
+      const others = this.others(), playing = this.playing(), now = Date.now();
+      let at = null;
+      for (const k of this.dirty) {
+        if (this.held(k)) continue;
+        if (!this.waiting.has(k)) this.waiting.set(k, { first: now, last: now });
+        const { first, last } = this.waiting.get(k), wait = syncPace.wait(syncPace.kind(k), others, playing);
+        if (wait === null) continue;
+        const t = Math.min(last + wait * 1000, first + syncPace.atMost(wait) * 1000);
+        if (at === null || t < at) at = t;
+      }
+      if (at === null) return null;
+      // (what a run left behind, whatever stopped it, waits as a new change does: never one run after another.
+      // Proved in SyncPaceSpec.lean: runs_apart)
+      const rest = this.ranAt <= now ? this.ranAt + (this.dirty.has("settings") ? 2000 : 20000) : 0;
+      return Math.max(at, this.retryAt, rest);
+    },
+    // soon: in two seconds, whatever waits (a request to go again, sync turned on, another service)
+    schedule(soon = false) {
       clearTimeout(this.timer);
-      this.timer = setTimeout(() => this.run(), Math.max(0, Math.min(this.fastDirty ? 2000 : 20000, this.firstDirty + 60000 - now)));
+      const at = soon ? Math.max(Date.now() + 2000, this.retryAt) : this.sendAt();
+      if (at === null) return;
+      // (played on meanwhile: it waits again)
+      this.timer = setTimeout(() => { if (soon || (this.sendAt() ?? 0) <= at) this.run(); else this.schedule(); }, Math.max(0, at - Date.now()));
+    },
+    // Whether going to the back sends what waits: all but what Vera makes by itself on an account's only device
+    worthSending() {
+      const others = this.others();
+      return [...this.dirty].some((k) => !this.held(k) && syncPace.wait(syncPace.kind(k), others, false) !== null);
     },
 
     // Another account on this device (or none): its viewers replace the last one's, never the other way round.
@@ -19290,7 +19576,10 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
         this.local("vera.shareClaim:" + previous, null);
         this.local("vera.shareKeys:" + previous, null);
         this.local(this.LEFT_OUT + previous, null);
+        this.local(this.OTHERS + previous, null);
+        this.local(this.SYNCED_AT + previous, null);
       }
+      this.waiting.clear();
       this.purgeMem = [];
       this.tooBig.clear(); // (REV 195: the last account's)
       this.noRoom = new Set();
@@ -19361,6 +19650,15 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
     // Vera: another server, or the same one with the account cleared: nothing here was made from what it has, and all of
     // it goes up. (kidsAllow keeps the list it had, at 0: a title taken back on another device stays taken back when the
     // two are merged, reset_never_loosens in SyncEndpointSpec.lean)
+    // Home rows and Library categories from a Vera that kept no base for them: a copy with nothing waiting to go is the
+    // account's as this device last had it
+    adoptBases() {
+      for (const [k, e] of Object.entries(store.data)) {
+        if (!/^(homeLayout|libraryCategories):/.test(k) || !SYNCED.test(k) || !e || e.base || e.v === undefined || !(Number(e.t) > 1) || this.dirty.has(k)) continue;
+        store.put(k, { ...e, base: this.baseOf(k, e.t, e.v) });
+      }
+    },
+
     dropBases() {
       for (const k of Object.keys(store.data)) {
         if (!SYNCED.test(k)) continue;
@@ -19396,6 +19694,8 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
         this.local("vera.syncSettingsUpgrade:" + accountId, null);
         this.local("vera.moodsShared:" + accountId, null);
         this.local(this.LEFT_OUT + accountId, null);
+        this.local(this.OTHERS + accountId, null);
+        this.local(this.SYNCED_AT + accountId, null);
         this.local(this.LAST_ENDPOINT_KEY + accountId, nextEndpoint || null);
       }
       this.clock = null;
@@ -19592,7 +19892,10 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
       const auth = this.auth();
       if (!auth || this.rejectedKey === auth.key || this.isSignedOutKey(auth.key)) return;
       if (this.signedOutKey && auth.key !== this.signedOutKey) { this.signedOutKey = ""; this.signedOutUntil = 0; }
-      if (Date.now() < this.retryAt && !keepalive) return;
+      if (Date.now() < this.retryAt && !keepalive) {
+        if (this.dirty.size) this.schedule(); // (its timer was just cleared: it goes once the wait is over)
+        return;
+      }
       this.busy = true;
       let ran;
       this.running = new Promise((resolve) => { ran = resolve; });
@@ -19679,7 +19982,7 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
         const requeue = () => { if (this.auth()?.id === auth.id) for (const e of entries) this.dirty.add(e.k); };
         let encoded = await veraVault.encode(auth.id, entries);
         if (!stillHere()) { requeue(); return; }
-        // Vera (REV 195): measured as the service measures it (the UTF-8 bytes of what goes up): one too big stays
+        // Vera (REV 195): measured as an older service measures it (the UTF-8 bytes of the value): one too big stays
         // queued here and the rest goes (tooBig)
         const sizes = encoded.map((e) => this.bytes(e.v === undefined ? null : e.v));
         if (sizes.some((n) => n > SYNC_MAX_VALUE)) {
@@ -19690,7 +19993,14 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
           entries.length = 0;
           entries.push(...sent);
         }
-        const body = JSON.stringify({ since: Number(this.local(sinceKey)) || 0, entries: encoded, protocol: 2, partial: true });
+        const canPack = syncPack.able();
+        if (canPack && this.service().api >= 3) {
+          encoded = await Promise.all(encoded.map(async (e) => (SYNC_PACK_KEYS.test(e.k) ? { ...e, v: await syncPack.pack(e.v) } : e)));
+          if (!stillHere()) { requeue(); return; }
+        }
+        // pack: this app can unpack. share: the answer says whether anything is shared with this account (veraShare.heard)
+        const shares = typeof veraShare !== "undefined" && typeof veraShare.heard === "function", shareTurn = shares ? veraShare.turn : 0;
+        const body = JSON.stringify({ since: Number(this.local(sinceKey)) || 0, entries: encoded, protocol: 2, partial: true, ...(canPack ? { pack: 1 } : {}), ...(shares ? { share: 1 } : {}) });
         let r;
         try {
           r = await workerTransport.post("/sync", {
@@ -19770,8 +20080,9 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
         const answer = await r.json().catch(() => ({}));
         if (!stillHere()) { requeue(); return; } // (what it refused isn't noted yet)
         this.heardTime(answer.now);
+        this.noteService(answer, reqEndpoint);
         this.askClock = this.askClock === "ask" ? "asked" : "";
-        const received = Array.isArray(answer.entries) ? answer.entries : [];
+        const received = await this.unpacked(Array.isArray(answer.entries) ? answer.entries : []);
         const left = new Map();
         const decoded = await veraVault.decode(auth.id, received, left);
         if (!stillHere()) { requeue(); return; }
@@ -19785,6 +20096,9 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
         if (received.some((e) => e && e.k === "settings") || (entries.some((e) => e.k === "settings") && !refused.has("settings"))) this.noteLeftOut(auth.id, left);
         this.lastOk = Date.now();
         this.lastOkAccount = auth.id;
+        this.local(this.SYNCED_AT + auth.id, String(this.lastOk));
+        this.heardOthers(received, first, Number(answer.now) || this.lastOk, auth.id);
+        if (shares) veraShare.heard(answer.share, shareTurn);
         if (!this.noRoom.size || Date.now() >= this.noRoomUntil) this.batchMax = 200;
         // (an exchange that only asked for the time says nothing about what was refused before it)
         if (this.askClock !== "asked") this.failures = 0;
@@ -19843,16 +20157,28 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
           for (const e of attempted) this.dirty.add(e.k);
         }
         this.busy = false;
+        this.ranAt = Date.now();
         if (this.local("dxbi.syncAccount") === auth.id) this.saveQueue(); // (Vera, REV 195)
         ran();
-        this.firstDirty = 0;
-        this.fastDirty = this.dirty.has("settings");
+        for (const k of this.waiting.keys()) if (!this.dirty.has(k)) this.waiting.delete(k); // (it went)
         // (REV 195: one held back as too big alone doesn't bring the next run on)
-        if ([...this.dirty].some((k) => !this.held(k)) && !this.retryAt) this.schedule();
+        if ([...this.dirty].some((k) => !this.held(k))) this.schedule();
       }
     },
 
-    // (the UTF-8 bytes of a value as it goes up: what the service counts against SYNC_MAX_VALUE)
+    // The entries with their packed values unpacked. One that is damaged is left out (and stays as it is on this device).
+    async unpacked(entries) {
+      const out = await Promise.all(entries.map(async (e) => {
+        if (!e || !SYNC_PACK_KEYS.test(e.k) || !syncPack.isPacked(e.v)) return e;
+        try { return { ...e, v: JSON.parse(await syncPack.text(e.v)) }; } catch (err) {
+          log("packed sync value left out", e.k, err.message);
+          return null;
+        }
+      }));
+      return out.filter(Boolean);
+    },
+
+    // (the UTF-8 bytes of a value: what the service counts against SYNC_MAX_VALUE)
     bytes(v) {
       return new TextEncoder().encode(JSON.stringify(v)).byteLength;
     },
@@ -19969,6 +20295,11 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
         } else if (/^veraMoods:/.test(key) && e.v && typeof e.v === "object") {
           // Vera (REV 117): pinned Mood rows, own moods and favourites, one by one (no base yet: both devices' stay)
           if (!this.keep(key, e, before, syncMerge.moods(base && base.v, before, e.v, newer), undefined, key !== e.k)) continue;
+        } else if (((base && base.t) || (key === e.k && (this.dirty.has(key) || !!(sent && sent.has(key))))) && /^(homeLayout|libraryCategories):/.test(key) && before !== undefined && viewers.list().list.some((x) => x.id === key.slice(key.indexOf(":") + 1))) {
+          // (a deleted profile's are cleared whole, below. Made here before the account's copy was ever seen: both were
+          // made from nothing)
+          const how = key.startsWith("homeLayout:") ? "layout" : "categories";
+          if (!this.keep(key, e, before, syncMerge[how](base && base.t ? base : { t: 1, v: null }, before, e.v, newer))) continue;
         } else if (base && Array.isArray(base.v) && Array.isArray(before) && Array.isArray(e.v)) {
           // Vera: kidsAllow, hidden:<viewer> (a base at 0, dropBases: what the other device has counts as known)
           if (!this.keep(key, e, before, syncMerge.titles(base.t ? base.v : [...base.v, ...e.v], before, e.v, newer), undefined, key !== e.k)) continue;
@@ -20067,28 +20398,34 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
       if (auth) this.reconcileAccount();
       else this.noteGuest(); // (REV 194: a guest's device, an upgrade's included)
       this.loadQueue(); // (Vera, REV 195: edits an earlier start couldn't send; not another account's)
-      // back in front: what other devices did (every 15 s at most); going to the back: send now
+      if (auth && this.queueLoaded === auth.id && Number(this.local("vera.syncSince:" + auth.id)) > 0) this.adoptBases();
+      // back in front: what other devices did, when it's time to ask (syncPace.every); going to the back: send now
       this.onVisible = () => {
         if (!document.hidden) this.pullSharedKeys();
         if (!this.on()) return;
-        if (document.hidden) {
-          if (this.dirty.size) this.run({ keepalive: true });
-        } else if (Date.now() - this.lastTry > 15000) this.run();
+        if (!document.hidden) this.look("back");
+        else if (this.worthSending()) this.run({ keepalive: true });
       };
       document.addEventListener("visibilitychange", this.onVisible);
       // Stremio fetches the library when the window gets focus, and a window left open is never
       // hidden: without this a title watched on the TV arrives before the note of whose it is
       this.onFocus = () => {
         this.pullSharedKeys();
-        if (this.on() && Date.now() - this.lastTry > 15000) this.run();
+        this.look("back");
       };
       window.addEventListener("focus", this.onFocus);
       this.poll = setInterval(() => {
         this.watch();
-        if (!document.hidden) this.pullSharedKeys();
-        if (this.on() && !document.hidden) this.run();
+        if (document.hidden) return;
+        this.pullSharedKeys();
+        this.look("open");
       }, 180000);
-      setTimeout(() => this.run(), 3000);
+      setTimeout(() => {
+        // (each profile is given its places once, after an answer of this start: viewerProgress.seed)
+        if (this.on() && !this.busy && !this.local("dxbi.progressSeeded") && viewers.list().list.length > 1) this.run();
+        else this.look("start");
+        if (!this.busy && this.dirty.size && this.on()) this.schedule();
+      }, 3000);
     },
 
     stop() {
@@ -21232,6 +21569,7 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
       };
       live.dispatch = (action, ...rest) => {
         try { if (this.on()) viewerProgress.observe(action, rest[0]); } catch (err) { log("viewer progress failed", err); }
+        try { cloudSync.observe(action, rest[0]); } catch (err) { log("sync pace failed", err); } // Vera
         try { veraWatch.observe(action); } catch (err) { log("watch marks failed", err); } // Vera (REV 122)
         // Vera (REV 137): Continue Watching's "remove" is a "not for me" on every app (only noted, never stopped)
         // RecSys v3: also observe early playback bounces (15 s..4 min, < 8% of a >= 20 min title, never watched).
@@ -23862,8 +24200,11 @@ function veraLogText(kind, code, details) {
         /* storage may be blocked */
       }
     }
+    // (the sync service said it keeps no problem logs: nothing is collected for it, nor asked again)
+    const serviceKeepsNone = () => typeof cloudSync.service === "function" && cloudSync.service().log === false;
     function refused(account) {
       if (!account) return false;
+      if (serviceKeepsNone()) return true;
       const map = refusedMap(), at = map[account];
       if (!Number.isFinite(at)) return false;
       if ((cloudSync.lastOkAccount === account && cloudSync.lastOk > at) || Date.now() - at > 7 * 86400000) {
@@ -24726,6 +25067,7 @@ function veraLogText(kind, code, details) {
       if (!hasEndpoint()) throw new Error("Cloud sync is disabled. Enable sync or configure a sync server in Settings first.");
       const session = auth();
       if (!session) throw new Error("Sign in to Stremio to send a report.");
+      if (serviceKeepsNone()) throw new Error("Remote problem logging is disabled on this sync server.");
       const draft = reportDraft;
       if (!draftId || draft?.id !== draftId || draft.account !== session.id || draft.key !== session.key ||
           draft.rawNote !== String(description ?? "") || (draft.revising && draft.dispatched) ||
@@ -46014,7 +46356,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         // Vera (REV 117): another device or app may have made this profile's list already: Vera's sync service is
         // asked first (for a few seconds at most), and a list from it is shown rather than made again here
         // (REV 167: after a pull, only one made since then)
-        if (typeof cloudSync !== "undefined" && cloudSync.on() && Date.now() - (cloudSync.lastOk || 0) > 60e3) {
+        if (typeof cloudSync !== "undefined" && cloudSync.on() && cloudSync.due("back")) {
           await Promise.race([Promise.resolve(cloudSync.run()).catch(() => {}), new Promise((resolve) => setTimeout(resolve, 5000))]);
           if (!active()) return;
           if (this.saved(sig)) { this.built = null; scheduleSync(); return; }
@@ -46798,7 +47140,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
 /* VERA:BEGIN vera/profiles/library-categories.js */
   // ---------------------------------------------------------------------------
   // Vera (main quest Phase 4): a viewer's own Library categories, in their order. One synced key a viewer
-  // (libraryCategories:<viewer>, last write wins like homeLayout), never inside homeLayout: older apps, Share
+  // (libraryCategories:<viewer>, merged like homeLayout: syncMerge.categories), never inside homeLayout: older apps, Share
   // your setup and the party stats save homeLayout as a fresh { order, hidden, names }, which would drop them.
   // A title can be in more than one category; titles in none show under "Default" on the phone.
   // ---------------------------------------------------------------------------
@@ -70809,6 +71151,28 @@ function createMoods(deps = {}) {
     keyWrite: null,
     nextBgSync: 0,
     bgSession: "",
+    turn: 0, // moves on with everything asked of /share: a sync answer from before it says nothing any more
+
+    // Most accounts share nothing. The sync answer says so (api 3: `share`, { owner: this account shares with someone,
+    // member: someone shares with it }), and sync() below then asks nothing of /share. Kept for the service that said it,
+    // and only while syncing is on: with it off nothing would say when that changes. Proved in SyncPaceSpec.lean
+    // (change_asks_again).
+    TOLD: "vera.shareTold:",
+    nothingShared(id = this._acctId()) {
+      const service = cloudSync.service?.() || {};
+      if (!(service.api >= 3) || !cloudSync.on?.()) return false;
+      try { return localStorage.getItem(this.TOLD + id) === "0 " + service.at; } catch (_) { return false; }
+    },
+    noteNothingShared(nothing, id = this._acctId()) {
+      try {
+        if (nothing) localStorage.setItem(this.TOLD + id, "0 " + cloudSync.activeEndpoint());
+        else localStorage.removeItem(this.TOLD + id);
+      } catch (_) { /* storage may be blocked: asked as before */ }
+    },
+    // (undefined: the service left it out)
+    heard(share, turn) {
+      if (turn === this.turn) this.noteNothingShared(!!share && share.owner === false && share.member === false);
+    },
 
     resetForAccount() {
       this.taken.clear();
@@ -70822,6 +71186,8 @@ function createMoods(deps = {}) {
 
     resetForEndpoint() {
       this.resetForAccount();
+      this.turn++;
+      this.noteNothingShared(false);
       for (const k of [this.sentKey(), this.pendingInviteKey(), this.pendingClaimKey(), this.linkKeysKey()]) {
         try { localStorage.removeItem(k); } catch (_) { /* ignore */ }
       }
@@ -71112,6 +71478,8 @@ function createMoods(deps = {}) {
       }
     },
     async ask(op, body = {}, session = this.session()) {
+      this.turn++;
+      if (op !== "pull" && op !== "links") this.noteNothingShared(false, session.id);
       const r = await (session.transport || workerTransport).post("/share", {
         session, body: JSON.stringify({ ...body, op }), timeoutMs: 20000,
         guard: (s) => this.check(s), before: op !== "unlock", after: op !== "unlock" && op !== "lock",
@@ -72019,6 +72387,11 @@ function createMoods(deps = {}) {
         catch (_) { return this.syncing.promise.then(() => this.sync()); }
         return this.syncing.promise;
       }
+      // (as Vera opens and at times after. A code on its way or a link's key left here is looked at all the same)
+      if (this.nothingShared(session.id) && !this._readJson(this.pendingClaimKey(), null)) {
+        const keys = this._linkKeys();
+        if (!Object.keys(keys.in).length && !Object.keys(keys.out).length) return { changed: false };
+      }
       let changed = false;
       const promise = (async () => {
         let problem = null;
@@ -72879,7 +73252,7 @@ function createMoods(deps = {}) {
         try {
           cloudSync.nextLook = 0;
           cloudSync.watch();
-          if (cloudSync.on() && !cloudSync.busy && Date.now() - cloudSync.lastTry > 15000) cloudSync.run();
+          cloudSync.look("back");
         } catch (_) { /* the library freshen below still runs */ }
         return veraSearch.freshen();
       },
