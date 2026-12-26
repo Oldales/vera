@@ -1,0 +1,29 @@
+{
+  "from": "home.json",
+  "dx": {
+    "phone.viewers": {
+      "list": [{"id": "three", "name": "Robin", "kids": true, "colour": "#41679a"}],
+      "current": "three",
+      "accent": "#E5A93C"
+    },
+    "phone.veraRulesSnapshot": {
+      "viewerId": "three",
+      "kidsAge": 7,
+      "unlocked": false,
+      "hidden": ["movie:tt99999903"],
+      "allowed": [],
+      "adultContent": false
+    }
+  },
+  "shared": {
+    "allowed": {
+      "": [
+        {"id": "tt99999901", "type": "movie"},
+        {"id": "tt99999902", "type": "movie"},
+        {"id": "tt99999911", "type": "series"},
+        {"id": "tt99999912", "type": "series"},
+        {"id": "tt99999913", "type": "series"}
+      ]
+    }
+  }
+}
