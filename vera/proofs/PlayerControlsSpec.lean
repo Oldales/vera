@@ -238,4 +238,37 @@ theorem overlays_hidden_when_locked_sheet_or_guide
   rcases h with rfl | rfl | rfl <;>
     simp [showUpNextCard, showSkipPill]
 
+/-! ## Section 5: Up Next countdown, seek-back reset & sleep-timer suppression -/
+
+/-- Up Next eligibility: suppressed whenever the sleep timer is `.endOfEpisode`. -/
+def upNextEligible (hasNext hasDuration inCredits isGuest : Bool) (timer : SleepTimer) : Bool :=
+  hasNext && hasDuration && inCredits && !isGuest && (timer != .endOfEpisode)
+
+theorem end_of_episode_timer_suppresses_up_next_due
+    (hasNext hasDuration inCredits isGuest : Bool) :
+    upNextEligible hasNext hasDuration inCredits isGuest .endOfEpisode = false := by
+  simp [upNextEligible]
+
+structure UpNextState where
+  dismissed : Bool
+  remaining : Nat
+  deriving DecidableEq, Repr
+
+/-- Seeking back before credits resets both `dismissed` and `remaining` to `initial`. -/
+def syncUpNextPosition (st : UpNextState) (due : Bool) (initial : Nat) : UpNextState :=
+  if due then st else { dismissed := false, remaining := initial }
+
+theorem seek_back_before_credits_resets_up_next (st : UpNextState) (initial : Nat) :
+    syncUpNextPosition st false initial = { dismissed := false, remaining := initial } := rfl
+
+/-- Countdown only decrements and auto-advances while the Up Next card is actually visible. -/
+def tickUpNext (st : UpNextState) (cardVisible playing : Bool) : UpNextState × Bool :=
+  if !cardVisible || !playing || st.dismissed then (st, false)
+  else if st.remaining > 1 then ({ st with remaining := st.remaining - 1 }, false)
+  else if st.remaining == 1 then ({ st with remaining := 0 }, true)
+  else (st, false)
+
+theorem hidden_up_next_card_never_decrements_or_advances (st : UpNextState) (playing : Bool) :
+    tickUpNext st false playing = (st, false) := rfl
+
 end PlayerControls

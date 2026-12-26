@@ -133,6 +133,7 @@ final class Playback: Identifiable, PlayLaneActive {
     var sleepTimer: PlayerControlsModel.SleepTimerMode = .off
     var upNextDismissed: Bool = false
     var upNextRemainingSeconds: Int = 0
+    @ObservationIgnored var upNextCardVisible: Bool = false
     var streamStats = PlayerControlsModel.StreamStats()
     var party: (code: String, people: [String])?
     var flash: String?
@@ -732,8 +733,22 @@ final class Playback: Identifiable, PlayLaneActive {
         guard let address = broken ? NetGuard.webURL(plain)?.absoluteString : plain else { return cantOpen() }
         lastLoadedAddress = address
         lastLoadedHeaders = headers
+        let initialAudio = prefs.audioLanguage ?? payload.text("audioLanguage")
+        let initialSub: String?
+        if let savedChoice = prefs.subtitleChoice {
+            if savedChoice == "off" {
+                initialSub = nil
+            } else if savedChoice.hasPrefix("on:") {
+                let savedLang = String(savedChoice.dropFirst(3)).trimmingCharacters(in: .whitespacesAndNewlines)
+                initialSub = savedLang.isEmpty ? payload.text("subtitleLanguage") : savedLang
+            } else {
+                initialSub = payload.text("subtitleLanguage")
+            }
+        } else {
+            initialSub = payload.text("subtitleLanguage")
+        }
         mpv.load(address, start: payload.double("startMs") / 1000, headers: headers,
-                 audioLanguage: payload.text("audioLanguage"), subtitleLanguage: payload.text("subtitleLanguage"))
+                 audioLanguage: initialAudio, subtitleLanguage: initialSub)
         if isStreamingOnline { armStartupTimeout() }
     }
 
@@ -831,6 +846,10 @@ final class Playback: Identifiable, PlayLaneActive {
         }
         if position != mpv.position { position = mpv.position }
         if duration != mpv.duration { duration = mpv.duration }
+        if !upNextDue {
+            if upNextDismissed { upNextDismissed = false }
+            if upNextRemainingSeconds != upNextSeconds { upNextRemainingSeconds = upNextSeconds }
+        }
         if paused != mpv.paused {
             paused = mpv.paused
             nowPlaying()
@@ -862,11 +881,20 @@ final class Playback: Identifiable, PlayLaneActive {
             mpv.pause()
             show("Sleep timer paused playback")
         }
-        if upNextDue && !upNextDismissed && !isGuestInParty && !paused && !buffering && sleepTimer != .endOfEpisode {
-            if upNextRemainingSeconds > 1 {
-                upNextRemainingSeconds -= 1
-            } else if upNextRemainingSeconds == 1 {
-                upNextRemainingSeconds = 0
+        if !upNextDue {
+            if upNextDismissed { upNextDismissed = false }
+            if upNextRemainingSeconds != upNextSeconds { upNextRemainingSeconds = upNextSeconds }
+        } else {
+            let step = PlayerControlsModel.tickUpNext(
+                cardVisible: upNextCardVisible,
+                playing: !paused && !buffering,
+                dismissed: upNextDismissed,
+                remainingSeconds: upNextRemainingSeconds
+            )
+            if step.nextRemaining != upNextRemainingSeconds {
+                upNextRemainingSeconds = step.nextRemaining
+            }
+            if step.shouldAdvance {
                 playNext(ended: true)
                 return
             }
@@ -942,7 +970,7 @@ final class Playback: Identifiable, PlayLaneActive {
 
     /** The end credits of an episode with another after it: Up Next shows (from the credits, or the last seconds) */
     var upNextDue: Bool {
-        guard nextTitle != nil, upNextSeconds > 0, duration > 60, !isGuestInParty else { return false }
+        guard nextTitle != nil, upNextSeconds > 0, duration > 60, !isGuestInParty, sleepTimer != .endOfEpisode else { return false }
         if let credits = segments.first(where: { $0.type == "credits" }) { return position >= credits.start }
         return duration - position <= Double(upNextSeconds) + 20
     }
@@ -1019,10 +1047,17 @@ final class Playback: Identifiable, PlayLaneActive {
         guard episode.id != currentVideoId else { return }
         let titleId = veraTitleId
         let metaType = payload.string("metaType").isEmpty ? "series" : payload.string("metaType")
+        let showName = title
+        let epCode: String = {
+            if let s = episode.season, let e = episode.episode {
+                return episode.title.isEmpty ? "S\(s), E\(e)" : "S\(s), E\(e) · \(episode.title)"
+            }
+            return episode.title.isEmpty ? showName : episode.title
+        }()
         let targetStremio = stremio
         finish(ended: false)
         if !titleId.isEmpty {
-            targetStremio?.open(metaType, titleId, videoId: episode.id)
+            targetStremio?.playEpisode(type: metaType, id: titleId, title: showName, videoId: episode.id, label: epCode)
         }
     }
 
@@ -1046,6 +1081,34 @@ final class Playback: Identifiable, PlayLaneActive {
         guard fileLoaded, !subtitlesPicked, !closing else { return }
         let now = mpv.tracks
         startedWith = now
+        let ranked = now.filter { $0.type == "sub" }.map { t in
+            PlayerControlsModel.RankedSubtitle(
+                trackId: t.id,
+                lang: t.lang,
+                title: t.title,
+                forced: t.forced,
+                source: PlayerControlsModel.SubtitleSource(sourceString: source(of: t)),
+                selected: t.selected
+            )
+        }
+        switch PlayerControlsModel.resolveSavedSubtitleChoice(
+            savedChoice: prefs.subtitleChoice,
+            tracks: ranked,
+            waited: subtitlesWaited
+        ) {
+        case .turnOff:
+            autoSubtitles = false
+            mpv.select("sub", nil)
+            return
+        case .select(let id):
+            autoSubtitles = false
+            mpv.select("sub", id)
+            return
+        case .wait:
+            return
+        case .fallThrough:
+            break
+        }
         let order = ["video": 0, "stream": 1]
         let choices = now.filter { $0.type == "sub" }.map { t in
             SubtitleStart.Choice(id: t.id, lang: t.lang, label: t.title, forced: t.forced, source: order[source(of: t)] ?? 2)

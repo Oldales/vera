@@ -19,6 +19,7 @@ struct PlayerScreen: View {
     @State private var activeSheet: PlayerControlsModel.SheetPage?
     @State private var guideShown = false
     @State private var guideResumes = false
+    @State private var guideTask: Task<Void, Never>?
     @State private var hideTask: Task<Void, Never>?
     @State private var unlockTask: Task<Void, Never>?
     @State private var rebufferShown = false
@@ -28,6 +29,7 @@ struct PlayerScreen: View {
     @State private var seekStartPos: Double = 0
     @State private var heldSpeed: Double?
     @State private var level: (icon: String, value: Double, left: Bool)?
+    @State private var levelTask: Task<Void, Never>?
     @State private var doubleTapAccum: (seconds: Int, forward: Bool)?
     @State private var doubleTapTask: Task<Void, Never>?
     @State private var scrubbing: Double?
@@ -120,6 +122,8 @@ struct PlayerScreen: View {
             .animation(VeraMotion.calm(reduceMotion, VeraMotion.out(VeraMotion.ui)), value: activeSheet != nil)
             .animation(VeraMotion.calm(reduceMotion, VeraMotion.out(VeraMotion.ui)), value: guideShown)
             .animation(VeraMotion.calm(reduceMotion, VeraMotion.out(VeraMotion.ui)), value: rebufferShown)
+            .onAppear { playback.upNextCardVisible = upNextVisible }
+            .onChange(of: upNextVisible) { _, shown in playback.upNextCardVisible = shown }
         }
         .statusBarHidden(true)
         .persistentSystemOverlays(.hidden)
@@ -127,15 +131,24 @@ struct PlayerScreen: View {
         .onChange(of: playback.buffering) { _, isBuffering in
             updateRebufferIndicator(isBuffering)
         }
+        .onChange(of: playback.inWatchParty) { _, inParty in
+            if inParty && guideResumes {
+                guideResumes = false
+                playback.mpv.play()
+            }
+        }
         .onAppear {
             SystemVolume.prepare()
             setupInitialState()
         }
         .onDisappear {
+            guideTask?.cancel()
             hideTask?.cancel()
             unlockTask?.cancel()
             rebufferTask?.cancel()
             doubleTapTask?.cancel()
+            levelTask?.cancel()
+            playback.upNextCardVisible = false
         }
         .alert(
             "This stream couldn't play here",
@@ -180,8 +193,10 @@ struct PlayerScreen: View {
         if !PlayerControlsModel.Prefs.guideSeen() && anyGestureOn {
             guideShown = true
             visible = false
-            Task { @MainActor in
+            guideTask?.cancel()
+            guideTask = Task { @MainActor in
                 try? await Task.sleep(for: .milliseconds(1500))
+                guard !Task.isCancelled else { return }
                 if guideShown && !playback.inWatchParty && !playback.paused {
                     guideResumes = true
                     playback.mpv.pause()
@@ -193,6 +208,8 @@ struct PlayerScreen: View {
     }
 
     private func dismissGuide() {
+        guideTask?.cancel()
+        guideTask = nil
         PlayerControlsModel.Prefs.markGuideSeen()
         guideShown = false
         if guideResumes {
@@ -247,6 +264,9 @@ struct PlayerScreen: View {
     private func revealUnlock() {
         unlockShown = true
         unlockTask?.cancel()
+        #if DEBUG && targetEnvironment(simulator)
+        if playback.isFixturePlayback { return }
+        #endif
         unlockTask = Task {
             try? await Task.sleep(for: .seconds(3))
             if !Task.isCancelled { unlockShown = false }
@@ -320,14 +340,19 @@ struct PlayerScreen: View {
                 if phase != .changed { level = nil }
                 return
             }
-            if phase == .began { return }
+            if phase == .began {
+                levelTask?.cancel()
+                return
+            }
             if phase != .changed {
-                Task {
+                levelTask?.cancel()
+                levelTask = Task {
                     try? await Task.sleep(for: .milliseconds(800))
-                    level = nil
+                    if !Task.isCancelled { level = nil }
                 }
                 return
             }
+            levelTask?.cancel()
             let span = max(Double(height) * 0.8, 220)
             if left {
                 let b = min(max(Double(UIScreen.main.brightness) - Double(dy) / span, 0.01), 1.0)

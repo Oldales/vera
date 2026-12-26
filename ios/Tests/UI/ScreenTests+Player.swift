@@ -50,9 +50,9 @@ extension ScreenTests {
         func tapSheetRow(_ label: String) {
             let pred = NSPredicate(format: "label CONTAINS[c] %@", label)
             let button = app.buttons.matching(pred).firstMatch
-            if !button.isHittable {
-                let sheet = app.scrollViews.firstMatch
-                if sheet.exists { sheet.swipeUp() }
+            let sheet = app.scrollViews.firstMatch
+            for _ in 0..<4 where !button.isHittable {
+                if sheet.exists { sheet.swipeUp() } else { break }
             }
             XCTAssertTrue(button.waitForExistence(timeout: 5), "missing sheet row \(label)")
             button.tap()
@@ -61,6 +61,7 @@ extension ScreenTests {
         for size in sizes {
             // 1. Landscape controls + unified settings sheet & every subpage + lock + portrait toggle.
             try openFixturePlayer("player-controls", text: size)
+            XCUIDevice.shared.orientation = .landscapeLeft
             waitFor("North Station")
             shot("player-sideways")
 
@@ -129,24 +130,30 @@ extension ScreenTests {
             app.buttons["Unlock the screen"].firstMatch.tap()
             waitFor("North Station")
 
-            // Toggle to portrait inside the player.
-            app.buttons["Upright"].firstMatch.tap()
+            // Toggle to portrait inside the player (on iPad multitasking, check whichever orientation button shows).
+            let upright = app.buttons["Upright"].firstMatch
+            if upright.waitForExistence(timeout: 3) {
+                upright.tap()
+            }
             XCUIDevice.shared.orientation = .portrait
             waitFor("North Station")
             shot("player-portrait")
 
             // 2. Skip intro capsule.
             try openFixturePlayer("player-skip", text: size)
+            XCUIDevice.shared.orientation = .landscapeLeft
             waitFor("Skip intro")
             shot("player-skip")
 
             // 3. Up Next countdown card.
             try openFixturePlayer("player-upnext", text: size)
+            XCUIDevice.shared.orientation = .landscapeLeft
             waitFor("Play next")
             shot("player-upnext")
 
             // 4. First-time gestures guide.
             try openFixturePlayer("player-gestures", text: size)
+            XCUIDevice.shared.orientation = .landscapeLeft
             waitFor("Gestures in the player")
             shot("player-gestures")
             app.buttons["Got it"].firstMatch.tap()

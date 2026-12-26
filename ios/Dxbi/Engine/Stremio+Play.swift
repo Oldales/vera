@@ -744,4 +744,57 @@ extension Stremio {
             }
         }
     }
+
+    /** Switches to another episode from the in-player Episodes sheet, keeping a transition cover while resolving its stream. */
+    func playEpisode(type: String, id: String, title: String, videoId: String, label: String) {
+        let requestViewer = WatchProgress.normalize(viewer?.id)
+        let token = playLane.beginTransition(
+            kind: .nextEpisode,
+            label: "Loading \(label)…",
+            viewer: requestViewer
+        )
+        PlayerHost.showTransition(stremio: self)
+        open(type, id, videoId: videoId)
+        playLane.transitionTask = Task { [weak self] in
+            let deadline = Date().addingTimeInterval(6)
+            var fallbackPick: StreamOption?
+            while !Task.isCancelled {
+                guard let self,
+                      self.playLane.transition?.token == token,
+                      WatchProgress.normalize(self.viewer?.id) == requestViewer else {
+                    return
+                }
+                if let choices = await self.streams(),
+                   choices.videoId == videoId,
+                   let pick = choices.picked {
+                    fallbackPick = pick
+                    if choices.sameAsLastTime || choices.settled || Date() >= deadline {
+                        guard self.playLane.transition?.token == token,
+                              WatchProgress.normalize(self.viewer?.id) == requestViewer else { return }
+                        self.play(pick)
+                        return
+                    }
+                }
+                if Date() >= deadline { break }
+                try? await Task.sleep(for: .milliseconds(300))
+            }
+            guard let self,
+                  !Task.isCancelled,
+                  self.playLane.transition?.token == token,
+                  WatchProgress.normalize(self.viewer?.id) == requestViewer else {
+                return
+            }
+            if let pick = fallbackPick {
+                self.play(pick)
+                return
+            }
+            _ = self.playLane.clearTransition(ifToken: token)
+            self.playLane.clearPending(ifSeq: token)
+            if StreamRetry.shouldHideHost(hasPlayback: self.playback != nil, hasTransition: false) {
+                PlayerHost.hide()
+            }
+            self.pendingTitle = TitleRef(type: type, id: id, name: title)
+            self.show("Couldn't find a stream for \(label).")
+        }
+    }
 }

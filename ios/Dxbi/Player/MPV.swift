@@ -480,7 +480,8 @@ final class MPV {
             stats.audioCodec = self.string("audio-codec-name") ?? ""
             stats.audioChannels = Int(self.string("audio-params/channel-count") ?? "0") ?? 0
             stats.bufferedSeconds = Double(self.string("demuxer-cache-duration") ?? "") ?? 0
-            Task { @MainActor in completion(stats) }
+            let snapshot = stats
+            Task { @MainActor in completion(snapshot) }
         }
     }
 

@@ -396,11 +396,19 @@ enum PlayerControlsModel {
         return a.caseInsensitiveCompare(b) == .orderedSame || canonicalLang(a) == canonicalLang(b)
     }
 
+    private static func localizedLanguageName(_ lang: String) -> String? {
+        let canonical = canonicalLang(lang)
+        for code in [canonical, lang] where !code.isEmpty {
+            if let name = Locale.current.localizedString(forLanguageCode: code), !name.isEmpty {
+                return name.prefix(1).uppercased() + name.dropFirst()
+            }
+        }
+        return nil
+    }
+
     static func languageDisplayName(_ lang: String?, fallback: String? = nil) -> String {
-        if let lang, !lang.isEmpty,
-           let name = Locale.current.localizedString(forLanguageCode: lang),
-           !name.isEmpty {
-            return name.prefix(1).uppercased() + name.dropFirst()
+        if let lang, !lang.isEmpty, let name = localizedLanguageName(lang) {
+            return name
         }
         if let fallback {
             let trimmed = fallback.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -508,14 +516,7 @@ enum PlayerControlsModel {
     static func subtitlesByLanguage(_ all: [RankedSubtitle], langs: [String]) -> [SubtitleLanguageGroup] {
         var grouped: [String: [RankedSubtitle]] = [:]
         for sub in all {
-            let heading: String
-            if !sub.lang.isEmpty,
-               let name = Locale.current.localizedString(forLanguageCode: sub.lang),
-               !name.isEmpty {
-                heading = name.prefix(1).uppercased() + name.dropFirst()
-            } else {
-                heading = "Other"
-            }
+            let heading = (!sub.lang.isEmpty ? localizedLanguageName(sub.lang) : nil) ?? "Other"
             grouped[heading, default: []].append(sub)
         }
         let sortedGroups = grouped.sorted { a, b in
@@ -625,6 +626,51 @@ enum PlayerControlsModel {
         guideOpen: Bool
     ) -> Bool {
         upNextDue && !dismissed && !controlsVisible && !locked && !sheetOpen && !guideOpen
+    }
+
+    /** Outcome of restoring a per-title saved subtitle preference (`"off"` or `"on:<lang>"`). */
+    enum SavedSubtitleOutcome: Equatable {
+        case fallThrough
+        case wait
+        case turnOff
+        case select(Int)
+    }
+
+    static func resolveSavedSubtitleChoice(
+        savedChoice: String?,
+        tracks: [RankedSubtitle],
+        waited: Bool
+    ) -> SavedSubtitleOutcome {
+        guard let saved = savedChoice?.trimmingCharacters(in: .whitespacesAndNewlines), !saved.isEmpty else {
+            return .fallThrough
+        }
+        if saved == "off" { return .turnOff }
+        guard saved.hasPrefix("on:") else { return .fallThrough }
+        let lang = String(saved.dropFirst(3)).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !lang.isEmpty else { return .fallThrough }
+        let matches = tracks
+            .filter { sameLanguage($0.lang, lang) }
+            .sorted { a, b in
+                let sa = isSigns(a) ? 1 : 0, sb = isSigns(b) ? 1 : 0
+                if sa != sb { return sa < sb }
+                if a.source != b.source { return a.source < b.source }
+                return a.trackId < b.trackId
+            }
+        if let best = matches.first { return .select(best.trackId) }
+        return waited ? .fallThrough : .wait
+    }
+
+    /** Pure Up Next countdown step matching `PlayerControlsSpec.tickUpNext`. */
+    static func tickUpNext(
+        cardVisible: Bool,
+        playing: Bool,
+        dismissed: Bool,
+        remainingSeconds: Int
+    ) -> (nextRemaining: Int, shouldAdvance: Bool) {
+        guard cardVisible, playing, !dismissed else { return (remainingSeconds, false) }
+        if remainingSeconds > 1 { return (remainingSeconds - 1, false) }
+        if remainingSeconds == 1 { return (0, true) }
+        return (remainingSeconds, false)
     }
 
     static func showSkipPill(

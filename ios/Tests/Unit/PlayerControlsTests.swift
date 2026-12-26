@@ -263,4 +263,71 @@ final class PlayerControlsTests: XCTestCase {
         XCTAssertEqual(v1Title.zoom, .off)
         XCTAssertTrue(PlayerControlsModel.Prefs.gestureOn("seek", defaults: defaults))
     }
+
+    // MARK: - Canonical language display, saved subtitle restore & Up Next tick gating
+
+    func testOpenSubtitlesCodesResolveThroughCanonicalLang() {
+        XCTAssertEqual(PlayerControlsModel.languageDisplayName("pob"), "Portuguese")
+        XCTAssertEqual(PlayerControlsModel.languageDisplayName("pb"), "Portuguese")
+
+        let subs = [
+            PlayerControlsModel.RankedSubtitle(trackId: 1, lang: "pob", title: "Brazilian", forced: false, source: .fromAddon, selected: false),
+            PlayerControlsModel.RankedSubtitle(trackId: 2, lang: "pb", title: "Portuguese", forced: false, source: .inFile, selected: false),
+        ]
+        let groups = PlayerControlsModel.subtitlesByLanguage(subs, langs: ["por"])
+        XCTAssertEqual(groups.count, 1)
+        XCTAssertEqual(groups[0].language, "Portuguese")
+        XCTAssertEqual(groups[0].entries.count, 2)
+    }
+
+    func testSavedSubtitleChoiceRestoreRespectsOffAndLanguage() {
+        let tracks = [
+            PlayerControlsModel.RankedSubtitle(trackId: 1, lang: "eng", title: "Signs", forced: true, source: .inFile, selected: false),
+            PlayerControlsModel.RankedSubtitle(trackId: 2, lang: "eng", title: "English", forced: false, source: .inFile, selected: false),
+            PlayerControlsModel.RankedSubtitle(trackId: 3, lang: "por", title: "Portuguese", forced: false, source: .fromAddon, selected: false),
+        ]
+        XCTAssertEqual(
+            PlayerControlsModel.resolveSavedSubtitleChoice(savedChoice: "off", tracks: tracks, waited: false),
+            .turnOff
+        )
+        XCTAssertEqual(
+            PlayerControlsModel.resolveSavedSubtitleChoice(savedChoice: "on:eng", tracks: tracks, waited: false),
+            .select(2),
+            "Should pick full non-forced English track over forced Signs track"
+        )
+        XCTAssertEqual(
+            PlayerControlsModel.resolveSavedSubtitleChoice(savedChoice: "on:pob", tracks: tracks, waited: false),
+            .select(3),
+            "Canonical language match should map pob -> por"
+        )
+        XCTAssertEqual(
+            PlayerControlsModel.resolveSavedSubtitleChoice(savedChoice: "on:jpn", tracks: tracks, waited: false),
+            .wait,
+            "Missing saved language waits for late addon subtitles before falling through"
+        )
+        XCTAssertEqual(
+            PlayerControlsModel.resolveSavedSubtitleChoice(savedChoice: "on:jpn", tracks: tracks, waited: true),
+            .fallThrough
+        )
+        XCTAssertEqual(
+            PlayerControlsModel.resolveSavedSubtitleChoice(savedChoice: nil, tracks: tracks, waited: false),
+            .fallThrough
+        )
+    }
+
+    func testUpNextTickPausesWhileHiddenAndAdvancesWhenVisible() {
+        // Hidden card (controls or sheet open) never decrements or advances.
+        let hidden = PlayerControlsModel.tickUpNext(cardVisible: false, playing: true, dismissed: false, remainingSeconds: 1)
+        XCTAssertEqual(hidden.nextRemaining, 1)
+        XCTAssertFalse(hidden.shouldAdvance)
+
+        // Visible card decrements down to 1, then advances on 1 -> 0.
+        let step1 = PlayerControlsModel.tickUpNext(cardVisible: true, playing: true, dismissed: false, remainingSeconds: 2)
+        XCTAssertEqual(step1.nextRemaining, 1)
+        XCTAssertFalse(step1.shouldAdvance)
+
+        let step2 = PlayerControlsModel.tickUpNext(cardVisible: true, playing: true, dismissed: false, remainingSeconds: 1)
+        XCTAssertEqual(step2.nextRemaining, 0)
+        XCTAssertTrue(step2.shouldAdvance)
+    }
 }
