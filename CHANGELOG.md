@@ -6,6 +6,20 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Android-parity player controls, gestures, sheets, and skip overlays (iPhone and iPad):** Rebuilt the in-player
+  controls and overlays to match Android (`PhoneControls.kt` / `PlayerGestures.kt`): segmented seek bar split at intro /
+  recap / credits cuts with haptic segment crossings, top bar with Back, formatted `S1 · E3` episode subtitle, Settings,
+  Lock, and active Sleep timer / Watch party badges, bottom bar with segment label, end-time clock, Next pill, one-tap
+  CC toggle with accent underline, and Upright/Sideways orientation toggle, unified dark bottom Settings sheet
+  (`Subtitles` with `Best match`, S/M/L/XL size, ±0.25 s timing stepper + Reset, and `All subtitles` grouped by
+  language; `Audio` with channel/codec labels and `Dialogue boost` / `Night mode` mpv `lavfi` filters; `Speed` locked to
+  Normal in Watch Party; `Quality`; `Picture` fit & zoom; `Episodes`; `Sleep timer` with minute countdowns and End of
+  episode; `Watch party`; `Stream info`; and `Play in another app` for non-kids profiles), Skip intro/recap/outro
+  capsule, Up Next countdown card with `Play next` and `Watch credits`, first-time Gestures guide, and per-profile
+  player preferences (`ios/Dxbi/Player/PlayerControlsModel.swift`, `ios/Dxbi/Player/PlayerSheets.swift`,
+  `ios/Dxbi/Player/PlayerScreen.swift`, `ios/Dxbi/Player/PlayerHost.swift`, `ios/Dxbi/Player/Playback.swift`,
+  `ios/Dxbi/Player/MPV.swift`, `vera/proofs/PlayerControlsSpec.lean`, `ios/Tests/Unit/PlayerControlsTests.swift`,
+  `ios/Tests/UI/ScreenTests+Player.swift`).
 - **Automatic stream replacement, reconnect, and `veraAdultVerdict` checks (iPhone and iPad):** The built-in player now
   classifies mpv startup, HTTP, container/manifest, and decoder failures into Android's `VERA_TRY_NEXT` /
   `VERA_OFFER_ELSEWHERE` codes (keeping video-output init and software-decode fallbacks separate from codec penalties),

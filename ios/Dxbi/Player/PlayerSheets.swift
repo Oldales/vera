@@ -1,0 +1,718 @@
+import SwiftUI
+
+/**
+ * Unified dark bottom settings sheet for the player, matching Android's `PhoneControls.kt`
+ * (`player-settings.png`, `player-subtitles.png`, `player-audio.png`, `player-speed.png`,
+ * `player-quality.png`, `player-picture.png`, `player-stream-info.png`) plus Episodes and
+ * Sleep timer subpages.
+ */
+struct PlayerSettingsSheet: View {
+    @Environment(Stremio.self) private var stremio
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    let playback: Playback
+    let sideways: Bool
+    @Binding var page: PlayerControlsModel.SheetPage?
+    var onDismiss: () -> Void
+
+    @State private var dragOffset: CGFloat = 0
+    @State private var selectedSeason: Int?
+
+    private var accentColor: Color { Color(playback.accent) }
+
+    var body: some View {
+        GeometryReader { geo in
+            let current = page ?? .main
+            let maxSheetHeight = geo.size.height * (sideways ? 0.84 : 0.60)
+            let sheetWidth: CGFloat? = sideways ? min(geo.size.width * 0.50, 380) : nil
+
+            ZStack(alignment: .bottom) {
+                Color.black.opacity(0.55)
+                    .ignoresSafeArea()
+                    .onTapGesture { dismissSheet() }
+
+                VStack(spacing: 0) {
+                    sheetHandle
+                    if current != .main {
+                        subpageHeader(for: current)
+                    }
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            pageContent(for: current)
+                        }
+                        .padding(.bottom, VeraSpace.md)
+                    }
+                    .scrollIndicators(.hidden)
+                }
+                .frame(maxWidth: sheetWidth ?? .infinity)
+                .frame(maxHeight: maxSheetHeight)
+                .background(Dx.surface)
+                .clipShape(UnevenRoundedRectangle(
+                    topLeadingRadius: VeraRadius.sheet,
+                    bottomLeadingRadius: 0,
+                    bottomTrailingRadius: 0,
+                    topTrailingRadius: VeraRadius.sheet
+                ))
+                .overlay(alignment: .top) {
+                    UnevenRoundedRectangle(
+                        topLeadingRadius: VeraRadius.sheet,
+                        bottomLeadingRadius: 0,
+                        bottomTrailingRadius: 0,
+                        topTrailingRadius: VeraRadius.sheet
+                    )
+                    .strokeBorder(Dx.hairline, lineWidth: 1)
+                    .allowsHitTesting(false)
+                }
+                .offset(y: max(0, dragOffset))
+                .gesture(
+                    DragGesture(minimumDistance: 8)
+                        .onChanged { value in
+                            if value.translation.height > 0 {
+                                dragOffset = value.translation.height
+                            }
+                        }
+                        .onEnded { value in
+                            if value.translation.height > 90 || value.predictedEndTranslation.height > 180 {
+                                dismissSheet()
+                            } else {
+                                withAnimation(VeraMotion.calm(reduceMotion, VeraMotion.out(VeraMotion.ui))) {
+                                    dragOffset = 0
+                                }
+                            }
+                        }
+                )
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        }
+        .onAppear {
+            if page == .info { playback.refreshStreamStats() }
+            initSelectedSeason()
+        }
+        .onChange(of: page) { _, newPage in
+            if newPage == .info { playback.refreshStreamStats() }
+            if newPage == .episodes { initSelectedSeason() }
+        }
+    }
+
+    private func dismissSheet() {
+        dragOffset = 0
+        page = nil
+        onDismiss()
+    }
+
+    private func initSelectedSeason() {
+        guard selectedSeason == nil, !playback.availableEpisodes.isEmpty else { return }
+        if let current = playback.availableEpisodes.first(where: { $0.id == playback.currentVideoId }),
+           let s = current.season {
+            selectedSeason = s
+        } else {
+            selectedSeason = playback.availableEpisodes.compactMap(\.season).sorted().first
+        }
+    }
+
+    private var sheetHandle: some View {
+        Capsule()
+            .fill(Dx.borderStrong)
+            .frame(width: 36, height: 4)
+            .padding(.top, VeraSpace.sm + VeraSpace.hair)
+            .padding(.bottom, VeraSpace.sm)
+            .frame(maxWidth: .infinity)
+            .contentShape(.rect)
+            .accessibilityLabel("Dismiss settings")
+            .accessibilityAction { dismissSheet() }
+    }
+
+    private func subpageHeader(for current: PlayerControlsModel.SheetPage) -> some View {
+        Button {
+            VeraHaptics.tick()
+            withAnimation(VeraMotion.calm(reduceMotion, VeraMotion.standard(VeraMotion.ui))) {
+                page = current.parent
+            }
+        } label: {
+            HStack(spacing: VeraSpace.md) {
+                Image(systemName: "arrow.left")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(Dx.text)
+                Text(current.title)
+                    .veraFont(.header)
+                    .foregroundStyle(Dx.text)
+                Spacer()
+            }
+            .padding(.horizontal, VeraSpace.lg)
+            .frame(minHeight: VeraSize.touch)
+            .contentShape(.rect)
+        }
+        .buttonStyle(VeraPressStyle(scale: 0.985))
+        .accessibilityLabel("Back to \(current.parent?.title.isEmpty == false ? current.parent!.title : "Settings")")
+    }
+
+    @ViewBuilder
+    private func pageContent(for current: PlayerControlsModel.SheetPage) -> some View {
+        switch current {
+        case .main: mainRows
+        case .subtitles: subtitleRows
+        case .subtitlesAll: allSubtitleRows
+        case .audio: audioRows
+        case .speed: speedRows
+        case .quality: qualityRows
+        case .picture: pictureRows
+        case .episodes: episodesRows
+        case .sleepTimer: sleepTimerRows
+        case .party: partyRows
+        case .info: streamInfoRows
+        }
+    }
+
+    // MARK: - Main menu
+
+    @ViewBuilder
+    private var mainRows: some View {
+        sheetRow(icon: "captions.bubble", label: "Subtitles", value: playback.subtitleSummary) {
+            navigate(to: .subtitles)
+        }
+        sheetRow(icon: "waveform", label: "Audio", value: playback.audioSummary) {
+            navigate(to: .audio)
+        }
+        sheetRow(
+            icon: "gauge.with.dots.needle.67percent",
+            label: "Speed",
+            value: playback.inWatchParty ? "Normal" : PlayerControlsModel.formatSpeed(playback.speed)
+        ) {
+            navigate(to: .speed)
+        }
+        if playback.qualities.count > 1 {
+            sheetRow(icon: "sparkles.tv", label: "Quality", value: playback.currentQualityLabel) {
+                navigate(to: .quality)
+            }
+        }
+        sheetRow(
+            icon: "aspectratio",
+            label: "Picture",
+            value: "\(playback.fit.rawValue) · \(playback.zoom.summaryName)"
+        ) {
+            navigate(to: .picture)
+        }
+        if !playback.availableEpisodes.isEmpty {
+            sheetRow(
+                icon: "list.bullet.rectangle",
+                label: "Episodes",
+                value: playback.formattedSubtitle
+            ) {
+                navigate(to: .episodes)
+            }
+        }
+        sheetRow(
+            icon: "moon",
+            label: "Sleep timer",
+            value: playback.sleepTimer.summaryLabel
+        ) {
+            navigate(to: .sleepTimer)
+        }
+        if let party = playback.party {
+            sheetRow(icon: "person.2", label: "Watch party", value: party.code) {
+                navigate(to: .party)
+            }
+        }
+        sheetRow(icon: "info.circle", label: "Stream info", value: "") {
+            navigate(to: .info)
+        }
+        if stremio.viewer?.kids == false {
+            sheetRow(icon: "arrow.up.forward.square", label: "Play in another app", value: "", arrow: false) {
+                dismissSheet()
+                stremio.playExternally(playback)
+            }
+        }
+    }
+
+    private func navigate(to target: PlayerControlsModel.SheetPage) {
+        VeraHaptics.tick()
+        withAnimation(VeraMotion.calm(reduceMotion, VeraMotion.standard(VeraMotion.ui))) {
+            page = target
+        }
+    }
+
+    // MARK: - Subtitles
+
+    @ViewBuilder
+    private var subtitleRows: some View {
+        let all = playback.rankedSubtitles
+        let langs = playback.preferredSubtitleLanguages
+        let best = PlayerControlsModel.topSubtitles(all, langs: langs, maxCount: 3)
+        let on = playback.subtitlesOn
+
+        if best.isEmpty {
+            Text("No subtitles found")
+                .veraFont(.small)
+                .foregroundStyle(Dx.secondary)
+                .padding(.horizontal, VeraSpace.lg + VeraSpace.hair)
+                .padding(.vertical, VeraSpace.sm)
+        } else {
+            ForEach(Array(best.enumerated()), id: \.element.id) { index, choice in
+                pickRow(
+                    tag: index == 0 ? "Best match" : nil,
+                    label: PlayerControlsModel.languageDisplayName(choice.lang, fallback: choice.title),
+                    detail: PlayerControlsModel.subtitleDetail(lang: choice.lang, label: choice.title, source: choice.source),
+                    selected: choice.selected
+                ) {
+                    playback.pickSubtitle(choice.trackId, isAuto: index == 0)
+                }
+            }
+        }
+
+        pickRow(tag: nil, label: "Off", detail: "", selected: !on) {
+            playback.pickSubtitle(nil)
+        }
+
+        sheetDivider
+
+        settingRow(name: "Size") {
+            sizeSegmentControl
+        }
+
+        if on {
+            settingRow(name: "Timing") {
+                HStack(spacing: VeraSpace.sm) {
+                    timingStepper
+                    if playback.subtitleDelayMs != 0 {
+                        Button("Reset") {
+                            VeraHaptics.tick()
+                            playback.resetSubtitleDelay()
+                        }
+                        .veraFont(.label)
+                        .foregroundStyle(Dx.secondary)
+                        .padding(.horizontal, VeraSpace.sm)
+                        .frame(minHeight: VeraSize.chip)
+                        .contentShape(.capsule)
+                    }
+                }
+            }
+        }
+
+        if all.count > best.count {
+            sheetDivider
+            sheetRow(icon: "captions.bubble", label: "All subtitles", value: "\(all.count)") {
+                navigate(to: .subtitlesAll)
+            }
+        }
+    }
+
+    private var sizeSegmentControl: some View {
+        HStack(spacing: 0) {
+            ForEach(PlayerControlsModel.subtitleSizeOptions, id: \.label) { opt in
+                let chosen = abs(playback.subtitleSizeFactor - opt.factor) < 0.05
+                Button {
+                    VeraHaptics.tick()
+                    playback.subtitleSizeFactor = opt.factor
+                } label: {
+                    Text(opt.label)
+                        .veraFont(.label)
+                        .foregroundStyle(chosen ? Dx.ink : Dx.text)
+                        .frame(maxWidth: .infinity, minHeight: 32)
+                        .background(chosen ? Dx.ivory : Color.clear, in: .capsule)
+                        .contentShape(.capsule)
+                }
+                .buttonStyle(VeraPressStyle(scale: 0.96))
+                .accessibilityAddTraits(chosen ? .isSelected : [])
+            }
+        }
+        .frame(maxWidth: 184)
+        .frame(height: 32)
+        .overlay(Capsule().strokeBorder(Dx.borderStrong, lineWidth: 1))
+        .clipShape(.capsule)
+    }
+
+    private var timingStepper: some View {
+        HStack(spacing: 0) {
+            Button {
+                VeraHaptics.tick()
+                playback.adjustSubtitleDelay(by: -PlayerControlsModel.subtitleDelayStepMs)
+            } label: {
+                Text("−")
+                    .veraFont(.header)
+                    .foregroundStyle(Dx.text)
+                    .frame(width: 40, height: 32)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(VeraPressStyle(scale: 0.94))
+            .accessibilityLabel("Earlier subtitles")
+
+            Text(PlayerControlsModel.formatSubtitleDelay(ms: playback.subtitleDelayMs))
+                .veraFont(.label)
+                .foregroundStyle(Dx.text)
+                .frame(minWidth: 66)
+                .multilineTextAlignment(.center)
+
+            Button {
+                VeraHaptics.tick()
+                playback.adjustSubtitleDelay(by: PlayerControlsModel.subtitleDelayStepMs)
+            } label: {
+                Text("+")
+                    .veraFont(.header)
+                    .foregroundStyle(Dx.text)
+                    .frame(width: 40, height: 32)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(VeraPressStyle(scale: 0.94))
+            .accessibilityLabel("Later subtitles")
+        }
+        .frame(height: 32)
+        .overlay(Capsule().strokeBorder(Dx.borderStrong, lineWidth: 1))
+        .clipShape(.capsule)
+    }
+
+    // MARK: - All subtitles
+
+    @ViewBuilder
+    private var allSubtitleRows: some View {
+        let groups = PlayerControlsModel.subtitlesByLanguage(playback.rankedSubtitles, langs: playback.preferredSubtitleLanguages)
+        ForEach(groups) { group in
+            sectionHeading(group.language)
+            ForEach(group.entries) { entry in
+                let sub = entry.subtitle
+                let baseDetail = PlayerControlsModel.subtitleDetail(lang: sub.lang, label: sub.title, source: sub.source)
+                let detail = sub.source == .fromAddon ? "\(baseDetail) · may not match this video" : baseDetail
+                pickRow(
+                    tag: nil,
+                    label: PlayerControlsModel.languageDisplayName(sub.lang, fallback: sub.title) + entry.suffix,
+                    detail: detail,
+                    selected: sub.selected
+                ) {
+                    playback.pickSubtitle(sub.trackId, isAuto: false)
+                }
+            }
+        }
+    }
+
+    // MARK: - Audio
+
+    @ViewBuilder
+    private var audioRows: some View {
+        sectionHeading("Language")
+        if playback.audioTracks.isEmpty {
+            Text("No other audio")
+                .veraFont(.small)
+                .foregroundStyle(Dx.secondary)
+                .padding(.horizontal, VeraSpace.xl)
+                .padding(.vertical, VeraSpace.sm)
+        } else {
+            ForEach(playback.audioTracks) { track in
+                pickRow(
+                    tag: nil,
+                    label: PlayerControlsModel.languageDisplayName(track.lang, fallback: track.title.isEmpty ? "Audio" : track.title),
+                    detail: PlayerControlsModel.audioDetail(channels: track.channels, codec: track.codec),
+                    selected: track.selected
+                ) {
+                    playback.pickAudio(track.id, lang: track.lang)
+                }
+            }
+        }
+
+        sectionHeading("Sound")
+        ForEach(PlayerControlsModel.SoundMode.allCases) { mode in
+            pickRow(
+                tag: nil,
+                label: mode.label,
+                detail: mode.detail,
+                selected: playback.soundMode == mode
+            ) {
+                playback.soundMode = mode
+            }
+        }
+        footerNote("Sound sent to an AV receiver as Dolby or DTS is the receiver's to change.")
+    }
+
+    // MARK: - Speed
+
+    @ViewBuilder
+    private var speedRows: some View {
+        if playback.inWatchParty {
+            pickRow(tag: nil, label: "Normal", detail: "", selected: true) {}
+            footerNote(PlayerControlsModel.partySpeedNote)
+        } else {
+            ForEach(PlayerControlsModel.speedChoices, id: \.self) { rate in
+                pickRow(
+                    tag: nil,
+                    label: PlayerControlsModel.formatSpeed(rate),
+                    detail: "",
+                    selected: abs(playback.speed - rate) < 0.01
+                ) {
+                    playback.pickSpeed(rate)
+                }
+            }
+            footerNote("Hold the video for 2x while you hold (if it's on in Settings → Player).")
+        }
+    }
+
+    // MARK: - Quality
+
+    @ViewBuilder
+    private var qualityRows: some View {
+        ForEach(playback.qualities) { q in
+            pickRow(
+                tag: nil,
+                label: q.label,
+                detail: q.formattedDetail,
+                selected: q.current
+            ) {
+                dismissSheet()
+                guard !q.current else { return }
+                playback.switchQuality(to: q.link, label: q.label)
+            }
+        }
+        footerNote("Another stream starts from this same moment.")
+    }
+
+    // MARK: - Picture
+
+    @ViewBuilder
+    private var pictureRows: some View {
+        sectionHeading("Fit")
+        ForEach(Playback.Fit.allCases) { fit in
+            pickRow(
+                tag: nil,
+                label: fit.rawValue,
+                detail: fit.about,
+                selected: playback.fit == fit
+            ) {
+                playback.fit = fit
+            }
+        }
+        sectionHeading("Zoom")
+        ForEach(PlayerControlsModel.PictureZoom.allCases) { z in
+            pickRow(
+                tag: nil,
+                label: z.label,
+                detail: "",
+                selected: playback.zoom == z
+            ) {
+                playback.zoom = z
+            }
+        }
+    }
+
+    // MARK: - Episodes
+
+    @ViewBuilder
+    private var episodesRows: some View {
+        let seasons = Array(Set(playback.availableEpisodes.compactMap(\.season))).sorted()
+        if seasons.count > 1 {
+            ScrollView(.horizontal) {
+                HStack(spacing: VeraSpace.sm) {
+                    ForEach(seasons, id: \.self) { season in
+                        Chip(
+                            text: season == 0 ? "Specials" : "Season \(season)",
+                            on: selectedSeason == season
+                        ) {
+                            selectedSeason = season
+                        }
+                    }
+                }
+                .padding(.horizontal, VeraSpace.lg)
+                .padding(.bottom, VeraSpace.xs)
+            }
+            .scrollIndicators(.hidden)
+        }
+        let filtered = playback.availableEpisodes.filter { ep in
+            guard let s = selectedSeason, !seasons.isEmpty else { return true }
+            return ep.season == s
+        }
+        ForEach(filtered) { ep in
+            let isCurrent = ep.id == playback.currentVideoId
+            let prefix = ep.episode.map { "E\($0) · " } ?? ""
+            let detail = ep.watched ? "Watched" : (ep.progress.map { "\(Int($0 * 100))% watched" } ?? "")
+            pickRow(
+                tag: isCurrent ? "Playing" : nil,
+                label: prefix + ep.title,
+                detail: detail,
+                selected: isCurrent
+            ) {
+                dismissSheet()
+                playback.switchEpisode(ep)
+            }
+        }
+    }
+
+    // MARK: - Sleep timer
+
+    @ViewBuilder
+    private var sleepTimerRows: some View {
+        let options = PlayerControlsModel.sleepTimerOptions(episodic: playback.episodic)
+        ForEach(options) { opt in
+            let isSelected: Bool = {
+                switch (opt.mode, playback.sleepTimer) {
+                case (.off, .off): return true
+                case (.endOfEpisode, .endOfEpisode): return true
+                case (.countdown(let optSec), .countdown(let remSec)):
+                    return remSec <= optSec && remSec > (optSec - 15 * 60)
+                default: return false
+                }
+            }()
+            pickRow(
+                tag: nil,
+                label: opt.label,
+                detail: "",
+                selected: isSelected
+            ) {
+                playback.setSleepTimer(opt.mode)
+            }
+        }
+        if case .countdown(let rem) = playback.sleepTimer {
+            footerNote("Playback will pause in \(PlayerControlsModel.formatClock(Double(rem))).")
+        } else if case .endOfEpisode = playback.sleepTimer {
+            footerNote("Playback will stop when this episode ends instead of playing the next.")
+        }
+    }
+
+    // MARK: - Watch party
+
+    @ViewBuilder
+    private var partyRows: some View {
+        if let party = playback.party {
+            let peopleText = party.people.isEmpty ? "waiting for friends" : "with \(party.people.joined(separator: ", "))"
+            Text("Code \(party.code) · \(peopleText)")
+                .veraFont(.small)
+                .foregroundStyle(Dx.secondary)
+                .padding(.horizontal, VeraSpace.xl)
+                .padding(.vertical, VeraSpace.sm)
+            pickRow(tag: nil, label: "Leave the party", detail: "", selected: false) {
+                playback.leaveParty()
+                dismissSheet()
+            }
+        }
+    }
+
+    // MARK: - Stream info
+
+    @ViewBuilder
+    private var streamInfoRows: some View {
+        let lines = playback.streamStats.formattedLines()
+        Text(lines.joined(separator: "\n"))
+            .veraFont(.small)
+            .foregroundStyle(Dx.secondary)
+            .padding(.horizontal, VeraSpace.xl)
+            .padding(.vertical, VeraSpace.sm)
+            .textSelection(.enabled)
+    }
+
+    // MARK: - Reusable row pieces
+
+    private func sheetRow(icon: String, label: String, value: String, arrow: Bool = true, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: VeraSpace.md + VeraSpace.hair) {
+                Image(systemName: icon)
+                    .font(.system(size: 18, weight: .regular))
+                    .foregroundStyle(Dx.text)
+                    .frame(width: 22)
+                Text(label)
+                    .veraFont(.small)
+                    .foregroundStyle(Dx.text)
+                    .lineLimit(1)
+                Spacer(minLength: VeraSpace.sm)
+                if !value.isEmpty {
+                    Text(value)
+                        .veraFont(.label)
+                        .foregroundStyle(Dx.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                if arrow {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Dx.muted)
+                }
+            }
+            .padding(.horizontal, VeraSpace.lg + VeraSpace.hair)
+            .frame(minHeight: VeraSize.touch)
+            .contentShape(.rect)
+        }
+        .buttonStyle(VeraPressStyle(scale: 0.985))
+    }
+
+    private func pickRow(tag: String?, label: String, detail: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button {
+            VeraHaptics.tick()
+            action()
+        } label: {
+            HStack(spacing: 0) {
+                ZStack {
+                    if selected {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(Dx.text)
+                    }
+                }
+                .frame(width: 34, alignment: .leading)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: VeraSpace.sm) {
+                        Text(label)
+                            .veraFont(selected ? .control : .small)
+                            .foregroundStyle(Dx.text)
+                            .lineLimit(1)
+                        if let tag {
+                            Text(tag.uppercased())
+                                .veraFont(.micro)
+                                .foregroundStyle(accentColor)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .overlay(RoundedRectangle(cornerRadius: VeraRadius.micro).strokeBorder(accentColor.opacity(0.75), lineWidth: 1))
+                        }
+                    }
+                    if !detail.isEmpty {
+                        Text(detail)
+                            .veraFont(.meta)
+                            .foregroundStyle(Dx.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.leading, VeraSpace.md + VeraSpace.hair)
+            .padding(.trailing, VeraSpace.lg + VeraSpace.hair)
+            .padding(.vertical, VeraSpace.xs + 2)
+            .frame(minHeight: VeraSize.touch)
+            .contentShape(.rect)
+        }
+        .buttonStyle(VeraPressStyle(scale: 0.985))
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func settingRow<Control: View>(name: String, @ViewBuilder control: () -> Control) -> some View {
+        HStack(spacing: 0) {
+            Text(name)
+                .veraFont(.small)
+                .foregroundStyle(Dx.text)
+                .frame(width: 72, alignment: .leading)
+            control()
+            Spacer(minLength: 0)
+        }
+        .padding(.leading, VeraSpace.lg + VeraSpace.hair)
+        .padding(.trailing, VeraSpace.md + VeraSpace.hair)
+        .frame(minHeight: VeraSize.touch)
+    }
+
+    private func sectionHeading(_ text: String) -> some View {
+        Text(text.uppercased())
+            .veraFont(.micro)
+            .foregroundStyle(Dx.muted)
+            .padding(.leading, VeraSpace.lg + VeraSpace.hair)
+            .padding(.top, VeraSpace.md)
+            .padding(.bottom, VeraSpace.xs)
+    }
+
+    private var sheetDivider: some View {
+        Rectangle()
+            .fill(Dx.hairline)
+            .frame(height: 1)
+            .padding(.horizontal, VeraSpace.lg + VeraSpace.hair)
+            .padding(.vertical, VeraSpace.xs + 2)
+    }
+
+    private func footerNote(_ text: String) -> some View {
+        Text(text)
+            .veraFont(.meta)
+            .foregroundStyle(Dx.muted)
+            .padding(.horizontal, VeraSpace.xl)
+            .padding(.vertical, VeraSpace.sm + VeraSpace.hair)
+    }
+}

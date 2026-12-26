@@ -17,6 +17,7 @@ final class MPV {
         var title: String
         var lang: String
         var codec: String
+        var channels: Int = 0
         var external: Bool
         var forced: Bool
         var file: String
@@ -424,6 +425,64 @@ final class MPV {
     func gravity(_ g: AVLayerVideoGravity) { layer.videoGravity = g }
     func subtitleScale(_ scale: Double) { property("sub-scale", String(format: "%.2f", scale)) }
     func subtitleDelay(_ seconds: Double) { property("sub-delay", String(format: "%.2f", seconds)) }
+    func audioFilter(_ filter: String) { property("af", filter) }
+
+    /** Applies Stremio's `subtitleStyle` dictionary (bold, colours, vertical offset) to mpv. */
+    func applySubtitleStyle(_ style: JSON) {
+        if let bold = style["bold"] as? Bool { property("sub-bold", bold ? "yes" : "no") }
+        if let text = Self.mpvColor(style.string("text")) { property("sub-color", text) }
+        if let outline = Self.mpvColor(style.string("outline")) { property("sub-border-color", outline) }
+        if let back = Self.mpvColor(style.string("background")) { property("sub-back-color", back) }
+        let offset = style.double("offset")
+        if offset > 0 {
+            let pos = Int(min(max(100 - offset, 70), 100))
+            property("sub-pos", String(pos))
+        }
+    }
+
+    /** Converts CSS `#RRGGBB` / `#RRGGBBAA` to mpv's `#RRGGBB` / `#AARRGGBB`. */
+    static func mpvColor(_ raw: String) -> String? {
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard s.hasPrefix("#") else { return nil }
+        let hex = String(s.dropFirst())
+        guard hex.allSatisfy(\.isHexDigit) else { return nil }
+        if hex.count == 6 { return "#\(hex)" }
+        if hex.count == 8 {
+            let rgb = hex.prefix(6)
+            let alpha = hex.suffix(2)
+            return "#\(alpha)\(rgb)"
+        }
+        return nil
+    }
+
+    /** Reads live video/audio codec, resolution, HDR, bitrate and buffer metrics off the main thread. */
+    func readStreamStats(
+        quality: String,
+        provider: String,
+        completion: @escaping @MainActor (PlayerControlsModel.StreamStats) -> Void
+    ) {
+        control.async { [weak self] in
+            guard let self else { return }
+            var stats = PlayerControlsModel.StreamStats(quality: quality, provider: provider)
+            stats.videoWidth = Int(self.string("video-params/w") ?? "0") ?? 0
+            stats.videoHeight = Int(self.string("video-params/h") ?? "0") ?? 0
+            stats.videoCodec = self.string("video-codec") ?? ""
+            let vfFps = Double(self.string("estimated-vf-fps") ?? "") ?? 0
+            let containerFps = Double(self.string("container-fps") ?? "") ?? 0
+            stats.fps = vfFps > 0 ? vfFps : containerFps
+            stats.videoBitrateBps = Double(self.string("video-bitrate") ?? "") ?? 0
+            let gamma = (self.string("video-params/gamma") ?? "").lowercased()
+            if gamma.contains("pq") || gamma.contains("st2084") {
+                stats.hdrFormat = "HDR10"
+            } else if gamma.contains("hlg") {
+                stats.hdrFormat = "HLG"
+            }
+            stats.audioCodec = self.string("audio-codec-name") ?? ""
+            stats.audioChannels = Int(self.string("audio-params/channel-count") ?? "0") ?? 0
+            stats.bufferedSeconds = Double(self.string("demuxer-cache-duration") ?? "") ?? 0
+            Task { @MainActor in completion(stats) }
+        }
+    }
 
     /** Keeps the layer's clock with mpv's: where it is, and how fast it's going */
     private func clock() {
@@ -444,6 +503,7 @@ final class MPV {
                 title: string(p + "title") ?? "",
                 lang: string(p + "lang") ?? "",
                 codec: string(p + "codec") ?? "",
+                channels: Int(string(p + "demux-channel-count") ?? "0") ?? 0,
                 external: string(p + "external") == "yes",
                 forced: string(p + "forced") == "yes",
                 file: string(p + "external-filename") ?? "",

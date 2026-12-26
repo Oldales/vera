@@ -36,4 +36,122 @@ extension ScreenTests {
             shot("player-retry-cancelled")
         }
     }
+
+    func testPlayerControlsSheetsAndOverlays() throws {
+        func openFixturePlayer(_ fixture: String, text: TextSize) throws {
+            XCUIDevice.shared.orientation = .portrait
+            try open(fixture, title: "movie/tt99999902", text: text)
+            waitFor("The Long Orbit")
+            app.buttons["Play"].firstMatch.tap()
+            waitFor("Play the Best Stream")
+            app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Play the Best Stream")).firstMatch.tap()
+        }
+
+        func tapSheetRow(_ label: String) {
+            let pred = NSPredicate(format: "label CONTAINS[c] %@", label)
+            let button = app.buttons.matching(pred).firstMatch
+            if !button.isHittable {
+                let sheet = app.scrollViews.firstMatch
+                if sheet.exists { sheet.swipeUp() }
+            }
+            XCTAssertTrue(button.waitForExistence(timeout: 5), "missing sheet row \(label)")
+            button.tap()
+        }
+
+        for size in sizes {
+            // 1. Landscape controls + unified settings sheet & every subpage + lock + portrait toggle.
+            try openFixturePlayer("player-controls", text: size)
+            waitFor("North Station")
+            shot("player-sideways")
+
+            app.buttons["Settings"].firstMatch.tap()
+            waitFor("Subtitles")
+            shot("player-settings")
+
+            tapSheetRow("Subtitles")
+            waitFor("Best match")
+            shot("player-subtitles")
+
+            tapSheetRow("All subtitles")
+            waitFor("Spanish")
+            shot("player-subtitles-all")
+            app.buttons["Back to Subtitles"].firstMatch.tap()
+            waitFor("Best match")
+            app.buttons["Back to Settings"].firstMatch.tap()
+            waitFor("Audio")
+
+            tapSheetRow("Audio")
+            waitFor("Dialogue boost")
+            shot("player-audio")
+            app.buttons["Back to Settings"].firstMatch.tap()
+            waitFor("Speed")
+
+            tapSheetRow("Speed")
+            waitFor("Normal")
+            shot("player-speed")
+            app.buttons["Back to Settings"].firstMatch.tap()
+            waitFor("Quality")
+
+            tapSheetRow("Quality")
+            waitFor("4K")
+            shot("player-quality")
+            app.buttons["Back to Settings"].firstMatch.tap()
+            waitFor("Picture")
+
+            tapSheetRow("Picture")
+            waitFor("Stretch")
+            shot("player-picture")
+            app.buttons["Back to Settings"].firstMatch.tap()
+            waitFor("Episodes")
+
+            tapSheetRow("Episodes")
+            waitFor("First Light")
+            shot("player-episodes")
+            app.buttons["Back to Settings"].firstMatch.tap()
+
+            tapSheetRow("Sleep timer")
+            waitFor("15 minutes")
+            shot("player-sleep-timer")
+            app.buttons["Back to Settings"].firstMatch.tap()
+
+            tapSheetRow("Stream info")
+            waitFor("HEVC")
+            shot("player-stream-info")
+            app.buttons["Back to Settings"].firstMatch.tap()
+
+            // Dismiss sheet by tapping scrim outside the centered landscape card, then test Lock -> Unlock.
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.25)).tap()
+            waitFor("Lock the screen")
+            app.buttons["Lock the screen"].firstMatch.tap()
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            waitFor("Unlock the screen")
+            shot("player-locked")
+            app.buttons["Unlock the screen"].firstMatch.tap()
+            waitFor("North Station")
+
+            // Toggle to portrait inside the player.
+            app.buttons["Upright"].firstMatch.tap()
+            XCUIDevice.shared.orientation = .portrait
+            waitFor("North Station")
+            shot("player-portrait")
+
+            // 2. Skip intro capsule.
+            try openFixturePlayer("player-skip", text: size)
+            waitFor("Skip intro")
+            shot("player-skip")
+
+            // 3. Up Next countdown card.
+            try openFixturePlayer("player-upnext", text: size)
+            waitFor("Play next")
+            shot("player-upnext")
+
+            // 4. First-time gestures guide.
+            try openFixturePlayer("player-gestures", text: size)
+            waitFor("Gestures in the player")
+            shot("player-gestures")
+            app.buttons["Got it"].firstMatch.tap()
+
+            XCUIDevice.shared.orientation = .portrait
+        }
+    }
 }

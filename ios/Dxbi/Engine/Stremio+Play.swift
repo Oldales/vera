@@ -296,17 +296,34 @@ extension Stremio {
             case .notStarted:
                 #if DEBUG && targetEnvironment(simulator)
                 if VeraFixture.current != nil,
-                   isCurrentPlayRequest(viewer: requestViewer, seq: seq),
-                   let retrySpec = await ask("dx", [
-                       "method": "phone.veraFixtureRetry",
-                       "args": [Any](),
-                       "viewer": wireViewer,
-                   ]) as? JSON,
                    isCurrentPlayRequest(viewer: requestViewer, seq: seq) {
-                    let label = retrySpec.text("label") ?? "Trying another stream…"
-                    _ = playLane.beginTransition(kind: .retry, label: label, viewer: requestViewer)
-                    PlayerHost.showTransition(stremio: self)
-                    return
+                    if let playerSpec = await ask("dx", [
+                        "method": "phone.veraFixturePlayer",
+                        "args": [Any](),
+                        "viewer": wireViewer,
+                    ]) as? JSON,
+                       isCurrentPlayRequest(viewer: requestViewer, seq: seq) {
+                        var fixturePayload = playerSpec
+                        fixturePayload["_veraFixture"] = true
+                        fixturePayload["viewer"] = wireViewer
+                        if fixturePayload.text("playbackId") == nil { fixturePayload["playbackId"] = "fixture-playback" }
+                        _ = playLane.takeTarget(for: viewer?.id, token: seq)
+                        let fixturePlayback = Playback(payload: fixturePayload, stremio: self)
+                        self.playback = fixturePlayback
+                        PlayerHost.show(fixturePlayback, stremio: self, portrait: fixturePayload.bool("_veraPortrait"))
+                        return
+                    }
+                    if let retrySpec = await ask("dx", [
+                        "method": "phone.veraFixtureRetry",
+                        "args": [Any](),
+                        "viewer": wireViewer,
+                    ]) as? JSON,
+                       isCurrentPlayRequest(viewer: requestViewer, seq: seq) {
+                        let label = retrySpec.text("label") ?? "Trying another stream…"
+                        _ = playLane.beginTransition(kind: .retry, label: label, viewer: requestViewer)
+                        PlayerHost.showTransition(stremio: self)
+                        return
+                    }
                 }
                 #endif
                 playLane.clearPending(ifSeq: seq)

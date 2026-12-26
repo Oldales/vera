@@ -12,18 +12,36 @@ final class PlayerHost: UIHostingController<AnyView> {
     private static weak var shown: PlayerHost?
     /** Stremio's page: it goes with the player (see PageBox) */
     private static weak var page: WKWebView?
+    private static var currentMask: UIInterfaceOrientationMask = .landscape
 
-    override var supportedInterfaceOrientations: UIInterfaceOrientationMask { .landscape }
-    override var preferredInterfaceOrientationForPresentation: UIInterfaceOrientation { .landscapeRight }
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask { Self.currentMask }
+    override var preferredInterfaceOrientationForPresentation: UIInterfaceOrientation {
+        Self.currentMask == .portrait ? .portrait : .landscapeRight
+    }
     override var prefersStatusBarHidden: Bool { true }
     override var prefersHomeIndicatorAutoHidden: Bool { true }
 
     @MainActor
-    static func show(_ playback: Playback, stremio: Stremio) {
-        // Seamless replacement: keep the already-presented landscape host up so stream retry,
+    static func setOrientation(_ mask: UIInterfaceOrientationMask) {
+        currentMask = mask
+        AppDelegate.orientations = mask
+        guard let host = shown else { return }
+        host.setNeedsUpdateOfSupportedInterfaceOrientations()
+        host.view.window?.windowScene?.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { _ in }
+    }
+
+    @MainActor
+    static func toggleOrientation(currentlySideways: Bool) {
+        setOrientation(currentlySideways ? .portrait : .landscape)
+    }
+
+    @MainActor
+    static func show(_ playback: Playback, stremio: Stremio, portrait: Bool = false) {
+        let mask: UIInterfaceOrientationMask = portrait ? .portrait : .landscape
+        // Seamless replacement: keep the already-presented player host up so stream retry,
         // Quality switch, and Play Next never flash the screen underneath.
         if let existing = shown, existing.presentingViewController != nil, !existing.isBeingDismissed {
-            AppDelegate.orientations = .landscape
+            setOrientation(mask)
             page = stremio.page.webView
             if let page, page.superview !== existing.view { PageBox.lend(page, to: existing.view) }
             return
@@ -32,6 +50,7 @@ final class PlayerHost: UIHostingController<AnyView> {
             if let page, page.superview === old.view { PageBox.bringBack(page) }
             old.dismiss(animated: false)
         }
+        currentMask = mask
         let host = PlayerHost(rootView: AnyView(PlayerStage().environment(stremio).preferredColorScheme(.dark)))
         host.modalPresentationStyle = .fullScreen
         host.view.backgroundColor = .black
@@ -91,8 +110,8 @@ final class PlayerHost: UIHostingController<AnyView> {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { present(host, playback: playback, tries: tries + 1) }
             return
         }
-        // (sideways only once the player is there to be sideways)
-        AppDelegate.orientations = .landscape
+        // (apply the player's requested orientation once it's ready to present)
+        AppDelegate.orientations = currentMask
         if let page { PageBox.lend(page, to: host.view) }
         top.present(host, animated: true)
     }
@@ -111,6 +130,7 @@ final class PlayerHost: UIHostingController<AnyView> {
     static func hide() {
         guard let host = shown else { return }
         shown = nil
+        currentMask = .landscape
         AppDelegate.orientations = .portrait
         let presenter = host.presentingViewController
         presenter?.setNeedsUpdateOfSupportedInterfaceOrientations()
