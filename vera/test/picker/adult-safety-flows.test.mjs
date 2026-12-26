@@ -473,6 +473,18 @@ describe("#7 saved downloads", () => {
     assert.equal(lookups, 1, "a download with a class isn't looked up with 18+ on");
     // 18+ on and the lookup failed: a plain link, no class
     assert.equal(typeof await savedLink(w, NIGHT, savedOf(NIGHT, CLEAN_FILE[NIGHT.id]), [], { lookup: async () => null }).call(), "string");
+    // saved as clean before genre links were read: online check with 18+ off finds adult and returns veraAdult: "adult" to reclassify
+    w.set(["A", false]);
+    const adultByLinks = { id: "tt9990003", type: "movie", name: "Quiet Night", links: [{ name: "Adult", category: "Genres" }] };
+    assert.deepEqual(
+      plain(await savedLink(w, adultByLinks, savedOf(adultByLinks, "Quiet.Night.2020.mkv", { veraAdult: "clean" })).call()),
+      { ...deny, veraAdult: "adult" },
+    );
+    // failed lookup on a clean download returns unavailable with no veraAdult, leaving the stored class alone
+    assert.deepEqual(
+      plain(await savedLink(w, adultByLinks, savedOf(adultByLinks, "Quiet.Night.2020.mkv", { veraAdult: "clean" }), [], { lookup: async () => null }).call()),
+      unavailable,
+    );
   });
   test("no addon gives the title's details: the class still comes back ({ veraAdult }), never a link", async (t) => {
     const w = viewerWorld(t);
