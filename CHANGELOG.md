@@ -23,6 +23,7 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   (`vera/bridge/playback/retry-close.js`).
 - **The next stream goes on where the last one stopped (all platforms):** If Restart hasn't played yet, each retry stays
   at 0:00. With no connection Vera keeps its spare streams (`vera/bridge/playback-session.js`).
+- **Profile tab and Settings pages (iPhone and iPad):** Rebuilt the Profile tab and Settings to match the Android phone app's sections, order, names, search, and sheets — reading every setting from what the page sends rather than a separate Swift list. Adds the centered profile header with an expandable inline profile switcher, *Check for updates* (with update badge), sentence-case *Report a problem*, *Support Vera*, searchable language pickers, a live subtitle preview, dependency-aware toggles, and a fail-closed parental PIN gate for Settings and Addons on Kids profiles (`ios/Dxbi/UI/Profiles/`, `ios/Dxbi/UI/Settings/`, `ios/Dxbi/Engine/Stremio+Profiles.swift`).
 - **Quieter sync (all platforms):** Vera asks the sync server only when it can have something new. On an account's only
   device that is about once a day while the app stays open, and when it is started again after 15 minutes; with a second
   device about, it asks within 15 seconds to 5 minutes of coming back to the front, as often as before while both are in
@@ -76,10 +77,10 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 - **Vera's own look (iPhone and iPad):** The app now has Vera's colours, type, buttons, cards and sheets, as on the Android
   phone. The tabs are Home, Search, Library and Profile, with your picture on it; Discover is now **Browse** in Search. For
   development, each part of the app has its own files (`ios/Dxbi/UI/Base`, `ios/README.md`).
-- **Development (nothing changes in the apps):** The iPhone app is going to share the Android app's own rules and lookups. The
-  Kotlin files it takes have nothing of Android in them any more (`tv/engine-ios/files.txt`), and the functions its screens
-  will call are written down, without the engine behind them yet (`ios/Dxbi/Shared`, `ios/README.md`). `tv/engine-ios` builds
-  those files for the iPhone and runs their Android tests there, on every pull request.
+- **Development (nothing changes in the apps):** The iPhone app has the Android app's own rules and lookups in it now (search
+  order, series merge, More Like This, reviews and the rest), for its next screens to use. The Kotlin files it takes have
+  nothing of Android in them any more (`tv/engine-ios/files.txt`), `tv/engine-ios` builds them for the iPhone and runs their
+  Android tests there on every pull request, and the screens ask through `ios/Dxbi/Shared` (`ios/README.md`).
 - **Lighter servers (all platforms):** Opening a title page no longer makes the catalog server read every film or show to
   find others with the same name; it now reads a few rows, and answers sooner. Apps in a browser window keep "not in the
   catalog" for 6 hours. The sync server does the same work in fewer steps, about a third less processing per sync in a local

@@ -142,9 +142,12 @@ private fun quoteTo(o: StringBuilder, s: String) {
     o.append(s, from, s.length).append('"')
 }
 
+private const val DEEPEST = 200
+
 /** Strict JSON, but for what follows the document, which Android doesn't look at either */
 private class Reader(private val s: String) {
     private var i = if (s.startsWith("\uFEFF")) 1 else 0
+    private var depth = 0
 
     fun document(): Any = value()
 
@@ -154,7 +157,10 @@ private class Reader(private val s: String) {
     private fun value(): Any {
         space()
         if (i >= s.length) fail("End of input")
-        return when (s[i]) { '{' -> obj(); '[' -> arr(); '"' -> string(); else -> literal() }
+        if (s[i] != '{' && s[i] != '[') return if (s[i] == '"') string() else literal()
+        // (each level takes some of the thread's stack, and an app that runs out of it closes: nothing real is this deep)
+        if (++depth > DEEPEST) fail("Nested too deep")
+        return (if (s[i] == '{') obj() else arr()).also { depth-- }
     }
 
     private fun obj(): JSONObject {

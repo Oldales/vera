@@ -14,7 +14,9 @@ class Locale private constructor(private val tag: String) {
         val ROOT = Locale("")
         val US = Locale("en-US")
         val ENGLISH = Locale("en")
-        fun getDefault(): Locale = Locale(standin.phoneLanguage())
+        /** A test's own, in place of the phone's */
+        internal var chosen: Locale? = null
+        fun getDefault(): Locale = chosen ?: Locale(standin.phoneLanguage())
         fun forLanguageTag(tag: String): Locale = Locale(tag)
     }
 }

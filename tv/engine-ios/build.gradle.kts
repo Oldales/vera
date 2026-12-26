@@ -122,3 +122,10 @@ kotlin {
         }
     }
 }
+
+tasks.withType<org.jetbrains.kotlin.gradle.targets.native.tasks.KotlinNativeTest>().configureEach {
+    val fixtures = file("../../vera/test/fixtures").absolutePath
+    environment("VERA_FIXTURES", fixtures, false)
+    // (a simulator hands on only what's named so)
+    environment("SIMCTL_CHILD_VERA_FIXTURES", fixtures, false)
+}
