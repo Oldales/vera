@@ -232,12 +232,37 @@ describe("sync security and family compatibility", { skip: !root && "VERA_BUILD 
   test("limits measure UTF-8 bytes, not string characters", () => fixture(async ({ env, send }) => {
     assert.equal((await send([entry("avatarPhoto:main", "界".repeat(40000))])).status, 413); assert.equal(env.DB.dump().length, 0);
   }));
-  test("transactional triggers prevent concurrent account quota bypass", () => fixture(async ({ env }) => {
-    const put = (k, size) => env.DB.prepare("INSERT INTO entries(account,k,t,v,s) VALUES(?,?,?,?,?)").bind("quota", k, 1, "x".repeat(size), 1);
-    await env.DB.batch(Array.from({ length: 10 }, (_, i) => put("progress:v" + i, 95000)));
-    const results = await Promise.allSettled([env.DB.batch([put("progress:a", 90000)]), env.DB.batch([put("progress:b", 90000)])]);
-    assert.equal(results.filter(r => r.status === "fulfilled").length, 1);
-    assert.ok(env.DB.dump().reduce((n, r) => n + Buffer.byteLength(r.v), 0) <= 1048576);
+  // The Worker reads the account before it writes: what another device saves in between counts all the same
+  for (const partial of [false, true]) test(`two saves at once can't take an account past its limit (partial: ${partial})`, () => fixture(async ({ env, send }) => {
+    const db = env.DB, t = Date.now() - 1000;
+    await db.batch(Array.from({ length: 9 }, (_, i) => db.prepare("INSERT INTO entries(account,k,t,v,s) VALUES(?,?,?,?,?)").bind("family", "progress:v" + i, t, JSON.stringify("x".repeat(90000)), t)));
+    const save = (k) => JSON.stringify({ since: 0, partial, entries: [entry(k, "y".repeat(90000))] });
+    let raced = false;
+    const second = await send([], "parent", { DB: { ...db, batch: async (list) => {
+      if (!raced) { raced = true; assert.equal((await send([], "parent", {}, JSON.stringify({ since: 0, entries: [entry("progress:a", "y".repeat(90000)), entry("progress:c", "y".repeat(90000))] }))).status, 200); }
+      return db.batch(list);
+    } } }, save("progress:b"));
+    if (partial) { assert.equal(second.status, 200); assert.deepEqual(second.body.refused, ["progress:b"]); }
+    else assert.equal(second.status, 413);
+    assert.deepEqual(db.dump().map(r => r.k).filter(k => /:[abc]$/.test(k)).sort(), ["progress:a", "progress:c"]);
+    assert.ok(db.dump().reduce((n, r) => n + Buffer.byteLength(r.k) + Buffer.byteLength(r.v) + 64, 0) <= 1048576);
+  }));
+  // D1 counts every row a query looks at, and a small account pays the most for what is read besides its own rows
+  test("a save reads the whole account twice, for its size and for the answer, however much it saves", () => fixture(async ({ env, send }) => {
+    const db = env.DB, now = Date.now();
+    const keys = Array.from({ length: 6 }, (_, i) => "progress:v" + i);
+    assert.equal((await send(keys.map(k => entry(k, 1, now - 5000)))).status, 200);
+    const asked = [];
+    const reply = await send(keys.slice(0, 4).map(k => entry(k, 2, now)), "parent", { DB: { ...db, prepare: sql => { asked.push(sql); return db.prepare(sql); } } });
+    assert.equal(reply.status, 200);
+    assert.ok(asked.every(sql => !/sqlite_master/.test(sql)), "no look through the database's own list");
+    assert.equal(asked.filter(sql => /INSERT INTO vera_sync_limit/.test(sql)).length, 1);
+    const reads = asked.filter(sql => /^SELECT .* FROM entries WHERE account = \?/.test(sql));
+    assert.equal(reads.length, 2);
+    assert.match(reads[0], /AND k IN \(SELECT value FROM json_each\(\?\)\)$/);
+    const plan = new DatabaseSync(":memory:");
+    plan.exec(readFileSync(resolve(root, "tools/profile-sync/schema.sql"), "utf8"));
+    assert.match(plan.prepare("EXPLAIN QUERY PLAN " + reads[0]).all("a", "[]").map(r => r.detail).join("\n"), /SEARCH entries USING INDEX \S+ \(account=\? AND k=\?\)/);
   }));
   // (REV 106 review: the key was cut to 40 characters, and the page, matching it exactly, never set a long one aside)
   test("the TVDB key syncs like the TMDB and MDBList keys: encrypted, and never replaced by plaintext after", () => fixture(async ({ send }) => {
@@ -272,7 +297,8 @@ describe("sync security and family compatibility", { skip: !root && "VERA_BUILD 
   }));
   test("quota failure rolls back the entire D1 batch", () => fixture(async ({ env }) => {
     const put = k => env.DB.prepare("INSERT INTO entries(account,k,t,v,s) VALUES(?,?,?,?,?)").bind("quota", k, 1, "x".repeat(100000), 1);
-    await assert.rejects(env.DB.batch(Array.from({ length: 11 }, (_, i) => put("progress:v" + i))), /VERA_SYNC_QUOTA/);
+    const limit = env.DB.prepare("INSERT INTO vera_sync_limit(account, max_bytes, max_rows) VALUES(?,?,?)").bind("quota", 1048576, 500);
+    await assert.rejects(env.DB.batch([...Array.from({ length: 11 }, (_, i) => put("progress:v" + i)), limit]), /VERA_SYNC_QUOTA/);
     assert.equal(env.DB.dump().length, 0);
   }));
   test("a quota-sized sync can grow one row using space freed by another row in the same batch", () => fixture(async ({ env, send }) => {
@@ -290,8 +316,11 @@ describe("sync security and family compatibility", { skip: !root && "VERA_BUILD 
     for (const value of [grow, shrink]) assert.deepEqual(reply.body.entries.find(e => e.k === value.k), value);
   }));
   test("missing quota migration blocks writes but read-only sync still works", () => fixture(async ({ env, send }) => {
-    env.DB.prepare("DROP TRIGGER vera_sync_insert_quota")._run();
-    assert.equal((await send([entry("parentPin", null)])).status, 503); assert.equal((await send()).status, 200);
+    env.DB.prepare("DROP VIEW vera_sync_limit")._run();
+    const refused = await send([entry("parentPin", null)]);
+    assert.equal(refused.status, 503); assert.equal(refused.body.error, "Sync quota migration is required.");
+    assert.equal(env.DB.dump().length, 0);
+    assert.equal((await send()).status, 200);
   }));
   test("legacy poisoned setting revision can be repaired by an ordinary update", () => fixture(async ({ env, send }) => {
     env.DB.prepare("INSERT INTO entries(account,k,t,v,s) VALUES(?,?,?,?,?)").bind("family", "settings", 1, JSON.stringify({ tmdbKey: { v: "old", at: 1e99 } }), 1)._run();

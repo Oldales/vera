@@ -63,6 +63,19 @@ internal fun searchTab(t: Title) = if (t.type == "movie") "movie" else "series"
 internal fun searchGenresOf(t: Title, details: Map<String, JSONObject?>) =
     details[t.id]?.optJSONArray("genres").strings()
 
+/**
+ * The Top result of what the filters kept: when [best] (Best match, with TMDB's details in) by how well known it is too,
+ * until then the first title named just what was typed ([exact]) that's still in
+ */
+internal fun typedHero(kept: List<Title>, exact: List<Title>, best: Boolean, query: String, details: Map<String, JSONObject?>): Title? {
+    if (best) return searchTops(kept, query, details).firstOrNull()
+    val keys = kept.mapTo(HashSet()) { it.type + ":" + it.id }
+    return exact.firstOrNull { (it.type + ":" + it.id) in keys }
+}
+
+/** "1 addon couldn't search" (REV 44) */
+internal fun veraNoticeLine(n: Int) = if (n == 1) "1 addon couldn't search" else "$n addons couldn't search"
+
 /** [list] with the filters on, except [ignore] (to count what each option of that one would give) */
 internal fun searchTyped(
     list: List<Title>,

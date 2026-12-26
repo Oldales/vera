@@ -9,6 +9,7 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - ios/**
+      - tv/engine-ios/**
       - .github/workflows/ios.yml
       - vera/bridge/contract.js
       - vera/build-bundles.mjs
@@ -22,6 +23,47 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Android's tests of the shared Kotlin, on an iPhone's system (ci.yml runs them on Linux for every change). Once for each
+  # state of it: a mark is kept when they pass
+  shared-engine-iphone:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - id: passed
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: engine-passed
+          key: engine-passed-${{ hashFiles('tv/engine-ios/**', 'tv/app/src/main/java/**', 'tv/app/src/test/java/**', 'vera/test/fixtures/**') }}
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        if: steps.passed.outputs.cache-hit != 'true'
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        if: steps.passed.outputs.cache-hit != 'true'
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        if: steps.passed.outputs.cache-hit != 'true'
+        with:
+          path: ~/.konan
+          key: konan-mac-${{ hashFiles('tv/engine-ios/**/build.gradle.kts') }}
+          restore-keys: konan-mac-
+
+      - name: Test
+        if: steps.passed.outputs.cache-hit != 'true'
+        working-directory: tv
+        run: |
+          xcode=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
+          if [ -n "$xcode" ]; then sudo xcode-select -s "$xcode"; fi
+          ./gradlew -p engine-ios iosSimulatorArm64Test --console=plain
+          touch ../engine-passed
+
   iphone:
     # the same Mac as the release build (build.yml)
     runs-on: macos-26
@@ -67,6 +109,28 @@ jobs:
         with:
           path: ios/build/simulator
           key: ${{ steps.simulator.outputs.key }}
+
+      # The shared engine (Android's Kotlin, tv/engine-ios), linked into the app. Kept until something it's made of changes
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - id: engine
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ios/build/VeraEngine
+          key: engine-simulator-${{ hashFiles('tv/engine-ios/**', 'tv/app/src/main/java/**', 'ios/engine.sh') }}
+
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        if: steps.engine.outputs.cache-hit != 'true'
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        if: steps.engine.outputs.cache-hit != 'true'
+        with:
+          path: ~/.konan
+          key: konan-mac-${{ hashFiles('tv/engine-ios/**/build.gradle.kts') }}
+          restore-keys: konan-mac-
 
       - name: Build mobile JS bundles
         run: |

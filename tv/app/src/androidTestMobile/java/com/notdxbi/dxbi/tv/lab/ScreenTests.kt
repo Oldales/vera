@@ -2,11 +2,15 @@ package com.notdxbi.dxbi.tv.lab
 
 import android.content.ComponentName
 import android.content.Intent
+import android.graphics.Color
 import android.os.SystemClock
 import com.notdxbi.dxbi.tv.PlayerActivity
 import com.notdxbi.dxbi.tv.Updates
+import com.notdxbi.dxbi.tv.castlab.CastLabActivity
 import com.notdxbi.dxbi.tv.castlab.LabFrames
+import com.notdxbi.dxbi.tv.phone.ui.cast.CastScreens
 import com.notdxbi.dxbi.tv.phone.ui.settings.SECTIONS
+import com.notdxbi.dxbi.tv.phone.ui.settings.VeraWelcome
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraUpdatePrompt
 import com.notdxbi.dxbi.tv.playback.VeraGestures
 import org.json.JSONObject
@@ -22,14 +26,14 @@ class ScreenTests : ScreenCase() {
     @Test
     fun home() {
         open()
-        waitFor("Continue Watching")
+        waitForHome()
         pages("home")
     }
 
     @Test
     fun homeMenus() {
         open()
-        waitFor("Continue Watching")
+        waitForHome()
         drag(0.3f)
         tap("More for North Station")
         waitFor("Remove")
@@ -50,7 +54,7 @@ class ScreenTests : ScreenCase() {
     @Test
     fun homeSeries() {
         open()
-        waitFor("Continue Watching")
+        waitForHome()
         tap("Series")
         gone("Films")
         shot("home-series")
@@ -59,7 +63,7 @@ class ScreenTests : ScreenCase() {
     @Test
     fun editHome() {
         open()
-        waitFor("Continue Watching")
+        waitForHome()
         scrollTo("Edit Home")
         tap("Edit Home")
         waitFor("Drag to reorder")
@@ -115,10 +119,13 @@ class ScreenTests : ScreenCase() {
         shot("streams-sort")
         back()
         tap("Any quality")
+        // (the streams under the menu say 4K too, but an open menu is all there is to find)
+        gone("Best match")
         waitFor("4K")
         shot("streams-quality")
         back()
         tap("More ways to play")
+        waitFor("Cast to a TV")
         shot("streams-ways")
     }
 
@@ -205,6 +212,7 @@ class ScreenTests : ScreenCase() {
         waitFor("Minimum rating")
         shot("browse-filter")
         tap("Sort")
+        waitFor("Most watched")
         shot("browse-sort")
     }
 
@@ -254,6 +262,7 @@ class ScreenTests : ScreenCase() {
     fun librarySelect() {
         openTab("Library", "The Long Orbit")
         hold("The Long Orbit")
+        waitFor("Not interested")
         shot("library-hold")
     }
 
@@ -379,6 +388,8 @@ class ScreenTests : ScreenCase() {
         waitFor("From Alexandria")
         tap("Request setup")
         waitFor("You're set")
+        // (the ring stands still for a second, then Lumi takes its place)
+        SystemClock.sleep(2_000)
         shot("share-setup-done")
     }
 
@@ -456,7 +467,12 @@ class ScreenTests : ScreenCase() {
     fun nothingYet() {
         open("android-empty")
         waitFor("Welcome")
-        // (at once: Home gives up after 15 s, and a slow phone may already be there)
+        // (once Home knows there's nothing for its big card: the page is dark where that was, with a row of cards under it.
+        // No longer than it takes: Home gives up after 15 s)
+        if (!until(12_000) { VeraWelcome.progress.floatValue >= 1f && Color.red(colour(0.5f, 0.428f)) < 16 && Color.red(colour(0.5f, 0.5f)) > 16 }) {
+            keep("failed-${test.methodName}")
+            throw AssertionError("too slow for a picture of Home while it loads")
+        }
         keep("home-loading")
         if (shows("Couldn't reach your addons", 0)) throw AssertionError("too slow for a picture of Home while it loads")
         waitFor("Couldn't reach your addons")
@@ -469,23 +485,23 @@ class ScreenTests : ScreenCase() {
     @Test
     fun kids() {
         open("android-kids")
-        waitFor("Continue Watching")
+        waitForHome()
         shot("home-kids")
     }
 
     @Test
     fun party() {
         open()
-        waitFor("Continue Watching")
+        waitForHome()
         tap("Watch party")
-        waitFor("Watch in sync")
+        waitFor("Start a party")
         shot("party-lobby")
     }
 
     @Test
     fun partyRunning() {
         open("android-party")
-        waitFor("Continue Watching")
+        waitForHome()
         tap("Watch party")
         waitFor("LAMP-42")
         pages("party")
@@ -494,7 +510,7 @@ class ScreenTests : ScreenCase() {
     @Test
     fun update() {
         open()
-        waitFor("Continue Watching")
+        waitForHome()
         instrumentation.runOnMainSync {
             VeraUpdatePrompt.show("2.38.600", "2.39.0", 48_000_000, NOTES)
         }
@@ -506,7 +522,7 @@ class ScreenTests : ScreenCase() {
     @Test
     fun whatsNew() {
         open()
-        waitFor("Continue Watching")
+        waitForHome()
         instrumentation.runOnMainSync { VeraUpdatePrompt.showWhatsNew(VeraUpdatePrompt.WhatsNew("2.39.0", NOTES) {}) }
         waitFor("What's new in Vera")
         shot("whats-new")
@@ -517,11 +533,14 @@ class ScreenTests : ScreenCase() {
     fun player() {
         play(startMs = 600_000, guideSeen = false)
         waitFor("Gestures in the player")
+        // (the guide lets little of the video through)
+        waitForVideo(5)
         shot("player-gestures")
         tap("Got it")
         gone("Gestures in the player")
         press("Subtitles on") { shows("Subtitles off", 0) }
         SystemClock.sleep(6_000)
+        waitForVideo()
         keep("player-watching")
         moment("player")
         // (by how the screen is, not by its button: the buttons hide themselves after 5 s)
@@ -535,6 +554,7 @@ class ScreenTests : ScreenCase() {
     @Test
     fun playerSheets() {
         play(startMs = 600_000)
+        waitForVideo()
         press("Settings") { shows("Stream info", 0) }
         shot("player-settings")
         for (page in listOf("Subtitles", "Audio", "Speed", "Quality", "Picture", "Stream info")) {
@@ -550,6 +570,7 @@ class ScreenTests : ScreenCase() {
     fun playerIntro() {
         play(startMs = 65_000)
         waitFor("Skip intro")
+        waitForVideo()
         shot("player-skip")
     }
 
@@ -557,6 +578,7 @@ class ScreenTests : ScreenCase() {
     fun playerNext() {
         play(startMs = 1_372_000)
         waitFor("Watch credits")
+        waitForVideo()
         shot("player-next")
     }
 
@@ -564,24 +586,67 @@ class ScreenTests : ScreenCase() {
     @Test
     fun cast() {
         LabFrames.pkg = app.packageName
-        for (frame in LabFrames.all().filter { it.id != "app" && !it.id.startsWith("motion") }) {
-            app.startActivity(Intent().setComponent(ComponentName(app.packageName, "com.notdxbi.dxbi.tv.castlab.CastLabActivity")).putExtra("frame", frame.id).putExtra("notch", true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            // (the first one starts the app)
-            if (!until { runCatching { words().isNotEmpty() }.getOrDefault(false) }) throw AssertionError("cast screen ${frame.id} stayed empty")
-            SystemClock.sleep(900)
-            // (a frame has the size it was drawn for, and pink beside it: CastLabActivity.Lab)
-            val shown = settled() ?: throw AssertionError("no picture of cast screen ${frame.id}")
-            val scale = minOf(shown.width / frame.wide.toFloat(), shown.height / frame.tall.toFloat())
-            keepCorner("cast-${frame.id}", (frame.wide * scale).toInt(), (frame.tall * scale).toInt())
+        // (portrait first, landscape second: one orientation switch instead of six)
+        val frames = LabFrames.all()
+            .filter { it.id != "app" && !it.id.startsWith("motion") }
+            .sortedBy { it.wide > it.tall }
+        val first = frames.first()
+        app.startActivity(
+            Intent().setComponent(ComponentName(app.packageName, "com.notdxbi.dxbi.tv.castlab.CastLabActivity"))
+                .putExtra("frame", first.id)
+                .putExtra("notch", true)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+        try {
+            if (!until { CastLabActivity.here != null }) throw AssertionError("cast lab never started")
+            val activity = CastLabActivity.here!!
+            for ((index, frame) in frames.withIndex()) {
+                var target = 0
+                instrumentation.runOnMainSync {
+                    target = if (index == 0) activity.currentTurn else activity.show(frame.id, notch = true)
+                }
+                val landscape = frame.wide > frame.tall
+                if (!until(30_000) {
+                        CastLabActivity.drawnTurn == target &&
+                            (device.displayWidth > device.displayHeight) == landscape &&
+                            // (its screen covers the page, or is gone from it)
+                            (if (frame.open) CastScreens.covers && CastScreens.contents == 1f && !CastScreens.flying else CastScreens.ground == 0f)
+                    }) {
+                    throw AssertionError("cast screen ${frame.id} stayed empty")
+                }
+                // (sheets show the status bar in their own dialog window)
+                if (frame.streams || frame.asks != null) statusBar()
+                val shown = settled(maxMs = 4_000, stepMs = 250, stillMs = if (index == 0) 1_500 else 750)
+                    ?: throw AssertionError("no picture of cast screen ${frame.id}")
+                try {
+                    // (a frame has the size it was drawn for, and pink beside it: CastLabActivity.Lab)
+                    val scale = minOf(shown.width / frame.wide.toFloat(), shown.height / frame.tall.toFloat())
+                    saveCorner("cast-${frame.id}", shown, (frame.wide * scale).toInt(), (frame.tall * scale).toInt(), copyNow = false)
+                } finally {
+                    shown.recycle()
+                }
+            }
+        } catch (e: Throwable) {
+            keep("failed-${test.methodName}")
+            throw e
+        } finally {
+            flushShots()
         }
     }
 
     private fun play(startMs: Long, guideSeen: Boolean = true) {
         open()
-        waitFor("Continue Watching")
+        waitForHome()
         if (guideSeen) VeraGestures.guideDone(app)
         val stream = app.assets.open("android-player.json").use { JSONObject(it.reader().readText()) }.put("startMs", startMs)
         instrumentation.runOnMainSync { PlayerActivity.start(app, stream.toString()) }
+    }
+
+    /** The drawn video is blue here, upright and sideways: on a slow phone its words are there before its picture */
+    private fun waitForVideo(blue: Int = 20) {
+        if (until { colour(0.85f, 0.4f).let { Color.blue(it) - Color.red(it) > blue } }) return
+        keep("failed-${test.methodName}")
+        throw AssertionError("the video never had a picture")
     }
 
     /** The player's buttons, which go away by themselves: a tap on the picture has them back */
@@ -621,6 +686,7 @@ class ScreenTests : ScreenCase() {
     /** With the player's buttons, once they've come in: they're gone again before [shot] is sure nothing moves */
     private fun moment(name: String) {
         SystemClock.sleep(2_000)
+        waitForVideo()
         controls()
         SystemClock.sleep(500)
         keep(name)
@@ -628,7 +694,7 @@ class ScreenTests : ScreenCase() {
 
     private fun openFilm() {
         open()
-        waitFor("Continue Watching")
+        waitForHome()
         tap("More Info")
         waitFor("Two engineers")
         waitFor("Streams")
@@ -636,7 +702,7 @@ class ScreenTests : ScreenCase() {
 
     private fun openSeries() {
         open()
-        waitFor("Continue Watching")
+        waitForHome()
         drag(0.3f)
         tap("Details: North Station")
         waitFor("The night shift")
@@ -644,7 +710,7 @@ class ScreenTests : ScreenCase() {
 
     private fun openTab(tab: String, has: String, fixture: String = "android") {
         open(fixture)
-        waitFor("Continue Watching")
+        waitForHome()
         tap(tab)
         waitFor(has)
     }

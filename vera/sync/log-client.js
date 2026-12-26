@@ -79,8 +79,11 @@
         /* storage may be blocked */
       }
     }
+    // (the sync service said it keeps no problem logs: nothing is collected for it, nor asked again)
+    const serviceKeepsNone = () => typeof cloudSync.service === "function" && cloudSync.service().log === false;
     function refused(account) {
       if (!account) return false;
+      if (serviceKeepsNone()) return true;
       const map = refusedMap(), at = map[account];
       if (!Number.isFinite(at)) return false;
       if ((cloudSync.lastOkAccount === account && cloudSync.lastOk > at) || Date.now() - at > 7 * 86400000) {
@@ -943,6 +946,7 @@
       if (!hasEndpoint()) throw new Error("Cloud sync is disabled. Enable sync or configure a sync server in Settings first.");
       const session = auth();
       if (!session) throw new Error("Sign in to Stremio to send a report.");
+      if (serviceKeepsNone()) throw new Error("Remote problem logging is disabled on this sync server.");
       const draft = reportDraft;
       if (!draftId || draft?.id !== draftId || draft.account !== session.id || draft.key !== session.key ||
           draft.rawNote !== String(description ?? "") || (draft.revising && draft.dispatched) ||
