@@ -292,6 +292,12 @@ final class LibraryTests: XCTestCase {
         )
         XCTAssertEqual(adultNoAnswer, .unverified(fallback: [kidSafe]))
 
+        // Cached reads NEVER display unverified rows when shared.allowed returns nil (even for adults)
+        let adultCachedNoAnswer = await LibrarySafety.filterReadOutcome(
+            [kidSafe, adult], allowAdult: false, kids: false, fromCache: true, shared: timedOut
+        )
+        XCTAssertEqual(adultCachedNoAnswer, .unverified(fallback: nil))
+
         // Distinguish an explicit empty answer `[]` from `nil` (no answer)
         let emptyAnswer = VeraShared(StubSharedEngine(isHere: true, responses: ["allowed": "[]"]))
         let kidsEmpty = await LibrarySafety.filterReadOutcome(
@@ -307,16 +313,28 @@ final class LibraryTests: XCTestCase {
 
     func testDiskCachePreservesAdultMarkerAndStoresNoUrlsOrHeaders() {
         let defaults = freshDefaults()
-        let item = LibraryItem(id: "tt99999906", type: "movie", name: "Red Line", isAdult: true)
+        let item = LibraryItem(
+            id: "tt99999906",
+            type: "movie",
+            name: "Red Line",
+            poster: "https://user:secret@cdn.example/poster.jpg",
+            background: "https://cdn.example/bg.jpg?token=abc123",
+            logo: "drawn:logo-red",
+            isAdult: true
+        )
         LibraryLane.saveCached([item], account: "acct-1", viewerTag: "main:0", defaults: defaults)
 
         let raw = defaults.string(forKey: "library.items.acct-1.main:0") ?? ""
         XCTAssertFalse(raw.contains("headers"))
-        XCTAssertFalse(raw.contains("url"))
+        XCTAssertFalse(raw.contains("secret"))
+        XCTAssertFalse(raw.contains("abc123"))
 
         let readBack = LibraryLane.readCached(account: "acct-1", viewerTag: "main:0", defaults: defaults)
         XCTAssertEqual(readBack?.count, 1)
         XCTAssertEqual(readBack?.first?.isAdult, true)
+        XCTAssertNil(readBack?.first?.poster)
+        XCTAssertNil(readBack?.first?.background)
+        XCTAssertEqual(readBack?.first?.logo, "drawn:logo-red")
 
         // Turning Kids ON changes viewerTag ("main:0" -> "main:1") so previous cache is never read
         XCTAssertNil(LibraryLane.readCached(account: "acct-1", viewerTag: "main:1", defaults: defaults))

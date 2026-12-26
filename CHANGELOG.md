@@ -6,6 +6,13 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Library tab (iPhone and iPad):** Rebuilt the Library tab to match Android: custom categories (create, rename,
+  reorder, delete, *Add N titles to* with Undo), inline search with *Search everywhere* handoff, tri-state filters
+  (Films/Series, Downloaded, Not started, In progress, Watched), reversible sorting, grouping by Categories/Status,
+  *Show titles* toggle, multi-select picking with long-press range selection, hold menu (*Mark as watched*, *Add to
+  category*, *Remove from My List*, *Not interested* with Undo), and loading, empty, offline, and *Couldn't reach your
+  addons* states. Kids age caps, hidden titles, and 18+ rules are enforced on live and cached reads
+  (`ios/Dxbi/UI/Library/`, `ios/Dxbi/Engine/Stremio+Library.swift`).
 - **A refused download leaves nothing behind (Windows):** When the app turned down a download of the streaming server
   or FFmpeg (a wrong address, or an error from the site), its empty file could still appear a moment later, after the
   clean-up. It now waits until the file is closed (`app/src/utils/StreamingServer.ts`).

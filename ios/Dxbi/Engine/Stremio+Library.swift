@@ -208,7 +208,7 @@ extension Stremio {
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
 
-            // 1. Show verified cached items immediately if we have none in memory yet (never unverified on Kids)
+            // 1. Show verified cached items immediately if we have none in memory yet (never display unverified cache)
             if !force, self.libraryLane.all == nil, let whoTag,
                let cached = LibraryLane.readCached(account: acct, viewerTag: whoTag, defaults: self.cache) {
                 let outcome = await LibrarySafety.filterReadOutcome(
@@ -219,12 +219,7 @@ extension Stremio {
                 )
                 guard !Task.isCancelled, seq == self.libraryLane.loadSeq,
                       (self.veraTag(self.viewer) ?? self.veraCacheViewer) == whoTag else { return }
-                let safeCached: [LibraryItem]
-                switch outcome {
-                case .verified(let items): safeCached = items
-                case .unverified(let fallback): safeCached = fallback ?? []
-                }
-                if !safeCached.isEmpty {
+                if case .verified(let safeCached) = outcome, !safeCached.isEmpty {
                     self.libraryLane.all = safeCached
                 }
             }

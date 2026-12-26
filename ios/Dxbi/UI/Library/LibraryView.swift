@@ -137,8 +137,16 @@ struct LibraryView: View {
                 if trimmedQuery.count >= 2 { stremio.searchLibrary(trimmedQuery) }
             }
         }
-        .onChange(of: kidsAgeSetting) { oldVal, newVal in
-            if !oldVal.isEmpty && oldVal != newVal {
+        .onChange(of: stremio.homeLane.rules?.kidsAge) { oldVal, newVal in
+            if oldVal != newVal {
+                lane.all = nil
+                lane.searchMatches = nil
+                stremio.loadLibraryAll(force: true)
+                if trimmedQuery.count >= 2 { stremio.searchLibrary(trimmedQuery) }
+            }
+        }
+        .onChange(of: stremio.profilesLane.kidsUnlocked) { oldVal, newVal in
+            if oldVal != newVal {
                 lane.all = nil
                 lane.searchMatches = nil
                 stremio.loadLibraryAll(force: true)
@@ -224,10 +232,17 @@ struct LibraryView: View {
                     .accessibilityLabel(librarySelectedWords(selection.count))
             }
             ToolbarItem(placement: .confirmationAction) {
-                Button("Confirm") {
+                Button {
                     guard selection.count > 0 else { return }
                     VeraHaptics.confirm()
                     showAddToSheet = true
+                } label: {
+                    Text("Confirm")
+                        .veraFont(.control)
+                        .foregroundStyle(selection.count > 0 ? Dx.ink : Dx.muted)
+                        .padding(.horizontal, VeraSpace.md)
+                        .padding(.vertical, VeraSpace.xs + VeraSpace.hair)
+                        .background(selection.count > 0 ? Dx.ivory : Color.clear, in: .capsule)
                 }
                 .disabled(selection.count == 0)
                 .accessibilityLabel(selection.count > 0 ? "Add \(selection.count == 1 ? "1 title" : "\(selection.count) titles") to a category" : "Add to a category")
@@ -754,10 +769,6 @@ struct LibraryView: View {
             }
         }
         .padding(.horizontal, VeraSpace.gutter)
-    }
-
-    private var kidsAgeSetting: String {
-        stremio.profilesLane.settings?.first(where: { $0.key == "veraKidsAge" })?.value ?? ""
     }
 
     @ViewBuilder

@@ -63,12 +63,29 @@ struct LibraryItem: Identifiable, Hashable {
         return o
     }
 
-    /** What is kept on disk for fast reload: no URLs/headers, keeps adult flag so 18+ holds on every saved read */
+    /** What is kept on disk for fast reload: no stream URLs/headers or credential-bearing artwork URLs, keeps adult flag */
     var diskPayload: JSON {
         var o = bridgePayload
-        if let background { o["background"] = background }
-        if let logo { o["logo"] = logo }
+        if let safePoster = Self.safeDiskURL(poster) { o["poster"] = safePoster } else { o.removeValue(forKey: "poster") }
+        if let safeBackground = Self.safeDiskURL(background) { o["background"] = safeBackground }
+        if let safeLogo = Self.safeDiskURL(logo) { o["logo"] = safeLogo }
         return o
+    }
+
+    private static let secretQueryParams: Set<String> = [
+        "token", "key", "apikey", "api_key", "auth", "sig", "signature", "password", "passwd", "access_token", "secret",
+    ]
+
+    /** Omits any artwork URL that carries embedded userinfo credentials or secret-looking query parameters */
+    static func safeDiskURL(_ raw: String?) -> String? {
+        guard let raw, !raw.isEmpty else { return nil }
+        if raw.hasPrefix("drawn:") { return raw }
+        guard let comps = URLComponents(string: raw) else { return nil }
+        if comps.user != nil || comps.password != nil { return nil }
+        if let items = comps.queryItems, items.contains(where: { secretQueryParams.contains($0.name.lowercased()) }) {
+            return nil
+        }
+        return raw
     }
 
     init(
@@ -207,7 +224,9 @@ enum LibrarySafety {
         if shared.isHere {
             let wire = nonAdult.map { ["id": $0.id, "type": $0.type, "name": $0.name] as JSON }
             guard let kept = await shared.ask("allowed", ["titles": wire]) as? [Any] else {
-                return .unverified(fallback: kids ? nil : nonAdult)
+                // Never trust disk-cached rows without a verified engine answer (a title may have been hidden
+                // or an age cap lowered since the cache was written). On live reads, Kids still fails closed.
+                return .unverified(fallback: (kids || fromCache) ? nil : nonAdult)
             }
             let allowedKeys = Set(kept.compactMap { ($0 as? JSON).map { $0.string("type") + ":" + $0.string("id") } })
             return .verified(nonAdult.filter { allowedKeys.contains($0.type + ":" + $0.id) })
