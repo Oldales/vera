@@ -1,0 +1,10 @@
+{
+  "from": "library-full.json",
+  "dx": {
+    "phone.veraFixtureDownloads": {
+      "isOnline": true,
+      "isExpensive": false,
+      "items": []
+    }
+  }
+}

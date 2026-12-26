@@ -76,6 +76,8 @@ Each release also includes `SHA256SUMS.txt` and GitHub SLSA build provenance att
 - `Customise Lumi` — on Android phones and tablets (*Settings → Look & sound → Customise Lumi*), pick a size, colours, eyes, and smile, and mix headwear, ears or wings, and glasses. Your look appears in the launch animation, on Little Lumi, and on all three Lumi loading screens.
 - `Made for each screen` — a native phone app, a remote-first TV app, a Windows app with mpv, and an iPhone / iPad app with Vera's SwiftUI Lumi companion on empty states, Watch party, update sheets and offline notices.
 
+- `Made for each screen` — a native phone app, a remote-first TV app, a Windows app with mpv, and an iPhone / iPad app (including Library categories, filters, sort, search, multi-select, hold menus, and offline Downloads with pause/resume, whole-season queueing, and storage management matching Android).
+
 <p align="center">
   <img src="./.github/readme-images/personalization.png" alt="Customise Lumi and Android app logo picker" width="58%" />
 </p>

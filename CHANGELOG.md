@@ -6,6 +6,19 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Downloads (iPhone and iPad):** Upgraded Downloads to match Android: pause and resume (with in-memory resume data,
+  never persisted to disk), whole-season downloads, waiting/Wi-Fi-only/failed states with retry, quality and auto-delete
+  watched settings, iPhone storage breakdown sheet (*By title*, *Delete watched*, *Delete all downloads*), and
+  `play(download:fromStart:)` support for restarting downloaded copies offline. Enforces account ownership, viewer/Kids
+  re-checks after every async step, and zero stored stream URLs or headers (`ios/Dxbi/Player/Downloads*.swift`,
+  `ios/Dxbi/Player/SavedDownload.swift`, `ios/Dxbi/UI/Library/Downloads*.swift`, `ios/Dxbi/Engine/Stremio+Library.swift`).
+- **Library tab (iPhone and iPad):** Rebuilt the Library tab to match Android: custom categories (create, rename,
+  reorder, delete, *Add N titles to* with Undo), inline search with *Search everywhere* handoff, tri-state filters
+  (Films/Series, Downloaded, Not started, In progress, Watched), reversible sorting, grouping by Categories/Status,
+  *Show titles* toggle, multi-select picking with long-press range selection, hold menu (*Mark as watched*, *Add to
+  category*, *Remove from My List*, *Not interested* with Undo), and loading, empty, offline, and *Couldn't reach your
+  addons* states. Kids age caps, hidden titles, and 18+ rules are enforced on live and cached reads
+  (`ios/Dxbi/UI/Library/`, `ios/Dxbi/Engine/Stremio+Library.swift`).
 - **Saved downloads reclassified when found adult online (all platforms):** Downloads saved as `"clean"` before genre
   `links` were read are now re-checked online with 18+ off and reclassified to `"adult"` (never back to `"clean"`), so
   they stay refused offline afterward too. On desktop, clean downloads play immediately when offline and cap the online
