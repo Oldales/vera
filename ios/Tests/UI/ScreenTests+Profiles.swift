@@ -71,6 +71,7 @@ extension ScreenTests {
 
                 let updateRow = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Check for updates")).firstMatch
                 for _ in 0..<6 where !(updateRow.exists && updateRow.isHittable) { app.swipeUp() }
+                shot("profile-update")
                 updateRow.tap()
                 waitFor("Open the release page")
                 app.buttons["Not now"].firstMatch.tap()
@@ -83,6 +84,7 @@ extension ScreenTests {
         waitFor("Nothing to show yet")
         tab("Profile")
         waitFor("Sign in")
+        app.swipeUp()
         shot("profile-guest")
     }
 }

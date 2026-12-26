@@ -86,6 +86,7 @@ struct DxbiSettingsView: View {
 
         return ScrollView {
             VStack(alignment: .leading, spacing: 0) {
+                SettingsSearchBar(query: $query)
                 if trimmed.isEmpty {
                     let visibleGroups = SettingsCatalog.indexGroups.compactMap { group -> (group: SettingsIndexGroup, sections: [SettingsSectionSpec])? in
                         let items = group.sectionNames.compactMap { name in allSections.first { $0.name == name } }
@@ -134,7 +135,6 @@ struct DxbiSettingsView: View {
         }
         .scrollDismissesKeyboard(.interactively)
         .screenBackground()
-        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search settings")
     }
 
     private func setting(for key: String) -> Setting? {

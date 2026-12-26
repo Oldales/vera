@@ -1,5 +1,6 @@
 {
   "from": "home.json",
+  "settings": null,
   "dx": {
     "phone.veraLocked": false
   }

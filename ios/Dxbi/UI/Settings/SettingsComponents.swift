@@ -2,6 +2,41 @@ import SwiftUI
 
 // Shared Settings pieces: flat rows on Dx.ground matching Android's VeraSettingsComponents.kt.
 
+/** Search box at the top of Settings (matches Android's SettingsSearch without colliding with iOS 26's inline nav bar) */
+struct SettingsSearchBar: View {
+    @Binding var query: String
+
+    var body: some View {
+        HStack(spacing: VeraSpace.sm) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(Dx.muted)
+                .accessibilityHidden(true)
+            TextField("Search settings", text: $query)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .accessibilityLabel("Search settings")
+            if !query.isEmpty {
+                Button {
+                    query = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 16))
+                        .foregroundStyle(Dx.muted)
+                        .frame(width: VeraSize.touch, height: VeraSize.touch)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear search")
+            }
+        }
+        .veraField()
+        .padding(.horizontal, VeraSpace.gutter)
+        .padding(.top, VeraSpace.xs)
+        .padding(.bottom, VeraSpace.sm)
+    }
+}
+
 struct SettingsGroupHeading: View {
     var title: String
     var first = false
@@ -184,7 +219,7 @@ struct SettingRowView: View {
     }
 
     private var tappableRowContent: some View {
-        HStack(spacing: VeraSpace.sm) {
+        HStack(spacing: VeraSpace.md) {
             labelColumn
             Image(systemName: "chevron.right")
                 .font(.system(size: 13, weight: .semibold))

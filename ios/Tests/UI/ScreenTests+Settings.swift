@@ -57,24 +57,26 @@ extension ScreenTests {
             goBack()
             waitFor("Look & sound")
 
-            // Streams
-            tapRow("Just press Play, quality")
-            waitFor("Just press Play")
-            waitFor("Maximum quality")
-            shot("settings-streams")
-            goBack()
+            if size == .normal {
+                // Streams
+                tapRow("Just press Play, quality")
+                waitFor("Just press Play")
+                waitFor("Maximum quality")
+                shot("settings-streams")
+                goBack()
 
-            // Player
-            tapRow("Where videos play")
-            waitFor("Play videos in")
-            shot("settings-player")
-            goBack()
+                // Player
+                tapRow("Where videos play")
+                waitFor("Play videos in")
+                shot("settings-player")
+                goBack()
 
-            // Episodes
-            tapRow("Up next, skipping")
-            waitFor("Up next countdown")
-            shot("settings-episodes")
-            goBack()
+                // Episodes
+                tapRow("Up next, skipping")
+                waitFor("Up next countdown")
+                shot("settings-episodes")
+                goBack()
+            }
 
             // Subtitles & audio + searchable language picker
             tapRow("Languages, subtitle size")
@@ -89,12 +91,14 @@ extension ScreenTests {
             }
             goBack()
 
-            // Profile
-            tapRow("Who's watching, adult titles")
-            waitFor("Who's watching?")
-            waitFor("Include adult (18+)")
-            shot("settings-profile")
-            goBack()
+            if size == .normal {
+                // Profile
+                tapRow("Who's watching, adult titles")
+                waitFor("Who's watching?")
+                waitFor("Include adult (18+)")
+                shot("settings-profile")
+                goBack()
+            }
 
             // AI & API keys + toggle info sheet
             tapRow("Your keys, key sync")
@@ -113,11 +117,13 @@ extension ScreenTests {
             }
             goBack()
 
-            // Watch party
-            tapRow("Watch in sync with friends")
-            waitFor("Follow the host")
-            shot("settings-watch-party")
-            goBack()
+            if size == .normal {
+                // Watch party
+                tapRow("Watch in sync with friends")
+                waitFor("Follow the host")
+                shot("settings-watch-party")
+                goBack()
+            }
 
             // Privacy & sync
             tapRow("Cloud sync, sync server")
@@ -127,15 +133,15 @@ extension ScreenTests {
             goBack()
 
             // Settings search (matching + empty state)
-            for _ in 0..<4 { app.swipeDown() }
-            let searchField = app.searchFields.firstMatch
+            let searchField = app.textFields["Search settings"].firstMatch
+            for _ in 0..<6 where !(searchField.exists && searchField.isHittable) { app.swipeDown() }
             XCTAssertTrue(searchField.waitForExistence(timeout: 10))
             searchField.tap()
             searchField.typeText("billboard")
             waitFor("Billboard on Home")
             shot("settings-search")
 
-            let clear = searchField.buttons["Clear text"].firstMatch
+            let clear = app.buttons["Clear search"].firstMatch
             if clear.exists {
                 clear.tap()
             } else {

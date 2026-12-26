@@ -105,6 +105,9 @@ struct ProfileView: View {
             .frame(maxWidth: .infinity)
         }
         .screenBackground()
+        .safeAreaInset(edge: .top, spacing: 0) {
+            Color.clear.frame(height: 0).background(Dx.ground.ignoresSafeArea(edges: .top))
+        }
         .navigationTitle("Profile")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .navigationBar)
@@ -152,7 +155,6 @@ struct ProfileView: View {
                                         chooseInline(other)
                                     } label: {
                                         VStack(spacing: VeraSpace.xs) {
-                                            Spacer().frame(height: VeraSpace.xl)
                                             ZStack {
                                                 ViewerFace(viewer: other, size: 56)
                                                 if switchingId == other.id {
@@ -164,6 +166,7 @@ struct ProfileView: View {
                                                 .foregroundStyle(Dx.muted)
                                                 .lineLimit(1)
                                         }
+                                        .padding(.top, VeraSpace.lg)
                                         .frame(width: 64)
                                     }
                                     .buttonStyle(VeraPressStyle(scale: 0.95))
@@ -176,7 +179,6 @@ struct ProfileView: View {
                                     veraWho = true
                                 } label: {
                                     VStack(spacing: VeraSpace.xs) {
-                                        Spacer().frame(height: VeraSpace.xl)
                                         Image(systemName: "person.2")
                                             .font(.system(size: 20, weight: .medium))
                                             .foregroundStyle(Dx.muted)
@@ -187,6 +189,7 @@ struct ProfileView: View {
                                             .foregroundStyle(Dx.muted)
                                             .lineLimit(1)
                                     }
+                                    .padding(.top, VeraSpace.lg)
                                     .frame(width: 64)
                                 }
                                 .buttonStyle(VeraPressStyle(scale: 0.95))
