@@ -120,7 +120,8 @@ class VeraCatalogClientTest {
             assertEquals("https://vera-web-cxg.pages.dev", headers["origin"])
             when {
                 slowNext.getAndSet(0) == 1 -> {
-                    Thread.sleep(500)
+                    // (VeraHttp waits half a second at least)
+                    Thread.sleep(1500)
                     jsonResp("""{"neighbors":[]}""")
                 }
                 failNext.getAndSet(0) == 1 -> jsonResp("""{"error":"down"}""", 503)

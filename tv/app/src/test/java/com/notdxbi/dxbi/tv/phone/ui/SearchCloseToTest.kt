@@ -22,7 +22,7 @@ class SearchCloseToTest {
     }
 
     @Test
-    fun `a slip finds the title, most alike first, three at most`() {
+    fun `a slip finds the title most alike first three at most`() {
         val items = listOf(
             row("tt5", "Dunkirk", 2017),
             row("tt1", "Dune", 2021),
@@ -50,7 +50,7 @@ class SearchCloseToTest {
     }
 
     @Test
-    fun `an original title counts, accents and case don't`() {
+    fun `an original title counts accents and case don't`() {
         val items = listOf(row("tt7", "Spirited Away", 2001, orig = "Sen to Chihiro no Kamikakushi"), row("tt8", "Amélie", 2001))
         assertEquals(listOf("tt8"), SearchCloseTo.pick("AMELIA", items).map { it.id })
         assertEquals(listOf("tt7"), SearchCloseTo.pick("sen to chihiro", items).map { it.id })
@@ -58,7 +58,7 @@ class SearchCloseToTest {
     }
 
     @Test
-    fun `a typed word's slips cover a swap, a wrong or missing vowel, a missing h, a letter too many`() {
+    fun `a typed word's slips cover a swap a wrong or missing vowel a missing h a letter too many`() {
         assertTrue("dune" in SearchCloseTo.variants("duen"))
         assertTrue("interstellar" in SearchCloseTo.variants("intersteller"))
         assertTrue("breaking" in SearchCloseTo.variants("breking"))
@@ -72,7 +72,7 @@ class SearchCloseToTest {
     }
 
     @Test
-    fun `the nearest indexed word is the spelling, unless the word is already there`() {
+    fun `the nearest indexed word is the spelling unless the word is already there`() {
         assertEquals("dune", SearchCloseTo.correction("duen", mapOf("den" to 9, "dune" to 3, "the" to 40)))
         assertEquals("breaking", SearchCloseTo.correction("breking", mapOf("breaking" to 2, "bad" to 8)))
         assertNull(SearchCloseTo.correction("bad", mapOf("breaking" to 2, "bad" to 8)))
@@ -92,7 +92,7 @@ class SearchCloseToTest {
     }
 
     @Test
-    fun `find asks for the slips, fixes the word, and asks again`() = runBlocking {
+    fun `find asks for the slips fixes the word and asks again`() = runBlocking {
         val asked = mutableListOf<String>()
         val dune = row("tt1160419", "Dune", 2021)
         val den = row("tt0101", "Den of Thieves", 2018)
