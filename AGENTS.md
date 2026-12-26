@@ -70,11 +70,11 @@ Phone networking is an acyclic `VeraNet` graph over `CoalescedCache`; viewer cle
   single `vera/bridge/playback-session.js` state machine.
 - **A playback belongs to its viewer:** Stremio's core changes profile before Vera's viewer does, so each write from the page
   (place, "watched") asks `mayWrite` (`vera/bridge/playback.js`) or `veraMarker` (`vera/bridge/engine-rpc.js`) right before
-  it, after the last `await`. Keep the latest tick and claimed close while Core confirms an observed profile change. A
-  silent Core switch is indistinguishable from no switch. Vera can only write while Core still has the playback's video.
-  Go back with `goBack()` there, never `history.back()`: the history has a player address for
-  every video played over another, and landing on one starts it (`PlaybackProgressSpec.lean` section 8,
-  `vera/test/bridge/playback-owner.test.mjs`, on the page in `vera/test/page-playback.mjs`).
+  it, after the last `await`. That answer is there at once: the write is dropped only when the core is known to be on
+  someone else's profile, and never waits or is kept for later (a slow or silent core writes as if it had no profiles).
+  Go back with `goBack()` there, never `history.back()`: the history has a player address for every video played over
+  another, and landing on one starts it (`PlaybackProgressSpec.lean` section 8, `vera/test/bridge/playback-owner.test.mjs`,
+  on the page in `vera/test/page-playback.mjs`).
 - Title page extras (`vera/reco/more-like.js`): the page gets the plain More Like This row at once, and the AI order only
   goes into the saved answer for the next open. Saved answers (`vera/reco/more-like/saved.js`) hold nothing about the
   viewer, so viewer rules run on every read. The phone also loads the videos on their own (`Stremio.veraVideos`).
@@ -164,9 +164,10 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
 - Every last playback decision goes through `vera/core/adult-safety.js` (`veraAdultVerdict`: allow / deny /
   unavailable, proved in `AdultSafetySpec.lean`). A failed lookup never plays with 18+ off, and the native apps keep a
   denial apart from a failed check (`VeraPlayAnswer.kt`). The 18+ opt-in applies only to titles marked adult.
-- 18+ can be switched off while a check waits: read it after the last `await`. An allowed link leaves a pass
-  (`veraAdultPass`) and op `play` starts only while that holds, else it checks the link again. A caller's own `allowAdult`
-  can only be stricter than the viewer's setting (`AdultSafetySpec.lean` sections 11 and 12).
+- 18+ can be switched off while a check waits: read it after the last `await`. With 18+ off each start is checked once more,
+  with a deadline, as the last thing before the player, YouTube or another app opens (`veraAdultStartVerdict`); a link
+  allowed in the last 10 seconds needs no second check, and with 18+ on none is made (`AdultSafetySpec.lean` sections 11
+  and 12).
 - Test with `node --test vera/test/picker/adult-safety-flows.test.mjs vera/test/picker/adult-safety-p0.test.mjs
   vera/test/picker/adult-off-title.test.mjs` and `lean vera/proofs/PickerSpec.lean`. Use fixtures for **Wrong video**,
   since the phone saves a synced `file=` rule.

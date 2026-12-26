@@ -105,40 +105,45 @@ describe("marked as watched by the viewer who asked", () => {
   });
 
   test("Stremio on the next profile before Vera is: nothing is marked, whether the app names its viewer or not", async () => {
-    for (const events of [true, false]) {
-      for (const viewerSent of [{ viewer: "v1" }, {}]) {
-        const w = engine({ events });
-        w.switchCore("p2");
-        assert.equal((await w.ask("watched", { value: true, ...viewerSent })).ok, false);
-        assert.equal((await w.ask("videoWatched", { ...upTo, ...viewerSent })).ok, false);
-        assert.deepEqual(w.writes, []);
-      }
+    for (const viewerSent of [{ viewer: "v1" }, {}]) {
+      const w = engine();
+      w.switchCore("p2");
+      assert.equal((await w.ask("watched", { value: true, ...viewerSent })).ok, false);
+      assert.equal((await w.ask("videoWatched", { ...upTo, ...viewerSent })).ok, false);
+      assert.deepEqual(w.writes, []);
     }
   });
 
-  test("another account with a viewer of the same name: nothing more is marked", async () => {
+  test("an answer about the profile from before a switch doesn't bring it back", async () => {
     const w = engine();
-    w.onWrite = () => { w.page.generation = 2; };
-    assert.equal((await w.ask("videoWatched", upTo)).ok, false);
-    assert.equal(w.writes.length, 1);
+    let answer;
+    w.onRead = (model) => {
+      if (model !== "ctx") return null;
+      w.onRead = (later) => (later === "ctx" ? new Promise(() => {}) : null);
+      return new Promise((r) => { answer = r; });
+    };
+    assert.equal((await w.ask("watched", { value: true, viewer: "v1" })).ok, true);
+    w.switchCore("p2");
+    answer({ userProfiles: [{ _id: "p1", selected: true }] });
+    await new Promise((r) => setImmediate(r));
+    assert.equal((await w.ask("watched", { value: false, viewer: "v1" })).ok, false);
+    assert.deepEqual(w.writes, [{ profile: "p1", video: "title" }]);
   });
 
-  test("an in-flight context snapshot cannot authorize a watched write after a switch", async () => {
-    const w = engine();
-    let began, release;
-    const reading = new Promise((r) => { began = r; });
-    w.onRead = (model) => {
-      if (model !== "ctx") return;
-      w.onRead = null;
-      began();
-      return new Promise((r) => { release = r; });
-    };
-    const request = w.ask("watched", { value: true, viewer: "v1" });
-    await reading;
-    w.switchCore("p2");
-    release({ userProfiles: [{ _id: "p1", selected: true }] });
-    assert.equal((await request).ok, false);
-    assert.deepEqual(w.writes, []);
+  test("a core that is slow, silent, or never tells: marked at once, as before", async () => {
+    for (const [options, onRead] of [
+      [{}, (model) => (model === "ctx" ? new Promise(() => {}) : null)],
+      [{}, (model) => (model === "ctx" ? new Promise((r) => setTimeout(r, 2000)) : null)],
+      [{ events: false }, null],
+    ]) {
+      const w = engine(options);
+      w.onRead = onRead;
+      const asked = Date.now();
+      assert.equal((await w.ask("watched", { value: true, viewer: "v1" })).ok, true);
+      assert.equal((await w.ask("videoWatched", { ...upTo, viewer: "v1" })).ok, true);
+      assert.deepEqual(w.writes.map((x) => x.video), ["title", "tt99999903:1:1", "tt99999903:1:2", "tt99999903:1:3"]);
+      assert.ok(Date.now() - asked < 1000);
+    }
   });
 
   test("the same viewer all along, an app that names none, or no Stremio profiles: marked as before", async () => {
@@ -167,10 +172,11 @@ describe("a play starts only while its 18+ check still holds", () => {
           checks.push(link);
           await during?.(w, setting);
           const verdict = typeof answer === "function" ? answer(setting.on) : answer;
-          if (verdict === "allow") veraAdultPass(link);
+          veraAdultPass(link, verdict);
           return verdict;
         },
         veraLinkHolds: (link) => veraAdultPassHolds(link),
+        veraAdultOn: () => setting.on,
       },
     });
     return { w, setting, checks };
@@ -206,36 +212,25 @@ describe("a play starts only while its 18+ check still holds", () => {
     assert.deepEqual(w.routes, []);
   });
 
-  test("Wrong video and an account change invalidate a held pass", async (t) => {
-    const before = globalThis.settings;
-    globalThis.settings = {};
-    t.after(() => { globalThis.settings = before; });
-    const id = "tt99999901";
-    const filename = "Quiet.Harbour.1080p.mkv";
-    const stream = encodeURIComponent(deflateSync(JSON.stringify({ url: "https://files.test/video.mkv", behaviorHints: { filename } })).toString("base64"));
-    const link = `#/player/${stream}/a/b/movie/${id}/${id}`;
-    const meta = { id, type: "movie", name: "Quiet Harbour" };
-    const { w } = player(t, { on: false });
-    assert.equal((await adultGlobals.veraPlayerLinkVerdict(link, { meta })).verdict, "allow");
-    w.page.generation++;
-    assert.equal(veraAdultPassHolds(link), false);
-    veraAdultPass(link);
-    globalThis.settings.veraStreamHide = `file=${filename}`;
-    assert.equal(veraAdultPassHolds(link), false);
-    assert.equal((await adultGlobals.veraPlayerLinkVerdict(link, { meta })).verdict, "deny");
-  });
-
   test("a link the page just allowed starts at once", async (t) => {
-    const { w, checks } = player(t);
-    veraAdultPass(LINK.slice(1));
+    const { w, checks } = player(t, { on: false });
+    veraAdultPass(LINK.slice(1), "allow");
     assert.equal((await play(w)).data, true);
     assert.equal(w.routes.length, 1);
     assert.deepEqual(checks, []);
   });
 
+  test("with 18+ on a play starts without a check, and leaves no pass", async (t) => {
+    const { w, checks } = player(t, { answer: "unavailable" });
+    veraAdultPass(LINK + "?on", "allow");
+    assert.equal(veraAdultPassHolds(LINK + "?on"), false);
+    assert.equal((await play(w, { link: LINK + "?on" })).data, true);
+    assert.deepEqual(checks, []);
+  });
+
   test("18+ switched off between the page's answer and the play: checked again, and refused", async (t) => {
     const { w, setting, checks } = player(t, { answer: (on) => (on ? "allow" : "deny") });
-    veraAdultPass(LINK);
+    veraAdultPass(LINK, "allow");
     setting.on = false;
     assert.deepEqual((await play(w)).data, { veraDenied: "deny", message: "That isn't available on this profile." });
     assert.deepEqual(w.routes, []);
@@ -260,20 +255,12 @@ describe("a play starts only while its 18+ check still holds", () => {
       () => { called.off = true; },
       async (w) => { await w.ask("go", { hash: "#/board" }); },
     ]) {
-      const { w } = player(t, { during });
+      const { w } = player(t, { on: false, during });
       globalThis.window.__dxbiTv.playCalledOff = () => called.off;
       assert.equal((await play(w, { link: LINK + "?slow" + Math.random() })).data, false);
       assert.deepEqual(w.routes, []);
       called.off = false;
     }
-  });
-
-  test("one viewer's pass isn't another's", (t) => {
-    const { w } = player(t);
-    veraAdultPass(LINK);
-    assert.equal(veraAdultPassHolds(LINK), true);
-    w.page.viewer = "v2";
-    assert.equal(veraAdultPassHolds(LINK), false);
   });
 
   test("a plugin without the check: as before", async () => {
@@ -287,21 +274,11 @@ test("a play approval expires after 10 seconds", (t) => {
   const w = engine();
   let now = 100;
   t.mock.method(Date, "now", () => now);
-  veraAdultPass(LINK + "?ttl");
+  veraAdultPass(LINK + "?ttl", "allow");
   now += 9999;
   assert.equal(veraAdultPassHolds(LINK + "?ttl"), true);
   now++;
   assert.equal(veraAdultPassHolds(LINK + "?ttl"), false);
-  assert.deepEqual(w.routes, []);
-});
-
-test("the fresh approval must still hold after the verdict resolves", async (t) => {
-  const w = engine({ dx: {
-    veraLinkVerdict: async () => "allow",
-    veraLinkHolds: () => false,
-  } });
-  const reply = await w.ask("play", { link: LINK, viewer: "v1" });
-  assert.equal(reply.data.veraDenied, "unavailable");
   assert.deepEqual(w.routes, []);
 });
 

@@ -6,16 +6,16 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
-- **Your place stays yours when someone switches profile** — Vera holds your place and watched marks while a reported
-  profile change settles, then saves them if the same Viewer is still watching. Marking a season watched stops at a switch.
-- **A video that keeps playing keeps its place** — A declined handoff leaves the current video playing. Back from the TV
-  title page skips old player entries.
-- **18+ counts when a video starts** — Vera checks again if approval has expired or 18+ was turned off while the player
-  got ready. Android tells you when it refuses to open a saved video.
-- **A stream you picked yourself stays selected** — On Android phone and tablet, Vera opens the stream list again if
-  a manually chosen stream fails. The app can still retry automatically for its recommended stream.
-- **A replacement stream keeps your place** — Restart stays at 0:00. Other retries can pick up the saved place as soon as
-  it becomes available and only launch while online.
+- **Your place stays yours when someone switches profile** — A video's place and watched marks no longer land on the next
+  profile while Vera changes over. Marking a season watched stops at a switch.
+- **A video that keeps playing keeps its place** — When the next video can't start, the one still playing stays in charge.
+  Back on a TV no longer starts an older video.
+- **18+ counts when a video starts** — With 18+ off, Vera checks again right before a video, a YouTube trailer or another
+  app opens, and says so when it doesn't start one.
+- **A stream you picked yourself stays selected** — On Android phone and tablet, Vera opens the stream list again if a stream
+  you tapped fails, instead of playing another one.
+- **A replacement stream keeps your place** — It goes on where the first one stopped, and at 0:00 after a Restart or when you
+  went back to the start. Vera doesn't try another stream while offline.
 - **Profile tab and Settings pages (iPhone and iPad):** Rebuilt the Profile tab and Settings to match the Android phone app's sections, order, names, search, and sheets — reading every setting from what the page sends rather than a separate Swift list. Adds the centered profile header with an expandable inline profile switcher, *Check for updates* (with update badge), sentence-case *Report a problem*, *Support Vera*, searchable language pickers, a live subtitle preview, dependency-aware toggles, and a fail-closed parental PIN gate for Settings and Addons on Kids profiles (`ios/Dxbi/UI/Profiles/`, `ios/Dxbi/UI/Settings/`, `ios/Dxbi/Engine/Stremio+Profiles.swift`).
 - **Quieter sync (all platforms):** Vera asks the sync server only when it can have something new. On an account's only
   device that is about once a day while the app stays open, and when it is started again after 15 minutes; with a second

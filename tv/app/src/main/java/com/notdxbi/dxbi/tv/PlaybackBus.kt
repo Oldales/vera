@@ -13,7 +13,6 @@ import com.notdxbi.dxbi.tv.playback.NoOpCoordinatorScheduler
 import com.notdxbi.dxbi.tv.playback.NoOpFallbackCoverPort
 import com.notdxbi.dxbi.tv.playback.PlaybackTransitionCoordinator
 import com.notdxbi.dxbi.tv.playback.TransitionHost
-import java.util.concurrent.atomic.AtomicReference
 
 /**
  * The player tells the main screen where it is, so Stremio keeps the watch progress.
@@ -64,7 +63,8 @@ object PlaybackBus {
     var activePlayback: String? = null
         private set
 
-    private val pendingClose = AtomicReference<String?>()
+    @Volatile
+    private var pendingClose: String? = null
 
     /** Vera: the stream the phone player's Quality picked (its page link), sent with the close */
     @Volatile
@@ -195,7 +195,7 @@ object PlaybackBus {
         playingAt = null
         playedMs = 0L
         activePlayback = json
-        pendingClose.set(null)
+        pendingClose = null
         veraSwitch = null
         veraSwitchLabel = null
         val newPid = try { JSONObject(json).optString("playbackId") } catch (_: Exception) { "" }
@@ -215,7 +215,7 @@ object PlaybackBus {
         if (playbackId != null && playbackId != stream.optString("playbackId")) return false
         playing(false)
         val closedPid = stream.optString("playbackId")
-        val close = JSONObject()
+        pendingClose = JSONObject()
             .put("timeMs", positionMs)
             .put("durationMs", durationMs)
             .put("ended", ended)
@@ -242,6 +242,7 @@ object PlaybackBus {
             .put("playbackId", closedPid)
             .put("viewer", stream.optString("viewer"))
             .put("videoId", stream.optString("videoId"))
+            // (Vera: for a page restarted after the close: a stream the viewer tapped, and where this one was to start)
             .put("veraManual", stream.opt("veraManual"))
             .put("startMs", stream.opt("startMs"))
             .put("veraFromZero", stream.opt("veraFromZero"))
@@ -255,7 +256,6 @@ object PlaybackBus {
             // (Vera: "Cast" when it played on a TV last: what comes after it plays there too)
             .apply { if (veraTarget != null) put("veraTarget", veraTarget) }
             .toString()
-        pendingClose.set(close)
         activePlayback = null
         veraSwitch = null
         veraSwitchLabel = null
@@ -452,14 +452,8 @@ object PlaybackBus {
         items
     }
 
-    fun takePendingClose(): String? = pendingClose.getAndSet(null)
-
-    fun peekPendingClose(): String? = pendingClose.get()
-
-    fun ackPendingClose(received: String) {
-        val current = pendingClose.get()
-        if (current == received) pendingClose.compareAndSet(current, null)
-    }
+    @Synchronized
+    fun takePendingClose(): String? = pendingClose.also { pendingClose = null }
 
     internal fun reset() {
         synchronized(this) {
@@ -467,7 +461,7 @@ object PlaybackBus {
             cast = null
             listener = null
             activePlayback = null
-            pendingClose.set(null)
+            pendingClose = null
             veraSwitch = null
             veraSwitchLabel = null
             pendingControls.clear()

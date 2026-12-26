@@ -3,6 +3,8 @@
 // window.__veraSaved interactions behind cohesive sub-capabilities so playback.js stays decoupled
 // and tests can supply a fake adapter.
 
+import { veraAdultStartVerdict } from "../core/adult-safety.js";
+
 export function createPluginAdapter({ win: window = globalThis } = {}) {
   const log = () => window?.veraLog || null;
   const eng = () => window?.__dxbiEngine || null;
@@ -13,14 +15,8 @@ export function createPluginAdapter({ win: window = globalThis } = {}) {
       return (dx && dx.veraViewer && dx.veraViewer()) || "";
     },
     rawCurrent: () => window.__dxbi?.veraViewer?.(),
-    // (18+ is on for the viewer now)
-    adultOn: () => {
-      try { return window.__dxbi?.veraAdultOn?.() === true; } catch (_) { return false; }
-    },
     // (the viewer's own Stremio profile; "" when there are none)
-    profile: () => {
-      try { return String(window.__dxbi?.veraViewerProfile?.() || ""); } catch (_) { return ""; }
-    },
+    profile: () => window.__dxbi?.veraViewerProfile?.() || "",
     resumeGeneration: () => window.__dxbi?.veraResumeGeneration?.(),
     resumeAccount: () => {
       try { return String(window.__dxbi?.veraResumeAccount?.() || ""); } catch (_) { return ""; }
@@ -130,10 +126,10 @@ export function createPluginAdapter({ win: window = globalThis } = {}) {
     },
     hasFindStream: () => typeof window.__dxbi?.findStream === "function",
     findStream: (media, stillWanted, opts) => window.__dxbi?.findStream?.(media, stillWanted, opts),
+    // (the last check as a video starts: AdultSafetySpec Section 12)
+    startVerdict: (link, opts) => veraAdultStartVerdict(window.__dxbi, link, opts),
     // (P0-A, AdultSafetySpec playAnswer) one player link checked now against its title: "allow" | "deny" |
     // "unavailable". A plugin without the check, or one that fails, is "unavailable": never played as allowed.
-    hasLinkVerdict: () => typeof window.__dxbi?.veraLinkVerdict === "function",
-    linkHolds: (link) => window.__dxbi?.veraLinkHolds?.(link),
     linkVerdict: async (link, opts) => {
       const dx = window.__dxbi;
       if (typeof dx?.veraLinkVerdict !== "function") return "unavailable";

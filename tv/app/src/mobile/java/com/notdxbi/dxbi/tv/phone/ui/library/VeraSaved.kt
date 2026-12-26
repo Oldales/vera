@@ -46,12 +46,10 @@ object VeraSaved {
         return true
     }
 
-    fun pageRefused(startingToken: Int, verdict: String): Boolean {
-        if (startingToken <= 0 || startingToken != waitingForPage) return false
-        val refusal = VeraPlayAnswer.launch(JSONObject().put("veraDenied", verdict)) as? VeraPlayAnswer.Launch.Refused
-            ?: return false
+    /** The same, turned down by the last 18+ check */
+    fun pageRefused(startingToken: Int, refusal: VeraPlayAnswer.Launch.Refused): Boolean {
+        if (!pageFailed(startingToken)) return false
         pageRefusal = refusal
-        pageEnded = true
         return true
     }
 
@@ -127,7 +125,8 @@ object VeraSaved {
             if (startedAccount != null && currentAccount(s) != startedAccount) return true
             return false
         }
-        // Use the current viewer and rules after the last wait before opening the file.
+        // (the page may be up without a connection: the subtitle setting as it is now, not as it was saved. The viewer and
+        // their 18+ setting are read after that wait too)
         suspend fun playOfflineAsSet(startingToken: Int, storedNow: VeraPlayAnswer.Stored) {
             val start = s.veraSubtitleStart(scoped.stream, who)
             if (!VeraStarting.isCurrent(startingToken)) return
@@ -210,13 +209,7 @@ object VeraSaved {
                 when (val launch = s.veraPlayLink(link, who, fromStart, nextToken = token)) {
                     VeraPlayAnswer.Launch.Started -> Unit
                     VeraPlayAnswer.Launch.NotStarted -> pageFailed(token)
-                    is VeraPlayAnswer.Launch.Refused -> {
-                        if (VeraStarting.isCurrent(token)) {
-                            VeraStarting.end()
-                            if (!stale()) VeraNotice.say(app, launch.message)
-                        }
-                        return@launch
-                    }
+                    is VeraPlayAnswer.Launch.Refused -> pageRefused(token, launch)
                 }
                 // Let the page hand the stream over with subtitles and skips. After 15 s, play the file directly.
                 for (attempt in 0 until 60) {
@@ -225,18 +218,16 @@ object VeraSaved {
                     if (!VeraStarting.isCurrent(token)) return@launch
                     if (stale()) { VeraStarting.end(); return@launch }
                 }
-                if (waitingForPage == token) pageRefusal?.let { refusal ->
+                val ends = pageRefusal?.takeIf { waitingForPage == token }?.let { VeraPlayAnswer.savedEnds(it, isKids) }
+                if (ends != null) {
                     if (VeraStarting.isCurrent(token)) {
                         VeraStarting.end()
-                        if (!stale()) VeraNotice.say(app, refusal.message)
+                        if (!stale()) VeraNotice.say(app, ends)
                     }
                     return@launch
                 }
             } finally {
-                if (waitingForPage == token) {
-                    waitingForPage = 0
-                    pageRefusal = null
-                }
+                if (waitingForPage == token) waitingForPage = 0
             }
             if (!VeraStarting.isCurrent(token)) return@launch
             if (stale()) { VeraStarting.end(); return@launch }

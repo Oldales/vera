@@ -3,7 +3,6 @@
 // The 18+ opt-in reads globalThis.veraSearch (absent here: off), so a harness runs as a viewer with 18+ off.
 import * as safety from "../core/adult-safety.js";
 import * as normalize from "../picker/normalize.js";
-import { veraStreamRules } from "../picker/core.js";
 
 const SAFETY = [
   "VERA_ADULT_DENIED_MESSAGE", "VERA_ADULT_UNAVAILABLE_MESSAGE", "VERA_ADULT_VERIFY_MESSAGE",
@@ -15,7 +14,6 @@ const NORMALIZE = [
 ];
 // (by name, so a checkout without one of them still loads: its harness then fails on the missing call, not on import)
 export const adultGlobals = Object.fromEntries([
-  ["veraStreamRules", veraStreamRules],
   ...SAFETY.filter((k) => k in safety).map((k) => [k, safety[k]]),
   ...NORMALIZE.filter((k) => k in normalize).map((k) => [k, normalize[k]]),
 ]);

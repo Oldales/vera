@@ -845,14 +845,14 @@ describe("18+ switched off while a check is running", () => {
     assert.equal(lookups, 1);
   });
 
-  test("the yes to a link holds for the viewer and setting it was given under, and no other link", (t) => {
+  test("a yes given with 18+ off holds whatever the setting is then, one given with it on never does; no other link", (t) => {
     const w = viewerWorld(t);
     const { veraAdultPass, veraAdultPassHolds } = adultCtx();
     const link = `#/player/holds${Math.random()}`;
     assert.equal(veraAdultPassHolds(link), false);
-    for (const [given, now, holds] of [[true, true, true], [true, false, false], [false, false, true], [false, true, true]]) {
+    for (const [given, now, holds] of [[true, true, false], [true, false, false], [false, false, true], [false, true, true]]) {
       w.set(["A", given]);
-      veraAdultPass(link);
+      veraAdultPass(link, "allow");
       w.set(["A", now]);
       assert.equal(veraAdultPassHolds(link.slice(1)), holds, JSON.stringify({ given, now }));
     }

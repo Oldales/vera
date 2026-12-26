@@ -25,20 +25,21 @@ export function pagePlayback({
   type = "movie",
   onLine = true,
   events = true,
+  adultCheckMs,
   libraryMs = 0,
   start = "#/dxbi",
 } = {}) {
   const listeners = {};
   const emit = (name) => { for (const fn of listeners[name] || []) fn({ type: name }); };
   const entries = [start];
-  const moved = (name) => setTimeout(() => emit(name), 0);
+  const moved = (name) => setTimeout(() => { emit(name); tell({ name: "NewState", args: ["player"] }); }, 0);
   const location = {
     get hash() { return entries[entries.length - 1]; },
     set hash(h) { if (h !== entries[entries.length - 1]) { entries.push(h); moved("hashchange"); } },
     get href() { return "https://vera.test/" + entries[entries.length - 1]; },
     replace(h) { if (h !== entries[entries.length - 1]) { entries[entries.length - 1] = h; moved("hashchange"); } },
   };
-  const history = { back() { setTimeout(() => { if (entries.length > 1) { entries.pop(); emit("popstate"); emit("hashchange"); } }, 0); } };
+  const history = { back() { setTimeout(() => { if (entries.length > 1) { entries.pop(); emit("popstate"); emit("hashchange"); tell({ name: "NewState", args: ["player"] }); } }, 0); } };
 
   // Stremio's core: every write is kept with the profile it landed in
   const core = { profile: profiles[viewer] ?? "", writes: [], hold: null };
@@ -69,6 +70,7 @@ export function pagePlayback({
     controls: [],
     ended: [],
     offered: [],
+    external: [],
     // (what the app does with a hand-over: play it, unless a test says otherwise)
     accept: true,
     play(json) { native.played.push(JSON.parse(json)); if (native.accept) native.active = json; },
@@ -76,6 +78,7 @@ export function pagePlayback({
     takePendingClose() { const c = native.pendingClose; native.pendingClose = ""; return c; },
     control(c) { native.controls.push(c); },
     veraNextEnd(token) { native.ended.push(token); },
+    openExternal(url) { native.external.push(url); },
     veraOfferOtherApp(json, why) { native.offered.push(why); },
   };
   const win = {
@@ -93,7 +96,6 @@ export function pagePlayback({
       ...dx,
     },
     __dxbiEngine: phone ? { veraRepush() {}, ...engine } : undefined,
-
   };
   win.core = {
     async getState(model) {
@@ -111,7 +113,7 @@ export function pagePlayback({
       core: () => win.core,
       ...(events ? { onCoreEvent: (fn) => { coreListeners.add(fn); return () => coreListeners.delete(fn); } } : {}),
     },
-    tv, readSettings: () => ({}), toast: (t) => toasts.push(t), session, win,
+    tv, readSettings: () => ({}), toast: (t) => toasts.push(t), session, win, adultCheckMs,
   });
 
   /** Lets the page and its events come to rest */

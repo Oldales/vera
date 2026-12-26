@@ -1282,16 +1282,12 @@ export async function veraAdultTitleLookup(type, metaId) {
 // (P0-A #6, #8, #12, AdultSafetySpec playAnswer) One player link checked now: its own stream against its title.
 // meta: the caller's copy of the title (used only when it's the link's title); else, when the verdict needs it, the
 // title is looked up. An unreadable link is "unavailable". { verdict, st, meta }
-// The viewer's 18+ setting is read as each verdict is given, after what was waited for. allowAdult: false checks as with
-// 18+ off; true opens nothing the viewer has off (AdultSafetySpec Section 11, effective)
+// The viewer's 18+ setting is read as each verdict is given, after what was waited for (AdultSafetySpec Section 11).
 export async function veraPlayerLinkVerdict(link, { meta = null, lookup = veraAdultTitleLookup, allowAdult } = {}) {
-  const allow = () => allowAdult !== false && veraAdultOptIn();
+  const allow = () => allowAdult !== false && veraAdultOptIn(); // (false: as with 18+ off)
   const route = veraPlayerLinkRoute(link);
   const st = route ? await veraPlayerLinkStream(link) : null;
-  if (!st) {
-    veraAdultPass(link, "unavailable");
-    return { verdict: "unavailable", st: null, meta: null };
-  }
+  if (!st) return { verdict: "unavailable", st: null, meta: null };
   let m = meta && typeof meta === "object" && (!route.metaId || !meta.id || meta.id === route.metaId) ? meta : null;
   const videoId = route.videoId;
   let verdict = veraStreamAdultVerdict(st, m, { allowAdult: allow(), videoId });
@@ -1300,7 +1296,6 @@ export async function veraPlayerLinkVerdict(link, { meta = null, lookup = veraAd
     m = await Promise.resolve().then(() => lookup(route.type, route.metaId)).catch(() => null);
     verdict = veraStreamAdultVerdict(st, m, { allowAdult: allow(), videoId });
   }
-  if (verdict === "allow" && veraStreamRules.hidden({ st })) verdict = "deny";
   veraAdultPass(link, verdict);
   return { verdict, st, meta: m };
 }

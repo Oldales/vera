@@ -185,8 +185,6 @@ export function createHostAdapter(bridge, token, {
     play: (json) => bridge.play(token, json),
     activePlayback: () => bridge.activePlayback(token),
     takePendingClose: () => bridge.takePendingClose(token),
-    peekPendingClose: bridge.peekPendingClose ? () => bridge.peekPendingClose(token) : null,
-    ackPendingClose: bridge.ackPendingClose ? (received) => bridge.ackPendingClose(token, received) : null,
     openExternal: (url) => bridge.openExternal(token, url),
     control: (command) => bridge.control(token, JSON.stringify(command)),
     findServers: () => bridge.findServers(token),

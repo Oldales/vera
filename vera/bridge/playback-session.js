@@ -202,12 +202,13 @@ export function parseDetailRoute(hash) {
     : null;
 }
 
-/** Where a stream that takes [closing]'s place starts: where that one got to, or, when it never got going, where it was
- *  to start. -1: nothing to go by, Stremio's saved place (PlaybackProgressSpec.lean, spareStart). */
-export function spareStart(closing, timeMs = 0) {
+/** Where the stream that takes [closing]'s place goes on: where that one got to; 0 when it was at 0:00 on purpose
+ *  (Restart, or it played and was brought back there); where it was to start when it never got going. -1: not known
+ *  (PlaybackProgressSpec.lean, retryStart). */
+export function retryStart(closing, timeMs = 0, rendered = false) {
   if (timeMs > 0) return timeMs;
-  if (closing?.veraFromZero) return 0;
-  return Number.isFinite(closing?.startMs) && closing.startMs > 0 ? closing.startMs : -1;
+  if (closing?.veraFromZero || rendered || closing?.veraLastTick?.time === 0) return 0;
+  return closing?.startMs > 0 ? closing.startMs : -1;
 }
 
 export function createPlaybackSession({ now = () => Date.now(), spareZeroTtlMs = VERA_SPARE_START_ZERO_TTL_MS } = {}) {
@@ -261,12 +262,9 @@ export function createPlaybackSession({ now = () => Date.now(), spareZeroTtlMs =
     viewer,
     fromStart = false,
     resume = null,
-    manual,
     switched,
+    manual,
     activeHandoff,
-    adultOn = false,
-    automaticRetry = false,
-    savedClean = false,
   } = {}) {
     const tok = Number(nextToken) || 0;
     const curActive = activeHandoff !== undefined ? activeHandoff : active;
@@ -291,10 +289,7 @@ export function createPlaybackSession({ now = () => Date.now(), spareZeroTtlMs =
       viewer,
       fromStart: !cleanResume && !!fromStart,
       resume: cleanResume,
-      ...(typeof manual === "boolean" ? { manual } : {}),
-      adultOn,
-      automaticRetry,
-      savedClean,
+      manual,
     };
     if (switched !== undefined) switchedAt = switched;
     return { armed: true, reason: null, replaced, launch: armedLaunch };
@@ -322,10 +317,7 @@ export function createPlaybackSession({ now = () => Date.now(), spareZeroTtlMs =
         viewer,
         resume,
         startZero,
-        ...(typeof launch.manual === "boolean" ? { manual: launch.manual } : {}),
-        adultOn: launch.adultOn,
-        automaticRetry: launch.automaticRetry,
-        savedClean: launch.savedClean,
+        manual: launch.manual,
       };
     }
     const discarded = discardLaunch();
@@ -387,29 +379,22 @@ export function createPlaybackSession({ now = () => Date.now(), spareZeroTtlMs =
     return r;
   }
 
-  function carryStartOnSpare(closing, timeMs = 0, at = now()) {
-    const ms = spareStart(closing, timeMs);
-    spareStartFor = { videoId: closing.videoId, viewer: closing.viewer, ms, until: at + spareZeroTtlMs };
-    return ms >= 0;
+  /** Kept for the spare stream Vera tries next for [closing]'s video: where it starts ([ms] -1: not known) */
+  function carryStartOnSpare(closing, ms, at = now()) {
+    spareStartFor = closing ? { videoId: closing.videoId, viewer: closing.viewer, ms, until: at + spareZeroTtlMs } : null;
   }
 
-  /** Where the spare stream of a playback that failed goes on, or -1. Asked once: it's gone afterwards. */
+  /** What was kept, once, when this start is that spare's; else null */
   function takeSpareStart({ pending, videoId, viewer, now: at = now() } = {}) {
-    if (pending?.resume || !spareStartFor || spareStartFor.videoId !== videoId || spareStartFor.viewer !== viewer ||
-        spareStartFor.until <= at) return -1;
-    const { ms } = spareStartFor;
+    const kept = spareStartFor;
+    if (pending?.resume || !kept || kept.videoId !== videoId || kept.viewer !== viewer || kept.until <= at) return null;
     spareStartFor = null;
-    return ms;
+    return kept;
   }
 
-  function shouldStartAtZero({ pending, videoId, viewer, now: at = now() } = {}) {
-    // (M5: the Restart's own request (pending.startZero), never a Resume's)
-    if (pending?.resume) return false;
-    if (pending?.startZero === true) {
-      spareStartFor = null;
-      return true;
-    }
-    return spareStartFor?.ms === 0 && takeSpareStart({ pending, videoId, viewer: viewer !== undefined ? viewer : (pending?.viewer ?? ""), now: at }) === 0;
+  // (M5: the Restart's own request (pending.startZero), never a Resume's)
+  function shouldStartAtZero({ pending } = {}) {
+    return !pending?.resume && pending?.startZero === true;
   }
 
   function canReplaySaved(currentHash, hasActive) {

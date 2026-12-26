@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, test } from "node:test";
 
-import { spareStart } from "../../bridge/playback-session.js";
+import { retryStart } from "../../bridge/playback-session.js";
 import { createTvShell } from "../../bridge/tv-shell.js";
 import { endPlaybacks, pagePlayback, wait } from "../page-playback.mjs";
 
@@ -82,44 +82,6 @@ describe("the place and \"watched\" stay with the viewer who was watching", () =
     assert.deepEqual(h.core.writes.filter((w) => w.profile === "p2"), []);
   });
 
-  test("a context notification holds progress until the selected profile is read", async () => {
-    const h = pagePlayback();
-    const a = await h.play("#/player/a");
-    h.switchCore("p2", { say: false });
-    h.tell({ name: "NewState", args: ["ctx"] });
-    h.tv.onProgress(123000, HOUR, false, a.playbackId);
-    assert.deepEqual(h.times("p2"), []);
-  });
-
-  test("without a context notification an unanswered initial read still saves the viewer's place", async () => {
-    const h = pagePlayback({ events: false });
-    h.core.hold = (model) => model === "ctx" ? new Promise(() => {}) : null;
-    h.native.pendingClose = JSON.stringify({
-      hash: "#/player/a", viewer: "v1", playbackId: "before-restart", videoId: "tt99999901",
-      timeMs: 550000, durationMs: HOUR,
-    });
-    await h.ctrl.resumePlayback();
-    await h.settle(850);
-    assert.deepEqual(h.times("p1"), [550000]);
-    assert.equal(h.location.hash, "#/dxbi");
-  });
-
-  test("a stale snapshot cannot replace a switch event, even when confirmation never arrives", async () => {
-    const h = pagePlayback();
-    const a = await h.play("#/player/a");
-    const read = h.win.core.getState;
-    const stale = await read("ctx");
-    h.win.core.getState = (model) => model === "ctx" ? stale : read(model);
-    h.switchCore("p2");
-    await h.settle();
-    h.tv.onProgress(234000, HOUR, false, a.playbackId);
-    assert.deepEqual(h.times("p2"), []);
-    h.page.viewer = "v2";
-    const b = await h.play("#/player/b");
-    h.tv.onProgress(345000, HOUR, false, b.playbackId);
-    assert.deepEqual(h.times("p2"), [345000]);
-  });
-
   test("the same viewer all along: written and marked as before", async () => {
     const h = pagePlayback();
     const a = await h.play("#/player/a");
@@ -129,13 +91,107 @@ describe("the place and \"watched\" stay with the viewer who was watching", () =
     assert.ok(h.names("p1").includes("Ended") && h.names("p1").includes("LibraryItemMarkAsWatched"));
   });
 
-  test("no Stremio profiles, or a page that isn't told of them: as before", async () => {
-    for (const options of [{ profiles: {} }, { events: false }, { dx: { veraViewerProfile: undefined } }]) {
-      const h = pagePlayback(options);
-      const a = await h.play("#/player/a");
-      h.tv.onProgress(600000, HOUR, false, a.playbackId);
-      assert.equal(h.core.writes.filter((w) => w.action.args?.args?.time === 600000).length, 1, JSON.stringify(options));
+  test("a switch the core only tells of as a changed context counts once that's read, and so does one back", async () => {
+    const h = pagePlayback();
+    const a = await h.play("#/player/a");
+    for (const [profile, time] of [["p2", 100000], ["p1", 200000]]) {
+      h.switchCore(profile, { say: false });
+      h.tell({ name: "NewState", args: ["ctx"] });
+      await h.settle();
+      h.tv.onProgress(time, HOUR, false, a.playbackId);
     }
+    assert.deepEqual([h.times("p1"), h.times("p2")], [[200000], []]);
+  });
+
+  // Nothing waits for the core to say whose profile it's on: whatever it does, a video saves, is marked and leaves the
+  // player as it did before the core was asked at all.
+  const CORES = {
+    "that answers at once": {},
+    "that is slow": { hold: (model) => (model === "ctx" ? wait(3000) : null) },
+    "that never answers": { hold: (model) => (model === "ctx" ? new Promise(() => {}) : null) },
+    "that fails": { hold: (model) => (model === "ctx" ? Promise.reject(new Error("no")) : null) },
+    "with no profiles": { options: { profiles: {} } },
+    "that tells of nothing": { options: { events: false } },
+    "with an older plugin": { options: { dx: { veraViewerProfile: undefined } } },
+  };
+  for (const [name, { hold = null, options = {} }] of Object.entries(CORES)) {
+    test(`a core ${name}: the same writes at the same moment`, async () => {
+      for (const type of ["movie", "series"]) {
+        const h = pagePlayback({ type, ...options });
+        const a = await h.play("#/player/a");
+        h.core.hold = hold; // (a start reads the subtitle settings there, as before)
+        const writes = () => h.core.writes.map((w) => [w.action.args.action, w.action.args.args?.time]).filter(([, t]) => t !== 0);
+        h.tv.onProgress(600000, HOUR, false, a.playbackId);
+        assert.deepEqual(writes(), [["Seek", 600000], ["PausedChanged", undefined]]);
+        // (it says its context changed, as it does for any setting)
+        h.tell({ name: "NewState", args: ["ctx"] });
+        h.tv.onProgress(610000, HOUR, false, a.playbackId);
+        assert.deepEqual(writes()[2], ["TimeChanged", 610000]);
+        h.tell({ name: "NewState", args: ["ctx"] });
+        await h.close(a, { timeMs: HOUR, ended: true });
+        assert.deepEqual(writes().slice(4), [
+          ["Seek", HOUR], ["PausedChanged", undefined], ["Ended", undefined],
+          [type === "movie" ? "LibraryItemMarkAsWatched" : "MarkVideoAsWatched", undefined],
+        ]);
+        assert.equal(h.location.hash, "#/dxbi", "and the page left the player");
+        assert.equal(h.session.getActive(), null);
+      }
+    });
+  }
+
+  test("a close kept while the page restarted is saved, with a core that never says whose profile it's on", async () => {
+    const h = pagePlayback();
+    h.core.hold = CORES["that never answers"].hold;
+    h.native.pendingClose = JSON.stringify({
+      hash: "#/player/a", viewer: "v1", playbackId: "before-restart", videoId: "tt99999901",
+      timeMs: 550000, durationMs: HOUR,
+    });
+    await h.ctrl.resumePlayback();
+    await h.settle(100);
+    assert.deepEqual(h.times("p1"), [550000]);
+    assert.equal(h.location.hash, "#/dxbi");
+  });
+
+  test("the same profile told again while a finished title's details arrive: still marked watched", async () => {
+    for (const type of ["movie", "series"]) {
+      const h = pagePlayback({ type });
+      const a = await h.play("#/player/a");
+      let release;
+      const held = new Promise((r) => { release = r; });
+      h.core.hold = (model) => (model === "player" ? held : wait(30));
+      const closed = h.close(a, { timeMs: HOUR, ended: true });
+      await wait(10);
+      h.tell({ name: "NewState", args: ["ctx"] });
+      release();
+      await closed;
+      await h.settle(100);
+      assert.ok(h.names("p1").includes(type === "movie" ? "LibraryItemMarkAsWatched" : "MarkVideoAsWatched"), type);
+      assert.equal(h.location.hash, "#/dxbi");
+    }
+  });
+
+  test("the page restarting while it looks for the next episode doesn't tell the close twice", async () => {
+    // (one app under both pages; an app may also offer to keep the close until it's acknowledged)
+    let pending = "";
+    const app = {
+      takePendingClose() { const raw = pending; pending = ""; return raw; },
+      peekPendingClose: () => pending,
+      ackPendingClose(raw) { if (raw === pending) pending = ""; },
+    };
+    const nextNeverFound = { phone: { veraNextPeek: () => null, veraNextPeekAsync: () => new Promise(() => {}) } };
+    const before = pagePlayback({ type: "series", dx: nextNeverFound });
+    const a = await before.play("#/player/a");
+    Object.assign(before.native, app);
+    before.native.active = "";
+    pending = JSON.stringify({ ...a, timeMs: HOUR, durationMs: HOUR, ended: true, next: true });
+    before.tv.playerClosed();
+    await before.settle(80);
+    const after = pagePlayback({ type: "series", dx: nextNeverFound });
+    Object.assign(after.native, app);
+    await after.ctrl.resumePlayback();
+    await after.settle(80);
+    const told = [...before.names("p1"), ...after.names("p1")];
+    assert.deepEqual(told.filter((n) => n === "Ended" || n === "MarkVideoAsWatched"), ["Ended", "MarkVideoAsWatched"]);
   });
 });
 
@@ -215,28 +271,19 @@ describe("a hand-over that's turned down leaves the page with what still plays",
     assert.equal(h.native.played.length, 2);
   });
 
-  test("a stream that can't be played over one that plays: the first one plays on", async () => {
-    for (const stream of [{ url: "magnet:?xt=1" }, { infoHash: "0".repeat(40) }]) {
-      const h = pagePlayback();
-      const a = await h.play("#/player/a", 1);
-      const real = h.win.core.getState;
-      h.win.core.getState = async (model) => {
-        const state = await real(model);
-        if (model === "player" && h.location.hash === "#/player/b") {
-          state.selected.stream = stream;
-          state.stream = { type: "Err" };
-        }
-        return state;
-      };
-      h.tv.playRoute("#/player/b", 2);
-      await h.settle(600);
-      assert.ok(h.toasts.some((t) => /streaming server/.test(t)));
-      assert.equal(h.location.hash, "#/player/a");
-      assert.equal(h.native.played.length, 1);
-      assert.deepEqual(h.native.controls.filter((c) => c.cmd === "close"), []);
-      h.tv.onProgress(660000, HOUR, false, a.playbackId);
-      assert.ok(h.times("p1").includes(660000));
-    }
+  test("one refused by the last 18+ check over one that plays: the first one plays on", async () => {
+    let verdict = "allow";
+    const h = pagePlayback({ dx: { veraAdultOn: () => false, veraLinkVerdict: async () => verdict } });
+    const a = await h.play("#/player/a", 1);
+    verdict = "deny";
+    h.tv.playRoute("#/player/b", 2);
+    await h.settle(400);
+    assert.match(h.toasts.at(-1), /isn't available on this profile/);
+    assert.equal(h.location.hash, "#/player/a");
+    assert.equal(h.native.played.length, 1);
+    assert.deepEqual(h.native.controls.filter((c) => c.cmd === "close"), []);
+    h.tv.onProgress(660000, HOUR, false, a.playbackId);
+    assert.ok(h.times("p1").includes(660000));
   });
 
   test("no place is written until Stremio has the first video again", async () => {
@@ -256,9 +303,10 @@ describe("a hand-over that's turned down leaves the page with what still plays",
     h.tv.onProgress(660000, HOUR, false, a.playbackId);
     assert.deepEqual(h.times("p1"), [], "Stremio still has the other title");
     still = false;
-    await h.settle(400);
+    h.tell({ name: "NewState", args: ["player"] });
+    await h.settle();
     h.tv.onProgress(670000, HOUR, false, a.playbackId);
-    assert.deepEqual(h.times("p1"), [660000, 670000]);
+    assert.deepEqual(h.times("p1"), [670000]);
   });
 
   test("a video that took another's place closes to the page before both", async () => {
@@ -443,12 +491,37 @@ describe("a stream that fails", () => {
     assert.deepEqual([a, b, c].map((p) => p.startMs), [0, 0, 0]);
   });
 
-  test("where a spare starts (PlaybackProgressSpec spareStart)", () => {
-    assert.equal(spareStart({ startMs: 5000 }, 9000), 9000);
-    assert.equal(spareStart({ veraFromZero: true, startMs: 0 }, 9000), 9000);
-    assert.equal(spareStart({ veraFromZero: true }, 0), 0);
-    assert.equal(spareStart({ startMs: 5000 }, 0), 5000);
-    assert.equal(spareStart({}, 0), -1);
+  test("where the next stream starts (PlaybackProgressSpec retryStart)", () => {
+    assert.equal(retryStart({ startMs: 5000 }, 9000), 9000);
+    assert.equal(retryStart({ veraFromZero: true, startMs: 0 }, 9000), 9000);
+    assert.equal(retryStart({ veraFromZero: true }, 0), 0);
+    assert.equal(retryStart({ startMs: 5000 }, 0), 5000);
+    assert.equal(retryStart({ startMs: 5000 }, 0, true), 0, "it played, and was brought back to 0:00");
+    assert.equal(retryStart({ startMs: 5000, veraLastTick: { time: 0 } }, 0), 0);
+    assert.equal(retryStart({ startMs: 0 }, 0), -1, "0:00 may be only for want of a place: not known");
+    assert.equal(retryStart({}, 0), -1);
+  });
+
+  test("brought back to 0:00 by the viewer and then failed: the next stream starts at 0:00, not at the old place", async () => {
+    const order = { veraLinkVerdict: async () => "allow", veraStreamOrder: () => ["#/player/a", "#/player/a2"], veraPlayed: () => ({ manual: false }) };
+    const live = pagePlayback({ libraryMs: 900000, dx: order });
+    const a = await live.play("#/player/a");
+    assert.equal(a.startMs, 900000);
+    live.tv.onProgress(900000, HOUR, false, a.playbackId);
+    live.tv.onProgress(0, HOUR, false, a.playbackId, 0, true);
+    await live.close(a, { timeMs: 0, error: "its format", veraFailed: FORMAT, veraRendered: true });
+    await live.settle(100);
+    assert.deepEqual(live.native.played.map((p) => p.startMs), [900000, 0]);
+
+    // (closed while the page restarted, told by an Android app from before it said where the stream was to start)
+    const h = pagePlayback({ libraryMs: 900000, dx: order });
+    h.native.pendingClose = JSON.stringify({
+      hash: "#/player/a", viewer: "v1", playbackId: "before-restart", videoId: "tt99999901", qualities: [{ link: "#/player/a" }, { link: "#/player/a2" }],
+      timeMs: 0, durationMs: HOUR, error: "its format", veraFailed: FORMAT, veraRendered: true,
+    });
+    await h.ctrl.resumePlayback();
+    await h.settle(150);
+    assert.deepEqual(h.native.played.map((p) => [p.hash, p.startMs]), [["#/player/a2", 0]]);
   });
 
   // A stream this device can't play, with others of Vera's order left
@@ -547,72 +620,6 @@ describe("18+ switched off while the player gets ready", () => {
   });
 });
 
-test("a refused handoff claims its close before an in-flight context read", async () => {
-  const h = pagePlayback();
-  const a = await h.play("#/player/a", 1);
-  h.native.accept = false;
-  const b = await h.play("#/player/b", 2);
-  h.core.hold = (model) => model === "ctx" ? wait(100) : null;
-  h.tell({ name: "NewState", args: ["ctx"] });
-  h.location.replace("#/dxbi");
-  h.native.pendingClose = JSON.stringify({ hash: b.hash, playbackId: b.playbackId, viewer: b.viewer });
-  h.tv.playerClosed();
-  await h.settle(350);
-  assert.equal(h.location.hash, a.hash);
-  assert.equal(h.native.controls.some(({ cmd, playbackId }) => cmd === "close" && playbackId === a.playbackId), false);
-});
-
-test("a background seek keeps only the newest tick while the same profile is confirmed", async () => {
-  const h = pagePlayback();
-  const a = await h.play("#/player/a");
-  h.core.hold = (model) => model === "ctx" ? wait(60) : null;
-  h.tell({ name: "NewState", args: ["ctx"] });
-  h.tv.onProgress(660000, HOUR, false, a.playbackId);
-  h.tv.onProgress(900000, HOUR, true, a.playbackId, 0, true);
-  assert.deepEqual(h.times("p1"), []);
-  await h.settle(100);
-  assert.deepEqual(h.times("p1"), [900000]);
-});
-
-test("a pending close taken after page restart waits for its owner's profile", async () => {
-  const h = pagePlayback();
-  const a = await h.play("#/player/a");
-  const restarted = pagePlayback();
-  restarted.core.hold = (model) => model === "ctx" ? wait(100) : null;
-  restarted.native.pendingClose = JSON.stringify({ ...a, timeMs: 780000, durationMs: HOUR, ended: true });
-  await restarted.ctrl.resumePlayback();
-  await restarted.settle(180);
-  assert.deepEqual(restarted.times("p1"), [780000]);
-  assert.ok(restarted.names("p1").includes("LibraryItemMarkAsWatched"));
-});
-
-test("a new context notification after returning supersedes the unconfirmed switch", async () => {
-  const h = pagePlayback();
-  const a = await h.play("#/player/a");
-  const read = h.win.core.getState;
-  const stale = await read("ctx");
-  h.win.core.getState = (model) => model === "ctx" ? stale : read(model);
-  h.switchCore("p2");
-  await h.settle();
-  h.win.core.getState = read;
-  h.switchCore("p1", { say: false });
-  h.tell({ name: "NewState", args: ["ctx"] });
-  await h.settle();
-  h.tv.onProgress(700000, HOUR, true, a.playbackId);
-  assert.deepEqual(h.times("p1"), [700000]);
-});
-
-test("a slow notified context change never writes a close using the old snapshot", async () => {
-  const h = pagePlayback();
-  const a = await h.play("#/player/a");
-  h.core.hold = (model) => model === "ctx" ? wait(1000) : null;
-  h.switchCore("p2", { say: false });
-  h.tell({ name: "NewState", args: ["ctx"] });
-  await h.close(a, { timeMs: 680000, ended: true });
-  await h.settle(1050);
-  assert.deepEqual(h.core.writes, []);
-});
-
 test("an unarmed web TV route needs a verdict before native playback", async () => {
   const h = pagePlayback({ phone: false, dx: { veraAdultOn: () => false, veraLinkVerdict: async () => "deny" } });
   h.location.hash = "#/player/a";
@@ -668,24 +675,41 @@ test("a covered spare does not launch if connectivity drops during preparation",
   assert.deepEqual(h.native.played.map(({ hash }) => hash), ["#/player/a"]);
 });
 
-test("Android keeps a claimed close across a second WebView restart", async () => {
-  const before = pagePlayback();
-  const a = await before.play("#/player/a");
-  let pending = JSON.stringify({ ...a, timeMs: 810000, durationMs: HOUR });
-  function attach(h) {
-    h.native.peekPendingClose = () => pending;
-    h.native.ackPendingClose = (raw) => { if (raw === pending) pending = ""; };
-    h.native.takePendingClose = () => { const raw = pending; pending = ""; return raw; };
+test("18+ is checked before YouTube or another app is opened too", async () => {
+  const opens = async (stream, dx) => {
+    const h = pagePlayback({ phone: false, dx });
+    const real = h.win.core.getState;
+    h.win.core.getState = async (model) => {
+      const state = await real(model);
+      if (model === "player" && state.selected) { state.selected.stream = stream; state.stream = null; }
+      return state;
+    };
+    h.location.hash = "#/player/a";
+    await h.settle(150);
+    return h;
+  };
+  for (const stream of [{ ytId: "made-up-id" }, { externalUrl: "https://films.test/watch" }]) {
+    for (const verdict of ["deny", "unavailable"]) {
+      const h = await opens(stream, { veraAdultOn: () => false, veraLinkVerdict: async () => verdict });
+      assert.deepEqual(h.native.external, [], JSON.stringify({ stream, verdict }));
+      assert.equal(h.toasts.length, 1);
+      assert.equal(h.location.hash, "#/dxbi");
+    }
+    const clean = await opens(stream, { veraAdultOn: () => false, veraLinkVerdict: async () => "allow" });
+    assert.equal(clean.native.external.length, 1);
+    let looked = 0;
+    const on = await opens(stream, { veraAdultOn: () => true, veraLinkVerdict: async () => { looked++; return "deny"; } });
+    assert.deepEqual([on.native.external.length, looked], [1, 0], "with 18+ on it opens without a check");
   }
-  attach(before);
-  before.core.hold = (model) => model === "ctx" ? new Promise(() => {}) : null;
-  before.tell({ name: "NewState", args: ["ctx"] });
-  before.tv.playerClosed();
-  assert.ok(pending, "the native close is present until ownership is resolved");
-  const after = pagePlayback();
-  attach(after);
-  await after.ctrl.resumePlayback();
-  await after.settle(80);
-  assert.deepEqual(after.times("p1"), [810000]);
-  assert.equal(pending, "");
+});
+
+test("a last check that never answers ends the start: the cover goes, and the viewer is told", async () => {
+  const h = pagePlayback({ adultCheckMs: 40, dx: { veraAdultOn: () => false, veraLinkVerdict: () => new Promise(() => {}) } });
+  h.tv.playRoute("#/player/a", 9);
+  await h.settle(250);
+  assert.deepEqual(h.native.played, []);
+  assert.deepEqual(h.native.ended, [9]);
+  assert.match(h.toasts.at(-1), /Couldn't check that title/);
+  assert.equal(h.location.hash, "#/dxbi");
+  assert.equal(h.session.getActive(), null);
 });

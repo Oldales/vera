@@ -67,15 +67,10 @@ export function playbackBindings(win, { session = sessionMod.createPlaybackSessi
       }
     },
     // (who may write, and going back to what still plays: vera/test/bridge/playback-owner.test.mjs has the real ones)
-    coreProfile: { watch() {}, checking: () => false, settled: () => true },
+    coreProfile: { look() {}, settled: () => true },
     mayWrite: (playback) => playback.viewer === api.viewer.current(),
-    ownsPlayback: (playback) => playback.viewer === api.viewer.current(),
-    profilePending: () => false,
-    settleWrites() {},
-    behind: new WeakMap(),
-    nativePlaybackId: () => undefined,
-    nativePredecessor: () => null,
-    takeUpAgain: () => false,
+    under: new WeakMap(),
+    takeUpAgain: () => null,
     goBack() {},
     stopPartyPoll() {},
     startPartyPoll() {},

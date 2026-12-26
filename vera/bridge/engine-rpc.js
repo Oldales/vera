@@ -6,7 +6,7 @@ import { createAddonRetry, isAddonsPullResult, profileOwnerOf } from "./addon-re
 import { BRIDGE_VERSION, VERA_ACCOUNT_EVENT_LIST } from "./contract.js";
 import { createEngineViews, loadable, projectAddonsSnapshot } from "./views.js";
 import { createCoreProfile } from "./playback/core-profile.js";
-import { veraAdultDenial } from "../core/adult-safety.js";
+import { veraAdultDenial, veraAdultStartVerdict } from "../core/adult-safety.js";
 
 // An answer with more than one list of titles: each goes through keep(), the rest stays as it is.
   const keepLists = async (r, keys, keep) => {
@@ -42,11 +42,11 @@ export function createEngineRpc({
   coreReady: sharedCoreReady,
   setTimeout = globalThis.setTimeout,
   clearTimeout = globalThis.clearTimeout,
-  playCheckMs = 17000,
+  playCheckMs,
   console: log = globalThis.console,
 } = {}) {
   const core = () => window.core;
-  const markProfile = createCoreProfile({ core, onCoreEvent: window.__veraOnCoreEvent });
+  const coreProfile = createCoreProfile({ core, onCoreEvent: window.__veraOnCoreEvent });
   const coreReady = sharedCoreReady || hub?.coreReady || new Promise((resolve) => {
     const look = () => (core() && core().getState ? resolve() : setTimeout(look, 100));
     look();
@@ -633,7 +633,6 @@ export function createEngineRpc({
       const veraViewer = veraOwner();
       const veraMayMark = veraMarker(viewer);
       const veraOpen = Promise.resolve(core().getState("meta_details")).catch(() => null);
-      await markProfile.wait();
       veraMayMark();
       await core().dispatch({ action: "MetaDetails", args: { action: "MarkAsWatched", args: !!value } }, "meta_details");
       void Promise.race([veraOpen, new Promise((ok) => setTimeout(() => ok(null), 3000))]).then((o) => veraLogMark(value, o?.metaItem?.content?.content?.id, veraViewer));
@@ -651,13 +650,11 @@ export function createEngineRpc({
       let titleWatched = !!value;
       if (!video) {
         if (id !== meta.content.id) throw new Error("that isn't this title's");
-        await markProfile.wait();
         veraMayMark();
         await core().dispatch({ action: "MetaDetails", args: { action: "MarkAsWatched", args: !!value } }, "meta_details");
       } else {
         const list = upTo ? videos.filter((v) => v.season === video.season && v.episode != null && v.episode <= video.episode) : [video];
         for (const v of list) {
-          await markProfile.wait();
           veraMayMark();
           await core().dispatch({ action: "MetaDetails", args: { action: "MarkVideoAsWatched", args: [v, !!value] } }, "meta_details");
         }
@@ -782,33 +779,15 @@ export function createEngineRpc({
       if (viewer != null && viewer !== window.__dxbi?.veraViewer?.()) return false;
       if (window.__dxbiTv.playCalledOff(nextToken)) return false;
       if (savedReplay && !window.__dxbiTv.canReplaySaved()) return false;
-      const asked = link;
-      link = window.__dxbiTv.playHash(link);
       const request = ++veraPlaybackRequest;
-      const start = () => {
-        window.__dxbiTv.playRoute(link, nextToken, target, savedReplay, { fromStart: !!fromStart, resume: null, ...(typeof manual === "boolean" ? { manual } : {}), ...(target === "Cast" && veraCastAuto === true ? { veraCastAuto: true } : {}) });
-        return true;
-      };
-      // (AdultSafetySpec.lean, start: at once while the page's own yes to this link still holds, for this viewer and their
-      // 18+ setting now; else the link is checked again. A plugin without the check: as before)
-      const dx = window.__dxbi;
-      if (typeof dx?.veraLinkVerdict !== "function" || dx.veraLinkHolds?.(asked) === true) return start();
-      const who = dx.veraViewer?.();
-      const account = dx.veraResumeGeneration?.();
-      let timer;
-      let verdict;
-      try {
-        verdict = await Promise.race([
-          Promise.resolve().then(() => dx.veraLinkVerdict(asked)),
-          new Promise((resolve) => { timer = setTimeout(() => resolve("unavailable"), playCheckMs); }),
-        ]);
-      } catch (_) { verdict = "unavailable"; }
-      finally { clearTimeout(timer); }
-      if (request !== veraPlaybackRequest || who !== window.__dxbi?.veraViewer?.() ||
-          account !== window.__dxbi?.veraResumeGeneration?.() || window.__dxbiTv.playCalledOff(nextToken) ||
+      const who = window.__dxbi?.veraViewer?.();
+      const verdict = await veraAdultStartVerdict(window.__dxbi, link, { ms: playCheckMs });
+      if (request !== veraPlaybackRequest || who !== window.__dxbi?.veraViewer?.() || window.__dxbiTv.playCalledOff(nextToken) ||
           (savedReplay && !window.__dxbiTv.canReplaySaved())) return false;
-      if (verdict === "allow" && dx.veraLinkHolds?.(asked) !== false) return start();
-      return veraAdultDenial(verdict === "deny" ? "deny" : "unavailable");
+      if (verdict !== "allow") return veraAdultDenial(verdict);
+      link = window.__dxbiTv.playHash(link);
+      window.__dxbiTv.playRoute(link, nextToken, target, savedReplay, { fromStart: !!fromStart, resume: null, ...(typeof manual === "boolean" ? { manual } : {}), ...(target === "Cast" && veraCastAuto === true ? { veraCastAuto: true } : {}) });
+      return true;
     },
     async veraResume({ link, type, id, nextToken, viewer = window.__dxbi?.veraViewer?.(), videoId }) {
       const superseded = { ok: false, routeBad: false, superseded: true };
@@ -909,16 +888,14 @@ export function createEngineRpc({
   // Vera (REV 67): a title marked watched or not, for the problem log
   function veraOwner() { return { viewer: window.__dxbi?.veraViewer?.() || "", account: window.veraLog?.account?.() ?? "" }; }
   function veraStill(owner) { const cur = veraOwner(); return cur.viewer === owner.viewer && cur.account === owner.account; }
-  // Asked right before each write to the library: still the viewer who asked ([viewer], from an app that names one), on the
-  // same account, with Stremio on their profile. Throws when not: nothing after it is written (PlaybackProgressSpec, markEach)
+  // Asked right before each write to the library: still the viewer who asked ([viewer], from an app that names one), and
+  // Stremio isn't on someone else's profile. Throws when not: nothing after it is written (PlaybackProgressSpec, markEach)
   function veraMarker(viewer) {
     const now = () => window.__dxbi?.veraViewer?.() || "";
-    const account = () => window.__dxbi?.veraResumeGeneration?.();
-    const who = viewer ?? now(), whose = account();
-    const same = () => now() === who && account() === whose;
-    if (same() && window.__dxbi?.veraViewerProfile?.()) markProfile.watch();
+    const who = viewer ?? now();
+    coreProfile.look();
     return () => {
-      if (!same() || !markProfile.settled(window.__dxbi?.veraViewerProfile?.())) throw new Error("Profile changed");
+      if (now() !== who || !coreProfile.settled(window.__dxbi?.veraViewerProfile?.())) throw new Error("Profile changed");
     };
   }
   function veraLogMark(value, id, owner) {

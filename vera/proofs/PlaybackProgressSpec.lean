@@ -36,8 +36,9 @@
   7. External player (`playExternally` / `watchedElsewhere`): requires the playback to still be the
      active owned playback (`activePlaybackId = some owner.playbackId`) and matching viewer.
   8. The page's own side, for every app (`playback.js`, `retry-close.js`, `engine-rpc.js`): every write to Stremio's
-     core asks right before it who is watching, in Vera and in the core; a play that came to nothing leaves the page
-     with what still plays; a Back of Vera's own never starts a video; what a spare may replace, and where it starts.
+     core asks right before it who is watching, in Vera and in the core, and waits for nothing; a play that came to
+     nothing leaves the page with what still plays; a Back of Vera's own never starts a video; what a spare may replace,
+     and where it starts.
 
   Check with:
     lean vera/proofs/PlaybackProgressSpec.lean
@@ -748,15 +749,16 @@ theorem close_error_log_never_attributed_to_other_viewer
 -- 8. The page's own side (`vera/bridge/playback.js`, `retry-close.js`, `engine-rpc.js`), for every app
 -- ---------------------------------------------------------------------------
 
-/-- Vera's viewer and the core's selected profile agree (`veraProfileSettled`, `playback/core-profile.js`). [linked]: the
-    Stremio profile that viewer is, [core]: the one the core has selected. Either may be unknown (no Stremio profiles, a
-    viewer of Vera's own, a core that hasn't said): then nothing is held back, as before. -/
+/-- Vera's viewer and the core's selected profile don't contradict each other (`settled`, `playback/core-profile.js`).
+    [linked]: the Stremio profile that viewer is, [core]: the one the core last told. Either may be unknown (no Stremio
+    profiles, a viewer of Vera's own, a core that is slow or never says): then nothing is held back, as before. -/
 def settled (linked core : Option String) : Bool :=
   match normId linked, normId core with
   | some l, some c => l == c
   | _, _ => true
 
-/-- Asked right before each write: the page's viewer is still the playback's, and the core is on their profile. -/
+/-- Asked right before each write: the page's viewer is still the playback's, and the core isn't known to be on someone
+    else's profile. The answer is there at once: a write is made or dropped, never kept for later. -/
 def mayWrite (owner pageViewer linked core : Option String) : Bool :=
   wireViewer owner == wireViewer pageViewer && settled linked core
 
@@ -784,19 +786,40 @@ theorem unknown_profile_as_before (owner page other : Option String) :
   · simp [mayWrite, settled, hn]
   · cases h : normId other <;> simp [mayWrite, settled, hn, h]
 
-/-- A context notification is unresolved while its read is pending. A switch event names the new selection: a
-    contradictory read cannot replace it while the selection is being confirmed. A later context notification may report a switch back. A notified read never times out into permission,
-    while an initial read can fall back when no change was seen. This cannot identify a silent Core switch. -/
-def profileAtWrite (cached announced : Option String) (reading : Bool) : Option (Option String) :=
-  if reading then none else some (announced.or cached)
+/-- What the core last told of its profile. [asked]: how many times it was asked, [told]: the newest question [id]
+    already knows more than. -/
+structure CoreProfile where
+  id : Option String := none
+  asked : Nat := 0
+  told : Nat := 0
 
-theorem pending_profile_holds_writes (cached announced : Option String) :
-    profileAtWrite cached announced true = none := by simp [profileAtWrite]
+def CoreProfile.look (p : CoreProfile) : CoreProfile := { p with asked := p.asked + 1 }
 
-theorem stale_read_cannot_overrule_switch (cached : Option String) (announced : String) :
-    profileAtWrite cached (some announced) false = some (some announced) := by simp [profileAtWrite, Option.or]
+/-- `ProfileSwitched`: its profile counts at once, and answers to questions from before it no longer do. -/
+def CoreProfile.switched (p : CoreProfile) (uid : String) : CoreProfile := { p with id := some uid, told := p.asked }
 
-theorem missing_profile_events_allow_progress : profileAtWrite none none false = some none := rfl
+/-- The core answers question number [n]. -/
+def CoreProfile.answer (p : CoreProfile) (n : Nat) (selected : Option String) : CoreProfile :=
+  if n > p.told then { p with id := selected, told := n } else p
+
+/-- A question that has no answer yet, or never gets one, changes nothing: writes go on by what is known. -/
+theorem looking_changes_nothing (p : CoreProfile) : p.look.id = p.id := rfl
+
+theorem switch_counts_at_once (p : CoreProfile) (uid : String) : (p.switched uid).id = some uid := rfl
+
+theorem older_answer_cannot_undo_a_switch (p : CoreProfile) (uid : String) (n : Nat) (old : Option String)
+    (h : n ≤ p.asked) : ((p.switched uid).answer n old).id = some uid := by
+  have : ¬ n > p.asked := by omega
+  simp [CoreProfile.answer, CoreProfile.switched, this]
+
+/-- Asked after the switch, the core is believed again (it may have gone back). -/
+theorem newer_answer_counts (p : CoreProfile) (uid : String) (now : Option String) :
+    ((p.switched uid).look.answer (p.asked + 1) now).id = now := by
+  simp [CoreProfile.answer, CoreProfile.switched, CoreProfile.look]
+
+/-- Accepted: the core tells of a switch a few milliseconds after it made it. A write in between still goes by the old
+    profile; waiting for the core to confirm each time lost places instead. -/
+example : mayWrite (some "v1") (some "v1") (some "p1") ({ id := some "p1" } : CoreProfile).id = true := by decide
 
 /-- `videoWatched` for several episodes: each write is asked for on its own, and the first refusal ends it. The flag is
     `mayWrite` at that write. -/
@@ -844,23 +867,6 @@ theorem never_unbacked (a : String) (native : Option String) (own : Bool) :
 theorem other_viewers_video_not_taken_up (previous native : Option String) :
     (afterB previous native false).session = none := by simp [afterB]
 
-/-- Only the predecessor still reported by the native player is a candidate for restoration. Several unconfirmed
-    handoffs can intervene before that predecessor; a refused handoff doesn't become a native confirmation. -/
-def predecessor (native : String) (earlier : List String) : Option String :=
-  earlier.find? (· == native)
-
-theorem refused_handoffs_keep_native_predecessor (native other : String) (h : other ≠ native) (earlier : List String) :
-    predecessor native (other :: earlier) = predecessor native earlier := by
-  simp [predecessor, h]
-
-example : predecessor "A" ["C", "B", "A"] = some "A" := by decide
-
-/-- The page is back at A's address before Stremio's core has A's video again: until it has, no place is written, or A's
-    would land on B's title. -/
-def writesPlace (restoring own : Bool) : Bool := own && !restoring
-
-theorem no_place_on_the_other_title (own : Bool) : writesPlace true own = false := by simp [writesPlace]
-
 inductive Landing where
   | page          -- not the player: stay
   | keep          -- the player, with what plays there
@@ -876,20 +882,34 @@ def landing (isPlayer playsHere askedFor : Bool) : Landing :=
 theorem back_never_starts_an_old_video (isPlayer playsHere : Bool) : landing isPlayer playsHere false ≠ .start := by
   cases isPlayer <;> cases playsHere <;> decide
 
-/-- Where a stream that takes another's place starts (`spareStart`): where that one got to; it never got going: at 0:00
-    after a Restart, else where it was to start. `none`: nothing to go by, Stremio's saved place. -/
-def spareStart (timeMs : Nat) (startMs : Option Nat) (fromZero : Bool) : Option Nat :=
-  if timeMs > 0 then some timeMs else if fromZero then some 0 else startMs
+/-- Where a stream that takes another's place starts (`retryStart`): where that one got to; at 0:00 when it was there on
+    purpose ([fromZero]: a Restart; [played]: it ran and was brought back to 0:00); else where it was to start. `none`:
+    not known, as when an older Android close doesn't say. -/
+def retryStart (timeMs : Nat) (startMs : Option Nat) (fromZero played : Bool) : Option Nat :=
+  if timeMs > 0 then some timeMs else if fromZero || played then some 0 else startMs.filter (· > 0)
 
-theorem spare_goes_on_where_it_stopped (t : Nat) (s : Option Nat) (z : Bool) (h : t > 0) : spareStart t s z = some t := by
-  simp [spareStart, h]
+theorem retry_goes_on_where_it_stopped (t : Nat) (s : Option Nat) (z p : Bool) (h : t > 0) :
+    retryStart t s z p = some t := by simp [retryStart, h]
 
 /-- A Restart that got to ten minutes isn't started over by the next stream. -/
-example : spareStart 600000 (some 0) true = some 600000 := by decide
+example : retryStart 600000 (some 0) true true = some 600000 := by decide
 
-theorem restart_that_never_played_starts_at_zero (s : Option Nat) : spareStart 0 s true = some 0 := by simp [spareStart]
+theorem chosen_zero_stays_zero (s : Option Nat) (z p : Bool) (h : z = true ∨ p = true) :
+    retryStart 0 s z p = some 0 := by
+  rcases h with h | h <;> simp [retryStart, h]
 
-theorem spare_keeps_the_start (s : Option Nat) : spareStart 0 s false = s := by simp [spareStart]
+theorem retry_keeps_the_start (s : Nat) (h : s > 0) : retryStart 0 (some s) false false = some s := by
+  simp [retryStart, h]
+
+theorem unknown_start (z : Bool) (h : z = false) : retryStart 0 none z false = none := by simp [retryStart, h]
+
+/-- Not known: Vera's next stream in its order starts where the last one closed, a kept spare at Stremio's saved place,
+    both as before. -/
+def startsAt (known : Option Nat) (spare : Bool) (closedAt library : Nat) : Nat :=
+  known.getD (if spare then library else closedAt)
+
+theorem chosen_zero_ignores_the_library (s : Option Nat) (played spare : Bool) (library : Nat) :
+    startsAt (retryStart 0 s true played) spare 0 library = 0 := by simp [startsAt, retryStart]
 
 /-- Ranked retries and both kept-spare paths require the same ownership and connectivity, when probing and again
     before launch. The transition cover affects presentation, not eligibility. -/
@@ -917,39 +937,3 @@ theorem veras_pick_goes_on (hasList : Bool) : afterFailure false hasList true = 
   cases hasList <;> decide
 
 end Vera.PlaybackProgress
-
-namespace PlaybackProgress
-/-- While a profile change is unresolved, keep only the newest tick. A continuation with a different owner drops it. -/
-def finishHeldWrite (sameOwner : Bool) (newest : Option Nat) : Option Nat :=
-  if sameOwner then newest else none
-
-theorem held_write_never_moves_to_another_viewer (newest : Option Nat) :
-    finishHeldWrite false newest = none := rfl
-
-theorem held_write_keeps_newest (newest : Nat) :
-    finishHeldWrite true (some newest) = some newest := rfl
-
-/-- A native zero is only a known start when the operation explicitly chose zero. -/
-def knownRetryStart (nativeStart : Nat) (explicitZero : Bool) : Option Nat :=
-  if explicitZero || nativeStart > 0 then some nativeStart else none
-
-theorem an_unknown_start_uses_library (saved : Nat) :
-    (knownRetryStart 0 false).getD saved = saved := rfl
-
-theorem a_restart_ignores_the_library (saved : Nat) :
-    (knownRetryStart 0 true).getD saved = 0 := rfl
-
-/-- Android keeps the close in the native slot until the page processes it. An acknowledgment for an old close
-    cannot clear another close that filled the slot in the meantime. -/
-def acknowledgeClose (current : Option Nat) (ack : Nat) : Option Nat :=
-  if current == some ack then none else current
-
-theorem newer_close_survives_ack (current ack : Nat) (different : current ≠ ack) :
-    acknowledgeClose (some current) ack = some current := by simp [acknowledgeClose, different]
-
-/-- Claim the route before any profile wait. Then only the same route and owner may resume saving. -/
-def mayResumeClose (claimed route owner : Bool) : Bool := claimed && route && owner
-
-theorem replaced_route_cannot_save_close (claimed owner : Bool) :
-    mayResumeClose claimed false owner = false := by cases claimed <;> rfl
-end PlaybackProgress

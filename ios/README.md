@@ -28,12 +28,10 @@ Every screen takes its look from here, and writes out no colour, text style or a
 Each part of the app keeps to its own files, so work on two of them never meets. What a part asks of the page, and what it
 keeps, goes in its own `Engine/Stremio+….swift`; its `…Lane` class there is told to `forget()` when another viewer opens Vera.
 
-For the playback integration in #111 and #115, capture the viewer who tapped and send it as `viewer` on `watched` and
-`videoWatched` using `WatchProgress.wireViewer`. For a stream-list tap, pass `true` as the second argument of `phone.play`
-and send `manual: true` on the subsequent `play` RPC. Send `false` for the title's Play and Continue Watching. When `play`
-returns `{ veraDenied: "deny" | "unavailable", message }`, clear that request and show `message`. Boolean replies still
-mean started or stopped. Handle `VeraPickFailed` with its `videoId` by reopening the matching stream list. Copy `veraManual`
-and `startMs` from the play payload when building `pendingClose`, preserving an explicit `false` or `0`.
+Still to do here, as on Android (#111, #115): send the viewer who tapped as `viewer` with `watched` and `videoWatched`
+(`WatchProgress.wireViewer`), and `manual` with `play`: `true` for a stream tapped in the list unless it's the one Play would
+take, then `false`. `play` can answer `{ veraDenied: "deny" | "unavailable", message }`: end that request and show the message.
+Copy `veraManual`, `startMs` and `veraFromZero` from the play payload into `pendingClose`.
 
 | Part | Screens | Engine |
 |---|---|---|
@@ -102,15 +100,6 @@ cd ios
 xcodegen generate
 open Dxbi.xcodeproj
 ```
-
-## Playback handoff
-
-The hidden page checks 18+ again before it hands off a stream. Swift download playback opens the local file itself.
-After the subtitle-settings wait, check that the request still belongs to the current Viewer and re-evaluate 18+
-against the saved class and current rules before calling `PlayerHost.show`. A verified clean download can play offline.
-A denial must stop playback. The Swift stream picker should send `manual: true` for a tapped stream and
-`manual: false` if it is the stream Play would have picked anyway. Show typed launch-refusal messages from the page.
-Test each path with a made-up account while changing viewers or turning 18+ off mid-request.
 
 ## Tests
 

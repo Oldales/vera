@@ -238,6 +238,7 @@ const tvAssetNext = assembleBridgeIife([
     "vera/bridge/core-hub.js",
     "vera/bridge/plugin-loader.js",
     "vera/bridge/playback-session.js",
+    "vera/core/adult-safety.js",
     "vera/bridge/plugin-adapter.js",
     "vera/bridge/playback/media-intercept.js",
     "vera/playback/subtitle-start.js",

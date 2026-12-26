@@ -5,6 +5,7 @@
 import { PLUGIN_FILENAME } from "./plugin-loader.js";
 import { createPlaybackSession, veraRouteVideoId } from "./playback-session.js";
 import { createPluginAdapter } from "./plugin-adapter.js";
+import { veraAdultDenial } from "../core/adult-safety.js";
 import { installMediaInterception } from "./playback/media-intercept.js";
 import { createSubtitleHelper } from "./playback/subtitles.js";
 import { veraAudioKind, veraSubtitleStartOf } from "../playback/subtitle-start.js";
@@ -37,6 +38,7 @@ export function createPlaybackHandoff({
   onAfterRoute = () => {},
   session = createPlaybackSession(),
   plugin = null,
+  adultCheckMs,
   win: window = globalThis,
   doc: document = window.document,
   loc: location = window.location,
@@ -87,37 +89,22 @@ export function createPlaybackHandoff({
     return api.viewer.current();
   }
 
-  // Asked right before every write to Stremio's core: [playback]'s viewer is still the one here, in Vera and in the core
-  // (PlaybackProgressSpec.lean, mayWrite)
-  const coreProfile = createCoreProfile({ core, onCoreEvent: hub.onCoreEvent, changed: settleWrites });
-  const heldTicks = new WeakMap();
-  let heldClose = null;
-  const profilePending = () => !!api.viewer.profile() && coreProfile.checking();
-  const ownsPlayback = (playback) => playback.viewer === veraViewerAt() &&
-    (playback.accountGen == null || playback.accountGen === api.viewer.resumeGeneration());
+  const coreProfile = createCoreProfile({ core, onCoreEvent: hub.onCoreEvent });
 
-  function settleWrites() {
-    const active = session.getActive();
-    if (active && !session.isRestoring() && !profilePending()) {
-      const tick = heldTicks.get(active);
-      heldTicks.delete(active);
-      if (tick && mayWrite(active) && location.hash === active.hash) tv.onProgress(...tick);
-    }
-    if (heldClose && (active !== heldClose.playback || location.hash !== active.hash || !ownsPlayback(active) || !profilePending())) {
-      const { resolve } = heldClose;
-      heldClose = null;
-      resolve();
-    }
-  }
-
-  function waitToWrite(playback) {
-    return new Promise((resolve) => {
-      heldClose?.resolve();
-      heldClose = { playback, resolve };
-    });
-  }
+  // Asked right before every write to Stremio's core: [playback]'s viewer is still the one here, and the core isn't known
+  // to be on someone else's profile (PlaybackProgressSpec.lean, mayWrite)
   function mayWrite(playback) {
-    return ownsPlayback(playback) && coreProfile.settled(api.viewer.profile());
+    return playback.viewer === veraViewerAt() && coreProfile.settled(api.viewer.profile());
+  }
+
+  // 18+ as a video starts, asked after everything else was waited for (AdultSafetySpec.lean, handoffAllowed). A refusal is
+  // told as the cover goes (endCover).
+  async function mayStart(hash, pending, meta) {
+    const verdict = await api.streams.startVerdict(hash, { meta, ms: adultCheckMs });
+    if (verdict === "allow" || (verdict === "unavailable" && pending.switched?.savedClean)) return true;
+    pending.transient = true;
+    pending.refused = verdict;
+    return false;
   }
 
   function discardNextRoute() {
@@ -155,74 +142,43 @@ export function createPlaybackHandoff({
     return true;
   }
 
-  // What a play that came to nothing was asked over, while it may still be playing (gone once the next one shows)
-  const behind = new WeakMap();
-
-  function nativePlaybackId() {
-    try { return JSON.parse(native.activePlayback?.() || "null")?.playbackId; }
-    catch (_) { return undefined; }
+  // The video a hand-over was asked over, for as long as it's the one the native player has
+  const under = new WeakMap();
+  function playingUnder(playback) {
+    let id = "";
+    try { id = JSON.parse(native.activePlayback?.() || "null")?.playbackId; } catch (_) { /* nothing plays */ }
+    return [playback, under.get(playback)].find((p) => id && p?.playbackId === id) || null;
   }
 
-  function nativePredecessor(previous, playbackId = nativePlaybackId()) {
-    for (let candidate = previous; playbackId && candidate; candidate = behind.get(candidate)) {
-      if (candidate.playbackId === playbackId) return candidate;
-    }
-    return null;
+  // A play came to nothing (turned down by the app, refused or called off), and what it was asked over still plays: the
+  // page is that one's again, or its place and how it ends would be lost (PlaybackProgressSpec.lean, afterB)
+  function takeUpAgain(playback) {
+    const playing = playingUnder(playback);
+    if (!playing || playing.pending || playing.veraClosed || playing.partyRoute || !mayWrite(playing)) return null;
+    Object.assign(playing, { takenBack: true, veraLastTick: null, playingSince: 0 });
+    return session.promotePlaying(playing);
   }
 
-  // A play came to nothing (turned down by the app, called off, or its stream didn't load) and [playing] still plays
-  // natively, for the viewer who is here: the page is its again, or its place and how it ends would be lost
-  // (PlaybackProgressSpec.lean, afterB). More than one unconfirmed hand-off can sit in front of it.
-  function takeUpAgain(previous) {
-    const playing = nativePredecessor(previous);
-    if (!playing || playing.pending || playing.veraClosed || playing.partyRoute || playing.viewer !== veraViewerAt()) return null;
-    if (!coreProfile.checking() && !mayWrite(playing)) return null;
-    behind.delete(playing);
-    session.beginRestoring(playing);
-    playing.veraLastTick = null;
-    playing.playingSince = 0;
-    pageBackTo(playing).catch((err) => console.warn("[Vera] couldn't go back to what still plays", err));
-    return playing;
-  }
-
-  // (its place is told again once Stremio's core has its video: until then it would land on the other title)
-  async function pageBackTo(playing) {
-    const deadline = Date.now() + 15000;
-    let there = false;
-    while (Date.now() < deadline && session.isActive(playing)) {
-      if (location.hash === playing.hash) {
-        const selected = (await playerState(deadline))?.selected;
-        there = !playing.videoId || selected?.streamRequest?.path?.id === playing.videoId;
-        if (there) break;
-      }
-      await new Promise((r) => setTimeout(r, 250));
-    }
-    if (there) await coreProfile.wait();
-    if (!session.isActive(playing)) return;
-    if (!there || (!profilePending() && !mayWrite(playing))) {
-      session.clearActive();
-      closeRoutePlayback(playing);
-      if (location.hash === playing.hash) goBack();
-      return;
-    }
-    silenceWebPlayer();
-    session.finishRestoring();
-    settleWrites();
+  // Stremio's core has that video again a moment after the page. A place told before would land on the other title: it's
+  // left out, and the next one counts.
+  async function lookTakenBack(playing) {
+    const selected = (await playerState())?.selected;
+    if (!playing.takenBack || !session.isActive(playing) || location.hash !== playing.hash || !selected ||
+        (playing.videoId && selected.streamRequest?.path?.id !== playing.videoId)) return;
+    playing.takenBack = false;
     tv.partyVideo = new NativeVideo(playing.playbackId, playing.hash, playing.videoId);
     resetPartySeen();
     startPartyPoll();
-    if (!playing.hasNextSent) checkLateNext(playing, { poll: true });
-    tv.playerClosed();
   }
+  hub.onCoreEvent?.((ev) => {
+    const active = session.getActive();
+    if (active?.takenBack && ev?.name === "NewState" && (!Array.isArray(ev.args) || ev.args.includes("player"))) lookTakenBack(active);
+  });
 
   // The app turned [refused] down after the page had handed it over
   function handOverRefused(refused) {
-    const previous = behind.get(refused);
-    behind.delete(refused);
-    const playing = takeUpAgain(previous);
-    if (!playing || location.hash === playing.hash) return;
-    if (location.hash === refused.hash) goBack();
-    else location.hash = playing.hash;
+    const playing = takeUpAgain(under.get(refused));
+    if (playing) location.hash = playing.hash;
   }
 
   const {
@@ -290,6 +246,7 @@ export function createPlaybackHandoff({
     dismissTorrentPrompt,
     silenceWebPlayer,
     stopPartyPoll,
+    mayStart,
     profileSettings,
     playerState,
     pluginName: PLUGIN_FILENAME,
@@ -316,9 +273,6 @@ export function createPlaybackHandoff({
     nextLink,
     isAiredNext,
     mayWrite,
-    ownsPlayback,
-    profilePending,
-    waitToWrite,
     handOverRefused,
     loc: location,
     hist: { back: goBack, arrived: () => { leaving = null; } },
@@ -363,7 +317,6 @@ export function createPlaybackHandoff({
       fromStart: !!(opts && opts.fromStart),
       resume: (opts && opts.resume) || null,
       manual: opts?.manual,
-      adultOn: api.viewer.adultOn(),
     });
     if (!armed.armed) return;
     if (armed.replaced?.nextToken) native?.veraNextEnd?.(armed.replaced.nextToken);
@@ -395,7 +348,6 @@ export function createPlaybackHandoff({
       hash,
       pending: true,
       viewer: launch.viewer,
-      accountGen: api.viewer.resumeGeneration(),
       nextToken: launch.nextToken,
       requestToken: launch.nextToken,
       ...(launch.target !== undefined ? { target: launch.target } : {}),
@@ -404,9 +356,6 @@ export function createPlaybackHandoff({
       ...(launch.resume ? { resume: launch.resume } : {}),
       startZero: launch.startZero,
       manual: launch.manual,
-      adultOn: launch.adultOn ?? api.viewer.adultOn(),
-      automaticRetry: launch.automaticRetry,
-      savedClean: launch.savedClean,
     };
     if (pending.resume) {
       note(`[vera:resume] handoff ${JSON.stringify({ id: String(pending.resume.videoId || pending.resume.id || "").slice(0, 60) })}`);
@@ -418,13 +367,13 @@ export function createPlaybackHandoff({
     prev?.stopSubs?.();
     pending.previousPlayback = prev?.pending ? prev.previousPlayback
       : prev?.findingNext || prev?.veraClosed ? null : prev;
-    pending.previousPlaybackId = (nativePredecessor(pending.previousPlayback) || pending.previousPlayback)?.playbackId || "";
+    pending.previousPlaybackId = pending.previousPlayback?.playbackId || "";
     pending.endCover = () => {
       const token = pending.nextToken;
       pending.nextToken = 0;
       if (pending.refused) {
         if (token && native?.veraNextRefused?.(token, pending.refused)) return;
-        toast(pending.refused === "deny" ? "That isn't available on this profile." : "Couldn't check that title. Try again.");
+        toast(veraAdultDenial(pending.refused).message);
       }
       if (token) native?.veraNextEnd?.(token);
     };
@@ -433,10 +382,9 @@ export function createPlaybackHandoff({
       pending.endCover();
     };
     session.beginPrepare(pending);
-    settleWrites();
     const sameAccount = () => pending.resume?.accountGen == null || pending.resume.accountGen === api.viewer.resumeGeneration();
     const current = () => session.isActive(pending) && !pending.veraNextCancelled && location.hash === hash &&
-      ownsPlayback(pending) && sameAccount() && (!pending.partyWanted || pending.partyWanted());
+      veraViewerAt() === pending.viewer && sameAccount() && (!pending.partyWanted || pending.partyWanted());
     if (!PHONE && !pending.previousPlaybackId && !pending.nextToken) {
       api.diagnostics.tv2Finding(true, {
         status: "Starting playback…",
@@ -477,9 +425,11 @@ export function createPlaybackHandoff({
           session.clearActive();
           stopPartyPoll();
           api.diagnostics.tv2Finding(false);
+          if (location.hash === hash) {
+            takeUpAgain(pending.previousPlayback);
+            goBack();
+          }
         }
-        if ((owned || pending.cameToNothing) && !session.getActive() && location.hash === hash) takeUpAgain(pending.previousPlayback);
-        if (owned && location.hash === hash && session.getActive()?.hash !== hash) goBack();
         if (pending.previousPlaybackId && !session.getActive()) {
           native.control?.({ cmd: "close", playbackId: pending.previousPlaybackId });
         }
@@ -488,7 +438,7 @@ export function createPlaybackHandoff({
   }
 
   async function prepareHandoff(hash, pending, current, viewerAt) {
-    coreProfile.watch();
+    coreProfile.look();
     const profilePromise = Promise.resolve().then(() => profileSettings());
     profilePromise.catch(() => {});
     const linked = await linkedStream(hash);
@@ -521,12 +471,9 @@ export function createPlaybackHandoff({
     const lib = state.libraryItem && state.libraryItem.state;
     const resumeMs = lib && lib.video_id === videoId && Number(lib.timeOffset) >= 1000 ? Number(lib.timeOffset) : 0;
     const switched = pending.switched;
-    const spare = session.getSpareStart();
-    if (!pending.resume && spare && spare.videoId === videoId && spare.viewer === pending.viewer && spare.until > Date.now()) {
-      pending.automaticRetry = true;
-    }
-    const startZero = session.shouldStartAtZero({ pending, videoId, viewer: pending.viewer });
-    const veraStart = switched && switched.ms >= 0 ? switched.ms : startZero ? 0 : session.takeSpareStart({ pending, videoId, viewer: pending.viewer });
+    const spare = session.takeSpareStart({ pending, videoId, viewer: pending.viewer });
+    const startZero = session.shouldStartAtZero({ pending }) || spare?.ms === 0;
+    const veraStart = switched && switched.ms >= 0 ? switched.ms : startZero ? 0 : spare?.ms ?? -1;
     // P4-1: never double-send proxyHeaders.request when playing via Core's streaming server proxy URL.
     const headers = (readyUrl && url === readyUrl && url !== stream.url)
       ? {}
@@ -594,30 +541,13 @@ export function createPlaybackHandoff({
       veraSubtitleMenuLanguage, veraSubtitlesStartOff, veraSubtitlesForeign, veraOriginalSoon,
       subtitles, skips, accentSoon, veraAudioSoon, metaPath, skipType,
     });
-    if (!current()) return;
-    while (pending.automaticRetry && current() && profilePending()) await waitToWrite(pending);
-    if (!current()) return;
-    // A known approval is fast. A raw player route, or one whose approval expired, uses the title already loaded.
-    const settingTurnedOff = pending.adultOn && !api.viewer.adultOn();
-    if ((api.streams.hasLinkVerdict() && api.streams.linkHolds(hash) !== true) || settingTurnedOff) {
-      const verdict = await api.streams.linkVerdict(hash, { meta });
-      if (!current()) return;
-      const approved = verdict === "allow" && api.streams.linkHolds(hash) !== false;
-      if (!approved && !(pending.savedClean && verdict === "unavailable")) {
-        pending.transient = true;
-        pending.refused = verdict === "deny" ? "deny" : "unavailable";
-        return;
-      }
-    }
+    if (!current() || !(await mayStart(hash, pending, meta)) || !current()) return;
+    // (another stream Vera tries by itself: PlaybackProgressSpec.lean, maySpare)
+    if ((spare || switched?.automatic) && (navigator?.onLine === false || !mayWrite(pending))) return;
 
-    if (pending.automaticRetry && (navigator?.onLine === false || !mayWrite(pending))) return;
-
+    if (pending.previousPlayback) under.set(nextHandoff, playingUnder(pending.previousPlayback));
     session.promotePlaying(nextHandoff);
     pending.prepared = nextHandoff;
-    if (pending.previousPlayback) {
-      if (pending.previousPlayback.playbackId === nativePlaybackId()) behind.delete(pending.previousPlayback);
-      behind.set(nextHandoff, pending.previousPlayback);
-    }
     tv.partyVideo = new NativeVideo(playback.playbackId, hash, videoId);
     resetPartySeen();
     note(`playing in dx.bi's player: ${describeStream(stream, url, torrent, headers)}`);
@@ -641,12 +571,11 @@ export function createPlaybackHandoff({
   tv.onProgress = (timeMs, durationMs, paused, playbackId, creditsAtSec, seek = false) => {
     const active = session.getActive();
     if (!active || active.pending || !playbackId || active.playbackId !== playbackId ||
-        active.hash !== location.hash || !ownsPlayback(active)) return;
-    if (session.isRestoring() || profilePending()) {
-      heldTicks.set(active, [timeMs, durationMs, paused, playbackId, creditsAtSec, seek]);
+        active.hash !== location.hash || !mayWrite(active)) return;
+    if (active.takenBack) {
+      lookTakenBack(active);
       return;
     }
-    if (!mayWrite(active)) return;
     if (typeof creditsAtSec === "boolean") { seek = creditsAtSec; creditsAtSec = 0; }
     const playingSince = active.playingSince || 0;
     const now = Date.now();
@@ -688,42 +617,24 @@ export function createPlaybackHandoff({
     }
   };
 
-  let claimedClose = null;
-  function pendingClose() {
-    return native.peekPendingClose ? native.peekPendingClose() : native.takePendingClose();
-  }
-
   tv.playerClosed = () => {
     if (session.isRestoring()) return;
-    const raw = pendingClose();
-    if (raw && raw !== claimedClose) return claimClose(raw);
-  };
-
-  // Claim and handle the route now. Android keeps the close through a WebView restart until processing finishes.
-  function claimClose(raw, info) {
-    claimedClose = raw;
-    let work;
+    const raw = native.takePendingClose();
+    if (!raw) return;
     try {
-      work = finishClose(info ?? JSON.parse(raw));
+      const c = JSON.parse(raw);
+      const active = session.getActive();
+      if (!PHONE && active && active.playbackId === c.playbackId) active.veraNativePlayedMs = c.veraNativePlayedMs;
+      if (c.creditsAt > 0 && active && active.playbackId === c.playbackId) active.veraPlayerCreditsAt = c.creditsAt;
+      if (active && active.playbackId === c.playbackId) active.veraAtZero = c.veraAtZero === true;
+      const veraResumed = active?.playbackId === c.playbackId
+        ? active.veraResume || session.takePendingResume(c.hash) || veraRestoreResume(active, c)
+        : null;
+      closeHandoff(c.timeMs, c.durationMs, c.ended, c.error, c.next, c.veraSwitch, veraResumed, c.hash, c.playbackId, c.veraFailed, c.veraRendered, c.veraLogCode, c.nextToken || 0, c.veraTarget);
     } catch (err) {
       console.warn("[dx.bi TV] couldn't read how the player closed", err);
     }
-    return Promise.resolve(work).finally(() => {
-      native.ackPendingClose?.(raw);
-      if (claimedClose === raw) claimedClose = null;
-    });
-  }
-
-  function finishClose(c) {
-    const active = session.getActive();
-    if (!PHONE && active && active.playbackId === c.playbackId) active.veraNativePlayedMs = c.veraNativePlayedMs;
-    if (c.creditsAt > 0 && active && active.playbackId === c.playbackId) active.veraPlayerCreditsAt = c.creditsAt;
-    if (active && active.playbackId === c.playbackId) active.veraAtZero = c.veraAtZero === true;
-    const veraResumed = active?.playbackId === c.playbackId
-      ? active.veraResume || session.takePendingResume(c.hash) || veraRestoreResume(active, c)
-      : null;
-    return closeHandoff(c.timeMs, c.durationMs, c.ended, c.error, c.next, c.veraSwitch, veraResumed, c.hash, c.playbackId, c.veraFailed, c.veraRendered, c.veraLogCode, c.nextToken || 0, c.veraTarget);
-  }
+  };
 
   tv.cancelNext = (tok) => {
     const t = Number(tok) || 0;
@@ -748,12 +659,11 @@ export function createPlaybackHandoff({
         stopPartyPoll();
         if (handoffMatch) {
           previous?.cancel?.();
-          const playing = previous?.previousPlayback || behind.get(previous);
-          closeRoutePlayback(takeUpAgain(playing) ? { ...previous, previousPlaybackId: "" } : previous);
+          closeRoutePlayback(takeUpAgain(previous?.pending ? previous.previousPlayback : under.get(previous)) ? { ...previous, previousPlaybackId: "" } : previous);
         }
       }
       if (!PHONE) api.diagnostics.tv2Finding(false);
-      if (cancelledHash && location.hash === cancelledHash && session.getActive()?.hash !== cancelledHash) goBack();
+      if (cancelledHash && location.hash === cancelledHash) goBack();
     }
     if (t || requestedHash) api.viewer.calledOff(requestedHash, t);
   };
@@ -778,7 +688,7 @@ export function createPlaybackHandoff({
     const active = session.getActive();
     if (active?.playbackId !== playbackId) return;
     active.previousPlaybackId = "";
-    behind.delete(active);
+    under.delete(active);
     if (!PHONE) api.diagnostics.tv2Finding(false);
   };
 
@@ -787,7 +697,7 @@ export function createPlaybackHandoff({
     let target = null;
     try {
       const active = native.activePlayback();
-      const closed = active ? null : pendingClose();
+      const closed = active ? null : native.takePendingClose();
       const info = JSON.parse(active || closed || "null");
       if (info && /^#\/player\//.test(info.hash || "")) target = { info, closed };
     } catch (_) { /* nothing to pick up */ }
@@ -805,7 +715,7 @@ export function createPlaybackHandoff({
       veraResumeCarried: veraCarried && typeof veraCarried === "object" ? veraCarried : null,
     };
     session.beginRestoring(restored);
-    coreProfile.watch();
+    coreProfile.look();
     pickingUp = true;
     if (location.hash !== info.hash) location.hash = info.hash;
     let told = null;
@@ -827,10 +737,9 @@ export function createPlaybackHandoff({
       }
       silenceWebPlayer();
       session.finishRestoring();
-      settleWrites();
       if (closed) {
         stopPartyPoll();
-        told = claimClose(closed, info);
+        told = closeHandoff(info.timeMs, info.durationMs, info.ended, info.error, info.next, info.veraSwitch, veraRestoreResume(restored, info), info.hash, info.playbackId, info.veraFailed, info.veraRendered, info.veraLogCode, info.nextToken || 0, info.veraTarget);
       } else {
         tv.partyVideo = new NativeVideo(info.playbackId, info.hash, info.videoId);
         startPartyPoll();
@@ -860,7 +769,6 @@ export function createPlaybackHandoff({
       stopPartyPoll();
       if (previous && !PHONE) api.diagnostics.tv2Finding(false);
     }
-    settleWrites();
     if (typeof onAfterRoute === "function") onAfterRoute();
   }
 

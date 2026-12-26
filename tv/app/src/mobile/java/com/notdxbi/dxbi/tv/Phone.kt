@@ -437,8 +437,8 @@ object Phone {
         return true
     }
 
-    fun refuseSavedPlayback(token: Int, verdict: String): Boolean =
-        com.notdxbi.dxbi.tv.phone.ui.library.VeraSaved.pageRefused(token, verdict)
+    fun refuseSavedPlayback(token: Int, refusal: com.notdxbi.dxbi.tv.phone.VeraPlayAnswer.Launch.Refused): Boolean =
+        com.notdxbi.dxbi.tv.phone.ui.library.VeraSaved.pageRefused(token, refusal)
 
     fun reportSavedPlayback(activity: MainActivity, json: String): Boolean =
         com.notdxbi.dxbi.tv.phone.ui.library.VeraSaved.report(json) { pid ->

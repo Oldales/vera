@@ -5436,9 +5436,11 @@ function describeStream(name, all, veraMeta) {
 //                                            "allow".
 //   veraAdultDenial(verdict)              -> { veraDenied: verdict, message } for a native caller to show, or null
 //                                            for "allow".
-//   veraAdultPass(link)                   -> kept as a link is allowed, in the same moment: for this viewer and their 18+
-//                                            setting now. veraAdultPassHolds(link): it still stands, so the link may
-//                                            start without another check (AdultSafetySpec Section 12).
+//   veraAdultPass(link, verdict)          -> keeps a yes given with 18+ off for 10 s; any other verdict ends it.
+//                                            veraAdultPassHolds(link): the link may start without another check.
+//   veraAdultStartVerdict(dx, link, { meta, ms })
+//                                         -> async: asked right before a video starts (dx: window.__dxbi). "allow" without
+//                                            a check with 18+ on, or while the pass holds; no answer in time is "unavailable".
 //   veraAdultStored(title, marked)        -> "adult" | "clean" | "legacy": what a new download stores (Downloads.kt
 //                                            "veraAdult"); offline with 18+ off only "clean" plays.
 //   veraAdultFound(title, marked)         -> "adult" | "clean" | null: what phone.veraSavedLink reports online as a
@@ -5453,10 +5455,8 @@ function describeStream(name, all, veraMeta) {
 //                                         -> the verdict for a listed { st, d } item now
 //   veraReadyMeta(state)                  -> a Stremio state's Ready title details, else null
 //   veraAdultTitleLookup(type, metaId)    -> async: the title's details (open page, else addons), null on failure
-//   veraPlayerLinkVerdict(link, { meta, allowAdult })
-//                                         -> async { verdict, st, meta } for a "#/player/..." link, by the viewer's
-//                                            setting as it answers. allowAdult: false checks as with 18+ off; true
-//                                            opens nothing the viewer has off (AdultSafetySpec Section 11)
+//   veraPlayerLinkVerdict(link, { meta }) -> async { verdict, st, meta } for a "#/player/..." link, by the viewer's
+//                                            setting as it answers
 
 const VERA_ADULT_VERIFY_MESSAGE = "Connect once to verify this download";
 const VERA_ADULT_DENIED_MESSAGE = "That isn't available on this profile.";
@@ -5473,26 +5473,37 @@ function veraAdultOptIn() {
   }
 }
 
-// (AdultSafetySpec Section 12) A short pass between the page resolving a link and the app asking to play it.
+// (AdultSafetySpec Section 12) A link allowed with 18+ off is a clean title's: that yes stands for a moment, whoever watches.
 const _veraAdultPasses = new Map();
 const _veraAdultLinkKey = (link) => String(link || "").replace(/^#/, "");
-const _veraAdultScope = () => {
-  const dx = typeof window !== "undefined" ? window.__dxbi : null;
-  return [dx?.veraViewer?.(), dx?.veraResumeGeneration?.(), typeof settings !== "undefined" ? settings?.veraStreamHide || "" : ""];
-};
 
-function veraAdultPass(link, verdict = "allow") {
+function veraAdultPass(link, verdict) {
   const key = _veraAdultLinkKey(link);
   _veraAdultPasses.delete(key);
-  if (verdict !== "allow") return;
-  _veraAdultPasses.set(key, { scope: _veraAdultScope(), optIn: veraAdultOptIn(), until: Date.now() + 10000 });
+  if (verdict !== "allow" || veraAdultOptIn()) return;
+  _veraAdultPasses.set(key, Date.now() + 10000);
   if (_veraAdultPasses.size > 8) _veraAdultPasses.delete(_veraAdultPasses.keys().next().value);
 }
 
 function veraAdultPassHolds(link) {
-  const pass = _veraAdultPasses.get(_veraAdultLinkKey(link));
-  if (!pass || Date.now() >= pass.until || (pass.optIn && !veraAdultOptIn())) return false;
-  return _veraAdultScope().every((value, i) => value === pass.scope[i]);
+  return Date.now() < (_veraAdultPasses.get(_veraAdultLinkKey(link)) || 0);
+}
+
+// (AdultSafetySpec Section 12) (the app gives up on its Play after 20 s)
+async function veraAdultStartVerdict(dx, link, { meta, ms = 17000 } = {}) {
+  if (typeof dx?.veraLinkVerdict !== "function" || dx.veraAdultOn?.() === true || dx.veraLinkHolds?.(link) === true) return "allow";
+  let timer;
+  try {
+    const verdict = await Promise.race([
+      dx.veraLinkVerdict(link, { meta }),
+      new Promise((resolve) => { timer = setTimeout(resolve, ms); }),
+    ]);
+    return verdict === "allow" || verdict === "deny" ? verdict : "unavailable";
+  } catch (_) {
+    return "unavailable";
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 // Whether a title's own details say it's adult: an explicit flag, an adult genre or an adult certificate.
@@ -8230,16 +8241,12 @@ async function veraAdultTitleLookup(type, metaId) {
 // (P0-A #6, #8, #12, AdultSafetySpec playAnswer) One player link checked now: its own stream against its title.
 // meta: the caller's copy of the title (used only when it's the link's title); else, when the verdict needs it, the
 // title is looked up. An unreadable link is "unavailable". { verdict, st, meta }
-// The viewer's 18+ setting is read as each verdict is given, after what was waited for. allowAdult: false checks as with
-// 18+ off; true opens nothing the viewer has off (AdultSafetySpec Section 11, effective)
+// The viewer's 18+ setting is read as each verdict is given, after what was waited for (AdultSafetySpec Section 11).
 async function veraPlayerLinkVerdict(link, { meta = null, lookup = veraAdultTitleLookup, allowAdult } = {}) {
-  const allow = () => allowAdult !== false && veraAdultOptIn();
+  const allow = () => allowAdult !== false && veraAdultOptIn(); // (false: as with 18+ off)
   const route = veraPlayerLinkRoute(link);
   const st = route ? await veraPlayerLinkStream(link) : null;
-  if (!st) {
-    veraAdultPass(link, "unavailable");
-    return { verdict: "unavailable", st: null, meta: null };
-  }
+  if (!st) return { verdict: "unavailable", st: null, meta: null };
   let m = meta && typeof meta === "object" && (!route.metaId || !meta.id || meta.id === route.metaId) ? meta : null;
   const videoId = route.videoId;
   let verdict = veraStreamAdultVerdict(st, m, { allowAdult: allow(), videoId });
@@ -8248,7 +8255,6 @@ async function veraPlayerLinkVerdict(link, { meta = null, lookup = veraAdultTitl
     m = await Promise.resolve().then(() => lookup(route.type, route.metaId)).catch(() => null);
     verdict = veraStreamAdultVerdict(st, m, { allowAdult: allow(), videoId });
   }
-  if (verdict === "allow" && veraStreamRules.hidden({ st })) verdict = "deny";
   veraAdultPass(link, verdict);
   return { verdict, st, meta: m };
 }
@@ -73513,7 +73519,7 @@ function createMoods(deps = {}) {
           quickPlay.spares = []; veraLast.pending = null;
           return withClass(veraAdultDenial(verdictNow));
         }
-        veraAdultPass(links[0]);
+        veraAdultPass(links[0], verdictNow);
         const after = {};
         links.forEach((l, i) => {
           after[l] = links[i + 1] ? {
@@ -74399,9 +74405,8 @@ function createMoods(deps = {}) {
               spares = veraSparesOf(veraPs.items.filter((x) => !veraBad.has(x)), good);
             }
           }
-          // (18+ may have been switched off while the links were checked. From here to the answer nothing waits, and the
-          // answer's pass lets the app start it: AdultSafetySpec Section 12)
-          veraAdultNow = veraStreamRules.hidden(veraItem) ? "deny" : veraItemAdultVerdict(veraItem, veraMetaNow, veraEp);
+          // (18+ may have been switched off while the links were checked)
+          veraAdultNow = veraItemAdultVerdict(veraItem, veraMetaNow, veraEp);
           veraAdultPass(veraItem.st.deepLinks.player, veraAdultNow);
           if (veraAdultNow !== "allow") {
             quickPlay.spares = []; veraLast.pending = null;
@@ -75532,7 +75537,7 @@ function createMoods(deps = {}) {
       }
       catch (_) { return "unavailable"; }
     },
-    // (that yes still holds: the same viewer, and 18+ still on when it was. engine-rpc.js play)
+    // (what a start asks: veraAdultStartVerdict)
     veraLinkHolds: (link) => veraAdultPassHolds(link),
     veraAdultOn: () => veraAdultOptIn(),
     veraIsKids: () => !!(typeof restrict !== "undefined" && restrict && typeof restrict.kidsAge === "function" && restrict.kidsAge() && !restrict.unlocked),
@@ -75591,7 +75596,7 @@ function createMoods(deps = {}) {
       const good = await veraStreamPicker.probeFirst(candidates, { budgetMs: 8000 });
       // (18+ may have been switched off while the links were checked)
       if (good) {
-        const verdict = veraStreamRules.hidden(good) ? "deny" : veraItemAdultVerdict(good, veraMeta, { videoId });
+        const verdict = veraItemAdultVerdict(good, veraMeta, { videoId });
         veraAdultPass(good.st.deepLinks.player, verdict);
         if (verdict !== "allow") return null;
       }

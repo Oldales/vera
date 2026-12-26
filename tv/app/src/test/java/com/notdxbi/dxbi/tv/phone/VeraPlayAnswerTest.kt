@@ -34,8 +34,23 @@ class VeraPlayAnswerTest {
         assertEquals(VeraPlayAnswer.Launch.NotStarted, launch(false))
         assertEquals(VeraPlayAnswer.Launch.NotStarted, launch(null))
         assertEquals(VeraPlayAnswer.Launch.NotStarted, launch("true"))
-        assertEquals(VeraPlayAnswer.Launch.Refused("Try again."), launch(denied("deny", "Try again.")))
-        assertEquals(VeraPlayAnswer.Launch.Refused(VeraPlayAnswer.UNAVAILABLE_MESSAGE), launch(denied("unavailable")))
+        assertEquals(VeraPlayAnswer.Launch.Refused(false, "Try again."), launch(denied("deny", "Try again.")))
+        assertEquals(VeraPlayAnswer.Launch.Refused(true, VeraPlayAnswer.UNAVAILABLE_MESSAGE), launch(denied("unavailable")))
+        assertEquals(launch(denied("deny")), VeraPlayAnswer.refused("deny"))
+        assertEquals(launch(denied("unavailable")), VeraPlayAnswer.refused("unavailable"))
+    }
+
+    @Test
+    fun aDownloadWhoseTitleCouldNotBeCheckedAsItStartedFollowsItsOwnClass() {
+        val unavailable = VeraPlayAnswer.refused("unavailable")
+        val denied = VeraPlayAnswer.refused("deny")
+        // (null: the file goes on by itself, as savedOutcome says for one that couldn't be checked)
+        assertEquals(null, VeraPlayAnswer.savedEnds(unavailable, kids = false))
+        assertEquals(VeraPlayAnswer.Saved.PlayOffline, VeraPlayAnswer.savedOutcome(false, Stored.CLEAN, VeraPlayAnswer.Missing))
+        assertEquals(VeraPlayAnswer.Saved.Block(VeraPlayAnswer.DENIED_MESSAGE), VeraPlayAnswer.savedOutcome(false, Stored.ADULT, VeraPlayAnswer.Missing))
+        assertEquals(VeraPlayAnswer.Saved.Verify, VeraPlayAnswer.savedOutcome(false, Stored.LEGACY, VeraPlayAnswer.Missing))
+        assertEquals(VeraPlayAnswer.DENIED_MESSAGE, VeraPlayAnswer.savedEnds(denied, kids = false))
+        assertEquals(VeraPlayAnswer.UNAVAILABLE_MESSAGE, VeraPlayAnswer.savedEnds(unavailable, kids = true))
     }
 
     @Test

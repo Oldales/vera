@@ -147,7 +147,7 @@ test("late Continue Watching validation leaves a newer playback request alone", 
     } }, __dxbiEngine: { veraResumeFailed: (r) => errors.push(r) } };
     const location = { hash: "#/board" };
     window.__dxbiTv = { playHash: (link) => link, playCalledOff: () => false, playRoute: (link) => { location.hash = link; } };
-    const api = vm.runInNewContext("let veraPlaybackRequest = 0; ({" + code + "})", { location, window });
+    const api = vm.runInNewContext("let veraPlaybackRequest = 0; ({" + code + "})", { location, window, veraAdultStartVerdict: async () => "allow", playCheckMs: 100 });
     const old = { link: "#/player/old", type: "series", id: "old" };
     assert.equal(await api.play({ link: old.link, viewer: "B", target: "Cast" }), false);
     assert.deepEqual(JSON.parse(JSON.stringify(await api.veraResume({ ...old, viewer: "B" }))), { ok: false, routeBad: false, superseded: true });

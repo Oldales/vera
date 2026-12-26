@@ -265,7 +265,7 @@
           quickPlay.spares = []; veraLast.pending = null;
           return withClass(veraAdultDenial(verdictNow));
         }
-        veraAdultPass(links[0]);
+        veraAdultPass(links[0], verdictNow);
         const after = {};
         links.forEach((l, i) => {
           after[l] = links[i + 1] ? {
