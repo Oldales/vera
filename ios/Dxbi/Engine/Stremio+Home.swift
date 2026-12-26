@@ -1781,13 +1781,6 @@ extension Stremio {
         return sameTitleViewer(scope)
     }
 
-    /** Calls `dx` with a required viewer id so `vera/bridge/engine-rpc.js` enforces `veraProfileSettled()` and rejects stale writes */
-    @discardableResult
-    func dxForViewer(_ who: String?, _ method: String, _ args: Any...) async -> Any? {
-        guard let who, !who.isEmpty else { return nil }
-        return await ask("dx", ["method": method, "args": args, "viewer": who])
-    }
-
     /**
      * Queues a title id for batched `phone.veraSearchMarks` lookup (used by Home and Search hold menus). iOS builds a hold
      * menu without waiting, so the marks are asked for as the poster shows, where Android asks as it is held.
@@ -1923,15 +1916,6 @@ extension Stremio {
             continueWatching.insert(item, at: min(index, continueWatching.count))
         }
         return false
-    }
-
-    func homeLocked() async -> Bool? {
-        await dx("phone.veraLocked") as? Bool
-    }
-
-    func homeUnlock(pin: String?) async -> JSON? {
-        if let pin { return await dx("phone.veraUnlock", pin) as? JSON }
-        return await dx("phone.veraUnlock") as? JSON
     }
 
     func homeMoodsState(who: String? = nil) async -> JSON? {

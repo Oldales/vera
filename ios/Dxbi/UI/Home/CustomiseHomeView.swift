@@ -107,9 +107,9 @@ struct CustomiseHomeView: View {
             let who = stremio.viewer?.id
             rows = computeOrdered(stremio.layout)
             lockState = stremio.kidsNow ? true : nil
-            if let locked = await stremio.homeLocked() {
+            if let locked = await stremio.veraLocked() {
                 if locked {
-                    let unlocked = (await stremio.homeUnlock(pin: nil))?.bool("ok") == true
+                    let unlocked = (await stremio.veraUnlock(nil))?.bool("ok") == true
                     lockState = !unlocked
                 } else {
                     lockState = false
@@ -264,7 +264,7 @@ struct CustomiseHomeView: View {
             pinError = nil
             Task {
                 defer { pinBusy = false }
-                let res = await stremio.homeUnlock(pin: pinText)
+                let res = await stremio.veraUnlock(pinText)
                 if res?.bool("ok") == true {
                     lockState = false
                 } else {
@@ -294,13 +294,11 @@ struct CustomiseHomeView: View {
     }
 }
 
-/** Pure parental-PIN error formatting matching Android's `veraPinLockoutMessage` (`VeraProfileRules.kt`). */
+/** Pure parental-PIN error formatting sharing `PinWait.text` across Profiles, Settings, and Customise Home. */
 enum CustomiseHomePin {
     static func errorMessage(for res: JSON?) -> String {
         if res?.bool("locked") == true {
-            let ms = res?.int("retryAfterMs") ?? 0
-            let secs = ((ms > 0 ? ms : 30_000) + 999) / 1000
-            return "Too many tries. Wait \(secs)s."
+            return PinWait.text(res?.double("retryAfterMs") ?? 0)
         }
         return res?.text("error") ?? "That isn't the parental PIN."
     }

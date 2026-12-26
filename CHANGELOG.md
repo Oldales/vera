@@ -6,6 +6,12 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **One change, everywhere (iPhone and iPad):** A title marked as watched, put in My List or hidden shows that way on Home, in
+  Search, in Library and on its own page at once, and goes back everywhere when it couldn't be saved. Switching 18+ off, or a
+  lower Kids age, also clears what Browse still had open. Signing out, also without a connection, leaves nothing of the last
+  account behind in Library or Search (`ios/Dxbi/Engine/TitleChanged.swift`, `tv/engine-ios/src/nativeMain/kotlin/front/`).
+- **Calmer and steadier rows (iPhone and iPad):** Posters, buttons and chips keep still under a finger with *Reduce Motion* on, and
+  a row where an addon sends the same title twice no longer mixes the two up (`ios/Dxbi/UI/Base/`).
 - **Home closer to Android's (iPhone and iPad):** See all of a pinned Mood opens Browse's own grid, with its filters, order and
   every page. Holding a poster knows what is already watched or in My List, and *Add to category* is there too. A Mood pinned
   or changed in Search shows right on Home, a title removed from Continue Watching comes back once it's watched again, and a
@@ -68,6 +74,7 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   category*, *Remove from My List*, *Not interested* with Undo), and loading, empty, offline, and *Couldn't reach your
   addons* states. Kids age caps, hidden titles, and 18+ rules are enforced on live and cached reads
   (`ios/Dxbi/UI/Library/`, `ios/Dxbi/Engine/Stremio+Library.swift`).
+- **Profile tab and Settings pages (iPhone and iPad):** Rebuilt the Profile tab and Settings to match the Android phone app's sections, order, names, search, and sheets — reading every setting from what the page sends rather than a separate Swift list. Adds the centered profile header with an expandable inline profile switcher, *Check for updates* (with update badge), sentence-case *Report a problem*, *Support Vera*, searchable language pickers, a live subtitle preview, dependency-aware toggles, and a fail-closed parental PIN gate for Settings and Addons on Kids profiles (`ios/Dxbi/UI/Profiles/`, `ios/Dxbi/UI/Settings/`, `ios/Dxbi/Engine/Stremio+Profiles.swift`).
 - **Profile editing, Who's watching?, and Sign in (iPhone and iPad):** Added full *Edit profile* support (name, Stremio, Shows character catalog via `VeraShared`, illustrated with paced retries, colour/emoji, and device photo picture chooser, Kids age levels, parental & Stremio PINs, addon management permission, autoplay, and delete), upgraded *Who's watching?* with Edit mode, hold-to-edit, Kids age/Admin/lock badges, Add profile, and locked-profile recovery, plus Android-parity *Sign in* with password visibility toggle and *Forgot password?* (`ios/Dxbi/UI/Profiles/`, `ios/Dxbi/Engine/Stremio+Profiles.swift`).
 - **API keys, sync, encrypted key sync, Share your setup, and Delete my data (iPhone and iPad):** Added the dedicated *AI & API keys* screen, Vera-styled *Sync server* (with HTTPS validation and custom-server session-token warning), *Encrypted API-key sync* (with masked/privacy-sensitive recovery key and local-only expiring copy), *Delete my data* (with post-delete sync refresh), and *Share your setup* v2 (end-to-end encrypted 8-character code and QR code, 6-digit security code verification, explicit owner approval, monotonic update controls, member Disconnect, and zero API-key sharing), all behind fail-closed parental PIN and viewer-session guards (`ios/Dxbi/UI/Settings/`, `ios/Dxbi/UI/Profiles/ProfileView.swift`, `ios/Dxbi/Engine/Stremio+Profiles.swift`).
 - **Profiles, settings and sharing hold up better (iPhone and iPad):** An adult alone without a PIN gets to their
@@ -77,6 +84,10 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   wrong PIN, and only 4 to 8 digits are sent. *Sync server*, *Encrypted API-key sync*, *Delete my data* and *Addons* have
   *Try again* when they don't load, and a kids profile is locked again when the hidden page restarts
   (`ios/Dxbi/UI/Settings/`, `ios/Dxbi/UI/Profiles/`, `ios/Dxbi/Engine/Stremio+Profiles.swift`).
+- **Lumi on iPhone and iPad:** Drew Wick–Porcelain Lumi in SwiftUI from the same model sheet, five sizes, wardrobe
+  and physics as Android. Little Lumi now appears on empty screens, Watch party, update and What's new sheets, and
+  offline failures, with tap hops, triple-tap star-eye cheers, hold-to-pet, calm Reduce Motion, zero-frame idle sleep,
+  and OneLumi keeping one moving Lumi on screen at a time (`ios/Dxbi/UI/Lumi/`, `ios/Dxbi/Engine/Stremio+Lumi.swift`).
 - **Launch, Customise Lumi and App logo (iPhone and iPad):** The app opens with Lumi's launch, and *Settings → Look & sound*
   has Android's *Customise Lumi* and *App logo* (13 icons) (`ios/Dxbi/UI/Lumi/`).
 - **Video loading screen (iPhone and iPad):** Until a stream's first picture the player shows Android's Cinema backdrop or one
@@ -120,7 +131,6 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   `CatalogStaticSpec.lean`), cutting most catalog traffic off the dynamic Worker and D1 while failing open seamlessly
   if static files are unavailable. Kids, age-capped, 18+, filtered Browse, Moods, search, and For You stay on the live
   Worker as before, and browser cache TTL on cacheable Worker responses rose from 5 minutes to 1 hour.
-- **Profile tab and Settings pages (iPhone and iPad):** Rebuilt the Profile tab and Settings to match the Android phone app's sections, order, names, search, and sheets — reading every setting from what the page sends rather than a separate Swift list. Adds the centered profile header with an expandable inline profile switcher, *Check for updates* (with update badge), sentence-case *Report a problem*, *Support Vera*, searchable language pickers, a live subtitle preview, dependency-aware toggles, and a fail-closed parental PIN gate for Settings and Addons on Kids profiles (`ios/Dxbi/UI/Profiles/`, `ios/Dxbi/UI/Settings/`, `ios/Dxbi/Engine/Stremio+Profiles.swift`).
 - **Quieter sync (all platforms):** Vera asks the sync server only when it can have something new. On an account's only
   device that is about once a day while the app stays open, and when it is started again after 15 minutes; with a second
   device about, it asks within 15 seconds to 5 minutes of coming back to the front, as often as before while both are in
@@ -210,10 +220,6 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 - **Watch party, rejoining:** On the TV, "Rejoin" now goes back into the last party; it did nothing before. On iPhone and
   iPad, Join says at once when no stream is found, instead of after 40 seconds, and two videos with the same title are
   told apart (`dxbi.plugin.js`, `vera/tv2/extras/party-stats.js`, `ios/Dxbi/Engine/Stremio+Party.swift`).
-- **Lumi on iPhone and iPad:** Drew Wick–Porcelain Lumi in SwiftUI from the same model sheet, five sizes, wardrobe
-  and physics as Android. Little Lumi now appears on empty screens, Watch party, update and What's new sheets, and
-  offline failures, with tap hops, triple-tap star-eye cheers, hold-to-pet, calm Reduce Motion, zero-frame idle sleep,
-  and OneLumi keeping one moving Lumi on screen at a time (`ios/Dxbi/UI/Lumi/`, `ios/Dxbi/Engine/Stremio+Lumi.swift`).
 - **Vera's own look (iPhone and iPad):** The app now has Vera's colours, type, buttons, cards and sheets, as on the Android
   phone. The tabs are Home, Search, Library and Profile, with your picture on it; Discover is now **Browse** in Search. For
   development, each part of the app has its own files (`ios/Dxbi/UI/Base`, `ios/README.md`).

@@ -65,7 +65,7 @@ Each release also includes `SHA256SUMS.txt` and GitHub SLSA build provenance att
 - `Calm with Remove animations` — with that Android setting on, phone screens fade into each other in 0.12 s and nothing moves.
 - `Titles you can read` — on Android phones and tablets, iPhone and iPad, a title page swaps a dark logo for a white one, so it stands out from the artwork.
 - `Search, Moods & For you` — typo-tolerant search (with Top Result, shortcuts, typo help, and live Filter & Sort on Android and iPhone / iPad), built-in and custom Moods and the filters in Browse, franchise shelves in order, More Like This, and recommendations shaped by what each profile watches.
-- `Profiles that stay apart` — each viewer keeps their own history, Home, moods, and recommendations; Kids profiles enforce age limits and optional PIN locks across every device. On iPhone and iPad, the player now tags watch progress, play starts, handoffs, and close records with the starting profile id (full Core-profile-lag isolation completes with the bridge follow-up).
+- `Profiles that stay apart` — each viewer keeps their own history, Home, moods, and recommendations; Kids profiles enforce age limits and optional PIN locks across every device. On iPhone and iPad, the player now tags watch progress, play starts, handoffs, and close records with the starting profile id.
 - `Watch party` — watch in sync with friends on any Vera device.
 - `Cast with sound` — on phones and tablets, a video whose sound your TV can't play (Dolby, DTS), or that the TV would start in another language than yours, is cast through the phone, which leaves the picture as it is and turns the sound into stereo. Keep the phone on the same Wi-Fi as the TV.
 - `Cast controls that belong to Vera` — change subtitles, sound, stream, speed and volume on the TV from the phone or tablet. Go back and the cast folds into a small bar over the tabs while the TV plays on.
@@ -160,7 +160,7 @@ Yes. Vera reads the addons on your Stremio account. Catalog, metadata, subtitle,
 <details>
 <summary>How do updates work?</summary>
 
-The Android phone, Android TV and iPad look for a new release at most once a day, and Windows at most once a week.
+The Android phone, Android TV, iPhone and iPad look for a new release at most once a day, and Windows at most once a week.
 When one is out you see an **"Update available"** prompt showing what changed for your device (with download progress on Android phone),
 your version and the new one. Android installs the right APK for your device, Windows downloads in the background and asks to restart, and the iPhone / iPad opens the release page so you can install the new `.ipa` over the old one. To check right away: *Profile → Check for updates* on the phone,
 the profile menu on TV, or *Settings → Check for updates* on Windows.

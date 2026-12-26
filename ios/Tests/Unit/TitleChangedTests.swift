@@ -59,6 +59,7 @@ final class TitleChangedTests: XCTestCase {
         let film = Title(id: "tt99999901", type: "movie", name: "Harbour Lights")
         let libItem = LibraryItem(id: film.id, type: film.type, name: film.name, watched: false, started: true, progress: 0.42)
         stremio.libraryLane.all = [libItem]
+        stremio.libraryLane.allVerified = true
         stremio.libraryLane.searchQuery = "harbour"
         stremio.libraryLane.searchMatches = [libItem]
 
@@ -261,5 +262,66 @@ final class TitleChangedTests: XCTestCase {
         XCTAssertFalse(adultOk)
         XCTAssertEqual(stremio.profilesLane.adultOn, true)
         XCTAssertEqual(stremio.homeLane.rules?.adultContent, true)
+    }
+
+    func testLibrarySafetyAndUnverifiedCacheInTitleChanged() throws {
+        let spy = SpyEngine()
+        let shared = VeraShared(spy)
+        let stremio = makeStremio()
+        let clean = Title(id: "tt99999901", type: "movie", name: "Harbour Lights")
+        var adult = Title(id: "tt99999999", type: "movie", name: "Late Night")
+        adult.genres = ["Adult"]
+
+        // Unverified Library fallback (`allVerified == false`) must never be persisted to disk cache
+        stremio.libraryLane.all = [LibraryItem(clean)]
+        stremio.libraryLane.allVerified = false
+        LibraryLane.saveCached([LibraryItem(clean)], account: stremio.libraryAccountKey, viewerTag: "main:0", defaults: stremio.cache)
+        _ = try XCTUnwrap(stremio.noteTitleWatched(clean, watched: true, for: "main", shared: shared))
+        XCTAssertEqual(stremio.libraryLane.all?.first?.watched, true)
+        XCTAssertNil(LibraryLane.readCached(account: stremio.libraryAccountKey, viewerTag: "main:0", defaults: stremio.cache))
+
+        // With 18+ off, adding an adult-marked title never inserts it into Library memory or cache
+        stremio.profilesLane.adultOn = false
+        stremio.libraryLane.allVerified = true
+        _ = try XCTUnwrap(stremio.noteTitleInList(adult, inList: true, for: "main"))
+        XCTAssertFalse(stremio.libraryLane.all?.contains(where: { $0.id == adult.id }) == true)
+
+        // Adding a clean title sets a non-zero `added` timestamp for Recently Added sorting
+        let another = Title(id: "tt99999902", type: "movie", name: "The Long Orbit")
+        _ = try XCTUnwrap(stremio.noteTitleInList(another, inList: true, for: "main"))
+        let inserted = try XCTUnwrap(stremio.libraryLane.all?.first(where: { $0.id == another.id }))
+        XCTAssertGreaterThan(inserted.added, 0)
+
+        // Unhiding a title clears cached Library snapshot even when `libraryLane.all` is populated
+        LibraryLane.saveCached([LibraryItem(clean)], account: stremio.libraryAccountKey, viewerTag: "main:0", defaults: stremio.cache)
+        _ = try XCTUnwrap(stremio.noteTitleHidden(clean, hidden: false, for: "main", shared: shared))
+        XCTAssertNil(LibraryLane.readCached(account: stremio.libraryAccountKey, viewerTag: "main:0", defaults: stremio.cache))
+    }
+
+    func testALibraryReadUnderWayIsNotTrustedAfterAChange() throws {
+        let shared = VeraShared(SpyEngine())
+        let stremio = makeStremio()
+        let film = Title(id: "tt99999901", type: "movie", name: "Harbour Lights")
+        stremio.libraryLane.all = [LibraryItem(film)]
+
+        // Every change and every undo is counted: loadLibraryAll and searchLibrary ask again when the count moved
+        var before = stremio.libraryLane.changes
+        let watched = try XCTUnwrap(stremio.noteTitleWatched(film, watched: true, for: "main", shared: shared))
+        XCTAssertGreaterThan(stremio.libraryLane.changes, before)
+        before = stremio.libraryLane.changes
+        watched.undo()
+        XCTAssertGreaterThan(stremio.libraryLane.changes, before)
+
+        // 18+ switched: a read that began under the old rule has the old number, so it can't put its titles back
+        let load = stremio.libraryLane.loadSeq
+        let search = stremio.libraryLane.searchSeq
+        stremio.libraryLane.loading = true
+        stremio.libraryLane.searchMatches = [LibraryItem(film)]
+        _ = try XCTUnwrap(stremio.noteAdultContentChanged(false, for: "main", shared: shared))
+        XCTAssertNil(stremio.libraryLane.all)
+        XCTAssertNil(stremio.libraryLane.searchMatches)
+        XCTAssertFalse(stremio.libraryLane.loading)
+        XCTAssertGreaterThan(stremio.libraryLane.loadSeq, load)
+        XCTAssertGreaterThan(stremio.libraryLane.searchSeq, search)
     }
 }

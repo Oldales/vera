@@ -33,6 +33,10 @@ final class LibraryLane: LaneState {
 
     /** Tag ("id:kids") that `all`, `categories` and `searchMatches` belong to */
     @ObservationIgnored var loadedForTag: String?
+    /** Whether `all` came from a verified `LibrarySafety` read (only verified lists may be persisted to disk cache) */
+    @ObservationIgnored var allVerified = false
+    /** Goes up at every title change made on the phone (TitleChanged.swift): an answer asked for before one is asked for again */
+    @ObservationIgnored private(set) var changes = 0
     @ObservationIgnored private var loadTask: Task<Void, Never>?
     @ObservationIgnored private var searchTask: Task<Void, Never>?
     @ObservationIgnored private var categoriesTask: Task<Void, Never>?
@@ -68,6 +72,7 @@ final class LibraryLane: LaneState {
         downloadBatchTask?.cancel()
         downloadBatchTask = nil
         loadedForTag = nil
+        allVerified = false
         all = nil
         loadError = nil
         loading = false
@@ -82,6 +87,23 @@ final class LibraryLane: LaneState {
         selection.leave()
         downloadAsk = nil
         downloadBusy = nil
+    }
+
+    func titleChanged() { changes += 1 }
+
+    /** 18+ was switched: nothing read under the old rule stays, nor may a read that is still under way bring it back */
+    func dropTitles() {
+        loadSeq += 1
+        searchSeq += 1
+        loadTask?.cancel()
+        loadTask = nil
+        searchTask?.cancel()
+        searchTask = nil
+        all = nil
+        allVerified = false
+        loading = false
+        searchMatches = nil
+        searchLoading = false
     }
 
     func setDownloadBatchTask(_ task: Task<Void, Never>) {
@@ -180,20 +202,6 @@ extension Stremio {
         return await adultOn(for: who)
     }
 
-    /** Calls a plugin dx method with the active viewer id tagged so the page rejects stale viewer calls */
-    func veraDxForViewer(_ viewerId: String?, _ method: String, _ args: Any..., timeout: Double = 20) async -> Any? {
-        var payload: JSON = ["method": method, "args": args]
-        if let viewerId, !viewerId.isEmpty { payload["viewer"] = viewerId }
-        return await ask("dx", payload, timeout: timeout)
-    }
-
-    /** Same as veraDxForViewer, preserving the thrown error message for offline / reach failure states */
-    func veraDxThrowing(_ viewerId: String?, _ method: String, _ args: Any..., timeout: Double = 20) async throws -> Any? {
-        var payload: JSON = ["method": method, "args": args]
-        if let viewerId, !viewerId.isEmpty { payload["viewer"] = viewerId }
-        return try await page.call("dx", payload, timeout: timeout)
-    }
-
     // MARK: - Legacy Stremio library model (kept for compatibility when needed)
 
     func loadLibrary(_ type: String? = nil) {
@@ -248,6 +256,7 @@ extension Stremio {
             //    Bounded timeout ensures opening Library offline never hangs waiting for Kotlin Front.viewer() rules.
             if !force, self.libraryLane.all == nil, let whoTag,
                let cached = LibraryLane.readCached(account: acct, viewerTag: whoTag, defaults: self.cache) {
+                let changes = self.libraryLane.changes
                 let outcome = await LibrarySafety.filterReadOutcome(
                     cached,
                     allowAdult: self.libraryCachedAllowAdult,
@@ -257,8 +266,9 @@ extension Stremio {
                 )
                 guard !Task.isCancelled, seq == self.libraryLane.loadSeq,
                       (self.veraTag(self.viewer) ?? self.veraCacheViewer) == whoTag else { return }
-                if case .verified(let safeCached) = outcome, !safeCached.isEmpty {
+                if case .verified(let safeCached) = outcome, !safeCached.isEmpty, changes == self.libraryLane.changes {
                     self.libraryLane.all = safeCached
+                    self.libraryLane.allVerified = true
                 }
             }
 
@@ -278,9 +288,10 @@ extension Stremio {
             let started = Date()
             var otherViewerHits = 0
             while !Task.isCancelled {
+                let changes = self.libraryLane.changes
                 let raw: Any?
                 do {
-                    raw = try await self.veraDxThrowing(who, "phone.veraLibrarySearch", "", true)
+                    raw = try await self.dxForViewerThrowing(who, "phone.veraLibrarySearch", "", true)
                 } catch {
                     guard !Task.isCancelled, seq == self.libraryLane.loadSeq else { return }
                     guard (self.veraTag(self.viewer) ?? self.veraCacheViewer) == whoTag else { return }
@@ -330,10 +341,13 @@ extension Stremio {
                 )
                 guard !Task.isCancelled, seq == self.libraryLane.loadSeq,
                       (self.veraTag(self.viewer) ?? self.veraCacheViewer) == whoTag else { return }
+                // A title changed while this was being read: the answer may still have it the old way
+                guard changes == self.libraryLane.changes else { continue }
 
                 switch outcome {
                 case .verified(let safeItems):
                     self.libraryLane.all = safeItems
+                    self.libraryLane.allVerified = true
                     self.libraryLane.loading = false
                     self.libraryLane.loadError = nil
                     if let whoTag, !finalKids {
@@ -343,6 +357,7 @@ extension Stremio {
                     self.libraryLane.loading = false
                     if let fallback {
                         self.libraryLane.all = fallback
+                        self.libraryLane.allVerified = false
                         self.libraryLane.loadError = nil
                     } else if self.libraryLane.all == nil {
                         self.libraryLane.loadError = "Library could not verify titles. Try again."
@@ -392,9 +407,10 @@ extension Stremio {
 
             var tries = 0
             while !Task.isCancelled {
+                let changes = self.libraryLane.changes
                 let raw: Any?
                 do {
-                    raw = try await self.veraDxThrowing(who, "phone.veraLibrarySearch", q, false)
+                    raw = try await self.dxForViewerThrowing(who, "phone.veraLibrarySearch", q, false)
                 } catch {
                     guard !Task.isCancelled, seq == self.libraryLane.searchSeq else { return }
                     guard (self.veraTag(self.viewer) ?? self.veraCacheViewer) == whoTag else { return }
@@ -441,6 +457,7 @@ extension Stremio {
                 )
                 guard !Task.isCancelled, seq == self.libraryLane.searchSeq,
                       (self.veraTag(self.viewer) ?? self.veraCacheViewer) == whoTag else { return }
+                guard changes == self.libraryLane.changes else { continue }
 
                 self.libraryLane.searchLoading = false
                 switch outcome {
@@ -475,7 +492,7 @@ extension Stremio {
 
     @discardableResult
     func fetchLibraryCategories(for who: String, tag whoTag: String) async -> Bool {
-        guard let obj = await veraDxForViewer(who, "phone.veraLibraryCategories") as? JSON else { return false }
+        guard let obj = await dxForViewer(who, "phone.veraLibraryCategories") as? JSON else { return false }
         guard !Task.isCancelled, viewer?.id == who, veraTag(viewer) == whoTag else { return false }
         let answerViewer = obj.string("viewer")
         if !answerViewer.isEmpty && answerViewer != who { return false }
@@ -495,7 +512,7 @@ extension Stremio {
         guard let who = viewer?.id, let whoTag = veraTag(viewer) else { return false }
         let before = libraryLane.categories
         libraryLane.categories = next
-        let raw = await veraDxForViewer(who, "phone.veraSaveLibraryCategories", LibraryCategory.json(next))
+        let raw = await dxForViewer(who, "phone.veraSaveLibraryCategories", LibraryCategory.json(next))
         guard !Task.isCancelled, viewer?.id == who, veraTag(viewer) == whoTag else { return false }
         if let obj = raw as? JSON, obj.bool("ok") {
             let answerViewer = obj.string("viewer")
@@ -525,7 +542,7 @@ extension Stremio {
         Task { @MainActor [weak self] in
             guard let self else { return }
             let whoArg: Any = who.map { $0 as Any } ?? NSNull()
-            let raw = await self.veraDxForViewer(who, "phone.veraSearchWatched", item.bridgePayload, to, whoArg)
+            let raw = await self.dxForViewer(who, "phone.veraSearchWatched", item.bridgePayload, to, whoArg)
             guard self.sameTitleViewer(stamp), self.viewer?.id == who, self.veraTag(self.viewer) == whoTag else { return }
             guard let obj = raw as? JSON, obj.bool("direct") else {
                 onFallbackOpen()
@@ -537,7 +554,7 @@ extension Stremio {
                 guard let self, self.sameTitleViewer(stamp), self.viewer?.id == who, self.veraTag(self.viewer) == whoTag else { return }
                 Task { @MainActor [weak self] in
                     guard let self else { return }
-                    let undoRaw = await self.veraDxForViewer(who, "phone.veraSearchWatched", item.bridgePayload, !to, whoArg, true)
+                    let undoRaw = await self.dxForViewer(who, "phone.veraSearchWatched", item.bridgePayload, !to, whoArg, true)
                     guard self.sameTitleViewer(stamp), self.viewer?.id == who, self.veraTag(self.viewer) == whoTag else { return }
                     if (undoRaw as? JSON)?.bool("direct") == true {
                         undoChange?.undo()
@@ -556,7 +573,7 @@ extension Stremio {
         Task { @MainActor [weak self] in
             guard let self else { return }
             let whoArg: Any = who.map { $0 as Any } ?? NSNull()
-            let raw = await self.veraDxForViewer(who, "phone.veraSearchList", item.bridgePayload, false, whoArg)
+            let raw = await self.dxForViewer(who, "phone.veraSearchList", item.bridgePayload, false, whoArg)
             guard self.sameTitleViewer(stamp), self.viewer?.id == who, self.veraTag(self.viewer) == whoTag else { return }
             guard (raw as? JSON)?.bool("ok") == true else {
                 self.show("Couldn't remove from My List")
@@ -568,7 +585,7 @@ extension Stremio {
                 guard let self, self.sameTitleViewer(stamp), self.viewer?.id == who, self.veraTag(self.viewer) == whoTag else { return }
                 Task { @MainActor [weak self] in
                     guard let self else { return }
-                    let undoRaw = await self.veraDxForViewer(who, "phone.veraSearchList", item.bridgePayload, true, whoArg)
+                    let undoRaw = await self.dxForViewer(who, "phone.veraSearchList", item.bridgePayload, true, whoArg)
                     guard self.sameTitleViewer(stamp), self.viewer?.id == who, self.veraTag(self.viewer) == whoTag else { return }
                     if (undoRaw as? JSON)?.bool("ok") == true {
                         undoChange?.undo()
@@ -586,7 +603,7 @@ extension Stremio {
         let stamp = titleViewerStamp()
         Task { @MainActor [weak self] in
             guard let self else { return }
-            let raw = await self.veraDxForViewer(who, "phone.veraHide", item.type, item.id, item.name, item.poster ?? "", true)
+            let raw = await self.dxForViewer(who, "phone.veraHide", item.type, item.id, item.name, item.poster ?? "", true)
             guard self.sameTitleViewer(stamp), self.viewer?.id == who, self.veraTag(self.viewer) == whoTag else { return }
             guard (raw as? JSON)?.bool("hidden") == true else {
                 self.show("Couldn't hide the title")
@@ -598,7 +615,7 @@ extension Stremio {
                 guard let self, self.sameTitleViewer(stamp), self.viewer?.id == who, self.veraTag(self.viewer) == whoTag else { return }
                 Task { @MainActor [weak self] in
                     guard let self else { return }
-                    let undoRaw = await self.veraDxForViewer(who, "phone.veraHide", item.type, item.id, item.name, item.poster ?? "", false)
+                    let undoRaw = await self.dxForViewer(who, "phone.veraHide", item.type, item.id, item.name, item.poster ?? "", false)
                     guard self.sameTitleViewer(stamp), self.viewer?.id == who, self.veraTag(self.viewer) == whoTag else { return }
                     if let obj = undoRaw as? JSON, obj["hidden"] as? Bool == false {
                         undoChange?.undo()
@@ -607,51 +624,6 @@ extension Stremio {
                     }
                 }
             }
-        }
-    }
-
-    private func patchLibraryItem(id: String, _ change: (inout LibraryItem) -> Void) {
-        if var list = libraryLane.all, let idx = list.firstIndex(where: { $0.id == id }) {
-            change(&list[idx])
-            libraryLane.all = list
-            if let whoTag = veraTag(viewer), !(viewer?.kids ?? kidsNow) {
-                LibraryLane.saveCached(list, account: libraryAccountKey, viewerTag: whoTag, defaults: cache)
-            }
-        }
-        if var matches = libraryLane.searchMatches, let idx = matches.firstIndex(where: { $0.id == id }) {
-            change(&matches[idx])
-            libraryLane.searchMatches = matches
-        }
-    }
-
-    private func removeLibraryItemLocally(id: String) {
-        if var list = libraryLane.all {
-            list.removeAll { $0.id == id }
-            libraryLane.all = list
-            if let whoTag = veraTag(viewer), !(viewer?.kids ?? kidsNow) {
-                LibraryLane.saveCached(list, account: libraryAccountKey, viewerTag: whoTag, defaults: cache)
-            }
-        }
-        if var matches = libraryLane.searchMatches {
-            matches.removeAll { $0.id == id }
-            libraryLane.searchMatches = matches
-        }
-    }
-
-    private func restoreLibraryItemLocally(_ item: LibraryItem, at index: Int?) {
-        if var list = libraryLane.all, !list.contains(where: { $0.id == item.id }) {
-            let insertAt = min(index ?? 0, list.count)
-            list.insert(item, at: insertAt)
-            libraryLane.all = list
-            if let whoTag = veraTag(viewer), !(viewer?.kids ?? kidsNow) {
-                LibraryLane.saveCached(list, account: libraryAccountKey, viewerTag: whoTag, defaults: cache)
-            }
-        }
-        if let q = libraryLane.searchQuery, !q.isEmpty, var matches = libraryLane.searchMatches,
-           !matches.contains(where: { $0.id == item.id }),
-           !LibrarySearchMatch.filter([item], query: q).isEmpty {
-            matches.insert(item, at: 0)
-            libraryLane.searchMatches = matches
         }
     }
 
@@ -846,7 +818,7 @@ extension Stremio {
         for who: String?
     ) async -> Result<JSON, Page.Failure> {
         guard !kidsNow else { return .failure(Page.Failure(message: "Downloads aren't available on a kids profile.")) }
-        guard let answer = await veraDxForViewer(who, "phone.download", type, metaId, videoId, quality, timeout: 60) as? JSON else {
+        guard let answer = await dxForViewer(who, "phone.download", type, metaId, videoId, quality, timeout: 60) as? JSON else {
             return .failure(Page.Failure(message: "Vera didn't answer. Try again."))
         }
         if let stream = answer.object("stream") {
@@ -890,7 +862,7 @@ extension Stremio {
             if kidsNow {
                 let type = item.payload.string("metaType")
                 let id = item.payload.string("veraTitle")
-                guard !type.isEmpty, !id.isEmpty, await veraDxForViewer(who, "phone.veraDecide", type, id) as? Bool == true else {
+                guard !type.isEmpty, !id.isEmpty, await dxForViewer(who, "phone.veraDecide", type, id) as? Bool == true else {
                     if stillValid() { show(Self.kidsDenied) }
                     return
                 }
@@ -906,7 +878,7 @@ extension Stremio {
                 "filename": original.string("filename"),
             ]
             if item.adultClass != .legacy { saved["veraAdult"] = item.adultClass.rawValue }
-            let answer = await veraDxForViewer(who, "phone.veraSavedLink", saved, [Any]())
+            let answer = await dxForViewer(who, "phone.veraSavedLink", saved, [Any]())
             guard stillValid() else { return }
             let reply = answer as? JSON
             // (P0-A HIGH 1: the class the page found for the title online, never from one it couldn't find; a legacy

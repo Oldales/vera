@@ -290,6 +290,18 @@ final class ProfileSwitchFlushTests: XCTestCase {
         func stopForViewerSwitch() { stopCount += 1 }
     }
 
+    private final class SharedAccountSpy: SharedEngine, @unchecked Sendable {
+        let isHere = true
+        private let lock = NSLock()
+        private(set) var told: [(name: String, args: String)] = []
+
+        func ask(_ name: String, _ args: String) async -> String? { nil }
+        func listen(_ name: String, _ args: String) -> AsyncStream<String> { AsyncStream { $0.finish() } }
+        func tell(_ name: String, _ args: String) {
+            lock.withLock { told.append((name, args)) }
+        }
+    }
+
     /** Real `Stremio` lifecycle: `signOut()` tears down active playback & bumps sequences; `veraChooseViewer` balances `veraSwitchDepth` */
     @MainActor
     func testStremioSignOutAndChooseViewerLifecycle() async {
@@ -410,13 +422,18 @@ final class ProfileSwitchFlushTests: XCTestCase {
         }
 
         // Account switch (signingOut: false)
+        let spy = SharedAccountSpy()
+        let shared = VeraShared(spy)
         seed()
-        stremio.veraClearAccountState(signingOut: false)
+        stremio.veraClearAccountState(signingOut: false, shared: shared)
         assertCleared(signingOut: false)
+        XCTAssertTrue(spy.told.isEmpty)
 
-        // Sign-out (signingOut: true)
+        // Sign-out (signingOut: true) — also notifies VeraShared immediately for offline sign-out
         seed()
-        stremio.veraClearAccountState(signingOut: true)
+        stremio.veraClearAccountState(signingOut: true, shared: shared)
         assertCleared(signingOut: true)
+        XCTAssertEqual(spy.told.last?.name, "account")
+        XCTAssertTrue(spy.told.last?.args.contains("\"key\":\"\"") == true)
     }
 }

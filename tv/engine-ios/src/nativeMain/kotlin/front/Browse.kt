@@ -121,6 +121,19 @@ internal class Browsing(private val front: Front) {
 
     fun typedOf(who: String): TypedKept = locked(lock) { typed?.takeIf { it.viewer == who } ?: TypedKept(who).also { typed = it } }
 
+    /** Clears every viewer's saved Browse position, cached genres, and typed search state (account switch or sign-out). */
+    fun clear() {
+        left.clear()
+        genres.clear()
+        locked(lock) { typed = null }
+    }
+
+    /** Drops [who]'s saved Browse position and cached typed search when 18+ or Kids age limits change in place. */
+    fun clearLeft(who: String) {
+        left.remove(who)
+        locked(lock) { if (typed?.viewer == who) typed = null }
+    }
+
     /** (a choice made at once can come before the session itself is on: it waits for it) */
     private fun channel(id: String): Channel<JSONObject> = locked(lock) {
         told.getOrPut(id) {
@@ -158,11 +171,19 @@ internal class Browsing(private val front: Front) {
         launch { for (o in said) act(engine, o) }
         val effects = Effects(this)
         var last = ""
+        var lastLimits: Triple<Boolean, Boolean, Int>? = null
         combine(engine.stateFlow, front.rules) { _, _ -> }.collect {
+            val r = front.rules.value
+            val kids = front.kids
+            val limits = Triple(kids, r?.adultContent == true, r?.kidsAge ?: 0)
+            if (lastLimits != null && lastLimits != limits) {
+                SearchGridKept.clear()
+                engine.dispatch(SearchSessionAction.SyncKids(kids, cacheFlipped = true))
+            }
+            lastLimits = limits
             // (read now: what an effect below did is in it already)
             val s = engine.state
             val f = s.filters
-            val kids = front.kids
             effects.on("kids", kids) { engine.syncKids(kids) }
             effects.on("config", listOf(kids, s.reload)) { engine.loadInitialConfig() }
             effects.on("sort", listOf(s.keyed, s.config != null, f?.optString("sort"))) { engine.dispatch(SearchSessionAction.SyncKeylessSort) }

@@ -315,8 +315,8 @@ struct HomeView: View {
 
                     if !resume.isEmpty {
                         Shelf(title: "Continue Watching") {
-                            ForEach(resume) { item in
-                                HomeContinueTile(item: item)
+                            ForEach(veraUniqueKeys(resume) { "\($0.title.type):\($0.id)" }) { entry in
+                                HomeContinueTile(item: entry.item)
                             }
                         }
                         .padding(.bottom, VeraSpace.rowBottom)
@@ -339,7 +339,8 @@ struct HomeView: View {
 
                     if !isFailing && kind == nil && !displayedAiring.isEmpty {
                         Shelf(title: "Airing This Week", gap: VeraSpace.sm) {
-                            ForEach(displayedAiring) { item in
+                            ForEach(veraUniqueKeys(displayedAiring) { $0.id }) { entry in
+                                let item = entry.item
                                 NavigationLink(value: Route.title(TitleRef(type: "series", id: item.id, name: item.name))) {
                                     HomeAiringCard(item: item)
                                         .zoomSource(item.id)
@@ -559,7 +560,7 @@ struct HomeView: View {
         guard let scope = stremio.homeViewerOrSay() else { return }
         let go: @MainActor () -> Void = { then(scope) }
         Task {
-            switch await stremio.homeLocked() {
+            switch await stremio.veraLocked() {
             case nil:
                 if stremio.sameHomeViewer(scope) {
                     stremio.show("Vera isn't ready yet. Try again in a moment.")
@@ -567,7 +568,7 @@ struct HomeView: View {
             case false:
                 if stremio.sameHomeViewer(scope) { go() }
             case true:
-                let ok = (await stremio.homeUnlock(pin: nil))?.bool("ok") == true
+                let ok = (await stremio.veraUnlock(nil))?.bool("ok") == true
                 guard stremio.sameHomeViewer(scope) else { return }
                 if ok { go() } else { pendingPinAction = go }
             }
@@ -712,7 +713,8 @@ struct HomeView: View {
             let meta = HomeRowOrder.rowMeta(type: mood.filterType, from: "Vera mood")
             HomeMoodShelf(title: mood.name, onSeeAll: { seeAllMood = mood }) {
                 // (as on Android, Home's posters don't say what was watched: the menu does)
-                ForEach(Array(items.prefix(30))) { title in
+                ForEach(veraUniqueTitles(Array(items.prefix(30)))) { entry in
+                    let title = entry.item
                     NavigationLink(value: Route.title(title.ref)) {
                         PosterCard(title: title)
                             .zoomSource(title.id)
@@ -736,7 +738,8 @@ struct HomeView: View {
 
     private func titleRow(_ name: String, _ items: [Title], see: Route? = nil, entry: HomeRowEntry, meta: String?, index: Int, total: Int, visibleKeys: [String]) -> some View {
         Shelf(title: name, see: see) {
-            ForEach(Array(items.prefix(30))) { title in
+            ForEach(veraUniqueTitles(Array(items.prefix(30)))) { entry in
+                let title = entry.item
                 NavigationLink(value: Route.title(title.ref)) {
                     PosterCard(title: title)
                         .zoomSource(title.id)

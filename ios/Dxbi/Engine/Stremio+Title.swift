@@ -307,7 +307,7 @@ extension Stremio {
 
     func veraTitle(_ type: String, _ id: String) async -> TitleAccess? {
         let stamp = titleViewerStamp()
-        let answer = await veraDxForViewer(viewer?.id, "phone.veraTitle", type, id) as? JSON
+        let answer = await dxForViewer(viewer?.id, "phone.veraTitle", type, id) as? JSON
         return sameTitleViewer(stamp) ? answer.map(TitleAccess.init) : nil
     }
 
@@ -315,7 +315,7 @@ extension Stremio {
     func veraHide(_ title: Title, hidden: Bool) async -> TitleSaved {
         guard let who = viewer?.id else { return .failed }
         let stamp = titleViewerStamp()
-        let answer = await veraDxForViewer(who, "phone.veraHide", title.type, title.id, title.name, title.poster ?? "", hidden)
+        let answer = await dxForViewer(who, "phone.veraHide", title.type, title.id, title.name, title.poster ?? "", hidden)
         guard sameTitleViewer(stamp) else { return .gone }
         guard let now = (answer as? JSON)?["hidden"] as? Bool else { return .failed }
         noteTitleHidden(title, hidden: now, for: who, stamp: stamp)
@@ -327,7 +327,7 @@ extension Stremio {
     func veraAllow(_ type: String, _ id: String, pin: String? = nil) async -> JSON? {
         guard let who = viewer?.id else { return nil }
         let stamp = titleViewerStamp()
-        let answer = await veraDxForViewer(who, "phone.veraAllow", type, id, pin ?? NSNull())
+        let answer = await dxForViewer(who, "phone.veraAllow", type, id, pin ?? NSNull())
         return sameTitleViewer(stamp) ? answer as? JSON : nil
     }
 
@@ -336,7 +336,7 @@ extension Stremio {
         guard let who = viewer?.id else { return .failed }
         let stamp = titleViewerStamp()
         let want: JSON = ["play": option.play, "addon": option.addon, "filename": option.filename]
-        let kept = await veraDxForViewer(who, "phone.veraStreamWrong", option.index, want) as? Bool == true
+        let kept = await dxForViewer(who, "phone.veraStreamWrong", option.index, want) as? Bool == true
         guard sameTitleViewer(stamp) else { return .gone }
         return kept ? .done : .failed
     }
@@ -346,7 +346,7 @@ extension Stremio {
     /** [who]'s categories; nil when they couldn't be read */
     func libraryCategories(of who: String) async -> [LibraryCategory]? {
         guard !who.isEmpty else { return nil }
-        let list = Self.categories(await veraDxForViewer(who, "phone.veraLibraryCategories"), of: who, now: viewer?.id)
+        let list = Self.categories(await dxForViewer(who, "phone.veraLibraryCategories"), of: who, now: viewer?.id)
         keepInLibrary(list)
         return list
     }
@@ -361,7 +361,7 @@ extension Stremio {
     /** Saves [list] in place of all of [who]'s categories: only ever one made from what was read */
     func saveLibraryCategories(_ list: [LibraryCategory], of who: String) async -> TitleSaved {
         guard viewer?.id == who else { return .gone }
-        let answer = await veraDxForViewer(who, "phone.veraSaveLibraryCategories", LibraryCategory.json(list)) as? JSON
+        let answer = await dxForViewer(who, "phone.veraSaveLibraryCategories", LibraryCategory.json(list)) as? JSON
         guard viewer?.id == who else { return .gone }
         guard let answer, answer.bool("ok") else {
             // (no answer doesn't mean it wasn't kept: the Library tab shows what there is now)

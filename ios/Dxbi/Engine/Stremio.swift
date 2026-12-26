@@ -331,6 +331,32 @@ final class Stremio {
         await ask("dx", ["method": method, "args": args])
     }
 
+    /**
+     * Calls `dx` for one viewer: the page does it only while that viewer is on and their profile has settled
+     * (`dx` in `vera/bridge/engine-rpc.js`). Nobody known yet: it isn't asked at all, as Android's `veraCallForViewer`
+     */
+    @discardableResult
+    func dxForViewer(_ viewerId: String?, _ method: String, _ args: Any..., timeout: Double = 20) async -> Any? {
+        await dxForViewerArray(viewerId, method, args, timeout: timeout)
+    }
+
+    /** Array-argument form of `dxForViewer` for callers that build their own argument list */
+    @discardableResult
+    func dxForViewerArray(_ viewerId: String?, _ method: String, _ args: [Any], timeout: Double = 20) async -> Any? {
+        guard let viewerId, !viewerId.isEmpty else { return nil }
+        return await ask("dx", ["method": method, "args": args, "viewer": viewerId], timeout: timeout)
+    }
+
+    /**
+     * For a read that has to say why it failed (Library): throws what went wrong. Asked before anyone is known it goes without
+     * a viewer, and its caller checks who the answer says it's for
+     */
+    func dxForViewerThrowing(_ viewerId: String?, _ method: String, _ args: Any..., timeout: Double = 20) async throws -> Any? {
+        var payload: JSON = ["method": method, "args": args]
+        if let viewerId, !viewerId.isEmpty { payload["viewer"] = viewerId }
+        return try await page.call("dx", payload, timeout: timeout)
+    }
+
     /** Pulls fresh library, account, addons, notifications and sync when the app comes back to the foreground */
     internal func freshen() {
         Task { await dx("phone.veraFreshen") }
@@ -500,6 +526,10 @@ final class Stremio {
 
     // Vera (REV 90): clear all account- and viewer-scoped state on sign-out or account change
     func veraClearAccountState(signingOut: Bool) {
+        veraClearAccountState(signingOut: signingOut, shared: .shared)
+    }
+
+    func veraClearAccountState(signingOut: Bool, shared: VeraShared) {
         veraOnViewerSwitch(to: nil)
         viewers = []
         viewer = nil
@@ -524,6 +554,8 @@ final class Stremio {
             veraLastAccountHasId = false
             account = nil
             cache.removeObject(forKey: "state.ctx")
+            // Offline sign-out gets no ctx push from the page: clear the shared Kotlin engine right away
+            shared.account(["signedIn": false])
         }
     }
 

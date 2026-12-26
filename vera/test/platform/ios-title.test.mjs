@@ -10,7 +10,7 @@ const engine = read("ios/Dxbi/Engine/Stremio+Title.swift");
 
 test("what a title page changes or asks for a viewer says which viewer", () => {
   for (const method of ["Title", "Hide", "Allow", "StreamWrong", "LibraryCategories", "SaveLibraryCategories"]) {
-    assert.match(engine, new RegExp(`veraDxForViewer\\([^\\n]*"phone\\.vera${method}"`), method);
+    assert.match(engine, new RegExp(`dxForViewer\\([^\\n]*"phone\\.vera${method}"`), method);
     // (`dx` leaves the viewer out: the page would do it for whoever is watching by then)
     assert.doesNotMatch(engine, new RegExp(`[^\\w]dx\\("phone\\.vera${method}"`), method);
   }

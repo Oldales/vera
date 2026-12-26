@@ -93,6 +93,46 @@ struct ShelfPlaceholder: View {
     }
 }
 
+/** One item with a collision-free identity for `ForEach` (mirrors Android's `veraUniqueKeys` in `VeraLazyKeys.kt`) */
+struct VeraKeyed<Item>: Identifiable {
+    let id: String
+    let item: Item
+}
+
+/**
+ * Collision-free keys for `items` from `baseKey`: the first item with a non-empty base key keeps it verbatim
+ * (preserving scroll and animation identity), while blank keys or duplicates receive a deterministic `#n` suffix.
+ */
+func veraUniqueKeys<Item>(_ items: [Item], key baseKey: (Item) -> String) -> [VeraKeyed<Item>] {
+    guard !items.isEmpty else { return [] }
+    var used = Set<String>(minimumCapacity: items.count * 2)
+    var counts = Dictionary<String, Int>(minimumCapacity: items.count)
+    var out: [VeraKeyed<Item>] = []
+    out.reserveCapacity(items.count)
+    for (i, item) in items.enumerated() {
+        let raw = baseKey(item)
+        if !raw.isEmpty, used.insert(raw).inserted {
+            counts[raw] = 1
+            out.append(VeraKeyed(id: raw, item: item))
+        } else {
+            var n = counts[raw] ?? (raw.isEmpty ? i : 1)
+            var candidate = "\(raw)\u{0}#\(n)"
+            while !used.insert(candidate).inserted {
+                n += 1
+                candidate = "\(raw)\u{0}#\(n)"
+            }
+            counts[raw] = n + 1
+            out.append(VeraKeyed(id: candidate, item: item))
+        }
+    }
+    return out
+}
+
+/** Collision-free keys for `[Title]`: keys on `type:id` so movies and series sharing an id never collide, nor duplicates. */
+func veraUniqueTitles(_ items: [Title]) -> [VeraKeyed<Title>] {
+    veraUniqueKeys(items) { "\($0.type):\($0.id)" }
+}
+
 /** Posters in a grid: as many across as Vera has on every phone, tablet and window this wide */
 struct PosterGrid: View {
     @Environment(\.veraWidth) private var screen
@@ -100,14 +140,16 @@ struct PosterGrid: View {
     var onEnd: (() -> Void)?
 
     var body: some View {
+        let keyed = veraUniqueTitles(items)
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: VeraSpace.posterGap), count: VeraSize.columns(screen)), spacing: VeraSpace.gridRowGap) {
-            ForEach(items) { title in
+            ForEach(keyed) { entry in
+                let title = entry.item
                 NavigationLink(value: Route.title(title.ref)) {
                     PosterCard(title: title, fills: true).zoomSource(title.id)
                 }
                 .buttonStyle(VeraPressStyle())
                 .titleMenu(title)
-                .onAppear { if title.id == items.last?.id { onEnd?() } }
+                .onAppear { if entry.id == keyed.last?.id { onEnd?() } }
             }
         }
         .padding(.horizontal, VeraSpace.gutter)

@@ -657,11 +657,15 @@ final class HomeTests: XCTestCase {
     func testCustomiseHomePinLockoutAndWrongPinMessages() {
         XCTAssertEqual(
             CustomiseHomePin.errorMessage(for: ["wrongPin": true, "locked": true, "retryAfterMs": 28_400]),
-            "Too many tries. Wait 29s."
+            "Too many tries. Wait 29 s."
         )
         XCTAssertEqual(
             CustomiseHomePin.errorMessage(for: ["wrongPin": true, "locked": true]),
-            "Too many tries. Wait 30s."
+            "Too many tries. Wait 30 s."
+        )
+        XCTAssertEqual(
+            CustomiseHomePin.errorMessage(for: ["wrongPin": true, "locked": true, "retryAfterMs": 90_000]),
+            "Too many tries. Wait 2 min."
         )
         XCTAssertEqual(
             CustomiseHomePin.errorMessage(for: ["wrongPin": true]),
