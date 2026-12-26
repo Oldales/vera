@@ -42,6 +42,14 @@ struct SettingsPageView: View {
     private var subOutlineHex: String? { stremio.stremioSettingValue("subtitlesOutlineColor") as? String }
 
     var body: some View {
+        if page == "AI & API keys" {
+            ApiKeysView()
+        } else {
+            pageBody
+        }
+    }
+
+    private var pageBody: some View {
         Group {
             if needsGate {
                 KidsPinGateView(

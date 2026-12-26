@@ -24,6 +24,8 @@ final class ProfilesLane: LaneState {
     var syncServerBuiltIn = ""
     var syncServerActive = ""
     var syncServerFull = ""
+    /** What Profile's Share your setup row says (who you share with or whose setup you get) */
+    var shareNote: String?
 
     /** Optimistic Stremio core setting overrides until Stremio confirms (or reverts after 5 s) */
     var stremioChosen: [String: Any] = [:]
@@ -116,6 +118,7 @@ final class ProfilesLane: LaneState {
         syncServerBuiltIn = ""
         syncServerActive = ""
         syncServerFull = ""
+        shareNote = nil
         stremioChosen = [:]
         stremioAsked += 1
         stremioAskedFor = [:]
@@ -438,6 +441,43 @@ extension Stremio {
     func veraDeleteData(_ action: String, _ account: String = "") async -> JSON? { await ask("dx", ["method": "phone.veraDeleteData", "args": [action, account]], timeout: action == "delete" ? 300 : 30) as? JSON }
 
     func veraSyncVault(_ action: String, _ key: String = "", _ account: String = "") async -> JSON? { await ask("dx", ["method": "phone.veraSyncVault", "args": [action, key, account]], timeout: 90) as? JSON }
+
+    /** Share your setup RPCs (phone.veraShare<method>), with Android's timeouts for slow crypto/addon steps */
+    func veraShare(_ method: String, _ args: Any...) async -> JSON? {
+        let timeout: Double
+        switch method {
+        case "Sync": timeout = 240
+        case "Code", "Approve": timeout = 210
+        case "Step", "Disconnect": timeout = 150
+        case "Options": timeout = 120
+        case "State", "Peek", "Claim", "ClaimState": timeout = 90
+        default: timeout = 30
+        }
+        return await ask("dx", ["method": "phone.veraShare\(method)", "args": args], timeout: timeout) as? JSON
+    }
+
+    /** Refreshes addons, Home, extras and settings after a Share your setup apply or disconnect */
+    func veraAfterShare() async {
+        let gen = profilesLane.generation
+        let whoTag = veraTag(viewer)
+        loadAddons()
+        await loadHome()
+        guard sameProfileSession(gen, viewerTag: whoTag) else { return }
+        refreshExtras()
+        if profilesLane.settings != nil {
+            await refreshSettings(leaveOut: DxbiSettingsView.leaveOut)
+        }
+    }
+
+    /** Updates Profile's Share your setup subtitle for the active adult signed-in viewer */
+    func refreshShareNote() async {
+        guard account?.signedIn == true, viewer?.kids == false else { return }
+        let gen = profilesLane.generation
+        let whoTag = veraTag(viewer)
+        guard let state = await veraShare("State"), sameProfileSession(gen, viewerTag: whoTag) else { return }
+        guard state.bool("signedIn"), state.text("error") == nil else { return }
+        profilesLane.shareNote = ShareParts.note(from: state)
+    }
 
     func veraViewers() async -> JSON? { await dx("phone.viewers") as? JSON }
 

@@ -44,6 +44,17 @@ struct ProfileView: View {
                     ProfileRow(icon: "puzzlepiece.extension", title: "Addons", note: "Add, remove and order your addons")
                 }
                 .buttonStyle(VeraPressStyle(scale: 0.982))
+                if stremio.account?.signedIn == true {
+                    NavigationLink(value: Route.shareSetup) {
+                        ProfileRow(
+                            icon: "person.2.badge.plus",
+                            title: "Share your setup",
+                            note: stremio.profilesLane.shareNote ?? "Give someone your addons and Home, or use their code",
+                            badge: "NEW"
+                        )
+                    }
+                    .buttonStyle(VeraPressStyle(scale: 0.982))
+                }
 
                 SettingsGroupHeading(title: "Help")
                 Button {
@@ -113,6 +124,9 @@ struct ProfileView: View {
         .onChange(of: stremio.profilesLane.generation) { _, _ in
             switcherOpen = false
             askSignOut = false
+        }
+        .task(id: "\(stremio.profilesLane.generation):\(stremio.veraTag(stremio.viewer) ?? ""):\(stremio.account?.signedIn == true)") {
+            await stremio.refreshShareNote()
         }
         .fullScreenCover(isPresented: $veraWho) { WhoIsWatchingView { veraWho = false }.environment(stremio) }
         .alert("Sign out?", isPresented: $askSignOut) {

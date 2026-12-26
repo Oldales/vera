@@ -98,7 +98,7 @@ struct DxbiSettingsView: View {
                     ForEach(Array(visibleGroups.enumerated()), id: \.element.group.id) { index, entry in
                         SettingsGroupHeading(title: entry.group.title, first: index == 0)
                         ForEach(Array(entry.sections.enumerated()), id: \.element.id) { rowIndex, section in
-                            NavigationLink(value: Route.settingsPage(section.name)) {
+                            NavigationLink(value: section.name == "AI & API keys" ? Route.apiKeys : Route.settingsPage(section.name)) {
                                 SettingsSectionRow(
                                     section: section,
                                     isFirst: rowIndex == 0,

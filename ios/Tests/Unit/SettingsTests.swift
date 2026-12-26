@@ -235,4 +235,69 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(PinWait.text(90_000), "Too many tries. Wait 2 min.")
         XCTAssertEqual(PinWait.text(0), "Too many tries. Wait 30 s.")
     }
+
+    func testSharePartsFormattingAndRules() {
+        XCTAssertEqual(ShareParts.code("vera-share:k7p4 qx9m"), "K7P4QX9M")
+        // Strips ambiguous characters I, O, 0, 1 and caps at 8 characters
+        XCTAssertEqual(ShareParts.code("i0o1K7P4-QX9MZZ"), "K7P4QX9M")
+        XCTAssertEqual(ShareParts.shown("K7P4QX9M"), "K7P4 QX9M")
+        XCTAssertEqual(ShareParts.shown("K7P"), "K7P")
+
+        XCTAssertEqual(ShareParts.mask("sam@example.com"), "s••••@example.com")
+        XCTAssertEqual(ShareParts.mask("not-an-email"), "")
+        XCTAssertEqual(ShareParts.mask(nil), "")
+
+        XCTAssertEqual(ShareParts.what(home: false, settings: false), "addons")
+        XCTAssertEqual(ShareParts.what(home: true, settings: false), "addons and Home")
+        XCTAssertEqual(ShareParts.what(home: false, settings: true), "addons and settings")
+        XCTAssertEqual(ShareParts.what(home: true, settings: true), "addons, Home and settings")
+
+        XCTAssertEqual(ShareParts.addonKinds(["movie", "series", "movie"]), "Films, series")
+        XCTAssertEqual(ShareParts.addonKinds([]), "Streams and more")
+
+        XCTAssertNil(ShareParts.note(from: ["links": [Any](), "from": [Any]()]))
+        XCTAssertEqual(ShareParts.note(from: ["links": [["name": "Alexandria"]]]), "Sharing with Alexandria")
+        XCTAssertEqual(
+            ShareParts.note(from: ["links": [["name": "Alexandria"], ["name": "Robin"]]]),
+            "Sharing with Alexandria and Robin"
+        )
+        XCTAssertEqual(
+            ShareParts.note(from: ["links": [["name": "A"], ["name": "B"], ["name": "C"], ["name": "D"]]]),
+            "Sharing with A, B and 2 more"
+        )
+        XCTAssertEqual(
+            ShareParts.note(from: ["links": [Any](), "from": [["name": "Jun"]]]),
+            "You get Jun's setup"
+        )
+
+        XCTAssertFalse(ShareParts.canRetry(reason: "denied"))
+        XCTAssertFalse(ShareParts.canRetry(reason: "ended"))
+        XCTAssertFalse(ShareParts.canRetry(reason: "accountChanged"))
+        XCTAssertTrue(ShareParts.canRetry(reason: "network"))
+        XCTAssertTrue(ShareParts.canRetry(reason: ""))
+
+        XCTAssertNotNil(ShareParts.qrImage(for: "vera-share:K7P4QX9M"))
+    }
+
+    func testShareOptionTriesHandlesOverlappingEditsAndRollback() {
+        let tries = ShareOptionTries()
+
+        // Two quick edits that both fail roll back to the original confirmed state (false)
+        let first = tries.begin("home", shown: false)
+        let second = tries.begin("home", shown: true)
+        XCTAssertNil(tries.end("home", id: first, saved: nil))
+        XCTAssertEqual(tries.end("home", id: second, saved: nil), false)
+
+        // First succeeds (true), second fails -> settles on the last confirmed value (true)
+        let third = tries.begin("settings", shown: false)
+        let fourth = tries.begin("settings", shown: true)
+        XCTAssertNil(tries.end("settings", id: third, saved: true))
+        XCTAssertEqual(tries.end("settings", id: fourth, saved: nil), true)
+
+        // ProfilesLane forgets shareNote on viewer switch
+        let lane = ProfilesLane()
+        lane.shareNote = "Sharing with Alexandria"
+        lane.forget()
+        XCTAssertNil(lane.shareNote)
+    }
 }
