@@ -158,13 +158,25 @@ extension ScreenTests {
         }
     }
 
+    /** Where it is once it has stopped moving: a page still sliding in has it somewhere else */
+    private func restingTop(_ element: XCUIElement) -> CGFloat {
+        var top = element.frame.minY
+        for _ in 0..<20 {
+            Thread.sleep(forTimeInterval: 0.2)
+            let next = element.frame.minY
+            if abs(next - top) < 0.5 { return next }
+            top = next
+        }
+        return top
+    }
+
     /** A poster grows into its page, a swipe puts it back, and the page under it is as it was left. Back, held, lists them */
     func testIntoAnotherTitleAndBack() throws {
         try open("title-more", title: "movie/tt99999902")
         waitFor("Two engineers")
         let red = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Red Line'")).firstMatch
         for _ in 0..<5 where !(red.exists && red.isHittable) { app.swipeUp() }
-        let place = red.frame
+        let place = restingTop(red)
         red.tap()
         waitFor("A night driver")
         shot("title-from-title")
@@ -178,7 +190,7 @@ extension ScreenTests {
         // all the way: the row is where it was
         edge.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)))
         XCTAssertTrue(red.waitForExistence(timeout: 10))
-        XCTAssertEqual(red.frame.minY, place.minY, accuracy: 2)
+        XCTAssertEqual(restingTop(red), place, accuracy: 2)
         shot("title-back")
 
         // a tap on Back: one page, which is as it was left too
@@ -187,7 +199,7 @@ extension ScreenTests {
         app.navigationBars.buttons.firstMatch.tap()
         XCTAssertTrue(app.navigationBars["The Long Orbit"].waitForExistence(timeout: 10))
         XCTAssertTrue(red.waitForExistence(timeout: 10))
-        XCTAssertEqual(red.frame.minY, place.minY, accuracy: 2)
+        XCTAssertEqual(restingTop(red), place, accuracy: 2)
 
         // held, and let go away from the list: still on the page, with the list open. (Let go without moving, it picks the row that
         // opened under the finger, as on Addons, which has none of this page's code)
