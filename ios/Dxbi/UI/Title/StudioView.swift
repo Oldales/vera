@@ -37,11 +37,17 @@ struct TitleBrandFace: View {
             if let logo, let url = URL(string: logo) {
                 Rectangle().fill(Dx.text).mask { Art(url: url, contentMode: .fit, maxPixelSize: 384, waiting: Color.clear) }
             } else {
-                Text(name.uppercased()).veraFont(.micro).foregroundStyle(Dx.text).lineLimit(1)
+                // (on the narrow tile a name takes two lines, and shrinks a little before it loses letters)
+                Text(name.uppercased())
+                    .veraFont(.micro)
+                    .foregroundStyle(Dx.text)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(widest < 240 ? 2 : 1)
+                    .minimumScaleFactor(0.75)
             }
         }
         .padding(.horizontal, VeraSpace.md)
-        .padding(.vertical, VeraSpace.sm)
+        .padding(.vertical, widest < 240 ? VeraSpace.xs : VeraSpace.sm)
         .frame(minWidth: 84, maxWidth: widest)
         .fixedSize(horizontal: true, vertical: false)
         .frame(height: 40)
