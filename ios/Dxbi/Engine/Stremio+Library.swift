@@ -43,12 +43,18 @@ final class LibraryLane: LaneState {
     @ObservationIgnored var downloadPlaySeq = 0
     /** Monotonic token guarding async download-start / season-queue tasks against viewer switches */
     @ObservationIgnored var downloadStartSeq = 0
+    /** Generation bumped only on viewer/account switch (`forget()`) to invalidate in-flight redownloads */
+    @ObservationIgnored var downloadForgetGen = 0
+    /** Per-item redownload tokens so parallel queued redownloads never cancel each other or a season batch */
+    @ObservationIgnored var redownloadSeq: [String: Int] = [:]
 
     func forget() {
         loadSeq += 1
         searchSeq += 1
         downloadPlaySeq += 1
         downloadStartSeq += 1
+        downloadForgetGen += 1
+        redownloadSeq.removeAll()
         loadTask?.cancel()
         loadTask = nil
         searchTask?.cancel()
@@ -766,13 +772,16 @@ extension Stremio {
         let who = viewer?.id
         let whoTag = veraTag(viewer)
         let acct = libraryAccountKey
-        libraryLane.downloadStartSeq += 1
-        let startSeq = libraryLane.downloadStartSeq
+        let forgetGen = libraryLane.downloadForgetGen
+        let itemSeq = (libraryLane.redownloadSeq[item.id] ?? 0) + 1
+        libraryLane.redownloadSeq[item.id] = itemSeq
 
         Task { @MainActor [weak self] in
             guard let self else { return }
             let result = await self.fetchDownloadStream(type: type, metaId: metaId, videoId: videoId, quality: quality, for: who)
-            guard !Task.isCancelled, startSeq == self.libraryLane.downloadStartSeq,
+            guard !Task.isCancelled,
+                  forgetGen == self.libraryLane.downloadForgetGen,
+                  itemSeq == self.libraryLane.redownloadSeq[item.id],
                   Downloads.shared.owns(item),
                   DownloadRules.mayStartDownload(
                       startingViewerId: who,

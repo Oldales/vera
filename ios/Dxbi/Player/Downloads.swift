@@ -112,7 +112,7 @@ final class Downloads: NSObject {
         let config = URLSessionConfiguration.background(withIdentifier: "com.notdxbi.dxbi.downloads")
         config.sessionSendsLaunchEvents = true
         config.isDiscretionary = false
-        config.allowsExpensiveNetworkAccess = !settings.wifiOnly
+        config.allowsExpensiveNetworkAccess = true
         return URLSession(configuration: config, delegate: self, delegateQueue: .main)
     }()
 
@@ -146,6 +146,9 @@ final class Downloads: NSObject {
     }
 
     private func startNetworkMonitor() {
+        #if DEBUG && targetEnvironment(simulator)
+        if VeraFixture.current != nil { return }
+        #endif
         pathMonitor.pathUpdateHandler = { [weak self] path in
             let online = path.status == .satisfied
             let expensive = path.isExpensive
@@ -315,6 +318,16 @@ final class Downloads: NSObject {
         String(text.utf8.reduce(UInt64(5381)) { ($0 &* 33) &+ UInt64($1) }, radix: 36)
     }
 
+    /** Stable key across StreamPicker (`hash`) and `phone.download` (which omits `hash`), matching Android `Downloads.kt` */
+    nonisolated static func keyPart(for payload: JSON) -> String {
+        let meta = payload.text("veraTitle") ?? payload.string("metaId")
+        let video = payload.string("videoId")
+        if !meta.isEmpty {
+            return meta + "|" + (video.isEmpty ? meta : video)
+        }
+        return payload.string("hash") + "|" + video
+    }
+
     /** A stream the page handed over (its play payload) */
     @discardableResult
     func add(_ payload: JSON, quiet: Bool = false) -> Bool {
@@ -322,11 +335,15 @@ final class Downloads: NSObject {
             if !quiet { say("Only debrid and direct streams can be downloaded") }
             return false
         }
-        // (the same stream always gets the same folder; one more when it's another account's already)
-        let keyPart = payload.string("hash") + "|" + (payload.text("videoId") ?? payload.string("metaId"))
-        let plain = Self.short(keyPart)
+        // (the same title/episode always gets the same folder; one more when it's another account's already)
+        let incomingMeta = payload.text("veraTitle") ?? payload.string("metaId")
+        let incomingVideo = payload.text("videoId") ?? incomingMeta
+        let plain = Self.short(Self.keyPart(for: payload))
         let own = plain + "-" + Self.short(account ?? "")
-        let existing = items.first { $0.id == plain || $0.id == own }
+        let existing = items.first {
+            $0.id == plain || $0.id == own ||
+            (!incomingMeta.isEmpty && $0.metaId == incomingMeta && ($0.videoId.isEmpty ? $0.metaId : $0.videoId) == incomingVideo)
+        }
         let id = existing?.id ?? (all.contains { $0.id == plain } ? own : plain)
         if let existing, existing.state != .failed {
             if !quiet { say(existing.state == .done ? "Already downloaded" : "Already downloading") }
@@ -400,6 +417,7 @@ final class Downloads: NSObject {
                 return
             }
             var request = URLRequest(url: target.url)
+            request.allowsExpensiveNetworkAccess = !settings.wifiOnly
             for (name, value) in target.headers { request.setValue(value, forHTTPHeaderField: name) }
             let task = session.downloadTask(with: request)
             task.taskDescription = id
@@ -472,6 +490,11 @@ final class Downloads: NSObject {
             update(id) { $0.state = .waiting }
             return
         }
+        let activeCount = items.filter { $0.state == .downloading && $0.id != id }.count
+        if activeCount >= Self.maxParallel {
+            update(id) { $0.state = .waiting }
+            return
+        }
         if let data = resumeData.removeValue(forKey: id) {
             update(id) { $0.state = .downloading }
             let task = session.downloadTask(withResumeData: data)
@@ -531,6 +554,9 @@ final class Downloads: NSObject {
                 launchDownload(id: id, payload: queued)
                 activeCount += 1
             } else {
+                #if DEBUG && targetEnvironment(simulator)
+                if VeraFixture.current != nil { continue }
+                #endif
                 stremio?.redownload(item)
                 activeCount += 1
             }
@@ -604,10 +630,11 @@ final class Downloads: NSObject {
         return p
     }
 
-    /** Where a download was left (the player says when it closes) */
-    func leftAt(_ id: String, ms: Double, ended: Bool) {
+    /** Where a download was left (the player says when it closes; marks watched at EOF or >= 90% when duration > 60s) */
+    func leftAt(_ id: String, ms: Double, durationMs: Double = 0, ended: Bool) {
+        let reachedEnd = ended || (durationMs > 60_000 && ms >= durationMs * 0.9)
         UserDefaults.standard.set(ended ? 0 : ms, forKey: "download.at.\(id)")
-        if ended, let item = all.first(where: { $0.id == id }), owns(item), !item.watched {
+        if reachedEnd, let item = all.first(where: { $0.id == id }), owns(item), !item.watched {
             update(id) { $0.watchedAt = Int64(Date().timeIntervalSince1970 * 1000) }
             applyAutoDelete()
         }

@@ -265,4 +265,22 @@ final class DownloadsTests: XCTestCase {
         saved.save(defaults: defaults)
         XCTAssertEqual(DownloadSettings.load(defaults: defaults), saved)
     }
+
+    func testDownloadKeyMatchesAcrossStreamPickerAndPluginDownload() {
+        let fromPicker: JSON = [
+            "hash": "abc123def456",
+            "veraTitle": "tt99999911",
+            "videoId": "tt99999911:1:3",
+        ]
+        let fromPlugin: JSON = [
+            "metaId": "tt99999911",
+            "videoId": "tt99999911:1:3",
+        ]
+        XCTAssertEqual(Downloads.keyPart(for: fromPicker), Downloads.keyPart(for: fromPlugin))
+        XCTAssertEqual(Downloads.keyPart(for: fromPicker), "tt99999911|tt99999911:1:3")
+
+        // Falls back to hash when metaId/veraTitle is absent
+        let hashOnly: JSON = ["hash": "deadbeef", "videoId": "v1"]
+        XCTAssertEqual(Downloads.keyPart(for: hashOnly), "deadbeef|v1")
+    }
 }
