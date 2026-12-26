@@ -182,13 +182,42 @@ enum LibrarySafety {
         return items.filter { !$0.isAdult }
     }
 
+    /** Distinguishes a verified engine answer (`[]` means 0 items allowed) from no answer / timeout (`unverified`) */
+    enum ReadOutcome: Equatable {
+        /// Shared engine answered (or wasn't needed); safe to display and cache.
+        case verified([LibraryItem])
+        /// Shared engine did not answer: for non-Kids, `fallback` holds adult-filtered items to display without
+        /// overwriting disk cache; for Kids, `fallback` is `nil` (fail closed, never empty "Make it yours.").
+        case unverified(fallback: [LibraryItem]?)
+    }
+
     /**
-     * Applies adult filtering AND, when the shared Kotlin engine is present (`shared.isHere`), runs `shared.allowed`
-     * so Kids age limits and hidden titles hold on every read, saved ones too.
-     *
-     * When `shared.isHere` is false (real iPhone before PR #101), saved reads on a Kids profile fail closed (empty)
-     * so unverified disk-cached titles never flash before the live bridge answers.
+     * Applies adult filtering AND, when the shared Kotlin engine is present (`shared.isHere`), calls
+     * `shared.ask("allowed", ...)` directly so `nil` (no answer / timeout) stays distinct from `[]` (nothing allowed).
      */
+    static func filterReadOutcome(
+        _ items: [LibraryItem],
+        allowAdult: Bool,
+        kids: Bool,
+        fromCache: Bool,
+        shared: VeraShared = .shared
+    ) async -> ReadOutcome {
+        let nonAdult = filterAdult(items, allowAdult: allowAdult, kids: kids)
+        guard !nonAdult.isEmpty else { return .verified([]) }
+        if shared.isHere {
+            let wire = nonAdult.map { ["id": $0.id, "type": $0.type, "name": $0.name] as JSON }
+            guard let kept = await shared.ask("allowed", ["titles": wire]) as? [Any] else {
+                return .unverified(fallback: kids ? nil : nonAdult)
+            }
+            let allowedKeys = Set(kept.compactMap { ($0 as? JSON).map { $0.string("type") + ":" + $0.string("id") } })
+            return .verified(nonAdult.filter { allowedKeys.contains($0.type + ":" + $0.id) })
+        }
+        // Without the shared engine, never trust disk-cached items on a Kids profile
+        if fromCache && kids { return .unverified(fallback: nil) }
+        return .verified(nonAdult)
+    }
+
+    /** Convenience wrapper returning allowed items (or fallback / empty on unverified) */
     static func filterRead(
         _ items: [LibraryItem],
         allowAdult: Bool,
@@ -196,16 +225,10 @@ enum LibrarySafety {
         fromCache: Bool,
         shared: VeraShared = .shared
     ) async -> [LibraryItem] {
-        let nonAdult = filterAdult(items, allowAdult: allowAdult, kids: kids)
-        guard !nonAdult.isEmpty else { return [] }
-        if shared.isHere {
-            let kept = await shared.allowed(nonAdult.map(\.title))
-            let allowedKeys = Set(kept.map { $0.type + ":" + $0.id })
-            return nonAdult.filter { allowedKeys.contains($0.type + ":" + $0.id) }
+        switch await filterReadOutcome(items, allowAdult: allowAdult, kids: kids, fromCache: fromCache, shared: shared) {
+        case .verified(let items): return items
+        case .unverified(let fallback): return fallback ?? []
         }
-        // Without the shared engine, never trust disk-cached items on a Kids profile
-        if fromCache && kids { return [] }
-        return nonAdult
     }
 }
 

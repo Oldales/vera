@@ -65,7 +65,9 @@ extension ScreenTests {
             waitFor("10 titles")
 
             // Hold menu -> Add to category -> Multi-select -> Add N titles to -> Undo toast
-            element("The Long Orbit").press(forDuration: 1.0)
+            let orbit = element("The Long Orbit")
+            for _ in 0..<3 where !orbit.isHittable { app.swipeUp() }
+            orbit.press(forDuration: 1.0)
             waitFor("Add to category")
             shot("library-hold")
 

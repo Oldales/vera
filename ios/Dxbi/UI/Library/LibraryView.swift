@@ -13,6 +13,7 @@ struct LibraryView: View {
     @Environment(Stremio.self) private var stremio
     @Environment(\.veraWidth) private var screen
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.openURL) private var openURL
 
     @State private var searchOpen = false
     @State private var query = ""
@@ -125,6 +126,22 @@ struct LibraryView: View {
         .onChange(of: stremio.ready) { _, ready in
             if ready {
                 stremio.loadLibraryAll()
+                if trimmedQuery.count >= 2 { stremio.searchLibrary(trimmedQuery) }
+            }
+        }
+        .onChange(of: stremio.profilesLane.adultOn) { oldVal, newVal in
+            if oldVal != newVal {
+                lane.all = nil
+                lane.searchMatches = nil
+                stremio.loadLibraryAll(force: true)
+                if trimmedQuery.count >= 2 { stremio.searchLibrary(trimmedQuery) }
+            }
+        }
+        .onChange(of: kidsAgeSetting) { oldVal, newVal in
+            if !oldVal.isEmpty && oldVal != newVal {
+                lane.all = nil
+                lane.searchMatches = nil
+                stremio.loadLibraryAll(force: true)
                 if trimmedQuery.count >= 2 { stremio.searchLibrary(trimmedQuery) }
             }
         }
@@ -739,11 +756,19 @@ struct LibraryView: View {
         .padding(.horizontal, VeraSpace.gutter)
     }
 
+    private var kidsAgeSetting: String {
+        stremio.profilesLane.settings?.first(where: { $0.key == "veraKidsAge" })?.value ?? ""
+    }
+
     @ViewBuilder
     private func holdMenuActions(for item: LibraryItem) -> some View {
         Button {
             stremio.libraryToggleWatched(item) {
-                stremio.show("Open \(item.name) to change watched status.")
+                if let url = URL(string: "stremio://detail/\(item.type)/\(item.id)") {
+                    openURL(url)
+                } else {
+                    stremio.show("Open \(item.name) to change watched status.")
+                }
             }
         } label: {
             Label(

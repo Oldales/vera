@@ -211,7 +211,7 @@ extension Stremio {
             // 1. Show verified cached items immediately if we have none in memory yet (never unverified on Kids)
             if !force, self.libraryLane.all == nil, let whoTag,
                let cached = LibraryLane.readCached(account: acct, viewerTag: whoTag, defaults: self.cache) {
-                let safeCached = await LibrarySafety.filterRead(
+                let outcome = await LibrarySafety.filterReadOutcome(
                     cached,
                     allowAdult: self.libraryCachedAllowAdult,
                     kids: kids,
@@ -219,6 +219,11 @@ extension Stremio {
                 )
                 guard !Task.isCancelled, seq == self.libraryLane.loadSeq,
                       (self.veraTag(self.viewer) ?? self.veraCacheViewer) == whoTag else { return }
+                let safeCached: [LibraryItem]
+                switch outcome {
+                case .verified(let items): safeCached = items
+                case .unverified(let fallback): safeCached = fallback ?? []
+                }
                 if !safeCached.isEmpty {
                     self.libraryLane.all = safeCached
                 }
@@ -282,20 +287,32 @@ extension Stremio {
                 let allowAdult = await self.libraryAllowAdultLive(for: who, kids: liveKids, items: parsed)
                 guard !Task.isCancelled, seq == self.libraryLane.loadSeq,
                       (self.veraTag(self.viewer) ?? self.veraCacheViewer) == whoTag else { return }
-                let safeItems = await LibrarySafety.filterRead(
+                let finalKids = self.viewer?.kids ?? self.kidsNow
+                let outcome = await LibrarySafety.filterReadOutcome(
                     parsed,
                     allowAdult: allowAdult,
-                    kids: self.viewer?.kids ?? self.kidsNow,
+                    kids: finalKids,
                     fromCache: false
                 )
                 guard !Task.isCancelled, seq == self.libraryLane.loadSeq,
                       (self.veraTag(self.viewer) ?? self.veraCacheViewer) == whoTag else { return }
 
-                self.libraryLane.all = safeItems
-                self.libraryLane.loading = false
-                self.libraryLane.loadError = nil
-                if let whoTag, !(self.viewer?.kids ?? self.kidsNow) {
-                    LibraryLane.saveCached(safeItems, account: acct, viewerTag: whoTag, defaults: self.cache)
+                switch outcome {
+                case .verified(let safeItems):
+                    self.libraryLane.all = safeItems
+                    self.libraryLane.loading = false
+                    self.libraryLane.loadError = nil
+                    if let whoTag, !finalKids {
+                        LibraryLane.saveCached(safeItems, account: acct, viewerTag: whoTag, defaults: self.cache)
+                    }
+                case .unverified(let fallback):
+                    self.libraryLane.loading = false
+                    if let fallback {
+                        self.libraryLane.all = fallback
+                        self.libraryLane.loadError = nil
+                    } else if self.libraryLane.all == nil {
+                        self.libraryLane.loadError = "Library could not verify titles. Try again."
+                    }
                 }
                 return
             }
@@ -381,7 +398,7 @@ extension Stremio {
                 let allowAdult = await self.libraryAllowAdultLive(for: who, kids: liveKids, items: parsed)
                 guard !Task.isCancelled, seq == self.libraryLane.searchSeq,
                       (self.veraTag(self.viewer) ?? self.veraCacheViewer) == whoTag else { return }
-                let safeMatches = await LibrarySafety.filterRead(
+                let outcome = await LibrarySafety.filterReadOutcome(
                     parsed,
                     allowAdult: allowAdult,
                     kids: self.viewer?.kids ?? self.kidsNow,
@@ -390,9 +407,20 @@ extension Stremio {
                 guard !Task.isCancelled, seq == self.libraryLane.searchSeq,
                       (self.veraTag(self.viewer) ?? self.veraCacheViewer) == whoTag else { return }
 
-                self.libraryLane.searchMatches = safeMatches
                 self.libraryLane.searchLoading = false
-                self.libraryLane.searchError = nil
+                switch outcome {
+                case .verified(let safeMatches):
+                    self.libraryLane.searchMatches = safeMatches
+                    self.libraryLane.searchError = nil
+                case .unverified(let fallback):
+                    if let fallback {
+                        self.libraryLane.searchMatches = fallback
+                        self.libraryLane.searchError = nil
+                    } else {
+                        self.libraryLane.searchMatches = nil
+                        self.libraryLane.searchError = "Could not verify titles. Try again."
+                    }
+                }
                 return
             }
         }

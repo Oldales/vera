@@ -278,6 +278,31 @@ final class LibraryTests: XCTestCase {
             shared: noEngine
         )
         XCTAssertEqual(adultCachedWithoutEngine.map(\.id), ["tt99999912"])
+
+        // When shared engine is present but `allowed` does not answer (returns nil), Kids fails closed (.unverified(nil))
+        // while Adult keeps non-adult items visible (.unverified(fallback)) without overwriting cache with [].
+        let timedOut = VeraShared(StubSharedEngine(isHere: true, responses: [:]))
+        let kidsNoAnswer = await LibrarySafety.filterReadOutcome(
+            [kidSafe, adult], allowAdult: false, kids: true, fromCache: false, shared: timedOut
+        )
+        XCTAssertEqual(kidsNoAnswer, .unverified(fallback: nil))
+
+        let adultNoAnswer = await LibrarySafety.filterReadOutcome(
+            [kidSafe, adult], allowAdult: false, kids: false, fromCache: false, shared: timedOut
+        )
+        XCTAssertEqual(adultNoAnswer, .unverified(fallback: [kidSafe]))
+
+        // Distinguish an explicit empty answer `[]` from `nil` (no answer)
+        let emptyAnswer = VeraShared(StubSharedEngine(isHere: true, responses: ["allowed": "[]"]))
+        let kidsEmpty = await LibrarySafety.filterReadOutcome(
+            [kidSafe], allowAdult: false, kids: true, fromCache: false, shared: emptyAnswer
+        )
+        XCTAssertEqual(kidsEmpty, .verified([]))
+
+        let adultEmpty = await LibrarySafety.filterReadOutcome(
+            [kidSafe], allowAdult: false, kids: false, fromCache: false, shared: emptyAnswer
+        )
+        XCTAssertEqual(adultEmpty, .verified([]))
     }
 
     func testDiskCachePreservesAdultMarkerAndStoresNoUrlsOrHeaders() {
