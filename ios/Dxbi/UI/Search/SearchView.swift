@@ -42,7 +42,7 @@ struct SearchView: View {
         }
         .screenBackground()
         .navigationTitle("Search")
-        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Films, shows, people")
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Films, series, people")
         .onSubmit(of: .search, run)
         // a name tapped on a title's page
         .onChange(of: stremio.pendingSearch, initial: true) { _, q in
