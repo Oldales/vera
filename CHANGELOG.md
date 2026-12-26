@@ -122,7 +122,9 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   people and genre shortcuts, typo help ("Close to"), live Filter & Sort sheet (minimum rating, decades range slider,
   hide watched, tri-state genres, and Highest/Lowest rated sort), per-viewer recents with Clear/Undo, and offline
   recovery via `ReachFailure`, while keeping legacy addon-row search when the shared engine is not yet bundled
-  (`ios/Dxbi/UI/Search`, `ios/Dxbi/Engine/Stremio+Search.swift`).
+  (`ios/Dxbi/UI/Search`, `ios/Dxbi/Engine/Stremio+Search.swift`). *Addons' AI lists in Search* (Settings → AI & API keys, off
+  at first) asks those lists too, as on Android. A title marked not watched comes back in the results and in Browse without a
+  new search.
 - **Search's first screen and Browse (iPhone and iPad):** Search opens on Browse, Moods, Genres and Studios as on Android, and
   every list opens the same grid: All, Films and Series, a filter sheet (rating, decades, languages, length, watched, not out
   yet, genres to show or hide), an order that turns around, a chip for each choice, names and years under the posters, and

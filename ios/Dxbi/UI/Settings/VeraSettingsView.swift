@@ -179,6 +179,8 @@ enum SettingsActions {
         if GestureSettings.shared.save(s.key, on: json == "true") { return }
         let decoded = Json.decode(json)
         switch s.key {
+        case "look.searchAi":
+            SearchAiLists.shared.on = (decoded as? Bool) == true
         case "playIn":
             stremio.otherApp = decoded as? String
         case "look.accent":

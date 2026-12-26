@@ -112,6 +112,10 @@ struct SearchFound {
     var titles: [FoundTitle]
     /** An addon is still looking */
     var waiting: Bool
+    /** Only an addon's AI list is, which can take 20 seconds */
+    var aiWaiting: Bool
+    /** What there is isn't said to be all yet. An AI list isn't waited for */
+    var holding: Bool { waiting && !aiWaiting }
     /** "IMDb suggestions didn't load.": after Try again, a source that still didn't */
     var missed: String?
     /** "2 addons couldn't search" */
@@ -131,6 +135,7 @@ struct SearchFound {
         state = State(rawValue: o.string("state")) ?? .loading
         titles = o.objects("titles").map(FoundTitle.init)
         waiting = o.bool("waiting")
+        aiWaiting = o.bool("aiWaiting")
         missed = o.text("missed")
         notice = o.text("notice")
         noAddons = o.bool("noAddons")

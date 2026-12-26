@@ -82,7 +82,7 @@ struct SearchTypedView: View {
     }
 
     private var isAllHiddenOnAllTab: Bool {
-        guard let found, found.state == .results, !found.waiting, page != nil else { return false }
+        guard let found, found.state == .results, !found.holding, page != nil else { return false }
         return shownCount == 0 && !hasActiveFilterOrType
     }
 
@@ -91,7 +91,7 @@ struct SearchTypedView: View {
     }
 
     private var isFilteredOut: Bool {
-        guard let found, found.state == .results, !found.titles.isEmpty, !found.waiting, page != nil else { return false }
+        guard let found, found.state == .results, !found.titles.isEmpty, !found.holding, page != nil else { return false }
         return shownCount == 0 && hasActiveFilterOrType
     }
 
@@ -208,7 +208,7 @@ struct SearchTypedView: View {
                             .padding(.bottom, VeraSpace.sm)
                     }
 
-                    if lane.shownHiddenWatched > 0 {
+                    if hiddenWatched > 0 {
                         SearchHiddenWatchedBanner(count: hiddenWatched) {
                             var next = choices
                             next.hideWatched = false
@@ -242,8 +242,8 @@ struct SearchTypedView: View {
                         Loading(text: "Searching…")
                     }
 
-                    if found?.waiting == true && shownCount > 0 {
-                        Text("Still searching…")
+                    if let found, found.waiting, shownCount > 0 {
+                        Text(found.aiWaiting ? "AI Search is still looking…" : "Still searching…")
                             .veraFont(.meta)
                             .foregroundStyle(Dx.quiet)
                             .padding(.horizontal, VeraSpace.gutter)

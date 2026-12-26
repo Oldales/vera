@@ -796,6 +796,123 @@ final class SearchTests: XCTestCase {
         XCTAssertEqual(both.defaultType, "all")
     }
 
+    // MARK: - The addons' AI lists
+
+    func testAiListsAreOffUntilSwitchedOnAndAskedForAtEachSearch() async {
+        let defaults = freshDefaults()
+        let ai = SearchAiLists(defaults: defaults)
+        XCTAssertFalse(ai.on)
+        let engine = FakeSearchEngine(responses: [
+            "search": [#"{"words":"orbit","state":"results","titles":[{"id":"tt99999902","type":"movie","name":"The Long Orbit"}]}"#],
+        ])
+        let lane = SearchLane(shared: VeraShared(engine), defaults: defaults, aiLists: ai)
+        lane.syncViewer(id: "main", tag: "main:0", stremio: nil)
+        func asked() -> [Bool] { engine.asked.filter { $0.name == "search" }.map { $0.args.bool("aiLists") } }
+
+        lane.runTypedSearch("orbit", stremio: nil)
+        await waitUntil { asked().count == 1 }
+        ai.on = true
+        lane.runTypedSearch("orbits", stremio: nil)
+        await waitUntil { asked().count == 2 }
+        lane.retry(stremio: nil)
+        await waitUntil { asked().count == 3 }
+        ai.on = false
+        lane.runTypedSearch("orbit", stremio: nil)
+        await waitUntil { asked().count == 4 }
+        XCTAssertEqual(asked(), [false, true, true, false])
+
+        // Kept on this device
+        ai.on = true
+        XCTAssertTrue(SearchAiLists(defaults: defaults).on)
+    }
+
+    func testTheAiListsRowIsLastInItsGroupWithAndroidsWords() throws {
+        let section = try XCTUnwrap(SettingsCatalog.sections.first { $0.name == "AI & API keys" })
+        XCTAssertEqual(section.groups.first { $0.name == "AI" }?.keys.last, "look.searchAi")
+        let row = try XCTUnwrap(SettingsCatalog.nativeSetting("look.searchAi", stremio: Stremio()))
+        XCTAssertEqual(row.type, "toggle")
+        XCTAssertEqual(row.label, "Addons' AI lists in Search")
+        XCTAssertEqual(SettingsCatalog.shortDescriptions["look.searchAi"], "Slower: can take 20 seconds or more")
+        XCTAssertFalse(SettingsCatalog.needsOpenRouter.contains("look.searchAi"))
+    }
+
+    /** Answers when it's told to, by the words that were searched for */
+    private final class SlowSearchEngine: SharedEngine, @unchecked Sendable {
+        let isHere = true
+        private let lock = NSLock()
+        private var streams: [String: AsyncStream<String>.Continuation] = [:]
+
+        func ask(_ name: String, _ args: String) async -> String? { nil }
+        func tell(_ name: String, _ args: String) {}
+        func listen(_ name: String, _ args: String) -> AsyncStream<String> {
+            let words: String = (Json.decode(args) as? JSON ?? [:]).string("words")
+            return AsyncStream { stream in lock.withLock { streams[words] = stream } }
+        }
+
+        func isAsked(_ words: String) -> Bool { lock.withLock { streams[words] != nil } }
+        func say(_ words: String, _ id: String, aiWaiting: Bool) {
+            let answer: JSON = [
+                "words": words, "state": "results", "waiting": aiWaiting, "aiWaiting": aiWaiting,
+                "titles": [["id": id, "type": "movie", "name": id] as JSON],
+            ]
+            _ = lock.withLock { streams[words]?.yield(Json.encode(answer)) }
+        }
+    }
+
+    func testALateAiAnswerNeverLandsOnTheNextSearchOrTheNextViewer() async {
+        let engine = SlowSearchEngine()
+        let ai = SearchAiLists(defaults: freshDefaults())
+        ai.on = true
+        let lane = SearchLane(shared: VeraShared(engine), defaults: freshDefaults(), aiLists: ai)
+        lane.syncViewer(id: "main", tag: "main:0", stremio: nil)
+        lane.runTypedSearch("orbit", stremio: nil)
+        await waitUntil { engine.isAsked("orbit") }
+        engine.say("orbit", "tt99999902", aiWaiting: true)
+        await waitUntil { lane.found != nil }
+        XCTAssertEqual(lane.found?.aiWaiting, true)
+        XCTAssertEqual(lane.found?.holding, false)
+
+        lane.runTypedSearch("tigers", stremio: nil)
+        await waitUntil { engine.isAsked("tigers") }
+        engine.say("orbit", "tt99999999", aiWaiting: false)
+        engine.say("tigers", "tt99999903", aiWaiting: true)
+        await waitUntil { lane.found != nil }
+        XCTAssertEqual(lane.found?.titles.map(\.title.id), ["tt99999903"])
+
+        lane.syncViewer(id: "other", tag: "other:0", stremio: nil)
+        engine.say("tigers", "tt99999999", aiWaiting: false)
+        try? await Task.sleep(for: .milliseconds(100))
+        XCTAssertNil(lane.found)
+        XCTAssertEqual(lane.activeQuery, "")
+    }
+
+    // MARK: - Marked not watched
+
+    /** The engine leaves a watched title out until it's told otherwise: the list is asked for again, not the search */
+    func testATitleMarkedNotWatchedComesBackWithoutANewSearch() async {
+        let without = #"{"top":null,"titles":[{"id":"tt99999902","type":"movie","name":"The Long Orbit"}],"hiddenWatched":1,"genres":[]}"#
+        let with = #"{"top":null,"titles":[{"id":"tt99999901","type":"movie","name":"Harbour Lights"},{"id":"tt99999902","type":"movie","name":"The Long Orbit"}],"hiddenWatched":0,"genres":[]}"#
+        let engine = FakeSearchEngine(responses: [
+            "search": [#"{"words":"orbit","state":"results","titles":[{"id":"tt99999901","type":"movie","name":"Harbour Lights","watched":true},{"id":"tt99999902","type":"movie","name":"The Long Orbit"}]}"#],
+            "searchPage": [without],
+        ])
+        let lane = SearchLane(shared: VeraShared(engine), defaults: freshDefaults(), aiLists: SearchAiLists(defaults: freshDefaults()))
+        lane.syncViewer(id: "main", tag: "main:0", stremio: nil)
+        lane.runTypedSearch("orbit", stremio: nil)
+        await waitUntil { lane.page != nil }
+        var next = lane.choices
+        next.hideWatched = true
+        lane.updateChoices(next)
+        await waitUntil { lane.shownHiddenWatched == 1 }
+
+        engine.setResponses(["searchPage": [with]])
+        lane.refreshPageIfNeeded()
+        await waitUntil { lane.page?.titles.count == 2 }
+        XCTAssertEqual(lane.page?.titles.map(\.title.id), ["tt99999901", "tt99999902"])
+        XCTAssertEqual(lane.shownHiddenWatched, 0)
+        XCTAssertEqual(engine.asked.filter { $0.name == "search" }.count, 1)
+    }
+
     /** A 1-character search never runs or falls back to legacy search */
     func testOneCharacterSearchStaysIdle() {
         let engine = FakeSearchEngine()
