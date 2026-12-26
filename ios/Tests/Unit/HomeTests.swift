@@ -1,0 +1,246 @@
+import XCTest
+@testable import Dxbi
+
+/** Home's pure rules (Engine/Stremio+Home.swift): billboard turn rules, calm updates, failure state, limits and filtering */
+final class HomeTests: XCTestCase {
+    private func title(_ id: String, type: String = "movie", name: String? = nil, genres: [String] = [], watched: Bool = false, inLibrary: Bool = false) -> Title {
+        var t = Title(id: id, type: type, name: name ?? id)
+        t.genres = genres
+        t.watched = watched
+        t.inLibrary = inLibrary
+        return t
+    }
+
+    private func row(_ index: Int, _ key: String, name: String? = nil, type: String = "movie", state: String = "Ready", discover: String? = nil, items: [Title] = []) -> Row {
+        var r = Row(["index": index, "key": key, "name": name ?? key, "type": type, "addon": "Fixture", "state": state])
+        r.discover = discover
+        r.items = items
+        return r
+    }
+
+    // MARK: - Billboard turn rules (BillboardTurnSpec.lean / VeraBillboardPick.kt)
+
+    func testFreshBillboardStartSkipsContinueWatching() {
+        let slides = [title("a"), title("b"), title("c")]
+        XCTAssertEqual(HomeBillboardRules.freshStart(slides: slides, continueIds: []), 0)
+        XCTAssertEqual(HomeBillboardRules.freshStart(slides: slides, continueIds: ["a"]), 1)
+        XCTAssertEqual(HomeBillboardRules.freshStart(slides: slides, continueIds: ["a", "b", "c"]), 0)
+        XCTAssertEqual(HomeBillboardRules.freshStart(slides: [], continueIds: ["a"]), 0)
+    }
+
+    func testBillboardPickAndStepAcrossListReplacement() {
+        let a = title("a"), b = title("b"), c = title("c"), d = title("d")
+        let seen = [HomeBillboardRules.key(b): b]
+
+        // Same title kept even when it moved to a different index in the new list
+        let moved = HomeBillboardRules.pick(slides: [c, d, b], shownKey: HomeBillboardRules.key(b), anchor: 1, seen: seen)
+        XCTAssertEqual(moved.shown.id, "b")
+        XCTAssertEqual(moved.at, 2)
+        XCTAssertEqual(HomeBillboardRules.page(at: moved.at, size: 3), 3)
+
+        // Dropped title stays on screen (at == -1) until the next turn
+        let dropped = HomeBillboardRules.pick(slides: [a, c, d], shownKey: HomeBillboardRules.key(b), anchor: 1, seen: seen)
+        XCTAssertEqual(dropped.shown.id, "b")
+        XCTAssertEqual(dropped.at, -1)
+        XCTAssertNil(HomeBillboardRules.page(at: dropped.at, size: 3))
+
+        // Next turn from a dropped slide goes on from its old anchor
+        XCTAssertEqual(HomeBillboardRules.step(size: 3, at: -1, anchor: 1, step: 1), 1)
+        XCTAssertEqual(HomeBillboardRules.step(size: 3, at: -1, anchor: 1, step: -1), 0)
+        XCTAssertEqual(HomeBillboardRules.step(size: 3, at: 0, anchor: 0, step: -1), 2)
+    }
+
+    func testBillboardTurnWaitMatchesSpec() {
+        // Off ("Don't rotate") not resumed: no timer
+        XCTAssertNil(HomeBillboardRules.turnWait(turns: true, slideCount: 3, rawSeconds: 0, sessionResume: false, lastPositiveSeconds: 9))
+        // Held still or single slide: no timer
+        XCTAssertNil(HomeBillboardRules.turnWait(turns: false, slideCount: 3, rawSeconds: 9, sessionResume: false, lastPositiveSeconds: 9))
+        XCTAssertNil(HomeBillboardRules.turnWait(turns: true, slideCount: 1, rawSeconds: 9, sessionResume: false, lastPositiveSeconds: 9))
+        // Turns at the saved setting
+        XCTAssertEqual(HomeBillboardRules.turnWait(turns: true, slideCount: 3, rawSeconds: 12, sessionResume: false, lastPositiveSeconds: 0), 12)
+        // Resumed for this visit when saved setting is 0: uses last positive or 9s fallback
+        XCTAssertEqual(HomeBillboardRules.turnWait(turns: true, slideCount: 3, rawSeconds: 0, sessionResume: true, lastPositiveSeconds: 15), 15)
+        XCTAssertEqual(HomeBillboardRules.turnWait(turns: true, slideCount: 3, rawSeconds: 0, sessionResume: true, lastPositiveSeconds: 0), 9)
+    }
+
+    func testBillboardRotationAndToggleTransitions() {
+        // Auto stays still under VoiceOver; explicit Playing keeps turning
+        XCTAssertFalse(HomeBillboardRules.turns(choice: .auto, touchExploration: true, focused: false, covered: false, calm: false))
+        XCTAssertTrue(HomeBillboardRules.turns(choice: .playing, touchExploration: true, focused: false, covered: false, calm: false))
+        // Covered by sheet or Reduce Motion: never turns
+        XCTAssertFalse(HomeBillboardRules.turns(choice: .playing, touchExploration: false, focused: false, covered: true, calm: false))
+        XCTAssertFalse(HomeBillboardRules.turns(choice: .playing, touchExploration: false, focused: false, covered: false, calm: true))
+
+        // Resuming from still when liveSeconds became 0 enables sessionResume in a single tap
+        let resumed = HomeBillboardRules.toggleTransition(currentlyStill: true, liveSeconds: 0)
+        XCTAssertEqual(resumed.choice, .playing)
+        XCTAssertTrue(resumed.sessionResume)
+        XCTAssertTrue(resumed.showSessionResumeNotice)
+
+        // Pausing while rotating pauses without showing resume notice
+        let paused = HomeBillboardRules.toggleTransition(currentlyStill: false, liveSeconds: 9)
+        XCTAssertEqual(paused.choice, .paused)
+        XCTAssertFalse(paused.sessionResume)
+        XCTAssertFalse(paused.showSessionResumeNotice)
+    }
+
+    func testBillboardSwipeAndCut() {
+        XCTAssertEqual(HomeBillboardRules.swipeStep(dx: -60, vx: -50, swipe: 50, flick: 180), 1)
+        XCTAssertEqual(HomeBillboardRules.swipeStep(dx: 60, vx: 50, swipe: 50, flick: 180), -1)
+        XCTAssertEqual(HomeBillboardRules.swipeStep(dx: -20, vx: -200, swipe: 50, flick: 180), 1)
+        // Throw back the other way cancels the drag
+        XCTAssertEqual(HomeBillboardRules.swipeStep(dx: -60, vx: 200, swipe: 50, flick: 180), 0)
+
+        // Cut capped at 15% of natural height
+        let cut = HomeBillboardRules.cutFor(natural: 500, top: 100, gap: 16, reach: 200, barTop: 650, clear: 8)
+        XCTAssertEqual(cut, 75, accuracy: 0.5)
+        XCTAssertEqual(HomeBillboardRules.cutFor(natural: 500, top: 100, gap: 16, reach: 0, barTop: 650, clear: 8), 0)
+    }
+
+    // MARK: - HomeFailure (HomeFailureSpec.lean / VeraHomeFailure.kt)
+
+    func testHomeFailureMatchesSpec() {
+        let start = HomeFailure.start(nowMs: 1_000)
+        // loaded_never_shows
+        XCTAssertFalse(HomeFailure.shows(start, nowMs: 100_000, allFailed: true, anyLoaded: true))
+        // all_failed_shows_at_start
+        XCTAssertTrue(HomeFailure.shows(start, nowMs: 1_000, allFailed: true, anyLoaded: false))
+        // loading_waits
+        XCTAssertFalse(HomeFailure.shows(start, nowMs: 15_999, allFailed: false, anyLoaded: false))
+        // timeout_shows
+        XCTAssertTrue(HomeFailure.shows(start, nowMs: 16_000, allFailed: false, anyLoaded: false))
+
+        // retry_hides_at_once & stale_failure_waits
+        let retried = HomeFailure.retry(nowMs: 20_000)
+        XCTAssertFalse(HomeFailure.shows(retried, nowMs: 20_000, allFailed: true, anyLoaded: false))
+        XCTAssertFalse(HomeFailure.shows(retried, nowMs: 34_999, allFailed: true, anyLoaded: false))
+        // retry_then_timeout_shows
+        XCTAssertTrue(HomeFailure.shows(retried, nowMs: 35_000, allFailed: true, anyLoaded: false))
+        // rearmed_failure_shows once a non-all-failed snapshot is seen
+        let rearmed = HomeFailure.observe(retried, allFailed: false)
+        XCTAssertTrue(HomeFailure.shows(rearmed, nowMs: 21_000, allFailed: true, anyLoaded: false))
+    }
+
+    // MARK: - QuietHome (HomeQuietSpec.lean / VeraHomeQuiet.kt)
+
+    func testQuietHomeKeepsVisibleRowsStillWhileOffScreenUpdates() {
+        let aOld = HomeRowEntry.catalog(row(0, "a", items: [title("1")]))
+        let bOld = HomeRowEntry.catalog(row(1, "b", items: [title("2")]))
+        let aNew = HomeRowEntry.catalog(row(0, "a", discover: "#/discover/a", items: [title("1", watched: true), title("9")]))
+        let bNew = HomeRowEntry.catalog(row(1, "b", items: [title("8")]))
+        let cNew = HomeRowEntry.catalog(row(2, "c", items: [title("7")]))
+
+        let quiet = QuietHome()
+        let first = quiet.resolve(wanted: [aOld, bOld], airing: [], visit: "v1|all|0", pulled: false, kids: false, rules: nil, layout: HomeLayout(), visibleKeys: [])
+        XCTAssertEqual(first.rows.map(\.itemKey), ["row:a:0", "row:b:1"])
+        XCTAssertFalse(quiet.waiting)
+
+        // Row "a" is on screen; new order puts "c" first and replaces titles in "a" and "b".
+        // With top pinned, "a" stays first with its title "1" (updating watched mark + discover link), while off-screen "b" and "c" update.
+        let second = quiet.resolve(wanted: [cNew, bNew, aNew], airing: [], visit: "v1|all|0", pulled: false, kids: false, rules: nil, layout: HomeLayout(), visibleKeys: ["top", "row:a:0"])
+        XCTAssertEqual(second.rows.first?.itemKey, "row:a:0")
+        XCTAssertEqual(second.rows.first?.titles.map(\.id), ["1"])
+        XCTAssertEqual(second.rows.first?.titles.first?.watched, true)
+        if case .catalog(let r) = second.rows.first { XCTAssertEqual(r.discover, "#/discover/a") } else { XCTFail("expected catalog") }
+        XCTAssertEqual(second.rows.dropFirst().map(\.itemKey), ["row:c:2", "row:b:1"])
+        XCTAssertTrue(quiet.waiting)
+
+        // Pull-to-refresh takes the newest rows whole, whatever is on screen
+        let pulled = quiet.resolve(wanted: [cNew, bNew, aNew], airing: [], visit: "v1|all|0", pulled: true, kids: false, rules: nil, layout: HomeLayout(), visibleKeys: ["top", "row:a:0"])
+        XCTAssertEqual(pulled.rows.map(\.itemKey), ["row:c:2", "row:b:1", "row:a:0"])
+        XCTAssertFalse(quiet.waiting)
+    }
+
+    func testQuietHomeAiringPlacement() {
+        let ep = Airing(["id": "tt99999912", "name": "Little Robots", "season": 3, "episode": 4])
+        // Never inserted between top and a visible filled row
+        XCTAssertTrue(HomeQuiet.airingPlace(shown: [], wanted: [ep], onScreen: false, between: true).isEmpty)
+        // Stays put while on screen
+        XCTAssertEqual(HomeQuiet.airingPlace(shown: [ep], wanted: [], onScreen: true, between: false).map(\.id), ["tt99999912"])
+        // Takes new answer when off screen
+        XCTAssertEqual(HomeQuiet.airingPlace(shown: [], wanted: [ep], onScreen: false, between: false).map(\.id), ["tt99999912"])
+    }
+
+    func testQuietHomeLimitsChangeTakesRowsWhole() {
+        let a = HomeRowEntry.catalog(row(0, "a", items: [title("1")]))
+        let b = HomeRowEntry.catalog(row(1, "b", items: [title("2")]))
+        let quiet = QuietHome()
+        let adultRules = HomeRulesSnapshot(viewerId: "main", kidsAge: 0, adultContent: true)
+        let grownRules = HomeRulesSnapshot(viewerId: "main", kidsAge: 0, adultContent: false)
+        _ = quiet.resolve(wanted: [a], airing: [], visit: "main|all|0", pulled: false, kids: false, rules: adultRules, layout: HomeLayout(), visibleKeys: [])
+        let after = quiet.resolve(wanted: [b], airing: [], visit: "main|all|0", pulled: false, kids: false, rules: grownRules, layout: HomeLayout(), visibleKeys: ["row:a:0"])
+        XCTAssertEqual(after.rows.map(\.itemKey), ["row:b:1"])
+    }
+
+    // MARK: - HomeLimits, filtering, row ordering, and viewer isolation
+
+    func testHomeLimitsAndFiltering() {
+        let limits = HomeLimits()
+        XCTAssertEqual(HomeLimits.of(kids: true, rules: nil), HomeLimits.kids)
+        XCTAssertEqual(HomeLimits.of(kids: false, rules: HomeRulesSnapshot(adultContent: false)), HomeLimits.grown)
+        XCTAssertEqual(HomeLimits.of(kids: false, rules: HomeRulesSnapshot(adultContent: true)), HomeLimits.adult)
+        XCTAssertTrue(limits.take(who: "u1", limits: HomeLimits.grown))
+        XCTAssertFalse(limits.seen(who: "u1", limits: HomeLimits.grown))
+        XCTAssertTrue(limits.seen(who: "u1", limits: HomeLimits.kids))
+
+        let clean = title("tt99999901", genres: ["Drama"])
+        let hidden = title("tt99999902", genres: ["Drama"])
+        let adult = title("tt99999903", genres: ["Adult"])
+        let rules = HomeRulesSnapshot(viewerId: "u1", kidsAge: 0, hidden: ["movie:tt99999902"], adultContent: false)
+
+        let kept = HomeTitleFilter.filter([clean, hidden, adult], rules: rules, gone: [], allowedIds: nil, kids: false)
+        XCTAssertEqual(kept.map(\.id), ["tt99999901"])
+
+        // With 18+ explicitly enabled for non-kids, adult-marked title passes while hidden stays out
+        let adultOn = HomeRulesSnapshot(viewerId: "u1", kidsAge: 0, hidden: ["movie:tt99999902"], adultContent: true)
+        let keptAdult = HomeTitleFilter.filter([clean, hidden, adult], rules: adultOn, gone: [], allowedIds: nil, kids: false)
+        XCTAssertEqual(keptAdult.map(\.id), ["tt99999901", "tt99999903"])
+
+        // Kids profile with allowedIds from VeraShared.allowed keeps only allowed titles
+        let keptKids = HomeTitleFilter.filter([clean, hidden, adult], rules: adultOn, gone: [], allowedIds: ["movie:tt99999901"], kids: true)
+        XCTAssertEqual(keptKids.map(\.id), ["tt99999901"])
+    }
+
+    func testHomeRowOrderInterleavesVeraAndCatalogRows() {
+        let fy = ListRow(["name": "For you", "items": [["id": "m1", "type": "movie", "name": "M1"], ["id": "s1", "type": "series", "name": "S1"]]])
+        let catA = row(0, "catA", name: "Popular", type: "movie", items: [title("m2")])
+        let catB = row(1, "catB", name: "Popular", type: "series", items: [title("s2", type: "series")])
+
+        let defaultRows = HomeRowOrder.build(who: "u1", forYou: ("u1", fy), fresh: nil, catalogs: [catA, catB], layout: HomeLayout())
+        XCTAssertEqual(defaultRows.map(\.layoutKey), [HomeRowEntry.forYouMovieKey, HomeRowEntry.forYouSeriesKey, "catA", "catB"])
+
+        // Explicit order interleaves catalog above For you, and hides Series for you
+        let custom = HomeLayout(["order": ["catB", HomeRowEntry.forYouMovieKey], "hidden": [HomeRowEntry.forYouSeriesKey]])
+        let customRows = HomeRowOrder.build(who: "u1", forYou: ("u1", fy), fresh: nil, catalogs: [catA, catB], layout: custom)
+        XCTAssertEqual(customRows.map(\.layoutKey), ["catB", HomeRowEntry.forYouMovieKey, "catA"])
+
+        // Wrong viewer's For you never leaks to current viewer
+        let otherViewerRows = HomeRowOrder.build(who: "u2", forYou: ("u1", fy), fresh: nil, catalogs: [catA], layout: HomeLayout())
+        XCTAssertEqual(otherViewerRows.map(\.layoutKey), ["catA"])
+    }
+
+    @MainActor
+    func testHomeLaneForgetClearsAllViewerState() {
+        let lane = HomeLane()
+        lane.rules = HomeRulesSnapshot(viewerId: "u1", kidsAge: 7, hidden: ["movie:tt99999901"])
+        lane.billboardReady = true
+        lane.billboardSeconds = 15
+        lane.gone = ["movie:tt99999902"]
+        lane.allowedIds = ["movie:tt99999901"]
+        lane.quietHasSettled = true
+        _ = lane.steady(Title(["id": "tt99999901", "type": "movie", "name": "One", "poster": "p1"]))
+
+        lane.forget()
+
+        XCTAssertNil(lane.rules)
+        XCTAssertNil(lane.fresh)
+        XCTAssertNil(lane.forYouTagged)
+        XCTAssertFalse(lane.billboardReady)
+        XCTAssertEqual(lane.billboardSeconds, 9)
+        XCTAssertTrue(lane.gone.isEmpty)
+        XCTAssertNil(lane.allowedIds)
+        XCTAssertFalse(lane.quietHasSettled)
+        XCTAssertTrue(lane.quietRows.isEmpty)
+        XCTAssertTrue(lane.steadyPosters.isEmpty)
+    }
+}

@@ -1,77 +1,294 @@
 import SwiftUI
 
 /**
- * Home: a tall billboard to swipe through (logo, what it is, Play and +), then
- * Continue Watching, dx.bi's own rows and the addons' catalogs in the viewer's order.
+ * Home: Android-matched header & filter pills, rounded billboard card with ambient colour wash and
+ * Android's turn rules, Continue Watching, Airing This Week, and unified Home rows with calm updates
+ * that never move rows under the finger.
  */
 struct HomeView: View {
     @Environment(Stremio.self) private var stremio
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var party = false
     @State private var kind: String?
-    @State private var pastBillboard = false
+    @State private var pastHeader = false
     /** The title tapped on the billboard (a swipe there has to stay a swipe, so it's no link) */
     @State private var opened: TitleRef?
+    @State private var showDownloads = false
+    @State private var ambientColour: Color?
+    @State private var isScrolling = false
+    @State private var billboardShowing: CGFloat = 1
+    @State private var visibleKeys: Set<String> = []
+    @State private var failureNowMs = HomeFailure.nowMs()
+
+    private static let topKey = "top"
+
+    private var who: String? {
+        stremio.viewer?.id ?? stremio.veraCacheViewer?.split(separator: ":").first.map(String.init)
+    }
+
+    private var rulesForViewer: HomeRulesSnapshot? {
+        guard let r = stremio.homeLane.rules else { return nil }
+        return (who == nil || r.viewerId.isEmpty || r.viewerId == who) ? r : nil
+    }
+
+    private func filterTitles(_ titles: [Title]) -> [Title] {
+        HomeTitleFilter.filter(
+            titles,
+            rules: rulesForViewer,
+            gone: stremio.homeLane.gone,
+            allowedIds: stremio.homeLane.allowedIds,
+            kids: stremio.kidsNow
+        )
+    }
+
+    private func fits(_ type: String) -> Bool {
+        kind == nil || type == kind
+    }
+
+    private var slides: [Title] {
+        filterTitles(stremio.billboard).filter { fits($0.type) }
+    }
+
+    private var resume: [Continue] {
+        let allowed = Set(filterTitles(stremio.continueWatching.map(\.title)).map(HomeTitleFilter.key))
+        return stremio.continueWatching.filter { fits($0.title.type) && allowed.contains(HomeTitleFilter.key($0.title)) }
+    }
+
+    private var filteredCatalogs: [Row] {
+        stremio.rows.compactMap { row -> Row? in
+            guard fits(row.type), row.state != .failed else { return nil }
+            guard row.type == "movie" || row.type == "series" || !row.items.isEmpty else { return nil }
+            var copy = row
+            copy.items = filterTitles(row.items)
+            return copy
+        }
+    }
+
+    private var filteredForYou: (who: String, row: ListRow?)? {
+        guard !stremio.kidsNow, let who else { return nil }
+        let base: ListRow? = (stremio.homeLane.forYouTagged?.who == who) ? stremio.homeLane.forYouTagged?.row : stremio.forYou
+        guard var copy = base else { return nil }
+        copy.items = filterTitles(copy.items)
+        return (who, copy.items.isEmpty ? nil : copy)
+    }
+
+    private var filteredFresh: (who: String, row: ListRow?)? {
+        guard !stremio.kidsNow, let who, let fr = stremio.homeLane.fresh, fr.who == who, var copy = fr.row else { return nil }
+        copy.items = filterTitles(copy.items)
+        return (who, copy.items.isEmpty ? nil : copy)
+    }
+
+    private var wantedRows: [HomeRowEntry] {
+        HomeRowOrder.build(
+            who: who,
+            forYou: filteredForYou,
+            fresh: filteredFresh,
+            catalogs: filteredCatalogs,
+            layout: stremio.layout,
+            fits: fits
+        )
+    }
+
+    private var displayedRows: [HomeRowEntry] {
+        stremio.homeLane.quietHasSettled ? stremio.homeLane.quietRows : wantedRows
+    }
+
+    private var displayedAiring: [Airing] {
+        stremio.homeLane.quietHasSettled ? stremio.homeLane.quietAiring : stremio.airing
+    }
+
+    private var ambiguousCatalogNames: Set<String> {
+        var counts: [String: Int] = [:]
+        for entry in displayedRows {
+            if case .catalog(let row) = entry { counts[row.name, default: 0] += 1 }
+        }
+        return Set(counts.filter { $0.value > 1 }.keys)
+    }
+
+    private var anyLoaded: Bool {
+        stremio.allRows.contains { $0.state == .ready && !$0.items.isEmpty } ||
+            (filteredForYou?.row?.items.isEmpty == false) ||
+            (filteredFresh?.row?.items.isEmpty == false) ||
+            !slides.isEmpty
+    }
+
+    private var allFailed: Bool {
+        !stremio.allRows.isEmpty && stremio.allRows.allSatisfy { $0.state == .failed }
+    }
+
+    /** Stremio answered with zero catalog rows (no catalog addons installed), distinct from network failure */
+    private var isTrulyEmpty: Bool {
+        stremio.ready && stremio.homeLane.billboardReady && stremio.allRows.isEmpty && !anyLoaded && resume.isEmpty
+    }
+
+    private var isFailing: Bool {
+        guard !isTrulyEmpty else { return false }
+        return HomeFailure.shows(stremio.homeLane.failure, nowMs: failureNowMs, allFailed: allFailed, anyLoaded: anyLoaded)
+    }
+
+    private var headerTitle: String {
+        if kind == "series" { return "Series" }
+        if kind == "movie" { return "Films" }
+        if let name = stremio.viewer?.name, !name.isEmpty { return "Welcome, \(name)" }
+        return "Home"
+    }
+
+    private var visitKey: String {
+        "\(who ?? "")|\(kind ?? "all")|\(stremio.homeLane.homeTurn)"
+    }
+
+    private var allCandidateTitles: [Title] {
+        stremio.billboard +
+            stremio.continueWatching.map(\.title) +
+            (stremio.forYou?.items ?? []) +
+            (stremio.homeLane.fresh?.row?.items ?? []) +
+            stremio.rows.flatMap(\.items)
+    }
+
+    private func billboardHeight(in size: CGSize, topInset: CGFloat) -> CGFloat {
+        let cardWidth = max(size.width - VeraSpace.gutter * 2, 200)
+        if size.width > size.height {
+            return min(cardWidth / 3.2, size.height * 0.78)
+        }
+        let natural = cardWidth / HomeBillboardRules.uprightRatio
+        let hasContinue = !resume.isEmpty && !isFailing
+        guard hasContinue else { return natural }
+        // Trim up to 15% so Continue Watching's play circles sit above the tab bar on first view
+        let headerBlock = topInset + 104
+        let continueReach = VeraSize.touch + (VeraSize.poster(size.width) * 1.5) * 0.65
+        let barTop = size.height - 92
+        let cut = HomeBillboardRules.cutFor(
+            natural: natural,
+            top: headerBlock,
+            gap: VeraSpace.billboardGap,
+            reach: continueReach,
+            barTop: barTop,
+            clear: VeraSpace.sm
+        )
+        return max(natural - cut, 260)
+    }
 
     var body: some View {
         GeometryReader { g in
             let width = g.size.width
             let wide = width > g.size.height
-            let tall = stremio.billboard.isEmpty ? 90 : wide ? g.size.height * 0.92 : min(g.size.height * 0.74, width * 1.55)
+            let cardHeight = billboardHeight(in: g.size, topInset: g.safeAreaInsets.top)
+            let showBillboardSlot = !isFailing && (!slides.isEmpty || (!stremio.homeLane.billboardReady && !isTrulyEmpty))
+
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: VeraSpace.rowBottom) {
-                    if !stremio.billboard.isEmpty {
-                        Billboard(titles: stremio.billboard, opened: $opened, height: tall)
-                    } else {
-                        name(under: g.safeAreaInsets.top)
-                    }
-                    if types.count > 1 { kinds }
-                    if !stremio.continueWatching.isEmpty && kind == nil {
-                        Shelf(title: "Continue Watching", gap: VeraSpace.md) {
-                            ForEach(stremio.continueWatching) { item in
-                                ContinueTile(item: item, width: min(max(width * 0.68, 260), 360))
-                            }
-                        }
-                    }
-                    ForEach(Array(stremio.myList.enumerated()), id: \.offset) { _, row in
-                        if kind == nil, !row.items.isEmpty { titleRow(row.name, row.items, see: .library) }
-                    }
-                    if kind == nil, let forYou = stremio.forYou { titleRow(forYou.name, forYou.items) }
-                    if kind == nil, !stremio.airing.isEmpty {
-                        Shelf(title: "New Episodes This Week", gap: VeraSpace.md) {
-                            ForEach(stremio.airing) { item in
-                                NavigationLink(value: Route.title(TitleRef(type: "series", id: item.id, name: item.name))) {
-                                    AiringCard(item: item, width: min(max(width * 0.7, 260), 380))
+                ZStack(alignment: .top) {
+                    ambientBackdrop(height: cardHeight + 280 + g.safeAreaInsets.top)
+
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        headerSection(topInset: g.safeAreaInsets.top)
+                            .onAppear { visibleKeys.insert(Self.topKey) }
+                            .onDisappear { visibleKeys.remove(Self.topKey) }
+
+                        if showBillboardSlot {
+                            Group {
+                                if !slides.isEmpty {
+                                    Billboard(
+                                        titles: slides,
+                                        continueIds: Set(stremio.continueWatching.map(\.title.id)),
+                                        height: cardHeight,
+                                        showingFraction: billboardShowing,
+                                        wide: wide,
+                                        covered: party,
+                                        scrolling: isScrolling,
+                                        seconds: stremio.homeLane.billboardSeconds,
+                                        opened: $opened,
+                                        ambientColour: $ambientColour
+                                    )
+                                } else {
+                                    HomeBillboardPlaceholder(height: cardHeight)
                                 }
-                                .buttonStyle(VeraPressStyle())
+                            }
+                            .padding(.bottom, VeraSpace.billboardGap)
+                        }
+
+                        if !resume.isEmpty {
+                            Shelf(title: "Continue Watching") {
+                                ForEach(resume) { item in
+                                    HomeContinueTile(item: item)
+                                }
+                            }
+                            .padding(.bottom, VeraSpace.rowBottom)
+                            .onAppear { visibleKeys.insert("continue") }
+                            .onDisappear { visibleKeys.remove("continue") }
+                        }
+
+                        if isFailing {
+                            ReachFailure(
+                                text: "None of them answered. Check your connection and try again. Downloads still play.",
+                                second: stremio.kidsNow ? nil : .init { showDownloads = true }
+                            ) {
+                                let now = HomeFailure.nowMs()
+                                stremio.homeLane.failure = HomeFailure.retry(nowMs: now)
+                                failureNowMs = now
+                                Task { await stremio.pullRefreshHome() }
+                            }
+                            .frame(minHeight: g.size.height * (resume.isEmpty ? 0.62 : 0.44))
+                        }
+
+                        if !isFailing && kind == nil && !displayedAiring.isEmpty {
+                            Shelf(title: "Airing This Week", gap: VeraSpace.sm) {
+                                ForEach(displayedAiring) { item in
+                                    NavigationLink(value: Route.title(TitleRef(type: "series", id: item.id, name: item.name))) {
+                                        HomeAiringCard(item: item)
+                                            .zoomSource(item.id)
+                                    }
+                                    .buttonStyle(VeraPressStyle())
+                                }
+                            }
+                            .padding(.bottom, VeraSpace.rowBottom)
+                            .onAppear { visibleKeys.insert(QuietHome.airingKey) }
+                            .onDisappear { visibleKeys.remove(QuietHome.airingKey) }
+                        }
+
+                        if !isFailing && displayedRows.isEmpty {
+                            if isTrulyEmpty {
+                                EmptyState(
+                                    symbol: "puzzlepiece.extension",
+                                    title: "Nothing to show yet",
+                                    text: "Install addons to fill Home: open Profile, then Addons."
+                                )
+                            } else {
+                                ForEach(0..<3, id: \.self) { _ in
+                                    ShelfPlaceholder(title: "")
+                                        .padding(.bottom, VeraSpace.rowBottom)
+                                }
+                            }
+                        }
+
+                        if !isFailing {
+                            ForEach(displayedRows) { entry in
+                                homeRow(entry)
+                                    .padding(.bottom, VeraSpace.rowBottom)
+                                    .onAppear { visibleKeys.insert(entry.itemKey) }
+                                    .onDisappear { visibleKeys.remove(entry.itemKey) }
                             }
                         }
                     }
-                    let rows = stremio.rows.filter { kind == nil || $0.type == kind }
-                    ForEach(Array(rows.enumerated()), id: \.element.id) { i, row in
-                        if row.state == .ready && !row.items.isEmpty {
-                            // Top 10: the first row is numbered
-                            titleRow(row.heading, row.items, rank: i == 0, see: row.discover.map { .browse(link: $0, name: row.heading) })
-                        } else if row.state == .loading {
-                            ShelfPlaceholder(title: row.heading)
-                        }
-                    }
-                    if stremio.rows.isEmpty && stremio.ready {
-                        EmptyState(symbol: "puzzlepiece.extension", title: "Nothing to show yet", text: "Install addons to fill Home: open Profile, then Addons.")
-                    }
-                }
-                .padding(.bottom, VeraSpace.xxxl)
-                // (level with the bar's buttons, and it leaves with the billboard)
-                .overlay(alignment: .topLeading) {
-                    if !stremio.billboard.isEmpty { name(under: g.safeAreaInsets.top) }
+                    .padding(.bottom, VeraSpace.xxxl)
                 }
             }
             .scrollIndicators(.hidden)
-            // the billboard shows through the top bar; once it's scrolled away, rows
-            // fade out under the title instead of running into it
-            .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y > max(tall - 140, VeraSize.touch) } action: { _, past in
-                pastBillboard = past
+            .onScrollPhaseChange { _, phase in
+                isScrolling = phase != .idle
+                if phase == .idle && stremio.homeLane.quietWaiting {
+                    reconcileQuietHome()
+                }
             }
-            .dxScrollEdgeEffectHidden(!pastBillboard)
+            .onScrollGeometryChange(for: ScrollMetrics.self) { geo in
+                let y = geo.contentOffset.y
+                let past = y > max(g.safeAreaInsets.top + 36, VeraSize.touch)
+                let shown: CGFloat = cardHeight > 0 ? min(max((cardHeight + 96 - y) / cardHeight, 0), 1) : 0
+                return ScrollMetrics(pastHeader: past, billboardShowing: shown)
+            } action: { _, next in
+                pastHeader = next.pastHeader
+                billboardShowing = next.billboardShowing
+            }
+            .dxScrollEdgeEffectHidden(!pastHeader)
             .ignoresSafeArea(edges: .top)
         }
         .screenBackground()
@@ -80,47 +297,217 @@ struct HomeView: View {
         .toolbarBackgroundVisibility(.hidden, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .principal) {
-                Text("Home").veraFont(.header).foregroundStyle(Dx.ivory).opacity(pastBillboard ? 1 : 0).accessibilityAddTraits(.isHeader).accessibilityHidden(!pastBillboard)
+                Text(headerTitle)
+                    .veraFont(.header)
+                    .foregroundStyle(Dx.ivory)
+                    .lineLimit(1)
+                    .opacity(pastHeader ? 1 : 0)
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityHidden(!pastHeader)
             }
             ToolbarItem(placement: .topBarTrailing) {
-                Button { party = true } label: { Image(systemName: "person.2.fill") }.accessibilityLabel("Watch party")
+                Button { party = true } label: { Image(systemName: "person.2.fill") }
+                    .accessibilityLabel("Watch party")
             }
         }
         .navigationDestination(item: $opened) { TitleView(ref: $0) }
+        .navigationDestination(isPresented: $showDownloads) { DownloadsView() }
         .sheet(isPresented: $party) { PartyView() }
-        .refreshable { stremio.refreshExtras() }
+        .refreshable { await stremio.pullRefreshHome() }
+        .onAppear {
+            stremio.hydrateHomeCacheIfNeeded()
+            stremio.refreshAllowedIfNeeded(titles: allCandidateTitles)
+            reconcileQuietHome()
+        }
         .onChange(of: stremio.veraCacheViewer) { oldId, newId in if oldId != nil && oldId != newId { kind = nil; opened = nil; party = false } }
-    }
-
-    /** The page's name, until the bar says it */
-    private func name(under top: CGFloat) -> some View {
-        Text("Home").veraFont(.screen).foregroundStyle(Dx.ivory).accessibilityAddTraits(.isHeader)
-            .frame(minHeight: VeraSize.touch)
-            .opacity(pastBillboard ? 0 : 1)
-            .accessibilityHidden(pastBillboard)
-            .padding(.leading, VeraSpace.gutter)
-            .padding(.top, max(top - VeraSize.bar, 0))
-    }
-
-    private var types: [String] { ["movie", "series", "anime"].filter { t in stremio.rows.contains { $0.type == t } } }
-
-    /** Movies · Series chips */
-    private var kinds: some View {
-        ChipRow {
-            ForEach(types.prefix(4), id: \.self) { t in
-                let on = kind == t
-                Chip(text: t == "movie" ? "Movies" : t == "series" ? "TV Shows" : typeName(t), on: on, tail: on ? .clear : .none) {
-                    withAnimation(VeraMotion.standard(VeraMotion.ui)) { kind = on ? nil : t }
-                }
+        .onChange(of: stremio.veraCacheViewer) { oldId, newId in
+            if oldId != nil && oldId != newId {
+                showDownloads = false
+                ambientColour = nil
+                visibleKeys = []
+                failureNowMs = HomeFailure.nowMs()
+            }
+            stremio.hydrateHomeCacheIfNeeded()
+            reconcileQuietHome()
+        }
+        .onChange(of: reconcileSignature) { _, _ in
+            stremio.refreshAllowedIfNeeded(titles: allCandidateTitles)
+            reconcileQuietHome()
+        }
+        .onChange(of: allFailed, initial: true) { _, failed in
+            stremio.homeLane.failure = HomeFailure.observe(stremio.homeLane.failure, allFailed: failed)
+        }
+        .task(id: "\(stremio.homeLane.failure.sinceMs)-\(anyLoaded)-\(isTrulyEmpty)") {
+            guard !anyLoaded && !isTrulyEmpty else { return }
+            let leftMs = stremio.homeLane.failure.sinceMs + HomeFailure.waitMs - HomeFailure.nowMs()
+            if leftMs > 0 {
+                try? await Task.sleep(for: .milliseconds(leftMs))
+            }
+            if !Task.isCancelled {
+                failureNowMs = HomeFailure.nowMs()
             }
         }
     }
 
-    private func titleRow(_ name: String, _ items: [Title], rank: Bool = false, see: Route? = nil) -> some View {
+    private struct ScrollMetrics: Equatable {
+        var pastHeader: Bool
+        var billboardShowing: CGFloat
+    }
+
+    private var reconcileSignature: String {
+        let rowSig = wantedRows.map { "\($0.itemKey):\($0.isFilled):\($0.titles.map { "\($0.id):\($0.watched):\($0.inLibrary)" }.joined(separator: ","))" }.joined(separator: "|")
+        let airingSig = stremio.airing.map { "\($0.id):\($0.season):\($0.episode):\($0.out)" }.joined(separator: ",")
+        return "\(visitKey)#\(stremio.homeLane.pulled)#\(stremio.kidsNow)#\(rowSig)#\(airingSig)#\(stremio.layout.order.joined(separator: ","))#\(stremio.layout.hidden.sorted().joined(separator: ","))"
+    }
+
+    private func reconcileQuietHome() {
+        let result = stremio.homeLane.quietHome.resolve(
+            wanted: wantedRows,
+            airing: stremio.airing,
+            visit: visitKey,
+            pulled: stremio.homeLane.pulled,
+            kids: stremio.kidsNow,
+            rules: rulesForViewer,
+            layout: stremio.layout,
+            visibleKeys: visibleKeys
+        )
+        stremio.homeLane.quietRows = result.rows
+        stremio.homeLane.quietAiring = result.airing
+        stremio.homeLane.quietWaiting = stremio.homeLane.quietHome.waiting
+        stremio.homeLane.quietHasSettled = true
+    }
+
+    @ViewBuilder
+    private func ambientBackdrop(height: CGFloat) -> some View {
+        if let colour = ambientColour, !slides.isEmpty, !isFailing {
+            LinearGradient(
+                stops: [
+                    .init(color: colour.opacity(0.85), location: 0),
+                    .init(color: colour.opacity(0.65), location: 0.45),
+                    .init(color: colour.opacity(0.28), location: 0.72),
+                    .init(color: colour.opacity(0.08), location: 0.88),
+                    .init(color: Color.clear, location: 1),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .frame(maxWidth: .infinity)
+            .frame(height: height)
+            .allowsHitTesting(false)
+        }
+    }
+
+    private func headerSection(topInset: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: VeraSpace.sm) {
+            Group {
+                if kind != nil {
+                    Button {
+                        VeraHaptics.tick()
+                        withAnimation(VeraMotion.calm(reduceMotion, VeraMotion.standard(VeraMotion.ui))) { kind = nil }
+                    } label: {
+                        Text(headerTitle)
+                            .veraFont(.screen)
+                            .foregroundStyle(Dx.ivory)
+                            .lineLimit(1)
+                    }
+                    .buttonStyle(VeraPressStyle(scale: 0.96))
+                    .accessibilityHint("Show all of Home")
+                } else {
+                    Text(headerTitle)
+                        .veraFont(.screen)
+                        .foregroundStyle(Dx.ivory)
+                        .lineLimit(1)
+                }
+            }
+            .accessibilityAddTraits(.isHeader)
+            .frame(minHeight: VeraSize.touch)
+            .opacity(pastHeader ? 0 : 1)
+            .accessibilityHidden(pastHeader)
+            .padding(.leading, VeraSpace.gutter)
+            .padding(.trailing, VeraSpace.gutter + VeraSize.touch)
+            .padding(.top, max(topInset - VeraSize.bar, 0))
+
+            filterChips
+                .padding(.bottom, VeraSpace.md)
+        }
+    }
+
+    /** Series · Films · Browse > chips (Android Home top bar) */
+    private var filterChips: some View {
+        ChipRow {
+            if kind != nil {
+                Button {
+                    VeraHaptics.tick()
+                    withAnimation(VeraMotion.calm(reduceMotion, VeraMotion.standard(VeraMotion.ui))) { kind = nil }
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Dx.text)
+                        .frame(width: VeraSize.chip, height: VeraSize.chip)
+                        .background(Dx.fill, in: .circle)
+                        .frame(minWidth: VeraSize.touch, minHeight: VeraSize.touch)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(VeraPressStyle())
+                .accessibilityLabel("All")
+            }
+            if kind == nil || kind == "series" {
+                Chip(text: "Series", on: kind == "series") {
+                    withAnimation(VeraMotion.calm(reduceMotion, VeraMotion.standard(VeraMotion.ui))) {
+                        kind = kind == "series" ? nil : "series"
+                    }
+                }
+            }
+            if kind == nil || kind == "movie" {
+                Chip(text: "Films", on: kind == "movie") {
+                    withAnimation(VeraMotion.calm(reduceMotion, VeraMotion.standard(VeraMotion.ui))) {
+                        kind = kind == "movie" ? nil : "movie"
+                    }
+                }
+            }
+            NavigationLink(value: Route.discover) {
+                HStack(spacing: VeraSpace.xs) {
+                    Text("Browse").lineLimit(1)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .accessibilityHidden(true)
+                }
+                .veraFont(.label)
+                .foregroundStyle(Dx.text)
+                .padding(.horizontal, VeraSpace.md + VeraSpace.hair)
+                .frame(minHeight: VeraSize.chip)
+                .background(Dx.fill, in: .capsule)
+                .frame(minHeight: VeraSize.touch)
+                .contentShape(.rect)
+            }
+            .buttonStyle(VeraPressStyle())
+        }
+    }
+
+    @ViewBuilder
+    private func homeRow(_ entry: HomeRowEntry) -> some View {
+        switch entry {
+        case .forYouMovie(let items):
+            titleRow("Films for you", items)
+        case .forYouSeries(let items):
+            titleRow("Series for you", items)
+        case .newForYou(let name, let items):
+            titleRow(name, items)
+        case .catalog(let row):
+            let title = kind == nil ? row.name + HomeRowOrder.typeSuffix(type: row.type, ambiguous: ambiguousCatalogNames.contains(row.name)) : row.name
+            if row.state == .ready && !row.items.isEmpty {
+                titleRow(title, row.items, see: row.discover.map { .browse(link: $0, name: title) })
+            } else if row.state != .ready {
+                ShelfPlaceholder(title: title)
+            }
+        }
+    }
+
+    private func titleRow(_ name: String, _ items: [Title], see: Route? = nil) -> some View {
         Shelf(title: name, see: see) {
-            ForEach(Array(items.prefix(rank ? 10 : 30).enumerated()), id: \.element.id) { i, title in
+            ForEach(Array(items.prefix(30))) { title in
                 NavigationLink(value: Route.title(title.ref)) {
-                    PosterCard(title: title, rank: rank ? i + 1 : nil)
+                    PosterCard(title: title)
                         .zoomSource(title.id)
                 }
                 .buttonStyle(VeraPressStyle())
@@ -130,137 +517,386 @@ struct HomeView: View {
     }
 }
 
-/** Continue Watching: plays where they left off; ⋯ for the rest */
-private struct ContinueTile: View {
-    @Environment(Stremio.self) private var stremio
-    var item: Continue
-    var width: CGFloat
-
-    var body: some View {
-        NavigationLink(value: Route.title(TitleRef(type: item.title.type, id: item.title.id, name: item.title.name, play: true))) {
-            ContinueCard(item: item, width: width)
-                .zoomSource(item.title.id)
-        }
-        .buttonStyle(VeraPressStyle())
-        .holdMenu(item.title.name, meta: [typeName(item.title.type), episodeLabel(item.videoId)].compactMap { $0 }.joined(separator: " · ")) {
-            NavigationLink(value: Route.title(item.title.ref)) { Label("Details", systemImage: "info.circle") }
-            Button(role: .destructive) { stremio.removeFromContinue(item.title.id) } label: { Label("Remove from Continue Watching", systemImage: "eye.slash") }
-        }
-    }
-}
-
 /**
- * The tall billboard at the top of Home: one title at a time, fading into the next (by itself every
- * few seconds, or with a swipe; either way the wait starts again). Tapping it opens the title; Play plays.
+ * Android-matched Home billboard card: rounded poster card with ambient poster colour wash behind it,
+ * 1 / N indicator and Pause/Play rotation toggle, logo, genres, Play and More Info buttons, and
+ * Android's turn rules (HomeBillboardRules / BillboardTurnSpec.lean).
  */
 private struct Billboard: View {
     @Environment(Stremio.self) private var stremio
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.scenePhase) private var scenePhase
+
     var titles: [Title]
+    var continueIds: Set<String>
+    var height, showingFraction: CGFloat
+    var wide, covered, scrolling: Bool
+    var seconds: Int
     @Binding var opened: TitleRef?
-    var height: CGFloat
+    @Binding var ambientColour: Color?
+
     @State private var index = 0
     @State private var drag: CGFloat = 0
-
-    private var current: Title { titles[min(index, titles.count - 1)] }
+    @State private var turn = TurnState()
 
     var body: some View {
-        ZStack(alignment: .bottom) {
-            ZStack {
-                ForEach(Array(titles.enumerated()), id: \.element.id) { i, title in
-                    if i == index {
-                        picture(title).transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 1.04)))
-                    }
-                }
+        let shape = RoundedRectangle(cornerRadius: VeraRadius.hero)
+        let title = current
+        cardShell(title)
+            .background {
+                picture(title).id(HomeBillboardRules.key(title))
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 1.03)))
+                    .animation(VeraMotion.calm(reduceMotion, VeraMotion.standard(VeraMotion.slow)), value: HomeBillboardRules.key(title))
             }
-            info(current)
-                .id(current.id)
-                .transition(.opacity)
-            dots.padding(.bottom, 4)
-        }
-        .frame(height: height)
-        .clipped()
-        .offset(x: reduceMotion ? 0 : drag * 0.15)
-        .contentShape(.rect)
-        // a tap opens the title; a swipe only changes the slide (and Home still scrolls up and down)
-        .onTapGesture { opened = current.ref }
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 20)
-                .onChanged { v in
-                    if !reduceMotion && abs(v.translation.width) > abs(v.translation.height) {
-                        drag = v.translation.width
+            .background(Dx.raised)
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(Dx.border))
+            .offset(x: reduceMotion ? 0 : drag * 0.15)
+            .padding(.horizontal, VeraSpace.gutter)
+            .contentShape(shape)
+            .onTapGesture { opened = title.ref }
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 20)
+                    .onChanged { v in
+                        if titles.count > 1 && abs(v.translation.width) > abs(v.translation.height) { turn.isDragging = true }
+                        if !reduceMotion && abs(v.translation.width) > abs(v.translation.height) && titles.count > 1 { drag = v.translation.width }
                     }
-                }
-                .onEnded { v in
-                    let swipe = v.translation.width
-                    if reduceMotion { drag = 0 } else { withAnimation(VeraMotion.out(VeraMotion.ui)) { drag = 0 } }
-                    guard abs(swipe) > 50, abs(swipe) > abs(v.translation.height) else { return }
-                    go(swipe < 0 ? index + 1 : index - 1)
-                }
-        )
-        // turns by itself; any change (a swipe too) starts the wait again
-        .task(id: "\(index)-\(titles.count)") {
-            try? await Task.sleep(for: .seconds(8))
-            if !Task.isCancelled && titles.count > 1 { go(index + 1) }
-        }
+                    .onEnded { v in finishDrag(v) }
+            )
+            .modifier(billboardLifecycle(title))
     }
 
     private func go(_ i: Int) {
         guard !titles.isEmpty else { return }
         let next = (i + titles.count) % titles.count
-        if reduceMotion {
-            index = next
-        } else {
-            withAnimation(VeraMotion.standard(VeraMotion.slow)) { index = next }
+        let key = HomeBillboardRules.key(titles[next])
+        if reduceMotion { index = next; turn.shownKey = key } else { withAnimation(VeraMotion.standard(VeraMotion.slow)) { index = next; turn.shownKey = key } }
+        turn.seenTitles[key] = titles[next]
+    }
+
+    private var pick: HomeBillboardRules.Pick { HomeBillboardRules.pick(slides: titles, shownKey: turn.shownKey, anchor: index, seen: turn.seenTitles) }
+    private var current: Title { stremio.homeLane.steady(pick.shown) }
+
+    private func finishDrag(_ v: DragGesture.Value) {
+        let dx = v.translation.width
+        let vx = v.predictedEndTranslation.width - dx
+        if reduceMotion { drag = 0 } else { withAnimation(VeraMotion.out(VeraMotion.ui)) { drag = 0 } }
+        turn.isDragging = false
+        turn.interactionKey += 1
+        guard titles.count > 1, abs(dx) > abs(v.translation.height) else { return }
+        let step = HomeBillboardRules.swipeStep(dx: dx, vx: vx, swipe: 50, flick: 180)
+        guard step != 0 else { return }
+        turn.userMoved = true
+        moveBy(step)
+    }
+
+    private func cardShell(_ title: Title) -> some View {
+        VStack(spacing: 0) {
+            HStack { Spacer(minLength: 0); topControls(page: HomeBillboardRules.page(at: pick.at, size: titles.count)) }
+            Spacer(minLength: VeraSpace.lg)
+            cardWords(title).id(HomeBillboardRules.key(title)).transition(.opacity)
         }
+        .frame(maxWidth: .infinity, minHeight: height)
+    }
+
+    private func billboardLifecycle(_ title: Title) -> some ViewModifier {
+        BillboardLifecycle(
+            title: title,
+            titles: titles,
+            continueIds: continueIds,
+            seconds: seconds,
+            turnWait: turnWait,
+            interactionKey: turn.interactionKey,
+            shownKey: turn.shownKey,
+            reduceMotion: reduceMotion,
+            still: still,
+            turns: turns,
+            covered: covered,
+            scrolling: scrolling || turn.isDragging,
+            showingFraction: showingFraction,
+            onAppear: syncInitialSelection,
+            onSlidesChanged: syncSlidesChanged,
+            onContinueChanged: skipContinueOnFreshStart,
+            onSecondsChanged: { next in if next > 0 { turn.lastPositiveWait = next; turn.sessionResume = false } },
+            onNext: { turn.userMoved = true; moveBy(1); turn.interactionKey += 1 },
+            onPrevious: { turn.userMoved = true; moveBy(-1); turn.interactionKey += 1 },
+            onToggleRotation: toggleRotation,
+            onAutoTurn: { turn.autoMoved = true; moveBy(1) },
+            onTrackTitle: {
+                let key = HomeBillboardRules.key(title)
+                turn.seenTitles[key] = title
+                if turn.seenTitles.count > 64 {
+                    let valid = Set(titles.map(HomeBillboardRules.key) + [key])
+                    turn.seenTitles = turn.seenTitles.filter { valid.contains($0.key) }
+                }
+                turn.drawn = true
+                let nextColor = await ArtColour.of(pictureURL(for: title))
+                if !Task.isCancelled {
+                    withAnimation(VeraMotion.calm(reduceMotion, VeraMotion.standard(VeraMotion.slow))) { ambientColour = nextColor }
+                }
+            }
+        )
+    }
+
+    private var heldStill: Bool { HomeBillboardRules.heldStill(choice: turn.rotation, touchExploration: voiceOver) }
+    private var intervalZero: Bool { seconds <= 0 }
+    private var turns: Bool { HomeBillboardRules.turns(choice: turn.rotation, touchExploration: voiceOver, focused: false, covered: covered, calm: reduceMotion) }
+    private var still: Bool { HomeBillboardRules.isStill(heldStill: heldStill, intervalZero: intervalZero, sessionResume: turn.sessionResume) }
+
+    private var turnWait: Int? {
+        guard scenePhase == .active, !turn.isDragging, !scrolling, showingFraction >= 0.5 else { return nil }
+        return HomeBillboardRules.turnWait(
+            turns: turns, slideCount: titles.count, rawSeconds: seconds, sessionResume: turn.sessionResume, lastPositiveSeconds: turn.lastPositiveWait
+        )
+    }
+
+    private func pictureURL(for title: Title) -> URL? { wide ? title.backdrop : (title.art ?? title.backdrop) }
+
+    private func syncInitialSelection() {
+        guard turn.shownKey == nil, !titles.isEmpty else { return }
+        let start = HomeBillboardRules.freshStart(slides: titles, continueIds: continueIds)
+        index = start
+        turn.shownKey = HomeBillboardRules.key(titles[start])
+        turn.seenTitles[HomeBillboardRules.key(titles[start])] = titles[start]
+    }
+
+    private func syncSlidesChanged() {
+        guard !titles.isEmpty else { return }
+        if turn.shownKey == nil { syncInitialSelection(); return }
+        let currentPick = HomeBillboardRules.pick(slides: titles, shownKey: turn.shownKey, anchor: index, seen: turn.seenTitles)
+        if currentPick.at >= 0 && currentPick.at != index { index = currentPick.at }
+    }
+
+    private func skipContinueOnFreshStart() {
+        guard !turn.drawn, !turn.userMoved, !turn.autoMoved, !titles.isEmpty, !continueIds.isEmpty else { return }
+        let currentPick = HomeBillboardRules.pick(slides: titles, shownKey: turn.shownKey, anchor: index, seen: turn.seenTitles)
+        guard continueIds.contains(currentPick.shown.id) else { return }
+        let fresh = HomeBillboardRules.freshStart(slides: titles, continueIds: continueIds)
+        index = fresh
+        turn.shownKey = HomeBillboardRules.key(titles[fresh])
+    }
+
+    private func moveBy(_ step: Int) {
+        guard !titles.isEmpty else { return }
+        let now = HomeBillboardRules.pick(slides: titles, shownKey: turn.shownKey, anchor: index, seen: turn.seenTitles)
+        let to = HomeBillboardRules.step(size: titles.count, at: now.at, anchor: index, step: step)
+        go(to)
+    }
+
+    private func toggleRotation() {
+        VeraHaptics.tick()
+        let next = HomeBillboardRules.toggleTransition(currentlyStill: still, liveSeconds: seconds)
+        turn.rotation = next.choice
+        turn.sessionResume = next.sessionResume
+        if next.showSessionResumeNotice { stremio.show("Rotating for this visit") }
+        turn.interactionKey += 1
     }
 
     private func picture(_ title: Title) -> some View {
-        Color.clear
-            .frame(maxWidth: .infinity)
-            .frame(height: height)
-            .overlay { Art(url: title.backdrop) }
+        let end = Dx.ground
+        return Color.clear
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .overlay { Art(url: pictureURL(for: title), maxPixelSize: 1024) }
             .clipped()
-            .overlay(LinearGradient(stops: [.init(color: Dx.ground.opacity(0.35), location: 0), .init(color: Dx.ground.opacity(0), location: 0.25), .init(color: Dx.ground.opacity(0), location: 0.45), .init(color: Dx.ground, location: 0.92)], startPoint: .top, endPoint: .bottom))
-    }
-
-    private func info(_ title: Title) -> some View {
-        VStack(spacing: VeraSpace.md) {
-            Group {
-                TitleLogo(title: title, maxHeight: 110)
-                    .frame(maxWidth: 320)
-                Text(([typeName(title.type), title.year].compactMap { $0 } + title.genres.prefix(2)).joined(separator: " · "))
-                    .veraFont(.meta)
-                    .foregroundStyle(Dx.secondary)
-                if let d = title.description {
-                    Text(d).veraFont(.small).foregroundStyle(Dx.secondary).lineLimit(2).multilineTextAlignment(.center).frame(maxWidth: 360)
+            .overlay { if let tint = ambientColour { tint.opacity(0.22) } }
+            .overlay {
+                if wide {
+                    LinearGradient(
+                        stops: [
+                            .init(color: end.opacity(0.94), location: 0),
+                            .init(color: end.opacity(0.72), location: 0.28),
+                            .init(color: end.opacity(0.32), location: 0.48),
+                            .init(color: Color.clear, location: 0.66),
+                        ],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                } else {
+                    LinearGradient(
+                        stops: [
+                            .init(color: Color.clear, location: 0.34),
+                            .init(color: end.opacity(0.24), location: 0.54),
+                            .init(color: end.opacity(0.62), location: 0.72),
+                            .init(color: end.opacity(0.88), location: 0.88),
+                            .init(color: end.opacity(0.96), location: 1.0),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
                 }
             }
-            // (the words open the title too)
             .allowsHitTesting(false)
-            HStack(spacing: VeraSpace.md) {
-                NavigationLink(value: Route.title(TitleRef(type: title.type, id: title.id, name: title.name, play: true))) {
-                    Label("Play", systemImage: "play.fill").frame(minWidth: 110)
+    }
+
+    @ViewBuilder
+    private func topControls(page: Int?) -> some View {
+        if page != nil || (titles.count > 1 && !reduceMotion) {
+            HStack(spacing: VeraSpace.xs) {
+                if let page {
+                    Text("\(page) / \(titles.count)")
+                        .veraFont(.label)
+                        .foregroundStyle(Dx.secondary)
+                        .padding(.horizontal, VeraSpace.sm)
+                        .padding(.vertical, VeraSpace.xs)
+                        .background(Dx.surface.opacity(0.82), in: .rect(cornerRadius: VeraRadius.small))
+                        .overlay(RoundedRectangle(cornerRadius: VeraRadius.small).strokeBorder(Dx.hairline))
+                        .accessibilityLabel("Title \(page) of \(titles.count)")
                 }
-                .buttonStyle(VeraButtonStyle(kind: .primary))
-                CircleButton(icon: title.inLibrary ? "checkmark" : "plus", label: title.inLibrary ? "In your Library" : "Add to Library") {
-                    stremio.setInLibrary(title, !title.inLibrary)
-                    stremio.show(title.inLibrary ? "Removed from your Library" : "Added to your Library")
+                if titles.count > 1 && !reduceMotion {
+                    Button { toggleRotation() } label: {
+                        Image(systemName: still ? "play.fill" : "pause.fill")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(Dx.secondary)
+                            .frame(width: 32, height: 32)
+                            .background(Dx.surface.opacity(0.86), in: .circle)
+                            .overlay(Circle().strokeBorder(Dx.hairline))
+                            .frame(width: VeraSize.touch, height: VeraSize.touch)
+                            .contentShape(.rect)
+                    }
+                    .buttonStyle(VeraPressStyle(scale: 0.92))
+                    .accessibilityLabel(still ? "Resume rotation" : "Pause rotation")
+                    .accessibilityValue(heldStill ? "Paused" : (intervalZero && !turn.sessionResume ? "Rotation off" : "Rotating"))
+                    .contextMenu {
+                        Button { toggleRotation() } label: {
+                            Label(still ? "Resume rotation" : "Pause for now", systemImage: still ? "play.fill" : "pause.fill")
+                        }
+                        if !intervalZero {
+                            Button {
+                                Task {
+                                    await stremio.stopBillboardRotation()
+                                    turn.sessionResume = false
+                                    turn.rotation = .auto
+                                    turn.interactionKey += 1
+                                }
+                            } label: {
+                                Label("Stop rotating", systemImage: "stop.circle")
+                            }
+                        }
+                        if !stremio.kidsNow {
+                            NavigationLink(value: Route.settings) {
+                                Label("Billboard settings…", systemImage: "gearshape")
+                            }
+                        }
+                    }
                 }
+            }
+            .padding(VeraSpace.sm)
+        }
+    }
+
+    private func cardWords(_ title: Title) -> some View {
+        VStack(alignment: wide ? .leading : .center, spacing: VeraSpace.md) {
+            Group {
+                TitleLogo(title: title, maxHeight: 92, type: .hero, alignment: wide ? .leading : .center)
+                    .frame(maxWidth: wide ? 360 : 280, alignment: wide ? .leading : .center)
+                if !title.genres.isEmpty {
+                    let shownGenres = Array(title.genres.prefix(3))
+                    Text(shownGenres.joined(separator: "  •  "))
+                        .veraFont(.small)
+                        .foregroundStyle(Dx.text)
+                        .lineLimit(1)
+                        .accessibilityLabel(shownGenres.joined(separator: ", "))
+                }
+            }
+            .allowsHitTesting(false)
+
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: VeraSpace.md) { cardButtons(title) }
+                VStack(spacing: VeraSpace.sm) { cardButtons(title) }
             }
             .padding(.top, VeraSpace.xs)
         }
-        .padding(.horizontal, VeraSpace.gutter)
-        .padding(.bottom, VeraSpace.xxxl)
+        .frame(maxWidth: wide ? 380 : .infinity, alignment: wide ? .leading : .center)
+        .padding(VeraSpace.lg)
+        .frame(maxWidth: .infinity, alignment: wide ? .bottomLeading : .bottom)
     }
 
-    private var dots: some View {
-        HStack(spacing: VeraSpace.xs + VeraSpace.hair) {
-            ForEach(titles.indices, id: \.self) { i in
-                Capsule().fill(i == index ? Dx.ivory : Dx.borderStrong).frame(width: i == index ? 16 : 6, height: 6)
-            }
+    @ViewBuilder
+    private func cardButtons(_ title: Title) -> some View {
+        NavigationLink(value: Route.title(TitleRef(type: title.type, id: title.id, name: title.name, play: true))) {
+            Label("Play", systemImage: "play.fill")
         }
-        .animation(VeraMotion.standard(VeraMotion.ui), value: index)
-        .accessibilityHidden(true)
+        .buttonStyle(VeraButtonStyle(kind: .primary, wide: true))
+
+        Button {
+            VeraHaptics.tick()
+            opened = title.ref
+        } label: {
+            Label("More Info", systemImage: "info.circle")
+        }
+        .buttonStyle(VeraButtonStyle(kind: .secondary, wide: true))
+    }
+}
+
+private struct TurnState {
+    var shownKey: String?
+    var isDragging = false
+    var userMoved = false
+    var autoMoved = false
+    var drawn = false
+    var seenTitles: [String: Title] = [:]
+    var rotation = HomeBillboardRules.Rotation.auto
+    var sessionResume = false
+    var lastPositiveWait = 0
+    var interactionKey = 0
+}
+
+private struct BillboardLifecycle: ViewModifier {
+    private struct RotationKey: Equatable {
+        var wait: Int?
+        var interaction: Int
+        var slideKeys: [String]
+        var shown: String?
+    }
+
+    var title: Title
+    var titles: [Title]
+    var continueIds: Set<String>
+    var seconds: Int
+    var turnWait: Int?
+    var interactionKey: Int
+    var shownKey: String?
+    var reduceMotion: Bool
+    var still: Bool
+    var turns: Bool
+    var covered: Bool
+    var scrolling: Bool
+    var showingFraction: CGFloat
+    var onAppear: () -> Void
+    var onSlidesChanged: () -> Void
+    var onContinueChanged: () -> Void
+    var onSecondsChanged: (Int) -> Void
+    var onNext: () -> Void
+    var onPrevious: () -> Void
+    var onToggleRotation: () -> Void
+    var onAutoTurn: () -> Void
+    var onTrackTitle: @MainActor () async -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .accessibilityElement(children: .contain)
+            .accessibilityActions {
+                if titles.count > 1 {
+                    Button("Next title", action: onNext)
+                    Button("Previous title", action: onPrevious)
+                    if !reduceMotion { Button(still ? "Resume rotation" : "Pause rotation", action: onToggleRotation) }
+                }
+            }
+            .onAppear(perform: onAppear)
+            .onChange(of: titles.map(HomeBillboardRules.key)) { _, _ in onSlidesChanged() }
+            .onChange(of: continueIds) { _, _ in onContinueChanged() }
+            .onChange(of: seconds, initial: true) { _, next in onSecondsChanged(next) }
+            .task(id: HomeBillboardRules.key(title)) { await onTrackTitle() }
+            .task(id: RotationKey(wait: turnWait, interaction: interactionKey, slideKeys: titles.map(HomeBillboardRules.key), shown: shownKey)) {
+                guard let wait = turnWait else { return }
+                try? await Task.sleep(for: .seconds(wait))
+                guard !Task.isCancelled else { return }
+                guard HomeBillboardRules.canRotate(
+                    paused: !turns, covered: covered, calm: reduceMotion, scrolling: scrolling,
+                    showingFraction: showingFraction, slideCount: titles.count, intervalSeconds: wait
+                ) else { return }
+                onAutoTurn()
+            }
     }
 }

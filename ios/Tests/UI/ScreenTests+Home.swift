@@ -1,0 +1,94 @@
+import XCTest
+
+/** Home (lane 1): billboard, Continue Watching, Airing, unified rows, filters, loading, failure, offline and Kids */
+extension ScreenTests {
+    func testHomeRowsAndFilter() throws {
+        for size in sizes {
+            try open("home", text: size)
+            waitFor("Welcome, Sam")
+            waitFor("Continue Watching")
+            XCTAssertTrue(app.buttons["Play"].firstMatch.exists)
+            XCTAssertTrue(app.buttons["More Info"].firstMatch.exists)
+            shot("home-top")
+
+            // Pause and resume rotation toggle on the billboard
+            if size == .normal {
+                let pause = app.buttons["Pause rotation"].firstMatch
+                if pause.waitForExistence(timeout: 5) {
+                    pause.tap()
+                    waitFor("Resume rotation")
+                    app.buttons["Resume rotation"].firstMatch.tap()
+                    waitFor("Pause rotation")
+                }
+            }
+
+            // Scroll through Airing This Week, For you, and addon catalog rows
+            app.swipeUp()
+            waitFor("Airing This Week")
+            shot("home-rows-1")
+            app.swipeUp()
+            waitFor("Popular Films")
+            shot("home-rows-2")
+
+            // Filter by Series and return to full Home
+            if size == .normal {
+                app.swipeDown()
+                app.swipeDown()
+                let seriesChip = app.buttons["Series"].firstMatch
+                if seriesChip.waitForExistence(timeout: 5) {
+                    seriesChip.tap()
+                    waitFor("Popular")
+                    shot("home-series")
+                    app.buttons["All"].firstMatch.tap()
+                    waitFor("Welcome, Sam")
+                }
+            }
+        }
+    }
+
+    func testHomeLoadingAndFailureStates() throws {
+        for size in sizes {
+            try open("home-loading", text: size)
+            waitFor("Welcome, Sam")
+            shot("home-loading")
+
+            try open("home-failed", text: size)
+            waitFor("Couldn't reach your addons")
+            XCTAssertTrue(app.buttons["Try again"].firstMatch.isHittable)
+            XCTAssertTrue(app.buttons["Downloads"].firstMatch.isHittable)
+            shot("home-failed")
+        }
+
+        try open("home-offline", text: .normal)
+        waitFor("Continue Watching")
+        waitFor("Couldn't reach your addons")
+        shot("home-offline")
+    }
+
+    func testHomeKidsProfile() throws {
+        for size in sizes {
+            try open("home-kids-screen", text: size)
+            waitFor("Welcome, Robin")
+            waitFor("Continue Watching")
+            // Hidden & disallowed titles stay out; grown-up For you rows never show on Kids Home
+            XCTAssertFalse(element("Paper Tigers").exists)
+            XCTAssertFalse(element("Films for you").exists)
+            shot("home-kids")
+        }
+    }
+
+    /** Check largest text on draft runs too (when VERA_FULL isn't set, sizes only has .normal) */
+    func testHomeLargestTextDraftCheck() throws {
+        try XCTSkipIf(sizes.contains(.largest), "already covered by full run")
+        try open("home", text: .largest)
+        waitFor("Welcome, Sam")
+        XCTAssertTrue(app.buttons["Play"].firstMatch.exists)
+        XCTAssertTrue(app.buttons["More Info"].firstMatch.exists)
+        shot("home-largest-check")
+
+        try open("home-failed", text: .largest)
+        waitFor("Couldn't reach your addons")
+        XCTAssertTrue(app.buttons["Try again"].firstMatch.exists)
+        shot("home-failed-largest-check")
+    }
+}

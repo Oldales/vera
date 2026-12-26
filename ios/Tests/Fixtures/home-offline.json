@@ -1,0 +1,33 @@
+{
+  "from": "home-failed.json",
+  "states": {
+    "continue_watching_preview": {
+      "items": [
+        {
+          "id": "tt99999911",
+          "type": "series",
+          "name": "North Station",
+          "poster": "drawn:poster:North Station",
+          "background": "drawn:wide:North Station",
+          "logo": "drawn:logo:North Station",
+          "year": "2021-",
+          "progress": 42,
+          "videoId": "tt99999911:2:3",
+          "notifications": 2
+        },
+        {
+          "id": "tt99999901",
+          "type": "movie",
+          "name": "Harbour Lights",
+          "poster": "drawn:poster:Harbour Lights",
+          "background": "drawn:wide:Harbour Lights",
+          "logo": "drawn:logo:Harbour Lights",
+          "year": "2024",
+          "progress": 71,
+          "videoId": "tt99999901",
+          "notifications": 0
+        }
+      ]
+    }
+  }
+}
