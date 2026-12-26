@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 @testable import Dxbi
 
@@ -319,6 +320,13 @@ final class SettingsTests: XCTestCase {
         XCTAssertTrue(ProfilePolicy.canEditStremioPin(limited: false, mustChoose: false))
         XCTAssertFalse(ProfilePolicy.canEditStremioPin(limited: true, mustChoose: false))
         XCTAssertFalse(ProfilePolicy.canEditStremioPin(limited: false, mustChoose: true))
+
+        // Offline open marker requires explicit instantHomeSafe (never set for a PIN-unlocked run)
+        XCTAssertFalse(ProfilePolicy.mayMarkOfflineOpen(profiles: ["show": false, "mustChoose": false]))
+        XCTAssertFalse(ProfilePolicy.mayMarkOfflineOpen(profiles: ["show": false, "mustChoose": false, "instantHomeSafe": false]))
+        XCTAssertFalse(ProfilePolicy.mayMarkOfflineOpen(profiles: ["show": true, "mustChoose": false, "instantHomeSafe": true]))
+        XCTAssertFalse(ProfilePolicy.mayMarkOfflineOpen(profiles: ["show": false, "mustChoose": true, "instantHomeSafe": true]))
+        XCTAssertTrue(ProfilePolicy.mayMarkOfflineOpen(profiles: ["show": false, "mustChoose": false, "instantHomeSafe": true]))
 
         XCTAssertTrue(ProfilePolicy.canSubmitNewPin("1234", again: "1234", stremio: true))
         XCTAssertFalse(ProfilePolicy.canSubmitNewPin("12345", again: "12345", stremio: true))

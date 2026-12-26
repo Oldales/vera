@@ -42,6 +42,14 @@ enum ProfilePolicy {
         !limited && !mustChoose
     }
 
+    /**
+     * Only an explicitly `instantHomeSafe` snapshot (single unlocked non-kids viewer with no parental/Stremio PIN)
+     * may authorize the offline `x.openViewer` cache marker; a PIN-unlocked run must never authorize cold offline open.
+     */
+    static func mayMarkOfflineOpen(profiles: JSON) -> Bool {
+        !profiles.bool("show") && !profiles.bool("mustChoose") && profiles.bool("instantHomeSafe")
+    }
+
     /** Formats a clear lockout wait message when a PIN response reports lockout (`locked: true`) */
     static func pinLockoutMessage(from response: JSON?) -> String? {
         guard response?.bool("locked") == true else { return nil }

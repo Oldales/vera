@@ -539,12 +539,21 @@ extension Stremio {
 
     /** Full profile management payload (profiles, kids ages, Stremio profiles & avatars, colour/emoji palettes) */
     func veraProfiles() async -> JSON? {
+        let gen = profilesLane.generation
+        let whoTag = veraTag(viewer)
         let profiles = await ask("dx", ["method": "phone.veraProfiles", "args": [Any]()], timeout: 30) as? JSON
-        if let profiles {
-            let open = !profiles.bool("show") && !profiles.bool("mustChoose")
-            cache.set(open ? veraTag(viewer) : nil, forKey: "x.openViewer")
+        if let profiles, sameProfileSession(gen, viewerTag: whoTag) {
+            let safeOffline = ProfilePolicy.mayMarkOfflineOpen(profiles: profiles)
+            cache.set(safeOffline ? whoTag : nil, forKey: "x.openViewer")
         }
         return profiles
+    }
+
+    /** Forces App.swift's startup Who's watching / mustChoose check to re-run (e.g. after deleting the active profile) */
+    func veraRequireViewerRecheck() {
+        viewers = []
+        veraSignOutSeq += 1
+        refreshExtras()
     }
 
     /** Verifies the parental PIN for profile management ({ ok }, or { ok: false, locked, retryAfterMs }) */

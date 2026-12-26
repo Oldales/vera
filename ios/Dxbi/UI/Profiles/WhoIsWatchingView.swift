@@ -38,6 +38,7 @@ struct WhoIsWatchingView: View {
     @State private var pickingId: String?
     @State private var problem: String?
     @State private var loadSeq = 0
+    @State private var pinPromptNonce = 0
 
     /** What the PIN being asked for is for */
     private enum PinUse: Equatable {
@@ -151,7 +152,18 @@ struct WhoIsWatchingView: View {
         .onChange(of: stremio.viewers.count) { _, count in
             if !loaded, count > 0 { Task { await load() } }
         }
-        .onChange(of: stremio.veraSignOutSeq) { _, _ in resetTransientState() }
+        .onChange(of: stremio.veraSignOutSeq) { _, _ in
+            resetTransientState()
+        }
+        .onChange(of: stremio.profilesLane.generation) { _, _ in
+            resetTransientState()
+            if !busy {
+                loaded = false
+                mustChoose = true
+                data = nil
+                Task { await load() }
+            }
+        }
         .onChange(of: canEdit) { _, allowed in
             if !allowed {
                 editing = false
@@ -172,7 +184,14 @@ struct WhoIsWatchingView: View {
                     onPin: { editPin = $0 },
                     onFinished: { changed in
                         editTarget = nil
-                        if changed { Task { await load() } }
+                        if changed {
+                            // Fail-closed until fresh profile data confirms whether the replacement viewer is locked
+                            loaded = false
+                            mustChoose = true
+                            editing = false
+                            data = nil
+                            Task { await load() }
+                        }
                     }
                 )
             }
@@ -518,6 +537,7 @@ struct WhoIsWatchingView: View {
             }
             busy = false
             if r?.bool("ok") == true {
+                guard !mustChoose, ProfilePolicy.canEditProfiles(mustChoose: mustChoose) else { return }
                 editPin = entered
                 editTarget = p
             } else {
@@ -544,6 +564,7 @@ struct WhoIsWatchingView: View {
             }
             busy = false
             if r?.bool("ok") == true {
+                guard !mustChoose, canAdd, stremio.viewer?.kids == false else { return }
                 editPin = entered
                 newName = ""
                 adding = true
@@ -628,9 +649,13 @@ struct WhoIsWatchingView: View {
             return true
         }
         let profile = answer.bool("stremioPin")
+        let nonce = pinPromptNonce
+        let signOutSeq = stremio.veraSignOutSeq
+        let gen = stremio.profilesLane.generation
         // (the alert just closed has to be gone first: one opened while it's closing never shows)
         try? await Task.sleep(for: .milliseconds(600))
-        guard !busy, pinFor == nil, !adding, !askSignOut else { return true }
+        guard nonce == pinPromptNonce, signOutSeq == stremio.veraSignOutSeq, gen == stremio.profilesLane.generation,
+              !busy, pinFor == nil, !adding, !askSignOut else { return true }
         pin = ""
         pinStremio = profile
         if wrong {
@@ -647,6 +672,7 @@ struct WhoIsWatchingView: View {
     }
 
     private func resetTransientState() {
+        pinPromptNonce += 1
         editPin = nil
         editTarget = nil
         pin = ""

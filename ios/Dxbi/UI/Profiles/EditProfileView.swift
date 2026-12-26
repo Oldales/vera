@@ -654,6 +654,7 @@ struct EditProfileView: View {
         let gen = sessionGeneration
         let whoTag = sessionViewerTag
         let signOutSeq = stremio.veraSignOutSeq
+        let wasActive = stremio.viewer?.id == p.id
         guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
         saving = true
         problem = nil
@@ -662,6 +663,10 @@ struct EditProfileView: View {
         if r?.bool("ok") == true, signOutSeq == stremio.veraSignOutSeq {
             saving = false
             VeraHaptics.confirm()
+            if wasActive, onFinished == nil {
+                // Pushed from Profile: force App.swift's startup gate so a locked successor (`mustChoose`) is never exposed
+                stremio.veraRequireViewerRecheck()
+            }
             finish(changed: true)
             return
         }

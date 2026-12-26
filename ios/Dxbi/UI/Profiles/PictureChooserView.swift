@@ -34,6 +34,8 @@ struct PictureChooserView: View {
     @State private var chosenIcon: String?
     @State private var sessionGeneration = 0
     @State private var sessionViewerTag: String?
+    @State private var chooserActive = true
+    @State private var photoTask: Task<Void, Never>?
 
     private var tabs: [Tab] {
         var list: [Tab] = []
@@ -125,7 +127,13 @@ struct PictureChooserView: View {
             .onChange(of: pickedPhoto) { _, item in
                 guard let item else { return }
                 pickedPhoto = nil
-                Task { await handlePickedPhoto(item) }
+                photoTask?.cancel()
+                photoTask = Task { await handlePickedPhoto(item) }
+            }
+            .onDisappear {
+                chooserActive = false
+                photoTask?.cancel()
+                photoTask = nil
             }
         }
     }
@@ -328,7 +336,7 @@ struct PictureChooserView: View {
             guard let data, let image = UIImage(data: data) else { return nil }
             return ProfilePolicy.encodeProfilePhoto(image)
         }.value
-        guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
+        guard chooserActive, !Task.isCancelled, stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
         loadingPhoto = false
         if let encoded {
             onPick(.photo(encoded))
