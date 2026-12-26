@@ -40,4 +40,11 @@ extension MotionTests {
         XCTAssertGreaterThan(draws, 15, "Lumi Canvas must redraw live animation frames: \(finalValue)")
         Thread.sleep(forTimeInterval: 0.9)
     }
+
+    func testLaunchCoverIntro() throws {
+        try open("starting")
+        waitFor("Starting")
+        // Captures the 1.93 s Soft Landing hop + golden-spiral flight + tungsten bloom + waiting reveal.
+        Thread.sleep(forTimeInterval: 2.5)
+    }
 }
