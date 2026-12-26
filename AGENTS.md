@@ -309,7 +309,8 @@ the same so installed apps keep updating.
 ## Services
 
 - **Sync (`tools/profile-sync/`):** Cloudflare Worker + D1 for profiles, settings, moods, watch stats, Share your setup
-  and encrypted key sync. Self-hosting steps are in its [README](tools/profile-sync/README.md); what it stores is in
-  [PRIVACY.md](PRIVACY.md).
+  and encrypted key sync. Before changing sync request headers, body fields, D1 queries, or adding version/platform
+  counts, read [tools/profile-sync/README.md](tools/profile-sync/README.md) (keep client requests CORS-simple via
+  `text/plain` JSON body fields and keep any aggregate counts out of D1); what it stores is in [PRIVACY.md](PRIVACY.md).
 - **Catalog (`tools/catalog-builder/`, `tools/catalog-worker/`):** the multi-database catalog behind Browse, Highest
   Rated, Hidden Gems, Collections and vector Moods. See [tools/catalog-worker/README.md](tools/catalog-worker/README.md).
