@@ -131,7 +131,7 @@ extension ScreenTests {
             }
         }
     }
-    /** Scrolls until the button whose words have [text] can be tapped, then taps it */
+    /** Scrolls vertically until the button whose words have [text] can be tapped, then taps it */
     private func press(_ text: String, file: StaticString = #filePath, line: UInt = #line) {
         waitFor(text, file: file, line: line)
         let button = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", text)).firstMatch
@@ -140,7 +140,41 @@ extension ScreenTests {
         button.tap()
     }
 
-    /** Settings, Look & sound: Customise Lumi, then App logo. In the largest text too, where the choices are widest */
+    /** Swipes a horizontal strip (identified by an anchor button in that strip) until [text] can be tapped, then taps it. */
+    private func pressInHorizontalStrip(_ text: String, anchoredBy anchor: String, file: StaticString = #filePath, line: UInt = #line) {
+        let target = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", text)).firstMatch
+        let anchorButton = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", anchor)).firstMatch
+        XCTAssertTrue(anchorButton.waitForExistence(timeout: 5), "strip anchor \"\(anchor)\" missing", file: file, line: line)
+        let stripY = anchorButton.frame.midY
+        for _ in 0..<6 where !(target.exists && target.isHittable) {
+            let start = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: app.frame.width * 0.85, dy: stripY))
+            let end = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: app.frame.width * 0.15, dy: stripY))
+            start.press(forDuration: 0.05, thenDragTo: end)
+            Thread.sleep(forTimeInterval: 0.25)
+        }
+        XCTAssertTrue(target.exists && target.isHittable, "\"\(text)\" can't be tapped horizontally", file: file, line: line)
+        target.tap()
+    }
+
+    /** Scrolls the icon list to [label], taps it, dismisses iOS's SpringBoard confirmation, and waits until it is selected. */
+    private func selectAppIcon(_ label: String, requireAlert: Bool = false, file: StaticString = #filePath, line: UInt = #line) {
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", label)).firstMatch
+        for _ in 0..<6 where !(row.exists && row.isHittable) { app.swipeDown() }
+        for _ in 0..<6 where !(row.exists && row.isHittable) { app.swipeUp() }
+        XCTAssertTrue(row.exists && row.isHittable, "icon \"\(label)\" can't be tapped", file: file, line: line)
+        row.tap()
+        let said = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.buttons["OK"].firstMatch
+        let sawAlert = said.waitForExistence(timeout: 8)
+        if requireAlert {
+            XCTAssertTrue(sawAlert, "SpringBoard confirmation alert did not appear for \"\(label)\"", file: file, line: line)
+        }
+        if sawAlert { said.tap() }
+        let end = Date(timeIntervalSinceNow: 10)
+        while !row.isSelected, Date() < end { Thread.sleep(forTimeInterval: 0.3) }
+        XCTAssertTrue(row.isSelected, "icon \"\(label)\" was not selected", file: file, line: line)
+    }
+
+    /** Settings, Look & sound: Customise Lumi (including wardrobe replacement & Reset in largest text), then App logo round-trip. */
     func testCustomiseLumiAndAppLogo() throws {
         for size in TextSize.allCases {
             try open("settings", text: size)
@@ -151,28 +185,54 @@ extension ScreenTests {
             press("Customise Lumi")
             waitFor("Lumi preview")
             shot("lumi-customise")
-            if size == .normal {
-                app.buttons["Headwear"].firstMatch.tap()
-                press("Director")
-                app.buttons["Ears & wings"].firstMatch.tap()
-                // (a beret has no room for cat's ears)
-                waitFor("Replaces Director")
-                shot("lumi-customise-ears")
-                app.buttons["Reset"].firstMatch.tap()
-                XCTAssertTrue(app.buttons["Reset"].firstMatch.waitForNonExistence(timeout: 5), "Reset stays when there's nothing to reset")
+
+            pressInHorizontalStrip("Headwear", anchoredBy: "Body")
+            pressInHorizontalStrip("Director", anchoredBy: "None")
+            let director = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Director'")).firstMatch
+            let selectEnd = Date(timeIntervalSinceNow: 5)
+            while !director.isSelected, Date() < selectEnd { Thread.sleep(forTimeInterval: 0.1) }
+            XCTAssertTrue(director.isSelected, "Director was not selected at \(size)")
+
+            pressInHorizontalStrip("Ears & wings", anchoredBy: "Headwear")
+            let replacement = element("Replaces Director")
+            let noneCard = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'None'")).firstMatch
+            if noneCard.waitForExistence(timeout: 5) {
+                let y = noneCard.frame.midY
+                for _ in 0..<4 where !(replacement.exists && replacement.isHittable) {
+                    let start = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: app.frame.width * 0.85, dy: y))
+                    let end = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: app.frame.width * 0.15, dy: y))
+                    start.press(forDuration: 0.05, thenDragTo: end)
+                    Thread.sleep(forTimeInterval: 0.25)
+                }
             }
+            // (a beret has no room for cat's ears)
+            waitFor("Replaces Director")
+            shot("lumi-customise-ears")
+
+            let reset = app.buttons["Reset"].firstMatch
+            XCTAssertTrue(reset.waitForExistence(timeout: 5), "Reset missing after selecting Director at \(size)")
+            reset.tap()
+            XCTAssertTrue(reset.waitForNonExistence(timeout: 5), "Reset stays when there's nothing to reset at \(size)")
+
             app.navigationBars.buttons.element(boundBy: 0).tap()
             press("App logo")
             waitFor("Luminous Lumi")
             shot("lumi-app-logo")
         }
-        // The icon really changes (iOS says so itself, over the app)
-        press("Luminous Lumi")
-        let said = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.buttons["OK"].firstMatch
-        if said.waitForExistence(timeout: 5) { said.tap() }
-        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Luminous Lumi'")).firstMatch
-        let end = Date(timeIntervalSinceNow: 10)
-        while !row.isSelected, Date() < end { Thread.sleep(forTimeInterval: 0.3) }
-        XCTAssertTrue(row.isSelected, "the icon didn't change")
+
+        // Start from Default so a rerun can't pass via early return, verify real switch to Luminous Lumi, then restore Default.
+        let defaultRow = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Default (Ticket'")).firstMatch
+        let lumiRow = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Luminous Lumi'")).firstMatch
+        if !defaultRow.isSelected {
+            selectAppIcon("Default (Ticket")
+        }
+        XCTAssertTrue(defaultRow.isSelected, "Default icon must be selected before switching")
+        XCTAssertFalse(lumiRow.isSelected, "Luminous Lumi must not already be selected before switching")
+
+        selectAppIcon("Luminous Lumi", requireAlert: true)
+        XCTAssertFalse(defaultRow.isSelected, "Default stayed selected after switching to Luminous Lumi")
+
+        selectAppIcon("Default (Ticket")
+        XCTAssertFalse(lumiRow.isSelected, "Luminous Lumi stayed selected after restoring Default")
     }
 }
