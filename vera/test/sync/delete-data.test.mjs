@@ -344,7 +344,7 @@ const plain = (v) => JSON.parse(JSON.stringify(v));
 const upload = async (s, dev, account = "alex") => {
   await dev.cloudSync.run();
   await dev.settle();
-  assert.ok((await s.count(account)).entries > 0, "there is something to delete");
+  assert.ok((await s.count(account)).sync_accounts > 0, "there is something to delete");
 };
 const watched = () => ({ "watchMarks:main": { t: Date.now(), v: { watched: 3 } } });
 
@@ -368,16 +368,16 @@ describe("Delete my data: the app", () => {
     const info = plain(await dev.veraDeleteData("show"));
     assert.equal(info.account, "alex");
     assert.equal(info.server, "sync.example.test");
-    assert.ok((await s.count("alex")).entries > 0, "showing it deletes nothing");
+    assert.ok((await s.count("alex")).sync_accounts > 0, "showing it deletes nothing");
 
     assert.deepEqual(plain(await dev.veraDeleteData("delete", info.account)), { deleted: true, pending: 0 });
     assert.equal(dev.file.profileSync, false);
-    assert.equal((await s.count("alex")).entries, 0);
+    assert.equal((await s.count("alex")).sync_accounts, 0);
     sent.length = 0;
     dev.set("watchMarks:main", { watched: 4 });
     await dev.settle();
     assert.deepEqual(sent, [], "a change after the delete stays on the device");
-    assert.equal((await s.count("alex")).entries, 0);
+    assert.equal((await s.count("alex")).sync_accounts, 0);
     assert.ok(dev.data["watchMarks:main"], "what is on the device stays");
   }));
 
@@ -389,7 +389,7 @@ describe("Delete my data: the app", () => {
     dev.cloudSync.onToggle(true);
     await dev.settle();
     await dev.cloudSync.run();
-    assert.ok((await s.rows("SELECT k FROM entries WHERE account = 'alex'")).some((e) => e.k === "watchMarks:main"));
+    assert.ok(s.env.DB.dump().some((e) => e.account === "alex" && e.k === "watchMarks:main"));
   }));
 
   test("an upload that is on its way lands before the delete", () => server(async (s) => {
@@ -412,14 +412,14 @@ describe("Delete my data: the app", () => {
     await pushing;
     await dev.settle();
     assert.equal(sent.at(-1), "/delete", "nothing is sent after it");
-    assert.equal((await s.count("alex")).entries, 0);
+    assert.equal((await s.count("alex")).sync_accounts, 0);
   }));
 
   test("works with Cloud sync already off", () => server(async (s) => {
     await s.fill("alex");
     const dev = device({ fetch: through(s), settings: { profileSync: false } });
     assert.equal((await dev.veraDeleteData("delete", "alex")).deleted, true);
-    assert.equal((await s.count("alex")).entries, 0);
+    assert.equal((await s.count("alex")).sync_accounts, 0);
     assert.equal(dev.file.profileSync, false);
   }));
 
@@ -430,7 +430,7 @@ describe("Delete my data: the app", () => {
     assert.match(error, /needs an update\. Nothing was deleted\./);
     assert.equal(syncOff, undefined);
     assert.equal(dev.file.profileSync, true);
-    assert.ok((await s.count("alex")).entries > 0);
+    assert.ok((await s.count("alex")).sync_accounts > 0);
   }));
 
   test("a change the server had no room for still waits here after a refused delete", () => server(async (s) => {
@@ -477,7 +477,7 @@ describe("Delete my data: the app", () => {
     await upload(s, dev);
     assert.match((await dev.veraDeleteData("delete", "alex")).error, /nothing was deleted/);
     assert.ok(!sent.includes("/delete"));
-    assert.ok((await s.count("alex")).entries > 0);
+    assert.ok((await s.count("alex")).sync_accounts > 0);
     assert.equal(dev.settings.profileSync, true);
   }));
 
@@ -490,7 +490,7 @@ describe("Delete my data: the app", () => {
     assert.match((await dev.veraDeleteData("delete", info.account)).error, /Account changed/);
     assert.match((await dev.veraDeleteData("delete")).error, /Account changed/);
     assert.ok(!sent.includes("/delete"));
-    assert.equal((await s.count("sam")).entries, before.entries);
+    assert.equal((await s.count("sam")).sync_accounts, before.entries);
   }));
 
   test("another account that signs in while Cloud sync is turned off is not deleted either", () => server(async (s) => {
@@ -500,8 +500,8 @@ describe("Delete my data: the app", () => {
     const dev = device({ fetch: through(s, sent), saveFails: (k, v) => { if (k === "profileSync" && v === false) dev.signIn("sam"); return false; } });
     assert.match((await dev.veraDeleteData("delete", "alex")).error, /Account changed\. Nothing was deleted\./);
     assert.ok(!sent.includes("/delete"));
-    assert.equal((await s.count("alex")).entries, 1);
-    assert.equal((await s.count("sam")).entries, 1);
+    assert.equal((await s.count("alex")).sync_accounts, 1);
+    assert.equal((await s.count("sam")).sync_accounts, 1);
     assert.equal(dev.settings.profileSync, true);
   }));
 
@@ -554,7 +554,7 @@ describe("Delete my data: the app", () => {
     const dev = device({ account: "sam", fetch: withStremio(s, box, [], async (op) => (op === "addonCollectionSet" ? new Response("{}", { status: 500 }) : null)) });
     assert.deepEqual(plain(await dev.veraDeleteData("delete", "sam")), { deleted: true, pending: 1 });
     assert.equal((await s.rows("SELECT * FROM share_links")).length, 1);
-    assert.equal((await s.count("sam")).entries, 0);
+    assert.equal((await s.count("sam")).sync_accounts, 0);
   }));
 
   test("another account signing in during the clean-up keeps its own setups and addons", () => server(async (s) => {
@@ -587,7 +587,7 @@ describe("Delete my data: the app", () => {
       assert.equal(dev.file.profileSync, false);
       dev.set("watchMarks:main", { watched: 9 });
       await dev.settle();
-      assert.equal((await s.count("sam")).entries, 0);
+      assert.equal((await s.count("sam")).sync_accounts, 0);
       assert.equal(result.pending || 0, when !== "a lost answer" && urls(box).includes(ADDON) ? 1 : 0, "an addon that is still there is mentioned");
       assert.ok(urls(box).includes(OWN));
       assert.deepEqual(box.kid.map((a) => a.transportUrl), [ADDON, OWN], "the other profile's addons are its own");
@@ -640,7 +640,7 @@ describe("Delete my data: the app", () => {
     await run;
     fail = null;
     await dev.settle();
-    const [row] = await s.rows("SELECT v FROM entries WHERE account = 'alex' AND k = 'watchMarks:main'");
+    const row = s.env.DB.dump().find((e) => e.account === "alex" && e.k === "watchMarks:main");
     assert.equal(JSON.parse(row.v).watched, 9);
   }));
 
@@ -670,7 +670,7 @@ describe("Delete my data: the app", () => {
       await dev.settle();
       assert.deepEqual(sent, ["/delete"], when);
       assert.equal(dev.file.profileSync, false);
-      assert.equal((await s.count("alex")).entries, 0);
+      assert.equal((await s.count("alex")).sync_accounts, 0);
     }
   }));
 
@@ -707,15 +707,15 @@ describe("Delete my data: the app", () => {
       const dev = device({ tv, fetch: through(s), settings: { profileSync: false } });
       dev.answers.push(tv ? 0 : 1);
       await dev.veraDeleteDataPrompt();
-      assert.equal((await s.count("alex")).entries, 1, "Cancel");
+      assert.equal((await s.count("alex")).sync_accounts, 1, "Cancel");
       assert.equal(dev.alerts.length, 1);
       dev.answers.push(-1);
       await dev.veraDeleteDataPrompt();
-      assert.equal((await s.count("alex")).entries, 1, "closed without an answer");
+      assert.equal((await s.count("alex")).sync_accounts, 1, "closed without an answer");
       assert.deepEqual(dev.shown, []);
       dev.answers.push(tv ? 1 : 0);
       await dev.veraDeleteDataPrompt();
-      assert.equal((await s.count("alex")).entries, 0);
+      assert.equal((await s.count("alex")).sync_accounts, 0);
       assert.deepEqual(dev.shown, ["Deleting your data…", "gone"]);
       assert.match(dev.alerts.at(-1)[2], /Your data is deleted from the sync server/);
     }

@@ -13,7 +13,7 @@ import { resolve } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { runWithApiKeys, repoRoot } from "../repo.mjs";
-import { syncEnv } from "../sync-env.mjs";
+import { racing, syncEnv } from "../sync-env.mjs";
 
 const source = readFileSync(resolve(repoRoot, "dxbi.plugin.js"), "utf8").replace(/\r\n/g, "\n");
 const pick = (from, to) => {
@@ -480,18 +480,10 @@ test("L3: SQLite atomic CAS race guard blocks concurrent unbased viewers insert 
   let injected = false;
   const cluster = await createCluster({
     wrapDb(rawDb) {
-      return {
-        dump: () => rawDb.dump(),
-        prepare: (sql) => rawDb.prepare(sql),
-        async batch(stmts) {
-          if (!injected) {
-            injected = true;
-            await rawDb.prepare("INSERT INTO entries(account,k,t,v,s) VALUES (?,?,?,?,?)")
-              .bind("u1", "viewers", tConcurrent, JSON.stringify(concurrentViewers), tConcurrent).run();
-          }
-          return rawDb.batch(stmts);
-        },
-      };
+      return racing(rawDb, async () => {
+        injected = true;
+        rawDb.put("u1", "viewers", () => ({ t: tConcurrent, v: concurrentViewers, s: tConcurrent }));
+      });
     },
   });
   try {
@@ -505,7 +497,7 @@ test("L3: SQLite atomic CAS race guard blocks concurrent unbased viewers insert 
       entries: [{ k: "viewers", t: Date.now(), v: staleViewers }],
     });
     assert.equal(res.status, 200);
-    assert.equal(injected, true, "concurrent insert fired before batch");
+    assert.equal(injected, true, "the other save landed between this one's read and its write");
     assert.equal(cluster.storedViewers().v.list[0].avatarImage, "https://img.example/winner.png", "SQL CAS blocked unbased race overwrite");
     const echoed = res.json.entries.find((e) => e.k === "viewers");
     assert.ok(echoed, "lost race added viewers to behind and echoed winning row");

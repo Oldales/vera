@@ -2,8 +2,8 @@
   Vera Sync Cron Gating & Per-Device Key Pruning Specification (Lean 4).
   Mirrors:
     - `vera/sync/worker/common.js` (`devicePrefixOf`, `runDailyCron`, pruning constants)
-    - `vera/sync/worker/index.js` (`scheduled`, per-device PK-range pruning before `vera_sync_limit`,
-      and post-rollback reclamation before `careful` retry)
+    - `vera/sync/worker/index.js` (`scheduled`, and pruning before the size check and before the `careful` try)
+    - `vera/sync/worker/store.js` (`pruneDevices`: the PK-range predicate below, on the account's entries in memory)
     - `vera/reco/host.js` (fail-closed `isSynced`)
     - `vera/reco/watch.js` (two-phase lossless `watchMarks` compaction with `_boundMarks` no-loop check)
 

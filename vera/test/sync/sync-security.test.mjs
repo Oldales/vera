@@ -4,7 +4,7 @@ import { describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { syncEnv } from "../sync-env.mjs";
+import { racing, syncEnv } from "../sync-env.mjs";
 import { repoRoot as _veraRepoRoot } from "../repo.mjs";
 const root = (process.env.VERA_BUILD || _veraRepoRoot);
 describe("sync security and family compatibility", { skip: !root && "VERA_BUILD not set" }, () => {
@@ -31,10 +31,7 @@ describe("sync security and family compatibility", { skip: !root && "VERA_BUILD 
     const key = "progress:viewer";
     const winner = entry(key, { position: 200 }, now);
     const reply = await send([entry(key, { position: 100 }, now - 1)], "parent", {
-      DB: { ...db, batch: async (writes) => {
-        assert.equal((await send([winner])).status, 200);
-        return db.batch(writes);
-      } },
+      DB: racing(db, async () => assert.equal((await send([winner])).status, 200)),
     });
     assert.equal(reply.status, 200);
     assert.deepEqual(reply.body.entries, [winner]);
@@ -50,10 +47,7 @@ describe("sync security and family compatibility", { skip: !root && "VERA_BUILD 
     const winner = entry("progress:race", "new", now);
     const independent = entry("progress:other", "keep", now);
     const reply = await send([entry(winner.k, "x".repeat(10000), now - 1), independent], "parent", {
-      DB: { ...db, batch: async writes => {
-        assert.equal((await send([winner, entry("progress:concurrent", "x".repeat(15000), now)])).status, 200);
-        return db.batch(writes);
-      } },
+      DB: racing(db, async () => assert.equal((await send([winner, entry("progress:concurrent", "x".repeat(15000), now)])).status, 200)),
     });
     assert.equal(reply.status, 200);
     assert.deepEqual(reply.body.entries.find(e => e.k === winner.k), winner);
@@ -69,15 +63,8 @@ describe("sync security and family compatibility", { skip: !root && "VERA_BUILD 
     ]);
     const winner = entry("settings", { tmdbKey: { v: "new", at: 2 } }, now);
     const sent = entry("settings", { tmdbKey: { v: "x".repeat(10000), at: 1 }, mdblistKey: { v: "keep", at: 1 } }, now - 1);
-    let raced = false;
     const reply = await send([sent], "parent", {
-      DB: { ...db, batch: async writes => {
-        if (!raced) {
-          raced = true;
-          assert.equal((await send([winner, entry("progress:concurrent", "x".repeat(15000), now)])).status, 200);
-        }
-        return db.batch(writes);
-      } },
+      DB: racing(db, async () => assert.equal((await send([winner, entry("progress:concurrent", "x".repeat(15000), now)])).status, 200)),
     });
     assert.equal(reply.status, 200);
     const merged = { ...sent.v, ...winner.v };
@@ -94,10 +81,13 @@ describe("sync security and family compatibility", { skip: !root && "VERA_BUILD 
       entry(progress.k, { position: 100 }, now - 1),
       entry("settings", { tmdbKey: { v: "older", at: 2 } }, now - 1),
     ], "parent", {
-      DB: { ...db, batch: async (writes) => {
-        const result = await db.batch(writes);
-        assert.equal((await send([progress, settings])).status, 200);
-        return result;
+      DB: { ...db, prepare: sql => {
+        const after = s => ({ ...s, bind: (...v) => after(s.bind(...v)), run: async () => {
+          const result = await s.run();
+          assert.equal((await send([progress, settings])).status, 200);
+          return result;
+        } });
+        return /^UPDATE sync_accounts/.test(sql) ? after(db.prepare(sql)) : db.prepare(sql);
       } },
     });
     assert.equal(reply.status, 200);
@@ -108,24 +98,22 @@ describe("sync security and family compatibility", { skip: !root && "VERA_BUILD 
   // Every call to D1 costs the Worker processing time (10 ms a request on the free plan).
   test("a read is one call to D1, an upload two, and what was just sent isn't read back", () => fixture(async ({ env, send }) => {
     const calls = [], db = env.DB;
-    let rowsRead;
-    env.DB = { ...db,
+        env.DB = { ...db,
       prepare: sql => ({ ...db.prepare(sql), bind: (...v) => {
         const s = db.prepare(sql).bind(...v);
         return { ...s, all: () => { calls.push("all"); return s.all(); }, run: () => { calls.push("run"); return s.run(); } };
       } }),
-      batch: async list => { calls.push("batch"); const result = await db.batch(list); rowsRead = result.at(-2).results.length; return result; },
+      batch: list => { calls.push("batch"); return db.batch(list); },
     };
     const other = entry("hidden:v2", [{ id: "tt1", name: 'L\u00e9o "\u2028" \\ \u754c' }], Date.now() - 5);
     assert.equal((await send([other])).status, 200);
-    assert.deepEqual(calls.splice(0), ["all", "batch"]);
+    assert.deepEqual(calls.splice(0), ["batch", "run"]);
     const read = await send([], "parent", {}, JSON.stringify({ protocol: 2, since: 0, entries: [] }));
     assert.deepEqual(read.body.entries, [other]);
     assert.deepEqual(calls.splice(0), ["batch"]);
     const reply = await send([entry("viewers", { list: [] }), entry("settings", { tmdbKey: { v: "a", at: 1 } })]);
     assert.deepEqual(reply.body.entries, [other]);
-    assert.deepEqual(calls.splice(0), ["all", "batch"]);
-    assert.equal(rowsRead, 1);
+    assert.deepEqual(calls.splice(0), ["batch", "run"]);
   }));
   test("a server without the account_activity table still syncs and shares", () => fixture(async ({ worker, env, send }) => {
     await env.DB.prepare("DROP TABLE account_activity").run();
@@ -141,12 +129,13 @@ describe("sync security and family compatibility", { skip: !root && "VERA_BUILD 
     await env.DB.prepare("CREATE TRIGGER full BEFORE INSERT ON account_activity BEGIN SELECT RAISE(ABORT, 'daily write limit'); END").run();
     assert.deepEqual((await send()).body.entries, [mine]);
   }));
-  test("an upload that fails on its way to D1 isn't sent there twice", () => fixture(async ({ env, send }) => {
+  test("a save that fails on its way to D1 isn't sent there twice, and changes nothing", () => fixture(async ({ env, send }) => {
     const db = env.DB;
-    let batches = 0;
-    const DB = { ...db, batch: async () => { batches++; throw new Error("D1_ERROR: Network connection lost."); } };
+    let saves = 0;
+    const DB = racing(db, async () => { saves++; throw new Error("D1_ERROR: Network connection lost."); });
     assert.equal((await send([entry("viewers", { list: [] })], "parent", { DB })).status, 503);
-    assert.equal(batches, 1);
+    assert.equal(saves, 1);
+    assert.equal(db.dump().length, 0);
   }));
   test("settings sent again in another key order change nothing", () => fixture(async ({ env, send }) => {
     const v = { tmdbKey: { v: "a", at: 1 }, mdblistKey: { v: "b", at: 2 } };
@@ -164,30 +153,29 @@ describe("sync security and family compatibility", { skip: !root && "VERA_BUILD 
     const loser = entry("progress:episode", "x".repeat(40000), now - 1);
     const other = entry("progress:other", "x".repeat(5000), now);
     const winner = entry(loser.k, "newer", now);
-    let raced = false;
     const reply = await send([loser, other], "parent", {
-      DB: { ...db, batch: async (writes) => {
-        if (!raced) {
-          raced = true;
-          assert.equal((await send([winner, entry("progress:extra", "x".repeat(6000), now)])).status, 200);
-        }
-        return db.batch(writes);
-      } },
+      DB: racing(db, async () => assert.equal((await send([winner, entry("progress:extra", "x".repeat(6000), now)])).status, 200)),
     });
     assert.equal(reply.status, 200);
     assert.deepEqual(reply.body.entries.find(e => e.k === winner.k), winner);
     assert.deepEqual((await send()).body.entries.find(e => e.k === other.k), other);
   }));
-  test("new-client read-only sync uses one indexed delta query and no inventory scan", () => fixture(async ({ worker, env }) => {
+  test("a device that is up to date is answered without reading the values, by primary key only", () => fixture(async ({ worker, env, send }) => {
+    assert.equal((await send([entry("viewers", { list: [] }, Date.now() - 100000)])).status, 200);
     const sql = [], db = env.DB;
-    env.DB = { ...db, prepare: text => { sql.push(text); return db.prepare(text); } };
-    const r = await worker.fetch(new Request("https://sync.example/sync", { method: "POST", headers: { Authorization: "Stremio parent" }, body: '{"entries":[],"since":0,"protocol":2}' }), env);
-    assert.equal(r.status, 200);
-    const entryQueries = sql.filter(q => /\bFROM entries\b/i.test(q));
-    assert.equal(entryQueries.length, 1);
-    assert.match(entryQueries[0], /WHERE account = \? AND s > \?/);
-    assert.equal(sql.length, 2, "one indexed entries delta query plus one throttled account_activity update");
-    assert.match(sql[1], /INSERT INTO account_activity/);
+    let account;
+    env.DB = { ...db, prepare: text => { sql.push(text); return db.prepare(text); }, batch: async list => { const r = await db.batch(list); account = r[0].results; return r; } };
+    const ask = async (since) => (await worker.fetch(new Request("https://sync.example/sync", { method: "POST", headers: { Authorization: "Stremio parent" }, body: JSON.stringify({ entries: [], since, protocol: 2 }) }), env)).json();
+    assert.deepEqual((await ask(Date.now() + 120000)).entries, []);
+    assert.equal(account[0].vals, null);
+    assert.equal(sql.length, 3, "the account, what is left in entries, and the throttled activity note");
+    assert.match(sql[2], /INSERT INTO account_activity/);
+    const plan = new DatabaseSync(":memory:");
+    plan.exec(readFileSync(resolve(root, "tools/profile-sync/schema.sql"), "utf8"));
+    const detail = (q, ...a) => plan.prepare("EXPLAIN QUERY PLAN " + q).all(...a).map(r => r.detail).join("\n");
+    assert.match(detail(sql[0], 0, "a"), /^SEARCH sync_accounts USING INDEX \S+ \(account=\?\)$/);
+    assert.match(detail(sql[1], "a"), /^SEARCH entries USING INDEX \S+ \(account=\?\)$/);
+    assert.equal((await ask(0)).entries.length, 1);
   }));
   test("family sharing and Vera parental PIN behavior preserved; another family stays isolated", () => fixture(async ({ send }) => {
     assert.equal((await send([entry("settings", { tmdbKey: { v: "synthetic-shared", at: 1 } }), entry("parentPin", "synthetic-pin-hash")])).status, 200);
@@ -237,32 +225,25 @@ describe("sync security and family compatibility", { skip: !root && "VERA_BUILD 
     const db = env.DB, t = Date.now() - 1000;
     await db.batch(Array.from({ length: 9 }, (_, i) => db.prepare("INSERT INTO entries(account,k,t,v,s) VALUES(?,?,?,?,?)").bind("family", "progress:v" + i, t, JSON.stringify("x".repeat(90000)), t)));
     const save = (k) => JSON.stringify({ since: 0, partial, entries: [entry(k, "y".repeat(90000))] });
-    let raced = false;
-    const second = await send([], "parent", { DB: { ...db, batch: async (list) => {
-      if (!raced) { raced = true; assert.equal((await send([], "parent", {}, JSON.stringify({ since: 0, entries: [entry("progress:a", "y".repeat(90000)), entry("progress:c", "y".repeat(90000))] }))).status, 200); }
-      return db.batch(list);
-    } } }, save("progress:b"));
+    const second = await send([], "parent", { DB: racing(db, async () => {
+      assert.equal((await send([], "parent", {}, JSON.stringify({ since: 0, entries: [entry("progress:a", "y".repeat(90000)), entry("progress:c", "y".repeat(90000))] }))).status, 200);
+    }) }, save("progress:b"));
     if (partial) { assert.equal(second.status, 200); assert.deepEqual(second.body.refused, ["progress:b"]); }
     else assert.equal(second.status, 413);
     assert.deepEqual(db.dump().map(r => r.k).filter(k => /:[abc]$/.test(k)).sort(), ["progress:a", "progress:c"]);
     assert.ok(db.dump().reduce((n, r) => n + Buffer.byteLength(r.k) + Buffer.byteLength(r.v) + 64, 0) <= 1048576);
   }));
-  // D1 counts every row a query looks at, and a small account pays the most for what is read besides its own rows
-  test("a save reads the whole account twice, for its size and for the answer, however much it saves", () => fixture(async ({ env, send }) => {
-    const db = env.DB, now = Date.now();
-    const keys = Array.from({ length: 6 }, (_, i) => "progress:v" + i);
-    assert.equal((await send(keys.map(k => entry(k, 1, now - 5000)))).status, 200);
-    const asked = [];
-    const reply = await send(keys.slice(0, 4).map(k => entry(k, 2, now)), "parent", { DB: { ...db, prepare: sql => { asked.push(sql); return db.prepare(sql); } } });
-    assert.equal(reply.status, 200);
-    assert.ok(asked.every(sql => !/sqlite_master/.test(sql)), "no look through the database's own list");
-    assert.equal(asked.filter(sql => /INSERT INTO vera_sync_limit/.test(sql)).length, 1);
-    const reads = asked.filter(sql => /^SELECT .* FROM entries WHERE account = \?/.test(sql));
-    assert.equal(reads.length, 2);
-    assert.match(reads[0], /AND k IN \(SELECT value FROM json_each\(\?\)\)$/);
-    const plan = new DatabaseSync(":memory:");
-    plan.exec(readFileSync(resolve(root, "tools/profile-sync/schema.sql"), "utf8"));
-    assert.match(plan.prepare("EXPLAIN QUERY PLAN " + reads[0]).all("a", "[]").map(r => r.detail).join("\n"), /SEARCH entries USING INDEX \S+ \(account=\? AND k=\?\)/);
+  // D1 counts every row that is read or written, and the free plan has 100,000 written rows a day for everybody
+  test("a save writes one row, however many things changed", () => fixture(async ({ env, send }) => {
+    const db = env.DB, now = Date.now(), keys = Array.from({ length: 40 }, (_, i) => "progress:v" + i), saves = [];
+    const DB = { ...db, prepare: sql => {
+      const counted = s => ({ ...s, bind: (...v) => counted(s.bind(...v)), run: async () => { const r = await s.run(); saves.push([sql.split(" ").slice(0, 3).join(" "), r.meta.changes]); return r; } });
+      return counted(db.prepare(sql));
+    } };
+    assert.equal((await send(keys.map(k => entry(k, 1, now - 5000)), "parent", { DB })).status, 200);
+    assert.equal((await send(keys.map(k => entry(k, 2, now)), "parent", { DB })).status, 200);
+    assert.deepEqual(saves, [["INSERT INTO sync_accounts(account,", 1], ["UPDATE sync_accounts SET", 1]]);
+    assert.equal(db.dump().filter(r => r.v === "2").length, 40);
   }));
   // (REV 106 review: the key was cut to 40 characters, and the page, matching it exactly, never set a long one aside)
   test("the TVDB key syncs like the TMDB and MDBList keys: encrypted, and never replaced by plaintext after", () => fixture(async ({ send }) => {
@@ -315,12 +296,12 @@ describe("sync security and family compatibility", { skip: !root && "VERA_BUILD 
     const reply = await send();
     for (const value of [grow, shrink]) assert.deepEqual(reply.body.entries.find(e => e.k === value.k), value);
   }));
-  test("missing quota migration blocks writes but read-only sync still works", () => fixture(async ({ env, send }) => {
-    env.DB.prepare("DROP VIEW vera_sync_limit")._run();
-    const refused = await send([entry("parentPin", null)]);
-    assert.equal(refused.status, 503); assert.equal(refused.body.error, "Sync quota migration is required.");
-    assert.equal(env.DB.dump().length, 0);
-    assert.equal((await send()).status, 200);
+  test("without the storage migration the service says so and answers nothing", () => fixture(async ({ env, send }) => {
+    env.DB.prepare("DROP TABLE sync_accounts")._run();
+    for (const list of [[entry("parentPin", null)], []]) {
+      const refused = await send(list);
+      assert.equal(refused.status, 503); assert.equal(refused.body.error, "Sync storage migration is required.");
+    }
   }));
   test("legacy poisoned setting revision can be repaired by an ordinary update", () => fixture(async ({ env, send }) => {
     env.DB.prepare("INSERT INTO entries(account,k,t,v,s) VALUES(?,?,?,?,?)").bind("family", "settings", 1, JSON.stringify({ tmdbKey: { v: "old", at: 1e99 } }), 1)._run();
@@ -367,22 +348,14 @@ describe("sync security and family compatibility", { skip: !root && "VERA_BUILD 
     for (const field of ["tvdbKey", "veraOpenRouterKey"]) {
       const key = field === "tvdbKey" ? "parent" : "other";
       assert.equal((await send([], key, {}, v2([entry("settings", { forYou: { v: true, at: 1 } }, now - 10)]))).status, 200);
-      let raced = false;
-      const racing = await send([], key, {
-        DB: {
-          ...db,
-          batch: async writes => {
-            if (!raced) {
-              raced = true;
-              // Concurrent request encrypts the credential before our plaintext write lands, causing CAS mismatch + retry.
-              const win = await send([], key, {}, v2([entry("settings", { [field]: { v: envelope, at: 5 } }, now - 5)]));
-              assert.equal(win.status, 200);
-            }
-            return db.batch(writes);
-          },
-        },
+      const late = await send([], key, {
+        // Concurrent request encrypts the credential before our plaintext write lands, causing CAS mismatch + retry.
+        DB: racing(db, async () => {
+          const win = await send([], key, {}, v2([entry("settings", { [field]: { v: envelope, at: 5 } }, now - 5)]));
+          assert.equal(win.status, 200);
+        }),
       }, v2([entry("settings", { [field]: { v: "plain-overwrite", at: 10 }, forYou: { v: false, at: 10 } }, now)]));
-      assert.equal(racing.status, 409, `CAS retry rejected plaintext downgrade for ${field}`);
+      assert.equal(late.status, 409, `CAS retry rejected plaintext downgrade for ${field}`);
       const stored = (await send([], key, {}, v2([]))).body.entries.find(e => e.k === "settings").v;
       assert.deepEqual(stored[field].v, envelope, `encrypted ${field} remained intact`);
     }

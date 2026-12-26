@@ -1,4 +1,5 @@
--- Apply before deploying the hardened Worker. The limits are checked inside the same SQLite transaction as the writes,
+-- For `entries`, which only a Worker from before 0009_one_row_an_account.sql writes to: the current one checks the limits on
+-- the account's own row before it saves (SyncStoreSpec.lean). The limits are checked inside the same SQLite transaction as the writes,
 -- including simultaneous requests: one value by the triggers, the whole account by vera_sync_limit.
 DROP TRIGGER IF EXISTS vera_sync_insert_quota;
 CREATE TRIGGER vera_sync_insert_quota BEFORE INSERT ON entries BEGIN

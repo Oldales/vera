@@ -92,7 +92,7 @@ async function keepLogs(request, env, account) {
   try {
     // Only accounts that sync with Vera can store problem logs in the shared D1 database.
     if (!usable) {
-      const syncs = (await env.DB.prepare("SELECT 1 AS here FROM entries WHERE account = ? LIMIT 1").bind(account).all()).results?.length > 0;
+      const syncs = (await env.DB.prepare("SELECT 1 AS here FROM sync_accounts WHERE account = ?1 UNION ALL SELECT 1 FROM entries WHERE account = ?1 LIMIT 1").bind(account).all()).results?.length > 0;
       if (!syncs) return reply(request, 403, { error: "The problem log is for accounts that sync with Vera." });
       return reply(request, 200, { ok: true, account, kept: 0, skipped: entries.length, results: entries.map(() => "refused") });
     }
@@ -108,9 +108,9 @@ async function keepLogs(request, env, account) {
     const scopes = [["", timings ? LOG_ORDINARY_ROWS / 2 : ordinary ? LOG_ORDINARY_ROWS : LOG_DAILY_ROWS],
       singleReport ? ["report:" + account, LOG_ACCOUNT_REPORT_ROWS]
         : [account, timings ? LOG_ACCOUNT_ORDINARY_ROWS / 2 : ordinary ? LOG_ACCOUNT_ORDINARY_ROWS : LOG_ACCOUNT_ROWS]];
-    let preSql = "SELECT 'sync' AS tag, NULL AS scope, 0 AS rows, NULL AS digest, NULL AS text FROM (SELECT 1 FROM entries WHERE account = ? LIMIT 1) " +
+    let preSql = "SELECT 'sync' AS tag, NULL AS scope, 0 AS rows, NULL AS digest, NULL AS text FROM (SELECT 1 FROM sync_accounts WHERE account = ? UNION ALL SELECT 1 FROM entries WHERE account = ? LIMIT 1) " +
       "UNION ALL SELECT 'spend', scope, rows, NULL, NULL FROM log_spend WHERE day = ? AND scope IN (?, ?)";
-    const preArgs = [account, day, scopes[0][0], scopes[1][0]];
+    const preArgs = [account, account, day, scopes[0][0], scopes[1][0]];
     if (events.length) {
       preSql += " UNION ALL SELECT 'seen', NULL, 0, event, NULL FROM log_receipts WHERE account = ? AND device = ? AND event IN (" +
         events.map(() => "?").join(",") + ")";

@@ -6,6 +6,14 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Sync server for many more people on the free plan (sync Worker):** Everything an account syncs is now one row of the
+  database instead of one row a key, so a save writes one row however many things changed (a day with a film: 1.4 written
+  rows instead of 8, three episodes: 3.4 instead of 18, and 2 to 14 rows read instead of 70 to 380). Cloudflare's free plan counts rows, and
+  that was the limit reached first. Accounts move over by themselves with their next save, old apps keep working, and answers
+  are the same as before. The last visit is noted once a week instead of once a day; an account is still only cleared after 120
+  days without a sync, or up to a week later. A sync server you run yourself needs `npm run deploy`
+  (`vera/sync/worker/store.js`, `vera/sync/store.sql`, `tools/profile-sync/migrations/0009_one_row_an_account.sql`,
+  `SyncStoreSpec.lean`; the way back is `tools/profile-sync/rollback/0009_rows_again.sql`).
 - **Leaner sync cron and bounded per-device keys (all platforms & sync Worker):** Stopped the sync Worker's hourly cron
   from scanning the entire `entries` table every hour (backfilling `account_activity` once in `0008_cron_and_prune.sql`
   and guarding the fallback on empty `account_activity`), gated multi-day retention (logs, share links/envelopes/codes,
@@ -83,8 +91,7 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 - **Lighter servers (all platforms):** Opening a title page no longer makes the catalog server read every film or show to
   find others with the same name; it now reads a few rows, and answers sooner. Apps in a browser window keep "not in the
   catalog" for 6 hours. The sync server does the same work in fewer steps, about a third less processing per sync in a local
-  test. What the apps get stays the same (`tools/catalog-worker/README.md`, `one_call_same_answer` in
-  `SyncEndpointSpec.lean`). It also adds up an account's size once a save instead of several times for every item: saving one
+  test. What the apps get stays the same (`tools/catalog-worker/README.md`). It also adds up an account's size once a save instead of several times for every item: saving one
   item reads 285 rows instead of 619 on an account with 138 of them, and 19 instead of 87 on one with 5
   (`SyncQuotaSpec.lean`). A sync server you run yourself needs `npm run deploy` for it.
 - **Development (nothing changes in the apps):** Pull requests that touch the iPhone app now build it on a Mac, run its first

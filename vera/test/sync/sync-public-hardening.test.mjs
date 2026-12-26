@@ -496,8 +496,7 @@ describe("Step 4: Two-layer SYNC_ENDPOINT resolution, HTTPS validation & endpoin
       dev.local.set("vera.shareSent:u1", "hash-a");
 
       // 2. Start an in-flight sync against Server A that would return a toxic viewer list if accepted
-      await serverA.db.prepare("UPDATE entries SET t = ?, v = ?, s = ? WHERE account = 'u1' AND k = 'viewers'")
-        .bind(now + 5000, JSON.stringify({ list: [{ id: "main", name: "StaleFromA" }], current: "main" }), now + 5000).run();
+      serverA.db.put("u1", "viewers", () => ({ t: now + 5000, v: { list: [{ id: "main", name: "StaleFromA" }], current: "main" }, s: now + 5000 }));
       holdServerA = true;
       const epochBefore = dev.accountSession.epoch;
       const inFlightA = dev.cloudSync.run();
@@ -573,7 +572,7 @@ describe("Step 4: Public repo configuration, migrations, defaults & docs", () =>
     };
     const fresh = made(...migrations.map(([, sql]) => sql));
     assert.deepEqual(fresh, made(schema), "the migrations together make schema.sql");
-    for (const expected of ["entries", "account_activity", "share_codes", "share_links", "share_envelopes", "logs", "diary_lines", "diary_accounts", "diary_viewers", "diary_alias", "diary_markers"]) {
+    for (const expected of ["sync_accounts", "entries", "account_activity", "share_codes", "share_links", "share_envelopes", "logs", "diary_lines", "diary_accounts", "diary_viewers", "diary_alias", "diary_markers"]) {
       assert.ok(fresh[`table ${expected}`], `migrations create table ${expected}`);
     }
 
@@ -582,6 +581,9 @@ describe("Step 4: Public repo configuration, migrations, defaults & docs", () =>
     assert.equal(diary, readFileSync(join(root, "vera/sync/diary.sql"), "utf8").replace(/\r\n/g, "\n"), "0003_diary.sql matches vera/sync/diary.sql");
     for (const [statement] of diary.matchAll(/^CREATE (?:TABLE|(?:UNIQUE )?INDEX)\b.*$/gm)) assert.match(statement, / IF NOT EXISTS /);
     assert.deepEqual(made(...migrations.map(([, sql]) => sql), diary), fresh, "applying it twice changes nothing");
+
+    // So is the accounts' own table
+    assert.equal(migrations.find(([name]) => name === "0009_one_row_an_account.sql")[1], readFileSync(join(root, "vera/sync/store.sql"), "utf8").replace(/\r\n/g, "\n"));
 
     // 0005_share_v2.sql preserves existing v1 share_links rows with non-empty `added` as `stopped` cleanup rows while purging plaintext tables
     const upgradeDb = new DatabaseSync(":memory:");

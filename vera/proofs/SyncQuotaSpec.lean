@@ -1,5 +1,7 @@
 /-
-  The size check of a sync that saves (vera/sync/quota.sql, vera/sync/worker/index.js).
+  The size check of a sync that saves (vera/sync/worker/index.js). It runs on what is about to be stored in the place of what
+  was read (SyncStoreSpec.lean), so "the same transaction" below is that one row's swap. A Worker from before 0009 has it in
+  vera/sync/quota.sql.
 
   A save first writes everything it was sent and checks the account's size once, in the same transaction. Only when
   that fails is it undone and done again item by item, where what doesn't fit is refused (`keep` below).

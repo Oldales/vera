@@ -2,7 +2,7 @@
 
 Cloudflare Worker + D1 service backing Vera's multi-device sync (`/sync`), Share your setup (`/share`), Delete my data (`/delete`), and optional redacted problem logs (`/log`). Derived from dx.bi's profile-sync Worker (originally Nathflix, GPL-3.0).
 
-> **Important:** `tools/profile-sync/worker.js`, `tools/profile-sync/schema.sql`, and `tools/profile-sync/migrations/0001_initial.sql` are **generated artifacts** synced from `vera/sync/*` (`worker/*`, `pack.js`, `quota.sql`, `share.sql`, `logs.sql`, `log-redact.js`, `vera/core/credentials.js`). Always edit the source modules under `vera/sync/` and run `node vera/sync-modules.mjs` — never edit the generated files directly.
+> **Important:** `tools/profile-sync/worker.js`, `tools/profile-sync/schema.sql`, and `tools/profile-sync/migrations/0001_initial.sql` are **generated artifacts** synced from `vera/sync/*` (`worker/*`, `pack.js`, `store.sql`, `quota.sql`, `share.sql`, `logs.sql`, `log-redact.js`, `vera/core/credentials.js`). Always edit the source modules under `vera/sync/` and run `node vera/sync-modules.mjs` — never edit the generated files directly.
 
 ## What It Stores (Per Stremio Account)
 
@@ -13,7 +13,7 @@ Vera syncs for any signed-in Stremio account when Cloud Sync is enabled (includi
 - **Problem log (`/log`, disabled by default):** when `ENABLE_REMOTE_LOG = "true"` on a self-hosted Worker, stores code-validated automatic failure logs, hourly operation timings, Android crash logs, and user-submitted redacted reports (30-day daily cron retention). When disabled (`ENABLE_REMOTE_LOG = "false"`), `/log` returns a terminal HTTP `403`.
 - **Never stored:** Stremio session tokens (verified live on every request via `POST https://api.strem.io/api/getUser` with no isolate-local token cache), video stream links, or vault recovery keys.
 
-Workers Free allows 10 ms of processing time per request, and most of a sync's goes to calls out of the Worker, not to its own code. A read is one call to D1 and an upload two: the writes, the answer and the `last_seen` note go in one batch.
+Workers Free allows 10 ms of processing time per request, and most of a sync's goes to calls out of the Worker, not to its own code. A read is one call to D1 and an upload two: the account is read (with the `last_seen` note, once a week), and saved.
 
 ### What the apps and the service agree on (`"api":3`)
 
@@ -27,9 +27,28 @@ How often an app asks and how long a change waits is `vera/sync/pace.js`, proved
 
 **Keep client requests CORS-simple and telemetry out of D1:** Pass any new client metadata (such as an optional platform or version field) inside the `text/plain` JSON body so browsers send a single CORS-simple request without an `OPTIONS` preflight. Never add custom request headers (such as `X-Vera-Version`) or switch `api: 3` requests to `application/json`, which doubles Worker requests on web and WebViews. If aggregate version or platform counts are ever added, write unkeyed buckets (no account ID) to Cloudflare Workers Analytics Engine rather than storing them in D1 or reading them from custom headers.
 
-> **Rolling back:** once apps have stored packed values, don't put a Worker from before `api` 3 back: it would hand packed values to apps that can't read them. After `0005_share_v2.sql` a Worker with the first Share your setup can't come back either: that migration drops `share_offers`, which such a Worker reads in every sync that sends `"share":1`, so those would get a `503`. Migration `0006_drop_entries_since.sql` only drops an index, and either Worker runs with or without it. After `0007_size_once.sql` an older Worker still checks an account's size before it writes, but no longer against a save that arrives at the same moment.
+> **Rolling back:** once apps have stored packed values, don't put a Worker from before `api` 3 back: it would hand packed values to apps that can't read them. After `0005_share_v2.sql` a Worker with the first Share your setup can't come back either: that migration drops `share_offers`, which such a Worker reads in every sync that sends `"share":1`, so those would get a `503`. Migration `0006_drop_entries_since.sql` only drops an index, and either Worker runs with or without it. After `0007_size_once.sql` an older Worker still checks an account's size before it writes, but no longer against a save that arrives at the same moment. A Worker from before `0009_one_row_an_account.sql` doesn't see `sync_accounts`: right after putting one back, run `tools/profile-sync/rollback/0009_rows_again.sql`, which makes every entry a row again.
 
-An account holds 1 MB in 500 rows at most. A save writes what it was sent, prunes stale per-device rows for any `(kind, viewer)` written in the batch using only the `(account, k)` primary-key range scan (`forYouSignals:*` expired `>65d` or past 10 active-first devices; `'null'` tombstones `>90d` for `statsShare:*` and `watchMarks:*`, never deleting live watch stats or marks), and then checks the whole account once, in the same transaction, by inserting into `vera_sync_limit`: a view that stores nothing and stops the save when it doesn't fit. Only then is the account read again to say which items are refused (`vera/sync/quota.sql`, `vera/proofs/SyncQuotaSpec.lean`, `vera/proofs/SyncPruneSpec.lean`). D1 counts every row a query looks at, so don't add a check that runs per item or reads `sqlite_master`, and never add secondary indexes on `entries`.
+### How an account is stored, and what it costs
+
+Everything an account syncs is **one row** of `sync_accounts` (`vera/sync/worker/store.js`, `vera/sync/store.sql`, proved in `vera/proofs/SyncStoreSpec.lean`): `keys` has each entry's name, times and size, `vals` the values' JSON, one a line. D1 counts rows, not bytes, so a save costs one written row however many things changed. The Worker reads the row, works out what it becomes, and saves it only while `rev` is still the one it read; otherwise it starts again. Every check (times, size, encrypted keys) is therefore made on exactly what is stored. A device that is up to date is answered without its values being read.
+
+Before migration `0009_one_row_an_account.sql` each entry was a row of `entries`. The Worker still reads what is left there, and moves an account's rows with its next save. Nothing else writes to that table, and its triggers and `vera_sync_limit` only matter to a Worker from before 0009.
+
+An account holds 1 MB in 500 entries at most. A save applies what it was sent, prunes stale per-device entries for any `(kind, viewer)` in it (`forYouSignals:*` expired `>65d` or past 10 active-first devices; `'null'` tombstones `>90d` for `statsShare:*` and `watchMarks:*`, never deleting live watch stats or marks), and only when the result doesn't fit goes item by item to say which are refused (`vera/proofs/SyncQuotaSpec.lean`, `vera/proofs/SyncPruneSpec.lean`).
+
+Workers and D1 on the free plan allow 100,000 requests, 100,000 written rows and 5 million read rows a day, over all users. In a simulated day (real app code, D1's own row counts), with the pace of `vera/sync/pace.js`:
+
+| A viewer's day | Requests | Rows written | Rows read | Written before 0009 |
+| --- | --- | --- | --- | --- |
+| One device, open all day, nothing watched | 1.0 | 0.4 | 1 | 2.0 |
+| One device, a film | 1.2 | 1.4 | 2 | 8.0 |
+| One device, three episodes | 3.2 | 3.4 | 6 | 18.0 |
+| One device, closed and opened four times, two episodes | 6.0 | 2.4 | 8 | - |
+| Two devices, a film on one, the other opened | 9.6 | 5.0 | 14 | 14.2 |
+| Two devices, an episode on each | 8.0 | 6.2 | 14 | 19.4 |
+
+So requests are what runs out first: about 20,000 to 27,000 people a day while most have one device, 10,000 if everybody used two. Apps from before the quieter sync ask 100 times a day and more, which is about 1,000 people. A database on the free plan holds 500 MB. Don't add anything that writes a second row a save.
 
 `POST /delete` with `{"confirm":"delete"}` deletes all of this for the signed-in account in one transaction (`vera/sync/worker/erase.js`, proved in `vera/proofs/DeleteDataSpec.lean`). A Stremio profile of the account (`parent_id` set) gets a 403: only the account itself can delete. It keeps link records whose addons are still in a member's Stremio account (without the deleted account's name and email, and with hashed addon URLs only), rate-limit counters, and a two-minute addon lock. D1's own restore points (Time Travel, 7 or 30 days) still hold deleted rows until they expire. A table added with an `account` column must be listed in `ERASE_OWN`: `vera/test/sync/delete-data.test.mjs` fails until it is. Redeploy the Worker to get it: on an older one the app says the server needs an update and deletes nothing.
 
@@ -39,7 +58,7 @@ An account holds 1 MB in 500 rows at most. A save writes what it was sent, prune
 | --- | --- | --- | --- |
 | `REQUIRE_ENCRYPTED_KEYS` | `"false"` | `"true"` | Rejects unencrypted API keys (`tmdbKey`, `mdblistKey`, `tvdbKey`, `veraOpenRouterKey`) inside `settings` with HTTP `403`. |
 | `ENABLE_REMOTE_LOG` | `"false"` | `"false"` | When not `"true"`, rejects `/log` with terminal HTTP `403` so clients drop queued uploads instead of retrying. |
-| `IDLE_ACCOUNT_DAYS` | `120` (default) | `120` (default) | Daily cron (`03:00Z` on the hourly trigger) prunes `entries` for accounts whose `account_activity.last_seen` is older than 90–180 days (default 120) without scanning `entries`, while preserving pending `share_links` cleanup records. A device back after that gets `reset: true` and uploads its own copy again. |
+| `IDLE_ACCOUNT_DAYS` | `120` (default) | `120` (default) | Daily cron (`03:00Z` on the hourly trigger) deletes what is synced of accounts without a sync for 90–180 days (default 120, and up to a week more, since `account_activity.last_seen` is noted once a week), while preserving pending `share_links` cleanup records. A device back after that gets `reset: true` and uploads its own copy again. |
 
 Both `IP_LIMIT` and `ACCOUNT_LIMIT` rate-limit bindings are required; the Worker returns HTTP `503` if either binding is missing.
 

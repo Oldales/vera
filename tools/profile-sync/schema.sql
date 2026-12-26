@@ -1,4 +1,4 @@
--- dx.bi viewer sync: one row per Stremio account and synced key.
+-- dx.bi viewer sync: one row per Stremio account and synced key. Only from before sync_accounts (vera/sync/store.sql).
 -- t: when the device changed it (the most recent wins); s: when this server stored it (what a device
 -- asks for with "since"); v: the value, as JSON. The Stremio session key is never stored.
 CREATE TABLE IF NOT EXISTS entries (
@@ -12,7 +12,8 @@ CREATE TABLE IF NOT EXISTS entries (
 DROP INDEX IF EXISTS entries_since;
 
 -- VERA:BEGIN vera/sync/quota.sql
--- Apply before deploying the hardened Worker. The limits are checked inside the same SQLite transaction as the writes,
+-- For `entries`, which only a Worker from before 0009_one_row_an_account.sql writes to: the current one checks the limits on
+-- the account's own row before it saves (SyncStoreSpec.lean). The limits are checked inside the same SQLite transaction as the writes,
 -- including simultaneous requests: one value by the triggers, the whole account by vera_sync_limit.
 DROP TRIGGER IF EXISTS vera_sync_insert_quota;
 CREATE TRIGGER vera_sync_insert_quota BEFORE INSERT ON entries BEGIN
@@ -52,6 +53,19 @@ CREATE INDEX IF NOT EXISTS account_activity_last_seen ON account_activity(last_s
 INSERT OR IGNORE INTO account_activity(account, last_seen)
   SELECT DISTINCT account, CAST(strftime('%s', 'now') AS INTEGER) * 1000 FROM entries;
 -- VERA:END vera/sync/quota.sql
+
+-- VERA:BEGIN vera/sync/store.sql
+-- What each Stremio account syncs, in one row (vera/sync/worker/store.js, SyncStoreSpec.lean): a save writes one row
+-- whatever it changed. The table `entries` holds one row a key from before this; the Worker takes them in with an account's
+-- next save.
+CREATE TABLE IF NOT EXISTS sync_accounts (
+  account TEXT PRIMARY KEY,
+  rev INTEGER NOT NULL,
+  newest INTEGER NOT NULL,
+  keys TEXT NOT NULL,
+  vals TEXT NOT NULL
+);
+-- VERA:END vera/sync/store.sql
 
 -- VERA:BEGIN vera/sync/logs.sql
 CREATE TABLE IF NOT EXISTS logs (

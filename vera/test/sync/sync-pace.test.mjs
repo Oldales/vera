@@ -419,7 +419,8 @@ test("the Worker: a packed value must look like one; a damaged one is left out f
   const bomb = await syncPack.through(new CompressionStream("deflate"), new TextEncoder().encode(JSON.stringify("a".repeat(5e6))), Infinity);
   const packed = { $z: Buffer.from(bomb).toString("base64") };
   await assert.rejects(syncPack.text(packed), /too big/);
-  await db.prepare("UPDATE entries SET v = ? WHERE k = 'forYou:main'").bind(JSON.stringify(packed)).run();
+  db.put(db.dump()[0].account, "forYou:main", (old) => ({ ...old, v: packed }));
+  assert.equal(JSON.parse(db.dump()[0].v).$z, packed.$z);
   assert.deepEqual((await sync({ since: 0 })).entries, []);
 }));
 
