@@ -1,0 +1,7 @@
+{
+  "from": "home-kids-screen.json",
+  "dx": {
+    "phone.veraLocked": true,
+    "phone.veraUnlock": {"wrongPin": true}
+  }
+}

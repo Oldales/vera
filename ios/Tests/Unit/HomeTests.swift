@@ -559,4 +559,222 @@ final class HomeTests: XCTestCase {
         XCTAssertEqual(settled.airing.map(\.id), ["tt99999911"])
         XCTAssertFalse(quiet.waiting)
     }
+
+    // MARK: - Part 2: Mood rows, row meta, quiet mood shelves, overrides & layout order
+
+    func testHomeMoodRowOrderAndMergeSoFar() {
+        let m1 = HomeMoodRow(id: "cozy", name: "Cozy Mystery", line: "Gentle puzzles.", items: [title("tt99999901", type: "movie"), title("tt99999913", type: "series")])
+        let m2 = HomeMoodRow(id: "late", name: "Late Night", items: [title("tt99999902", type: "movie")])
+        let cat = row(0, "popular", name: "Popular", type: "movie", items: [title("tt99999903", type: "movie")])
+
+        // Default order puts pinned mood rows before catalogs, and type filter filters mood items too
+        let all = HomeRowOrder.build(who: "u1", forYou: nil, fresh: nil, moods: ("u1", [m1, m2]), catalogs: [cat], layout: HomeLayout())
+        XCTAssertEqual(all.map(\.layoutKey), ["vera:mood:cozy", "vera:mood:late", "popular"])
+
+        let seriesOnly = HomeRowOrder.build(who: "u1", forYou: nil, fresh: nil, moods: ("u1", [m1, m2]), catalogs: [cat], layout: HomeLayout(), fits: { $0 == "series" })
+        XCTAssertEqual(seriesOnly.map(\.layoutKey), ["vera:mood:cozy"])
+        XCTAssertEqual(seriesOnly.first?.titles.map(\.id), ["tt99999913"])
+
+        // Hidden mood row stays out
+        let hiddenLayout = HomeLayout(["order": ["popular", "vera:mood:late"], "hidden": ["vera:mood:cozy"]])
+        let arranged = HomeRowOrder.build(who: "u1", forYou: nil, fresh: nil, moods: ("u1", [m1, m2]), catalogs: [cat], layout: hiddenLayout)
+        XCTAssertEqual(arranged.map(\.layoutKey), ["popular", "vera:mood:late"])
+
+        // mergeMoodRowsSoFar keeps already-shown mood rows in place while partial refresh updates/appends
+        let m2Updated = HomeMoodRow(id: "late", name: "Late Night Updated", items: [title("tt99999904", type: "movie")])
+        let m3 = HomeMoodRow(id: "third", name: "Third", items: [title("tt99999905", type: "movie")])
+        let merged = HomeRowOrder.mergeMoodRowsSoFar(shown: [m1, m2], built: [m2Updated, m3])
+        XCTAssertEqual(merged.map(\.id), ["cozy", "late", "third"])
+        XCTAssertEqual(merged[1].name, "Late Night Updated")
+    }
+
+    func testHomeRowMetaFormatting() {
+        XCTAssertEqual(HomeRowOrder.rowMeta(type: "movie", from: "Fixture"), "Films · Fixture")
+        XCTAssertEqual(HomeRowOrder.rowMeta(type: "series", from: "Vera"), "Series · Vera")
+        XCTAssertEqual(HomeRowOrder.rowMeta(type: "all", from: "Vera mood"), "Vera mood")
+        XCTAssertEqual(HomeRowOrder.rowMeta(type: nil, from: "Vera"), "Vera")
+        XCTAssertNil(HomeRowOrder.rowMeta(type: "", from: "  "))
+    }
+
+    func testQuietHomeHoldsAndPrunesMoodShelf() {
+        let a = title("tt99999901"), b = title("tt99999902")
+        let mood = HomeMoodRow(id: "cozy", name: "Cozy", items: [a, b])
+        let entry = HomeRowEntry.moodShelf(mood, [a, b])
+        let quiet = QuietHome()
+        let first = quiet.resolve(wanted: [entry], airing: [], visit: "v1", pulled: false, kids: false, rules: nil, layout: HomeLayout(), visibleKeys: [entry.itemKey])
+        XCTAssertEqual(first.rows.first?.titles.map(\.id), ["tt99999901", "tt99999902"])
+
+        // Hiding b must prune it immediately even while the mood shelf is visible on screen
+        let pruned = quiet.resolve(
+            wanted: [.moodShelf(mood, [a])],
+            airing: [],
+            visit: "v1",
+            pulled: false,
+            kids: false,
+            rules: nil,
+            layout: HomeLayout(),
+            visibleKeys: [entry.itemKey],
+            isAllowed: { $0.id != "tt99999902" }
+        )
+        XCTAssertEqual(pruned.rows.first?.titles.map(\.id), ["tt99999901"])
+    }
+
+    @MainActor
+    func testHomeLaneEffectiveTitleAndForgetClearsPart2State() {
+        let lane = HomeLane()
+        let t = title("tt99999901", watched: false, inLibrary: false)
+        let key = HomeTitleFilter.key(t)
+        lane.watchedOverrides[key] = true
+        lane.libraryOverrides[key] = true
+        lane.dismissedContinue.insert("tt99999901")
+        lane.moodRows = ("u1", [HomeMoodRow(id: "cozy", name: "Cozy", items: [t])])
+
+        let eff = lane.effectiveTitle(t)
+        XCTAssertTrue(eff.watched)
+        XCTAssertTrue(eff.inLibrary)
+
+        lane.forget()
+        XCTAssertTrue(lane.watchedOverrides.isEmpty)
+        XCTAssertTrue(lane.libraryOverrides.isEmpty)
+        XCTAssertTrue(lane.dismissedContinue.isEmpty)
+        XCTAssertNil(lane.moodRows)
+        XCTAssertFalse(lane.effectiveTitle(t).watched)
+    }
+
+    func testHomeRowMergeOrderMatchesAndroidAnchorRule() {
+        let existing = ["vera:forYou:movie", "vera:forYou:series", "vera:mood:cozy", "popular-movie", "popular-series"]
+        // Matches Android's veraMergeHomeOrder (VeraHomeRows.kt): each unshown block stays anchored after its previous visible neighbor
+        let merged = HomeRowOrder.mergeOrder(existingOrder: existing, visibleKeys: ["popular-movie", "vera:forYou:movie"])
+        XCTAssertEqual(merged, ["popular-movie", "popular-series", "vera:forYou:movie", "vera:forYou:series", "vera:mood:cozy"])
+
+        // Leading unshown block with no previous visible neighbor stays anchored ahead of its next visible neighbor
+        let leading = HomeRowOrder.mergeOrder(existingOrder: ["hidden-top", "a", "b"], visibleKeys: ["b", "a"])
+        XCTAssertEqual(leading, ["b", "hidden-top", "a"])
+    }
+
+    func testCustomiseHomePinLockoutAndWrongPinMessages() {
+        XCTAssertEqual(
+            CustomiseHomePin.errorMessage(for: ["wrongPin": true, "locked": true, "retryAfterMs": 28_400]),
+            "Too many tries. Wait 29s."
+        )
+        XCTAssertEqual(
+            CustomiseHomePin.errorMessage(for: ["wrongPin": true, "locked": true]),
+            "Too many tries. Wait 30s."
+        )
+        XCTAssertEqual(
+            CustomiseHomePin.errorMessage(for: ["wrongPin": true]),
+            "That isn't the parental PIN."
+        )
+        XCTAssertEqual(
+            CustomiseHomePin.errorMessage(for: ["error": "Custom pin message"]),
+            "Custom pin message"
+        )
+        XCTAssertEqual(
+            CustomiseHomePin.errorMessage(for: nil),
+            "That isn't the parental PIN."
+        )
+    }
+
+    func testHomeSeeAllRulesPreserveChipsInitialKindAndEmptyOrErrorState() {
+        let film = title("tt99999901", type: "movie")
+        let show = title("tt99999913", type: "series")
+        let mood = HomeMoodRow(
+            id: "cozy",
+            name: "Cozy Mystery",
+            line: "Gentle puzzles.",
+            filterType: "all",
+            filterRaw: Json.encode(["type": "all", "preset": "Cozy Mystery"]),
+            items: [film, show]
+        )
+
+        // initialKind overrides mood.filterJSON's "type": "all"
+        let movieFilter = HomeSeeAllRules.initialFilter(initialKind: "movie", moodFilterType: mood.filterType)
+        XCTAssertEqual(movieFilter, "movie")
+        let fields = HomeSeeAllRules.browseFields(mood: mood, initialKind: "movie", filterType: movieFilter)
+        XCTAssertEqual(fields.string("type"), "movie")
+        XCTAssertEqual(fields.string("preset"), "Cozy Mystery")
+
+        // After filtering to Films, BrowseState.titles has only movies, but BrowseState.types keeps all 3 chips
+        let filteredState = BrowseState([
+            "titles": [["id": "tt99999901", "type": "movie", "name": "Film"]],
+            "loading": false,
+            "types": ["all", "movie", "series"],
+        ])
+        XCTAssertEqual(HomeSeeAllRules.availableTypes(browseState: filteredState, moodItems: mood.items), ["all", "movie", "series"])
+
+        // When BrowseState finishes empty or with an error, rawTitles does NOT fall back to mood.items
+        let errorState = BrowseState(["titles": [], "loading": false, "error": "Couldn't reach catalog", "types": ["all", "movie", "series"]])
+        XCTAssertTrue(HomeSeeAllRules.rawTitles(browseState: errorState, moodItems: mood.items).isEmpty)
+
+        let emptyState = BrowseState(["titles": [], "loading": false, "types": ["all", "movie", "series"]])
+        XCTAssertTrue(HomeSeeAllRules.rawTitles(browseState: emptyState, moodItems: mood.items).isEmpty)
+
+        // Before shared engine answers (browseState == nil), mood.items stays visible
+        XCTAssertEqual(HomeSeeAllRules.rawTitles(browseState: nil, moodItems: mood.items).map(\.id), ["tt99999901", "tt99999913"])
+    }
+
+    @MainActor
+    func testRefreshMoodRowsRetriesNilMergesPartialSavesFinalAndDropsStaleViewerOrLimits() async {
+        let lane = HomeLane()
+        let existing = HomeMoodRow(id: "old", name: "Old Mood", items: [title("tt99999901")])
+        lane.moodRows = ("u1", [existing])
+
+        func moodJSON(_ id: String, _ name: String, itemId: String) -> JSON {
+            [
+                "id": id,
+                "name": name,
+                "items": [["id": itemId, "type": "movie", "name": name]],
+            ]
+        }
+
+        // 1. Transient nil on pass 0 retries, partial on pass 1 preserves existing rows, final on pass 2 replaces and persists
+        var answers: [JSON?] = [
+            nil,
+            ["partial": true, "rows": [moodJSON("cozy", "Cozy Mystery", itemId: "tt99999902")]],
+            ["partial": false, "rows": [moodJSON("cozy", "Cozy Mystery", itemId: "tt99999902"), moodJSON("late", "Late Night", itemId: "tt99999903")]],
+        ]
+        var slept: [UInt64] = []
+        var savedFinalIds: [String] = []
+        if let task = lane.refreshMoodRows(
+            who: "u1",
+            ask: { answers.isEmpty ? nil : answers.removeFirst() },
+            sleepMs: { slept.append($0) },
+            onFinalRows: { rows in savedFinalIds = rows.map { $0.string("id") } }
+        ) {
+            await task.value
+        }
+        XCTAssertEqual(slept, [2000, 2500])
+        XCTAssertEqual(lane.moodRows?.who, "u1")
+        XCTAssertEqual(lane.moodRows?.rows.map(\.id), ["cozy", "late"])
+        XCTAssertEqual(savedFinalIds, ["cozy", "late"])
+
+        // 2. Switching viewer clears prior viewer's moodRows immediately and drops a late reply when viewer changes mid-flight
+        var active = "u2"
+        if let task = lane.refreshMoodRows(
+            who: "u2",
+            isCurrent: { active == "u2" },
+            ask: {
+                active = "u3"
+                return ["partial": false, "rows": [moodJSON("stale", "Stale", itemId: "tt99999904")]]
+            },
+            sleepMs: { _ in }
+        ) {
+            await task.value
+        }
+        XCTAssertNil(lane.moodRows)
+
+        // 3. Changing viewer limits mid-flight drops the answer from before the limit change
+        _ = lane.limits.seen(who: "u3", limits: "12:0")
+        if let task = lane.refreshMoodRows(
+            who: "u3",
+            ask: {
+                _ = lane.limits.seen(who: "u3", limits: "7:0")
+                return ["partial": false, "rows": [moodJSON("grownup", "Grownup", itemId: "tt99999905")]]
+            },
+            sleepMs: { _ in }
+        ) {
+            await task.value
+        }
+        XCTAssertNil(lane.moodRows)
+    }
 }

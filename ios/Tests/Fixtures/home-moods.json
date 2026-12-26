@@ -1,0 +1,138 @@
+{
+  "from": "home.json",
+  "dx": {
+    "phone.veraLocked": false,
+    "phone.veraSaveLayout": {"ok": true},
+    "phone.veraSearchWatched": {"direct": true},
+    "phone.veraSearchList": {"ok": true},
+    "phone.veraHide": {"hidden": true},
+    "phone.veraContinueDismiss": {"ok": true},
+    "phone.veraMoodsState": {
+      "pinnedHome": ["mood-cozy"],
+      "custom": [
+        {"id": "mood-cozy", "name": "Cozy Mystery", "type": "all"}
+      ]
+    },
+    "phone.veraMoodRows": {
+      "partial": false,
+      "rows": [
+        {
+          "id": "mood-cozy",
+          "name": "Cozy Mystery",
+          "line": "Gentle puzzles for rainy evenings.",
+          "light": "#E5A93C",
+          "filter": {"type": "all", "preset": "Cozy Mystery"},
+          "items": [
+            {
+              "id": "tt99999901",
+              "type": "movie",
+              "name": "Harbour Lights",
+              "poster": "drawn:poster:Harbour Lights",
+              "background": "drawn:wide:Harbour Lights",
+              "logo": "drawn:logo:Harbour Lights",
+              "year": "2024"
+            },
+            {
+              "id": "tt99999915",
+              "type": "series",
+              "name": "Cold Water Bay",
+              "poster": "drawn:poster:Cold Water Bay",
+              "background": "drawn:wide:Cold Water Bay",
+              "logo": "drawn:logo:Cold Water Bay",
+              "year": "2023"
+            },
+            {
+              "id": "tt99999904",
+              "type": "movie",
+              "name": "Saltwater",
+              "poster": "drawn:poster:Saltwater",
+              "background": "drawn:wide:Saltwater",
+              "logo": "drawn:logo:Saltwater",
+              "year": "2022"
+            },
+            {
+              "id": "tt99999913",
+              "type": "series",
+              "name": "The Cartographers",
+              "poster": "drawn:poster:The Cartographers",
+              "background": "drawn:wide:The Cartographers",
+              "logo": "drawn:logo:The Cartographers",
+              "year": "2019-2024"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "shared": {
+    "moods": {
+      "": [
+        {
+          "id": "mood-cozy",
+          "name": "Cozy Mystery",
+          "line": "Gentle puzzles for rainy evenings.",
+          "icon": "sparkles",
+          "light": 4293241148,
+          "ground": 4280295466,
+          "custom": false,
+          "favorite": false,
+          "pinned": true,
+          "grid": {"type": "all", "name": "Cozy Mystery"}
+        }
+      ]
+    },
+    "browse": {
+      "": {
+        "grid": {"type": "all", "name": "Cozy Mystery"},
+        "atHome": false,
+        "heading": {"title": "Cozy Mystery", "line": "Gentle puzzles for rainy evenings."},
+        "titles": [
+          {
+            "id": "tt99999901",
+            "type": "movie",
+            "name": "Harbour Lights",
+            "poster": "drawn:poster:Harbour Lights",
+            "background": "drawn:wide:Harbour Lights",
+            "logo": "drawn:logo:Harbour Lights",
+            "year": "2024"
+          },
+          {
+            "id": "tt99999915",
+            "type": "series",
+            "name": "Cold Water Bay",
+            "poster": "drawn:poster:Cold Water Bay",
+            "background": "drawn:wide:Cold Water Bay",
+            "logo": "drawn:logo:Cold Water Bay",
+            "year": "2023"
+          },
+          {
+            "id": "tt99999904",
+            "type": "movie",
+            "name": "Saltwater",
+            "poster": "drawn:poster:Saltwater",
+            "background": "drawn:wide:Saltwater",
+            "logo": "drawn:logo:Saltwater",
+            "year": "2022"
+          },
+          {
+            "id": "tt99999913",
+            "type": "series",
+            "name": "The Cartographers",
+            "poster": "drawn:poster:The Cartographers",
+            "background": "drawn:wide:The Cartographers",
+            "logo": "drawn:logo:The Cartographers",
+            "year": "2019-2024"
+          }
+        ],
+        "loading": false,
+        "more": false,
+        "count": "4 titles",
+        "hidden": 0,
+        "types": ["all", "movie", "series"],
+        "choices": 0,
+        "genres": [],
+        "keyed": false
+      }
+    }
+  }
+}
