@@ -126,6 +126,34 @@ theorem non_empty_genre_meta_is_clean (hasName : Bool) :
     titleClass { marked := false, hasName, hasNonEmptyGenre := true } = .clean := by
   simp [titleClass]
 
+/-- Where a title's genres stand. An addon gives them as `genres`; Stremio's core hands them on as `links` of the
+category "Genres" and leaves `genres` out. A genre is `true` when it is an adult one; `flag` is every other mark. -/
+structure GenreInfo where
+  flag : Bool
+  hasName : Bool
+  genres : List Bool
+  genreLinks : List Bool
+  deriving DecidableEq, Repr
+
+/-- What `veraAdultTitleClass(meta)` reads (`veraAdultGenres`): both places, never one instead of the other. -/
+def GenreInfo.info (g : GenreInfo) : MetaInfo :=
+  let all := g.genres ++ g.genreLinks
+  { marked := g.flag || all.any id, hasName := g.hasName, hasNonEmptyGenre := !all.isEmpty }
+
+/-- The same title after Stremio's core has read it. -/
+def GenreInfo.throughCore (g : GenreInfo) : GenreInfo :=
+  { g with genres := [], genreLinks := g.genres ++ g.genreLinks }
+
+/-- A title has the same class before and after Stremio's core. -/
+theorem through_core_same_class (g : GenreInfo) : titleClass g.throughCore.info = titleClass g.info := by
+  simp [GenreInfo.throughCore, GenreInfo.info]
+
+/-- An adult genre in either place makes the title adult, so it never plays with 18+ off. -/
+theorem adult_genre_anywhere_off_denied (g : GenreInfo) (h : true ∈ g.genres ∨ true ∈ g.genreLinks) (m : Bool) :
+    verdict false (titleClass g.info) m = .deny := by
+  have hm : g.info.marked = true := by simp [GenreInfo.info, h]
+  simp [titleClass, hm, verdict]
+
 /-! ## Section 3: phone.play (#8). The answer is decided by the viewer's setting now, never the one the list
 was made under, and the native side falls back to the option's own link only on a plain missing answer for
 an opted-in viewer. -/
