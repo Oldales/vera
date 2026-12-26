@@ -295,7 +295,12 @@ struct SearchHomeView: View {
     private var hints: some View {
         VStack(spacing: VeraSpace.section) {
             Text("You can search anything…").foregroundStyle(Dx.muted)
-            HStack(alignment: .top, spacing: VeraSpace.md) {
+            // (under each other when the text is large: three beside each other break their words)
+            let large: Bool = textSize.isAccessibilitySize
+            let row = large
+                ? AnyLayout(VStackLayout(spacing: VeraSpace.xl))
+                : AnyLayout(HStackLayout(alignment: .top, spacing: VeraSpace.md))
+            row {
                 ForEach([("film.stack", "Movies, series & anime"), ("person.fill", "Actors, directors & writers"), ("tv", "Channels & TV from your addons")], id: \.0) { icon, label in
                     VStack(spacing: VeraSpace.md) {
                         Image(systemName: icon).font(.system(size: 28)).frame(height: 36)

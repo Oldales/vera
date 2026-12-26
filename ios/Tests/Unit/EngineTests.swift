@@ -242,11 +242,15 @@ final class EngineTests: XCTestCase {
 
     func testLeavingAnAskStopsIt() async throws {
         let shared = VeraShared(engine())
-        // (no viewer yet: it waits for one)
-        let asking = Task { await shared.about("movie", "tt0000001") }
+        let over = expectation(description: "the ask is over")
+        // (no viewer yet: it waits for one as long as it takes, and asks nothing of the web before)
+        let asking = Task {
+            let got = await shared.more("movie", "tt0000001")
+            XCTAssertNil(got)
+            over.fulfill()
+        }
         try await Task.sleep(for: .milliseconds(200))
         asking.cancel()
-        let got = await asking.value
-        XCTAssertNil(got)
+        await fulfillment(of: [over], timeout: 5)
     }
 }

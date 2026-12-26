@@ -759,6 +759,9 @@ enum SearchDecades {
         return (min(lo, hi), max(lo, hi))
     }
 
+    /** A drag moves the slider only when it goes sideways: up or down scrolls the sheet the slider is in */
+    static func isSlide(_ moved: CGSize) -> Bool { abs(moved.width) > abs(moved.height) }
+
     /** Picks which thumb a drag should move, even when both thumbs coincide at an edge (e.g. 2020s) */
     static func pickDragEnd(lo: Int, hi: Int, startStep: Int, dragDeltaX: CGFloat) -> DragEnd {
         if lo == hi {

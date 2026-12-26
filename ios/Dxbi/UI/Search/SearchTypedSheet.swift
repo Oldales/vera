@@ -171,6 +171,9 @@ struct SearchDecadeRangeSlider: View {
     var onChange: (Int, Int) -> Void
 
     @State private var activeEnd: SearchDecades.DragEnd?
+    /** What this drag turned out to be, once it has gone far enough to tell; nil: not told yet */
+    @State private var isSlide: Bool?
+    @GestureState private var touching = false
     private let steps = SearchDecades.all.count - 1
     private let thumbSize: CGFloat = 24
 
@@ -224,31 +227,32 @@ struct SearchDecadeRangeSlider: View {
                 }
                 .contentShape(.rect)
                 .coordinateSpace(name: "decadeSlider")
-                .gesture(
-                    DragGesture(minimumDistance: 0, coordinateSpace: .named("decadeSlider"))
+                .onTapGesture(coordinateSpace: .named("decadeSlider")) { at in
+                    let step = stepFor(x: at.x, usable: usable)
+                    move(SearchDecades.pickDragEnd(lo: lo, hi: hi, startStep: step, dragDeltaX: CGFloat(step - lo)), to: step)
+                }
+                // (beside the sheet's own scroll, which a finger going up or down is for: this one only follows a sideways drag)
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 10, coordinateSpace: .named("decadeSlider"))
+                        .updating($touching) { _, on, _ in on = true }
                         .onChanged { drag in
-                            let end: SearchDecades.DragEnd
-                            if let existing = activeEnd {
-                                end = existing
-                            } else {
-                                let startStep = stepFor(x: drag.startLocation.x, usable: usable)
-                                let picked = SearchDecades.pickDragEnd(lo: lo, hi: hi, startStep: startStep, dragDeltaX: drag.translation.width)
-                                // Wait for a directional move if both thumbs coincide in the middle
-                                if lo == hi && lo > 0 && hi < steps && abs(drag.translation.width) < 2 {
-                                    return
-                                }
-                                activeEnd = picked
-                                end = picked
-                            }
-                            let step = stepFor(x: drag.location.x, usable: usable)
-                            let updated = SearchDecades.applyDrag(end: end, lo: lo, hi: hi, step: step)
-                            if updated.lo != lo || updated.hi != hi {
-                                VeraHaptics.tick()
-                                onChange(updated.lo, updated.hi)
-                            }
+                            let sideways: Bool = isSlide ?? SearchDecades.isSlide(drag.translation)
+                            isSlide = sideways
+                            guard sideways else { return }
+                            let end: SearchDecades.DragEnd = activeEnd ?? SearchDecades.pickDragEnd(
+                                lo: lo,
+                                hi: hi,
+                                startStep: stepFor(x: drag.startLocation.x, usable: usable),
+                                dragDeltaX: drag.translation.width
+                            )
+                            activeEnd = end
+                            move(end, to: stepFor(x: drag.location.x, usable: usable))
                         }
-                        .onEnded { _ in activeEnd = nil }
                 )
+                // (also when the scroll takes the finger over, which ends no drag)
+                .onChange(of: touching) { _, on in
+                    if !on { activeEnd = nil; isSlide = nil }
+                }
             }
             .frame(height: VeraSize.touch)
 
@@ -275,6 +279,13 @@ struct SearchDecadeRangeSlider: View {
                     .minimumScaleFactor(0.75)
             }
         }
+    }
+
+    private func move(_ end: SearchDecades.DragEnd, to step: Int) {
+        let updated = SearchDecades.applyDrag(end: end, lo: lo, hi: hi, step: step)
+        guard updated.lo != lo || updated.hi != hi else { return }
+        VeraHaptics.tick()
+        onChange(updated.lo, updated.hi)
     }
 
     private func stepFor(x: CGFloat, usable: CGFloat) -> Int {
