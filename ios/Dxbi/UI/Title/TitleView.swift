@@ -81,6 +81,10 @@ struct TitleView: View {
     /** Play was pressed for this video: dx.bi's pick plays as soon as it's sure */
     @State private var waitingFor: String?
     @State private var waitingFromStart = false
+    /** The streams were read for a Play from the beginning, or not: a Play of the other kind doesn't go by them */
+    @State private var choicesFromStart = false
+    /** The last stream played was a Restart's: one picked in its place starts from the beginning too */
+    @State private var playedFromStart = false
     @State private var waitingResuming = false
     @State private var downloading = false
     @State private var autoPlayed = false
@@ -323,7 +327,8 @@ struct TitleView: View {
                 guard !blocked, let key = details?.streamsKey, details?.videoId != nil else { return }
                 let direct = ref.play || waitingFor != nil
                 if key == lastStreamsKey && !direct { return }
-                let answer = await stremio.streams(immediate: direct, fromStart: waitingFromStart, resuming: waitingResuming)
+                let fromStart = waitingFromStart
+                let answer = await stremio.streams(immediate: direct, fromStart: fromStart, resuming: waitingResuming)
                 guard !Task.isCancelled else { return }
                 streamsFailed = answer == nil
                 guard let answer else {
@@ -334,7 +339,17 @@ struct TitleView: View {
                 }
                 lastStreamsKey = key
                 choices = answer
+                choicesFromStart = fromStart
                 justPlayIfSure()
+            }
+            .onChange(of: stremio.titleLane.pickFailed) { _, failed in
+                guard let failed, !blocked, failed.videoId == details?.videoId else { return }
+                waitingFor = nil
+                waitingResuming = false
+                waitingFromStart = playedFromStart
+                downloading = false
+                askStreamsAgain()
+                sheet = .streams
             }
             // Every addon answered and none has it: some only have it under its season's own series
             // (not by `current`: that's nothing while this asks, which would end the asking)
@@ -351,7 +366,7 @@ struct TitleView: View {
             .task(id: blocked ? nil : waitingFor) {
                 guard waitingFor != nil, !blocked else { return }
                 try? await Task.sleep(for: .seconds(6))
-                if !Task.isCancelled, let c = current, c.justPlay, waitingMatches(c), let pick = c.picked { play(pick) }
+                if !Task.isCancelled, let c = current, c.justPlay, waitingMatches(c), choicesFromStart == waitingFromStart, let pick = c.picked { play(pick) }
             }
     }
 
@@ -680,7 +695,6 @@ struct TitleView: View {
             label: playLabel,
             ready: ready || saved?.state == .done,
             progress: resuming ? resumeProgress : nil,
-            canRestart: Stremio.canPlayFromStart,
             thumbs: mine(thumbs),
             onPlay: { start(next?.id) },
             onRestart: { start(next?.id, fromStart: true) }
@@ -920,7 +934,7 @@ struct TitleView: View {
                     askStreamsAgain()
                     return true
                 }
-            ) { option, target in play(option, in: target) }
+            ) { option, target in play(option, in: target, picked: true) }
         case .reviews:
             // (asked, and nobody had an answer: said, rather than waiting on)
             ReviewsView(title: title, reviews: mine(reviews).map { $0 ?? Reviews(["mdbError": "Couldn't get the reviews. Try again later."]) })
@@ -1209,15 +1223,20 @@ struct TitleView: View {
 
     /** Just press Play: the stream chosen last time plays at once, anything else once every addon has answered */
     private func justPlayIfSure() {
-        guard !blocked, let c = current, c.justPlay, waitingMatches(c), let pick = c.picked else { return }
+        guard !blocked, let c = current, c.justPlay, waitingMatches(c), choicesFromStart == waitingFromStart, let pick = c.picked else { return }
         if c.sameAsLastTime || c.settled { play(pick) }
     }
 
-    /** Only through Stremio+Play.swift: the last 18+ check is there */
-    private func play(_ option: StreamOption, in target: Stremio.Target = .player) {
+    /**
+     * Only through Stremio+Play.swift: the last 18+ check is there. [picked]: tapped in the list. That's the viewer's own
+     * choice unless it's the one Play would take: then the next best stands in when it won't play
+     */
+    private func play(_ option: StreamOption, in target: Stremio.Target = .player, picked: Bool = false) {
         guard !blocked else { return }
+        let fromStart = waitingFromStart
+        playedFromStart = fromStart && target != .download
         sheet = nil
         waitingFor = nil
-        stremio.play(option, in: target)
+        stremio.play(option, in: target, manual: picked && option.index != current?.pick, fromStart: fromStart)
     }
 }

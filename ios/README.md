@@ -76,7 +76,8 @@ free of any view (`Tests/Unit/TitleTests.swift`).
 - **A person's and a studio's page** are a card over `TitleScopeGrid`, which is one `BrowseSession`. A name TMDB has no id for
   is searched for instead (`PersonLink`).
 - **One sheet at a time:** `TitleSheet`. A sheet never closes itself to open another.
-- **Restart** is written and stays hidden until Play can be told to start at the beginning (`Stremio.canPlayFromStart`).
+- **A stream the viewer picked themselves** (another one than Play would take) is said to be so (`manual`): when it won't play,
+  the page sends `VeraPickFailed` in place of trying the next one, and the list opens again.
 
 ### The shared engine (`Shared/`)
 

@@ -78,6 +78,12 @@ struct StreamAlias: Equatable {
     var parent: String
 }
 
+/** A stream the viewer picked for `videoId` didn't play. `count`: the same one can fail twice */
+struct PickFailed: Equatable {
+    var videoId: String
+    var count: Int
+}
+
 /** The title page's own state (LaneState, Stremio.swift) */
 @MainActor
 @Observable
@@ -85,6 +91,7 @@ final class TitleLane: LaneState {
     /** What `VeraShared.about` said, for a page that's opened again */
     private var abouts: [String: TitleAbout] = [:]
     fileprivate(set) var streamAlias: StreamAlias?
+    fileprivate(set) var pickFailed: PickFailed?
     var pages = TitlePages()
     /** Titles a title's page or a grid showed: one that opens from there has its poster and facts at once */
     @ObservationIgnored private var seen: [String: Title] = [:]
@@ -94,6 +101,7 @@ final class TitleLane: LaneState {
     func forget() {
         abouts = [:]
         streamAlias = nil
+        pickFailed = nil
         seen = [:]
         hidden = []
     }
@@ -129,10 +137,13 @@ final class TitleLane: LaneState {
 /** A title's page and its streams (lane 2) */
 extension Stremio {
     /**
-     * Restart (play from the beginning) has to be said to the page with Play itself, which only Stremio+Play.swift does. It
-     * can't yet, so the page has no Restart until it does: it would start where they left off
+     * The page's `VeraPickFailed`: a stream the viewer picked themselves couldn't play. The page of [videoId] opens its list
+     * again, to pick another
      */
-    static let canPlayFromStart = false
+    func veraPickFailed(_ videoId: String) {
+        guard !videoId.isEmpty else { return }
+        titleLane.pickFailed = PickFailed(videoId: videoId, count: (titleLane.pickFailed?.count ?? 0) + 1)
+    }
 
     private func path(_ resource: String, _ type: String, _ id: String) -> JSON {
         ["resource": resource, "type": type, "id": id, "extra": [Any]()]
