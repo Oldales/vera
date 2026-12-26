@@ -1,0 +1,74 @@
+{
+  "from": "search-kids.json",
+  "dx": {
+    "phone.veraSearchConfig": {
+      "tmdb": true,
+      "keyed": true,
+      "genres": [
+        {"id": "16", "name": "Animation"},
+        {"id": "10751", "name": "Family"},
+        {"id": "12", "name": "Adventure"},
+        {"id": "35", "name": "Comedy"}
+      ]
+    },
+    "phone.veraMoodsState": {
+      "aiEnabled": false,
+      "pinnedHome": [],
+      "custom": [],
+      "suggestions": [],
+      "descriptionSearch": {"available": false, "on": false},
+      "adultContent": {"available": false, "on": false}
+    }
+  },
+  "shared": {
+    "spotlights": {
+      "": [
+        {
+          "id": "new",
+          "name": "New releases",
+          "line": "Just out. Find your next watch.",
+          "dark": 4278921770,
+          "light": 4290766556,
+          "grid": {"type": "all", "preset": "New releases", "sort": "newest"}
+        }
+      ]
+    },
+    "moods": {
+      "": [
+        {
+          "id": "together",
+          "name": "Together",
+          "line": "Family adventures and animated favorites",
+          "icon": "together",
+          "light": 4293377895,
+          "ground": 4281345556,
+          "custom": false,
+          "favorite": false,
+          "pinned": false,
+          "grid": {"type": "all", "preset": "Together", "sort": "popular"}
+        },
+        {
+          "id": "cozy",
+          "name": "Cozy",
+          "line": "Gentle comfort, slice-of-life and warm animation",
+          "icon": "cozy",
+          "light": 4291219085,
+          "ground": 4280691738,
+          "custom": false,
+          "favorite": false,
+          "pinned": false,
+          "grid": {"type": "all", "preset": "Cozy", "sort": "popular"}
+        }
+      ]
+    },
+    "brands": {
+      "all": [
+        {"id": "c:2:Lantern", "name": "Lantern", "line": "Animated films from Lantern", "network": false, "logo": "", "whiteLogo": true, "ground": 4279840043, "light": 4288337354, "grid": {"type": "movie", "preset": "Lantern"}}
+      ],
+      "movie": [
+        {"id": "c:2:Lantern", "name": "Lantern", "line": "Animated films from Lantern", "network": false, "logo": "", "whiteLogo": true, "ground": 4279840043, "light": 4288337354, "grid": {"type": "movie", "preset": "Lantern"}}
+      ],
+      "series": []
+    }
+  }
+}

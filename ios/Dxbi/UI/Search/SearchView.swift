@@ -7,6 +7,9 @@ struct SearchView: View {
     @State private var query = ""
     @State private var searched = ""
     @State private var sheetTab: SearchSheetTab?
+    @State private var moodEditorOpen = false
+    @State private var editingMood: JSON?
+    @State private var pinningMood: SearchMood?
 
     private var lane: SearchLane { stremio.searchLane }
     private var recentKey: String? { guard let id = stremio.viewer?.id, !id.isEmpty else { return nil }; return "recentSearches.\(id)" }
@@ -15,7 +18,24 @@ struct SearchView: View {
         ScrollView {
             Group {
                 if searched.isEmpty {
-                    searchHome
+                    SearchHomeView(
+                        lane: lane,
+                        onSelectRecent: { text in
+                            query = text
+                            run()
+                        },
+                        onCreateMood: {
+                            editingMood = nil
+                            moodEditorOpen = true
+                        },
+                        onEditMood: { raw in
+                            editingMood = raw
+                            moodEditorOpen = true
+                        },
+                        onPinMood: { mood in
+                            pinningMood = mood
+                        }
+                    )
                 } else if lane.usingShared || lane.sharedPending {
                     SearchTypedView(
                         lane: lane,
@@ -60,8 +80,14 @@ struct SearchView: View {
         .onChange(of: Who(id: stremio.viewer?.id, tag: stremio.veraCacheViewer), initial: true) { old, new in
             // (another viewer, or theirs made a kids profile; the one kept here from last time is known before the page says who)
             if old.tag != nil && old.tag != new.tag { query = ""; searched = "" }
-            if old.tag != nil && old.tag != new.tag { sheetTab = nil }
+            if old.tag != nil && old.tag != new.tag {
+                sheetTab = nil
+                moodEditorOpen = false
+                editingMood = nil
+                pinningMood = nil
+            }
             lane.syncViewer(id: new.id, tag: new.tag, stremio: stremio)
+            if stremio.ready, new.id != nil { lane.loadHome(stremio: stremio) }
             if VeraShared.shared.isHere {
                 if old.id == nil, new.id != nil, !searched.isEmpty { lane.runTypedSearch(searched, stremio: stremio) }
             } else {
@@ -70,7 +96,7 @@ struct SearchView: View {
         }
         .onChange(of: stremio.ready) { _, ready in
             guard ready else { return }
-            lane.loadConfig(stremio: stremio)
+            lane.loadHome(stremio: stremio)
             if !searched.isEmpty, VeraShared.shared.isHere {
                 lane.runTypedSearch(searched, stremio: stremio)
             }
@@ -78,6 +104,9 @@ struct SearchView: View {
         .onAppear {
             lane.startMonitoring(stremio: stremio)
             lane.refreshPageIfNeeded()
+            if stremio.ready && !lane.hasRichHome {
+                lane.loadHome(stremio: stremio)
+            }
         }
         .task(id: query) {
             // as they type, after a moment's pause
@@ -92,68 +121,16 @@ struct SearchView: View {
         .sheet(item: $sheetTab) { tab in
             SearchTypedSheet(lane: lane, tab: tab)
         }
-    }
-
-    // MARK: - Search Home (Part 1: Browse card + Recents + hints; Part 2 adds Moods, genres & studios)
-
-    private var searchHome: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            browse
-            if !lane.recents.isEmpty {
-                recentSection
+        .sheet(isPresented: $moodEditorOpen, onDismiss: { editingMood = nil }) {
+            SearchCreateMoodSheet(lane: lane, editing: editingMood) { createdId, savedName in
+                if let savedName {
+                    stremio.show(createdId != nil ? "\(savedName) created" : "\(savedName) updated")
+                }
             }
-            hints.padding(.top, VeraSpace.xxxl)
         }
-        .padding(.horizontal, VeraSpace.gutter)
-    }
-
-    private var recentSection: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text("Recent")
-                    .veraFont(.header)
-                    .foregroundStyle(Dx.ivory)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer()
-                Button("Clear") {
-                    VeraHaptics.tick()
-                    let cleared = lane.clearRecents()
-                    stremio.show("Recent searches cleared") {
-                        lane.restoreRecents(cleared.previous, for: cleared.viewerId)
-                    }
-                }
-                .veraFont(.label)
-                .foregroundStyle(Dx.secondary)
-                .frame(minWidth: VeraSize.touch, minHeight: VeraSize.touch, alignment: .trailing)
-            }
-            .padding(.top, VeraSpace.lg)
-
-            ForEach(Array(lane.recents.enumerated()), id: \.element.id) { index, entry in
-                if index > 0 {
-                    Divider().overlay(Dx.hairline).padding(.leading, 48)
-                }
-                Button {
-                    VeraHaptics.tick()
-                    query = entry.query
-                    run()
-                } label: {
-                    HStack(spacing: VeraSpace.md) {
-                        Image(systemName: "clock.arrow.circlepath")
-                            .font(.system(size: VeraSize.icon - 2))
-                            .foregroundStyle(Dx.muted)
-                            .frame(width: 36)
-                            .accessibilityHidden(true)
-                        Text(entry.query)
-                            .veraFont(.body)
-                            .foregroundStyle(Dx.text)
-                            .lineLimit(1)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .frame(minHeight: VeraSize.button)
-                    .contentShape(.rect)
-                }
-                .buttonStyle(VeraPressStyle(scale: 0.98))
-                .accessibilityLabel("Search \(entry.query)")
+        .sheet(item: $pinningMood) { mood in
+            SearchPinMoodSheet(lane: lane, mood: mood) { message in
+                stremio.show(message)
             }
         }
     }
@@ -182,44 +159,6 @@ struct SearchView: View {
                 }
             }
         }
-    }
-
-    /** The way to every catalog the addons have (it had a tab of its own before) */
-    private var browse: some View {
-        NavigationLink(value: Route.discover) {
-            HStack(spacing: VeraSpace.md) {
-                Image(systemName: "square.grid.2x2").font(.system(size: VeraSize.icon)).foregroundStyle(Dx.secondary).frame(width: 36)
-                VStack(alignment: .leading, spacing: VeraSpace.hair) {
-                    Text("Browse").veraFont(.card).foregroundStyle(Dx.text)
-                    Text("Every catalog your addons have, by genre").veraFont(.meta).foregroundStyle(Dx.muted)
-                }
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(Dx.muted).accessibilityHidden(true)
-            }
-            .padding(VeraSpace.md)
-            .background(Dx.surface)
-            .veraCard()
-        }
-        .buttonStyle(VeraPressStyle())
-        .padding(.top, VeraSpace.sm)
-    }
-
-    /** Nothing typed yet: what Search finds, as Stremio's desktop app says it */
-    private var hints: some View {
-        VStack(spacing: VeraSpace.section) {
-            Text("You can search anything…").foregroundStyle(Dx.muted)
-            HStack(alignment: .top, spacing: VeraSpace.md) {
-                ForEach([("film.stack", "Movies, series & anime"), ("person.fill", "Actors, directors & writers"), ("tv", "Channels & TV from your addons")], id: \.0) { icon, label in
-                    VStack(spacing: VeraSpace.md) {
-                        Image(systemName: icon).font(.system(size: 28)).frame(height: 36)
-                        Text(label).veraFont(.meta).multilineTextAlignment(.center)
-                    }
-                    .foregroundStyle(Dx.muted)
-                    .frame(maxWidth: .infinity)
-                }
-            }
-        }
-        .frame(maxWidth: .infinity)
     }
 
     private func run() {

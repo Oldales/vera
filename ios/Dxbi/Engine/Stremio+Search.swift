@@ -1,6 +1,584 @@
 import Foundation
 import Network
 import Observation
+import SwiftUI
+
+// MARK: - Search Home colours & vector artwork (kept in Engine so UI/Search stays free of raw colour constructors)
+
+extension Color {
+    /** 0xAARRGGBB colour from `VeraShared` moods, spotlights, brands, and grid headings */
+    init(veraArgb argb: UInt32) {
+        let a = Double((argb >> 24) & 0xFF) / 255
+        let r = Double((argb >> 16) & 0xFF) / 255
+        let g = Double((argb >> 8) & 0xFF) / 255
+        let b = Double(argb & 0xFF) / 255
+        self.init(.sRGB, red: r, green: g, blue: b, opacity: a)
+    }
+}
+
+/** Mood palette swatches matching Android's `MOOD_PALETTE_ARGB` (`SearchDiscoveryCatalog.kt`) */
+struct SearchMoodSwatch: Identifiable, Hashable {
+    var key: String
+    var name: String
+    var argb: UInt32
+    var id: String { key }
+    var color: Color { Color(veraArgb: argb) }
+
+    static let all: [SearchMoodSwatch] = [
+        SearchMoodSwatch(key: "teal", name: "Teal", argb: 0xFF9AD5CA),
+        SearchMoodSwatch(key: "amber", name: "Amber", argb: 0xFFE7BF67),
+        SearchMoodSwatch(key: "sky", name: "Sky", argb: 0xFF8BC4DC),
+        SearchMoodSwatch(key: "coral", name: "Coral", argb: 0xFFEFA080),
+        SearchMoodSwatch(key: "rose", name: "Rose", argb: 0xFFE2A5BF),
+        SearchMoodSwatch(key: "sage", name: "Sage", argb: 0xFFC6D28D),
+        SearchMoodSwatch(key: "lavender", name: "Lavender", argb: 0xFFBBB6CF),
+        SearchMoodSwatch(key: "indigo", name: "Indigo", argb: 0xFF9EB3EF),
+    ]
+}
+
+extension SearchMood {
+    var tint: Color { Color(veraArgb: light != 0 ? light : 0xFF9AD5CA) }
+    var backdrop: Color { Color(veraArgb: ground != 0 ? ground : 0xFF192D2B) }
+    var displayLine: String { custom ? "Your mood · \(line)" : (line.isEmpty ? SearchMoodCatalog.defaultMoodLine(for: name) : line) }
+    /** Derived from the mood's base grid so Pin sheet disables unsupported types */
+    var supportsMovies: Bool {
+        let t = grid.fields.object("base")?.text("onlyType") ?? grid.fields.text("onlyType")
+        return t != "series"
+    }
+    var supportsSeries: Bool {
+        let t = grid.fields.object("base")?.text("onlyType") ?? grid.fields.text("onlyType")
+        return t != "movie"
+    }
+    var defaultType: String {
+        if !supportsSeries { return "movie" }
+        if !supportsMovies { return "series" }
+        let t = grid.type
+        return (t == "movie" || t == "series") ? t : "all"
+    }
+}
+
+extension SearchSpotlight {
+    var darkTint: Color { Color(veraArgb: dark != 0 ? dark : 0xFF0B2A2A) }
+    var tint: Color { Color(veraArgb: light != 0 ? light : 0xFFBFE6DC) }
+}
+
+extension SearchBrand {
+    var backdrop: Color { Color(veraArgb: ground != 0 ? ground : 0xFF192D2B) }
+    var tint: Color { Color(veraArgb: light != 0 ? light : 0xFF9AD5CA) }
+}
+
+/**
+ * W3C SVG path `d` parser for Vera's 24 × 24 Mood & Genre icons (`SearchIcon` / `SearchIconArtwork.kt`).
+ * Supports M/m, L/l, H/h, V/v, C/c, S/s, Q/q, T/t, A/a (elliptical arcs), and Z/z.
+ */
+enum SearchSvgPath {
+    static func parse(_ d: String) -> Path {
+        var path = Path()
+        let chars = Array(d.unicodeScalars)
+        var i = 0
+        let n = chars.count
+
+        func skipSep() {
+            while i < n {
+                let v = chars[i].value
+                if v == 0x20 || v == 0x09 || v == 0x0A || v == 0x0D || v == 0x2C { i += 1 } else { break }
+            }
+        }
+
+        func isCommand(_ s: UnicodeScalar) -> Bool {
+            let v = s.value
+            return (v >= 65 && v <= 90) || (v >= 97 && v <= 122)
+        }
+
+        func readNumber() -> Double? {
+            skipSep()
+            guard i < n else { return nil }
+            let start = i
+            if chars[i] == "+" || chars[i] == "-" { i += 1 }
+            var hasDigits = false
+            while i < n, chars[i].value >= 48 && chars[i].value <= 57 { i += 1; hasDigits = true }
+            if i < n, chars[i] == "." {
+                i += 1
+                while i < n, chars[i].value >= 48 && chars[i].value <= 57 { i += 1; hasDigits = true }
+            }
+            guard hasDigits else { i = start; return nil }
+            if i < n, chars[i] == "e" || chars[i] == "E" {
+                let expStart = i
+                i += 1
+                if i < n, chars[i] == "+" || chars[i] == "-" { i += 1 }
+                var expDigits = false
+                while i < n, chars[i].value >= 48 && chars[i].value <= 57 { i += 1; expDigits = true }
+                if !expDigits { i = expStart }
+            }
+            let str = String(String.UnicodeScalarView(chars[start..<i]))
+            return Double(str)
+        }
+
+        func readFlag() -> Bool? {
+            skipSep()
+            guard i < n else { return nil }
+            if chars[i] == "0" { i += 1; return false }
+            if chars[i] == "1" { i += 1; return true }
+            return nil
+        }
+
+        var cmd: Character = " "
+        var cx = 0.0, cy = 0.0
+        var sx = 0.0, sy = 0.0
+        var lastCtrlX = 0.0, lastCtrlY = 0.0
+        var lastCmd: Character = " "
+
+        while i < n {
+            skipSep()
+            guard i < n else { break }
+            if isCommand(chars[i]) {
+                cmd = Character(chars[i])
+                i += 1
+            } else if cmd == " " {
+                break
+            }
+
+            switch cmd {
+            case "M", "m":
+                guard let x = readNumber(), let y = readNumber() else { i = n; break }
+                if cmd == "m" { cx += x; cy += y } else { cx = x; cy = y }
+                sx = cx; sy = cy
+                path.move(to: CGPoint(x: cx, y: cy))
+                lastCmd = cmd
+                cmd = (cmd == "m") ? "l" : "L"
+
+            case "L", "l":
+                guard let x = readNumber(), let y = readNumber() else { i = n; break }
+                if cmd == "l" { cx += x; cy += y } else { cx = x; cy = y }
+                path.addLine(to: CGPoint(x: cx, y: cy))
+                lastCmd = cmd
+
+            case "H", "h":
+                guard let x = readNumber() else { i = n; break }
+                cx = (cmd == "h") ? (cx + x) : x
+                path.addLine(to: CGPoint(x: cx, y: cy))
+                lastCmd = cmd
+
+            case "V", "v":
+                guard let y = readNumber() else { i = n; break }
+                cy = (cmd == "v") ? (cy + y) : y
+                path.addLine(to: CGPoint(x: cx, y: cy))
+                lastCmd = cmd
+
+            case "C", "c":
+                guard let x1 = readNumber(), let y1 = readNumber(),
+                      let x2 = readNumber(), let y2 = readNumber(),
+                      let x = readNumber(), let y = readNumber() else { i = n; break }
+                let rel = (cmd == "c")
+                let c1x = rel ? cx + x1 : x1, c1y = rel ? cy + y1 : y1
+                let c2x = rel ? cx + x2 : x2, c2y = rel ? cy + y2 : y2
+                let ex = rel ? cx + x : x, ey = rel ? cy + y : y
+                path.addCurve(to: CGPoint(x: ex, y: ey), control1: CGPoint(x: c1x, y: c1y), control2: CGPoint(x: c2x, y: c2y))
+                lastCtrlX = c2x; lastCtrlY = c2y
+                cx = ex; cy = ey
+                lastCmd = cmd
+
+            case "S", "s":
+                guard let x2 = readNumber(), let y2 = readNumber(),
+                      let x = readNumber(), let y = readNumber() else { i = n; break }
+                let rel = (cmd == "s")
+                let c1x = (lastCmd == "C" || lastCmd == "c" || lastCmd == "S" || lastCmd == "s") ? (2 * cx - lastCtrlX) : cx
+                let c1y = (lastCmd == "C" || lastCmd == "c" || lastCmd == "S" || lastCmd == "s") ? (2 * cy - lastCtrlY) : cy
+                let c2x = rel ? cx + x2 : x2, c2y = rel ? cy + y2 : y2
+                let ex = rel ? cx + x : x, ey = rel ? cy + y : y
+                path.addCurve(to: CGPoint(x: ex, y: ey), control1: CGPoint(x: c1x, y: c1y), control2: CGPoint(x: c2x, y: c2y))
+                lastCtrlX = c2x; lastCtrlY = c2y
+                cx = ex; cy = ey
+                lastCmd = cmd
+
+            case "Q", "q":
+                guard let x1 = readNumber(), let y1 = readNumber(),
+                      let x = readNumber(), let y = readNumber() else { i = n; break }
+                let rel = (cmd == "q")
+                let c1x = rel ? cx + x1 : x1, c1y = rel ? cy + y1 : y1
+                let ex = rel ? cx + x : x, ey = rel ? cy + y : y
+                path.addQuadCurve(to: CGPoint(x: ex, y: ey), control: CGPoint(x: c1x, y: c1y))
+                lastCtrlX = c1x; lastCtrlY = c1y
+                cx = ex; cy = ey
+                lastCmd = cmd
+
+            case "T", "t":
+                guard let x = readNumber(), let y = readNumber() else { i = n; break }
+                let rel = (cmd == "t")
+                let c1x = (lastCmd == "Q" || lastCmd == "q" || lastCmd == "T" || lastCmd == "t") ? (2 * cx - lastCtrlX) : cx
+                let c1y = (lastCmd == "Q" || lastCmd == "q" || lastCmd == "T" || lastCmd == "t") ? (2 * cy - lastCtrlY) : cy
+                let ex = rel ? cx + x : x, ey = rel ? cy + y : y
+                path.addQuadCurve(to: CGPoint(x: ex, y: ey), control: CGPoint(x: c1x, y: c1y))
+                lastCtrlX = c1x; lastCtrlY = c1y
+                cx = ex; cy = ey
+                lastCmd = cmd
+
+            case "A", "a":
+                guard let rxIn = readNumber(), let ryIn = readNumber(),
+                      let rotDeg = readNumber(),
+                      let largeArc = readFlag(), let sweep = readFlag(),
+                      let x = readNumber(), let y = readNumber() else { i = n; break }
+                let rel = (cmd == "a")
+                let ex = rel ? cx + x : x, ey = rel ? cy + y : y
+                addSvgArc(to: &path, fromX: cx, fromY: cy, toX: ex, toY: ey, rx: rxIn, ry: ryIn, angleDeg: rotDeg, largeArc: largeArc, sweep: sweep)
+                cx = ex; cy = ey
+                lastCmd = cmd
+
+            case "Z", "z":
+                path.closeSubpath()
+                cx = sx; cy = sy
+                lastCmd = cmd
+                cmd = " "
+
+            default:
+                i = n
+            }
+        }
+        return path
+    }
+
+    /** W3C SVG 1.1 F.6.5 endpoint-to-center elliptical arc conversion into cubic Beziers */
+    private static func addSvgArc(
+        to path: inout Path,
+        fromX x1: Double, fromY y1: Double,
+        toX x2: Double, toY y2: Double,
+        rx rxIn: Double, ry ryIn: Double,
+        angleDeg: Double, largeArc: Bool, sweep: Bool
+    ) {
+        if abs(x1 - x2) < 1e-9 && abs(y1 - y2) < 1e-9 { return }
+        var rx = abs(rxIn), ry = abs(ryIn)
+        if rx < 1e-9 || ry < 1e-9 {
+            path.addLine(to: CGPoint(x: x2, y: y2))
+            return
+        }
+        let phi = angleDeg * .pi / 180.0
+        let cosPhi = cos(phi), sinPhi = sin(phi)
+        let dx2 = (x1 - x2) / 2.0, dy2 = (y1 - y2) / 2.0
+        let x1p = cosPhi * dx2 + sinPhi * dy2
+        let y1p = -sinPhi * dx2 + cosPhi * dy2
+
+        let lambda = (x1p * x1p) / (rx * rx) + (y1p * y1p) / (ry * ry)
+        if lambda > 1.0 {
+            let s = sqrt(lambda)
+            rx *= s; ry *= s
+        }
+
+        let rx2 = rx * rx, ry2 = ry * ry, x1p2 = x1p * x1p, y1p2 = y1p * y1p
+        let num = max(0.0, rx2 * ry2 - rx2 * y1p2 - ry2 * x1p2)
+        let den = rx2 * y1p2 + ry2 * x1p2
+        let factor = (largeArc == sweep ? -1.0 : 1.0) * (den > 1e-12 ? sqrt(num / den) : 0.0)
+        let cxp = factor * (rx * y1p / ry)
+        let cyp = factor * (-ry * x1p / rx)
+        let cx = cosPhi * cxp - sinPhi * cyp + (x1 + x2) / 2.0
+        let cy = sinPhi * cxp + cosPhi * cyp + (y1 + y2) / 2.0
+
+        func angle(_ ux: Double, _ uy: Double, _ vx: Double, _ vy: Double) -> Double {
+            let dot = ux * vx + uy * vy
+            let mag = sqrt((ux * ux + uy * uy) * (vx * vx + vy * vy))
+            let ratio = max(-1.0, min(1.0, mag > 1e-12 ? dot / mag : 1.0))
+            return (ux * vy - uy * vx < 0 ? -1.0 : 1.0) * acos(ratio)
+        }
+
+        let ux = (x1p - cxp) / rx, uy = (y1p - cyp) / ry
+        let vx = (-x1p - cxp) / rx, vy = (-y1p - cyp) / ry
+        let theta1 = angle(1, 0, ux, uy)
+        var dTheta = angle(ux, uy, vx, vy)
+        if !sweep && dTheta > 0 { dTheta -= 2 * .pi }
+        if sweep && dTheta < 0 { dTheta += 2 * .pi }
+
+        let segments = max(1, Int(ceil(abs(dTheta) / (.pi / 2.0))))
+        let delta = dTheta / Double(segments)
+        let alpha = 4.0 / 3.0 * tan(delta / 4.0)
+
+        for seg in 0..<segments {
+            let t1 = theta1 + Double(seg) * delta
+            let t2 = t1 + delta
+            let cos1 = cos(t1), sin1 = sin(t1)
+            let cos2 = cos(t2), sin2 = sin(t2)
+
+            let p1x = cos1 - alpha * sin1, p1y = sin1 + alpha * cos1
+            let p2x = cos2 + alpha * sin2, p2y = sin2 - alpha * cos2
+
+            func map(_ px: Double, _ py: Double) -> CGPoint {
+                let x = cosPhi * (rx * px) - sinPhi * (ry * py) + cx
+                let y = sinPhi * (rx * px) + cosPhi * (ry * py) + cy
+                return CGPoint(x: x, y: y)
+            }
+
+            path.addCurve(to: map(cos2, sin2), control1: map(p1x, p1y), control2: map(p2x, p2y))
+        }
+    }
+}
+
+// MARK: - Mood catalog & pure Create/Edit adult-gate rules (matching Android's SearchDiscoveryCatalog & VeraMoodSheets)
+
+struct SearchMoodSubgenre: Identifiable, Hashable {
+    var key: String
+    var label: String
+    var adultOnly: Bool = false
+    var id: String { key }
+}
+
+struct SearchHomeGenre: Identifiable, Hashable {
+    var id: String
+    var name: String
+    var fresh: Bool = false
+
+    init(id: String, name: String, fresh: Bool = false) {
+        self.id = id
+        self.name = name
+        self.fresh = fresh
+    }
+
+    init?(_ o: JSON) {
+        let id = o.string("id")
+        let name = o.string("name").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !id.isEmpty, !name.isEmpty else { return nil }
+        self.id = id
+        self.name = name
+        fresh = o.bool("fresh")
+    }
+}
+
+/** Parsed `phone.veraMoodsState` payload for Search Home & Create/Edit/Pin mood sheets */
+struct SearchMoodStateInfo {
+    var raw: JSON
+    var aiEnabled: Bool
+    var pinnedCount: Int
+    var pinnedById: [String: (type: String?, sort: String)]
+    var rawCustomById: [String: JSON]
+    var suggestions: [(label: String, prompt: String)]
+    /** `nil` when description search is not offered here */
+    var descriptionSearch: Bool?
+    /** `nil` when adult (18+) opt-in is not offered here */
+    var adultContent: Bool?
+
+    init(_ raw: JSON) {
+        self.raw = raw
+        aiEnabled = raw.bool("aiEnabled")
+        let pinned = raw.objects("pinnedHome")
+        pinnedCount = pinned.count
+        var pinMap: [String: (type: String?, sort: String)] = [:]
+        for item in pinned {
+            let id = item.string("id")
+            guard !id.isEmpty else { continue }
+            pinMap[id] = (item.text("type"), item.text("sort") ?? "popular")
+        }
+        pinnedById = pinMap
+        var customMap: [String: JSON] = [:]
+        for item in raw.objects("custom") {
+            let id = item.string("id")
+            if !id.isEmpty { customMap[id] = item }
+        }
+        rawCustomById = customMap
+        suggestions = raw.objects("suggestions").compactMap { o in
+            let l = o.string("label"), p = o.string("prompt")
+            return (!l.isEmpty && !p.isEmpty) ? (l, p) : nil
+        }
+        if let ds = raw.object("descriptionSearch"), ds.bool("available") {
+            descriptionSearch = ds.bool("on")
+        } else {
+            descriptionSearch = nil
+        }
+        if let ac = raw.object("adultContent"), ac.bool("available") {
+            adultContent = ac.bool("on")
+        } else {
+            adultContent = nil
+        }
+    }
+}
+
+/** Pure per-mood Adult (18+) toggle state, matching Android's `moodAdultUiState` (`VeraMoodSheets.kt`) */
+struct SearchMoodAdultState: Equatable {
+    var visible: Bool
+    var checked: Bool
+    var enabled: Bool
+    var countsAsActive: Bool
+    var caption: String
+    var includeAdultForSave: Bool?
+
+    static func evaluate(
+        kids: Bool,
+        moodKidsSafe: Bool,
+        isEdit: Bool,
+        adultContent: Bool?,
+        initialMoodAdultOnly: Bool,
+        moodAdultOnly: Bool,
+        moodAdultOnlyTouched: Bool,
+        creating: Bool
+    ) -> SearchMoodAdultState {
+        let eligible = !kids && !moodKidsSafe
+        let visible = eligible && adultContent != nil
+        let adultAllowed = adultContent == true
+        let canRestoreSaved = isEdit && initialMoodAdultOnly
+        let effective = eligible && (adultAllowed ? moodAdultOnly : (canRestoreSaved && moodAdultOnly))
+        let enabled = visible && !creating && (adultAllowed || canRestoreSaved)
+        let includeAdultForSave: Bool?
+        if !eligible {
+            includeAdultForSave = nil
+        } else if isEdit {
+            includeAdultForSave = (moodAdultOnlyTouched && effective != initialMoodAdultOnly) ? effective : nil
+        } else if adultAllowed && moodAdultOnly {
+            includeAdultForSave = true
+        } else {
+            includeAdultForSave = nil
+        }
+        let caption: String
+        if adultAllowed {
+            caption = "Focus this mood on 18+ titles only. Off still allows 18+ titles while Include adult (18+) is on in Settings → Profile."
+        } else if effective {
+            caption = "Saved for this mood, but paused while Include adult (18+) is off in Settings → Profile."
+        } else if canRestoreSaved {
+            caption = "Cleared for this mood — save to apply, or switch back on to keep it paused."
+        } else {
+            caption = "Turn on Include adult (18+) in Settings → Profile for this viewer first."
+        }
+        return SearchMoodAdultState(
+            visible: visible,
+            checked: effective,
+            enabled: enabled,
+            countsAsActive: visible && effective,
+            caption: caption,
+            includeAdultForSave: includeAdultForSave
+        )
+    }
+}
+
+enum SearchMoodCatalog {
+    static let maxHomeMoods = 5
+    static let maxPinnedMoods = 4
+
+    static let allSubgenres: [SearchMoodSubgenre] = [
+        SearchMoodSubgenre(key: "cozy", label: "Cozy"),
+        SearchMoodSubgenre(key: "slice-of-life", label: "Slice of life"),
+        SearchMoodSubgenre(key: "slow-burn", label: "Slow burn"),
+        SearchMoodSubgenre(key: "time-loop", label: "Time-bending"),
+        SearchMoodSubgenre(key: "cyberpunk", label: "Cyberpunk"),
+        SearchMoodSubgenre(key: "space-opera", label: "Space opera"),
+        SearchMoodSubgenre(key: "coming-of-age", label: "Coming of age"),
+        SearchMoodSubgenre(key: "found-family", label: "Found family"),
+        SearchMoodSubgenre(key: "survival", label: "Survival"),
+        SearchMoodSubgenre(key: "martial-arts", label: "Martial arts"),
+        SearchMoodSubgenre(key: "isekai", label: "Isekai"),
+        SearchMoodSubgenre(key: "iyashikei", label: "Iyashikei"),
+        SearchMoodSubgenre(key: "mecha", label: "Mecha"),
+        SearchMoodSubgenre(key: "period-piece", label: "Period piece"),
+        SearchMoodSubgenre(key: "road-trip", label: "Road trip"),
+        SearchMoodSubgenre(key: "biopic", label: "Biopic"),
+        SearchMoodSubgenre(key: "nature", label: "Nature"),
+        SearchMoodSubgenre(key: "musical", label: "Musical"),
+        SearchMoodSubgenre(key: "noir", label: "Neo-noir", adultOnly: true),
+        SearchMoodSubgenre(key: "whodunit", label: "Whodunit", adultOnly: true),
+        SearchMoodSubgenre(key: "heist", label: "Heist", adultOnly: true),
+        SearchMoodSubgenre(key: "psychological", label: "Psychological", adultOnly: true),
+        SearchMoodSubgenre(key: "dark-comedy", label: "Dark comedy", adultOnly: true),
+        SearchMoodSubgenre(key: "supernatural", label: "Supernatural", adultOnly: true),
+        SearchMoodSubgenre(key: "folk-horror", label: "Folk horror", adultOnly: true),
+        SearchMoodSubgenre(key: "true-crime", label: "True crime", adultOnly: true),
+        SearchMoodSubgenre(key: "espionage", label: "Espionage", adultOnly: true),
+        SearchMoodSubgenre(key: "revenge", label: "Revenge", adultOnly: true),
+    ]
+
+    static func visibleSubgenres(kids: Bool) -> [SearchMoodSubgenre] {
+        allSubgenres.filter { !kids || !$0.adultOnly }
+    }
+
+    static let avoidGenres: [(id: Int, label: String)] = [
+        (27, "Horror"),
+        (10749, "Romance"),
+        (35, "Comedy"),
+        (10752, "War"),
+        (80, "Crime"),
+        (28, "Action"),
+    ]
+
+    static func starterChips(kids: Bool, suggestions: [(label: String, prompt: String)]) -> [(label: String, prompt: String)] {
+        if !suggestions.isEmpty { return Array(suggestions.prefix(4)) }
+        if kids {
+            return [
+                ("Magical animals", "Magical animals and talking creatures, nothing scary"),
+                ("Cozy anime", "Cozy iyashikei anime adventure, warm and gentle"),
+                ("Quick laugh", "Funny quick watch under 90 minutes for family"),
+                ("Space adventure", "Space exploration and friendly robots"),
+            ]
+        }
+        return [
+            ("Rainy neo-noir", "Rainy night neo-noir, slow burn, no gore"),
+            ("Korean thriller", "Korean revenge thriller, high tension"),
+            ("Cozy 90s mystery", "Cozy 90s whodunit mystery, no gore"),
+            ("Slow-burn sci-fi", "Slow-burn sci-fi mystery, hidden gems"),
+        ]
+    }
+
+    static func shortGenreName(_ name: String) -> String {
+        name.caseInsensitiveCompare("Science Fiction") == .orderedSame ? "Sci-Fi" : name
+    }
+
+    static func defaultHomeGenres(from genres: [SearchHomeGenre], kids: Bool) -> [SearchHomeGenre] {
+        let preferred = kids
+            ? ["Animation", "Family", "Adventure", "Comedy", "Fantasy", "Science Fiction"]
+            : ["Action", "Comedy", "Drama", "Horror", "Science Fiction", "Animation"]
+        var picked: [SearchHomeGenre] = []
+        var seen: Set<String> = []
+        for target in preferred {
+            if let match = genres.first(where: { $0.name.caseInsensitiveCompare(target) == .orderedSame || shortGenreName($0.name).caseInsensitiveCompare(target) == .orderedSame }),
+               seen.insert(match.id).inserted {
+                picked.append(match)
+            }
+        }
+        for g in genres where picked.count < 6 && seen.insert(g.id).inserted {
+            picked.append(g)
+        }
+        return Array(picked.prefix(6))
+    }
+
+    static func defaultMoodLine(for name: String) -> String {
+        switch name {
+        case "Feel-good": "Warm comedies and family favorites"
+        case "Mind-bending": "Twists, time loops and smart sci-fi"
+        case "Adrenaline": "Action and thrillers rated 6.5+"
+        case "Date night": "Romantic comedies and love stories"
+        case "Together": "Family adventures and animated favorites"
+        case "Cozy": "Slice-of-life series and warm animation"
+        case "Scary": "Horror films and eerie supernatural series"
+        default: ""
+        }
+    }
+
+    /** SF Symbol fallback when an icon's SVG paths haven't loaded yet */
+    static func sfSymbolFallback(for iconName: String) -> String {
+        switch iconName.lowercased() {
+        case "feelgood", "sun": "sun.max"
+        case "mindbending", "spiral": "hurricane"
+        case "adrenaline", "bolt": "bolt.fill"
+        case "datenight", "romance", "heart": "heart.fill"
+        case "cozy", "cup": "cup.and.saucer.fill"
+        case "scary", "horror", "ghost": "moon.stars"
+        case "latenight", "moon": "moon.fill"
+        case "quickwatch", "timer": "timer"
+        case "hiddengems", "gem": "diamond.fill"
+        case "emotional", "drop": "drop.fill"
+        case "anime", "star": "sparkles"
+        case "truestories", "documentary", "book": "book.fill"
+        case "together", "family": "person.3.fill"
+        case "action": "flame.fill"
+        case "adventure": "safari.fill"
+        case "animation": "wand.and.stars"
+        case "comedy": "face.smiling"
+        case "crime": "shield.lefthalf.filled"
+        case "drama": "theatermasks.fill"
+        case "fantasy": "sparkles"
+        case "history": "building.columns"
+        case "music": "music.note"
+        case "mystery": "magnifyingglass"
+        case "scifi": "globe.americas.fill"
+        case "thriller": "bolt.horizontal.fill"
+        case "war": "flag.fill"
+        case "western": "sun.dust.fill"
+        default: "sparkles"
+        }
+    }
+}
 
 /** A person shortcut above typed results (from TMDB via `phone.veraSearchShortcuts`) */
 struct SearchPersonShortcut: Identifiable, Hashable {
@@ -243,6 +821,31 @@ final class SearchLane: LaneState {
     /** Last Browse route link loaded by `BrowseView` so Back from a title page keeps the list in place */
     var lastBrowseLink: String?
 
+    // MARK: - Search Home state (Moods, Spotlights, Genres, Studios — viewer-scoped, cleared in `forget()`)
+
+    private(set) var homeType: String = "all"
+    private(set) var moodsState: SearchMoodStateInfo?
+    private(set) var moodsLoaded = false
+    private(set) var moods: [SearchMood] = []
+    private(set) var spotlights: [SearchSpotlight] = []
+    private(set) var brands: [SearchBrand] = []
+    private(set) var homeGenres: [SearchHomeGenre] = []
+    private(set) var allHomeGenres: [SearchHomeGenre] = []
+    private(set) var iconCache: [String: SearchIcon] = [:]
+    private(set) var genreIconNames: [String: String] = [:]
+    var lastSpotKey: String?
+
+    /** True once the shared engine / fixture has supplied Search Home sections (Moods, Spotlights, Genres, or Studios) */
+    var hasRichHome: Bool { !spotlights.isEmpty || !moods.isEmpty || !brands.isEmpty || !homeGenres.isEmpty }
+
+    var brandsSectionTitle: String {
+        switch homeType {
+        case "movie": "Studios"
+        case "series": "Networks"
+        default: "Studios & networks"
+        }
+    }
+
     @ObservationIgnored private let shared: VeraShared
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var viewerId: String?
@@ -250,11 +853,14 @@ final class SearchLane: LaneState {
     @ObservationIgnored private var lastWords = ""
     @ObservationIgnored private var searchGeneration = 0
     @ObservationIgnored private var pageGeneration = 0
+    @ObservationIgnored private var homeGeneration = 0
     @ObservationIgnored private var searchTask: Task<Void, Never>?
     @ObservationIgnored private var pageTask: Task<Void, Never>?
     @ObservationIgnored private var closeToTask: Task<Void, Never>?
     @ObservationIgnored private var shortcutsTask: Task<Void, Never>?
     @ObservationIgnored private var configTask: Task<Void, Never>?
+    @ObservationIgnored private var homeTask: Task<Void, Never>?
+    @ObservationIgnored private var iconTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var pathWatcher: SearchPathWatcher?
     @ObservationIgnored private weak var retryHost: Stremio?
     @ObservationIgnored private var sawReconnectWhileLoading = false
@@ -270,13 +876,18 @@ final class SearchLane: LaneState {
         closeToTask?.cancel()
         shortcutsTask?.cancel()
         configTask?.cancel()
+        homeTask?.cancel()
+        iconTasks.values.forEach { $0.cancel() }
         searchTask = nil
         pageTask = nil
         closeToTask = nil
         shortcutsTask = nil
         configTask = nil
+        homeTask = nil
+        iconTasks = [:]
         searchGeneration += 1
         pageGeneration += 1
+        homeGeneration += 1
         activeQuery = ""
         lastWords = ""
         found = nil
@@ -294,6 +905,15 @@ final class SearchLane: LaneState {
         recents = []
         discoverRequested = false
         lastBrowseLink = nil
+        homeType = "all"
+        moodsState = nil
+        moodsLoaded = false
+        moods = []
+        spotlights = []
+        brands = []
+        homeGenres = []
+        allHomeGenres = []
+        lastSpotKey = nil
         viewerId = nil
         viewerTag = nil
     }
@@ -329,11 +949,350 @@ final class SearchLane: LaneState {
         let parsed = raw.objects("genres").compactMap(SearchGenreShortcut.init)
         if !parsed.isEmpty || !raw.isNull("genres") {
             configGenres = parsed
+            allHomeGenres = parsed.map { SearchHomeGenre(id: $0.id, name: $0.name) }
+            if homeGenres.isEmpty && !allHomeGenres.isEmpty {
+                homeGenres = SearchMoodCatalog.defaultHomeGenres(from: allHomeGenres, kids: isKidsViewer)
+            }
         }
         if !hasTmdb && choices.order == .rated {
             choices.order = .best
             choices.reverse = false
         }
+    }
+
+    private var isKidsViewer: Bool { viewerTag?.hasSuffix(":1") == true }
+
+    // MARK: - Search Home loading (Moods, Spotlights, Genres, Studios)
+
+    func setHomeType(_ type: String, stremio: Stremio?) {
+        let next = (type == "movie" || type == "series") ? type : "all"
+        guard next != homeType else { return }
+        homeType = next
+        if let stremio {
+            loadHome(stremio: stremio, includeMoods: false)
+        } else {
+            loadSharedHomeSections(includeMoods: false)
+        }
+    }
+
+    func loadHome(stremio: Stremio?, includeMoods: Bool = true) {
+        homeGeneration += 1
+        let gen = homeGeneration
+        let whoTag = viewerTag
+        let whoId = viewerId
+        let type = homeType
+        let kids = stremio?.viewer?.kids ?? isKidsViewer
+
+        homeTask?.cancel()
+        homeTask = Task { [weak self] in
+            guard let self else { return }
+
+            if let stremio {
+                let configType = (type == "all") ? "movie" : type
+                if let cfg = await stremio.dx("phone.veraSearchConfig", configType) as? JSON {
+                    guard !Task.isCancelled, gen == self.homeGeneration, self.viewerTag == whoTag else { return }
+                    self.applyConfig(cfg)
+                }
+            }
+
+            if includeMoods, let stremio, whoId != nil {
+                if let rawState = await stremio.dx("phone.veraMoodsState") as? JSON {
+                    guard !Task.isCancelled, gen == self.homeGeneration, self.viewerTag == whoTag else { return }
+                    self.moodsState = SearchMoodStateInfo(rawState)
+                }
+            }
+
+            if self.shared.isHere {
+                async let spotsTask = self.shared.spotlights()
+                async let brandsTask = self.shared.brands(type)
+                let spots = await spotsTask
+                let loadedBrands = await brandsTask
+                guard !Task.isCancelled, gen == self.homeGeneration, self.viewerTag == whoTag else { return }
+                self.spotlights = spots
+                self.brands = loadedBrands
+
+                if includeMoods || self.moods.isEmpty {
+                    let loadedMoods = await self.shared.moods(self.moodsState?.raw)
+                    guard !Task.isCancelled, gen == self.homeGeneration, self.viewerTag == whoTag else { return }
+                    self.moods = loadedMoods
+                    self.moodsLoaded = true
+                }
+            } else {
+                self.moodsLoaded = true
+            }
+
+            // Personalized top 6 genres (falls back to default 6 if unavailable)
+            if let stremio, let whoId, !self.allHomeGenres.isEmpty {
+                let available: [JSON] = self.allHomeGenres.map { ["id": $0.id, "name": $0.name] }
+                if let ans = await stremio.dx("phone.veraSearchGenres", available, kids) as? JSON,
+                   !Task.isCancelled, gen == self.homeGeneration, self.viewerTag == whoTag {
+                    let ansViewer = ans.text("viewer")
+                    if ansViewer == nil || ansViewer == whoId {
+                        let picked = ans.objects("genres").compactMap(SearchHomeGenre.init)
+                        if !picked.isEmpty {
+                            self.homeGenres = Array(picked.prefix(6))
+                        } else {
+                            self.homeGenres = SearchMoodCatalog.defaultHomeGenres(from: self.allHomeGenres, kids: kids)
+                        }
+                    }
+                } else if self.homeGenres.isEmpty {
+                    self.homeGenres = SearchMoodCatalog.defaultHomeGenres(from: self.allHomeGenres, kids: kids)
+                }
+            } else if !self.allHomeGenres.isEmpty {
+                self.homeGenres = SearchMoodCatalog.defaultHomeGenres(from: self.allHomeGenres, kids: kids)
+            }
+
+            guard !Task.isCancelled, gen == self.homeGeneration, self.viewerTag == whoTag else { return }
+            self.prefetchIcons()
+        }
+    }
+
+    /** Loads shared spotlights/brands/moods directly (also used in unit tests without a `Stremio` host) */
+    func loadSharedHomeSections(includeMoods: Bool = true) {
+        loadHome(stremio: nil, includeMoods: includeMoods)
+    }
+
+    func applyMoodsState(_ raw: JSON) async {
+        let whoTag = viewerTag
+        moodsState = SearchMoodStateInfo(raw)
+        if shared.isHere {
+            let updated = await shared.moods(raw)
+            guard viewerTag == whoTag else { return }
+            moods = updated
+        }
+        moodsLoaded = true
+    }
+
+    func rawCustomMood(id: String) -> JSON? {
+        moodsState?.rawCustomById[id]
+    }
+
+    func pinnedOptions(for id: String) -> (type: String?, sort: String)? {
+        moodsState?.pinnedById[id]
+    }
+
+    // MARK: - Icon cache (`VeraShared.icon` + `genreIcon`)
+
+    func cachedIcon(name: String, small: Bool) -> SearchIcon? {
+        iconCache["\(name):\(small ? "s" : "l")"]
+    }
+
+    func genreIconName(for genreName: String) -> String {
+        genreIconNames[genreName] ?? Self.fallbackGenreIconName(genreName)
+    }
+
+    func ensureIcon(name: String, small: Bool) {
+        let key = "\(name):\(small ? "s" : "l")"
+        guard iconCache[key] == nil, iconTasks[key] == nil, shared.isHere else { return }
+        iconTasks[key] = Task { [weak self] in
+            guard let self else { return }
+            if let icon = await self.shared.icon(name, small: small) {
+                self.iconCache[key] = icon
+            }
+            self.iconTasks[key] = nil
+        }
+    }
+
+    private func prefetchIcons() {
+        guard shared.isHere else { return }
+        for mood in moods {
+            ensureIcon(name: mood.icon, small: true)
+        }
+        for genre in allHomeGenres {
+            let name = genre.name
+            if genreIconNames[name] == nil {
+                Task { [weak self] in
+                    guard let self else { return }
+                    let iconName = await self.shared.genreIcon(name)
+                    self.genreIconNames[name] = iconName
+                    self.ensureIcon(name: iconName, small: false)
+                }
+            } else if let iconName = genreIconNames[name] {
+                ensureIcon(name: iconName, small: false)
+            }
+        }
+    }
+
+    private static func fallbackGenreIconName(_ genre: String) -> String {
+        switch genre.lowercased().trimmingCharacters(in: .whitespacesAndNewlines) {
+        case "action", "action & adventure": "action"
+        case "adventure": "adventure"
+        case "animation": "animation"
+        case "comedy": "comedy"
+        case "crime", "film-noir": "crime"
+        case "documentary", "biography": "documentary"
+        case "drama", "soap": "drama"
+        case "family", "kids": "family"
+        case "fantasy": "fantasy"
+        case "history": "history"
+        case "horror": "horror"
+        case "music", "musical": "music"
+        case "mystery": "mystery"
+        case "romance": "romance"
+        case "science fiction", "sci-fi", "sci-fi & fantasy": "scifi"
+        case "thriller": "thriller"
+        case "war", "war & politics": "war"
+        case "western": "western"
+        default: "tvmovie"
+        }
+    }
+
+    // MARK: - Resolving `Route.mood(id:)` targets (Mood, Spotlight, Brand, Genre)
+
+    struct GridTarget {
+        var title: String
+        var line: String
+        var dot: Color?
+        var grid: BrowseGrid
+    }
+
+    func gridTarget(for targetId: String) -> GridTarget? {
+        if targetId.hasPrefix("spot:") {
+            let key = String(targetId.dropFirst(5))
+            guard let spot = spotlights.first(where: { $0.id == key }) else { return nil }
+            return GridTarget(title: spot.name, line: spot.line, dot: spot.tint, grid: spot.grid)
+        }
+        if targetId.hasPrefix("brand:") {
+            let key = String(targetId.dropFirst(6))
+            guard let brand = brands.first(where: { $0.id == key }) else { return nil }
+            return GridTarget(title: brand.name, line: brand.line, dot: brand.tint, grid: brand.grid)
+        }
+        if targetId.hasPrefix("genre:") {
+            let gid = String(targetId.dropFirst(6))
+            let genre = allHomeGenres.first(where: { $0.id == gid }) ?? homeGenres.first(where: { $0.id == gid })
+            let name = genre?.name ?? gid
+            var grid = BrowseGrid(["type": homeType])
+            grid.genres = [gid: 1]
+            return GridTarget(title: name, line: "", dot: nil, grid: grid)
+        }
+        guard let mood = moods.first(where: { $0.id == targetId }) else { return nil }
+        return GridTarget(title: mood.name, line: mood.displayLine, dot: mood.tint, grid: mood.grid)
+    }
+
+    func openBrowseSession(for grid: BrowseGrid) -> BrowseSession {
+        shared.browse(grid)
+    }
+
+    // MARK: - Viewer-guarded Mood mutations (Favorite, Pin, Create, Edit, Delete + Undo, Seeds, Description consent)
+
+    func toggleFavoriteMood(_ mood: SearchMood, stremio: Stremio) async -> Bool {
+        let whoTag = viewerTag
+        guard let res = await stremio.dx("phone.veraMoodFavorite", mood.id) as? JSON else { return false }
+        guard viewerTag == whoTag, res.bool("ok") else { return false }
+        if let state = res.object("state") { await applyMoodsState(state) }
+        return true
+    }
+
+    func pinMood(_ mood: SearchMood, type: String, sort: String, stremio: Stremio) async -> (ok: Bool, message: String) {
+        let whoTag = viewerTag
+        let opts: JSON = ["type": type, "sort": sort]
+        guard let res = await stremio.dx("phone.veraMoodPin", mood.id, opts) as? JSON else {
+            return (false, "Couldn't update Home row")
+        }
+        guard viewerTag == whoTag else { return (false, "") }
+        if let state = res.object("state") { await applyMoodsState(state) }
+        if res.bool("ok") {
+            let gen = stremio.veraRefreshGen
+            Task { await stremio.refreshLayout(gen: gen, whoTag: whoTag) }
+            let msg = res.bool("updated") ? "\(mood.name) Home row updated" : "\(mood.name) added to Home"
+            return (true, msg)
+        }
+        if res.string("reason") == "limit" {
+            let maxCount = max(1, res.int("max") > 0 ? res.int("max") : SearchMoodCatalog.maxPinnedMoods)
+            return (false, "You can pin up to \(maxCount) moods on Home")
+        }
+        return (false, "Couldn't update Home row")
+    }
+
+    func unpinMood(_ mood: SearchMood, stremio: Stremio) async -> (ok: Bool, message: String) {
+        let whoTag = viewerTag
+        guard let res = await stremio.dx("phone.veraMoodPin", mood.id) as? JSON else {
+            return (false, "Couldn't update Home row")
+        }
+        guard viewerTag == whoTag else { return (false, "") }
+        if let state = res.object("state") { await applyMoodsState(state) }
+        if res.bool("ok") {
+            let gen = stremio.veraRefreshGen
+            Task { await stremio.refreshLayout(gen: gen, whoTag: whoTag) }
+            return (true, "\(mood.name) removed from Home")
+        }
+        return (false, "Couldn't update Home row")
+    }
+
+    func deleteMood(_ mood: SearchMood, stremio: Stremio) async -> (ok: Bool, undo: JSON?, viewerTag: String?) {
+        let whoTag = viewerTag
+        guard let res = await stremio.dx("phone.veraMoodDelete", mood.id) as? JSON else { return (false, nil, whoTag) }
+        guard viewerTag == whoTag, res.bool("ok") else { return (false, nil, whoTag) }
+        if let state = res.object("state") { await applyMoodsState(state) }
+        if mood.pinned {
+            let gen = stremio.veraRefreshGen
+            Task { await stremio.refreshLayout(gen: gen, whoTag: whoTag) }
+        }
+        return (true, res.object("undo"), whoTag)
+    }
+
+    @discardableResult
+    func restoreMood(_ undo: JSON, expectedViewerTag: String?, stremio: Stremio) async -> Bool {
+        guard let whoTag = viewerTag, whoTag == expectedViewerTag else { return false }
+        guard let res = await stremio.dx("phone.veraMoodRestore", undo) as? JSON else { return false }
+        guard viewerTag == whoTag, res.bool("ok") else { return false }
+        if let state = res.object("state") { await applyMoodsState(state) }
+        let gen = stremio.veraRefreshGen
+        Task { await stremio.refreshLayout(gen: gen, whoTag: whoTag) }
+        return true
+    }
+
+    func createMood(prompt: String, name: String, type: String, opts: JSON, kids: Bool, stremio: Stremio) async -> (moodId: String?, name: String?, error: String?) {
+        let whoTag = viewerTag
+        guard let res = await stremio.dx("phone.veraMoodCreate", prompt, name, type, kids, opts) as? JSON else {
+            return (nil, nil, "Couldn't create mood. Try again.")
+        }
+        guard viewerTag == whoTag else { return (nil, nil, nil) }
+        if res.bool("ok") {
+            if let state = res.object("state") { await applyMoodsState(state) }
+            let m = res.object("mood")
+            return (m?.text("id"), m?.text("name") ?? (name.isEmpty ? "Mood" : name), nil)
+        }
+        return (nil, nil, res.text("reason") ?? "Couldn't create mood. Try again.")
+    }
+
+    func updateMood(id: String, patch: JSON, stremio: Stremio) async -> (name: String?, error: String?) {
+        let whoTag = viewerTag
+        guard let res = await stremio.dx("phone.veraMoodUpdate", id, patch) as? JSON else {
+            return (nil, "Couldn't save mood. Try again.")
+        }
+        guard viewerTag == whoTag else { return (nil, nil) }
+        if res.bool("ok") {
+            if let state = res.object("state") { await applyMoodsState(state) }
+            let gen = stremio.veraRefreshGen
+            Task { await stremio.refreshLayout(gen: gen, whoTag: whoTag) }
+            return (res.object("mood")?.text("name") ?? "Mood", nil)
+        }
+        let reason = res.string("reason")
+        let msg: String
+        switch reason {
+        case "conflict": msg = "This mood changed on another device — close and reopen to edit."
+        case "restricted": msg = "This mood can't be edited on a kids profile."
+        case "not found": msg = "This mood was deleted on another device."
+        default: msg = reason.isEmpty ? "Couldn't save mood. Try again." : reason
+        }
+        return (nil, msg)
+    }
+
+    func searchMoodSeeds(query: String, kids: Bool, stremio: Stremio) async -> [JSON] {
+        let whoTag = viewerTag
+        guard let res = await stremio.dx("phone.veraMoodSeeds", query, kids) as? JSON else { return [] }
+        guard viewerTag == whoTag else { return [] }
+        return res.objects("items")
+    }
+
+    func setDescriptionSearch(_ on: Bool, stremio: Stremio) async -> String? {
+        let whoTag = viewerTag
+        let failed = "Couldn't change Search by description. Try again."
+        guard let state = await stremio.dx("phone.veraMoodSearchConsent", on) as? JSON else { return failed }
+        guard viewerTag == whoTag else { return nil }
+        await applyMoodsState(state)
+        return state.object("descriptionSearch")?.bool("on") == on ? nil : failed
     }
 
     // MARK: - Network monitor (auto-retry failed search when back online)
@@ -391,7 +1350,7 @@ final class SearchLane: LaneState {
         let normalized = trimmed.lowercased()
         let startingFresh = lastWords.count < 2 && normalized.count >= 2
         if startingFresh {
-            choices.resetForNewQuery()
+            choices.resetForNewQuery(homeType: homeType)
         }
         lastWords = normalized
         activeQuery = trimmed

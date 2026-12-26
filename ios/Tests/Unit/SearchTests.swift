@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import Dxbi
 
@@ -502,5 +503,115 @@ final class SearchTests: XCTestCase {
         lane.updateChoices(next)
         await waitUntil { lane.page?.titles.count == 1 }
         XCTAssertEqual(lane.shownHiddenWatched, 1)
+    }
+
+    // MARK: - Part 2: Search Home (Moods, Custom Moods, Genres, Studios, SVG Icons)
+
+    func testSvgPathParserHandlesLinesCurvesArcsAndClose() {
+        let sun = SearchSvgPath.parse("M12 7a5 5 0 1 0 0 10a5 5 0 1 0 0-10z")
+        XCTAssertFalse(sun.isEmpty)
+        XCTAssertEqual(sun.boundingRect.minX, 7, accuracy: 0.5)
+        XCTAssertEqual(sun.boundingRect.maxX, 17, accuracy: 0.5)
+        XCTAssertEqual(sun.boundingRect.minY, 7, accuracy: 0.5)
+        XCTAssertEqual(sun.boundingRect.maxY, 17, accuracy: 0.5)
+
+        let complex = SearchSvgPath.parse("M2 2 L10 2 H14 V10 l2 2 h2 v2 C18 16 14 20 12 20 s-4 -2 -6 -4 Q4 14 4 10 t2 -4 Z")
+        XCTAssertFalse(complex.isEmpty)
+        XCTAssertTrue(SearchSvgPath.parse("").isEmpty)
+    }
+
+    func testMoodAdultUiStateRulesMatchAndroid() {
+        // Kids profile: never visible, never saves includeAdult
+        let kids = SearchMoodAdultState.evaluate(
+            kids: true, moodKidsSafe: false, isEdit: false, adultContent: true,
+            initialMoodAdultOnly: false, moodAdultOnly: true, moodAdultOnlyTouched: true, creating: false
+        )
+        XCTAssertFalse(kids.visible)
+        XCTAssertFalse(kids.checked)
+        XCTAssertNil(kids.includeAdultForSave)
+
+        // Adult profile with adultContent ON creating an 18+-only mood
+        let adultCreate = SearchMoodAdultState.evaluate(
+            kids: false, moodKidsSafe: false, isEdit: false, adultContent: true,
+            initialMoodAdultOnly: false, moodAdultOnly: true, moodAdultOnlyTouched: true, creating: false
+        )
+        XCTAssertTrue(adultCreate.visible)
+        XCTAssertTrue(adultCreate.enabled)
+        XCTAssertTrue(adultCreate.checked)
+        XCTAssertTrue(adultCreate.countsAsActive)
+        XCTAssertEqual(adultCreate.includeAdultForSave, true)
+
+        // Adult profile with adultContent OFF: new mood cannot enable it
+        let adultOffCreate = SearchMoodAdultState.evaluate(
+            kids: false, moodKidsSafe: false, isEdit: false, adultContent: false,
+            initialMoodAdultOnly: false, moodAdultOnly: true, moodAdultOnlyTouched: true, creating: false
+        )
+        XCTAssertTrue(adultOffCreate.visible)
+        XCTAssertFalse(adultOffCreate.enabled)
+        XCTAssertFalse(adultOffCreate.checked)
+        XCTAssertNil(adultOffCreate.includeAdultForSave)
+
+        // Editing an existing adult-only mood while adultContent is temporarily OFF: can clear it
+        let editPaused = SearchMoodAdultState.evaluate(
+            kids: false, moodKidsSafe: false, isEdit: true, adultContent: false,
+            initialMoodAdultOnly: true, moodAdultOnly: false, moodAdultOnlyTouched: true, creating: false
+        )
+        XCTAssertTrue(editPaused.visible)
+        XCTAssertTrue(editPaused.enabled)
+        XCTAssertFalse(editPaused.checked)
+        XCTAssertEqual(editPaused.includeAdultForSave, false)
+    }
+
+    func testMoodCatalogKidsFilteringAndGenreShortNames() {
+        let kidsSub = SearchMoodCatalog.visibleSubgenres(kids: true)
+        let adultSub = SearchMoodCatalog.visibleSubgenres(kids: false)
+        XCTAssertLessThan(kidsSub.count, adultSub.count)
+        XCTAssertFalse(kidsSub.contains(where: \.adultOnly))
+        XCTAssertEqual(SearchMoodCatalog.shortGenreName("Science Fiction"), "Sci-Fi")
+        XCTAssertEqual(SearchMoodCatalog.shortGenreName("Drama"), "Drama")
+
+        let allGenres = [
+            SearchHomeGenre(id: "28", name: "Action"),
+            SearchHomeGenre(id: "16", name: "Animation"),
+            SearchHomeGenre(id: "10751", name: "Family"),
+            SearchHomeGenre(id: "27", name: "Horror"),
+        ]
+        let kidsDefault = SearchMoodCatalog.defaultHomeGenres(from: allGenres, kids: true)
+        XCTAssertEqual(kidsDefault.first?.name, "Animation")
+    }
+
+    func testSearchHomeLoadingTypeSwitchGridTargetsAndForget() async {
+        let engine = FakeSearchEngine(responses: [
+            "spotlights": [#"[{"id":"new","name":"New releases","line":"Just out.","dark":4278921770,"light":4290766556,"grid":{"type":"all","preset":"New releases"}}]"#],
+            "moods": [#"[{"id":"feel-good","name":"Feel-good","line":"Warm comedies","icon":"feelgood","light":4293377895,"ground":4281345556,"custom":false,"favorite":true,"pinned":false,"grid":{"type":"all","preset":"Feel-good"}}]"#],
+            "brands": [#"[{"id":"c:1:Northstar","name":"Northstar","line":"Films from Northstar","network":false,"logo":"","whiteLogo":true,"ground":4279840043,"light":4288337354,"grid":{"type":"movie","preset":"Northstar"}}]"#],
+            "icon": [#"{"fill":[],"line":["M12 2v20"],"solid":[],"stroke":1.8}"#],
+            "genreIcon": [#""scifi""#],
+        ])
+        let lane = SearchLane(shared: VeraShared(engine), defaults: freshDefaults())
+        lane.syncViewer(id: "main", tag: "main:0", stremio: nil)
+        lane.applyConfig(["tmdb": true, "keyed": true, "genres": [["id": "878", "name": "Science Fiction"]]])
+        lane.loadSharedHomeSections()
+
+        await waitUntil { !lane.spotlights.isEmpty && !lane.moods.isEmpty && !lane.brands.isEmpty }
+        XCTAssertTrue(lane.hasRichHome)
+        XCTAssertEqual(lane.brandsSectionTitle, "Studios & networks")
+        XCTAssertEqual(lane.gridTarget(for: "feel-good")?.title, "Feel-good")
+        XCTAssertEqual(lane.gridTarget(for: "spot:new")?.title, "New releases")
+        XCTAssertEqual(lane.gridTarget(for: "brand:c:1:Northstar")?.title, "Northstar")
+        XCTAssertEqual(lane.gridTarget(for: "genre:878")?.title, "Science Fiction")
+
+        lane.setHomeType("movie", stremio: nil)
+        XCTAssertEqual(lane.brandsSectionTitle, "Studios")
+        lane.setHomeType("series", stremio: nil)
+        XCTAssertEqual(lane.brandsSectionTitle, "Networks")
+
+        // Viewer switch wipes all Search Home state
+        lane.forget()
+        XCTAssertFalse(lane.hasRichHome)
+        XCTAssertTrue(lane.moods.isEmpty)
+        XCTAssertTrue(lane.spotlights.isEmpty)
+        XCTAssertTrue(lane.brands.isEmpty)
+        XCTAssertEqual(lane.homeType, "all")
     }
 }

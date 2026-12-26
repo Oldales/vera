@@ -263,4 +263,77 @@ extension ScreenTests {
         waitFor("Clear filters")
         shot("search-typed-filtered-empty")
     }
+
+    /** Search Home (Part 2): Browse spotlight card, Moods, All moods, Create a mood, Genres, All genres, Studios & Networks */
+    func testSearchHomeFlows() throws {
+        for size in sizes {
+            try open("search-home", text: size)
+            waitFor("Continue Watching")
+            tab("Search")
+
+            waitFor("New releases")
+            waitFor("Moods")
+            waitFor("Create a mood")
+            waitFor("Rainy harbour")
+            shot("search-home")
+
+            // Scroll to Genres & Studios & networks
+            tapScrolled(app.buttons["Films"].firstMatch)
+            waitFor("Studios")
+            waitFor("Northstar")
+            shot("search-home-studios")
+
+            if size == .normal {
+                // Switch to Series -> Networks
+                app.buttons["Series"].firstMatch.tap()
+                waitFor("Networks")
+                waitFor("Harbour TV")
+
+                // Open Create a mood sheet and expand Fine-tune
+                app.swipeDown()
+                tapScrolled(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Create a mood")).firstMatch)
+                waitFor("What mood are you in?")
+                waitFor("Search by description")
+                shot("search-mood-create")
+                app.buttons["Done"].firstMatch.tap()
+
+                // All moods screen -> open a mood grid -> back twice
+                tapScrolled(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "All moods")).firstMatch)
+                waitFor("Scary")
+                shot("search-moods")
+                app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Feel-good")).firstMatch.tap()
+                waitFor("Harbour Lights")
+                shot("search-mood-grid")
+                app.navigationBars.buttons.firstMatch.tap()
+                waitFor("Scary")
+                app.navigationBars.buttons.firstMatch.tap()
+
+                // All genres screen
+                tapScrolled(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "All genres")).firstMatch)
+                waitFor("Mystery")
+                shot("search-genres")
+            }
+        }
+    }
+
+    /** Kids Search Home: kids-safe moods and studios only; Create a mood never offers Search by description or Adult 18+ */
+    func testSearchHomeKids() throws {
+        for size in sizes {
+            try open("search-home-kids", text: size)
+            waitFor("Continue Watching")
+            tab("Search")
+
+            waitFor("Together")
+            waitFor("Lantern")
+            shot("search-home-kids")
+
+            if size == .normal {
+                tapScrolled(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Create a mood")).firstMatch)
+                waitFor("What mood are you in?")
+                XCTAssertFalse(app.staticTexts["Search by description"].exists)
+                XCTAssertFalse(app.staticTexts["Adult (18+) only"].exists)
+                app.buttons["Done"].firstMatch.tap()
+            }
+        }
+    }
 }
