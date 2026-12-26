@@ -18,6 +18,8 @@ enum PinWait {
 struct WhoIsWatchingView: View {
     @Environment(Stremio.self) private var stremio
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /** Opened from `LaunchCover` after 15 s with no page answer: offer Try Again / Sign Out promptly. */
+    var stuckAtStart: Bool = false
     var onDone: () -> Void
 
     @State private var data: ProfilesData?
@@ -129,7 +131,7 @@ struct WhoIsWatchingView: View {
                             ProgressView().tint(Dx.muted)
                         }
                         if loadFailed {
-                            Button("Try Again") { Task { await load() } }
+                            Button("Try Again") { Task { await load(fromRetry: true) } }
                                 .buttonStyle(VeraButtonStyle(kind: .primary))
                                 .disabled(busy)
                         }
@@ -461,11 +463,25 @@ struct WhoIsWatchingView: View {
         onDone()
     }
 
-    private func load() async {
+    private func load(fromRetry: Bool = false) async {
         loadSeq += 1
         let seq = loadSeq
         let signOutSeq = stremio.veraSignOutSeq
         let gen = stremio.profilesLane.generation
+        if fromRetry { loadFailed = false }
+
+        // Offer Try Again and Sign Out promptly when the engine never answers, instead of waiting 50–70 s
+        // for sequential veraProfiles/veraViewers/veraWho timeouts. A later answer on this loadSeq still wins.
+        let immediateRecovery = !fromRetry && stuckAtStart && !stremio.ready && stremio.viewers.isEmpty
+        if immediateRecovery && !loaded { loadFailed = true }
+        let recoveryTimer = Task { @MainActor in
+            guard !immediateRecovery else { return }
+            try? await Task.sleep(for: .seconds(5))
+            guard !Task.isCancelled, seq == loadSeq, signOutSeq == stremio.veraSignOutSeq,
+                  gen == stremio.profilesLane.generation, !loaded else { return }
+            loadFailed = true
+        }
+        defer { recoveryTimer.cancel() }
 
         if let rawProfiles = await stremio.veraProfiles() {
             guard seq == loadSeq, signOutSeq == stremio.veraSignOutSeq, gen == stremio.profilesLane.generation else { return }

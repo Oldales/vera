@@ -282,7 +282,7 @@ final class LumiArtwork {
         paintDome(cg, dome: dome, x: x, y: y, tipAlpha: tiltedHat ? 0 : tipAlpha, scene: nil)
     }
 
-    private func paintDome(_ cg: CGContext, dome: CGPath, x: Float, y: Float, tipAlpha: Float, scene: LumiBodyLight?) {
+    private func paintDome(_ cg: CGContext, dome: CGPath, x: Float, y: Float, tipAlpha: Float, scene: LumiBodyLight?, drop: Float = 0) {
         cg.setFillColor(bodyColor)
         cg.addPath(dome)
         cg.fillPath()
@@ -291,10 +291,11 @@ final class LumiArtwork {
             cg.saveGState()
             cg.addPath(dome)
             cg.clip()
+            // Match Android LumiArtwork.kt: scale vertical gradient around y = -39 by (1 + drop / 41) -> end y = 2 + drop.
             cg.drawLinearGradient(
                 baseGrad,
                 start: CGPoint(x: 0, y: -39),
-                end: CGPoint(x: 0, y: 2),
+                end: CGPoint(x: 0, y: CGFloat(2 + max(0, drop))),
                 options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
             )
             cg.restoreGState()
@@ -392,7 +393,7 @@ final class LumiArtwork {
             control2: CGPoint(x: blend(-68 - 2.0 / 3.0, -cheek), y: blend(-11.0 / 3.0, cy + 11))
         )
         dome.closeSubpath()
-        paintDome(cg, dome: dome, x: x, y: y, tipAlpha: tiltedHat ? 0 : tipAlpha, scene: scene)
+        paintDome(cg, dome: dome, x: x, y: y, tipAlpha: tiltedHat ? 0 : tipAlpha, scene: scene, drop: drop)
     }
 
     /** Director and Nightcap sit behind the wick. Fitted hats have no exposed tip. */

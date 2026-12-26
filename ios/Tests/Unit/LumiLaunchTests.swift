@@ -243,6 +243,43 @@ final class LumiLaunchTests: XCTestCase {
             XCTAssertFalse(decision.showTabs)
             XCTAssertTrue(decision.presentWhoPicker)
         }
+
+        // VeraLaunchIntro notification & PiP triggers flip observable flags and skip immediately.
+        let notifIntro = VeraLaunchIntro()
+        XCTAssertTrue(notifIntro.claim())
+        notifIntro.markOpenedFromNotification()
+        XCTAssertTrue(notifIntro.openedFromNotification)
+        XCTAssertFalse(notifIntro.active)
+
+        let pipIntro = VeraLaunchIntro()
+        XCTAssertTrue(pipIntro.claim())
+        pipIntro.setInPictureInPicture(true)
+        XCTAssertTrue(pipIntro.inPictureInPicture)
+        XCTAssertFalse(pipIntro.active)
+        pipIntro.setInPictureInPicture(false)
+        XCTAssertFalse(pipIntro.inPictureInPicture)
+    }
+
+    func testStartupWhoGateUnansweredAndStaleRetryProtection() {
+        // Case A: veraWasOpen == true opens tabs at 15 s and bumps run so a late nil answer cannot re-lock Home.
+        let openDecision = StartupWhoGate.unanswered(currentRun: 1, veraWasOpen: true, ready: false, viewersEmpty: false)
+        XCTAssertEqual(openDecision.nextRun, 2)
+        XCTAssertTrue(openDecision.clearTabs)
+        XCTAssertTrue(openDecision.settled)
+        XCTAssertFalse(openDecision.showPicker)
+        XCTAssertFalse(StartupWhoGate.shouldApplyAnswer(run: 1, currentRun: openDecision.nextRun, alreadyOpen: true))
+        XCTAssertFalse(StartupWhoGate.shouldApplyAnswer(run: 2, currentRun: openDecision.nextRun, alreadyOpen: true))
+
+        // Case B: veraWasOpen == false (PIN-locked / Kids / multi-viewer) stays closed and opens picker fail-closed.
+        let closedStuck = StartupWhoGate.unanswered(currentRun: 1, veraWasOpen: false, ready: false, viewersEmpty: true)
+        XCTAssertEqual(closedStuck.nextRun, 2)
+        XCTAssertFalse(closedStuck.clearTabs)
+        XCTAssertTrue(closedStuck.showPicker)
+        XCTAssertTrue(closedStuck.stuckAtStart)
+        XCTAssertFalse(StartupWhoGate.shouldApplyAnswer(run: 1, currentRun: closedStuck.nextRun, alreadyOpen: false))
+
+        // Normal answer while still on the active run and not yet open is applied.
+        XCTAssertTrue(StartupWhoGate.shouldApplyAnswer(run: 3, currentRun: 3, alreadyOpen: false))
     }
 
     // MARK: - Visual keyframe strip (side-by-side against Android launch-frames.png)

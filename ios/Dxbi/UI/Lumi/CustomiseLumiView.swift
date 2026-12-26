@@ -316,6 +316,7 @@ struct CustomiseLumiContent: View {
             Text("Use Lumi flare")
                 .veraFont(.micro)
                 .foregroundStyle(Dx.ink)
+                .lineLimit(1)
                 .padding(.horizontal, VeraSpace.md)
                 .padding(.vertical, VeraSpace.sm)
                 .background(Dx.ivory, in: .capsule)
@@ -323,6 +324,7 @@ struct CustomiseLumiContent: View {
                 .contentShape(.rect)
         }
         .buttonStyle(VeraPressStyle())
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 
     private var optionRow: some View {
@@ -365,6 +367,7 @@ struct CustomiseLumiContent: View {
                         .opacity(replaced == nil ? 0 : 1)
                         .accessibilityHidden(replaced == nil)
                 }
+                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                 .padding(.horizontal, VeraSpace.xs + VeraSpace.hair)
                 .padding(.vertical, VeraSpace.sm - 1)
                 .frame(minHeight: VeraSize.touch)

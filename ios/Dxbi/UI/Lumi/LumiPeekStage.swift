@@ -20,6 +20,7 @@ struct VeraLumiStage: View {
     var exit: () -> Float = { 0 }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     @State private var ownedDriver = LumiStageDriver()
     @State private var ownedHit = LumiHit()
     @State private var cache = LumiPeekCache()
@@ -64,8 +65,12 @@ struct VeraLumiStage: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background { if coversScreen { LumiCoversScreen() } }
         .accessibilityHidden(true)
-        .onAppear { activeDriver.bind(physics: physics, calm: isCalm) }
+        .onAppear {
+            activeDriver.setInBackground(scenePhase == .background)
+            activeDriver.bind(physics: physics, calm: isCalm)
+        }
         .onDisappear { activeDriver.stop() }
+        .onChange(of: scenePhase, initial: true) { _, phase in activeDriver.setInBackground(phase == .background) }
         .onChange(of: ObjectIdentifier(physics)) { _, _ in activeDriver.bind(physics: physics, calm: isCalm) }
         .onChange(of: isCalm) { _, next in activeDriver.bind(physics: physics, calm: next) }
     }
