@@ -1236,8 +1236,7 @@ function selectBrandPills(type, networks, companies, { anime = false, originCoun
     const problemLogBefore = settings.veraProblemLog;
     const profileSyncBefore = settings.profileSync;
     const streamCheckBefore = settings.veraAiStreamCheck === true;
-    const ownKeys = typeof veraShare !== "undefined" ? veraShare.KEYS.map(k => settings[k]) : [];
-    // Only the share pull and account reset may change the local borrowed keys.
+    // Only the account reset may change the local borrowed keys.
     Object.assign(settings, normalise({ ...all, veraBorrowedKey: settings.veraBorrowedKey }));
     if (settings.profileSync !== profileSyncBefore && typeof cloudSync !== "undefined" && typeof cloudSync.onToggle === "function") {
       cloudSync.onToggle(settings.profileSync !== false);
@@ -1255,7 +1254,6 @@ function selectBrandPills(type, networks, companies, { anime = false, originCoun
     hero.reset();
     scheduleSync();
     sharedSettings.note(); // Vera: a setting changed here goes to the account
-    if (ownKeys.some((value, i) => value !== settings[veraShare.KEYS[i]])) veraShare.refreshOfferedKeys();
   }
 
   function persistSettings() {
@@ -2242,7 +2240,8 @@ function selectBrandPills(type, networks, companies, { anime = false, originCoun
         this.items.map((m, i) => this.slideHtml(m, i)).join("") +
         `<div class="dx-hero-shade"></div>` +
         `<div class="dx-hero-dots">${this.items.map((m, i) => `<button class="dx-hero-dot" data-i="${i}" aria-label="${esc(m.name)}"></button>`).join("")}</div>`;
-      const interval = parseInt(settings.billboardInterval, 10);
+      const rawInterval = parseInt(settings.billboardInterval, 10);
+      const interval = Number.isFinite(rawInterval) && rawInterval > 0 ? Math.min(rawInterval, 120) : 0;
       el.style.setProperty("--dx-hero-interval", (interval || 9) + "s");
       if (!interval) el.classList.add("is-static");
 
@@ -2363,7 +2362,8 @@ function selectBrandPills(type, networks, companies, { anime = false, originCoun
       clearTimeout(this.timer);
       this.timer = null;
       this.left = 0;
-      const seconds = parseInt(settings.billboardInterval, 10);
+      const rawSeconds = parseInt(settings.billboardInterval, 10);
+      const seconds = Number.isFinite(rawSeconds) && rawSeconds > 0 ? Math.min(rawSeconds, 120) : 0;
       if (!seconds || this.items.length < 2) return;
       const wait = left || seconds * 1000;
       if (this.paused) { this.left = wait; return; }
@@ -18258,7 +18258,6 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
         for (const k of secretClears) this.pendingClears.delete(k);
         this.seen(seen);
         settingsSaved({ ...settings });
-        this.refreshShareKeys(changes);
         return;
       }
       this.applying = true;
@@ -18299,19 +18298,12 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
         }
         this.applying = false;
         settingsSaved(now);
-        if (saved && generation === this.generation) this.refreshShareKeys(changes);
         if (this.again) {
           this.again = false;
           this.apply();
         }
       }, 1000);
       return saved && generation === this.generation;
-    },
-
-    refreshShareKeys(changes) {
-      if (typeof veraShare !== "undefined" && changes.some(k => veraShare.KEYS.includes(k))) {
-        veraShare.refreshOfferedKeys();
-      }
     },
 
     // what this device has now matches the account (and a switch of account is done)
@@ -19114,6 +19106,11 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
         this.local(this.PURGE + previous, null);
         this.local(this.STASH + previous, null);
         this.local("vera.syncRecovery:" + previous, null);
+        this.local("vera.shareOptions:" + previous, null);
+        this.local("vera.shareSent:" + previous, null);
+        this.local("vera.sharePending:" + previous, null);
+        this.local("vera.shareClaim:" + previous, null);
+        this.local("vera.shareKeys:" + previous, null);
         this.local(this.LEFT_OUT + previous, null);
       }
       this.purgeMem = [];
@@ -19344,6 +19341,11 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
         this.local(this.LAST_ENDPOINT_KEY + previous, null);
         this.local(this.BEFORE_OFF_KEY + previous, null);
         this.local("vera.syncRecovery:" + previous, null);
+        this.local("vera.shareOptions:" + previous, null);
+        this.local("vera.shareSent:" + previous, null);
+        this.local("vera.sharePending:" + previous, null);
+        this.local("vera.shareClaim:" + previous, null);
+        this.local("vera.shareKeys:" + previous, null);
       }
       this.local("dxbi.syncAccount", null);
       this.noteGuest(); // (REV 194: what's made signed out from now on is a guest's)
@@ -19871,7 +19873,9 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
 
     pullSharedKeys() {
       if (typeof __VERA_TARGET__ !== "undefined" && __VERA_TARGET__ === "mobile" && !/dxbi-ios/i.test(navigator.userAgent)) return;
-      if (sharedSettings.loaded && this.auth() && typeof veraShare !== "undefined") veraShare.syncKeys();
+      if (sharedSettings.loaded && this.auth() && typeof veraShare !== "undefined" && typeof veraShare.syncBackground === "function") {
+        veraShare.syncBackground();
+      }
     },
 
     start() {
@@ -23114,10 +23118,11 @@ const VERA_LOG_OPERATIONS = new Set([
   "phone.veraSearchMarks", "phone.veraSearchPrefs", "phone.veraSearchSpotlight", "phone.veraSearchWatched",
   "phone.veraForgetPlayFails", "phone.veraContinueAsGuest", "phone.veraSetParentPin", "phone.veraSkipGaps", "phone.veraSoftRefresh", "phone.veraStreamWrong", "phone.veraStremioPin", "phone.veraSubtitleStart",
   "phone.veraDeleteData", "phone.veraSyncServer", "phone.veraSyncVault", "phone.veraUnlock", "phone.veraUpgradeBillboard", "phone.viewers", "report.preview",
-  // (REV 123: Share your setup)
-  "phone.veraShareState", "phone.veraShareOptions", "phone.veraShareCode", "phone.veraShareCodeState", "phone.veraShareCancel",
-  "phone.veraShareKeep", "phone.veraShareStop", "phone.veraShareLeave", "phone.veraSharePeek", "phone.veraShareTake", "phone.veraShareStep",
-  "phone.veraShareSync",
+  // (REV 123 / Share v2: Share your setup)
+  "phone.veraShareState", "phone.veraShareOptions", "phone.veraShareCode", "phone.veraShareCodeState", "phone.veraShareApprove",
+  "phone.veraShareDeny", "phone.veraShareCancel", "phone.veraShareKeep", "phone.veraShareStop", "phone.veraShareLeave",
+  "phone.veraSharePeek", "phone.veraShareTake", "phone.veraShareClaim", "phone.veraShareClaimState", "phone.veraShareDisconnect",
+  "phone.veraShareIncomingKeepOff", "phone.veraShareStep", "phone.veraShareSync",
   "report.send",
 ]);
 const VERA_LOG_MODEL_OPS = ["get", "load", "unload", "dispatch", "loadRange"];
@@ -43124,7 +43129,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
 }
 
 /* VERA:SUBMODULE vera/tv2/extras/share.js */
-// Vera TV2: Share your setup window (veraShare: Share this TV | Use a code)
+// Vera TV2: Share your setup v2 window (veraShare: Share this TV | Use a code)
 if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
   (() => {
     "use strict";
@@ -43133,7 +43138,6 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
     const SHARE_OPTIONS = [
       ["home", "Home rows", "Your Home's row order, hidden rows and names"],
       ["settings", "Vera settings", "Search, ratings, Quick Play and Vera's other settings"],
-      ["keys", "API keys", "Your TMDB, MDBList and TVDB keys. Your OpenRouter key is never shared."],
       ["keep", "Keep up to date", "Your later changes reach them when their Vera opens"],
     ];
 
@@ -43165,44 +43169,57 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         const initial = esc(String(st.name || "?").trim().charAt(0).toUpperCase() || "?");
         const sub = (key, text) => {
           if (key === "home" && !st.hasHome) return `${text}. You haven't changed Home yet.`;
-          if (key === "keys" && st.allowShareCredentials === false) return "API key sharing is disabled on this sync server.";
-          if (key === "keys" && !st.hasKeys) {
-            return st.hasBorrowedKeys ? "Keys shared with you stay with you: they're never passed on." : "You haven't added any API keys.";
-          }
           return text;
         };
-        const keysLocked = st.allowShareCredentials === false || (!o.keys && !st.hasKeys);
         const code = s.code;
         let codeHtml;
-        if (code && code.state === "waiting") {
+        if (code && code.state === "claimed" && code.member) {
+          const email = code.member.email || "";
+          const name = code.member.name || "";
+          const headline = email && name && email !== name ? `${esc(email)} (${esc(name)})` : esc(email || name || "Someone");
+          const sasLine = code.sas ? `<p class="vx-count">Security code: <b>${esc(code.sas)}</b> · Make sure their screen shows the same 6 digits</p>` : "";
+          codeHtml = `<p class="vx-ok"><b>${headline}</b> wants to use your code.</p>
+            ${sasLine}
+            <p class="vx-muted">Approve only if you recognize their account and the security code matches. Your setup is encrypted end-to-end before leaving this TV.</p>
+            <div class="vx-actions">
+              <button type="button" class="vx-btn vx-primary" data-k="approve-code" data-r="code" data-act="approve-code"${s.busy ? " disabled" : ""}>${s.busy === "approve" ? "Approving…" : "Approve"}</button>
+              <button type="button" class="vx-btn vx-danger" data-k="deny-code" data-r="code" data-act="deny-code"${s.busy ? " disabled" : ""}>Deny</button>
+            </div>`;
+        } else if (code && code.state === "waiting") {
           codeHtml = `<div class="vx-code" aria-label="Code ${esc(code.code.split("").join(" "))}">${code.code.split("").map((c) => `<span>${esc(c)}</span>`).join("")}</div>
             <p class="vx-count">Ends in <b>${minSec(code.deadline - Date.now())}</b> · Type it in Share your setup › Use a code on their Vera</p>
             <div class="vx-actions"><button type="button" class="vx-btn" data-k="cancel-code" data-r="code" data-act="cancel-code">Cancel code</button></div>`;
         } else {
-          const ended = code && code.state === "used"
-            ? `<p class="vx-ok">${esc((code.member && (code.member.name || code.member.email)) || "Someone")} used your code.</p>`
-            : code && code.state === "ended" ? `<p class="vx-muted">That code has ended.</p>` : "";
-          codeHtml = `${ended}<p class="vx-note">Addon URLs may contain embedded debrid tokens or keys — only share with people you trust, or self-host your own sync server.</p>
-            <div class="vx-actions"><button type="button" class="vx-btn vx-primary" data-k="make" data-r="code" data-act="make"${s.busy === "make" || s.busy === "opt-keys" ? " disabled" : ""}>${s.busy === "make" ? "Making a code…" : "Make a 6-character code"}</button></div>
-            <p class="vx-muted">One code for one account. It works for 15 minutes.</p>`;
+          const ended = code && code.state === "approved"
+            ? `<p class="vx-ok">Approved ${esc((code.member && (code.member.name || code.member.email)) || "them")}. Their setup was encrypted end-to-end.</p>`
+            : code && code.state === "denied"
+              ? `<p class="vx-muted">Share request declined.</p>`
+              : code && code.state === "ended" ? `<p class="vx-muted">That code has ended.</p>` : "";
+          codeHtml = `${ended}<p class="vx-note">API keys are never shared — sync your own devices privately with Encrypted API-key sync in Settings. Addon URLs may contain embedded debrid tokens or keys — only approve people you trust.</p>
+            <div class="vx-actions"><button type="button" class="vx-btn vx-primary" data-k="make" data-r="code" data-act="make"${s.busy === "make" ? " disabled" : ""}>${s.busy === "make" ? "Making a code…" : "Make an 8-character code"}</button></div>
+            <p class="vx-muted">One code for one account. You approve who uses it. Works for 15 minutes.</p>`;
         }
         const links = (st.links || []).map((l, i) => `<div class="vx-person">
-            <div class="vx-pname"><b>${esc(l.name || l.email || "Someone")}</b><small>${l.keep ? `Kept up to date · since ${esc(dayText(l.since))}` : "Copied once"}${l.keep && l.latest ? " · has your latest" : ""}</small></div>
-            ${l.keep ? `<button type="button" class="vx-chip is-on" data-k="keep-${i}" data-r="link-${i}" data-act="link-keep" data-i="${i}">Stop updates</button>` : ""}
+            <div class="vx-pname"><b>${esc(l.name || l.email || "Someone")}</b><small>${l.keep ? `Kept up to date · since ${esc(dayText(l.since))}${l.canPushHere === false ? " · updates push from the device that paired" : ""}` : "Copied once"}${l.keep && l.latest ? " · has your latest" : ""}</small></div>
+            ${l.keep ? `<button type="button" class="vx-chip is-on" data-k="keep-${i}" data-r="link-${i}" data-act="link-keep-off" data-i="${i}">Turn off updates</button>` : ""}
             <button type="button" class="vx-chip vx-danger${s.stopArm === i ? " is-armed" : ""}" data-k="stop-${i}" data-r="link-${i}" data-act="link-stop" data-i="${i}">${s.stopArm === i ? "Press again to stop" : "Stop sharing"}</button>
           </div>`).join("");
-        const from = (st.from || []).map((f, i) => `<div class="vx-person"><div class="vx-pname"><b>${esc(f.name || "Someone")}</b><small>${f.keep ? "Their changes reach you when Vera opens" : "You have a copy of their setup"}</small></div>
-            <button type="button" class="vx-chip vx-danger${s.leaveArm === i ? " is-armed" : ""}" data-k="leave-${i}" data-r="from-${i}" data-act="from-leave" data-i="${i}">${s.leaveArm === i ? "Press again to leave" : "Leave"}</button></div>`).join("");
+        const from = (st.from || []).map((f, i) => `<div class="vx-person">
+            <div class="vx-pname"><b>${esc(f.name || "Someone")}</b><small>${f.keep ? (f.canUpdateHere === false ? "Updates apply from the device that accepted this code" : "Their changes reach you when Vera opens") : "You have a copy of their setup"}</small></div>
+            ${f.keep ? `<button type="button" class="vx-chip is-on" data-k="from-keep-${i}" data-r="from-${i}" data-act="from-keep-off" data-i="${i}">Stop updates</button>` : ""}
+            <button type="button" class="vx-chip vx-danger${s.discArm === i ? " is-armed" : ""}" data-k="from-disc-${i}" data-r="from-${i}" data-act="from-disconnect" data-i="${i}">${s.discArm === i ? "Press again to disconnect" : "Disconnect"}</button>
+          </div>`).join("");
         return `<div class="vx-acct"><span class="vx-av">${initial}</span><div><b>${esc(st.name || "This profile")}</b><small>${esc([st.email, plural(Number(st.addons) || 0, "addon")].filter(Boolean).join(" · "))}</small></div></div>
-          <div class="vx-label">What they get <span>(your addons always go)</span></div>
-          ${SHARE_OPTIONS.map(([key, label, text]) => toggleHtml(`opt-${key}`, "opt", label, sub(key, text), !!o[key], ` data-opt="${key}"${s.busy === `opt-${key}` ? " disabled" : ""}${key === "keys" && keysLocked ? ' aria-disabled="true"' : ""}`)).join("")}
+          <div class="vx-label">What they get <span>(your HTTPS addons always go)</span></div>
+          ${SHARE_OPTIONS.map(([key, label, text]) => toggleHtml(`opt-${key}`, "opt", label, sub(key, text), !!o[key], ` data-opt="${key}"${s.busy === `opt-${key}` ? " disabled" : ""}`)).join("")}
           ${s.optErr ? `<p class="vx-err">${esc(s.optErr)}</p>` : ""}
           <div class="vx-label">Code</div>
           ${codeHtml}
           ${s.codeErr ? `<p class="vx-err">${esc(s.codeErr)}</p>` : ""}
           ${links ? `<div class="vx-label">Getting your setup</div>${links}` : ""}
           ${s.linkErr ? `<p class="vx-err">${esc(s.linkErr)}</p>` : ""}
-          ${from ? `<div class="vx-label">Setups you use</div>${from}` : ""}`;
+          ${from ? `<div class="vx-label">Setups you use</div>${from}` : ""}
+          ${s.fromErr ? `<p class="vx-err">${esc(s.fromErr)}</p>` : ""}`;
       }
 
       function codeTabHtml(s) {
@@ -43212,20 +43229,21 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           const addons = Array.isArray(p.addons) ? p.addons : [];
           const shown = addons.slice(0, 8);
           const mine = Array.isArray(p.mine) ? p.mine.length : 0;
-          const settingKeys = Array.isArray(p.settingKeys) ? p.settingKeys : [];
-          const badges = [
-            p.home && "Home rows",
-            p.settings && (settingKeys.length ? `Vera settings (${settingKeys.length})` : "Vera settings"),
-            p.keys && "API keys",
-          ].filter(Boolean);
+          const badges = [p.home && "Home rows", p.settings && "Vera settings"].filter(Boolean);
           return `<div class="vx-preview"><h3>${esc(p.name || "Someone")}'s setup</h3>
             <p class="vx-muted">${plural(addons.length, "addon")}${p.keep ? " · kept up to date" : " · a one-time copy"}</p>
-            <ul class="vx-addons">${shown.map((a) => `<li>${esc(a.name)}${a.host ? ` <small>(${esc(a.host)}${a.insecure ? " · HTTP" : ""})</small>` : ""}</li>`).join("")}${addons.length > shown.length ? `<li class="more">and ${addons.length - shown.length} more</li>` : ""}</ul>
+            <ul class="vx-addons">${shown.map((a) => `<li>${esc(a.name)}${a.host ? ` <small>(${esc(a.host)})</small>` : ""}</li>`).join("")}${addons.length > shown.length ? `<li class="more">and ${addons.length - shown.length} more</li>` : ""}</ul>
             ${badges.length ? `<div class="vx-badges">${badges.map((b) => `<span>${esc(b)}</span>`).join("")}</div>` : ""}
-            ${p.settings && settingKeys.length ? `<p class="vx-note">Settings included: ${esc(settingKeys.slice(0, 10).join(", "))}${settingKeys.length > 10 ? ` and ${settingKeys.length - 10} more` : ""}.</p>` : ""}
-            ${p.keys ? `<p class="vx-note">Vera receives ${p.name ? `${esc(p.name)}'s` : "their"} TMDB, MDBList and TVDB keys to use until you add your own. Keys stop syncing when ${p.name ? `${esc(p.name)} stops` : "they stop"} sharing, but owners should rotate a key if they want to revoke access completely.</p>` : ""}
-            <p class="vx-note">Your own addons stay${mine ? ` (${plural(mine, "addon")})` : ""}: theirs go first, in their order.${p.keep ? " Their later changes reach you when Vera opens." : ""}</p></div>
-            <div class="vx-actions"><button type="button" class="vx-btn vx-primary" data-k="apply" data-r="pv" data-act="apply" data-autofocus>Use this setup</button><button type="button" class="vx-btn" data-k="code-back" data-r="pv" data-act="code-back">Back</button></div>`;
+            <p class="vx-note">Your own addons stay${mine ? ` (${plural(mine, "addon")})` : ""}: theirs go first, in their order.${p.keep ? " Their later changes reach you when Vera opens — you can disconnect anytime." : ""}</p></div>
+            <div class="vx-actions"><button type="button" class="vx-btn vx-primary" data-k="apply" data-r="pv" data-act="apply" data-autofocus>Request setup</button><button type="button" class="vx-btn" data-k="code-back" data-r="pv" data-act="code-back">Back</button></div>`;
+        }
+        if (s.view === "waiting") {
+          const wInfo = s.claim || {};
+          return `<div class="vx-preview"><h3>Waiting for approval</h3>
+            <p class="vx-muted">Ask <b>${esc(wInfo.name || "them")}</b> to tap Approve on their Vera. Your setup will decrypt and install automatically.</p>
+            ${wInfo.sas ? `<p class="vx-count">Security code: <b>${esc(wInfo.sas)}</b> · Make sure their screen shows the same 6 digits</p>` : ""}
+            ${wInfo.error ? `<p class="vx-err">${esc(wInfo.error)}</p>` : ""}
+            <div class="vx-actions"><button type="button" class="vx-btn" data-k="claim-cancel" data-r="wt" data-act="code-back" data-autofocus>Back</button></div></div>`;
         }
         if (s.view === "apply") {
           const a = s.apply || {};
@@ -43238,8 +43256,12 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           return `<div class="vx-preview"><h3>Setting you up</h3><ol class="vx-steps">${steps}</ol>${done}</div>`;
         }
         const entry = s.entry || "";
-        const slots = Array.from({ length: 6 }, (_, i) => `<span class="${i < entry.length ? "is-set" : i === entry.length ? "is-next" : ""}">${esc(entry[i] || "")}</span>`).join("");
-        return `<p class="vx-muted">Type the 6-character code from the other person's Vera.</p>
+        const pendingClaim = s.st && s.st.pendingClaim;
+        const resumeHtml = pendingClaim && pendingClaim.code
+          ? `<div class="vx-preview"><p class="vx-muted"><b>Pending request for ${esc(pendingClaim.name || "their")}'s setup</b>${pendingClaim.sas ? ` · Security code: <b>${esc(pendingClaim.sas)}</b>` : ""}</p><div class="vx-actions"><button type="button" class="vx-btn vx-primary" data-k="resume-claim" data-r="resume" data-act="resume-claim">Resume setup</button></div></div>`
+          : "";
+        const slots = Array.from({ length: 8 }, (_, i) => `<span class="${i < entry.length ? "is-set" : i === entry.length ? "is-next" : ""}">${esc(entry[i] || "")}</span>`).join("");
+        return `${resumeHtml}<p class="vx-muted">Type the 8-character code from the other person's Vera.</p>
           <div class="vx-code vx-code-entry" aria-label="Code typed: ${esc(entry)}">${slots}</div>
           ${keyboardHtml("sk", codeRows(SHARE_ALPHABET))}
           <div class="vx-actions"><button type="button" class="vx-btn vx-primary" data-k="lookup" data-r="lookup" data-act="lookup"${s.busy === "peek" ? " disabled" : ""}>${s.busy === "peek" ? "Looking up…" : "Look up code"}</button></div>
@@ -43256,56 +43278,97 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       async function shareLoad(w) {
         const st = await Promise.resolve(veraShare.state()).catch((e) => ({ signedIn: true, error: (e && e.message) || "Couldn't load Share your setup." }));
         w.s.st = st || { signedIn: true, error: "Couldn't load Share your setup." };
+        if (st && st.pending && (!w.s.code || w.s.code.state === "ended" || w.s.code.code === st.pending.code)) {
+          const left = Math.max(0, (Number(st.pending.expires) || 0) - (Number(st.now) || Date.now()));
+          w.s.code = {
+            code: st.pending.code,
+            sas: st.pending.sas || "",
+            deadline: Date.now() + left,
+            state: "claimed",
+            member: st.pending.member,
+          };
+        }
         w.refresh();
       }
 
       function shareCodeTick(w) {
         const s = w.s;
+        // Poll owner's code waiting for claim
         const code = s.code;
-        if (!code || code.state !== "waiting") return;
-        if (code.deadline - Date.now() <= 0) {
-          code.state = "ended";
-          w.refresh();
-          return;
+        if (code && (code.state === "waiting" || code.state === "claimed")) {
+          if (code.deadline - Date.now() <= 0) {
+            code.state = "ended";
+            w.refresh();
+          } else {
+            const count = w.entry && w.entry.sheet && w.entry.sheet.querySelector(".vx-count b");
+            if (count) count.textContent = minSec(code.deadline - Date.now());
+            s.ticks = (s.ticks || 0) + 1;
+            if (code.state === "waiting" && !(s.ticks % 3) && !s.polling) {
+              s.polling = true;
+              Promise.resolve(veraShare.codeState(code.code)).then((r) => {
+                if (s.code !== code || code.state !== "waiting" || !r || r.error) return;
+                if (r.state === "claimed") {
+                  code.state = "claimed";
+                  code.member = r.member || null;
+                  code.sas = r.sas || "";
+                  w.refresh("approve-code");
+                } else if (r.state === "approved") {
+                  code.state = "approved";
+                  code.member = r.member || null;
+                  shareLoad(w);
+                } else if (r.state === "ended" || r.state === "denied") {
+                  code.state = r.state;
+                  w.refresh();
+                }
+              }).catch(() => {}).finally(() => { s.polling = false; });
+            }
+          }
         }
-        const count = w.entry && w.entry.sheet && w.entry.sheet.querySelector(".vx-count b");
-        if (count) count.textContent = minSec(code.deadline - Date.now());
-        s.ticks = (s.ticks || 0) + 1;
-        if (s.ticks % 5 || s.polling) return;
-        s.polling = true;
-        Promise.resolve(veraShare.ask("codeState", { code: code.code })).then((r) => {
-          if (s.code !== code || code.state !== "waiting" || !r) return;
-          if (r.state === "used") {
-            code.state = "used";
-            code.member = r.member || null;
-            shareLoad(w);
-          } else if (r.state === "ended") code.state = "ended";
-          w.refresh();
-        }).catch(() => {}).finally(() => { s.polling = false; });
+        // Poll member's claimed code waiting for owner approval
+        if (s.view === "waiting" && s.claim && s.claim.code && !s.claim.error && !s.claimPolling) {
+          s.claimTicks = (s.claimTicks || 0) + 1;
+          if (!(s.claimTicks % 2)) {
+            s.claimPolling = true;
+            Promise.resolve(veraShare.claimState(s.claim.code)).then((r) => {
+              if (s.view !== "waiting" || !s.claim) return;
+              if (!r || r.error) {
+                s.claim.error = (r && r.error) || "Couldn't check approval. Try again.";
+                w.refresh();
+                return;
+              }
+              if (r.sas && r.sas !== s.claim.sas) {
+                s.claim.sas = r.sas;
+                w.refresh();
+              }
+              if (r.status === "approved") {
+                s.apply = {
+                  taken: r,
+                  steps: [
+                    { id: "addons", label: `Copying ${plural(Number(r.addons) || 0, "addon")}`, status: "wait" },
+                    r.home && { id: "home", label: "Home rows", status: "wait" },
+                    r.settings && { id: "settings", label: "Vera settings", status: "wait" },
+                    { id: "done", label: "Finishing", status: "wait" },
+                  ].filter(Boolean),
+                  error: "",
+                  done: false,
+                };
+                shareRunSteps(w);
+              }
+            }).catch(() => {}).finally(() => { s.claimPolling = false; });
+          }
+        }
       }
 
-      async function shareApply(w) {
+      async function shareRunSteps(w) {
         const s = w.s;
         if (s.applying) return;
+        const a = s.apply;
+        if (!a || !a.taken) return;
         s.applying = true;
         s.view = "apply";
-        const a = s.apply || (s.apply = { steps: [], taken: null });
         a.error = "";
+        a.msg = "Setting you up…";
         try {
-          if (!a.taken) {
-            a.msg = "Taking the setup…";
-            w.refresh();
-            const t = await Promise.resolve(veraShare.take(s.peek && s.peek.code)).catch((e) => ({ error: e && e.message }));
-            if (!t || t.error) { a.error = (t && t.error) || "Couldn't take that setup. Try again."; return; }
-            a.taken = t;
-            a.steps = [
-              { id: "addons", label: `Copying ${plural(Number(t.addons) || 0, "addon")}` },
-              t.home && { id: "home", label: "Home rows" },
-              (t.settings || t.keys) && { id: "settings", label: t.settings && t.keys ? "Vera settings and API keys" : t.keys ? "API keys" : "Vera settings" },
-              { id: "done", label: "Finishing" },
-            ].filter(Boolean).map((x) => ({ ...x, status: "wait" }));
-          }
-          a.msg = "Setting you up…";
           for (const step of a.steps) {
             if (step.status === "done") continue;
             step.status = "work";
@@ -43326,12 +43389,31 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         }
       }
 
+      async function shareClaim(w) {
+        const s = w.s;
+        if (s.busy || !s.peek || !s.peek.code) return;
+        s.busy = "claim";
+        const r = await Promise.resolve(veraShare.claim(s.peek.code)).catch((e) => ({ error: e && e.message }));
+        s.busy = null;
+        if (!r || r.error) {
+          s.peekErr = (r && r.error) || "Couldn't request that setup. Try again.";
+          s.view = "entry";
+          s.peek = null;
+          w.refresh("lookup");
+          return;
+        }
+        s.claim = { code: s.peek.code, name: r.name || s.peek.name || "them", sas: r.sas || s.peek.sas || "", error: "" };
+        s.claimTicks = 0;
+        s.view = "waiting";
+        w.refresh("claim-cancel");
+      }
+
       async function shareAct(name, el, w) {
         const s = w.s;
         if (name === "close") { w.close(true); return; }
         if (name === "tab") {
           const tab = el.dataset.tab === "code" ? "code" : "share";
-          if (s.tab !== tab) { s.tab = tab; s.stopArm = null; w.refresh(`tab-${tab}`); }
+          if (s.tab !== tab) { s.tab = tab; s.stopArm = null; s.discArm = null; w.refresh(`tab-${tab}`); }
           return;
         }
         if (name === "reload") { s.st = null; w.refresh(); await shareLoad(w); w.refresh("tab-share"); return; }
@@ -43339,15 +43421,14 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           const key = el.dataset.opt;
           if (!s.st || !s.st.options || !(key in s.st.options) || s.busy) return;
           const want = !s.st.options[key];
-          if (key === "keys" && want && !s.st.hasKeys) return;
-          if (key !== "keys") s.st.options = { ...s.st.options, [key]: want };
+          s.st.options = { ...s.st.options, [key]: want };
           s.busy = `opt-${key}`;
           s.optErr = "";
           w.refresh(`opt-${key}`);
           const r = await Promise.resolve(veraShare.updateOptions({ [key]: want })).catch((e) => ({ error: e && e.message }));
           s.busy = null;
           if (!r || r.error) {
-            s.optErr = (r && r.error) || (key === "keys" ? "Vera couldn't confirm the API key choice yet." : "Couldn't save that. Try again.");
+            s.optErr = (r && r.error) || "Couldn't save that. Try again.";
             if (typeof veraShare.options === "function") s.st.options = veraShare.options();
           } else {
             const next = { ...s.st.options };
@@ -43361,98 +43442,115 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           if (s.busy) return;
           s.busy = "make";
           s.codeErr = "";
-          const expectedKeys = !!(s.st && s.st.options && s.st.options.keys);
           w.refresh("make");
-          const r = await Promise.resolve(veraShare.makeCode(expectedKeys)).catch((e) => ({ error: e && e.message, reason: e && e.reason }));
+          const r = await Promise.resolve(veraShare.makeCode()).catch((e) => ({ error: e && e.message }));
+          s.busy = null;
           if (!r || r.error || !r.code) {
-            const errMsg = (r && r.error) || "Couldn't make a code. Try again.";
-            const shouldRefresh = !!(r && (
-              r.reason === "staleKeys"
-              || r.reason === "noKeys"
-              || r.reason === "changed"
-              || /changed on another device|wasn't saved for sharing|no shareable API keys/i.test(r.error || "")
-            ));
-            if (shouldRefresh) await shareLoad(w);
-            s.busy = null;
-            s.codeErr = errMsg;
+            s.codeErr = (r && r.error) || "Couldn't make a code. Try again.";
             w.refresh("make");
             return;
           }
-          s.busy = null;
           const left = Math.max(0, (Number(r.expires) || 0) - (Number(r.now) || 0)) || 15 * 60000;
           s.code = { code: String(r.code), deadline: Date.now() + left, state: "waiting" };
           s.ticks = 0;
           w.refresh("cancel-code");
           return;
         }
+        if (name === "approve-code") {
+          const code = s.code;
+          if (!code || code.state !== "claimed" || s.busy) return;
+          s.busy = "approve";
+          s.codeErr = "";
+          w.refresh("approve-code");
+          const r = await Promise.resolve(veraShare.approve(code.code, code.member && code.member.pub)).catch((e) => ({ error: e && e.message }));
+          s.busy = null;
+          if (!r || r.error) {
+            s.codeErr = (r && r.error) || "Couldn't approve that request. Try again.";
+            w.refresh("approve-code");
+            return;
+          }
+          code.state = "approved";
+          await shareLoad(w);
+          w.refresh("make");
+          return;
+        }
+        if (name === "deny-code") {
+          const code = s.code;
+          if (!code || s.busy) return;
+          s.busy = "deny";
+          s.codeErr = "";
+          const r = await Promise.resolve(veraShare.deny(code.code)).catch((e) => ({ error: e && e.message }));
+          s.busy = null;
+          if (r && r.error) s.codeErr = r.error;
+          else code.state = "denied";
+          w.refresh("make");
+          return;
+        }
         if (name === "cancel-code") {
           const code = s.code;
           if (!code || s.busy) return;
           s.busy = "cancel";
-          try {
-            await veraShare.ask("cancel", { code: code.code });
-            if (s.code === code) s.code = null;
-            s.codeErr = "";
-          } catch (e) {
-            s.codeErr = (e && e.message) || "Couldn't cancel the code. Try again.";
-          }
+          const r = await Promise.resolve(veraShare.cancel(code.code)).catch((e) => ({ error: e && e.message }));
           s.busy = null;
+          if (r && r.error) s.codeErr = r.error;
+          else { if (s.code === code) s.code = null; s.codeErr = ""; }
           w.refresh("make");
           return;
         }
-        if (name === "link-keep" || name === "link-stop") {
+        if (name === "link-keep-off" || name === "link-stop") {
           const i = Number(el.dataset.i);
           const l = s.st && s.st.links && s.st.links[i];
           if (!l || s.busy) return;
-          if (name === "link-keep" && !l.keep) return;
-          if (name === "link-stop" && s.stopArm !== i) { s.stopArm = i; s.leaveArm = null; w.refresh(`stop-${i}`); return; }
+          if (name === "link-stop" && s.stopArm !== i) { s.stopArm = i; w.refresh(`stop-${i}`); return; }
           s.stopArm = null;
-          s.leaveArm = null;
           s.busy = name;
           s.linkErr = "";
-          try {
-            if (name === "link-keep") await veraShare.ask("keep", { member: l.id, keep: false });
-            else await veraShare.ask("stop", { member: l.id });
-          } catch (e) {
-            s.linkErr = (e && e.message) || "Couldn't change that. Try again.";
-          }
+          const r = await Promise.resolve(name === "link-keep-off" ? veraShare.turnOffKeep(l.id) : veraShare.stop(l.id))
+            .catch((e) => ({ error: e && e.message }));
+          if (r && r.error) s.linkErr = r.error;
           s.busy = null;
           await shareLoad(w);
           const n = (s.st && s.st.links || []).length;
           w.refresh(n ? `stop-${Math.min(i, n - 1)}` : "make");
           return;
         }
-        if (name === "from-leave") {
+        if (name === "from-keep-off" || name === "from-disconnect") {
           const i = Number(el.dataset.i);
           const f = s.st && s.st.from && s.st.from[i];
           if (!f || s.busy) return;
-          if (s.leaveArm !== i) { s.leaveArm = i; s.stopArm = null; w.refresh(`leave-${i}`); return; }
-          s.leaveArm = null;
-          s.stopArm = null;
-          s.busy = "from-leave";
-          s.linkErr = "";
-          try {
-            const r = await Promise.resolve(veraShare.leave(f.owner));
-            if (r && r.error) s.linkErr = r.error;
-          } catch (e) {
-            s.linkErr = (e && e.message) || "Couldn't leave that setup. Try again.";
-          }
+          if (name === "from-disconnect" && s.discArm !== i) { s.discArm = i; w.refresh(`from-disc-${i}`); return; }
+          s.discArm = null;
+          s.busy = name;
+          s.fromErr = "";
+          const r = await Promise.resolve(name === "from-keep-off"
+            ? veraShare.turnOffIncomingKeep(f.owner)
+            : veraShare.disconnect(f.owner, true)).catch((e) => ({ error: e && e.message }));
+          if (r && r.error) s.fromErr = r.error;
           s.busy = null;
           await shareLoad(w);
-          const n = (s.st && s.st.from || []).length;
-          w.refresh(n ? `leave-${Math.min(i, n - 1)}` : "make");
+          w.refresh("tab-share");
           return;
         }
         if (name === "key" || name === "del" || name === "clear") {
           if (s.view !== "entry") return;
-          s.entry = applyKey(s.entry, name === "key" ? el.dataset.c : name === "del" ? "\b" : "clear", { max: 6, allow: SHARE_ALPHABET, upper: true });
+          s.entry = applyKey(s.entry, name === "key" ? el.dataset.c : name === "del" ? "\b" : "clear", { max: 8, allow: SHARE_ALPHABET, upper: true });
           s.peekErr = "";
           w.refresh();
           return;
         }
+        if (name === "resume-claim") {
+          const pc = s.st && s.st.pendingClaim;
+          if (!pc || !pc.code || s.busy) return;
+          s.entry = pc.code;
+          s.claim = { code: pc.code, name: pc.name || "them", sas: pc.sas || "", error: "" };
+          s.claimTicks = 1;
+          s.view = "waiting";
+          w.refresh("claim-cancel");
+          return;
+        }
         if (name === "lookup") {
           if (s.busy) return;
-          if ((s.entry || "").length !== 6) { s.peekErr = "Type all 6 characters of the code."; w.refresh("lookup"); return; }
+          if ((s.entry || "").length !== 8) { s.peekErr = "Type all 8 characters of the code."; w.refresh("lookup"); return; }
           s.busy = "peek";
           s.peekErr = "";
           w.refresh("lookup");
@@ -43465,8 +43563,9 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           w.refresh("apply");
           return;
         }
-        if (name === "code-back") { s.view = "entry"; s.peek = null; w.refresh("lookup"); return; }
-        if (name === "apply" || name === "apply-retry") { await shareApply(w); }
+        if (name === "code-back") { s.view = "entry"; s.peek = null; s.claim = null; w.refresh("lookup"); return; }
+        if (name === "apply") { await shareClaim(w); return; }
+        if (name === "apply-retry") { await shareRunSteps(w); }
       }
 
       function shareKey(e, w) {
@@ -43475,12 +43574,12 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         const active = document.activeElement;
         if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && active && active.dataset && active.dataset.r === "tabs") {
           const tab = e.key === "ArrowLeft" ? "share" : "code";
-          if (s.tab !== tab) { s.tab = tab; s.stopArm = null; w.refresh(`tab-${tab}`); }
+          if (s.tab !== tab) { s.tab = tab; s.stopArm = null; s.discArm = null; w.refresh(`tab-${tab}`); }
           return true;
         }
-        if (isArrow(e) && (s.stopArm != null || s.leaveArm != null) && sheet) {
+        if (isArrow(e) && (s.stopArm != null || s.discArm != null) && sheet) {
           s.stopArm = null;
-          s.leaveArm = null;
+          s.discArm = null;
           move2d(sheet, e.key);
           w.refresh();
           return true;
@@ -43488,7 +43587,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         if (s.tab === "code" && s.view === "entry" && !(s.st && s.st.signedIn === false)) {
           const ch = typedChar(e);
           if (ch && ch !== " ") {
-            s.entry = applyKey(s.entry, ch, { max: 6, allow: SHARE_ALPHABET, upper: true });
+            s.entry = applyKey(s.entry, ch, { max: 8, allow: SHARE_ALPHABET, upper: true });
             s.peekErr = "";
             w.refresh();
             return true;
@@ -43502,7 +43601,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         const openNow = () => openWindow({
           className: "vx-share",
           anchorEl,
-          state: { tab: "share", st: null, entry: "", view: "entry", code: null, busy: null, stopArm: null },
+          state: { tab: "share", st: null, entry: "", view: "entry", code: null, claim: null, busy: null, stopArm: null, discArm: null },
           render: shareRender,
           act: (name, el, win) => { shareAct(name, el, win).catch((err) => log("tv2 share", err)); },
           key: shareKey,
@@ -70474,49 +70573,312 @@ function createMoods(deps = {}) {
 }
 
 /* VERA:BEGIN vera/sync/share.js */
-  // Vera (REV 123): Share your setup, the page's side (the Worker's is share() in vera/sync/worker.js, the phone's
-  // screens VeraShare.kt). The owner's Vera sends its setup and makes one-time codes. The member's Vera copies a
-  // setup into its own Stremio account: the owner's addons first, in their order, then the member's own; the owner's
-  // Home and settings when the owner shares them. As the member's Vera opens (sync), it copies the owner's changes in
-  // when the owner keeps them up to date, and takes the owner's addons off once the owner stops sharing. Addons the
-  // member had before stay theirs: the server keeps which ones a copy added (added), so any of their devices can.
+  // Vera Share your setup v2 (proved in vera/proofs/ShareSetupSpec.lean):
+  // Zero-plaintext E2EE setup sharing with Vaudenay Commit-then-Reveal SAS:
+  // - Raw 8-character pairing code never leaves the client (server only sees a weekly-salted PBKDF2 lookup ID).
+  // - Owner commits `ownerCommit = SHA-256("vera-share-commit-v2|" || ownerPub || ownerNonce)` before `memberPub` exists,
+  //   pins `memberPub` before calling `reveal(ownerPub, ownerNonce)`, and member verifies commitment + pinned `ownerPub`.
+  // - 6-digit SAS bound to `(rawCode, ownerPub, memberPub, ownerNonce)` cannot be ground online or offline.
+  // - ECDH P-256 + HKDF-SHA256(salt=rawCode, info=ownerCommit) + AES-GCM-256 encrypts every setup client-side.
+  // - Owner verifies claimer's masked email + SAS and taps Approve before any ciphertext is uploaded.
+  // - Links enforce monotonic `keep`, immutable `allowHome`/`allowSettings` scope, monotonic update revisions,
+  //   member-initiated disconnect, SHA-256 borrowed-addon hashes, and zero API-key sharing.
   const veraShare = {
-    // (read when asked: tests that run a slice of the plugin around this have no sync service)
     get endpoint() { return workerTransport.url("/share"); },
-    // (the API keys that may go with it, vera/core/credentials.js: never the OpenRouter key, which costs its owner money)
-    KEYS: SHAREABLE_CREDENTIAL_KEYS,
-    // (personal opt-ins never shared, either way: AI settings bill the member's OpenRouter key.
-    // They still sync between one account's own devices, through cloudSync)
-    PERSONAL: ["veraAiStreamCheck", "veraAiModel", "veraAiBillboard", "veraAiPosterCheck", "veraAiRerank"],
-    // (the Worker's answer to a setup it refuses: an older Worker refuses a newer setting with it)
-    REFUSED: "That setup can't be shared.",
-    // an older Worker's refusal of the newest settings: how many of cloudSync.newSettingTiers to leave out, and when
-    // that was learned (tried in full again after OLDER_RECHECK)
-    olderTiers: null,
-    OLDER_RECHECK: 86400000,
-    OPTIONS: { home: true, settings: true, keys: false, keep: true },
-    // a taken setup waiting to be copied in, step by step (the phone's "Setting you up" screen): owner → answer
+    ALPHABET: "ABCDEFGHJKLMNPQRSTUVWXYZ23456789",
+    // Personal / AI-billing settings never shared (API keys are also never shared).
+    PERSONAL: ["veraAiStreamCheck", "veraAiModel", "veraAiBillboard", "veraAiPosterCheck"],
+    OPTIONS: { home: true, settings: true, keep: true },
+    OFFICIAL_ADDON_HOSTS: {
+      "com.linvo.cinemeta": "v3-cinemeta.strem.io",
+      "org.stremio.watchhub": "watchhub.strem.io",
+      "org.stremio.opensubtitlesv3": "opensubtitles-v3.strem.io",
+      "org.stremio.local": "",
+    },
+    MANIFEST_KEYS: [
+      "id", "version", "name", "description", "logo", "background",
+      "types", "resources", "catalogs", "idPrefixes", "behaviorHints", "addonCatalogs", "config",
+    ],
+    MAX_HOME_BYTES: 32 * 1024,
+    MAX_SETTINGS_BYTES: 16 * 1024,
+    MAX_CIPHERTEXT_BYTES: 512 * 1024,
+    // Decrypted setups waiting to be copied step by step: owner -> { owner, name, since, rev, viewer, keep, allowHome, allowSettings, offer, preview }
     taken: new Map(),
     preview: null,
     syncing: null,
     publishing: null,
     choosing: null,
-    keyPull: null,
     keyWrite: null,
-    nextKeyPull: 0,
+    nextBgSync: 0,
+    bgSession: "",
 
-    // Clear cached Share state tied to the prior sync server when the sync endpoint changes.
-    resetForEndpoint() {
+    resetForAccount() {
       this.taken.clear();
       this.preview = null;
-      this.olderTiers = null;
       this.syncing = null;
       this.publishing = null;
       this.choosing = null;
-      this.keyPull = null;
-      this.nextKeyPull = 0;
-      try { localStorage.removeItem(this.sentKey()); } catch (_) { /* ignore */ }
+      this.nextBgSync = 0;
+      this.bgSession = "";
     },
+
+    resetForEndpoint() {
+      this.resetForAccount();
+      for (const k of [this.sentKey(), this.pendingInviteKey(), this.pendingClaimKey(), this.linkKeysKey()]) {
+        try { localStorage.removeItem(k); } catch (_) { /* ignore */ }
+      }
+    },
+
+    // ---- crypto helpers (WebCrypto PBKDF2 + ECDH P-256 + HKDF-SHA256 + AES-GCM-256) ----
+
+    _normCode(raw) {
+      const s = String(raw || "").toUpperCase().replace(/[\s-]/g, "");
+      return /^[A-HJ-NP-Z2-9]{8}$/.test(s) ? s : "";
+    },
+    generateRawCode() {
+      return Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => this.ALPHABET[b & 31]).join("");
+    },
+    _hex(bytes) {
+      return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+    },
+    _b64u(bytes) {
+      let bin = "";
+      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+      return btoa(bin).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+    },
+    _unb64u(str) {
+      if (typeof str !== "string" || !/^[A-Za-z0-9_-]+$/.test(str)) throw new Error("Invalid encrypted share format.");
+      const padded = str.replaceAll("-", "+").replaceAll("_", "/");
+      const bin = atob(padded);
+      const out = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+      if (this._b64u(out) !== str) throw new Error("Invalid encrypted share format.");
+      return out;
+    },
+    _utf8(text) { return new TextEncoder().encode(String(text)); },
+    async sha256Hex(text) {
+      const digest = await crypto.subtle.digest("SHA-256", this._utf8(text));
+      return this._hex(new Uint8Array(digest));
+    },
+    _weekBucket(now = Date.now()) {
+      return Math.floor(now / (7 * 86400000));
+    },
+    // Derive a 32-char hex server lookup ID from the 8-char code via weekly-salted PBKDF2-SHA256 so the raw code
+    // never leaves the device and no permanent offline lookup table can map codeIds back to raw codes.
+    async deriveCodeId(rawCode, week = this._weekBucket()) {
+      const clean = this._normCode(rawCode);
+      if (!clean) throw new Error("Type all 8 characters of the code.");
+      const base = await crypto.subtle.importKey("raw", this._utf8(clean), "PBKDF2", false, ["deriveBits"]);
+      const bits = await crypto.subtle.deriveBits(
+        { name: "PBKDF2", hash: "SHA-256", salt: this._utf8(`vera-share-lookup-v2:w${week}`), iterations: 100000 },
+        base,
+        128,
+      );
+      return this._hex(new Uint8Array(bits));
+    },
+    generateNonce() {
+      return this._b64u(crypto.getRandomValues(new Uint8Array(32)));
+    },
+    async computeCommit(ownerPub, ownerNonce) {
+      return this.sha256Hex(`vera-share-commit-v2|${ownerPub}|${ownerNonce}`);
+    },
+    // 6-digit Short Authentication String bound to the committed Vaudenay transcript (rawCode, ownerPub, memberPub, ownerNonce).
+    async deriveSas(rawCode, ownerPub, memberPub, ownerNonce) {
+      const clean = this._normCode(rawCode);
+      if (!clean || !ownerPub || !memberPub || !ownerNonce) return "";
+      const digest = new Uint8Array(await crypto.subtle.digest(
+        "SHA-256",
+        this._utf8(`vera-share-sas-v2|${clean}|${ownerPub}|${memberPub}|${ownerNonce}`),
+      ));
+      const num = (((digest[0] << 24) | (digest[1] << 16) | (digest[2] << 8) | digest[3]) >>> 0) % 1000000;
+      const digits = String(num).padStart(6, "0");
+      return `${digits.slice(0, 3)} ${digits.slice(3)}`;
+    },
+    async generateKeyPair() {
+      const kp = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]);
+      const pubRaw = new Uint8Array(await crypto.subtle.exportKey("raw", kp.publicKey));
+      const privJwk = await crypto.subtle.exportKey("jwk", kp.privateKey);
+      return { pub: this._b64u(pubRaw), privJwk };
+    },
+    async deriveLinkKey(privJwk, peerPubB64, rawCode, ownerCommit = "") {
+      const clean = this._normCode(rawCode);
+      if (!clean) throw new Error("Invalid pairing code.");
+      const peerBytes = this._unb64u(peerPubB64);
+      if (peerBytes.length !== 65 || peerBytes[0] !== 4) throw new Error("Invalid pairing key.");
+      const [privKey, peerKey] = await Promise.all([
+        crypto.subtle.importKey("jwk", privJwk, { name: "ECDH", namedCurve: "P-256" }, false, ["deriveBits"]),
+        crypto.subtle.importKey("raw", peerBytes, { name: "ECDH", namedCurve: "P-256" }, false, []),
+      ]);
+      const shared = await crypto.subtle.deriveBits({ name: "ECDH", public: peerKey }, privKey, 256);
+      const hkdfKey = await crypto.subtle.importKey("raw", shared, "HKDF", false, ["deriveBits"]);
+      const bits = await crypto.subtle.deriveBits(
+        { name: "HKDF", hash: "SHA-256", salt: this._utf8(clean), info: this._utf8(`vera-share-v2|${clean}|${ownerCommit}`) },
+        hkdfKey,
+        256,
+      );
+      return this._b64u(new Uint8Array(bits));
+    },
+    async encryptEnvelope(rawKeyB64, aadParts, payloadObj) {
+      const keyBytes = this._unb64u(rawKeyB64);
+      if (keyBytes.length !== 32) throw new Error("Invalid share encryption key.");
+      const key = await crypto.subtle.importKey("raw", keyBytes, "AES-GCM", false, ["encrypt"]);
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const ct = await crypto.subtle.encrypt(
+        { name: "AES-GCM", iv, additionalData: this._utf8(JSON.stringify(aadParts)), tagLength: 128 },
+        key,
+        this._utf8(JSON.stringify(payloadObj)),
+      );
+      const ciphertext = this._b64u(new Uint8Array(ct));
+      if (this._utf8(ciphertext).byteLength > this.MAX_CIPHERTEXT_BYTES) {
+        throw new Error("Your setup is too big to share.");
+      }
+      return { iv: this._b64u(iv), ciphertext };
+    },
+    async decryptEnvelope(rawKeyB64, aadParts, envelope) {
+      if (!envelope || typeof envelope.iv !== "string" || typeof envelope.ciphertext !== "string") {
+        throw new Error("Missing encrypted setup.");
+      }
+      const keyBytes = this._unb64u(rawKeyB64);
+      const iv = this._unb64u(envelope.iv);
+      const ct = this._unb64u(envelope.ciphertext);
+      if (keyBytes.length !== 32 || iv.length !== 12 || ct.length < 16) {
+        throw new Error("Encrypted setup is damaged.");
+      }
+      const key = await crypto.subtle.importKey("raw", keyBytes, "AES-GCM", false, ["decrypt"]);
+      let plain;
+      try {
+        plain = await crypto.subtle.decrypt(
+          { name: "AES-GCM", iv, additionalData: this._utf8(JSON.stringify(aadParts)), tagLength: 128 },
+          key,
+          ct,
+        );
+      } catch (_) {
+        throw new Error("Couldn't decrypt this setup. Ask them for a new code.");
+      }
+      return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(plain));
+    },
+
+    // ---- strict addon / Home / settings validation ----
+
+    _isPublicHost(hostname) {
+      if (typeof hostname !== "string") return false;
+      const host = hostname.trim().toLowerCase().replace(/\.$/, "");
+      if (!host || host.length > 120) return false;
+      if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(host)) return false;
+      if (/^\d+\.\d+\.\d+\.\d+$/.test(host)) return false;
+      if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal")) return false;
+      return true;
+    },
+    _cleanManifest(raw) {
+      const out = {};
+      for (const k of this.MANIFEST_KEYS) {
+        if (Object.prototype.hasOwnProperty.call(raw, k) && raw[k] !== undefined) out[k] = raw[k];
+      }
+      return out;
+    },
+    validateAddon(raw) {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+      if (typeof raw.transportUrl !== "string" || raw.transportUrl.length > 4096) return null;
+      if (!raw.manifest || typeof raw.manifest !== "object" || Array.isArray(raw.manifest)) return null;
+      if (typeof raw.manifest.id !== "string" || !raw.manifest.id.trim() || raw.manifest.id.length > 200) return null;
+      let parsed;
+      try { parsed = new URL(raw.transportUrl); } catch (_) { return null; }
+      if (parsed.protocol !== "https:") return null;
+      if (parsed.username || parsed.password) return null;
+      if (!/\/manifest\.json$/i.test(parsed.pathname)) return null;
+      const host = parsed.hostname.toLowerCase().replace(/\.$/, "");
+      if (!this._isPublicHost(host)) return null;
+      if (Object.prototype.hasOwnProperty.call(this.OFFICIAL_ADDON_HOSTS, raw.manifest.id)) {
+        const expectedHost = this.OFFICIAL_ADDON_HOSTS[raw.manifest.id];
+        if (!expectedHost || host !== expectedHost) return null;
+      }
+      return { transportUrl: raw.transportUrl, host, manifest: this._cleanManifest(raw.manifest), flags: {} };
+    },
+    sanitizeHome(raw) {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+      const order = Array.isArray(raw.order)
+        ? raw.order.filter((k) => typeof k === "string" && k.length <= 300).slice(0, 500)
+        : [];
+      const hidden = Array.isArray(raw.hidden)
+        ? raw.hidden.filter((k) => typeof k === "string" && k.length <= 300).slice(0, 500)
+        : [];
+      const names = {};
+      if (raw.names && typeof raw.names === "object" && !Array.isArray(raw.names)) {
+        let count = 0;
+        for (const [k, v] of Object.entries(raw.names)) {
+          if (count >= 500) break;
+          if (k === "__proto__" || k === "constructor" || k === "prototype") continue;
+          if (typeof k !== "string" || k.length > 300 || typeof v !== "string" || v.length > 100) continue;
+          names[k] = v;
+          count++;
+        }
+      }
+      if (!order.length && !hidden.length && !Object.keys(names).length) return null;
+      const out = { order, hidden, names };
+      if (this._utf8(JSON.stringify(out)).byteLength > this.MAX_HOME_BYTES) return null;
+      return out;
+    },
+    sanitizeSettingValue(key, value) {
+      if (CREDENTIAL_KEYS.includes(key) || this.PERSONAL.includes(key)) return undefined;
+      if (key === "billboardInterval") {
+        const n = typeof value === "number" ? (Number.isInteger(value) ? value : NaN) : parseInt(String(value), 10);
+        if (!Number.isFinite(n) || n < 0 || n > 120) return undefined;
+        return String(n);
+      }
+      if (typeof DEFAULTS !== "undefined" && DEFAULTS && Object.prototype.hasOwnProperty.call(DEFAULTS, key)) {
+        const def = DEFAULTS[key];
+        if (typeof def === "boolean") return typeof value === "boolean" ? value : undefined;
+        if (typeof def === "string") return typeof value === "string" && value.length <= 500 ? value : undefined;
+        return undefined;
+      }
+      if (typeof value === "boolean") return value;
+      if (typeof value === "number" && Number.isFinite(value)) return value;
+      if (typeof value === "string" && value.length <= 500) return value;
+      return undefined;
+    },
+    sanitizeSettings(raw) {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+      const allowed = new Set(sharedSettings.keys());
+      const out = {};
+      for (const [k, v] of Object.entries(raw)) {
+        if (!allowed.has(k) || CREDENTIAL_KEYS.includes(k) || this.PERSONAL.includes(k)) continue;
+        const clean = this.sanitizeSettingValue(k, v);
+        if (clean !== undefined) out[k] = clean;
+      }
+      if (!Object.keys(out).length) return null;
+      if (this._utf8(JSON.stringify(out)).byteLength > this.MAX_SETTINGS_BYTES) return null;
+      return out;
+    },
+    validateDecryptedOffer(raw, { allowHome = true, allowSettings = true } = {}) {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw) || raw.v !== 2 || typeof raw.keep !== "boolean") {
+        throw new Error("That setup isn't valid.");
+      }
+      if (!Array.isArray(raw.addons) || !raw.addons.length || raw.addons.length > 100) {
+        throw new Error("That setup has no valid addons.");
+      }
+      const addons = [];
+      const seenUrls = new Set();
+      const seenIds = new Set();
+      for (const item of raw.addons) {
+        const valid = this.validateAddon(item);
+        if (!valid) throw new Error("This setup contains an unsafe or invalid addon link.");
+        if (seenUrls.has(valid.transportUrl) || seenIds.has(valid.manifest.id)) {
+          throw new Error("This setup contains duplicate addons.");
+        }
+        seenUrls.add(valid.transportUrl);
+        seenIds.add(valid.manifest.id);
+        addons.push({ transportUrl: valid.transportUrl, manifest: valid.manifest, flags: {} });
+      }
+      return {
+        v: 2,
+        keep: raw.keep,
+        addons,
+        home: allowHome ? this.sanitizeHome(raw.home) : null,
+        settings: allowSettings ? this.sanitizeSettings(raw.settings) : null,
+      };
+    },
+
+    // ---- session & local storage ----
 
     canManage() {
       const guard = (typeof restrict !== "undefined" && restrict)
@@ -70537,9 +70899,11 @@ function createMoods(deps = {}) {
       if (!auth || cloudSync.isSignedOutKey?.(auth.key)) {
         throw Object.assign(new Error("Sign in to Stremio first."), { reason: "signedOut" });
       }
+      if (auth.self && auth.id && auth.self !== auth.id) {
+        throw Object.assign(new Error("Only the main Stremio account can manage Share your setup."), { reason: "subProfileBlocked" });
+      }
       if (!background) this.requireManage();
       cloudSync.claim?.();
-      // (epoch: an account switch since, even back to this account, ends what was started before it)
       return { ...auth, epoch: accountSession.epoch, viewer: viewers.current().id, generation: sharedSettings.generation, background: !!background };
     },
     check(session) {
@@ -70550,14 +70914,12 @@ function createMoods(deps = {}) {
       }
     },
     async ask(op, body = {}, session = this.session()) {
-      // The lock can always be released with the credentials that acquired it, and its answer read after a switch.
-      // (workerTransport checks the account before and after; this.check throws Share's own accountChanged)
       const r = await (session.transport || workerTransport).post("/share", {
         session, body: JSON.stringify({ ...body, op }), timeoutMs: 20000,
         guard: (s) => this.check(s), before: op !== "unlock", after: op !== "unlock" && op !== "lock",
       });
       const data = await r.json().catch(() => null);
-      if (op !== "unlock" && op !== "lock") this.check(session); // (and once its answer is read)
+      if (op !== "unlock" && op !== "lock") this.check(session);
       if (!r.ok || !data) {
         throw Object.assign(new Error((data && data.error) || (r.status === 404 ? "Vera's server can't share setups yet." : `Vera's server answered ${r.status}.`)),
           { reason: (data && data.reason) || "", status: r.status });
@@ -70565,7 +70927,6 @@ function createMoods(deps = {}) {
       return data;
     },
 
-    // what the phone shows of an error: { error, reason }
     failed(e) {
       return { error: (e && e.message) || "Something went wrong. Try again.", reason: (e && e.reason) || "" };
     },
@@ -70580,17 +70941,93 @@ function createMoods(deps = {}) {
         return { email: (profile && profile.auth && profile.auth.user && profile.auth.user.email) || "" };
       } catch (_) { return { email: "" }; }
     },
-    // the name the other side sees: this profile's
     myName() {
       const v = viewers.current();
       return ((v && v.name) || "").trim().slice(0, 40) || this.mask(this.me().email);
     },
 
-    // The choices on Share your setup, this account's on this device
-    optionsKey: () => "vera.shareOptions:" + ((cloudSync.auth() || {}).id || ""),
+    _acctId: () => (cloudSync.auth() || {}).id || "",
+    optionsKey() { return "vera.shareOptions:" + this._acctId(); },
+    sentKey() { return "vera.shareSent:" + this._acctId(); },
+    pendingInviteKey() { return "vera.sharePending:" + this._acctId(); },
+    pendingClaimKey() { return "vera.shareClaim:" + this._acctId(); },
+    linkKeysKey() { return "vera.shareKeys:" + this._acctId(); },
+
+    _readJson(key, fallback) {
+      try {
+        const parsed = JSON.parse(localStorage.getItem(key) || "null");
+        return parsed && typeof parsed === "object" ? parsed : fallback;
+      } catch (_) { return fallback; }
+    },
+    _writeJson(key, value) {
+      try {
+        if (value == null) localStorage.removeItem(key);
+        else localStorage.setItem(key, JSON.stringify(value));
+      } catch (_) { /* ignore */ }
+    },
+
+    _linkKeys() {
+      const raw = this._readJson(this.linkKeysKey(), null);
+      return {
+        out: raw && raw.out && typeof raw.out === "object" ? { ...raw.out } : {},
+        in: raw && raw.in && typeof raw.in === "object" ? { ...raw.in } : {},
+      };
+    },
+    _saveLinkKey(dir, id, since, record) {
+      const keys = this._linkKeys();
+      const prefix = id + ":";
+      for (const k of Object.keys(keys[dir])) if (k.startsWith(prefix)) delete keys[dir][k];
+      if (record) keys[dir][prefix + since] = record;
+      this._writeJson(this.linkKeysKey(), keys);
+    },
+    _getLinkRecord(dir, id, since) {
+      const raw = this._linkKeys()[dir][`${id}:${since}`];
+      if (!raw) return null;
+      if (typeof raw === "string") return { key: raw, allowHome: true, allowSettings: true, keep: true, lastRev: 0 };
+      return raw && typeof raw.key === "string" ? raw : null;
+    },
+    _recordAppliedRev(owner, since, rev) {
+      const keys = this._linkKeys();
+      const slot = `${owner}:${since}`;
+      const raw = keys.in[slot];
+      if (!raw || typeof raw !== "object") return;
+      const next = Math.max(Number(raw.lastRev) || 0, Number(rev) || 0);
+      if (next !== raw.lastRev) {
+        keys.in[slot] = { ...raw, lastRev: next };
+        this._writeJson(this.linkKeysKey(), keys);
+      }
+    },
+    _reconcileLinkKeys(dir, activeSlots) {
+      const keys = this._linkKeys();
+      const keep = new Set(activeSlots);
+      let changed = false;
+      for (const k of Object.keys(keys[dir])) {
+        if (!keep.has(k)) { delete keys[dir][k]; changed = true; }
+      }
+      if (changed) this._writeJson(this.linkKeysKey(), keys);
+      if (dir === "out") {
+        const sent = this._readJson(this.sentKey(), null);
+        if (sent && typeof sent === "object") {
+          let sentChanged = false;
+          for (const k of Object.keys(sent)) {
+            if (!keep.has(k)) { delete sent[k]; sentChanged = true; }
+          }
+          if (sentChanged) this._writeJson(this.sentKey(), sent);
+        }
+      }
+    },
+    _dropLinkKey(dir, id) {
+      const keys = this._linkKeys();
+      const prefix = id + ":";
+      let changed = false;
+      for (const k of Object.keys(keys[dir])) {
+        if (k.startsWith(prefix)) { delete keys[dir][k]; changed = true; }
+      }
+      if (changed) this._writeJson(this.linkKeysKey(), keys);
+    },
+
     options() {
-      let saved = null;
-      try { saved = JSON.parse(localStorage.getItem(this.optionsKey()) || "null"); } catch (_) { /* the defaults */ }
+      const saved = this._readJson(this.optionsKey(), null);
       const out = { ...this.OPTIONS };
       for (const k of Object.keys(this.OPTIONS)) if (saved && typeof saved[k] === "boolean") out[k] = saved[k];
       return out;
@@ -70598,34 +71035,41 @@ function createMoods(deps = {}) {
     setOptions(next) {
       const out = this.options();
       for (const k of Object.keys(this.OPTIONS)) if (next && typeof next[k] === "boolean") out[k] = next[k];
-      try { localStorage.setItem(this.optionsKey(), JSON.stringify(out)); } catch (_) { /* kept for this session only */ }
+      this._writeJson(this.optionsKey(), out);
       return out;
     },
     updateOptions(next) {
       let session;
       try { session = this.session(); }
       catch (e) { return Promise.resolve(this.failed(e)); }
-      const update = () => this.saveOptions(next, session);
+      const update = async () => {
+        try {
+          const out = this.setOptions(next);
+          // Only push if a kept link ALREADY authorized the toggled scope (never escalate addons-only links!)
+          const links = await this.ask("links", {}, session);
+          const relevant = links.links.filter((l) => l.keep && ((next?.home !== undefined && l.allowHome) || (next?.settings !== undefined && l.allowSettings)));
+          if (relevant.length) await this.pushUpdates(relevant, session);
+          return out;
+        } catch (e) { return this.failed(e); }
+      };
       const queued = this.choosing ? this.choosing.then(update, update) : update();
       this.choosing = queued;
       const clear = () => { if (this.choosing === queued) this.choosing = null; };
       queued.then(clear, clear);
       return queued;
     },
-    async saveOptions(next, session) {
+
+    async clearLegacyBorrowedKeys() {
+      if (!settings.veraBorrowedKey) return;
       try {
-        const links = await this.ask("links", {}, session);
-        if (typeof next?.keys === "boolean") await this.sendKeys(session, next.keys);
-        const out = this.setOptions({ keys: links.shareKeys, ...next });
-        if (links.links.some(l => l.keep) && Object.keys(next || {}).some(k => k !== "keys" && out[k] !== undefined)) {
-          await this.offer(false, session);
-        }
-        return out;
-      } catch (e) { return this.failed(e); }
+        if (API && typeof API.saveSetting === "function") await API.saveSetting("veraBorrowedKey", "");
+        settings.veraBorrowedKey = "";
+        if (typeof persistSettings === "function") persistSettings();
+      } catch (_) { /* ignore */ }
     },
 
-    // The account's addons as Stremio's server has them (not the page's copy, which may not have loaded yet: a copy
-    // made from an empty list would take the member's own addons away)
+    // ---- Stremio addon collection helpers ----
+
     async collection(session) {
       this.check(session);
       const r = await fetch("https://api.strem.io/api/addonCollectionGet", {
@@ -70667,9 +71111,7 @@ function createMoods(deps = {}) {
                 finish();
               }
             });
-          } catch (_) {
-            finish();
-          }
+          } catch (_) { finish(); }
           if (!done && typeof setTimeout === "function") timer = setTimeout(finish, 5000);
         });
         try {
@@ -70692,14 +71134,12 @@ function createMoods(deps = {}) {
       const j = await r.json().catch(() => null);
       this.check(session);
       if (!r.ok || !j?.result || j.result.success === false) throw new Error("Stremio didn't confirm the addon update. Try again.");
-      // Wrap pullWait in a plain object so `async setAddons` does not unwrap/await it while holding the server lock
       return { pullWait: this.pullAddonsWait() };
     },
 
-    // ---- the owner ----
+    // ---- owner: build, makeCode, codeState, approve, deny, cancel, pushUpdates ----
 
-    // This account's setup as it is now, with what the choices share
-    async build(session, waitForLock) {
+    async build(session, waitForLock, optsOverride = null) {
       const { collection, added } = await this.withAddonLock({ summary: true }, session, async (lock) => {
         const collection = await this.collection(session);
         this.checkAddonLock(lock);
@@ -70707,219 +71147,482 @@ function createMoods(deps = {}) {
       }, waitForLock);
       this.check(session);
       const borrowed = new Set(added);
-      const isLocalOrPrivateAddon = (rawUrl) => {
-        const s = String(rawUrl || "").trim();
-        let proto = "", hasCreds = false, h = "";
-        if (typeof URL === "function") {
-          try {
-            const u = new URL(s);
-            proto = u.protocol;
-            hasCreds = !!(u.username || u.password);
-            h = (u.hostname || "").toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
-          } catch { return true; }
-        } else {
-          const pm = /^(https?:)\/\/([^/?#]+)/i.exec(s);
-          if (!pm) return true;
-          proto = pm[1].toLowerCase();
-          const auth = pm[2];
-          if (auth.includes("@")) return true;
-          const hm = /^(\[[0-9a-f:.]+\]|[^:]+)(?::\d{1,5})?$/i.exec(auth);
-          if (!hm) return true;
-          h = hm[1].toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
-        }
-        if ((proto !== "https:" && proto !== "http:") || hasCreds || !h) return true;
-        if (h === "localhost" || h.endsWith(".localhost")) return true;
-        const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
-        if (v4) {
-          const [a, b] = [Number(v4[1]), Number(v4[2])];
-          return a === 0 || a === 10 || a === 127 || (a === 100 && b >= 64 && b <= 127) ||
-            (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
-        }
-        if (h.includes(":")) {
-          return h === "::" || h === "::1" || h.startsWith("fc") || h.startsWith("fd") || h.startsWith("fe8") ||
-            h.startsWith("fe9") || h.startsWith("fea") || h.startsWith("feb") || h.includes("::ffff:");
-        }
-        return false;
-      };
-      const addons = collection.filter(a => !borrowed.has(a.transportUrl) && !isLocalOrPrivateAddon(a.transportUrl));
-      if (!addons.length) throw new Error("You have no addons to share.");
-      const o = this.options();
+      const ownAddons = [];
+      const seenIds = new Set();
+      for (const a of collection) {
+        const urlHash = await this.sha256Hex(a.transportUrl);
+        if (borrowed.has(urlHash) || borrowed.has(a.transportUrl)) continue;
+        const valid = this.validateAddon(a);
+        if (!valid || seenIds.has(valid.manifest.id)) continue;
+        seenIds.add(valid.manifest.id);
+        ownAddons.push(valid);
+      }
+      if (!ownAddons.length) throw new Error("You have no shareable HTTPS addons.");
+      const o = optsOverride || this.options();
       if (o.settings && store.get("veraSettingsReset", false)) {
         throw new Error("Vera is still loading this account's settings. Try again in a moment.");
       }
-      const layout = o.home ? homeLayout.data() : null;
-      const home = layout && (layout.order.length || layout.hidden.length || Object.keys(layout.names).length)
-        ? { order: layout.order.filter((k) => typeof k === "string"), hidden: layout.hidden.filter((k) => typeof k === "string"), names: { ...layout.names } }
-        : null;
-      const plain = (v) => v === null || typeof v === "boolean" || (typeof v === "number" && Number.isFinite(v)) || (typeof v === "string" && v.length <= 2000);
+      const home = o.home ? this.sanitizeHome(homeLayout.data()) : null;
       const dropped = new Set(typeof cloudSync !== "undefined" && typeof cloudSync.droppedSettingFields === "function" ? cloudSync.droppedSettingFields() : []);
-      const values = o.settings
-        ? Object.fromEntries(sharedSettings.keys()
-            .filter((k) => !CREDENTIAL_KEYS.includes(k) && !this.PERSONAL.includes(k) && !dropped.has(k) && plain(settings[k]))
-            .map((k) => [k, settings[k]]))
+      const rawSettings = o.settings
+        ? Object.fromEntries(sharedSettings.keys().filter((k) => !dropped.has(k)).map((k) => [k, settings[k]]))
         : null;
-      return {
-        v: 1, keep: o.keep, home, settings: values, keys: null,
-        addons: addons.map((a) => ({ transportUrl: a.transportUrl, manifest: a.manifest, flags: a.flags || {} })),
+      const cleanSettings = o.settings ? this.sanitizeSettings(rawSettings) : null;
+      const payload = {
+        v: 2,
+        keep: !!o.keep,
+        home,
+        settings: cleanSettings,
+        addons: ownAddons.map((a) => ({ transportUrl: a.transportUrl, manifest: a.manifest, flags: {} })),
       };
+      const preview = {
+        name: this.myName(),
+        keep: !!o.keep,
+        home: !!home,
+        settings: !!cleanSettings,
+        addons: ownAddons.map((a) => ({
+          name: String(a.manifest.name || "Unnamed addon").slice(0, 80),
+          host: a.host,
+          types: Array.isArray(a.manifest.types) ? a.manifest.types.filter((t) => typeof t === "string").slice(0, 6).map((t) => t.slice(0, 30)) : [],
+        })),
+      };
+      return { payload, preview };
     },
     hash(text) {
       let h = 0x811c9dc5;
       for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193);
       return (h >>> 0).toString(16) + ":" + text.length;
     },
-    sentKey: () => "vera.shareSent:" + ((cloudSync.auth() || {}).id || ""),
-    ownKeySnapshot() {
-      const own = store.get("settings", null) || {};
-      const keys = {};
-      const versions = {};
-      for (const key of this.KEYS) {
-        const value = settings[key];
-        if (typeof value !== "string") continue;
-        if (value.trim()) keys[key] = value.trim();
-        if (typeof own[key]?.v === "string" && own[key].v === value) versions[key] = own[key].at;
-      }
-      return { keys, versions };
+
+    async _addonHashSet(addons) {
+      return (await Promise.all((addons || []).map((a) => this.sha256Hex(a.transportUrl)))).sort();
     },
-    sendKeys(session, keyChoice) {
-      if (keyChoice !== false && (sharedSettings.loaded === false || store.get("veraSettingsReset", false))) {
-        throw new Error("Vera is still loading this account's settings. Try again in a moment.");
-      }
-      const snapshot = keyChoice === false ? {} : this.ownKeySnapshot();
-      return this.ask("offerKeys", { ...snapshot, keyChoice }, session);
-    },
-    offer(force, session, rev, expectedKeys) {
-      const publish = () => this.publish(force, session, rev, expectedKeys);
-      const queued = this.publishing ? this.publishing.then(publish, publish) : publish();
-      this.publishing = queued;
-      const clear = () => { if (this.publishing === queued) this.publishing = null; };
-      queued.then(clear, clear);
-      return queued;
-    },
-    async publish(force, session, rev, expectedKeys) {
-      const payload = await this.build(session, force);
-      this.check(session);
-      const serverShareKeys = force ? !!(await this.ask("links", {}, session)).shareKeys : false;
-      if (force && typeof expectedKeys === "boolean" && serverShareKeys !== expectedKeys) {
-        throw Object.assign(
-          new Error("Your API key sharing setting changed on another device. Check the switch and try again."),
-          { reason: "staleKeys", shareKeys: serverShareKeys },
-        );
-      }
-      const canShareKeys = force && serverShareKeys;
-      const snapshot = canShareKeys ? this.ownKeySnapshot() : {};
-      if (canShareKeys && (sharedSettings.loaded === false || store.get("veraSettingsReset", false))) {
-        throw new Error("Vera is still loading this account's settings. Try again in a moment.");
-      }
-      const name = this.myName();
-      const hash = this.hash(JSON.stringify([payload, name, rev]));
-      let sent = null;
-      try { sent = localStorage.getItem(this.sentKey()); } catch (_) { /* send it */ }
-      // (sent to an older Worker without its newest settings: the same setup isn't sent again for a day)
-      const olderAt = sent && sent.startsWith(hash + "@older:") ? Number(sent.slice(hash.length + 7)) : NaN;
-      if (!force && (sent === hash || (olderAt > 0 && Date.now() - olderAt < this.OLDER_RECHECK))) return { same: true };
-      const tiers = ((typeof cloudSync !== "undefined" && Array.isArray(cloudSync.newSettingTiers)) ? cloudSync.newSettingTiers : [])
-        .map((tier) => tier.filter((f) => !this.PERSONAL.includes(f))).filter((tier) => tier.length);
-      const strip = (from, upTo) => {
-        const next = { ...from };
-        for (const tier of tiers.slice(0, upTo)) for (const f of tier) delete next[f];
-        return next;
-      };
-      const older = this.olderTiers && Date.now() - this.olderTiers.at < this.OLDER_RECHECK ? this.olderTiers.n : 0;
-      let tierIdx = older;
-      let offerPayload = payload.settings && tierIdx ? { ...payload, settings: strip(payload.settings, tierIdx) } : payload;
-      let answer;
-      while (true) {
-        try {
-          answer = await this.ask("offer", { offer: offerPayload, name, ...snapshot }, session);
-          break;
-        } catch (err) {
-          // Only the Worker's refusal of the setup is retried, and only while a newer setting tier is still in it: a
-          // setting it doesn't know ("unknown-setting"), or an older Worker's refusal that doesn't say why (L11).
-          if (!offerPayload.settings || !err || err.status !== 400 || err.message !== this.REFUSED) throw err;
-          if (err.reason && err.reason !== "unknown-setting") throw err;
-          let next = null;
-          while (tierIdx < tiers.length) {
-            const tier = tiers[tierIdx++];
-            if (tier.some((f) => f in offerPayload.settings)) { next = strip(offerPayload.settings, tierIdx); break; }
-          }
-          if (!next) throw err;
-          offerPayload = { ...offerPayload, settings: next };
-        }
-      }
-      const stripped = !!payload.settings && Object.keys(offerPayload.settings).length !== Object.keys(payload.settings).length;
-      if (tierIdx > older) this.olderTiers = { n: tierIdx, at: Date.now() };
-      else if (!older) this.olderTiers = null;
-      try { localStorage.setItem(this.sentKey(), stripped ? `${hash}@older:${Date.now()}` : hash); } catch (_) { /* sent again next time */ }
-      if (!force) return answer;
-      const offeredConsent = typeof answer.shareKeys === "boolean" ? answer.shareKeys : serverShareKeys;
-      if (typeof expectedKeys === "boolean") {
-        if (offeredConsent !== expectedKeys || (!expectedKeys && !!answer.hasKeys)) {
-          throw Object.assign(
-            new Error("Your API key sharing setting changed on another device. Check the switch and try again."),
-            { reason: "staleKeys", shareKeys: offeredConsent },
-          );
-        }
-        if (expectedKeys && !answer.hasKeys) {
-          throw Object.assign(
-            new Error("No shareable API keys are available right now. Add your own TMDB, MDBList, or TVDB key, or turn off API key sharing."),
-            { reason: "noKeys", shareKeys: offeredConsent },
-          );
-        }
-      }
-      const wantKeys = typeof expectedKeys === "boolean" ? expectedKeys : !!answer.hasKeys;
-      return this.ask("code", { rev: answer.rev, hasKeys: wantKeys }, session);
-    },
-    async makeCode(expectedKeys) {
+
+    async makeCode() {
       try {
         const session = this.session();
         if (this.choosing) {
           const choice = await this.choosing;
-          if (choice.error) return choice;
+          if (choice?.error) return choice;
         }
         this.check(session);
-        return await this.offer(true, session, undefined, expectedKeys);
+        const options = this.options();
+        const { payload, preview } = await this.build(session, true, options);
+        const addonHashes = await this._addonHashSet(payload.addons);
+        const { pub: ownerPub, privJwk: ownerPrivJwk } = await this.generateKeyPair();
+        const ownerNonce = this.generateNonce();
+        const ownerCommit = await this.computeCommit(ownerPub, ownerNonce);
+        this.check(session);
+        const week = this._weekBucket();
+        for (let attempt = 0; attempt < 4; attempt++) {
+          const rawCode = this.generateRawCode();
+          const codeId = await this.deriveCodeId(rawCode, week);
+          try {
+            // Vaudenay Commit-then-Reveal: only send ownerCommit (NEVER ownerPub or rawCode) when minting the code.
+            const res = await this.ask("code", { codeId, ownerCommit, preview }, session);
+            this._writeJson(this.pendingInviteKey(), {
+              code: rawCode,
+              codeId,
+              week,
+              ownerPub,
+              ownerPrivJwk,
+              ownerNonce,
+              ownerCommit,
+              expires: res.expires,
+              options: { home: preview.home, settings: preview.settings, keep: preview.keep },
+              addonHashes,
+            });
+            return { code: rawCode, expires: res.expires, now: res.now };
+          } catch (e) {
+            if (e.reason === "collision" && attempt < 3) continue;
+            throw e;
+          }
+        }
+        throw new Error("Couldn't make a code. Try again.");
       } catch (e) { return this.failed(e); }
     },
 
-    // ---- the member ----
+    // Owner pins memberPub locally BEFORE revealing (ownerPub, ownerNonce) so the server cannot grind SAS.
+    async _ensureRevealed(pending, member, status, session) {
+      if (!pending || !pending.ownerPub || !pending.ownerNonce || !member?.pub) return "";
+      if (pending.pinnedMemberPub && pending.pinnedMemberPub !== member.pub) {
+        throw new Error("Security check failed: the recipient's pairing key changed. Cancel this code and make a new one.");
+      }
+      if (!pending.pinnedMemberPub) {
+        pending = {
+          ...pending,
+          pinnedMemberPub: member.pub,
+          pinnedMemberId: member.id || "",
+          pinnedMemberAt: member.at || 0,
+        };
+        this._writeJson(this.pendingInviteKey(), pending);
+      }
+      if (status === "claimed") {
+        await this.ask("reveal", { codeId: pending.codeId, ownerPub: pending.ownerPub, ownerNonce: pending.ownerNonce }, session);
+      }
+      return this.deriveSas(pending.code, pending.ownerPub, pending.pinnedMemberPub, pending.ownerNonce);
+    },
+
+    async codeState(code) {
+      try {
+        const session = this.session();
+        const clean = this._normCode(code);
+        if (!clean) return { state: "ended", now: Date.now() };
+        const pending = this._readJson(this.pendingInviteKey(), null);
+        const codeId = pending && pending.code === clean && pending.codeId ? pending.codeId : await this.deriveCodeId(clean);
+        const res = await this.ask("codeState", { codeId }, session);
+        if ((res.state === "claimed" || res.state === "revealed") && res.member?.pub && pending && pending.code === clean) {
+          const sas = await this._ensureRevealed(pending, res.member, res.state, session);
+          return { ...res, state: "claimed", sas };
+        }
+        return res;
+      } catch (e) { return this.failed(e); }
+    },
+
+    async approve(code, memberPub) {
+      try {
+        const session = this.session();
+        const clean = this._normCode(code);
+        let pending = this._readJson(this.pendingInviteKey(), null);
+        if (!clean || !pending || pending.code !== clean || !pending.ownerPrivJwk || !pending.ownerPub || !pending.ownerNonce || !pending.ownerCommit || !pending.codeId) {
+          throw new Error("This pairing key is only on the device that created the code. Make a new code here.");
+        }
+        const st = await this.ask("codeState", { codeId: pending.codeId }, session);
+        if ((st.state !== "claimed" && st.state !== "revealed") || !st.member?.id || !st.member?.pub || !st.member?.at) {
+          throw new Error("Nobody is waiting on that code anymore.");
+        }
+        await this._ensureRevealed(pending, st.member, st.state, session);
+        pending = this._readJson(this.pendingInviteKey(), pending);
+        const peerPub = typeof memberPub === "string" && memberPub ? memberPub : st.member.pub;
+        if (peerPub !== st.member.pub || peerPub !== pending.pinnedMemberPub) {
+          throw new Error("The pairing request changed. Cancel this code and make a new one.");
+        }
+        const lockedOpts = pending.options || this.options();
+        const { payload } = await this.build(session, true, lockedOpts);
+        if (Array.isArray(pending.addonHashes)) {
+          const currentHashes = await this._addonHashSet(payload.addons);
+          if (JSON.stringify(currentHashes) !== JSON.stringify(pending.addonHashes)) {
+            throw new Error("Your addons changed since you made this code. Cancel it and make a new code.");
+          }
+        }
+        const linkKey = await this.deriveLinkKey(pending.ownerPrivJwk, pending.pinnedMemberPub, clean, pending.ownerCommit);
+        const aad = ["vera-share-v2", session.id, st.member.id, st.member.at, 1];
+        const { iv, ciphertext } = await this.encryptEnvelope(linkKey, aad, payload);
+        this.check(session);
+        const res = await this.ask("approve", { codeId: pending.codeId, iv, ciphertext, name: this.myName() }, session);
+        if (payload.keep && res.member && res.since) {
+          this._saveLinkKey("out", res.member, res.since, {
+            key: linkKey,
+            allowHome: !!lockedOpts.home,
+            allowSettings: !!lockedOpts.settings,
+            keep: true,
+          });
+          const sent = this._readJson(this.sentKey(), {});
+          sent[`${res.member}:${res.since}`] = this.hash(JSON.stringify([payload, this.myName()]));
+          this._writeJson(this.sentKey(), sent);
+        }
+        this._writeJson(this.pendingInviteKey(), null);
+        return res;
+      } catch (e) { return this.failed(e); }
+    },
+
+    async deny(code) {
+      try {
+        const session = this.session();
+        const clean = this._normCode(code);
+        if (!clean) return { ok: true };
+        const pending = this._readJson(this.pendingInviteKey(), null);
+        const codeId = pending && pending.code === clean && pending.codeId ? pending.codeId : await this.deriveCodeId(clean);
+        const res = await this.ask("deny", { codeId }, session);
+        if (pending && pending.code === clean) this._writeJson(this.pendingInviteKey(), null);
+        return res;
+      } catch (e) { return this.failed(e); }
+    },
+
+    async cancel(code) {
+      try {
+        const session = this.session();
+        const clean = this._normCode(code);
+        if (!clean) return { ok: true };
+        const pending = this._readJson(this.pendingInviteKey(), null);
+        const codeId = pending && pending.code === clean && pending.codeId ? pending.codeId : await this.deriveCodeId(clean);
+        const res = await this.ask("cancel", { codeId }, session);
+        if (pending && pending.code === clean) this._writeJson(this.pendingInviteKey(), null);
+        return res;
+      } catch (e) { return this.failed(e); }
+    },
+
+    async stop(member) {
+      try {
+        const session = this.session();
+        const res = await this.ask("stop", { member: String(member || "") }, session);
+        this._dropLinkKey("out", String(member || ""));
+        return res;
+      } catch (e) { return this.failed(e); }
+    },
+
+    async turnOffKeep(member) {
+      try {
+        const session = this.session();
+        const res = await this.ask("keep", { member: String(member || ""), keep: false }, session);
+        this._dropLinkKey("out", String(member || ""));
+        return res;
+      } catch (e) { return this.failed(e); }
+    },
+
+    async pushUpdates(links, session) {
+      const kept = (links || []).filter((l) => l.keep && this._getLinkRecord("out", l.id, l.since));
+      if (!kept.length) return;
+      const curOpts = this.options();
+      const needHome = kept.some((l) => l.allowHome && this._getLinkRecord("out", l.id, l.since)?.allowHome && curOpts.home);
+      const needSettings = kept.some((l) => l.allowSettings && this._getLinkRecord("out", l.id, l.since)?.allowSettings && curOpts.settings);
+      const { payload: full } = await this.build(session, false, { home: needHome, settings: needSettings, keep: true });
+      const name = this.myName();
+      const sent = this._readJson(this.sentKey(), {});
+      let sentChanged = false;
+      for (const l of kept) {
+        this.check(session);
+        const rec = this._getLinkRecord("out", l.id, l.since);
+        if (!rec) continue;
+        // Never send Home or settings to a link whose approved scope did not include them.
+        const allowHome = !!(l.allowHome && rec.allowHome && curOpts.home);
+        const allowSettings = !!(l.allowSettings && rec.allowSettings && curOpts.settings);
+        const scopedPayload = {
+          v: 2,
+          keep: true,
+          addons: full.addons,
+          home: allowHome ? full.home : null,
+          settings: allowSettings ? full.settings : null,
+        };
+        const slot = `${l.id}:${l.since}`;
+        const digest = this.hash(JSON.stringify([scopedPayload, name]));
+        if (sent[slot] === digest) continue;
+        const nextRev = (Number(l.rev) || 1) + 1;
+        const aad = ["vera-share-v2", session.id, l.id, l.since, nextRev];
+        const { iv, ciphertext } = await this.encryptEnvelope(rec.key, aad, scopedPayload);
+        await this.ask("push", { member: l.id, since: l.since, rev: nextRev, iv, ciphertext, name }, session);
+        sent[slot] = digest;
+        sentChanged = true;
+      }
+      if (sentChanged) this._writeJson(this.sentKey(), sent);
+    },
+
+    // ---- member: peek, claim, claimState, step, disconnect ----
+
+    async _verifyMemberOwnerReveal(pending, ownerPub, ownerNonce) {
+      if (!pending || !pending.ownerCommit || !ownerPub || !ownerNonce) {
+        throw new Error("Missing owner pairing key reveal.");
+      }
+      const computed = await this.computeCommit(ownerPub, ownerNonce);
+      if (computed !== pending.ownerCommit) {
+        throw new Error("Security check failed: the pairing key does not match its commitment.");
+      }
+      if (pending.ownerPub && (pending.ownerPub !== ownerPub || pending.ownerNonce !== ownerNonce)) {
+        throw new Error("Security check failed: the owner's pairing key changed after verification.");
+      }
+    },
 
     async peek(code) {
       try {
         const session = this.session();
+        const clean = this._normCode(code);
+        if (!clean) throw new Error("Type all 8 characters of the code.");
+        const now = Date.now();
+        const week = this._weekBucket(now);
+        const pending = this._readJson(this.pendingClaimKey(), null);
+        const codeId = (pending && pending.code === clean && pending.codeId) || await this.deriveCodeId(clean, week);
+        const nearBoundary = (now % (7 * 86400000)) < 25 * 60000;
+        const altCodeId = nearBoundary ? await this.deriveCodeId(clean, week - 1) : "";
         this.preview = null;
-        this.taken.clear();
-        const p = await this.ask("peek", { code }, session);
+        const p = await this.ask("peek", altCodeId ? { codeId, altCodeId } : { codeId }, session);
+        if (!p.ownerCommit || !/^[0-9a-f]{64}$/.test(p.ownerCommit)) {
+          throw new Error("That pairing code is missing its security commitment.");
+        }
         const mine = (await this.collection(session)).map((a) => ({
           name: String(a.manifest.name || "Unnamed addon").slice(0, 80),
           types: Array.isArray(a.manifest.types) ? a.manifest.types.filter((t) => typeof t === "string").slice(0, 6) : [],
         }));
-        this.preview = { code, owner: p.owner, rev: p.rev, hasKeys: p.keys, session };
-        return { ...p, mine, email: this.mask(this.me().email) };
+        const takenMatch = Array.from(this.taken.values()).find((t) => t.preview && t.preview.code === clean);
+        if (pending && pending.code === clean && pending.ownerCommit && pending.ownerCommit !== p.ownerCommit) {
+          throw new Error("Security check failed: this code's pairing commitment changed. Ask them for a new code.");
+        }
+        const canResume = !!(p.resumeStatus && ((pending && pending.code === clean && pending.memberPrivJwk && pending.ownerCommit === p.ownerCommit) || takenMatch));
+        if (p.resumeStatus && !canResume) {
+          throw Object.assign(new Error("This code was requested on another device. Ask them for a new one."), { reason: "ended" });
+        }
+        const matchedCodeId = p.matchedCodeId || codeId;
+        this.preview = { code: clean, codeId: matchedCodeId, ownerCommit: p.ownerCommit, ...p, session };
+        return {
+          ...p,
+          code: clean,
+          ...(canResume && pending.sas ? { sas: pending.sas } : {}),
+          mine,
+          email: this.mask(this.me().email),
+        };
       } catch (e) { return this.failed(e); }
     },
-    async take(code) {
+
+    async claim(code) {
       try {
-        const p = this.preview;
-        if (!p || p.code !== code) throw new Error("Look up the code again before using it.");
-        this.check(p.session);
-        const t = this.taken.get(p.owner);
-        if (t?.preview === p) return this.takenSummary(t);
-        const taken = await this.ask("take", { code, owner: p.owner, rev: p.rev, hasKeys: p.hasKeys, viewer: p.session.viewer, name: this.myName() }, p.session);
-        const setup = { ...taken, offer: { ...taken.offer, keys: null } };
-        this.taken.set(setup.owner, { ...setup, preview: p });
-        return this.takenSummary(setup);
+        const clean = this._normCode(code);
+        if (!clean) throw new Error("Type all 8 characters of the code.");
+        const p = this.preview && this.preview.code === clean ? this.preview : null;
+        const session = p ? p.session : this.session();
+        this.check(session);
+        const takenMatch = Array.from(this.taken.values()).find((t) => t.preview && t.preview.code === clean);
+        if (takenMatch) {
+          return { status: "approved", name: takenMatch.name, keep: takenMatch.keep, sas: "" };
+        }
+        const existing = this._readJson(this.pendingClaimKey(), null);
+        const ownerCommit = (p && p.ownerCommit) || (existing && existing.code === clean && existing.ownerCommit) || "";
+        if (!ownerCommit) throw new Error("Look up the code first before using it.");
+        if (existing && existing.code === clean && existing.ownerCommit && existing.ownerCommit !== ownerCommit) {
+          throw new Error("Security check failed: this code's pairing commitment changed. Ask them for a new code.");
+        }
+        const codeId = (p && p.codeId) || (existing && existing.code === clean && existing.codeId) || await this.deriveCodeId(clean);
+        let kp;
+        if (existing && existing.code === clean && existing.ownerCommit === ownerCommit && existing.memberPrivJwk && existing.memberPub) {
+          kp = { pub: existing.memberPub, privJwk: existing.memberPrivJwk };
+        } else {
+          kp = await this.generateKeyPair();
+        }
+        this.check(session);
+        const res = await this.ask("claim", {
+          codeId,
+          memberPub: kp.pub,
+          viewer: session.viewer,
+          name: this.myName(),
+        }, session);
+        if (res.ownerCommit !== ownerCommit) {
+          throw new Error("Security check failed: the pairing commitment changed.");
+        }
+        let ownerPub = (existing && existing.code === clean && existing.ownerPub) || "";
+        let ownerNonce = (existing && existing.code === clean && existing.ownerNonce) || "";
+        let sas = (existing && existing.code === clean && existing.sas) || "";
+        if (res.ownerPub && res.ownerNonce) {
+          await this._verifyMemberOwnerReveal({ ownerCommit, ownerPub, ownerNonce }, res.ownerPub, res.ownerNonce);
+          ownerPub = res.ownerPub;
+          ownerNonce = res.ownerNonce;
+          sas = await this.deriveSas(clean, ownerPub, kp.pub, ownerNonce);
+        }
+        this._writeJson(this.pendingClaimKey(), {
+          code: clean,
+          codeId,
+          ownerCommit,
+          memberPub: kp.pub,
+          memberPrivJwk: kp.privJwk,
+          ownerPub,
+          ownerNonce,
+          sas,
+          name: res.name,
+          keep: res.keep,
+          peekHome: p ? !!p.home : (existing && existing.code === clean && existing.peekHome !== undefined ? !!existing.peekHome : true),
+          peekSettings: p ? !!p.settings : (existing && existing.code === clean && existing.peekSettings !== undefined ? !!existing.peekSettings : true),
+          viewer: session.viewer,
+          expires: res.expires,
+        });
+        return { ...res, status: res.status === "revealed" ? "claimed" : res.status, sas };
       } catch (e) { return this.failed(e); }
     },
+
+    async claimState(code, { background = false } = {}) {
+      try {
+        const session = this.session({ background });
+        const clean = this._normCode(code);
+        const pending = this._readJson(this.pendingClaimKey(), null);
+        if (!clean || !pending || pending.code !== clean || !pending.memberPrivJwk || !pending.memberPub || !pending.ownerCommit || !pending.codeId) {
+          // If already decrypted into `taken` for this code, return it directly on retry!
+          for (const t of this.taken.values()) {
+            if (t.preview && t.preview.code === clean) return { status: "approved", ...this.takenSummary(t) };
+          }
+          throw new Error("Look up the code again before using it.");
+        }
+        const r = await this.ask("claimState", { codeId: pending.codeId }, session);
+        if (r.ownerCommit && r.ownerCommit !== pending.ownerCommit) {
+          throw new Error("Security check failed: the pairing commitment changed.");
+        }
+        if (r.status === "claimed") {
+          return { status: "claimed", sas: pending.sas || "", expires: r.expires, now: r.now };
+        }
+        if (r.status === "revealed") {
+          await this._verifyMemberOwnerReveal(pending, r.ownerPub, r.ownerNonce);
+          const sas = await this.deriveSas(clean, r.ownerPub, pending.memberPub, r.ownerNonce);
+          if (!pending.ownerPub) {
+            this._writeJson(this.pendingClaimKey(), { ...pending, ownerPub: r.ownerPub, ownerNonce: r.ownerNonce, sas });
+          }
+          return { status: "claimed", sas, expires: r.expires, now: r.now };
+        }
+        if (r.status !== "approved") return { ...r, sas: pending.sas || "" };
+        await this._verifyMemberOwnerReveal(pending, r.ownerPub, r.ownerNonce);
+        const pinnedPub = pending.ownerPub || r.ownerPub;
+        const linkKey = await this.deriveLinkKey(pending.memberPrivJwk, pinnedPub, clean, pending.ownerCommit);
+        const aad = ["vera-share-v2", r.owner, session.id, r.since, r.rev];
+        const plain = await this.decryptEnvelope(linkKey, aad, r.envelope);
+        const allowHome = !!(r.allowHome && pending.peekHome !== false);
+        const allowSettings = !!(r.allowSettings && pending.peekSettings !== false);
+        const offer = this.validateDecryptedOffer(plain, { allowHome, allowSettings });
+        // Always save the link key until applied succeeds so an interrupted one-time copy recovers on next sync().
+        this._saveLinkKey("in", r.owner, r.since, {
+          key: linkKey,
+          allowHome,
+          allowSettings,
+          keep: !!r.keep,
+          lastRev: 0,
+        });
+        const setup = {
+          owner: r.owner,
+          name: r.name,
+          since: r.since,
+          rev: r.rev,
+          keep: !!r.keep,
+          allowHome,
+          allowSettings,
+          viewer: r.viewer || session.viewer,
+          offer,
+          preview: { code: clean, session },
+        };
+        this.taken.set(r.owner, setup);
+        this._writeJson(this.pendingClaimKey(), null);
+        return { status: "approved", ...this.takenSummary(setup) };
+      } catch (e) { return this.failed(e); }
+    },
+
     takenSummary(t) {
       return {
-        owner: t.owner, name: t.name, addons: t.offer.addons.length,
-        home: !!t.offer.home, settings: !!t.offer.settings, keys: !!t.hasKeys, keep: t.offer.keep,
+        owner: t.owner,
+        name: t.name,
+        addons: t.offer.addons.length,
+        home: !!t.offer.home,
+        settings: !!t.offer.settings,
+        keep: !!t.offer.keep,
       };
     },
 
-    // The owner's addons into this account: theirs first, in their order, then this account's own. What an earlier
-    // copy added and the owner has taken off since comes off; addons this account had before stay.
+    async disconnect(owner, removeAddons = true) {
+      try {
+        const session = this.session();
+        const target = String(owner || "");
+        const res = await this.ask("disconnect", { owner: target, removeAddons: !!removeAddons }, session);
+        this._dropLinkKey("in", target);
+        if (res.mode === "stopped") {
+          await this.sync();
+        }
+        return res;
+      } catch (e) { return this.failed(e); }
+    },
+
+    async turnOffIncomingKeep(owner) {
+      try {
+        const session = this.session();
+        const target = String(owner || "");
+        const res = await this.ask("keep", { owner: target, keep: false }, session);
+        this._dropLinkKey("in", target);
+        return res;
+      } catch (e) { return this.failed(e); }
+    },
+
+    // ---- addon / Home / settings copy with SHA-256 borrowed-addon accounting ----
+
     work(f) {
       return { owner: f.owner, since: f.since, rev: f.rev };
     },
@@ -70942,29 +71645,45 @@ function createMoods(deps = {}) {
         this.check(session);
         return await run({ ...lock, started });
       } finally {
-        await this.ask("unlock", { token }, session);
+        try { await this.ask("unlock", { token }, session); } catch (_) { /* lock expires on server */ }
       }
     },
     checkAddonLock(lock) {
-      // Leave time for the bounded Stremio request, even if Android suspended the page.
       if (Date.now() - lock.started > 90000) throw new Error("The share update timed out. Try again.");
     },
     async copyAddons(f, session, lock) {
       const work = { ...this.work(f), token: lock.token };
       const mine = await this.collection(session);
       const byUrl = new Map(mine.map(a => [a.transportUrl, a]));
-      const before = new Set(lock.added), shared = new Set(lock.other);
+      const hashOf = new Map();
+      const getHash = async (url) => {
+        if (!hashOf.has(url)) hashOf.set(url, await this.sha256Hex(url));
+        return hashOf.get(url);
+      };
+      for (const a of mine) await getHash(a.transportUrl);
+      for (const a of (f.offer?.addons || [])) await getHash(a.transportUrl);
+
+      const before = new Set(lock.added);
+      const shared = new Set(lock.other);
       const stopping = new Set(lock.stopping);
+      const inSet = (set, url) => set.has(hashOf.get(url)) || set.has(url);
       const theirs = new Map((f.offer?.addons || []).map(a => [a.transportUrl, a]));
+
       const kept = mine.filter(a => !theirs.has(a.transportUrl) &&
-        (!before.has(a.transportUrl) || shared.has(a.transportUrl) || a.flags?.protected));
-      const borrowed = [...theirs.keys()].filter(url => !byUrl.has(url) || before.has(url) || shared.has(url) || stopping.has(url));
+        (!inSet(before, a.transportUrl) || inSet(shared, a.transportUrl) || a.flags?.protected));
+      const borrowedHashes = [];
+      for (const url of theirs.keys()) {
+        if (!byUrl.has(url) || inSet(before, url) || inSet(shared, url) || inSet(stopping, url)) {
+          borrowedHashes.push(hashOf.get(url));
+        }
+      }
       const first = Array.from(theirs.values(), a => byUrl.get(a.transportUrl) || { ...a, flags: {} });
       const next = [...first, ...kept];
       const changed = next.length !== mine.length || next.some((a, i) => a.transportUrl !== mine[i].transportUrl);
+
       if (!f.stopped) {
-        // Write the cleanup list first, so a lost Stremio reply or a closed app still leaves enough to undo.
-        await this.ask("stage", { ...work, added: [...new Set([...before, ...borrowed])] }, session);
+        const beforeHashes = lock.added.filter((x) => /^[0-9a-f]{64}$/.test(x));
+        await this.ask("stage", { ...work, added: [...new Set([...beforeHashes, ...borrowedHashes])] }, session);
       }
       let pullWait = null;
       if (changed) {
@@ -70975,87 +71694,17 @@ function createMoods(deps = {}) {
         await this.ask("leave", work, session);
         return { changed, pullWait };
       }
-      const { stopped } = await this.ask("record", { ...work, added: borrowed }, session);
+      const { stopped } = await this.ask("record", { ...work, added: borrowedHashes }, session);
       return { changed, stopped, pullWait };
     },
     copyHome(offer, viewer) {
-      if (!offer.home) return;
-      homeLayout.save({ order: offer.home.order, hidden: offer.home.hidden, names: offer.home.names }, viewer);
+      const home = this.sanitizeHome(offer.home);
+      if (!home) return;
+      homeLayout.save({ order: home.order, hidden: home.hidden, names: home.names }, viewer);
     },
-    keyEntries(links) {
-      const entries = {};
-      for (const link of links.filter(l => !l.stopped).sort((a, b) => a.since - b.since)) {
-        for (const key of this.KEYS) {
-          const value = link.keys?.[key];
-          if (!entries[key] && typeof value === "string" && value.trim()) {
-            entries[key] = { v: value.trim(), from: link.name || "Someone", owner: link.owner };
-          }
-        }
-      }
-      return entries;
-    },
-    async saveKeys(links, session) {
-      const entries = this.keyEntries(links);
-      const next = Object.keys(entries).length ? JSON.stringify({ account: session.id, ...entries }) : "";
-      while (this.keyWrite) await this.keyWrite.catch(() => {});
-      this.check(session);
-      const deadline = Date.now() + 20000;
-      while (sharedSettings.pendingClears?.has("veraBorrowedKey") && sharedSettings.applying && Date.now() < deadline) {
-        await new Promise(resolve => setTimeout(resolve, 100));
-        this.check(session);
-      }
-      if (sharedSettings.pendingClears?.has("veraBorrowedKey")) {
-        throw new Error("Vera is still clearing the previous account's keys. Try again in a moment.");
-      }
-      if (next === settings.veraBorrowedKey) return false;
-      const write = API ? Promise.resolve(API.saveSetting("veraBorrowedKey", next)) : Promise.resolve();
-      // The account reset waits for this write before clearing it.
-      this.keyWrite = write;
-      try {
-        await write;
-        this.check(session);
-        settings.veraBorrowedKey = next;
-        persistSettings();
-        return true;
-      } finally {
-        if (this.keyWrite === write) this.keyWrite = null;
-      }
-    },
-    pullKeys(summary, session) {
-      // Fetch and save in order so an older response cannot restore keys a later pull removed.
-      const pull = async () => {
-        const result = await this.ask("pull", { summary, borrowedKeys: true }, session);
-        return { ...result, changed: await this.saveKeys(result.from, session) };
-      };
-      const queued = this.keyPull ? this.keyPull.then(pull, pull) : pull();
-      this.keyPull = queued;
-      const clear = () => { if (this.keyPull === queued) this.keyPull = null; };
-      queued.then(clear, clear);
-      return queued;
-    },
-    async syncKeys() {
-      try {
-        const session = this.session();
-        if (Date.now() < this.nextKeyPull && this.keySession === session.key) return;
-        this.keySession = session.key;
-        this.nextKeyPull = Date.now() + 15000;
-        await this.pullKeys(true, session);
-      } catch (_) { /* next open or poll retries */ }
-    },
-    async refreshOfferedKeys() {
-      try {
-        const session = this.session();
-        const links = await this.ask("links", {}, session);
-        this.setOptions({ keys: links.shareKeys });
-        if (links.shareKeys) await this.sendKeys(session);
-      } catch (_) { /* the next share sync retries */ }
-    },
-    async copySettings(offer, session, lock, keysAlreadySaved = false) {
-      if (!keysAlreadySaved) {
-        await this.pullKeys(true, session);
-      }
-      const values = offer.settings || {};
-      if (!Object.keys(values).length) return;
+    async copySettings(offer, session, lock) {
+      const values = this.sanitizeSettings(offer.settings);
+      if (!values || !Object.keys(values).length) return;
       const deadline = Date.now() + 20000;
       while (sharedSettings.applying && Date.now() < deadline) {
         await new Promise(resolve => setTimeout(resolve, 100));
@@ -71065,13 +71714,12 @@ function createMoods(deps = {}) {
         throw new Error("Vera is still loading this account's settings. Try again in a moment.");
       }
       this.checkAddonLock(lock);
-      const allowed = new Set(sharedSettings.keys());
       const had = store.get("settings", null) || {};
       const next = { ...had };
       const at = Date.now();
       let changed = false;
       for (const [k, v] of Object.entries(values)) {
-        if (!allowed.has(k) || CREDENTIAL_KEYS.includes(k) || this.PERSONAL.includes(k) || had[k]?.v === v) continue;
+        if (had[k]?.v === v) continue;
         next[k] = { v, at: Math.max(at, ((had[k] && Number(had[k].at)) || 0) + 1) };
         changed = true;
       }
@@ -71079,7 +71727,7 @@ function createMoods(deps = {}) {
       if ((await sharedSettings.apply()) === false || sharedSettings.failed) throw new Error("Vera couldn't save the settings. Try again.");
       this.check(session);
     },
-    // One step of copying a taken setup in ("addons", "home", "settings"), then "done" tells the server
+
     async step(owner, step) {
       const t = this.taken.get(owner);
       if (!t) return { error: "That setup isn't waiting any more. Type the code again." };
@@ -71092,8 +71740,8 @@ function createMoods(deps = {}) {
         await this.withAddonLock(this.work(t), session, async (lock) => {
           this.checkAddonLock(lock);
           if (step === "addons") pullWait = (await this.copyAddons(t, session, lock))?.pullWait || null;
-          if (step === "home") this.copyHome(t.offer, session.viewer);
-          if (step === "settings") await this.copySettings(t.offer, session, lock);
+          if (step === "home" && t.allowHome !== false) this.copyHome(t.offer, t.viewer || session.viewer);
+          if (step === "settings" && t.allowSettings !== false) await this.copySettings(t.offer, session, lock);
           if (step === "done") await this.ask("applied", { ...this.work(t), token: lock.token }, session);
         }, true);
         if (pullWait) {
@@ -71101,93 +71749,53 @@ function createMoods(deps = {}) {
           this.check(session);
         }
         if (step === "addons") t.addonsDone = true;
-        if (step === "done") this.taken.delete(owner);
+        if (step === "done") {
+          if (!t.keep) this._dropLinkKey("in", owner);
+          else this._recordAppliedRev(owner, t.since, t.rev);
+          this.taken.delete(owner);
+        }
         return { ok: true };
       } catch (e) { return this.failed(e); }
     },
 
-    // ---- both, as Vera opens ----
+    // ---- background sync (Phone, TV, Desktop) ----
 
-    // The owner: a changed setup goes up while anyone is kept up to date. The member: newer setups come in, and a
-    // stopped one's addons come off. { changed } when this account's addons, Home or settings changed.
-    async sync() {
-      let session;
-      try { session = this.session({ background: true }); }
-      catch (e) { return e.reason === "signedOut" ? { changed: false } : this.failed(e); }
-      if (this.syncing) {
-        try { this.check(this.syncing.session); }
-        catch (_) { return this.syncing.promise.then(() => this.sync()); }
-        return this.syncing.promise;
-      }
-      let changed = false;
-      const promise = (async () => {
-        let problem = null;
-        try {
-          const links = await this.ask("links", {}, session);
-          if (typeof links.shareKeys === "boolean") this.setOptions({ keys: links.shareKeys });
-          if (links.shareKeys) {
-            try { await this.sendKeys(session); }
-            catch (e) { problem = e; }
-          }
-          if (links.links.some(l => l.keep)) await this.offer(false, session, links.rev);
-        } catch (e) { problem = e; }
-        const pulled = await this.pullKeys(false, session);
-        changed = pulled.changed;
-        for (const f of pulled.from) {
-          this.check(session);
-          try {
-            if (f.stopped || f.offer) {
-              const work = this.work(f);
-              let pullWait = null;
-              await this.withAddonLock({ ...work, stopped: f.stopped }, session, async (lock) => {
-                const copy = await this.copyAddons(f, session, lock);
-                pullWait = copy.pullWait || null;
-                changed ||= copy.changed;
-                if (f.stopped || copy.stopped) return;
-                this.check(session);
-                this.checkAddonLock(lock);
-                this.copyHome(f.offer, f.viewer || session.viewer);
-                await this.copySettings(f.offer, session, lock, true);
-                await this.ask("applied", { ...work, token: lock.token }, session);
-                changed = true;
-              });
-              if (pullWait) {
-                await pullWait.catch(() => {});
-                this.check(session);
-              }
-            }
-          } catch (e) { problem ||= e; }
-        }
-        if (problem) throw problem;
-        return { changed };
-      })().catch((e) => ({ changed, ...this.failed(e) })).finally(() => { this.syncing = null; });
-      this.syncing = { session, promise };
-      return promise;
-    },
-
-    async leave(owner) {
+    async syncBackground() {
       try {
-        const session = this.session();
-        await this.ask("disconnect", { owner: String(owner || "") }, session);
-        const synced = await this.sync();
-        if (synced && synced.error) return synced;
-        return { ok: true, changed: !!(synced && synced.changed) };
-      } catch (e) { return this.failed(e); }
+        await this.clearLegacyBorrowedKeys();
+        const session = this.session({ background: true });
+        if (Date.now() < this.nextBgSync && this.bgSession === session.key) return;
+        this.bgSession = session.key;
+        this.nextBgSync = Date.now() + 15 * 60000;
+        await this.sync();
+      } catch (_) { /* next open or focus retries */ }
     },
 
-    // After Delete my data (veraDeleteNow, dxbi.plugin.js): every setup from someone else has ended on `transport`'s
-    // server, and `pending` of them still have addons in this Stremio account. Those come off, and the API keys they
-    // brought leave this device. One that fails doesn't stop the others. Cloud sync is off, so this asks that server
-    // through its own transport, and one session is kept throughout: another account signing in ends it. `started` is
-    // who confirmed: a Stremio profile of the same account opened since has its own addons, so those are left alone.
+    syncKeys() { return this.syncBackground(); },
+
+    // After Delete my data (veraDeleteData, dxbi.plugin.js): every setup from someone else has ended on `transport`'s
+    // server, and `pending` of them still have addons in this Stremio account. Those come off, and any legacy borrowed
+    // API keys leave this device. Cloud sync is off, so this asks that server through its own transport.
     async cleanUpDeleted(started, transport, pending) {
-      // (background: whether this profile may was checked before the delete, and a child's may be open by now)
-      const session = { ...this.session({ background: true }), transport }, out = { addonsLeft: false, keysLeft: false };
-      if (session.id !== started.id) throw Object.assign(new Error("Account changed."), { reason: "accountChanged" });
-      try { await this.saveKeys([], session); }
-      catch (e) { out.keysLeft = true; log("keys from a shared setup not removed after the delete", e.message); }
+      const auth = cloudSync.auth();
+      if (!auth || auth.id !== started.id) {
+        throw Object.assign(new Error("Account changed."), { reason: "accountChanged" });
+      }
+      const out = { addonsLeft: false, keysLeft: false };
+      if (settings.veraBorrowedKey) {
+        try {
+          if (API && typeof API.saveSetting === "function") await API.saveSetting("veraBorrowedKey", "");
+          settings.veraBorrowedKey = "";
+          if (typeof persistSettings === "function") persistSettings();
+        } catch (e) {
+          out.keysLeft = true;
+          log("keys from a shared setup not removed after the delete", e.message);
+        }
+      }
+      this.resetForEndpoint();
       if (!pending) return out;
-      if (session.self !== started.self) return { ...out, addonsLeft: true };
+      if (auth.self !== started.self) return { ...out, addonsLeft: true };
+      const session = { ...this.session({ background: true }), transport };
       try {
         const { from } = await this.ask("pull", { summary: true }, session);
         for (const f of from.filter((each) => each.stopped)) {
@@ -71202,31 +71810,178 @@ function createMoods(deps = {}) {
       return out;
     },
 
-    // What Share your setup shows: this account, its choices, who gets its setup and whose it gets
+    async sync() {
+      // Clear any legacy borrowed API keys first, even for Stremio sub-profiles.
+      await this.clearLegacyBorrowedKeys();
+      let session;
+      try { session = this.session({ background: true }); }
+      catch (e) { return (e.reason === "signedOut" || e.reason === "subProfileBlocked") ? { changed: false } : this.failed(e); }
+      if (this.syncing) {
+        try { this.check(this.syncing.session); }
+        catch (_) { return this.syncing.promise.then(() => this.sync()); }
+        return this.syncing.promise;
+      }
+      let changed = false;
+      const promise = (async () => {
+        let problem = null;
+        const canApplyIncoming = this.canManage();
+        if (canApplyIncoming) {
+          // Auto-recover any locally pending claim (even past the 15-min window if the owner already approved it).
+          const pendingClaim = this._readJson(this.pendingClaimKey(), null);
+          if (pendingClaim && pendingClaim.code) {
+            try {
+              const recovered = await this.claimState(pendingClaim.code, { background: true });
+              if (recovered.reason === "ended" || recovered.reason === "denied") {
+                this._writeJson(this.pendingClaimKey(), null);
+              }
+            } catch (_) { /* ignore transient network error */ }
+          }
+          try {
+            const links = await this.ask("links", {}, session);
+            this._reconcileLinkKeys("out", links.links.filter((l) => l.keep).map((l) => `${l.id}:${l.since}`));
+            if (links.links.some((l) => l.keep)) await this.pushUpdates(links.links, session);
+          } catch (e) { problem = e; }
+        }
+        const pulled = await this.ask("pull", { summary: false }, session);
+        this._reconcileLinkKeys("in", pulled.from.filter((f) => !f.stopped).map((f) => `${f.owner}:${f.since}`));
+        for (const f of pulled.from) {
+          this.check(session);
+          try {
+            if (f.stopped) {
+              this._dropLinkKey("in", f.owner);
+              const work = this.work(f);
+              let pullWait = null;
+              await this.withAddonLock({ ...work, stopped: true }, session, async (lock) => {
+                const copy = await this.copyAddons(f, session, lock);
+                pullWait = copy.pullWait || null;
+                changed ||= copy.changed;
+              });
+              if (pullWait) {
+                await pullWait.catch(() => {});
+                this.check(session);
+              }
+              continue;
+            }
+            if (!canApplyIncoming || !f.envelope) continue;
+            const rec = this._getLinkRecord("in", f.owner, f.since);
+            if (!rec) continue; // Encrypted with another device's pairing key; that device applies it
+            // Strict monotonic high-water mark: reject replayed envelopes even if the server resets pulled_rev.
+            if (Number(f.rev) <= (Number(rec.lastRev) || 0)) continue;
+            const allowHome = !!(rec.allowHome && f.allowHome);
+            const allowSettings = !!(rec.allowSettings && f.allowSettings);
+            const aad = ["vera-share-v2", f.owner, session.id, f.since, f.rev];
+            const plain = await this.decryptEnvelope(rec.key, aad, f.envelope);
+            const offer = this.validateDecryptedOffer(plain, { allowHome, allowSettings });
+            const work = this.work(f);
+            let pullWait = null;
+            await this.withAddonLock({ ...work, stopped: false }, session, async (lock) => {
+              const copy = await this.copyAddons({ ...f, offer }, session, lock);
+              pullWait = copy.pullWait || null;
+              changed ||= copy.changed;
+              if (copy.stopped) return;
+              this.check(session);
+              this.checkAddonLock(lock);
+              if (allowHome) this.copyHome(offer, f.viewer || session.viewer);
+              if (allowSettings) await this.copySettings(offer, session, lock);
+              await this.ask("applied", { ...work, token: lock.token }, session);
+              if (!f.keep) this._dropLinkKey("in", f.owner);
+              else this._recordAppliedRev(f.owner, f.since, f.rev);
+              changed = true;
+            });
+            if (pullWait) {
+              await pullWait.catch(() => {});
+              this.check(session);
+            }
+          } catch (e) { problem ||= e; }
+        }
+        if (problem) throw problem;
+        return { changed };
+      })().catch((e) => ({ changed, ...this.failed(e) })).finally(() => { this.syncing = null; });
+      this.syncing = { session, promise };
+      return promise;
+    },
+
     async state() {
       if (!cloudSync.auth()) return { signedIn: false };
       try {
+        await this.clearLegacyBorrowedKeys();
         const session = this.session();
         const [links, pulled, addons] = await Promise.all([
-          this.ask("links", {}, session), this.ask("pull", { summary: true }, session), this.collection(session),
+          this.ask("links", {}, session),
+          this.ask("pull", { summary: true }, session),
+          this.collection(session),
         ]);
         this.check(session);
-        const layout = homeLayout.data();
-        const borrowed = new Set(pulled.from.flatMap(f => f.added));
-        if (typeof links.shareKeys === "boolean") this.setOptions({ keys: links.shareKeys });
+        const layout = this.sanitizeHome(homeLayout.data());
+        const borrowed = new Set(pulled.from.flatMap((f) => f.added));
+        let shareableAddons = 0;
+        for (const a of addons) {
+          const h = await this.sha256Hex(a.transportUrl);
+          if (!borrowed.has(h) && !borrowed.has(a.transportUrl) && this.validateAddon(a)) shareableAddons++;
+        }
+        this._reconcileLinkKeys("out", links.links.filter((l) => l.keep).map((l) => `${l.id}:${l.since}`));
+        this._reconcileLinkKeys("in", pulled.from.filter((f) => !f.stopped).map((f) => `${f.owner}:${f.since}`));
+        const pendingLocal = this._readJson(this.pendingInviteKey(), null);
+        let pending = null;
+        if (links.pending && pendingLocal && pendingLocal.codeId === links.pending.codeId && pendingLocal.ownerPub && links.pending.member?.pub) {
+          try {
+            const sas = await this._ensureRevealed(pendingLocal, links.pending.member, links.pending.status || "claimed", session);
+            pending = {
+              code: pendingLocal.code,
+              sas,
+              expires: links.pending.expires,
+              member: links.pending.member,
+            };
+          } catch (_) { /* ignore tampered pending reveal */ }
+        }
+        let claimLocal = this._readJson(this.pendingClaimKey(), null);
+        // Keep surfacing a saved claim up to 24h after expiry (matching server retention) so post-expiry approvals stay recoverable.
+        let pendingClaim = null;
+        if (claimLocal && claimLocal.code && Number(claimLocal.expires || 0) + 86400000 > Date.now()) {
+          if (Number(claimLocal.expires || 0) <= Date.now()) {
+            const probed = await this.claimState(claimLocal.code);
+            if (probed.reason === "ended" || probed.reason === "denied") {
+              this._writeJson(this.pendingClaimKey(), null);
+              claimLocal = null;
+            } else if (probed.status === "approved") {
+              pendingClaim = { code: claimLocal.code, name: probed.name || claimLocal.name || "Someone", sas: claimLocal.sas || "", expires: claimLocal.expires, status: "approved" };
+            }
+          }
+          if (!pendingClaim && claimLocal) {
+            pendingClaim = { code: claimLocal.code, name: claimLocal.name || "Someone", sas: claimLocal.sas || "", expires: claimLocal.expires };
+          }
+        }
         return {
-          signedIn: true, email: this.mask(this.me().email), name: this.myName(), options: this.options(),
-          addons: addons.filter(a => !borrowed.has(a.transportUrl)).length,
-          hasHome: !!(layout.order.length || layout.hidden.length || Object.keys(layout.names).length),
-          hasKeys: this.KEYS.some((k) => typeof settings[k] === "string" && settings[k].trim()),
-          hasBorrowedKeys: pulled.from.some(f => !f.stopped && f.hasKeys),
-          allowShareCredentials: links.allowShareCredentials !== false,
-          links: links.links, rev: links.rev, now: links.now,
-          from: pulled.from.filter((f) => !f.stopped).map((f) => ({ owner: f.owner, name: f.name, keep: f.keep })),
+          signedIn: true,
+          email: this.mask(this.me().email),
+          name: this.myName(),
+          options: this.options(),
+          addons: shareableAddons,
+          hasHome: !!layout,
+          links: links.links.map((l) => ({
+            ...l,
+            canPushHere: !!this._getLinkRecord("out", l.id, l.since),
+          })),
+          pending,
+          pendingClaim,
+          now: links.now,
+          from: pulled.from.filter((f) => !f.stopped).map((f) => ({
+            owner: f.owner,
+            name: f.name,
+            keep: f.keep,
+            allowHome: f.allowHome,
+            allowSettings: f.allowSettings,
+            since: f.since,
+            canUpdateHere: !!this._getLinkRecord("in", f.owner, f.since),
+            addedCount: Array.isArray(f.added) ? f.added.length : 0,
+          })),
         };
       } catch (e) { return { signedIn: true, ...this.failed(e) }; }
     },
   };
+  if (typeof accountSession !== "undefined" && accountSession && typeof accountSession.onAccountSwitch === "function") {
+    accountSession.onAccountSwitch("veraShare", () => veraShare.resetForAccount());
+  }
 /* VERA:END vera/sync/share.js */
 
   const publicSettings = Object.defineProperties({}, Object.fromEntries(Object.keys(settings)
@@ -72326,18 +73081,23 @@ function createMoods(deps = {}) {
         }
         return { ok: true, allowed: restrict.toggleAllowed(type, id) };
       },
-      // Vera (REV 123): Share your setup (vera/share.js; the screens are VeraShare.kt). Each answers { error, reason }
+      // Vera (REV 123 / Share v2): Share your setup (vera/sync/share.js; the screens are VeraShare.kt). Each answers { error, reason }
       // when it can't
       veraShareState() { return veraShare.state(); },
       veraShareOptions(next) { return veraShare.updateOptions(next); },
-      veraShareCode(expectedKeys) { return veraShare.makeCode(expectedKeys === true); },
-      veraShareCodeState(code) { return veraShare.ask("codeState", { code: String(code || "") }).catch((e) => veraShare.failed(e)); },
-      veraShareCancel(code) { return veraShare.ask("cancel", { code: String(code || "") }).catch((e) => veraShare.failed(e)); },
-      veraShareKeep(member, keep) { return veraShare.ask("keep", { member: String(member || ""), keep: !!keep }).catch((e) => veraShare.failed(e)); },
-      veraShareStop(member) { return veraShare.ask("stop", { member: String(member || "") }).catch((e) => veraShare.failed(e)); },
-      veraShareLeave(owner) { return veraShare.leave(String(owner || "")); },
+      veraShareCode() { return veraShare.makeCode(); },
+      veraShareCodeState(code) { return veraShare.codeState(code); },
+      veraShareApprove(code, memberPub) { return veraShare.approve(code, memberPub); },
+      veraShareDeny(code) { return veraShare.deny(code); },
+      veraShareCancel(code) { return veraShare.cancel(code); },
+      veraShareKeep(member, keep) { return keep ? Promise.resolve({ error: "To turn updates back on, share a new code so they can approve it.", reason: "keepEscalation" }) : veraShare.turnOffKeep(member); },
+      veraShareStop(member) { return veraShare.stop(member); },
+      veraShareLeave(owner) { return veraShare.disconnect(owner, true); },
       veraSharePeek(code) { return veraShare.peek(String(code || "")); },
-      veraShareTake(code) { return veraShare.take(String(code || "")); },
+      veraShareClaim(code) { return veraShare.claim(String(code || "")); },
+      veraShareClaimState(code) { return veraShare.claimState(String(code || "")); },
+      veraShareDisconnect(owner, removeAddons) { return veraShare.disconnect(owner, removeAddons !== false); },
+      veraShareIncomingKeepOff(owner) { return veraShare.turnOffIncomingKeep(owner); },
       veraShareStep(owner, step) { return veraShare.step(String(owner || ""), String(step || "")); },
       veraShareSync() { return veraShare.sync(); },
       // Settings and Addons on a kids profile: closed until the parental PIN is given (it then stays open,

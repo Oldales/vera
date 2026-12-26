@@ -547,20 +547,13 @@ private fun ScreensNav(
                         onShare = { nav.push("share") },
                     )
                 }
-                // Vera (REV 123): Share your setup
+                // Vera (REV 123 / Share v2): Share your setup
                 composable("share") {
                     com.notdxbi.dxbi.tv.phone.ui.settings.VeraShareScreen(stremio, onBack = { nav.popBackStack() },
-                        onCode = { keys -> nav.push("share/code?keys=$keys") }, onEnter = { nav.push("share/enter") })
+                        onCode = { nav.push("share/code") }, onEnter = { nav.push("share/enter") })
                 }
-                composable(
-                    "share/code?keys={keys}",
-                    arguments = listOf(navArgument("keys") { type = NavType.BoolType; defaultValue = false }),
-                ) { e ->
-                    com.notdxbi.dxbi.tv.phone.ui.settings.VeraShareCodeScreen(
-                        stremio,
-                        expectedKeys = e.arguments?.getBoolean("keys") == true,
-                        onBack = { nav.popBackStack() },
-                    )
+                composable("share/code") {
+                    com.notdxbi.dxbi.tv.phone.ui.settings.VeraShareCodeScreen(stremio, onBack = { nav.popBackStack() })
                 }
                 composable("share/enter") {
                     com.notdxbi.dxbi.tv.phone.ui.settings.VeraShareEnterScreen(stremio, onBack = { nav.popBackStack() }, onHome = { nav.switchTo(Tab.Home) })

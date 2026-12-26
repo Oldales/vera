@@ -163,8 +163,8 @@ describe("Step 4: Worker policy flags (REQUIRE_ENCRYPTED_KEYS, ALLOW_SHARE_CREDE
     }
   });
 
-  test("ALLOW_SHARE_CREDENTIALS=false rejects Share credential upload while keeping addon-only Share working", async () => {
-    const fx = await loadWorkerFixture({ ALLOW_SHARE_CREDENTIALS: "false" });
+  test("Share v2 rejects legacy API-key credential sharing permanently (410) and pairs via E2EE code + owner approval", async () => {
+    const fx = await loadWorkerFixture();
     try {
       const ask = async (who, body) => {
         const r = await fx.worker.fetch(new Request("https://sync.example.test/share", {
@@ -174,63 +174,57 @@ describe("Step 4: Worker policy flags (REQUIRE_ENCRYPTED_KEYS, ALLOW_SHARE_CREDE
         }), fx.env);
         return { status: r.status, body: await r.json() };
       };
-      const baseOffer = {
-        v: 1, keep: true, home: null, settings: { ratings: true }, keys: null,
-        addons: [{ transportUrl: "https://addon.example.test/manifest.json", manifest: { id: "a1", name: "Addon", types: ["movie"] }, flags: {} }],
+      const makePub = (seed) => {
+        const b = Buffer.alloc(65, seed);
+        b[0] = 4;
+        return b.toString("base64url");
       };
 
-      // Rejects keyChoice: true on offer
-      const badOffer = await ask("alex", { op: "offer", offer: baseOffer, keyChoice: true, keys: { tmdbKey: "secret-key" } });
-      assert.equal(badOffer.status, 403);
-      assert.equal(badOffer.body.reason, "shareCredentialsDisabled");
-
-      // Rejects offerKeys with keyChoice: true
+      // Rejects legacy plaintext offer and API-key sharing ops unconditionally
+      assert.equal((await ask("alex", { op: "offer", offer: {} })).status, 426);
       const badKeys = await ask("alex", { op: "offerKeys", keyChoice: true, keys: { tmdbKey: "secret-key" } });
-      assert.equal(badKeys.status, 403);
-      assert.equal(badKeys.body.reason, "shareCredentialsDisabled");
+      assert.equal(badKeys.status, 410);
+      assert.equal(badKeys.body.reason, "shareCredentialsRemoved");
 
-      // Addon-only offer + code + peek + take succeeds cleanly
-      const okOffer = await ask("alex", { op: "offer", offer: baseOffer, keyChoice: false, name: "Alex" });
-      assert.equal(okOffer.status, 200);
-      assert.equal(okOffer.body.hasKeys, false);
-      assert.equal(okOffer.body.shareKeys, false);
-
-      const links = await ask("alex", { op: "links" });
-      assert.equal(links.status, 200);
-      assert.equal(links.body.allowShareCredentials, false);
-
-      const made = await ask("alex", { op: "code", rev: okOffer.body.rev });
+      // E2EE Vaudenay commit-then-reveal pairing codeId -> peek -> claim -> reveal -> approve -> claimState succeeds cleanly
+      const ownerPub = makePub(1);
+      const ownerNonce = Buffer.alloc(32, 9).toString("base64url");
+      const ownerCommit = createHash("sha256").update(`vera-share-commit-v2|${ownerPub}|${ownerNonce}`).digest("hex");
+      const memberPub = makePub(2);
+      const codeId = createHash("sha256").update("hardening-code").digest("hex").slice(0, 32);
+      const preview = {
+        name: "Alex", keep: true, home: false, settings: true,
+        addons: [{ name: "Addon", host: "addon.example.test", types: ["movie"] }],
+      };
+      const made = await ask("alex", { op: "code", codeId, ownerCommit, preview });
       assert.equal(made.status, 200);
-      const peek = await ask("sam", { op: "peek", code: made.body.code });
-      assert.equal(peek.status, 200);
-      assert.equal(peek.body.keys, false);
-      const taken = await ask("sam", { op: "take", code: made.body.code, owner: peek.body.owner, rev: peek.body.rev, viewer: "main", name: "Sam" });
-      assert.equal(taken.status, 200);
-      assert.equal(taken.body.hasKeys, false);
-      assert.equal(taken.body.offer.addons.length, 1);
+      assert.equal(made.body.ok, true);
 
-      // Even if share_offers previously had shareKeys: true + keys before ALLOW_SHARE_CREDENTIALS was turned off,
-      // code, peek, and take must never create share_key_codes/share_key_grants or advertise keys.
-      const keyOffer = JSON.stringify({ ...baseOffer, shareKeys: true, keys: { tmdbKey: "legacy-shared" } });
-      await fx.db.prepare("UPDATE share_offers SET v = ?, rev = rev + 1 WHERE owner = 'alex'").bind(keyOffer).run();
-      const [afterUpdate] = (await fx.db.prepare("SELECT rev FROM share_offers WHERE owner = 'alex'").all()).results;
-      const refusedCode = await ask("alex", { op: "code", rev: afterUpdate.rev, hasKeys: true });
-      assert.equal(refusedCode.status, 403);
-      assert.equal(refusedCode.body.reason, "shareCredentialsDisabled");
-      const safeCode = await ask("alex", { op: "code", rev: afterUpdate.rev, hasKeys: false });
-      assert.equal(safeCode.status, 200);
-      const keyCodeRows = (await fx.db.prepare("SELECT * FROM share_key_codes WHERE code = ?").bind(safeCode.body.code).all()).results;
-      assert.equal(keyCodeRows.length, 0, "no share_key_codes row created when ALLOW_SHARE_CREDENTIALS=false");
-      // Even if a pre-existing share_key_codes row had enabled=1, peek and take must not advertise or grant keys.
-      await fx.db.prepare("INSERT INTO share_key_codes(code, enabled) VALUES (?, 1)").bind(safeCode.body.code).run();
-      const safePeek = await ask("jo", { op: "peek", code: safeCode.body.code });
-      assert.equal(safePeek.status, 200);
-      assert.equal(safePeek.body.keys, false, "peek must never advertise keys when ALLOW_SHARE_CREDENTIALS=false");
-      const safeTake = await ask("jo", { op: "take", code: safeCode.body.code, owner: safePeek.body.owner, rev: safePeek.body.rev, viewer: "main", name: "Jo" });
-      assert.equal(safeTake.status, 200);
-      assert.equal(safeTake.body.hasKeys, false, "take must never advertise hasKeys when ALLOW_SHARE_CREDENTIALS=false");
-      const grantRows = (await fx.db.prepare("SELECT * FROM share_key_grants WHERE owner = 'alex' AND member = 'jo'").all()).results;
-      assert.equal(grantRows.length, 0, "no share_key_grants row created when ALLOW_SHARE_CREDENTIALS=false");
+      const peek = await ask("sam", { op: "peek", codeId });
+      assert.equal(peek.status, 200);
+      assert.equal(peek.body.addons[0].host, "addon.example.test");
+      assert.equal(peek.body.ownerCommit, ownerCommit);
+      assert.equal("owner" in peek.body, false);
+
+      const claimed = await ask("sam", { op: "claim", codeId, memberPub, viewer: "main", name: "Sam" });
+      assert.equal(claimed.status, 200);
+      assert.equal(claimed.body.status, "claimed");
+
+      const revealed = await ask("alex", { op: "reveal", codeId, ownerPub, ownerNonce });
+      assert.equal(revealed.status, 200);
+      assert.equal(revealed.body.state, "revealed");
+
+      const iv = Buffer.alloc(12, 3).toString("base64url");
+      const ciphertext = Buffer.alloc(64, 4).toString("base64url");
+      const approved = await ask("alex", { op: "approve", codeId, iv, ciphertext, name: "Alex" });
+      assert.equal(approved.status, 200);
+
+      const ready = await ask("sam", { op: "claimState", codeId });
+      assert.equal(ready.status, 200);
+      assert.equal(ready.body.status, "approved");
+      assert.equal(ready.body.allowHome, false);
+      assert.equal(ready.body.allowSettings, true);
+      assert.deepEqual(ready.body.envelope, { iv, ciphertext });
     } finally {
       fx.restore();
     }
@@ -328,11 +322,12 @@ describe("Step 4: Activity-based idle-account pruning cron", () => {
       await fx.db.prepare("INSERT INTO entries(account, k, t, v, s) VALUES ('u2', 'viewers', ?, '{\"list\":[]}', ?)").bind(idleAt, idleAt).run();
       await fx.db.prepare("INSERT INTO account_activity(account, last_seen) VALUES ('u2', ?)").bind(idleAt).run();
 
-      // Account u3: truly idle for 150 days, WITH a pending share_links cleanup record (added non-empty)
+      // Account u3: truly idle for 150 days, WITH a recent pending share_links cleanup record (added non-empty, within 90-day hard TTL)
+      const recentStop = now - 30 * day;
       await fx.db.prepare("INSERT INTO entries(account, k, t, v, s) VALUES ('u3', 'viewers', ?, '{\"list\":[]}', ?)").bind(idleAt, idleAt).run();
       await fx.db.prepare("INSERT INTO account_activity(account, last_seen) VALUES ('u3', ?)").bind(idleAt).run();
-      await fx.db.prepare("INSERT INTO share_links(owner, member, name, email, keep, since, added, stopped) VALUES ('alex', 'u3', 'u3', 'u@e', 0, ?, '[\"https://addon.example.test/manifest.json\"]', ?)")
-        .bind(idleAt, idleAt).run();
+      await fx.db.prepare("INSERT INTO share_links(owner, member, name, email, owner_name, keep, since, added, stopped) VALUES ('alex', 'u3', 'u3', 'u@e', 'Alex', 0, ?, '[\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"]', ?)")
+        .bind(recentStop, recentStop).run();
 
       // Account u4: legacy row with NO account_activity row yet -> backfilled with `now` on first cron run, NOT pruned!
       await fx.db.prepare("INSERT INTO entries(account, k, t, v, s) VALUES ('u4', 'viewers', ?, '{\"list\":[]}', ?)").bind(oldWrite, oldWrite).run();
@@ -344,7 +339,7 @@ describe("Step 4: Activity-based idle-account pruning cron", () => {
 
       const pendingLink = (await fx.db.prepare("SELECT owner, member, added FROM share_links WHERE member = 'u3'").all()).results;
       assert.equal(pendingLink.length, 1, "pending share_links cleanup record preserved for idle member u3");
-      assert.equal(pendingLink[0].added, '["https://addon.example.test/manifest.json"]');
+      assert.equal(pendingLink[0].added, '["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]');
 
       const u2Act = (await fx.db.prepare("SELECT * FROM account_activity WHERE account = 'u2'").all()).results;
       assert.equal(u2Act.length, 0, "idle u2 with no pending share_links removed from account_activity");
@@ -551,12 +546,11 @@ describe("Step 4: Public repo configuration, migrations, defaults & docs", () =>
     assert.match(wrangler, /name = "IP_LIMIT"/);
     assert.match(wrangler, /name = "ACCOUNT_LIMIT"/);
     assert.match(wrangler, /REQUIRE_ENCRYPTED_KEYS = "false"/);
-    assert.match(wrangler, /ALLOW_SHARE_CREDENTIALS = "true"/);
     assert.match(wrangler, /ENABLE_REMOTE_LOG = "false"/);
     assert.match(wrangler, /\[env\.public\]/);
     assert.match(wrangler, /name = "vera-sync-public"/);
     assert.match(wrangler, /REQUIRE_ENCRYPTED_KEYS = "true"/);
-    assert.match(wrangler, /ALLOW_SHARE_CREDENTIALS = "false"/);
+    assert.doesNotMatch(wrangler, /ALLOW_SHARE_CREDENTIALS/);
 
     const pkg = JSON.parse(readFileSync(join(root, "tools/profile-sync/package.json"), "utf8"));
     assert.match(pkg.scripts.deploy, /wrangler d1 migrations apply DB --remote && wrangler deploy/);
@@ -579,7 +573,7 @@ describe("Step 4: Public repo configuration, migrations, defaults & docs", () =>
     };
     const fresh = made(...migrations.map(([, sql]) => sql));
     assert.deepEqual(fresh, made(schema), "the migrations together make schema.sql");
-    for (const expected of ["entries", "account_activity", "share_offers", "share_links", "logs", "diary_lines", "diary_accounts", "diary_viewers", "diary_alias", "diary_markers"]) {
+    for (const expected of ["entries", "account_activity", "share_codes", "share_links", "share_envelopes", "logs", "diary_lines", "diary_accounts", "diary_viewers", "diary_alias", "diary_markers"]) {
       assert.ok(fresh[`table ${expected}`], `migrations create table ${expected}`);
     }
 
@@ -588,6 +582,25 @@ describe("Step 4: Public repo configuration, migrations, defaults & docs", () =>
     assert.equal(diary, readFileSync(join(root, "vera/sync/diary.sql"), "utf8").replace(/\r\n/g, "\n"), "0003_diary.sql matches vera/sync/diary.sql");
     for (const [statement] of diary.matchAll(/^CREATE (?:TABLE|(?:UNIQUE )?INDEX)\b.*$/gm)) assert.match(statement, / IF NOT EXISTS /);
     assert.deepEqual(made(...migrations.map(([, sql]) => sql), diary), fresh, "applying it twice changes nothing");
+
+    // 0005_share_v2.sql preserves existing v1 share_links rows with non-empty `added` as `stopped` cleanup rows while purging plaintext tables
+    const upgradeDb = new DatabaseSync(":memory:");
+    for (const [name, sql] of migrations) {
+      if (name === "0005_share_v2.sql") {
+        upgradeDb.exec(
+          "INSERT INTO share_links(owner, member, name, email, keep, since, added, stopped) " +
+          "VALUES ('alex', 'sam', 'Sam', 's@e', 1, 100, '[\"https://aio.example/SECRET/manifest.json\"]', NULL), " +
+          "('alex', 'jo', 'Jo', 'j@e', 1, 100, '[]', NULL);"
+        );
+      }
+      upgradeDb.exec(sql);
+    }
+    const migratedLinks = upgradeDb.prepare("SELECT owner, member, keep, added, stopped FROM share_links").all();
+    assert.equal(migratedLinks.length, 1, "only non-empty v1 share_links preserved for cleanup");
+    assert.equal(migratedLinks[0].member, "sam");
+    assert.equal(migratedLinks[0].keep, 0);
+    assert.ok(migratedLinks[0].stopped > 0, "migrated v1 row marked stopped");
+    assert.equal(migratedLinks[0].added, '["https://aio.example/SECRET/manifest.json"]');
 
     const syncReadme = readFileSync(join(root, "tools/profile-sync/README.md"), "utf8");
     assert.doesNotMatch(syncReadme, /hashed in memory for 10 min/i);
