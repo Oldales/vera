@@ -95,11 +95,12 @@ enum WatchProgress {
     }
 
     /**
-     * JS cleanup for a handoff that Swift rejected in `handOver(_:)`: parks the page on `#/dxbi`
-     * (only when the page's current `partyVideo` owns the rejected `playbackId` on its hash) before
-     * calling `playerClosed()`, so `closeHandoff` never calls `history.back()` onto an earlier
-     * `#/player/...` history entry and relaunches the previous stream; leaves any different active
-     * playback in `window.__dxbiIos.active` and any prior `pendingClose` intact.
+     * JS cleanup for a handoff that Swift rejected in `handOver(_:)`: checks whether the bridge's live
+     * `session.getActive()` (not stale `partyVideo`) still owns the rejected `playbackId` via
+     * `tv.playbackMoved` / `tv.activeTarget`, sparing any newer request preparing on the same route;
+     * when it does, parks on `#/dxbi` before calling `playerClosed()` so `closeHandoff` never pops
+     * `history.back()` onto an earlier `#/player/...` entry, while preserving any different active
+     * playback in `window.__dxbiIos.active` and any prior `pendingClose`.
      */
     static func jsRejectHandoff(payload: JSON, owner: Owner) -> String {
         guard !owner.offline, !owner.playbackId.isEmpty else { return "" }
@@ -118,7 +119,7 @@ enum WatchProgress {
         let pid = Json.quote(owner.playbackId)
         let quotedHash = Json.quote(hash)
         let encoded = Json.quote(Json.encode(close))
-        return "(function(){var ios=window.__dxbiIos,tv=window.__dxbiTv;if(!ios)return;var activeId=\"\";try{activeId=(ios.active&&JSON.parse(ios.active).playbackId)||\"\";}catch(_){}if(activeId===\(pid))ios.active=\"\";var pv=tv&&tv.partyVideo;if(pv&&pv.playbackId===\(pid)&&\(quotedHash)&&location.hash===\(quotedHash))location.replace(\"#/dxbi\");var prev=ios.pendingClose,c=\(encoded);ios.pendingClose=c;if(tv&&tv.playerClosed)tv.playerClosed();if(ios.pendingClose===c)ios.pendingClose=prev||\"\";else if(prev&&!ios.pendingClose)ios.pendingClose=prev;})();"
+        return "(function(){var ios=window.__dxbiIos,tv=window.__dxbiTv;if(!ios)return;var activeId=\"\";try{activeId=(ios.active&&JSON.parse(ios.active).playbackId)||\"\";}catch(_){}if(activeId===\(pid))ios.active=\"\";var owns=false;if(tv&&tv.playbackMoved&&tv.activeTarget){var prevT=tv.activeTarget();tv.playbackMoved(\(pid),\"__veraReject\");owns=tv.activeTarget()===\"__veraReject\";if(owns)tv.playbackMoved(\(pid),prevT);}if(!owns)return;if(\(quotedHash)&&location.hash===\(quotedHash))location.replace(\"#/dxbi\");var prev=ios.pendingClose,c=\(encoded);ios.pendingClose=c;if(tv&&tv.playerClosed)tv.playerClosed();if(ios.pendingClose===c)ios.pendingClose=prev||\"\";else if(prev&&!ios.pendingClose)ios.pendingClose=prev;})();"
     }
 
     /** Swift-side gate before queuing `onProgress` / `onPartyTick` to WKWebView. */

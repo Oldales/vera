@@ -280,18 +280,20 @@ structure RejectHandoffEffect where
 
 /-- Models `WatchProgress.jsRejectHandoff`: rejecting handoff `rejected` in `handOver(_:)` never tears
     down an active native playback, clears `window.__dxbiIos.active` ONLY if it holds `rejected`'s own
-    id, replaces the page route with `#/dxbi` (ONLY when the page's current `partyVideo` owns `rejected`)
-    before calling `playerClosed()` so `closeHandoff` NEVER calls `history.back()` onto an earlier
-    `#/player/...` history entry, preserves any prior `pendingClose`, and cancels `rejected` on the page. -/
-def rejectHandoffEffect (rejected : Owner) (jsActivePlaybackId pageVideoPlaybackId : Option String)
+    id, checks whether the bridge's live `session.getActive()` (NOT stale `tv.partyVideo`) currently
+    owns `rejected.playbackId` (`pageSessionPlaybackId = some rejected.playbackId`; a preparing request C
+    has `pageSessionPlaybackId = none`), and ONLY then replaces the page route with `#/dxbi` before
+    calling `playerClosed()` so `closeHandoff` never calls `history.back()` onto an earlier `#/player/...`
+    history entry and never cancels a newer preparing request on the same route. -/
+def rejectHandoffEffect (rejected : Owner) (jsActivePlaybackId pageSessionPlaybackId : Option String)
     (onRejectedHash : Bool) : RejectHandoffEffect :=
   let valid := !rejected.offline && !rejected.playbackId.isEmpty
-  let ownsPage := valid && pageVideoPlaybackId == some rejected.playbackId
+  let ownsSession := valid && pageSessionPlaybackId == some rejected.playbackId
   { clearNativePlayback := false
     clearJsActive := valid && jsActivePlaybackId == some rejected.playbackId
-    parkPageRoute := ownsPage && onRejectedHash
+    parkPageRoute := ownsSession && onRejectedHash
     usesHistoryBack := false
-    cancelPagePlaybackId := if valid then some rejected.playbackId else none
+    cancelPagePlaybackId := if ownsSession then some rejected.playbackId else none
     preserveExistingPendingClose := true }
 
 theorem rejected_handoff_cancels_page_only_and_never_pops_prior_player_route
@@ -309,14 +311,14 @@ theorem rejected_handoff_cancels_page_only_and_never_pops_prior_player_route
     simp [beq_false_of_ne hdiff]
   simp [rejectHandoffEffect, hoff, hpid, hne]
 
-/-- If a newer playback already owns the page's `partyVideo`, rejecting an older handoff does NOT
-    move `location.hash` away from the newer playback. -/
-theorem rejected_handoff_spares_newer_page_owner
-    (rejected : Owner) (newerPid : String)
-    (hdiff : newerPid ≠ rejected.playbackId) :
-    (rejectHandoffEffect rejected (some newerPid) (some newerPid) true).parkPageRoute = false := by
-  have hne : (some newerPid == some rejected.playbackId) = false := by
-    simp [beq_false_of_ne hdiff]
+/-- If a newer request C is still preparing on the same route (`pageSessionPlaybackId = none`) or
+    already promoted (`some newerPid`), rejecting an older handoff B neither parks `#/dxbi` nor cancels C. -/
+theorem rejected_handoff_spares_preparing_or_newer_session
+    (rejected : Owner) (jsActive : Option String) (pageSession : Option String)
+    (hnot : pageSession ≠ some rejected.playbackId) :
+    let eff := rejectHandoffEffect rejected jsActive pageSession true
+    eff.parkPageRoute = false ∧ eff.cancelPagePlaybackId = none := by
+  have hne : (pageSession == some rejected.playbackId) = false := beq_false_of_ne hnot
   simp [rejectHandoffEffect, hne]
 
 -- ---------------------------------------------------------------------------

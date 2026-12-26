@@ -92,6 +92,8 @@ final class WatchProgressTests: XCTestCase {
               addEventListener: function(){}
             };
             var _played = [], _controls = [], _dispatched = [], _replies = [];
+            var _holdPlayerState = false, _heldResolvers = [];
+            function releasePlayerState() { _holdPlayerState = false; var list = _heldResolvers.splice(0); list.forEach(function(r){ r(_state); }); }
             var _ios = window.__dxbiIos = { settings: {}, plugin: "", active: "", pendingClose: \(Json.quote(initialPendingClose)), utcOffset: 0 };
             var _state = {
               selected: {
@@ -112,7 +114,10 @@ final class WatchProgressTests: XCTestCase {
               phone: { viewers: function(){ return { accent: "#E5A93C" }; } }
             };
             window.core = {
-              getState: function(m){ return Promise.resolve(m === "player" ? _state : { profile: { settings: {} } }); },
+              getState: function(m){
+                if (m === "player" && _holdPlayerState) return new Promise(function(r){ _heldResolvers.push(r); });
+                return Promise.resolve(m === "player" ? _state : { profile: { settings: {} } });
+              },
               dispatch: function(a){ _dispatched.push({ veraViewer: _viewer, coreProfile: _coreProfile, action: a }); }
             };
             window.DxbiTV = {
@@ -340,6 +345,32 @@ final class WatchProgressTests: XCTestCase {
         XCTAssertEqual(bridge.eval("JSON.parse(window.__dxbiIos.pendingClose).playbackId")?.toString(), "pPrev")
         XCTAssertEqual(bridge.eval("_controls.length")?.toInt32(), 0)
         XCTAssertEqual(bridge.eval("_dispatched.filter(function(d){ return d.veraViewer === 'v2'; }).length")?.toInt32(), 0)
+    }
+
+    func testProductionBridgeRejectHandoffSparesNewerPreparingRequestOnSameRoute() throws {
+        let bridge = try ProductionBridge.boot(initialViewer: "v1", initialCoreProfile: "p1")
+
+        // 1. Handoff B (token 2) finishes preparing on #/player/epB (sets tv.partyVideo to B)
+        _ = bridge.eval("window.__dxbiEngine.handle({ id: 1, op: 'play', args: { link: '#/player/epB', viewer: 'v1', nextToken: 2 } });")
+        bridge.drain()
+        XCTAssertEqual(bridge.eval("_played.length")?.toInt32(), 1)
+        let pidB = try XCTUnwrap(bridge.eval("_played[0].playbackId")?.toString())
+
+        // 2. Request C (token 3) begins preparing on the SAME route #/player/epB (tv.partyVideo still points to B!)
+        _ = bridge.eval("_holdPlayerState = true; window.__dxbiEngine.handle({ id: 2, op: 'play', args: { link: '#/player/epB', viewer: 'v1', nextToken: 3 } });")
+
+        // 3. Swift rejects stale B while C is still preparing -> must NOT park #/dxbi or cancel C!
+        let payloadB: JSON = ["playbackId": pidB, "viewer": "v1", "hash": "#/player/epB", "videoId": "tt99999911:1:1"]
+        let ownerB = WatchProgress.Owner(payload: payloadB, startingViewer: "v1")
+        _ = bridge.eval(WatchProgress.jsRejectHandoff(payload: payloadB, owner: ownerB))
+        bridge.drain()
+
+        // 4. Let C finish preparing -> C reaches native with nextToken 3!
+        _ = bridge.eval("releasePlayerState();")
+        bridge.drain()
+        XCTAssertEqual(bridge.eval("_played.length")?.toInt32(), 2)
+        XCTAssertEqual(bridge.eval("_played[1].nextToken")?.toInt32(), 3)
+        XCTAssertEqual(bridge.eval("location.hash")?.toString(), "#/player/epB")
     }
 
     func testProductionBridgeWebViewRestartRecoveryRequiresViewerInPendingClose() throws {
