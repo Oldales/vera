@@ -24,12 +24,15 @@ Upstream dx.bi Kotlin keeps its `com.notdxbi.dxbi.tv` package and `phone/ui/` la
 models, caches, pickers, the theme), `mobile` has the touch screens, downloads and casting. Shared code never names a
 `mobile` class: what differs per device goes through `VeraPlatform` (`DevicePlatform` in each flavor). The tests follow:
 `test` runs on both flavors, `testMobile` on the phone only, and JS tests find a Kotlin file with `androidKtPath`.
-**Shared with the iPhone app:** `tv/engine-ios/files.txt` lists the Kotlin files the iPhone app is going to share (its Swift side
+**Shared with the iPhone app:** `tv/engine-ios/files.txt` lists the Kotlin files the iPhone app runs too (its Swift side
 is `ios/Dxbi/Shared`, [ios/README.md](ios/README.md)). `tv/engine-ios` is a Gradle build of its own: it compiles those same files
 with Kotlin/Native, on stand-ins for what they use of Java, OkHttp and org.json (`src/nativeMain`), and runs the Android tests in
 `tests.txt` on them. `EngineStandInsTest` holds the stand-ins to the real ones: it runs on both. They have nothing of Android in them, no `@Synchronized` (it would lock
 nothing there: write `= synchronized(this) { … }`), no `\p{N}` in a pattern (`\p{Nd}\p{Nl}\p{No}`) and no map entries kept while
 the map changes (`map.toList()`: reading one afterwards closes the iPhone app). What needs a `Context` goes in a file next to it (`VeraNetAndroid.kt`: `veraNet(context)`). `vera/test/platform/shared-kotlin.test.mjs` checks this.
+What the iPhone asks for by name is in `src/nativeMain/kotlin/front`, and `framework/` makes it the `VeraEngine.framework` the app
+links. Its requests go through `vera/VeraHttp.kt` (`EngineHttpSpec.lean`, `HttpRulesTest`): the same rules as Android's client, over
+iOS's own. A rule in a shared file that a screen needs goes in a plain function there, not in a composable, so both apps call it.
 Phone networking is an acyclic `VeraNet` graph over `CoalescedCache`; viewer cleanup goes through
 `SessionCleanupRegistry` (`phone/ViewerSession.kt`, `PhoneUiSessionAdapter.kt`); Search is five slices over the pure
 `SearchSessionReducer`.
@@ -142,7 +145,7 @@ Always check a phone change in the running app: some crashes only show up there.
 Ordering, eligibility, parity and state-machine rules are specified in `vera/proofs/*.lean` (`PickerSpec`,
 `AdultSafetySpec`, `SeriesMergeSpec`, `PartySpec`, `ProfileIsolationSpec`, `DeleteDataSpec`, `ViewerSafetySpec`, `SubtitleAutoSpec`, `SubtitleSignSpec`, `SubtitleReadSpec`, `SubtitleStageSpec`, `SubtitleKeptSpec`,
 `RecommendationSpec`, `MoreLikeCacheSpec`, `CalmFadeSpec`, `TvHomeFocusSpec`, `CatalogScoringSpec`, `UpdateSheetSpec`, `UpdateInstallSpec`,
-`WhatsNewSpec`, `TvNavSpec`, `TvHomeSpec`, `TvSearchSpec`, `TvSettingsSpec`, `CastRelaySpec`, `PageHistorySpec`, `EngineLockSpec`, `SyncPaceSpec`, `SyncQuotaSpec`, `CatalogStaticSpec`, …). Change the proof before the code, and keep each file clean:
+`WhatsNewSpec`, `TvNavSpec`, `TvHomeSpec`, `TvSearchSpec`, `TvSettingsSpec`, `CastRelaySpec`, `PageHistorySpec`, `EngineLockSpec`, `EngineHttpSpec`, `SyncPaceSpec`, `SyncQuotaSpec`, `CatalogStaticSpec`, …). Change the proof before the code, and keep each file clean:
 `lean vera/proofs/<File>.lean` with zero `sorry`s, errors or warnings.
 
 ## Stream safety

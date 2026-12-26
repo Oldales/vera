@@ -12,6 +12,8 @@ phone/net/VeraAddonUrlAndRestrictTest.kt
 phone/net/VeraAheadBudgetTest.kt
 phone/net/VeraFranchiseAndMoreLikePortsTest.kt
 phone/net/VeraMetaKeepTest.kt
+phone/net/VeraMoreAnswerTest.kt
+phone/net/VeraMoreLikeRealTest.kt
 phone/net/VeraMoreLikeVideosTest.kt
 phone/ui/SearchAnswerTest.kt
 phone/ui/SearchCloseToTest.kt
@@ -22,3 +24,9 @@ phone/ui/VeraPrefetchQueueTest.kt
 phone/ui/VeraSearchAiWaitTest.kt
 phone/ui/VeraStreamSortTest.kt
 phone/ui/settings/VeraAvatarRetryTest.kt
+phone/net/VeraCoreNetTest.kt
+phone/net/VeraAddonAndRestrictTest.kt
+phone/net/VeraCatalogClientTest.kt
+phone/net/VeraReviewsAndSkipTest.kt
+phone/net/VeraSearchNetFixesTest.kt
+phone/net/VeraTmdbAndAboutTest.kt

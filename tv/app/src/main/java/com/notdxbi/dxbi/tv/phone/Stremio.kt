@@ -2788,128 +2788,20 @@ class Stremio(
         return if (viewer.value?.id == viewerId) videos else null
     }
 
-    suspend fun veraMore(viewerId: String?, type: String, id: String): JSONObject? {
-        if (viewerId.isNullOrEmpty() || viewer.value?.id != viewerId) return null
-        val s = veraPluginSettings(app)
-        val aiMore = s.veraOpenRouterKey.isNotEmpty() && s.veraAiRerank
-        if (aiMore) {
-            repeat(2) { attempt ->
-                val ans = veraCallForViewer(viewerId, "phone.veraMore", type, id)
-                if (viewer.value?.id != viewerId) return null
-                if (ans is JSONObject) return ans
-                if (attempt == 0) delay(1200)
-            }
-            return null
-        } else if (s.veraVectorMoreLike && engine.ready.value) {
-            if (s.tmdbKey.trim().isNotEmpty()) {
-                // Bounded single attempt when AI reranking is off: never wait on a cold or stuck engine
-                // before falling through to fast native TMDB + Layer 2 catalog neighbors.
-                val ans = withTimeoutOrNull(6_500) {
-                    veraCallForViewer(viewerId, "phone.veraMore", type, id)
-                }
-                if (viewer.value?.id != viewerId) return null
-                if (ans is JSONObject) {
-                    val hasContent = (ans.optJSONArray("like")?.length() ?: 0) > 0 || (ans.optJSONArray("videos")?.length() ?: 0) > 0 || ans.optJSONObject("collection") != null
-                    if (hasContent || !ans.optBoolean("tmdb", true)) return ans
-                }
-            }
-        }
-        val cleanType = type.trim()
-        val cleanId = id.trim()
-        if ((cleanType != "movie" && cleanType != "series") || !Regex("^tt\\d+$").matches(cleanId)) {
-            return JSONObject().put("tmdb", true).put("like", JSONArray()).put("videos", JSONArray())
-        }
-        val startRules = rulesSnapshot.value
-        val startKids = viewer.value?.kids == true || (startRules?.kidsAge ?: 0) > 0
-        val startMaxAge = startRules?.kidsAge?.takeIf { it > 0 }
-        val startAllowAdult = !startKids && startMaxAge == null && startRules?.adultContent == true
-        val raw = net.moreLike.moreRaw(
-            cleanType,
-            cleanId,
-            kidsSafe = startKids,
-            maxAge = startMaxAge,
-            includeAdult = startAllowAdult,
-        )
-        val afterRules = rulesSnapshot.value
-        val afterKids = viewer.value?.kids == true || (afterRules?.kidsAge ?: 0) > 0
-        val afterAllowAdult = !afterKids && (afterRules?.kidsAge ?: 0) <= 0 && afterRules?.adultContent == true
-        if (viewerId != null && (viewer.value?.id != viewerId || afterKids != startKids || afterAllowAdult != startAllowAdult)) return null
-        val videosJson = JSONArray().apply {
-            raw.videos.forEach { v ->
-                put(JSONObject().put("key", v.key).put("name", v.name).put("type", v.type))
-            }
-        }
-        val rawCol = raw.collection
-        if (raw.candidates.isEmpty() && rawCol == null) {
-            return JSONObject().put("tmdb", raw.tmdb).put("like", JSONArray()).put("videos", videosJson)
-        }
-        val rules = rulesSnapshot.value
-        val kept = if (raw.candidates.isNotEmpty()) {
-            catalogPipeline.filterCandidates(raw.candidates, rules, viewerId, { it.type }, { it.id })
-        } else {
-            emptyList()
-        }
-        val visibleCol = if (rawCol != null) {
-            val keptCol = catalogPipeline.filterCandidates(rawCol.items, rules, viewerId, { it.type }, { it.id })
-            com.notdxbi.dxbi.tv.phone.net.VeraCollectionRules.filterCollectionForViewer(
-                rawCol,
-                keptCol.mapTo(HashSet()) { "${it.type}:${it.id}" },
-            )
-        } else {
-            null
-        }
-        if (viewerId != null && (viewer.value?.id != viewerId || (viewer.value?.kids == true) != startKids)) return null
-        val disjointKept = com.notdxbi.dxbi.tv.phone.net.VeraCollectionRules.excludeFromMoreLike(visibleCol, cleanId, kept) { it.id }
-        val marksObj = if (viewerId != null && disjointKept.isNotEmpty() && engine.ready.value) {
-            (withTimeoutOrNull(3_000) {
-                veraCallForViewer(viewerId, "phone.veraSearchMarks", JSONArray(disjointKept.map { it.id }))
-            } as? JSONObject)?.optJSONObject("marks")
-        } else null
-        if (viewerId != null && (viewer.value?.id != viewerId || (viewer.value?.kids == true) != startKids)) return null
+    /** More Like This, the title's collection and its videos (VeraMoreAnswer.kt, shared with the iPhone app) */
+    suspend fun veraMore(viewerId: String?, type: String, id: String): JSONObject? = moreAnswer.more(viewerId, type, id)
 
-        val unwatched = disjointKept.filter { marksObj?.optJSONObject(it.id)?.optBoolean("watched") != true }
-        val watched = disjointKept.filter { marksObj?.optJSONObject(it.id)?.optBoolean("watched") == true }
-        val counts = HashMap<String, Int>()
-        val first = ArrayList<VeraMoreLikeEngine.MoreLikeCandidate>()
-        val later = ArrayList<VeraMoreLikeEngine.MoreLikeCandidate>()
-        for (c in unwatched) {
-            if (c.own.any { (counts[it] ?: 0) >= 4 }) {
-                later.add(c)
-            } else {
-                c.own.forEach { g -> counts[g] = (counts[g] ?: 0) + 1 }
-                first.add(c)
-            }
-        }
-        val likeArr = JSONArray()
-        (first + later + watched).take(20).forEach { c ->
-            likeArr.put(
-                JSONObject()
-                    .put("id", c.id)
-                    .put("type", c.type)
-                    .put("name", c.name)
-                    .put("poster", c.poster)
-                    .put("year", c.year ?: JSONObject.NULL),
-            )
-        }
-        val result = JSONObject().put("tmdb", raw.tmdb).put("like", likeArr).put("videos", videosJson)
-        if (visibleCol != null) {
-            val colItems = JSONArray()
-            visibleCol.items.forEach { item ->
-                colItems.put(
-                    JSONObject()
-                        .put("id", item.id)
-                        .put("type", item.type)
-                        .put("name", item.name)
-                        .put("poster", item.poster ?: JSONObject.NULL)
-                        .put("year", item.year ?: JSONObject.NULL)
-                        .put("releaseDate", item.releaseDate ?: JSONObject.NULL)
-                        .put("current", item.current)
-                        .put("upcoming", item.upcoming),
-                )
-            }
-            result.put("collection", JSONObject().put("name", visibleCol.name).put("items", colItems))
-        }
-        return result
+    private val moreAnswer by lazy {
+        com.notdxbi.dxbi.tv.phone.net.VeraMoreAnswer(
+            settings = { veraPluginSettings(app) },
+            moreLike = net.moreLike,
+            pipeline = catalogPipeline,
+            rules = { rulesSnapshot.value },
+            viewerId = { viewer.value?.id },
+            viewerKids = { viewer.value?.kids == true },
+            pageReady = { engine.ready.value },
+            page = { who, method, args -> veraCallForViewer(who, method, *args) },
+        )
     }
 
     /** Whether Settings and Addons need the PIN; null when Vera didn't answer (they then stay closed) */
