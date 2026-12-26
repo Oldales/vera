@@ -32,7 +32,7 @@ struct SearchTypedSheet: View {
     var body: some View {
         VeraSheet(
             title: "Filter & Sort",
-            detents: [.fraction(0.64), .large]
+            detents: textSize.isAccessibilitySize ? [.large] : [.fraction(0.64), .large]
         ) {
             VStack(spacing: 0) {
                 tabBar
@@ -196,18 +196,24 @@ struct SearchTypedSheet: View {
                             .frame(width: 22)
                             .accessibilityHidden(true)
 
-                            Text(order.label)
-                                .veraFont(selected ? .control : .body)
-                                .foregroundStyle(Dx.text)
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                            let labelLayout = textSize.isAccessibilitySize
+                                ? AnyLayout(VStackLayout(alignment: .leading, spacing: VeraSpace.hair))
+                                : AnyLayout(HStackLayout(spacing: VeraSpace.sm))
+                            labelLayout {
+                                Text(order.label)
+                                    .veraFont(selected ? .control : .body)
+                                    .foregroundStyle(Dx.text)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
 
-                            if selected && turns {
-                                Text(choices.ratedDirectionLabel)
-                                    .veraFont(.meta)
-                                    .foregroundStyle(Dx.muted)
+                                if selected && turns {
+                                    Text(choices.ratedDirectionLabel)
+                                        .veraFont(.meta)
+                                        .foregroundStyle(Dx.muted)
+                                }
                             }
                         }
                         .frame(minHeight: 56)
+                        .padding(.vertical, textSize.isAccessibilitySize ? VeraSpace.xs : 0)
                         .contentShape(.rect)
                     }
                     .buttonStyle(VeraPressStyle(scale: 0.98))
@@ -224,7 +230,7 @@ struct SearchTypedSheet: View {
                 }
             }
             .padding(.horizontal, VeraSpace.gutter)
-            .padding(.bottom, VeraSpace.lg)
+            .padding(.bottom, VeraSpace.xl)
         }
     }
 

@@ -13,7 +13,16 @@ extension ScreenTests {
         let field = searchField()
         field.tap()
         let clear = field.buttons["Clear text"].firstMatch
-        if clear.waitForExistence(timeout: 2), clear.isHittable { clear.tap() }
+        if clear.waitForExistence(timeout: 2), clear.isHittable {
+            clear.tap()
+            // On iPad, clearing the search field swaps back to Search Home and can drop keyboard focus
+            let gone = expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: clear)
+            _ = XCTWaiter.wait(for: [gone], timeout: 2)
+            field.tap()
+        }
+        if (field.value(forKey: "hasKeyboardFocus") as? Bool) != true {
+            field.tap()
+        }
         field.typeText("\(words)\n")
     }
 
