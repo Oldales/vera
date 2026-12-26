@@ -72,14 +72,7 @@ final class MPV {
     }
     private let queue = DispatchQueue(label: "dxbi.mpv", qos: .userInitiated)
     private let logLock = NSLock()
-    private var recentLogs: [StreamRetry.TimedLog] = []
-    private var eventSeq: UInt64 = 0
-    private var lastCleanProgressSeq: UInt64 = 0
-    // Owned exclusively by `queue` (`readEvents`) for deterministic FIFO ordering against log messages:
-    private var eventFileLoaded = false
-    private var eventCoreIdle = true
-    private var eventLastTimePos: Double = -1
-    private static let maxRecentLogs = 32
+    private var logTracker = StreamRetry.MpvLogTracker()
 
     static var caBundlePath: String? {
         Bundle.main.path(forResource: "cacert", ofType: "pem")
@@ -322,59 +315,30 @@ final class MPV {
         return String(cString: c)
     }
 
-    private func recordLog(_ prefix: String, _ text: String) {
-        let clean = StreamRetry.sanitizeLogLine(text)
-        guard !clean.isEmpty else { return }
-        let now = Date().timeIntervalSinceReferenceDate
-        logLock.lock()
-        eventSeq &+= 1
-        recentLogs.append(StreamRetry.TimedLog(seq: eventSeq, at: now, line: "[\(prefix)] \(clean)"))
-        if recentLogs.count > Self.maxRecentLogs {
-            recentLogs.removeFirst(recentLogs.count - Self.maxRecentLogs)
-        }
-        logLock.unlock()
-    }
-
-    private func markCleanProgress() {
-        logLock.lock()
-        eventSeq &+= 1
-        lastCleanProgressSeq = eventSeq
-        logLock.unlock()
-    }
-
-    private func resetProgressSeq() {
-        logLock.lock()
-        lastCleanProgressSeq = 0
-        logLock.unlock()
-    }
-
     func recentErrorLogs() -> [String] {
         logLock.lock()
         defer { logLock.unlock() }
-        return recentLogs.map(\.line)
-    }
-
-    /** Logs emitted within the last `windowSeconds` AND strictly after the last clean playback advancement
-        (`StreamRetrySpec.isTerminalEofLog`), so recovered warnings never turn a genuine completion into a retry. */
-    func recentTerminalErrorLogs(within windowSeconds: TimeInterval = 4) -> [String] {
-        let now = Date().timeIntervalSinceReferenceDate
-        logLock.lock()
-        let entries = recentLogs
-        let progressSeq = lastCleanProgressSeq
-        logLock.unlock()
-        return StreamRetry.terminalEofLogs(
-            entries,
-            lastCleanProgressSeq: progressSeq,
-            now: now,
-            windowSeconds: windowSeconds
-        )
+        return logTracker.allLogs()
     }
 
     private func clearRecentLogs() {
         logLock.lock()
-        recentLogs.removeAll(keepingCapacity: true)
-        lastCleanProgressSeq = 0
+        logTracker.resetAll()
         logLock.unlock()
+    }
+
+    private func dispatchDrainedEnd(_ drained: StreamRetry.DrainedEnd) {
+        DispatchQueue.main.async {
+            guard self.pendingLoads == 0 else { return }
+            if drained.ended {
+                if let onEndDetail = self.onEndDetail { onEndDetail(true, 0, nil, drained.logs) }
+                else { self.onEnd?(true, nil) }
+            } else {
+                let message = drained.error ?? "it couldn't be opened"
+                if let onEndDetail = self.onEndDetail { onEndDetail(false, drained.code, message, drained.logs) }
+                else { self.onEnd?(false, message) }
+            }
+        }
     }
 
     // MARK: - Playing
@@ -487,12 +451,16 @@ final class MPV {
                 case MPV_EVENT_LOG_MESSAGE:
                     guard let msg = event.data?.assumingMemoryBound(to: mpv_event_log_message.self).pointee,
                           let prefix = msg.prefix, let text = msg.text else { break }
-                    self.recordLog(String(cString: prefix), String(cString: text))
+                    let now = Date().timeIntervalSinceReferenceDate
+                    self.logLock.lock()
+                    self.logTracker.onLog(prefix: String(cString: prefix), text: String(cString: text), now: now)
+                    self.logLock.unlock()
                 case MPV_EVENT_START_FILE:
-                    self.eventFileLoaded = false
-                    self.eventCoreIdle = true
-                    self.eventLastTimePos = -1
-                    self.resetProgressSeq()
+                    let now = Date().timeIntervalSinceReferenceDate
+                    self.logLock.lock()
+                    let flushedEnd = self.logTracker.onStartFile(now: now)
+                    self.logLock.unlock()
+                    if let flushedEnd { self.dispatchDrainedEnd(flushedEnd) }
                     DispatchQueue.main.async {
                         if self.pendingLoads > 0 { self.pendingLoads -= 1 }
                         self.fileLoaded = false
@@ -511,14 +479,13 @@ final class MPV {
                     let flag = property.format == MPV_FORMAT_FLAG ? (property.data?.assumingMemoryBound(to: Int32.self).pointee ?? 0) != 0 : nil
                     let tracks = name == "track-list" ? self.readTracks() : nil
                     if name == "core-idle", let flag {
-                        self.eventCoreIdle = flag
-                    } else if name == "time-pos", let double, self.eventFileLoaded, !self.eventCoreIdle {
-                        if self.eventLastTimePos >= 0 && double > self.eventLastTimePos + 0.05 {
-                            self.eventLastTimePos = double
-                            self.markCleanProgress()
-                        } else if self.eventLastTimePos < 0 && double >= 0 {
-                            self.eventLastTimePos = double
-                        }
+                        self.logLock.lock()
+                        self.logTracker.onCoreIdle(flag)
+                        self.logLock.unlock()
+                    } else if name == "time-pos", let double {
+                        self.logLock.lock()
+                        self.logTracker.onTimePos(double)
+                        self.logLock.unlock()
                     }
                     DispatchQueue.main.async {
                         if self.pendingLoads > 0 {
@@ -574,7 +541,9 @@ final class MPV {
                         self.onChange?()
                     }
                 case MPV_EVENT_FILE_LOADED:
-                    self.eventFileLoaded = true
+                    self.logLock.lock()
+                    self.logTracker.onFileLoaded()
+                    self.logLock.unlock()
                     var loadedDuration: Double = 0
                     let gotDuration = mpv_get_property(handle, "duration", MPV_FORMAT_DOUBLE, &loadedDuration) >= 0 && loadedDuration > 0
                     DispatchQueue.main.async {
@@ -603,7 +572,9 @@ final class MPV {
                     var time: Double = 0
                     guard mpv_get_property(handle, "time-pos", MPV_FORMAT_DOUBLE, &time) >= 0 else { break }
                     let settled = time
-                    self.eventLastTimePos = settled
+                    self.logLock.lock()
+                    self.logTracker.onSeekSettled(settled)
+                    self.logLock.unlock()
                     DispatchQueue.main.async {
                         guard self.pendingLoads == 0 else { return }
                         guard let target = self.pendingSeekTarget, abs(target - settled) < 1 else { return }
@@ -618,19 +589,14 @@ final class MPV {
                     let reason = end.reason
                     let code = end.error
                     let error = code < 0 ? String(cString: mpv_error_string(code)) : nil
-                    let logs = reason == MPV_END_FILE_REASON_EOF
-                        ? self.recentTerminalErrorLogs(within: 4)
-                        : self.recentErrorLogs()
-                    DispatchQueue.main.async {
-                        guard self.pendingLoads == 0 else { return }
-                        if reason == MPV_END_FILE_REASON_EOF {
-                            if let onEndDetail = self.onEndDetail { onEndDetail(true, 0, nil, logs) }
-                            else { self.onEnd?(true, nil) }
-                        } else if reason == MPV_END_FILE_REASON_ERROR {
-                            let message = error ?? "it couldn't be opened"
-                            if let onEndDetail = self.onEndDetail { onEndDetail(false, code, message, logs) }
-                            else { self.onEnd?(false, message) }
-                        }
+                    if reason == MPV_END_FILE_REASON_EOF {
+                        self.logLock.lock()
+                        self.logTracker.onEnd(ended: true, code: 0, error: nil)
+                        self.logLock.unlock()
+                    } else if reason == MPV_END_FILE_REASON_ERROR {
+                        self.logLock.lock()
+                        self.logTracker.onEnd(ended: false, code: code, error: error ?? "it couldn't be opened")
+                        self.logLock.unlock()
                     }
                 case MPV_EVENT_SHUTDOWN:
                     return
@@ -638,6 +604,13 @@ final class MPV {
                     break
                 }
             }
+            // Finalize the drain cycle strictly at MPV_EVENT_NONE (after libmpv has delivered queued events,
+            // property changes, AND buffered log messages in its priority order).
+            let now = Date().timeIntervalSinceReferenceDate
+            self.logLock.lock()
+            let drainedEnd = self.logTracker.finishDrain(now: now)
+            self.logLock.unlock()
+            if let drainedEnd { self.dispatchDrainedEnd(drainedEnd) }
         }
     }
 }

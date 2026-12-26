@@ -225,24 +225,47 @@ def hasRenderedCurrentLoad
   else if hasFreshTimePos && !coreIdle then true
   else voConfigured && !coreIdle && !buffering
 
-/-- Whether a warning/error log entry at monotonic event `logSeq` is terminal evidence for `MPV_END_FILE_REASON_EOF`.
-    Any warning followed by clean playback advancement (`logSeq ≤ lastCleanProgressSeq`) or outside the terminal
-    time window is recovered and MUST NOT turn a genuine completion into a retry. -/
-def isTerminalEofLog (logSeq lastCleanProgressSeq : Nat) (withinWindow : Bool) : Bool :=
-  withinWindow && logSeq > lastCleanProgressSeq
+/--
+Drain-cycle model matching libmpv v0.42.0's `mpv_wait_event` priority order (`player/client.c`):
+queued events (`END_FILE`) -> `PROPERTY_CHANGE` (`time-pos`) -> buffered `LOG_MESSAGE` -> `NONE`.
+Because `PROPERTY_CHANGE` is delivered before `LOG_MESSAGE` in the same drain, and `END_FILE` is
+delivered before both, `MpvLogTracker` commits clean progress and dispatches `END_FILE` ONLY at
+`MPV_EVENT_NONE` (end of drain cycle):
+- A drain advances `lastCleanProgressCycle` ONLY when `sawAdvance && !sawLog && !sawEnd`.
+- Therefore a warning delivered after `time-pos` in the same drain is NEVER prematurely cleared,
+  a subsequent warning-free progress drain clears all prior drains' warnings, and a terminal
+  warning delivered after `END_FILE` in the same drain is ALWAYS captured (`logCycle > lastCleanProgressCycle`).
+-/
+def nextCleanProgressCycle (lastClean currentCycle : Nat) (sawAdvance sawLog sawEnd : Bool) : Nat :=
+  if sawAdvance && !sawLog && !sawEnd then currentCycle else lastClean
 
-/-- A warning followed by clean playback advancement is never terminal EOF evidence. -/
-theorem recovered_warning_not_terminal_eof (logSeq progressSeq : Nat) (withinWindow : Bool)
-    (h : logSeq ≤ progressSeq) :
-    isTerminalEofLog logSeq progressSeq withinWindow = false := by
-  have hgt : ¬ (logSeq > progressSeq) := Nat.not_lt.mpr h
+def isTerminalEofLog (logCycle lastCleanProgressCycle : Nat) (withinWindow : Bool) : Bool :=
+  withinWindow && logCycle > lastCleanProgressCycle
+
+/-- A warning delivered after `time-pos` in the same drain is never cleared by that drain's progress. -/
+theorem same_drain_progress_never_clears_warning (lastClean currentCycle : Nat) (sawAdvance sawEnd : Bool)
+    (h : lastClean < currentCycle) :
+    isTerminalEofLog currentCycle (nextCleanProgressCycle lastClean currentCycle sawAdvance true sawEnd) true = true := by
+  cases sawAdvance <;> cases sawEnd <;> simp [nextCleanProgressCycle, isTerminalEofLog, h]
+
+/-- A terminal warning delivered after `END_FILE` in the same drain is always captured. -/
+theorem same_drain_end_captures_trailing_log (lastClean currentCycle : Nat) (sawAdvance sawLog : Bool)
+    (h : lastClean < currentCycle) :
+    isTerminalEofLog currentCycle (nextCleanProgressCycle lastClean currentCycle sawAdvance sawLog true) true = true := by
+  cases sawAdvance <;> cases sawLog <;> simp [nextCleanProgressCycle, isTerminalEofLog, h]
+
+/-- A warning from cycle `k` followed by a clean progress drain `k + 1` is recovered and never terminal at EOF. -/
+theorem subsequent_clean_drain_clears_recovered_warning (lastClean k : Nat) (withinWindow : Bool) :
+    isTerminalEofLog k (nextCleanProgressCycle lastClean (k + 1) true false false) withinWindow = false := by
+  have hgt : ¬ (k > k + 1) := by omega
+  cases withinWindow <;> simp [nextCleanProgressCycle, isTerminalEofLog, hgt]
+
+/-- A warning followed by clean playback advancement (`logCycle ≤ progressCycle`) is never terminal EOF evidence. -/
+theorem recovered_warning_not_terminal_eof (logCycle progressCycle : Nat) (withinWindow : Bool)
+    (h : logCycle ≤ progressCycle) :
+    isTerminalEofLog logCycle progressCycle withinWindow = false := by
+  have hgt : ¬ (logCycle > progressCycle) := Nat.not_lt.mpr h
   cases withinWindow <;> simp [isTerminalEofLog, hgt]
-
-/-- A warning emitted strictly after the last clean progress inside the terminal window counts as terminal EOF evidence. -/
-theorem unrecovered_recent_warning_is_terminal_eof (logSeq progressSeq : Nat)
-    (h : logSeq > progressSeq) :
-    isTerminalEofLog logSeq progressSeq true = true := by
-  simp [isTerminalEofLog, h]
 
 /-- Whether `MPV_END_FILE_REASON_EOF` on a stream is a premature connection/truncation drop rather than
     genuine episode completion. Uses `renderedCurrentLoad` (not prior-load `hasEverRendered`) and

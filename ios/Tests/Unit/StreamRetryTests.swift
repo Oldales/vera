@@ -619,35 +619,79 @@ final class StreamRetryTests: XCTestCase {
             positionMs: 2_690_000, durationMs: 2_700_000
         ))
 
-        // End-to-end recovered warning vs unrecovered terminal warning pipeline:
-        // An HLS segment open error at seq=10 followed by clean playback advancement at seq=11 inside the 4 s window
-        // MUST be filtered out so genuine completion marks watched and starts Up Next.
-        let recoveredEntries = [
-            StreamRetry.TimedLog(seq: 10, at: 100.0, line: "[hls] Failed to open segment 42")
-        ]
-        let recoveredTerminal = StreamRetry.terminalEofLogs(recoveredEntries, lastCleanProgressSeq: 11, now: 102.5, windowSeconds: 4.0)
-        XCTAssertTrue(recoveredTerminal.isEmpty)
-        let recoveredInferred = StreamRetry.inferFailureKind(mpvErrorCode: 0, mpvErrorString: nil, logs: recoveredTerminal)
+        // Regression tests exercising libmpv v0.42.0's ACTUAL priority delivery order
+        // (queued events like END_FILE -> PROPERTY_CHANGE -> buffered LOG_MESSAGE -> NONE):
+        //
+        // Case 1: Truncated near-end stream where libmpv delivers END_FILE(EOF) BEFORE time-pos and LOG_MESSAGE(HTTP 403).
+        var truncatedTracker = StreamRetry.MpvLogTracker()
+        _ = truncatedTracker.onStartFile(now: 10.0)
+        truncatedTracker.onFileLoaded()
+        truncatedTracker.onCoreIdle(false)
+        truncatedTracker.onTimePos(2680.0)
+        XCTAssertNil(truncatedTracker.finishDrain(now: 10.0))
+        truncatedTracker.onTimePos(2685.0)
+        XCTAssertNil(truncatedTracker.finishDrain(now: 15.0))
+        // Priority order in the terminal drain: END_FILE(EOF) first, then time-pos, then buffered HTTP 403 log, then NONE.
+        truncatedTracker.onEnd(ended: true, code: 0, error: nil)
+        truncatedTracker.onTimePos(2685.2)
+        truncatedTracker.onLog(prefix: "ffmpeg", text: "HTTP error 403 Forbidden", now: 15.2)
+        let truncatedEnd = truncatedTracker.finishDrain(now: 15.2)
+        XCTAssertEqual(truncatedEnd?.ended, true)
+        XCTAssertEqual(truncatedEnd?.logs, ["[ffmpeg] HTTP error 403 Forbidden"])
+        let truncatedInferred = StreamRetry.inferFailureKind(mpvErrorCode: 0, mpvErrorString: nil, logs: truncatedEnd?.logs ?? [])
+        XCTAssertEqual(truncatedInferred, .httpStatus(403))
+        XCTAssertTrue(StreamRetry.isPrematureEof(
+            streaming: true, offlineDownload: false, online: true, rendered: true,
+            hasErrorLog: truncatedInferred != .unknown,
+            positionMs: 2_685_200, durationMs: 2_700_000
+        ))
+
+        // Case 2: Recovered HLS warning where libmpv delivers time-pos BEFORE the buffered HLS warning in the same drain,
+        // followed by a subsequent warning-free progress drain, then genuine EOF within 4 s.
+        var recoveredTracker = StreamRetry.MpvLogTracker()
+        _ = recoveredTracker.onStartFile(now: 100.0)
+        recoveredTracker.onFileLoaded()
+        recoveredTracker.onCoreIdle(false)
+        recoveredTracker.onTimePos(2690.0)
+        XCTAssertNil(recoveredTracker.finishDrain(now: 100.0))
+        // Drain A: property change delivered BEFORE buffered HLS warning (libmpv priority order).
+        recoveredTracker.onTimePos(2692.0)
+        recoveredTracker.onLog(prefix: "hls", text: "Failed to open segment 42", now: 101.0)
+        XCTAssertNil(recoveredTracker.finishDrain(now: 101.0))
+        // Drain B: warning-free clean progress clears Drain A's recovered warning.
+        recoveredTracker.onTimePos(2695.0)
+        XCTAssertNil(recoveredTracker.finishDrain(now: 102.0))
+        // Drain C: genuine completion within 4 s of the old warning.
+        recoveredTracker.onEnd(ended: true, code: 0, error: nil)
+        let recoveredEnd = recoveredTracker.finishDrain(now: 103.0)
+        XCTAssertEqual(recoveredEnd?.ended, true)
+        XCTAssertEqual(recoveredEnd?.logs, [])
+        let recoveredInferred = StreamRetry.inferFailureKind(mpvErrorCode: 0, mpvErrorString: nil, logs: recoveredEnd?.logs ?? [])
         XCTAssertFalse(StreamRetry.isPrematureEof(
             streaming: true, offlineDownload: false, online: true, rendered: true,
             hasErrorLog: recoveredInferred != .unknown,
             positionMs: 2_695_000, durationMs: 2_700_000
         ))
 
-        // Unrecovered HTTP/HLS error strictly after the last clean progress (seq=12 > 11) within 4 s of EOF
-        // MUST stay terminal so premature EOF enters recovery instead of marking watched.
-        let unrecoveredEntries = [
-            StreamRetry.TimedLog(seq: 10, at: 100.0, line: "[hls] Failed to open segment 42"),
-            StreamRetry.TimedLog(seq: 12, at: 102.0, line: "[ffmpeg] HTTP error 403 Forbidden"),
-        ]
-        let unrecoveredTerminal = StreamRetry.terminalEofLogs(unrecoveredEntries, lastCleanProgressSeq: 11, now: 102.5, windowSeconds: 4.0)
-        XCTAssertEqual(unrecoveredTerminal, ["[ffmpeg] HTTP error 403 Forbidden"])
-        let unrecoveredInferred = StreamRetry.inferFailureKind(mpvErrorCode: 0, mpvErrorString: nil, logs: unrecoveredTerminal)
-        XCTAssertEqual(unrecoveredInferred, .httpStatus(403))
+        // Case 3: Same-drain time-pos BEFORE buffered HLS warning with NO subsequent clean drain before EOF
+        // MUST NOT falsely clear the warning.
+        var unrecoveredTracker = StreamRetry.MpvLogTracker()
+        _ = unrecoveredTracker.onStartFile(now: 200.0)
+        unrecoveredTracker.onFileLoaded()
+        unrecoveredTracker.onCoreIdle(false)
+        unrecoveredTracker.onTimePos(2690.0)
+        XCTAssertNil(unrecoveredTracker.finishDrain(now: 200.0))
+        unrecoveredTracker.onTimePos(2692.0)
+        unrecoveredTracker.onLog(prefix: "hls", text: "Failed to open segment 42", now: 201.0)
+        XCTAssertNil(unrecoveredTracker.finishDrain(now: 201.0))
+        unrecoveredTracker.onEnd(ended: true, code: 0, error: nil)
+        let unrecoveredEnd = unrecoveredTracker.finishDrain(now: 201.5)
+        XCTAssertEqual(unrecoveredEnd?.logs, ["[hls] Failed to open segment 42"])
+        let unrecoveredInferred = StreamRetry.inferFailureKind(mpvErrorCode: 0, mpvErrorString: nil, logs: unrecoveredEnd?.logs ?? [])
         XCTAssertTrue(StreamRetry.isPrematureEof(
             streaming: true, offlineDownload: false, online: true, rendered: true,
             hasErrorLog: unrecoveredInferred != .unknown,
-            positionMs: 2_695_000, durationMs: 2_700_000
+            positionMs: 2_692_000, durationMs: 2_700_000
         ))
 
         // Genuine completion: near end of episode, past 90%, short clip, or offline local download (with no terminal error log).

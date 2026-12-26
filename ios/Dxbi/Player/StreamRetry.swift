@@ -428,24 +428,146 @@ enum StreamRetry {
         return voConfigured && !coreIdle && !buffering
     }
 
-    /** Timestamped mpv log entry carrying a monotonic event sequence number for terminal-EOF filtering. */
+    /** Timestamped mpv log entry tagged with its `mpv_wait_event` drain cycle for terminal-EOF filtering. */
     struct TimedLog: Equatable {
-        let seq: UInt64
+        let cycle: UInt64
         let at: Double
         let line: String
     }
 
-    /** Returns only log lines emitted within `windowSeconds` of EOF AND strictly after `lastCleanProgressSeq`
-        (`StreamRetrySpec.isTerminalEofLog`). Warnings followed by clean playback progress are recovered and ignored. */
+    /** Finalized `MPV_EVENT_END_FILE` emitted at `MPV_EVENT_NONE` after all trailing buffered logs have drained. */
+    struct DrainedEnd: Equatable {
+        let ended: Bool
+        let code: Int32
+        let error: String?
+        let logs: [String]
+    }
+
+    /**
+     * Pure drain-cycle event tracker matching libmpv v0.42.0's `mpv_wait_event` priority order
+     * (`player/client.c`: queued events like `END_FILE` -> `PROPERTY_CHANGE` -> buffered `LOG_MESSAGE` -> `NONE`).
+     * Used directly by `MPV.readEvents()` and tested directly against out-of-order libmpv delivery sequences.
+     */
+    struct MpvLogTracker {
+        static let maxRecentLogs = 32
+
+        private(set) var entries: [TimedLog] = []
+        private(set) var drainCycle: UInt64 = 1
+        private(set) var lastCleanProgressCycle: UInt64 = 0
+        private var fileLoaded = false
+        private var coreIdle = true
+        private var lastTimePos: Double = -1
+        private var sawAdvanceInDrain = false
+        private var sawRecognizedLogInDrain = false
+        private var pendingEnd: (ended: Bool, code: Int32, error: String?)?
+
+        mutating func resetAll() {
+            entries.removeAll(keepingCapacity: true)
+            drainCycle &+= 1
+            lastCleanProgressCycle = 0
+            fileLoaded = false
+            coreIdle = true
+            lastTimePos = -1
+            sawAdvanceInDrain = false
+            sawRecognizedLogInDrain = false
+            pendingEnd = nil
+        }
+
+        mutating func onStartFile(now: Double, windowSeconds: Double = 4.0) -> DrainedEnd? {
+            let flushed = finalizePendingEnd(now: now, windowSeconds: windowSeconds)
+            drainCycle &+= 1
+            lastCleanProgressCycle = 0
+            fileLoaded = false
+            coreIdle = true
+            lastTimePos = -1
+            sawAdvanceInDrain = false
+            sawRecognizedLogInDrain = false
+            return flushed
+        }
+
+        mutating func onFileLoaded() {
+            fileLoaded = true
+        }
+
+        mutating func onCoreIdle(_ idle: Bool) {
+            coreIdle = idle
+        }
+
+        mutating func onTimePos(_ pos: Double) {
+            guard fileLoaded, !coreIdle, pos.isFinite, pos >= 0 else { return }
+            if lastTimePos >= 0 && pos > lastTimePos + 0.05 {
+                lastTimePos = pos
+                sawAdvanceInDrain = true
+            } else if lastTimePos < 0 {
+                lastTimePos = pos
+            }
+        }
+
+        mutating func onSeekSettled(_ pos: Double) {
+            guard pos.isFinite, pos >= 0 else { return }
+            lastTimePos = pos
+        }
+
+        mutating func onLog(prefix: String, text: String, now: Double) {
+            let clean = StreamRetry.sanitizeLogLine(text)
+            guard !clean.isEmpty else { return }
+            let formatted = "[\(prefix)] \(clean)"
+            entries.append(TimedLog(cycle: drainCycle, at: now, line: formatted))
+            if entries.count > Self.maxRecentLogs {
+                entries.removeFirst(entries.count - Self.maxRecentLogs)
+            }
+            if StreamRetry.inferFailureKind(mpvErrorCode: 0, mpvErrorString: nil, logs: [formatted]) != .unknown {
+                sawRecognizedLogInDrain = true
+            }
+        }
+
+        mutating func onEnd(ended: Bool, code: Int32, error: String?) {
+            pendingEnd = (ended: ended, code: code, error: error)
+        }
+
+        /** Called strictly at `MPV_EVENT_NONE` after queued events, property changes, and buffered logs have drained. */
+        mutating func finishDrain(now: Double, windowSeconds: Double = 4.0) -> DrainedEnd? {
+            let sawEnd = pendingEnd != nil
+            if sawAdvanceInDrain && !sawRecognizedLogInDrain && !sawEnd {
+                lastCleanProgressCycle = drainCycle
+            }
+            let emitted = finalizePendingEnd(now: now, windowSeconds: windowSeconds)
+            sawAdvanceInDrain = false
+            sawRecognizedLogInDrain = false
+            drainCycle &+= 1
+            return emitted
+        }
+
+        func allLogs() -> [String] {
+            entries.map(\.line)
+        }
+
+        private mutating func finalizePendingEnd(now: Double, windowSeconds: Double) -> DrainedEnd? {
+            guard let end = pendingEnd else { return nil }
+            pendingEnd = nil
+            let logs = end.ended
+                ? StreamRetry.terminalEofLogs(
+                    entries,
+                    lastCleanProgressCycle: lastCleanProgressCycle,
+                    now: now,
+                    windowSeconds: windowSeconds
+                )
+                : entries.map(\.line)
+            return DrainedEnd(ended: end.ended, code: end.code, error: end.error, logs: logs)
+        }
+    }
+
+    /** Returns only log lines emitted within `windowSeconds` of EOF AND strictly after `lastCleanProgressCycle`
+        (`StreamRetrySpec.isTerminalEofLog`). Warnings followed by a warning-free progress drain are recovered and ignored. */
     static func terminalEofLogs(
         _ entries: [TimedLog],
-        lastCleanProgressSeq: UInt64,
+        lastCleanProgressCycle: UInt64,
         now: Double,
         windowSeconds: Double = 4.0
     ) -> [String] {
         let cutoff = now - windowSeconds
         return entries.compactMap { entry in
-            guard entry.at >= cutoff, entry.seq > lastCleanProgressSeq else { return nil }
+            guard entry.at >= cutoff, entry.cycle > lastCleanProgressCycle else { return nil }
             return entry.line
         }
     }
