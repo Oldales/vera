@@ -258,24 +258,30 @@ struct CustomiseLumiContent: View {
             )
             .id(ObjectIdentifier(previewPhysics))
         }
+        .modifier(LumiPreviewAccessibility(calm: calm) {
+            VeraHaptics.tick()
+            previewPhysics.pressBody(0)
+            previewPhysics.releaseBody(lifted: true, heldMs: 40)
+        })
         .frame(maxWidth: .infinity)
         .frame(height: 256)
         .background(Dx.ground)
         .clipShape(shape)
         .overlay(shape.strokeBorder(Dx.hairline))
         .overlay(alignment: .top) {
-            HStack(alignment: .top, spacing: VeraSpace.sm) {
-                Text("Tap Lumi to react")
-                    .veraFont(.micro)
-                    .foregroundStyle(Dx.quiet)
-                    .lineLimit(1)
-                    .padding(.leading, VeraSpace.lg)
-                    .padding(.top, VeraSpace.md)
-                    .allowsHitTesting(false)
+            if !calm {
+                HStack(alignment: .top, spacing: VeraSpace.sm) {
+                    Text("Tap Lumi to react")
+                        .veraFont(.micro)
+                        .foregroundStyle(Dx.quiet)
+                        .lineLimit(1)
+                        .padding(.leading, VeraSpace.lg)
+                        .padding(.top, VeraSpace.md)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
 
-                Spacer(minLength: VeraSpace.xs)
+                    Spacer(minLength: VeraSpace.xs)
 
-                if !calm {
                     Button {
                         VeraHaptics.tick()
                         previewPhysics.replayIntro()
@@ -295,8 +301,8 @@ struct CustomiseLumiContent: View {
                     .padding(.trailing, VeraSpace.xs)
                     .padding(.top, VeraSpace.xs)
                 }
+                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
             }
-            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         }
     }
 
@@ -402,6 +408,27 @@ struct CustomiseLumiContent: View {
             }
             .buttonStyle(VeraPressStyle())
             .accessibilityAddTraits(picked ? .isSelected : [])
+        }
+    }
+}
+
+private struct LumiPreviewAccessibility: ViewModifier {
+    var calm: Bool
+    var onReact: () -> Void
+
+    func body(content: Content) -> some View {
+        if calm {
+            content
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Lumi preview")
+                .accessibilityAddTraits(.isImage)
+        } else {
+            content
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Lumi preview")
+                .accessibilityHint("Make Lumi react")
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction(onReact)
         }
     }
 }
