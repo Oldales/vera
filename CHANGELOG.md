@@ -152,6 +152,10 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   bundle (`ios/Dxbi/Resources/cacert.pem`). Self-signed or incomplete-chain HTTPS servers will no longer play; plain
   `http://` LAN servers (including a local Stremio streaming server on port 11470) are unaffected
   (`ios/Packages/MPVKit/Package.swift`, `ios/Dxbi/Player/MPV.swift`, `ios/Tests/Unit/MPVTests.swift`).
+- **mpv and VLC keep the place of whoever opened them (Windows):** When someone switched profile while a video was open in
+  another player, its place and watched mark went to the next profile. Vera stops keeping it at a switch now. 18+ and Kids
+  are also checked once more right before the other player opens (`app/src/preload/ui/externalPlayerTracker.ts`,
+  `ExternalPlayerSpec.lean`).
 - **Filtered streams stay hidden (Windows, TV web):** Picking a filter in the grouped stream list now hides rows that don't
   match instead of letting clean-row styling keep them visible (`dxbi.theme.css`, upstream `dx.bi` `#135`).
 - **Android player & image loader updates (Android phone and tablet, TV):** Updated Media3 to `1.9.5` (fixing audio
