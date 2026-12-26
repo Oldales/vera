@@ -64,7 +64,7 @@ export const HOST_METHODS = Object.freeze({
   veraVoiceSearch: Object.freeze({ android: true, ios: false }),
   rankSearch: Object.freeze({ android: true, ios: false }),
   veraOfferOtherApp: Object.freeze({ android: true, ios: false }),
-  veraNextEnd: Object.freeze({ android: true, ios: false }),
+  veraNextEnd: Object.freeze({ android: true, ios: true }),
   veraNextRefused: Object.freeze({ android: true, ios: false }),
   veraResumeFallback: Object.freeze({ android: true, ios: false }),
   veraNetBudget: Object.freeze({ android: true, ios: false }),

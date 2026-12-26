@@ -56,9 +56,8 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   when `play` is refused while still current, passes `durationMs` to `Downloads.shared.leftAt` so leaving a download
   during its credits counts as watched, and routes `play(_ option:)` (with
   unconditional launch-boundary `veraLinkVerdict` validation) and `play(link:)` through `PlayAnswer` so denials stay
-  distinct from failed checks and 18+ off never falls back (`Page.swift` `veraNextEnd` / `veraNextRefused` /
-  `veraOfferOtherApp` callbacks and `TitleView` / `Stremio+Title` `manual` + `watched` viewer pass-through complete in
-  lane 2 / integrator follow-up; `ios/Dxbi/Player/StreamRetry.swift`, `ios/Dxbi/Player/PlayAnswer.swift`, `ios/Dxbi/Player/MPV.swift`,
+  distinct from failed checks and 18+ off never falls back and closes the *Trying another stream…* / *Starting …* cover as soon as the
+  page says nothing more is coming (`veraNextEnd` in `ios/Dxbi/Engine/Page.swift`; `ios/Dxbi/Player/StreamRetry.swift`, `ios/Dxbi/Player/PlayAnswer.swift`, `ios/Dxbi/Player/MPV.swift`,
   `ios/Dxbi/Player/Playback.swift`, `ios/Dxbi/Player/PlayerHost.swift`, `ios/Dxbi/Engine/Stremio+Play.swift`,
   `vera/proofs/StreamRetrySpec.lean`, `ios/Tests/Unit/StreamRetryTests.swift`, `ios/Tests/UI/ScreenTests+Player.swift`).
 - **Downloads (iPhone and iPad):** Upgraded Downloads to match Android: pause and resume (with in-memory resume data,

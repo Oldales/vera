@@ -140,6 +140,7 @@ final class Stremio {
         page.onToast = { [weak self] text in self?.show(text) }
         page.onPlay = { [weak self] json in self?.handOver(json) }
         page.onControl = { [weak self] c in self?.playback?.control(c) }
+        page.onNextEnd = { [weak self] token in self?.endTransition(token) }
         Downloads.shared.stremio = self
         for field in ["ctx", "board", "continue_watching_preview", "meta_details", "search", "discover", "library", "installed_addons", "remote_addons", "streaming_server"] {
             page.watch(field)

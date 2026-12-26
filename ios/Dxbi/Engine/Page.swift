@@ -44,6 +44,8 @@ final class Page: NSObject {
     /** dxbi-tv.js handing a stream to the player (the play payload), and the watch party steering it */
     var onPlay: ((String) -> Void)?
     var onControl: ((JSON) -> Void)?
+    /** What was to play behind the player's cover isn't coming: the cover's own number */
+    var onNextEnd: ((Int) -> Void)?
     var onToast: ((String) -> Void)?
     var onServersFound: (() -> Void)?
 
@@ -169,6 +171,7 @@ final class Page: NSObject {
               post({ op: "veraProbeStream", id: String(id || ""), url: String(url || ""), headers, timeoutMs: Number(timeoutMs) || 5500 });
             },
             veraCheckUpdates: () => post({ op: "veraCheckUpdates" }),
+            veraNextEnd: (t, nextToken) => post({ op: "veraNextEnd", nextToken: Number(nextToken) || 0 }),
             // (no torrentUrl: an iPhone can't download torrents itself; a streaming server plays them)
           };
         })();
@@ -312,6 +315,7 @@ final class Page: NSObject {
         case "engine": engineMessage(body.string("json"))
         case "play": onPlay?(body.string("json"))
         case "control": if let c = Json.decode(body.string("json")) as? JSON { onControl?(c) }
+        case "veraNextEnd": onNextEnd?(body.int("nextToken"))
         case "saveSetting": saveSetting(plugin: body.string("plugin"), key: body.string("key"), valueJson: body.string("value"))
         case "openExternal":
             if let url = URL(string: body.string("url").trimmingCharacters(in: .whitespacesAndNewlines)),
