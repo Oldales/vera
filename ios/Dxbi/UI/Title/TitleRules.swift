@@ -279,6 +279,59 @@ enum TitleWords {
     }
 }
 
+/**
+ * A Play that waits for its stream. It ends as a whole, so nothing of one Play (from the beginning, or where they left off)
+ * is left for a stream picked later (DetailScreen.kt, VeraDetailPlayback.kt)
+ */
+struct PlayWait: Equatable {
+    /** The video Play was pressed for; nil: nothing waits */
+    var target: String?
+    /** Restart: from the beginning */
+    var fromStart = false
+    /** Where they left off: last time's stream comes first */
+    var resuming = false
+    /** It took long enough: the best stream there is will do, also one that comes only now */
+    var late = false
+
+    /** How long all the addons are waited for */
+    static let lateSeconds: Double = 4
+
+    /** It plays, or was called off. What it was, for the stream that plays */
+    @discardableResult
+    mutating func end() -> PlayWait {
+        let was = self
+        self = PlayWait()
+        return was
+    }
+
+    /** Just press Play: last time's stream plays at once, another one when every addon has answered or it took too long */
+    func sure(sameAsLastTime: Bool, settled: Bool) -> Bool {
+        target != nil && (sameAsLastTime || settled || late)
+    }
+}
+
+/** One line of a list whose own ids can come twice: SwiftUI leaves lines out, or draws the wrong one, when two are the same */
+struct TitleLine<Value>: Identifiable {
+    var id: String
+    var value: Value
+}
+
+extension TitleWords {
+    /** The first with an id keeps it, so a line stays itself as others come and go (veraUniqueKeys) */
+    static func lines<Item: Identifiable>(_ items: [Item]) -> [TitleLine<Item>] where Item.ID == String {
+        var taken: Set<String> = []
+        return items.map { item in
+            var key = item.id
+            var number = 1
+            while !taken.insert(key).inserted {
+                key = item.id + "\u{0}#" + String(number)
+                number += 1
+            }
+            return TitleLine(id: key, value: item)
+        }
+    }
+}
+
 /** The stream list's order and filters while the shared engine isn't there to give them (VeraStreamSort.kt) */
 enum StreamListRules {
     static func sort(

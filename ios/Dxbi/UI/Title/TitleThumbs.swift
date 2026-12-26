@@ -33,6 +33,7 @@ final class ThumbVisit {
     private(set) var busy = false
     private(set) var failed = false
     @ObservationIgnored private var interacted = false
+    @ObservationIgnored private var left = false
 
     var showing: Bool { prompt == .automatic || prompt == .manual }
     /** Just marked as watched: the thumbs come once the answer there is has been read */
@@ -60,6 +61,8 @@ final class ThumbVisit {
     func markWatched(_ watched: Bool) {
         confirming = nil
         prompt = watched ? .pending : .closed
+        // (what they said before didn't come when the page opened: without it the thumbs never would)
+        if watched, failed, saved == nil { Task { await read() } }
     }
 
     func reveal() {
@@ -72,8 +75,26 @@ final class ThumbVisit {
         let ignored = prompt == .automatic && !interacted
         prompt = showing || closing ? .closing : .closed
         confirming = nil
-        if ignored { Task { _ = await request("ratingIgnored") } }
+        if ignored {
+            saved?.ignored += 1
+            Task { _ = await request("ratingIgnored") }
+        }
         return ignored
+    }
+
+    /** They left the page */
+    func leave() {
+        close()
+        left = true
+    }
+
+    /** They're back on it: a new visit, which may ask again, as on Android. What they said is known already */
+    func back() {
+        guard left else { return }
+        left = false
+        interacted = false
+        confirming = nil
+        prompt = .waiting
     }
 
     func finishClose() {

@@ -170,3 +170,17 @@ test('the shared copies sync on the client and the sync service; the device id a
     assert.ok(!re.test('statsDevice'));
   }
 });
+
+test('a 0-second sub-threshold watch never creates an empty statsShare row or throttles a real watch right after', { skip }, () => {
+  const { stats, store } = device();
+  stats.load();
+  stats.media = office;
+  stats.add(0.2); // rounds to 0 seconds
+  stats.flush();
+  assert.equal(Object.keys(store.data).filter((k) => k.startsWith('statsShare:')).length, 0, 'no empty statsShare row created');
+  assert.ok(!stats.sharedAt, 'sharedAt not stamped when nothing was shared');
+  // A periodic flush (force = false) seconds later is NOT throttled by the skipped 0-second preview
+  stats.add(35);
+  stats.flush(true);
+  assert.equal(Object.keys(store.data).filter((k) => k.startsWith('statsShare:')).length, 1, 'real watch shared immediately');
+});

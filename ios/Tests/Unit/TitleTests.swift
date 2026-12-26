@@ -267,6 +267,49 @@ final class TitleTests: XCTestCase {
     }
 
     @MainActor
+    func testBackOnThePageMayAskAgainUntilItWasLetPassThreeTimes() async {
+        let visit = await Asked().visit()
+        for _ in 0..<3 {
+            visit.offer(finished: true)
+            XCTAssertTrue(visit.showing)
+            visit.leave()
+            // (gone: nothing asks on a page that isn't there)
+            visit.offer(finished: true)
+            XCTAssertFalse(visit.showing)
+            visit.back()
+        }
+        visit.offer(finished: true)
+        XCTAssertFalse(visit.showing)
+    }
+
+    @MainActor
+    func testThePlayerOverThePageIsntAVisitThatEnded() async {
+        let visit = await Asked().visit()
+        // (nothing was left: `back` changes nothing, and a question they let pass stays closed)
+        visit.back()
+        visit.offer(finished: true)
+        XCTAssertTrue(visit.showing)
+        visit.close()
+        visit.back()
+        visit.offer(finished: true)
+        XCTAssertFalse(visit.showing)
+    }
+
+    @MainActor
+    func testMarkingAsWatchedReadsAnAnswerThatDidntCome() async throws {
+        let asked = Asked()
+        asked.answer = nil
+        let visit = await asked.visit()
+        XCTAssertTrue(visit.failed)
+        asked.answer = ThumbAnswer(choice: nil, ignored: 0)
+        visit.markWatched(true)
+        for _ in 0..<50 where visit.saved == nil { try await Task.sleep(for: .milliseconds(20)) }
+        visit.reveal()
+        XCTAssertTrue(visit.showing)
+        XCTAssertEqual(asked.kinds, ["rating", "rating"])
+    }
+
+    @MainActor
     func testAThumbTappedAgainIsTakenBack() async {
         let asked = Asked()
         let visit = await asked.visit()
@@ -400,6 +443,39 @@ final class TitleTests: XCTestCase {
         XCTAssertEqual(box?.top, 10)
         XCTAssertEqual(box?.right, 80)
         XCTAssertEqual(box?.bottom, 40)
+    }
+
+    // MARK: - Play waiting for its stream, and lists
+
+    func testNothingOfARestartIsLeftForTheNextStream() {
+        var pressed = PlayWait(target: "tt99999902", fromStart: true, resuming: true, late: true)
+        let was = pressed.end()
+        XCTAssertTrue(was.fromStart)
+        XCTAssertEqual(pressed, PlayWait())
+        XCTAssertNil(pressed.target)
+        XCTAssertFalse(pressed.fromStart)
+        XCTAssertFalse(pressed.resuming)
+    }
+
+    func testPlayDoesntWaitForEveryAddonOnceItIsLate() {
+        var pressed = PlayWait(target: "tt99999902")
+        XCTAssertFalse(pressed.sure(sameAsLastTime: false, settled: false))
+        XCTAssertTrue(pressed.sure(sameAsLastTime: true, settled: false))
+        XCTAssertTrue(pressed.sure(sameAsLastTime: false, settled: true))
+        pressed.late = true
+        XCTAssertTrue(pressed.sure(sameAsLastTime: false, settled: false))
+        // (nobody pressed Play: nothing starts by itself)
+        XCTAssertFalse(PlayWait(late: true).sure(sameAsLastTime: true, settled: true))
+    }
+
+    func testTwoOfTheSameInAListAreTwoLines() {
+        let north = TitleBrand(["name": "Studio North", "kind": "company"])
+        let south = TitleBrand(["name": "Studio South", "kind": "company"])
+        let lines = TitleWords.lines([north, north, south, north])
+        XCTAssertEqual(Set(lines.map { $0.id }).count, 4)
+        XCTAssertEqual(lines[0].id, north.id)
+        XCTAssertEqual(lines[2].id, south.id)
+        XCTAssertEqual(lines.map { $0.value.name }, ["Studio North", "Studio North", "Studio South", "Studio North"])
     }
 
     // MARK: - TitleLane viewer isolation
