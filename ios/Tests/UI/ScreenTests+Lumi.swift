@@ -33,7 +33,7 @@ extension ScreenTests {
             XCTAssertTrue(lumiMarks(matching: "depth=1,visible=1").firstMatch.waitForExistence(timeout: 5))
 
             tab("Library")
-            waitFor("Your Library Is Empty")
+            waitFor("Make it yours.")
             XCTAssertTrue(lumiMarks(matching: "depth=1,visible=1").firstMatch.waitForExistence(timeout: 5))
             shot("lumi-custom-library")
         }
