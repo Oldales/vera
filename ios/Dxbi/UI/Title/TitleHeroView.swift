@@ -35,6 +35,8 @@ struct TitleHeroView: View {
 
     var title: Title
     var picture: URL?
+    /** The poster it was opened from: it grew into the page, and stays under [picture] until that's here */
+    var poster: UIImage?
     /** [picture] is a tall one: its upper part shows, where the faces are */
     var tall: Bool
     var width: CGFloat
@@ -80,6 +82,9 @@ struct TitleHeroView: View {
         let part: CGFloat = tall ? -0.58 : -0.2
         return Color.clear
             .frame(width: width, height: height)
+            .overlay(alignment: .top) {
+                if let poster { Image(uiImage: poster).resizable().aspectRatio(contentMode: .fill).frame(width: width) }
+            }
             .overlay(alignment: .top) {
                 Art(url: picture, maxPixelSize: 1024, waiting: Color.clear)
                     .alignmentGuide(.top) { d in max(d.height - height, 0) * (1 + part) / 2 }

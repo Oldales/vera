@@ -5,6 +5,37 @@
       "meta": {
         "watched": true
       }
+    },
+    "tt99999906": {
+      "state": "Ready",
+      "meta": {
+        "id": "tt99999906",
+        "type": "movie",
+        "name": "Red Line",
+        "poster": "drawn:poster:Red Line",
+        "background": "drawn:wide:Red Line",
+        "logo": "drawn:logo:Red Line",
+        "year": "2025",
+        "runtime": "1h 52min",
+        "genres": [
+          "Thriller"
+        ],
+        "description": "A night driver on an empty tram line picks up someone who has been missing for a year.",
+        "cast": [
+          "Tom Okafor",
+          "Lena Fisk"
+        ],
+        "directors": [
+          "Ines Duarte"
+        ],
+        "videos": []
+      },
+      "streams": [
+        {
+          "state": "Ready",
+          "items": []
+        }
+      ]
     }
   },
   "dx": {
@@ -206,6 +237,48 @@
             "year": "2021",
             "background": "drawn:wide:Second Kitchen",
             "logo": "drawn:logo:Second Kitchen"
+          }
+        ],
+        "videos": []
+      },
+      "tt99999906": {
+        "tmdb": true,
+        "like": [
+          {
+            "id": "tt99999904",
+            "type": "movie",
+            "name": "Saltwater",
+            "poster": "drawn:poster:Saltwater",
+            "year": "2022",
+            "background": "drawn:wide:Saltwater",
+            "logo": "drawn:logo:Saltwater"
+          },
+          {
+            "id": "tt99999908",
+            "type": "movie",
+            "name": "Glasshouse",
+            "poster": "drawn:poster:Glasshouse",
+            "year": "2024",
+            "background": "drawn:wide:Glasshouse",
+            "logo": "drawn:logo:Glasshouse"
+          },
+          {
+            "id": "tt99999903",
+            "type": "movie",
+            "name": "Paper Tigers",
+            "poster": "drawn:poster:Paper Tigers",
+            "year": "2023",
+            "background": "drawn:wide:Paper Tigers",
+            "logo": "drawn:logo:Paper Tigers"
+          },
+          {
+            "id": "tt99999905",
+            "type": "movie",
+            "name": "Midnight at the Museum of Clocks",
+            "poster": "drawn:poster:Midnight at the Museum of Clocks",
+            "year": "2021",
+            "background": "drawn:wide:Midnight at the Museum of Clocks",
+            "logo": "drawn:logo:Midnight at the Museum of Clocks"
           }
         ],
         "videos": []

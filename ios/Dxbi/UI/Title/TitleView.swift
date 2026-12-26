@@ -28,10 +28,27 @@ struct TitleView: View {
         var value: Value
     }
 
+    /** A change that waits until Stremio has this title open again */
+    private struct Waiting {
+        let ask = UUID()
+        var act: () -> Void
+    }
+
     /** The longer show this series turned out to be a season of: the page is that show's then */
     @State private var show: SplitSeries?
     /** Whether that was looked at: once for a page */
     @State private var judged = false
+
+    /** This page among those on screen (TitlePages) */
+    @State private var mark = UUID()
+    /** Stremio's last whole answer for it. Stremio holds one title at a time: while another is open over this page, and until
+     *  its own is back, the page stays as it was left */
+    @State private var last: Kept<Details>?
+    /** What the card it was opened from had of it, and that card's poster: there until the page's own picture is */
+    @State private var preview: Title?
+    @State private var poster: UIImage?
+    /** Asked for before Stremio's answer was back: done as soon as it is */
+    @State private var onLive: Waiting?
 
     @State private var own: Kept<Details>?
     @State private var ownEnded = ""
@@ -117,14 +134,31 @@ struct TitleView: View {
     private var aboutKnown: Bool { !isHere || about != nil || aboutAnswered == askKey }
 
     /** Why it may not open for this viewer: asked on every read, so a saved answer never shows it (TitleAccess.block) */
-    private var block: String? { TitleAccess.block(details: details, access: mine(access), kids: stremio.kidsNow) }
+    private var block: String? { TitleAccess.block(details: details ?? mine(last), access: mine(access), kids: stremio.kidsNow) }
     private var blocked: Bool { block != nil }
 
     /** What Play goes by: where they left off is only Stremio's to say, so its answer is waited for, unless it failed */
     private var playable: Details? {
         if let details, details.state == .ready { return details }
         if details?.state == .failed, let own = mine(own), own.state == .ready { return own }
-        return nil
+        return mine(last)
+    }
+
+    /** Stremio has this title open: what changes "the title that's open" would change another one otherwise */
+    private var live: Bool { details?.state == .ready }
+
+    private func whenLive(_ act: @escaping () -> Void) {
+        if live || mine(last) == nil { return act() }
+        onLive = Waiting(act: act)
+        // (it couldn't be asked again before: once more, for this)
+        if details?.state == .failed { stremio.open(ref.type, id, videoId: pickedVideoId, again: true) }
+    }
+
+    /** What was waiting didn't happen: said, never left out quietly */
+    private func notSaved() {
+        guard onLive != nil else { return }
+        onLive = nil
+        stremio.show("Couldn't save that. Try again.")
     }
 
     /** What the page says it is: the first answer there is */
@@ -135,7 +169,8 @@ struct TitleView: View {
     }
 
     private var title: Title {
-        let named = Title(id: id, type: ref.type, name: show?.name ?? ref.name)
+        var named = Title(id: id, type: ref.type, name: show?.name ?? ref.name)
+        if let preview, preview.id == id { named = TitleWords.mergeTitle(loaded: preview, preview: named) }
         return TitleWords.mergeTitle(loaded: words?.title, preview: TitleWords.mergeTitle(loaded: mine(own)?.title, preview: named))
     }
 
@@ -159,7 +194,8 @@ struct TitleView: View {
         return ownEnded == askKey ? .failed : .asking
     }
     private var failed: Bool {
-        DetailAnswerRules.failLayout(core: pageSrc, own: ownSrc, retrying: retrying, fresh: retryFresh, waited: waited == askKey)
+        // (a page that was whole stays, also when it can't be asked again)
+        mine(last) == nil && DetailAnswerRules.failLayout(core: pageSrc, own: ownSrc, retrying: retrying, fresh: retryFresh, waited: waited == askKey)
     }
     private var retryHeld: Bool {
         retrying && DetailAnswerRules.retryHolds(core: pageSrc, own: ownSrc, fresh: retryFresh, waited: waited == askKey)
@@ -178,10 +214,19 @@ struct TitleView: View {
             }
         }
         .background { ambient.ignoresSafeArea() }
-        .navigationTitle(pastTop && !blocked ? title.name : "")
+        // (always there: Back, held, lists the pages by it. The bar itself says it once the logo has gone by)
+        .navigationTitle(blocked ? "" : title.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackgroundVisibility(.hidden, for: .navigationBar)
         .toolbar {
+            ToolbarItem(placement: .principal) {
+                Text(blocked ? "" : title.name)
+                    .veraFont(.header)
+                    .foregroundStyle(Dx.ivory)
+                    .lineLimit(1)
+                    .opacity(pastTop && !blocked ? 1 : 0)
+                    .accessibilityHidden(!pastTop || blocked)
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 if !blocked, let link = shareLink {
                     ShareLink(item: link, message: Text(title.name)) { Image(systemName: "square.and.arrow.up") }
@@ -209,7 +254,12 @@ struct TitleView: View {
         screen
             .task(id: ref.id) { await openPage() }
             .onAppear {
+                stremio.titleLane.pages.appear(mark)
+                if failed, network == nil { watchNetwork() }
                 if tall == nil {
+                    preview = stremio.preview(ref.id)
+                    // (only one that's here already: the page asks for its own picture)
+                    if let art = preview?.art { poster = VeraImageCache.shared.cached(veraGridPoster(art), maxPixelSize: 640) }
                     tall = opensTall
                     aboutLate = !aboutKnown
                 }
@@ -221,6 +271,8 @@ struct TitleView: View {
                 if phase == .active { openedAt = openedAt ?? Date() } else { stopDwell() }
             }
             .onDisappear {
+                stremio.titleLane.pages.leave(mark)
+                notSaved()
                 network?.stop()
                 network = nil
                 stopDwell()
@@ -229,6 +281,23 @@ struct TitleView: View {
                 // (Stremio's page keeps one list of streams, and a tap says only which one of it: another title's may be
                 // there by the time this page is back)
                 forgetStreams()
+            }
+            .onChange(of: details?.shown, initial: true) { _, shown in
+                guard shown != nil, let details else { return }
+                last = Kept(page: pageKey, value: details)
+                let waiting = onLive
+                onLive = nil
+                waiting?.act()
+            }
+            .onChange(of: pageSrc) { _, src in if src == .failed { notSaved() } }
+            .task(id: onLive?.ask) {
+                guard onLive != nil else { return }
+                try? await Task.sleep(for: .seconds(DetailAnswerRules.waitSeconds))
+                if !Task.isCancelled { notSaved() }
+            }
+            // Back on it, and alone: another title was open since
+            .onChange(of: stremio.titleLane.pages.mustAsk(mark, id)) { _, must in
+                if must, let last = mine(last) { stremio.open(ref.type, id, videoId: last.videoId) }
             }
             .onChange(of: pageKey) { readEpisodePrefs() }
             .onChange(of: episodeFilter) { keepEpisodePrefs() }
@@ -321,11 +390,15 @@ struct TitleView: View {
                 failHidden = false
                 network?.stop()
                 network = nil
-                guard failed else { return }
-                let watcher = TitleNetworkWatcher()
-                watcher.start { if self.failed { tryAgain() } }
-                network = watcher
+                if failed { watchNetwork() }
             }
+    }
+
+    /** Asked again by itself once they're back online */
+    private func watchNetwork() {
+        let watcher = TitleNetworkWatcher()
+        watcher.start { if self.failed { tryAgain() } }
+        network = watcher
     }
 
     private var extras: some View {
@@ -362,7 +435,7 @@ struct TitleView: View {
             }
             .task(id: askKey) { await readMore() }
             .task(id: askKey) {
-                guard isHere else { return }
+                guard isHere, mine(clips) == nil else { return }
                 let page = pageKey
                 let answer = await VeraShared.shared.trailers(ref.type, id)
                 if !Task.isCancelled { clips = Kept(page: page, value: answer ?? []) }
@@ -403,9 +476,9 @@ struct TitleView: View {
 
     /** The page's details are asked for; a season listed as a series of its own opens its show there instead */
     private func openPage() async {
-        // (coming back to it: another title was open since)
+        // (coming back to one that never got its answer; with one, it's asked again once it's alone: see `last`)
         if judged {
-            if stremio.details?.metaId != id { stremio.open(ref.type, id) }
+            if mine(last) == nil, stremio.titleLane.pages.asked != id { stremio.open(ref.type, id) }
             return
         }
         judged = true
@@ -416,7 +489,7 @@ struct TitleView: View {
             return
         }
         if case .season(let season) = known { return open(season) }
-        if stremio.details?.metaId != ref.id { stremio.open(ref.type, ref.id) }
+        if stremio.details?.metaId != ref.id || stremio.titleLane.pages.asked != ref.id { stremio.open(ref.type, ref.id) }
         if ref.play, !autoPlayed, stremio.isCanonicalMovieId(ref.type, ref.id), stremio.viewer?.kids == false, !blocked {
             autoPlayed = true
             start(nil)
@@ -477,7 +550,7 @@ struct TitleView: View {
 
     /** Photos and roles, when About hasn't given them */
     private func readCast() async {
-        guard let d = words, d.state == .ready, aboutKnown, about?.cast.isEmpty != false else { return }
+        guard mine(cast) == nil, let d = words, d.state == .ready, aboutKnown, about?.cast.isEmpty != false else { return }
         let page = pageKey
         let names: [JSON] = d.directors.prefix(3).map { ["name": $0, "role": "Director"] } + d.cast.prefix(13).map { ["name": $0, "role": ""] }
         guard !names.isEmpty, let answer = await stremio.cast(ref.type, imdbId ?? "", names: names), !Task.isCancelled else { return }
@@ -487,6 +560,8 @@ struct TitleView: View {
     }
 
     private func readMore() async {
+        // (back from one of them: the row stays as it was, or the one they came from would be somewhere else)
+        if let known = mine(more), known != nil { return }
         let page = pageKey
         let answer: MoreLike?
         if isHere {
@@ -494,7 +569,9 @@ struct TitleView: View {
         } else {
             answer = await stremio.moreLike(ref.type, id)
         }
-        if !Task.isCancelled { more = Kept(page: page, value: answer) }
+        guard !Task.isCancelled else { return }
+        if let answer { stremio.titleLane.see(answer.titles + (answer.collection?.parts.map(\.title) ?? [])) }
+        more = Kept(page: page, value: answer)
     }
 
     private func stopDwell() {
@@ -537,6 +614,7 @@ struct TitleView: View {
                 TitleHeroView(
                     title: title,
                     picture: heroPicture,
+                    poster: poster,
                     tall: isTall && about?.heroPosters.isEmpty == false,
                     width: width,
                     height: top,
@@ -615,7 +693,7 @@ struct TitleView: View {
             downloads: stremio.viewer?.kids == false,
             download: saved,
             canDownload: ready && next?.upcoming != true,
-            onList: { toggleInList() },
+            onList: { whenLive { toggleInList() } },
             onCategory: { sheet = .category },
             onDownload: { openStreams(next?.id, download: true) },
             onPlayDownloaded: { stremio.play(download: $0) },
@@ -672,7 +750,8 @@ struct TitleView: View {
                         onAllSeasons: { seasonsOpen = false },
                         onSeason: { season = $0 },
                         onPlay: { start($0.id) },
-                        onStreams: { openStreams($0.id, download: $1) }
+                        onStreams: { openStreams($0.id, download: $1) },
+                        onWatched: { video, watched, upTo in whenLive { stremio.setWatched(video: video.id, watched, upTo: upTo) } }
                     )
                 } else {
                     VStack(alignment: .leading, spacing: VeraSpace.lg) { rows }.padding(.top, VeraSpace.sm)
@@ -767,14 +846,15 @@ struct TitleView: View {
     }
 
     private var collection: (name: String, parts: [MoreLike.Part])? {
-        guard let set = (mine(more) ?? nil)?.collection, set.parts.count > 1 else { return nil }
-        return set
+        guard let set = (mine(more) ?? nil)?.collection else { return nil }
+        let parts = set.parts.filter { $0.title.id == id || !stremio.titleLane.hidden.contains($0.title.id) }
+        return parts.count > 1 ? (name: set.name, parts: parts) : nil
     }
 
     /** Without the collection's own: they're in the row over it */
     private func like(_ answer: MoreLike) -> [Title] {
         let shown = Set(collection?.parts.map(\.title.id) ?? [])
-        return answer.titles.filter { !shown.contains($0.id) }
+        return answer.titles.filter { !shown.contains($0.id) && !stremio.titleLane.hidden.contains($0.id) }
     }
 
     private var finished: Bool {
@@ -804,7 +884,7 @@ struct TitleView: View {
     private var canCategorise: Bool { TitleWords.canCategorise(title, viewerId: stremio.viewer?.id) }
 
     private var episodeLine: String? {
-        guard let picked = details?.videoId else { return nil }
+        guard let picked = pickedVideoId else { return nil }
         return videos.first { $0.id == picked }.map(TitleWords.episodeLine)
     }
 
@@ -829,8 +909,12 @@ struct TitleView: View {
                 subheading: downloading ? [title.name, episodeLine].compactMap { $0 }.joined(separator: " · ") : episodeLine,
                 downloading: downloading,
                 badge: mine(badge) ?? nil,
-                failed: streamsFailed,
-                onRetry: { askStreamsAgain() },
+                // (nor is there anything to ask with when the title itself couldn't be read)
+                failed: streamsFailed || (details?.state == .failed && details?.videoId == nil),
+                onRetry: {
+                    if details?.state == .failed { stremio.open(ref.type, id, videoId: pickedVideoId, again: true) }
+                    askStreamsAgain()
+                },
                 onWrong: { option in
                     guard await stremio.veraWrongVideo(option) else { return false }
                     askStreamsAgain()
@@ -878,9 +962,11 @@ struct TitleView: View {
             switch row {
             case .watched:
                 let watched = !title.watched
-                stremio.setWatched(watched)
-                mine(thumbs)?.markWatched(watched)
-                stremio.show(watched ? "Marked as watched" : "Marked as not watched")
+                whenLive {
+                    stremio.setWatched(watched)
+                    mine(thumbs)?.markWatched(watched)
+                    stremio.show(watched ? "Marked as watched" : "Marked as not watched")
+                }
             case .trailer: if let trailer { openURL(trailer) }
             case .allowKids: allowForKids()
             case .hide: hide(access?.hidden != true)
@@ -1026,10 +1112,12 @@ struct TitleView: View {
     // MARK: - Playing
 
     /** What Play starts: the episode they're in the middle of, else the first one that's out */
+    private var pickedVideoId: String? { details?.videoId ?? mine(last)?.videoId }
+
     private var nextVideo: Video? {
         guard episodic, let d = playable else { return nil }
         // (the one picked first: the page moves it on to the next episode after one is finished)
-        if let picked = d.videos.first(where: { $0.id == details?.videoId }) ?? TitleOpening.episode(ref, in: d.videos) { return picked }
+        if let picked = d.videos.first(where: { $0.id == pickedVideoId }) ?? TitleOpening.episode(ref, in: d.videos) { return picked }
         return d.videos.first { $0.id == d.resumeVideoId }
             ?? d.videos.first { ($0.season ?? 0) > 0 && !$0.upcoming } ?? d.videos.first
     }

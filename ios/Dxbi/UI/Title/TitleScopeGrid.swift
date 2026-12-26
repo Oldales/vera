@@ -5,6 +5,7 @@ import SwiftUI
  * picked (Search's scoped grid on Android). [start] makes the list; [card] is the top.
  */
 struct TitleScopeGrid<Card: View>: View {
+    @Environment(Stremio.self) private var stremio
     var name: String
     var start: () async -> BrowseGrid?
     @ViewBuilder var card: Card
@@ -51,6 +52,7 @@ struct TitleScopeGrid<Card: View>: View {
             self.session = session
             for await next in session.states {
                 if Task.isCancelled { return }
+                stremio.titleLane.see(next.titles)
                 state = next
             }
             if !Task.isCancelled, state == nil { failed = true }
@@ -101,8 +103,9 @@ struct TitleScopeGrid<Card: View>: View {
         if failed {
             ReachFailure(title: "Couldn't load these titles", text: "Check your connection, then try again.", retry: { asks += 1 })
         } else if let state {
-            if !state.titles.isEmpty {
-                PosterGrid(items: state.titles) { if state.more && !state.loading { session?.more() } }
+            let titles = state.titles.filter { !stremio.titleLane.hidden.contains($0.id) }
+            if !titles.isEmpty {
+                PosterGrid(items: titles) { if state.more && !state.loading { session?.more() } }
             }
             if let error = state.error {
                 VStack(spacing: VeraSpace.md) {
@@ -113,7 +116,7 @@ struct TitleScopeGrid<Card: View>: View {
                 .padding(VeraSpace.gutter)
             } else if state.loading {
                 Loading()
-            } else if state.titles.isEmpty {
+            } else if titles.isEmpty {
                 EmptyState(
                     symbol: "film.stack", title: "Nothing here",
                     text: state.hidden > 0 ? "You've watched all of these. Turn off Hide watched to see them." : "No titles were found for \(name)."

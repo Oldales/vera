@@ -156,6 +156,56 @@ extension ScreenTests {
         }
     }
 
+    /** A poster grows into its page, a swipe puts it back, and the page under it is as it was left. Back, held, lists them */
+    func testIntoAnotherTitleAndBack() throws {
+        try open("title-more", title: "movie/tt99999902")
+        waitFor("Two engineers")
+        let red = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Red Line'")).firstMatch
+        for _ in 0..<5 where !(red.exists && red.isHittable) { app.swipeUp() }
+        let place = red.frame
+        red.tap()
+        waitFor("A night driver")
+        shot("title-from-title")
+
+        // let go halfway: still on it, with everything there
+        let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5))
+        edge.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.5)), withVelocity: .slow, thenHoldForDuration: 0.6)
+        waitFor("A night driver")
+        XCTAssertTrue(app.buttons["Play"].firstMatch.waitForExistence(timeout: 5))
+
+        // all the way: the row is where it was
+        edge.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)))
+        XCTAssertTrue(red.waitForExistence(timeout: 10))
+        XCTAssertEqual(red.frame.minY, place.minY, accuracy: 2)
+        shot("title-back")
+
+        red.tap()
+        waitFor("A night driver")
+        app.navigationBars.buttons.firstMatch.press(forDuration: 1)
+        XCTAssertTrue(app.buttons["The Long Orbit"].waitForExistence(timeout: 5))
+        shot("title-hold-back")
+        app.buttons["Home"].firstMatch.tap()
+        waitFor("Continue Watching")
+    }
+
+    /** Hidden on its own page: it's gone from the row it was opened from, which was there all along */
+    func testHiddenTitleLeavesTheRow() throws {
+        try open("title-more", title: "movie/tt99999902")
+        waitFor("Two engineers")
+        let red = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Red Line'")).firstMatch
+        for _ in 0..<5 where !(red.exists && red.isHittable) { app.swipeUp() }
+        red.tap()
+        waitFor("A night driver")
+        app.buttons["More"].firstMatch.tap()
+        waitFor("Hide from lists")
+        element("Hide from lists").tap()
+        waitFor("Hidden from your lists")
+        app.navigationBars.buttons.firstMatch.tap()
+        waitFor("More like this")
+        XCTAssertTrue(red.waitForNonExistence(timeout: 5))
+        shot("title-hidden-from-row")
+    }
+
     func testReviews() throws {
         for size in sizes {
             try open("title-more", title: "movie/tt99999902", text: size)

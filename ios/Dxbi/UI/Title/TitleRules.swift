@@ -54,6 +54,21 @@ enum DetailAnswerRules {
     }
 }
 
+/**
+ * The title pages on screen, and whose details Stremio was last asked for. It holds one title at a time, so a page that's back
+ * after another one asks for its own again: only once it's alone there, or a swipe back that's let go halfway would leave
+ * the page on top without its answer.
+ */
+struct TitlePages: Equatable {
+    private var on: [UUID] = []
+    private(set) var asked: String?
+
+    mutating func appear(_ page: UUID) { if !on.contains(page) { on.append(page) } }
+    mutating func leave(_ page: UUID) { on.removeAll { $0 == page } }
+    mutating func ask(_ title: String) { asked = title }
+    func mustAsk(_ page: UUID, _ title: String) -> Bool { on == [page] && asked != title }
+}
+
 /** What the title page's More lists (MoreSheetRows in VeraDetailAnswer.kt). `trailer` and `otherApp` are the iPhone's own */
 enum MoreRow: Equatable {
     case watched, rating, category, reviews, trailer, otherApp, allowKids, infoCredits, share, hide
