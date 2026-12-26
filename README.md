@@ -63,7 +63,7 @@ Each release also includes `SHA256SUMS.txt` and GitHub SLSA build provenance att
 - `Ready when you are` — on the phone and tablet, Home and titles you opened before show at once from saved content, then update without moving the rows you're looking at (pull to refresh shows everything new at once). Streams you just looked up are kept for 10 minutes (up to an hour when the addon allows it). It does less on mobile data and nothing early in battery saver.
 - `Posters open into their page` — on phones, the poster you tap grows into its title page and Back puts it away in the same place. Swipe down from the top of a title page to leave it. Several titles deep, hold the Back arrow to return to where you started.
 - `Calm with Remove animations` — with that Android setting on, phone screens fade into each other in 0.12 s and nothing moves.
-- `Titles you can read` — on the phone and tablet, a title page swaps a dark logo for a white one, so it stands out from the artwork.
+- `Titles you can read` — on Android phones and tablets, iPhone and iPad, a title page swaps a dark logo for a white one, so it stands out from the artwork.
 - `Search, Moods & For you` — typo-tolerant search, built-in and custom Moods, franchise shelves in order, More Like This, and recommendations shaped by what each profile watches.
 - `Profiles that stay apart` — each viewer keeps their own history, Home, moods, and recommendations; Kids profiles enforce age limits and optional PIN locks across every device. On iPhone and iPad, the player now tags watch progress, play starts, handoffs, and close records with the starting profile id (full Core-profile-lag isolation completes with the bridge follow-up).
 - `Watch party` — watch in sync with friends on any Vera device.

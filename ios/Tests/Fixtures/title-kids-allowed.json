@@ -1,0 +1,12 @@
+{
+  "from": "title-rich.json",
+  "titles": {
+    "tt99999902": {"vera": {"block": "no", "viewer": "Robin"}},
+    "tt99999911": {"vera": {"block": "no", "viewer": "Robin"}}
+  },
+  "dx": {
+    "phone.viewers": {"list": [{"id": "three", "name": "Robin", "kids": true, "colour": "#41679a"}], "current": "three"},
+    "phone.veraTitle": {"block": "no", "viewer": "Robin", "hidden": false, "allowed": false, "canAllow": false},
+    "phone.veraLibraryCategories": {"viewer": "three", "list": []}
+  }
+}

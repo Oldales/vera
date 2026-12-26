@@ -96,6 +96,21 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   reconnecting or couldn't load. A new version is offered on a sheet with its size and what's new, and only once nothing
   else is on screen; its button opens the release page. What's new and Report a problem have Vera's look, and a report
   shows all of what it sends before you send it (`ios/Dxbi/UI/Party`, `ios/Dxbi/UI/Notices`).
+- **Title pages like the Android phone's (iPhone and iPad):** A film or show opens with its white logo, its facts and scores on
+  one line each, and My List, Download, Streams and More under Play. Seasons show as posters and open into a list you can
+  filter and turn around; an episode has its own menu, also when you hold it. More has Add to category, Allow for kids, Hide
+  from lists, Info & Credits and Share. The stream list says when a film is still in theaters, and starts with Vera's pick.
+  A title that can't be reached says so and tries again by itself once you're back online. On a Kids profile a title page
+  now stays closed until its rating is known. A season some catalogs list as a show of its own opens in its show
+  (`ios/Dxbi/UI/Title`, `ios/Dxbi/UI/Streams`).
+- **Rate it, and more like it (iPhone and iPad):** Two thumbs come beside Play once you've finished something, and a line
+  further down lets you change your answer. Under the cast are its trailers, the collection it's in and More Like This. A
+  name or a studio opens a page of its own with who that is and everything of theirs, by type and order. Reviews show each
+  source's score, what critics said and what viewers wrote (`ios/Dxbi/UI/Title`).
+- **From one title to the next and back (iPhone and iPad):** The poster you tap stays at the top of the page until its own
+  picture is there. Going back from another title shows the page as you left it, at once and at the same place, and a swipe
+  back you let go of halfway leaves the page on top whole. Holding Back lists the pages you came through
+  (`ios/Dxbi/UI/Title`, `ios/Dxbi/Engine/Stremio+Title.swift`).
 - **A watch party stays with the viewer who joined it (all platforms):** Choosing another viewer now leaves the party, also
   when it was still being joined, and friends see that person go at once. Before, the next viewer stayed in it under the
   last one's name, and "Rejoin last party" offered them its code. That code, the chat and being its host are now each

@@ -1,0 +1,440 @@
+import Foundation
+import Network
+
+// The title page's rules, free of any view: when it says its addons can't be reached, what its sheets list, and its words.
+// As on Android (VeraDetailAnswer, VeraHeroRules, VeraDetailWords, VeraStreamSort).
+
+/** When a title page shows "Couldn't reach your addons" (DetailAnswerSpec.lean), and what it holds a place for */
+enum DetailAnswerRules {
+    static let waitSeconds: Double = 8.0
+    static let refetchSettleSeconds: Double = 0.8
+    static let ratingsWaitSeconds: Double = 0.8
+
+    enum Src: Equatable { case asking, ready, failed }
+
+    static func src(_ load: Load?) -> Src {
+        switch load {
+        case .ready: .ready
+        case .failed: .failed
+        default: .asking
+        }
+    }
+
+    /** True when neither source is ready, and either both failed or one failed after the wait elapsed */
+    static func shows(core: Src, own: Src, waited: Bool) -> Bool {
+        !(core == .ready || own == .ready)
+            && ((core == .failed && own == .failed) || (waited && (core == .failed || own == .failed)))
+    }
+
+    /** After Try again, hold the failure layout until either source is ready, both freshly failed, or wait elapsed */
+    static func retryHolds(core: Src, own: Src, fresh: Bool, waited: Bool) -> Bool {
+        !(core == .ready || own == .ready) && !waited && !(fresh && core == .failed && own == .failed)
+    }
+
+    static func failLayout(core: Src, own: Src, retrying: Bool, fresh: Bool, waited: Bool) -> Bool {
+        shows(core: core, own: own, waited: waited) || (retrying && retryHolds(core: core, own: own, fresh: fresh, waited: waited))
+    }
+
+    static func ratingsRevealed(aboutAnswered: Bool, scoresAnswered: Bool, timedOut: Bool) -> Bool {
+        (aboutAnswered && scoresAnswered) || timedOut
+    }
+
+    /** A series page's Cast & Crew waits while seasons are still loading so Cast doesn't jump below Seasons */
+    static func seriesCastWaits(isSeries: Bool, details: Details?) -> Bool {
+        isSeries && (details == nil || details?.state == .loading) && (details?.seasons.isEmpty ?? true)
+    }
+
+    /**
+     * Whether the top of the page opens tall, for a picture with no words on it; short, it's the backdrop. Kept while the page
+     * is open (VeraHeroRules.veraHeroPortrait). [asks]: there's someone to ask for such a picture
+     */
+    static func tallHero(asks: Bool, titleWide: Bool, background: String?, about: TitleAbout?) -> Bool {
+        if titleWide || !asks { return false }
+        return about.map { !$0.heroPosters.isEmpty || background == nil } ?? true
+    }
+}
+
+/**
+ * The title pages on screen, and whose details Stremio was last asked for. It holds one title at a time, so a page that's back
+ * after another one asks for its own again: only once it's alone there, or a swipe back that's let go halfway would leave
+ * the page on top without its answer.
+ */
+struct TitlePages: Equatable {
+    private var on: [UUID] = []
+    private(set) var asked: String?
+
+    mutating func appear(_ page: UUID) { if !on.contains(page) { on.append(page) } }
+    mutating func leave(_ page: UUID) { on.removeAll { $0 == page } }
+    mutating func ask(_ title: String) { asked = title }
+    func mustAsk(_ page: UUID, _ title: String) -> Bool { on == [page] && asked != title }
+}
+
+/** What the title page's More lists (MoreSheetRows in VeraDetailAnswer.kt). `trailer` and `otherApp` are the iPhone's own */
+enum MoreRow: Equatable {
+    case watched, rating, category, reviews, trailer, otherApp, allowKids, infoCredits, share, hide
+}
+
+enum MoreSheetRules {
+    static func rows(rating: Bool = false, canCategorise: Bool, trailer: Bool = false, otherApp: Bool = false, canAllow: Bool, canHide: Bool) -> [MoreRow] {
+        var out: [MoreRow] = [.watched]
+        if rating { out.append(.rating) }
+        if canCategorise { out.append(.category) }
+        out.append(.reviews)
+        if trailer { out.append(.trailer) }
+        if otherApp { out.append(.otherApp) }
+        if canAllow { out.append(.allowKids) }
+        out.append(.infoCredits)
+        out.append(.share)
+        if canHide { out.append(.hide) }
+        return out
+    }
+
+    static func group(_ row: MoreRow) -> Int {
+        switch row {
+        case .watched, .rating: 0
+        case .category, .reviews, .trailer, .otherApp, .allowKids, .infoCredits, .share: 1
+        case .hide: 2
+        }
+    }
+
+    static func dividerBefore(_ rows: [MoreRow], at index: Int) -> Bool {
+        index > 0 && group(rows[index]) != group(rows[index - 1])
+    }
+
+    static func watchedLabel(_ watched: Bool) -> String {
+        watched ? "Mark as not watched" : "Mark as watched"
+    }
+
+    static func meta(type: String, year: String?, runtime: String?) -> String {
+        let kind: String? = switch type {
+        case "movie": "Film"
+        case "series": "Series"
+        default: nil
+        }
+        return [
+            kind,
+            year?.isEmpty == false ? year : nil,
+            runtime.flatMap { $0.isEmpty ? nil : TitleWords.shortRuntime($0) },
+        ].compactMap { $0 }.joined(separator: " · ")
+    }
+}
+
+enum TitleOpening {
+    /**
+     * The episode a page was opened at, for Play too (`veraOpenEpisode` in VeraNav.kt), and only one the show has. It goes before
+     * where they left off in the show: it was this season they tapped
+     */
+    static func episode(_ ref: TitleRef, in videos: [Video]) -> Video? {
+        guard let id = ref.videoId else { return nil }
+        return videos.first { $0.id == id }
+    }
+}
+
+/** The page's words (ShortRuntime.kt, VeraDetailWords.kt, VeraLibraryCategoryRules.kt) */
+enum TitleWords {
+    static let categoryNameMax = 40
+
+    /** "107 min" or "2h 28min" → "1h 47m" / "2h 28m" */
+    static func shortRuntime(_ runtime: String) -> String {
+        let trimmed = runtime.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        if trimmed.contains("h") {
+            return trimmed
+                .replacingOccurrences(of: "min", with: "m")
+                .replacingOccurrences(of: "  ", with: " ")
+                .trimmingCharacters(in: .whitespaces)
+        }
+        guard let range = trimmed.range(of: #"\d+"#, options: .regularExpression),
+              let mins = Int(trimmed[range]) else { return trimmed }
+        if mins < 60 { return "\(mins)m" }
+        let h = mins / 60
+        let m = mins % 60
+        return m > 0 ? "\(h)h \(m)m" : "\(h)h"
+    }
+
+    /** "2025-07-11T00:00:00Z" → "11 Jul 2025" */
+    static func airDate(_ released: String?) -> String? {
+        guard let released, released.count >= 10 else { return nil }
+        let iso = String(released.prefix(10))
+        if let date = isoDateParser.date(from: iso) {
+            return displayDateFormatter.string(from: date)
+        }
+        return released.count >= 4 ? String(released.prefix(4)) : nil
+    }
+
+    /** Whether a film came out for home less than half a year ago, or still will: after that it's no news */
+    static func recent(_ released: String, now: Date = Date()) -> Bool {
+        guard let date = isoDateParser.date(from: String(released.prefix(10))) else { return false }
+        return now.timeIntervalSince(date) <= 180 * 86_400
+    }
+
+    private static let isoDateParser: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(secondsFromGMT: 0)
+        f.dateFormat = "yyyy-MM-dd"
+        return f
+    }()
+
+    private static let displayDateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale.current
+        f.timeZone = TimeZone(secondsFromGMT: 0)
+        f.dateFormat = "d MMM yyyy"
+        return f
+    }()
+
+    static func seasonName(_ season: Int?) -> String {
+        guard let season else { return "Episodes" }
+        return season == 0 ? "Specials" : "Season \(season)"
+    }
+
+    static func seasonsHeading(_ seasons: [Int]) -> String {
+        let regular = seasons.filter { $0 > 0 }.count
+        let specials = seasons.contains(0)
+        if regular > 0 && specials { return "\(regular) Season\(regular == 1 ? "" : "s") + Specials" }
+        if regular > 0 { return "\(regular) Season\(regular == 1 ? "" : "s")" }
+        if specials { return "Specials" }
+        return "Episodes"
+    }
+
+    /** "Ada Moreau" is "AM" */
+    static func initials(_ name: String) -> String {
+        let words = name.split(separator: " ")
+        return [words.first, words.count > 1 ? words.last : nil].compactMap { $0?.first.map(String.init) }.joined().uppercased()
+    }
+
+    /** "S1 E2 · Title", without the numbers it doesn't have */
+    static func episodeLine(_ v: Video) -> String {
+        let code = [v.season.map { "S\($0)" }, v.episode.map { "E\($0)" }].compactMap { $0 }.joined(separator: " ")
+        if code.isEmpty { return v.title }
+        if v.title.isEmpty { return code }
+        return "\(code) · \(v.title)"
+    }
+
+    /** Remaining time text ("32m left", "1h 12m left") */
+    static func remainingText(resumeMs: Double, durationMs: Double) -> String? {
+        guard durationMs > 0, resumeMs > 0 else { return nil }
+        let mins = max(1, Int((durationMs - resumeMs) / 60_000))
+        return mins >= 60 ? "\(mins / 60)h \(mins % 60)m left" : "\(mins)m left"
+    }
+
+    /** Minutes left estimate for an episode using progress fraction and series average runtime */
+    static func episodeRemainingText(video: Video, details: Details?, runtime: String?) -> String? {
+        if video.id == details?.resumeVideoId, let d = details, d.durationMs > 0, d.resumeMs > 0 {
+            return "\(max(1, Int((d.durationMs - d.resumeMs) / 60_000)))m left"
+        }
+        guard let progress = video.progress, progress > 0,
+              let runtime, let range = runtime.range(of: #"\d+"#, options: .regularExpression),
+              let total = Int(runtime[range]), total > 0 else { return nil }
+        return "\(max(1, Int(Double(total) * (1 - progress))))m left"
+    }
+
+    static func canCategorise(_ title: Title, viewerId: String?) -> Bool {
+        !title.id.isEmpty && viewerId != nil && (title.type == "movie" || title.type == "series")
+    }
+
+    static func categoryNameProblem(_ name: String, existing: [LibraryCategory], renaming: String? = nil) -> String? {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return "Give it a name." }
+        if trimmed.count > categoryNameMax { return "Use \(categoryNameMax) characters or fewer." }
+        if trimmed.caseInsensitiveCompare("Default") == .orderedSame { return "Default is the tab for titles in no category." }
+        if existing.contains(where: { $0.id != renaming && $0.name.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+            return "You already have “\(trimmed)”."
+        }
+        return nil
+    }
+
+    static func newCategoryId() -> String {
+        let stamp = String(Int64(Date().timeIntervalSince1970 * 1000), radix: 36)
+        let rand = Int.random(in: 100...999)
+        return "c\(stamp)\(rand)"
+    }
+
+    static func categoryPickWords(titleName: String, names: [String], joinedList: Bool) -> String {
+        switch names.count {
+        case 0: return "\(titleName) taken out of every category"
+        case 1: return joinedList ? "\(titleName) added to My List and \(names[0])" : "\(titleName) added to \(names[0])"
+        default: return joinedList ? "\(titleName) added to My List and \(names.count) categories" : "\(titleName) added to \(names.count) categories"
+        }
+    }
+
+    /** True if an episode has no real name yet ("", "Episode 12", "Ep. 3") */
+    static func episodeUnnamed(_ v: Video) -> Bool {
+        let trimmed = v.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return true }
+        return trimmed.wholeMatch(of: #/(?i)(episode|ep\.?)\s*\d+/#) != nil
+    }
+
+    /** [videos] with the names and pictures found for the ones without ([found], by id). What's watched stays as it is now */
+    static func filled(_ videos: [Video], with found: [String: Video]) -> [Video] {
+        guard !found.isEmpty else { return videos }
+        return videos.map { video in
+            guard let new = found[video.id] else { return video }
+            var video = video
+            if episodeUnnamed(video), !new.title.isEmpty { video.title = new.title }
+            if video.thumbnail == nil { video.thumbnail = new.thumbnail }
+            return video
+        }
+    }
+
+    /** Merge loaded details with preview so the title never flashes back to empty fields */
+    static func mergeTitle(loaded: Title?, preview: Title) -> Title {
+        guard var t = loaded else { return preview }
+        if t.name.isEmpty { t.name = preview.name }
+        if t.logo == nil { t.logo = preview.logo }
+        if t.poster == nil { t.poster = preview.poster }
+        if t.background == nil { t.background = preview.background }
+        if t.year == nil { t.year = preview.year }
+        if t.runtime == nil { t.runtime = preview.runtime }
+        if t.imdb == nil { t.imdb = preview.imdb }
+        if t.genres.isEmpty { t.genres = preview.genres }
+        if t.description == nil { t.description = preview.description }
+        return t
+    }
+}
+
+/**
+ * A Play that waits for its stream. It ends as a whole, so nothing of one Play (from the beginning, or where they left off)
+ * is left for a stream picked later (DetailScreen.kt, VeraDetailPlayback.kt)
+ */
+struct PlayWait: Equatable {
+    /** The video Play was pressed for; nil: nothing waits */
+    var target: String?
+    /** Restart: from the beginning */
+    var fromStart = false
+    /** Where they left off: last time's stream comes first */
+    var resuming = false
+    /** It took long enough: the best stream there is will do, also one that comes only now */
+    var late = false
+
+    /** How long all the addons are waited for */
+    static let lateSeconds: Double = 4
+
+    /** It plays, or was called off. What it was, for the stream that plays */
+    @discardableResult
+    mutating func end() -> PlayWait {
+        let was = self
+        self = PlayWait()
+        return was
+    }
+
+    /** Just press Play: last time's stream plays at once, another one when every addon has answered or it took too long */
+    func sure(sameAsLastTime: Bool, settled: Bool) -> Bool {
+        target != nil && (sameAsLastTime || settled || late)
+    }
+}
+
+/** One line of a list whose own ids can come twice: SwiftUI leaves lines out, or draws the wrong one, when two are the same */
+struct TitleLine<Value>: Identifiable {
+    var id: String
+    var value: Value
+}
+
+extension TitleWords {
+    /** The first with an id keeps it, so a line stays itself as others come and go (veraUniqueKeys) */
+    static func lines<Item: Identifiable>(_ items: [Item]) -> [TitleLine<Item>] where Item.ID == String {
+        var taken: Set<String> = []
+        return items.map { item in
+            var key = item.id
+            var number = 1
+            while !taken.insert(key).inserted {
+                key = item.id + "\u{0}#" + String(number)
+                number += 1
+            }
+            return TitleLine(id: key, value: item)
+        }
+    }
+}
+
+/** The stream list's order and filters while the shared engine isn't there to give them (VeraStreamSort.kt) */
+enum StreamListRules {
+    static func sort(
+        _ streams: [StreamOption],
+        by order: StreamOrder,
+        quality: String? = nil,
+        provider: String? = nil,
+        instantOnly: Bool = false
+    ) -> [StreamOption] {
+        let kept = streams.filter {
+            (quality == nil || $0.quality == quality)
+                && (provider == nil || $0.provider == provider)
+                && (!instantOnly || $0.instant)
+        }
+        switch order {
+        case .match:
+            if kept.contains(where: { $0.veraRank != 0 }) {
+                return kept.sorted { a, b in
+                    if a.veraRank != b.veraRank { return a.veraRank > b.veraRank }
+                    return a.index < b.index
+                }
+            }
+            let byBest = kept.sorted(by: StreamOption.best)
+            let preferred = byBest.filter(\.veraPrefer)
+            if !preferred.isEmpty && (preferred.contains(where: \.instant) || !byBest.contains(where: \.instant)) {
+                return preferred + byBest.filter { !$0.veraPrefer }
+            }
+            return byBest
+        case .best:
+            return kept.sorted(by: StreamOption.best)
+        case .seeds:
+            return kept.sorted { $0.seeds > $1.seeds }
+        case .largest:
+            return kept.sorted { $0.size > $1.size }
+        case .smallest:
+            return kept.sorted { ($0.size > 0 ? $0.size : .infinity) < ($1.size > 0 ? $1.size : .infinity) }
+        case .addon:
+            return kept
+        }
+    }
+
+    static func qualities(_ streams: [StreamOption]) -> [String] {
+        var resByQuality: [String: Int] = [:]
+        for s in streams where resByQuality[s.quality] == nil { resByQuality[s.quality] = s.res }
+        return resByQuality.keys.sorted { (resByQuality[$0] ?? 0) > (resByQuality[$1] ?? 0) }
+    }
+
+    static func providers(_ streams: [StreamOption]) -> [String] {
+        var seen = Set<String>()
+        var out: [String] = []
+        for s in streams where !s.provider.isEmpty && seen.insert(s.provider).inserted { out.append(s.provider) }
+        return out
+    }
+
+    static func facts(_ s: StreamOption) -> [String] {
+        let langs = s.langs.filter { !$0.hasPrefix("Not listed") }.joined(separator: ", ")
+        return [
+            s.sizeText,
+            s.seeds >= 0 ? "\(s.seeds) seeds" : nil,
+            langs.isEmpty ? nil : langs,
+            (!s.addon.isEmpty && s.addon != s.provider) ? s.addon : nil,
+        ].compactMap { $0 }.filter { !$0.isEmpty }
+    }
+
+    /** Whether a stream has a usable file name that "Wrong video" can hide */
+    static func canHideFile(_ s: StreamOption) -> Bool {
+        let trimmed = s.filename.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.count >= 4 && !trimmed.contains("\n") && !trimmed.contains("\r")
+    }
+}
+
+/** Says when the phone is online again, so a page that couldn't reach its addons tries by itself */
+@MainActor
+final class TitleNetworkWatcher {
+    private let monitor = NWPathMonitor()
+    private var wasOffline = false
+
+    func start(online: @escaping @MainActor () -> Void) {
+        monitor.pathUpdateHandler = { [weak self] path in
+            let isOnline = path.status == .satisfied
+            Task { @MainActor in
+                guard let self else { return }
+                if isOnline && self.wasOffline { online() }
+                self.wasOffline = !isOnline
+            }
+        }
+        monitor.start(queue: .global(qos: .utility))
+    }
+
+    func stop() { monitor.cancel() }
+}

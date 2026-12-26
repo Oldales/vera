@@ -1,0 +1,20 @@
+{
+  "from": "home.json",
+  "titles": {
+    "tt99999902": {
+      "vera": {
+        "block": "hidden",
+        "viewer": "Sam"
+      }
+    }
+  },
+  "dx": {
+    "phone.veraTitle": {
+      "block": "hidden",
+      "viewer": "Sam",
+      "hidden": true,
+      "allowed": false,
+      "canAllow": false
+    }
+  }
+}

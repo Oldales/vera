@@ -58,6 +58,38 @@ Wick–Porcelain Lumi is drawn in `UI/Lumi/` (`LumiArtwork.swift`, `LumiCostume.
 freeze cleanly under Reduce Motion, stop their display link while resting or clipped, and follow `LumiLineup`
 (`OneLumiSpec.lean`) so only the newest visible Lumi on screen shows.
 
+### The title page (`UI/Title/`)
+
+`TitleView.swift` asks and decides; the other files only draw what they're given. `TitleRules.swift` has its rules and words,
+free of any view (`Tests/Unit/TitleTests.swift`).
+
+- **Two answers fill it.** The page's (`stremio.details`) says what's watched, where they left off and which streams there
+  are, so Play waits for it. The shared engine's may have the words and the episodes sooner. An answer is kept with the viewer
+  and title it's for, and one for another is never shown.
+- **Nothing on screen moves.** What the extras fill (the scores, who made it, the studios) has its place held from the start, and
+  how tall the top is gets decided once, as the page opens.
+- **Whether it may open** is `TitleAccess.block`: either no is a no, and a kids profile waits until someone has answered.
+- **The streams are read again** whenever the page comes back: Stremio's page keeps one list of them, and a tap only says which
+  one of that list. No answer at all is said, with Try again.
+- **Opened at one season** (`TitleRef.videoId`, from Search): that season's episodes show at once and Play starts there, wherever
+  they are in the show. Opened to play, it plays that episode. One the show doesn't have changes nothing (`TitleOpening`).
+- **Stremio holds one title at a time.** A page under another one keeps its last whole answer (`last`) and stays as it was left;
+  it asks again once it's alone on screen (`TitlePages`), so a swipe back that's let go halfway costs the page on top nothing.
+  What changes "the title that's open" (My List, watched) waits for that answer (`whenLive`), and says so when it doesn't come.
+  A title hidden meanwhile leaves the rows and grids that are already there (`TitleLane.hidden`).
+- **Into the page and back** is Apple's own zoom (`Stack` in `Base/Navigation.swift`): the poster grows into the page, a swipe
+  puts it back, and Back, held, lists the pages by name, so a title always sets its `navigationTitle`. The poster stays at
+  the top until the page's own picture is here.
+- **The rows at the foot** (`TitleRowsView.swift`) come only once those over them are settled: the cast, then the trailers, the
+  collection and More Like This. Until then one placeholder says something is on its way.
+- **The thumbs** (`TitleThumbs.swift`): `ThumbVisit` is one visit to a page, by the same rules as Android's `RatingVisit`
+  (`vera/proofs/RatingBarSpec.lean`). They come by themselves once at most, for something finished and not rated yet, never on a
+  kids profile, and not again after they were let pass three times.
+- **A person's and a studio's page** are a card over `TitleScopeGrid`, which is one `BrowseSession`. A name TMDB has no id for
+  is searched for instead (`PersonLink`).
+- **One sheet at a time:** `TitleSheet`. A sheet never closes itself to open another.
+- **Restart** is written and stays hidden until Play can be told to start at the beginning (`Stremio.canPlayFromStart`).
+
 ### The shared engine (`Shared/`)
 
 `VeraShared.shared` is the way to the Android app's own rules and lookups (Kotlin, `tv/`): search ranking, series merge,

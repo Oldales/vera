@@ -1,0 +1,30 @@
+{
+  "from": "title-rich.json",
+  "dx": {
+    "phone.streams": {
+      "justPlay": false,
+      "settled": true,
+      "videoId": "tt99999902",
+      "pick": -1,
+      "how": null,
+      "items": []
+    }
+  },
+  "shared": {
+    "about": {
+      "tt99999902": {
+        "release": {
+          "theatricalDate": "2026-12-20",
+          "onlineDate": "2027-01-14"
+        }
+      }
+    },
+    "releaseBadge": {
+      "": {
+        "label": "In theaters · Digital Jan 14",
+        "detail": "This film is still in theaters. Digital release is expected Jan 14, 2027.",
+        "tone": "AMBER"
+      }
+    }
+  }
+}
