@@ -192,6 +192,19 @@ class Bridge(private val activity: MainActivity) {
         }
     }
 
+    /** The play behind this cover was turned down (18+): the viewer is told, or a download's own rules take over */
+    @JavascriptInterface
+    fun veraNextRefused(token: String, nextToken: Int, verdict: String) {
+        if (!allowed(token) || nextToken <= 0) return
+        activity.runOnUiThread {
+            if (!activity.ownsPlaybackPage()) return@runOnUiThread
+            val refusal = com.notdxbi.dxbi.tv.phone.VeraPlayAnswer.refused(verdict)
+            if (Phone.refuseSavedPlayback(nextToken, refusal)) return@runOnUiThread
+            PlaybackBus.endTransition(nextToken)
+            com.notdxbi.dxbi.tv.phone.ui.shared.VeraNotice.say(activity, refusal.message)
+        }
+    }
+
     /** Arms the phone's title-page fallback cover before the failed player goes away. */
     @JavascriptInterface
     fun veraResumeFallback(token: String, nextToken: Int, type: String, id: String, videoId: String?, viewer: String?) =

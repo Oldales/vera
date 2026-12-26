@@ -65,6 +65,7 @@ export const HOST_METHODS = Object.freeze({
   rankSearch: Object.freeze({ android: true, ios: false }),
   veraOfferOtherApp: Object.freeze({ android: true, ios: false }),
   veraNextEnd: Object.freeze({ android: true, ios: false }),
+  veraNextRefused: Object.freeze({ android: true, ios: false }),
   veraResumeFallback: Object.freeze({ android: true, ios: false }),
   veraNetBudget: Object.freeze({ android: true, ios: false }),
   veraFetch: Object.freeze({ android: true, ios: false }),
@@ -218,6 +219,8 @@ export const STATS_DX_METHODS = Object.freeze({
 export const PLUGIN_PLAYBACK_API = Object.freeze({
   viewer: Object.freeze([
     "veraViewer",
+    "veraViewerProfile",
+    "veraAdultOn",
     "veraResumeGeneration",
     "veraResumeAccount",
     "phone.viewers",
@@ -240,6 +243,7 @@ export const PLUGIN_PLAYBACK_API = Object.freeze({
     "veraQualityLink",
     "veraIsCastableStream",
     "veraLinkVerdict",
+    "veraLinkHolds",
     "veraRetried",
     "veraPlayed",
     "veraPlayNote",

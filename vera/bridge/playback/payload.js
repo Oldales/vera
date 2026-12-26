@@ -159,6 +159,7 @@ export function createPayloadHelper({
     skipType,
   }) {
     const switched = pending.switched;
+    const fromZero = startZero || !!switched?.fromZero;
     const settings = api.diagnostics.settings();
     const veraResolvedRaw = !torrent && !stream.infoHash ? api.streams.resolvedUrl(url) : "";
     const veraStreamMime = !torrent && !stream.infoHash ? api.streams.streamMime(url) : "";
@@ -208,6 +209,7 @@ export function createPayloadHelper({
       metaType: skipType || "",
       qualities: api.streams.choices(videoId, hash),
       veraNext: switched?.retry?.veraNext ?? api.streams.order(videoId),
+      ...(typeof pending.manual === "boolean" ? { veraManual: pending.manual } : {}),
       veraTried: switched?.retry?.veraTried || switched?.tried || [],
       veraLogRetry: !!switched?.retry,
       veraRelease: [stream.name, stream.description || stream.title, pending.resume && stream.behaviorHints?.filename].filter(Boolean).join("\n"),
@@ -236,6 +238,7 @@ export function createPayloadHelper({
       title: meta.name || state.title || stream.title || "Vera",
       subtitle: episode,
       startMs: veraStart >= 0 ? veraStart : resumeMs,
+      ...(fromZero ? { veraFromZero: true } : {}),
       headers,
       subtitles,
       background: meta.background || meta.poster || "",
@@ -247,7 +250,6 @@ export function createPayloadHelper({
     const nextHandoff = {
       ...playback,
       started: Date.now(),
-      veraFromZero: startZero || !!switched?.retry?.veraFromZero,
       ...(!isPhone && switched?.restarted ? { resumed: true } : {}),
       // JS-only retry traits & bitrates kept off playback so native.play / Intent / Downloads stay small.
       veraNextTraits: switched?.retry?.veraNextTraits ?? api.streams.traits(videoId, playback.veraNext),
