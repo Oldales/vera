@@ -181,7 +181,8 @@ extension ScreenTests {
 
         red.tap()
         waitFor("A night driver")
-        app.navigationBars.buttons.firstMatch.press(forDuration: 1)
+        // (let go as the menu opens, it's a tap on Back: held well past that)
+        app.navigationBars.buttons.firstMatch.press(forDuration: 2.5)
         XCTAssertTrue(app.buttons["The Long Orbit"].waitForExistence(timeout: 5))
         shot("title-hold-back")
         app.buttons["Home"].firstMatch.tap()
