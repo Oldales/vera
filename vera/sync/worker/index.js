@@ -1,34 +1,46 @@
 export default {
   async scheduled(event, env) {
     const cutoff = event.scheduledTime - LOG_AGE, now = event.scheduledTime;
-    await env.DB.batch([
-      env.DB.prepare("DELETE FROM logs WHERE at < ?").bind(cutoff),
-      env.DB.prepare("DELETE FROM log_receipts WHERE received < ?").bind(cutoff),
-      env.DB.prepare("DELETE FROM log_report_receipts WHERE received < ?").bind(event.scheduledTime - VERA_LOG_REPORT_RETRY - 86400000),
-      env.DB.prepare("DELETE FROM log_spend WHERE day < ?").bind(Math.floor(event.scheduledTime / 86400000) - 2),
-      env.DB.prepare("DELETE FROM share_codes WHERE expires < ?").bind(now - SHARE_CODE_KEPT),
-      env.DB.prepare(
-        "DELETE FROM share_envelopes WHERE at < ? OR NOT EXISTS (" +
-        "SELECT 1 FROM share_links l WHERE l.owner = share_envelopes.owner AND l.member = share_envelopes.member AND l.stopped IS NULL)",
-      ).bind(now - SHARE_ENVELOPE_AGE),
-      env.DB.prepare(
-        "DELETE FROM share_links WHERE stopped IS NOT NULL AND (" +
-        "stopped < ? OR " +
-        "(stopped < ? AND added LIKE '%://%') OR " +
-        "(stopped < ? AND (added IS NULL OR added = '[]')))",
-      ).bind(now - SHARE_STOPPED_HARD_TTL, now - SHARE_LEGACY_URL_TTL, now - SHARE_STOPPED_KEPT),
+    // Short-TTL cleanup runs every cron tick; multi-day retention runs once per UTC day on the hourly cron
+    // (or always on manual/test/dedicated triggers). Proved in vera/proofs/SyncPruneSpec.lean.
+    const work = [
       env.DB.prepare("DELETE FROM share_addon_locks WHERE until <= ?").bind(now),
       env.DB.prepare("DELETE FROM share_tries WHERE hour < ?").bind(Math.floor(now / 3600000) - 2),
-    ]);
+    ];
+    const daily = runDailyCron(event, now);
+    if (daily) {
+      work.push(
+        env.DB.prepare("DELETE FROM logs WHERE at < ?").bind(cutoff),
+        env.DB.prepare("DELETE FROM log_receipts WHERE received < ?").bind(cutoff),
+        env.DB.prepare("DELETE FROM log_report_receipts WHERE received < ?").bind(event.scheduledTime - VERA_LOG_REPORT_RETRY - 86400000),
+        env.DB.prepare("DELETE FROM log_spend WHERE day < ?").bind(Math.floor(event.scheduledTime / 86400000) - 2),
+        env.DB.prepare("DELETE FROM share_codes WHERE expires < ?").bind(now - SHARE_CODE_KEPT),
+        env.DB.prepare(
+          "DELETE FROM share_envelopes WHERE at < ? OR NOT EXISTS (" +
+          "SELECT 1 FROM share_links l WHERE l.owner = share_envelopes.owner AND l.member = share_envelopes.member AND l.stopped IS NULL)",
+        ).bind(now - SHARE_ENVELOPE_AGE),
+        env.DB.prepare(
+          "DELETE FROM share_links WHERE stopped IS NOT NULL AND stopped < ? AND (" +
+          "stopped < ? OR " +
+          "(stopped < ? AND added LIKE '%://%') OR " +
+          "(stopped < ? AND (added IS NULL OR added = '[]')))",
+        ).bind(now - SHARE_LEGACY_URL_TTL, now - SHARE_STOPPED_HARD_TTL, now - SHARE_LEGACY_URL_TTL, now - SHARE_STOPPED_KEPT),
+      );
+    }
+    await env.DB.batch(work);
+    if (!daily) return;
     // Activity-based idle-account pruning (never prune on entries.s, which tracks writes, not reads).
-    // Backfill accounts that predate account_activity with `now` so active users get a full grace window,
-    // prune only accounts inactive for idleDays (default 120, within 90-180 days), and preserve pending share_links cleanup records.
+    // Only backfill legacy accounts from `entries` when `account_activity` is completely empty (1 row read otherwise,
+    // zero scan of `entries`). Accounts without an `account_activity` row are never pruned until they sync.
     const rawDays = Number(env?.IDLE_ACCOUNT_DAYS);
     const idleDays = Number.isFinite(rawDays) && rawDays >= 90 && rawDays <= 180 ? rawDays : IDLE_ACCOUNT_DAYS_DEFAULT;
     const idleCutoff = now - idleDays * 86400000;
     try {
       await env.DB.batch([
-        env.DB.prepare("INSERT OR IGNORE INTO account_activity(account, last_seen) SELECT DISTINCT account, ? FROM entries").bind(now),
+        env.DB.prepare(
+          "INSERT OR IGNORE INTO account_activity(account, last_seen) " +
+          "SELECT DISTINCT account, ? FROM entries WHERE NOT EXISTS (SELECT 1 FROM account_activity)",
+        ).bind(now),
         env.DB.prepare("DELETE FROM entries WHERE account IN (SELECT account FROM account_activity WHERE last_seen < ?)").bind(idleCutoff),
         env.DB.prepare(
           "DELETE FROM account_activity WHERE last_seen < ? " +
@@ -94,17 +106,17 @@ export default {
       if (seen.has(e.k)) return reply(request, 400, { error: "Duplicate sync key." });
       seen.add(e.k);
       const raw = e.v === undefined ? null : e.v;
-      const t = Number(e.t), v = JSON.stringify(raw);
+      const t = Number(e.t), v = JSON.stringify(raw), vBytes = bytes(v);
       if (SYNC_PACK_KEYS.test(e.k) && syncPack.isPacked(raw) && !syncPack.valid(raw)) return reply(request, 400, { error: "That isn't a Vera sync." });
       if (!Number.isFinite(t) || t <= 0 || t > now + 86400000) return reply(request, 400, { error: "Invalid sync revision." });
-      if (bytes(v) > MAX_VALUE) return reply(request, 413, { error: `Too big to sync: ${e.k}` });
+      if (vBytes > MAX_VALUE) return reply(request, 413, { error: `Too big to sync: ${e.k}` });
       if (e.k === "settings" && !validSettings(e.v, now)) return reply(request, 400, { error: "Invalid settings schema or revision." });
       if (e.k === "settings" && requireEncryptedKeys && hasPlaintextKeys(e.v)) {
         return reply(request, 403, { error: "This sync server requires encrypted API keys. Set up encrypted API-key sync in Settings.", reason: "encryptedKeysRequired" });
       }
       const b = e.b === undefined || e.k === "settings" ? undefined : Number(e.b);
       if (b !== undefined && (!Number.isFinite(b) || b < 0)) return reply(request, 400, { error: "Invalid sync revision." });
-      entries.push({ k: e.k, t: Math.floor(t), v, raw, b: b === undefined ? undefined : Math.floor(b) });
+      entries.push({ k: e.k, t: Math.floor(t), v, vBytes, raw, b: b === undefined ? undefined : Math.floor(b) });
     }
     try {
       // Protocol-2 read-only requests go straight to indexed deltas; clients decode envelopes and cannot write/downgrade.
@@ -204,7 +216,7 @@ export default {
             // Skip stale/unbased mergeable keys and echo the stored row via behind so the rest of the batch still writes.
             if (old && (e.b !== undefined ? old.t > e.b : REQUIRE_BASE.test(e.k))) { behind.add(e.k); continue; }
             if (old && old.t >= e.t) continue;
-            const nextRowSize = bytes(e.k) + bytes(e.v) + ROW_OVERHEAD;
+            const nextRowSize = bytes(e.k) + e.vBytes + ROW_OVERHEAD;
             const delta = nextRowSize - (old?.l || 0);
             size += delta;
             if (!old) { rowCount++; addedRows++; }
@@ -234,6 +246,33 @@ export default {
           });
         } else if (careful && (size > MAX_ACCOUNT || (addedRows > 0 && rowCount > MAX_ACCOUNT_ROWS))) return reply(request, 413, { error: "These profiles are too big to sync." });
         if (writes.length) {
+          // Prune stale per-device rows for any `(kind, viewer)` written in this batch using only the `(account, k)` PK
+          // range scan (zero extra indexes, zero extra D1 round-trips, before `vera_sync_limit` so pruning frees quota).
+          // `forYouSignals:*`: drop expired (>65d) and cap at MAX_SIGNAL_DEVICES active-first.
+          // `statsShare:*` / `watchMarks:*`: NEVER drop live rows; prune only `'null'` tombstones older than 90d.
+          // Proved in vera/proofs/SyncPruneSpec.lean.
+          const seenPrefixes = new Set(), prunes = [];
+          for (const w of writes) {
+            const p = devicePrefixOf(w.k);
+            if (!p || seenPrefixes.has(p.prefix)) continue;
+            seenPrefixes.add(p.prefix);
+            if (p.kind === "forYouSignals") {
+              prunes.push(env.DB.prepare(
+                "DELETE FROM entries WHERE account = ? AND k >= ? AND k < ? AND length(k) > ? AND instr(substr(k, ?), '_') = 0 " +
+                "AND k NOT IN (" +
+                "SELECT k FROM entries WHERE account = ? AND k >= ? AND k < ? AND length(k) > ? AND instr(substr(k, ?), '_') = 0 AND s >= ? " +
+                "ORDER BY (v = 'null') ASC, s DESC, t DESC, k DESC LIMIT ?)",
+              ).bind(
+                account, p.prefix, p.end, p.prefix.length, p.deviceOffset,
+                account, p.prefix, p.end, p.prefix.length, p.deviceOffset, now - SIGNAL_PRUNE_AGE, MAX_SIGNAL_DEVICES,
+              ));
+            } else {
+              prunes.push(env.DB.prepare(
+                "DELETE FROM entries WHERE account = ? AND k >= ? AND k < ? AND length(k) > ? AND instr(substr(k, ?), '_') = 0 " +
+                "AND v = 'null' AND s < ?",
+              ).bind(account, p.prefix, p.end, p.prefix.length, p.deviceOffset, now - DEVICE_TOMBSTONE_AGE));
+            }
+          }
           // What ordinary items leave free is for the urgent ones (partial, above).
           const keep = (list) => partial && !careful && list.some(w => !URGENT.test(w.k)) ? 1 : 0;
           const grown = writes.filter(w => w.delta > 0), added = writes.filter(w => w.added);
@@ -243,16 +282,19 @@ export default {
           // Writes and answer in one call to D1. The answer leaves out what was just written; if a write lost to another
           // device after all, it is read again below. Proved in SyncEndpointSpec.lean (one_call_same_answer).
           const landed = writes.filter(e => e.k !== "settings" || written.has(e.k)).map(e => [e.k, e.t]);
+          const changedIndex = writes.length + prunes.length + 1;
           let result;
-          try { result = await batchWithActivity(env.DB, [...writes.map(e => e.statement), limit, changedSince(landed), ...extra], account, now); }
+          try { result = await batchWithActivity(env.DB, [...writes.map(e => e.statement), ...prunes, limit, changedSince(landed), ...extra], account, now); }
           catch (error) {
             if (careful || !String(error?.message).includes("VERA_SYNC_QUOTA")) throw error;
+            // Reclaim expired/surplus per-device rows rolled back with the failed batch before careful re-reads inventory.
+            if (prunes.length) await env.DB.batch(prunes);
             careful = true;
             continue;
           }
           if (settingsIndex >= 0 && Number(result[settingsIndex]?.meta?.changes) !== 1) continue;
-          if (writes.every((_, index) => Number(result[index]?.meta?.changes) === 1)) changed = result[writes.length + 1].results || [];
-          if (extra.length) sharing = result[writes.length + 2].results?.[0];
+          if (writes.every((_, index) => Number(result[index]?.meta?.changes) === 1)) changed = result[changedIndex].results || [];
+          if (extra.length) sharing = result[changedIndex + 1].results?.[0];
           for (const [index, e] of writes.entries()) {
             if (e.k !== "settings" && Number(result[index]?.meta?.changes) === 1) written.set(e.k, e.t);
             else if (e.k !== "settings" && (e.b !== undefined || REQUIRE_BASE.test(e.k))) behind.add(e.k);
