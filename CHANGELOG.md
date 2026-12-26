@@ -6,10 +6,11 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
-- **Lumi on iPhone and iPad:** Drew Wick–Porcelain Lumi in SwiftUI from the same model sheet, five sizes, wardrobe
-  and physics as Android. Little Lumi now appears on empty screens, Watch party, update and What's new sheets, and
-  offline failures, with tap hops, triple-tap star-eye cheers, hold-to-pet, calm Reduce Motion, zero-frame idle sleep,
-  and OneLumi keeping one moving Lumi on screen at a time (`ios/Dxbi/UI/Lumi/`, `ios/Dxbi/Engine/Stremio+Lumi.swift`).
+- **Saved downloads reclassified when found adult online (all platforms):** Downloads saved as `"clean"` before genre
+  `links` were read are now re-checked online with 18+ off and reclassified to `"adult"` (never back to `"clean"`), so
+  they stay refused offline afterward too. On desktop, clean downloads play immediately when offline and cap the online
+  re-check at ~4 seconds so slow addons never stall Play (`AdultSafetySpec.lean`, `VeraPlayAnswer.kt`, `Downloads.kt`,
+  `dxbi.plugin.js`, `app/src/core/Downloads.ts`, `ios/Dxbi/Player/Downloads.swift`).
 - **Share your setup keeps to what the switch says (all platforms):** When a change under "What they get" couldn't be
   sent, the switch went back but the change stayed saved, so the next code could share Home or settings that looked off.
   The switch now stays where you put it, and people you share with get the change at a later sync. Something switched off
@@ -93,6 +94,10 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 - **Watch party, rejoining:** On the TV, "Rejoin" now goes back into the last party; it did nothing before. On iPhone and
   iPad, Join says at once when no stream is found, instead of after 40 seconds, and two videos with the same title are
   told apart (`dxbi.plugin.js`, `vera/tv2/extras/party-stats.js`, `ios/Dxbi/Engine/Stremio+Party.swift`).
+- **Lumi on iPhone and iPad:** Drew Wick–Porcelain Lumi in SwiftUI from the same model sheet, five sizes, wardrobe
+  and physics as Android. Little Lumi now appears on empty screens, Watch party, update and What's new sheets, and
+  offline failures, with tap hops, triple-tap star-eye cheers, hold-to-pet, calm Reduce Motion, zero-frame idle sleep,
+  and OneLumi keeping one moving Lumi on screen at a time (`ios/Dxbi/UI/Lumi/`, `ios/Dxbi/Engine/Stremio+Lumi.swift`).
 - **Vera's own look (iPhone and iPad):** The app now has Vera's colours, type, buttons, cards and sheets, as on the Android
   phone. The tabs are Home, Search, Library and Profile, with your picture on it; Discover is now **Browse** in Search. For
   development, each part of the app has its own files (`ios/Dxbi/UI/Base`, `ios/README.md`).

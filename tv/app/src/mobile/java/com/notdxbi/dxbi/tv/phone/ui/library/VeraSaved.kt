@@ -151,8 +151,8 @@ object VeraSaved {
             if (stale()) { VeraStarting.end(); return@launch }
             val saved = s.veraSavedLink(scoped.stream, JSONArray(following(item).map { withViewer(it, who).stream }), wait = online(app), veraViewer = who)
             val answer = saved.answer
-            // (P0-A: a download saved before P0-A takes the class the page found for its title online, so it plays
-            // offline later as one stored then would; never from a title that wasn't found. AdultSafetySpec reclassify)
+            // (P0-A: a legacy download takes the class found online, and a stored clean one becomes adult if found
+            // adult online; adult stays adult, and a failed lookup changes nothing. AdultSafetySpec reclassify)
             val nowStored = Downloads.reclassify(app, item, saved.found)
             if (!VeraStarting.isCurrent(token)) return@launch
             if (stale()) { VeraStarting.end(); return@launch }
