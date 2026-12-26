@@ -50,7 +50,10 @@ extension ScreenTests {
         XCTAssertTrue(changePic.waitForExistence(timeout: 10))
         changePic.tap()
         waitFor("Choose a picture")
+        waitFor("Search a show or anime")
         waitFor("Use your own photo")
+        waitFor("North Station")
+        waitFor("Captain Mireille")
         shot("profile-picture")
 
         app.buttons["Colour"].firstMatch.tap()

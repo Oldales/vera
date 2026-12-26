@@ -35,6 +35,10 @@
         {"id": "three", "name": "Robin", "colour": "#41679a", "icon": null, "image": null, "kids": 10, "pinToOpen": false, "autoplay": true, "admin": false, "stremioPin": false, "manageAddons": false}
       ]
     },
+    "phone.veraAvatarShows": [
+      {"key": "tt99999911", "name": "North Station", "poster": ""},
+      {"key": "tt99999913", "name": "Little Robots", "poster": ""}
+    ],
     "phone.veraIllustrated": [
       "drawn:poster:Aria",
       "drawn:poster:Bear",
@@ -48,5 +52,22 @@
     "phone.veraSaveProfile": {"ok": true},
     "phone.veraChooseViewer": {"ok": true},
     "phone.veraAddViewer": {"ok": true, "id": "four"}
+  },
+  "shared": {
+    "avatarShows": {
+      "north": [{"key": "tt99999911", "name": "North Station", "poster": ""}],
+      "": []
+    },
+    "avatarFaces": {
+      "tt99999911": [
+        {"name": "Captain Mireille", "image": "drawn:poster:Mireille"},
+        {"name": "Chief Renn", "image": "drawn:poster:Renn"},
+        {"name": "Dr. Vale", "image": "drawn:poster:Vale"}
+      ],
+      "tt99999913": [
+        {"name": "Bolt", "image": "drawn:poster:Bolt"},
+        {"name": "Sprocket", "image": "drawn:poster:Sprocket"}
+      ]
+    }
   }
 }

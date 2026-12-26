@@ -678,7 +678,90 @@ extension Stremio {
     }
 
     /** The plugin's curated illustrated avatar list */
-    func veraIllustrated() async -> [String] {
-        (await dx("phone.veraIllustrated") as? [Any])?.compactMap { $0 as? String }.filter { !$0.isEmpty } ?? []
+    func veraIllustrated(
+        expectedGeneration: Int? = nil,
+        expectedViewerTag: String? = nil
+    ) async -> [String] {
+        let gen = expectedGeneration ?? profilesLane.generation
+        let whoTag = expectedGeneration != nil ? expectedViewerTag : veraTag(viewer)
+        guard sameProfileSession(gen, viewerTag: whoTag) else { return [] }
+        let raw = await dx("phone.veraIllustrated") as? [Any]
+        guard sameProfileSession(gen, viewerTag: whoTag) else { return [] }
+        return raw?.compactMap { $0 as? String }.filter { !$0.isEmpty } ?? []
+    }
+
+    /** Shows and anime watched on [viewerId], for the profile picture chooser's Shows tab */
+    func veraAvatarShows(
+        viewerId: String,
+        expectedGeneration: Int? = nil,
+        expectedViewerTag: String? = nil
+    ) async -> [AvatarShow]? {
+        let gen = expectedGeneration ?? profilesLane.generation
+        let whoTag = expectedGeneration != nil ? expectedViewerTag : veraTag(viewer)
+        guard sameProfileSession(gen, viewerTag: whoTag) else { return nil }
+        let raw = await dx("phone.veraAvatarShows", [viewerId]) as? [Any]
+        guard sameProfileSession(gen, viewerTag: whoTag) else { return nil }
+        guard let raw else { return [] }
+        return Self.dedupeAvatarShows(raw.compactMap { ($0 as? JSON).map(AvatarShow.init) })
+    }
+
+    /** Searches shows and anime for character avatars (uses `VeraShared` when present, else the page bridge) */
+    func veraAvatarSearch(
+        _ words: String,
+        expectedGeneration: Int? = nil,
+        expectedViewerTag: String? = nil
+    ) async -> [AvatarShow]? {
+        let clean = String(words.trimmingCharacters(in: .whitespacesAndNewlines).prefix(60))
+        guard !clean.isEmpty else { return [] }
+        let gen = expectedGeneration ?? profilesLane.generation
+        let whoTag = expectedGeneration != nil ? expectedViewerTag : veraTag(viewer)
+        guard sameProfileSession(gen, viewerTag: whoTag) else { return nil }
+        let found: [AvatarShow]?
+        if VeraShared.shared.isHere {
+            found = await VeraShared.shared.avatarShows(clean)
+        } else {
+            let r = await dx("phone.veraAvatarSearch", [clean]) as? JSON
+            if let list = r?["list"] as? [Any] {
+                found = list.compactMap { ($0 as? JSON).map(AvatarShow.init) }
+            } else {
+                found = nil
+            }
+        }
+        guard sameProfileSession(gen, viewerTag: whoTag) else { return nil }
+        return found.map(Self.dedupeAvatarShows)
+    }
+
+    /** Loads character/person pictures for one show (uses `VeraShared` when present, else the page bridge) */
+    func veraAvatarFaces(
+        _ show: AvatarShow,
+        expectedGeneration: Int? = nil,
+        expectedViewerTag: String? = nil
+    ) async -> [AvatarFace]? {
+        let gen = expectedGeneration ?? profilesLane.generation
+        let whoTag = expectedGeneration != nil ? expectedViewerTag : veraTag(viewer)
+        guard sameProfileSession(gen, viewerTag: whoTag) else { return nil }
+        let found: [AvatarFace]?
+        if VeraShared.shared.isHere {
+            found = await VeraShared.shared.avatarFaces(show)
+        } else {
+            let r = await dx("phone.veraAvatarCharacters", [show.key, show.name]) as? JSON
+            if let list = r?["list"] as? [Any] {
+                found = list.compactMap { ($0 as? JSON).map(AvatarFace.init) }
+            } else {
+                found = nil
+            }
+        }
+        guard sameProfileSession(gen, viewerTag: whoTag) else { return nil }
+        return found.map(Self.dedupeAvatarFaces)
+    }
+
+    private static func dedupeAvatarShows(_ list: [AvatarShow]) -> [AvatarShow] {
+        var seen = Set<String>()
+        return list.filter { !$0.key.isEmpty && seen.insert($0.key).inserted }
+    }
+
+    private static func dedupeAvatarFaces(_ list: [AvatarFace]) -> [AvatarFace] {
+        var seen = Set<String>()
+        return list.filter { !$0.picture.isEmpty && seen.insert($0.picture).inserted }
     }
 }

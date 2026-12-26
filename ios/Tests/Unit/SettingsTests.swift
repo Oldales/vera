@@ -447,4 +447,42 @@ final class SettingsTests: XCTestCase {
         XCTAssertTrue(fallback.list[1].isKids)
         XCTAssertEqual(fallback.list[1].kidsBadgeText, "KIDS")
     }
+
+    func testAvatarTileRetryAndPacer() {
+        XCTAssertEqual(AvatarTileRetry.backoffMs(failures: 0), 0)
+        XCTAssertEqual(AvatarTileRetry.backoffMs(failures: 1), 1_000)
+        XCTAssertEqual(AvatarTileRetry.backoffMs(failures: 2), 2_000)
+        XCTAssertEqual(AvatarTileRetry.backoffMs(failures: 3), 4_000)
+        XCTAssertEqual(AvatarTileRetry.backoffMs(failures: 4), 8_000)
+        XCTAssertEqual(AvatarTileRetry.backoffMs(failures: 9), 8_000)
+
+        var st = AvatarTileState()
+        XCTAssertTrue(AvatarTileRetry.tapPicks(st))
+        for expectedFailures in 1...AvatarTileRetry.maxAuto {
+            st = AvatarTileRetry.failed(st)
+            XCTAssertEqual(st.phase, .waiting)
+            XCTAssertEqual(st.failures, expectedFailures)
+            XCTAssertTrue(AvatarTileRetry.tapPicks(st))
+            st = AvatarTileRetry.retryDue(st)
+            XCTAssertEqual(st.phase, .loading)
+            XCTAssertEqual(st.attempt, expectedFailures)
+        }
+        // One more failure after maxAuto flips to .failed and disables pick-on-tap until retried
+        st = AvatarTileRetry.failed(st)
+        XCTAssertEqual(st.phase, .failed)
+        XCTAssertFalse(AvatarTileRetry.tapPicks(st))
+        let retried = AvatarTileRetry.tapped(st)
+        XCTAssertEqual(retried.phase, .loading)
+        XCTAssertEqual(retried.failures, 0)
+        XCTAssertEqual(retried.attempt, st.attempt + 1)
+        let shown = AvatarTileRetry.loaded(retried)
+        XCTAssertEqual(shown.phase, .shown)
+        XCTAssertEqual(shown.failures, 0)
+
+        let pacer = AvatarTilePacer(spacingMs: 125)
+        XCTAssertEqual(pacer.reserve(nowMs: 1_000, earliestMs: 1_500), 1_500)
+        XCTAssertEqual(pacer.reserve(nowMs: 1_000, earliestMs: 1_500), 1_625)
+        XCTAssertEqual(pacer.reserve(nowMs: 1_000, earliestMs: 1_500), 1_750)
+        XCTAssertEqual(pacer.reserve(nowMs: 2_000, earliestMs: 1_500), 2_000)
+    }
 }

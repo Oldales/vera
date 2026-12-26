@@ -137,10 +137,13 @@ struct EditProfileView: View {
         .sheet(isPresented: $choosingPicture) {
             if let d = profiles {
                 PictureChooserView(
+                    profileId: target?.id ?? id,
                     profileName: trimmedName.isEmpty ? (target?.name ?? "") : trimmedName,
                     profiles: d,
                     currentColour: colour,
-                    currentIcon: icon
+                    currentIcon: icon,
+                    sessionGeneration: sessionGeneration,
+                    sessionViewerTag: sessionViewerTag
                 ) { pick in
                     pictureChanged = true
                     switch pick {

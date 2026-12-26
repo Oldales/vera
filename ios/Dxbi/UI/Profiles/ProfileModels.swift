@@ -169,6 +169,82 @@ struct ProfileAgeOption: Identifiable, Hashable {
     var id: Int { age }
 }
 
+/**
+ * One Avatar Chooser tile's picture load state machine (matches Android's `VeraAvatarRetry.kt`):
+ * waits with exponential backoff (1s, 2s, 4s, 8s) on paced slots (`AvatarTilePacer`) up to `maxAuto` times
+ * before showing a tap-to-retry mark, so DiceBear HTTP 429 bursts recover automatically.
+ */
+enum AvatarTilePhase: Equatable {
+    case loading
+    case shown
+    case waiting
+    case failed
+}
+
+struct AvatarTileState: Equatable {
+    var phase: AvatarTilePhase = .loading
+    var failures: Int = 0
+    var attempt: Int = 0
+}
+
+enum AvatarTileRetry {
+    static let maxAuto = 4
+    private static let firstBackoffMs: Int64 = 1_000
+    private static let maxBackoffMs: Int64 = 8_000
+
+    static func backoffMs(failures: Int) -> Int64 {
+        guard failures > 0 else { return 0 }
+        let shift = min(failures - 1, 10)
+        return min(firstBackoffMs << shift, maxBackoffMs)
+    }
+
+    static func loaded(_ s: AvatarTileState) -> AvatarTileState {
+        AvatarTileState(phase: .shown, failures: 0, attempt: s.attempt)
+    }
+
+    static func failed(_ s: AvatarTileState) -> AvatarTileState {
+        guard s.phase == .loading else { return s }
+        let n = s.failures + 1
+        return AvatarTileState(phase: n <= maxAuto ? .waiting : .failed, failures: n, attempt: s.attempt)
+    }
+
+    static func retryDue(_ s: AvatarTileState) -> AvatarTileState {
+        guard s.phase == .waiting else { return s }
+        return AvatarTileState(phase: .loading, failures: s.failures, attempt: s.attempt + 1)
+    }
+
+    static func tapped(_ s: AvatarTileState) -> AvatarTileState {
+        guard s.phase == .failed else { return s }
+        return AvatarTileState(phase: .loading, failures: 0, attempt: s.attempt + 1)
+    }
+
+    static func tapPicks(_ s: AvatarTileState) -> Bool {
+        s.phase != .failed
+    }
+}
+
+/** Spaces retried avatar loads at least `spacingMs` apart across every tile (125 ms = 8/s, under DiceBear's 10/s limit) */
+final class AvatarTilePacer: @unchecked Sendable {
+    static let shared = AvatarTilePacer()
+
+    private let lock = NSLock()
+    private let spacingMs: Int64
+    private var last: Int64?
+
+    init(spacingMs: Int64 = 125) {
+        self.spacingMs = spacingMs
+    }
+
+    func reserve(nowMs: Int64, earliestMs: Int64) -> Int64 {
+        lock.lock()
+        defer { lock.unlock() }
+        let afterLast = last.map { $0 + spacingMs } ?? Int64.min
+        let at = max(nowMs, max(earliestMs, afterLast))
+        last = at
+        return at
+    }
+}
+
 /** One profile from `phone.veraProfiles` (matching Android's `Profile`) */
 struct ProfileItem: Identifiable, Hashable {
     var id: String
