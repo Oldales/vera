@@ -25,6 +25,13 @@ class HttpUrl internal constructor(
     val pathSegments: List<String> get() = segments.map { percentDecode(it) }
     val query: String? get() = encodedQuery?.let { percentDecode(it, plusIsSpace = true) }
 
+    val querySize: Int get() = encodedQuery?.let { q -> q.count { it == '&' } + 1 } ?: 0
+    val queryParameterNames: Set<String> get() =
+        encodedQuery?.split("&")?.mapTo(LinkedHashSet()) { percentDecode(it.substringBefore('='), plusIsSpace = true) } ?: emptySet()
+
+    /** Where a link on this address leads; null when it isn't the web */
+    fun resolve(link: String): HttpUrl? = parse(link.trim { it in SPACE }, this)
+
     fun queryParameter(name: String): String? {
         for (part in encodedQuery?.split("&") ?: return null) {
             val at = part.indexOf('=')
@@ -86,13 +93,16 @@ class HttpUrl internal constructor(
 
         fun String.toHttpUrl(): HttpUrl = toHttpUrlOrNull() ?: throw IllegalArgumentException("Not a web address: $this")
 
-        private fun parse(s: String): HttpUrl? {
+        /** [base]: the address this one is a link on */
+        private fun parse(s: String, base: HttpUrl? = null): HttpUrl? {
             val scheme = when {
                 s.startsWith("https:", ignoreCase = true) -> "https"
                 s.startsWith("http:", ignoreCase = true) -> "http"
-                else -> return null
+                base == null || hasScheme(s) -> return null
+                else -> base.scheme
             }
-            var at = scheme.length + 1
+            var at = if (s.startsWith("$scheme:", ignoreCase = true)) scheme.length + 1 else 0
+            if (base != null && base.scheme == scheme && s.drop(at).takeWhile { it == '/' || it == '\\' }.length < 2) return base.led(s.substring(at))
             while (at < s.length && (s[at] == '/' || s[at] == '\\')) at++
             var username = ""
             var password = ""
@@ -134,6 +144,30 @@ class HttpUrl internal constructor(
             }
         }
 
+        /** "ftp:…", "javascript:…" */
+        private fun hasScheme(s: String): Boolean {
+            val colon = s.indexOf(':')
+            return colon > 0 && s[0].let { it in 'a'..'z' || it in 'A'..'Z' } &&
+                s.take(colon).all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '+' || it == '-' || it == '.' }
+        }
+
+        /** This site with another path, or the same with another query */
+        private fun HttpUrl.led(link: String): HttpUrl {
+            val hash = link.indexOf('#').let { if (it < 0) link.length else it }
+            val ask = link.indexOf('?').let { if (it < 0 || it > hash) hash else it }
+            val path = link.substring(0, ask)
+            return HttpUrl(
+                scheme, encodedUsername, encodedPassword, host, port,
+                when {
+                    path.isEmpty() -> segments
+                    path[0] == '/' || path[0] == '\\' -> pathOf(path)
+                    else -> pathOf(path, (segments.dropLast(1) + "").toMutableList())
+                },
+                if (ask < hash) encode(link.substring(ask + 1, hash), QUERY, encoded = true, plus = true) else if (ask == 0) encodedQuery else null,
+                if (hash < link.length) encode(link.substring(hash + 1), "", encoded = true, unicode = true) else null,
+            )
+        }
+
         /** Where the port's colon is: not one inside an IPv6 address's brackets */
         private fun portColon(site: String): Int {
             var inside = false
@@ -141,8 +175,7 @@ class HttpUrl internal constructor(
             return -1
         }
 
-        private fun pathOf(path: String): List<String> {
-            val out = mutableListOf("")
+        private fun pathOf(path: String, out: MutableList<String> = mutableListOf("")): List<String> {
             if (path.isEmpty()) return out
             var at = if (path[0] == '/' || path[0] == '\\') 1 else 0
             while (at <= path.length) {

@@ -10,3 +10,6 @@ dependencyResolutionManagement {
     repositories { mavenCentral() }
 }
 rootProject.name = "engine-ios"
+
+// (the framework the app links: a Mac only)
+include("framework")

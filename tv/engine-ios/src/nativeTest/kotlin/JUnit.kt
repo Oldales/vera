@@ -4,7 +4,7 @@ package org.junit
 typealias Test = kotlin.test.Test
 typealias Before = kotlin.test.BeforeTest
 typealias After = kotlin.test.AfterTest
-@Target(AnnotationTarget.PROPERTY_GETTER)
+@Target(AnnotationTarget.PROPERTY, AnnotationTarget.PROPERTY_GETTER)
 annotation class Rule
 
 object Assert {
@@ -25,5 +25,6 @@ object Assert {
     fun assertNotNull(m: String?, a: Any?) { kotlin.test.assertNotNull(a, m) }
     fun assertSame(a: Any?, b: Any?) = kotlin.test.assertSame(a, b)
     fun assertNotSame(a: Any?, b: Any?) = kotlin.test.assertNotSame(a, b)
+    fun <T : Throwable> assertThrows(kind: kotlin.reflect.KClass<T>, block: () -> Unit): T = kotlin.test.assertFailsWith(kind, null, block)
     fun fail(m: String? = null): Nothing = kotlin.test.fail(m)
 }

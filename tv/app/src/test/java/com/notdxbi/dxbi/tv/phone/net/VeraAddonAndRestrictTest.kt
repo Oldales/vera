@@ -8,7 +8,6 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import okhttp3.Cache
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import org.json.JSONArray
@@ -42,8 +41,7 @@ class VeraAddonAndRestrictTest {
 
     @Test
     fun timedOutRefreshCanStillUseTheCachedAnswer() {
-        val cache = Cache(tmp.newFolder(), 1024 * 1024L)
-        val client = OkHttpClient.Builder().cache(cache).build()
+        VeraHttp.initApiCacheDir(tmp.newFolder())
         val response = "last known metadata".toByteArray()
         LocalHttpServer { _, _, _, count ->
             if (count > 1) Thread.sleep(1000)
@@ -51,14 +49,12 @@ class VeraAddonAndRestrictTest {
         }.use { server ->
             val url = "http://127.0.0.1:${server.port}/meta/movie/tt123.json"
             val policy = VeraHttp.VeraCachePolicy(maxAgeSeconds = 1, staleOnErrorSeconds = 60)
-            assertEquals("last known metadata", VeraHttp.getCached(url, policy, clientOverride = client)?.body)
-            val cached = VeraHttp.getCached(url, policy, forceNetwork = true, timeoutMs = 100,
-                clientOverride = client, staleOnForcedError = true)
+            assertEquals("last known metadata", VeraHttp.getCached(url, policy)?.body)
+            val cached = VeraHttp.getCached(url, policy, forceNetwork = true, timeoutMs = 100, staleOnForcedError = true)
             assertEquals(2, server.recorded.size)
             assertTrue(cached?.stale == true)
             assertEquals("last known metadata", cached?.body)
         }
-        cache.close()
     }
 
     private data class RecordedHttp(
@@ -150,17 +146,9 @@ class VeraAddonAndRestrictTest {
         Triple(code, mapOf("Content-Type" to "application/json", "Cache-Control" to "no-cache"), body.toByteArray(Charsets.UTF_8))
 
     private fun makeClientRoutingMetahub(port: Int): OkHttpClient =
-        VeraHttp.apiClient.newBuilder()
-            .addInterceptor { chain ->
-                val req = chain.request()
-                if (req.url.host == "episodes.metahub.space") {
-                    val rewritten = "http://127.0.0.1:$port/metahub${req.url.encodedPath}".toHttpUrl()
-                    chain.proceed(req.newBuilder().url(rewritten).build())
-                } else {
-                    chain.proceed(req)
-                }
-            }
-            .build()
+        clientRouting { url, _ ->
+            if (url.host == "episodes.metahub.space") "http://127.0.0.1:$port/metahub${url.encodedPath}".toHttpUrl() else url
+        }
 
     // -------------------------------------------------------------------------
     // VeraAgeLookup tests
@@ -394,7 +382,7 @@ class VeraAddonAndRestrictTest {
             lookup.resolveBatch(listOf(Triple("movie", "tt50", listOf("Drama"))))
             assertEquals(AgeState.Rated(17), lookup.known("movie", "tt50"))
             val sparql = srv.recorded.first { it.path.startsWith("/sparql") }
-            assertEquals("Vera/2.38.507 (Android; https://github.com/Oldales/vera)", sparql.headers["user-agent"])
+            assertEquals("Vera/2.38.507 ($VERA_DEVICE; https://github.com/Oldales/vera)", sparql.headers["user-agent"])
 
             // The page's ratings: taken for titles not known here, in memory only; this lookup's own answer wins.
             val taken = lookup.importKnown(
