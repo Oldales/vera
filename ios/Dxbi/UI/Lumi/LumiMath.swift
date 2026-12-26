@@ -103,16 +103,46 @@ struct LumiARGB: Hashable, Sendable {
     }
 
     // Model sheet & DESIGN.md Lumi tokens
+    static let ground = LumiARGB(0xFF09_090B)
     static let ivory = LumiARGB(0xFFF4_F1EA)
     static let amber = LumiARGB(0xFFE5_A93C)
+    static let brandAmberSoft = LumiARGB(0xFFE5_B567)
+    static let brandCopper = LumiARGB(0xFFDF_863A)
     static let amberDim = amber.withAlpha(0.35)
     static let eye = LumiARGB(0xFF0E_0E12)
     static let blush = LumiARGB(0xFFE6_8A7E)
     static let beamCore = LumiARGB(0xFFFF_F4D2)
     static let errorAmber = LumiARGB(0xFFA6_8854)
+    static let errorCopper = LumiARGB(0xFF6B_5233)
+    static let angerCoral = LumiARGB(0xFFE0_6B5E)
+    static let gloomBlue = LumiARGB(0xFF7F_A3C7)
     static let muted = LumiARGB(0xFF9E_9EA9)
     static let pureWhite = LumiARGB(0xFFFF_FFFF)
     static let pureBlack = LumiARGB(0xFF00_0000)
+}
+
+/** Exact CubicBezier(0.16, 1, 0.3, 1) curve matching `VeraMotion.out` and Android's `VeraMotion.EaseOut`. */
+func lumiEaseOutCurve(_ fraction: Float) -> Float {
+    let x = lumiClamp(fraction, 0, 1)
+    if x <= 0 { return 0 }
+    if x >= 1 { return 1 }
+    // Solve B_x(u) = x for u in [0, 1] with control points (0.16, 1.0) and (0.30, 1.0)
+    let x1: Double = 0.16
+    let x2: Double = 0.30
+    let target = Double(x)
+    var lo: Double = 0
+    var hi: Double = 1
+    var u = target
+    for _ in 0..<18 {
+        let inv = 1 - u
+        let bx = 3 * inv * inv * u * x1 + 3 * inv * u * u * x2 + u * u * u
+        if abs(bx - target) < 1e-6 { break }
+        if bx < target { lo = u } else { hi = u }
+        u = 0.5 * (lo + hi)
+    }
+    let inv = 1 - u
+    // y1 = 1.0, y2 = 1.0 => B_y(u) = 3*(1-u)^2*u + 3*(1-u)*u^2 + u^3 = 1 - (1-u)^3
+    return Float(1 - inv * inv * inv)
 }
 
 /**
