@@ -552,12 +552,15 @@ private struct SharePersonSheet: View {
 
     private func turnKeepOff() {
         guard keep, !savingKeep, stremio.sameProfileSession(generation, viewerTag: viewerTag) else { return }
+        let gen = generation
+        let whoTag = viewerTag
         keep = false
         savingKeep = true
         let linkId = person.string("id")
         Task {
+            guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
             let r = await stremio.veraShare("Keep", linkId, false)
-            guard stremio.sameProfileSession(generation, viewerTag: viewerTag) else { return }
+            guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
             savingKeep = false
             if r == nil || r?.text("error") != nil {
                 keep = true
@@ -626,15 +629,18 @@ private struct ShareIncomingSheet: View {
 
     private func runAction(_ method: String, args: [Any], refreshAfter: Bool, fallbackError: String) {
         guard !busy, stremio.sameProfileSession(generation, viewerTag: viewerTag) else { return }
+        let gen = generation
+        let whoTag = viewerTag
         busy = true
         Task {
+            guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
             let r: JSON?
             if args.count == 2 {
                 r = await stremio.veraShare(method, args[0], args[1])
             } else {
                 r = await stremio.veraShare(method, args[0])
             }
-            guard stremio.sameProfileSession(generation, viewerTag: viewerTag) else { return }
+            guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
             busy = false
             if r == nil || r?.text("error") != nil {
                 stremio.show(r?.text("error") ?? fallbackError)
@@ -765,7 +771,7 @@ private struct ShareCodeView: View {
             guard scenePhase == .active, stage == .waiting, let activeCode = code else { return }
             while !Task.isCancelled && stage == .waiting && stremio.sameProfileSession(generation, viewerTag: viewerTag) {
                 try? await Task.sleep(for: .milliseconds(2500))
-                guard !Task.isCancelled && stage == .waiting else { break }
+                guard !Task.isCancelled && stage == .waiting && stremio.sameProfileSession(generation, viewerTag: viewerTag) else { break }
                 guard let r = await stremio.veraShare("CodeState", activeCode),
                       stremio.sameProfileSession(generation, viewerTag: viewerTag) else { continue }
                 switch r.string("state") {
@@ -889,12 +895,14 @@ private struct ShareCodeView: View {
     }
 
     private func makeCode() async {
+        guard stremio.sameProfileSession(generation, viewerTag: viewerTag) else { return }
         stage = .making
         code = nil
         qrCGImage = nil
         member = nil
         sas = ""
         problem = ""
+        guard stremio.sameProfileSession(generation, viewerTag: viewerTag) else { return }
         let r = await stremio.veraShare("Code")
         guard stremio.sameProfileSession(generation, viewerTag: viewerTag) else { return }
         let made = r?.string("code") ?? ""
@@ -1110,12 +1118,15 @@ private struct ShareEnterView: View {
     }
 
     private func lookUp(_ code: String) {
-        guard code.count == 8, !busy else { return }
+        guard code.count == 8, !busy, stremio.sameProfileSession(generation, viewerTag: viewerTag) else { return }
+        let gen = generation
+        let whoTag = viewerTag
         busy = true
         problem = nil
         Task {
+            guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
             let r = await stremio.veraShare("Peek", code)
-            guard stremio.sameProfileSession(generation, viewerTag: viewerTag) else { return }
+            guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
             busy = false
             guard var r else {
                 problem = "Vera isn't ready yet. Try again in a moment."
@@ -1347,6 +1358,7 @@ private struct ShareSettingUpView: View {
         var owner = approvedOwner
 
         if owner == nil {
+            guard !Task.isCancelled, stremio.sameProfileSession(generation, viewerTag: viewerTag) else { return }
             waitingApproval = true
             let claimed = await stremio.veraShare("Claim", code)
             guard !Task.isCancelled, stremio.sameProfileSession(generation, viewerTag: viewerTag) else { return }
@@ -1393,6 +1405,7 @@ private struct ShareSettingUpView: View {
 
         for step in steps {
             if done.contains(step.key) { continue }
+            guard !Task.isCancelled, stremio.sameProfileSession(generation, viewerTag: viewerTag) else { return }
             let r = await stremio.veraShare("Step", resolvedOwner, step.key)
             guard !Task.isCancelled, stremio.sameProfileSession(generation, viewerTag: viewerTag) else { return }
             guard let r, r.text("error") == nil else {
@@ -1403,6 +1416,7 @@ private struct ShareSettingUpView: View {
             done.insert(step.key)
         }
 
+        guard !Task.isCancelled, stremio.sameProfileSession(generation, viewerTag: viewerTag) else { return }
         let finish = await stremio.veraShare("Step", resolvedOwner, "done")
         guard !Task.isCancelled, stremio.sameProfileSession(generation, viewerTag: viewerTag) else { return }
         guard let finish, finish.text("error") == nil else {
