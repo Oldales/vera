@@ -243,7 +243,7 @@ describe("problem log Worker", { skip: !root && "VERA_BUILD not set" }, () => {
     const sync = await request([], { url: logPath.replace("/log", "/sync"), raw: '{"protocol":2,"since":0}' });
     const body = await sync.json();
     assert.equal(sync.status, 200);
-    assert.deepEqual(body, { now: body.now, entries: [{ k: "viewers", t: 1, v: [] }] });
+    assert.deepEqual(body, { now: body.now, entries: [{ k: "viewers", t: 1, v: [] }], api: 3, log: true });
     assert.equal(typeof body.now, "number");
   }));
 
