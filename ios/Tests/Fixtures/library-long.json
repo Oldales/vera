@@ -1,0 +1,57 @@
+{
+  "from": "long.json",
+  "dx": {
+    "phone.veraLibrarySearch": {
+      "viewer": "main",
+      "items": [
+        {
+          "id": "fixture:21",
+          "type": "movie",
+          "name": "The Extremely Long Title About an Architect Who Built a Bridge Over Foggy Mountains",
+          "poster": "",
+          "background": "",
+          "logo": "",
+          "year": "2024",
+          "watched": false,
+          "inLibrary": true,
+          "started": true,
+          "progress": 0.55,
+          "last": 1735000009000,
+          "added": 1734000001000,
+          "times": 0
+        },
+        {
+          "id": "tt99999905",
+          "type": "movie",
+          "name": "Midnight at the Museum of Clocks",
+          "poster": "drawn:poster:Midnight at the Museum of Clocks",
+          "background": "drawn:wide:Midnight at the Museum of Clocks",
+          "logo": "drawn:logo:Midnight at the Museum of Clocks",
+          "year": "2021",
+          "watched": true,
+          "inLibrary": true,
+          "started": false,
+          "progress": 0,
+          "last": 1735000008000,
+          "added": 1734000002000,
+          "times": 1
+        }
+      ]
+    },
+    "phone.veraLibraryCategories": {
+      "viewer": "main",
+      "list": [
+        {"id": "c1", "name": "Late-Night Quiet Rainy Weekend Marathons", "ids": ["fixture:21"]}
+      ]
+    },
+    "phone.veraSaveLibraryCategories": {"ok": true, "viewer": "main"}
+  },
+  "shared": {
+    "allowed": {
+      "": [
+        {"id": "fixture:21", "type": "movie", "name": "The Extremely Long Title About an Architect Who Built a Bridge Over Foggy Mountains"},
+        {"id": "tt99999905", "type": "movie", "name": "Midnight at the Museum of Clocks"}
+      ]
+    }
+  }
+}

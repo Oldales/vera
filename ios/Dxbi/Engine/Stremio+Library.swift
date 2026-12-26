@@ -5,11 +5,156 @@ import Observation
 @MainActor
 @Observable
 final class LibraryLane: LaneState {
-    func forget() {}
+    /** Viewer-tagged library items (nil while loading or before first answer) */
+    var all: [LibraryItem]?
+    /** Load error when Library couldn't be reached */
+    var loadError: String?
+    /** Whether Library is actively loading or waiting on a profile switch */
+    var loading = false
+    /** This viewer's categories */
+    var categories: [LibraryCategory] = []
+    /** Whether categories have loaded at least once for the current viewer */
+    var categoriesLoaded = false
+    /** Search matches keyed by the trimmed query they belong to */
+    var searchQuery: String?
+    var searchMatches: [LibraryItem]?
+    var searchError: String?
+    var searchLoading = false
+    /** Viewer-scoped sort / filter / group / showTitles */
+    var choice = LibraryChoice()
+    /** Selected tab key (All / Films / Series, or a group's tab) */
+    var tabKey = "all"
+    /** Picking several titles for categories */
+    let selection = LibrarySelection()
+
+    /** Tag ("id:kids") that `all`, `categories` and `searchMatches` belong to */
+    @ObservationIgnored var loadedForTag: String?
+    @ObservationIgnored private var loadTask: Task<Void, Never>?
+    @ObservationIgnored private var searchTask: Task<Void, Never>?
+    @ObservationIgnored private var categoriesTask: Task<Void, Never>?
+    @ObservationIgnored var loadSeq = 0
+    @ObservationIgnored var searchSeq = 0
+    /** Monotonic token guarding async download-play launches against viewer switches */
+    @ObservationIgnored var downloadPlaySeq = 0
+
+    func forget() {
+        loadSeq += 1
+        searchSeq += 1
+        downloadPlaySeq += 1
+        loadTask?.cancel()
+        loadTask = nil
+        searchTask?.cancel()
+        searchTask = nil
+        categoriesTask?.cancel()
+        categoriesTask = nil
+        loadedForTag = nil
+        all = nil
+        loadError = nil
+        loading = false
+        categories = []
+        categoriesLoaded = false
+        searchQuery = nil
+        searchMatches = nil
+        searchError = nil
+        searchLoading = false
+        choice = LibraryChoice()
+        tabKey = "all"
+        selection.leave()
+    }
+
+    func setLoadTask(_ task: Task<Void, Never>) {
+        loadTask?.cancel()
+        loadTask = task
+    }
+
+    func setSearchTask(_ task: Task<Void, Never>) {
+        searchTask?.cancel()
+        searchTask = task
+    }
+
+    func setCategoriesTask(_ task: Task<Void, Never>) {
+        categoriesTask?.cancel()
+        categoriesTask = task
+    }
+
+    // MARK: - Disk cache (per account + viewer tag, re-filtered on every read)
+
+    nonisolated private static let cachePrefix = "library.items."
+
+    nonisolated private static func cacheKey(account: String, viewerTag: String) -> String {
+        "\(cachePrefix)\(account).\(viewerTag)"
+    }
+
+    nonisolated static func saveCached(_ items: [LibraryItem], account: String, viewerTag: String, defaults: UserDefaults = .standard) {
+        guard !viewerTag.isEmpty else { return }
+        let encoded = Json.encode(items.map(\.diskPayload))
+        defaults.set(encoded, forKey: cacheKey(account: account, viewerTag: viewerTag))
+    }
+
+    nonisolated static func readCached(account: String, viewerTag: String, defaults: UserDefaults = .standard) -> [LibraryItem]? {
+        guard !viewerTag.isEmpty,
+              let raw = defaults.string(forKey: cacheKey(account: account, viewerTag: viewerTag)),
+              let array = Json.decode(raw) as? [Any] else {
+            return nil
+        }
+        return array.compactMap { ($0 as? JSON).flatMap(LibraryItem.init) }
+    }
+
+    nonisolated static func clearCached(defaults: UserDefaults = .standard) {
+        for key in defaults.dictionaryRepresentation().keys where key.hasPrefix(cachePrefix) {
+            defaults.removeObject(forKey: key)
+        }
+    }
+
+    // MARK: - Pure viewer-guard rule for launching a saved download
+
+    /**
+     * Returns true only when the viewer and account ownership still match what was checked before an `await`.
+     * Covers viewer switches, Kids-flag flips (`main:0` -> `main:1`), sign-outs, and offline-to-Kids transitions.
+     */
+    nonisolated static func mayContinueDownloadPlay(
+        startingViewerId: String?,
+        startingViewerTag: String?,
+        currentViewerId: String?,
+        currentViewerTag: String?,
+        kidsNow: Bool,
+        ownsDownload: Bool
+    ) -> Bool {
+        guard ownsDownload else { return false }
+        if let startingViewerTag {
+            return currentViewerTag == startingViewerTag && currentViewerId == startingViewerId
+        }
+        // Started while offline (viewer not yet reported by page): abort if a Kids viewer is now active
+        // or if a specific viewer arrived and doesn't match the offline non-kids assumption.
+        if kidsNow { return false }
+        return currentViewerId == nil || currentViewerTag?.hasSuffix(":0") == true
+    }
 }
 
 /** The library, and videos saved on the phone (lane 5) */
 extension Stremio {
+    private var libraryAccountKey: String { account?.accountKey ?? "" }
+
+    private var libraryAllowAdult: Bool {
+        !kidsNow && profileSettings.bool("veraAdultContent")
+    }
+
+    /** Calls a plugin dx method with the active viewer id tagged so the page rejects stale viewer calls */
+    func veraDxForViewer(_ viewerId: String?, _ method: String, _ args: Any..., timeout: Double = 20) async -> Any? {
+        var payload: JSON = ["method": method, "args": args]
+        if let viewerId, !viewerId.isEmpty { payload["viewer"] = viewerId }
+        return await ask("dx", payload, timeout: timeout)
+    }
+
+    /** Same as veraDxForViewer, preserving the thrown error message for offline / reach failure states */
+    func veraDxThrowing(_ viewerId: String?, _ method: String, _ args: Any..., timeout: Double = 20) async throws -> Any? {
+        var payload: JSON = ["method": method, "args": args]
+        if let viewerId, !viewerId.isEmpty { payload["viewer"] = viewerId }
+        return try await page.call("dx", payload, timeout: timeout)
+    }
+
+    // MARK: - Legacy Stremio library model (kept for compatibility when needed)
+
     func loadLibrary(_ type: String? = nil) {
         Task { await ask("load", ["field": "library", "model": "LibraryWithFilters", "args": ["request": ["type": type ?? NSNull(), "sort": "lastwatched"] as JSON]]) }
     }
@@ -17,6 +162,430 @@ extension Stremio {
     func libraryMore() {
         Task { await ask("dispatch", ["field": "library", "action": ["action": "LibraryWithFilters", "args": ["action": "LoadNextPage"]] as JSON]) }
     }
+
+    // MARK: - Android-matched Library (categories, search, filter, sort, multi-select, hold menu)
+
+    /** Ensures viewer-scoped preferences and remembered Library items are loaded for the current viewer */
+    func syncLibraryViewer() {
+        let whoTag = veraTag(viewer) ?? veraCacheViewer
+        let whoId = viewer?.id
+        if libraryLane.loadedForTag != whoTag {
+            libraryLane.forget()
+            libraryLane.loadedForTag = whoTag
+        }
+        libraryLane.choice = LibraryChoice.load(account: libraryAccountKey, viewer: whoId, defaults: cache)
+        let validTabs = LibraryTab.tabs(for: libraryLane.choice.group, categories: libraryLane.categories)
+        if !validTabs.contains(where: { $0.key == libraryLane.tabKey }) {
+            libraryLane.tabKey = validTabs.first?.key ?? "all"
+        }
+    }
+
+    func setLibraryChoice(_ next: LibraryChoice) {
+        libraryLane.choice = next
+        next.save(account: libraryAccountKey, viewer: viewer?.id, defaults: cache)
+        let validTabs = LibraryTab.tabs(for: next.group, categories: libraryLane.categories)
+        if !validTabs.contains(where: { $0.key == libraryLane.tabKey }) {
+            libraryLane.tabKey = validTabs.first?.key ?? "all"
+        }
+    }
+
+    /** Loads the viewer's whole Library (with saved-read safety filtering, loading retry, and viewer checks after every await) */
+    func loadLibraryAll(force: Bool = false) {
+        syncLibraryViewer()
+        let who = viewer?.id
+        let whoTag = veraTag(viewer) ?? veraCacheViewer
+        let acct = libraryAccountKey
+        let kids = viewer?.kids ?? kidsNow
+        libraryLane.loadSeq += 1
+        let seq = libraryLane.loadSeq
+
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+
+            // 1. Show verified cached items immediately if we have none in memory yet (never unverified on Kids)
+            if !force, self.libraryLane.all == nil, let whoTag,
+               let cached = LibraryLane.readCached(account: acct, viewerTag: whoTag, defaults: self.cache) {
+                let safeCached = await LibrarySafety.filterRead(
+                    cached,
+                    allowAdult: self.libraryAllowAdult,
+                    kids: kids,
+                    fromCache: true
+                )
+                guard !Task.isCancelled, seq == self.libraryLane.loadSeq,
+                      (self.veraTag(self.viewer) ?? self.veraCacheViewer) == whoTag else { return }
+                if !safeCached.isEmpty {
+                    self.libraryLane.all = safeCached
+                }
+            }
+
+            guard self.ready else {
+                if self.libraryLane.all == nil {
+                    self.libraryLane.loading = false
+                    self.libraryLane.loadError = "You're offline."
+                }
+                return
+            }
+
+            if self.libraryLane.all == nil {
+                self.libraryLane.loading = true
+            }
+            self.libraryLane.loadError = nil
+
+            let started = Date()
+            var otherViewerHits = 0
+            while !Task.isCancelled {
+                let raw: Any?
+                do {
+                    raw = try await self.veraDxThrowing(who, "phone.veraLibrarySearch", "", true)
+                } catch {
+                    guard !Task.isCancelled, seq == self.libraryLane.loadSeq else { return }
+                    guard (self.veraTag(self.viewer) ?? self.veraCacheViewer) == whoTag else { return }
+                    self.libraryLane.loading = false
+                    if self.libraryLane.all == nil {
+                        self.libraryLane.loadError = error.localizedDescription.isEmpty ? "Library did not answer. Try again." : error.localizedDescription
+                    }
+                    return
+                }
+                guard !Task.isCancelled, seq == self.libraryLane.loadSeq else { return }
+                let nowTag = self.veraTag(self.viewer) ?? self.veraCacheViewer
+                guard nowTag == whoTag else { return }
+
+                guard let obj = raw as? JSON else {
+                    self.libraryLane.loading = false
+                    if self.libraryLane.all == nil {
+                        self.libraryLane.loadError = "Library did not answer. Try again."
+                    }
+                    return
+                }
+                let answerViewer = obj.string("viewer")
+                let forOther = !answerViewer.isEmpty && who != nil && answerViewer != who
+                let stillLoading = forOther || (obj.bool("loading") && Date().timeIntervalSince(started) < 60)
+                if forOther {
+                    otherViewerHits += 1
+                    if otherViewerHits % 10 == 3 { self.refreshExtras() }
+                }
+                if stillLoading {
+                    self.libraryLane.loading = true
+                    self.libraryLane.loadError = nil
+                    try? await Task.sleep(for: .seconds(1))
+                    continue
+                }
+
+                let parsed = obj.objects("items").compactMap(LibraryItem.init)
+                let safeItems = await LibrarySafety.filterRead(
+                    parsed,
+                    allowAdult: self.libraryAllowAdult,
+                    kids: self.viewer?.kids ?? self.kidsNow,
+                    fromCache: false
+                )
+                guard !Task.isCancelled, seq == self.libraryLane.loadSeq,
+                      (self.veraTag(self.viewer) ?? self.veraCacheViewer) == whoTag else { return }
+
+                self.libraryLane.all = safeItems
+                self.libraryLane.loading = false
+                self.libraryLane.loadError = nil
+                if let whoTag, !(self.viewer?.kids ?? self.kidsNow) {
+                    LibraryLane.saveCached(safeItems, account: acct, viewerTag: whoTag, defaults: self.cache)
+                }
+                return
+            }
+        }
+        libraryLane.setLoadTask(task)
+        loadLibraryCategories()
+    }
+
+    /** Async pull-to-refresh entry point */
+    func refreshLibraryNow() async {
+        loadLibraryAll(force: true)
+        try? await Task.sleep(for: .milliseconds(250))
+    }
+
+    /** Searches inside this viewer's Library (debounced, viewer-guarded, adult/Kids-safe) */
+    func searchLibrary(_ rawQuery: String) {
+        let q = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        libraryLane.searchSeq += 1
+        let seq = libraryLane.searchSeq
+        libraryLane.searchError = nil
+        if q.count < 2 {
+            libraryLane.searchQuery = nil
+            libraryLane.searchMatches = nil
+            libraryLane.searchLoading = false
+            libraryLane.setSearchTask(Task {})
+            return
+        }
+        libraryLane.searchQuery = q
+        libraryLane.searchLoading = true
+        let who = viewer?.id
+        let whoTag = veraTag(viewer) ?? veraCacheViewer
+
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled, seq == self.libraryLane.searchSeq else { return }
+
+            guard self.ready else {
+                self.libraryLane.searchLoading = false
+                self.libraryLane.searchError = "Check your connection and try again."
+                return
+            }
+
+            var tries = 0
+            while !Task.isCancelled {
+                let raw: Any?
+                do {
+                    raw = try await self.veraDxThrowing(who, "phone.veraLibrarySearch", q, false)
+                } catch {
+                    guard !Task.isCancelled, seq == self.libraryLane.searchSeq else { return }
+                    guard (self.veraTag(self.viewer) ?? self.veraCacheViewer) == whoTag else { return }
+                    self.libraryLane.searchLoading = false
+                    self.libraryLane.searchError = error.localizedDescription.isEmpty ? "Check your connection and try again." : error.localizedDescription
+                    return
+                }
+                guard !Task.isCancelled, seq == self.libraryLane.searchSeq else { return }
+                guard (self.veraTag(self.viewer) ?? self.veraCacheViewer) == whoTag else { return }
+
+                guard let obj = raw as? JSON else {
+                    self.libraryLane.searchLoading = false
+                    self.libraryLane.searchError = "Library search did not answer. Try again."
+                    return
+                }
+                let answerViewer = obj.string("viewer")
+                let forOther = !answerViewer.isEmpty && who != nil && answerViewer != who
+                if obj.bool("loading") || forOther {
+                    tries += 1
+                    if tries >= 60 {
+                        self.libraryLane.searchLoading = false
+                        self.libraryLane.searchError = "Your library is still loading. Try again in a moment."
+                        return
+                    }
+                    try? await Task.sleep(for: .seconds(1))
+                    continue
+                }
+
+                var parsed = obj.objects("items").compactMap(LibraryItem.init)
+                // If a static fixture returned the full library without filtering for `q`, run the exact word-prefix matcher
+                if obj.text("query") != q {
+                    parsed = LibrarySearchMatch.filter(parsed, query: q)
+                }
+                let safeMatches = await LibrarySafety.filterRead(
+                    parsed,
+                    allowAdult: self.libraryAllowAdult,
+                    kids: self.viewer?.kids ?? self.kidsNow,
+                    fromCache: false
+                )
+                guard !Task.isCancelled, seq == self.libraryLane.searchSeq,
+                      (self.veraTag(self.viewer) ?? self.veraCacheViewer) == whoTag else { return }
+
+                self.libraryLane.searchMatches = safeMatches
+                self.libraryLane.searchLoading = false
+                self.libraryLane.searchError = nil
+                return
+            }
+        }
+        libraryLane.setSearchTask(task)
+    }
+
+    // MARK: - Categories (phone.veraLibraryCategories / phone.veraSaveLibraryCategories)
+
+    func loadLibraryCategories() {
+        guard let who = viewer?.id, let whoTag = veraTag(viewer) else { return }
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            _ = await self.fetchLibraryCategories(for: who, tag: whoTag)
+        }
+        libraryLane.setCategoriesTask(task)
+    }
+
+    @discardableResult
+    func fetchLibraryCategories(for who: String, tag whoTag: String) async -> Bool {
+        guard let obj = await veraDxForViewer(who, "phone.veraLibraryCategories") as? JSON else { return false }
+        guard !Task.isCancelled, viewer?.id == who, veraTag(viewer) == whoTag else { return false }
+        let answerViewer = obj.string("viewer")
+        if !answerViewer.isEmpty && answerViewer != who { return false }
+        libraryLane.categories = LibraryCategory.list(from: obj["list"] as? [Any])
+        libraryLane.categoriesLoaded = true
+        let validTabs = LibraryTab.tabs(for: libraryLane.choice.group, categories: libraryLane.categories)
+        if !validTabs.contains(where: { $0.key == libraryLane.tabKey }) {
+            libraryLane.tabKey = validTabs.first?.key ?? "all"
+        }
+        return true
+    }
+
+    @discardableResult
+    func saveLibraryCategories(_ next: [LibraryCategory]) async -> Bool {
+        guard let who = viewer?.id, let whoTag = veraTag(viewer) else { return false }
+        let before = libraryLane.categories
+        libraryLane.categories = next
+        let raw = await veraDxForViewer(who, "phone.veraSaveLibraryCategories", LibraryCategory.json(next))
+        guard !Task.isCancelled, viewer?.id == who, veraTag(viewer) == whoTag else { return false }
+        if let obj = raw as? JSON, obj.bool("ok") {
+            let answerViewer = obj.string("viewer")
+            if answerViewer.isEmpty || answerViewer == who {
+                if let returned = obj["list"] as? [Any] {
+                    libraryLane.categories = LibraryCategory.list(from: returned)
+                }
+                let validTabs = LibraryTab.tabs(for: libraryLane.choice.group, categories: libraryLane.categories)
+                if !validTabs.contains(where: { $0.key == libraryLane.tabKey }) {
+                    libraryLane.tabKey = validTabs.first?.key ?? "all"
+                }
+                return true
+            }
+        }
+        libraryLane.categories = before
+        _ = await fetchLibraryCategories(for: who, tag: whoTag)
+        return false
+    }
+
+    // MARK: - Hold Menu Mutations (with viewer guards and Undo)
+
+    func libraryToggleWatched(_ item: LibraryItem, onFallbackOpen: @escaping @MainActor () -> Void) {
+        let to = !item.watched
+        let who = viewer?.id
+        let whoTag = veraTag(viewer)
+        let beforeWatched = item.watched
+        let beforeStarted = item.started
+        let beforeProgress = item.progress
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let whoArg: Any = who.map { $0 as Any } ?? NSNull()
+            let raw = await self.veraDxForViewer(who, "phone.veraSearchWatched", item.bridgePayload, to, whoArg)
+            guard self.viewer?.id == who, self.veraTag(self.viewer) == whoTag else { return }
+            guard let obj = raw as? JSON, obj.bool("direct") else {
+                onFallbackOpen()
+                return
+            }
+            self.patchLibraryItem(id: item.id) { entry in
+                entry.watched = to
+                if to { entry.started = false; entry.progress = 0 }
+            }
+            VeraHaptics.confirm()
+            self.show(to ? "\(item.name) marked as watched" : "\(item.name) marked as not watched") { [weak self] in
+                guard let self, self.viewer?.id == who, self.veraTag(self.viewer) == whoTag else { return }
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    let undoRaw = await self.veraDxForViewer(who, "phone.veraSearchWatched", item.bridgePayload, !to, whoArg, true)
+                    guard self.viewer?.id == who, self.veraTag(self.viewer) == whoTag else { return }
+                    if (undoRaw as? JSON)?.bool("direct") == true {
+                        self.patchLibraryItem(id: item.id) { entry in
+                            entry.watched = beforeWatched
+                            entry.started = beforeStarted
+                            entry.progress = beforeProgress
+                        }
+                    } else {
+                        self.show("Couldn't undo. Try again in a moment.")
+                    }
+                }
+            }
+        }
+    }
+
+    func libraryRemoveFromList(_ item: LibraryItem) {
+        let who = viewer?.id
+        let whoTag = veraTag(viewer)
+        let previousIndex = libraryLane.all?.firstIndex(where: { $0.id == item.id })
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let whoArg: Any = who.map { $0 as Any } ?? NSNull()
+            let raw = await self.veraDxForViewer(who, "phone.veraSearchList", item.bridgePayload, false, whoArg)
+            guard self.viewer?.id == who, self.veraTag(self.viewer) == whoTag else { return }
+            guard (raw as? JSON)?.bool("ok") == true else {
+                self.show("Couldn't remove from My List")
+                return
+            }
+            self.removeLibraryItemLocally(id: item.id)
+            VeraHaptics.confirm()
+            self.show("\(item.name) removed from My List") { [weak self] in
+                guard let self, self.viewer?.id == who, self.veraTag(self.viewer) == whoTag else { return }
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    let undoRaw = await self.veraDxForViewer(who, "phone.veraSearchList", item.bridgePayload, true, whoArg)
+                    guard self.viewer?.id == who, self.veraTag(self.viewer) == whoTag else { return }
+                    if (undoRaw as? JSON)?.bool("ok") == true {
+                        self.restoreLibraryItemLocally(item, at: previousIndex)
+                    } else {
+                        self.show("Couldn't undo. Try again in a moment.")
+                    }
+                }
+            }
+        }
+    }
+
+    func libraryHideTitle(_ item: LibraryItem) {
+        let who = viewer?.id
+        let whoTag = veraTag(viewer)
+        let previousIndex = libraryLane.all?.firstIndex(where: { $0.id == item.id })
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let raw = await self.veraDxForViewer(who, "phone.veraHide", item.type, item.id, item.name, item.poster ?? "", true)
+            guard self.viewer?.id == who, self.veraTag(self.viewer) == whoTag else { return }
+            guard (raw as? JSON)?.bool("hidden") == true else {
+                self.show("Couldn't hide the title")
+                return
+            }
+            self.removeLibraryItemLocally(id: item.id)
+            VeraHaptics.confirm()
+            self.show("\(item.name) won't show again") { [weak self] in
+                guard let self, self.viewer?.id == who, self.veraTag(self.viewer) == whoTag else { return }
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    let undoRaw = await self.veraDxForViewer(who, "phone.veraHide", item.type, item.id, item.name, item.poster ?? "", false)
+                    guard self.viewer?.id == who, self.veraTag(self.viewer) == whoTag else { return }
+                    if let obj = undoRaw as? JSON, obj["hidden"] as? Bool == false {
+                        self.restoreLibraryItemLocally(item, at: previousIndex)
+                    } else {
+                        self.show("Couldn't undo. Try again in a moment.")
+                    }
+                }
+            }
+        }
+    }
+
+    private func patchLibraryItem(id: String, _ change: (inout LibraryItem) -> Void) {
+        if var list = libraryLane.all, let idx = list.firstIndex(where: { $0.id == id }) {
+            change(&list[idx])
+            libraryLane.all = list
+            if let whoTag = veraTag(viewer), !(viewer?.kids ?? kidsNow) {
+                LibraryLane.saveCached(list, account: libraryAccountKey, viewerTag: whoTag, defaults: cache)
+            }
+        }
+        if var matches = libraryLane.searchMatches, let idx = matches.firstIndex(where: { $0.id == id }) {
+            change(&matches[idx])
+            libraryLane.searchMatches = matches
+        }
+    }
+
+    private func removeLibraryItemLocally(id: String) {
+        if var list = libraryLane.all {
+            list.removeAll { $0.id == id }
+            libraryLane.all = list
+            if let whoTag = veraTag(viewer), !(viewer?.kids ?? kidsNow) {
+                LibraryLane.saveCached(list, account: libraryAccountKey, viewerTag: whoTag, defaults: cache)
+            }
+        }
+        if var matches = libraryLane.searchMatches {
+            matches.removeAll { $0.id == id }
+            libraryLane.searchMatches = matches
+        }
+    }
+
+    private func restoreLibraryItemLocally(_ item: LibraryItem, at index: Int?) {
+        if var list = libraryLane.all, !list.contains(where: { $0.id == item.id }) {
+            let insertAt = min(index ?? 0, list.count)
+            list.insert(item, at: insertAt)
+            libraryLane.all = list
+            if let whoTag = veraTag(viewer), !(viewer?.kids ?? kidsNow) {
+                LibraryLane.saveCached(list, account: libraryAccountKey, viewerTag: whoTag, defaults: cache)
+            }
+        }
+        if let q = libraryLane.searchQuery, !q.isEmpty, var matches = libraryLane.searchMatches,
+           !matches.contains(where: { $0.id == item.id }),
+           !LibrarySearchMatch.filter([item], query: q).isEmpty {
+            matches.insert(item, at: 0)
+            libraryLane.searchMatches = matches
+        }
+    }
+
+    // MARK: - Downloads eligibility & viewer-guarded launch
 
     /** The way to Downloads shows: never on a kids profile. Offline the page can't say who's watching, and that's what
         downloads are for: then only when the last viewer was free to open and wasn't a kids one */
@@ -28,19 +597,36 @@ extension Stremio {
     /** What a kids profile sees for a saved title that isn't for it (as on Android, VeraSaved.kt) */
     static let kidsDenied = "This title isn't allowed on a kids profile."
 
-    /** A download, from the phone */
+    /** A download, from the phone — re-checks the viewer and ownership after every await before launching */
     func play(download item: Downloads.Item) {
         guard var payload = Downloads.shared.playback(item) else { return }
+        let who = viewer?.id
+        let whoTag = veraTag(viewer)
+        libraryLane.downloadPlaySeq += 1
+        let playSeq = libraryLane.downloadPlaySeq
+
+        func stillValid() -> Bool {
+            playSeq == libraryLane.downloadPlaySeq && LibraryLane.mayContinueDownloadPlay(
+                startingViewerId: who,
+                startingViewerTag: whoTag,
+                currentViewerId: viewer?.id,
+                currentViewerTag: veraTag(viewer),
+                kidsNow: kidsNow,
+                ownsDownload: Downloads.shared.owns(item)
+            )
+        }
+
         Task {
             // Vera: a kids profile plays a saved title only when its rating allows it, asked now: it may have been saved by
             // someone else. No answer (offline too) isn't a yes
-            let who = viewer?.id
             if kidsNow {
                 let type = item.payload.string("metaType")
                 let id = item.payload.string("veraTitle")
-                guard !type.isEmpty, !id.isEmpty, await dx("phone.veraDecide", type, id) as? Bool == true else {
-                    return show(Self.kidsDenied)
+                guard !type.isEmpty, !id.isEmpty, await veraDxForViewer(who, "phone.veraDecide", type, id) as? Bool == true else {
+                    if stillValid() { show(Self.kidsDenied) }
+                    return
                 }
+                guard stillValid() else { return }
             }
             // (P0-A #7: a saved file is checked under the viewer's 18+ setting now, as Play checks a stream. A download
             // keeps its class from when it was saved (the play payload's veraAdult); offline with 18+ off only a clean
@@ -52,7 +638,8 @@ extension Stremio {
                 "filename": original.string("filename"),
             ]
             if item.adultClass != .legacy { saved["veraAdult"] = item.adultClass.rawValue }
-            let answer = await dx("phone.veraSavedLink", saved, [Any]())
+            let answer = await veraDxForViewer(who, "phone.veraSavedLink", saved, [Any]())
+            guard stillValid() else { return }
             let reply = answer as? JSON
             // (P0-A HIGH 1: the class the page found for the title online, never from one it couldn't find; a legacy
             // download keeps it. AdultSafetySpec foundStored, reclassify)
@@ -62,20 +649,27 @@ extension Stremio {
                 return show(reply.text("message") ?? Self.adultDenied)
             }
             let allowed = answer is String || reply?["link"] is String
-            if !allowed, stored != .clean, !(await adultOn()) {
-                return show(stored == .adult ? Self.adultDenied : Self.adultVerify)
+            if !allowed, stored != .clean {
+                let adultAllowed = await adultOn(for: who)
+                guard stillValid() else { return }
+                if !adultAllowed {
+                    return show(stored == .adult ? Self.adultDenied : Self.adultVerify)
+                }
             }
             // (the subtitle setting as it is now, not as the download was saved with; the page not answering keeps that)
             var subtitles = payload.objects("subtitles")
             let languages = subtitles.map { $0.string("lang") }
-            if let now = await ask("dx", ["method": "phone.veraSubtitleStart", "args": [languages]], timeout: 2) as? JSON {
+            var subArgs: JSON = ["method": "phone.veraSubtitleStart", "args": [languages]]
+            if let who, !who.isEmpty { subArgs["viewer"] = who }
+            if let now = await ask("dx", subArgs, timeout: 2) as? JSON {
+                guard stillValid() else { return }
                 for (key, value) in now where key != "start" { payload[key] = value }
                 let start = Int(now.double("start", -1))
                 for i in subtitles.indices { subtitles[i]["start"] = i == start }
                 payload["subtitles"] = subtitles
             }
             // (someone else's turn since it was asked: the checks above were for the viewer before)
-            guard viewer?.id == who || (who == nil && !kidsNow), Downloads.shared.owns(item) else { return }
+            guard stillValid(), Downloads.shared.owns(item) else { return }
             self.playback?.finish(ended: false)
             let playback = Playback(payload: payload, stremio: self)
             self.playback = playback
