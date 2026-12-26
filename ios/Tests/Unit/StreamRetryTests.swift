@@ -146,16 +146,19 @@ final class StreamRetryTests: XCTestCase {
                 return Promise.resolve(_allowedLinks.indexOf(link) >= 0 ? "allow" : "deny");
               },
               veraQuickPlayNext: function(vid, hash, opts){
-                _quickPlayCalls++;
                 if (!_quickPlaySpare) return Promise.resolve("");
+                _quickPlayCalls++;
                 var spare = _quickPlaySpare;
                 _quickPlaySpare = null;
                 if (opts && typeof opts.replaceWith === "function") {
                   return Promise.resolve(opts.replaceWith(spare) ? "1080p Spare" : "");
                 }
-                return Promise.resolve("");
+                return Promise.resolve("1080p Spare");
               },
-              phone: { viewers: function(){ return { accent: "#E5A93C" }; } }
+              phone: {
+                viewers: function(){ return { accent: "#E5A93C" }; },
+                veraCalledOff: function(){ _quickPlaySpare = null; }
+              }
             };
             window.core = {
               getState: function(m){
@@ -375,6 +378,43 @@ final class StreamRetryTests: XCTestCase {
         )
         XCTAssertEqual(fallbackThen404, .httpStatus(404))
 
+        // Harmless VideoToolbox software fallback WITHOUT an HTTP status must STILL never classify as a decoder failure.
+        let fallbackWithLoadFail = StreamRetry.inferFailureKind(
+            mpvErrorCode: -13,
+            mpvErrorString: "loading failed",
+            logs: ["[vd] Hardware decoding failed, falling back to software decoding."]
+        )
+        XCTAssertEqual(fallbackWithLoadFail, .networkConnectionFailed)
+        XCTAssertNil(StreamRetry.classify(kind: fallbackWithLoadFail, online: true, hasSpare: true).retryCode)
+
+        let fallbackAlone = StreamRetry.inferFailureKind(
+            mpvErrorCode: 0,
+            mpvErrorString: nil,
+            logs: ["[vd] VideoToolbox failed, falling back to software decoding."]
+        )
+        XCTAssertEqual(fallbackAlone, .unknown)
+        XCTAssertNil(StreamRetry.classify(kind: fallbackAlone, online: true, hasSpare: true).retryCode)
+
+        // MPV_ERROR_VO_INIT_FAILED (-11) is a display/output init failure, NEVER a codec/release defect.
+        let voInit = StreamRetry.inferFailureKind(
+            mpvErrorCode: -11,
+            mpvErrorString: "error initializing video output",
+            logs: ["[vo/avfoundation] Failed to initialize display layer"]
+        )
+        XCTAssertEqual(voInit, .videoOutputInitFailed)
+        let fVo = StreamRetry.classify(kind: voInit, online: true, hasSpare: true)
+        XCTAssertNil(fVo.retryCode, "VO init failure must never emit ERROR_CODE_DECODING_FAILED or penalize codec traits")
+        XCTAssertFalse(fVo.isTransient)
+
+        // Genuine codec failure maps to DECODING_FORMAT_UNSUPPORTED.
+        let genuineCodec = StreamRetry.inferFailureKind(
+            mpvErrorCode: -20,
+            mpvErrorString: "generic error",
+            logs: ["[vd] Could not open codec vc1"]
+        )
+        XCTAssertEqual(genuineCodec, .videoFormatUnsupported)
+        XCTAssertEqual(StreamRetry.classify(kind: genuineCodec, online: true, hasSpare: true).retryCode, .decodingFormatUnsupported)
+
         // Unrecognized container -> PARSING_CONTAINER_UNSUPPORTED (cantHandle, not decoder).
         let kindFormat = StreamRetry.inferFailureKind(
             mpvErrorCode: -15,
@@ -477,8 +517,31 @@ final class StreamRetryTests: XCTestCase {
         XCTAssertFalse(guestNext.allocateToken)
     }
 
+    func testReconnectPreservesBackwardSeekAndPendingSeekTarget() {
+        // Started at 10:00 (600 s), sought back to 02:00 (120 s) -> reconnect must resume at 120 s, NEVER 600 s.
+        XCTAssertEqual(
+            StreamRetry.reconnectStartSeconds(started: true, position: 120, pendingSeekTarget: nil, initialStartMs: 600_000),
+            120
+        )
+        // Pending seek target (e.g. seek in flight to 01:35) always wins over stale settled position.
+        XCTAssertEqual(
+            StreamRetry.reconnectStartSeconds(started: true, position: 600, pendingSeekTarget: 95, initialStartMs: 600_000),
+            95
+        )
+        // Rewound all the way to 0:00 after starting -> preserves 0:00.
+        XCTAssertEqual(
+            StreamRetry.reconnectStartSeconds(started: true, position: 0, pendingSeekTarget: nil, initialStartMs: 600_000),
+            0
+        )
+        // Before playback has started -> keeps initial startMs.
+        XCTAssertEqual(
+            StreamRetry.reconnectStartSeconds(started: false, position: 0, pendingSeekTarget: nil, initialStartMs: 600_000),
+            600
+        )
+    }
+
     @MainActor
-    func testPlayLaneTransitionTokenLifecycleAndForget() {
+    func testPlayLaneTransitionTokenLifecycleSupersedeAndForget() {
         let lane = PlayLane()
         var cancelledTokens: [Int] = []
         let tok = lane.beginTransition(kind: .retry, label: "Trying another stream…", viewer: "v1") {
@@ -486,6 +549,7 @@ final class StreamRetryTests: XCTestCase {
         }
         XCTAssertGreaterThan(tok, 0)
         XCTAssertEqual(lane.transition?.token, tok)
+        XCTAssertFalse(StreamRetry.shouldHideHost(hasPlayback: false, hasTransition: lane.transition != nil))
         XCTAssertTrue(WatchProgress.acceptHandoff(
             payloadViewer: "v1", currentViewer: "v1", switching: false,
             payloadToken: tok, pendingSeq: lane.pendingRequest?.seq
@@ -495,14 +559,27 @@ final class StreamRetryTests: XCTestCase {
             payloadToken: tok, pendingSeq: lane.pendingRequest?.seq
         ))
 
-        // Viewer switch forgets the transition, notifies cancellation, and rejects late handoffs.
+        // Superseding an active transition with a new request clears the transition, notifies cancelNext,
+        // and leaves the host eligible to hide if the new request returns unavailable/denied (no stranded black screen).
+        let req2 = lane.beginRequest(viewer: "v1", target: .player)
+        XCTAssertEqual(cancelledTokens, [tok])
+        XCTAssertNil(lane.transition)
+        XCTAssertTrue(StreamRetry.shouldHideHost(hasPlayback: false, hasTransition: lane.transition != nil))
+        lane.clearPending(ifSeq: req2)
+        XCTAssertNil(lane.pendingRequest)
+
+        // Viewer switch forgets a fresh transition, notifies cancellation, and rejects late handoffs.
+        let tok3 = lane.beginTransition(kind: .retry, label: "Trying another stream…", viewer: "v1") {
+            cancelledTokens.append($0)
+        }
         lane.forget()
         XCTAssertNil(lane.transition)
         XCTAssertNil(lane.pendingRequest)
-        XCTAssertEqual(cancelledTokens, [tok])
+        XCTAssertEqual(cancelledTokens, [tok, tok3])
+        XCTAssertTrue(StreamRetry.shouldHideHost(hasPlayback: false, hasTransition: lane.transition != nil))
         XCTAssertFalse(WatchProgress.acceptHandoff(
             payloadViewer: "v1", currentViewer: "v1", switching: false,
-            payloadToken: tok, pendingSeq: lane.pendingRequest?.seq
+            payloadToken: tok3, pendingSeq: lane.pendingRequest?.seq
         ))
     }
 
@@ -701,9 +778,22 @@ final class StreamRetryTests: XCTestCase {
             sameViewer: true
         )
         _ = offlineBridge.eval("navigator.onLine = false;")
-        offlineBridge.dispatchPendingClose(offClose)
+        XCTAssertTrue(StreamRetry.shouldClearPageSparesOnClose(
+            sameViewer: true, switching: false, offlineDownload: false, online: false, hasError: true
+        ))
+        // Prepend the exact Swift-generated offline spare cleanup before playerClosed(), then switch viewer to v2
+        // while timers drain: viewer A's offline spare must NEVER fire or cross over to viewer B.
+        let clearSpares = StreamRetry.jsClearPageSpares(for: "v1")
+        _ = offlineBridge.eval("""
+        \(clearSpares)window.__dxbiIos.active = '';
+        window.__dxbiIos.pendingClose = \(Json.quote(Json.encode(offClose)));
+        window.__dxbiTv.playerClosed();
+        _viewer = "v2";
+        """)
+        offlineBridge.drain()
         XCTAssertEqual(offlineBridge.eval("_qualityChecks.length")?.toInt32(), 0)
-        XCTAssertEqual(offlineBridge.eval("_played.length")?.toInt32(), 1, "offline close must not burn spares")
+        XCTAssertEqual(offlineBridge.eval("_quickPlayCalls")?.toInt32(), 0, "offline close must clear spares before playerClosed so quickPlayNext never runs or leaks across viewers")
+        XCTAssertEqual(offlineBridge.eval("_played.length")?.toInt32(), 1, "offline close must not burn spares or hand off to incoming viewer")
 
         // Online startup timeout: veraFailed nil (not in VERA_TRY_NEXT), nextToken > 0 -> scoped quickPlayNext tries spare.
         let onlineBridge = try RetryBridge.boot(

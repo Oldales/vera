@@ -7,16 +7,17 @@ Pure specification for `ios/Dxbi/Player/StreamRetry.swift`, `ios/Dxbi/Player/Pla
 
 Proves:
 1. Failure classification maps mpv / stream failures onto Android's exact `VERA_TRY_NEXT` and
-   `VERA_OFFER_ELSEWHERE` sets; offline failures never emit `veraFailed` or burn spares; link,
-   container, and bandwidth errors never produce decoder codes (`PickerSpec` codec isolation).
-2. Untried spares in `veraNext` always run before offering an external player; kids profiles and
-   torrents are never offered an external player.
-3. Mid-playback transient drops reopen at most once per cooldown while online, or wait up to 120 s
-   while offline; failures before first frame while online give up immediately so spare replacement
-   runs without stalling.
+   `VERA_OFFER_ELSEWHERE` sets; offline failures and video-output init failures (`MPV_ERROR_VO_INIT_FAILED`)
+   never emit decoder codes (`PickerSpec` codec isolation).
+2. Untried spares in `veraNext` always run before offering an external player; kids profiles,
+   torrents, and offline downloads are never offered an external player.
+3. Mid-playback transient drops reopen at most once per cooldown while online, preserve backward
+   seeks and pending seek targets (`reconnectStartMs`), or wait up to 120 s while offline;
+   failures before first frame while online give up immediately so spare replacement runs.
 4. Seamless transition covers (retry, quality switch, Play Next) share the monotonic request token
-   space, never start across a viewer switch or while offline, and reject late handoffs once
-   cancelled.
+   space, never start across a viewer switch or while offline, clear page spares before an offline
+   error close, reject late handoffs once cancelled, and never leave `PlayerHost` stranded on a
+   blank screen when superseded by a failing request.
 5. Direct player-link checks (`play(link:)`) keep denials distinct from failed checks and never
    play an unchecked link with 18+ off (`AdultSafetySpec`).
 -/
@@ -34,6 +35,7 @@ inductive FailureKind where
   | manifestUnsupported
   | videoDecoderFailed
   | videoFormatUnsupported
+  | videoOutputInitFailed
   | audioTrackFailed
   | bandwidthStall
   | networkConnectionFailed
@@ -76,8 +78,8 @@ def cantHandleCode : RetryCode → Bool
 
 /--
 Maps a failure to `veraFailed` (`Option RetryCode`) using Android's `VERA_TRY_NEXT` rules.
-Offline failures never emit `veraFailed`, and bandwidth stalls emit `ERROR_CODE_IO_VERA_BANDWIDTH`
-only when an untried spare exists (matching `PlayerActivity.kt`).
+Offline failures and display/output init errors (`videoOutputInitFailed`) never emit `veraFailed`,
+and bandwidth stalls emit `ERROR_CODE_IO_VERA_BANDWIDTH` only when an untried spare exists.
 -/
 def classifyRetryCode (kind : FailureKind) (online hasSpare : Bool) : Option RetryCode :=
   if !online then none
@@ -92,6 +94,7 @@ def classifyRetryCode (kind : FailureKind) (online hasSpare : Bool) : Option Ret
     | .manifestUnsupported => some .parsingManifestUnsupported
     | .videoDecoderFailed => some .decodingFailed
     | .videoFormatUnsupported => some .decodingFormatUnsupported
+    | .videoOutputInitFailed => none
     | .audioTrackFailed => some .audioTrackInitFailed
     | .bandwidthStall => if hasSpare then some .ioVeraBandwidth else none
     | .networkConnectionFailed => none
@@ -123,6 +126,11 @@ theorem offline_never_emits_retry_code (k : FailureKind) (hasSpare : Bool) :
     classifyRetryCode k false hasSpare = none := by
   simp [classifyRetryCode]
 
+/-- Display/VO init failure (`MPV_ERROR_VO_INIT_FAILED`) never emits a decoder code or penalizes codecs. -/
+theorem vo_init_failed_never_emits_retry_code (online hasSpare : Bool) :
+    classifyRetryCode .videoOutputInitFailed online hasSpare = none := by
+  cases online <;> simp [classifyRetryCode]
+
 /-- Only video decoder or audio track failures ever map to a decoder code (`PickerSpec` codec isolation). -/
 theorem decoder_code_only_for_decoder_or_audio
     (k : FailureKind) (online hasSpare : Bool) (c : RetryCode)
@@ -149,7 +157,7 @@ theorem decoder_code_only_for_decoder_or_audio
     subst hfalse
     simp [classifyRetryCode] at h
 
-/-- Link errors (HTTP status, file not found, invalid content type, network, timeout) never trigger decoder codes. -/
+/-- Link errors (HTTP status) never trigger decoder codes. -/
 theorem http_never_decoder_code (s : Nat) (online hasSpare : Bool) (c : RetryCode)
     (h : classifyRetryCode (.httpStatus s) online hasSpare = some c) :
     isDecoderCode c = false := by
@@ -180,7 +188,7 @@ theorem torrent_or_offline_never_offered_other_app
     shouldOfferOtherApp code offline torrent hasSpare kids hasExternalApp = false := by
   rcases h with rfl | rfl <;> simp [shouldOfferOtherApp]
 
-/-! ## Section 2: Mid-playback reconnect & offline wait (Android `PlaybackHealthEngine`) -/
+/-! ## Section 2: Mid-playback reconnect, seek preservation & offline wait -/
 
 def offlineWaitLimitMs : Nat := 120000
 
@@ -206,6 +214,24 @@ def decideRecovery
   else if rendered then .reopenNow
   else .giveUp
 
+/-- Position used when reopening a dropped stream: pending seek target first, then settled position (preserving backward seeks), else initial `startMs`. -/
+def reconnectStartMs (started : Bool) (positionMs : Nat) (pendingSeekMs : Option Nat) (initialStartMs : Nat) : Nat :=
+  match pendingSeekMs with
+  | some target => target
+  | none => if started then positionMs else initialStartMs
+
+/-- A pending seek target always wins on reconnect. -/
+theorem reconnect_preserves_pending_seek (started : Bool) (pos target init : Nat) :
+    reconnectStartMs started pos (some target) init = target := rfl
+
+/-- Once playback started, reconnect keeps the current position even after seeking backward before `initialStartMs`. -/
+theorem reconnect_preserves_backward_seek (pos init : Nat) :
+    reconnectStartMs true pos none init = pos := rfl
+
+/-- Before playback starts, reconnect keeps the initial resume offset. -/
+theorem reconnect_before_start_keeps_initial (pos init : Nat) :
+    reconnectStartMs false pos none init = init := rfl
+
 /-- Online failures before the first frame give up immediately so `dxbi-tv.js` tries the next stream. -/
 theorem startup_online_failure_gives_up
     (streaming reopened isTransient : Bool) (elapsed : Nat) :
@@ -230,13 +256,13 @@ theorem offline_past_limit_gives_up
     decideRecovery true rendered false false true elapsed = .giveUp := by
   simp [decideRecovery, h]
 
-/-- Non-transient errors (e.g. HTTP 404, corrupt container, codec failure) never loop in inline reopen. -/
+/-- Non-transient errors never loop in inline reopen. -/
 theorem non_transient_always_gives_up
     (streaming rendered online reopened : Bool) (elapsed : Nat) :
     decideRecovery streaming rendered online reopened false elapsed = .giveUp := by
   cases streaming <;> simp [decideRecovery]
 
-/-! ## Section 3: Close transition planning & token lifecycle -/
+/-! ## Section 3: Close transition planning, offline spare cleanup & host visibility -/
 
 inductive TransitionKind where
   | retry
@@ -275,6 +301,14 @@ def planCloseTransition
     else
       { kind := none, emitVeraFailed := none, emitSwitch := false, allocateToken := false }
 
+/-- Whether `closed(...)` clears `quickPlay.spares` before `playerClosed()` so an offline close cannot trigger legacy `tok == 0` fallback. -/
+def shouldClearPageSparesOnClose (sameViewer switching offlineDownload online hasError : Bool) : Bool :=
+  sameViewer && !switching && !offlineDownload && !online && hasError
+
+/-- `PlayerHost` must be dismissed whenever neither live playback nor an active transition cover exists (prevents stranded black screen). -/
+def shouldHideHost (hasPlayback hasTransition : Bool) : Bool :=
+  !hasPlayback && !hasTransition
+
 /-- A viewer switch or mid-switch close never triggers stream retry, quality switch, or Play Next. -/
 theorem cross_viewer_never_transitions
     (sameViewer switching offline online guestInParty hasError ended next hasSwitch : Bool)
@@ -284,13 +318,25 @@ theorem cross_viewer_never_transitions
       { kind := none, emitVeraFailed := none, emitSwitch := false, allocateToken := false } := by
   rcases h with rfl | rfl <;> simp [planCloseTransition]
 
-/-- An error while offline never allocates a retry transition or emits `veraFailed`. -/
+/-- An error while offline never allocates a retry transition or emits `veraFailed`, and clears page spares when same-viewer. -/
 theorem offline_error_never_starts_retry
     (sameViewer switching guestInParty ended hasSwitch : Bool)
     (cf : Option RetryCode) :
     (planCloseTransition sameViewer switching false false guestInParty true ended false hasSwitch cf).allocateToken = false ∧
     (planCloseTransition sameViewer switching false false guestInParty true ended false hasSwitch cf).emitVeraFailed = none := by
   cases sameViewer <;> cases switching <;> simp [planCloseTransition]
+
+/-- Same-viewer online-stream error while offline clears page spares before `playerClosed()`. -/
+theorem offline_error_same_viewer_clears_spares :
+    shouldClearPageSparesOnClose true false false false true = true := rfl
+
+/-- Cross-viewer or online error closes never clear the incoming viewer's spares. -/
+theorem cross_viewer_never_clears_spares (switching offlineDownload online hasError : Bool) :
+    shouldClearPageSparesOnClose false switching offlineDownload online hasError = false := rfl
+
+/-- Superseding a transition without live playback hides the host once the transition clears. -/
+theorem superseded_empty_stage_hides_host :
+    shouldHideHost false false = true := rfl
 
 /-- A Watch Party guest never starts a Play Next transition. -/
 theorem party_guest_never_starts_next

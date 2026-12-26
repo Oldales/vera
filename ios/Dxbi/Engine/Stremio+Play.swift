@@ -37,6 +37,9 @@ final class PlayLane: LaneState {
     func beginRequest(viewer: String?, target: Stremio.Target) -> Int {
         if let activeTransition = clearTransition() {
             activeTransition.cancel?(activeTransition.token)
+            if StreamRetry.shouldHideHost(hasPlayback: activePlayback != nil, hasTransition: false) {
+                PlayerHost.hide()
+            }
         }
         requestSeq += 1
         pendingRequest = PendingRequest(
@@ -202,6 +205,9 @@ extension Stremio {
             guard let link = PlayAnswer.nativeLink(adultOn: isAdult, optionPlay: option.play, answer: parsed),
                   link.hasPrefix("#/player/") else {
                 playLane.clearPending(ifSeq: seq)
+                if StreamRetry.shouldHideHost(hasPlayback: playback != nil, hasTransition: playLane.transition != nil) {
+                    PlayerHost.hide()
+                }
                 show(PlayAnswer.messageOf(parsed))
                 return
             }
@@ -213,8 +219,24 @@ extension Stremio {
                 "target": destination,
             ]) as? Bool) == true
             if !started {
+                #if DEBUG && targetEnvironment(simulator)
+                if VeraFixture.current != nil,
+                   let retrySpec = await ask("dx", [
+                       "method": "phone.veraFixtureRetry",
+                       "args": [Any](),
+                       "viewer": wireViewer,
+                   ]) as? JSON {
+                    let label = retrySpec.text("label") ?? "Trying another stream…"
+                    _ = playLane.beginTransition(kind: .retry, label: label, viewer: requestViewer)
+                    PlayerHost.showTransition(stremio: self)
+                    return
+                }
+                #endif
                 playLane.clearPending(ifSeq: seq)
                 notifyCalledOff(link: link, token: seq, wireViewer: wireViewer)
+                if StreamRetry.shouldHideHost(hasPlayback: playback != nil, hasTransition: playLane.transition != nil) {
+                    PlayerHost.hide()
+                }
             }
         }
     }
@@ -274,6 +296,9 @@ extension Stremio {
             }
             guard let resolved = PlayAnswer.nativeLink(adultOn: isAdult, optionPlay: link, answer: parsed) else {
                 playLane.clearPending(ifSeq: seq)
+                if StreamRetry.shouldHideHost(hasPlayback: playback != nil, hasTransition: playLane.transition != nil) {
+                    PlayerHost.hide()
+                }
                 show(PlayAnswer.messageOf(parsed))
                 return
             }
@@ -283,7 +308,12 @@ extension Stremio {
                 "nextToken": seq,
                 "target": destination,
             ]) as? Bool) == true
-            if !started { playLane.clearPending(ifSeq: seq) }
+            if !started {
+                playLane.clearPending(ifSeq: seq)
+                if StreamRetry.shouldHideHost(hasPlayback: playback != nil, hasTransition: playLane.transition != nil) {
+                    PlayerHost.hide()
+                }
+            }
         }
     }
 
@@ -572,8 +602,15 @@ extension Stremio {
                 nextToken: transitionToken,
                 sameViewer: plan.sameViewer
             )
+            let clearSpares = StreamRetry.shouldClearPageSparesOnClose(
+                sameViewer: plan.sameViewer,
+                switching: veraSwitchDepth > 0,
+                offlineDownload: closingOwner.offline,
+                online: ctx.online,
+                hasError: error != nil
+            ) ? StreamRetry.jsClearPageSpares(for: closingOwner.viewerId) : ""
             let clearActive = plan.clearJsActive ? "window.__dxbiIos.active = ''; " : ""
-            page.js("\(clearActive)window.__dxbiIos.pendingClose = \(Json.quote(Json.encode(close))); window.__dxbiTv && window.__dxbiTv.playerClosed && window.__dxbiTv.playerClosed()")
+            page.js("\(clearSpares)\(clearActive)window.__dxbiIos.pendingClose = \(Json.quote(Json.encode(close))); window.__dxbiTv && window.__dxbiTv.playerClosed && window.__dxbiTv.playerClosed()")
         } else if plan.clearJsActive {
             page.js("window.__dxbiIos.active = ''")
         }

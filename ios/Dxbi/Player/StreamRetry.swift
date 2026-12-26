@@ -30,6 +30,7 @@ enum StreamRetry {
         case manifestUnsupported
         case videoDecoderFailed
         case videoFormatUnsupported
+        case videoOutputInitFailed
         case audioTrackFailed
         case bandwidthStall
         case networkConnectionFailed
@@ -236,8 +237,8 @@ enum StreamRetry {
         switch mpvErrorCode {
         case -10: // MPV_ERROR_AO_INIT_FAILED
             return .audioTrackFailed
-        case -11: // MPV_ERROR_VO_INIT_FAILED
-            return .videoDecoderFailed
+        case -11: // MPV_ERROR_VO_INIT_FAILED (display/surface init, never a codec/release defect)
+            return .videoOutputInitFailed
         case -12, -15: // MPV_ERROR_UNSUPPORTED, MPV_ERROR_UNKNOWN_FORMAT
             return .containerUnsupported
         case -14: // MPV_ERROR_NOTHING_TO_PLAY
@@ -356,6 +357,7 @@ enum StreamRetry {
             case .manifestUnsupported: code = .parsingManifestUnsupported
             case .videoDecoderFailed: code = .decodingFailed
             case .videoFormatUnsupported: code = .decodingFormatUnsupported
+            case .videoOutputInitFailed: code = nil
             case .audioTrackFailed: code = .audioTrackInitFailed
             case .bandwidthStall: code = hasSpare ? .ioVeraBandwidth : nil
             case .networkConnectionFailed, .networkTimeout, .startupTimeout, .unknown: code = nil
@@ -390,6 +392,8 @@ enum StreamRetry {
             message = "its stream playlist couldn't be read"
         case .videoDecoderFailed, .videoFormatUnsupported:
             message = "this iPhone can't decode its picture or sound (Dolby Vision and 4K HEVC often can't play: pick an HDR10 or 1080p release)"
+        case .videoOutputInitFailed:
+            message = "the video display couldn't start"
         case .audioTrackFailed:
             message = "this iPhone can't play its sound"
         case .bandwidthStall:
@@ -403,7 +407,47 @@ enum StreamRetry {
         return ClassifiedFailure(kind: kind, retryCode: code, message: message, isTransient: isTransient)
     }
 
-    // MARK: - Inline reconnect & offline wait (`StreamRetrySpec.decideRecovery`)
+    // MARK: - Inline reconnect, seek preservation, offline wait & host visibility (`StreamRetrySpec.lean`)
+
+    /** Position in seconds to reopen from (`StreamRetrySpec.reconnectStartMs`): pending seek target first,
+        then settled position (preserving backward seeks below `initialStartMs`), else initial `startMs`. */
+    static func reconnectStartSeconds(
+        started: Bool,
+        position: Double,
+        pendingSeekTarget: Double?,
+        initialStartMs: Double
+    ) -> Double {
+        if let target = pendingSeekTarget, target.isFinite {
+            return max(0, target)
+        }
+        if started, position.isFinite {
+            return max(0, position)
+        }
+        let initial = initialStartMs.isFinite ? initialStartMs / 1000.0 : 0
+        return max(0, initial)
+    }
+
+    /** Clears page `quickPlay.spares` before `playerClosed()` on same-viewer offline error closes (`StreamRetrySpec.shouldClearPageSparesOnClose`). */
+    static func shouldClearPageSparesOnClose(
+        sameViewer: Bool,
+        switching: Bool,
+        offlineDownload: Bool,
+        online: Bool,
+        hasError: Bool
+    ) -> Bool {
+        sameViewer && !switching && !offlineDownload && !online && hasError
+    }
+
+    /** Viewer-guarded script clearing `phone.veraCalledOff()` before an offline error close runs `playerClosed()`. */
+    static func jsClearPageSpares(for viewerId: String?) -> String {
+        let guardJs = WatchProgress.jsViewerGuard(for: viewerId)
+        return "\(guardJs)window.__dxbi && window.__dxbi.phone && window.__dxbi.phone.veraCalledOff && window.__dxbi.phone.veraCalledOff(); "
+    }
+
+    /** `PlayerHost` must hide whenever neither live playback nor an active transition cover remains (`StreamRetrySpec.shouldHideHost`). */
+    static func shouldHideHost(hasPlayback: Bool, hasTransition: Bool) -> Bool {
+        !hasPlayback && !hasTransition
+    }
 
     static func decideRecovery(
         streaming: Bool,

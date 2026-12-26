@@ -91,6 +91,7 @@ final class Playback: Identifiable, PlayLaneActive {
     @ObservationIgnored var closeContext = StreamRetry.CloseContext()
     @ObservationIgnored var suppressProgressOnClose = false
     @ObservationIgnored private var hasEverRendered = false
+    @ObservationIgnored private var awaitingReopenFrame = false
     @ObservationIgnored private var lastLoadedAddress: String?
     @ObservationIgnored private var lastLoadedHeaders: [String: String] = [:]
     @ObservationIgnored private var pendingSwitch: (link: String, label: String)?
@@ -102,6 +103,7 @@ final class Playback: Identifiable, PlayLaneActive {
     @ObservationIgnored private var pendingOfflineFailure: StreamRetry.ClassifiedFailure?
     @ObservationIgnored private var pathMonitor: NWPathMonitor?
     @ObservationIgnored private var startupTask: Task<Void, Never>?
+    @ObservationIgnored private var reopenWatchdogTask: Task<Void, Never>?
     @ObservationIgnored private var offlineGiveUpTask: Task<Void, Never>?
     @ObservationIgnored private var reopenCooldownTask: Task<Void, Never>?
 
@@ -260,8 +262,11 @@ final class Playback: Identifiable, PlayLaneActive {
             offlineSince = Date()
             startupTask?.cancel()
             startupTask = nil
-            if buffering || waitingForNetwork {
-                connectionBanner = "Waiting for the connection…"
+            reopenWatchdogTask?.cancel()
+            reopenWatchdogTask = nil
+            if !hasEverRendered || awaitingReopenFrame || buffering || waitingForNetwork {
+                let offlineFailure = pendingOfflineFailure ?? StreamRetry.classify(kind: .networkConnectionFailed, online: false, hasSpare: false)
+                beginOfflineWait(failure: offlineFailure)
             }
         } else {
             offlineSince = nil
@@ -273,7 +278,9 @@ final class Playback: Identifiable, PlayLaneActive {
                 reopenCurrentStream()
             } else {
                 connectionBanner = nil
-                if !hasEverRendered && lastLoadedAddress != nil {
+                if awaitingReopenFrame {
+                    armReopenWatchdog()
+                } else if !hasEverRendered && lastLoadedAddress != nil {
                     armStartupTimeout()
                 }
             }
@@ -288,6 +295,17 @@ final class Playback: Identifiable, PlayLaneActive {
             try? await Task.sleep(for: .seconds(StreamRetry.startupTimeoutSeconds))
             guard let self, !Task.isCancelled, !self.closing else { return }
             self.handleStartupTimeout()
+        }
+    }
+
+    private func armReopenWatchdog() {
+        reopenWatchdogTask?.cancel()
+        reopenWatchdogTask = nil
+        guard !closing, isStreamingOnline, awaitingReopenFrame, online else { return }
+        reopenWatchdogTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(StreamRetry.startupTimeoutSeconds))
+            guard let self, !Task.isCancelled, !self.closing else { return }
+            self.handleReopenTimeout()
         }
     }
 
@@ -314,10 +332,37 @@ final class Playback: Identifiable, PlayLaneActive {
         failOrOffer(classified)
     }
 
+    private func handleReopenTimeout() {
+        reopenWatchdogTask = nil
+        guard !closing, awaitingReopenFrame, !mpv.rendered, !mpv.paused else { return }
+        awaitingReopenFrame = false
+        if !online {
+            let offlineFailure = StreamRetry.classify(kind: .startupTimeout, online: false, hasSpare: false)
+            beginOfflineWait(failure: offlineFailure)
+            return
+        }
+        let logs = mpv.recentErrorLogs()
+        let kind = StreamRetry.inferFailureKind(
+            mpvErrorCode: 0,
+            mpvErrorString: "timed out",
+            logs: logs,
+            startupTimedOut: true
+        )
+        let classified = StreamRetry.classify(
+            kind: kind,
+            online: true,
+            hasSpare: StreamRetry.hasVeraSpare(in: payload)
+        )
+        failOrOffer(classified)
+    }
+
     private func handleEnd(ended: Bool, code: Int32, error: String?, logs: [String]) {
         guard !closing else { return }
         startupTask?.cancel()
         startupTask = nil
+        reopenWatchdogTask?.cancel()
+        reopenWatchdogTask = nil
+        awaitingReopenFrame = false
         if ended {
             finish(ended: true, next: nextTitle != nil && upNextSeconds > 0)
             return
@@ -363,7 +408,13 @@ final class Playback: Identifiable, PlayLaneActive {
     private func reopenCurrentStream() {
         guard !closing, let address = lastLoadedAddress else { return }
         connectionBanner = "Reconnecting…"
-        let resumeAt = max(position, payload.double("startMs") / 1000)
+        awaitingReopenFrame = true
+        let resumeAt = StreamRetry.reconnectStartSeconds(
+            started: hasEverRendered || mpv.started,
+            position: position,
+            pendingSeekTarget: mpv.pendingSeekTarget,
+            initialStartMs: payload.double("startMs")
+        )
         mpv.load(
             address,
             start: resumeAt,
@@ -371,6 +422,7 @@ final class Playback: Identifiable, PlayLaneActive {
             audioLanguage: payload.text("audioLanguage"),
             subtitleLanguage: payload.text("subtitleLanguage")
         )
+        if isStreamingOnline { armReopenWatchdog() }
     }
 
     private func beginOfflineWait(failure: StreamRetry.ClassifiedFailure, remainingMs: Int = StreamRetry.offlineWaitLimitMs) {
@@ -512,14 +564,7 @@ final class Playback: Identifiable, PlayLaneActive {
             guard let url = URL(string: s.url) else { continue }
             let folder = subtitleFolder ?? SubtitleFetch.newFolder()
             subtitleFolder = folder
-            /** Offer shown when this player can't decode/parse the stream and no untried spares remain. */
-    struct OtherAppOffer: Equatable {
-        let app: OtherApp
-        let reason: String
-        let retryCode: String?
-    }
-
-    let id = UUID()
+            let id = UUID()
             let file = folder.appendingPathComponent("\(id.uuidString).\(SubtitleFetch.ending(url))")
             let streamOrigin = URL(string: payload.string("url"))
             subtitleFetches[id] = Task { [weak self] in
@@ -552,19 +597,31 @@ final class Playback: Identifiable, PlayLaneActive {
 
     private func update() {
         // (only what changed: each change redraws what shows it, open menus included)
-        if mpv.rendered && !hasEverRendered {
-            hasEverRendered = true
-            startupTask?.cancel()
-            startupTask = nil
-            connectionBanner = nil
+        if mpv.rendered {
+            if !hasEverRendered {
+                hasEverRendered = true
+                startupTask?.cancel()
+                startupTask = nil
+                connectionBanner = nil
+            }
+            if awaitingReopenFrame {
+                awaitingReopenFrame = false
+                reopenWatchdogTask?.cancel()
+                reopenWatchdogTask = nil
+                connectionBanner = nil
+            }
         }
         if position != mpv.position { position = mpv.position }
         if duration != mpv.duration { duration = mpv.duration }
         if paused != mpv.paused {
             paused = mpv.paused
             nowPlaying()
-            if !paused && !hasEverRendered && startupTask == nil && lastLoadedAddress != nil {
-                armStartupTimeout()
+            if !paused {
+                if awaitingReopenFrame && reopenWatchdogTask == nil {
+                    armReopenWatchdog()
+                } else if !hasEverRendered && startupTask == nil && lastLoadedAddress != nil {
+                    armStartupTimeout()
+                }
             }
         }
         if buffering != mpv.buffering {
@@ -850,6 +907,9 @@ final class Playback: Identifiable, PlayLaneActive {
         opening?.cancel()
         startupTask?.cancel()
         startupTask = nil
+        reopenWatchdogTask?.cancel()
+        reopenWatchdogTask = nil
+        awaitingReopenFrame = false
         offlineGiveUpTask?.cancel()
         offlineGiveUpTask = nil
         reopenCooldownTask?.cancel()

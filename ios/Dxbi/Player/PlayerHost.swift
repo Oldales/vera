@@ -40,6 +40,44 @@ final class PlayerHost: UIHostingController<AnyView> {
         present(host, playback: playback, tries: 0)
     }
 
+    /** Presents `PlayerHost` directly on an active transition cover (e.g. simulator retry fixture). */
+    @MainActor
+    static func showTransition(stremio: Stremio) {
+        guard stremio.playLane.transition != nil else { return }
+        if let existing = shown, existing.presentingViewController != nil, !existing.isBeingDismissed {
+            AppDelegate.orientations = .landscape
+            return
+        }
+        if let old = shown {
+            if let page, page.superview === old.view { PageBox.bringBack(page) }
+            old.dismiss(animated: false)
+        }
+        let host = PlayerHost(rootView: AnyView(PlayerStage().environment(stremio).preferredColorScheme(.dark)))
+        host.modalPresentationStyle = .fullScreen
+        host.view.backgroundColor = .black
+        shown = host
+        page = stremio.page.webView
+        presentTransition(host, stremio: stremio, tries: 0)
+    }
+
+    @MainActor
+    private static func presentTransition(_ host: PlayerHost, stremio: Stremio, tries: Int) {
+        guard shown === host, host.presentingViewController == nil, stremio.playLane.transition != nil else { return }
+        guard let top = Self.front() else {
+            guard tries < 40 else {
+                stremio.cancelTransition()
+                return
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                presentTransition(host, stremio: stremio, tries: tries + 1)
+            }
+            return
+        }
+        AppDelegate.orientations = .landscape
+        if let page { PageBox.lend(page, to: host.view) }
+        top.present(host, animated: true)
+    }
+
     /**
      * iOS won't show it while something else is coming or going (the stream list closing as Play is
      * pressed): it waits for that, and tries again. After 6 seconds the video ends: it plays already, and would go on
@@ -88,6 +126,10 @@ final class PlayerHost: UIHostingController<AnyView> {
 private struct PlayerStage: View {
     @Environment(Stremio.self) private var stremio
 
+    private var empty: Bool {
+        StreamRetry.shouldHideHost(hasPlayback: stremio.playback != nil, hasTransition: stremio.playLane.transition != nil)
+    }
+
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
@@ -96,6 +138,12 @@ private struct PlayerStage: View {
             } else if let transition = stremio.playLane.transition {
                 PlayerTransitionCover(transition: transition)
             }
+        }
+        .onAppear {
+            if empty { PlayerHost.hide() }
+        }
+        .onChange(of: empty) { _, isEmpty in
+            if isEmpty { PlayerHost.hide() }
         }
     }
 }
