@@ -185,6 +185,8 @@ export function createHostAdapter(bridge, token, {
     play: (json) => bridge.play(token, json),
     activePlayback: () => bridge.activePlayback(token),
     takePendingClose: () => bridge.takePendingClose(token),
+    peekPendingClose: bridge.peekPendingClose ? () => bridge.peekPendingClose(token) : null,
+    ackPendingClose: bridge.ackPendingClose ? (received) => bridge.ackPendingClose(token, received) : null,
     openExternal: (url) => bridge.openExternal(token, url),
     control: (command) => bridge.control(token, JSON.stringify(command)),
     findServers: () => bridge.findServers(token),
@@ -220,6 +222,11 @@ export function createHostAdapter(bridge, token, {
     ),
     veraOfferOtherApp: (json, reason) => { if (bridge.veraOfferOtherApp) bridge.veraOfferOtherApp(token, json, reason); },
     veraNextEnd: (nextToken) => { if (bridge.veraNextEnd) bridge.veraNextEnd(token, Number(nextToken) || 0); },
+    veraNextRefused: (nextToken, verdict) => {
+      if (!bridge.veraNextRefused) return false;
+      bridge.veraNextRefused(token, Number(nextToken) || 0, verdict);
+      return true;
+    },
     veraResumeFallback: bridge.veraResumeFallback
       ? (nextToken, info) => bridge.veraResumeFallback(token, nextToken, info.type, info.id, info.videoId ?? null, info.viewer ?? null, !!info.transient)
       : null,

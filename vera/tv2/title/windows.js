@@ -40,7 +40,8 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           if (typeof restrict !== "undefined" && restrict && !restrict.isHidden(m.type, m.id)) restrict.toggleHidden({ type: m.type, id: m.id, name: m.name, poster: m.poster || "" });
           const who = viewer();
           T.toast(`${m.name} is hidden${who && who.name ? ` for ${who.name}` : ""}`);
-          if (typeof history !== "undefined") history.back();
+          if (typeof window !== "undefined" && window.__dxbiTv?.goBack) window.__dxbiTv.goBack();
+          else if (typeof history !== "undefined") history.back();
           return true;
         }
         if (name === "ep-watched" || name === "ep-streams") {

@@ -207,7 +207,7 @@ export function parseDetailRoute(hash) {
 export function spareStart(closing, timeMs = 0) {
   if (timeMs > 0) return timeMs;
   if (closing?.veraFromZero) return 0;
-  return Number.isFinite(closing?.startMs) && closing.startMs >= 0 ? closing.startMs : -1;
+  return Number.isFinite(closing?.startMs) && closing.startMs > 0 ? closing.startMs : -1;
 }
 
 export function createPlaybackSession({ now = () => Date.now(), spareZeroTtlMs = VERA_SPARE_START_ZERO_TTL_MS } = {}) {
@@ -265,6 +265,8 @@ export function createPlaybackSession({ now = () => Date.now(), spareZeroTtlMs =
     switched,
     activeHandoff,
     adultOn = false,
+    automaticRetry = false,
+    savedClean = false,
   } = {}) {
     const tok = Number(nextToken) || 0;
     const curActive = activeHandoff !== undefined ? activeHandoff : active;
@@ -291,6 +293,8 @@ export function createPlaybackSession({ now = () => Date.now(), spareZeroTtlMs =
       resume: cleanResume,
       ...(typeof manual === "boolean" ? { manual } : {}),
       adultOn,
+      automaticRetry,
+      savedClean,
     };
     if (switched !== undefined) switchedAt = switched;
     return { armed: true, reason: null, replaced, launch: armedLaunch };
@@ -320,6 +324,8 @@ export function createPlaybackSession({ now = () => Date.now(), spareZeroTtlMs =
         startZero,
         ...(typeof launch.manual === "boolean" ? { manual: launch.manual } : {}),
         adultOn: launch.adultOn,
+        automaticRetry: launch.automaticRetry,
+        savedClean: launch.savedClean,
       };
     }
     const discarded = discardLaunch();
@@ -383,9 +389,8 @@ export function createPlaybackSession({ now = () => Date.now(), spareZeroTtlMs =
 
   function carryStartOnSpare(closing, timeMs = 0, at = now()) {
     const ms = spareStart(closing, timeMs);
-    if (ms < 0) return false;
     spareStartFor = { videoId: closing.videoId, viewer: closing.viewer, ms, until: at + spareZeroTtlMs };
-    return true;
+    return ms >= 0;
   }
 
   /** Where the spare stream of a playback that failed goes on, or -1. Asked once: it's gone afterwards. */

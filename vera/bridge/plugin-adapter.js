@@ -132,6 +132,8 @@ export function createPluginAdapter({ win: window = globalThis } = {}) {
     findStream: (media, stillWanted, opts) => window.__dxbi?.findStream?.(media, stillWanted, opts),
     // (P0-A, AdultSafetySpec playAnswer) one player link checked now against its title: "allow" | "deny" |
     // "unavailable". A plugin without the check, or one that fails, is "unavailable": never played as allowed.
+    hasLinkVerdict: () => typeof window.__dxbi?.veraLinkVerdict === "function",
+    linkHolds: (link) => window.__dxbi?.veraLinkHolds?.(link),
     linkVerdict: async (link, opts) => {
       const dx = window.__dxbi;
       if (typeof dx?.veraLinkVerdict !== "function") return "unavailable";

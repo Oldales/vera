@@ -6,23 +6,16 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
-- **Your place stays yours when someone switches profile (all platforms):** Switching to another profile while a video is
-  open, or while it closes, no longer puts its place or its "watched" mark on the next profile. Marking a season watched
-  stops at the switch instead of going on for the next viewer. A late reply from the old profile can't undo the switch
-  (`vera/bridge/playback/core-profile.js`,
-  `vera/bridge/engine-rpc.js`, `PlaybackProgressSpec.lean`).
-- **A video that keeps playing keeps its place (Android, iPhone and iPad):** When you start another video and it's called
-  off, turned down or can't be played, the first one plays on, even when several requests fail. Vera keeps saving your
-  place. Back on a TV remote skips old videos (`vera/bridge/playback.js`).
-- **18+ counts at the moment a video starts (all platforms):** Switching 18+ off while a stream is being checked, or while
-  the player gets ready, now stops a video that isn't allowed any more. A title that couldn't be checked doesn't start with
-  18+ off. On Android, Vera says why a video couldn't start (`vera/core/adult-safety.js`, `vera/picker/normalize.js`,
-  `AdultSafetySpec.lean`).
-- **A stream you picked yourself isn't swapped (Android phone and tablet, native TV screens):** When it can't play on
-  the device, Vera says so and opens the stream list again. On Android, that choice survives a page restart
-  (`vera/bridge/playback/retry-close.js`).
-- **The next stream goes on where the last one stopped (all platforms):** If Restart hasn't played yet, each retry stays
-  at 0:00. With no connection Vera keeps its spare streams (`vera/bridge/playback-session.js`).
+- **Your place stays yours when someone switches profile** — Vera holds your place and watched marks while a reported
+  profile change settles, then saves them if the same Viewer is still watching. Marking a season watched stops at a switch.
+- **A video that keeps playing keeps its place** — A declined handoff leaves the current video playing. Back from the TV
+  title page skips old player entries.
+- **18+ counts when a video starts** — Vera checks again if approval has expired or 18+ was turned off while the player
+  got ready. Android tells you when it refuses to open a saved video.
+- **A stream you picked yourself stays selected** — On Android phone and tablet, Vera opens the stream list again if
+  a manually chosen stream fails. The app can still retry automatically for its recommended stream.
+- **A replacement stream keeps your place** — Restart stays at 0:00. Other retries can pick up the saved place as soon as
+  it becomes available and only launch while online.
 - **Profile tab and Settings pages (iPhone and iPad):** Rebuilt the Profile tab and Settings to match the Android phone app's sections, order, names, search, and sheets — reading every setting from what the page sends rather than a separate Swift list. Adds the centered profile header with an expandable inline profile switcher, *Check for updates* (with update badge), sentence-case *Report a problem*, *Support Vera*, searchable language pickers, a live subtitle preview, dependency-aware toggles, and a fail-closed parental PIN gate for Settings and Addons on Kids profiles (`ios/Dxbi/UI/Profiles/`, `ios/Dxbi/UI/Settings/`, `ios/Dxbi/Engine/Stremio+Profiles.swift`).
 - **Quieter sync (all platforms):** Vera asks the sync server only when it can have something new. On an account's only
   device that is about once a day while the app stays open, and when it is started again after 15 minutes; with a second

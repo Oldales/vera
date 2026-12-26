@@ -425,17 +425,19 @@ class VeraPlaybackBusTest {
 
     @Test
     fun pendingCloseKeepsStreamChoiceAndExplicitZeroForPageRestore() {
-        PlaybackBus.started(JSONObject().put("playbackId", "manual").put("veraManual", true).put("startMs", 0).toString())
+        PlaybackBus.started(JSONObject().put("playbackId", "manual").put("veraManual", true).put("startMs", 0).put("veraFromZero", true).toString())
         assertTrue(PlaybackBus.closed(0, 0, false, "decoder", playbackId = "manual"))
         val close = JSONObject(requireNotNull(PlaybackBus.takePendingClose()))
         assertTrue(close.getBoolean("veraManual"))
         assertEquals(0L, close.getLong("startMs"))
+        assertTrue(close.getBoolean("veraFromZero"))
 
         PlaybackBus.started(JSONObject().put("playbackId", "legacy").toString())
         assertTrue(PlaybackBus.closed(0, 0, false, "decoder", playbackId = "legacy"))
         val legacy = JSONObject(requireNotNull(PlaybackBus.takePendingClose()))
         assertFalse(legacy.has("veraManual"))
         assertFalse(legacy.has("startMs"))
+        assertFalse(legacy.has("veraFromZero"))
     }
 
     @Test

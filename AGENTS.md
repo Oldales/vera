@@ -70,7 +70,9 @@ Phone networking is an acyclic `VeraNet` graph over `CoalescedCache`; viewer cle
   single `vera/bridge/playback-session.js` state machine.
 - **A playback belongs to its viewer:** Stremio's core changes profile before Vera's viewer does, so each write from the page
   (place, "watched") asks `mayWrite` (`vera/bridge/playback.js`) or `veraMarker` (`vera/bridge/engine-rpc.js`) right before
-  it, after the last `await`. Go back with `goBack()` there, never `history.back()`: the history has a player address for
+  it, after the last `await`. Keep the latest tick and claimed close while Core confirms an observed profile change. A
+  silent Core switch is indistinguishable from no switch. Vera can only write while Core still has the playback's video.
+  Go back with `goBack()` there, never `history.back()`: the history has a player address for
   every video played over another, and landing on one starts it (`PlaybackProgressSpec.lean` section 8,
   `vera/test/bridge/playback-owner.test.mjs`, on the page in `vera/test/page-playback.mjs`).
 - Title page extras (`vera/reco/more-like.js`): the page gets the plain More Like This row at once, and the AI order only

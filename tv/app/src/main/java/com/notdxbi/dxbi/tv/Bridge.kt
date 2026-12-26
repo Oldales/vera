@@ -145,6 +145,14 @@ class Bridge(private val activity: MainActivity) {
     }
 
     @JavascriptInterface
+    fun peekPendingClose(token: String): String = if (allowed(token)) PlaybackBus.peekPendingClose().orEmpty() else ""
+
+    @JavascriptInterface
+    fun ackPendingClose(token: String, received: String) {
+        if (allowed(token)) PlaybackBus.ackPendingClose(received)
+    }
+
+    @JavascriptInterface
     fun openExternal(token: String, url: String) {
         if (!allowed(token)) return
         if (!MainActivity.isAllowedExternalUrl(url)) return
@@ -189,6 +197,22 @@ class Bridge(private val activity: MainActivity) {
         activity.runOnUiThread {
             if (!activity.ownsPlaybackPage()) return@runOnUiThread
             PlaybackBus.endTransition(nextToken)
+        }
+    }
+
+    @JavascriptInterface
+    fun veraNextRefused(token: String, nextToken: Int, verdict: String) {
+        if (!allowed(token) || nextToken <= 0) return
+        activity.runOnUiThread {
+            if (!activity.ownsPlaybackPage()) return@runOnUiThread
+            if (Phone.refuseSavedPlayback(nextToken, verdict)) return@runOnUiThread
+            PlaybackBus.endTransition(nextToken)
+            val message = if (verdict == "deny") {
+                com.notdxbi.dxbi.tv.phone.VeraPlayAnswer.DENIED_MESSAGE
+            } else {
+                com.notdxbi.dxbi.tv.phone.VeraPlayAnswer.UNAVAILABLE_MESSAGE
+            }
+            com.notdxbi.dxbi.tv.phone.ui.shared.VeraNotice.say(activity, message)
         }
     }
 

@@ -785,7 +785,9 @@ theorem explicit_false_is_off (now : Bool) (t : TitleClass) (m : Bool) :
 /-! ## Section 12: from the check to the player (`veraAdultPass`, `engine-rpc.js` play)
 The page answers a link, the app asks for it to be played: two calls, with time between them. An allowed link leaves a
 pass (the link, the viewer, their setting then). Play starts at once while the pass holds; else it checks the link again
-and starts only if a pass holds at that moment. -/
+and starts only if a pass holds at that moment. Native handoff checks again if the approval has expired or does
+not apply. The link itself is checked when the route has no pass. A download already verified clean is still playable
+without a successful lookup, provided there is no explicit denial. -/
 
 structure Pass where
   link : Nat
@@ -848,5 +850,19 @@ theorem refusals_stay_apart (after : Bool) :
 
 /-- No answer within the page's deadline has the same result as an unavailable check. -/
 theorem deadline_refuses_unchecked (after : Bool) : start false (.unavailable) after = .refused .unavailable := rfl
+
+def handoffAllowed (held savedClean : Bool) (checked : Verdict) : Bool :=
+  held || checked == .allow || (savedClean && checked == .unavailable)
+
+theorem unapproved_deny_cannot_handoff (savedClean : Bool) :
+    handoffAllowed false savedClean .deny = false := by cases savedClean <;> decide
+
+theorem unapproved_failed_lookup_needs_clean_download (savedClean : Bool) :
+    handoffAllowed false savedClean .unavailable = savedClean := by cases savedClean <;> decide
+
+def livePass (issuedAt now : Nat) : Bool := now < issuedAt + 10000
+
+theorem exact_expiry_ends_a_pass (issuedAt : Nat) :
+    livePass issuedAt (issuedAt + 10000) = false := by simp [livePass]
 
 end AdultSafety

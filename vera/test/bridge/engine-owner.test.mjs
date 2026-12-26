@@ -282,3 +282,30 @@ describe("a play starts only while its 18+ check still holds", () => {
     assert.equal(w.routes.length, 1);
   });
 });
+
+test("a play approval expires after 10 seconds", (t) => {
+  const w = engine();
+  let now = 100;
+  t.mock.method(Date, "now", () => now);
+  veraAdultPass(LINK + "?ttl");
+  now += 9999;
+  assert.equal(veraAdultPassHolds(LINK + "?ttl"), true);
+  now++;
+  assert.equal(veraAdultPassHolds(LINK + "?ttl"), false);
+  assert.deepEqual(w.routes, []);
+});
+
+test("the fresh approval must still hold after the verdict resolves", async (t) => {
+  const w = engine({ dx: {
+    veraLinkVerdict: async () => "allow",
+    veraLinkHolds: () => false,
+  } });
+  const reply = await w.ask("play", { link: LINK, viewer: "v1" });
+  assert.equal(reply.data.veraDenied, "unavailable");
+  assert.deepEqual(w.routes, []);
+});
+
+test("a valid clean lookup taking over five seconds still starts", async () => {
+  const w = engine({ dx: { veraLinkVerdict: () => new Promise((resolve) => setTimeout(() => resolve("allow"), 5200)) } });
+  assert.equal((await w.ask("play", { link: LINK, viewer: "v1" })).data, true);
+});

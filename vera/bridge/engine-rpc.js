@@ -42,7 +42,7 @@ export function createEngineRpc({
   coreReady: sharedCoreReady,
   setTimeout = globalThis.setTimeout,
   clearTimeout = globalThis.clearTimeout,
-  playCheckMs = 5000,
+  playCheckMs = 17000,
   console: log = globalThis.console,
 } = {}) {
   const core = () => window.core;

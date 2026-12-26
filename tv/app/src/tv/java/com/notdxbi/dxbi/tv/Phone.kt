@@ -142,6 +142,8 @@ object Phone {
     fun netBudget(context: Context): String = VeraNetSpeed.budgetJson(context)
     fun play(activity: MainActivity, json: String) = false
     fun preparePlayback(json: String) = Unit
+    fun refuseSavedPlayback(token: Int, verdict: String): Boolean = false
+
     fun reportSavedPlayback(activity: MainActivity, json: String) = false
     @UnstableApi
     fun player(host: PlayerHost, stream: JSONObject): PlayerHooks? = TvPlayerHooks(host, stream)

@@ -54,7 +54,7 @@ describe("Restart's spare stream", () => {
     const postErr = slice(tvJs, "async function handlePostCloseError(", "async function closeHandoff(");
     const spare = slice(postErr, "if (!tok && error && !retrying && api.streams.hasQuickPlayNext(PHONE)) {", "if (label)");
     assert.match(spare, /session\.carryStartOnSpare\(closing, timeMs\)/);
-    assert.match(tvJs, /veraFromZero: startZero \|\| !!switched\?\.retry\?\.veraFromZero,/);
+    assert.match(tvJs, /veraStart === 0 \? \{ veraFromZero: true \}/);
     assert.doesNotMatch(tvJs, /__veraStartZero/);
   });
 

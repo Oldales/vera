@@ -236,9 +236,9 @@
     // (P0-A #6, #8, AdultSafetySpec playAnswer) One player link checked now against its own title (looked up when no
     // page holds it): "allow" | "deny" | "unavailable"; only "allow" plays. sameVideo: for a link Vera didn't pick
     // itself (Stremio's next episode), its file must be that episode's too, else "unavailable"
-    veraLinkVerdict: async (link, { sameVideo = false } = {}) => {
+    veraLinkVerdict: async (link, { sameVideo = false, meta } = {}) => {
       try {
-        const r = await veraPlayerLinkVerdict(link, { meta: phoneStreams ? veraReadyMeta(phoneStreams.state) : null });
+        const r = await veraPlayerLinkVerdict(link, { meta: meta?.id ? meta : phoneStreams ? veraReadyMeta(phoneStreams.state) : null });
         if (r.verdict !== "allow" || !sameVideo) return r.verdict;
         const route = veraPlayerLinkRoute(link), videoId = route.videoId || route.metaId;
         if (veraStreamMatchesVideo(r.st, videoId, r.meta, route.type)) return "allow";
@@ -306,7 +306,11 @@
       if (!candidates.length) return null;
       const good = await veraStreamPicker.probeFirst(candidates, { budgetMs: 8000 });
       // (18+ may have been switched off while the links were checked)
-      if (good && veraItemAdultVerdict(good, veraMeta, { videoId }) !== "allow") return null;
+      if (good) {
+        const verdict = veraStreamRules.hidden(good) ? "deny" : veraItemAdultVerdict(good, veraMeta, { videoId });
+        veraAdultPass(good.st.deepLinks.player, verdict);
+        if (verdict !== "allow") return null;
+      }
       if (good && !exact && (!current || current())) veraLast.switched(good, resumedPlaybackId); // (Vera: section 24)
       return good ? hash(good.st.deepLinks.player) : null;
     },

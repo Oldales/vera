@@ -2536,7 +2536,7 @@ test("M5: a Restart called off while the player gets ready never starts the next
 // dxbi-tv.js after Android restarted the page mid-playback: resumePlayback and playerClosed as built, the plugin's
 // window.__dxbi as [dx], closeHandoff caught
 function r4Restored({ active = null, closed = null, dx }) {
-  const closedFn = between(player, "  tv.playerClosed = async () => {", "  tv.cancelNext = ");
+  const closedFn = between(player, "  let claimedClose = null;", "  tv.cancelNext = ");
   const resumeFn = between(player, "  async function resumePlayback() {", "\n  function onRoute()");
   const viewerAt = between(player, "  function veraViewerAt() {", "\n  }\n") + "\n  }\n";
   let pendingClose = closed;

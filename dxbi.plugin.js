@@ -36605,7 +36605,8 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           if (typeof restrict !== "undefined" && restrict && !restrict.isHidden(m.type, m.id)) restrict.toggleHidden({ type: m.type, id: m.id, name: m.name, poster: m.poster || "" });
           const who = viewer();
           T.toast(`${m.name} is hidden${who && who.name ? ` for ${who.name}` : ""}`);
-          if (typeof history !== "undefined") history.back();
+          if (typeof window !== "undefined" && window.__dxbiTv?.goBack) window.__dxbiTv.goBack();
+          else if (typeof history !== "undefined") history.back();
           return true;
         }
         if (name === "ep-watched" || name === "ep-streams") {
@@ -36948,6 +36949,11 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
     const viewer = () => {
       try { return typeof viewers !== "undefined" && viewers.current ? viewers.current() : null; } catch (_) { return null; }
     };
+    function goBack() {
+      if (typeof window !== "undefined" && window.__dxbiTv?.goBack) window.__dxbiTv.goBack();
+      else if (typeof history !== "undefined") history.back();
+    }
+
     const go = (path) => {
       if (typeof navigate === "function") navigate(path);
       else location.hash = "#" + String(path).replace(/^#/, "");
@@ -37486,7 +37492,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           this.applyFocus();
           return "top";
         }
-        if (typeof history !== "undefined") history.back();
+        goBack();
         return "page";
       },
 
@@ -37671,20 +37677,20 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
               const curSig = typeof T.viewerSig === "function" ? T.viewerSig() : "";
               if (playViewerSig && curSig && curSig !== playViewerSig) {
                 this.pendingStreams = null;
-                if (route() === "player" && typeof history !== "undefined" && typeof history.back === "function") history.back();
+                if (route() === "player") goBack();
                 return;
               }
               if (this.model && route() !== "player") {
                 this.streamsWindow(target, this.elFor("top", 0) || anchor);
               } else {
                 this.pendingStreams = { key: `${m.type}:${m.id}`, target, viewerSig: playViewerSig };
-                if (route() === "player" && typeof history !== "undefined" && typeof history.back === "function") history.back();
+                if (route() === "player") goBack();
               }
             },
             onCancel: () => {
               if (typeof quickPlay !== "undefined" && quickPlay && typeof quickPlay.veraCancel === "function") quickPlay.veraCancel();
               if (typeof window !== "undefined" && window.__dxbiTv && typeof window.__dxbiTv.cancelHandoff === "function") window.__dxbiTv.cancelHandoff();
-              if (route() === "player" && typeof history !== "undefined" && typeof history.back === "function") history.back();
+              if (route() === "player") goBack();
             },
           });
         } else {
@@ -75514,9 +75520,9 @@ function createMoods(deps = {}) {
     // (P0-A #6, #8, AdultSafetySpec playAnswer) One player link checked now against its own title (looked up when no
     // page holds it): "allow" | "deny" | "unavailable"; only "allow" plays. sameVideo: for a link Vera didn't pick
     // itself (Stremio's next episode), its file must be that episode's too, else "unavailable"
-    veraLinkVerdict: async (link, { sameVideo = false } = {}) => {
+    veraLinkVerdict: async (link, { sameVideo = false, meta } = {}) => {
       try {
-        const r = await veraPlayerLinkVerdict(link, { meta: phoneStreams ? veraReadyMeta(phoneStreams.state) : null });
+        const r = await veraPlayerLinkVerdict(link, { meta: meta?.id ? meta : phoneStreams ? veraReadyMeta(phoneStreams.state) : null });
         if (r.verdict !== "allow" || !sameVideo) return r.verdict;
         const route = veraPlayerLinkRoute(link), videoId = route.videoId || route.metaId;
         if (veraStreamMatchesVideo(r.st, videoId, r.meta, route.type)) return "allow";
@@ -75584,7 +75590,11 @@ function createMoods(deps = {}) {
       if (!candidates.length) return null;
       const good = await veraStreamPicker.probeFirst(candidates, { budgetMs: 8000 });
       // (18+ may have been switched off while the links were checked)
-      if (good && veraItemAdultVerdict(good, veraMeta, { videoId }) !== "allow") return null;
+      if (good) {
+        const verdict = veraStreamRules.hidden(good) ? "deny" : veraItemAdultVerdict(good, veraMeta, { videoId });
+        veraAdultPass(good.st.deepLinks.player, verdict);
+        if (verdict !== "allow") return null;
+      }
       if (good && !exact && (!current || current())) veraLast.switched(good, resumedPlaybackId); // (Vera: section 24)
       return good ? hash(good.st.deepLinks.player) : null;
     },

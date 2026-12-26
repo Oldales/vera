@@ -162,7 +162,10 @@ test("a close kept while the page restarted waits for the title's details; a fil
   const closeStart = tv.indexOf("  async function closeHandoff(");
   const onProg = tv.indexOf("      if (timeMs > 0 && !error) tv.onProgress(timeMs, durationMs, true, playbackId);", closeStart);
   const preProg = tv.slice(closeStart, onProg);
-  assert.doesNotMatch(preProg, /\bawait\b/, "tv.onProgress dispatches synchronously before any await in closeHandoff");
+  const claimed = preProg.indexOf("session.beginClosing(closing");
+  const wait = preProg.indexOf("await waitToWrite(closing)");
+  assert.ok(claimed >= 0 && claimed < wait, "the route is claimed before a pending profile confirmation can wait");
+  assert.doesNotMatch(preProg.replace("await waitToWrite(closing)", ""), /\bawait\b/, "only ownership confirmation may delay the final tick");
   const finishedBlock = tv.slice(tv.indexOf("      if (finished) {", onProg), tv.indexOf("      session.finishSavingClose(closing);", onProg));
   const waitDetailsBlock = tv.slice(tv.indexOf("  async function waitForFinishedDetails("), tv.indexOf("  // Step 4 of closeHandoff:"));
   assert.match(waitDetailsBlock, /for \(let i = 0; i < 64 && Date\.now\(\) < deadline; i\+\+\) \{\s+waiter\.resetDirty\(\);\s+const st = await playerState\(deadline\);\s+if \(!current\(\)\) return \{ aborted: true, state: undefined \};/);

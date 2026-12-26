@@ -76,6 +76,9 @@ export function createRetryCloseController({
   nextLink,
   isAiredNext,
   mayWrite = (playback) => playback.viewer === api.viewer.current(),
+  ownsPlayback = mayWrite,
+  profilePending = () => false,
+  waitToWrite = async () => {},
   handOverRefused = () => {},
   loc,
   hist,
@@ -455,7 +458,7 @@ export function createRetryCloseController({
       native?.veraNextEnd?.(tok);
     };
     const closing = session.getActive();
-    const replaceWith = (link, switched = null, { unload = false } = {}) => {
+    const replaceWith = (link, switched = null, { unload = false, automaticRetry = false, savedClean = false } = {}) => {
       if (!/^#\/player\//.test(link)) return false;
       link = tv.playHash(link);
       discardNextRoute();
@@ -469,6 +472,8 @@ export function createRetryCloseController({
         switched: switched && { ...switched, hash: link },
         activeHandoff: null,
         adultOn: api.viewer.adultOn(),
+        automaticRetry,
+        savedClean,
       });
       closing?.stopSubs?.();
       session.clearActive();
@@ -486,10 +491,10 @@ export function createRetryCloseController({
       const logPlayback = closing?.hash === hash && playbackId && closing.playbackId === playbackId ? closing : null;
       veraLogPlayerClose(logPlayback, veraRendered, !!(error || veraFailed || veraLogCode), veraLogCode);
       if (PHONE && logPlayback && typeof setTimeout === "function") setTimeout(() => api.engine.repush(["continue_watching_preview"]), 1500);
-      const current = () => session.isActive(closing) && loc.hash === hash &&
-        mayWrite(closing) &&
+      const ownsRoute = () => session.isActive(closing) && loc.hash === hash && ownsPlayback(closing) &&
         (veraResumed?.accountGen == null || veraResumed.accountGen === api.viewer.resumeGeneration());
-      if (!logPlayback || closing.pending || !current()) {
+      const current = () => ownsRoute() && mayWrite(closing);
+      if (!logPlayback || closing.pending || !ownsRoute() || (!profilePending() && !mayWrite(closing))) {
         if (logPlayback && !closing.pending) {
           logPlayback.stopSubs?.();
           session.clearActive();
@@ -505,6 +510,8 @@ export function createRetryCloseController({
       stopPartyPoll();
       if (!PHONE) api.diagnostics.tv2Finding(false);
       session.beginClosing(closing, { saving: !error && !veraSwitch, nextToken: tok });
+      while (ownsRoute() && profilePending()) await waitToWrite(closing);
+      if (!current()) return;
       const cancelled = () => !!(closing.veraNextCancelled || (tok && session.isCalledOff(tok)));
       if (cancelled() && !closing.savingClose) {
         tv.cancelNext(tok);
@@ -539,7 +546,7 @@ export function createRetryCloseController({
           retry: retrying ? closing : null,
           tried: closing.veraTried || [],
           ...(!PHONE && closing.resumed ? { restarted: true } : {}),
-        });
+        }, { automaticRetry: retrying });
         return;
       }
       if ((tok || isCastClose) && error && !retrying && !manual && !veraResumed && !cancelled() && online() && api.streams.hasScopedQuickPlayNext()) {
@@ -551,7 +558,7 @@ export function createRetryCloseController({
             const spare = "#" + String(link || "").replace(/^#/, "");
             const ms = spareStart(closing, timeMs);
             replacedSpare = current() && !cancelled() && online() &&
-              replaceWith(spare, ms >= 0 ? { hash: spare, ms, viewer: closing.viewer } : null);
+              replaceWith(spare, { hash: spare, ms, viewer: closing.viewer }, { automaticRetry: true });
             return replacedSpare;
           },
         });
@@ -612,7 +619,7 @@ export function createRetryCloseController({
       if (!link && allowNext && !nextCancelled && (PHONE || nextTarget) && typeof toast === "function") toast("Couldn't find a stream for the next episode.", 5000);
       if (link) {
         const switched = veraRestarted ? { hash: link, ms: -1, viewer: closing.viewer, retry: null, tried: [], restarted: true } : null;
-        if (!allowNext || !replaceWith(link, switched, { unload: true })) loc.replace(link);
+        if (!allowNext || !replaceWith(link, switched, { unload: true, savedClean: veraSavedTo?.link === link && veraSavedTo.veraAdult === "clean" })) loc.replace(link);
       } else if (veraRestarted && veraExpectedDetail) {
         loc.replace(veraExpectedDetail);
       } else if (loc.hash === hash) hist?.back();

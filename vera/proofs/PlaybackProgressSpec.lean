@@ -785,8 +785,8 @@ theorem unknown_profile_as_before (owner page other : Option String) :
   · cases h : normId other <;> simp [mayWrite, settled, hn, h]
 
 /-- A context notification is unresolved while its read is pending. A switch event names the new selection: a
-    contradictory read cannot replace it while the selection is being confirmed. After the wait the event is still
-    authoritative, even when Core never confirms it. -/
+    contradictory read cannot replace it while the selection is being confirmed. A later context notification may report a switch back. A notified read never times out into permission,
+    while an initial read can fall back when no change was seen. This cannot identify a silent Core switch. -/
 def profileAtWrite (cached announced : Option String) (reading : Bool) : Option (Option String) :=
   if reading then none else some (announced.or cached)
 
@@ -917,3 +917,39 @@ theorem veras_pick_goes_on (hasList : Bool) : afterFailure false hasList true = 
   cases hasList <;> decide
 
 end Vera.PlaybackProgress
+
+namespace PlaybackProgress
+/-- While a profile change is unresolved, keep only the newest tick. A continuation with a different owner drops it. -/
+def finishHeldWrite (sameOwner : Bool) (newest : Option Nat) : Option Nat :=
+  if sameOwner then newest else none
+
+theorem held_write_never_moves_to_another_viewer (newest : Option Nat) :
+    finishHeldWrite false newest = none := rfl
+
+theorem held_write_keeps_newest (newest : Nat) :
+    finishHeldWrite true (some newest) = some newest := rfl
+
+/-- A native zero is only a known start when the operation explicitly chose zero. -/
+def knownRetryStart (nativeStart : Nat) (explicitZero : Bool) : Option Nat :=
+  if explicitZero || nativeStart > 0 then some nativeStart else none
+
+theorem an_unknown_start_uses_library (saved : Nat) :
+    (knownRetryStart 0 false).getD saved = saved := rfl
+
+theorem a_restart_ignores_the_library (saved : Nat) :
+    (knownRetryStart 0 true).getD saved = 0 := rfl
+
+/-- Android keeps the close in the native slot until the page processes it. An acknowledgment for an old close
+    cannot clear another close that filled the slot in the meantime. -/
+def acknowledgeClose (current : Option Nat) (ack : Nat) : Option Nat :=
+  if current == some ack then none else current
+
+theorem newer_close_survives_ack (current ack : Nat) (different : current ≠ ack) :
+    acknowledgeClose (some current) ack = some current := by simp [acknowledgeClose, different]
+
+/-- Claim the route before any profile wait. Then only the same route and owner may resume saving. -/
+def mayResumeClose (claimed route owner : Bool) : Bool := claimed && route && owner
+
+theorem replaced_route_cannot_save_close (claimed owner : Bool) :
+    mayResumeClose claimed false owner = false := by cases claimed <;> rfl
+end PlaybackProgress

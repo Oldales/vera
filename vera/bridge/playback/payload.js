@@ -237,6 +237,7 @@ export function createPayloadHelper({
       title: meta.name || state.title || stream.title || "Vera",
       subtitle: episode,
       startMs: veraStart >= 0 ? veraStart : resumeMs,
+      ...(veraStart === 0 ? { veraFromZero: true } : {}),
       headers,
       subtitles,
       background: meta.background || meta.poster || "",
@@ -247,8 +248,8 @@ export function createPayloadHelper({
     if (pending.resume) playback.veraResume = veraCarryResume(pending.resume);
     const nextHandoff = {
       ...playback,
+      accountGen: pending.accountGen,
       started: Date.now(),
-      veraFromZero: startZero || !!switched?.retry?.veraFromZero,
       ...(!isPhone && switched?.restarted ? { resumed: true } : {}),
       // JS-only retry traits & bitrates kept off playback so native.play / Intent / Downloads stay small.
       veraNextTraits: switched?.retry?.veraNextTraits ?? api.streams.traits(videoId, playback.veraNext),

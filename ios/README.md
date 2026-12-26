@@ -103,6 +103,15 @@ xcodegen generate
 open Dxbi.xcodeproj
 ```
 
+## Playback handoff
+
+The hidden page checks 18+ again before it hands off a stream. Swift download playback opens the local file itself.
+After the subtitle-settings wait, check that the request still belongs to the current Viewer and re-evaluate 18+
+against the saved class and current rules before calling `PlayerHost.show`. A verified clean download can play offline.
+A denial must stop playback. The Swift stream picker should send `manual: true` for a tapped stream and
+`manual: false` if it is the stream Play would have picked anyway. Show typed launch-refusal messages from the page.
+Test each path with a made-up account while changing viewers or turning 18+ off mid-request.
+
 ## Tests
 
 `ios/Tests/lab.sh` (on a Mac, after the bundles above) builds the app for the simulator, runs the unit tests in

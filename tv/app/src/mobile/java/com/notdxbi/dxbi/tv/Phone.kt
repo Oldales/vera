@@ -437,6 +437,9 @@ object Phone {
         return true
     }
 
+    fun refuseSavedPlayback(token: Int, verdict: String): Boolean =
+        com.notdxbi.dxbi.tv.phone.ui.library.VeraSaved.pageRefused(token, verdict)
+
     fun reportSavedPlayback(activity: MainActivity, json: String): Boolean =
         com.notdxbi.dxbi.tv.phone.ui.library.VeraSaved.report(json) { pid ->
             activity.js("window.__dxbiTv?.discardSavedReplay?.(${JSONObject.quote(pid)})")
