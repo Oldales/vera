@@ -5437,6 +5437,11 @@ function describeStream(name, all, veraMeta) {
 //                                            "allow".
 //   veraAdultDenial(verdict)              -> { veraDenied: verdict, message } for a native caller to show, or null
 //                                            for "allow".
+//   veraAdultPass(link, verdict)          -> keeps a yes given with 18+ off for 10 s; any other verdict ends it.
+//                                            veraAdultPassHolds(link): the link may start without another check.
+//   veraAdultStartVerdict(dx, link, { meta, ms })
+//                                         -> async: asked right before a video starts (dx: window.__dxbi). "allow" without
+//                                            a check with 18+ on, or while the pass holds; no answer in time is "unavailable".
 //   veraAdultStored(title, marked)        -> "adult" | "clean" | "legacy": what a new download stores (Downloads.kt
 //                                            "veraAdult"); offline with 18+ off only "clean" plays.
 //   veraAdultFound(title, marked)         -> "adult" | "clean" | null: what phone.veraSavedLink reports online as a
@@ -5451,7 +5456,8 @@ function describeStream(name, all, veraMeta) {
 //                                         -> the verdict for a listed { st, d } item now
 //   veraReadyMeta(state)                  -> a Stremio state's Ready title details, else null
 //   veraAdultTitleLookup(type, metaId)    -> async: the title's details (open page, else addons), null on failure
-//   veraPlayerLinkVerdict(link, { meta }) -> async { verdict, st, meta } for a "#/player/..." link
+//   veraPlayerLinkVerdict(link, { meta }) -> async { verdict, st, meta } for a "#/player/..." link, by the viewer's
+//                                            setting as it answers
 
 const VERA_ADULT_VERIFY_MESSAGE = "Connect once to verify this download";
 const VERA_ADULT_DENIED_MESSAGE = "That isn't available on this profile.";
@@ -5465,6 +5471,42 @@ function veraAdultOptIn() {
     return typeof veraSearch !== "undefined" && !!veraSearch && typeof veraSearch.allowAdult === "function" && veraSearch.allowAdult() === true;
   } catch (_) {
     return false;
+  }
+}
+
+// (AdultSafetySpec Section 12) A link allowed with 18+ off is a clean title's: that yes stands for a moment, whoever watches.
+const _veraAdultPasses = new Map();
+const _veraAdultLinkKey = (link) => String(link || "").replace(/^#/, "");
+
+function veraAdultPass(link, verdict) {
+  const key = _veraAdultLinkKey(link);
+  _veraAdultPasses.delete(key);
+  if (verdict !== "allow" || veraAdultOptIn()) return;
+  _veraAdultPasses.set(key, Date.now() + 10000);
+  if (_veraAdultPasses.size > 8) _veraAdultPasses.delete(_veraAdultPasses.keys().next().value);
+}
+
+function veraAdultPassHolds(link) {
+  return Date.now() < (_veraAdultPasses.get(_veraAdultLinkKey(link)) || 0);
+}
+
+// (AdultSafetySpec Section 12) (the app gives up on its Play after 20 s)
+async function veraAdultStartVerdict(dx, link, { meta, ms = 17000 } = {}) {
+  if (dx?.veraAdultOn?.() === true) return "allow";
+  // (the player's own details can say what an earlier look didn't: they come before a pass)
+  if (veraAdultTitleMarked(meta)) return "deny";
+  if (typeof dx?.veraLinkVerdict !== "function" || dx.veraLinkHolds?.(link) === true) return "allow";
+  let timer;
+  try {
+    const verdict = await Promise.race([
+      dx.veraLinkVerdict(link, { meta }),
+      new Promise((resolve) => { timer = setTimeout(resolve, ms); }),
+    ]);
+    return verdict === "allow" || verdict === "deny" ? verdict : "unavailable";
+  } catch (_) {
+    return "unavailable";
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -8214,19 +8256,21 @@ async function veraAdultTitleLookup(type, metaId) {
 // (P0-A #6, #8, #12, AdultSafetySpec playAnswer) One player link checked now: its own stream against its title.
 // meta: the caller's copy of the title (used only when it's the link's title); else, when the verdict needs it, the
 // title is looked up. An unreadable link is "unavailable". { verdict, st, meta }
+// The viewer's 18+ setting is read as each verdict is given, after what was waited for (AdultSafetySpec Section 11).
 async function veraPlayerLinkVerdict(link, { meta = null, lookup = veraAdultTitleLookup, allowAdult } = {}) {
-  const allow = typeof allowAdult === "boolean" ? allowAdult : veraAdultOptIn();
+  const allow = () => allowAdult !== false && veraAdultOptIn(); // (false: as with 18+ off)
   const route = veraPlayerLinkRoute(link);
   const st = route ? await veraPlayerLinkStream(link) : null;
   if (!st) return { verdict: "unavailable", st: null, meta: null };
   let m = meta && typeof meta === "object" && (!route.metaId || !meta.id || meta.id === route.metaId) ? meta : null;
   const videoId = route.videoId;
-  let verdict = veraStreamAdultVerdict(st, m, { allowAdult: allow, videoId });
+  let verdict = veraStreamAdultVerdict(st, m, { allowAdult: allow(), videoId });
   // (a marker may be the title's own word: looked up before a refusal too. AdultSafetySpec lookedUp)
   if (verdict !== "allow" && !m && typeof lookup === "function") {
     m = await Promise.resolve().then(() => lookup(route.type, route.metaId)).catch(() => null);
-    verdict = veraStreamAdultVerdict(st, m, { allowAdult: allow, videoId });
+    verdict = veraStreamAdultVerdict(st, m, { allowAdult: allow(), videoId });
   }
+  veraAdultPass(link, verdict);
   return { verdict, st, meta: m };
 }
 
@@ -36591,7 +36635,8 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           if (typeof restrict !== "undefined" && restrict && !restrict.isHidden(m.type, m.id)) restrict.toggleHidden({ type: m.type, id: m.id, name: m.name, poster: m.poster || "" });
           const who = viewer();
           T.toast(`${m.name} is hidden${who && who.name ? ` for ${who.name}` : ""}`);
-          if (typeof history !== "undefined") history.back();
+          if (typeof window !== "undefined" && window.__dxbiTv?.goBack) window.__dxbiTv.goBack();
+          else if (typeof history !== "undefined") history.back();
           return true;
         }
         if (name === "ep-watched" || name === "ep-streams") {
@@ -36934,6 +36979,11 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
     const viewer = () => {
       try { return typeof viewers !== "undefined" && viewers.current ? viewers.current() : null; } catch (_) { return null; }
     };
+    function goBack() {
+      if (typeof window !== "undefined" && window.__dxbiTv?.goBack) window.__dxbiTv.goBack();
+      else if (typeof history !== "undefined") history.back();
+    }
+
     const go = (path) => {
       if (typeof navigate === "function") navigate(path);
       else location.hash = "#" + String(path).replace(/^#/, "");
@@ -37472,7 +37522,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           this.applyFocus();
           return "top";
         }
-        if (typeof history !== "undefined") history.back();
+        goBack();
         return "page";
       },
 
@@ -37657,20 +37707,20 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
               const curSig = typeof T.viewerSig === "function" ? T.viewerSig() : "";
               if (playViewerSig && curSig && curSig !== playViewerSig) {
                 this.pendingStreams = null;
-                if (route() === "player" && typeof history !== "undefined" && typeof history.back === "function") history.back();
+                if (route() === "player") goBack();
                 return;
               }
               if (this.model && route() !== "player") {
                 this.streamsWindow(target, this.elFor("top", 0) || anchor);
               } else {
                 this.pendingStreams = { key: `${m.type}:${m.id}`, target, viewerSig: playViewerSig };
-                if (route() === "player" && typeof history !== "undefined" && typeof history.back === "function") history.back();
+                if (route() === "player") goBack();
               }
             },
             onCancel: () => {
               if (typeof quickPlay !== "undefined" && quickPlay && typeof quickPlay.veraCancel === "function") quickPlay.veraCancel();
               if (typeof window !== "undefined" && window.__dxbiTv && typeof window.__dxbiTv.cancelHandoff === "function") window.__dxbiTv.cancelHandoff();
-              if (route() === "player" && typeof history !== "undefined" && typeof history.back === "function") history.back();
+              if (route() === "player") goBack();
             },
           });
         } else {
@@ -52430,14 +52480,48 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         const allowAdult = typeof viewers !== "undefined" && typeof viewers.allowAdult === "function" && viewers.allowAdult() === true;
         if (!allowAdult) {
           const fakeStream = { title: x.name || "", behaviorHints: { filename: x.filename || "" } };
-          // (a marker word may be the title's own, "MILF Island": looked up before a refusal. When it can't be, what
-          // the file was saved as decides. AdultSafetySpec lookedUp, savedOnline)
-          let verdict = x.veraAdult === "adult" ? "deny" : x.veraAdult === "clean" && !veraStreamAdultMarked(fakeStream, null) ? "allow" : "unavailable";
+          // (a download stored adult stays blocked; a clean one plays at once when offline, and online gets one
+          // ~4 s lookup limit so a slow/dead addon never stalls Play on a saved file — if found adult within the
+          // limit it is refused and persisted as "adult" via downloads.action("markAdult", id) so it stays blocked
+          // offline later too. Unknown ("legacy") ones keep the full lookup. AdultSafetySpec desktopSavedPlay)
+          const savedClean = x.veraAdult === "clean";
+          let verdict = x.veraAdult === "adult" ? "deny" : "unavailable";
           if (verdict === "unavailable") {
-            const meta = await veraAdultTitleLookup(x.type || "movie", x.metaId).catch(() => null);
-            verdict = x.veraAdult === "clean" && veraAdultTitleClass(meta) === "unknown"
-              ? "allow"
-              : veraStreamAdultVerdict(fakeStream, meta, { allowAdult: false, videoId: x.videoId });
+            if (savedClean && typeof navigator !== "undefined" && navigator.onLine === false) {
+              verdict = "allow";
+            } else {
+              const lookup = veraAdultTitleLookup(x.type || "movie", x.metaId).catch(() => null);
+              let meta = null;
+              if (savedClean) {
+                const limitMs = typeof this.cleanLookupMs === "number" && this.cleanLookupMs > 0 ? this.cleanLookupMs : 4000;
+                let timer = null;
+                try {
+                  meta = await Promise.race([
+                    lookup,
+                    new Promise((resolve) => { timer = setTimeout(() => resolve(null), limitMs); }),
+                  ]);
+                } finally {
+                  if (timer !== null) clearTimeout(timer);
+                }
+              } else {
+                meta = await lookup;
+              }
+              const metaClass = veraAdultTitleClass(meta);
+              verdict = savedClean && metaClass === "unknown"
+                ? "allow"
+                : veraStreamAdultVerdict(fakeStream, meta, { allowAdult: false, videoId: x.videoId });
+              if (verdict === "deny" && metaClass !== "unknown") {
+                x.veraAdult = "adult";
+                if (this.api && typeof this.api.action === "function" && x.id) {
+                  this.api.action("markAdult", x.id).catch(() => { /* best-effort persist */ });
+                }
+              } else if (!savedClean && verdict === "allow" && metaClass === "clean") {
+                x.veraAdult = "clean";
+                if (this.api && typeof this.api.action === "function" && x.id) {
+                  this.api.action("markClean", x.id).catch(() => { /* best-effort persist */ });
+                }
+              }
+            }
           }
           if (verdict !== "allow") {
             const msg = verdict === "deny"
@@ -71538,6 +71622,7 @@ function createMoods(deps = {}) {
     syncing: null,
     publishing: null,
     choosing: null,
+    lastSent: new Map(), // (link → the newest update that went through)
     keyWrite: null,
     nextBgSync: 0,
     bgSession: "",
@@ -71992,27 +72077,35 @@ function createMoods(deps = {}) {
       const out = this.options();
       for (const k of Object.keys(this.OPTIONS)) if (next && typeof next[k] === "boolean") out[k] = next[k];
       this._writeJson(this.optionsKey(), out);
+      // (a full or closed storage: the switch goes back on screen, as nothing was saved)
+      const kept = this.options();
+      if (Object.keys(out).some((k) => kept[k] !== out[k])) throw new Error("Couldn't save that. Try again.");
       return out;
     },
+    // What they get (ShareSetupSpec.lean): the switch is the choice, saved at once and never undone by a send that fails.
+    // Kept links are told after the answer; what couldn't be sent goes out with a later sync.
     updateOptions(next) {
-      let session;
-      try { session = this.session(); }
-      catch (e) { return Promise.resolve(this.failed(e)); }
-      const update = async () => {
+      let session, out;
+      try {
+        session = this.session();
+        out = this.setOptions(next);
+      } catch (e) { return Promise.resolve(this.failed(e)); }
+      const send = async () => {
         try {
-          const out = this.setOptions(next);
+          this.check(session);
           // Only push if a kept link ALREADY authorized the toggled scope (never escalate addons-only links!)
           const links = await this.ask("links", {}, session);
           const relevant = links.links.filter((l) => l.keep && ((next?.home !== undefined && l.allowHome) || (next?.settings !== undefined && l.allowSettings)));
           if (relevant.length) await this.pushUpdates(relevant, session);
-          return out;
-        } catch (e) { return this.failed(e); }
+        } catch (e) {
+          this.nextBgSync = 0; // the next look sends it, not one in 15 minutes
+          log("sharing choice not sent yet", e && e.message);
+        }
       };
-      const queued = this.choosing ? this.choosing.then(update, update) : update();
+      const queued = this.choosing ? this.choosing.then(send) : send();
       this.choosing = queued;
-      const clear = () => { if (this.choosing === queued) this.choosing = null; };
-      queued.then(clear, clear);
-      return queued;
+      queued.then(() => { if (this.choosing === queued) this.choosing = null; });
+      return Promise.resolve(out);
     },
 
     async clearLegacyBorrowedKeys() {
@@ -72157,11 +72250,6 @@ function createMoods(deps = {}) {
     async makeCode() {
       try {
         const session = this.session();
-        if (this.choosing) {
-          const choice = await this.choosing;
-          if (choice?.error) return choice;
-        }
-        this.check(session);
         const options = this.options();
         const { payload, preview } = await this.build(session, true, options);
         const addonHashes = await this._addonHashSet(payload.addons);
@@ -72334,33 +72422,54 @@ function createMoods(deps = {}) {
       const needSettings = kept.some((l) => l.allowSettings && this._getLinkRecord("out", l.id, l.since)?.allowSettings && curOpts.settings);
       const { payload: full } = await this.build(session, false, { home: needHome, settings: needSettings, keep: true });
       const name = this.myName();
-      const sent = this._readJson(this.sentKey(), {});
-      let sentChanged = false;
+      // (each on its own: a send that fails for one person must not lose what another is known to have)
+      const had = (slot, digest) => {
+        const sent = this._readJson(this.sentKey(), {});
+        if (digest) sent[slot] = digest; else delete sent[slot];
+        this._writeJson(this.sentKey(), sent);
+      };
       for (const l of kept) {
         this.check(session);
         const rec = this._getLinkRecord("out", l.id, l.since);
         if (!rec) continue;
-        // Never send Home or settings to a link whose approved scope did not include them.
-        const allowHome = !!(l.allowHome && rec.allowHome && curOpts.home);
-        const allowSettings = !!(l.allowSettings && rec.allowSettings && curOpts.settings);
-        const scopedPayload = {
-          v: 2,
-          keep: true,
-          addons: full.addons,
-          home: allowHome ? full.home : null,
-          settings: allowSettings ? full.settings : null,
-        };
         const slot = `${l.id}:${l.since}`;
-        const digest = this.hash(JSON.stringify([scopedPayload, name]));
-        if (sent[slot] === digest) continue;
         const nextRev = (Number(l.rev) || 1) + 1;
-        const aad = ["vera-share-v2", session.id, l.id, l.since, nextRev];
-        const { iv, ciphertext } = await this.encryptEnvelope(rec.key, aad, scopedPayload);
-        await this.ask("push", { member: l.id, since: l.since, rev: nextRev, iv, ciphertext, name }, session);
-        sent[slot] = digest;
-        sentChanged = true;
+        // Never send Home or settings to a link whose approved scope did not include them, nor something switched off
+        // since the update was built (sendsHome in ShareSetupSpec.lean).
+        const allowed = () => {
+          const now = this.options();
+          return {
+            home: !!(l.allowHome && rec.allowHome && curOpts.home && now.home),
+            settings: !!(l.allowSettings && rec.allowSettings && curOpts.settings && now.settings),
+          };
+        };
+        let allow = allowed(), digest = "", sealed = null;
+        for (;;) {
+          const scopedPayload = {
+            v: 2,
+            keep: true,
+            addons: full.addons,
+            home: allow.home ? full.home : null,
+            settings: allow.settings ? full.settings : null,
+          };
+          digest = this.hash(JSON.stringify([scopedPayload, name]));
+          sealed = null;
+          if (this._readJson(this.sentKey(), {})[slot] === digest) break;
+          sealed = await this.encryptEnvelope(rec.key, ["vera-share-v2", session.id, l.id, l.since, nextRev], scopedPayload);
+          this.check(session);
+          // (sealing it takes a moment: sealed again without what was switched off in it)
+          const now = allowed();
+          if ((!allow.home || now.home) && (!allow.settings || now.settings)) break;
+          allow = now;
+        }
+        if (!sealed) continue;
+        had(slot, "");
+        await this.ask("push", { member: l.id, since: l.since, rev: nextRev, iv: sealed.iv, ciphertext: sealed.ciphertext, name }, session);
+        // (an older update's answer can come after a newer one's: it says nothing about what they have now)
+        if (nextRev < (this.lastSent.get(slot) || 0)) continue;
+        this.lastSent.set(slot, nextRev);
+        had(slot, digest);
       }
-      if (sentChanged) this._writeJson(this.sentKey(), sent);
     },
 
     // ---- member: peek, claim, claimState, step, disconnect ----
@@ -73782,7 +73891,7 @@ function createMoods(deps = {}) {
       // it isn't allowed, "unavailable" when its title couldn't be looked up with 18+ off. Never a link for either.
       // Whenever the title was found, every answer also carries veraAdult ("clean" | "adult", AdultSafetySpec
       // foundStored: a link becomes { link, veraAdult }, null becomes { veraAdult }) for the app to reclassify a
-      // download saved before P0 (Lean reclassify: only legacy ever moves). Never from a title that wasn't found.
+      // download online (Lean reclassify: legacy -> clean|adult, clean -> adult; adult stays adult). Never from a title that wasn't found.
       async veraSavedLink(saved, next) {
         if (!saved || !saved.url || !saved.type || !saved.metaId) return null;
         let metaBase = null;
@@ -73856,6 +73965,13 @@ function createMoods(deps = {}) {
         }
         const links = [];
         for (const d of chain) links.push(await link(d));
+        // (18+ may have been switched off meanwhile)
+        const verdictNow = verdictOf(saved);
+        if (verdictNow !== "allow") {
+          quickPlay.spares = []; veraLast.pending = null;
+          return withClass(veraAdultDenial(verdictNow));
+        }
+        veraAdultPass(links[0], verdictNow);
         const after = {};
         links.forEach((l, i) => {
           after[l] = links[i + 1] ? {
@@ -74006,6 +74122,9 @@ function createMoods(deps = {}) {
             if (typeof veraPick !== "undefined" && veraPick && typeof veraPick.playable === "function" && !veraPick.playable(d)) return done("settings", "playable");
           }
         }
+        // (18+ may have been switched off while the episode was looked up)
+        const veraAdultLast = veraStreamAdultVerdict(st, veraAdultMeta, { videoId: vid });
+        if (veraAdultLast !== "allow") return done(...(veraAdultLast === "deny" ? ["settings", "adult"] : ["transient", "adultUnknown"]));
         return done(false, "ok");
       },
       veraSyncServer(action, value) { return veraSyncServer(action, value); },
@@ -74035,8 +74154,10 @@ function createMoods(deps = {}) {
       // the parental PIN when one is set, and only lets the title through
       async veraAllow(type, id, pin) {
         if (restrict.kidsAge()) {
+          const asked = this.veraPinFor();
           const ok = await this.veraPin(pin);
           if (!ok.ok) return ok;
+          if (this.veraPinFor() !== asked) return { needPin: true };
           if (!restrict.isAllowed(type, id)) restrict.toggleAllowed(type, id);
           return { ok: true, allowed: true };
         }
@@ -74068,9 +74189,17 @@ function createMoods(deps = {}) {
       },
       async veraUnlock(pin) {
         if (!this.veraLocked()) return { ok: true };
+        const asked = this.veraPinFor();
         const ok = await this.veraPin(pin);
-        if (ok.ok) restrict.unlocked = true;
+        if (!ok.ok) return ok;
+        // (in the same step as the unlock: the viewer can change between veraPin's answer and here)
+        if (this.veraPinFor() !== asked) return { needPin: true };
+        restrict.unlocked = true;
         return ok;
+      },
+      // who a PIN is given for: checking it takes a moment, and it opens nothing for the next one (ViewerSafetySpec.lean)
+      veraPinFor() {
+        return JSON.stringify([viewers.current().id, typeof accountSession !== "undefined" && accountSession ? accountSession.epoch : 0]);
       },
       // the parental PIN: { ok } with no PIN set or the right one, else { needPin } or { wrongPin }
       async veraPin(pin) {
@@ -74079,10 +74208,12 @@ function createMoods(deps = {}) {
         const wait = typeof parentPin.lockoutRemaining === "function" ? parentPin.lockoutRemaining() : 0;
         if (wait > 0) return { wrongPin: true, locked: true, retryAfterMs: wait };
         if (pin == null || pin === "") return { needPin: true };
+        const asked = this.veraPinFor();
         const res = typeof parentPin.verify === "function"
           ? await parentPin.verify(pin, saved)
           : { ok: (await parentPin.hash(String(pin).replace(/\s/g, ""))) === saved };
         if (!res.ok) return { wrongPin: true, ...(res.locked ? { locked: true, retryAfterMs: res.retryAfterMs } : {}) };
+        if (this.veraPinFor() !== asked) return { needPin: true };
         return { ok: true };
       },
 /* VERA:END vera/phone/controls-bridge.js */
@@ -74737,6 +74868,13 @@ function createMoods(deps = {}) {
               veraItem = good;
               spares = veraSparesOf(veraPs.items.filter((x) => !veraBad.has(x)), good);
             }
+          }
+          // (18+ may have been switched off while the links were checked)
+          veraAdultNow = veraItemAdultVerdict(veraItem, veraMetaNow, veraEp);
+          veraAdultPass(veraItem.st.deepLinks.player, veraAdultNow);
+          if (veraAdultNow !== "allow") {
+            quickPlay.spares = []; veraLast.pending = null;
+            return veraAdultDenial(veraAdultNow);
           }
           quickPlay.from = from;
           quickPlay.veraSparesVideoId = veraVid;
@@ -75851,9 +75989,9 @@ function createMoods(deps = {}) {
     // (P0-A #6, #8, AdultSafetySpec playAnswer) One player link checked now against its own title (looked up when no
     // page holds it): "allow" | "deny" | "unavailable"; only "allow" plays. sameVideo: for a link Vera didn't pick
     // itself (Stremio's next episode), its file must be that episode's too, else "unavailable"
-    veraLinkVerdict: async (link, { sameVideo = false } = {}) => {
+    veraLinkVerdict: async (link, { sameVideo = false, meta } = {}) => {
       try {
-        const r = await veraPlayerLinkVerdict(link, { meta: phoneStreams ? veraReadyMeta(phoneStreams.state) : null });
+        const r = await veraPlayerLinkVerdict(link, { meta: meta?.id ? meta : phoneStreams ? veraReadyMeta(phoneStreams.state) : null });
         if (r.verdict !== "allow" || !sameVideo) return r.verdict;
         const route = veraPlayerLinkRoute(link), videoId = route.videoId || route.metaId;
         if (veraStreamMatchesVideo(r.st, videoId, r.meta, route.type)) return "allow";
@@ -75863,6 +76001,9 @@ function createMoods(deps = {}) {
       }
       catch (_) { return "unavailable"; }
     },
+    // (what a start asks: veraAdultStartVerdict)
+    veraLinkHolds: (link) => veraAdultPassHolds(link),
+    veraAdultOn: () => veraAdultOptIn(),
     veraIsKids: () => !!(typeof restrict !== "undefined" && restrict && typeof restrict.kidsAge === "function" && restrict.kidsAge() && !restrict.unlocked),
     veraKidsAllowed: async (type, id) => {
       try {
@@ -75917,6 +76058,12 @@ function createMoods(deps = {}) {
       const candidates = exact ? [item] : [...(castOnly && !castOk(item) ? [] : [item]), ...same];
       if (!candidates.length) return null;
       const good = await veraStreamPicker.probeFirst(candidates, { budgetMs: 8000 });
+      // (18+ may have been switched off while the links were checked)
+      if (good) {
+        const verdict = veraItemAdultVerdict(good, veraMeta, { videoId });
+        veraAdultPass(good.st.deepLinks.player, verdict);
+        if (verdict !== "allow") return null;
+      }
       if (good && !exact && (!current || current())) veraLast.switched(good, resumedPlaybackId); // (Vera: section 24)
       return good ? hash(good.st.deepLinks.player) : null;
     },

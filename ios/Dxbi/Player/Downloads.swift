@@ -29,11 +29,16 @@ final class Downloads: NSObject {
     enum AdultClass: String {
         case clean, adult, legacy
 
-        /** The class a download keeps after a connected check (AdultSafetySpec reclassify): only a legacy one takes
-         * the class found ([found]: nil when the title wasn't found); a clean or adult one keeps what it was saved as */
+        /** The class a download keeps after a connected check (AdultSafetySpec reclassify): legacy takes a found
+         * clean or adult class; clean becomes adult when found adult online; adult never becomes clean, and nil
+         * (failed/unknown lookup) changes nothing */
         static func reclassify(_ stored: AdultClass, found: AdultClass?) -> AdultClass {
-            guard stored == .legacy, let found = found, found != .legacy else { return stored }
-            return found
+            guard let found, found != .legacy else { return stored }
+            switch stored {
+            case .legacy: return found
+            case .clean: return found == .adult ? .adult : .clean
+            case .adult: return .adult
+            }
         }
     }
 
@@ -686,9 +691,9 @@ final class Downloads: NSObject {
     }
 
     /**
-     * P0-A: the class phone.veraSavedLink found online for [item]'s title ([found]; nil when it found none). A
-     * download saved before P0-A keeps it in its payload from now on, so it plays offline later as one saved with it
-     * would. Returns the class it has now.
+     * P0-A: the class phone.veraSavedLink found online for [item]'s title ([found]; nil when it found none). A legacy
+     * download takes a found clean or adult class, and a stored clean download becomes adult when found adult online
+     * (AdultSafetySpec reclassify), so offline later it follows what was found. Returns the class it has now.
      */
     @discardableResult
     func reclassify(_ item: Item, found: AdultClass?) -> AdultClass {

@@ -17,6 +17,11 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
     const viewer = () => {
       try { return typeof viewers !== "undefined" && viewers.current ? viewers.current() : null; } catch (_) { return null; }
     };
+    function goBack() {
+      if (typeof window !== "undefined" && window.__dxbiTv?.goBack) window.__dxbiTv.goBack();
+      else if (typeof history !== "undefined") history.back();
+    }
+
     const go = (path) => {
       if (typeof navigate === "function") navigate(path);
       else location.hash = "#" + String(path).replace(/^#/, "");
@@ -555,7 +560,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           this.applyFocus();
           return "top";
         }
-        if (typeof history !== "undefined") history.back();
+        goBack();
         return "page";
       },
 
@@ -740,20 +745,20 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
               const curSig = typeof T.viewerSig === "function" ? T.viewerSig() : "";
               if (playViewerSig && curSig && curSig !== playViewerSig) {
                 this.pendingStreams = null;
-                if (route() === "player" && typeof history !== "undefined" && typeof history.back === "function") history.back();
+                if (route() === "player") goBack();
                 return;
               }
               if (this.model && route() !== "player") {
                 this.streamsWindow(target, this.elFor("top", 0) || anchor);
               } else {
                 this.pendingStreams = { key: `${m.type}:${m.id}`, target, viewerSig: playViewerSig };
-                if (route() === "player" && typeof history !== "undefined" && typeof history.back === "function") history.back();
+                if (route() === "player") goBack();
               }
             },
             onCancel: () => {
               if (typeof quickPlay !== "undefined" && quickPlay && typeof quickPlay.veraCancel === "function") quickPlay.veraCancel();
               if (typeof window !== "undefined" && window.__dxbiTv && typeof window.__dxbiTv.cancelHandoff === "function") window.__dxbiTv.cancelHandoff();
-              if (route() === "player" && typeof history !== "undefined" && typeof history.back === "function") history.back();
+              if (route() === "player") goBack();
             },
           });
         } else {

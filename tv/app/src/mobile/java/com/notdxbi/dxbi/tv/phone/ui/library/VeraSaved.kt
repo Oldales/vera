@@ -37,11 +37,19 @@ object VeraSaved {
     private val scope = MainScope()
     private var waitingForPage = 0
     private var pageEnded = false
+    private var pageRefusal: VeraPlayAnswer.Launch.Refused? = null
 
     /** The requested route ended before opening a player. Keep the cover while the local file takes over. */
     fun pageFailed(startingToken: Int): Boolean {
         if (startingToken <= 0 || startingToken != waitingForPage) return false
         pageEnded = true
+        return true
+    }
+
+    /** The same, turned down by the last 18+ check */
+    fun pageRefused(startingToken: Int, refusal: VeraPlayAnswer.Launch.Refused): Boolean {
+        if (!pageFailed(startingToken)) return false
+        pageRefusal = refusal
         return true
     }
 
@@ -87,11 +95,6 @@ object VeraSaved {
         fun playOffline(startingToken: Int, subtitleStart: JSONObject? = null) {
             Downloads.play(context, scoped, fromStart, startingToken, subtitleStart)
         }
-        // (the page may be up without a connection: the subtitle setting as it is now, not as it was saved)
-        suspend fun playOfflineAsSet(startingToken: Int) {
-            val start = s?.veraSubtitleStart(scoped.stream, who)
-            if (VeraStarting.isCurrent(startingToken)) playOffline(startingToken, start)
-        }
         val lastPinLocked = lastPrefs.getBoolean("lastPinLocked", false)
         val isOnline = online(app)
         // (P0-A #7: what the download was stored as when it was saved; one saved before P0-A is "legacy")
@@ -122,6 +125,28 @@ object VeraSaved {
             if (startedAccount != null && currentAccount(s) != startedAccount) return true
             return false
         }
+        // (the page may be up without a connection: the subtitle setting as it is now, not as it was saved. The viewer and
+        // their 18+ setting are read after that wait too)
+        suspend fun playOfflineAsSet(startingToken: Int, storedNow: VeraPlayAnswer.Stored) {
+            val start = s.veraSubtitleStart(scoped.stream, who)
+            if (!VeraStarting.isCurrent(startingToken)) return
+            if (stale()) {
+                VeraStarting.end()
+                return
+            }
+            when (val out = VeraPlayAnswer.savedOutcome(s.veraAdultOn(who), storedNow, VeraPlayAnswer.Missing)) {
+                VeraPlayAnswer.Saved.PlayOffline -> playOffline(startingToken, start)
+                is VeraPlayAnswer.Saved.Block -> {
+                    VeraStarting.end()
+                    VeraNotice.say(app, out.message)
+                }
+                VeraPlayAnswer.Saved.Verify -> {
+                    VeraStarting.end()
+                    VeraNotice.say(app, VeraPlayAnswer.VERIFY_MESSAGE)
+                }
+                is VeraPlayAnswer.Saved.PlayOnline -> error("A local fallback cannot have a player link")
+            }
+        }
         // (the page may still be starting: Stremio.veraSavedLink waits up to 20 s for it, except with no network,
         // where a page that isn't up won't be soon: it plays on its own at once, and is told to the page later)
         val token = VeraStarting.begin(label)
@@ -151,8 +176,8 @@ object VeraSaved {
             if (stale()) { VeraStarting.end(); return@launch }
             val saved = s.veraSavedLink(scoped.stream, JSONArray(following(item).map { withViewer(it, who).stream }), wait = online(app), veraViewer = who)
             val answer = saved.answer
-            // (P0-A: a download saved before P0-A takes the class the page found for its title online, so it plays
-            // offline later as one stored then would; never from a title that wasn't found. AdultSafetySpec reclassify)
+            // (P0-A: a legacy download takes the class found online, and a stored clean one becomes adult if found
+            // adult online; adult stays adult, and a failed lookup changes nothing. AdultSafetySpec reclassify)
             val nowStored = Downloads.reclassify(app, item, saved.found)
             if (!VeraStarting.isCurrent(token)) return@launch
             if (stale()) { VeraStarting.end(); return@launch }
@@ -161,7 +186,7 @@ object VeraSaved {
             val link = when (val out = VeraPlayAnswer.savedOutcome(s.veraAdultOn(who), nowStored, answer)) {
                 is VeraPlayAnswer.Saved.PlayOnline -> out.link
                 VeraPlayAnswer.Saved.PlayOffline -> {
-                    if (!isKids) playOfflineAsSet(token) else VeraStarting.end()
+                    if (!isKids) playOfflineAsSet(token, nowStored) else VeraStarting.end()
                     return@launch
                 }
                 is VeraPlayAnswer.Saved.Block -> {
@@ -177,16 +202,29 @@ object VeraSaved {
             }
             waitingForPage = token
             pageEnded = false
+            pageRefusal = null
             // (the page leaves what the TV plays with this, and writes nothing for it any more)
             Cast.save()
             try {
-                if (!s.veraPlayLink(link, who, fromStart, nextToken = token)) pageFailed(token)
+                when (val launch = s.veraPlayLink(link, who, fromStart, nextToken = token)) {
+                    VeraPlayAnswer.Launch.Started -> Unit
+                    VeraPlayAnswer.Launch.NotStarted -> pageFailed(token)
+                    is VeraPlayAnswer.Launch.Refused -> pageRefused(token, launch)
+                }
                 // Let the page hand the stream over with subtitles and skips. After 15 s, play the file directly.
                 for (attempt in 0 until 60) {
                     if (waitingForPage == token && pageEnded) break
                     delay(250)
                     if (!VeraStarting.isCurrent(token)) return@launch
                     if (stale()) { VeraStarting.end(); return@launch }
+                }
+                val ends = pageRefusal?.takeIf { waitingForPage == token }?.let { VeraPlayAnswer.savedEnds(it, isKids) }
+                if (ends != null) {
+                    if (VeraStarting.isCurrent(token)) {
+                        VeraStarting.end()
+                        if (!stale()) VeraNotice.say(app, ends)
+                    }
+                    return@launch
                 }
             } finally {
                 if (waitingForPage == token) waitingForPage = 0
@@ -197,7 +235,7 @@ object VeraSaved {
                 // Invalidate the page's launch before falling back, keeping the existing cover visible.
                 val offlineToken = VeraStarting.begin(label, instant = true)
                 VeraStarting.onCancel?.invoke(token)
-                playOfflineAsSet(offlineToken)
+                playOfflineAsSet(offlineToken, nowStored)
             } else VeraStarting.end()
         }
     }
@@ -449,7 +487,7 @@ object VeraSaved {
             val replay = Replay(url, rec, whose)
             replaying = replay
             try {
-                if (!s.veraPlayLink(link, whose, savedReplay = replay.id)) return
+                if (s.veraPlayLink(link, whose, savedReplay = replay.id) != VeraPlayAnswer.Launch.Started) return
                 for (i in 0 until 80) {
                     delay(250)
                     if (replay.recorded != null) break

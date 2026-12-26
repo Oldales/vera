@@ -119,6 +119,7 @@ export function createStreamResolver({
   dismissTorrentPrompt,
   silenceWebPlayer,
   stopPartyPoll,
+  mayStart = async () => true,
   profileSettings,
   playerState,
   pluginName,
@@ -280,6 +281,7 @@ export function createStreamResolver({
     if (stream.ytId) {
       const youtube = () => native.openExternal(`https://www.youtube.com/watch?v=${encodeURIComponent(stream.ytId)}`);
       const meta = state.metaItem && state.metaItem.type === "Ready" ? state.metaItem.content : {};
+      if (!(await mayStart(hash, pending, meta)) || !current()) return null;
       session.clearActive();
       api.diagnostics.tv2Finding(false);
       pending.endCover();
@@ -424,11 +426,13 @@ export function createStreamResolver({
       }
     }
     if (!url && stream.externalUrl) {
+      const inside = /^(?:stremio:\/\/\/?|#?\/?)((?:detail|discover|library|search|addons)\/.*)$/.exec(stream.externalUrl);
+      const meta = state.metaItem && state.metaItem.type === "Ready" ? state.metaItem.content : {};
+      if (!inside && (!(await mayStart(hash, pending, meta)) || !current())) return null;
       session.clearActive();
       stopPartyPoll();
       api.diagnostics.tv2Finding(false);
       pending.endCover();
-      const inside = /^(?:stremio:\/\/\/?|#?\/?)((?:detail|discover|library|search|addons)\/.*)$/.exec(stream.externalUrl);
       if (inside) loc.replace(`#/${inside[1]}`);
       else {
         native.openExternal(stream.externalUrl);
