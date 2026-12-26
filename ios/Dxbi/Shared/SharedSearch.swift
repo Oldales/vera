@@ -303,7 +303,7 @@ struct BrowseState {
 
 /**
  * One Browse: a Search tab keeps one, and a grid opened from a title page has its own. It's on while `states` is read, once;
- * coming back to a list it had shows its pages at once.
+ * coming back to a list it had shows its pages at once. Another viewer opening Vera ends it: make a new one then.
  */
 final class BrowseSession {
     private let id = UUID().uuidString
@@ -325,7 +325,7 @@ final class BrowseSession {
     func leaveList() { act("leaveList") }
     /** Back to Search's first screen */
     func home() { act("home") }
-    /** The next page */
+    /** The next page. Nothing once `states` says there's no more, which it also does after three empty pages in a row */
     func more() { act("more") }
     func retry() { act("retry") }
 

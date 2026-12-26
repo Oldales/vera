@@ -28,16 +28,14 @@ function phoneMethod(name) {
   return (context) => runInNewContext(`({ ${body} }).${name}()`, context);
 }
 
-function fakeSync({ busy = false, lastTry = 0, on = true } = {}) {
+function fakeSync({ busy = false } = {}) {
   const calls = [];
   return {
     calls,
     nextLook: Date.now() + 60_000,
     busy,
-    lastTry,
-    on: () => on,
     watch() { calls.push(["watch", this.nextLook]); },
-    run() { calls.push(["run"]); },
+    look(moment) { calls.push(["look", moment]); },
   };
 }
 
@@ -61,20 +59,14 @@ describe("Stremio's account changes reach the plugin at once (C)", () => {
     assert.equal(timers.length, 0);
   });
 
-  test("veraFreshen (the app back in front) runs the account watch and the profile sync, at most every 15 s", () => {
+  test("veraFreshen (the app back in front) runs the account watch and the profile sync as often as its pace says (sync-pace.test.mjs)", () => {
     const veraSearch = { freshen: () => ({ ok: true, freshened: true }) };
-    const stale = fakeSync({ lastTry: Date.now() - 60_000 });
-    assert.equal(phoneMethod("veraFreshen")({ cloudSync: stale, veraSearch, Date }).freshened, true);
-    assert.deepEqual(stale.calls.map((c) => c[0]), ["watch", "run"]);
-    const recent = fakeSync({ lastTry: Date.now() - 1000 });
-    phoneMethod("veraFreshen")({ cloudSync: recent, veraSearch, Date });
-    assert.deepEqual(recent.calls.map((c) => c[0]), ["watch"]);
-    const busy = fakeSync({ busy: true, lastTry: 0 });
-    phoneMethod("veraFreshen")({ cloudSync: busy, veraSearch, Date });
-    assert.deepEqual(busy.calls.map((c) => c[0]), ["watch"]);
+    const sync = fakeSync();
+    assert.equal(phoneMethod("veraFreshen")({ cloudSync: sync, veraSearch }).freshened, true);
+    assert.deepEqual(sync.calls, [["watch", 0], ["look", "back"]]);
     // (a sync that throws never stops the library freshen)
     const broken = { ...fakeSync(), watch() { throw new Error("no"); } };
-    assert.equal(phoneMethod("veraFreshen")({ cloudSync: broken, veraSearch, Date }).freshened, true);
+    assert.equal(phoneMethod("veraFreshen")({ cloudSync: broken, veraSearch }).freshened, true);
   });
 
   test("the engine asks for the account watch on Stremio's account events, and only those", () => {

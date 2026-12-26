@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 
 /**
@@ -56,6 +57,9 @@ final class ScreenTests: FixtureCase {
             waitFor("Back in your Library")
             app.buttons["Open the sheet"].firstMatch.tap()
             waitFor("Mark as watched")
+            if UIDevice.current.userInterfaceIdiom == .pad, size == .normal {
+                assertHittable(app.buttons["Say something here"].firstMatch, "gallery-sheet collapsed on iPad")
+            }
             shot("gallery-sheet")
             // (over the sheet, not behind it)
             app.buttons["Say something here"].firstMatch.tap()

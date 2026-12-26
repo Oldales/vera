@@ -61,6 +61,7 @@ final class Page: NSObject {
         controller.add(WeakHandler(self), name: "dxbi")
         giveStartScript()
         webView.navigationDelegate = self
+        VeraShared.shared.engine.join(self, posterPx: Self.posterPx)
         webView.isOpaque = false
         webView.backgroundColor = .black
         webView.scrollView.contentInsetAdjustmentBehavior = .never
@@ -164,6 +165,7 @@ final class Page: NSObject {
               }
               post({ op: "veraProbeStream", id: String(id || ""), url: String(url || ""), headers, timeoutMs: Number(timeoutMs) || 5500 });
             },
+            veraCheckUpdates: () => post({ op: "veraCheckUpdates" }),
             // (no torrentUrl: an iPhone can't download torrents itself; a streaming server plays them)
           };
         })();
@@ -182,7 +184,7 @@ final class Page: NSObject {
     /** Asks the page for something and waits for its answer (a JSON object, array, string, number… or nil) */
     func call(_ op: String, _ args: JSON = [:], timeout: Double = 20) async throws -> Any? {
         #if DEBUG && targetEnvironment(simulator)
-        if let fixture = VeraFixture.current { return fixture.answer(op, args) }
+        if let fixture = VeraFixture.current { return try await fixture.call(op, args, timeout: timeout) }
         #endif
         ids += 1
         let id = ids
@@ -210,6 +212,8 @@ final class Page: NSObject {
     }
 
     private func engineMessage(_ text: String) {
+        // The shared engine's own, read there and not on the main thread (an account's addons can be a long list)
+        if text.hasPrefix(#"{"type":"addons""#) || text.hasPrefix(#"{"type":"rules""#) { return VeraShared.shared.pageSaid(text) }
         guard let message = Json.decode(text) as? JSON else { return }
         switch message.string("type") {
         case "reply":
@@ -221,10 +225,12 @@ final class Page: NSObject {
                 answer.resume(throwing: Failure(message: message.text("error") ?? "the page couldn't do that"))
             }
         case "state":
+            if message.string("field") == "ctx" { VeraShared.shared.account(message.object("data")) }
             onState?(message.string("field"), message.object("data"))
         case "ready":
             // a page that started again has forgotten what was watched
             if !watched.isEmpty { send("watch", ["fields": watched]) }
+            VeraShared.shared.pageIs(ready: true)
             onReady?()
         case "event":
             onEvent?(message.string("event"), message.object("args"))
@@ -237,6 +243,7 @@ final class Page: NSObject {
         if !SavedSettings.save(plugin: plugin, key: key, value: Json.decode(valueJson)) {
             onToast?("This iPhone couldn't save that API key. It works until Vera closes.")
         }
+        if plugin == "dxbi" { VeraShared.shared.settingsChanged() }
     }
 
     /**
@@ -318,6 +325,8 @@ final class Page: NSObject {
                 let json = await Self.probeStream(url, headers: headers, timeoutMs: timeoutMs)
                 js("window.__dxbiTv && window.__dxbiTv.probeDone && window.__dxbiTv.probeDone(\(Json.quote(id)), \(Json.quote(json)))")
             }
+        case "veraCheckUpdates":
+            Task { @MainActor in await Updates.ask { [weak self] in self?.onToast?($0) } }
         case "findServers":
             // (not looked for yet on iPhone: Settings → Streaming server takes an address)
             js("window.__dxbiTv && window.__dxbiTv.serversFound && window.__dxbiTv.serversFound([])")
@@ -341,6 +350,7 @@ extension Page: WKNavigationDelegate {
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         for (_, answer) in pending { answer.resume(throwing: Failure(message: "The page restarted")) }
         pending.removeAll()
+        VeraShared.shared.pageIs(ready: false)
         onGone?()
         // (the settings as they are now, not as the app started: a PIN or a kids setting made since would be gone)
         giveStartScript()

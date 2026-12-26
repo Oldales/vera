@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 
 /** Watch party, the update sheet, What's new and Report a problem */
@@ -31,6 +32,10 @@ extension ScreenTests {
         for size in sizes {
             try openParty("party-lobby", "Rejoin last party", text: size)
             XCTAssertEqual(app.textFields["Your name"].firstMatch.value as? String, "Sam")
+            if UIDevice.current.userInterfaceIdiom == .pad, size == .normal {
+                let rejoin = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Rejoin last party")).firstMatch
+                assertHittable(rejoin, "party-lobby collapsed on iPad")
+            }
             shot("party-lobby")
             // (the made-up page starts none)
             press("Start a party")
@@ -142,6 +147,51 @@ extension ScreenTests {
         XCTAssertFalse(app.buttons["Got it"].exists)
         press("Not now")
         waitFor("Continue Without an Account")
+    }
+
+    /** Nobody signed in and Stremio's page never starts: after waiting for it, the release is still offered */
+    func testUpdateOnTheWelcomeScreenWhenStremioNeverStarts() throws {
+        try open("update-welcome-stuck")
+        waitFor("Starting Stremio")
+        XCTAssertFalse(app.buttons["Open the release page"].exists)
+        waitFor("Vera 2.39.0 is ready")
+        XCTAssertFalse(app.buttons["Got it"].exists)
+        press("Not now")
+        waitFor("Starting Stremio")
+    }
+
+    /** Signed in, Stremio never starts and a viewer must be chosen: the release shows over Who's watching */
+    func testUpdateOverWhoIsWatchingWhenStremioNeverStarts() throws {
+        try open("update-who-stuck")
+        waitFor("Starting")
+        XCTAssertFalse(app.buttons["Open the release page"].exists)
+        waitFor("Vera 2.39.0 is ready")
+        shot("update-who-stuck")
+        press("Not now")
+        waitFor("Try Again")
+        XCTAssertTrue(app.buttons["Sign Out"].exists)
+    }
+
+    /** Normal Who's watching (page is ready, even with a slow veraWho): the release waits until a viewer is chosen */
+    func testUpdateWaitsForNormalWhoIsWatching() throws {
+        try open("update-who-normal")
+        waitFor("Alexandria")
+        XCTAssertFalse(app.buttons["Open the release page"].waitForExistence(timeout: 3))
+        element("Alexandria").tap()
+        waitFor("Vera 2.39.0 is ready")
+    }
+
+    /** An update alone (no What's new) arrives while a sheet is open: it waits until that sheet closes */
+    func testUpdateAloneWaitsForAnOpenSheet() throws {
+        try open("update-busy")
+        waitFor("Continue Watching")
+        app.buttons["Watch party"].firstMatch.tap()
+        waitFor("Watch party didn't load")
+        XCTAssertFalse(app.buttons["Open the release page"].waitForExistence(timeout: 5))
+        XCTAssertTrue(element("Watch party didn't load").exists)
+        app.buttons["Done"].firstMatch.tap()
+        waitFor("Vera 2.39.0 is ready")
+        XCTAssertFalse(app.buttons["Got it"].exists)
     }
 
     /** With a new release there too: that one comes after */

@@ -45,7 +45,7 @@
         try {
           cloudSync.nextLook = 0;
           cloudSync.watch();
-          if (cloudSync.on() && !cloudSync.busy && Date.now() - cloudSync.lastTry > 15000) cloudSync.run();
+          cloudSync.look("back");
         } catch (_) { /* the library freshen below still runs */ }
         return veraSearch.freshen();
       },

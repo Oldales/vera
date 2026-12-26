@@ -359,6 +359,28 @@ jobs:
           path: ios/build/SourcePackages
           key: spm-${{ hashFiles('ios/project.yml', 'ios/Packages/MPVKit/Package.swift') }}
 
+      # The shared engine (Android's Kotlin, tv/engine-ios), linked into the app. Kept until something it's made of changes
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - id: engine
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ios/build/VeraEngine
+          key: engine-device-${{ hashFiles('tv/engine-ios/**', 'tv/app/src/main/java/**', 'ios/engine.sh') }}
+
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        if: steps.engine.outputs.cache-hit != 'true'
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        if: steps.engine.outputs.cache-hit != 'true'
+        with:
+          path: ~/.konan
+          key: konan-mac-${{ hashFiles('tv/engine-ios/**/build.gradle.kts') }}
+          restore-keys: konan-mac-
+
       - name: Build mobile JS bundles
         env:
           VERA_SYNC_ENDPOINT: ${{ vars.VERA_SYNC_ENDPOINT }}
@@ -375,6 +397,7 @@ jobs:
           UPDATE_REPO: ${{ github.repository }}
         run: |
           set -o pipefail
+          bash engine.sh device
           xcodegen generate
           xcodebuild build \
             -project Dxbi.xcodeproj -scheme Dxbi -configuration Release \
