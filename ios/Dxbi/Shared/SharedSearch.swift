@@ -34,6 +34,9 @@ extension VeraShared {
         (await ask("moods", ["saved": saved]) as? [Any])?.compactMap { ($0 as? JSON).map(SearchMood.init) } ?? []
     }
 
+    /** A mood was changed, or what its titles are found with: the grids kept for coming back to are forgotten */
+    func moodsChanged() { tell("moodsChanged") }
+
     /** New releases, Hidden gems, Popular now and Top rated: those this account can load */
     func spotlights() async -> [SearchSpotlight] {
         (await ask("spotlights") as? [Any])?.compactMap { ($0 as? JSON).map(SearchSpotlight.init) } ?? []
@@ -312,7 +315,8 @@ final class BrowseSession {
 
     init(_ shared: VeraShared, _ start: BrowseGrid?) {
         self.shared = shared
-        states = shared.listen("browse", ["session": id, "grid": start?.fields]) { ($0 as? JSON).map(BrowseState.init) }
+        // (the engine doesn't read the name: a made-up account can answer by it)
+        states = shared.listen("browse", ["session": id, "grid": start?.fields, "name": start?.name]) { ($0 as? JSON).map(BrowseState.init) }
     }
 
     /** Another list, or the same with other choices */
