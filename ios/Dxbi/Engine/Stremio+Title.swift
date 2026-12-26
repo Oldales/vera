@@ -1,15 +1,122 @@
 import Foundation
 import Observation
 
+/** What `phone.veraTitle` says about the open title for the current viewer */
+struct TitleAccess: Equatable {
+    /** nil when it may open; else "yes" (not rated for them), "hidden", or "pending" */
+    var block: String?
+    var viewer: String
+    var hidden: Bool
+    var allowed: Bool
+    var canAllow: Bool
+
+    init(_ o: JSON) {
+        // (an answer without a readable "block" isn't a yes: it waits like "pending", as in Details)
+        let raw = o.text("block") ?? "pending"
+        block = raw == "no" ? nil : raw
+        viewer = o.text("viewer") ?? ""
+        hidden = o.bool("hidden")
+        allowed = o.bool("allowed")
+        canAllow = o.bool("canAllow")
+    }
+
+    /**
+     * Why a title may not open, nil when it may. The page's details and `phone.veraTitle` both say; either one's no is a no.
+     * On a kids profile nothing said yet is "pending", never a yes: Android's `details.vera.block ?: pending`
+     */
+    static func block(details: Details?, access: TitleAccess?, kids: Bool) -> String? {
+        if let block = details?.veraBlock ?? access?.block { return block }
+        let answered = access != nil || details.map { !$0.veraViewer.isEmpty } == true
+        return kids && !answered ? "pending" : nil
+    }
+}
+
+/** One of the viewer's Library categories */
+struct LibraryCategory: Identifiable, Equatable {
+    var id: String
+    var name: String
+    var ids: [String]
+
+    init(id: String, name: String, ids: [String] = []) {
+        self.id = id
+        self.name = name
+        self.ids = ids
+    }
+
+    init?(_ o: JSON) {
+        guard let id = o.text("id") else { return nil }
+        self.id = id
+        name = o.text("name") ?? "Untitled"
+        ids = o.strings("ids").filter { !$0.isEmpty }
+    }
+
+    var json: JSON { ["id": id, "name": name, "ids": ids] }
+}
+
+/** Which of a season's episodes are listed. The raw values are kept on the phone */
+enum EpisodeFilter: String, CaseIterable {
+    case all = "All episodes"
+    case notWatched = "Not watched"
+    case downloaded = "Downloaded"
+}
+
+enum EpisodeOrder: String, CaseIterable {
+    case firstToLast = "First to last"
+    case lastToFirst = "Last to first"
+}
+
+/**
+ * An episode of a longer show whose streams were asked for under the id it has in its season's own series, since the show's id
+ * had none. The page keeps showing `parent` (Android's `OpenTarget.streamAlias`)
+ */
+struct StreamAlias: Equatable {
+    var show: String
+    var split: String
+    var parent: String
+}
+
 /** The title page's own state (LaneState, Stremio.swift) */
 @MainActor
 @Observable
 final class TitleLane: LaneState {
-    func forget() {}
+    /** What `VeraShared.about` said, for a page that's opened again */
+    private var abouts: [String: TitleAbout] = [:]
+    fileprivate(set) var streamAlias: StreamAlias?
+
+    func forget() {
+        abouts = [:]
+        streamAlias = nil
+    }
+
+    func about(_ type: String, _ id: String) -> TitleAbout? { abouts["\(type):\(id)"] }
+    func keep(_ about: TitleAbout, type: String, id: String) { abouts["\(type):\(id)"] = about }
+
+    /** The filter and order each viewer left a show with */
+    func episodePrefs(viewer: String?, titleId: String) -> (EpisodeFilter, EpisodeOrder) {
+        let kept = UserDefaults.standard
+        let filter = kept.string(forKey: Self.key("epFilter", viewer, titleId)).flatMap(EpisodeFilter.init) ?? .all
+        let order = kept.string(forKey: Self.key("epOrder", viewer, titleId)).flatMap(EpisodeOrder.init) ?? .firstToLast
+        return (filter, order)
+    }
+
+    func keepEpisodePrefs(viewer: String?, titleId: String, filter: EpisodeFilter, order: EpisodeOrder) {
+        let kept = UserDefaults.standard
+        // (nothing kept says the same as the first of each)
+        kept.set(filter == .all ? nil : filter.rawValue, forKey: Self.key("epFilter", viewer, titleId))
+        kept.set(order == .firstToLast ? nil : order.rawValue, forKey: Self.key("epOrder", viewer, titleId))
+    }
+
+    private static func key(_ what: String, _ viewer: String?, _ titleId: String) -> String { "title.\(what).\(viewer ?? ""):\(titleId)" }
 }
 
 /** A title's page and its streams (lane 2) */
 extension Stremio {
+    /**
+     * Restart (play from the beginning) has to be said to the page with Play itself, which only Stremio+Play.swift does. It
+     * can't yet, so the page has no Restart until it does: it would start where they left off
+     */
+    static let canPlayFromStart = false
+
     private func path(_ resource: String, _ type: String, _ id: String) -> JSON {
         ["resource": resource, "type": type, "id": id, "extra": [Any]()]
     }
@@ -19,16 +126,50 @@ extension Stremio {
         return id.wholeMatch(of: /tt\d+/) != nil || id.wholeMatch(of: /tmdb:\d+/) != nil
     }
 
-    /** A title's details, and the streams for [videoId] (a canonical film's streams are its own; others wait for an episode or defaultVideoId) */
-    func open(_ type: String, _ id: String, videoId: String? = nil) {
-        let streamsFor = videoId ?? (isCanonicalMovieId(type, id) ? id : nil)
-        let args: JSON = [
-            "metaPath": path("meta", type, id),
-            "streamPath": streamsFor.map { path("stream", type, $0) } ?? NSNull(),
-            "guessStream": streamsFor == nil && type != "series",
-        ]
-        Task { await ask("load", ["field": "meta_details", "model": "MetaDetails", "args": args]) }
+    /**
+     * A title's details, and the streams for [videoId] (a canonical film's streams are its own; others wait for an episode or
+     * defaultVideoId). [again]: closed first, or Stremio keeps the answer it has. Done once it has been asked
+     */
+    @discardableResult
+    func open(_ type: String, _ id: String, videoId: String? = nil, again: Bool = false) -> Task<Void, Never> {
+        titleLane.streamAlias = nil
+        return Task {
+            if again { await ask("unload", ["field": "meta_details"]) }
+            let streamsFor = videoId ?? (isCanonicalMovieId(type, id) ? id : nil)
+            let args: JSON = [
+                "metaPath": path("meta", type, id),
+                "streamPath": streamsFor.map { path("stream", type, $0) } ?? NSNull(),
+                "guessStream": streamsFor == nil && type != "series",
+            ]
+            await ask("load", ["field": "meta_details", "model": "MetaDetails", "args": args])
+        }
     }
+
+    /**
+     * Some addons only have an episode of a longer show under its season's own series. When [videoId] of [show] came back with
+     * no streams, they're asked for with that id, once; false when there's nothing more to ask
+     */
+    func openSplitStreams(show: String, videoId: String) async -> Bool {
+        let alias = titleLane.streamAlias
+        guard VeraShared.shared.isHere, alias?.show != show || alias?.parent != videoId,
+              let split = await VeraShared.shared.splitEpisode(of: show, videoId), split.videoId != videoId,
+              // (another episode or title since)
+              !Task.isCancelled, details?.metaId == show, details?.videoId == videoId else { return false }
+        let opening = open("series", show, videoId: split.videoId)
+        // (before it's asked: the page shows [videoId] all along)
+        titleLane.streamAlias = StreamAlias(show: show, split: split.videoId, parent: videoId)
+        await opening.value
+        return true
+    }
+
+    /** The alias the open title's streams were asked under, nil when under their own id */
+    private var aliasNow: StreamAlias? {
+        guard let alias = titleLane.streamAlias, details?.metaId == alias.show, details?.videoId == alias.split else { return nil }
+        return alias
+    }
+
+    /** The episode (or film) the open title's streams are for, as its page shows it */
+    var shownVideoId: String? { aliasNow?.parent ?? details?.videoId }
 
     func setInLibrary(_ add: Bool) {
         Task {
@@ -72,9 +213,70 @@ extension Stremio {
 
     /** The open title's streams, described by dx.bi, with Just press Play's pick */
     func streams(immediate: Bool = false) async -> StreamChoices? {
-        let raw = immediate ? await dx("phone.streams", "meta_details", ["direct": true]) : await dx("phone.streams")
-        return (raw as? JSON).map(StreamChoices.init)
+        await streams(immediate: immediate, fromStart: false, resuming: false)
     }
+
+    /** The same, for a Play that starts at the beginning or goes on where they left off */
+    func streams(immediate: Bool, fromStart: Bool, resuming: Bool) async -> StreamChoices? {
+        var options: JSON = [:]
+        if immediate { options["direct"] = true }
+        if fromStart { options["fromStart"] = true }
+        if resuming { options["resuming"] = true }
+        // (the page then answers as if they were the show's: what's saved and played next is the show's episode)
+        if let alias = aliasNow { options["alias"] = ["id": alias.show, "from": alias.split, "to": alias.parent] }
+        let answer = options.isEmpty ? await dx("phone.streams") : await dx("phone.streams", "meta_details", options)
+        return (answer as? JSON).map(StreamChoices.init)
+    }
+
+    // MARK: - What a viewer may open
+
+    func veraTitle(_ type: String, _ id: String) async -> TitleAccess? {
+        (await dx("phone.veraTitle", type, id) as? JSON).map(TitleAccess.init)
+    }
+
+    /** Hides a title from the viewer's lists, or shows it again. Whether it's hidden now; nil when that's not known */
+    func veraHide(_ title: Title, hidden: Bool) async -> Bool? {
+        let who = viewer?.id
+        let answer = await dx("phone.veraHide", title.type, title.id, title.name, title.poster ?? "", hidden)
+        guard let said = answer as? JSON, viewer?.id == who else { return nil }
+        refreshExtras()
+        return said.bool("hidden")
+    }
+
+    /** Allows a title for kids profiles, or takes that back. On a kids profile it asks for the PIN: `needPin`, `wrongPin` */
+    func veraAllow(_ type: String, _ id: String, pin: String? = nil) async -> JSON? {
+        let who = viewer?.id
+        let answer = await dx("phone.veraAllow", type, id, pin ?? NSNull())
+        return viewer?.id == who ? answer as? JSON : nil
+    }
+
+    /** "Wrong video": this file stays out of the viewer's lists from now on */
+    func veraWrongVideo(_ option: StreamOption) async -> Bool {
+        let want: JSON = ["play": option.play, "addon": option.addon, "filename": option.filename]
+        return await dx("phone.veraStreamWrong", option.index, want) as? Bool == true
+    }
+
+    // MARK: - Library categories
+
+    /** [who]'s categories; nil when they couldn't be read */
+    func libraryCategories(of who: String) async -> [LibraryCategory]? {
+        Self.categories(await dx("phone.veraLibraryCategories"), of: who, now: viewer?.id)
+    }
+
+    /** Saves [list] for [who]. False when it wasn't kept, or someone else is watching by now */
+    func saveLibraryCategories(_ list: [LibraryCategory], of who: String) async -> Bool {
+        guard viewer?.id == who, let answer = await dx("phone.veraSaveLibraryCategories", list.map(\.json)) as? JSON, answer.bool("ok") else { return false }
+        return Self.categories(answer, of: who, now: viewer?.id) != nil
+    }
+
+    /** The categories in an answer from the page, unless they're another viewer's */
+    static func categories(_ answer: Any?, of who: String, now: String?) -> [LibraryCategory]? {
+        guard let answer = answer as? JSON, now == who else { return nil }
+        let owner = answer.string("viewer")
+        return owner.isEmpty || owner == who ? answer.objects("list").compactMap(LibraryCategory.init) : nil
+    }
+
+    // MARK: - Around the title
 
     func reviews(_ type: String, _ id: String) async -> Reviews? {
         (await ask("dx", ["method": "phone.reviews", "args": [type, id]], timeout: 40) as? JSON).map(Reviews.init)
@@ -88,5 +290,13 @@ extension Stremio {
     /** One video of the open title watched or not (a film: its own id); [upTo]: and the episodes before it in its season */
     func setWatched(video id: String, _ watched: Bool, upTo: Bool = false) {
         Task { await ask("videoWatched", ["id": id, "value": watched, "upTo": upTo]) }
+    }
+
+    /** A title's download, or only its episode [videoId]'s: a finished one first */
+    func savedDownload(of titleId: String, videoId: String? = nil) -> Downloads.Item? {
+        let found = Downloads.shared.items.filter {
+            $0.payload.string("veraTitle") == titleId && (videoId == nil || $0.payload.text("videoId") == videoId)
+        }
+        return found.first { $0.state == .done } ?? found.first
     }
 }

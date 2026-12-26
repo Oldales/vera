@@ -46,6 +46,20 @@ What Vera tells of itself (a new version, What's new) is a `NoticeSheet`: as tal
 reach. A screen with nothing on it because its sources failed shows `ReachFailure`, Android's *Couldn't reach your addons*.
 Both are in `UI/Notices/`.
 
+### The title page (`UI/Title/`)
+
+`TitleView.swift` asks and decides; the other files only draw what they're given. `TitleRules.swift` has its rules and words,
+free of any view (`Tests/Unit/TitleTests.swift`).
+
+- **Two answers fill it.** The page's (`stremio.details`) says what's watched, where they left off and which streams there
+  are, so Play waits for it. The shared engine's may have the words and the episodes sooner. An answer is kept with the viewer
+  and title it's for, and one for another is never shown.
+- **Nothing on screen moves.** What the extras fill (the scores, who made it, the studios) has its place held from the start, and
+  how tall the top is gets decided once, as the page opens.
+- **Whether it may open** is `TitleAccess.block`: either no is a no, and a kids profile waits until someone has answered.
+- **One sheet at a time:** `TitleSheet`. A sheet never closes itself to open another.
+- **Restart** is written and stays hidden until Play can be told to start at the beginning (`Stremio.canPlayFromStart`).
+
 ### The shared engine (`Shared/`)
 
 `VeraShared.shared` is the way to the Android app's own rules and lookups (Kotlin, `tv/`): search ranking, series merge,

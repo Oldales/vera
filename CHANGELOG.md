@@ -36,6 +36,13 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   reconnecting or couldn't load. A new version is offered on a sheet with its size and what's new, and only once nothing
   else is on screen; its button opens the release page. What's new and Report a problem have Vera's look, and a report
   shows all of what it sends before you send it (`ios/Dxbi/UI/Party`, `ios/Dxbi/UI/Notices`).
+- **Title pages like the Android phone's (iPhone and iPad):** A film or show opens with its white logo, its facts and scores on
+  one line each, and My List, Download, Streams and More under Play. Seasons show as posters and open into a list you can
+  filter and turn around; an episode has its own menu, also when you hold it. More has Add to category, Allow for kids, Hide
+  from lists, Info & Credits and Share. The stream list says when a film is still in theaters, and starts with Vera's pick.
+  A title that can't be reached says so and tries again by itself once you're back online. On a Kids profile a title page
+  now stays closed until its rating is known. A season some catalogs list as a show of its own will open in its show, with
+  a few more extras, once the shared engine is in the app (`ios/Dxbi/UI/Title`, `ios/Dxbi/UI/Streams`).
 - **A watch party stays with the viewer who joined it (all platforms):** Choosing another viewer now leaves the party, also
   when it was still being joined, and friends see that person go at once. Before, the next viewer stayed in it under the
   last one's name, and "Rejoin last party" offered them its code. That code, the chat and being its host are now each

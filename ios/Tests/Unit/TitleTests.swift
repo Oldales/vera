@@ -1,0 +1,294 @@
+import UIKit
+import XCTest
+@testable import Dxbi
+
+/** Title page rules, white-logo processing, stream sorting, categories and viewer isolation (lane 2) */
+final class TitleTests: XCTestCase {
+
+    // MARK: - DetailAnswerRules (DetailAnswerSpec.lean parity)
+
+    func testDetailAnswerShowsOnlyWhenNeitherReady() {
+        XCTAssertTrue(DetailAnswerRules.shows(core: .failed, own: .failed, waited: false))
+        XCTAssertFalse(DetailAnswerRules.shows(core: .failed, own: .asking, waited: false))
+        XCTAssertTrue(DetailAnswerRules.shows(core: .failed, own: .asking, waited: true))
+        XCTAssertTrue(DetailAnswerRules.shows(core: .asking, own: .failed, waited: true))
+        XCTAssertFalse(DetailAnswerRules.shows(core: .ready, own: .failed, waited: true))
+        XCTAssertFalse(DetailAnswerRules.shows(core: .failed, own: .ready, waited: true))
+        XCTAssertFalse(DetailAnswerRules.shows(core: .asking, own: .asking, waited: true))
+    }
+
+    func testDetailAnswerRetryHoldsAndFailLayout() {
+        XCTAssertTrue(DetailAnswerRules.retryHolds(core: .failed, own: .failed, fresh: false, waited: false))
+        XCTAssertFalse(DetailAnswerRules.retryHolds(core: .failed, own: .failed, fresh: true, waited: false))
+        XCTAssertFalse(DetailAnswerRules.retryHolds(core: .ready, own: .asking, fresh: false, waited: false))
+        XCTAssertFalse(DetailAnswerRules.retryHolds(core: .asking, own: .asking, fresh: true, waited: true))
+        XCTAssertTrue(DetailAnswerRules.failLayout(core: .asking, own: .asking, retrying: true, fresh: false, waited: false))
+    }
+
+    func testRatingsRevealAndSeriesCastWait() {
+        XCTAssertFalse(DetailAnswerRules.ratingsRevealed(aboutAnswered: true, scoresAnswered: false, timedOut: false))
+        XCTAssertTrue(DetailAnswerRules.ratingsRevealed(aboutAnswered: true, scoresAnswered: true, timedOut: false))
+        XCTAssertTrue(DetailAnswerRules.ratingsRevealed(aboutAnswered: false, scoresAnswered: false, timedOut: true))
+
+        XCTAssertTrue(DetailAnswerRules.seriesCastWaits(isSeries: true, details: nil))
+        XCTAssertFalse(DetailAnswerRules.seriesCastWaits(isSeries: false, details: nil))
+        let loading = Details(["state": "Loading"])
+        XCTAssertTrue(DetailAnswerRules.seriesCastWaits(isSeries: true, details: loading))
+        let ready = Details(["state": "Ready"])
+        XCTAssertFalse(DetailAnswerRules.seriesCastWaits(isSeries: true, details: ready))
+    }
+
+    func testTheTopIsTallOnlyForAPictureWithoutWords() {
+        // (nobody to ask, or a film whose own art is wide: the backdrop)
+        XCTAssertFalse(DetailAnswerRules.tallHero(asks: false, titleWide: false, background: "b", about: nil))
+        XCTAssertFalse(DetailAnswerRules.tallHero(asks: true, titleWide: true, background: "b", about: nil))
+        // (not known yet: tall, and it stays that way)
+        XCTAssertTrue(DetailAnswerRules.tallHero(asks: true, titleWide: false, background: "b", about: nil))
+        let none = TitleAbout([:])
+        XCTAssertFalse(DetailAnswerRules.tallHero(asks: true, titleWide: false, background: "b", about: none))
+        XCTAssertTrue(DetailAnswerRules.tallHero(asks: true, titleWide: false, background: nil, about: none))
+        let some = TitleAbout(["heroPosters": [["url": "drawn:poster:A"]]])
+        XCTAssertTrue(DetailAnswerRules.tallHero(asks: true, titleWide: false, background: "b", about: some))
+    }
+
+    // MARK: - Who may open it
+
+    func testAKidsProfileWaitsForAnAnswerAndEitherNoIsANo() {
+        let yes = TitleAccess(["block": "no", "viewer": "Robin"])
+        let no = TitleAccess(["block": "yes", "viewer": "Robin"])
+        let unread = TitleAccess(["viewer": "Robin"])
+        let ready = Details(["state": "Ready"])
+        let readyYes = Details(["state": "Ready", "vera": ["block": "no", "viewer": "Robin"] as JSON])
+        let readyNo = Details(["state": "Ready", "vera": ["block": "yes", "viewer": "Robin"] as JSON])
+
+        XCTAssertEqual(TitleAccess.block(details: nil, access: nil, kids: true), "pending")
+        XCTAssertEqual(TitleAccess.block(details: ready, access: nil, kids: true), "pending")
+        XCTAssertEqual(TitleAccess.block(details: nil, access: unread, kids: true), "pending")
+        XCTAssertNil(TitleAccess.block(details: nil, access: yes, kids: true))
+        XCTAssertNil(TitleAccess.block(details: readyYes, access: nil, kids: true))
+        XCTAssertEqual(TitleAccess.block(details: readyYes, access: no, kids: true), "yes")
+        XCTAssertEqual(TitleAccess.block(details: readyNo, access: yes, kids: true), "yes")
+        // (anyone else's page opens at once, but a no is still one)
+        XCTAssertNil(TitleAccess.block(details: nil, access: nil, kids: false))
+        XCTAssertEqual(TitleAccess.block(details: nil, access: no, kids: false), "yes")
+    }
+
+    // MARK: - MoreSheetRules & TitleWords
+
+    func testMoreSheetRowsAndDividers() {
+        let rows = MoreSheetRules.rows(canCategorise: true, canAllow: true, canHide: true)
+        XCTAssertEqual(rows, [.watched, .category, .reviews, .allowKids, .infoCredits, .share, .hide])
+        XCTAssertFalse(MoreSheetRules.dividerBefore(rows, at: 0))
+        XCTAssertTrue(MoreSheetRules.dividerBefore(rows, at: 1))
+        XCTAssertFalse(MoreSheetRules.dividerBefore(rows, at: 2))
+        XCTAssertTrue(MoreSheetRules.dividerBefore(rows, at: 6))
+        XCTAssertEqual(
+            MoreSheetRules.rows(canCategorise: false, trailer: true, otherApp: true, canAllow: false, canHide: false),
+            [.watched, .reviews, .trailer, .otherApp, .infoCredits, .share]
+        )
+        XCTAssertEqual(MoreSheetRules.watchedLabel(false), "Mark as watched")
+        XCTAssertEqual(MoreSheetRules.watchedLabel(true), "Mark as not watched")
+        XCTAssertEqual(MoreSheetRules.meta(type: "movie", year: "2025", runtime: "148 min"), "Film · 2025 · 2h 28m")
+        XCTAssertEqual(MoreSheetRules.meta(type: "series", year: "2021-", runtime: "52min"), "Series · 2021- · 52m")
+    }
+
+    func testShortRuntimeAndFormatting() {
+        XCTAssertEqual(TitleWords.shortRuntime("107 min"), "1h 47m")
+        XCTAssertEqual(TitleWords.shortRuntime("120 min"), "2h")
+        XCTAssertEqual(TitleWords.shortRuntime("52min"), "52m")
+        XCTAssertEqual(TitleWords.shortRuntime("2h 28min"), "2h 28m")
+        XCTAssertEqual(TitleWords.seasonName(nil), "Episodes")
+        XCTAssertEqual(TitleWords.seasonName(0), "Specials")
+        XCTAssertEqual(TitleWords.seasonName(2), "Season 2")
+        XCTAssertEqual(TitleWords.seasonsHeading([1, 2, 3]), "3 Seasons")
+        XCTAssertEqual(TitleWords.seasonsHeading([1]), "1 Season")
+        XCTAssertEqual(TitleWords.seasonsHeading([1, 2, 0]), "2 Seasons + Specials")
+        XCTAssertEqual(TitleWords.seasonsHeading([0]), "Specials")
+        XCTAssertEqual(TitleWords.remainingText(resumeMs: 1_200_000, durationMs: 3_120_000), "32m left")
+        XCTAssertEqual(TitleWords.remainingText(resumeMs: 600_000, durationMs: 5_400_000), "1h 20m left")
+        XCTAssertTrue(TitleWords.episodeUnnamed(Video(["id": "a:1:1", "title": ""])))
+        XCTAssertTrue(TitleWords.episodeUnnamed(Video(["id": "a:1:1", "title": "Episode 12"])))
+        XCTAssertFalse(TitleWords.episodeUnnamed(Video(["id": "a:1:1", "title": "Platform Nine"])))
+    }
+
+    func testScoresInOrderWithTheirMarks() {
+        let scores = ["tomatoes": "91%", "metacritic": "78", "tmdb": "7.1", "imdb": "1.0"].map { Score(source: $0.key, name: $0.key, note: "", value: $0.value, votes: 0, url: nil) }
+        let all = TitleRating.all(imdb: "8.1", tmdb: nil, scores: scores)
+        XCTAssertEqual(all.map(\.short), ["IMDb", "RT", "MC", "TMDB"])
+        XCTAssertEqual(all.map(\.value), ["8.1", "91%", "78", "7.1"])
+        XCTAssertEqual(all[1].mark, "vera_rating_rt_fresh")
+        let rotten = TitleRating.all(imdb: nil, tmdb: "6.0", scores: [Score(source: "tomatoes", name: "", note: "", value: "41%", votes: 0, url: nil)])
+        XCTAssertEqual(rotten.map(\.mark), ["vera_rating_rt_rotten", "vera_rating_tmdb"])
+    }
+
+    func testEpisodeWordsAndWhatFillsThem() {
+        XCTAssertEqual(TitleWords.episodeLine(Video(["id": "a:2:3", "title": "Signal Failure", "season": 2, "episode": 3])), "S2, E3 · Signal Failure")
+        XCTAssertEqual(TitleWords.episodeLine(Video(["id": "a:2:3", "title": "", "season": 2, "episode": 3])), "S2, E3")
+        XCTAssertEqual(TitleWords.episodeLine(Video(["id": "a", "title": "Signal Failure"])), "Signal Failure")
+
+        let bare = Video(["id": "a:1:1", "title": "Episode 1", "watched": true])
+        let named = Video(["id": "a:1:2", "title": "Night Shift", "thumbnail": "own"])
+        let found = [
+            "a:1:1": Video(["id": "a:1:1", "title": "Platform Nine", "thumbnail": "new"]),
+            "a:1:2": Video(["id": "a:1:2", "title": "Other", "thumbnail": "new"]),
+        ]
+        let filled = TitleWords.filled([bare, named], with: found)
+        XCTAssertEqual(filled.map(\.title), ["Platform Nine", "Night Shift"])
+        XCTAssertEqual(filled.map(\.thumbnail), ["new", "own"])
+        // (what's watched is the page's to say)
+        XCTAssertEqual(filled.map(\.watched), [true, false])
+    }
+
+    func testADigitalReleaseIsNewsForHalfAYear() throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-07-01T00:00:00Z"))
+        XCTAssertTrue(TitleWords.recent("2026-06-01", now: now))
+        XCTAssertTrue(TitleWords.recent("2026-09-01", now: now))
+        XCTAssertFalse(TitleWords.recent("2025-12-01", now: now))
+        XCTAssertFalse(TitleWords.recent("soon", now: now))
+    }
+
+    @MainActor
+    func testCategoriesAreOnlyTheirOwnViewers() {
+        let comfort: JSON = ["id": "c1", "name": "Comfort", "ids": ["tt99999901"]]
+        let answer: JSON = ["viewer": "sam", "list": [comfort]]
+        XCTAssertEqual(Stremio.categories(answer, of: "sam", now: "sam")?.map(\.name), ["Comfort"])
+        XCTAssertNil(Stremio.categories(answer, of: "sam", now: "robin"))
+        XCTAssertNil(Stremio.categories(answer, of: "robin", now: "robin"))
+        XCTAssertNil(Stremio.categories(nil, of: "sam", now: "sam"))
+    }
+
+    func testCategoryValidationAndWords() {
+        let existing = [LibraryCategory(id: "c1", name: "Comfort", ids: ["tt99999901"])]
+        XCTAssertEqual(TitleWords.categoryNameProblem("   ", existing: existing), "Give it a name.")
+        XCTAssertEqual(TitleWords.categoryNameProblem(String(repeating: "a", count: 41), existing: existing), "Use 40 characters or fewer.")
+        XCTAssertEqual(TitleWords.categoryNameProblem("default", existing: existing), "Default is the tab for titles in no category.")
+        XCTAssertEqual(TitleWords.categoryNameProblem("comfort", existing: existing), "You already have “comfort”.")
+        XCTAssertNil(TitleWords.categoryNameProblem("comfort", existing: existing, renaming: "c1"))
+        XCTAssertNil(TitleWords.categoryNameProblem("Sci-Fi", existing: existing))
+
+        XCTAssertEqual(TitleWords.categoryPickWords(titleName: "The Long Orbit", names: ["Comfort"], joinedList: false), "The Long Orbit added to Comfort")
+        XCTAssertEqual(TitleWords.categoryPickWords(titleName: "The Long Orbit", names: ["Comfort"], joinedList: true), "The Long Orbit added to My List and Comfort")
+        XCTAssertEqual(TitleWords.categoryPickWords(titleName: "The Long Orbit", names: ["A", "B"], joinedList: true), "The Long Orbit added to My List and 2 categories")
+        XCTAssertEqual(TitleWords.categoryPickWords(titleName: "The Long Orbit", names: [], joinedList: false), "The Long Orbit taken out of every category")
+
+        XCTAssertTrue(TitleWords.canCategorise(Title(id: "tt99999901", type: "movie", name: "A"), viewerId: "main"))
+        XCTAssertFalse(TitleWords.canCategorise(Title(id: "tt99999901", type: "movie", name: "A"), viewerId: nil))
+        XCTAssertFalse(TitleWords.canCategorise(Title(id: "tt99999901", type: "channel", name: "A"), viewerId: "main"))
+    }
+
+    // MARK: - StreamListRules
+
+    func testStreamSortingAndFiltering() {
+        let s0 = StreamOption(0, ["res": 1080, "provider": "A", "instant": true, "size": 5e9, "seeds": 10, "veraRank": 2.0, "filename": "Alpha.1080p.mkv"])
+        let s1 = StreamOption(1, ["res": 2160, "provider": "B", "instant": false, "size": 20e9, "seeds": 50, "veraRank": 5.0, "filename": "Beta.2160p.mkv"])
+        let s2 = StreamOption(2, ["res": 720, "provider": "A", "instant": true, "size": 1e9, "seeds": 200, "veraRank": 1.0, "filename": "Gamma.720p.mkv"])
+        let all = [s0, s1, s2]
+
+        XCTAssertEqual(StreamListRules.sort(all, by: .match).map(\.index), [1, 0, 2])
+        XCTAssertEqual(StreamListRules.sort(all, by: .best).map(\.index), [1, 0, 2])
+        XCTAssertEqual(StreamListRules.sort(all, by: .seeds).map(\.index), [2, 1, 0])
+        XCTAssertEqual(StreamListRules.sort(all, by: .largest).map(\.index), [1, 0, 2])
+        XCTAssertEqual(StreamListRules.sort(all, by: .smallest).map(\.index), [2, 0, 1])
+        XCTAssertEqual(StreamListRules.sort(all, by: .addon).map(\.index), [0, 1, 2])
+        XCTAssertEqual(StreamListRules.sort(all, by: .match, quality: "1080p").map(\.index), [0])
+        XCTAssertEqual(StreamListRules.sort(all, by: .match, provider: "A", instantOnly: true).map(\.index), [0, 2])
+        XCTAssertEqual(StreamListRules.qualities(all), ["4K", "1080p", "720p"])
+        XCTAssertEqual(StreamListRules.providers(all), ["A", "B"])
+        XCTAssertTrue(StreamListRules.canHideFile(s0))
+        XCTAssertFalse(StreamListRules.canHideFile(StreamOption(3, ["filename": "ab"])))
+    }
+
+    // MARK: - White logo rules (TitleLogoInk)
+
+    func testLogoInkDecisions() {
+        XCTAssertEqual(TitleLogoInk.decide(dark: false, edged: false, paints: false), .asIs)
+        XCTAssertEqual(TitleLogoInk.decide(dark: true, edged: true, paints: true), .asIs)
+        XCTAssertEqual(TitleLogoInk.decide(dark: true, edged: false, paints: true), .painted)
+        XCTAssertEqual(TitleLogoInk.decide(dark: true, edged: false, paints: false), .written)
+    }
+
+    func testLogoInkMeasurePlainDarkLettersSolidPlateAndWhiteLogo() {
+        // 1. Solid dark rectangle plate (60 x 30) -> single solid block, low outline ratio, not apart -> .written
+        var plate = [UInt8](repeating: 0, count: 60 * 30 * 4)
+        for i in 0..<(60 * 30) {
+            plate[i * 4] = 15
+            plate[i * 4 + 1] = 15
+            plate[i * 4 + 2] = 15
+            plate[i * 4 + 3] = 255
+        }
+        let plateInk = TitleLogoInk.measure(rgba: plate, width: 60, height: 30)
+        XCTAssertNotNil(plateInk)
+        XCTAssertEqual(plateInk?.look, .written)
+
+        // 2. Two separated dark letter blocks (apart = true, strong = 1.0, plain dark) -> .painted
+        var letters = [UInt8](repeating: 0, count: 60 * 30 * 4)
+        for y in 4..<26 {
+            for x in 4..<20 {
+                let i = (y * 60 + x) * 4
+                letters[i] = 10; letters[i + 1] = 10; letters[i + 2] = 10; letters[i + 3] = 255
+            }
+            for x in 36..<52 {
+                let i = (y * 60 + x) * 4
+                letters[i] = 10; letters[i + 1] = 10; letters[i + 2] = 10; letters[i + 3] = 255
+            }
+        }
+        let lettersInk = TitleLogoInk.measure(rgba: letters, width: 60, height: 30)
+        XCTAssertNotNil(lettersInk)
+        XCTAssertEqual(lettersInk?.look, .painted)
+
+        // 3. White letters -> not dark, stays .asIs
+        var white = letters
+        for i in 0..<(60 * 30) where white[i * 4 + 3] == 255 {
+            white[i * 4] = 245; white[i * 4 + 1] = 245; white[i * 4 + 2] = 245
+        }
+        let whiteInk = TitleLogoInk.measure(rgba: white, width: 60, height: 30)
+        XCTAssertEqual(whiteInk?.look, .asIs)
+        XCTAssertEqual(whiteInk?.white, true)
+    }
+
+    func testPaintWhiteDropsFaintShadowsAndPreservesFullInk() {
+        var rgba: [UInt8] = [
+            10, 20, 30, 60,   // faint shadow (alpha <= 95) -> dropped to 0
+            10, 20, 30, 255,  // full dark ink -> painted solid white (255,255,255,255)
+        ]
+        TitleLogoInk.paintWhite(rgba: &rgba)
+        XCTAssertEqual(rgba[3], 0)
+        XCTAssertEqual(Array(rgba[4..<8]), [255, 255, 255, 255])
+    }
+
+    func testInkBoundsTrimsClearMargins() {
+        var rgba = [UInt8](repeating: 0, count: 100 * 50 * 4)
+        for y in 10..<40 {
+            for x in 20..<80 {
+                rgba[(y * 100 + x) * 4 + 3] = 255
+            }
+        }
+        let box = TitleLogoInk.inkBounds(rgba: rgba, width: 100, height: 50)
+        XCTAssertEqual(box?.left, 20)
+        XCTAssertEqual(box?.top, 10)
+        XCTAssertEqual(box?.right, 80)
+        XCTAssertEqual(box?.bottom, 40)
+    }
+
+    // MARK: - TitleLane viewer isolation
+
+    @MainActor
+    func testTitleLaneForgetsOnViewerSwitch() {
+        let lane = TitleLane()
+        lane.keep(TitleAbout(["certification": "PG-13"]), type: "movie", id: "tt99999902")
+        XCTAssertEqual(lane.about("movie", "tt99999902")?.certification, "PG-13")
+        XCTAssertNil(lane.about("series", "tt99999902"))
+        lane.forget()
+        XCTAssertNil(lane.about("movie", "tt99999902"))
+        XCTAssertNil(lane.streamAlias)
+    }
+
+    @MainActor
+    func testEpisodePrefsAreEachViewersOwn() {
+        let lane = TitleLane(), show = "tt99999911-prefs"
+        defer { lane.keepEpisodePrefs(viewer: "sam", titleId: show, filter: .all, order: .firstToLast) }
+        lane.keepEpisodePrefs(viewer: "sam", titleId: show, filter: .notWatched, order: .lastToFirst)
+        XCTAssertTrue(lane.episodePrefs(viewer: "sam", titleId: show) == (.notWatched, .lastToFirst))
+        XCTAssertTrue(lane.episodePrefs(viewer: "robin", titleId: show) == (.all, .firstToLast))
+    }
+}

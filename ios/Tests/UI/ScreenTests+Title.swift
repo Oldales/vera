@@ -1,28 +1,130 @@
 import XCTest
 
-/** The title page and its streams */
+/** A film's and a show's page, and everything that opens over them */
 extension ScreenTests {
     func testFilmAndItsStreams() throws {
         for size in sizes {
-            try open("home", title: "movie/tt99999902", text: size)
+            try open("title-rich", title: "movie/tt99999902", text: size)
             waitFor("Two engineers")
-            // (its logo, which comes with the picture behind it)
             waitFor("The Long Orbit")
+            waitFor("PG-13")
             shot("film")
-            app.buttons["Play"].firstMatch.tap()
-            waitFor("Play the Best Stream")
+
+            // More sheet (Watched, Category, Reviews, Allow for kids, Info & Credits, Share, Hide)
+            app.buttons["More"].firstMatch.tap()
+            waitFor("Hide from lists")
+            shot("film-more")
+
+            // Cast & Info sheet
+            element("Info & Credits").tap()
+            waitFor("Cast & Info")
+            waitFor("Ines Duarte")
+            shot("film-info")
+            app.buttons["Done"].firstMatch.tap()
+
+            // Add to category sheet
+            app.buttons["More"].firstMatch.tap()
+            waitFor("Add to category")
+            element("Add to category").tap()
+            waitFor("Comfort")
+            shot("film-category")
+            app.buttons["Cancel"].firstMatch.tap()
+
+            // Streams sheet
+            app.buttons["Streams"].firstMatch.tap()
+            waitFor("Play the best stream")
             shot("streams")
         }
     }
 
     func testSeries() throws {
         for size in sizes {
-            try open("home", title: "series/tt99999911", text: size)
+            try open("title-rich", title: "series/tt99999911", text: size)
             waitFor("Resume S2, E3")
             waitFor("North Station")
+            waitFor("Created by")
             shot("series")
+
             app.swipeUp()
+            waitFor("3 Seasons")
+            shot("series-seasons")
+
+            element("Season 2").tap()
+            waitFor("Signal Failure")
             shot("series-episodes")
+
+            // (its ⋮, and holding it, have the same)
+            let more = app.buttons["Episode actions for Signal Failure"].firstMatch
+            for _ in 0..<4 where !(more.exists && more.isHittable) { app.swipeUp() }
+            more.tap()
+            waitFor("Choose stream")
+            waitFor("Mark up to E3 as watched")
+            shot("episode-menu")
+        }
+    }
+
+    func testEpisodeFilterAndTheTabBesideThem() throws {
+        for size in sizes {
+            try open("title-rich", title: "series/tt99999911", text: size)
+            waitFor("Resume S2, E3")
+            app.swipeUp()
+            element("Season 2").tap()
+            let filter = app.buttons["Filter and sort episodes"].firstMatch
+            XCTAssertTrue(filter.waitForExistence(timeout: 10))
+            for _ in 0..<3 where !filter.isHittable { app.swipeUp() }
+            filter.tap()
+            waitFor("Not watched")
+            shot("episode-filter")
+            element("Not watched").tap()
+            XCTAssertTrue(element("The Lost Property Office").waitForNonExistence(timeout: 5))
+            waitFor("Signal Failure")
+            shot("series-not-watched")
+
+            let tab = app.buttons["Cast, Extras & More"].firstMatch
+            for _ in 0..<3 where !tab.isHittable { app.swipeDown() }
+            tab.tap()
+            waitFor("Inspector Hall")
+            shot("series-cast")
+        }
+    }
+
+    func testSplitSeries() throws {
+        for size in sizes {
+            try open("title-split", title: "series/tt99999912", text: size)
+            waitFor("North Station")
+            waitFor("Episodes")
+            waitFor("Signal Failure")
+            shot("series-split")
+        }
+    }
+
+    func testTitleEdgeStates() throws {
+        for size in sizes {
+            // Failed / offline reach failure inside ScrollView
+            try open("title-failed", title: "movie/tt99999902", text: size)
+            waitFor("Couldn't reach your addons")
+            waitFor("Try again")
+            shot("film-failed")
+
+            // Loading state
+            try open("title-loading", title: "movie/tt99999902", text: size)
+            waitFor("My List")
+            XCTAssertFalse(app.buttons["Streams"].firstMatch.isEnabled)
+            shot("film-loading")
+
+            // Hidden title
+            try open("title-hidden", title: "movie/tt99999902", text: size)
+            waitFor("Hidden on Sam")
+            waitFor("Unhide")
+            XCTAssertFalse(app.buttons["Play"].exists)
+            shot("film-hidden")
+
+            // Empty streams + release badge
+            try open("title-streams-empty", title: "movie/tt99999902", text: size)
+            waitFor("In theaters")
+            app.buttons["Streams"].firstMatch.tap()
+            waitFor("still in theaters")
+            shot("streams-empty")
         }
     }
 
@@ -43,8 +145,35 @@ extension ScreenTests {
         for size in sizes {
             try open("kids", title: "movie/tt99999902", text: size)
             waitFor("Not for Robin")
+            waitFor("Allow with PIN")
             XCTAssertFalse(app.buttons["Play"].exists)
             shot("film-kids")
+        }
+    }
+
+    /** Nothing of a page shows on a kids profile until someone has said it may */
+    func testKidsProfileWaitsForTheRating() throws {
+        for size in sizes {
+            try open("title-kids-pending", title: "movie/tt99999902", text: size)
+            waitFor("Checking what this title is rated")
+            XCTAssertFalse(app.buttons["Play"].exists)
+            XCTAssertFalse(element("Two engineers").exists)
+            shot("film-kids-pending")
+        }
+    }
+
+    func testKidsProfileHasNoDownloads() throws {
+        for size in sizes {
+            try open("title-kids-allowed", title: "movie/tt99999902", text: size)
+            waitFor("Two engineers")
+            XCTAssertFalse(app.buttons["Download"].exists)
+            shot("film-kids-allowed")
+            app.buttons["Streams"].firstMatch.tap()
+            waitFor("Play the best stream")
+            app.buttons["More ways to play"].firstMatch.tap()
+            waitFor("Copy file name")
+            XCTAssertFalse(element("external player").exists)
+            shot("streams-kids")
         }
     }
 }
