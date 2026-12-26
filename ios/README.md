@@ -195,17 +195,22 @@ open Dxbi.xcodeproj
 
 `ios/Tests/lab.sh` (on a Mac, after the bundles above) builds the app for the simulator, runs the unit tests in
 `Tests/Unit`, then opens every screen on a simulator and leaves pictures in `ios/build/lab`. Pull requests run it on GitHub
-(`.github/workflows/ios.yml`): one iPhone for a draft, two iPhones and an iPad once it's ready for review, with
-two Macs for each: they take every second screen (`VERA_HALF`).
+(`.github/workflows/ios.yml`).
 `python tools/ios-check.py` fetches the pictures from any computer.
 
-GitHub gives five Macs for every pull request together, so a run takes one only for what's new (`Tests/plan.mjs`):
+GitHub gives five Macs for every pull request together, so a run only tests what still has to pass (`Tests/plan.mjs`):
 
-- **Pictures** depend on the app's own files only, since a made-up account answers in place of the page and the shared engine.
-  A half that passed on exactly the same ones before isn't run again: its pictures are handed on. A pull request that leaves
-  them as they are on `main` takes none.
-- **Unit tests** depend on the page's bundles and the shared engine too. When only those changed, they run by themselves, on one
-  Mac. When they fail, the pictures of that run still count, and the other way round.
+- **A draft** gets the quick run, on the iPhone: the screens of the parts that changed since they last passed, and every test that
+  failed, on the device it failed on. A test's part is its file's name (`ScreenTests+Search.swift`: `UI/Search`,
+  `Stremio+Search.swift` and the fixtures it opens). Shared files (`UI/Base`, `Engine`, `App.swift`) only run `ScreenTests.swift`.
+- **Ready for review** runs every test on the iPhone, a small iPhone (in the largest text too) and an iPad, and films the clip.
+  A test only counts as passed before when the app, the shared parts and the test itself are the same as then.
+- `iPhone-tests: search testGallery` as a line in a draft's last commit says what to run instead: parts, tests, `all`, and `full`
+  for the largest text too.
+- **Unit tests** depend on the page's bundles and the shared engine too. When only those changed, they run by themselves.
+
+What each test said last is kept between a pull request's runs (`Tests/said.mjs`), with its time, so the Macs get equal shares.
+So fix failures in a draft: marking it ready runs everything the fix could have changed.
 
 `Tests/made-from.mjs` knows what each is made from; `vera/test/platform/ios-lab.test.mjs` fails when a screen gets at the page
 or the engine past the made-up account. The shared engine and Kotlin's compilers are kept by `main` (`.github/workflows/ios-engine.yml`). The

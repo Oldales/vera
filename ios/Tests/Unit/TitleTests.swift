@@ -288,6 +288,11 @@ final class TitleTests: XCTestCase {
             Details(["state": "Ready", "selected": ["metaPath": ["id": "tt99999912"], "streamPath": ["id": video]] as JSON])
         }
         let stremio = Stremio(), shared = VeraShared(SplitEngine())
+        // (what its own page says while it starts would take the made-up title away)
+        stremio.page.onReady = nil
+        stremio.page.onGone = nil
+        stremio.page.onState = nil
+        stremio.page.onPageEvent = nil
         stremio.viewer = Viewer(id: "sam", name: "Sam")
         stremio.details = answer("tt99999912:5:4")
         // (no page answers here: what it asked is what counts)

@@ -107,7 +107,7 @@ extension ScreenTests {
             // Continue Watching ⋮ menu (Details, Mark as watched + Undo, Remove from row)
             if size == .normal {
                 let moreContinue = app.buttons["More for North Station"].firstMatch
-                for _ in 0..<2 where !(moreContinue.exists && moreContinue.isHittable) { app.swipeUp() }
+                scroll(to: moreContinue)
                 XCTAssertTrue(moreContinue.waitForExistence(timeout: 5))
                 moreContinue.tap()
                 waitFor("Mark as watched")

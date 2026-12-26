@@ -3,6 +3,7 @@ import Foundation
 import Observation
 import QuartzCore
 import SwiftUI
+import UIKit
 
 /** Pure visibility and launch-gating rules for `RootView` (tested in `LumiLaunchTests`). */
 struct LaunchGateInput: Equatable, Sendable {
@@ -994,6 +995,41 @@ struct VeraLaunchIntroOverlay: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .background && launch.active {
                 launch.skip()
+            }
+        }
+    }
+}
+
+/**
+ * Keeps VoiceOver out of the tabs, their bars too, while the launch plays over them. SwiftUI's own `accessibilityHidden`
+ * around a `TabView` doesn't reach its pages: each is a UIKit controller of its own.
+ */
+struct TabsSilenced: UIViewRepresentable {
+    var on: Bool
+
+    func makeUIView(context: Context) -> Probe { Probe() }
+
+    func updateUIView(_ view: Probe, context: Context) {
+        view.on = on
+        view.apply()
+    }
+
+    final class Probe: UIView {
+        var on = false
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            apply()
+        }
+
+        func apply() {
+            var at = next
+            while let here = at {
+                if let tabs = here as? UITabBarController {
+                    tabs.view.accessibilityElementsHidden = on
+                    return
+                }
+                at = here.next
             }
         }
     }

@@ -308,6 +308,7 @@ struct RootView: View {
             Tab("Home", systemImage: "house.fill", value: AppTab.home) {
                 Stack(opened: Binding(get: { stremio.pendingTitle }, set: { stremio.pendingTitle = $0 })) { HomeView() }
                     .lumiPage(host: "tab", page: "home")
+                    .background { TabsSilenced(on: launch.active) }
             }
             Tab("Search", systemImage: "magnifyingglass", value: AppTab.search) {
                 Stack(asked: stremio.searchLane.asked) { SearchView() }

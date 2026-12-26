@@ -65,6 +65,21 @@ class FixtureCase: XCTestCase {
         XCTAssertTrue(element.isHittable, message, file: file, line: line)
     }
 
+    /** Scrolls until [element] can be tapped clear of the bars, up again too when it's above. A list's rows are only there near the
+        screen: one that isn't there yet is looked for further down */
+    func scroll(to element: XCUIElement, inset: CGFloat = 100, tries: Int = 14) {
+        var back = false
+        for _ in 0..<tries {
+            if element.exists, element.frame.height > 1 {
+                let middle = element.frame.midY
+                if middle >= inset, middle <= app.frame.height - inset, element.isHittable { return }
+                back = middle < app.frame.height / 2
+            }
+            // (slowly the second way, or a tall row is passed again)
+            if back { app.swipeDown(velocity: .slow) } else { app.swipeUp() }
+        }
+    }
+
     /** Along the bottom on an iPhone, along the top on an iPad */
     func tab(_ name: String) {
         let bar = app.tabBars.buttons[name].firstMatch

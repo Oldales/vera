@@ -242,7 +242,7 @@ extension ScreenTests {
     private func press(_ text: String, file: StaticString = #filePath, line: UInt = #line) {
         waitFor(text, file: file, line: line)
         let button = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", text)).firstMatch
-        for _ in 0..<8 where !isOnScreenAndTappable(button, verticalInset: 88) { app.swipeUp() }
+        scroll(to: button)
         XCTAssertTrue(isOnScreenAndTappable(button, verticalInset: 44), "\"\(text)\" can't be tapped", file: file, line: line)
         button.tap()
     }
@@ -286,7 +286,7 @@ extension ScreenTests {
 
     /** Settings, Look & sound: Customise Lumi (including wardrobe replacement & Reset in largest text), then App logo round-trip. */
     func testCustomiseLumiAndAppLogo() throws {
-        for size in TextSize.allCases {
+        for size in sizes {
             try open("settings", text: size)
             waitFor("Continue Watching")
             tab("Profile")

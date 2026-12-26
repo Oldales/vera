@@ -5,20 +5,16 @@
 #   ios/Tests/lab.sh iphone         an iPhone 15 (the owner's), the unit tests too
 #   ios/Tests/lab.sh small|ipad     an iPhone SE, an iPad Pro
 #   ios/Tests/lab.sh iphone full    also in the largest text, and a clip of the motion
-#   ios/Tests/lab.sh iphone units   only the unit tests: no pictures
 #
-# With VERA_HALF=1 or 2 only half of the screens: every second test, so two Macs share them (ios.yml). The unit tests go with
-# the first half, the clip with the second.
+# VERA_TESTS="units testGallery motion" runs only those: the unit tests, screen tests by name, the clip (ios.yml: plan.mjs
+# picks what still has to pass, and shares it over the Macs).
 #
 # Leaves ios/build/lab/: <device>/*.png, motion.mp4, and a .log (every step's time) and .xcresult for each part. And
-# units-passed and pictures-passed, each only when that did: one of them failing doesn't make the other run again (ios.yml).
+# units-passed and motion-passed, each only when that did (said.mjs reads them, and what each screen test said).
 set -uo pipefail
 cd "$(dirname "$0")/.."
 name=${1:-iphone}
 full=${2:-}
-half=${VERA_HALF:-}
-units=
-if [ "$full" = units ]; then units=yes; full=; fi
 lab="$PWD/build/lab"
 rm -rf "$lab"
 mkdir -p "$lab/$name"
@@ -81,7 +77,7 @@ if any(marker in text for marker in abort_markers):
 
 reported_executed = 0
 reported_failures = 0
-# (once for each suite: a half is a list of tests of the same one)
+# (once for each suite: a list of tests is of the same one)
 for suite in dict.fromkeys(t.split("/")[1] if "/" in t else f"{t}.xctest" for t in targets):
     m = re.search(
         rf"^Test Suite '{re.escape(suite)}' (?:passed|failed) at .*\n"
@@ -207,36 +203,48 @@ run() {
   fi
 }
 
-# The screen tests of this half, or all of them
-screens() {
-  if [ -z "$half" ]; then echo DxbiUITests/ScreenTests; return; fi
-  grep -ho 'func test[A-Za-z0-9_]*' Tests/UI/ScreenTests*.swift | LC_ALL=C sort | awk -v half="$half" 'NR % 2 == half % 2 { print "DxbiUITests/ScreenTests/" $2 }'
-}
-
-if [ "$name" = iphone ] && [ "$half" != 2 ]; then
-  run units DxbiTests
-  if [ "$failed" -eq 0 ]; then touch "$lab/units-passed"; fi
-  if [ -n "$units" ]; then step finished; exit $failed; fi
+# What to run: all of it, or what VERA_TESTS names
+units= motion= screens=()
+if [ -z "${VERA_TESTS:-}" ]; then
+  if [ "$name" = iphone ]; then units=yes; motion=$full; fi
+  screens=(DxbiUITests/ScreenTests)
+else
+  for test in $VERA_TESTS; do
+    case $test in
+      units) units=yes ;;
+      motion) motion=yes ;;
+      *) screens+=("DxbiUITests/ScreenTests/$test") ;;
+    esac
+  done
 fi
-units_failed=$failed
-failed=0
+
+# (each by itself: one of them failing says nothing of the others)
+any_failed=0
+if [ -n "$units" ]; then
+  run units DxbiTests
+  if [ "$failed" -eq 0 ]; then touch "$lab/units-passed"; else any_failed=1; fi
+fi
 # (a unit test leaves pictures of its own)
 pictures() { find "$lab/$name" -name '*.png' | wc -l; }
 before=$(pictures)
-
-run "screens$half" $(screens)
-if [ "$name" = iphone ] && [ -n "$full" ] && [ "$half" != 1 ]; then
+if [ "${#screens[@]}" -gt 0 ]; then
+  failed=0
+  run screens "${screens[@]}"
+  if [ "$failed" -ne 0 ]; then any_failed=1; fi
+fi
+if [ -n "$motion" ]; then
+  failed=0
   xcrun simctl io "$device" recordVideo --codec h264 --force "$lab/motion.mp4" &
   camera=$!
   run motion DxbiUITests/MotionTests
   kill -INT "$camera"
   wait "$camera"
+  if [ ! -s "$lab/motion.mp4" ]; then echo "::error::No clip"; failed=1; fi
+  if [ "$failed" -eq 0 ]; then touch "$lab/motion-passed"; else any_failed=1; fi
 fi
 
 step finished
 ls "$lab/$name"
-# (tests can pass and leave nothing to look at)
-if [ "$(pictures)" -le "$before" ]; then echo "::error::No pictures"; failed=1; fi
-if [ "$name" = iphone ] && [ -n "$full" ] && [ "$half" != 1 ] && [ ! -s "$lab/motion.mp4" ]; then echo "::error::No clip"; failed=1; fi
-if [ "$failed" -eq 0 ]; then touch "$lab/pictures-passed"; fi
-exit $((failed || units_failed))
+# (tests can pass and leave nothing to look at. A few by themselves may not take any)
+if [ -z "${VERA_TESTS:-}" ] && [ "$(pictures)" -le "$before" ]; then echo "::error::No pictures"; any_failed=1; fi
+exit $any_failed

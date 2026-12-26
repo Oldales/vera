@@ -34,6 +34,10 @@ extension ScreenTests {
         if clear.waitForExistence(timeout: 2), clear.isHittable { clear.tap() }
         let cancel = app.buttons["Cancel"].firstMatch
         if cancel.waitForExistence(timeout: 2), cancel.isHittable { cancel.tap() }
+        // (iOS 26 has a round button without that word next to the field. The tabs are under the keyboard until it's gone)
+        guard app.keyboards.firstMatch.exists else { return }
+        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: app.frame.width - 48, dy: field.frame.midY)).tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5), "The keyboard stays")
     }
 
     /** Scrolls until [button] is hittable, then taps it */

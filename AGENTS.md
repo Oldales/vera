@@ -102,9 +102,11 @@ R8 optimization; pass `-PveraR8Optimize=true` to check that locally.
 ### Checking the iPhone app without a Mac
 
 A pull request that touches `ios/` is built and tested on GitHub's Mac (`.github/workflows/ios.yml` runs
-`ios/Tests/lab.sh`). A draft gets a short run: every screen on one iPhone. Marking it ready adds a small iPhone, an iPad,
-the largest text and a clip. So keep a pull request a draft while working on it. A device that passed on exactly the same
-files before isn't run again, and a change to the page or the shared engine alone runs the unit tests without pictures
+`ios/Tests/lab.sh`). A draft gets the quick run: the unit tests, the screens of the parts that changed and the tests that failed
+last time, on the iPhone. Marking it ready runs every screen on the iPhone, a small iPhone (the largest text too) and an iPad,
+and a clip. So keep a pull request a draft while working on it, and make it one again to fix what a ready run found. A line
+`iPhone-tests: search testGallery` in the last commit picks the tests of a quick run by hand. What passed on exactly the same
+files isn't run again, and a change to the page or the shared engine alone runs the unit tests without pictures
 (`ios/Tests/plan.mjs`). The Macs are few and shared: push when there's something to look at, not after every edit.
 
 - `python tools/ios-check.py` waits for this branch's run and lays the pictures side by side. Look at them: a green run

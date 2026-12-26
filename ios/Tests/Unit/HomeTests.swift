@@ -835,7 +835,7 @@ final class HomeTests: XCTestCase {
             visibleKeys: ["top", "billboard", HomeRowEntry.catalog(cat).itemKey],
             isAllowed: { _ in true }
         )
-        XCTAssertEqual(first.rows.map(\.itemKey), ["vera:mood:cozy", "cat:popular"])
+        XCTAssertEqual(first.rows.map(\.itemKey), ["veramood:cozy", "row:popular:0"])
 
         // User switches to Search, renames "Cozy Mystery" -> "Rainy Puzzles" and pins a new mood "Late Night", then returns to Home
         lane.leaveHome()
@@ -867,7 +867,7 @@ final class HomeTests: XCTestCase {
             visibleKeys: lane.visibleKeys,
             isAllowed: { _ in true }
         )
-        XCTAssertEqual(afterReturn.rows.map(\.itemKey), ["vera:mood:late", "vera:mood:cozy", "cat:popular"])
+        XCTAssertEqual(afterReturn.rows.map(\.itemKey), ["veramood:late", "veramood:cozy", "row:popular:0"])
         if case .moodShelf(let updated, let items) = afterReturn.rows[1] {
             XCTAssertEqual(updated.name, "Rainy Puzzles")
             XCTAssertEqual(items.map(\.id), ["tt99999903"])
