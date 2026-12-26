@@ -85,6 +85,23 @@ final class LumiPeekTests: XCTestCase {
 
     // MARK: - Visual verification sheet of Peek, Flare, and Spiral stages
 
+    /** How many pixels have the yellow (255, 204, 0) ImageRenderer fills a view with that it can't draw (any UIKit view) */
+    private func undrawn(_ picture: UIImage) throws -> Int {
+        let image = try XCTUnwrap(picture.cgImage)
+        let width = image.width, height = image.height
+        var bytes = [UInt8](repeating: 0, count: width * height * 4)
+        try bytes.withUnsafeMutableBytes { buffer in
+            let context = try XCTUnwrap(CGContext(
+                data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                space: try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB)), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ))
+            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        }
+        return stride(from: 0, to: bytes.count, by: 4).reduce(0) { count, i in
+            count + (bytes[i] > 250 && abs(Int(bytes[i + 1]) - 204) < 5 && bytes[i + 2] < 5 ? 1 : 0)
+        }
+    }
+
     func testStagesVisualSheet() throws {
         let custom = LumiAppearance(
             bodyId: "sky", flameId: "coral", eyeId: "cozy", smileId: "cat",
@@ -133,7 +150,8 @@ final class LumiPeekTests: XCTestCase {
                             apertureIntensity: 1,
                             appearance: tile.4,
                             coversScreen: false,
-                            stillOverride: tile.3
+                            stillOverride: tile.3,
+                            touch: false
                         )
                         .frame(width: 366, height: 672)
                         .background(Dx.ground)
@@ -155,7 +173,9 @@ final class LumiPeekTests: XCTestCase {
 
         let renderer = ImageRenderer(content: content)
         renderer.scale = 2
-        let png = try XCTUnwrap(renderer.uiImage?.pngData())
+        let picture = try XCTUnwrap(renderer.uiImage)
+        XCTAssertEqual(try undrawn(picture), 0, "ImageRenderer couldn't draw a stage and put its yellow sign there")
+        let png = try XCTUnwrap(picture.pngData())
         XCTAssertGreaterThan(png.count, 4000)
         guard let folder = ProcessInfo.processInfo.environment["VERA_SHOTS"] else { return }
         try png.write(to: URL(fileURLWithPath: folder).appendingPathComponent("lumi-sheet-stages.png"))
