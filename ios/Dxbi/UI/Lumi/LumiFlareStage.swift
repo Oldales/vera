@@ -363,6 +363,7 @@ struct VeraLumiFlareStage: View {
         .accessibilityHidden(true)
         .onAppear { driver.bind(physics: physics, calm: isCalm) }
         .onDisappear { driver.stop() }
+        .onChange(of: ObjectIdentifier(physics)) { _, _ in driver.bind(physics: physics, calm: isCalm) }
         .onChange(of: isCalm) { _, next in driver.bind(physics: physics, calm: next) }
     }
 }

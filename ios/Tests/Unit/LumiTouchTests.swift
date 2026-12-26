@@ -580,6 +580,13 @@ final class LumiTouchTests: XCTestCase {
         p.setIntroPreviewTime(1.5)
         driver.bind(physics: p, calm: false)
         XCTAssertFalse(driver.isRunning)
+
+        // Rebinding to a live physics instance starts the driver on the new instance.
+        let live = LumiStagePhysics.forStyle("lumi")
+        live.setPreviewState(.awe)
+        driver.bind(physics: live, calm: false)
+        XCTAssertTrue(driver.isRunning)
         driver.stop()
+        XCTAssertFalse(driver.isRunning)
     }
 }
