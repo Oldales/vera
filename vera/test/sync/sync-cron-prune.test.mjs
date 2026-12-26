@@ -52,7 +52,7 @@ describe("Priority 1: sync cron gating, backfill guard, and migration 0008", () 
       // Seed expired short-TTL lock & try, plus expired log & idle account
       await fx.db.prepare("INSERT INTO share_addon_locks(member, token, until) VALUES ('m1', 'tok', ?)").bind(nonDailyTime - 1000).run();
       await fx.db.prepare("INSERT INTO share_tries(scope, hour, n) VALUES ('ip:1.2.3.4', ?, 3)").bind(Math.floor(nonDailyTime / HOUR) - 5).run();
-      await fx.db.prepare("INSERT INTO entries(account, k, t, v, s) VALUES ('idle1', 'viewers', ?, '{\"list\":[]}', ?)").bind(nonDailyTime - 150 * DAY, nonDailyTime - 150 * DAY).run();
+      fx.db.seed("idle1", "viewers", nonDailyTime - 150 * DAY, '{"list":[]}', nonDailyTime - 150 * DAY);
       await fx.db.prepare("INSERT INTO account_activity(account, last_seen) VALUES ('idle1', ?)").bind(nonDailyTime - 150 * DAY).run();
       await fx.db.prepare("INSERT INTO log_spend(day, scope, rows) VALUES (?, '', 10)").bind(Math.floor(nonDailyTime / DAY) - 10).run();
 
@@ -60,45 +60,45 @@ describe("Priority 1: sync cron gating, backfill guard, and migration 0008", () 
       await fx.worker.scheduled({ scheduledTime: nonDailyTime, cron: "0 * * * *" }, fx.env);
       assert.equal((await fx.db.prepare("SELECT COUNT(*) AS n FROM share_addon_locks").all()).results[0].n, 0, "expired lock cleaned hourly");
       assert.equal((await fx.db.prepare("SELECT COUNT(*) AS n FROM share_tries").all()).results[0].n, 0, "old try bucket cleaned hourly");
-      assert.equal((await fx.db.prepare("SELECT COUNT(*) AS n FROM entries WHERE account = 'idle1'").all()).results[0].n, 1, "idle account untouched on non-daily hour");
+      assert.equal((await fx.db.prepare("SELECT COUNT(*) AS n FROM sync_accounts WHERE account = 'idle1'").all()).results[0].n, 1, "idle account untouched on non-daily hour");
       assert.equal((await fx.db.prepare("SELECT COUNT(*) AS n FROM log_spend").all()).results[0].n, 1, "log_spend untouched on non-daily hour");
 
       // Hourly cron at 03:00Z: daily retention runs
       await fx.worker.scheduled({ scheduledTime: dailyTime + DAY, cron: "0 * * * *" }, fx.env);
-      assert.equal((await fx.db.prepare("SELECT COUNT(*) AS n FROM entries WHERE account = 'idle1'").all()).results[0].n, 0, "idle account pruned at 03:00Z");
+      assert.equal((await fx.db.prepare("SELECT COUNT(*) AS n FROM sync_accounts WHERE account = 'idle1'").all()).results[0].n, 0, "idle account pruned at 03:00Z");
       assert.equal((await fx.db.prepare("SELECT COUNT(*) AS n FROM log_spend").all()).results[0].n, 0, "old log_spend pruned at 03:00Z");
 
       // Manual trigger (no event.cron) at 14:00Z also runs daily retention
-      await fx.db.prepare("INSERT INTO entries(account, k, t, v, s) VALUES ('idle2', 'viewers', ?, '{\"list\":[]}', ?)").bind(nonDailyTime - 150 * DAY, nonDailyTime - 150 * DAY).run();
+      fx.db.seed("idle2", "viewers", nonDailyTime - 150 * DAY, '{"list":[]}', nonDailyTime - 150 * DAY);
       await fx.db.prepare("INSERT INTO account_activity(account, last_seen) VALUES ('idle2', ?)").bind(nonDailyTime - 150 * DAY).run();
       await fx.worker.scheduled({ scheduledTime: nonDailyTime }, fx.env);
-      assert.equal((await fx.db.prepare("SELECT COUNT(*) AS n FROM entries WHERE account = 'idle2'").all()).results[0].n, 0, "manual trigger runs daily retention");
+      assert.equal((await fx.db.prepare("SELECT COUNT(*) AS n FROM sync_accounts WHERE account = 'idle2'").all()).results[0].n, 0, "manual trigger runs daily retention");
     } finally {
       fx.restore();
     }
   });
 
-  test("non-empty account_activity skips scanning entries; empty account_activity backfills once without pruning legacy rows", async () => {
+  test("non-empty account_activity skips scanning the accounts; empty account_activity backfills once without pruning legacy rows", async () => {
     const fx = await loadWorker();
     try {
       const now = Date.UTC(2026, 11, 26, 3, 0, 0);
       const oldTs = now - 200 * DAY;
 
       // 1. Empty account_activity with legacy entry -> backfilled once with `now`, never pruned
-      await fx.db.prepare("INSERT INTO entries(account, k, t, v, s) VALUES ('legacy1', 'viewers', ?, '{\"list\":[]}', ?)").bind(oldTs, oldTs).run();
+      fx.db.seed("legacy1", "viewers", oldTs, '{"list":[]}', oldTs);
       await fx.worker.scheduled({ scheduledTime: now, cron: "0 * * * *" }, fx.env);
       const act1 = (await fx.db.prepare("SELECT account, last_seen FROM account_activity").all()).results.map((r) => ({ ...r }));
       assert.deepEqual(act1, [{ account: "legacy1", last_seen: now }]);
-      assert.equal((await fx.db.prepare("SELECT COUNT(*) AS n FROM entries WHERE account = 'legacy1'").all()).results[0].n, 1);
+      assert.equal((await fx.db.prepare("SELECT COUNT(*) AS n FROM sync_accounts WHERE account = 'legacy1'").all()).results[0].n, 1);
 
       // 2. Now account_activity is non-empty: insert another untracked row and run daily cron
-      // Because NOT EXISTS (SELECT 1 FROM account_activity) short-circuits, entries is NOT scanned,
+      // Because NOT EXISTS (SELECT 1 FROM account_activity) short-circuits, the accounts are NOT scanned,
       // and legacy2 is neither backfilled nor pruned until it syncs.
-      await fx.db.prepare("INSERT INTO entries(account, k, t, v, s) VALUES ('legacy2', 'viewers', ?, '{\"list\":[]}', ?)").bind(oldTs, oldTs).run();
+      fx.db.seed("legacy2", "viewers", oldTs, '{"list":[]}', oldTs);
       await fx.worker.scheduled({ scheduledTime: now, cron: "0 * * * *" }, fx.env);
       const act2 = (await fx.db.prepare("SELECT account FROM account_activity ORDER BY account").all()).results.map((r) => r.account);
-      assert.deepEqual(act2, ["legacy1"], "non-empty account_activity does not scan entries");
-      assert.equal((await fx.db.prepare("SELECT COUNT(*) AS n FROM entries WHERE account = 'legacy2'").all()).results[0].n, 1, "untracked account is never pruned");
+      assert.deepEqual(act2, ["legacy1"], "non-empty account_activity does not scan the accounts");
+      assert.equal((await fx.db.prepare("SELECT COUNT(*) AS n FROM sync_accounts WHERE account = 'legacy2'").all()).results[0].n, 1, "untracked account is never pruned");
     } finally {
       fx.restore();
     }
@@ -156,27 +156,26 @@ describe("Priority 3: server-side per-device sync key pruning", () => {
     const fx = await loadWorker();
     try {
       const now = Date.now();
-      const ins = fx.db.prepare("INSERT INTO entries(account, k, t, v, s) VALUES (?, ?, ?, ?, ?)");
 
       // Expired forYouSignals for viewer `v1` (70d old)
-      await ins.bind("u1", "forYouSignals:v1_expired001", now - 70 * DAY, '{"items":{}}', now - 70 * DAY).run();
-      await ins.bind("u1", "forYouSignals:v1_expired002", now - 80 * DAY, '{"items":{}}', now - 80 * DAY).run();
+      fx.db.seed("u1", "forYouSignals:v1_expired001", now - 70 * DAY, '{"items":{}}', now - 70 * DAY);
+      fx.db.seed("u1", "forYouSignals:v1_expired002", now - 80 * DAY, '{"items":{}}', now - 80 * DAY);
       // 11 fresh non-null devices for `v1` (d01 oldest .. d11 newest)
       for (let i = 1; i <= 11; i++) {
         const ts = now - (20 - i) * DAY;
-        await ins.bind("u1", `forYouSignals:v1_dev${String(i).padStart(7, "0")}`, ts, `{"items":{"tt${i}":["m",1,${ts},0,0,0,""]}}`, ts).run();
+        fx.db.seed("u1", `forYouSignals:v1_dev${String(i).padStart(7, "0")}`, ts, `{"items":{"tt${i}":["m",1,${ts},0,0,0,""]}}`, ts);
       }
       // 4 NEWER 'null' tombstones for `v1` (written 1 hour ago) — must NOT evict active devices!
       for (let i = 1; i <= 4; i++) {
         const ts = now - HOUR;
-        await ins.bind("u1", `forYouSignals:v1_tomb00000${i}`, ts, "null", ts).run();
+        fx.db.seed("u1", `forYouSignals:v1_tomb00000${i}`, ts, "null", ts);
       }
       // Different viewer `v1_2` (shares prefix `v1_`), empty-device key `v1_`, other key kinds, and another account `u2`
-      await ins.bind("u1", "forYouSignals:v1_2_old0000001", now - 90 * DAY, '{"items":{}}', now - 90 * DAY).run();
-      await ins.bind("u1", "forYouSignals:v1_", now - 90 * DAY, '{"items":{}}', now - 90 * DAY).run();
-      await ins.bind("u1", "statsShare:v1_old0000001", now - 200 * DAY, '{"v":1,"days":{"2025-01-01":600}}', now - 200 * DAY).run();
-      await ins.bind("u1", "watchMarks:v1_old0000001", now - 200 * DAY, '{"tt1":[1,1,1,0,0,0]}', now - 200 * DAY).run();
-      await ins.bind("u2", "forYouSignals:v1_old0000001", now - 90 * DAY, '{"items":{}}', now - 90 * DAY).run();
+      fx.db.seed("u1", "forYouSignals:v1_2_old0000001", now - 90 * DAY, '{"items":{}}', now - 90 * DAY);
+      fx.db.seed("u1", "forYouSignals:v1_", now - 90 * DAY, '{"items":{}}', now - 90 * DAY);
+      fx.db.seed("u1", "statsShare:v1_old0000001", now - 200 * DAY, '{"v":1,"days":{"2025-01-01":600}}', now - 200 * DAY);
+      fx.db.seed("u1", "watchMarks:v1_old0000001", now - 200 * DAY, '{"tt1":[1,1,1,0,0,0]}', now - 200 * DAY);
+      fx.db.seed("u2", "forYouSignals:v1_old0000001", now - 90 * DAY, '{"items":{}}', now - 90 * DAY);
 
       // Write a 12th fresh device for `u1` viewer `v1`
       const res = await fx.sync("u1", [{ k: "forYouSignals:v1_dev0000012", t: now, v: { items: { tt12: ["m", 1, now, 0, 0, 0, ""] } } }]);
@@ -203,20 +202,19 @@ describe("Priority 3: server-side per-device sync key pruning", () => {
     }
   });
 
-  test("forYouSignals pruning runs BEFORE vera_sync_limit so freeing stale rows allows a save near quota", async () => {
+  test("forYouSignals pruning runs BEFORE the size check so freeing stale rows allows a save near quota", async () => {
     const fx = await loadWorker();
     try {
       const now = Date.now();
-      const ins = fx.db.prepare("INSERT INTO entries(account, k, t, v, s) VALUES (?, ?, ?, ?, ?)");
       const big = JSON.stringify({ items: { tt1: ["m", 1, now - 70 * DAY, 0, 0, 0, "x".repeat(40)] }, pad: "a".repeat(85000) });
       // Fill account to ~935 KB with 11 expired (>65d) forYouSignals rows (above ordinary reserve 896 KB)
       for (let i = 1; i <= 11; i++) {
-        await ins.bind("u1", `forYouSignals:main_old${String(i).padStart(7, "0")}`, now - 70 * DAY, big, now - 70 * DAY).run();
+        fx.db.seed("u1", `forYouSignals:main_old${String(i).padStart(7, "0")}`, now - 70 * DAY, big, now - 70 * DAY);
       }
-      // Without pre-limit pruning, writing an 85 KB row would fail vera_sync_limit (>896 KB ordinary limit)
+      // Without pre-limit pruning, writing an 85 KB row would fail it (>896 KB ordinary limit)
       const res = await fx.sync("u1", [{ k: "forYouSignals:main_fresh00001", t: now, v: { pad: "b".repeat(85000) } }]);
       assert.equal(res.status, 200);
-      assert.equal(res.body.refused, undefined, "write accepted because expired rows were pruned before vera_sync_limit");
+      assert.equal(res.body.refused, undefined, "write accepted because expired rows were pruned before the size check");
       const remaining = fx.db.dump().filter((r) => r.account === "u1" && r.k.startsWith("forYouSignals:main_"));
       assert.deepEqual(remaining.map((r) => r.k), ["forYouSignals:main_fresh00001"]);
     } finally {
@@ -224,19 +222,18 @@ describe("Priority 3: server-side per-device sync key pruning", () => {
     }
   });
 
-  test("careful-mode retry reclaims expired forYouSignals after VERA_SYNC_QUOTA rollback instead of deadlocking", async () => {
+  test("careful-mode retry reclaims expired forYouSignals when everything at once doesn't fit, instead of deadlocking", async () => {
     const fx = await loadWorker();
     try {
       const now = Date.now();
-      const ins = fx.db.prepare("INSERT INTO entries(account, k, t, v, s) VALUES (?, ?, ?, ?, ?)");
       // 820 KB of durable rows (9 x ~91 KB) + 120 KB of expired (>65d) forYouSignals (2 x ~60 KB) = ~940 KB (> 896 KB ordinary limit)
       const durableVal = JSON.stringify({ v: 1, pad: "d".repeat(91000) });
       for (let i = 1; i <= 9; i++) {
-        await ins.bind("u1", `statsShare:main_dur000000${i}`, now - DAY, durableVal, now - DAY).run();
+        fx.db.seed("u1", `statsShare:main_dur000000${i}`, now - DAY, durableVal, now - DAY);
       }
       const expVal = JSON.stringify({ pad: "e".repeat(60000) });
-      await ins.bind("u1", "forYouSignals:main_exp0000001", now - 70 * DAY, expVal, now - 70 * DAY).run();
-      await ins.bind("u1", "forYouSignals:main_exp0000002", now - 70 * DAY, expVal, now - 70 * DAY).run();
+      fx.db.seed("u1", "forYouSignals:main_exp0000001", now - 70 * DAY, expVal, now - 70 * DAY);
+      fx.db.seed("u1", "forYouSignals:main_exp0000002", now - 70 * DAY, expVal, now - 70 * DAY);
 
       // Batch adds 50 KB + 50 KB = 100 KB; after pruning 120 KB, 820 + 100 = 920 KB > 896 KB -> attempt 0 rolls back,
       // reclaims the 120 KB expired rows, and attempt 1 (careful) admits one 50 KB write (870 KB <= 896 KB) and refuses the second!
@@ -258,19 +255,18 @@ describe("Priority 3: server-side per-device sync key pruning", () => {
     const fx = await loadWorker();
     try {
       const now = Date.now();
-      const ins = fx.db.prepare("INSERT INTO entries(account, k, t, v, s) VALUES (?, ?, ?, ?, ?)");
 
       // Live rows from 250 days ago (MUST survive forever while account is active)
-      await ins.bind("u1", "statsShare:main_ancient001", now - 250 * DAY, '{"v":1,"days":{"2025-05-01":3600}}', now - 250 * DAY).run();
-      await ins.bind("u1", "watchMarks:main_ancient001", now - 250 * DAY, '{"tt1":[1000,1,1,0,0,10]}', now - 250 * DAY).run();
+      fx.db.seed("u1", "statsShare:main_ancient001", now - 250 * DAY, '{"v":1,"days":{"2025-05-01":3600}}', now - 250 * DAY);
+      fx.db.seed("u1", "watchMarks:main_ancient001", now - 250 * DAY, '{"tt1":[1000,1,1,0,0,10]}', now - 250 * DAY);
       // Recent tombstones (45 days old, < 90d -> MUST survive so offline devices receive null)
-      await ins.bind("u1", "statsShare:main_recentnul1", now - 45 * DAY, "null", now - 45 * DAY).run();
-      await ins.bind("u1", "watchMarks:main_recentnul1", now - 45 * DAY, "null", now - 45 * DAY).run();
+      fx.db.seed("u1", "statsShare:main_recentnul1", now - 45 * DAY, "null", now - 45 * DAY);
+      fx.db.seed("u1", "watchMarks:main_recentnul1", now - 45 * DAY, "null", now - 45 * DAY);
       // Expired tombstones (95 days old, > 90d -> MUST be pruned)
-      await ins.bind("u1", "statsShare:main_oldnull001", now - 95 * DAY, "null", now - 95 * DAY).run();
-      await ins.bind("u1", "watchMarks:main_oldnull001", now - 95 * DAY, "null", now - 95 * DAY).run();
+      fx.db.seed("u1", "statsShare:main_oldnull001", now - 95 * DAY, "null", now - 95 * DAY);
+      fx.db.seed("u1", "watchMarks:main_oldnull001", now - 95 * DAY, "null", now - 95 * DAY);
       // Underscore viewer `main_2` expired tombstone -> MUST be isolated
-      await ins.bind("u1", "statsShare:main_2_oldnull01", now - 95 * DAY, "null", now - 95 * DAY).run();
+      fx.db.seed("u1", "statsShare:main_2_oldnull01", now - 95 * DAY, "null", now - 95 * DAY);
 
       const res = await fx.sync("u1", [
         { k: "statsShare:main_active0001", t: now, v: { v: 1, days: { "2026-12-26": 300 } } },

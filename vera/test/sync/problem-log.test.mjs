@@ -78,7 +78,7 @@ async function fixture(fn) {
   const [{ default: worker }, { d1 }] = await Promise.all([load("worker.js"), load("d1-sqlite.mjs")]);
   const env = syncEnv(d1()), fetch = globalThis.fetch;
   // (an account that syncs with Vera: only such an account keeps a problem log, round 5 review)
-  await env.DB.prepare("INSERT INTO entries(account, k, t, v, s) VALUES ('family', 'viewers', 1, '[]', 1)").run();
+  env.DB.seed("family", "viewers", 1, "[]", 1);
   globalThis.fetch = async (_url, init) => Response.json(JSON.parse(init.body).authKey === "valid"
     ? { result: { _id: "child", parent_id: "family" } }
     : JSON.parse(init.body).authKey === "stranger" ? { result: { _id: "stranger" } } : { error: "invalid" });
@@ -106,7 +106,7 @@ describe("problem log Worker", { skip: !root && "VERA_BUILD not set" }, () => {
 
   test("verification and all-invalid batches check eligibility without writing", () => fixture(async ({ env, request, spend }) => {
     const DB = { prepare(sql) {
-      assert.match(sql, /^SELECT 1 AS here FROM entries /);
+      assert.match(sql, /^SELECT 1 AS here FROM sync_accounts /);
       return env.DB.prepare(sql);
     }, batch() { assert.fail("Unexpected D1 batch"); } };
     for (const entries of [[], [null]]) {

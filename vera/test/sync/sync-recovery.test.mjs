@@ -139,7 +139,7 @@ test("an account where an older Vera sealed only empty keys, its recovery key lo
   const lost = a.vault.generate();
   a.local.set("vera.syncRecovery:u1", lost);
   const [sealed] = await a.vault.encode("u1", [{ k: "settings", v: { tmdbKey: { v: "", at: 9 }, mdblistKey: { v: "", at: 0 } } }]);
-  await db.prepare("UPDATE entries SET v = ?, t = t + 1, s = ? WHERE k = 'settings'").bind(JSON.stringify({ ...row("settings").v, ...sealed.v }), Date.now()).run();
+  db.put("u1", "settings", (old) => ({ v: { ...old.v, ...sealed.v }, t: old.t + 1, s: Date.now() }));
   const b = device({ settings: keys({ tmdbKey: "B-TMDB" }) });
   await b.sync(2);
   assert.equal(b.cloudSync.vaultError, "", "nothing to ask a key for");
@@ -191,8 +191,7 @@ test("a key that comes unencrypted is left out on its own", () => family({}, asy
   await a.syncVault("save", a.vault.generate(), "u1");
   const v = { ...row("settings").v, mdblistKey: { v: "INJECTED", at: Date.now() + 1000 }, forYou: { v: false, at: Date.now() } };
   const t = row("settings").t + 1;
-  await db.prepare("DELETE FROM entries WHERE k = 'settings'").run();
-  await db.prepare("INSERT INTO entries(account, k, t, v, s) VALUES ('u1', 'settings', ?, ?, ?)").bind(t, JSON.stringify(v), Date.now() + 70000).run();
+  db.put("u1", "settings", () => ({ v, t, s: Date.now() + 70000 }));
   await a.sync();
   assert.notEqual(a.key("mdblistKey"), "INJECTED");
   assert.equal(a.key("forYou"), false);
@@ -364,7 +363,7 @@ test("starting over takes the place of an older Vera's empty ones, so an API key
   await a.sync(2);
   a.local.set("vera.syncRecovery:u1", a.vault.generate());
   const [sealed] = await a.vault.encode("u1", [{ k: "settings", v: { tmdbKey: { v: "", at: 9 }, mdblistKey: { v: "", at: 0 } } }]);
-  await db.prepare("UPDATE entries SET v = ?, t = t + 1, s = ? WHERE k = 'settings'").bind(JSON.stringify({ ...row("settings").v, ...sealed.v }), Date.now()).run();
+  db.put("u1", "settings", (old) => ({ v: { ...old.v, ...sealed.v }, t: old.t + 1, s: Date.now() }));
   const b = device();
   await b.sync(2);
   assert.equal((await b.syncVault("startOver", "", "u1")).saved, true);
@@ -645,7 +644,8 @@ test("moved to another server: a kids title taken back on a device already there
   await a.sync(3);
   const b = device();
   await b.sync(3);
-  for (const r of db.dump()) await db.prepare("DELETE FROM entries WHERE k = ?").bind(r.k).run(); // (the new server has nothing)
+  await db.prepare("DELETE FROM sync_accounts").run(); // (the new server has nothing)
+  assert.equal(db.dump().length, 0);
   b.cloudSync.setEndpoint("https://other.example/sync");
   await b.sync(2);
   b.store.set("kidsAllow", ["movie:tt1"]);
