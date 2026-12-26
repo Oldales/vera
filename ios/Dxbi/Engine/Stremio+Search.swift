@@ -724,7 +724,11 @@ struct SearchGenreLink: Hashable {
         if rest.hasPrefix("name:") { name = String(rest.dropFirst(5)) } else { id = rest }
     }
 
-    var text: String { "genre:" + (type.map { $0 + ":" } ?? "") + (id ?? "name:" + (name ?? "")) }
+    var text: String {
+        let kind: String = type.map { "\($0):" } ?? ""
+        let which: String = id ?? "name:\(name ?? "")"
+        return "genre:\(kind)\(which)"
+    }
 }
 
 /** One saved recent search for the current viewer */

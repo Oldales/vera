@@ -6,7 +6,6 @@ import SwiftUI
  */
 struct SearchGridPage: View {
     @Environment(Stremio.self) private var stremio
-    @Environment(\.veraWidth) private var screen
     /** Another one is another list: [start]. While it stays the same, so does what the viewer did here */
     var id: String
     var start: SearchLane.GridTarget
@@ -49,8 +48,10 @@ struct SearchGridPage: View {
 
     private func ready() {
         model.open(start, key: openKey)
-        // (from a row on Home: Search's lists, to pick another from, can still be unasked for)
-        if !lane.homeAsked { lane.loadHome(stremio: stremio) }
+        // (from a row on Home: Search may not have been opened yet, and its lists are the ones to pick another from)
+        guard let tag = stremio.veraCacheViewer, !lane.homeAsked else { return }
+        lane.syncViewer(id: stremio.viewer?.id, tag: tag, stremio: stremio)
+        lane.loadHome(stremio: stremio)
     }
 
     @ToolbarContentBuilder

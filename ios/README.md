@@ -52,6 +52,12 @@ Sort (rating, decades slider, hide watched, tri-state genres, sort order), per-v
 recovery via `ReachFailure` (hiding Downloads on Kids profiles), falling back to legacy addon-row search when
 `VeraShared.shared.isHere` is `false`.
 
+A mood, a spotlight, a genre, a studio and a Home row's See all all open Browse's grid, `UI/Search/SearchGridPage.swift`. Its
+`SearchGridModel` owns the `BrowseSession` and shows a choice before the engine has answered it; what a choice is, its chip and
+what a tap leads to are the pure rules in `SearchGridRules.swift` (`SearchGridTests`). Typed results' sheet and the grid's are
+built from the same `SearchSheetParts.swift`, the tabs, count line, chips and poster from `SearchGridParts.swift`. To open a grid
+from elsewhere: `Route.mood(id:)` with a mood's id, `spot:…`, `brand:…` or a `SearchGenreLink`, or `Route.browse(link:name:)`.
+
 ### The shared engine (`Shared/`)
 
 `VeraShared.shared` is the way to the Android app's own rules and lookups (Kotlin, `tv/`): search ranking, series merge,

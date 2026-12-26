@@ -353,7 +353,7 @@
           "heading": {"title": "Top rated", "line": "Rated 8 or more.", "dot": 4293640883},
           "titles": [
             {"id": "tt99999947", "type": "movie", "name": "Orchard Line", "poster": "drawn:poster:Orchard Line", "background": "drawn:wide:Orchard Line", "logo": "drawn:logo:Orchard Line", "year": "2004", "watched": true},
-            {"id": "tt99999948", "type": "series", "name": "Copper Coast", "poster": "drawn:poster:Copper Coast", "background": "drawn:wide:Copper Coast", "logo": "drawn:logo:Copper Coast", "year": "2012-2017"},
+            {"id": "tt99999948", "type": "movie", "name": "Copper Coast", "poster": "drawn:poster:Copper Coast", "background": "drawn:wide:Copper Coast", "logo": "drawn:logo:Copper Coast", "year": "2012"},
             {"id": "tt99999949", "type": "movie", "name": "The Last Cartographer", "poster": "drawn:poster:The Last Cartographer", "background": "drawn:wide:The Last Cartographer", "logo": "drawn:logo:The Last Cartographer", "year": "1998"},
             {"id": "tt99999975", "type": "movie", "name": "Meridian Rising", "poster": "drawn:poster:Meridian Rising", "background": "drawn:wide:Meridian Rising", "logo": "drawn:logo:Meridian Rising", "year": "2031", "released": "2031-03-14"}
           ],

@@ -24,6 +24,11 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   hide watched, tri-state genres, and Highest/Lowest rated sort), per-viewer recents with Clear/Undo, and offline
   recovery via `ReachFailure`, while keeping legacy addon-row search when the shared engine is not yet bundled
   (`ios/Dxbi/UI/Search`, `ios/Dxbi/Engine/Stremio+Search.swift`).
+- **Search's first screen and Browse (iPhone and iPad):** Search opens on Browse, Moods, Genres and Studios as on Android, and
+  every list opens the same grid: All, Films and Series, a filter sheet (rating, decades, languages, length, watched, not out
+  yet, genres to show or hide), an order that turns around, a chip for each choice, names and years under the posters, and
+  another list from a tap on the name. See all of a Home row opens it too, on the addon's own list
+  (`ios/Dxbi/UI/Search/SearchGridPage.swift`, `SearchHomeView.swift`).
 - **Watch progress tagged with the starting viewer (iPhone and iPad):** Playback now captures the starting profile id
   and `playbackId` once at launch, tags play requests with explicit `viewer` and monotonic `nextToken` (requiring an
   outstanding matching request so out-of-order or timed-out handoffs cannot open or take another request's destination),
