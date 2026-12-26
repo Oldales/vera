@@ -630,14 +630,22 @@ struct PlayerSettingsSheet: View {
                     .font(.system(size: 18, weight: .regular))
                     .foregroundStyle(Dx.text)
                     .frame(width: 22)
-                Text(label)
-                    .veraFont(.small)
-                    .foregroundStyle(Dx.text)
-                    .lineLimit(textSize.isAccessibilitySize ? 3 : 1)
-                    .multilineTextAlignment(.leading)
-                    .layoutPriority(textSize.isAccessibilitySize ? 1 : 0)
+                // (with the largest text sizes what it's set to goes under its name)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(label)
+                        .veraFont(.small)
+                        .foregroundStyle(Dx.text)
+                        .lineLimit(textSize.isAccessibilitySize ? 3 : 1)
+                    if textSize.isAccessibilitySize, !value.isEmpty {
+                        Text(value)
+                            .veraFont(.label)
+                            .foregroundStyle(Dx.secondary)
+                            .lineLimit(2)
+                    }
+                }
+                .multilineTextAlignment(.leading)
                 Spacer(minLength: VeraSpace.sm)
-                if !value.isEmpty {
+                if !textSize.isAccessibilitySize, !value.isEmpty {
                     Text(value)
                         .veraFont(.label)
                         .foregroundStyle(Dx.secondary)
@@ -651,6 +659,7 @@ struct PlayerSettingsSheet: View {
                 }
             }
             .padding(.horizontal, VeraSpace.lg + VeraSpace.hair)
+            .padding(.vertical, textSize.isAccessibilitySize ? VeraSpace.xs + 2 : 0)
             .frame(minHeight: VeraSize.touch)
             .contentShape(.rect)
         }

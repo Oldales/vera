@@ -49,6 +49,7 @@ final class MPV {
     private(set) var rendered = false
     private var voConfigured = false
     private var coreIdle = true
+    private var pausedForCache = false
     private var fileLoaded = false
     private var hasFreshTimePos = false
     private var pendingLoads = 0
@@ -342,6 +343,7 @@ final class MPV {
         self.currentLoadPosition = 0
         self.currentLoadDuration = 0
         self.coreIdle = true
+        self.pausedForCache = false
         self.rendered = false
         self.buffering = true
         self.onChange?()
@@ -373,6 +375,7 @@ final class MPV {
         currentLoadPosition = 0
         currentLoadDuration = 0
         coreIdle = true
+        pausedForCache = false
         started = false
         rendered = false
         voConfigured = false
@@ -604,8 +607,14 @@ final class MPV {
                                 if double > 0 { self.currentLoadDuration = double }
                             }
                         case "pause": if let flag { self.paused = flag }
-                        case "paused-for-cache": if let flag { self.buffering = flag }
-                        case "seeking": if let flag, flag { self.buffering = true }
+                        case "paused-for-cache":
+                            if let flag {
+                                self.pausedForCache = flag
+                                self.buffering = flag
+                            }
+                        case "seeking":
+                            // (paused, nothing starts moving after a jump to say that it's there)
+                            if let flag { if flag { self.buffering = true } else if self.paused { self.buffering = self.pausedForCache } }
                         case "core-idle":
                             if let flag {
                                 self.coreIdle = flag

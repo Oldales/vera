@@ -174,6 +174,8 @@ final class Playback: Identifiable, PlayLaneActive {
     @ObservationIgnored private var offlineSince: Date?
     @ObservationIgnored private var reopened = false
     @ObservationIgnored private var waitingForNetwork = false
+    /** It waits with the video still open: when that plays on after all (from what was loaded), the wait is over */
+    @ObservationIgnored private var waitsWithVideo = false
     @ObservationIgnored private var pendingOfflineFailure: StreamRetry.ClassifiedFailure?
     @ObservationIgnored private var pathMonitor: NWPathMonitor?
     @ObservationIgnored private var startupTask: Task<Void, Never>?
@@ -502,7 +504,7 @@ final class Playback: Identifiable, PlayLaneActive {
                 let offlineFailure = pendingOfflineFailure ?? Self.offlineFailure
                 let elapsed = offlineSince.map { max(0, Int(Date().timeIntervalSince($0) * 1000)) } ?? 0
                 let remaining = max(1, StreamRetry.offlineWaitLimitMs - elapsed)
-                beginOfflineWait(failure: offlineFailure, remainingMs: remaining)
+                beginOfflineWait(failure: offlineFailure, remainingMs: remaining, videoOpen: hasEverRendered && !awaitingReopenFrame)
             }
         } else {
             offlineSince = nil
@@ -719,10 +721,11 @@ final class Playback: Identifiable, PlayLaneActive {
         if isStreamingOnline { armReopenWatchdog() }
     }
 
-    private func beginOfflineWait(failure: StreamRetry.ClassifiedFailure, remainingMs: Int = StreamRetry.offlineWaitLimitMs) {
+    private func beginOfflineWait(failure: StreamRetry.ClassifiedFailure, remainingMs: Int = StreamRetry.offlineWaitLimitMs, videoOpen: Bool = false) {
         if offlineSince == nil { offlineSince = Date() }
         snapshotOfflineSeekTarget()
         waitingForNetwork = true
+        waitsWithVideo = videoOpen
         pendingOfflineFailure = failure
         connectionBanner = "Waiting for the connection…"
         offlineGiveUpTask?.cancel()
@@ -735,6 +738,16 @@ final class Playback: Identifiable, PlayLaneActive {
             self.pendingFailureCode = nil
             self.finish(ended: false, error: f.message)
         }
+    }
+
+    /** What was loaded has more after all (a jump back into it): no picture is waited for any more */
+    private func endOfflineWait() {
+        offlineGiveUpTask?.cancel()
+        offlineGiveUpTask = nil
+        waitingForNetwork = false
+        waitsWithVideo = false
+        pendingOfflineFailure = nil
+        connectionBanner = nil
     }
 
     private func failOrOffer(_ classified: StreamRetry.ClassifiedFailure) {
@@ -1014,10 +1027,7 @@ final class Playback: Identifiable, PlayLaneActive {
         if buffering != mpv.buffering {
             buffering = mpv.buffering
             if !buffering && connectionBanner == "Reconnecting…" { connectionBanner = nil }
-            // (the connection went a while ago, and what was loaded has run out only now)
-            if buffering, isStreamingOnline, !online, !waitingForNetwork, !waitsForHost {
-                beginOfflineWait(failure: Self.offlineFailure)
-            }
+            if !buffering, waitingForNetwork, waitsWithVideo { endOfflineWait() }
         }
         if speed != mpv.speed { speed = mpv.speed; nowPlaying() }
         if startedWith != mpv.tracks { startSubtitles() }
@@ -1036,6 +1046,12 @@ final class Playback: Identifiable, PlayLaneActive {
         if sleepOutcome.shouldPause {
             mpv.pause()
             show("Sleep timer paused playback")
+        }
+        // (the connection went a while ago, and what was loaded has run out only now: the two minutes start here. Looked at
+        // once a second: a jump within what was loaded is over before that)
+        if buffering, !paused, isStreamingOnline, !online, hasEverRendered, !awaitingReopenFrame, !waitingForNetwork, !waitsForHost {
+            offlineSince = Date()
+            beginOfflineWait(failure: Self.offlineFailure, videoOpen: true)
         }
         if upNext.isOpen {
             let step = PlayerControlsModel.tickUpNext(

@@ -970,6 +970,7 @@ struct PlayerScreen: View {
                         Text("Play next")
                             .veraFont(.label)
                             .lineLimit(1)
+                            .minimumScaleFactor(0.75)
                     }
                     .foregroundStyle(Dx.ink)
                     .frame(maxWidth: .infinity, minHeight: 44)
@@ -984,6 +985,7 @@ struct PlayerScreen: View {
                     Text("Watch credits")
                         .veraFont(.label)
                         .lineLimit(1)
+                        .minimumScaleFactor(0.75)
                         .foregroundStyle(Dx.text)
                         .padding(.horizontal, VeraSpace.md + 2)
                         .frame(minHeight: 44)
