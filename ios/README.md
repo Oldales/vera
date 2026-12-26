@@ -28,6 +28,11 @@ Every screen takes its look from here, and writes out no colour, text style or a
 Each part of the app keeps to its own files, so work on two of them never meets. What a part asks of the page, and what it
 keeps, goes in its own `Engine/Stremio+….swift`; its `…Lane` class there is told to `forget()` when another viewer opens Vera.
 
+Still to do here, as on Android (#111, #115): send the viewer who tapped as `viewer` with `watched` and `videoWatched`
+(`WatchProgress.wireViewer`), and `manual` with `play`: `true` for a stream tapped in the list unless it's the one Play would
+take, then `false`. `play` can answer `{ veraDenied: "deny" | "unavailable", message }`: end that request and show the message.
+Copy `veraManual`, `startMs` and `veraFromZero` from the play payload into `pendingClose`.
+
 | Part | Screens | Engine |
 |---|---|---|
 | Home | `UI/Home/` | `Stremio+Home.swift` |

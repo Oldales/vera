@@ -17,6 +17,8 @@ handoffs that act on its answer (`Stremio.kt` / `Stremio.swift` phone.play, `Ver
   on is marked; with 18+ off the others are kept and hidden (Section 8).
 * A marker word in the title's own words is no marker. For an episode of a clean title those are its show's names and
   that episode's own title, the same ones for the stream list and for Play (Section 9).
+* A check that waits (a link read, a title looked up) answers for the setting at its end (Section 11), and a video is
+  checked once more as it starts, with a deadline (Section 12).
 -/
 
 namespace AdultSafety
@@ -821,6 +823,65 @@ theorem found_adult_blocks_saved (marked0 m : Bool) :
     savedOutcome false .clean (savedOnline false marked0 .clean (some (.clean, true))) = .block := by
   cases marked0 <;> cases m <;> decide
 
+/-! ## Section 11: a check that waits (`veraPlayerLinkVerdict`)
+Reading the link and looking the title up take time, in which 18+ can be switched off. The setting is read after them. -/
+
+/-- What it did before: the setting as the check began. Switched off meanwhile, an adult title still came out allowed. -/
+theorem setting_at_the_start_leaks : verdict true .adult false = .allow ∧ verdict false .adult false = .deny := by decide
+
+/-! ## Section 12: as a video starts (`veraAdultStartVerdict`, `mayStart` in `playback.js`, `play` in `engine-rpc.js`)
+Asked after everything else a start waits for, and before YouTube or another app is opened too. With 18+ on it starts
+without a check. With 18+ off, a title whose own details (as the player has them) mark it adult never starts, whatever an
+earlier look said; a link allowed a moment ago leaves a pass; any other link is checked, and no answer in time is
+"unavailable". -/
+
+/-- `veraAdultPass`: given for ten seconds, only for a yes with 18+ off; any other answer ends it. -/
+def pass (allow : Bool) (answer : Verdict) (now : Nat) : Option Nat :=
+  if !allow && answer == .allow then some (now + 10000) else none
+
+def holds (p : Option Nat) (now : Nat) : Bool := p.any (now < ·)
+
+/-- A pass is a clean title's unmarked stream: it may start whoever watches by then, whatever their setting. -/
+theorem pass_is_safe_for_everyone (allow now : Bool) (t : TitleClass) (m : Bool) (at_ : Nat)
+    (h : (pass allow (verdict allow t m) at_).isSome) : verdict now t m = .allow := by
+  cases allow <;> cases now <;> cases t <;> cases m <;> simp_all [pass, verdict]
+
+theorem no_pass_with_adult_on (answer : Verdict) (now : Nat) : pass true answer now = none := by simp [pass]
+
+theorem denial_ends_the_pass (allow : Bool) (now : Nat) : pass allow .deny now = none := by
+  cases allow <;> rfl
+
+theorem pass_ends (now : Nat) : holds (pass false .allow now) (now + 10000) = false := by simp [holds, pass]
+
+/-- [adult]: the details the player has mark the title adult. [answer]: the check's, `none` when the deadline comes
+first. -/
+def startVerdict (allow adult held : Bool) (answer : Option Verdict) : Verdict :=
+  if allow then .allow else if adult then .deny else if held then .allow else answer.getD .unavailable
+
+theorem adult_on_needs_no_check (adult held : Bool) (answer : Option Verdict) :
+    startVerdict true adult held answer = .allow := rfl
+
+theorem known_adult_never_starts (held : Bool) (answer : Option Verdict) :
+    startVerdict false true held answer = .deny := rfl
+
+theorem no_answer_in_time : startVerdict false false false none = .unavailable := rfl
+
+/-- [savedClean]: a download stored as clean, which plays when its title can't be looked up (Section 5). -/
+def handoffAllowed (v : Verdict) (savedClean : Bool) : Bool := v == .allow || (savedClean && v == .unavailable)
+
+theorem denied_never_starts (savedClean : Bool) : handoffAllowed .deny savedClean = false := by
+  cases savedClean <;> decide
+
+theorem failed_check_needs_a_clean_download (savedClean : Bool) :
+    handoffAllowed .unavailable savedClean = savedClean := by cases savedClean <;> decide
+
+/-- With 18+ off and no download, what starts was allowed: just now, or by a pass. -/
+theorem started_was_allowed (adult held : Bool) (answer : Option Verdict)
+    (h : handoffAllowed (startVerdict false adult held answer) false = true) :
+    adult = false ∧ (held = true ∨ answer = some .allow) := by
+  cases adult <;> cases held <;> cases answer with
+  | none => simp_all [startVerdict, handoffAllowed]
+  | some v => cases v <;> simp_all [startVerdict, handoffAllowed]
 /-- A clean title's own word or its episode's own word ("MILF Island") never causes `reclassify` to replace a stored `clean`. -/
 theorem reclassify_own_word_keeps_clean (mk : Nat → Bool) (text : List Nat) (m : EpisodeMeta) (want : Option Nat)
     (hc : titleClass m.title.info = .clean) (h : streamMarked mk text (forEpisode m want) = false) :

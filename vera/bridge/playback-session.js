@@ -202,9 +202,18 @@ export function parseDetailRoute(hash) {
     : null;
 }
 
+/** Where the stream that takes [closing]'s place goes on: where that one got to; 0 when it was at 0:00 on purpose
+ *  (Restart, or it played and was brought back there); where it was to start when it never got going. -1: not known
+ *  (PlaybackProgressSpec.lean, retryStart). */
+export function retryStart(closing, timeMs = 0, rendered = false) {
+  if (timeMs > 0) return timeMs;
+  if (closing?.veraFromZero || rendered || closing?.veraLastTick?.time === 0) return 0;
+  return closing?.startMs > 0 ? closing.startMs : -1;
+}
+
 export function createPlaybackSession({ now = () => Date.now(), spareZeroTtlMs = VERA_SPARE_START_ZERO_TTL_MS } = {}) {
   let armedLaunch = null;
-  let startZeroFor = null;
+  let spareStartFor = null;
   let switchedAt = null;
   let active = null;
   let restoring = false;
@@ -254,6 +263,7 @@ export function createPlaybackSession({ now = () => Date.now(), spareZeroTtlMs =
     fromStart = false,
     resume = null,
     switched,
+    manual,
     activeHandoff,
   } = {}) {
     const tok = Number(nextToken) || 0;
@@ -266,8 +276,8 @@ export function createPlaybackSession({ now = () => Date.now(), spareZeroTtlMs =
       return { armed: false, reason: "active", replaced: null };
     }
     const replaced = discardLaunch();
-    // An explicit play or resume decides its own start point; any spare-retry 0:00 from an earlier Restart is cleared.
-    startZeroFor = null;
+    // An explicit play or resume decides its own start point; one kept for a spare stream is cleared.
+    spareStartFor = null;
     const cleanResume = resume && typeof resume === "object" ? resume : null;
     armedLaunch = {
       hash,
@@ -279,6 +289,7 @@ export function createPlaybackSession({ now = () => Date.now(), spareZeroTtlMs =
       viewer,
       fromStart: !cleanResume && !!fromStart,
       resume: cleanResume,
+      manual,
     };
     if (switched !== undefined) switchedAt = switched;
     return { armed: true, reason: null, replaced, launch: armedLaunch };
@@ -306,6 +317,7 @@ export function createPlaybackSession({ now = () => Date.now(), spareZeroTtlMs =
         viewer,
         resume,
         startZero,
+        manual: launch.manual,
       };
     }
     const discarded = discardLaunch();
@@ -343,7 +355,7 @@ export function createPlaybackSession({ now = () => Date.now(), spareZeroTtlMs =
   }
 
   function cancel() {
-    startZeroFor = null;
+    spareStartFor = null;
     restoring = false;
     phase = "idle";
     const discarded = discardLaunch();
@@ -353,7 +365,7 @@ export function createPlaybackSession({ now = () => Date.now(), spareZeroTtlMs =
   }
 
   function clearResume() {
-    startZeroFor = null;
+    spareStartFor = null;
     if (armedLaunch) {
       armedLaunch.fromStart = false;
       armedLaunch.resume = null;
@@ -367,24 +379,22 @@ export function createPlaybackSession({ now = () => Date.now(), spareZeroTtlMs =
     return r;
   }
 
-  function carryStartZeroOnSpare(closing, at = now()) {
-    if (!closing?.veraFromZero) return false;
-    startZeroFor = { videoId: closing.videoId, viewer: closing.viewer, until: at + spareZeroTtlMs };
-    return true;
+  /** Kept for the spare stream Vera tries next for [closing]'s video: where it starts ([ms] -1: not known) */
+  function carryStartOnSpare(closing, ms, at = now()) {
+    spareStartFor = closing ? { videoId: closing.videoId, viewer: closing.viewer, ms, until: at + spareZeroTtlMs } : null;
   }
 
-  function shouldStartAtZero({ pending, videoId, viewer, now: at = now() } = {}) {
-    // (M5: the Restart's own request (pending.startZero), never a Resume's)
-    if (pending?.resume) return false;
-    const effViewer = viewer !== undefined ? viewer : (pending?.viewer ?? "");
-    const fromPending = pending?.startZero === true;
-    const fromSpare = !!startZeroFor &&
-      startZeroFor.videoId === videoId &&
-      startZeroFor.viewer === effViewer &&
-      startZeroFor.until > at;
-    const startZero = fromPending || fromSpare;
-    if (startZero) startZeroFor = null;
-    return startZero;
+  /** What was kept, once, when this start is that spare's; else null */
+  function takeSpareStart({ pending, videoId, viewer, now: at = now() } = {}) {
+    const kept = spareStartFor;
+    if (pending?.resume || !kept || kept.videoId !== videoId || kept.viewer !== viewer || kept.until <= at) return null;
+    spareStartFor = null;
+    return kept;
+  }
+
+  // (M5: the Restart's own request (pending.startZero), never a Resume's)
+  function shouldStartAtZero({ pending } = {}) {
+    return !pending?.resume && pending?.startZero === true;
   }
 
   function canReplaySaved(currentHash, hasActive) {
@@ -514,8 +524,8 @@ export function createPlaybackSession({ now = () => Date.now(), spareZeroTtlMs =
     return armedLaunch;
   }
 
-  function getStartZeroFor() {
-    return startZeroFor;
+  function getSpareStart() {
+    return spareStartFor;
   }
 
   return {
@@ -530,7 +540,8 @@ export function createPlaybackSession({ now = () => Date.now(), spareZeroTtlMs =
     canReplaySaved,
     clearResume,
     takePendingResume,
-    carryStartZeroOnSpare,
+    carryStartOnSpare,
+    takeSpareStart,
     shouldStartAtZero,
     setSwitched,
     consumeSwitched,
@@ -551,6 +562,6 @@ export function createPlaybackSession({ now = () => Date.now(), spareZeroTtlMs =
     setFindingNext,
     holdPartyRoute,
     releasePartyRoute,
-    getStartZeroFor,
+    getSpareStart,
   };
 }

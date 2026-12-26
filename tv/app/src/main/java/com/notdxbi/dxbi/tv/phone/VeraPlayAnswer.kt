@@ -22,6 +22,14 @@ sealed interface VeraPlayAnswer {
     /** No answer (the page wasn't up, timed out, or gave nothing to play) */
     data object Missing : VeraPlayAnswer
 
+    /** What the page answered to the separate request to start a player link. */
+    sealed interface Launch {
+        data object Started : Launch
+        data object NotStarted : Launch
+        /** [unavailable]: the title couldn't be checked */
+        data class Refused(val unavailable: Boolean, val message: String) : Launch
+    }
+
     /** How a saved download was stored (phone.download's veraAdult); "legacy" when it was saved before P0-A */
     enum class Stored { ADULT, CLEAN, LEGACY }
 
@@ -52,6 +60,23 @@ sealed interface VeraPlayAnswer {
             }
             else -> Missing
         }
+
+        fun launch(res: Any?): Launch {
+            if (res == true) return Launch.Started
+            val refusal = read(res) as? Denied ?: return Launch.NotStarted
+            return Launch.Refused(refusal.unavailable, refusal.message)
+        }
+
+        /** The page's word for a play it turned down: "deny", else the title couldn't be checked */
+        fun refused(verdict: String): Launch.Refused =
+            if (verdict == "deny") Launch.Refused(false, DENIED_MESSAGE) else Launch.Refused(true, UNAVAILABLE_MESSAGE)
+
+        /**
+         * A saved download whose page link was turned down as it started: the message that ends it, or null when the file
+         * goes on by itself as [savedOutcome] says (the title couldn't be checked; a kids profile has no such way)
+         */
+        fun savedEnds(refusal: Launch.Refused, kids: Boolean): String? =
+            refusal.message.takeIf { kids || !refusal.unavailable }
 
         /**
          * The class phone.veraSavedLink found online for a download's title (Lean foundStored): "clean" or "adult" from
