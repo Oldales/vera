@@ -204,8 +204,12 @@ enum DownloadRules {
     static func statusText(
         for item: Downloads.Item,
         waitingForNetwork: Bool,
-        wifiOnly: Bool
+        wifiOnly: Bool,
+        fetching: Bool = false
     ) -> String {
+        if fetching && item.state != .done {
+            return "Finding a fresh stream…"
+        }
         let pct = Int((item.progress * 100).rounded())
         switch item.state {
         case .done:

@@ -123,16 +123,30 @@ struct SearchHomeView: View {
         return VStack(alignment: .leading, spacing: 0) {
             SearchHomeHead(title: "Browse", first: lane.recents.isEmpty)
 
-            TabView(selection: Binding(get: { shown }, set: { lane.lastSpotKey = $0 })) {
-                ForEach(cards) { card in
-                    spotPage(card, among: cards).tag(card.id)
+            if textSize.isAccessibilitySize {
+                // (the pages can't tell the row how tall they are: the tallest card, not shown, does)
+                ZStack {
+                    ForEach(cards) { SearchBrowseSpotlightCard(spot: $0.spot, posters: []) }
                 }
+                .padding(.horizontal, VeraSpace.gutter)
+                .padding(.vertical, 2)
+                .hidden()
+                .overlay { spotPages(cards, shown: shown) }
+            } else {
+                spotPages(cards, shown: shown).frame(height: 172)
             }
-            .tabViewStyle(.page(indexDisplayMode: .never))
-            .frame(height: textSize.isAccessibilitySize ? 240 : 172)
 
             if cards.count > 1 { spotDots(cards, shown: shown) }
         }
+    }
+
+    private func spotPages(_ cards: [SearchSpotCard], shown: String) -> some View {
+        TabView(selection: Binding(get: { shown }, set: { lane.lastSpotKey = $0 })) {
+            ForEach(cards) { card in
+                spotPage(card, among: cards).tag(card.id)
+            }
+        }
+        .tabViewStyle(.page(indexDisplayMode: .never))
     }
 
     private func spotPage(_ card: SearchSpotCard, among cards: [SearchSpotCard]) -> some View {
@@ -349,13 +363,13 @@ private struct SearchBrowseSpotlightCard: View {
                 Text(spot.name)
                     .veraFont(.editorial)
                     .foregroundStyle(Dx.ivory)
-                    .lineLimit(2)
+                    .lineLimit(textSize.isAccessibilitySize ? nil : 2)
                     .frame(maxWidth: textSize.isAccessibilitySize ? .infinity : 150, alignment: .leading)
 
                 Text(spot.line)
                     .veraFont(.small)
                     .foregroundStyle(Dx.secondary)
-                    .lineLimit(2)
+                    .lineLimit(textSize.isAccessibilitySize ? nil : 2)
                     .frame(maxWidth: textSize.isAccessibilitySize ? .infinity : 150, alignment: .leading)
 
                 Spacer(minLength: VeraSpace.md)
@@ -373,7 +387,7 @@ private struct SearchBrowseSpotlightCard: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .padding(VeraSpace.xl)
         }
-        .frame(maxWidth: .infinity, minHeight: 168, maxHeight: textSize.isAccessibilitySize ? 236 : 168)
+        .frame(maxWidth: .infinity, minHeight: 168, maxHeight: textSize.isAccessibilitySize ? .infinity : 168)
         .background(Dx.surface)
         .veraCard(VeraRadius.hero)
         .accessibilityElement(children: .combine)

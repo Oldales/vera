@@ -81,7 +81,7 @@ private struct HomeMarkActions: View {
         }
     }
 
-    private func undo(_ scope: HomeViewerScope, _ back: @escaping @MainActor () async -> Bool) {
+    private func undo(_ scope: TitleViewerStamp, _ back: @escaping @MainActor () async -> Bool) {
         guard stremio.sameHomeViewer(scope) else { return }
         Task {
             let undone = await back()

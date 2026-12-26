@@ -774,61 +774,38 @@ final class HomeTests: XCTestCase {
     }
 
     @MainActor
-    func testHomeLaneLiveMarksApplyLoadingAndRespectNewerLocalMutation() {
+    func testMarksFromThePageAndChangesMadeHere() {
         let lane = HomeLane()
-        let poster = title("tt99999901", watched: false, inLibrary: false)
+        let poster = title("tt99999901")
         let key = HomeTitleFilter.key(poster)
+        func answer(watched: Bool, inList: Bool, askedMs: Int64) -> Bool {
+            lane.applyLiveMarks(["marks": ["tt99999901": ["watched": watched, "inList": inList]]], requestedIds: ["tt99999901"], askedMs: askedMs)
+        }
 
-        // 0. Nothing answered: not known, and a change to one mark doesn't make up the other
+        // Nothing answered yet: the menu doesn't guess, also while the library is still coming
         XCTAssertFalse(lane.marksKnown(poster))
-        lane.noteMarkMutation(id: "tt99999901", watched: true)
+        XCTAssertFalse(lane.applyLiveMarks(["marks": [:], "loading": true], requestedIds: ["tt99999901"], askedMs: 500))
         XCTAssertFalse(lane.marksKnown(poster))
 
-        // 1. Live marks update effectiveTitle even when the poster JSON lacked watched/inLibrary
-        let gen0 = lane.marksGen
-        let applied = lane.applyLiveMarks(
-            ["marks": ["tt99999901": ["watched": true, "inList": true]]],
-            requestedIds: ["tt99999901"],
-            startedGen: gen0,
-            nowMs: 1_000
-        )
-        XCTAssertTrue(applied)
+        // The page knows it's watched and in My List, though the poster came without that
+        XCTAssertTrue(answer(watched: true, inList: true, askedMs: 1_000))
         XCTAssertTrue(lane.marksKnown(poster))
         XCTAssertTrue(lane.effectiveTitle(poster).watched)
         XCTAssertTrue(lane.effectiveTitle(poster).inLibrary)
 
-        // 2. Loading response keeps existing marks untouched and signals retry
-        let stillLoading = lane.applyLiveMarks(
-            ["marks": [:], "loading": true],
-            requestedIds: ["tt99999901"],
-            startedGen: lane.marksGen,
-            nowMs: 2_000
-        )
-        XCTAssertFalse(stillLoading)
-        XCTAssertTrue(lane.effectiveTitle(poster).watched)
-
-        // 3. A newer local mutation is not overwritten by an older in-flight marks answer
-        let staleGen = lane.marksGen
+        // Marked as not watched here: an answer from before, or from while it is saved, doesn't take it back
         lane.watchedOverrides[key] = false
-        lane.noteMarkMutation(id: "tt99999901", watched: false)
-        _ = lane.applyLiveMarks(
-            ["marks": ["tt99999901": ["watched": true, "inList": true]]],
-            requestedIds: ["tt99999901"],
-            startedGen: staleGen,
-            nowMs: 3_000
-        )
+        lane.markChanged("tt99999901", atMs: 10_000)
+        _ = answer(watched: true, inList: true, askedMs: 9_000)
+        XCTAssertFalse(lane.effectiveTitle(poster).watched)
+        _ = answer(watched: true, inList: true, askedMs: 10_500)
         XCTAssertFalse(lane.effectiveTitle(poster).watched)
 
-        // 4. A fresh marks answer after a change on another screen clears stale overrides
-        let freshGen = lane.marksGen
-        _ = lane.applyLiveMarks(
-            ["marks": ["tt99999901": ["watched": true, "inList": false]]],
-            requestedIds: ["tt99999901"],
-            startedGen: freshGen,
-            nowMs: 4_000
-        )
+        // One asked for well after it counts: it may have been changed on another device since
+        _ = answer(watched: true, inList: false, askedMs: 10_000 + HomeLane.changeSettlesMs)
         XCTAssertTrue(lane.effectiveTitle(poster).watched)
         XCTAssertFalse(lane.effectiveTitle(poster).inLibrary)
+        XCTAssertNil(lane.watchedOverrides[key])
     }
 
     @MainActor
@@ -962,7 +939,7 @@ final class HomeTests: XCTestCase {
     }
 
     @MainActor
-    func testHomeViewerScopeRejectsNilViewerKidsFlipAndAccountSwitch() async {
+    func testAChangeRejectsNilViewerKidsFlipAndAccountSwitch() async {
         let stremio = Stremio()
         stremio.viewer = nil
         XCTAssertNil(stremio.currentHomeViewer)
@@ -988,17 +965,18 @@ final class HomeTests: XCTestCase {
         stremio.viewer = Viewer(["id": "main", "name": "Sam", "kids": true, "colour": "#E5A93C"])
         XCTAssertFalse(stremio.sameHomeViewer(adultScope))
 
-        // Switching to another account with the same viewer id ("main") invalidates the old scope
+        // Back on them it counts again; another account's viewer with the same id ("main") isn't them
         stremio.viewer = Viewer(["id": "main", "name": "Sam", "kids": false, "colour": "#E5A93C"])
-        stremio.account = Account(["signedIn": true, "user": ["_id": "acct-b", "email": "b@example.com"]])
+        XCTAssertTrue(stremio.sameHomeViewer(adultScope))
+        stremio.veraSignOutSeq += 1
         XCTAssertFalse(stremio.sameHomeViewer(adultScope))
     }
 
     @MainActor
     func testLayoutRefreshGuardBlocksOlderAnswersWhileSavePendingOrInFlight() {
         let lane = HomeLane()
-        let mine = HomeViewerScope(id: "u1", tag: "u1:0", account: "acct-a")
-        let next = HomeViewerScope(id: "u2", tag: "u2:0", account: "acct-a")
+        let mine = TitleViewerStamp(viewerId: "u1", viewerTag: "u1:0", signOutSeq: 0)
+        let next = TitleViewerStamp(viewerId: "u2", viewerTag: "u2:0", signOutSeq: 0)
 
         // Before any drag: an answer may be used
         let before = lane.layoutSaveGen

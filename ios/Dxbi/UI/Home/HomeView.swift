@@ -555,7 +555,7 @@ struct HomeView: View {
     }
 
     /** The parental PIN first, on a locked profile (Android's `veraGate`). What it opens is for whoever asked */
-    private func homeGate(_ then: @escaping @MainActor (HomeViewerScope) -> Void) {
+    private func homeGate(_ then: @escaping @MainActor (TitleViewerStamp) -> Void) {
         guard let scope = stremio.homeViewerOrSay() else { return }
         let go: @MainActor () -> Void = { then(scope) }
         Task {

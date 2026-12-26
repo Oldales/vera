@@ -77,6 +77,8 @@ final class LumiStageDriver {
     @ObservationIgnored private var lastDrawnTick: UInt64 = 0
     @ObservationIgnored private var physics: LumiStagePhysics?
     @ObservationIgnored private var calm = false
+    @ObservationIgnored private var mounted = false
+    @ObservationIgnored private var inBackground = false
     @ObservationIgnored nonisolated(unsafe) private var displayLink: CADisplayLink?
 
     deinit {
@@ -93,26 +95,41 @@ final class LumiStageDriver {
     func bind(physics: LumiStagePhysics, calm: Bool) {
         self.physics = physics
         self.calm = calm
+        self.mounted = true
         if calm {
-            stop()
+            stopDisplayLink()
             physics.resetToCalm()
             frameTick &+= 1
             return
         }
-        if physics.freezePreview {
-            stop()
+        if physics.freezePreview || inBackground {
+            stopDisplayLink()
             frameTick &+= 1
             return
         }
         startDisplayLink()
     }
 
+    func setInBackground(_ bg: Bool) {
+        inBackground = bg
+        if bg {
+            stopDisplayLink()
+        } else {
+            wakeIfNeeded()
+        }
+    }
+
     func wakeIfNeeded() {
-        guard !calm, let physics, !physics.freezePreview else { return }
+        guard mounted, !inBackground, !calm, let physics, !physics.freezePreview else { return }
         startDisplayLink()
     }
 
     func stop() {
+        mounted = false
+        stopDisplayLink()
+    }
+
+    private func stopDisplayLink() {
         displayLink?.invalidate()
         displayLink = nil
     }
@@ -129,12 +146,12 @@ final class LumiStageDriver {
     }
 
     fileprivate func onFrame(_ link: CADisplayLink) {
-        guard !calm, let physics else {
-            stop()
+        guard mounted, !inBackground, !calm, let physics else {
+            stopDisplayLink()
             return
         }
         if physics.freezePreview {
-            stop()
+            stopDisplayLink()
             return
         }
         let nowNs = Int64(link.timestamp * 1_000_000_000)

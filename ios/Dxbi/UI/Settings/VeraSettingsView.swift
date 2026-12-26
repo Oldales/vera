@@ -15,9 +15,9 @@ struct DxbiSettingsView: View {
     nonisolated private static let webOnly: Set<String> = [
         "liteMode", "builtInTheme", "previews", "ratings", "animeTitles", "wideContinue", "librarySort", "trailers",
         "addonTools", "posterAccent", "crispPosters", "streamTools", "streamRows", "splash", "introSound",
-        "uiSounds", "focusColour", "videoRowsOnly", "newEpisodes", "accent", "tvTorrents", "veraUpNextCard",
-        "trailerDelay", "watchedTitles", "myList", "playerClock",
-        "veraVectorMoods", "veraVectorMoreLike", "veraSkipCredits",
+        "uiSounds", "focusColour", "videoRowsOnly", "newEpisodes", "accent", "tvTorrents",
+        "trailerDelay", "watchedTitles", "myList",
+        "veraVectorMoods", "veraVectorMoreLike",
     ]
 
     nonisolated static var leaveOut: Set<String> { webOnly }
@@ -176,6 +176,7 @@ enum SettingsActions {
         let gen = session.generation
         let whoTag = session.viewerTag
         guard stremio.canWriteProfile(for: session) else { return }
+        if GestureSettings.shared.save(s.key, on: json == "true") { return }
         let decoded = Json.decode(json)
         switch s.key {
         case "playIn":
@@ -225,6 +226,7 @@ enum SettingsActions {
 
     /** Handles direct action rows that don't open a sheet or push a route. Returns true if handled. */
     static func handleDirectLink(_ s: Setting, stremio: Stremio) -> Bool {
+        if GestureSettings.shared.open(s.key) { return true }
         guard s.key == "go.forgetFails" else { return false }
         let gen = stremio.profilesLane.generation
         let whoTag = stremio.veraTag(stremio.viewer)

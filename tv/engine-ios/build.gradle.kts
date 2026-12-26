@@ -128,4 +128,7 @@ tasks.withType<org.jetbrains.kotlin.gradle.targets.native.tasks.KotlinNativeTest
     environment("VERA_FIXTURES", fixtures, false)
     // (a simulator hands on only what's named so)
     environment("SIMCTL_CHILD_VERA_FIXTURES", fixtures, false)
+    val searchSet = file("../../vera/test/search-set").absolutePath
+    environment("VERA_SEARCH_SET", searchSet, false)
+    environment("SIMCTL_CHILD_VERA_SEARCH_SET", searchSet, false)
 }

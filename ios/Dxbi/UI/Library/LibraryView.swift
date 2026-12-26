@@ -13,8 +13,9 @@ struct LibraryView: View {
     @Environment(Stremio.self) private var stremio
     @Environment(\.veraWidth) private var screen
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.openURL) private var openURL
+    @Environment(\.pushRoute) private var pushRoute
 
+    @State private var viewActive = false
     @State private var searchOpen = false
     @State private var query = ""
     @FocusState private var searchFocused: Bool
@@ -89,8 +90,12 @@ struct LibraryView: View {
         .navigationBarTitleDisplayMode(selection.on || searchOpen ? .inline : .large)
         .toolbar { libraryToolbar }
         .onAppear {
+            viewActive = true
             stremio.syncLibraryViewer()
             stremio.loadLibraryAll()
+        }
+        .onDisappear {
+            viewActive = false
         }
         .onChange(of: stremio.veraCacheViewer) { oldTag, newTag in
             if oldTag != nil && oldTag != newTag {
@@ -769,9 +774,14 @@ struct LibraryView: View {
     @ViewBuilder
     private func holdMenuActions(for item: LibraryItem) -> some View {
         Button {
+            let who = stremio.viewer?.id
+            let whoTag = stremio.veraTag(stremio.viewer)
             stremio.libraryToggleWatched(item) {
-                if let url = URL(string: "stremio://detail/\(item.type)/\(item.id)") {
-                    openURL(url)
+                guard viewActive,
+                      stremio.viewer?.id == who,
+                      stremio.veraTag(stremio.viewer) == whoTag else { return }
+                if let pushRoute {
+                    pushRoute(.title(item.title.ref))
                 } else {
                     stremio.show("Open \(item.name) to change watched status.")
                 }

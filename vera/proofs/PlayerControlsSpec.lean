@@ -1,0 +1,518 @@
+/-
+  Vera iOS Player Controls, Gestures, Sheets & Sleep Timer Specification (`PlayerControlsSpec.lean`).
+  Proves the core state-machine invariants mirrored in `ios/Dxbi/Player/PlayerControlsModel.swift`:
+    1. Watch Party playback speed lock (`VeraPlaySpeed` parity): speed stays 1.0x in a party,
+       picks/holds cannot overwrite saved speed, leaving a party restores saved speed.
+    2. Sleep timer (`PlayerSleepTimer`): off never fires, minute countdown fires at most once
+       and resets to off, end-of-episode suppresses Up Next auto-play and resets to off.
+    3. Touch gestures & lock gating (`PlayerGestures` parity): single tap anywhere toggles
+       controls (never pauses), lock ignores everything except unlock reveal, 8% vertical edge
+       guard protects system gestures, double-tap zones (<35% / >65%) accumulate, hold-for-2x
+       clamps to [1.25x, 4.0x] and is disabled in Watch Party.
+    4. Subtitle timing step & size scaling, and skip/Up Next overlay mutual exclusion.
+    5. Up Next's place, countdown and "Watch credits", parts skipped on their own, and what the end goes on to.
+    6. A watch party's guest waits at the end for the host.
+    7. The subtitles a title remembers: only ever a better fit, never another language.
+-/
+
+namespace PlayerControls
+
+/-! ## Section 1: Watch Party speed lock (`VeraPlaySpeed` parity) -/
+
+/-- Speed represented in hundredths (e.g. `100` = 1.00x, `125` = 1.25x, `200` = 2.00x, `400` = 4.00x). -/
+structure SpeedState where
+  inParty : Bool
+  savedSpeed : Nat
+  activeSpeed : Nat
+  deriving DecidableEq, Repr
+
+def initSpeed (inParty : Bool) (saved : Nat) : SpeedState :=
+  let s := if saved == 0 then 100 else saved
+  { inParty := inParty, savedSpeed := s, activeSpeed := if inParty then 100 else s }
+
+def setParty (st : SpeedState) (on : Bool) : SpeedState :=
+  if st.inParty == on then st
+  else { st with inParty := on, activeSpeed := if on then 100 else st.savedSpeed }
+
+def pickSpeed (st : SpeedState) (rate : Nat) : SpeedState × Bool :=
+  if st.inParty then (st, false)
+  else ({ st with savedSpeed := rate, activeSpeed := rate }, true)
+
+def holdSpeed (st : SpeedState) (rate : Nat) : SpeedState × Bool :=
+  if st.inParty then (st, false)
+  else ({ st with activeSpeed := rate }, true)
+
+def releaseHold (st : SpeedState) (before : Nat) : SpeedState :=
+  if st.inParty then st else { st with activeSpeed := before }
+
+/-- Starting or joining a Watch Party always forces active speed to 1.00x (100) without losing saved speed. -/
+theorem party_forces_normal_speed_and_preserves_saved (st : SpeedState) (h : st.inParty = false) :
+    let st' := setParty st true
+    st'.activeSpeed = 100 ∧ st'.savedSpeed = st.savedSpeed := by
+  simp [setParty, h]
+
+/-- Leaving a Watch Party restores the viewer's saved speed. -/
+theorem leaving_party_restores_saved_speed (st : SpeedState) (h : st.inParty = true) :
+    (setParty st false).activeSpeed = st.savedSpeed := by
+  simp [setParty, h]
+
+/-- Picking or holding speed inside a Watch Party is rejected and leaves state completely unchanged. -/
+theorem party_rejects_pick_and_hold (st : SpeedState) (rate : Nat) (h : st.inParty = true) :
+    pickSpeed st rate = (st, false) ∧ holdSpeed st rate = (st, false) := by
+  simp [pickSpeed, holdSpeed, h]
+
+/-- Holding for 2x outside a party never overwrites `savedSpeed`. -/
+theorem hold_never_overwrites_saved_speed (st : SpeedState) (rate : Nat) :
+    (holdSpeed st rate).1.savedSpeed = st.savedSpeed := by
+  cases h : st.inParty <;> simp [holdSpeed, h]
+
+/-! ## Section 2: Sleep timer state machine -/
+
+inductive SleepTimer where
+  | off
+  | countdown (remainingSec : Nat)
+  | endOfEpisode
+  deriving DecidableEq, Repr
+
+structure SleepTickResult where
+  next : SleepTimer
+  shouldPause : Bool
+  deriving DecidableEq, Repr
+
+def tickSleepTimer (timer : SleepTimer) (playing : Bool) (elapsedSec : Nat) : SleepTickResult :=
+  match timer with
+  | .off => { next := .off, shouldPause := false }
+  | .endOfEpisode => { next := .endOfEpisode, shouldPause := false }
+  | .countdown rem =>
+    if !playing || elapsedSec == 0 then { next := .countdown rem, shouldPause := false }
+    else if elapsedSec >= rem then { next := .off, shouldPause := true }
+    else { next := .countdown (rem - elapsedSec), shouldPause := false }
+
+structure SleepEofResult where
+  next : SleepTimer
+  suppressUpNext : Bool
+  deriving DecidableEq, Repr
+
+def sleepOnEndOfEpisode (timer : SleepTimer) : SleepEofResult :=
+  match timer with
+  | .endOfEpisode => { next := .off, suppressUpNext := true }
+  | other => { next := other, suppressUpNext := false }
+
+/-- An off sleep timer never fires a pause. -/
+theorem off_timer_never_pauses (playing : Bool) (elapsed : Nat) :
+    (tickSleepTimer .off playing elapsed).shouldPause = false := rfl
+
+/-- Reaching zero pauses playback AND resets the timer to `.off` so it can never fire twice. -/
+theorem countdown_expiry_pauses_and_resets (rem elapsed : Nat) (hpos : elapsed > 0) (hge : elapsed ≥ rem) :
+    tickSleepTimer (.countdown rem) true elapsed = { next := .off, shouldPause := true } := by
+  have hne : (elapsed == 0) = false := beq_false_of_ne (Nat.ne_of_gt hpos)
+  simp [tickSleepTimer, hne, hge]
+
+/-- Firing once leaves the timer `.off`, so a subsequent tick cannot fire again. -/
+theorem countdown_fires_at_most_once (rem e1 e2 : Nat) (playing2 : Bool) (hpos : e1 > 0) (hge : e1 ≥ rem) :
+    let r1 := tickSleepTimer (.countdown rem) true e1
+    (tickSleepTimer r1.next playing2 e2).shouldPause = false := by
+  rw [countdown_expiry_pauses_and_resets rem e1 hpos hge]
+  rfl
+
+/-- End-of-episode timer suppresses Up Next auto-advance and resets to `.off`. -/
+theorem end_of_episode_suppresses_up_next_and_resets :
+    sleepOnEndOfEpisode .endOfEpisode = { next := .off, suppressUpNext := true } := rfl
+
+/-! ## Section 3: Touch gestures & lock gating (`PlayerGestures` parity) -/
+
+inductive TapOutcome where
+  | showUnlock
+  | showControls
+  | hideControls
+  deriving DecidableEq, Repr
+
+/-- Single tap anywhere on the video ALWAYS toggles controls (never pauses; pausing is the pause button's). -/
+def onSingleTap (locked controlsVisible : Bool) : TapOutcome :=
+  if locked then .showUnlock
+  else if controlsVisible then .hideControls
+  else .showControls
+
+theorem single_tap_never_pauses_and_toggles_unlocked (visible : Bool) :
+    onSingleTap false visible = (if visible then .hideControls else .showControls) := by
+  cases visible <;> rfl
+
+theorem single_tap_while_locked_only_shows_unlock (visible : Bool) :
+    onSingleTap true visible = .showUnlock := rfl
+
+inductive DoubleTapDir where
+  | none
+  | back
+  | forward
+  deriving DecidableEq, Repr
+
+/-- `xPct` in `0..100`: `< 35` skips back, `> 65` skips forward, middle `[35, 65]` does nothing. -/
+def doubleTapDirection (locked enabled : Bool) (xPct : Nat) : DoubleTapDir :=
+  if locked || !enabled then .none
+  else if xPct < 35 then .back
+  else if xPct > 65 then .forward
+  else .none
+
+theorem locked_or_disabled_double_tap_is_none (locked enabled : Bool) (xPct : Nat)
+    (h : locked = true ∨ enabled = false) :
+    doubleTapDirection locked enabled xPct = .none := by
+  rcases h with rfl | rfl <;> simp [doubleTapDirection]
+
+theorem middle_zone_double_tap_is_none (locked enabled : Bool) (xPct : Nat) (h1 : 35 ≤ xPct) (h2 : xPct ≤ 65) :
+    doubleTapDirection locked enabled xPct = .none := by
+  have hlt : ¬ xPct < 35 := by omega
+  have hgt : ¬ xPct > 65 := by omega
+  cases locked <;> cases enabled <;> simp [doubleTapDirection, hlt, hgt]
+
+/-- Vertical edge guard: drags starting within 8% of top or bottom edge belong to iOS system gestures. -/
+def dragAllowedAtY (locked : Bool) (yPct : Nat) : Bool :=
+  !locked && yPct >= 8 && yPct <= 92
+
+theorem edge_drag_is_rejected (locked : Bool) (yPct : Nat) (h : yPct < 8 ∨ yPct > 92) :
+    dragAllowedAtY locked yPct = false := by
+  cases locked
+  · rcases h with h1 | h2
+    · have : ¬ yPct ≥ 8 := by omega
+      simp [dragAllowedAtY, this]
+    · have : ¬ yPct ≤ 92 := by omega
+      simp [dragAllowedAtY, this]
+  · simp [dragAllowedAtY]
+
+/-- Hold-for-2x stepped speed in hundredths: `200 + steps * 25`, clamped to `[125, 400]`. -/
+def clampHoldSpeed (rawHundredths : Int) : Nat :=
+  if rawHundredths <= 125 then 125
+  else if rawHundredths >= 400 then 400
+  else rawHundredths.toNat
+
+theorem hold_speed_always_in_bounds (raw : Int) :
+    125 ≤ clampHoldSpeed raw ∧ clampHoldSpeed raw ≤ 400 := by
+  unfold clampHoldSpeed
+  by_cases h1 : raw ≤ 125
+  · simp [h1]
+  · by_cases h2 : raw ≥ 400
+    · simp [h1, h2]
+    · simp [h1, h2]
+      omega
+
+/-! ## Section 4: Subtitle timing clamp & overlay visibility mutual exclusion -/
+
+/-- Subtitle delay in milliseconds, stepped by ±250 ms and clamped to `[-60_000, +60_000]`. -/
+def stepSubtitleDelayMs (currentMs deltaMs : Int) : Int :=
+  let next := currentMs + deltaMs
+  if next < -60000 then -60000
+  else if next > 60000 then 60000
+  else next
+
+theorem subtitle_delay_stays_in_bounds (cur delta : Int) :
+    -60000 ≤ stepSubtitleDelayMs cur delta ∧ stepSubtitleDelayMs cur delta ≤ 60000 := by
+  unfold stepSubtitleDelayMs
+  by_cases h1 : cur + delta < -60000
+  · simp [h1]
+  · by_cases h2 : cur + delta > 60000
+    · simp [h1, h2]
+    · simp [h1, h2]
+      omega
+
+/-- Skip pill visibility: hidden whenever locked, sheet open, gesture guide open, or Up Next card is showing. -/
+def showSkipPill (hasSegment locked sheetOpen guideOpen upNextVisible : Bool) : Bool :=
+  hasSegment && !locked && !sheetOpen && !guideOpen && !upNextVisible
+
+/-- Up Next card visibility: hidden whenever controls bar is shown, locked, sheet open, guide open, or dismissed. -/
+def showUpNextCard (upNextDue dismissed controlsVisible locked sheetOpen guideOpen : Bool) : Bool :=
+  upNextDue && !dismissed && !controlsVisible && !locked && !sheetOpen && !guideOpen
+
+/-- What is on the screen as the Up Next card comes: the controls and an open sheet both make way for it, as in Android's
+    `showUpNext` (`controls.hide()`). Only a finger on the seek bar keeps things as they are. -/
+def upNextArrives (scrubbing controlsVisible sheetOpen : Bool) : Bool × Bool :=
+  if scrubbing then (controlsVisible, sheetOpen) else (false, false)
+
+/-- So a card that comes is seen, whatever was open (unless locked, or under the gestures guide). -/
+theorem up_next_is_seen_as_it_comes (controlsVisible sheetOpen : Bool) :
+    let after := upNextArrives false controlsVisible sheetOpen
+    showUpNextCard true false after.1 false after.2 false = true := by
+  rfl
+
+/-- Nothing moves under a finger on the seek bar. -/
+theorem up_next_leaves_scrubbing_alone (controlsVisible sheetOpen : Bool) :
+    upNextArrives true controlsVisible sheetOpen = (controlsVisible, sheetOpen) := by
+  rfl
+
+/-- Skip pill and Up Next card can NEVER both show at the same time. -/
+theorem skip_and_up_next_never_overlap
+    (hasSegment upNextDue dismissed controlsVisible locked sheetOpen guideOpen : Bool) :
+    let upNext := showUpNextCard upNextDue dismissed controlsVisible locked sheetOpen guideOpen
+    let skip := showSkipPill hasSegment locked sheetOpen guideOpen upNext
+    !(skip && upNext) = true := by
+  cases hasSegment <;> cases upNextDue <;> cases dismissed <;> cases controlsVisible <;>
+    cases locked <;> cases sheetOpen <;> cases guideOpen <;> rfl
+
+/-- When locked or a sheet or guide is open, neither Skip pill nor Up Next card shows. -/
+theorem overlays_hidden_when_locked_sheet_or_guide
+    (hasSegment upNextDue dismissed controlsVisible locked sheetOpen guideOpen : Bool)
+    (h : locked = true ∨ sheetOpen = true ∨ guideOpen = true) :
+    let upNext := showUpNextCard upNextDue dismissed controlsVisible locked sheetOpen guideOpen
+    let skip := showSkipPill hasSegment locked sheetOpen guideOpen upNext
+    upNext = false ∧ skip = false := by
+  rcases h with rfl | rfl | rfl <;>
+    simp [showUpNextCard, showSkipPill]
+
+/-! ## Section 5: Up Next, skipping and the end of a video (`PlayerActivity.kt` parity, times in ms) -/
+
+/-- Up Next eligibility: never for a watch party's guest, nor with the sleep timer on "End of episode". -/
+def upNextEligible (hasNext isGuest : Bool) (countdownSec : Nat) (timer : SleepTimer) : Bool :=
+  hasNext && !isGuest && decide (countdownSec > 0) && (timer != .endOfEpisode)
+
+theorem end_of_episode_timer_suppresses_up_next (hasNext isGuest : Bool) (c : Nat) :
+    upNextEligible hasNext isGuest c .endOfEpisode = false := by
+  simp [upNextEligible]
+
+theorem guest_never_gets_up_next (hasNext : Bool) (c : Nat) (timer : SleepTimer) :
+    upNextEligible hasNext true c timer = false := by
+  simp [upNextEligible]
+
+/-- Where the card comes: 10 s into the credits (sooner when the countdown wouldn't fit before the end), else `window`
+    before the end (0: the card is off). Videos under 30 s have none. -/
+def upNextAt (credits : Option Nat) (duration countdownSec window : Nat) : Option Nat :=
+  if duration < 30000 then none
+  else match credits with
+    | some c => some (min (c + 10000) (max c (duration - (countdownSec + 2) * 1000)))
+    | none => if window = 0 then none else some (duration - window)
+
+/-- With credits times the card never comes before the credits, nor later than 10 s into them. -/
+theorem card_comes_in_the_credits (c duration countdown window a : Nat)
+    (h : upNextAt (some c) duration countdown window = some a) : c ≤ a ∧ a ≤ c + 10000 := by
+  unfold upNextAt at h
+  by_cases hd : duration < 30000
+  · simp [hd] at h
+  · simp [hd] at h
+    omega
+
+/-- The card switched off (no credits times): it never comes on its own. -/
+theorem card_off_never_comes (duration countdown : Nat) : upNextAt none duration countdown 0 = none := by
+  simp [upNextAt]
+
+structure UpNextState where
+  isOpen : Bool
+  dismissed : Bool
+  openedAt : Option Nat
+  total : Nat
+  left : Nat
+  deriving DecidableEq, Repr
+
+def closedUpNext : UpNextState := { isOpen := false, dismissed := false, openedAt := none, total := 0, left := 0 }
+
+/-- Where the card would have to be left behind for "Watch credits" to be forgotten -/
+def forgetBefore (st : UpNextState) (at_ : Nat) : Nat :=
+  match st.openedAt with
+  | some o => min at_ o
+  | none => at_
+
+/-- One look at the position. `playableSec`: what's left to play at this speed. -/
+def syncUpNext (st : UpNextState) (pos at_ countdownSec playableSec : Nat) : UpNextState :=
+  if pos + 2000 < forgetBefore st at_ then closedUpNext
+  else if at_ ≤ pos ∧ st.dismissed = false ∧ st.isOpen = false then
+    { isOpen := true, dismissed := false, openedAt := some pos,
+      total := max 1 (min countdownSec playableSec), left := max 1 (min countdownSec playableSec) }
+  else st
+
+/-- Going back to well before the card's place starts it afresh. -/
+theorem seek_back_resets_up_next (st : UpNextState) (pos at_ c p : Nat) (h : pos + 2000 < forgetBefore st at_) :
+    syncUpNext st pos at_ c p = closedUpNext := by
+  simp [syncUpNext, h]
+
+/-- "Watch credits" stays while the video is within 2 s of where the card came, or after it. -/
+theorem watch_credits_stays (st : UpNextState) (pos at_ c p : Nat) (hd : st.dismissed = true)
+    (h : ¬ pos + 2000 < forgetBefore st at_) : syncUpNext st pos at_ c p = st := by
+  simp [syncUpNext, h, hd]
+
+/-- The countdown is never longer than what's left to play. -/
+theorem countdown_never_passes_the_end (st : UpNextState) (pos at_ c p : Nat) (hp : 1 ≤ p)
+    (hclosed : st.isOpen = false) (hopen : (syncUpNext st pos at_ c p).isOpen = true) :
+    (syncUpNext st pos at_ c p).left ≤ p := by
+  unfold syncUpNext at *
+  by_cases h1 : pos + 2000 < forgetBefore st at_
+  · simp [h1, closedUpNext] at hopen
+  · by_cases h2 : at_ ≤ pos ∧ st.dismissed = false ∧ st.isOpen = false
+    · simp only [h1, h2, ite_false, and_self, ite_true]
+      omega
+    · simp only [h1, h2, ite_false] at hopen
+      simp [hclosed] at hopen
+
+/-- Countdown only decrements and auto-advances while the Up Next card is actually visible. -/
+def tickUpNext (st : UpNextState) (cardVisible playing : Bool) : UpNextState × Bool :=
+  if !cardVisible || !playing || st.dismissed then (st, false)
+  else if st.left > 1 then ({ st with left := st.left - 1 }, false)
+  else if st.left == 1 then ({ st with left := 0 }, true)
+  else (st, false)
+
+theorem hidden_up_next_card_never_decrements_or_advances (st : UpNextState) (playing : Bool) :
+    tickUpNext st false playing = (st, false) := rfl
+
+inductive AutoSkip where
+  | off
+  | intro
+  | all
+  deriving DecidableEq, Repr
+
+/-- Skips a part on its own. Credits that run to the end only after the video played before them (`armed`): a video
+    opened in its credits isn't left at once. -/
+def skipsItself (mode : AutoSkip) (guest isCredits runsToEnd armed : Bool) : Bool :=
+  !guest && (mode == .all || (mode == .intro && !isCredits)) && (!runsToEnd || armed)
+
+theorem guest_never_skips_on_its_own (mode : AutoSkip) (c r a : Bool) : skipsItself mode true c r a = false := by
+  simp [skipsItself]
+
+theorem opened_in_credits_never_leaves_at_once (mode : AutoSkip) (g c : Bool) :
+    skipsItself mode g c true false = false := by
+  simp [skipsItself]
+
+/-- Whether the end (or credits skipped on their own) goes on to the next episode. The card being off doesn't matter. -/
+def goesOn (hasNext guest dismissed : Bool) (countdownSec : Nat) (timer : SleepTimer) : Bool :=
+  upNextEligible hasNext guest countdownSec timer && !dismissed
+
+theorem watch_credits_ends_here (hasNext guest : Bool) (c : Nat) (timer : SleepTimer) :
+    goesOn hasNext guest true c timer = false := by
+  simp [goesOn]
+
+theorem end_of_episode_timer_ends_here (hasNext guest dismissed : Bool) (c : Nat) :
+    goesOn hasNext guest dismissed c .endOfEpisode = false := by
+  simp [goesOn, upNextEligible]
+
+/-! ## Section 6: A watch party's guest at the end of the video -/
+
+inductive EndOutcome where
+  | close
+  | wait
+  deriving DecidableEq, Repr
+
+/-- The host moves everyone on: a guest's player stays until then. -/
+def onVideoEnd (guest : Bool) : EndOutcome := if guest then .wait else .close
+
+/-- The party changed (left, ended, or this viewer hosts it now): a player that waited at the end closes. -/
+def closesOnPartyChange (wasGuest isGuest waiting : Bool) : Bool := wasGuest && !isGuest && waiting
+
+theorem guest_waits_at_the_end : onVideoEnd true = .wait := rfl
+
+theorem still_guest_keeps_waiting (wasGuest waiting : Bool) : closesOnPartyChange wasGuest true waiting = false := by
+  simp [closesOnPartyChange]
+
+theorem leaving_closes_a_waiting_player : closesOnPartyChange true false true = true := rfl
+
+/-! ## Section 7: The subtitles a title remembers (`PlayerTrackController.fitOf`, `SubtitleAutoSpec.lean`'s order) -/
+
+/-- 0: another language, 1: signs only though a full one was picked, 3: the language from elsewhere, 4: just that -/
+def savedFit (sameLanguage isSigns wantsSigns sameSource : Bool) : Nat :=
+  if !sameLanguage then 0
+  else if isSigns && !wantsSigns then 1
+  else if isSigns == wantsSigns && sameSource then 4
+  else 3
+
+inductive SavedStep where
+  | leave
+  | off
+  | show
+  deriving DecidableEq, Repr
+
+/-- `shown`: how well the one that's on fits (none: off). Only ever up the order, and never another language. -/
+def savedStep (shown : Option Nat) (best : Nat) : SavedStep :=
+  if best > shown.getD 0 then .show
+  else if shown = some 0 then .off
+  else .leave
+
+theorem another_language_never_stays (best : Nat) : savedStep (some 0) best ≠ .leave := by
+  unfold savedStep
+  by_cases h : best > 0 <;> simp [h]
+
+theorem the_right_one_stays (best : Nat) (h : best ≤ 4) : savedStep (some 4) best = .leave := by
+  have : ¬ best > 4 := by omega
+  simp [savedStep, this]
+
+theorem another_language_is_never_shown (isSigns wantsSigns sameSource : Bool) (shown : Option Nat) :
+    savedStep shown (savedFit false isSigns wantsSigns sameSource) ≠ .show := by
+  cases shown with
+  | none => simp [savedStep, savedFit]
+  | some n => by_cases h : n = 0 <;> simp [savedStep, savedFit, h]
+
+/-! ## Section 8: Episode switching, auto-skip order, EOF rewind pause, reload track picks, orientation hold -/
+
+/-- Switching episodes is forbidden while closing, for a watch party guest, for an unreleased episode, or for the current one. -/
+def canSwitchEpisode (closing isGuest upcoming isCurrent : Bool) : Bool :=
+  !closing && !isGuest && !upcoming && !isCurrent
+
+theorem guest_cannot_switch_episode (closing upcoming isCurrent : Bool) :
+    canSwitchEpisode closing true upcoming isCurrent = false := by
+  simp [canSwitchEpisode]
+
+theorem upcoming_episode_cannot_switch (closing isGuest isCurrent : Bool) :
+    canSwitchEpisode closing isGuest true isCurrent = false := by
+  simp [canSwitchEpisode]
+
+inductive UpdateAction where
+  | autoSkip
+  | openUpNext
+  | none
+  deriving DecidableEq, Repr
+
+/-- Auto-skip runs before Up Next (`PlayerActivity.kt:386`): when credits auto-skip is due,
+    it fires before Up Next opens and suppresses it. -/
+def updateOrder (skipDue upNextDue : Bool) : UpdateAction :=
+  if skipDue then .autoSkip
+  else if upNextDue then .openUpNext
+  else .none
+
+theorem auto_skip_wins_over_up_next (upNextDue : Bool) :
+    updateOrder true upNextDue = .autoSkip := rfl
+
+/-- Seeking back from end-of-episode (e.g. a party guest receiving `pause` then `seek`)
+    keeps playback paused when `preservePause` is set. -/
+def pauseAfterPlayAgain (wasPaused preservePause : Bool) : Bool :=
+  if preservePause then wasPaused else false
+
+theorem party_seek_from_eof_preserves_pause :
+    pauseAfterPlayAgain true true = true := rfl
+
+inductive KeptSub where
+  | none
+  | off
+  | track (id : Nat)
+  deriving DecidableEq, Repr
+
+/-- Picking a subtitle while a reconnect/reload is still pending updates `keptSubtitle`
+    instead of clearing it, so `putBackTracks` applies the user's pick after tracks reload. -/
+def keptAfterSubtitlePick (reloading : Bool) (picked : Option Nat) : KeptSub :=
+  if !reloading then .none
+  else match picked with
+    | none => .off
+    | some id => .track id
+
+theorem subtitle_pick_during_reload_is_kept (id : Nat) :
+    keptAfterSubtitlePick true (some id) = .track id := rfl
+
+theorem subtitle_off_during_reload_is_kept :
+    keptAfterSubtitlePick true none = .off := rfl
+
+inductive HeldOrientation where
+  | free
+  | portrait
+  | landscape
+  deriving DecidableEq, Repr
+
+/-- Once the physical device rotates into the manually held family, the hold releases so the
+    player follows physical rotation again (`PhoneControls.kt:198`). -/
+def releaseHeldOrientation (held : HeldOrientation) (devicePortrait deviceLandscape : Bool) : HeldOrientation :=
+  match held with
+  | .free => .free
+  | .portrait => if devicePortrait then .free else .portrait
+  | .landscape => if deviceLandscape then .free else .landscape
+
+theorem turning_into_held_portrait_releases_hold (l : Bool) :
+    releaseHeldOrientation .portrait true l = .free := rfl
+
+theorem turning_into_held_landscape_releases_hold (p : Bool) :
+    releaseHeldOrientation .landscape p true = .free := rfl
+
+theorem opposite_orientation_keeps_hold :
+    releaseHeldOrientation .portrait false true = .portrait ∧
+    releaseHeldOrientation .landscape true false = .landscape := ⟨rfl, rfl⟩
+
+end PlayerControls
