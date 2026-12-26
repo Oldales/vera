@@ -345,7 +345,7 @@ final class SearchTests: XCTestCase {
 
     func testRecentsIsolationAndUndoAcrossViewers() {
         let defaults = freshDefaults()
-        let lane = SearchLane(shared: VeraShared(NoEngineYet()), defaults: defaults)
+        let lane = SearchLane(shared: VeraShared(NoEngine()), defaults: defaults)
 
         lane.syncViewer(id: "adult", tag: "adult:0", stremio: nil)
         lane.recordRecent("a") // too short, ignored
@@ -380,13 +380,13 @@ final class SearchTests: XCTestCase {
     func testLegacyNewlineRecentsMigration() {
         let defaults = freshDefaults()
         defaults.set("Harbour Lights\nNorth Station\nx", forKey: "recentSearches.main")
-        let lane = SearchLane(shared: VeraShared(NoEngineYet()), defaults: defaults)
+        let lane = SearchLane(shared: VeraShared(NoEngine()), defaults: defaults)
         lane.syncViewer(id: "main", tag: "main:0", stremio: nil)
         XCTAssertEqual(lane.recents.map(\.query), ["Harbour Lights", "North Station"])
     }
 
     func testFallbackWhenSharedEngineIsNotHere() {
-        let lane = SearchLane(shared: VeraShared(NoEngineYet()), defaults: freshDefaults())
+        let lane = SearchLane(shared: VeraShared(NoEngine()), defaults: freshDefaults())
         lane.syncViewer(id: "main", tag: "main:0", stremio: nil)
         lane.runTypedSearch("orbit", stremio: nil)
         XCTAssertFalse(lane.usingShared)
@@ -395,7 +395,7 @@ final class SearchTests: XCTestCase {
     }
 
     func testConfigWithoutTmdbClearsHighestRatedOrder() {
-        let lane = SearchLane(shared: VeraShared(NoEngineYet()), defaults: freshDefaults())
+        let lane = SearchLane(shared: VeraShared(NoEngine()), defaults: freshDefaults())
         var choices = SearchChoices()
         choices.selectOrder(.rated)
         lane.updateChoices(choices)
@@ -458,7 +458,7 @@ final class SearchTests: XCTestCase {
         // Never falls back to another type's catalog
         XCTAssertNil(SearchLane.genreDiscoverLink(from: [movieRow], type: "series", genre: "Mystery"))
 
-        let lane = SearchLane(shared: VeraShared(NoEngineYet()), defaults: freshDefaults())
+        let lane = SearchLane(shared: VeraShared(NoEngine()), defaults: freshDefaults())
         XCTAssertTrue(lane.shouldAutoStartDiscover(hasRequest: false))
         lane.discoverRequested = true
         XCTAssertFalse(lane.shouldAutoStartDiscover(hasRequest: false))

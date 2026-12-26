@@ -19,6 +19,7 @@ enum SearchSheetTab: String, CaseIterable {
 struct SearchTypedSheet: View {
     var lane: SearchLane
     @State var tab: SearchSheetTab
+    @State private var scrollHeight: CGFloat?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var textSize
 
@@ -29,10 +30,15 @@ struct SearchTypedSheet: View {
         "\(resultCount.formatted()) \(resultCount == 1 ? "title" : "titles") · changes apply live"
     }
 
+    private var sheetContentHeight: CGFloat? {
+        scrollHeight.map { $0 + VeraSize.touch + (tab == .filter ? 56 : 0) }
+    }
+
     var body: some View {
         VeraSheet(
             title: "Filter & Sort",
-            detents: textSize.isAccessibilitySize ? [.large] : [.fraction(0.64), .large]
+            detents: textSize.isAccessibilitySize ? [.large] : [.fraction(0.64), .large],
+            contentHeight: sheetContentHeight
         ) {
             VStack(spacing: 0) {
                 tabBar
@@ -163,6 +169,11 @@ struct SearchTypedSheet: View {
             .padding(.horizontal, VeraSpace.gutter)
             .padding(.bottom, VeraSpace.sm)
         }
+        .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, height in
+            guard height > 0 else { return }
+            let rounded = ceil(height)
+            if abs(rounded - (scrollHeight ?? 0)) >= 2 { scrollHeight = rounded }
+        }
     }
 
     // MARK: - Sort tab
@@ -231,6 +242,11 @@ struct SearchTypedSheet: View {
             }
             .padding(.horizontal, VeraSpace.gutter)
             .padding(.bottom, VeraSpace.xl)
+        }
+        .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, height in
+            guard height > 0 else { return }
+            let rounded = ceil(height)
+            if abs(rounded - (scrollHeight ?? 0)) >= 2 { scrollHeight = rounded }
         }
     }
 

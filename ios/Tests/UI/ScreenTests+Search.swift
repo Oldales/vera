@@ -163,14 +163,13 @@ extension ScreenTests {
                 typeSearch("mystery")
                 waitFor("Mystery films")
                 app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Mystery films")).firstMatch.tap()
-                waitFor("Mystery")
                 waitFor("The Long Orbit")
                 app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "The Long Orbit")).firstMatch.tap()
                 waitFor("Two engineers")
                 app.navigationBars.buttons.firstMatch.tap()
-                waitFor("Mystery")
+                waitFor("The Long Orbit")
                 app.navigationBars.buttons.firstMatch.tap()
-                waitFor("Mystery films")
+                waitFor("Browse all of them")
             }
 
             // 5. Typo help ("Close to") + notice + missed banner

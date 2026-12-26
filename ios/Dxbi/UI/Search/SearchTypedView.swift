@@ -26,6 +26,7 @@ struct SearchTypedView: View {
         var type: String
         var label: String
         var icon: String
+        var link: String
         var id: String { "\(genre.id):\(type)" }
     }
 
@@ -33,7 +34,8 @@ struct SearchTypedView: View {
     private var genreShortcuts: [GenreShortcutRowItem] {
         lane.matchingGenres.flatMap { genre in
             [("movie", "films", "film"), ("series", "series", "tv")].compactMap { type, label, icon in
-                stremio.hasDiscoverCatalog(for: type) ? GenreShortcutRowItem(genre: genre, type: type, label: label, icon: icon) : nil
+                guard let link = SearchLane.genreDiscoverLink(from: stremio.allRows, type: type, genre: genre.name) else { return nil }
+                return GenreShortcutRowItem(genre: genre, type: type, label: label, icon: icon, link: link)
             }
         }
     }
@@ -109,7 +111,7 @@ struct SearchTypedView: View {
         if hasShortcuts {
             VStack(spacing: 0) {
                 ForEach(genreShortcuts) { item in
-                    NavigationLink(value: Route.discover) {
+                    NavigationLink(value: Route.browse(link: item.link, name: "\(item.genre.name) \(item.label)")) {
                         SearchShortcutRowContent(
                             title: "\(item.genre.name) \(item.label)",
                             subtitle: "Browse all of them",
@@ -118,10 +120,6 @@ struct SearchTypedView: View {
                         )
                     }
                     .buttonStyle(VeraPressStyle(scale: 0.98))
-                    .simultaneousGesture(TapGesture().onEnded {
-                        VeraHaptics.tick()
-                        stremio.discoverForGenre(type: item.type, genre: item.genre.name)
-                    })
                     .accessibilityElement(children: .combine)
                 }
                 ForEach(visiblePeople) { person in

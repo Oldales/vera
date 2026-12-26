@@ -240,6 +240,8 @@ final class SearchLane: LaneState {
     private(set) var recents: [SearchRecent] = []
     /** True once a Discover request (such as a genre shortcut) is in flight so `discoverStart()` won't overwrite it */
     var discoverRequested = false
+    /** Last Browse route link loaded by `BrowseView` so Back from a title page keeps the list in place */
+    var lastBrowseLink: String?
 
     @ObservationIgnored private let shared: VeraShared
     @ObservationIgnored private let defaults: UserDefaults
@@ -291,6 +293,7 @@ final class SearchLane: LaneState {
         sawReconnectWhileLoading = false
         recents = []
         discoverRequested = false
+        lastBrowseLink = nil
         viewerId = nil
         viewerTag = nil
     }
