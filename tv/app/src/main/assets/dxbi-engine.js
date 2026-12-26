@@ -54,7 +54,10 @@ const HOST_METHODS = Object.freeze({
   isPhone: Object.freeze({ android: true, ios: true }),
   version: Object.freeze({ android: true, ios: true }),
   veraProbeStream: Object.freeze({ android: true, ios: true }),
-  // Android-only host capabilities (optional on iOS; host adapter degrades gracefully)
+  veraCheckUpdates: Object.freeze({ android: true, ios: true }),
+  // Android-only host capabilities (optional on iOS; host adapter degrades gracefully).
+  // The four veraProblem* methods bridge Android's native VeraCrashLog queue; iOS has no native crash queue
+  // (live iOS errors log directly to window.veraLog?.add and user reports use report.preview / report.send).
   torrentUrl: Object.freeze({ android: true, ios: false }),
   askTorrent: Object.freeze({ android: true, ios: false }),
   dismissTorrent: Object.freeze({ android: true, ios: false }),
@@ -62,7 +65,6 @@ const HOST_METHODS = Object.freeze({
   veraProblemQueued: Object.freeze({ android: true, ios: false }),
   veraProblemsQueued: Object.freeze({ android: true, ios: false }),
   veraProblemAccount: Object.freeze({ android: true, ios: false }),
-  veraCheckUpdates: Object.freeze({ android: true, ios: false }),
   veraVoiceSearch: Object.freeze({ android: true, ios: false }),
   rankSearch: Object.freeze({ android: true, ios: false }),
   veraOfferOtherApp: Object.freeze({ android: true, ios: false }),
