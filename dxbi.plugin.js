@@ -71992,6 +71992,9 @@ function createMoods(deps = {}) {
       const out = this.options();
       for (const k of Object.keys(this.OPTIONS)) if (next && typeof next[k] === "boolean") out[k] = next[k];
       this._writeJson(this.optionsKey(), out);
+      // (a full or closed storage: the switch goes back on screen, as nothing was saved)
+      const kept = this.options();
+      if (Object.keys(out).some((k) => kept[k] !== out[k])) throw new Error("Couldn't save that. Try again.");
       return out;
     },
     // What they get (ShareSetupSpec.lean): the switch is the choice, saved at once and never undone by a send that fails.
@@ -72334,35 +72337,51 @@ function createMoods(deps = {}) {
       const needSettings = kept.some((l) => l.allowSettings && this._getLinkRecord("out", l.id, l.since)?.allowSettings && curOpts.settings);
       const { payload: full } = await this.build(session, false, { home: needHome, settings: needSettings, keep: true });
       const name = this.myName();
-      const sent = this._readJson(this.sentKey(), {});
-      let sentChanged = false;
+      // (each on its own: a send that fails for one person must not lose what another is known to have)
+      const had = (slot, digest) => {
+        const sent = this._readJson(this.sentKey(), {});
+        if (digest) sent[slot] = digest; else delete sent[slot];
+        this._writeJson(this.sentKey(), sent);
+      };
       for (const l of kept) {
         this.check(session);
         const rec = this._getLinkRecord("out", l.id, l.since);
         if (!rec) continue;
-        // Never send Home or settings to a link whose approved scope did not include them.
-        // (asked again for each link: something switched off since the update was built stays here)
-        const nowOpts = this.options();
-        const allowHome = !!(l.allowHome && rec.allowHome && curOpts.home && nowOpts.home);
-        const allowSettings = !!(l.allowSettings && rec.allowSettings && curOpts.settings && nowOpts.settings);
-        const scopedPayload = {
-          v: 2,
-          keep: true,
-          addons: full.addons,
-          home: allowHome ? full.home : null,
-          settings: allowSettings ? full.settings : null,
-        };
         const slot = `${l.id}:${l.since}`;
-        const digest = this.hash(JSON.stringify([scopedPayload, name]));
-        if (sent[slot] === digest) continue;
         const nextRev = (Number(l.rev) || 1) + 1;
-        const aad = ["vera-share-v2", session.id, l.id, l.since, nextRev];
-        const { iv, ciphertext } = await this.encryptEnvelope(rec.key, aad, scopedPayload);
-        await this.ask("push", { member: l.id, since: l.since, rev: nextRev, iv, ciphertext, name }, session);
-        sent[slot] = digest;
-        sentChanged = true;
+        // Never send Home or settings to a link whose approved scope did not include them, nor something switched off
+        // since the update was built (sendsHome in ShareSetupSpec.lean).
+        const allowed = () => {
+          const now = this.options();
+          return {
+            home: !!(l.allowHome && rec.allowHome && curOpts.home && now.home),
+            settings: !!(l.allowSettings && rec.allowSettings && curOpts.settings && now.settings),
+          };
+        };
+        let allow = allowed(), digest = "", sealed = null;
+        for (;;) {
+          const scopedPayload = {
+            v: 2,
+            keep: true,
+            addons: full.addons,
+            home: allow.home ? full.home : null,
+            settings: allow.settings ? full.settings : null,
+          };
+          digest = this.hash(JSON.stringify([scopedPayload, name]));
+          sealed = null;
+          if (this._readJson(this.sentKey(), {})[slot] === digest) break;
+          sealed = await this.encryptEnvelope(rec.key, ["vera-share-v2", session.id, l.id, l.since, nextRev], scopedPayload);
+          this.check(session);
+          // (sealing it takes a moment: sealed again without what was switched off in it)
+          const now = allowed();
+          if ((!allow.home || now.home) && (!allow.settings || now.settings)) break;
+          allow = now;
+        }
+        if (!sealed) continue;
+        had(slot, "");
+        await this.ask("push", { member: l.id, since: l.since, rev: nextRev, iv: sealed.iv, ciphertext: sealed.ciphertext, name }, session);
+        had(slot, digest);
       }
-      if (sentChanged) this._writeJson(this.sentKey(), sent);
     },
 
     // ---- member: peek, claim, claimState, step, disconnect ----

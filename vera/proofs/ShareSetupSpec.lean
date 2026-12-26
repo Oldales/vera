@@ -527,6 +527,20 @@ theorem switched_off_isnt_sent (approved : Bool) (built going : Choice) (h : goi
     sendsHome approved built going = false := by
   simp [sendsHome, h]
 
+/-- What a kept link is known to have (`vera.shareSent`): forgotten before a send, written down once it went through.
+One whose answer was lost isn't counted as had. -/
+def knownAfterSend (heard : Bool) (payload : Nat) : Option Nat := if heard then some payload else none
+
+/-- It's left out of an update only when it's known to have just that. -/
+def skips (known : Option Nat) (payload : Nat) : Bool := known == some payload
+
+theorem unheard_is_sent_again (payload next : Nat) : skips (knownAfterSend false payload) next = false := by
+  simp [skips, knownAfterSend]
+
+theorem skipped_has_it (heard : Bool) (payload next : Nat) (h : skips (knownAfterSend heard payload) next = true) :
+    heard = true ∧ next = payload := by
+  cases heard <;> simp_all [skips, knownAfterSend]
+
 theorem unapproved_isnt_sent (built going : Choice) : sendsHome false built going = false := by
   simp [sendsHome]
 

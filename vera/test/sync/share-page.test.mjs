@@ -552,6 +552,63 @@ describe("Share your setup v2: client E2EE", () => {
     assert.equal(samHas(sam), "Owner Home");
   }));
 
+  test("nor when it's switched off while the update is being sealed", () => world(async ({ page }) => {
+    const alex = page("key-alex", "Alex", structuredClone(HOME));
+    const sam = page("key-sam", "Sam");
+    await pair(alex, sam);
+    await finish(sam.share, "alex");
+    alex.store.set("homeLayout:main", { order: ["owner-row"], hidden: [], names: { "owner-row": "New Home" } });
+    const seal = alex.share.encryptEnvelope;
+    const sealed = [];
+    alex.share.encryptEnvelope = async function (key, aad, payload) {
+      sealed.push(!!payload.home);
+      const out = await seal.call(this, key, aad, payload);
+      if (sealed.length === 1) this.setOptions({ home: false });
+      return out;
+    };
+    await alex.share.sync();
+    assert.deepEqual(sealed, [true, false], "sealed again without it");
+    await sam.share.sync();
+    assert.equal(samHas(sam), "Owner Home");
+  }));
+
+  test("a send that fails for one person doesn't leave another behind for good", () => world(async ({ page, hooks }) => {
+    const home = (name) => ({ order: ["owner-row"], hidden: [], names: { "owner-row": name } });
+    const alex = page("key-alex", "Alex", structuredClone(HOME));
+    const sam = page("key-sam", "Sam");
+    const jo = page("key-jo", "Jo");
+    await pair(alex, sam);
+    await finish(sam.share, "alex");
+    await pair(alex, jo);
+    await finish(jo.share, "alex");
+    alex.store.set("homeLayout:main", home("New Home"));
+    await alex.share.sync(); // (told, not fetched yet)
+
+    let pushes = 0;
+    hooks.reply = (op) => (op === "push" && ++pushes === 2 ? busy() : null);
+    await alex.share.updateOptions({ home: false });
+    await alex.share.choosing;
+    assert.equal(pushes, 2, "one went through, one failed");
+    hooks.reply = null;
+    await alex.share.updateOptions({ home: true });
+    await alex.share.choosing;
+    await alex.share.sync();
+    for (const member of [sam, jo]) {
+      await member.share.sync();
+      assert.equal(samHas(member), "New Home");
+    }
+  }));
+
+  test("a choice this device can't save isn't answered as if it was", () => world(async ({ page }) => {
+    const alex = page("key-alex", "Alex", structuredClone(HOME));
+    const set = alex.storage.set;
+    alex.storage.set = function (k, v) { if (k.startsWith("vera.shareOptions")) throw new Error("full"); return set.call(this, k, v); };
+    assert.match((await alex.share.updateOptions({ home: false })).error, /Couldn't save that/);
+    assert.equal(alex.share.options().home, true);
+    alex.storage.set = set;
+    assert.equal((await alex.share.updateOptions({ home: false })).home, false);
+  }));
+
   test("a choice is saved in the account that made it, whoever is signed in when its turn to be sent comes", () => world(async ({ page, hooks }) => {
     const alex = page("key-alex", "Alex");
     let release;
