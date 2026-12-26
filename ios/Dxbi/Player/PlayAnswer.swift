@@ -32,6 +32,13 @@ enum PlayAnswer: Equatable {
         case verify
     }
 
+    /** Outcome of the separate `play` RPC (`VeraPlayAnswer.Launch` on Android / `engine-rpc.js`). */
+    enum Launch: Equatable {
+        case started
+        case notStarted
+        case refused(message: String)
+    }
+
     static let deniedMessage = "That isn't available on this profile."
     static let unavailableMessage = "Couldn't check that title. Try again."
     static let verifyMessage = "Connect once to verify this download"
@@ -62,6 +69,25 @@ enum PlayAnswer: Equatable {
             }
         }
         return .missing
+    }
+
+    /**
+     * Parses the bridge's `play` RPC reply (`VeraPlayAnswer.launch` / `StreamRetrySpec.parsePlayLaunch`):
+     * - boolean `true` -> `.started`
+     * - `{ veraDenied: "deny" | "unavailable", message? }` -> `.refused(message:)`
+     * - boolean `false` / `nil` / anything else -> `.notStarted`
+     */
+    static func launch(_ res: Any?) -> Launch {
+        if let num = res as? NSNumber, CFGetTypeID(num) == CFBooleanGetTypeID() {
+            return num.boolValue ? .started : .notStarted
+        }
+        if let flag = res as? Bool {
+            return flag ? .started : .notStarted
+        }
+        if case .denied(_, let message) = read(res) {
+            return .refused(message: message)
+        }
+        return .notStarted
     }
 
     /**

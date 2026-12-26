@@ -739,4 +739,50 @@ theorem cancel_pending_transition_token_is_noop
   · simp [h0]
   · simp [h0, htr]
 
+/-! ## Section 6: `play` RPC refusal handling (`PlayAnswer.launch`) & explicit `veraManual` / `startMs` carry-over -/
+
+inductive PlayLaunchRaw where
+  | started
+  | stopped
+  | denied
+  | unavailable
+  deriving DecidableEq, Repr
+
+inductive PlayLaunchOutcome where
+  | started
+  | notStarted
+  | refused (unavailable : Bool)
+  deriving DecidableEq, Repr
+
+def parsePlayLaunch (raw : PlayLaunchRaw) : PlayLaunchOutcome :=
+  match raw with
+  | .started => .started
+  | .stopped => .notStarted
+  | .denied => .refused false
+  | .unavailable => .refused true
+
+def shouldShowLaunchRefusal (outcome : PlayLaunchOutcome) (isCurrentRequest : Bool) : Bool :=
+  match outcome with
+  | .refused _ => isCurrentRequest
+  | _ => false
+
+/-- A refused `play` RPC (`deny` or `unavailable`) never starts playback and shows its message iff still current. -/
+theorem play_rpc_refusal_never_starts_and_gates_toast (raw : PlayLaunchRaw) (isCurrent : Bool)
+    (h : raw = .denied ∨ raw = .unavailable) :
+    parsePlayLaunch raw ≠ .started ∧
+    shouldShowLaunchRefusal (parsePlayLaunch raw) isCurrent = isCurrent := by
+  rcases h with rfl | rfl <;> simp [parsePlayLaunch, shouldShowLaunchRefusal]
+
+/-- Explicit `veraManual = false` and `startMs = 0` survive carry-over onto `pendingClose` without collapsing to `none`. -/
+structure PendingCloseCarry where
+  veraManual : Option Bool
+  startMs : Option Nat
+  deriving DecidableEq, Repr
+
+def carryManualAndStart (payloadManual : Option Bool) (payloadStartMs : Option Nat) : PendingCloseCarry :=
+  { veraManual := payloadManual, startMs := payloadStartMs }
+
+theorem explicit_false_and_zero_preserved :
+    carryManualAndStart (some false) (some 0) = { veraManual := some false, startMs := some 0 } := rfl
+
 end StreamRetry

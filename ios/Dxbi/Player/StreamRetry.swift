@@ -872,6 +872,22 @@ enum StreamRetry {
             close["veraLogTitle"] = active.string("veraLogTitle")
             close["veraLogAccount"] = active.string("veraLogAccount")
             close["veraRelease"] = active.string("veraRelease")
+            if let rawManual = active["veraManual"] {
+                if let num = rawManual as? NSNumber, CFGetTypeID(num) == CFBooleanGetTypeID() {
+                    close["veraManual"] = num.boolValue
+                } else if let flag = rawManual as? Bool {
+                    close["veraManual"] = flag
+                }
+            }
+            if let rawStart = active["startMs"] {
+                if let i = rawStart as? Int {
+                    close["startMs"] = i
+                } else if let d = rawStart as? Double, d.isFinite {
+                    close["startMs"] = d
+                } else if let num = rawStart as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID(), num.doubleValue.isFinite {
+                    close["startMs"] = num.doubleValue
+                }
+            }
             if let veraNext = active["veraNext"] as? [Any] { close["veraNext"] = veraNext }
             if let veraTried = active["veraTried"] as? [Any] { close["veraTried"] = veraTried }
             if let qualities = active["qualities"] as? [Any] { close["qualities"] = qualities }

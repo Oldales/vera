@@ -9,7 +9,7 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 - **Automatic stream replacement, reconnect, and `veraAdultVerdict` checks (iPhone and iPad):** The built-in player now
   classifies mpv startup, HTTP, container/manifest, and decoder failures into Android's `VERA_TRY_NEXT` /
   `VERA_OFFER_ELSEWHERE` codes (keeping video-output init and software-decode fallbacks separate from codec penalties),
-  forwards `veraFailed`, `veraRendered`, `creditsAt`, `veraSwitch`, `nextToken`, and carry-over fields on `pendingClose`,
+  forwards `veraFailed`, `veraRendered`, `creditsAt`, `veraSwitch`, `nextToken`, `veraManual`, `startMs`, and carry-over fields on `pendingClose`,
   holds a seamless transition cover (`Trying another stream…`, `Switching to …`, `Starting …` with Cancel) across
   replacements, enforces a 15 s online startup/reopen deadline gated on current-load frame delivery, treats premature
   connection-drop EOFs (using current-load render/timing and terminal logs) as recoverable instead of completed episodes,
@@ -17,7 +17,8 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   waits up to 120 s offline without burning spares (preserving active waits across prior reopens and in-flight segment
   errors), offers an external player after spares run out on unplayable formats, exposes `cancelPendingPlay(_:)` (with
   `@discardableResult play(...) -> Int`) so leaving a title page calls off an in-flight Play silently without touching
-  active playback or transition covers, and routes `play(_ option:)` (with
+  active playback or transition covers, forwards `manual` on `play` RPCs and shows `PlayAnswer.launch` refusal messages
+  when `play` is refused while still current, and routes `play(_ option:)` (with
   unconditional launch-boundary `veraLinkVerdict` validation) and `play(link:)` through `PlayAnswer` so denials stay
   distinct from failed checks and 18+ off never falls back (shared bridge synchronous launch-boundary policy check in
   `engine-rpc.js` + post-await 18+ re-read in `normalize.js` `veraPlayerLinkVerdict`, manual zero-spare retry guard,

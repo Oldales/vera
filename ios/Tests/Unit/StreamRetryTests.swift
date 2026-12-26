@@ -974,6 +974,67 @@ final class StreamRetryTests: XCTestCase {
         XCTAssertEqual(active.stopCount, 0)
     }
 
+    func testPlayAnswerLaunchParsesRefusalsAndPendingClosePreservesManualFalseAndStartMsZero() {
+        // PlayAnswer.launch handles booleans, NSNumber booleans, and refusal dictionaries cleanly.
+        XCTAssertEqual(PlayAnswer.launch(true), .started)
+        XCTAssertEqual(PlayAnswer.launch(NSNumber(value: true)), .started)
+        XCTAssertEqual(PlayAnswer.launch(false), .notStarted)
+        XCTAssertEqual(PlayAnswer.launch(NSNumber(value: false)), .notStarted)
+        XCTAssertEqual(PlayAnswer.launch(NSNumber(value: 1)), .notStarted, "numeric 1 must not be treated as boolean true")
+        XCTAssertEqual(PlayAnswer.launch(nil), .notStarted)
+        XCTAssertEqual(
+            PlayAnswer.launch(["veraDenied": "deny", "message": "That isn't available on this profile."]),
+            .refused(message: PlayAnswer.deniedMessage)
+        )
+        XCTAssertEqual(
+            PlayAnswer.launch(["veraDenied": "unavailable"]),
+            .refused(message: PlayAnswer.unavailableMessage)
+        )
+
+        // enrichPendingClose preserves explicit veraManual = false and startMs = 0 (and true / positive), and omits when absent.
+        let plan = StreamRetry.planCloseTransition(
+            sameViewer: true, switching: false, offline: false, online: true,
+            guestInParty: false, hasError: true, ended: false, next: false,
+            switchLink: nil, switchLabel: nil, nextTitle: nil,
+            classifiedFailure: StreamRetry.RetryCode.ioBadHttpStatus.rawValue
+        )
+        var closeExplicitZero: JSON = [:]
+        StreamRetry.enrichPendingClose(
+            &closeExplicitZero,
+            active: ["veraManual": false, "startMs": 0],
+            plan: plan,
+            context: StreamRetry.CloseContext(veraFailed: StreamRetry.RetryCode.ioBadHttpStatus.rawValue, veraRendered: false, online: true),
+            nextToken: 4,
+            sameViewer: true
+        )
+        XCTAssertEqual(closeExplicitZero["veraManual"] as? Bool, false)
+        XCTAssertEqual((closeExplicitZero["startMs"] as? NSNumber)?.doubleValue, 0.0)
+
+        var closeExplicitTrue: JSON = [:]
+        StreamRetry.enrichPendingClose(
+            &closeExplicitTrue,
+            active: ["veraManual": true, "startMs": 42_500],
+            plan: plan,
+            context: StreamRetry.CloseContext(veraFailed: StreamRetry.RetryCode.ioBadHttpStatus.rawValue, veraRendered: false, online: true),
+            nextToken: 5,
+            sameViewer: true
+        )
+        XCTAssertEqual(closeExplicitTrue["veraManual"] as? Bool, true)
+        XCTAssertEqual((closeExplicitTrue["startMs"] as? NSNumber)?.doubleValue, 42_500.0)
+
+        var closeAbsent: JSON = [:]
+        StreamRetry.enrichPendingClose(
+            &closeAbsent,
+            active: ["veraRelease": "1080p"],
+            plan: plan,
+            context: StreamRetry.CloseContext(veraFailed: nil, veraRendered: true, online: true),
+            nextToken: 0,
+            sameViewer: true
+        )
+        XCTAssertNil(closeAbsent["veraManual"])
+        XCTAssertNil(closeAbsent["startMs"])
+    }
+
     // MARK: - End-to-end ProductionBridge tests (real shipped dxbi-tv.js + dxbi-engine.js)
 
     @MainActor

@@ -273,14 +273,27 @@ extension Stremio {
                 show(PlayAnswer.messageOf(launchAnswer))
                 return
             }
-            let started = (await ask("play", [
+            let launch = PlayAnswer.launch(await ask("play", [
                 "link": link,
                 "fromStart": fromStart,
                 "viewer": wireViewer,
                 "nextToken": seq,
                 "target": destination,
-            ]) as? Bool) == true
-            if !started {
+                "manual": manual,
+            ]))
+            switch launch {
+            case .started:
+                return
+            case .refused(let message):
+                playLane.clearPending(ifSeq: seq)
+                notifyCalledOff(link: link, token: seq, wireViewer: wireViewer)
+                if StreamRetry.shouldHideHost(hasPlayback: playback != nil, hasTransition: playLane.transition != nil) {
+                    PlayerHost.hide()
+                }
+                if isCurrentPlayRequest(viewer: requestViewer, seq: seq) {
+                    show(message)
+                }
+            case .notStarted:
                 #if DEBUG && targetEnvironment(simulator)
                 if VeraFixture.current != nil,
                    isCurrentPlayRequest(viewer: requestViewer, seq: seq),
@@ -380,13 +393,25 @@ extension Stremio {
                 show(PlayAnswer.messageOf(parsed))
                 return
             }
-            let started = (await ask("play", [
+            let launch = PlayAnswer.launch(await ask("play", [
                 "link": resolved,
                 "viewer": wireViewer,
                 "nextToken": seq,
                 "target": destination,
-            ]) as? Bool) == true
-            if !started {
+                "manual": false,
+            ]))
+            switch launch {
+            case .started:
+                return
+            case .refused(let message):
+                playLane.clearPending(ifSeq: seq)
+                if StreamRetry.shouldHideHost(hasPlayback: playback != nil, hasTransition: playLane.transition != nil) {
+                    PlayerHost.hide()
+                }
+                if isCurrentPlayRequest(viewer: requestViewer, seq: seq) {
+                    show(message)
+                }
+            case .notStarted:
                 playLane.clearPending(ifSeq: seq)
                 if StreamRetry.shouldHideHost(hasPlayback: playback != nil, hasTransition: playLane.transition != nil) {
                     PlayerHost.hide()
