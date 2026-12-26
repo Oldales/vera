@@ -67,7 +67,7 @@ Each release also includes `SHA256SUMS.txt` and GitHub SLSA build provenance att
 - `Search, Moods & For you` — typo-tolerant search, built-in and custom Moods, franchise shelves in order, More Like This, and recommendations shaped by what each profile watches.
 
 - `Titles you can read` — on the phone and tablet, a title page swaps a dark logo for a white one, so it stands out from the artwork.
-- `Search, Moods & For you` — typo-tolerant search (with Top Result, shortcuts, typo help, and live Filter & Sort on Android and iPhone / iPad), built-in and custom Moods, franchise shelves in order, More Like This, and recommendations shaped by what each profile watches.
+- `Search, Moods & For you` — typo-tolerant search (with Top Result, shortcuts, typo help, and live Filter & Sort on Android and iPhone / iPad), built-in and custom Moods and the filters in Browse, franchise shelves in order, More Like This, and recommendations shaped by what each profile watches.
 - `Profiles that stay apart` — each viewer keeps their own history, Home, moods, and recommendations; Kids profiles enforce age limits and optional PIN locks across every device. On iPhone and iPad, the player now tags watch progress, play starts, handoffs, and close records with the starting profile id (full Core-profile-lag isolation completes with the bridge follow-up).
 - `Watch party` — watch in sync with friends on any Vera device.
 - `Cast with sound` — on phones and tablets, a video whose sound your TV can't play (Dolby, DTS), or that the TV would start in another language than yours, is cast through the phone, which leaves the picture as it is and turns the sound into stereo. Keep the phone on the same Wi-Fi as the TV.

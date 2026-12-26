@@ -1,0 +1,742 @@
+{
+  "from": "home.json",
+  "dx": {
+    "phone.veraSearchConfig": {
+      "tmdb": true,
+      "keyed": true,
+      "genres": [
+        {"id": "28", "name": "Action"},
+        {"id": "35", "name": "Comedy"},
+        {"id": "18", "name": "Drama"},
+        {"id": "27", "name": "Horror"},
+        {"id": "878", "name": "Science Fiction"},
+        {"id": "16", "name": "Animation"},
+        {"id": "9648", "name": "Mystery"},
+        {"id": "12", "name": "Adventure"}
+      ]
+    },
+    "phone.veraSearchGenres": {
+      "viewer": "main",
+      "loading": false,
+      "genres": [
+        {"id": "28", "name": "Action"},
+        {"id": "35", "name": "Comedy"},
+        {"id": "18", "name": "Drama"},
+        {"id": "27", "name": "Horror"},
+        {"id": "878", "name": "Science Fiction", "fresh": true},
+        {"id": "16", "name": "Animation"}
+      ]
+    },
+    "phone.veraMoodsState": {
+      "aiEnabled": true,
+      "pinnedHome": [
+        {"id": "custom-1", "type": "movie", "sort": "popular"}
+      ],
+      "custom": [
+        {
+          "id": "custom-1",
+          "name": "Rainy harbour",
+          "line": "Slow-burn mysteries by the sea",
+          "type": "movie",
+          "length": "medium",
+          "obscurity": "gems",
+          "palette": "teal",
+          "updatedAt": 1700000000
+        }
+      ],
+      "suggestions": [
+        {"label": "Rainy neo-noir", "prompt": "Rainy night neo-noir, slow burn, no gore"},
+        {"label": "Quick weird sci-fi", "prompt": "Weird sci-fi under 90 minutes"},
+        {"label": "Slow-burn sci-fi", "prompt": "Slow-burn sci-fi mystery, hidden gems"},
+        {"label": "Quiet harbour", "prompt": "Quiet coastal mysteries and warm dramas"}
+      ],
+      "descriptionSearch": {"available": true, "on": false},
+      "adultContent": {"available": true, "on": false}
+    },
+    "phone.veraMoodFavorite": {
+      "ok": true,
+      "state": {
+        "aiEnabled": true,
+        "pinnedHome": [{"id": "custom-1", "type": "movie", "sort": "popular"}],
+        "custom": []
+      }
+    },
+    "phone.veraMoodPin": {
+      "ok": true,
+      "updated": false,
+      "state": {
+        "aiEnabled": true,
+        "pinnedHome": [{"id": "custom-1", "type": "movie", "sort": "popular"}, {"id": "feel-good", "type": "all", "sort": "popular"}],
+        "custom": []
+      }
+    },
+    "phone.veraMoodCreate": {
+      "ok": true,
+      "mood": {
+        "id": "custom-1",
+        "name": "Rainy harbour",
+        "line": "Slow-burn mysteries by the sea"
+      },
+      "state": {
+        "aiEnabled": true,
+        "pinnedHome": [{"id": "custom-1", "type": "movie", "sort": "popular"}],
+        "custom": [{"id": "custom-1", "name": "Rainy harbour", "line": "Slow-burn mysteries by the sea", "type": "movie", "updatedAt": 1700000000}]
+      }
+    },
+    "phone.veraMoodSeeds": {
+      "items": [
+        {"id": 501, "tmdbId": 501, "media": "movie", "title": "The Long Orbit", "year": "2025"},
+        {"id": 502, "tmdbId": 502, "media": "tv", "title": "North Station", "year": "2021"}
+      ]
+    },
+    "phone.veraMoodSearchConsent": {
+      "descriptionSearch": {"available": true, "on": true}
+    }
+  },
+  "shared": {
+    "spotlights": {
+      "": [
+        {
+          "id": "new",
+          "name": "New releases",
+          "line": "Just out. Find your next watch.",
+          "dark": 4278921770,
+          "light": 4290766556,
+          "grid": {"type": "all", "preset": "New releases", "sort": "newest"}
+        },
+        {
+          "id": "gems",
+          "name": "Hidden gems",
+          "line": "A little less obvious. Just as good.",
+          "dark": 4281079570,
+          "light": 4293640883,
+          "grid": {"type": "all", "preset": "Hidden gems", "sort": "rated"}
+        },
+        {
+          "id": "rated",
+          "name": "Top rated",
+          "line": "Rated 8 or more.",
+          "dark": 4281079570,
+          "light": 4293640883,
+          "grid": {"type": "all", "preset": "Top rated", "sort": "rated"}
+        }
+      ]
+    },
+    "moods": {
+      "": [
+        {
+          "id": "custom-1",
+          "name": "Rainy harbour",
+          "line": "Slow-burn mysteries by the sea",
+          "icon": "cozy",
+          "light": 4288337354,
+          "ground": 4279840043,
+          "custom": true,
+          "favorite": true,
+          "pinned": true,
+          "grid": {"type": "movie", "preset": "Rainy harbour", "sort": "popular"}
+        },
+        {
+          "id": "feel-good",
+          "name": "Feel-good",
+          "line": "Warm comedies, feel-good dramas and family favorites",
+          "icon": "feelgood",
+          "light": 4293377895,
+          "ground": 4281345556,
+          "custom": false,
+          "favorite": false,
+          "pinned": false,
+          "grid": {"type": "all", "preset": "Feel-good", "sort": "popular"}
+        },
+        {
+          "id": "mind-bending",
+          "name": "Mind-bending",
+          "line": "Twists, time loops, psychological puzzles and smart sci-fi",
+          "icon": "mindbending",
+          "light": 4287349980,
+          "ground": 4279641905,
+          "custom": false,
+          "favorite": false,
+          "pinned": false,
+          "grid": {"type": "all", "preset": "Mind-bending", "sort": "popular"}
+        },
+        {
+          "id": "adrenaline",
+          "name": "Adrenaline",
+          "line": "High-stakes action, thrillers and heists rated 6.5+",
+          "icon": "adrenaline",
+          "light": 4293894272,
+          "ground": 4281410326,
+          "custom": false,
+          "favorite": false,
+          "pinned": false,
+          "grid": {"type": "all", "preset": "Adrenaline", "sort": "popular"}
+        },
+        {
+          "id": "date-night",
+          "name": "Date night",
+          "line": "Romantic comedies and sharp love stories",
+          "icon": "datenight",
+          "light": 4293043647,
+          "ground": 4281211938,
+          "custom": false,
+          "favorite": false,
+          "pinned": false,
+          "grid": {"type": "all", "preset": "Date night", "sort": "popular"}
+        },
+        {
+          "id": "cozy",
+          "name": "Cozy",
+          "line": "Gentle comfort, slice-of-life and warm animation",
+          "icon": "cozy",
+          "light": 4291219085,
+          "ground": 4280691738,
+          "custom": false,
+          "favorite": false,
+          "pinned": false,
+          "grid": {"type": "all", "preset": "Cozy", "sort": "popular"}
+        },
+        {
+          "id": "scary",
+          "name": "Scary",
+          "line": "Horror films and eerie supernatural series",
+          "icon": "scary",
+          "light": 4290492111,
+          "ground": 4280295724,
+          "custom": false,
+          "favorite": false,
+          "pinned": false,
+          "grid": {"type": "all", "preset": "Scary", "sort": "popular"}
+        }
+      ]
+    },
+    "brands": {
+      "all": [
+        {"id": "c:1:Northstar", "name": "Northstar", "line": "Films from Northstar", "network": false, "logo": "", "whiteLogo": true, "ground": 4279840043, "light": 4288337354, "grid": {"type": "movie", "preset": "Northstar"}},
+        {"id": "c:2:Lantern", "name": "Lantern", "line": "Animated films from Lantern", "network": false, "logo": "", "whiteLogo": true, "ground": 4279840043, "light": 4288337354, "grid": {"type": "movie", "preset": "Lantern"}},
+        {"id": "n:3:Harbour", "name": "Harbour TV", "line": "Series on Harbour TV", "network": true, "logo": "", "whiteLogo": true, "ground": 4279641905, "light": 4287349980, "grid": {"type": "series", "preset": "Harbour TV"}},
+        {"id": "n:4:Meridian", "name": "Meridian", "line": "Series on Meridian", "network": true, "logo": "", "whiteLogo": true, "ground": 4279641905, "light": 4287349980, "grid": {"type": "series", "preset": "Meridian"}}
+      ],
+      "movie": [
+        {"id": "c:1:Northstar", "name": "Northstar", "line": "Films from Northstar", "network": false, "logo": "", "whiteLogo": true, "ground": 4279840043, "light": 4288337354, "grid": {"type": "movie", "preset": "Northstar"}},
+        {"id": "c:2:Lantern", "name": "Lantern", "line": "Animated films from Lantern", "network": false, "logo": "", "whiteLogo": true, "ground": 4279840043, "light": 4288337354, "grid": {"type": "movie", "preset": "Lantern"}}
+      ],
+      "series": [
+        {"id": "n:3:Harbour", "name": "Harbour TV", "line": "Series on Harbour TV", "network": true, "logo": "", "whiteLogo": true, "ground": 4279641905, "light": 4287349980, "grid": {"type": "series", "preset": "Harbour TV"}},
+        {"id": "n:4:Meridian", "name": "Meridian", "line": "Series on Meridian", "network": true, "logo": "", "whiteLogo": true, "ground": 4279641905, "light": 4287349980, "grid": {"type": "series", "preset": "Meridian"}}
+      ]
+    },
+    "icon": {
+      "feelgood": {"fill": ["M12 7a5 5 0 1 0 0 10a5 5 0 1 0 0-10z"], "line": ["M12 7a5 5 0 1 0 0 10a5 5 0 1 0 0-10z", "M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2"], "solid": [], "stroke": 1.8},
+      "scifi": {"fill": ["M12 7a5 5 0 1 0 0 10a5 5 0 1 0 0-10z"], "line": ["M12 7a5 5 0 1 0 0 10a5 5 0 1 0 0-10z", "M3 15c3.5 1.8 14.5-4.2 18-6"], "solid": [], "stroke": 1.8}
+    },
+    "genreIcon": {
+      "Science Fiction": "scifi",
+      "": "tvmovie"
+    },
+    "browse": {
+      "New releases": [
+        {
+          "grid": {
+            "type": "all",
+            "sort": "newest",
+            "reverse": false,
+            "genres": {},
+            "decades": [],
+            "languages": [],
+            "rating": 0,
+            "length": "any",
+            "hideWatched": true,
+            "unreleased": false,
+            "preset": "New releases",
+            "base": {"recentDays": 90, "sort": "newest"}
+          },
+          "atHome": false,
+          "heading": {"title": "New releases", "line": "Just out. Find your next watch.", "dot": 4290766556},
+          "titles": [
+            {"id": "tt99999941", "type": "movie", "name": "Glass Meridian", "poster": "drawn:poster:Glass Meridian", "background": "drawn:wide:Glass Meridian", "logo": "drawn:logo:Glass Meridian", "year": "2026"},
+            {"id": "tt99999942", "type": "series", "name": "The Tide Office", "poster": "drawn:poster:The Tide Office", "background": "drawn:wide:The Tide Office", "logo": "drawn:logo:The Tide Office", "year": "2026-"},
+            {"id": "tt99999943", "type": "movie", "name": "Paper Comet", "poster": "drawn:poster:Paper Comet", "background": "drawn:wide:Paper Comet", "logo": "drawn:logo:Paper Comet", "year": "2026"},
+            {"id": "tt99999902", "type": "movie", "name": "The Long Orbit", "poster": "drawn:poster:The Long Orbit", "background": "drawn:wide:The Long Orbit", "logo": "drawn:logo:The Long Orbit", "year": "2025"},
+            {"id": "tt99999970", "type": "movie", "name": "A Lighthouse Keeper's Very Long and Patient Winter", "poster": "drawn:poster:A Lighthouse Keeper's Very Long and Patient Winter", "background": "drawn:wide:A Lighthouse Keeper's Very Long and Patient Winter", "logo": "drawn:logo:A Lighthouse Keeper's Very Long and Patient Winter", "year": "2026"},
+            {"id": "tt99999971", "type": "series", "name": "Signal Hill", "poster": "drawn:poster:Signal Hill", "background": "drawn:wide:Signal Hill", "logo": "drawn:logo:Signal Hill", "year": "2026"},
+            {"id": "tt99999972", "type": "movie", "name": "Tin Orchard", "poster": "drawn:poster:Tin Orchard", "background": "drawn:wide:Tin Orchard", "logo": "drawn:logo:Tin Orchard", "year": "2025"},
+            {"id": "tt99999973", "type": "movie", "name": "Half a Harbour", "poster": "drawn:poster:Half a Harbour", "background": "drawn:wide:Half a Harbour", "logo": "drawn:logo:Half a Harbour", "year": "2025"},
+            {"id": "tt99999974", "type": "movie", "name": "Velvet Static", "poster": "drawn:poster:Velvet Static", "background": "drawn:wide:Velvet Static", "logo": "drawn:logo:Velvet Static", "year": "2025"}
+          ],
+          "loading": false,
+          "more": false,
+          "count": "About 1,240 titles",
+          "hidden": 3,
+          "types": ["all", "movie", "series"],
+          "choices": 0,
+          "genres": [
+            {"id": "28", "name": "Action"},
+            {"id": "12", "name": "Adventure"},
+            {"id": "16", "name": "Animation"},
+            {"id": "35", "name": "Comedy"},
+            {"id": "18", "name": "Drama"},
+            {"id": "27", "name": "Horror"},
+            {"id": "9648", "name": "Mystery"},
+            {"id": "878", "name": "Science Fiction"}
+          ],
+          "oneGenre": false,
+          "keyed": true,
+          "order": {"sort": "newest", "reverse": false},
+          "opened": {"type": "all", "sort": "newest"},
+          "leaveTo": "Browse"
+        }
+      ],
+      "Hidden gems": [
+        {
+          "grid": {
+            "type": "all",
+            "sort": "rated",
+            "reverse": false,
+            "genres": {},
+            "decades": [],
+            "languages": [],
+            "rating": 0,
+            "length": "any",
+            "hideWatched": true,
+            "unreleased": false,
+            "preset": "Hidden gems",
+            "base": {"gems": true, "sort": "rated"}
+          },
+          "atHome": false,
+          "heading": {"title": "Hidden gems", "line": "A little less obvious. Just as good.", "dot": 4293640883},
+          "titles": [
+            {"id": "tt99999944", "type": "movie", "name": "Salt Lantern", "poster": "drawn:poster:Salt Lantern", "background": "drawn:wide:Salt Lantern", "logo": "drawn:logo:Salt Lantern", "year": "2019"},
+            {"id": "tt99999945", "type": "movie", "name": "Nine Quiet Rooms", "poster": "drawn:poster:Nine Quiet Rooms", "background": "drawn:wide:Nine Quiet Rooms", "logo": "drawn:logo:Nine Quiet Rooms", "year": "2016"},
+            {"id": "tt99999946", "type": "series", "name": "Winter Ferry", "poster": "drawn:poster:Winter Ferry", "background": "drawn:wide:Winter Ferry", "logo": "drawn:logo:Winter Ferry", "year": "2018-2020"}
+          ],
+          "loading": false,
+          "more": false,
+          "count": "3 titles",
+          "hidden": 0,
+          "types": ["all", "movie", "series"],
+          "choices": 0,
+          "genres": [
+            {"id": "28", "name": "Action"},
+            {"id": "12", "name": "Adventure"},
+            {"id": "16", "name": "Animation"},
+            {"id": "35", "name": "Comedy"},
+            {"id": "18", "name": "Drama"},
+            {"id": "27", "name": "Horror"},
+            {"id": "9648", "name": "Mystery"},
+            {"id": "878", "name": "Science Fiction"}
+          ],
+          "oneGenre": false,
+          "keyed": true,
+          "order": {"sort": "rated", "reverse": false},
+          "opened": {"type": "all", "sort": "rated"},
+          "leaveTo": "Browse"
+        }
+      ],
+      "Top rated": [
+        {
+          "grid": {
+            "type": "movie",
+            "sort": "rated",
+            "reverse": true,
+            "genres": {"878": 1, "27": -1},
+            "decades": [1990, 2000, 2010],
+            "languages": ["en"],
+            "rating": 7,
+            "length": "medium",
+            "hideWatched": false,
+            "unreleased": true,
+            "preset": "Top rated",
+            "base": {"rating": 8, "sort": "rated"}
+          },
+          "atHome": false,
+          "heading": {"title": "Top rated", "line": "Rated 8 or more.", "dot": 4293640883},
+          "titles": [
+            {"id": "tt99999947", "type": "movie", "name": "Orchard Line", "poster": "drawn:poster:Orchard Line", "background": "drawn:wide:Orchard Line", "logo": "drawn:logo:Orchard Line", "year": "2004", "watched": true},
+            {"id": "tt99999948", "type": "movie", "name": "Copper Coast", "poster": "drawn:poster:Copper Coast", "background": "drawn:wide:Copper Coast", "logo": "drawn:logo:Copper Coast", "year": "2012"},
+            {"id": "tt99999949", "type": "movie", "name": "The Last Cartographer", "poster": "drawn:poster:The Last Cartographer", "background": "drawn:wide:The Last Cartographer", "logo": "drawn:logo:The Last Cartographer", "year": "1998"},
+            {"id": "tt99999975", "type": "movie", "name": "Meridian Rising", "poster": "drawn:poster:Meridian Rising", "background": "drawn:wide:Meridian Rising", "logo": "drawn:logo:Meridian Rising", "year": "2031", "released": "2031-03-14"}
+          ],
+          "loading": false,
+          "more": false,
+          "count": "4 titles",
+          "hidden": 0,
+          "types": ["all", "movie", "series"],
+          "choices": 8,
+          "genres": [
+            {"id": "28", "name": "Action"},
+            {"id": "12", "name": "Adventure"},
+            {"id": "16", "name": "Animation"},
+            {"id": "35", "name": "Comedy"},
+            {"id": "18", "name": "Drama"},
+            {"id": "27", "name": "Horror"},
+            {"id": "9648", "name": "Mystery"},
+            {"id": "878", "name": "Science Fiction"}
+          ],
+          "oneGenre": false,
+          "keyed": true,
+          "order": {"sort": "rated", "reverse": true},
+          "opened": {"type": "all", "sort": "rated"},
+          "leaveTo": "Browse"
+        }
+      ],
+      "Rainy harbour": [
+        {
+          "grid": {
+            "type": "movie",
+            "sort": "popular",
+            "reverse": false,
+            "genres": {},
+            "decades": [],
+            "languages": [],
+            "rating": 0,
+            "length": "any",
+            "hideWatched": true,
+            "unreleased": false,
+            "preset": "Rainy harbour"
+          },
+          "atHome": false,
+          "heading": {"title": "Rainy harbour", "line": "Slow-burn mysteries by the sea", "dot": 4288337354},
+          "titles": [
+            {"id": "tt99999902", "type": "movie", "name": "The Long Orbit", "poster": "drawn:poster:The Long Orbit", "background": "drawn:wide:The Long Orbit", "logo": "drawn:logo:The Long Orbit", "year": "2025"},
+            {"id": "tt99999950", "type": "movie", "name": "Fog Signal", "poster": "drawn:poster:Fog Signal", "background": "drawn:wide:Fog Signal", "logo": "drawn:logo:Fog Signal", "year": "2021"},
+            {"id": "tt99999951", "type": "movie", "name": "Low Water", "poster": "drawn:poster:Low Water", "background": "drawn:wide:Low Water", "logo": "drawn:logo:Low Water", "year": "2014"}
+          ],
+          "loading": false,
+          "more": false,
+          "count": "3 titles",
+          "hidden": 0,
+          "types": ["movie"],
+          "choices": 0,
+          "genres": [
+            {"id": "28", "name": "Action"},
+            {"id": "12", "name": "Adventure"},
+            {"id": "16", "name": "Animation"},
+            {"id": "35", "name": "Comedy"},
+            {"id": "18", "name": "Drama"},
+            {"id": "27", "name": "Horror"},
+            {"id": "9648", "name": "Mystery"},
+            {"id": "878", "name": "Science Fiction"}
+          ],
+          "oneGenre": false,
+          "keyed": true,
+          "order": {"sort": "popular", "reverse": false},
+          "opened": {"type": "movie", "sort": "popular"},
+          "leaveTo": "Browse"
+        }
+      ],
+      "": [
+        {
+          "grid": {
+            "type": "all",
+            "sort": "votes",
+            "reverse": false,
+            "genres": {"35": 1},
+            "decades": [],
+            "languages": [],
+            "rating": 0,
+            "length": "any",
+            "hideWatched": true,
+            "unreleased": false
+          },
+          "atHome": false,
+          "heading": {"title": "Comedy", "line": "Films and series, most watched first"},
+          "titles": [
+            {"id": "tt99999901", "type": "movie", "name": "Harbour Lights", "poster": "drawn:poster:Harbour Lights", "background": "drawn:wide:Harbour Lights", "logo": "drawn:logo:Harbour Lights", "year": "2024"},
+            {"id": "tt99999902", "type": "movie", "name": "The Long Orbit", "poster": "drawn:poster:The Long Orbit", "background": "drawn:wide:The Long Orbit", "logo": "drawn:logo:The Long Orbit", "year": "2025"},
+            {"id": "tt99999911", "type": "series", "name": "North Station", "poster": "drawn:poster:North Station", "background": "drawn:wide:North Station", "logo": "drawn:logo:North Station", "year": "2021-"}
+          ],
+          "loading": false,
+          "more": false,
+          "count": "3 titles",
+          "hidden": 0,
+          "types": ["all", "movie", "series"],
+          "choices": 1,
+          "genres": [
+            {"id": "28", "name": "Action"},
+            {"id": "12", "name": "Adventure"},
+            {"id": "16", "name": "Animation"},
+            {"id": "35", "name": "Comedy"},
+            {"id": "18", "name": "Drama"},
+            {"id": "27", "name": "Horror"},
+            {"id": "9648", "name": "Mystery"},
+            {"id": "878", "name": "Science Fiction"}
+          ],
+          "oneGenre": false,
+          "keyed": true,
+          "order": {"sort": "votes", "reverse": false},
+          "opened": {"type": "all", "sort": "votes"}
+        }
+      ],
+      "Feel-good": [
+        {
+          "grid": {
+            "type": "all",
+            "sort": "popular",
+            "reverse": false,
+            "genres": {},
+            "decades": [],
+            "languages": [],
+            "rating": 0,
+            "length": "any",
+            "hideWatched": true,
+            "unreleased": false,
+            "preset": "Feel-good"
+          },
+          "atHome": false,
+          "heading": {"title": "Feel-good", "line": "Warm comedies, feel-good dramas and family favorites", "dot": 4293377895},
+          "titles": [
+            {"id": "tt99999901", "type": "movie", "name": "Harbour Lights", "poster": "drawn:poster:Harbour Lights", "background": "drawn:wide:Harbour Lights", "logo": "drawn:logo:Harbour Lights", "year": "2024"},
+            {"id": "tt99999902", "type": "movie", "name": "The Long Orbit", "poster": "drawn:poster:The Long Orbit", "background": "drawn:wide:The Long Orbit", "logo": "drawn:logo:The Long Orbit", "year": "2025"},
+            {"id": "tt99999911", "type": "series", "name": "North Station", "poster": "drawn:poster:North Station", "background": "drawn:wide:North Station", "logo": "drawn:logo:North Station", "year": "2021-"}
+          ],
+          "loading": false,
+          "more": false,
+          "count": "3 titles",
+          "hidden": 0,
+          "types": ["all", "movie", "series"],
+          "choices": 0,
+          "genres": [
+            {"id": "28", "name": "Action"},
+            {"id": "12", "name": "Adventure"},
+            {"id": "16", "name": "Animation"},
+            {"id": "35", "name": "Comedy"},
+            {"id": "18", "name": "Drama"},
+            {"id": "27", "name": "Horror"},
+            {"id": "9648", "name": "Mystery"},
+            {"id": "878", "name": "Science Fiction"}
+          ],
+          "oneGenre": false,
+          "keyed": true,
+          "order": {"sort": "popular", "reverse": false},
+          "opened": {"type": "all", "sort": "popular"},
+          "leaveTo": "Browse"
+        }
+      ],
+      "Scary": [
+        {
+          "grid": {
+            "type": "all",
+            "sort": "popular",
+            "reverse": false,
+            "genres": {"10762": 1},
+            "decades": [],
+            "languages": [],
+            "rating": 0,
+            "length": "any",
+            "hideWatched": true,
+            "unreleased": false,
+            "preset": "Scary",
+            "genreNames": {"10762": "Kids"}
+          },
+          "atHome": false,
+          "heading": {"title": "Scary", "line": "Horror films and eerie supernatural series", "dot": 4290492111},
+          "titles": [],
+          "loading": false,
+          "more": false,
+          "count": "0 titles",
+          "hidden": 0,
+          "types": ["all", "movie", "series"],
+          "choices": 1,
+          "genres": [
+            {"id": "28", "name": "Action"},
+            {"id": "12", "name": "Adventure"},
+            {"id": "16", "name": "Animation"},
+            {"id": "35", "name": "Comedy"},
+            {"id": "18", "name": "Drama"},
+            {"id": "27", "name": "Horror"},
+            {"id": "9648", "name": "Mystery"},
+            {"id": "878", "name": "Science Fiction"}
+          ],
+          "oneGenre": false,
+          "keyed": true,
+          "order": {"sort": "popular", "reverse": false},
+          "opened": {"type": "all", "sort": "popular"},
+          "leaveTo": "Browse"
+        }
+      ],
+      "Date night": [
+        {
+          "grid": {
+            "type": "all",
+            "sort": "popular",
+            "reverse": false,
+            "genres": {},
+            "decades": [],
+            "languages": [],
+            "rating": 0,
+            "length": "any",
+            "hideWatched": true,
+            "unreleased": false,
+            "preset": "Date night"
+          },
+          "atHome": false,
+          "heading": {"title": "Date night", "line": "Romantic comedies and sharp love stories", "dot": 4293043647},
+          "titles": [],
+          "loading": false,
+          "more": false,
+          "hidden": 0,
+          "types": ["all", "movie", "series"],
+          "choices": 0,
+          "genres": [
+            {"id": "28", "name": "Action"},
+            {"id": "12", "name": "Adventure"},
+            {"id": "16", "name": "Animation"},
+            {"id": "35", "name": "Comedy"},
+            {"id": "18", "name": "Drama"},
+            {"id": "27", "name": "Horror"},
+            {"id": "9648", "name": "Mystery"},
+            {"id": "878", "name": "Science Fiction"}
+          ],
+          "oneGenre": false,
+          "keyed": true,
+          "order": {"sort": "popular", "reverse": false},
+          "opened": {"type": "all", "sort": "popular"},
+          "leaveTo": "Browse",
+          "error": "Search did not answer. Try again."
+        }
+      ],
+      "Adrenaline": [
+        {
+          "grid": {
+            "type": "all",
+            "sort": "popular",
+            "reverse": false,
+            "genres": {},
+            "decades": [],
+            "languages": [],
+            "rating": 0,
+            "length": "any",
+            "hideWatched": true,
+            "unreleased": false,
+            "preset": "Adrenaline"
+          },
+          "atHome": false,
+          "heading": {"title": "Adrenaline", "line": "High-stakes action, thrillers and heists rated 6.5+", "dot": 4293894272},
+          "titles": [],
+          "loading": true,
+          "more": false,
+          "hidden": 0,
+          "types": ["all", "movie", "series"],
+          "choices": 0,
+          "genres": [
+            {"id": "28", "name": "Action"},
+            {"id": "12", "name": "Adventure"},
+            {"id": "16", "name": "Animation"},
+            {"id": "35", "name": "Comedy"},
+            {"id": "18", "name": "Drama"},
+            {"id": "27", "name": "Horror"},
+            {"id": "9648", "name": "Mystery"},
+            {"id": "878", "name": "Science Fiction"}
+          ],
+          "oneGenre": false,
+          "keyed": true,
+          "order": {"sort": "popular", "reverse": false},
+          "opened": {"type": "all", "sort": "popular"},
+          "leaveTo": "Browse"
+        }
+      ],
+      "Cozy": [
+        {
+          "grid": {
+            "type": "all",
+            "sort": "popular",
+            "reverse": false,
+            "genres": {},
+            "decades": [],
+            "languages": [],
+            "rating": 0,
+            "length": "any",
+            "hideWatched": true,
+            "unreleased": false,
+            "preset": "Cozy"
+          },
+          "atHome": false,
+          "heading": {"title": "Cozy", "line": "Gentle comfort, slice-of-life and warm animation", "dot": 4291219085},
+          "titles": [
+            {"id": "tt99999901", "type": "movie", "name": "Harbour Lights", "poster": "drawn:poster:Harbour Lights", "background": "drawn:wide:Harbour Lights", "logo": "drawn:logo:Harbour Lights", "year": "2024"},
+            {"id": "tt99999902", "type": "movie", "name": "The Long Orbit", "poster": "drawn:poster:The Long Orbit", "background": "drawn:wide:The Long Orbit", "logo": "drawn:logo:The Long Orbit", "year": "2025"},
+            {"id": "tt99999911", "type": "series", "name": "North Station", "poster": "drawn:poster:North Station", "background": "drawn:wide:North Station", "logo": "drawn:logo:North Station", "year": "2021-"}
+          ],
+          "loading": false,
+          "more": false,
+          "count": "3 titles",
+          "hidden": 0,
+          "types": ["all", "movie", "series"],
+          "choices": 0,
+          "genres": [
+            {"id": "28", "name": "Action"},
+            {"id": "12", "name": "Adventure"},
+            {"id": "16", "name": "Animation"},
+            {"id": "35", "name": "Comedy"},
+            {"id": "18", "name": "Drama"},
+            {"id": "27", "name": "Horror"},
+            {"id": "9648", "name": "Mystery"},
+            {"id": "878", "name": "Science Fiction"}
+          ],
+          "oneGenre": true,
+          "keyed": false,
+          "order": {"sort": "popular", "reverse": false},
+          "opened": {"type": "all", "sort": "popular"},
+          "leaveTo": "Browse"
+        }
+      ],
+      "Popular Movies": [
+        {
+          "grid": {
+            "type": "movie",
+            "sort": "popular",
+            "reverse": false,
+            "genres": {},
+            "decades": [],
+            "languages": [],
+            "rating": 0,
+            "length": "any",
+            "hideWatched": true,
+            "unreleased": false,
+            "preset": "Popular Movies",
+            "catalog": "#/discover/fixture/movie/popular",
+            "base": {"catalog": "#/discover/fixture/movie/popular"}
+          },
+          "atHome": false,
+          "heading": {"title": "Popular Movies", "line": "From Fixture"},
+          "titles": [
+            {"id": "tt99999976", "type": "movie", "name": "Copper Weather", "poster": "drawn:poster:Copper Weather", "background": "drawn:wide:Copper Weather", "logo": "drawn:logo:Copper Weather", "year": "2024"},
+            {"id": "tt99999977", "type": "movie", "name": "The Quiet Ferry", "poster": "drawn:poster:The Quiet Ferry", "background": "drawn:wide:The Quiet Ferry", "logo": "drawn:logo:The Quiet Ferry", "year": "2023"},
+            {"id": "tt99999978", "type": "movie", "name": "Nine Lamps", "poster": "drawn:poster:Nine Lamps", "background": "drawn:wide:Nine Lamps", "logo": "drawn:logo:Nine Lamps", "year": "2022"},
+            {"id": "tt99999979", "type": "movie", "name": "Slow Thunder", "poster": "drawn:poster:Slow Thunder", "background": "drawn:wide:Slow Thunder", "logo": "drawn:logo:Slow Thunder", "year": "2021"}
+          ],
+          "loading": false,
+          "more": false,
+          "count": "4 titles",
+          "hidden": 0,
+          "types": ["movie"],
+          "choices": 0,
+          "genres": [{"id": "Action", "name": "Action"}, {"id": "Mystery", "name": "Mystery"}, {"id": "Western", "name": "Western"}],
+          "oneGenre": true,
+          "keyed": true,
+          "order": {"sort": "popular", "reverse": false},
+          "opened": {"type": "movie", "sort": "popular"},
+          "leaveTo": "Browse"
+        }
+      ]
+    },
+    "rowGrid": {
+      "Popular Movies": {
+        "type": "movie",
+        "sort": "popular",
+        "reverse": false,
+        "genres": {},
+        "decades": [],
+        "languages": [],
+        "rating": 0,
+        "length": "any",
+        "hideWatched": true,
+        "unreleased": false,
+        "preset": "Popular Movies",
+        "catalog": "#/discover/fixture/movie/popular",
+        "base": {"catalog": "#/discover/fixture/movie/popular"}
+      }
+    }
+  }
+}

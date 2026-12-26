@@ -1,0 +1,112 @@
+{
+  "from": "search-kids.json",
+  "dx": {
+    "phone.veraSearchConfig": {
+      "tmdb": true,
+      "keyed": true,
+      "genres": [
+        {"id": "16", "name": "Animation"},
+        {"id": "10751", "name": "Family"},
+        {"id": "12", "name": "Adventure"},
+        {"id": "35", "name": "Comedy"}
+      ]
+    },
+    "phone.veraMoodsState": {
+      "aiEnabled": false,
+      "pinnedHome": [],
+      "custom": [],
+      "suggestions": [],
+      "descriptionSearch": {"available": false, "on": false},
+      "adultContent": {"available": false, "on": false}
+    }
+  },
+  "shared": {
+    "spotlights": {
+      "": [
+        {
+          "id": "new",
+          "name": "New releases",
+          "line": "Just out. Find your next watch.",
+          "dark": 4278921770,
+          "light": 4290766556,
+          "grid": {"type": "all", "preset": "New releases", "sort": "newest"}
+        }
+      ]
+    },
+    "moods": {
+      "": [
+        {
+          "id": "together",
+          "name": "Together",
+          "line": "Family adventures and animated favorites",
+          "icon": "together",
+          "light": 4293377895,
+          "ground": 4281345556,
+          "custom": false,
+          "favorite": false,
+          "pinned": false,
+          "grid": {"type": "all", "preset": "Together", "sort": "popular"}
+        },
+        {
+          "id": "cozy",
+          "name": "Cozy",
+          "line": "Gentle comfort, slice-of-life and warm animation",
+          "icon": "cozy",
+          "light": 4291219085,
+          "ground": 4280691738,
+          "custom": false,
+          "favorite": false,
+          "pinned": false,
+          "grid": {"type": "all", "preset": "Cozy", "sort": "popular"}
+        }
+      ]
+    },
+    "brands": {
+      "all": [
+        {"id": "c:2:Lantern", "name": "Lantern", "line": "Animated films from Lantern", "network": false, "logo": "", "whiteLogo": true, "ground": 4279840043, "light": 4288337354, "grid": {"type": "movie", "preset": "Lantern"}}
+      ],
+      "movie": [
+        {"id": "c:2:Lantern", "name": "Lantern", "line": "Animated films from Lantern", "network": false, "logo": "", "whiteLogo": true, "ground": 4279840043, "light": 4288337354, "grid": {"type": "movie", "preset": "Lantern"}}
+      ],
+      "series": []
+    },
+    "browse": {
+      "New releases": [
+        {
+          "grid": {
+            "type": "all",
+            "sort": "popular",
+            "reverse": false,
+            "genres": {},
+            "decades": [],
+            "languages": [],
+            "rating": 0,
+            "length": "any",
+            "hideWatched": true,
+            "unreleased": false,
+            "preset": "New releases"
+          },
+          "atHome": false,
+          "heading": {"title": "New releases", "line": "Just out. Find your next watch.", "dot": 4290766556},
+          "titles": [
+            {"id": "tt99999961", "type": "movie", "name": "Marble the Otter", "poster": "drawn:poster:Marble the Otter", "background": "drawn:wide:Marble the Otter", "logo": "drawn:logo:Marble the Otter", "year": "2026"},
+            {"id": "tt99999962", "type": "series", "name": "Button Railway", "poster": "drawn:poster:Button Railway", "background": "drawn:wide:Button Railway", "logo": "drawn:logo:Button Railway", "year": "2026-"},
+            {"id": "tt99999963", "type": "movie", "name": "The Kite Bakery", "poster": "drawn:poster:The Kite Bakery", "background": "drawn:wide:The Kite Bakery", "logo": "drawn:logo:The Kite Bakery", "year": "2026"}
+          ],
+          "loading": false,
+          "more": false,
+          "count": "3 titles",
+          "hidden": 0,
+          "types": ["all", "movie", "series"],
+          "choices": 0,
+          "genres": [{"id": "16", "name": "Animation"}, {"id": "10751", "name": "Family"}, {"id": "12", "name": "Adventure"}, {"id": "35", "name": "Comedy"}],
+          "oneGenre": false,
+          "keyed": true,
+          "order": {"sort": "popular", "reverse": false},
+          "opened": {"type": "all", "sort": "popular"},
+          "leaveTo": "Browse"
+        }
+      ]
+    }
+  }
+}

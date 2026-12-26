@@ -145,6 +145,7 @@ class Front internal constructor(
                 "settings" -> settingsAre(if (o.isNull("text")) null else o.optString("text"))
                 "browse" -> browsing.tell(o)
                 "watched" -> SearchGridKept.onTitleWatched(viewerId, o.optString("type"), o.optString("id"), o.optBoolean("on"))
+                "moodsChanged" -> SearchGridKept.clear()
                 else -> host.log("$name: not something the engine is told")
             }
         } catch (e: Exception) {

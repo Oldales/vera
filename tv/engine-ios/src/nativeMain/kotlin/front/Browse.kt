@@ -4,6 +4,7 @@ import com.notdxbi.dxbi.tv.phone.Load
 import com.notdxbi.dxbi.tv.phone.Row
 import com.notdxbi.dxbi.tv.phone.net.veraDecodeUriComponent
 import com.notdxbi.dxbi.tv.phone.objects
+import com.notdxbi.dxbi.tv.phone.strings
 import com.notdxbi.dxbi.tv.phone.ui.search.SearchBackendPort
 import com.notdxbi.dxbi.tv.phone.ui.search.SearchGridKept
 import com.notdxbi.dxbi.tv.phone.ui.search.SearchSessionAction
@@ -19,6 +20,8 @@ import com.notdxbi.dxbi.tv.phone.ui.search.searchFirstScreen
 import com.notdxbi.dxbi.tv.phone.ui.search.searchGridName
 import com.notdxbi.dxbi.tv.phone.ui.search.searchGridTabs
 import com.notdxbi.dxbi.tv.phone.ui.search.searchHomeOf
+import com.notdxbi.dxbi.tv.phone.ui.search.searchLeft
+import com.notdxbi.dxbi.tv.phone.ui.search.searchRowList
 import com.notdxbi.dxbi.tv.phone.ui.search.veraBrandGrid
 import com.notdxbi.dxbi.tv.phone.ui.search.veraBrandSpecs
 import com.notdxbi.dxbi.tv.phone.ui.search.veraGenreIcon
@@ -133,7 +136,8 @@ internal class Browsing(private val front: Front) {
 
     private suspend fun session(start: JSONObject?, said: Channel<JSONObject>, each: (Any) -> Unit) = coroutineScope {
         val who = front.viewer()
-        start?.remove(SPOT)
+        // (Popular now is Browse with nothing chosen, by another name and in its own order)
+        val popular = start?.remove(SPOT) == "popular"
         val before = if (start == null) left[who] else null
         val kept = before?.filters?.let { SearchGridKept.of(veraSearchCacheKey(who, it), front.kids) }
         val engine = SearchSessionEngine(
@@ -141,7 +145,7 @@ internal class Browsing(private val front: Front) {
             SearchSessionState.initial(who, front.kids, start, before?.filters, kept).let {
                 if (before == null) it
                 else it.copy(seeAll = before.seeAll, dropped = before.dropped, openedType = before.openedType, fromHome = before.fromHome, rowTabs = kept?.types ?: before.rowTabs)
-            },
+            }.let { if (popular) it.copy(dropped = false) else it },
         )
         launch { for (o in said) act(engine, o) }
         val effects = Effects(this)
@@ -221,6 +225,12 @@ internal class Browsing(private val front: Front) {
         val head = veraGridContextSpec(f ?: JSONObject(), s.seeAll && !s.dropped, kids, sort, f?.let { searchGridName(it, s.config) }, reverse)
         // (three empty pages in a row: the list ends there, rather than go on asking for nothing)
         val more = s.more && !s.emptyHopLimitReached
+        val listed = f?.isNull("preset") == false
+        val leaveTo = f?.takeIf { listed }?.let(::searchLeft)?.let { veraGridContextSpec(it, false, kids, sort, searchGridName(it, s.config), reverse).title }
+        // (a Home row's own list has its addon's genres, one at a time, or none)
+        val row = f?.optJSONObject("base")?.optString("catalog")?.ifEmpty { null }
+        val genres = if (row == null) s.config?.optJSONArray("genres").objects().map { json("id" to it.optString("id"), "name" to it.optString("name")) }
+            else searchRowList(s.config, row)?.takeIf { it.optBoolean("acceptsGenre") }?.optJSONArray("genres").strings().map { json("id" to it, "name" to it) }
         return json(
             "grid" to (f ?: JSONObject()),
             "atHome" to first(s),
@@ -233,8 +243,14 @@ internal class Browsing(private val front: Front) {
             "hidden" to s.hidden,
             "types" to searchGridTabs(f, s.rowTabs).map { it.first },
             "choices" to searchChoiceCount(f),
-            "genres" to s.config?.optJSONArray("genres").objects().map { json("id" to it.optString("id"), "name" to it.optString("name")) },
+            "genres" to genres,
+            "oneGenre" to (!s.keyed || row != null),
             "keyed" to s.keyed,
+            // (the order as it is: the installed catalogs answer Most watched with their Popular)
+            "order" to json("sort" to sort, "reverse" to reverse),
+            // (what Reset goes back to, and where taking the list's name off leads)
+            "opened" to json("type" to if (listed) s.openedType else "movie", "sort" to if (listed) f?.optJSONObject("base")?.optString("sort")?.ifEmpty { null } ?: "popular" else s.gridSort()),
+            "leaveTo" to leaveTo,
         )
     }
 
