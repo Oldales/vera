@@ -61,6 +61,13 @@ free of any view (`Tests/Unit/TitleTests.swift`).
   one of that list. No answer at all is said, with Try again.
 - **Opened at one season** (`TitleRef.videoId`, from Search): that season's episodes show at once and Play starts there, wherever
   they are in the show. Opened to play, it plays that episode. One the show doesn't have changes nothing (`TitleOpening`).
+- **Stremio holds one title at a time.** A page under another one keeps its last whole answer (`last`) and stays as it was left;
+  it asks again once it's alone on screen (`TitlePages`), so a swipe back that's let go halfway costs the page on top nothing.
+  What changes "the title that's open" (My List, watched) waits for that answer (`whenLive`), and says so when it doesn't come.
+  A title hidden meanwhile leaves the rows and grids that are already there (`TitleLane.hidden`).
+- **Into the page and back** is Apple's own zoom (`Stack` in `Base/Navigation.swift`): the poster grows into the page, a swipe
+  puts it back, and Back, held, lists the pages by name, so a title always sets its `navigationTitle`. The poster stays at
+  the top until the page's own picture is here.
 - **The rows at the foot** (`TitleRowsView.swift`) come only once those over them are settled: the cast, then the trailers, the
   collection and More Like This. Until then one placeholder says something is on its way.
 - **The thumbs** (`TitleThumbs.swift`): `ThumbVisit` is one visit to a page, by the same rules as Android's `RatingVisit`

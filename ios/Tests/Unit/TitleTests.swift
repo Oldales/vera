@@ -205,6 +205,37 @@ final class TitleTests: XCTestCase {
         XCTAssertFalse(TitleWords.canCategorise(Title(id: "tt99999901", type: "channel", name: "A"), viewerId: "main"))
     }
 
+    // MARK: - One title open at a time
+
+    func testAPageAsksAgainOnlyOnceItsAloneAndAnotherWasAskedFor() {
+        let first = UUID(), second = UUID()
+        var pages = TitlePages()
+        pages.appear(first)
+        pages.ask("a")
+        XCTAssertFalse(pages.mustAsk(first, "a"))
+
+        // another opens over it
+        pages.appear(second)
+        pages.ask("b")
+        XCTAssertFalse(pages.mustAsk(first, "a"))
+        pages.leave(first)
+        XCTAssertFalse(pages.mustAsk(first, "a"))
+        XCTAssertFalse(pages.mustAsk(second, "b"))
+
+        // a swipe back, let go halfway: nobody asks
+        pages.appear(first)
+        XCTAssertFalse(pages.mustAsk(first, "a"))
+        pages.leave(first)
+        XCTAssertFalse(pages.mustAsk(second, "b"))
+
+        // all the way
+        pages.appear(first)
+        pages.leave(second)
+        XCTAssertTrue(pages.mustAsk(first, "a"))
+        pages.ask("a")
+        XCTAssertFalse(pages.mustAsk(first, "a"))
+    }
+
     // MARK: - "How was it?" (RatingBarSpec.lean, RatingVisitTest.kt)
 
     @MainActor

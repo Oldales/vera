@@ -85,11 +85,25 @@ final class TitleLane: LaneState {
     /** What `VeraShared.about` said, for a page that's opened again */
     private var abouts: [String: TitleAbout] = [:]
     fileprivate(set) var streamAlias: StreamAlias?
+    var pages = TitlePages()
+    /** Titles a title's page or a grid showed: one that opens from there has its poster and facts at once */
+    @ObservationIgnored private var seen: [String: Title] = [:]
+    /** Hidden from the viewer's lists since the app opened: rows and grids that are already here leave them out */
+    private(set) var hidden: Set<String> = []
 
     func forget() {
         abouts = [:]
         streamAlias = nil
+        seen = [:]
+        hidden = []
     }
+
+    fileprivate func hide(_ id: String, _ on: Bool) {
+        if on { hidden.insert(id) } else { hidden.remove(id) }
+    }
+
+    func see(_ titles: [Title]) { for title in titles { seen[title.id] = title } }
+    fileprivate func shown(_ id: String) -> Title? { seen[id] }
 
     func about(_ type: String, _ id: String) -> TitleAbout? { abouts["\(type):\(id)"] }
     func keep(_ about: TitleAbout, type: String, id: String) { abouts["\(type):\(id)"] = about }
@@ -129,6 +143,18 @@ extension Stremio {
         return id.wholeMatch(of: /tt\d+/) != nil || id.wholeMatch(of: /tmdb:\d+/) != nil
     }
 
+    /** What the card that was tapped had of it, for the page's first moment. All of these are the viewer's own lists */
+    func preview(_ id: String) -> Title? {
+        if let title = titleLane.shown(id) { return title }
+        let lists: [[Title]] = [
+            billboard, rows.flatMap(\.items), forYou?.items ?? [], myList.flatMap(\.items), library, search.flatMap(\.items), discover?.items ?? [],
+        ]
+        for list in lists {
+            if let title = list.first(where: { $0.id == id }) { return title }
+        }
+        return continueWatching.first { $0.title.id == id }?.title
+    }
+
     /**
      * A title's details, and the streams for [videoId] (a canonical film's streams are its own; others wait for an episode or
      * defaultVideoId). [again]: closed first, or Stremio keeps the answer it has. Done once it has been asked
@@ -136,6 +162,7 @@ extension Stremio {
     @discardableResult
     func open(_ type: String, _ id: String, videoId: String? = nil, again: Bool = false) -> Task<Void, Never> {
         titleLane.streamAlias = nil
+        titleLane.pages.ask(id)
         return Task {
             if again { await ask("unload", ["field": "meta_details"]) }
             let streamsFor = videoId ?? (isCanonicalMovieId(type, id) ? id : nil)
@@ -243,6 +270,7 @@ extension Stremio {
         let answer = await dx("phone.veraHide", title.type, title.id, title.name, title.poster ?? "", hidden)
         guard let said = answer as? JSON, viewer?.id == who else { return nil }
         refreshExtras()
+        titleLane.hide(title.id, said.bool("hidden"))
         return said.bool("hidden")
     }
 
@@ -327,5 +355,23 @@ extension Stremio {
             $0.payload.string("veraTitle") == titleId && (videoId == nil || $0.payload.text("videoId") == videoId)
         }
         return found.first { $0.state == .done } ?? found.first
+    }
+}
+
+extension Details {
+    /** What a page shows of it: a new one is kept for when another title is open over that page */
+    struct Shown: Equatable {
+        var title: Title?
+        var cast: [String]
+        var videos: [Video]
+        var videoId: String?
+        var resumeVideoId: String?
+        var resumeMs: Double
+        var block: String?
+    }
+
+    var shown: Shown? {
+        guard state == .ready else { return nil }
+        return Shown(title: title, cast: cast, videos: videos, videoId: videoId, resumeVideoId: resumeVideoId, resumeMs: resumeMs, block: veraBlock)
     }
 }

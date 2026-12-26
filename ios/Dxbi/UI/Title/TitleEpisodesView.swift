@@ -157,6 +157,8 @@ struct TitleEpisodesList: View {
     var onPlay: (Video) -> Void
     /** The streams of an episode, to play one or (true) to download it */
     var onStreams: (Video, Bool) -> Void
+    /** The episode, whether it's watched now, and whether that goes for the ones before it too */
+    var onWatched: (Video, Bool, Bool) -> Void
 
     private func download(_ video: Video) -> Downloads.Item? {
         stremio.kidsNow ? nil : stremio.savedDownload(of: title.id, videoId: video.id)
@@ -252,11 +254,11 @@ struct TitleEpisodesList: View {
             }
             Divider()
         }
-        Button { stremio.setWatched(video: video.id, !video.watched) } label: {
+        Button { onWatched(video, !video.watched, false) } label: {
             Label(video.watched ? "Mark as not watched" : "Mark as watched", systemImage: video.watched ? "eye.slash" : "eye")
         }
         if let number = video.episode, number > 1 {
-            Button { stremio.setWatched(video: video.id, true, upTo: true) } label: {
+            Button { onWatched(video, true, true) } label: {
                 Label("Mark up to E\(number) as watched", systemImage: "checkmark.circle")
             }
         }
