@@ -9,8 +9,10 @@
        controls (never pauses), lock ignores everything except unlock reveal, 8% vertical edge
        guard protects system gestures, double-tap zones (<35% / >65%) accumulate, hold-for-2x
        clamps to [1.25x, 4.0x] and is disabled in Watch Party.
-    4. Subtitle timing step & size scaling, sound-mode filter safety, and skip/Up Next overlay
-       mutual exclusion.
+    4. Subtitle timing step & size scaling, and skip/Up Next overlay mutual exclusion.
+    5. Up Next's place, countdown and "Watch credits", parts skipped on their own, and what the end goes on to.
+    6. A watch party's guest waits at the end for the host.
+    7. The subtitles a title remembers: only ever a better fit, never another language.
 -/
 
 namespace PlayerControls
@@ -238,37 +240,181 @@ theorem overlays_hidden_when_locked_sheet_or_guide
   rcases h with rfl | rfl | rfl <;>
     simp [showUpNextCard, showSkipPill]
 
-/-! ## Section 5: Up Next countdown, seek-back reset & sleep-timer suppression -/
+/-! ## Section 5: Up Next, skipping and the end of a video (`PlayerActivity.kt` parity, times in ms) -/
 
-/-- Up Next eligibility: suppressed whenever the sleep timer is `.endOfEpisode`. -/
-def upNextEligible (hasNext hasDuration inCredits isGuest : Bool) (timer : SleepTimer) : Bool :=
-  hasNext && hasDuration && inCredits && !isGuest && (timer != .endOfEpisode)
+/-- Up Next eligibility: never for a watch party's guest, nor with the sleep timer on "End of episode". -/
+def upNextEligible (hasNext isGuest : Bool) (countdownSec : Nat) (timer : SleepTimer) : Bool :=
+  hasNext && !isGuest && decide (countdownSec > 0) && (timer != .endOfEpisode)
 
-theorem end_of_episode_timer_suppresses_up_next_due
-    (hasNext hasDuration inCredits isGuest : Bool) :
-    upNextEligible hasNext hasDuration inCredits isGuest .endOfEpisode = false := by
+theorem end_of_episode_timer_suppresses_up_next (hasNext isGuest : Bool) (c : Nat) :
+    upNextEligible hasNext isGuest c .endOfEpisode = false := by
   simp [upNextEligible]
 
+theorem guest_never_gets_up_next (hasNext : Bool) (c : Nat) (timer : SleepTimer) :
+    upNextEligible hasNext true c timer = false := by
+  simp [upNextEligible]
+
+/-- Where the card comes: 10 s into the credits (sooner when the countdown wouldn't fit before the end), else `window`
+    before the end (0: the card is off). Videos under 30 s have none. -/
+def upNextAt (credits : Option Nat) (duration countdownSec window : Nat) : Option Nat :=
+  if duration < 30000 then none
+  else match credits with
+    | some c => some (min (c + 10000) (max c (duration - (countdownSec + 2) * 1000)))
+    | none => if window = 0 then none else some (duration - window)
+
+/-- With credits times the card never comes before the credits, nor later than 10 s into them. -/
+theorem card_comes_in_the_credits (c duration countdown window a : Nat)
+    (h : upNextAt (some c) duration countdown window = some a) : c ≤ a ∧ a ≤ c + 10000 := by
+  unfold upNextAt at h
+  by_cases hd : duration < 30000
+  · simp [hd] at h
+  · simp [hd] at h
+    omega
+
+/-- The card switched off (no credits times): it never comes on its own. -/
+theorem card_off_never_comes (duration countdown : Nat) : upNextAt none duration countdown 0 = none := by
+  simp [upNextAt]
+
 structure UpNextState where
+  isOpen : Bool
   dismissed : Bool
-  remaining : Nat
+  openedAt : Option Nat
+  total : Nat
+  left : Nat
   deriving DecidableEq, Repr
 
-/-- Seeking back before credits resets both `dismissed` and `remaining` to `initial`. -/
-def syncUpNextPosition (st : UpNextState) (due : Bool) (initial : Nat) : UpNextState :=
-  if due then st else { dismissed := false, remaining := initial }
+def closedUpNext : UpNextState := { isOpen := false, dismissed := false, openedAt := none, total := 0, left := 0 }
 
-theorem seek_back_before_credits_resets_up_next (st : UpNextState) (initial : Nat) :
-    syncUpNextPosition st false initial = { dismissed := false, remaining := initial } := rfl
+/-- Where the card would have to be left behind for "Watch credits" to be forgotten -/
+def forgetBefore (st : UpNextState) (at_ : Nat) : Nat :=
+  match st.openedAt with
+  | some o => min at_ o
+  | none => at_
+
+/-- One look at the position. `playableSec`: what's left to play at this speed. -/
+def syncUpNext (st : UpNextState) (pos at_ countdownSec playableSec : Nat) : UpNextState :=
+  if pos + 2000 < forgetBefore st at_ then closedUpNext
+  else if at_ ≤ pos ∧ st.dismissed = false ∧ st.isOpen = false then
+    { isOpen := true, dismissed := false, openedAt := some pos,
+      total := max 1 (min countdownSec playableSec), left := max 1 (min countdownSec playableSec) }
+  else st
+
+/-- Going back to well before the card's place starts it afresh. -/
+theorem seek_back_resets_up_next (st : UpNextState) (pos at_ c p : Nat) (h : pos + 2000 < forgetBefore st at_) :
+    syncUpNext st pos at_ c p = closedUpNext := by
+  simp [syncUpNext, h]
+
+/-- "Watch credits" stays while the video is within 2 s of where the card came, or after it. -/
+theorem watch_credits_stays (st : UpNextState) (pos at_ c p : Nat) (hd : st.dismissed = true)
+    (h : ¬ pos + 2000 < forgetBefore st at_) : syncUpNext st pos at_ c p = st := by
+  simp [syncUpNext, h, hd]
+
+/-- The countdown is never longer than what's left to play. -/
+theorem countdown_never_passes_the_end (st : UpNextState) (pos at_ c p : Nat) (hp : 1 ≤ p)
+    (hclosed : st.isOpen = false) (hopen : (syncUpNext st pos at_ c p).isOpen = true) :
+    (syncUpNext st pos at_ c p).left ≤ p := by
+  unfold syncUpNext at *
+  by_cases h1 : pos + 2000 < forgetBefore st at_
+  · simp [h1, closedUpNext] at hopen
+  · by_cases h2 : at_ ≤ pos ∧ st.dismissed = false ∧ st.isOpen = false
+    · simp only [h1, h2, ite_false, and_self, ite_true]
+      omega
+    · simp only [h1, h2, ite_false] at hopen
+      simp [hclosed] at hopen
 
 /-- Countdown only decrements and auto-advances while the Up Next card is actually visible. -/
 def tickUpNext (st : UpNextState) (cardVisible playing : Bool) : UpNextState × Bool :=
   if !cardVisible || !playing || st.dismissed then (st, false)
-  else if st.remaining > 1 then ({ st with remaining := st.remaining - 1 }, false)
-  else if st.remaining == 1 then ({ st with remaining := 0 }, true)
+  else if st.left > 1 then ({ st with left := st.left - 1 }, false)
+  else if st.left == 1 then ({ st with left := 0 }, true)
   else (st, false)
 
 theorem hidden_up_next_card_never_decrements_or_advances (st : UpNextState) (playing : Bool) :
     tickUpNext st false playing = (st, false) := rfl
+
+inductive AutoSkip where
+  | off
+  | intro
+  | all
+  deriving DecidableEq, Repr
+
+/-- Skips a part on its own. Credits that run to the end only after the video played before them (`armed`): a video
+    opened in its credits isn't left at once. -/
+def skipsItself (mode : AutoSkip) (guest isCredits runsToEnd armed : Bool) : Bool :=
+  !guest && (mode == .all || (mode == .intro && !isCredits)) && (!runsToEnd || armed)
+
+theorem guest_never_skips_on_its_own (mode : AutoSkip) (c r a : Bool) : skipsItself mode true c r a = false := by
+  simp [skipsItself]
+
+theorem opened_in_credits_never_leaves_at_once (mode : AutoSkip) (g c : Bool) :
+    skipsItself mode g c true false = false := by
+  simp [skipsItself]
+
+/-- Whether the end (or credits skipped on their own) goes on to the next episode. The card being off doesn't matter. -/
+def goesOn (hasNext guest dismissed : Bool) (countdownSec : Nat) (timer : SleepTimer) : Bool :=
+  upNextEligible hasNext guest countdownSec timer && !dismissed
+
+theorem watch_credits_ends_here (hasNext guest : Bool) (c : Nat) (timer : SleepTimer) :
+    goesOn hasNext guest true c timer = false := by
+  simp [goesOn]
+
+theorem end_of_episode_timer_ends_here (hasNext guest dismissed : Bool) (c : Nat) :
+    goesOn hasNext guest dismissed c .endOfEpisode = false := by
+  simp [goesOn, upNextEligible]
+
+/-! ## Section 6: A watch party's guest at the end of the video -/
+
+inductive EndOutcome where
+  | close
+  | wait
+  deriving DecidableEq, Repr
+
+/-- The host moves everyone on: a guest's player stays until then. -/
+def onVideoEnd (guest : Bool) : EndOutcome := if guest then .wait else .close
+
+/-- The party changed (left, ended, or this viewer hosts it now): a player that waited at the end closes. -/
+def closesOnPartyChange (wasGuest isGuest waiting : Bool) : Bool := wasGuest && !isGuest && waiting
+
+theorem guest_waits_at_the_end : onVideoEnd true = .wait := rfl
+
+theorem still_guest_keeps_waiting (wasGuest waiting : Bool) : closesOnPartyChange wasGuest true waiting = false := by
+  simp [closesOnPartyChange]
+
+theorem leaving_closes_a_waiting_player : closesOnPartyChange true false true = true := rfl
+
+/-! ## Section 7: The subtitles a title remembers (`PlayerTrackController.fitOf`, `SubtitleAutoSpec.lean`'s order) -/
+
+/-- 0: another language, 1: signs only though a full one was picked, 3: the language from elsewhere, 4: just that -/
+def savedFit (sameLanguage isSigns wantsSigns sameSource : Bool) : Nat :=
+  if !sameLanguage then 0
+  else if isSigns && !wantsSigns then 1
+  else if isSigns == wantsSigns && sameSource then 4
+  else 3
+
+inductive SavedStep where
+  | leave
+  | off
+  | show
+  deriving DecidableEq, Repr
+
+/-- `shown`: how well the one that's on fits (none: off). Only ever up the order, and never another language. -/
+def savedStep (shown : Option Nat) (best : Nat) : SavedStep :=
+  if best > shown.getD 0 then .show
+  else if shown = some 0 then .off
+  else .leave
+
+theorem another_language_never_stays (best : Nat) : savedStep (some 0) best ≠ .leave := by
+  unfold savedStep
+  by_cases h : best > 0 <;> simp [h]
+
+theorem the_right_one_stays (best : Nat) (h : best ≤ 4) : savedStep (some 4) best = .leave := by
+  have : ¬ best > 4 := by omega
+  simp [savedStep, this]
+
+theorem another_language_is_never_shown (isSigns wantsSigns sameSource : Bool) (shown : Option Nat) :
+    savedStep shown (savedFit false isSigns wantsSigns sameSource) ≠ .show := by
+  cases shown with
+  | none => simp [savedStep, savedFit]
+  | some n => by_cases h : n = 0 <;> simp [savedStep, savedFit, h]
 
 end PlayerControls

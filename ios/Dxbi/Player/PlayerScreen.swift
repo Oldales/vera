@@ -48,8 +48,8 @@ struct PlayerScreen: View {
         GeometryReader { geo in
             let sideways = geo.size.width > geo.size.height
             let upNextVisible = PlayerControlsModel.showUpNextCard(
-                upNextDue: playback.upNextDue,
-                dismissed: playback.upNextDismissed,
+                upNextDue: playback.upNext.isOpen,
+                dismissed: playback.upNext.dismissed,
                 controlsVisible: visible,
                 locked: locked,
                 sheetOpen: activeSheet != nil,
@@ -124,6 +124,12 @@ struct PlayerScreen: View {
             .animation(VeraMotion.calm(reduceMotion, VeraMotion.out(VeraMotion.ui)), value: rebufferShown)
             .onAppear { playback.upNextCardVisible = upNextVisible }
             .onChange(of: upNextVisible) { _, shown in playback.upNextCardVisible = shown }
+        }
+        // (the card takes the controls' place as it comes: under them nobody would see it until they went)
+        .onChange(of: playback.upNext.isOpen) { _, isOpen in
+            guard isOpen, visible, activeSheet == nil, scrubbing == nil else { return }
+            hideTask?.cancel()
+            visible = false
         }
         .statusBarHidden(true)
         .persistentSystemOverlays(.hidden)
@@ -531,7 +537,7 @@ struct PlayerScreen: View {
         let part = PlayerControlsModel.partLabel(
             position: pos,
             duration: dur,
-            segments: playback.segments.map { ($0.type, $0.start, $0.end) },
+            segments: playback.parts.map { ($0.type, $0.start, $0.end) },
             episodic: playback.episodic,
             sideways: sideways
         )
@@ -564,7 +570,7 @@ struct PlayerScreen: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-                if let nextTitle = playback.nextTitle, !playback.inWatchParty {
+                if let nextTitle = playback.nextTitle, playback.hasNext {
                     let nextA11y = nextTitle.isEmpty ? "Next episode" : "Next episode: \(nextTitle)"
                     if sideways {
                         Button {
@@ -637,7 +643,7 @@ struct PlayerScreen: View {
                 position: pos,
                 duration: dur,
                 accent: accentColor,
-                segments: playback.segments
+                segments: playback.parts
             ) { value, done in
                 if done {
                     playback.seekTo(value)
@@ -714,7 +720,7 @@ struct PlayerScreen: View {
                         position: preview,
                         duration: playback.duration,
                         accent: accentColor,
-                        segments: playback.segments
+                        segments: playback.parts
                     ) { _, _ in }
                     .padding(.horizontal, VeraSpace.xl)
                     .padding(.bottom, 36)
@@ -841,7 +847,7 @@ struct PlayerScreen: View {
 
     private func skipPill(segment: Playback.Segment) -> some View {
         let isCredits = segment.type == "credits"
-        let label = segment.label(hasNext: playback.nextTitle != nil && !playback.inWatchParty, duration: playback.duration)
+        let label = segment.label(hasNext: playback.hasNext, duration: playback.duration)
         let bg: Color = isCredits ? Dx.ivory : Color(hex: 0x16161B, alpha: 0.92)
         let ink: Color = isCredits ? Dx.ink : .white
         return Button {
@@ -866,8 +872,8 @@ struct PlayerScreen: View {
     }
 
     private func upNextCard(title: String, sideways: Bool) -> some View {
-        let total = max(1, playback.upNextSeconds)
-        let rem = max(0, playback.upNextRemainingSeconds)
+        let total = max(1, playback.upNext.total)
+        let rem = max(0, playback.upNext.left)
         let progress = Double(rem) / Double(total)
 
         return VStack(alignment: .leading, spacing: VeraSpace.md) {
@@ -1042,6 +1048,15 @@ private struct PlayerSeekBar: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Seek position")
         .accessibilityValue("\(PlayerControlsModel.formatClock(position)) of \(PlayerControlsModel.formatClock(duration))")
+        // (VoiceOver: a swipe up or down moves it 10 seconds, as the buttons do)
+        .accessibilityAdjustableAction { direction in
+            guard duration > 0 else { return }
+            switch direction {
+            case .increment: onScrub(min(duration, position + 10), true)
+            case .decrement: onScrub(max(0, position - 10), true)
+            @unknown default: break
+            }
+        }
     }
 
     private func segmentIndex(for fraction: Double, in cuts: [Double]) -> Int {

@@ -194,6 +194,7 @@ final class MPV {
         url: String,
         caFile: String,
         waitForEOF: Bool = false,
+        extra: [(String, String)] = [],
         timeout: TimeInterval = 25
     ) -> HTTPSProbeResult {
         guard let mpv = mpv_create() else {
@@ -211,6 +212,7 @@ final class MPV {
         if waitForEOF {
             options.append(("speed", "100"))
         }
+        options += extra
         for (name, value) in options {
             let status = mpv_set_option_string(mpv, name, value)
             if status < 0 {
@@ -360,6 +362,8 @@ final class MPV {
         clearRecentLogs()
         pendingLoads += 1
         fileLoaded = false
+        // (the last video's: mpv numbers the added files anew, and the new list may only come after the file has loaded)
+        tracks = []
         hasFreshTimePos = false
         currentLoadPosition = 0
         currentLoadDuration = 0
@@ -466,7 +470,8 @@ final class MPV {
             var stats = PlayerControlsModel.StreamStats(quality: quality, provider: provider)
             stats.videoWidth = Int(self.string("video-params/w") ?? "0") ?? 0
             stats.videoHeight = Int(self.string("video-params/h") ?? "0") ?? 0
-            stats.videoCodec = self.string("video-codec") ?? ""
+            // ("hevc"; video-codec is a whole sentence about it)
+            stats.videoCodec = self.string("video-format") ?? ""
             let vfFps = Double(self.string("estimated-vf-fps") ?? "") ?? 0
             let containerFps = Double(self.string("container-fps") ?? "") ?? 0
             stats.fps = vfFps > 0 ? vfFps : containerFps

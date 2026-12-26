@@ -56,12 +56,11 @@ enum PlayerControlsModel {
         }
     }
 
-    // MARK: - Sound mode (Android SoundMode.kt + Windows MpvPolicy.ts parity)
+    // MARK: - Sound mode (Android SoundMode.kt)
 
     enum SoundMode: String, CaseIterable, Identifiable, Equatable {
         case normal = "Normal"
         case dialogueBoost = "Dialogue boost"
-        case nightMode = "Night mode"
 
         var id: String { rawValue }
         var label: String { rawValue }
@@ -69,20 +68,22 @@ enum PlayerControlsModel {
         var detail: String {
             switch self {
             case .normal: return "As it was mixed"
-            case .dialogueBoost: return "Voices louder and clearer, deep bass down"
-            case .nightMode: return "Loud parts quieter, quiet talking louder: for low volume"
+            case .dialogueBoost: return "Voices clearer, deep bass down"
             }
         }
 
-        /** Exact FFmpeg lavfi filter chain used by Vera's desktop mpv player (`MpvPolicy.ts`). */
+        /**
+         * MPVKit's FFmpeg is built with a short list of filters: no `lowshelf`, `acompressor` or `alimiter`, which the
+         * computer's player uses. So Dialogue boost is the tone part only (deep bass down, speech up, and all of it a
+         * little down so it can't clip), and Night mode, which is nothing without a compressor, isn't offered.
+         * MPVTests plays a sound through each one: a filter that's missing leaves the video silent.
+         */
         var mpvAudioFilter: String {
             switch self {
             case .normal:
                 return ""
             case .dialogueBoost:
-                return "lavfi=[lowshelf=f=200:g=-3,equalizer=f=2500:t=q:w=1:g=5,acompressor=threshold=-26dB:ratio=3:makeup=1.4]"
-            case .nightMode:
-                return "lavfi=[lowshelf=f=200:g=-6,equalizer=f=2500:t=q:w=1:g=4,acompressor=threshold=-42dB:ratio=8:makeup=2.4,alimiter=limit=0.95]"
+                return "lavfi=[equalizer=f=80:t=o:w=2:g=-4,equalizer=f=2500:t=q:w=1:g=5,volume=-2dB]"
             }
         }
     }
@@ -135,7 +136,9 @@ enum PlayerControlsModel {
     ]
 
     static func effectiveSubtitleScale(styleSizePercent: Double?, factor: Double) -> Double {
-        let clampedBase = min(max(styleSizePercent ?? 100.0, 50.0), 300.0) / 100.0
+        // (a style without a size reads as 0)
+        let base = styleSizePercent.flatMap { $0 > 0 ? $0 : nil } ?? 100.0
+        let clampedBase = min(max(base, 50.0), 300.0) / 100.0
         let clampedFactor = min(max(factor, 0.5), 2.5)
         return clampedBase * clampedFactor
     }
@@ -628,36 +631,252 @@ enum PlayerControlsModel {
         upNextDue && !dismissed && !controlsVisible && !locked && !sheetOpen && !guideOpen
     }
 
-    /** Outcome of restoring a per-title saved subtitle preference (`"off"` or `"on:<lang>"`). */
+    /**
+     * What a title remembers about subtitles, written as Android's `SavedSubtitles` writes it: `"off"`, or `"on:<lang>"`
+     * with where the viewer picked one (`file`, `stream`, `addon`) and whether it was signs only: `"on:eng|addon"`,
+     * `"on:eng|file|signs"`. Off keeps what showed before, for when they're turned on again: `"off|on:fre|file"`
+     */
+    struct SavedSubtitles: Equatable {
+        var off: Bool
+        var lang = ""
+        var source: SubtitleSource?
+        var signs = false
+
+        private static let kinds = ["file", "stream", "addon"]
+
+        static func parse(_ value: String?) -> SavedSubtitles? {
+            guard let value else { return nil }
+            if value == "off" { return SavedSubtitles(off: true) }
+            if value.hasPrefix("off|") {
+                guard var before = parse(String(value.dropFirst(4))) else { return nil }
+                before.off = true
+                return before
+            }
+            guard value.hasPrefix("on:") else { return nil }
+            let parts = value.dropFirst(3).split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+            return SavedSubtitles(
+                off: false,
+                lang: parts[0],
+                source: parts.count > 1 ? kinds.firstIndex(of: parts[1]).flatMap(SubtitleSource.init(rawValue:)) : nil,
+                signs: parts.dropFirst(2).contains("signs")
+            )
+        }
+
+        static func on(_ sub: RankedSubtitle) -> String {
+            "on:\(sub.lang)|\(kinds[sub.source.rawValue])" + (PlayerControlsModel.isSigns(sub) ? "|signs" : "")
+        }
+
+        /** Turned off while [shown] showed, or, with none, while the title remembered [before] */
+        static func off(shown: RankedSubtitle?, before: String?) -> String {
+            let on = shown.map(Self.on) ?? before.map { $0.hasPrefix("off|") ? String($0.dropFirst(4)) : $0 }
+            guard let on, let lang = parse(on)?.lang, !lang.isEmpty else { return "off" }
+            return "off|\(on)"
+        }
+    }
+
+    /** Tagged with this language, or untagged and named so ("English SDH") */
+    private static func speaks(_ sub: RankedSubtitle, _ language: String) -> Bool {
+        if sameLanguage(sub.lang, language) { return true }
+        return sub.lang.isEmpty && SubtitleStart.speaks(.init(id: sub.trackId, lang: "", label: sub.title), language)
+    }
+
+    /** `PlayerControlsSpec.savedFit`: 0 another language, 1 signs only though a full one was picked, 3 the language from elsewhere, 4 just that */
+    static func savedFit(_ sub: RankedSubtitle, saved: SavedSubtitles?, target: String) -> Int {
+        guard speaks(sub, target) else { return 0 }
+        let signs = isSigns(sub), wantsSigns = saved?.signs == true
+        if signs && !wantsSigns { return 1 }
+        return signs == wantsSigns && (saved?.source == nil || saved?.source == sub.source) ? 4 : 3
+    }
+
+    /** Every subtitle with its fit, best first; within a fit: the remembered kind, then where it came from */
+    static func rankedForSaved(_ all: [RankedSubtitle], saved: SavedSubtitles?, target: String) -> [(sub: RankedSubtitle, fit: Int)] {
+        func order(_ item: (sub: RankedSubtitle, fit: Int)) -> [Int] {
+            [-item.fit,
+             isSigns(item.sub) == (saved?.signs == true) ? 0 : 1,
+             saved?.source == nil || saved?.source == item.sub.source ? 0 : 1,
+             item.sub.source.rawValue,
+             item.sub.trackId]
+        }
+        let fits = all.map { sub in (sub: sub, fit: savedFit(sub, saved: saved, target: target)) }
+        return fits.sorted { order($0).lexicographicallyPrecedes(order($1)) }
+    }
+
     enum SavedSubtitleOutcome: Equatable {
+        /** Nothing remembered: the setting decides (SubtitleStart) */
         case fallThrough
-        case wait
+        case leave
         case turnOff
         case select(Int)
     }
 
+    /**
+     * What the title's remembered choice asks for now (`PlayerControlsSpec.savedStep`): only ever a better fit than
+     * the one that's on, and never another language, not even when mpv turned one on itself. Asked again as more subtitles
+     * come. [settingsLanguage]: the one subtitles start in anyway ("" when they start off)
+     */
     static func resolveSavedSubtitleChoice(
         savedChoice: String?,
         tracks: [RankedSubtitle],
-        waited: Bool
+        waited: Bool,
+        settingsLanguage: String = ""
     ) -> SavedSubtitleOutcome {
-        guard let saved = savedChoice?.trimmingCharacters(in: .whitespacesAndNewlines), !saved.isEmpty else {
-            return .fallThrough
+        guard let saved = SavedSubtitles.parse(savedChoice) else { return .fallThrough }
+        let shown = tracks.first(where: \.selected)
+        if saved.off { return shown == nil ? .leave : .turnOff }
+        let target = saved.lang.isEmpty ? settingsLanguage : saved.lang
+        guard !target.isEmpty else {
+            // on, in a language the track didn't say: one like it, or, once all of them are here, whatever CC picks
+            if shown != nil { return .leave }
+            let untagged = tracks.filter { $0.lang.isEmpty && (saved.source == nil || $0.source == saved.source) }
+            if let same = untagged.first(where: { isSigns($0) == saved.signs }) ?? untagged.first { return .select(same.trackId) }
+            guard waited || saved.source == .inFile else { return .leave }
+            return ccPick(tracks, saved: saved, settingsLanguage: "", langs: []).map { .select($0.trackId) } ?? .leave
         }
-        if saved == "off" { return .turnOff }
-        guard saved.hasPrefix("on:") else { return .fallThrough }
-        let lang = String(saved.dropFirst(3)).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !lang.isEmpty else { return .fallThrough }
-        let matches = tracks
-            .filter { sameLanguage($0.lang, lang) }
-            .sorted { a, b in
-                let sa = isSigns(a) ? 1 : 0, sb = isSigns(b) ? 1 : 0
-                if sa != sb { return sa < sb }
-                if a.source != b.source { return a.source < b.source }
-                return a.trackId < b.trackId
+        let fit = shown.map { savedFit($0, saved: saved, target: target) }
+        if let best = rankedForSaved(tracks, saved: saved, target: target).first, best.fit > (fit ?? 0) {
+            return .select(best.sub.trackId)
+        }
+        return fit == 0 ? .turnOff : .leave
+    }
+
+    /** What the CC button turns on (Android's `ccPick`): the title's language, then the settings' one, then any */
+    static func ccPick(_ all: [RankedSubtitle], saved: SavedSubtitles?, settingsLanguage: String, langs: [String]) -> RankedSubtitle? {
+        if let saved, !saved.lang.isEmpty,
+           let kept = rankedForSaved(all, saved: saved, target: saved.lang).first(where: { $0.fit > 1 }) {
+            return kept.sub
+        }
+        if !settingsLanguage.isEmpty,
+           let mine = rankedForSaved(all, saved: saved, target: settingsLanguage).first(where: { $0.fit > 0 }) {
+            return mine.sub
+        }
+        return topSubtitles(all, langs: langs, maxCount: 1).first ?? all.first
+    }
+
+    // MARK: - The same sound and subtitles after a reconnect
+
+    /** A track as it can be found again once the same video is opened anew: mpv numbers added files as they come */
+    struct KeptTrack: Equatable {
+        var id: Int
+        var lang: String
+        var title: String
+        /** Where an added subtitle file came from; nil: in the video */
+        var address: String?
+    }
+
+    static func sameTrack(as kept: KeptTrack, in tracks: [KeptTrack]) -> Int? {
+        if let address = kept.address { return tracks.first { $0.address == address }?.id }
+        let own = tracks.filter { $0.address == nil }
+        return (own.first { $0.id == kept.id && $0.lang == kept.lang }
+            ?? own.first { $0.lang == kept.lang && $0.title == kept.title }
+            ?? own.first { !kept.lang.isEmpty && $0.lang == kept.lang })?.id
+    }
+
+    // MARK: - Parts to skip (`PhoneHooks.kt`)
+
+    /** Whether a part can be right for a video this long (`veraValidSegment`): bogus times never skip or show anything */
+    static func validPart(_ part: Playback.Segment, duration: Double) -> Bool {
+        guard duration > 0, part.start.isFinite, part.end.isFinite, part.start >= 0, part.start < duration else { return false }
+        if part.end >= 0 && part.end <= part.start + 1 { return false }
+        if part.type == "credits" { return part.start > duration * 0.5 && part.start <= duration - 5 }
+        return part.end >= 0 && part.end < duration - 5 && part.end - part.start <= duration * 0.4
+    }
+
+    /**
+     * Times that came after the player opened (`veraMergeSkips`): the first times a part got stay, except Stremio's own
+     * ([gapTypes]), which any other replaces. nil when nothing changes
+     */
+    static func mergeSkips(
+        have: [Playback.Segment], gapTypes: Set<String>, incoming: [Playback.Segment], fromGaps: Bool
+    ) -> (parts: [Playback.Segment], types: Set<String>)? {
+        var kept = Set(have.map(\.type).filter { fromGaps || !gapTypes.contains($0) })
+        let more = incoming.filter { ["intro", "recap", "credits"].contains($0.type) && kept.insert($0.type).inserted }
+        guard !more.isEmpty else { return nil }
+        let types = Set(more.map(\.type))
+        return ((have.filter { !types.contains($0.type) } + more).sorted { $0.start < $1.start }, types)
+    }
+
+    /** Credits with nothing after them */
+    static func runsToEnd(_ part: Playback.Segment, duration: Double) -> Bool {
+        part.type == "credits" && (part.end < 0 || part.end >= duration - 3)
+    }
+
+    /** The part playing now that could be skipped; the Up Next card, or its "Watch credits", takes the credits over */
+    static func partNow(
+        _ parts: [Playback.Segment], position: Double, duration: Double, guest: Bool, upNextOpen: Bool, creditsWatched: Bool
+    ) -> Playback.Segment? {
+        guard !upNextOpen else { return nil }
+        return parts.first { part in
+            validPart(part, duration: duration) && position >= part.start
+                // (not the last second of a part: pressing then would skip nothing)
+                && position < (part.end < 0 ? duration : part.end) - 1
+                && !(guest && runsToEnd(part, duration: duration))
+                && !(part.type == "credits" && creditsWatched)
+        }
+    }
+
+    /** `PlayerControlsSpec.skipsItself` */
+    static func skipsItself(mode: String, guest: Bool, isCredits: Bool, runsToEnd: Bool, armed: Bool) -> Bool {
+        !guest && (mode == "all" || (mode == "intro" && !isCredits)) && (!runsToEnd || armed)
+    }
+
+    // MARK: - Up Next (`PlayerActivity.updateUpNext`, `PlayerControlsSpec` Section 5)
+
+    static func upNextEligible(hasNext: Bool, guest: Bool, countdown: Int, timer: SleepTimerMode) -> Bool {
+        hasNext && !guest && countdown > 0 && timer != .endOfEpisode
+    }
+
+    /** Whether the end goes on to the next episode, also with the card itself switched off */
+    static func goesOn(hasNext: Bool, guest: Bool, dismissed: Bool, countdown: Int, timer: SleepTimerMode) -> Bool {
+        upNextEligible(hasNext: hasNext, guest: guest, countdown: countdown, timer: timer) && !dismissed
+    }
+
+    /** How long before the end the card comes when nobody knows where the credits are (`veraUpNextCardWindowMs`) */
+    static func upNextWindow(duration: Double, card: Double, countdown: Double) -> Double {
+        guard duration >= 30, card > 0 else { return 0 }
+        return min(card, duration / 3, max(0, countdown) + max(0, (duration - 120) / 12))
+    }
+
+    /** Where the card comes: 10 s into the credits, with time for the countdown before the end. nil: no card */
+    static func upNextAt(credits: Double?, duration: Double, countdown: Int, card: Double, speed: Double) -> Double? {
+        guard duration >= 30 else { return nil }
+        if let credits { return min(credits + 10, max(credits, duration - Double(countdown + 2))) }
+        let window = upNextWindow(duration: duration, card: card, countdown: Double(countdown) * max(speed, 0.1))
+        return window > 0 ? duration - window : nil
+    }
+
+    /** `PlayerControlsSpec` Section 6: left the party, or hosts it now, with the video over: nobody will move this one on */
+    static func closesOnPartyChange(wasGuest: Bool, isGuest: Bool, waiting: Bool) -> Bool {
+        wasGuest && !isGuest && waiting
+    }
+
+    struct UpNextState: Equatable {
+        var isOpen = false
+        var dismissed = false
+        /** Where it came: credits times that arrive later mustn't bring it back after "Watch credits" */
+        var openedAt: Double?
+        var total = 0
+        var left = 0
+
+        /** `PlayerControlsSpec.syncUpNext`. True when the card has just come */
+        mutating func sync(position: Double, at: Double, duration: Double, countdown: Int, speed: Double) -> Bool {
+            if position < min(at, openedAt ?? at) - 2 {
+                if self != UpNextState() { self = UpNextState() }
+                return false
             }
-        if let best = matches.first { return .select(best.trackId) }
-        return waited ? .fallThrough : .wait
+            guard position >= at, !dismissed, !isOpen else { return false }
+            // (never longer than what's left to play, so the ring empties as the episode ends)
+            let playable = max(1, Int((max(0, duration - position) / max(speed, 0.1)).rounded(.down)))
+            total = max(1, min(countdown, playable))
+            left = total
+            openedAt = position
+            isOpen = true
+            return true
+        }
+
+        mutating func dismiss() {
+            dismissed = true
+            isOpen = false
+        }
     }
 
     /** Pure Up Next countdown step matching `PlayerControlsSpec.tickUpNext`. */

@@ -4,7 +4,7 @@ import XCTest
 
 /**
  * Unit tests for PR 3 player controls, gestures, Watch Party speed lock, sleep timer,
- * subtitle ranking/timing/scaling, sound-mode lavfi filters, picture zoom, quality options,
+ * subtitle ranking/timing/scaling, sound modes, skipping, Up Next, picture zoom, quality options,
  * stream info formatting, overlay mutual exclusion, and per-profile player preferences
  * (`PlayerControlsModel.swift` & `vera/proofs/PlayerControlsSpec.lean`).
  */
@@ -156,14 +156,18 @@ final class PlayerControlsTests: XCTestCase {
         XCTAssertEqual(PlayerControlsModel.effectiveSubtitleScale(styleSizePercent: 100, factor: 1.3), 1.3, accuracy: 0.001)
         XCTAssertEqual(PlayerControlsModel.effectiveSubtitleScale(styleSizePercent: 500, factor: 1.0), 3.0, accuracy: 0.001)
         XCTAssertEqual(PlayerControlsModel.effectiveSubtitleScale(styleSizePercent: 10, factor: 1.0), 0.5, accuracy: 0.001)
+        // A style without a size reads as 0: the normal size, not the smallest.
+        XCTAssertEqual(PlayerControlsModel.effectiveSubtitleScale(styleSizePercent: 0, factor: 1.0), 1.0, accuracy: 0.001)
+        XCTAssertEqual(PlayerControlsModel.effectiveSubtitleScale(styleSizePercent: nil, factor: 1.0), 1.0, accuracy: 0.001)
     }
 
     // MARK: - Sound modes, qualities, stats, formatting & overlay mutual exclusion
 
     func testSoundModesQualitiesStatsFormattingAndOverlayExclusion() {
         XCTAssertEqual(PlayerControlsModel.SoundMode.normal.mpvAudioFilter, "")
-        XCTAssertTrue(PlayerControlsModel.SoundMode.dialogueBoost.mpvAudioFilter.contains("acompressor=threshold=-26dB"))
-        XCTAssertTrue(PlayerControlsModel.SoundMode.nightMode.mpvAudioFilter.contains("alimiter=limit=0.95"))
+        // (MPVTests plays a sound through the filters themselves; a saved mode there isn't any more is Normal)
+        XCTAssertEqual(PlayerControlsModel.SoundMode.allCases.map(\.label), ["Normal", "Dialogue boost"])
+        XCTAssertNil(PlayerControlsModel.SoundMode(rawValue: "Night mode"))
 
         let payload: JSON = [
             "qualities": [
@@ -340,39 +344,202 @@ final class PlayerControlsTests: XCTestCase {
         XCTAssertEqual(groups[0].entries.count, 2)
     }
 
-    func testSavedSubtitleChoiceRestoreRespectsOffAndLanguage() {
-        let tracks = [
-            PlayerControlsModel.RankedSubtitle(trackId: 1, lang: "eng", title: "Signs", forced: true, source: .inFile, selected: false),
-            PlayerControlsModel.RankedSubtitle(trackId: 2, lang: "eng", title: "English", forced: false, source: .inFile, selected: false),
-            PlayerControlsModel.RankedSubtitle(trackId: 3, lang: "por", title: "Portuguese", forced: false, source: .fromAddon, selected: false),
-        ]
-        XCTAssertEqual(
-            PlayerControlsModel.resolveSavedSubtitleChoice(savedChoice: "off", tracks: tracks, waited: false),
-            .turnOff
-        )
-        XCTAssertEqual(
-            PlayerControlsModel.resolveSavedSubtitleChoice(savedChoice: "on:eng", tracks: tracks, waited: false),
-            .select(2),
-            "Should pick full non-forced English track over forced Signs track"
-        )
-        XCTAssertEqual(
-            PlayerControlsModel.resolveSavedSubtitleChoice(savedChoice: "on:pob", tracks: tracks, waited: false),
-            .select(3),
-            "Canonical language match should map pob -> por"
-        )
-        XCTAssertEqual(
-            PlayerControlsModel.resolveSavedSubtitleChoice(savedChoice: "on:jpn", tracks: tracks, waited: false),
-            .wait,
-            "Missing saved language waits for late addon subtitles before falling through"
-        )
-        XCTAssertEqual(
-            PlayerControlsModel.resolveSavedSubtitleChoice(savedChoice: "on:jpn", tracks: tracks, waited: true),
-            .fallThrough
-        )
-        XCTAssertEqual(
-            PlayerControlsModel.resolveSavedSubtitleChoice(savedChoice: nil, tracks: tracks, waited: false),
-            .fallThrough
-        )
+    private func sub(
+        _ id: Int, _ lang: String, _ title: String, _ source: PlayerControlsModel.SubtitleSource = .inFile, on: Bool = false
+    ) -> PlayerControlsModel.RankedSubtitle {
+        .init(trackId: id, lang: lang, title: title, forced: false, source: source, selected: on)
+    }
+
+    /** Android's form of what a title remembers (`SavedSubtitles` in PlayerTrackController.kt) */
+    func testSavedSubtitlesReadAndWriteAndroidsForm() {
+        typealias Saved = PlayerControlsModel.SavedSubtitles
+        XCTAssertEqual(Saved.on(sub(1, "eng", "English", .fromAddon)), "on:eng|addon")
+        XCTAssertEqual(Saved.on(sub(1, "eng", "Signs & Songs")), "on:eng|file|signs")
+        XCTAssertEqual(Saved.on(sub(1, "", "Track 1", .withStream)), "on:|stream")
+        XCTAssertEqual(Saved.off(shown: sub(1, "fre", "French"), before: nil), "off|on:fre|file")
+        XCTAssertEqual(Saved.off(shown: nil, before: "off|on:fre|file"), "off|on:fre|file")
+        XCTAssertEqual(Saved.off(shown: sub(1, "", "Track 1"), before: "on:eng|file"), "off")
+        XCTAssertEqual(Saved.off(shown: nil, before: nil), "off")
+
+        XCTAssertNil(Saved.parse(nil))
+        XCTAssertNil(Saved.parse("something else"))
+        XCTAssertEqual(Saved.parse("off"), Saved(off: true))
+        XCTAssertEqual(Saved.parse("off|on:fre|file"), Saved(off: true, lang: "fre", source: .inFile))
+        XCTAssertEqual(Saved.parse("on:eng|file|signs"), Saved(off: false, lang: "eng", source: .inFile, signs: true))
+        XCTAssertEqual(Saved.parse("on:eng"), Saved(off: false, lang: "eng"), "older values have no kind")
+        XCTAssertEqual(Saved.parse("on:"), Saved(off: false))
+    }
+
+    func testSavedSubtitleChoiceOnlyMovesToABetterFitAndNeverToAnotherLanguage() {
+        func resolve(
+            _ saved: String?, _ tracks: [PlayerControlsModel.RankedSubtitle], waited: Bool = false, settings: String = ""
+        ) -> PlayerControlsModel.SavedSubtitleOutcome {
+            PlayerControlsModel.resolveSavedSubtitleChoice(savedChoice: saved, tracks: tracks, waited: waited, settingsLanguage: settings)
+        }
+        let signs = sub(1, "eng", "Signs"), full = sub(2, "eng", "English"), addon = sub(3, "eng", "English", .fromAddon)
+        let portuguese = sub(4, "por", "Portuguese", .fromAddon)
+
+        XCTAssertEqual(resolve(nil, [full]), .fallThrough)
+        XCTAssertEqual(resolve("off", [sub(2, "eng", "English", on: true)]), .turnOff)
+        XCTAssertEqual(resolve("off|on:eng|file", [full]), .leave)
+
+        XCTAssertEqual(resolve("on:eng", [signs, full, portuguese]), .select(2), "the full one over signs only")
+        XCTAssertEqual(resolve("on:eng|file|signs", [signs, full]), .select(1), "signs were what was picked")
+        XCTAssertEqual(resolve("on:eng|addon", [full, addon]), .select(3), "from where it was picked")
+        XCTAssertEqual(resolve("on:pob", [full, portuguese]), .select(4), "pob is Portuguese")
+        XCTAssertEqual(resolve("on:eng|file", [sub(9, "", "English SDH")]), .select(9), "untagged, but named so")
+
+        // The addon's one shows until the file's own turns up; then that one stays.
+        XCTAssertEqual(resolve("on:eng|file", [addon]), .select(3))
+        XCTAssertEqual(resolve("on:eng|file", [full, sub(3, "eng", "English", .fromAddon, on: true)]), .select(2))
+        XCTAssertEqual(resolve("on:eng|file", [sub(2, "eng", "English", on: true), addon]), .leave)
+
+        // Nothing in the language: off, also when mpv turned another one on, and also once they're all here.
+        XCTAssertEqual(resolve("on:jpn|addon", [sub(2, "eng", "English", on: true)]), .turnOff)
+        XCTAssertEqual(resolve("on:jpn|addon", [full]), .leave)
+        XCTAssertEqual(resolve("on:jpn|addon", [full], waited: true), .leave)
+
+        // On, in a language the track didn't say: one like it at once, any only when all had time to come.
+        XCTAssertEqual(resolve("on:|stream", [full, sub(5, "", "Track 1", .withStream)]), .select(5))
+        XCTAssertEqual(resolve("on:|addon", [full]), .leave)
+        XCTAssertEqual(resolve("on:|addon", [full], waited: true), .select(2))
+        XCTAssertEqual(resolve("on:|addon", [sub(2, "eng", "English", on: true)]), .leave)
+        XCTAssertEqual(resolve("on:|file", [portuguese, full], settings: "eng"), .select(2), "the settings' language when it has none")
+    }
+
+    func testCaptionsButtonTurnsOnTheTitlesLanguageThenTheSettingsThenAny() {
+        typealias Saved = PlayerControlsModel.SavedSubtitles
+        let signs = sub(1, "jpn", "Signs"), english = sub(2, "eng", "English"), french = sub(3, "fre", "French")
+        func pick(_ all: [PlayerControlsModel.RankedSubtitle], _ saved: String?, settings: String = "eng") -> Int? {
+            PlayerControlsModel.ccPick(all, saved: Saved.parse(saved), settingsLanguage: settings, langs: [settings])?.trackId
+        }
+        XCTAssertEqual(pick([english, french], "off|on:fre|file"), 3)
+        XCTAssertEqual(pick([signs, english], "off|on:jpn|file"), 2, "signs only isn't the language that was picked")
+        XCTAssertEqual(pick([english, french], nil), 2)
+        XCTAssertEqual(pick([french], nil), 3)
+        XCTAssertNil(pick([], nil))
+    }
+
+    func testTheSameTrackIsFoundAfterTheStreamIsOpenedAgain() {
+        typealias Kept = PlayerControlsModel.KeptTrack
+        let before = Kept(id: 6, lang: "eng", title: "English", address: "https://subs.invalid/b")
+        // Added files come back in another order, so with other numbers.
+        XCTAssertEqual(PlayerControlsModel.sameTrack(as: before, in: [
+            Kept(id: 1, lang: "eng", title: "English", address: nil),
+            Kept(id: 5, lang: "eng", title: "English", address: "https://subs.invalid/b"),
+            Kept(id: 6, lang: "eng", title: "English", address: "https://subs.invalid/a"),
+        ]), 5)
+        XCTAssertNil(PlayerControlsModel.sameTrack(as: before, in: [Kept(id: 6, lang: "eng", title: "English", address: nil)]),
+                     "not another one while it's still on its way")
+        // The video's own keep their numbers; if they don't, the same name, then the language.
+        let own = Kept(id: 2, lang: "jpn", title: "Stereo", address: nil)
+        XCTAssertEqual(PlayerControlsModel.sameTrack(as: own, in: [Kept(id: 1, lang: "jpn", title: "5.1"), own]), 2)
+        XCTAssertEqual(PlayerControlsModel.sameTrack(as: own, in: [Kept(id: 1, lang: "jpn", title: "Stereo"), Kept(id: 2, lang: "eng", title: "")]), 1)
+        XCTAssertNil(PlayerControlsModel.sameTrack(as: own, in: [Kept(id: 2, lang: "eng", title: "")]))
+    }
+
+    // MARK: - Skipping and Up Next (`PlayerControlsSpec` Sections 5 and 6, `PhoneHooks.kt`, `PlayerActivity.kt`)
+
+    func testPartsWithImpossibleTimesNeverCount() {
+        func valid(_ type: String, _ start: Double, _ end: Double, of duration: Double = 2400) -> Bool {
+            PlayerControlsModel.validPart(.init(type: type, start: start, end: end), duration: duration)
+        }
+        XCTAssertTrue(valid("intro", 60, 150))
+        XCTAssertTrue(valid("credits", 2300, -1))
+        XCTAssertFalse(valid("intro", 60, -1), "an intro without an end")
+        XCTAssertFalse(valid("intro", 60, 1200), "an intro of half the episode")
+        XCTAssertFalse(valid("recap", 10, 10.5))
+        XCTAssertFalse(valid("credits", 900, -1), "credits in the first half")
+        XCTAssertFalse(valid("credits", 2397, -1), "credits in the last seconds")
+        XCTAssertFalse(valid("intro", 60, 150, of: 0))
+    }
+
+    func testLaterSkipTimesReplaceOnlyStremiosOwn() throws {
+        let gap = Playback.Segment(type: "intro", start: 50, end: 140), better = Playback.Segment(type: "intro", start: 60, end: 150)
+        let first = try XCTUnwrap(PlayerControlsModel.mergeSkips(have: [], gapTypes: [], incoming: [gap], fromGaps: true))
+        XCTAssertEqual(first.parts, [gap])
+        let second = try XCTUnwrap(PlayerControlsModel.mergeSkips(have: first.parts, gapTypes: first.types, incoming: [better], fromGaps: false))
+        XCTAssertEqual(second.parts, [better])
+        XCTAssertNil(PlayerControlsModel.mergeSkips(have: [better], gapTypes: [], incoming: [gap], fromGaps: true))
+        XCTAssertNil(PlayerControlsModel.mergeSkips(have: [], gapTypes: [], incoming: [.init(type: "preview", start: 1, end: 9)], fromGaps: false))
+    }
+
+    func testSkippingOnItsOwnWaitsForTheEpisodeAndNeverMovesAGuest() {
+        func skips(_ mode: String, guest: Bool = false, credits: Bool = false, toEnd: Bool = false, armed: Bool = false) -> Bool {
+            PlayerControlsModel.skipsItself(mode: mode, guest: guest, isCredits: credits, runsToEnd: toEnd, armed: armed)
+        }
+        XCTAssertTrue(skips("intro"))
+        XCTAssertFalse(skips("intro", credits: true))
+        XCTAssertFalse(skips("off"))
+        XCTAssertFalse(skips("all", guest: true))
+        XCTAssertFalse(skips("all", credits: true, toEnd: true), "opened in its credits")
+        XCTAssertTrue(skips("all", credits: true, toEnd: true, armed: true))
+        XCTAssertTrue(skips("all", credits: true), "something comes after these")
+
+        let parts = [Playback.Segment(type: "credits", start: 2300, end: -1)]
+        func now(guest: Bool = false, open: Bool = false, watched: Bool = false) -> Playback.Segment? {
+            PlayerControlsModel.partNow(parts, position: 2310, duration: 2400, guest: guest, upNextOpen: open, creditsWatched: watched)
+        }
+        XCTAssertNotNil(now())
+        XCTAssertNil(now(guest: true))
+        XCTAssertNil(now(open: true), "the Up Next card is there instead")
+        XCTAssertNil(now(watched: true), "after Watch credits")
+    }
+
+    func testTheEndGoesOnUnlessSomethingSaysOtherwise() {
+        func goesOn(next: Bool = true, guest: Bool = false, dismissed: Bool = false, countdown: Int = 10, timer: PlayerControlsModel.SleepTimerMode = .off) -> Bool {
+            PlayerControlsModel.goesOn(hasNext: next, guest: guest, dismissed: dismissed, countdown: countdown, timer: timer)
+        }
+        XCTAssertTrue(goesOn())
+        XCTAssertFalse(goesOn(next: false))
+        XCTAssertFalse(goesOn(guest: true))
+        XCTAssertFalse(goesOn(dismissed: true))
+        XCTAssertFalse(goesOn(countdown: 0))
+        XCTAssertFalse(goesOn(timer: .endOfEpisode))
+        XCTAssertTrue(goesOn(timer: .countdown(remainingSeconds: 60)))
+
+        XCTAssertTrue(PlayerControlsModel.closesOnPartyChange(wasGuest: true, isGuest: false, waiting: true))
+        XCTAssertFalse(PlayerControlsModel.closesOnPartyChange(wasGuest: true, isGuest: true, waiting: true))
+        XCTAssertFalse(PlayerControlsModel.closesOnPartyChange(wasGuest: true, isGuest: false, waiting: false))
+    }
+
+    func testUpNextComesInTheCreditsCountsOnlyWhatsLeftAndRemembersWatchCredits() throws {
+        func at(_ credits: Double?, _ duration: Double, card: Double = 50, countdown: Int = 10, speed: Double = 1) -> Double? {
+            PlayerControlsModel.upNextAt(credits: credits, duration: duration, countdown: countdown, card: card, speed: speed)
+        }
+        XCTAssertEqual(at(2300, 2400), 2310)
+        XCTAssertEqual(at(2390, 2400), 2390, "short credits: the countdown still has to fit")
+        XCTAssertEqual(at(nil, 2400), 2350)
+        XCTAssertNil(at(nil, 2400, card: 0), "the card is off")
+        XCTAssertEqual(at(2300, 2400, card: 0), 2310)
+        XCTAssertEqual(try XCTUnwrap(at(nil, 60)), 50, accuracy: 0.001, "a short one has a shorter wait")
+        XCTAssertNil(at(nil, 29))
+
+        var state = PlayerControlsModel.UpNextState()
+        func look(_ position: Double, at place: Double = 2310, countdown: Int = 10, speed: Double = 1) -> Bool {
+            state.sync(position: position, at: place, duration: 2400, countdown: countdown, speed: speed)
+        }
+        XCTAssertFalse(look(2305))
+        XCTAssertTrue(look(2310))
+        XCTAssertEqual(state.left, 10)
+        XCTAssertFalse(look(2311), "it comes once")
+        state.dismiss()
+        XCTAssertFalse(look(2320))
+        XCTAssertFalse(look(2309), "a small step back isn't a new start")
+        XCTAssertTrue(state.dismissed)
+        // Better credits times that arrive later don't bring it back either.
+        XCTAssertFalse(look(2312, at: 2350))
+        XCTAssertTrue(state.dismissed)
+        XCTAssertFalse(look(2200))
+        XCTAssertEqual(state, .init())
+        XCTAssertTrue(look(2315), "watched up to the credits again")
+
+        state = .init()
+        XCTAssertTrue(look(2396))
+        XCTAssertEqual(state.total, 4, "never longer than what's left")
+        state = .init()
+        XCTAssertTrue(look(2384, speed: 2))
+        XCTAssertEqual(state.left, 8)
     }
 
     func testUpNextTickPausesWhileHiddenAndAdvancesWhenVisible() {

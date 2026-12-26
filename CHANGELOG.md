@@ -10,13 +10,17 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   controls and overlays to match Android (`PhoneControls.kt` / `PlayerGestures.kt`): segmented seek bar split at intro /
   recap / credits cuts with haptic segment crossings, top bar with Back, formatted `S1 · E3` episode subtitle, Settings,
   Lock, and active Sleep timer / Watch party badges, bottom bar with segment label, end-time clock, Next pill, one-tap
-  CC toggle with accent underline, and Upright/Sideways orientation toggle (kept when
+  CC toggle with accent underline, and Upright/Sideways orientation toggle (kept, with the player's screen, when
   another stream or episode takes over), unified dark bottom Settings sheet
   (`Subtitles` with `Best match`, S/M/L/XL size, ±0.25 s timing stepper + Reset, and `All subtitles` grouped by
-  language; `Audio` with channel/codec labels and `Dialogue boost` / `Night mode` mpv `lavfi` filters; `Speed` locked to
+  language; `Audio` with channel/codec labels and `Dialogue boost`, from the filters MPVKit's FFmpeg has (it has no
+  compressor, so no `Night mode`); `Speed` locked to
   Normal in Watch Party; `Quality`; `Picture` fit & zoom; `Episodes`; `Sleep timer` with minute countdowns and End of
   episode; `Watch party`; `Stream info`; and `Play in another app` for non-kids profiles), Skip intro/recap/outro
-  capsule, Up Next countdown card with `Play next` and `Watch credits`, first-time Gestures guide, Android's six gesture
+  capsule, Up Next countdown card with `Play next` and `Watch credits`, both by Android's rules (when the card comes, how
+  long it counts, the *Next episode card* and *Skip credits button* settings, credits skipped on their own only after the
+  episode, a next episode that's known late), a watch party followed as it changes (a guest's player waits at the end for
+  the host), the same sound and subtitles after a reconnect, a title's subtitles remembered as on Android, first-time Gestures guide, Android's six gesture
   switches and *Show the gestures guide* in Settings → Player (`ios/Dxbi/Player/GestureSettings.swift`), and per-profile
   player preferences (`ios/Dxbi/Player/PlayerControlsModel.swift`, `ios/Dxbi/Player/PlayerSheets.swift`,
   `ios/Dxbi/Player/PlayerScreen.swift`, `ios/Dxbi/Player/PlayerHost.swift`, `ios/Dxbi/Player/Playback.swift`,

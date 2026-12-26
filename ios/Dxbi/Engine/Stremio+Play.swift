@@ -33,8 +33,18 @@ final class PlayLane: LaneState {
     @ObservationIgnored var transitionTask: Task<Void, Never>?
     @ObservationIgnored var onCancelTransition: ((Int) -> Void)?
 
+    /**
+     * [carrying]: the cover this request belongs to (an episode picked in the player, whose stream was found): the
+     * cover stays up and goes on under the request's number (StreamRetrySpec.beginRequest). Any other request drops it
+     */
     @discardableResult
-    func beginRequest(viewer: String?, target: Stremio.Target) -> Int {
+    func beginRequest(viewer: String?, target: Stremio.Target, carrying cover: Int? = nil) -> Int {
+        if let cover, let mine = transition, mine.token == cover {
+            requestSeq += 1
+            transition = Transition(token: requestSeq, kind: mine.kind, label: mine.label, viewerId: mine.viewerId)
+            pendingRequest = PendingRequest(seq: requestSeq, viewerId: WatchProgress.normalize(viewer), target: target)
+            return requestSeq
+        }
         if let activeTransition = clearTransition() {
             activeTransition.cancel?(activeTransition.token)
             if StreamRetry.shouldHideHost(hasPlayback: activePlayback != nil, hasTransition: false) {
@@ -86,6 +96,12 @@ final class PlayLane: LaneState {
         transition = nil
         onCancelTransition = nil
         return (current.token, cancel)
+    }
+
+    /** The cover was cancelled: the request behind it (`carrying`) may still be asking, and must not start any more */
+    func stopRequest(_ token: Int) {
+        if requestSeq == token { requestSeq += 1 }
+        clearPending(ifSeq: token)
     }
 
     func clearPending(ifSeq seq: Int) {
@@ -167,6 +183,15 @@ extension Stremio {
         }
     }
 
+    /** Nothing will play for this request: its cover goes too, and the player's screen when nothing is left on it */
+    private func notStarted(_ seq: Int) {
+        playLane.clearPending(ifSeq: seq)
+        _ = playLane.clearTransition(ifToken: seq)
+        if StreamRetry.shouldHideHost(hasPlayback: playback != nil, hasTransition: playLane.transition != nil) {
+            PlayerHost.hide()
+        }
+    }
+
     private func notifyCalledOff(link: String?, token: Int, wireViewer: String) {
         guard token > 0 else { return }
         let args: JSON = [
@@ -179,7 +204,7 @@ extension Stremio {
 
     /** Plays one of [streams] (dx.bi keeps the next best ready in case it won't play). Returns the request token (0 if ignored). */
     @discardableResult
-    func play(_ option: StreamOption, in target: Target = .player, manual: Bool = false, fromStart: Bool = false) -> Int {
+    func play(_ option: StreamOption, in target: Target = .player, manual: Bool = false, fromStart: Bool = false, carrying cover: Int? = nil) -> Int {
         guard veraSwitchDepth == 0 else { return 0 }
         let requestViewer = WatchProgress.normalize(viewer?.id)
         let wireViewer = WatchProgress.wireViewer(requestViewer)
@@ -189,7 +214,8 @@ extension Stremio {
             ? .player
             : (target == .player && allowOther && otherApp != nil ? .otherApp : target)
         let destination = destinationName(for: desired)
-        let seq = playLane.beginRequest(viewer: requestViewer, target: desired)
+        let seq = playLane.beginRequest(viewer: requestViewer, target: desired, carrying: cover)
+        if playLane.transition?.token == seq { watchTransition(token: seq, kind: .nextEpisode) }
         let want: JSON = [
             "play": option.play,
             "addon": option.addon,
@@ -224,10 +250,7 @@ extension Stremio {
             }
             guard let candidateLink = PlayAnswer.nativeLink(adultOn: isAdult, optionPlay: option.play, answer: parsed),
                   candidateLink.hasPrefix("#/player/") else {
-                playLane.clearPending(ifSeq: seq)
-                if StreamRetry.shouldHideHost(hasPlayback: playback != nil, hasTransition: playLane.transition != nil) {
-                    PlayerHost.hide()
-                }
+                notStarted(seq)
                 show(PlayAnswer.messageOf(parsed))
                 return
             }
@@ -266,10 +289,7 @@ extension Stremio {
                     playLane.clearPending(ifSeq: seq)
                     return
                 }
-                playLane.clearPending(ifSeq: seq)
-                if StreamRetry.shouldHideHost(hasPlayback: playback != nil, hasTransition: playLane.transition != nil) {
-                    PlayerHost.hide()
-                }
+                notStarted(seq)
                 show(PlayAnswer.messageOf(launchAnswer))
                 return
             }
@@ -283,13 +303,11 @@ extension Stremio {
             ]))
             switch launch {
             case .started:
-                return
+                // (the page has it now: its own time to answer)
+                if playLane.transition?.token == seq { watchTransition(token: seq, kind: .nextEpisode) }
             case .refused(let message):
-                playLane.clearPending(ifSeq: seq)
+                notStarted(seq)
                 notifyCalledOff(link: link, token: seq, wireViewer: wireViewer)
-                if StreamRetry.shouldHideHost(hasPlayback: playback != nil, hasTransition: playLane.transition != nil) {
-                    PlayerHost.hide()
-                }
                 if isCurrentPlayRequest(viewer: requestViewer, seq: seq) {
                     show(message)
                 }
@@ -326,11 +344,8 @@ extension Stremio {
                     }
                 }
                 #endif
-                playLane.clearPending(ifSeq: seq)
+                notStarted(seq)
                 notifyCalledOff(link: link, token: seq, wireViewer: wireViewer)
-                if StreamRetry.shouldHideHost(hasPlayback: playback != nil, hasTransition: playLane.transition != nil) {
-                    PlayerHost.hide()
-                }
             }
         }
         return seq
@@ -450,7 +465,7 @@ extension Stremio {
     func cancelTransition(_ token: Int? = nil) {
         guard let activeToken = token ?? playLane.transition?.token, activeToken > 0 else { return }
         _ = playLane.clearTransition(ifToken: activeToken)
-        playLane.clearPending(ifSeq: activeToken)
+        playLane.stopRequest(activeToken)
         page.js("window.__dxbiTv && window.__dxbiTv.cancelNext && window.__dxbiTv.cancelNext(\(activeToken))")
         if playback == nil { PlayerHost.hide() }
     }
@@ -773,7 +788,7 @@ extension Stremio {
                     if choices.sameAsLastTime || choices.settled || Date() >= deadline {
                         guard self.playLane.transition?.token == token,
                               WatchProgress.normalize(self.viewer?.id) == requestViewer else { return }
-                        self.play(pick)
+                        self.play(pick, carrying: token)
                         return
                     }
                 }
@@ -787,7 +802,7 @@ extension Stremio {
                 return
             }
             if let pick = fallbackPick {
-                self.play(pick)
+                self.play(pick, carrying: token)
                 return
             }
             _ = self.playLane.clearTransition(ifToken: token)

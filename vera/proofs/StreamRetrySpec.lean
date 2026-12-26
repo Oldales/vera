@@ -540,6 +540,32 @@ theorem armed_transition_rejects_other_viewer
   have hne : (v1 != v2) = true := bne_iff_ne.mpr hneq
   simp [acceptTransitionHandoff, hne]
 
+/-- `PlayLane.beginRequest`: a new request drops the cover, unless it is the cover's own (the episode picked in the
+    player found its stream): then the cover goes on under the request's number. -/
+def beginRequest (cover : Option Nat) (seq : Nat) (carrying : Option Nat) : Nat × Option Nat :=
+  (seq + 1, if cover.isSome && cover == carrying then some (seq + 1) else none)
+
+/-- The cover's own request keeps it, and the number the page hands the stream over with is the cover's. -/
+theorem own_request_keeps_cover (tok seq : Nat) :
+    let r := beginRequest (some tok) seq (some tok)
+    r.2 = some r.1 := by
+  simp [beginRequest]
+
+/-- Any other request drops the cover. -/
+theorem other_request_drops_cover (cover : Option Nat) (seq : Nat) : (beginRequest cover seq none).2 = none := by
+  cases cover <;> simp [beginRequest]
+
+/-- With the cover kept, the player's screen isn't closed between two episodes. -/
+theorem own_request_keeps_screen (tok seq : Nat) :
+    shouldHideHost false (beginRequest (some tok) seq (some tok)).2.isSome = false := by
+  simp [beginRequest, shouldHideHost]
+
+/-- `cancelTransition` raises the request number too: the request behind the cover can't start any more. -/
+def cancelCover (seq token : Nat) : Nat := if seq = token then seq + 1 else seq
+
+theorem cancelled_cover_stops_its_request (seq : Nat) : cancelCover seq seq ≠ seq := by
+  simp [cancelCover]
+
 /-! ## Section 4: Direct player-link check (`play(link:)` via `phone.veraLinkHidden`) -/
 
 inductive LinkCheckRaw where

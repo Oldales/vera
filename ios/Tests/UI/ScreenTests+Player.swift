@@ -91,6 +91,28 @@ extension ScreenTests {
             button.tap()
         }
 
+        func waitForButton(_ label: String) {
+            XCTAssertTrue(app.buttons[label].firstMatch.waitForExistence(timeout: 10), "\"\(label)\" never showed")
+        }
+
+        // (a page's words are on the first page too, as its rows and what they're set to: only its Back button, or, for
+        // the first page, a row no other page has, says that it's there)
+        func onMainPage() {
+            let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Stream info")).firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 10), "the sheet's first page never showed")
+        }
+
+        func openPage(_ label: String, shows word: String) {
+            tapSheetRow(label)
+            waitForButton("Back to Settings")
+            waitFor(word)
+        }
+
+        func backToMain() {
+            app.buttons["Back to Settings"].firstMatch.tap()
+            onMainPage()
+        }
+
         for size in sizes {
             // 1. Landscape controls + unified settings sheet & every subpage + lock + portrait toggle.
             try openFixturePlayer("player-controls", text: size)
@@ -99,59 +121,46 @@ extension ScreenTests {
             shot("player-sideways")
 
             app.buttons["Settings"].firstMatch.tap()
-            waitFor("Subtitles")
+            onMainPage()
             shot("player-settings")
 
-            tapSheetRow("Subtitles")
-            waitFor("Best match")
+            openPage("Subtitles", shows: "Best match")
             shot("player-subtitles")
-
             tapSheetRow("All subtitles")
-            waitFor("Spanish")
+            waitForButton("Back to Subtitles")
+            waitFor("Japanese")
             shot("player-subtitles-all")
             app.buttons["Back to Subtitles"].firstMatch.tap()
             waitFor("Best match")
-            app.buttons["Back to Settings"].firstMatch.tap()
-            waitFor("Audio")
+            backToMain()
 
-            tapSheetRow("Audio")
-            waitFor("Dialogue boost")
+            openPage("Audio", shows: "Dialogue boost")
             shot("player-audio")
-            app.buttons["Back to Settings"].firstMatch.tap()
-            waitFor("Speed")
+            backToMain()
 
-            tapSheetRow("Speed")
-            waitFor("Normal")
+            openPage("Speed", shows: "1.25x")
             shot("player-speed")
-            app.buttons["Back to Settings"].firstMatch.tap()
-            waitFor("Quality")
+            backToMain()
 
-            tapSheetRow("Quality")
-            waitFor("4K")
+            openPage("Quality", shows: "4K")
             shot("player-quality")
-            app.buttons["Back to Settings"].firstMatch.tap()
-            waitFor("Picture")
+            backToMain()
 
-            tapSheetRow("Picture")
-            waitFor("Stretch")
+            openPage("Picture", shows: "Stretch")
             shot("player-picture")
-            app.buttons["Back to Settings"].firstMatch.tap()
-            waitFor("Episodes")
+            backToMain()
 
-            tapSheetRow("Episodes")
-            waitFor("First Light")
+            openPage("Episodes", shows: "First Light")
             shot("player-episodes")
-            app.buttons["Back to Settings"].firstMatch.tap()
+            backToMain()
 
-            tapSheetRow("Sleep timer")
-            waitFor("15 minutes")
+            openPage("Sleep timer", shows: "15 minutes")
             shot("player-sleep-timer")
-            app.buttons["Back to Settings"].firstMatch.tap()
+            backToMain()
 
-            tapSheetRow("Stream info")
-            waitFor("HEVC")
+            openPage("Stream info", shows: "HEVC")
             shot("player-stream-info")
-            app.buttons["Back to Settings"].firstMatch.tap()
+            backToMain()
 
             // Dismiss sheet by tapping scrim outside the centered landscape card, then test Lock -> Unlock.
             app.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.25)).tap()

@@ -878,6 +878,38 @@ final class StreamRetryTests: XCTestCase {
         ))
     }
 
+    /** An episode picked in the player: the cover stays up while its stream is asked for and handed over */
+    @MainActor
+    func testTheCoversOwnRequestKeepsItAndCancelStopsThatRequest() {
+        let lane = PlayLane()
+        let cover = lane.beginTransition(kind: .nextEpisode, label: "Loading S1, E4…", viewer: "v1")
+        let request = lane.beginRequest(viewer: "v1", target: .player, carrying: cover)
+        XCTAssertGreaterThan(request, cover)
+        XCTAssertEqual(lane.transition?.token, request)
+        XCTAssertEqual(lane.transition?.label, "Loading S1, E4…")
+        XCTAssertFalse(StreamRetry.shouldHideHost(hasPlayback: false, hasTransition: lane.transition != nil))
+        XCTAssertTrue(WatchProgress.acceptHandoff(
+            payloadViewer: "v1", currentViewer: "v1", switching: false,
+            payloadToken: request, pendingSeq: lane.pendingRequest?.seq
+        ))
+
+        // Cancel on the cover: nothing that is still being asked may start.
+        _ = lane.clearTransition(ifToken: request)
+        lane.stopRequest(request)
+        XCTAssertNil(lane.pendingRequest)
+        XCTAssertFalse(WatchProgress.mayStartPlay(
+            requestViewer: "v1", currentViewer: "v1", requestSeq: request, currentSeq: lane.requestSeq, switching: false
+        ))
+
+        // A cover that has gone, or another one's number, carries nothing.
+        let late = lane.beginRequest(viewer: "v1", target: .player, carrying: cover)
+        XCTAssertNil(lane.transition)
+        XCTAssertEqual(lane.pendingRequest?.seq, late)
+        lane.beginTransition(kind: .retry, label: "Trying another stream…", viewer: "v1")
+        lane.beginRequest(viewer: "v1", target: .player, carrying: cover)
+        XCTAssertNil(lane.transition)
+    }
+
     @MainActor
     private final class StubActivePlayback: PlayLaneActive {
         var stopCount = 0

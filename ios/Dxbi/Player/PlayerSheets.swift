@@ -17,6 +17,9 @@ struct PlayerSettingsSheet: View {
 
     @State private var dragOffset: CGFloat = 0
     @State private var selectedSeason: Int?
+    /** The rows' own height, and the handle's with the page's title: the sheet is as high as both, up to its most */
+    @State private var rowsHeight: CGFloat?
+    @State private var topHeight: CGFloat = 0
 
     private var accentColor: Color { Color(playback.accent) }
 
@@ -32,36 +35,32 @@ struct PlayerSettingsSheet: View {
                     .onTapGesture { dismissSheet() }
 
                 VStack(spacing: 0) {
-                    sheetHandle
-                    if current != .main {
-                        subpageHeader(for: current)
-                    }
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 0) {
-                            pageContent(for: current)
+                    VStack(spacing: 0) {
+                        sheetHandle
+                        if current != .main {
+                            subpageHeader(for: current)
                         }
-                        .padding(.bottom, VeraSpace.md)
+                    }
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { topHeight = $0 }
+                    ScrollView {
+                        rows(for: current)
+                            .padding(.bottom, VeraSpace.md)
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { rowsHeight = $0 }
                     }
                     .scrollIndicators(.hidden)
+                    .scrollBounceBehavior(.basedOnSize)
+                    .frame(height: min(rowsHeight ?? .infinity, max(0, maxSheetHeight - topHeight)))
+                    // (each page starts at its top)
+                    .id(current)
                 }
                 .frame(maxWidth: sheetWidth ?? .infinity)
-                .frame(maxHeight: maxSheetHeight)
-                .background(Dx.surface)
-                .clipShape(UnevenRoundedRectangle(
-                    topLeadingRadius: VeraRadius.sheet,
-                    bottomLeadingRadius: 0,
-                    bottomTrailingRadius: 0,
-                    topTrailingRadius: VeraRadius.sheet
-                ))
-                .overlay(alignment: .top) {
-                    UnevenRoundedRectangle(
-                        topLeadingRadius: VeraRadius.sheet,
-                        bottomLeadingRadius: 0,
-                        bottomTrailingRadius: 0,
-                        topTrailingRadius: VeraRadius.sheet
-                    )
-                    .strokeBorder(Dx.hairline, lineWidth: 1)
-                    .allowsHitTesting(false)
+                .clipShape(sheetShape)
+                // (down to the screen's edge: the rows stay clear of the home indicator, the sheet's colour doesn't)
+                .background { sheetShape.fill(Dx.surface).ignoresSafeArea(edges: .bottom) }
+                .overlay {
+                    sheetShape.strokeBorder(Dx.hairline, lineWidth: 1)
+                        .ignoresSafeArea(edges: .bottom)
+                        .allowsHitTesting(false)
                 }
                 .offset(y: max(0, dragOffset))
                 .gesture(
@@ -84,13 +83,35 @@ struct PlayerSettingsSheet: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
         }
-        .onAppear {
-            if page == .info { playback.refreshStreamStats() }
-            initSelectedSeason()
-        }
+        .onAppear { initSelectedSeason() }
         .onChange(of: page) { _, newPage in
-            if newPage == .info { playback.refreshStreamStats() }
             if newPage == .episodes { initSelectedSeason() }
+        }
+        // (the numbers move while they're being looked at)
+        .task(id: page == .info) {
+            while page == .info, !Task.isCancelled {
+                playback.refreshStreamStats()
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
+    }
+
+    private var sheetShape: UnevenRoundedRectangle {
+        UnevenRoundedRectangle(
+            topLeadingRadius: VeraRadius.sheet,
+            bottomLeadingRadius: 0,
+            bottomTrailingRadius: 0,
+            topTrailingRadius: VeraRadius.sheet
+        )
+    }
+
+    /** The two lists that can be very long are made as they scroll into view */
+    @ViewBuilder
+    private func rows(for current: PlayerControlsModel.SheetPage) -> some View {
+        if current == .episodes || current == .subtitlesAll {
+            LazyVStack(alignment: .leading, spacing: 0) { pageContent(for: current) }
+        } else {
+            VStack(alignment: .leading, spacing: 0) { pageContent(for: current) }
         }
     }
 
