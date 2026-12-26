@@ -17,7 +17,9 @@ final class ScreenTests: FixtureCase {
             waitFor("Stremio account")
             shot("profile")
             tab("Library")
-            waitFor("TV Shows")
+            waitFor("Films")
+            waitFor("Series")
+            waitFor("10 titles")
             shot("library")
             // (not at the start: the first start on a new simulator is slow to load the pictures)
             tab("Home")
@@ -85,7 +87,7 @@ final class ScreenTests: FixtureCase {
             waitFor("Nothing to show yet")
             shot("home-empty")
             tab("Library")
-            waitFor("Your Library Is Empty")
+            waitFor("Make it yours.")
             shot("library-empty")
         }
     }

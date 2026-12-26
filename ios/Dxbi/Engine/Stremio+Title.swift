@@ -101,6 +101,14 @@ final class TitleLane: LaneState {
         kept.set(order == .firstToLast ? nil : order.rawValue, forKey: Self.key("epOrder", viewer, titleId))
     }
 
+    /** Removes every viewer's saved episode filter and order (sign-out or account change) */
+    nonisolated static func clearEpisodePrefs(defaults: UserDefaults = .standard) {
+        for key in defaults.dictionaryRepresentation().keys
+        where key.hasPrefix("title.epFilter.") || key.hasPrefix("title.epOrder.") {
+            defaults.removeObject(forKey: key)
+        }
+    }
+
     private static func key(_ what: String, _ viewer: String?, _ titleId: String) -> String { "title.\(what).\(viewer ?? ""):\(titleId)" }
 }
 
