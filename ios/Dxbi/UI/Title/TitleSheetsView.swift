@@ -107,7 +107,7 @@ struct TitleInfoSheet: View {
     var details: Details?
     var about: TitleAbout?
     var cast: [TitlePerson]
-    var onPerson: (String) -> Void
+    var onPerson: (TitlePerson) -> Void
 
     private var facts: [(String, String)] {
         var rows: [(String, String)] = []
@@ -155,7 +155,8 @@ struct TitleInfoSheet: View {
                             LazyVGrid(columns: [GridItem(.adaptive(minimum: textSize.isAccessibilitySize ? TitlePersonCircle.width(textSize) : 76), spacing: VeraSpace.md)], spacing: VeraSpace.lg) {
                                 ForEach(TitleWords.lines(cast)) { line in
                                     Button {
-                                        onPerson(line.value.name)
+                                        VeraHaptics.tick()
+                                        onPerson(line.value)
                                     } label: {
                                         TitlePersonCircle(person: line.value)
                                     }
@@ -415,6 +416,11 @@ struct CategoryPickerSheet: View {
         }
     }
 
+    /** Stremio's My List goes by the title that's open: only while it's this one */
+    private var opened: Bool {
+        stremio.details?.state == .ready && stremio.details?.metaId == title.id && stremio.titleLane.pages.asked == title.id
+    }
+
     private func save() {
         saving = true
         let who = self.who, before = self.before, title = self.title
@@ -424,20 +430,26 @@ struct CategoryPickerSheet: View {
         let names = updated.filter { ticked.contains($0.id) }.map(\.name)
         let joins = !ticked.isEmpty && !inList
         Task {
-            guard await stremio.saveLibraryCategories(updated, of: who) else {
+            switch await stremio.saveLibraryCategories(updated, of: who) {
+            case .done: break
+            case .gone: return dismiss()
+            case .failed:
                 saving = false
-                stremio.show("Couldn't save categories. Try again.")
-                return
+                return stremio.show("Couldn't save categories. Try again.")
             }
-            // (Stremio's My List goes by the title that's open)
-            let joined = joins && stremio.details?.metaId == title.id
-            if joined { stremio.setInLibrary(true) }
+            let joined: Bool
+            if joins, opened { joined = await stremio.setInLibrary(true) == .done } else { joined = false }
+            guard stremio.viewer?.id == who else { return dismiss() }
             VeraHaptics.confirm()
             dismiss()
             stremio.show(TitleWords.categoryPickWords(titleName: title.name, names: names, joinedList: joined)) {
                 Task {
-                    guard await stremio.saveLibraryCategories(before, of: who) else { return stremio.show("Couldn't undo that. Try again.") }
-                    if joined, stremio.details?.metaId == title.id { stremio.setInLibrary(false) }
+                    switch await stremio.saveLibraryCategories(before, of: who) {
+                    case .gone: return
+                    case .failed: return stremio.show("Couldn't undo that. Try again.")
+                    case .done: break
+                    }
+                    if joined, opened, await stremio.setInLibrary(false) == .failed { stremio.show("Couldn't take it out of My List. Try again.") }
                 }
             }
         }

@@ -152,6 +152,8 @@ struct TitleThumbs: View {
         return visit.confirming.map { [$0] } ?? Thumb.allCases
     }
 
+    private var coming: AnyTransition { reduceMotion ? .opacity : .scale(scale: 0.55).combined(with: .opacity) }
+
     var body: some View {
         HStack(spacing: VeraSpace.xs) {
             ForEach(shown, id: \.self) { thumb in
@@ -159,7 +161,7 @@ struct TitleThumbs: View {
                     Task { await visit.choose(thumb, fromBar: true) }
                 }
                 .disabled(visit.busy)
-                .transition(.scale(scale: 0.55).combined(with: .opacity))
+                .transition(coming)
             }
         }
         .padding(.leading, shown.isEmpty ? 0 : VeraSpace.md)

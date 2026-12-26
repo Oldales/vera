@@ -1509,6 +1509,11 @@
     // One id for one person: everything saved under the old id moves to the kept one
     rekey(aliases) {
       if (typeof watchParty !== "undefined") watchParty.rekey(aliases);
+      // (each replaced id and whose it is now, for a video still open in mpv or VLC: veraWatching)
+      if (typeof viewers !== "undefined") {
+        const was = Object.entries(viewers.veraWas || {}).map(([from, to]) => [from, aliases[to] || to]);
+        viewers.veraWas = { ...Object.fromEntries(was), ...aliases };
+      }
       for (const [from, to] of Object.entries(aliases)) {
         for (const k of Object.keys(store.data)) {
           let target = null;

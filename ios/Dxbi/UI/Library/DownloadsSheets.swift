@@ -342,10 +342,12 @@ struct DownloadQualitySheet: View {
 // MARK: - Reusable download status icon (exported for Title page lane 2)
 
 /** Circular download icon (arrow, progress ring, paused, failed, checkmark) with quick menu */
-struct DownloadStatusIcon: View {
+struct DownloadStatusIcon<More: View>: View {
     @Environment(Stremio.self) private var stremio
     var item: Downloads.Item?
     var onDownload: () -> Void
+    /** What else there is to do with it where it's shown, under the download's own */
+    @ViewBuilder var more: More
 
     var body: some View {
         if let item {
@@ -364,6 +366,7 @@ struct DownloadStatusIcon: View {
                 Button(role: .destructive) { Downloads.shared.remove(item) } label: {
                     Label(item.state == .done ? "Delete download" : item.state == .failed ? "Remove" : "Cancel download", systemImage: "trash")
                 }
+                more
             } label: {
                 face(for: item)
             }

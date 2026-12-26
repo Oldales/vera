@@ -18224,6 +18224,13 @@ const syncPack = {
     else hero.items = [];
   });
   accountSession.onAccountSwitch("watchParty", () => { if (typeof watchParty !== "undefined") watchParty.party.forget(); });
+  // Every account's first viewer is "main". The ids a sync replaced were the last account's, and whoever is here now is
+  // someone else (veraWatching: a video open in mpv or VLC lets go)
+  accountSession.onAccountSwitch("viewers", () => {
+    if (typeof viewers === "undefined") return;
+    viewers.veraWas = {};
+    viewers.veraTurn = (viewers.veraTurn || 0) + 1;
+  });
   accountSession.onAccountSwitch("veraLast", () => {
     if (typeof veraLast !== "undefined" && typeof veraLast.resetForAccount === "function") veraLast.resetForAccount();
   });
@@ -20251,6 +20258,11 @@ const syncPack = {
     // One id for one person: everything saved under the old id moves to the kept one
     rekey(aliases) {
       if (typeof watchParty !== "undefined") watchParty.rekey(aliases);
+      // (each replaced id and whose it is now, for a video still open in mpv or VLC: veraWatching)
+      if (typeof viewers !== "undefined") {
+        const was = Object.entries(viewers.veraWas || {}).map(([from, to]) => [from, aliases[to] || to]);
+        viewers.veraWas = { ...Object.fromEntries(was), ...aliases };
+      }
       for (const [from, to] of Object.entries(aliases)) {
         for (const k of Object.keys(store.data)) {
           let target = null;
@@ -20791,6 +20803,7 @@ const syncPack = {
       if (typeof watchParty !== "undefined") watchParty.party.nowWith(id); // Vera: another viewer's party isn't theirs
       // Vera (REV 137/139): only flush & suppress outgoing viewer when actually switching to a different viewer
       if (id !== v.current) {
+        this.veraTurn = (this.veraTurn || 0) + 1;
         if (typeof forYouSignals !== "undefined") { try { forYouSignals.onViewerSwitch(); } catch (_) { /* signals only */ } }
         if (typeof veraSearch !== "undefined" && typeof veraSearch.flushForYouSignals === "function") { try { veraSearch.flushForYouSignals(); } catch (_) { /* signals only */ } }
       }
@@ -75791,6 +75804,9 @@ function createMoods(deps = {}) {
     diaryStart: (session) => veraStats.diaryStart(session),
     diaryProgress: (tick) => veraStats.diaryProgress(tick),
     diaryClose: (end) => veraStats.diaryClose(end),
+    // Vera: who's watching, for an external player on Windows (so outside the phone's and TV's own part below). It outlasts
+    // a switch: turn counts the switches made here, profile and was tell a viewer whose id a sync replaced from another one
+    veraWatching: () => { const v = viewers.current(); return { id: v.id, profile: v.stremioId || "", turn: viewers.veraTurn || 0, was: viewers.veraWas || {} }; },
     ...(typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ !== "desktop" ? { // (phone and TV: dxbi-tv.js calls these)
     // Vera: how the phone's player closed (dxbi-tv.js): kept for next time, or forgotten (section 24)
     veraPlayed: (played, failed, opts) => { try { stats.flush(); } catch (_) { /* no stats here */ } return veraLast.closed(!!played, !!failed, opts); }, // (and the stats it counted go to the profile's other devices now: section 17b)

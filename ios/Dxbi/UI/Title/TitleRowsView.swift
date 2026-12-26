@@ -11,7 +11,8 @@ struct TitleClipsRow: View {
 
     var body: some View {
         Shelf(title: "Trailers & Extras", gap: VeraSpace.md) {
-            ForEach(clips) { clip in
+            ForEach(TitleWords.lines(clips)) { line in
+                let clip = line.value
                 Button { onPlay(clip) } label: {
                     VStack(alignment: .leading, spacing: VeraSpace.hair) {
                         Color.clear
@@ -43,9 +44,10 @@ struct TitleClipsRow: View {
 
 extension TitleClip {
     /** YouTube's ids are eleven letters, digits, - and _: nothing else is ever put in an address */
-    private var known: String? { key.wholeMatch(of: /[A-Za-z0-9_-]{11}/) != nil ? key : nil }
-    var picture: URL? { known.flatMap { URL(string: "https://img.youtube.com/vi/\($0)/hqdefault.jpg") } }
-    var link: URL? { known.flatMap { URL(string: "https://www.youtube.com/watch?v=\($0)") } }
+    private static func known(_ key: String) -> String? { key.wholeMatch(of: /[A-Za-z0-9_-]{11}/) != nil ? key : nil }
+    static func address(_ key: String) -> URL? { known(key).flatMap { URL(string: "https://www.youtube.com/watch?v=\($0)") } }
+    var picture: URL? { Self.known(key).flatMap { URL(string: "https://img.youtube.com/vi/\($0)/hqdefault.jpg") } }
+    var link: URL? { Self.address(key) }
 }
 
 /** The collection it's in, in order, with this title marked. It starts just before this one */
@@ -56,9 +58,11 @@ struct TitleCollectionRow: View {
     var parts: [MoreLike.Part]
 
     var body: some View {
+        let lines = TitleWords.lines(parts)
         ScrollViewReader { row in
             Shelf(title: name) {
-                ForEach(parts) { part in
+                ForEach(lines) { line in
+                    let part = line.value
                     Group {
                         if part.current {
                             face(part)
@@ -68,11 +72,11 @@ struct TitleCollectionRow: View {
                                 .titleMenu(part.title)
                         }
                     }
-                    .id(part.id)
+                    .id(line.id)
                 }
             }
             .onAppear {
-                if let at = parts.firstIndex(where: \.current), at > 1 { row.scrollTo(parts[at - 1].id, anchor: .leading) }
+                if let at = parts.firstIndex(where: \.current), at > 1 { row.scrollTo(lines[at - 1].id, anchor: .leading) }
             }
         }
     }
@@ -114,7 +118,8 @@ struct TitleLikeRow: View {
                 }
             } else {
                 Shelf(title: "More Like This") {
-                    ForEach(titles.prefix(20)) { title in
+                    ForEach(TitleWords.lines(Array(titles.prefix(20)))) { line in
+                        let title = line.value
                         NavigationLink(value: Route.title(title.ref)) { PosterCard(title: title).zoomSource(title.id) }
                             .buttonStyle(VeraPressStyle())
                             .titleMenu(title)

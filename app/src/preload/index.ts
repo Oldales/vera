@@ -135,7 +135,7 @@ window.addEventListener("load", () => {
 
     // mpv or VLC: where it's at every second, and when it closes
     ipcRenderer.on(IPC_CHANNELS.EXTERNAL_PLAYER_POSITION, (_, status: ExternalPlayerStatus) => externalPlayerTracker.onStatus(status));
-    ipcRenderer.on(IPC_CHANNELS.EXTERNAL_PLAYER_CLOSED, () => externalPlayerTracker.finish());
+    ipcRenderer.on(IPC_CHANNELS.EXTERNAL_PLAYER_CLOSED, () => externalPlayerTracker.onClosed());
 
     // Auto update check
     if (!isMini && localStorage.getItem(STORAGE_KEYS.CHECK_UPDATES_ON_STARTUP) === "true") {
