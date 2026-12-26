@@ -639,13 +639,13 @@ final class Downloads: NSObject {
 
     // MARK: - Playing
 
-    /** The payload to play a download with: from the phone, where it was left, no up-next (that's online) */
-    func playback(_ item: Item) -> JSON? {
+    /** The payload to play a download with: from the phone, where it was left (or 0 when `fromStart`), no up-next (that's online) */
+    func playback(_ item: Item, fromStart: Bool = false) -> JSON? {
         guard owns(item), item.state == .done, let file = item.file else { return nil }
         var p = item.payload
         p["url"] = Self.folder(item.id).appendingPathComponent(file).path
         p["offline"] = item.id
-        p["startMs"] = UserDefaults.standard.double(forKey: "download.at.\(item.id)")
+        p["startMs"] = fromStart ? 0.0 : UserDefaults.standard.double(forKey: "download.at.\(item.id)")
         p["next"] = NSNull()
         p["skips"] = [Any]()
         p["headers"] = [String: String]()

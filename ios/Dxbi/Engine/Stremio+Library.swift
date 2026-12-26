@@ -831,8 +831,8 @@ extension Stremio {
     #endif
 
     /** A download, from the phone — re-checks the viewer and ownership after every await before launching */
-    func play(download item: Downloads.Item) {
-        guard var payload = Downloads.shared.playback(item) else { return }
+    func play(download item: Downloads.Item, fromStart: Bool = false) {
+        guard var payload = Downloads.shared.playback(item, fromStart: fromStart) else { return }
         let who = viewer?.id
         let whoTag = veraTag(viewer)
         libraryLane.downloadPlaySeq += 1

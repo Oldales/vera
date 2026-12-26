@@ -311,4 +311,31 @@ final class DownloadsTests: XCTestCase {
         XCTAssertTrue(downloads.beginRedownload(id))
         downloads.endRedownload(id)
     }
+
+    @MainActor
+    func testPlaybackFromStartResetsStartMsWithoutErasingSavedPosition() throws {
+        let downloads = Downloads.shared
+        downloads.setAccount("acct-from-start")
+        let id = "dl-from-start-\(UUID().uuidString)"
+        let key = "download.at.\(id)"
+        UserDefaults.standard.set(420_000.0, forKey: key)
+        addTeardownBlock { UserDefaults.standard.removeObject(forKey: key) }
+
+        let item = Downloads.Item(
+            id: id,
+            payload: ["title": "North Station", "metaType": "series", "veraTitle": "tt99999911", "videoId": "tt99999911:1:1"],
+            state: .done,
+            written: 1_000_000,
+            expected: 1_000_000,
+            file: "video.mkv",
+            account: "acct-from-start"
+        )
+
+        let resumed = try XCTUnwrap(downloads.playback(item))
+        XCTAssertEqual(resumed.double("startMs"), 420_000.0, accuracy: 0.1)
+
+        let restarted = try XCTUnwrap(downloads.playback(item, fromStart: true))
+        XCTAssertEqual(restarted.double("startMs"), 0.0, accuracy: 0.1)
+        XCTAssertEqual(UserDefaults.standard.double(forKey: key), 420_000.0, accuracy: 0.1)
+    }
 }
