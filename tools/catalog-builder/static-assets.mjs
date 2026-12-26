@@ -70,7 +70,7 @@ function safeJsonArr(raw) {
 // (~65% smaller than full `formatTitleRow`, keeping static neighbor shards and client RAM tight).
 export function formatStaticNeighborRow(r) {
   return {
-    id: r.imdb_id || r.id,
+    id: r.imdb_id || `tmdb:${r.tmdb_id}`,
     catalogId: r.id,
     media: r.media,
     tmdbId: r.tmdb_id,
@@ -416,6 +416,7 @@ export function buildStaticCatalogAssets({
         if (resolved) allCids.add(resolved);
       }
 
+      const emittedFrCids = new Set();
       for (const cid of allCids) {
         const meta = franchisesMap.get(cid) || null;
         const metaItems = Array.isArray(meta && meta.items) ? meta.items.slice(0, 100) : [];
@@ -526,13 +527,19 @@ export function buildStaticCatalogAssets({
           name: (meta && meta.name) || null,
           items,
         };
+        emittedFrCids.add(cid);
       }
 
+      let droppedFrt = 0;
       for (const [k, cid] of frtEntries) {
+        if (!emittedFrCids.has(cid)) { droppedFrt++; continue; }
         const sh = shardOf(k, SHARD_BITS);
         let bucket = frtBuckets.get(sh);
         if (!bucket) { bucket = {}; frtBuckets.set(sh, bucket); }
         bucket[k] = cid;
+      }
+      if (droppedFrt > 0) {
+        console.warn(`[static-assets] dropped ${droppedFrt} dangling franchise-by-title pointer(s) with no matching fr entry`);
       }
     }
 

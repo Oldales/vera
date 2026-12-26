@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { buildStaticCatalogAssets, BROWSE_PRESET_MEDIAS, BROWSE_PRESET_SORTS, BROWSE_PRESET_PAGES, TV_NOISE_CSV } from "../static-assets.mjs";
+import { buildStaticCatalogAssets, formatStaticNeighborRow, BROWSE_PRESET_MEDIAS, BROWSE_PRESET_SORTS, BROWSE_PRESET_PAGES, TV_NOISE_CSV } from "../static-assets.mjs";
 import { NEIGHBOR_SHARD_BITS, SHARD_BITS, shardOf, titlePk } from "../../catalog-shared/taxonomy.mjs";
 import { EMBED_DIMS, EMBED_MODEL, TEMPLATE_VERSION } from "../../catalog-shared/vector.mjs";
 import { createD1Mock } from "../../catalog-worker/d1-mock.mjs";
@@ -122,6 +122,7 @@ function seedFixtureDb(dbPath, r2Dir, semanticDir) {
   }, SHARD_BITS);
   writeShard(join(r2Dir, "franchise-by-title"), "tt0468569", "tvdb:100", SHARD_BITS);
   writeShard(join(r2Dir, "franchise-by-title"), "tmdb_col:263", "tvdb:100", SHARD_BITS);
+  writeShard(join(r2Dir, "franchise-by-title"), "tt8888888", "tvdb:missing", SHARD_BITS);
 
   return { db, builtAt };
 }
@@ -266,9 +267,13 @@ test("buildStaticCatalogAssets matches dynamic Worker handlers 1:1 and never lea
       const frSh = JSON.parse(readFileSync(join(outDir, "s", "v1", "fr", `${shardOf(mappedCid, SHARD_BITS)}.json`), "utf8"));
       assert.deepEqual(frSh[mappedCid], wFr);
       assert.ok(frSh[mappedCid].items.every((i) => !i.isAdult && i.imdbId !== "tt6666000" && i.imdbId !== "tt9999999"));
-      // Also check tmdb_col:263 resolves to tvdb:100 in frt
+      // Also check tmdb_col:263 resolves to tvdb:100 in frt, and dangling pointer tt8888888 -> tvdb:missing is omitted
       const frtAlias = JSON.parse(readFileSync(join(outDir, "s", "v1", "frt", `${shardOf("tmdb_col:263", SHARD_BITS)}.json`), "utf8"));
       assert.equal(frtAlias["tmdb_col:263"], "tvdb:100");
+      const frtDangling = JSON.parse(readFileSync(join(outDir, "s", "v1", "frt", `${shardOf("tt8888888", SHARD_BITS)}.json`), "utf8"));
+      assert.equal(Object.prototype.hasOwnProperty.call(frtDangling, "tt8888888"), false);
+      // Slim neighbor row matches Worker `tmdb:<id>` fallback when imdb_id is null
+      assert.equal(formatStaticNeighborRow({ id: "movie:999", media: "movie", tmdb_id: 999, imdb_id: null, title: "No IMDb" }).id, "tmdb:999");
 
       // 5. All 48 Browse presets match live Worker handleQuery 1:1 (and contain 0 adult titles)
       for (const mediaKey of BROWSE_PRESET_MEDIAS) {
