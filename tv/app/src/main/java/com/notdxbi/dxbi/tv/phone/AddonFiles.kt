@@ -108,12 +108,19 @@ object AddonFiles {
             val left = a[i]
             val right = b[i]
             val comparison = if (left.first().isDigit() && right.first().isDigit()) {
-                left.toBigInteger().compareTo(right.toBigInteger())
+                compareNumbers(left, right)
             } else {
                 left.compareTo(right)
             }
             if (comparison != 0) return comparison
         }
         return a.size.compareTo(b.size)
+    }
+
+    /** By their value, however long (the iPhone's build has no BigInteger): without zeros in front the longer one is more */
+    private fun compareNumbers(first: String, second: String): Int {
+        val a = first.trimStart('0')
+        val b = second.trimStart('0')
+        return if (a.length != b.length) a.length.compareTo(b.length) else a.compareTo(b)
     }
 }
