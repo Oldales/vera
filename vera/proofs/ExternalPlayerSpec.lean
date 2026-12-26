@@ -5,10 +5,13 @@ Implemented in app/src/preload/ui/externalPlayerTracker.ts and app/src/preload/a
 
 namespace Vera.ExternalPlayer
 
-/-- What can happen while the player is open. `core`: Stremio's core is on another profile or account; `viewer v`: Vera's
-viewer is `v`; `write`: the player tells its place, or closes. -/
+/-- What can happen from the moment its place is looked up. `core`: Stremio's core is on another profile or account;
+`chosen v`: `v` was chosen on Vera's own screen (counted, so there and back is seen too); `viewer v`: Vera's viewer is `v`
+by any other way; `write`: the player tells its place, or closes. A viewer is a person here, not an id: a sync may give
+them another id (`theirs`, by their Stremio profile). -/
 inductive Event where
   | core
+  | chosen (v : Nat)
   | viewer (v : Nat)
   | write
 deriving DecidableEq, Repr
@@ -25,6 +28,7 @@ def mine (s : State) : Bool := !s.gone && s.owner == s.here
 
 def step (s : State) : Event → State
   | .core => { s with gone := true }
+  | .chosen v => { s with here := v, gone := true }
   | .viewer v => { s with here := v }
   | .write => { s with gone := !mine s }
 
@@ -60,6 +64,10 @@ theorem gone_writes_nothing (s : State) (h : s.gone = true) (es : List Event) : 
     have hm : mine s = false := by simp [mine, h]
     have hg : (step s e).gone = true := by cases e <;> simp [step, h, hm]
     simp [writes, hm, ih (step s e) hg]
+
+/-- Another viewer chosen: nothing more is written, whoever comes back. -/
+theorem chosen_lets_go (s : State) (v : Nat) (es : List Event) : writes s (.chosen v :: es) = [] := by
+  simp [writes, gone_writes_nothing (step s (.chosen v)) rfl es]
 
 /-- It opens on the answer given last, after its place was looked up. -/
 def opens (atFirst afterwards : Bool) : Bool := atFirst && afterwards

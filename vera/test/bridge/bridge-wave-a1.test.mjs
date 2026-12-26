@@ -548,9 +548,10 @@ describe("P2-5a: 1 ms sentinel filtered in dxbi-tv.js and externalPlayerTracker.
   test("externalPlayerTracker.ts FIND_STREAM ignores 1 ms sentinel and keeps >= 1000 ms", async () => {
     assert.match(extTrackerSrc, /Number\(state\.timeOffset\) >= 1000 \? Number\(state\.timeOffset\) \/ 1000 : 0/);
     const findMatch = extTrackerSrc.match(/const FIND_STREAM = \(encodedUrl: string\) => `([\s\S]*?)`;/);
-    assert.ok(findMatch);
+    const mine = extTrackerSrc.match(/const MINE = `([\s\S]*?)`;/);
+    assert.ok(findMatch && mine);
     const evalFind = async (timeOffset) => {
-      const expr = findMatch[1].replace("${encodedUrl}", encodeURIComponent("https://cdn.example/v.mkv"));
+      const expr = findMatch[1].replace("${MINE}", () => mine[1]).replace("${encodedUrl}", encodeURIComponent("https://cdn.example/v.mkv"));
       return vm.runInNewContext(expr, {
         decodeURIComponent, Number, String,
         window: {},

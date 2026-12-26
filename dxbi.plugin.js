@@ -20747,6 +20747,7 @@ const syncPack = {
       if (typeof watchParty !== "undefined") watchParty.party.nowWith(id); // Vera: another viewer's party isn't theirs
       // Vera (REV 137/139): only flush & suppress outgoing viewer when actually switching to a different viewer
       if (id !== v.current) {
+        this.veraTurn = (this.veraTurn || 0) + 1;
         if (typeof forYouSignals !== "undefined") { try { forYouSignals.onViewerSwitch(); } catch (_) { /* signals only */ } }
         if (typeof veraSearch !== "undefined" && typeof veraSearch.flushForYouSignals === "function") { try { veraSearch.flushForYouSignals(); } catch (_) { /* signals only */ } }
       }
@@ -75685,6 +75686,9 @@ function createMoods(deps = {}) {
     veraUpNext: () => (viewers.current().veraAutoplay === "off" ? "off" : settings.upNext),
     // Vera: who's watching (the phone player remembers its choices per profile)
     veraViewer: () => viewers.current().id,
+    // Vera: the same for an external player on Windows, which outlasts a switch: turn counts the switches made here, and
+    // profile tells a viewer whose id a sync replaced from another one
+    veraWatching: () => { const v = viewers.current(); return { id: v.id, profile: v.stremioId || "", turn: viewers.veraTurn || 0 }; },
     // Vera: the Stremio profile that viewer is ("": Stremio's profiles off, or a viewer of Vera's own)
     veraViewerProfile: () => (typeof veraStremio !== "undefined" && veraStremio.on() ? viewers.current().stremioId || "" : ""),
     // Vera: records when coreHub.resumeSync dispatched SyncLibraryWithAPI so an empty library stays in loading state

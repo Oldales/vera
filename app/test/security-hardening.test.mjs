@@ -262,11 +262,19 @@ describe("External player: Kids and 18+ first", () => {
             const w = { allowed: true, let: 0 };
             w.p = page({
                 data: adult, hook: () => w.allowed,
-                tracker: { prepare: async () => { change(w); return { found: null, options: {} }; }, start() {}, finish: () => { w.let++; } },
+                tracker: { prepare: async () => { change(w); return { found: {}, options: {} }; }, start() {}, finish() {}, drop: () => { w.let++; } },
             });
             assert.deepEqual(await intercept(w.p), ["back", "extPlayerError"]);
             assert.equal(w.let, 1, "what was found is let go of");
         }
+    });
+
+    test("a player that doesn't open lets go of what was found", async () => {
+        let dropped = 0;
+        // (the made-up main process opens it, but can't follow it)
+        const p = page({ data: adult, hook: () => true, tracker: { prepare: async () => ({ found: {}, options: {} }), start() { dropped = NaN; }, finish() {}, drop: () => { dropped++; } } });
+        await intercept(p);
+        assert.equal(dropped, 1);
     });
 
     test("a video opened meanwhile gets its own check", async () => {
@@ -1101,7 +1109,7 @@ describe("Players, graphics and settings", () => {
         loadTsModule("src/controllers/externalPlayerController.ts", {
             crypto: { randomBytes: (size) => Buffer.alloc(size, ++n) },
             net: { createServer: () => ({ once() {}, listen: (_p, _h, cb) => cb(), address: () => ({ port: 9123 }), close: (cb) => cb() }), createConnection: () => ({ on() {}, destroy() {} }) },
-            child_process: { spawn: (_file, a) => { args.push(a); return { on() {}, kill() {} }; } },
+            child_process: { spawn: (_file, a) => { args.push(a); return { pid: 1, on() {}, kill() {} }; } },
             electron: {
                 app: { getPath: () => dir }, BrowserWindow: { fromWebContents: () => null, getAllWindows: () => [] },
                 dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: [vlc] }) },

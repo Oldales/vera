@@ -9,7 +9,7 @@ const HOUR = 3600;
 const settle = () => new Promise((r) => setTimeout(r, 5));
 
 function world({ events = true, type = "series" } = {}) {
-    const w = { viewer: "v1", profile: "p1", writes: [], saved: [], listeners: new Set() };
+    const w = { viewer: "v1", stremio: "", turn: 0, profile: "p1", asks: async () => {}, writes: [], saved: [], listeners: new Set() };
     const video = { id: "tt99999901:1:1", season: 1, episode: 1 };
     const found = {
         selected: { stream: { url: URL }, streamRequest: { path: { id: type === "series" ? video.id : "tt99999901" } } },
@@ -18,7 +18,7 @@ function world({ events = true, type = "series" } = {}) {
     };
     let loaded = found; // (Stremio's player page, before Vera leaves it)
     const core = {
-        getState: async () => structuredClone(loaded || { selected: null }),
+        getState: async () => { const said = structuredClone(loaded || { selected: null }); await w.asks(); return said; },
         dispatch: (action) => {
             const name = action.args?.action || action.action;
             if (action.action === "Load") loaded = found;
@@ -26,7 +26,7 @@ function world({ events = true, type = "series" } = {}) {
             w.writes.push([w.profile, name]);
         },
     };
-    const window = { __dxbi: { veraViewer: () => w.viewer } };
+    const window = w.window = { __dxbi: { veraWatching: () => ({ id: w.viewer, profile: w.stremio, turn: w.turn }) } };
     if (events) window.__veraOnCoreEvent = (fn) => { w.listeners.add(fn); return () => w.listeners.delete(fn); };
     const evaluate = async (js) => new Function("window", "core", `return ${js}`)(window, core);
     const { externalPlayerTracker: tracker } = loadTsModule("src/preload/ui/externalPlayerTracker.ts", {
@@ -46,6 +46,8 @@ function world({ events = true, type = "series" } = {}) {
     w.close = async () => { tracker.finish(); await settle(); };
     /** Stremio's core changes profile, then Vera's viewer */
     w.core = (profile) => { w.profile = profile; for (const fn of w.listeners) fn({ name: "CoreEvent", args: { event: "ProfileSwitched", args: { uid: profile } } }); };
+    /** Someone else chosen on Vera's own screen */
+    w.choose = (viewer) => { w.viewer = viewer; w.turn++; };
     w.of = (profile) => w.writes.filter(([p]) => p === profile).map(([, name]) => name);
     return w;
 }
@@ -97,4 +99,69 @@ test("a switch while the player opens: nothing is loaded for the next viewer", a
     await w.at(600);
     await w.close();
     assert.deepEqual(w.of("p2"), []);
+});
+
+test("switched while its stream is being looked up: not found, and nothing keeps listening", async () => {
+    const w = world();
+    w.asks = async () => { w.asks = async () => {}; w.core("p2"); }; // (Vera's viewer hasn't followed, and both can be "main")
+    const { found } = await w.tracker.prepare(URL);
+    assert.equal(found, null);
+    assert.equal(w.listeners.size, 0);
+    assert.equal(w.window.__dxbiExternal, undefined);
+});
+
+test("there and back between two reports: it stays let go of", async () => {
+    const w = world({ events: false });
+    await w.open();
+    await w.at(600);
+    const before = w.writes.length;
+    w.choose("v2");
+    w.choose("v1");
+    await w.at(3500);
+    await w.close();
+    assert.equal(w.writes.length, before);
+});
+
+test("the same viewer under the id a sync gave them keeps the place", async () => {
+    const w = world();
+    w.stremio = "s1";
+    await w.open();
+    await w.at(600);
+    w.viewer = "v9";
+    await w.at(601);
+    await w.close();
+    assert.equal(w.of("p1").at(-1), "Unload");
+    assert.equal(w.saved.length, 1);
+});
+
+test("a late answer about an earlier sign-out doesn't stop a video started since", async () => {
+    const w = world();
+    await w.open();
+    for (const fn of w.listeners) fn({ name: "CoreEvent", args: { event: "SessionDeleted", args: { auth_key: "old" } } });
+    await w.at(600);
+    await w.close();
+    assert.equal(w.saved.length, 1);
+});
+
+test("the last title's player closing while the next one opens leaves the next one alone", async () => {
+    const w = world();
+    const { found } = await w.tracker.prepare(URL);
+    w.tracker.onClosed();
+    await settle();
+    await w.tracker.start(found);
+    await w.at(600);
+    w.tracker.onClosed();
+    await settle();
+    assert.equal(w.saved.length, 1);
+    assert.equal(w.listeners.size, 0);
+});
+
+test("dropped: nothing is written, and nothing keeps listening", async () => {
+    const w = world();
+    await w.tracker.prepare(URL);
+    w.tracker.drop();
+    await settle();
+    assert.deepEqual(w.writes, []);
+    assert.equal(w.listeners.size, 0);
+    assert.equal(w.window.__dxbiExternal, undefined);
 });

@@ -31,18 +31,47 @@ let session: Session | null = null;
 
 // Whose video it is: the viewer it was opened for, on the Stremio profile of that moment. A switch lets go of it for good,
 // so no place or watched mark lands on the next viewer (ExternalPlayerSpec.lean). Asked in the same step as each write.
-const MINE = `const viewerNow = () => { const dx = window.__dxbi; return String((dx && dx.veraViewer && dx.veraViewer()) || ""); };
-    const mine = (ext) => {
-        if (ext && ext.active && ext.viewer !== viewerNow()) { ext.active = false; ext.gone = true; }
-        return !!ext && ext.active;
+// The same viewer is one nobody switched from since, also when a sync gave them another id (their Stremio profile tells).
+const MINE = `const viewerNow = () => { const dx = window.__dxbi; return (dx && dx.veraWatching && dx.veraWatching()) || { id: "", profile: "", turn: 0 }; };
+    const theirs = (ext) => {
+        const now = viewerNow(), then = ext.viewer;
+        if (now.turn !== then.turn || (now.id !== then.id && !(then.profile && now.profile === then.profile))) { ext.active = false; ext.gone = true; }
+        return !ext.gone;
+    };
+    const mine = (ext) => !!ext && ext.active && theirs(ext);
+    const drop = (ext) => {
+        if (ext && ext.off) ext.off();
+        if (window.__dxbiExternal === ext) delete window.__dxbiExternal;
     };`;
 
 // Runs in the page, where Stremio's core is: finds the stream in the player (Play, Continue Watching)
 // or in the title's stream list (a stream picked there), and keeps what's needed to load it again.
 // No backslashes or backticks: Helpers._eval passes this through a template string.
+// Null when it isn't found, or when someone else is watching by the time it is.
 const FIND_STREAM = (encodedUrl: string) => `(async () => {
-    const dx = window.__dxbi;
-    const viewer = String((dx && dx.veraViewer && dx.veraViewer()) || "");
+    ${MINE}
+    // Who is watching, and from here on any switch: before the first wait
+    const ext = { viewer: viewerNow(), active: false, gone: false, off: null };
+    // Stremio's core changes profile a moment before Vera's viewer does
+    if (typeof window.__veraOnCoreEvent === "function") {
+        ext.off = window.__veraOnCoreEvent((ev) => {
+            const event = ev && ev.name === "CoreEvent" && ev.args ? ev.args.event : "";
+            // (not SessionDeleted: the server's late answer about a sign-out UserLoggedOut has already told of)
+            if (["ProfileSwitched", "UserAuthenticated", "UserLoggedOut"].includes(event)) { ext.active = false; ext.gone = true; }
+        });
+    }
+    let found = null;
+    try {
+        found = await find();
+    } finally {
+        if (!found || !theirs(ext)) { found = null; drop(ext); }
+    }
+    if (!found) return null;
+    drop(window.__dxbiExternal);
+    window.__dxbiExternal = Object.assign(ext, found.keep);
+    return found.tell;
+
+    async function find() {
     const want = decodeURIComponent("${encodedUrl}");
     const ready = (l) => (l && l.type === "Ready" ? l.content : null);
     const matches = (s) => !!s && (s.url === want || (!!s.infoHash && want.toLowerCase().includes(String(s.infoHash).toLowerCase())));
@@ -82,23 +111,18 @@ const FIND_STREAM = (encodedUrl: string) => `(async () => {
     let start = state && lastVideo === videoId && Number(state.timeOffset) >= 1000 ? Number(state.timeOffset) / 1000 : 0;
     if (start && state.duration > 0 && state.timeOffset > state.duration * 0.95) start = 0;
 
-    // the episode itself, to mark it watched when it's finished (a film has none: the title is marked)
-    const ext = { selected: selected, videoId: videoId, metaId: meta.id, video: video || null, viewer: viewer, active: false, gone: false, off: null };
-    window.__dxbiExternal = ext;
-    // Stremio's core changes profile a moment before Vera's viewer does
-    if (typeof window.__veraOnCoreEvent === "function") {
-        ext.off = window.__veraOnCoreEvent((ev) => {
-            const event = ev && ev.name === "CoreEvent" && ev.args ? ev.args.event : "";
-            if (["ProfileSwitched", "UserAuthenticated", "UserLoggedOut", "SessionDeleted"].includes(event)) { ext.active = false; ext.gone = true; }
-        });
-    }
     return {
-        videoId: videoId,
-        name: meta.name || "",
-        poster: meta.poster || null,
-        episode: season != null && episode != null ? "S" + season + " E" + episode : null,
-        startSeconds: start,
+        // the episode itself, to mark it watched when it's finished (a film has none: the title is marked)
+        keep: { selected: selected, videoId: videoId, metaId: meta.id, video: video || null },
+        tell: {
+            videoId: videoId,
+            name: meta.name || "",
+            poster: meta.poster || null,
+            episode: season != null && episode != null ? "S" + season + " E" + episode : null,
+            startSeconds: start,
+        },
     };
+    }
 })()`;
 
 // Loads the stream into the Player model again once Stremio's player page has let it go
@@ -111,7 +135,8 @@ const LOAD_PLAYER = `(async () => {
         if (!p || !p.selected) break;
         await new Promise((r) => setTimeout(r, 200));
     }
-    if (window.__dxbiExternal !== ext || ext.gone || ext.viewer !== viewerNow()) return false;
+    if (window.__dxbiExternal !== ext) return false;
+    if (!theirs(ext)) { drop(ext); return false; }
     core.dispatch({ action: "Load", args: { model: "Player", args: ext.selected } }, "player");
     ext.active = true;
     return true;
@@ -151,14 +176,17 @@ const finished = (st: ExternalPlayerStatus | null) => !!st && st.duration > 0 &&
 const UNLOAD = (finished: boolean, countedWatched: boolean) => `(() => {
     ${MINE}
     const ext = window.__dxbiExternal;
-    delete window.__dxbiExternal;
-    if (ext && ext.off) ext.off();
-    if (!mine(ext)) return false;
+    const ours = mine(ext);
+    drop(ext);
+    if (!ours) return false;
     if (${finished} && ext.video) core.dispatch({ action: "Player", args: { action: "MarkVideoAsWatched", args: [ext.video, true] } }, "player");
     core.dispatch({ action: "Unload" }, "player");
     if (${finished && !countedWatched} && !ext.video) core.dispatch({ action: "Ctx", args: { action: "LibraryItemMarkAsWatched", args: { id: ext.metaId, is_watched: true } } });
     return true;
 })()`;
+
+// Lets go without saving anything
+const DROP = `(() => { ${MINE} drop(window.__dxbiExternal); })()`;
 
 const ms = (seconds: number) => Math.max(0, Math.round(seconds * 1000));
 
@@ -229,6 +257,7 @@ export const externalPlayerTracker = {
                 // Stremio's player took over (another stream started), or someone else is watching: stop reporting to it
                 logger.info("Another stream or viewer now: stopped keeping progress.");
                 session = null;
+                externalPlayerTracker.drop();
                 externalPlayerProgress.hide();
             }).catch(() => { /* next time */ });
         }
@@ -238,6 +267,17 @@ export const externalPlayerTracker = {
     // Another title's player is opening: save this one first, before Stremio loads the new one
     onNavigate(): void {
         if (session && location.hash.startsWith('#/player')) externalPlayerTracker.finish(false);
+    },
+
+    // The player closed. One closing while the next title is being opened is the last title's, already saved: what was
+    // just found for the next one stays
+    onClosed(): void {
+        if (session) externalPlayerTracker.finish();
+    },
+
+    // What prepare() found isn't going to play, or not with its place kept
+    drop(): void {
+        Helpers._eval(DROP).catch(() => { /* nothing there */ });
     },
 
     // The player closed (or dx.bi is closing): save the place

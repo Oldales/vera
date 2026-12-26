@@ -14,13 +14,16 @@ export async function openAllowedStream(player: ExternalPlayer | 'iina', streamU
     const { found, options } = player === 'iina'
         ? { found: null, options: {} }
         : await externalPlayerTracker.prepare(streamUrl);
-    if (!await canOpenExternalPlayer(streamUrl, hash)) {
-        externalPlayerTracker.finish(false);
-        return { success: false, error: REFUSED };
+    let tracked = false;
+    try {
+        if (!await canOpenExternalPlayer(streamUrl, hash)) return { success: false, error: REFUSED };
+        const result = await ipcRenderer.invoke(IPC_CHANNELS.LAUNCH_EXTERNAL_PLAYER, player, streamUrl, options) as { success: boolean; error?: string; tracked?: boolean };
+        tracked = result.success && !!result.tracked && !!found;
+        if (tracked && found) externalPlayerTracker.start(found);
+        return { success: result.success, error: result.error };
+    } finally {
+        if (found && !tracked) externalPlayerTracker.drop();
     }
-    const result = await ipcRenderer.invoke(IPC_CHANNELS.LAUNCH_EXTERNAL_PLAYER, player, streamUrl, options) as { success: boolean; error?: string; tracked?: boolean };
-    if (result.success && result.tracked && found) externalPlayerTracker.start(found);
-    return { success: result.success, error: result.error };
 }
 
 export const externalPlayerAPI = {
