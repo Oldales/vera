@@ -1,0 +1,87 @@
+{
+  "from": "home.json",
+  "dx": {
+    "phone.veraTitle": {
+      "block": "no",
+      "viewer": "Sam",
+      "hidden": false,
+      "allowed": false,
+      "canAllow": true
+    },
+    "phone.veraLibraryCategories": {
+      "viewer": "main",
+      "list": [
+        {"id": "c1", "name": "Comfort", "ids": ["tt99999901"]},
+        {"id": "c2", "name": "Weekend", "ids": ["tt99999902", "tt99999911"]}
+      ]
+    },
+    "phone.veraSaveLibraryCategories": {
+      "ok": true,
+      "viewer": "main",
+      "list": [
+        {"id": "c1", "name": "Comfort", "ids": ["tt99999901", "tt99999902"]},
+        {"id": "c2", "name": "Weekend", "ids": ["tt99999902", "tt99999911"]}
+      ]
+    },
+    "phone.veraHide": {"hidden": true},
+    "phone.veraAllow": {"ok": true, "allowed": true},
+    "phone.veraStreamWrong": true
+  },
+  "shared": {
+    "about": {
+      "tt99999902": {
+        "writers": ["Ines Duarte", "Samir Rao"],
+        "creators": [],
+        "directorItems": [{"id": 101, "name": "Ines Duarte", "character": "Director", "photo": ""}],
+        "creatorItems": [],
+        "cast": [
+          {"id": 201, "name": "Ada Moreau", "character": "Captain Ines", "photo": "drawn:poster:Ada Moreau"},
+          {"id": 202, "name": "Tom Okafor", "character": "Tomas Reyes", "photo": "drawn:poster:Tom Okafor"},
+          {"id": 203, "name": "Lena Fisk", "character": "Mission Control", "photo": "drawn:poster:Lena Fisk"},
+          {"id": 204, "name": "Ravi Anand", "character": "The Pilot", "photo": "drawn:poster:Ravi Anand"}
+        ],
+        "status": "Released",
+        "released": "2025-02-14",
+        "country": "United Kingdom",
+        "awards": "Best Production Design",
+        "certification": "PG-13",
+        "tmdbScore": "7.8",
+        "logo": "drawn:logo:The Long Orbit",
+        "anime": false,
+        "heroPosters": [{"url": "drawn:wide:The Long Orbit", "thumb": "drawn:wide:The Long Orbit"}],
+        "posterText": {},
+        "seasonPosters": {},
+        "brandsHeading": "Production",
+        "brands": [{"id": 301, "kind": "company", "name": "Night Ferry Pictures", "logo": ""}]
+      },
+      "tt99999911": {
+        "writers": [],
+        "creators": ["Marta Lind"],
+        "directorItems": [],
+        "creatorItems": [{"id": 102, "name": "Marta Lind", "character": "Creator", "photo": ""}],
+        "cast": [
+          {"id": 211, "name": "Marta Lind", "character": "Inspector Hall", "photo": "drawn:poster:Marta Lind"},
+          {"id": 212, "name": "Joe Abara", "character": "Duty Manager", "photo": "drawn:poster:Joe Abara"},
+          {"id": 213, "name": "Nell Quinn", "character": "Mika", "photo": "drawn:poster:Nell Quinn"}
+        ],
+        "status": "Returning Series",
+        "released": "2021-01-12",
+        "country": "United Kingdom",
+        "awards": null,
+        "certification": "TV-14",
+        "tmdbScore": "7.8",
+        "logo": "drawn:logo:North Station",
+        "anime": false,
+        "heroPosters": [{"url": "drawn:wide:North Station", "thumb": "drawn:wide:North Station"}],
+        "posterText": {},
+        "seasonPosters": {
+          "1": "drawn:poster:North Station 1",
+          "2": "drawn:poster:North Station 2",
+          "3": "drawn:poster:North Station 3"
+        },
+        "brandsHeading": "Network",
+        "brands": [{"id": 302, "kind": "network", "name": "Channel North", "logo": ""}]
+      }
+    }
+  }
+}
