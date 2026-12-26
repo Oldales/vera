@@ -42,7 +42,13 @@ test("the beta is an app of its own, and never offers a release", () => {
   assert.match(project, /VERA_APP_ID: com\.oldales\.vera\n/);
   assert.match(project, /VERA_BETA: "NO"/);
   assert.match(project, /PRODUCT_BUNDLE_IDENTIFIER: \$\(VERA_APP_ID\)/);
-  assert.match(read("ios/Dxbi/Engine/Updates.swift"), /guard !isBeta, /);
+  // (not by itself, not when someone asks, and not on Profile's line)
+  const updates = read("ios/Dxbi/Engine/Updates.swift");
+  assert.match(updates, /static func check\([^{]*\{\n(?:\s*#if[\s\S]*?#endif\n)?\s*guard !isBeta, /);
+  assert.match(updates, /static func ask\([^{]*\{\n\s*guard !isBeta else \{ return say\("Vera Beta gets its updates in SideStore or AltStore\."\) \}/);
+  assert.match(updates, /func toTell\([^{]*\{\n\s*isBeta \? nil : stillNewer\(/);
+  const told = [...updates.matchAll(/\bnewer = (.*)/g)].map((m) => m[1]).filter((to) => !to.startsWith("isNewer("));
+  assert.ok(told.length >= 3 && told.every((to) => to === "nil" || to.startsWith("toTell(") || to.startsWith("Updates.toTell(")), told.join(" | "));
   assert.doesNotMatch(read(".github/workflows/build.yml"), /VERA_BETA|VERA_APP_ID/);
   // The Android betas don't wait for the iPhone
   assert.match(beta, /  publish:\n    needs: \[check, js-tests, android-tests, android-mobile, android-tv\]/);

@@ -31,7 +31,7 @@ enum Updates {
         fileprivate(set) var newer: String?
 
         fileprivate init() {
-            newer = Updates.stillNewer(Updates.defaults.string(forKey: "update.newer"), current: Page.version, skipped: Updates.defaults.string(forKey: "update.skipped"))
+            newer = Updates.toTell(Updates.defaults.string(forKey: "update.newer"))
         }
     }
     static let desk = Desk()
@@ -40,6 +40,11 @@ enum Updates {
     static func stillNewer(_ version: String?, current: String, skipped: String?) -> String? {
         guard let version, isNewer(version, than: current), version != skipped else { return nil }
         return version
+    }
+
+    /** For Profile's line: never a release on Vera Beta */
+    private static func toTell(_ version: String?) -> String? {
+        isBeta ? nil : stillNewer(version, current: Page.version, skipped: defaults.string(forKey: "update.skipped"))
     }
 
     /** The repository it was built from (the Info.plist's, set by the build) */
@@ -84,6 +89,7 @@ enum Updates {
      * say goes to [say], in Android's words
      */
     static func ask(_ say: @MainActor (String) -> Void) async {
+        guard !isBeta else { return say("Vera Beta gets its updates in SideStore or AltStore.") }
         guard !asking else { return }
         asking = true
         defer { asking = false }
@@ -99,7 +105,7 @@ enum Updates {
     private static func remember(_ found: Release) -> Bool {
         let newer = isNewer(found.version, than: Page.version)
         defaults.set(newer ? found.version : nil, forKey: "update.newer")
-        desk.newer = stillNewer(found.version, current: Page.version, skipped: defaults.string(forKey: "update.skipped"))
+        desk.newer = toTell(found.version)
         return newer
     }
 
