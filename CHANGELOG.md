@@ -6,10 +6,18 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
-- **mpv and VLC keep the place of whoever opened them (Windows):** When someone switched profile while a video was open in
-  another player, its place and watched mark went to the next profile. Vera stops keeping it at a switch now. 18+ and Kids
-  are also checked once more right before the other player opens (`app/src/preload/ui/externalPlayerTracker.ts`,
-  `ExternalPlayerSpec.lean`).
+- **Saved downloads reclassified when found adult online (all platforms):** Downloads saved as `"clean"` before genre
+  `links` were read are now re-checked online with 18+ off and reclassified to `"adult"` (never back to `"clean"`), so
+  they stay refused offline afterward too. On desktop, clean downloads play immediately when offline and cap the online
+  re-check at ~4 seconds so slow addons never stall Play (`AdultSafetySpec.lean`, `VeraPlayAnswer.kt`, `Downloads.kt`,
+  `dxbi.plugin.js`, `app/src/core/Downloads.ts`, `ios/Dxbi/Player/Downloads.swift`).
+- **Share your setup keeps to what the switch says (all platforms):** When a change under "What they get" couldn't be
+  sent, the switch went back but the change stayed saved, so the next code could share Home or settings that looked off.
+  The switch now stays where you put it, and people you share with get the change at a later sync. Something switched off
+  while an update is going out isn't sent with it (`vera/sync/share.js`, `ShareSetupSpec.lean`).
+- **A parental PIN counts for the viewer it was given for (phone):** If the viewer changed while the PIN was being
+  checked, it could open the next kids profile's Settings, or allow the title there. Now it opens nothing
+  (`vera/phone/controls-bridge.js`, `ViewerSafetySpec.lean`).
 - **A refused download leaves nothing behind (Windows):** When the app turned down a download of the streaming server
   or FFmpeg (a wrong address, or an error from the site), its empty file could still appear a moment later, after the
   clean-up. It now waits until the file is closed (`app/src/utils/StreamingServer.ts`).
@@ -62,6 +70,10 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   bundle (`ios/Dxbi/Resources/cacert.pem`). Self-signed or incomplete-chain HTTPS servers will no longer play; plain
   `http://` LAN servers (including a local Stremio streaming server on port 11470) are unaffected
   (`ios/Packages/MPVKit/Package.swift`, `ios/Dxbi/Player/MPV.swift`, `ios/Tests/Unit/MPVTests.swift`).
+- **mpv and VLC keep the place of whoever opened them (Windows):** When someone switched profile while a video was open in
+  another player, its place and watched mark went to the next profile. Vera stops keeping it at a switch now. 18+ and Kids
+  are also checked once more right before the other player opens (`app/src/preload/ui/externalPlayerTracker.ts`,
+  `ExternalPlayerSpec.lean`).
 - **Filtered streams stay hidden (Windows, TV web):** Picking a filter in the grouped stream list now hides rows that don't
   match instead of letting clean-row styling keep them visible (`dxbi.theme.css`, upstream `dx.bi` `#135`).
 - **Android player & image loader updates (Android phone and tablet, TV):** Updated Media3 to `1.9.5` (fixing audio
