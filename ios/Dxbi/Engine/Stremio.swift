@@ -12,6 +12,16 @@ protocol LaneState: AnyObject {
     func forget()
 }
 
+/** Default hook for `VeraPickFailed` until `Stremio+Title.swift` supplies its concrete implementation. */
+@MainActor
+protocol VeraPickFailedReceiver {
+    func veraPickFailed(_ videoId: String)
+}
+
+extension VeraPickFailedReceiver {
+    func veraPickFailed(_ videoId: String) {}
+}
+
 /**
  * Stremio as the app's screens see it: what to show (kept current, and remembered between launches
  * so the app opens on the last Home it showed) and what they can do. All of it through [Page].
@@ -21,7 +31,7 @@ protocol LaneState: AnyObject {
  */
 @MainActor
 @Observable
-final class Stremio {
+final class Stremio: VeraPickFailedReceiver {
 
     /** Where the app's next stream goes: dx.bi's player, another app (Infuse, VLC…), or Downloads */
     enum Target { case player, otherApp, download }
@@ -97,6 +107,7 @@ final class Stremio {
     @ObservationIgnored var nextTarget = Target.player
     @ObservationIgnored private var extrasTask: Task<Void, Never>?
     @ObservationIgnored private var lastContinue: String?
+    @ObservationIgnored var onVeraPickFailed: ((String) -> Void)?
 
     /** Where the page waits, out of sight: a screen Stremio has nothing on */
     private static let parked = "#/dxbi"
@@ -126,6 +137,7 @@ final class Stremio {
         }
 
         page.onState = { [weak self] field, data in self?.apply(field, data, save: true) }
+        page.onPageEvent = { [weak self] event, args in self?.handlePageEvent(event, args) }
         page.onReady = { [weak self] in self?.started() }
         page.onGone = { [weak self] in self?.ready = false }
         page.onToast = { [weak self] text in self?.show(text) }
@@ -146,6 +158,14 @@ final class Stremio {
             // (VoiceOver needs longer to get to the button)
             try? await Task.sleep(for: .seconds(undo != nil && UIAccessibility.isVoiceOverRunning ? 20 : shown.seconds))
             if toast?.id == shown.id { toast = nil }
+        }
+    }
+
+    /** Permanent page-event dispatch (survives temporary listeners like `signIn` clearing `page.onEvent`). */
+    func handlePageEvent(_ event: String, _ args: JSON?) {
+        if event == "VeraPickFailed", let videoId = args?.text("videoId"), !videoId.isEmpty {
+            onVeraPickFailed?(videoId)
+            veraPickFailed(videoId)
         }
     }
 

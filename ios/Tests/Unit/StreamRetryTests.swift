@@ -1035,6 +1035,35 @@ final class StreamRetryTests: XCTestCase {
         XCTAssertNil(closeAbsent["startMs"])
     }
 
+    @MainActor
+    func testSignInClearingTemporaryEventListenerDoesNotStopPermanentPageEvents() {
+        let stremio = Stremio()
+        var receivedPickFailed: [String] = []
+        stremio.onVeraPickFailed = { receivedPickFailed.append($0) }
+
+        // Simulate signIn() attaching its temporary onEvent listener, receiving UserAuthenticated, and clearing onEvent = nil.
+        var tempEvents: [String] = []
+        stremio.page.onEvent = { event, _ in
+            tempEvents.append(event)
+            if event == "UserAuthenticated" {
+                stremio.page.onEvent = nil
+            }
+        }
+        stremio.page.dispatchEvent("UserAuthenticated", args: nil)
+        XCTAssertEqual(tempEvents, ["UserAuthenticated"])
+        XCTAssertNil(stremio.page.onEvent)
+
+        // Later page events must still reach Stremio's permanent listener and forward VeraPickFailed(videoId).
+        stremio.page.dispatchEvent("VeraPickFailed", args: ["videoId": "tt99999911:1:3"])
+        XCTAssertEqual(receivedPickFailed, ["tt99999911:1:3"])
+        XCTAssertEqual(tempEvents, ["UserAuthenticated"], "cleared temporary listener must not receive later events")
+
+        // Empty or missing videoId is ignored.
+        stremio.page.dispatchEvent("VeraPickFailed", args: ["videoId": ""])
+        stremio.page.dispatchEvent("VeraPickFailed", args: nil)
+        XCTAssertEqual(receivedPickFailed, ["tt99999911:1:3"])
+    }
+
     // MARK: - End-to-end ProductionBridge tests (real shipped dxbi-tv.js + dxbi-engine.js)
 
     @MainActor
