@@ -500,15 +500,11 @@ struct PictureChooserView: View {
         guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
         photoProblem = nil
         loadingPhoto = true
-        let data = try? await item.loadTransferable(type: Data.self)
-        let encoded: String? = await Task.detached(priority: .userInitiated) {
-            guard let data, let image = UIImage(data: data) else { return nil }
-            return ProfilePolicy.encodeProfilePhoto(image)
-        }.value
+        let picked = try? await item.loadTransferable(type: PickedPhoto.self)
         guard chooserActive, !Task.isCancelled, stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
         loadingPhoto = false
-        if let encoded {
-            onPick(.photo(encoded))
+        if let picked {
+            onPick(.photo(picked.data))
             dismiss()
         } else {
             photoProblem = "Couldn't read that photo. Try another."

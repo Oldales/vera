@@ -11,28 +11,12 @@
       "accent": "#E5A93C",
       "accentKey": ""
     },
-    "phone.veraWho": {"show": false, "mustChoose": false, "canAdd": true},
     "phone.veraProfiles": {
-      "current": "main",
-      "show": false,
-      "mustChoose": false,
-      "stremio": false,
-      "canManage": true,
-      "pinSet": false,
-      "canAdd": true,
-      "editNeedsPin": false,
-      "avatars": [],
-      "colours": ["#e5a93c", "#4b8fe6", "#32b874", "#df863a", "#9277f2", "#e36c94", "#d63d32", "#14b8a6"],
-      "pictures": ["🦊", "🐼", "🐯", "🦁", "🐸", "🐵", "🐶", "🐱", "🦉", "🐢", "🚀", "🎮"],
-      "ages": [
-        {"age": 7, "label": "up to 7"},
-        {"age": 12, "label": "up to 12"},
-        {"age": 15, "label": "up to 15"}
-      ],
+      "instantHomeSafe": false,
       "list": [
-        {"id": "main", "name": "Sam", "colour": "#3f7a68", "icon": null, "image": null, "kids": 0, "pinToOpen": false, "autoplay": true, "admin": true, "stremioPin": false, "manageAddons": true},
-        {"id": "two", "name": "Alexandria", "colour": "#7a4a3f", "icon": null, "image": null, "kids": 0, "pinToOpen": false, "autoplay": true, "admin": false, "stremioPin": false, "manageAddons": true},
-        {"id": "three", "name": "Robin", "colour": "#41679a", "icon": null, "image": null, "kids": 10, "pinToOpen": false, "autoplay": true, "admin": false, "stremioPin": false, "manageAddons": false}
+        {"id": "main", "name": "Sam", "colour": "#3f7a68", "icon": null, "image": null, "kids": 0, "accent": "", "pinToOpen": false, "autoplay": true, "admin": false, "stremioPin": false, "manageAddons": true},
+        {"id": "two", "name": "Alexandria", "colour": "#7a4a3f", "icon": null, "image": null, "kids": 0, "accent": "", "pinToOpen": false, "autoplay": true, "admin": false, "stremioPin": false, "manageAddons": true},
+        {"id": "three", "name": "Robin", "colour": "#41679a", "icon": null, "image": null, "kids": 12, "accent": "", "pinToOpen": false, "autoplay": true, "admin": false, "stremioPin": false, "manageAddons": true}
       ]
     },
     "phone.veraAvatarShows": [

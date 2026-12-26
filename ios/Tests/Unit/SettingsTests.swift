@@ -1,3 +1,4 @@
+import SwiftUI
 import UIKit
 import XCTest
 @testable import Dxbi
@@ -379,30 +380,6 @@ final class SettingsTests: XCTestCase {
         XCTAssertFalse(ProfilePolicy.canEditStremioPin(limited: true, mustChoose: false))
         XCTAssertFalse(ProfilePolicy.canEditStremioPin(limited: false, mustChoose: true))
 
-        // Offline open marker requires explicit instantHomeSafe (never set for a PIN-unlocked run)
-        XCTAssertFalse(ProfilePolicy.mayMarkOfflineOpen(profiles: ["show": false, "mustChoose": false]))
-        XCTAssertFalse(ProfilePolicy.mayMarkOfflineOpen(profiles: ["show": false, "mustChoose": false, "instantHomeSafe": false]))
-        XCTAssertFalse(ProfilePolicy.mayMarkOfflineOpen(profiles: ["show": true, "mustChoose": false, "instantHomeSafe": true]))
-        XCTAssertFalse(ProfilePolicy.mayMarkOfflineOpen(profiles: ["show": false, "mustChoose": true, "instantHomeSafe": true]))
-        XCTAssertTrue(ProfilePolicy.mayMarkOfflineOpen(profiles: ["show": false, "mustChoose": false, "instantHomeSafe": true]))
-
-        // A legacy reply cannot distinguish an unlocked Stremio PIN from a profile without a PIN.
-        let legacy: JSON = ["show": false, "mustChoose": false, "pinSet": false]
-        XCTAssertFalse(ProfilePolicy.mayMarkOfflineOpen(who: legacy, viewerKids: false, viewerCount: 1))
-        var safe = legacy
-        safe["instantHomeSafe"] = false
-        XCTAssertFalse(ProfilePolicy.mayMarkOfflineOpen(who: safe, viewerKids: false, viewerCount: 1))
-        safe["instantHomeSafe"] = true
-        XCTAssertTrue(ProfilePolicy.mayMarkOfflineOpen(who: safe, viewerKids: false, viewerCount: 1))
-        XCTAssertFalse(ProfilePolicy.mayMarkOfflineOpen(who: safe, viewerKids: true, viewerCount: 1))
-        XCTAssertFalse(ProfilePolicy.mayMarkOfflineOpen(who: safe, viewerKids: nil, viewerCount: 1))
-        XCTAssertFalse(ProfilePolicy.mayMarkOfflineOpen(who: safe, viewerKids: false, viewerCount: 2))
-        for key in ["show", "mustChoose", "pinSet"] {
-            var blocked = safe
-            blocked[key] = true
-            XCTAssertFalse(ProfilePolicy.mayMarkOfflineOpen(who: blocked, viewerKids: false, viewerCount: 1))
-        }
-
         // Active-profile deletion recovery clears cached offline open marker, viewers list, and bumps startup recheck seq
         let defaults = UserDefaults.standard
         let priorOpen = defaults.object(forKey: "x.openViewer")
@@ -425,6 +402,105 @@ final class SettingsTests: XCTestCase {
         XCTAssertFalse(ProfilePolicy.canSubmitNewPin("1234", again: "1235", stremio: false))
         XCTAssertEqual(ProfilePolicy.sanitizedName("  Alexandria Bartholomew-Kensington  "), "Alexandria Bartholom")
         XCTAssertEqual(ProfilePolicy.sanitizedPin("12a34-56", maxDigits: 4), "1234")
+    }
+
+    /** Only an adult alone without a PIN may open the app offline next time, and only `phone.veraProfiles` says so */
+    func testOfflineOpenGoesByThePagesOwnAnswers() {
+        let closed = [PageAnswers.pin, PageAnswers.locked, PageAnswers.kids, PageAnswers.two, PageAnswers.twoUnasked]
+        for answer in [PageAnswers.alone] + closed {
+            XCTAssertFalse(PageAnswers.read(answer.who).isEmpty)
+            XCTAssertEqual(PageAnswers.read(answer.profiles).objects("list").isEmpty, false)
+            // veraWho never says it: on its own it opens nothing
+            XCTAssertNil(PageAnswers.read(answer.who)["instantHomeSafe"])
+            XCTAssertFalse(ProfilePolicy.mayMarkOfflineOpen(profiles: PageAnswers.read(answer.who)))
+        }
+        let alone = PageAnswers.read(PageAnswers.alone.profiles)
+        XCTAssertTrue(ProfilePolicy.mayMarkOfflineOpen(profiles: alone))
+        for answer in closed { XCTAssertFalse(ProfilePolicy.mayMarkOfflineOpen(profiles: PageAnswers.read(answer.profiles)), answer.profiles) }
+        for key in ["show", "mustChoose"] {
+            var blocked = alone
+            blocked[key] = true
+            XCTAssertFalse(ProfilePolicy.mayMarkOfflineOpen(profiles: blocked), key)
+        }
+
+        // veraWho takes the marker away where someone has to choose or type a PIN, and leaves it alone otherwise
+        XCTAssertFalse(ProfilePolicy.endsOfflineOpen(who: PageAnswers.read(PageAnswers.alone.who), viewers: 1))
+        for answer in [PageAnswers.pin, PageAnswers.locked] {
+            XCTAssertTrue(ProfilePolicy.endsOfflineOpen(who: PageAnswers.read(answer.who), viewers: 1), answer.who)
+        }
+        for answer in [PageAnswers.two, PageAnswers.twoUnasked] {
+            XCTAssertTrue(ProfilePolicy.endsOfflineOpen(who: PageAnswers.read(answer.who), viewers: 2), answer.who)
+        }
+    }
+
+    /** No answer isn't a wrong PIN, and a PIN too short to be one is never sent */
+    func testPinProblemSaysWhatHappened() {
+        XCTAssertEqual(ProfilePolicy.pinProblem(from: nil), ProfilePolicy.pinNoAnswer)
+        // (phone.veraUnlock and phone.veraPinCheck)
+        XCTAssertEqual(ProfilePolicy.pinProblem(from: ["wrongPin": true]), ProfilePolicy.pinWrong)
+        XCTAssertEqual(ProfilePolicy.pinProblem(from: ["ok": false]), ProfilePolicy.pinWrong)
+        XCTAssertEqual(ProfilePolicy.pinProblem(from: ["wrongPin": true, "locked": true, "retryAfterMs": 30_000]), PinWait.text(30_000))
+        let changed: [JSON] = [["needPin": true], ["ok": false, "changed": true]]
+        for answer in changed {
+            let said = ProfilePolicy.pinProblem(from: answer)
+            XCTAssertNotEqual(said, ProfilePolicy.pinWrong)
+            XCTAssertNotEqual(said, ProfilePolicy.pinNoAnswer)
+        }
+        XCTAssertEqual(ProfilePolicy.pinProblem(from: ["error": "Sign in first."]), "Sign in first.")
+
+        for short in ["", "1", "123"] { XCTAssertFalse(ProfilePolicy.canSubmitPin(short)) }
+        for good in ["1234", "12345678"] { XCTAssertTrue(ProfilePolicy.canSubmitPin(good)) }
+        XCTAssertFalse(ProfilePolicy.canSubmitPin("123456789"))
+    }
+
+    /** The page that knew the PIN is gone: its next one is locked, so the app is too */
+    func testANewPageLocksKidsAgain() {
+        let stremio = Stremio()
+        XCTAssertTrue(stremio.profilesLane.unlockKids(for: stremio.profilesLane.generation))
+        stremio.page.onGone?()
+        XCTAssertFalse(stremio.profilesLane.kidsUnlocked)
+        XCTAssertFalse(stremio.ready)
+    }
+
+    /** What's said about an old share code never lands on the one after it */
+    func testLateShareAnswersLeaveTheNextCodeAlone() {
+        let first = ShareCodeOnScreen(attempt: 0, code: "K7P4QX9M")
+        XCTAssertTrue(ShareParts.mayApply(askedFor: first, now: first, waiting: true, acting: false))
+        XCTAssertFalse(ShareParts.mayApply(askedFor: first, now: ShareCodeOnScreen(attempt: 1, code: "ABCD2345"), waiting: true, acting: false))
+        XCTAssertFalse(ShareParts.mayApply(askedFor: first, now: ShareCodeOnScreen(attempt: 1, code: nil), waiting: true, acting: false))
+        // (the server may give the same code again: still another try)
+        XCTAssertFalse(ShareParts.mayApply(askedFor: first, now: ShareCodeOnScreen(attempt: 1, code: "K7P4QX9M"), waiting: true, acting: false))
+        // approved or denied already, or on its way there
+        XCTAssertFalse(ShareParts.mayApply(askedFor: first, now: first, waiting: false, acting: false))
+        XCTAssertFalse(ShareParts.mayApply(askedFor: first, now: first, waiting: true, acting: true))
+        let none = ShareCodeOnScreen()
+        XCTAssertFalse(ShareParts.mayApply(askedFor: none, now: none, waiting: true, acting: false))
+    }
+
+    /** Show and Hide change one field: typing goes on where it was, and what was there stays */
+    func testSecretFieldKeepsItsTextWhenHiddenAgain() throws {
+        XCTAssertEqual(SecretField.replacing("made-up", NSRange(location: 7, length: 0), with: "-key")?.text, "made-up-key")
+        XCTAssertEqual(SecretField.replacing("made-up", NSRange(location: 6, length: 1), with: "")?.text, "made-u")
+        let pasted = try XCTUnwrap(SecretField.replacing("ab", NSRange(location: 1, length: 0), with: "x\ny"))
+        XCTAssertEqual(pasted.text, "axyb")
+        XCTAssertEqual(pasted.caret, 3)
+        XCTAssertNil(SecretField.replacing("ab", NSRange(location: 5, length: 1), with: "c"))
+
+        var kept = "made-up"
+        let coordinator = SecretField.Coordinator(Binding(get: { kept }, set: { kept = $0 }))
+        let field = SecretField.Field()
+        field.delegate = coordinator
+        field.text = kept
+        field.isSecureTextEntry = false
+        XCTAssertTrue(coordinator.textField(field, shouldChangeCharactersIn: NSRange(location: 7, length: 0), replacementString: "!"))
+        field.isSecureTextEntry = true
+        XCTAssertFalse(coordinator.textField(field, shouldChangeCharactersIn: NSRange(location: 7, length: 0), replacementString: "!"))
+        XCTAssertEqual(kept, "made-up!")
+        XCTAssertEqual(field.text, "made-up!")
+        // a shown key is pasted into the field, never copied out of it
+        XCTAssertTrue(SecretField.Field.allowed.contains(#selector(UIResponderStandardEditActions.paste(_:))))
+        XCTAssertFalse(SecretField.Field.allowed.contains(#selector(UIResponderStandardEditActions.copy(_:))))
+        XCTAssertFalse(SecretField.Field.allowed.contains(#selector(UIResponderStandardEditActions.cut(_:))))
     }
 
     func testOfflineOpenMarkerBindsAccountAndDiscardsLegacy() {
@@ -519,6 +595,35 @@ final class SettingsTests: XCTestCase {
         XCTAssertLessThanOrEqual(encoded.count, ProfilePolicy.maxPhotoDataLength)
     }
 
+    /** A large photo is read small, straight from its file */
+    func testPhotoIsReadSmall() throws {
+        XCTAssertEqual(ProfilePolicy.readPixels(width: 8064, height: 6048), 854)
+        XCTAssertEqual(ProfilePolicy.readPixels(width: 600, height: 400), 600)
+        XCTAssertEqual(ProfilePolicy.readPixels(width: 60_000, height: 1_000), 8192)
+        XCTAssertEqual(ProfilePolicy.readPixels(width: 0, height: 100), 0)
+
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let large = UIGraphicsImageRenderer(size: CGSize(width: 3000, height: 4000), format: format).jpegData(withCompressionQuality: 0.5) { ctx in
+            ctx.cgContext.setFillColor(red: 0.25, green: 0.5, blue: 0.4, alpha: 1)
+            ctx.cgContext.fill(CGRect(x: 0, y: 0, width: 3000, height: 4000))
+        }
+        let file = folder.appendingPathComponent("large.jpg")
+        try large.write(to: file)
+        let photo = try XCTUnwrap(ProfilePolicy.readPhoto(file))
+        XCTAssertEqual(photo.size.width, 640, accuracy: 2)
+        XCTAssertEqual(photo.size.height, 854, accuracy: 2)
+        XCTAssertNotNil(ProfilePolicy.encodeProfilePhoto(photo))
+
+        let broken = folder.appendingPathComponent("broken.jpg")
+        try Data("not a picture".utf8).write(to: broken)
+        XCTAssertNil(ProfilePolicy.readPhoto(broken))
+        XCTAssertNil(ProfilePolicy.readPhoto(folder.appendingPathComponent("missing.jpg")))
+    }
+
     func testProfilesDataParsingAndFallback() {
         let full = ProfilesData([
             "current": "main",
@@ -531,7 +636,7 @@ final class SettingsTests: XCTestCase {
             "ages": [["age": 7, "label": "up to 7"], ["age": 12, "label": "up to 12"]],
             "list": [
                 ["id": "main", "name": "Sam", "colour": "#3f7a68", "kids": 0, "admin": true, "stremioPin": true],
-                ["id": "kid", "name": "Robin", "colour": "#41679a", "kids": 10, "pinToOpen": false],
+                ["id": "kid", "name": "Robin", "colour": "#41679a", "kids": 12, "pinToOpen": false],
             ],
         ])
         XCTAssertTrue(full.full)
@@ -540,8 +645,8 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(full.list.count, 2)
         XCTAssertTrue(full.list[0].admin)
         XCTAssertTrue(full.list[0].stremioPin)
-        XCTAssertEqual(full.list[1].kids, 10)
-        XCTAssertEqual(full.list[1].kidsBadgeText, "KIDS 10")
+        XCTAssertEqual(full.list[1].kids, 12)
+        XCTAssertEqual(full.list[1].kidsBadgeText, "KIDS 12")
 
         // Fallback from phone.viewers + phone.veraWho keeps bool kids flag intact
         let fallback = ProfilesData.fromFallback(
@@ -598,4 +703,70 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(pacer.reserve(nowMs: 1_000, earliestMs: 1_500), 1_750)
         XCTAssertEqual(pacer.reserve(nowMs: 2_000, earliestMs: 1_500), 2_000)
     }
+}
+
+/** What `phone.veraWho` and `phone.veraProfiles` really answer, word for word: vera/test/sync/viewer-safety.test.mjs asks the
+    page's own code and fails when one of these isn't it */
+private enum PageAnswers {
+    static func read(_ text: String) -> JSON { Json.decode(text) as? JSON ?? [:] }
+
+    /** An adult alone, no PIN */
+    static let alone = (
+        who: #"""
+        {"show":false,"mustChoose":false,"pinSet":false,"canAdd":true}
+        """#,
+        profiles: #"""
+        {"current":"main","show":false,"mustChoose":false,"instantHomeSafe":true,"backdrop":"","stremio":false,"canManage":true,"avatars":[],"pinSet":false,"canAdd":true,"editNeedsPin":false,"colours":[],"pictures":[],"accents":[{"key":"amber","hex":"#e5a93c","label":"amber"}],"ages":[{"age":7,"label":"up to 7"},{"age":12,"label":"up to 12"},{"age":15,"label":"up to 15"}],"list":[{"id":"main","name":"Sam","colour":"#e5a93c","icon":null,"image":null,"kids":0,"accent":"","pinToOpen":false,"autoplay":true,"admin":false,"stremioPin":false,"manageAddons":true}]}
+        """#
+    )
+
+    /** The same one, with a parental PIN on the phone */
+    static let pin = (
+        who: #"""
+        {"show":false,"mustChoose":false,"pinSet":true,"canAdd":true}
+        """#,
+        profiles: #"""
+        {"current":"main","show":false,"mustChoose":false,"instantHomeSafe":false,"backdrop":"","stremio":false,"canManage":true,"avatars":[],"pinSet":true,"canAdd":true,"editNeedsPin":false,"colours":[],"pictures":[],"accents":[{"key":"amber","hex":"#e5a93c","label":"amber"}],"ages":[{"age":7,"label":"up to 7"},{"age":12,"label":"up to 12"},{"age":15,"label":"up to 15"}],"list":[{"id":"main","name":"Sam","colour":"#e5a93c","icon":null,"image":null,"kids":0,"accent":"","pinToOpen":false,"autoplay":true,"admin":false,"stremioPin":false,"manageAddons":true}]}
+        """#
+    )
+
+    /** The same one, locked with "Ask for the PIN" */
+    static let locked = (
+        who: #"""
+        {"show":true,"mustChoose":true,"pinSet":true,"canAdd":false}
+        """#,
+        profiles: #"""
+        {"current":"main","show":true,"mustChoose":true,"instantHomeSafe":false,"backdrop":"","stremio":false,"canManage":false,"avatars":[],"pinSet":true,"canAdd":false,"editNeedsPin":true,"colours":[],"pictures":[],"accents":[{"key":"amber","hex":"#e5a93c","label":"amber"}],"ages":[{"age":7,"label":"up to 7"},{"age":12,"label":"up to 12"},{"age":15,"label":"up to 15"}],"list":[{"id":"main","name":"Sam","colour":"#e5a93c","icon":null,"image":null,"kids":0,"accent":"","pinToOpen":true,"autoplay":true,"admin":false,"stremioPin":false,"manageAddons":true}]}
+        """#
+    )
+
+    /** A kids profile alone */
+    static let kids = (
+        who: #"""
+        {"show":false,"mustChoose":false,"pinSet":false,"canAdd":false}
+        """#,
+        profiles: #"""
+        {"current":"main","show":false,"mustChoose":false,"instantHomeSafe":false,"backdrop":"","stremio":false,"canManage":true,"avatars":[],"pinSet":false,"canAdd":false,"editNeedsPin":false,"colours":[],"pictures":[],"accents":[{"key":"amber","hex":"#e5a93c","label":"amber"}],"ages":[{"age":7,"label":"up to 7"},{"age":12,"label":"up to 12"},{"age":15,"label":"up to 15"}],"list":[{"id":"main","name":"Sam","colour":"#e5a93c","icon":null,"image":null,"kids":7,"accent":"","pinToOpen":false,"autoplay":true,"admin":false,"stremioPin":false,"manageAddons":true}]}
+        """#
+    )
+
+    /** Two adults, asked who is watching */
+    static let two = (
+        who: #"""
+        {"show":true,"mustChoose":false,"pinSet":false,"canAdd":true}
+        """#,
+        profiles: #"""
+        {"current":"main","show":true,"mustChoose":false,"instantHomeSafe":false,"backdrop":"","stremio":false,"canManage":true,"avatars":[],"pinSet":false,"canAdd":true,"editNeedsPin":false,"colours":[],"pictures":[],"accents":[{"key":"amber","hex":"#e5a93c","label":"amber"}],"ages":[{"age":7,"label":"up to 7"},{"age":12,"label":"up to 12"},{"age":15,"label":"up to 15"}],"list":[{"id":"main","name":"Sam","colour":"#e5a93c","icon":null,"image":null,"kids":0,"accent":"","pinToOpen":false,"autoplay":true,"admin":false,"stremioPin":false,"manageAddons":true},{"id":"two","name":"Alexandria","colour":"#e5a93c","icon":null,"image":null,"kids":0,"accent":"","pinToOpen":false,"autoplay":true,"admin":false,"stremioPin":false,"manageAddons":true}]}
+        """#
+    )
+
+    /** Two adults, with Who's watching off */
+    static let twoUnasked = (
+        who: #"""
+        {"show":false,"mustChoose":false,"pinSet":false,"canAdd":true}
+        """#,
+        profiles: #"""
+        {"current":"main","show":false,"mustChoose":false,"instantHomeSafe":false,"backdrop":"","stremio":false,"canManage":true,"avatars":[],"pinSet":false,"canAdd":true,"editNeedsPin":false,"colours":[],"pictures":[],"accents":[{"key":"amber","hex":"#e5a93c","label":"amber"}],"ages":[{"age":7,"label":"up to 7"},{"age":12,"label":"up to 12"},{"age":15,"label":"up to 15"}],"list":[{"id":"main","name":"Sam","colour":"#e5a93c","icon":null,"image":null,"kids":0,"accent":"","pinToOpen":false,"autoplay":true,"admin":false,"stremioPin":false,"manageAddons":true},{"id":"two","name":"Alexandria","colour":"#e5a93c","icon":null,"image":null,"kids":0,"accent":"","pinToOpen":false,"autoplay":true,"admin":false,"stremioPin":false,"manageAddons":true}]}
+        """#
+    )
 }

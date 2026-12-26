@@ -303,7 +303,6 @@ struct SettingTextSheet: View {
     @State private var confirmClear = false
     @State private var saving = false
     @State private var problem: String?
-    @FocusState private var typing: Bool
 
     private var isSecret: Bool { DxbiSettingsView.secret.contains(setting.key) }
     private var savedText: String { setting.textValue }
@@ -340,7 +339,6 @@ struct SettingTextSheet: View {
                         if isSecret {
                             Button {
                                 reveal.toggle()
-                                typing = false
                             } label: {
                                 Image(systemName: reveal ? "eye.slash" : "eye")
                                     .font(.system(size: 18))
@@ -389,7 +387,7 @@ struct SettingTextSheet: View {
         .interactiveDismissDisabled(saving)
         .onAppear { draft = savedText }
         .onChange(of: scenePhase) { _, phase in
-            if isSecret, phase != .active { maskSecret() }
+            if isSecret, phase != .active { reveal = false }
         }
         .onChange(of: stremio.profileWriteSession) { _, _ in clearSecret() }
         .onDisappear { clearSecret() }
@@ -403,14 +401,9 @@ struct SettingTextSheet: View {
         }
     }
 
-    private func maskSecret() {
-        reveal = false
-        typing = false
-    }
-
     private func clearSecret() {
         guard isSecret else { return }
-        maskSecret()
+        reveal = false
         draft = ""
         confirmClear = false
     }
@@ -430,25 +423,16 @@ struct SettingTextSheet: View {
         }
     }
 
+    @ViewBuilder
     private var field: some View {
-        Group {
-            if !isSecret {
-                TextField(placeholder, text: $draft)
-                    .focused($typing)
-            } else if reveal, scenePhase == .active {
-                Text(verbatim: draft.isEmpty ? placeholder : draft)
-                    .foregroundStyle(draft.isEmpty ? Dx.quiet : Dx.text)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .textSelection(.disabled)
-                    .privacySensitive()
-            } else {
-                SecureField(placeholder, text: $draft)
-                    .focused($typing)
-                    .privacySensitive()
-            }
+        if isSecret {
+            SecretField(label: SettingsCatalog.name(of: setting), prompt: placeholder, text: $draft, shown: reveal && scenePhase == .active)
+                .privacySensitive()
+        } else {
+            TextField(placeholder, text: $draft)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
         }
-        .textInputAutocapitalization(.never)
-        .autocorrectionDisabled()
     }
 }
 

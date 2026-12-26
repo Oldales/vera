@@ -6,6 +6,13 @@
       "current": "three",
       "accent": "#E5A93C"
     },
+    "phone.veraWho": {"canAdd": false},
+    "phone.veraProfiles": {
+      "current": "three", "instantHomeSafe": false, "canAdd": false,
+      "list": [
+        {"id": "three", "name": "Robin", "colour": "#41679a", "icon": null, "image": null, "kids": 7, "accent": "", "pinToOpen": false, "autoplay": true, "admin": false, "stremioPin": false, "manageAddons": true}
+      ]
+    },
     "phone.veraRulesSnapshot": {
       "viewerId": "three",
       "kidsAge": 7,

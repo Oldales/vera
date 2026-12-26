@@ -11,7 +11,7 @@
 //   8. A deleted viewer's own data is cleared everywhere once the deletion is synced, and nothing else
 //   9. veraStremio.create returns the new profile's id, never one another device made at the same moment
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
@@ -937,3 +937,75 @@ for (const twin of [false, true]) {
     }
   });
 }
+
+// -------------------------------------------------------------------------------------------------
+// The iPhone's tests hold what the page really answers
+// -------------------------------------------------------------------------------------------------
+
+test("the iPhone's unit tests and made-up accounts say who's watching just as the page does", async () => {
+  const cluster = await createCluster();
+  try {
+    const adult = { id: "main", name: "Sam", colour: "#3f7a68" };
+    const other = { id: "two", name: "Alexandria", colour: "#7a4a3f" };
+    const answers = async (list, extra = {}, options = {}) => {
+      const dev = cluster.device({ ...options, initialData: { viewers: { t: 5, v: { list, current: list[0].id } }, ...extra } });
+      if (list[0].kids) dev.ctx.restrict.kidsAge = () => list[0].kids;
+      return { who: plain(await dev.phone.veraWho()), profiles: plain(await dev.phone.veraProfiles()) };
+    };
+    const pin = { parentPin: { t: 5, v: await sha("1234") } };
+    const real = {
+      alone: await answers([adult]),
+      pin: await answers([adult], pin),
+      locked: await answers([{ ...adult, veraPin: "1" }], pin),
+      kids: await answers([{ ...adult, kids: 7 }]),
+      two: await answers([adult, other]),
+      twoUnasked: await answers([adult, other], {}, { whoIsWatching: false }),
+    };
+    // (what may open offline next time: an adult alone, without a PIN)
+    assert.deepEqual(Object.entries(real).filter(([, a]) => a.profiles.instantHomeSafe).map(([name]) => name), ["alone"]);
+    for (const { who } of Object.values(real)) assert.equal("instantHomeSafe" in who, false, "veraWho never says it");
+
+    const swift = readFileSync(resolve(repoRoot, "ios/Tests/Unit/SettingsTests.swift"), "utf8");
+    for (const [name, { who, profiles }] of Object.entries(real)) {
+      for (const [method, answer] of [["veraWho", who], ["veraProfiles", profiles]]) {
+        const text = JSON.stringify(answer);
+        assert.ok(swift.includes(`#"""\n        ${text}\n        """#`), `SettingsTests.swift needs phone.${method}'s answer (${name}):\n${text}`);
+      }
+    }
+
+    const folder = resolve(repoRoot, "ios/Tests/Fixtures");
+    const isObject = (x) => !!x && typeof x === "object" && !Array.isArray(x);
+    const merge = (a, b) => {
+      const out = { ...a };
+      for (const [k, v] of Object.entries(b)) out[k] = isObject(v) && isObject(a[k]) ? merge(a[k], v) : v;
+      return out;
+    };
+    const load = (file) => {
+      const { from, ...own } = JSON.parse(readFileSync(resolve(folder, file), "utf8"));
+      return from ? merge(load(from), own) : own;
+    };
+    const keys = (o) => Object.keys(o).filter((k) => !k.startsWith("$")).sort();
+    let seen = 0;
+    for (const file of readdirSync(folder)) {
+      const { dx = {} } = load(file);
+      const viewers = dx["phone.viewers"], who = dx["phone.veraWho"], profiles = dx["phone.veraProfiles"];
+      if (!viewers || viewers.$error) continue;
+      seen++;
+      assert.ok(who && profiles, `${file}: the start asks phone.veraProfiles`);
+      assert.deepEqual(keys(who), keys(real.alone.who), file);
+      assert.deepEqual(keys(profiles), keys(real.alone.profiles), file);
+      for (const p of profiles.list) {
+        assert.deepEqual(keys(p), keys(real.alone.profiles.list[0]), `${file}: ${p.name}`);
+        assert.ok([0, 7, 12, 15].includes(p.kids), `${file}: ${p.name}'s age`);
+      }
+      for (const key of keys(who)) assert.equal(profiles[key], who[key], `${file}: ${key}`);
+      assert.equal(profiles.current, viewers.current, file);
+      assert.deepEqual(profiles.list.map((p) => [p.id, p.name, p.colour, p.kids > 0]), viewers.list.map((v) => [v.id, v.name, v.colour, v.kids]), file);
+      const alone = profiles.list.length === 1 && profiles.list.every((p) => !p.pinToOpen && !p.stremioPin && !p.kids);
+      assert.equal(profiles.instantHomeSafe, !profiles.show && !profiles.pinSet && alone, file);
+    }
+    assert.ok(seen > 50, String(seen));
+  } finally {
+    cluster.restore();
+  }
+});

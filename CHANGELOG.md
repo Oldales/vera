@@ -77,13 +77,23 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 - **Profile tab and Settings pages (iPhone and iPad):** Rebuilt the Profile tab and Settings to match the Android phone app's sections, order, names, search, and sheets — reading every setting from what the page sends rather than a separate Swift list. Adds the centered profile header with an expandable inline profile switcher, *Check for updates* (with update badge), sentence-case *Report a problem*, *Support Vera*, searchable language pickers, a live subtitle preview, dependency-aware toggles, and a fail-closed parental PIN gate for Settings and Addons on Kids profiles (`ios/Dxbi/UI/Profiles/`, `ios/Dxbi/UI/Settings/`, `ios/Dxbi/Engine/Stremio+Profiles.swift`).
 - **Profile editing, Who's watching?, and Sign in (iPhone and iPad):** Added full *Edit profile* support (name, Stremio, Shows character catalog via `VeraShared`, illustrated with paced retries, colour/emoji, and device photo picture chooser, Kids age levels, parental & Stremio PINs, addon management permission, autoplay, and delete), upgraded *Who's watching?* with Edit mode, hold-to-edit, Kids age/Admin/lock badges, Add profile, and locked-profile recovery, plus Android-parity *Sign in* with password visibility toggle and *Forgot password?* (`ios/Dxbi/UI/Profiles/`, `ios/Dxbi/Engine/Stremio+Profiles.swift`).
 - **API keys, sync, encrypted key sync, Share your setup, and Delete my data (iPhone and iPad):** Added the dedicated *AI & API keys* screen, Vera-styled *Sync server* (with HTTPS validation and custom-server session-token warning), *Encrypted API-key sync* (with masked/privacy-sensitive recovery key and local-only expiring copy), *Delete my data* (with post-delete sync refresh), and *Share your setup* v2 (end-to-end encrypted 8-character code and QR code, 6-digit security code verification, explicit owner approval, monotonic update controls, member Disconnect, and zero API-key sharing), all behind fail-closed parental PIN and viewer-session guards (`ios/Dxbi/UI/Settings/`, `ios/Dxbi/UI/Profiles/ProfileView.swift`, `ios/Dxbi/Engine/Stremio+Profiles.swift`).
+- **Profiles, settings and sharing hold up better (iPhone and iPad):** An adult alone without a PIN gets to their
+  downloads offline again: the start reads `phone.veraProfiles`, as Android does. Switching 18+ clears every kept Home row
+  and Search's kept posters. *Show* keeps a key's field editable. A late answer about an old share code no longer changes
+  the new one, and the notes on the share screens scroll. A large photo is read small. No answer to a PIN isn't called a
+  wrong PIN, and only 4 to 8 digits are sent. *Sync server*, *Encrypted API-key sync*, *Delete my data* and *Addons* have
+  *Try again* when they don't load, and a kids profile is locked again when the hidden page restarts
+  (`ios/Dxbi/UI/Settings/`, `ios/Dxbi/UI/Profiles/`, `ios/Dxbi/Engine/Stremio+Profiles.swift`).
 - **Lumi on iPhone and iPad:** Drew Wick–Porcelain Lumi in SwiftUI from the same model sheet, five sizes, wardrobe
   and physics as Android. Little Lumi now appears on empty screens, Watch party, update and What's new sheets, and
   offline failures, with tap hops, triple-tap star-eye cheers, hold-to-pet, calm Reduce Motion, zero-frame idle sleep,
   and OneLumi keeping one moving Lumi on screen at a time (`ios/Dxbi/UI/Lumi/`, `ios/Dxbi/Engine/Stremio+Lumi.swift`).
 - **Launch, Customise Lumi and App logo (iPhone and iPad):** The app opens with Lumi's launch, and *Settings → Look & sound*
-  has Android's *Customise Lumi* and *App logo* (13 icons). Lumi's three loading stages and their touch are built, but the
-  player doesn't show them yet, so there is no *Video loading screen* row (`ios/Dxbi/UI/Lumi/`).
+  has Android's *Customise Lumi* and *App logo* (13 icons) (`ios/Dxbi/UI/Lumi/`).
+- **Video loading screen (iPhone and iPad):** Until a stream's first picture the player shows Android's Cinema backdrop or one
+  of Lumi's three stages, with their touch, picked in *Settings → Look & sound → Video loading screen*. The player's controls
+  wait for the picture, *Cancel playback* is always there, and Lumi ducks out in the 180 ms the screen takes to fade
+  (`PlayerCurtain.swift`).
 - **Saved downloads reclassified when found adult online (all platforms):** Downloads saved as `"clean"` before genre
   `links` were read are now re-checked online with 18+ off and reclassified to `"adult"` (never back to `"clean"`), so
   they stay refused offline afterward too. On desktop, clean downloads play immediately when offline and cap the online

@@ -182,16 +182,17 @@ struct RootView: View {
             veraWhoTask?.cancel()
             veraWhoTask = Task {
                 // (REV 195: a few tries for an engine still starting; no answer at all isn't proof the viewer in use
-                // may open, so the picker shows and says what's needed. mustChoose: the viewer in use is locked.)
+                // may open, so the picker shows and says what's needed. mustChoose: the viewer in use is locked. It's
+                // veraProfiles, as on Android: only that one says whether the next start may open offline.)
                 var asked = stremio.veraTag(stremio.viewer)
-                var who = await stremio.veraWho()
+                var who = await stremio.veraProfiles()
                 var tries = 0
                 while who == nil, tries < 3, !Task.isCancelled, stremio.veraSignOutSeq == seq, run == veraWhoRun {
                     tries += 1
                     try? await Task.sleep(for: .seconds(1))
                     guard !Task.isCancelled, stremio.veraSignOutSeq == seq, run == veraWhoRun else { break }
                     asked = stremio.veraTag(stremio.viewer)
-                    who = await stremio.veraWho()
+                    who = await stremio.veraProfiles()
                 }
                 guard !Task.isCancelled else { return }
                 if run == veraWhoRun, stremio.veraSignOutSeq == seq, stremio.account?.signedIn == true || stremio.guest {

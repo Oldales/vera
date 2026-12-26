@@ -12,6 +12,7 @@ struct VeraSyncServerView: View {
     @State private var full = ""
     @State private var problem = ""
     @State private var loading = true
+    @State private var loadFailed = false
     @State private var edited = false
     @State private var busy = false
     @State private var confirmCustom = false
@@ -82,6 +83,11 @@ struct VeraSyncServerView: View {
             VStack(alignment: .leading, spacing: VeraSpace.lg) {
                 if loading && active.isEmpty && builtIn.isEmpty && stored.isEmpty && problem.isEmpty {
                     Loading(text: "Checking sync server…")
+                } else if loadFailed {
+                    // (nothing is known: no status, and no field that would look like the default)
+                    ReachFailure(title: "Vera isn't ready yet", text: "Your sync server couldn't be read. Try again in a moment.") {
+                        Task { await load() }
+                    }
                 } else {
                     HStack(spacing: VeraSpace.sm) {
                         SettingsStatusChip(label: statusBadge.label, ok: statusBadge.ok)
@@ -170,6 +176,7 @@ struct VeraSyncServerView: View {
         edited = false
         busy = false
         loading = true
+        loadFailed = false
         loadSeq += 1
     }
 
@@ -179,10 +186,12 @@ struct VeraSyncServerView: View {
         loadSeq += 1
         let seq = loadSeq
         loading = true
+        loadFailed = false
         problem = ""
         let result = await stremio.veraSyncServer("show")
         guard stremio.sameProfileSession(gen, viewerTag: whoTag), loadSeq == seq else { return }
         loading = false
+        loadFailed = result == nil
         if let result {
             stored = result.string("stored")
             builtIn = result.string("builtIn")
@@ -190,8 +199,6 @@ struct VeraSyncServerView: View {
             full = result.string("full")
             if !edited { url = stored }
             syncLaneState()
-        } else {
-            problem = "Vera isn't ready yet. Try again in a moment."
         }
     }
 

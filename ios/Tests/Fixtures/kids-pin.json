@@ -1,7 +1,9 @@
 {
   "from": "kids.json",
   "dx": {
+    "phone.veraWho": {"pinSet": true},
+    "phone.veraProfiles": {"pinSet": true, "editNeedsPin": true},
     "phone.veraLocked": true,
-    "phone.veraUnlock": {"ok": false}
+    "phone.veraUnlock": {"needPin": true}
   }
 }

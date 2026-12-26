@@ -133,7 +133,10 @@ final class Stremio {
         page.onState = { [weak self] field, data in self?.apply(field, data, save: true) }
         page.onPageEvent = { [weak self] event, args in self?.handlePageEvent(event, args) }
         page.onReady = { [weak self] in self?.started() }
-        page.onGone = { [weak self] in self?.ready = false }
+        page.onGone = { [weak self] in
+            self?.ready = false
+            self?.profilesLane.lockKids()
+        }
         page.onToast = { [weak self] text in self?.show(text) }
         page.onPlay = { [weak self] json in self?.handOver(json) }
         page.onControl = { [weak self] c in self?.playback?.control(c) }

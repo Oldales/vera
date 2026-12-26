@@ -245,6 +245,41 @@ describe("Share your setup v2: client E2EE", () => {
     assert.equal(linkRow.added.includes("ALEX-DEBRID-SECRET-TOKEN"), false);
   }));
 
+  test("the iPhone's made-up share answers are the page's own", () => world(async ({ page }) => {
+    const alex = page("key-alex", "Alex", { layout: { order: ["a"], hidden: [], names: {} }, values: { ratings: false } });
+    const sam = page("key-sam", "Sam");
+    const jo = page("key-jo", "Jo");
+    const { peek, claimed, revealed } = await pair(alex, sam);
+    const made = await alex.share.makeCode();
+    const waiting = await alex.share.codeState(made.code);
+    await jo.share.peek(made.code);
+    await jo.share.claim(made.code);
+    assert.equal((await alex.share.codeState(made.code)).state, "claimed");
+    const owner = await alex.share.state();
+    const member = await sam.share.state();
+    assert.ok(owner.pending && owner.links.length === 1 && member.from.length === 1);
+
+    const dx = JSON.parse(readFileSync(resolve(repoRoot, "ios/Tests/Fixtures/share.json"), "utf8")).dx;
+    const same = (made, real, what) => assert.deepEqual(Object.keys(made).sort(), Object.keys(real).sort(), what);
+    const state = dx["phone.veraShareState"];
+    same(state, owner, "state");
+    same(state.options, owner.options, "options");
+    same(state.pending, owner.pending, "pending");
+    same(state.pending.member, owner.pending.member, "who asks");
+    for (const link of state.links) same(link, owner.links[0], "link");
+    for (const from of state.from) same(from, member.from[0], "from");
+    same(dx["phone.veraShareCode"], made, "code");
+    same(dx["phone.veraShareCodeState"], waiting, "code state");
+    same(dx["phone.veraSharePeek"], peek, "peek");
+    same(dx["phone.veraShareClaim"], claimed, "claim");
+    same(dx["phone.veraShareClaimState"], revealed, "claim state");
+    for (const addon of dx["phone.veraSharePeek"].addons) same(addon, peek.addons[0], "their addon");
+    for (const addon of dx["phone.veraSharePeek"].mine) same(addon, peek.mine[0], "my addon");
+    // (nobody sees a whole address)
+    for (const { email } of [state, state.pending.member, ...state.links, dx["phone.veraSharePeek"]]) assert.match(email, /^.••••@example\.com$/);
+    assert.match(owner.links[0].email, /^s••••@/);
+  }));
+
   test("active MITM defenses: member rejects swapped ownerPub at claimState, owner rejects swapped memberPub & changed addons at approve", () => world(async ({ page, collections, hooks }) => {
     const alex = page("key-alex", "Alex");
     const sam = page("key-sam", "Sam");

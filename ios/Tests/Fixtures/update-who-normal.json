@@ -8,9 +8,16 @@
         {"id": "three", "name": "Robin", "kids": true, "colour": "#41679a"}
       ]
     },
-    "phone.veraWho": {
+    "phone.veraWho": {"show": true},
+    "phone.veraProfiles": {
       "$delay": 1,
-      "show": true
+      "show": true,
+      "instantHomeSafe": false,
+      "list": [
+        {"id": "main", "name": "Sam", "colour": "#3f7a68", "icon": null, "image": null, "kids": 0, "accent": "", "pinToOpen": false, "autoplay": true, "admin": false, "stremioPin": false, "manageAddons": true},
+        {"id": "two", "name": "Alexandria", "colour": "#7a4a3f", "icon": null, "image": null, "kids": 0, "accent": "", "pinToOpen": false, "autoplay": true, "admin": false, "stremioPin": false, "manageAddons": true},
+        {"id": "three", "name": "Robin", "colour": "#41679a", "icon": null, "image": null, "kids": 12, "accent": "", "pinToOpen": false, "autoplay": true, "admin": false, "stremioPin": false, "manageAddons": true}
+      ]
     },
     "phone.veraChooseViewer": {
       "ok": true

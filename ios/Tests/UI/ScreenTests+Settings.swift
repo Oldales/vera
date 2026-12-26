@@ -70,15 +70,17 @@ extension ScreenTests {
             app.buttons["Done"].firstMatch.tap()
             goBack()
 
+            // AI & API keys + Encrypted API-key sync + toggle info sheet
+            tapRow("Your keys, key sync")
             if size == .normal {
-                // AI & API keys + Encrypted API-key sync + toggle info sheet
-                tapRow("Your keys, key sync")
                 waitFor("TMDB key")
                 shot("settings-ai-api-keys")
-                tapRow("Encrypted API-key sync")
-                waitFor("Create key")
-                shot("settings-sync-vault")
-                goBack()
+            }
+            tapRow("Encrypted API-key sync")
+            waitFor("Create key")
+            shot("settings-sync-vault")
+            goBack()
+            if size == .normal {
                 let info = app.buttons["About AI reranking"].firstMatch
                 for _ in 0..<6 where !(info.exists && info.isHittable) { app.swipeUp() }
                 if info.exists && info.isHittable {
@@ -87,56 +89,96 @@ extension ScreenTests {
                     shot("settings-sheet-info")
                     app.buttons["Done"].firstMatch.tap()
                 }
-                goBack()
+            }
+            goBack()
 
-                // Privacy & sync + Sync server + Delete my data
-                tapRow("Cloud sync, sync server")
+            // Privacy & sync + Sync server + Delete my data
+            tapRow("Cloud sync, sync server")
+            if size == .normal {
                 waitFor("Sync server")
                 shot("settings-privacy-sync")
-                tapRow("Sync server")
-                waitFor("Sync server URL")
-                shot("settings-sync-server")
-                goBack()
-                tapRow("Delete my data")
-                waitFor("Delete my data")
-                shot("settings-delete-data")
-                goBack()
-                goBack()
-
-                // Bottom half of Settings index (already scrolled here, 0 extra swipes)
-                shot("settings-2")
             }
+            tapRow("Sync server")
+            waitFor("Sync server URL")
+            shot("settings-sync-server")
+            goBack()
+            tapRow("Delete my data")
+            waitFor("Sync server: sync.invalid")
+            shot("settings-delete-data")
+            goBack()
+            goBack()
+
+            // Bottom half of Settings index (already scrolled here, 0 extra swipes)
+            if size == .normal { shot("settings-2") }
         }
     }
 
-    /** Share your setup: hub with pending approval, Make a code (QR), Use a code, and setup preview */
-    func testShareSetup() throws {
-        try open("share", text: .normal)
+    /** Show and Hide leave the recovery key's field as it was: what is typed goes on, and nothing of it is lost */
+    func testShowKeyKeepsTheFieldEditable() throws {
+        try open("settings", text: .normal)
         waitFor("Continue Watching")
         tab("Profile")
-        waitFor("Share your setup")
-        tapRow("Share your setup")
-        waitFor("Waiting for your approval")
-        waitFor("API keys are never shared")
-        shot("share")
+        waitFor("Stremio account")
+        tapRow("Look, Home, streams")
+        waitFor("Look & sound")
+        tapRow("Your keys, key sync")
+        tapRow("Encrypted API-key sync")
+        waitFor("Create key")
 
-        tapRow("Make a code")
-        waitFor("Code K 7 P 4 Q X 9 M")
-        shot("share-code")
-        app.buttons["Close"].firstMatch.tap()
-        waitFor("What they get")
+        let hidden = app.secureTextFields["Recovery key"].firstMatch
+        let shown = app.textFields["Recovery key"].firstMatch
+        hidden.tap()
+        hidden.typeText("made")
+        app.buttons["Show recovery key"].firstMatch.tap()
+        XCTAssertTrue(shown.waitForExistence(timeout: 10))
+        // (no tap first: typing fails when the field has lost the keyboard)
+        shown.typeText("-up")
+        XCTAssertEqual(shown.value as? String, "made-up")
+        app.buttons["Hide recovery key"].firstMatch.tap()
+        XCTAssertTrue(hidden.waitForExistence(timeout: 10))
+        hidden.typeText("!")
+        app.buttons["Show recovery key"].firstMatch.tap()
+        XCTAssertTrue(shown.waitForExistence(timeout: 10))
+        XCTAssertEqual(shown.value as? String, "made-up!")
+    }
 
-        tapRow("Use a code")
-        waitFor("8 letters and numbers")
-        shot("share-enter")
-        let field = app.textFields.firstMatch
-        field.tap()
-        field.typeText("K7P4QX9M")
-        app.buttons["Continue"].firstMatch.tap()
-        waitFor("Alexandria's setup")
-        waitFor("First Addon")
-        waitFor("You can disconnect anytime.")
-        shot("share-preview")
+    /** Share your setup: hub with pending approval, Make a code (QR), Use a code, setup preview, and waiting for their Approve */
+    func testShareSetup() throws {
+        for size in sizes {
+            try open("share", text: size)
+            waitFor("Continue Watching")
+            tab("Profile")
+            waitFor("Share your setup")
+            tapRow("Share your setup")
+            waitFor("Waiting for your approval")
+            waitFor("API keys are never shared")
+            shot("share")
+
+            tapRow("Make a code")
+            waitFor("Code K 7 P 4 Q X 9 M")
+            shot("share-code")
+            app.buttons["Close"].firstMatch.tap()
+            waitFor("What they get")
+
+            tapRow("Use a code")
+            waitFor("8 letters and numbers")
+            shot("share-enter")
+            let field = app.textFields.firstMatch
+            field.tap()
+            field.typeText("K7P4QX9M")
+            app.buttons["Continue"].firstMatch.tap()
+            waitFor("Alexandria's setup")
+            waitFor("First Addon")
+            waitFor("You can disconnect anytime.")
+            shot("share-preview")
+
+            // (the note above scrolls: the two buttons are always there)
+            assertHittable(app.buttons["Request setup"].firstMatch, "Request setup is off the screen")
+            app.buttons["Request setup"].firstMatch.tap()
+            waitFor("Security code: 482 913")
+            shot("share-setting-up")
+            assertHittable(app.buttons["Close"].firstMatch, "Close is off the screen")
+        }
     }
 
     /** No answer from the page shows Settings didn't load with Try again */
@@ -149,5 +191,43 @@ extension ScreenTests {
         waitFor("Settings didn't load")
         XCTAssertTrue(app.buttons["Try again"].exists)
         shot("settings-error")
+    }
+
+    /** One page that didn't answer says so with Try again, and never shows a made-up state in its place */
+    func testSettingsPagesTryAgain() throws {
+        for size in sizes {
+            try open("settings-silent", text: size)
+            waitFor("Continue Watching")
+            tab("Profile")
+            waitFor("Stremio account")
+            tapRow("Look, Home, streams")
+            waitFor("Look & sound")
+
+            tapRow("Your keys, key sync")
+            tapRow("Encrypted API-key sync")
+            waitFor("Your recovery key couldn't be read")
+            XCTAssertTrue(app.buttons["Try again"].firstMatch.exists)
+            XCTAssertFalse(app.buttons["Create key"].exists)
+            goBack()
+            goBack()
+
+            tapRow("Cloud sync, sync server")
+            tapRow("Sync server")
+            waitFor("Your sync server couldn't be read")
+            XCTAssertTrue(app.buttons["Try again"].firstMatch.exists)
+            XCTAssertFalse(app.textFields["Sync server URL"].exists)
+            shot("settings-try-again")
+            goBack()
+            tapRow("Delete my data")
+            waitFor("Nothing was deleted")
+            XCTAssertTrue(app.buttons["Try again"].firstMatch.exists)
+            goBack()
+            goBack()
+            goBack()
+
+            tapRow("Add, remove and order your addons")
+            waitFor("No addons to show")
+            shot("addons-try-again")
+        }
     }
 }

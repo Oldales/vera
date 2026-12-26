@@ -64,10 +64,23 @@ struct AddonsView: View {
             }
             Section {
                 let addons = list == "installed" ? stremio.installedAddons : stremio.remoteAddons
-                if list != "installed" && stremio.remoteAddonsLoading && addons.isEmpty { Loading() }
+                if addons.isEmpty {
+                    if waiting {
+                        Loading()
+                    } else {
+                        ReachFailure(title: "No addons to show", text: "This list didn't load. Check your connection and try again.") { reload() }
+                            .listRowBackground(Color.clear)
+                    }
+                }
                 ForEach(addons) { addon in row(addon) }
             }
         }
+    }
+
+    private var waiting: Bool { list == "installed" ? stremio.profilesLane.addonsLoading : stremio.remoteAddonsLoading }
+
+    private func reload() {
+        if list == "installed" { stremio.loadAddons() } else { stremio.loadRemoteAddons(list) }
     }
 
     private func row(_ addon: Addon) -> some View {
