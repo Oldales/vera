@@ -7,6 +7,14 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 ## Unreleased
 
 - **Profile tab and Settings pages (iPhone and iPad):** Rebuilt the Profile tab and Settings to match the Android phone app's sections, order, names, search, and sheets — reading every setting from what the page sends rather than a separate Swift list. Adds the centered profile header with an expandable inline profile switcher, *Check for updates* (with update badge), sentence-case *Report a problem*, *Support Vera*, searchable language pickers, a live subtitle preview, dependency-aware toggles, and a fail-closed parental PIN gate for Settings and Addons on Kids profiles (`ios/Dxbi/UI/Profiles/`, `ios/Dxbi/UI/Settings/`, `ios/Dxbi/Engine/Stremio+Profiles.swift`).
+- **Watch progress tagged with the starting viewer (iPhone and iPad):** Playback now captures the starting profile id
+  and `playbackId` once at launch, tags play requests with explicit `viewer` and monotonic `nextToken` (requiring an
+  outstanding matching request so out-of-order or timed-out handoffs cannot open or take another request's destination),
+  tears down open playback on viewer switch or sign-out, parks rejected handoffs without popping prior player history,
+  adds page-side Vera viewer guards on queued progress/party/error-log/external-watched calls, and carries `"viewer"` on
+  `pendingClose` for WebView-restart recovery (full Core-profile-lag and WebView-termination persistence complete in the
+  integrator bridge/Page follow-up; `ios/Dxbi/Player/WatchProgress.swift`, `ios/Dxbi/Engine/Stremio+Play.swift`,
+  `ios/Dxbi/Player/Playback.swift`, `vera/proofs/PlaybackProgressSpec.lean`, `ios/Tests/Unit/WatchProgressTests.swift`).
 - **Newer video player on iPhone and iPad:** Upgraded the built-in iOS player (`streamyfin/MPVKit` `1.1.1-av1`) to
   mpv 0.42.0 and FFmpeg 9.1 (LGPL-3.0-or-later), reusing connections across HLS segments, falling back to stereo on
   audio routes whose channel layout mpv cannot use, and verifying HTTPS stream certificates against Mozilla's CA root
@@ -29,9 +37,20 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   reconnecting or couldn't load. A new version is offered on a sheet with its size and what's new, and only once nothing
   else is on screen; its button opens the release page. What's new and Report a problem have Vera's look, and a report
   shows all of what it sends before you send it (`ios/Dxbi/UI/Party`, `ios/Dxbi/UI/Notices`).
+- **A watch party stays with the viewer who joined it (all platforms):** Choosing another viewer now leaves the party, also
+  when it was still being joined, and friends see that person go at once. Before, the next viewer stayed in it under the
+  last one's name, and "Rejoin last party" offered them its code. That code, the chat and being its host are now each
+  viewer's own; after the update the last party has to be joined once more with its code. Signing out leaves the party
+  too (`dxbi.plugin.js`, section 7 of `vera/proofs/PartySpec.lean`, `vera/test/platform/party-viewer.test.mjs`).
+- **Watch party, rejoining:** On the TV, "Rejoin" now goes back into the last party; it did nothing before. On iPhone and
+  iPad, Join says at once when no stream is found, instead of after 40 seconds, and two videos with the same title are
+  told apart (`dxbi.plugin.js`, `vera/tv2/extras/party-stats.js`, `ios/Dxbi/Engine/Stremio+Party.swift`).
 - **Vera's own look (iPhone and iPad):** The app now has Vera's colours, type, buttons, cards and sheets, as on the Android
   phone. The tabs are Home, Search, Library and Profile, with your picture on it; Discover is now **Browse** in Search. For
   development, each part of the app has its own files (`ios/Dxbi/UI/Base`, `ios/README.md`).
+- **Development (nothing changes in the apps):** The iPhone app is going to share the Android app's own rules and lookups. The
+  Kotlin files it takes have nothing of Android in them any more (`tv/engine-ios/files.txt`), and the functions its screens
+  will call are written down, without the engine behind them yet (`ios/Dxbi/Shared`, `ios/README.md`).
 - **Lighter servers (all platforms):** Opening a title page no longer makes the catalog server read every film or show to
   find others with the same name; it now reads a few rows, and answers sooner. Apps in a browser window keep "not in the
   catalog" for 6 hours. The sync server does the same work in fewer steps, about a third less processing per sync in a local

@@ -10,7 +10,9 @@ import com.notdxbi.dxbi.tv.phone.net.RulesSnapshot
 import com.notdxbi.dxbi.tv.phone.net.VeraAddonClient
 import com.notdxbi.dxbi.tv.phone.net.VeraMoreLikeEngine
 import com.notdxbi.dxbi.tv.phone.net.VeraNet
+import com.notdxbi.dxbi.tv.phone.net.veraNet
 import com.notdxbi.dxbi.tv.phone.net.VeraPluginSettings
+import com.notdxbi.dxbi.tv.phone.net.veraPluginSettings
 import com.notdxbi.dxbi.tv.phone.net.VeraTmdbClient
 import com.notdxbi.dxbi.tv.phone.net.parseAddonBundle
 import com.notdxbi.dxbi.tv.phone.net.sanitizeAddonName
@@ -121,7 +123,7 @@ class Stremio(
         return flow
     }
 
-    private val net = VeraNet.get(app)
+    private val net = veraNet(app)
     private val addonBundle: StateFlow<AddonBundle?> = engine.addons
         .map(::parseAddonBundle)
         .stateIn(scope, SharingStarted.Eagerly, parseAddonBundle(engine.addons.value))
@@ -790,7 +792,8 @@ class Stremio(
             "phone.veraDeleteData" -> if (args.firstOrNull() == "delete") 300_000 else 20_000
             "phone.veraShareState", "phone.veraSharePeek", "phone.veraShareClaim", "phone.veraShareClaimState" -> 90_000
             "phone.veraShareOptions" -> 120_000
-            "phone.billboard", "phone.veraUpgradeBillboard" -> 35_000
+            // (what the party watches is looked for up to 25 s: findStream)
+            "phone.billboard", "phone.veraUpgradeBillboard", "phone.party.rejoin" -> 35_000
             else -> 20_000
         })
         if (res is JSONObject) {
@@ -2376,8 +2379,15 @@ class Stremio(
     suspend fun party(): JSONObject? = dx("phone.party.state") as? JSONObject
 
     /** Each returns null when it worked, else what went wrong */
-    suspend fun startParty(name: String): String? = attempt("dx", JSONObject().put("method", "phone.party.start").put("args", JSONArray().put(name))) {}
-    suspend fun joinParty(code: String, name: String): String? = attempt("dx", JSONObject().put("method", "phone.party.join").put("args", JSONArray().put(code).put(name))) {}
+    suspend fun startParty(name: String): String? = intoParty("phone.party.start", name)
+    suspend fun joinParty(code: String, name: String): String? = intoParty("phone.party.join", code, name)
+
+    /** For the viewer who pressed: a page that is still loading asks it later, and doesn't when another one is here by then */
+    private suspend fun intoParty(method: String, vararg args: String): String? {
+        val who = viewer.value?.id ?: return "Vera is still starting. Try again in a moment."
+        return attempt("dx", JSONObject().put("method", method).put("args", JSONArray(args.toList())).put("viewer", who)) {}
+    }
+
     fun rejoinParty() = scope.launch { dx("phone.party.rejoin") }
     fun leaveParty() = scope.launch { dx("phone.party.leave") }
     fun sayInParty(text: String) = scope.launch { dx("phone.party.say", text) }
@@ -2424,7 +2434,7 @@ class Stremio(
     }
     /** Seconds between the phone card's titles, 0: it doesn't change. It follows the saved setting, so Home never asks the page */
     val veraBillboardSeconds = MutableStateFlow(veraReadBillboardSeconds())
-    // (from what is saved now, not VeraPluginSettings.read: synced settings are saved one after another, and its cache can
+    // (from what is saved now, not veraPluginSettings: synced settings are saved one after another, and its cache can
     // keep the values from before the last one)
     private fun veraReadBillboardSeconds(): Int = VeraPluginSettings.fromJson(veraPluginPrefs.getString("dxbi", null)).billboardSeconds
     init {
@@ -2434,7 +2444,7 @@ class Stremio(
 
     private fun veraReadKeyPrints(): Map<String, String> {
         val raw = veraPluginPrefs.getString("dxbi", null)
-        val effective = VeraPluginSettings.read(app)
+        val effective = veraPluginSettings(app)
         val model = runCatching { JSONObject(raw ?: "{}").optString("veraAiModel", "") }.getOrDefault("")
         return mapOf(
             "tmdbKey" to effective.tmdbKey,
@@ -2780,7 +2790,7 @@ class Stremio(
 
     suspend fun veraMore(viewerId: String?, type: String, id: String): JSONObject? {
         if (viewerId.isNullOrEmpty() || viewer.value?.id != viewerId) return null
-        val s = VeraPluginSettings.read(app)
+        val s = veraPluginSettings(app)
         val aiMore = s.veraOpenRouterKey.isNotEmpty() && s.veraAiRerank
         if (aiMore) {
             repeat(2) { attempt ->

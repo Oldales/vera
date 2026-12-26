@@ -40,7 +40,7 @@ internal object SearchCloseTo {
         Normalizer.normalize(s, Normalizer.Form.NFKD)
             .replace(Regex("\\p{M}+"), "")
             .lowercase()
-            .replace(Regex("[^\\p{L}\\p{N}]+"), " ")
+            .replace(Regex("[^\\p{L}\\p{Nd}\\p{Nl}\\p{No}]+"), " ")
             .trim()
 
     /** Optimal string alignment distance: insertions, deletions, changes and one swap of neighbours each cost 1 */
