@@ -18224,6 +18224,13 @@ const syncPack = {
     else hero.items = [];
   });
   accountSession.onAccountSwitch("watchParty", () => { if (typeof watchParty !== "undefined") watchParty.party.forget(); });
+  // Every account's first viewer is "main". The ids a sync replaced were the last account's, and whoever is here now is
+  // someone else (veraWatching: a video open in mpv or VLC lets go)
+  accountSession.onAccountSwitch("viewers", () => {
+    if (typeof viewers === "undefined") return;
+    viewers.veraWas = {};
+    viewers.veraTurn = (viewers.veraTurn || 0) + 1;
+  });
   accountSession.onAccountSwitch("veraLast", () => {
     if (typeof veraLast !== "undefined" && typeof veraLast.resetForAccount === "function") veraLast.resetForAccount();
   });

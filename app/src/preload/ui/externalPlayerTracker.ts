@@ -12,6 +12,8 @@ const logger = getLogger("ExternalPlayerTracker");
 
 // What the page found about the stream being opened
 interface Found {
+    // which look-up this was (openings)
+    opened: number;
     videoId: string;
     name: string;
     poster: string | null;
@@ -28,6 +30,8 @@ interface Session extends Found {
 }
 
 let session: Session | null = null;
+// Counts the videos looked up, so one that is refused late doesn't let go of the one opened after it
+let openings = 0;
 
 // Whose video it is: the viewer it was opened for, on the Stremio profile of that moment. A switch lets go of it for good,
 // so no place or watched mark lands on the next viewer (ExternalPlayerSpec.lean). Asked in the same step as each write.
@@ -48,10 +52,10 @@ const MINE = `const viewerNow = () => { const dx = window.__dxbi; return (dx && 
 // or in the title's stream list (a stream picked there), and keeps what's needed to load it again.
 // No backslashes or backticks: Helpers._eval passes this through a template string.
 // Null when it isn't found, or when someone else is watching by the time it is.
-const FIND_STREAM = (encodedUrl: string) => `(async () => {
+const FIND_STREAM = (encodedUrl: string, opened: number) => `(async () => {
     ${MINE}
     // Who is watching, and from here on any switch: before the first wait
-    const ext = { viewer: viewerNow(), active: false, gone: false, off: null };
+    const ext = { opened: ${opened}, viewer: viewerNow(), active: false, gone: false, off: null };
     // Stremio's core changes profile a moment before Vera's viewer does
     if (typeof window.__veraOnCoreEvent === "function") {
         ext.off = window.__veraOnCoreEvent((ev) => {
@@ -126,10 +130,10 @@ const FIND_STREAM = (encodedUrl: string) => `(async () => {
 })()`;
 
 // Loads the stream into the Player model again once Stremio's player page has let it go
-const LOAD_PLAYER = `(async () => {
+const LOAD_PLAYER = (opened: number) => `(async () => {
     ${MINE}
     const ext = window.__dxbiExternal;
-    if (!ext) return false;
+    if (!ext || ext.opened !== ${opened}) return false;
     for (let i = 0; i < 25; i++) {
         const p = await core.getState("player");
         if (!p || !p.selected) break;
@@ -185,8 +189,12 @@ const UNLOAD = (finished: boolean, countedWatched: boolean) => `(() => {
     return true;
 })()`;
 
-// Lets go without saving anything
-const DROP = `(() => { ${MINE} drop(window.__dxbiExternal); })()`;
+// Lets go without saving anything, unless another video has been opened since
+const DROP = (opened: number) => `(() => {
+    ${MINE}
+    const ext = window.__dxbiExternal;
+    if (ext && ext.opened === ${opened}) drop(ext);
+})()`;
 
 const ms = (seconds: number) => Math.max(0, Math.round(seconds * 1000));
 
@@ -194,10 +202,11 @@ export const externalPlayerTracker = {
     // Before launching: what to open the player with (resume point, window title), if the stream is found
     async prepare(streamUrl: string): Promise<{ found: Found | null; options: ExternalPlayerOptions }> {
         externalPlayerTracker.finish(false);
+        const opened = ++openings;
         let found: Found | null = null;
         try {
-            const result = await Helpers._eval(FIND_STREAM(encodeURIComponent(streamUrl))) as Found | { error: string } | null;
-            if (result && !('error' in result)) found = result;
+            const result = await Helpers._eval(FIND_STREAM(encodeURIComponent(streamUrl), opened)) as Found | { error: string } | null;
+            if (result && !('error' in result)) found = { ...result, opened };
             else if (result) logger.warn(`Couldn't find the stream in Stremio: ${result.error}`);
         } catch (err) {
             logger.warn(`Couldn't find the stream in Stremio: ${err}`);
@@ -212,7 +221,7 @@ export const externalPlayerTracker = {
         session = { ...found, last: null, played: 0, watched: false, ticks: 0 };
         const mine = session;
         externalPlayerProgress.show(found);
-        const loaded = await Helpers._eval(LOAD_PLAYER).catch(() => false);
+        const loaded = await Helpers._eval(LOAD_PLAYER(found.opened)).catch(() => false);
         if (session !== mine) return;
         if (loaded !== true) {
             logger.warn("Couldn't load the stream into Stremio's player model: progress won't be kept.");
@@ -257,7 +266,7 @@ export const externalPlayerTracker = {
                 // Stremio's player took over (another stream started), or someone else is watching: stop reporting to it
                 logger.info("Another stream or viewer now: stopped keeping progress.");
                 session = null;
-                externalPlayerTracker.drop();
+                externalPlayerTracker.drop(s);
                 externalPlayerProgress.hide();
             }).catch(() => { /* next time */ });
         }
@@ -276,8 +285,8 @@ export const externalPlayerTracker = {
     },
 
     // What prepare() found isn't going to play, or not with its place kept
-    drop(): void {
-        Helpers._eval(DROP).catch(() => { /* nothing there */ });
+    drop(found: Found): void {
+        Helpers._eval(DROP(found.opened)).catch(() => { /* nothing there */ });
     },
 
     // The player closed (or dx.bi is closing): save the place

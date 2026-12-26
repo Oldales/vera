@@ -22,7 +22,7 @@ export async function openAllowedStream(player: ExternalPlayer | 'iina', streamU
         if (tracked && found) externalPlayerTracker.start(found);
         return { success: result.success, error: result.error };
     } finally {
-        if (found && !tracked) externalPlayerTracker.drop();
+        if (found && !tracked) externalPlayerTracker.drop(found);
     }
 }
 

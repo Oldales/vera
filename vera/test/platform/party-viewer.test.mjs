@@ -322,6 +322,15 @@ describe("the other ways a viewer changes", () => {
     assert.deepEqual({ ...d.viewers.veraWas }, { sam: "sam", sam2: "sam", sam0: "sam" });
   });
 
+  test("another account: its first viewer isn't the last account's, whatever a sync made of that one", () => {
+    const d = device();
+    d.cloudSync.rekey({ main: "65f1" });
+    const turn = d.viewers.veraTurn || 0;
+    d.cloudSync.switchAccount({ signOut: true });
+    assert.deepEqual({ ...d.viewers.veraWas }, {});
+    assert.equal(d.viewers.veraTurn, turn + 1);
+  });
+
   test("a key or a short room's id from before doesn't make the next viewer someone else", async () => {
     const d = device();
     await d.phone.start("Sam");

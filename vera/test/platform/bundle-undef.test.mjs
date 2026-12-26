@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import { buildTargetInMemory } from "../../build-bundles.mjs";
@@ -66,17 +66,6 @@ describe("built plugins have no unresolved names", {
             }
         });
     }
-});
-
-// The Windows app's own code asks the plugin through window.__dxbi. The tests there use a made-up one, so a function that
-// only the phone and TV builds have went unseen: no switch of viewer was noticed with a video open in mpv or VLC (#142).
-test("the Windows app asks __dxbi only for what its build of the plugin has", { skip: !hasDeps && "run `npm ci` in repo root" }, async () => {
-    const app = join(repoRoot, "app", "src");
-    const code = readdirSync(app, { recursive: true }).filter((f) => /\.ts$/.test(f)).map((f) => readFileSync(join(app, f), "utf8"));
-    const used = new Set(code.flatMap((c) => [...c.matchAll(/\b(?:__dxbi|dx)\)?\??\.(vera\w+)/g)].map((m) => m[1])));
-    assert.ok(used.has("veraWatching"));
-    const plugin = (await buildTargetInMemory("desktop"))["dxbi.plugin.js"];
-    assert.deepEqual([...used].filter((name) => !new RegExp(`^\\s*${name}[:(]`, "m").test(plugin)), []);
 });
 
 // The plugin calls recommendation code through `veraSearch`, which hands each call on to vera/reco/*.

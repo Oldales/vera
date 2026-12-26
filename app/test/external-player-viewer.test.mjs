@@ -170,10 +170,33 @@ test("the last title's player closing while the next one opens leaves the next o
 
 test("dropped: nothing is written, and nothing keeps listening", async () => {
     const w = world();
-    await w.tracker.prepare(URL);
-    w.tracker.drop();
+    const { found } = await w.tracker.prepare(URL);
+    w.tracker.drop(found);
     await settle();
     assert.deepEqual(w.writes, []);
     assert.equal(w.listeners.size, 0);
     assert.equal(w.window.__dxbiExternal, undefined);
+});
+
+test("one refused late leaves the video opened after it alone", async () => {
+    const w = world();
+    const { found: late } = await w.tracker.prepare(URL);
+    await w.open();
+    await w.at(600);
+    w.tracker.drop(late);
+    await settle();
+    await w.at(601);
+    await w.close();
+    assert.equal(w.saved.length, 1);
+    assert.equal(w.listeners.size, 0);
+});
+
+test("one allowed late never gives its place to the video found after it", async () => {
+    const w = world();
+    const { found: late } = await w.tracker.prepare(URL);
+    await w.tracker.prepare(URL);
+    await w.tracker.start(late);
+    await w.at(600);
+    await w.close();
+    assert.deepEqual(w.writes, []);
 });
