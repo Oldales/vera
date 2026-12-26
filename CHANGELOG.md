@@ -10,6 +10,12 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   and physics as Android. Little Lumi now appears on empty screens, Watch party, update and What's new sheets, and
   offline failures, with tap hops, triple-tap star-eye cheers, hold-to-pet, calm Reduce Motion, zero-frame idle sleep,
   and OneLumi keeping one moving Lumi on screen at a time (`ios/Dxbi/UI/Lumi/`, `ios/Dxbi/Engine/Stremio+Lumi.swift`).
+- **18+ titles known only by their genre (all platforms):** With 18+ off, a title whose only mark is its genre (Adult,
+  Hentai, Porn, XXX) could still play. Stremio's core hands an addon's `genres` on as `links`, and the check read only
+  `genres`. It reads both now, and Vera's own lists use the same rule (`vera/core/adult-safety.js`,
+  `AdultSafetySpec.lean`).
+- **Home's welcome after a profile switch (Android phone):** Switching from the Profile tab or the tab bar could leave
+  Home saying "Welcome" to the profile before, when that screen closed before the switch was through.
 - **Leaner sync cron and bounded per-device keys (all platforms & sync Worker):** Stopped the sync Worker's hourly cron
   from scanning the entire `entries` table every hour (backfilling `account_activity` once in `0008_cron_and_prune.sql`
   and guarding the fallback on empty `account_activity`), gated multi-day retention (logs, share links/envelopes/codes,
