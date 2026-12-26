@@ -6,6 +6,8 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+## 2.38.632
+
 - **Sync server for many more people on the free plan (sync Worker):** Everything an account syncs is now one row of the
   database instead of one row a key, so a save writes one row however many things changed (a day with a film: 1.4 written
   rows instead of 8, three episodes: 3.4 instead of 18, and 2 to 14 rows read instead of 70 to 380). Cloudflare's free plan counts rows, and

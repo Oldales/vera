@@ -72,8 +72,8 @@ android {
         targetSdk = 35
         resourceConfigurations += listOf("en")
         // Vera's version (dx.bi X.Y.Z with Vera revision R is X.Y.(Z*100+R)); the code counts up with it
-        versionName = "2.38.631"
-        versionCode = 2380631
+        versionName = "2.38.632"
+        versionCode = 2380632
         buildConfigField("String", "UPDATE_REPO", "\"$updateRepo\"")
         // Released builds keep themselves current; test builds run the plugin they were built with
         buildConfigField("boolean", "SELF_UPDATE", "true")
@@ -359,7 +359,7 @@ androidComponents {
     onVariants(selector().withFlavor("device" to "mobile").withBuildType("debug")) { variant ->
         variant.applicationId.set("com.oldales.vera.dev")
         variant.buildConfigFields!!.put("SELF_UPDATE", com.android.build.api.variant.BuildConfigField("boolean", "false", null))
-        variant.outputs.forEach { it.versionName.set("2.38.631") }
+        variant.outputs.forEach { it.versionName.set("2.38.632") }
     }
     if (betaBuild != null) {
         // Stamp beta versionCode/versionName into the merged manifest rather than variant.outputs so
