@@ -132,7 +132,7 @@ struct LibraryFilterSheet: View {
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(key.label)
                 .accessibilityValue("\(LibraryFilterKey.stateSpoken(state)), \(count)")
-                .accessibilityAddTraits(state == 1 ? .isSelected : [])
+                .accessibilityAddTraits(state == 1 ? [.isButton, .isSelected] : .isButton)
             }
 
             Divider()
@@ -228,7 +228,7 @@ struct LibraryFilterSheet: View {
                 .accessibilityLabel(sort.label)
                 .accessibilityValue(selected ? sort.spoken(down: choice.down) : "")
                 .accessibilityHint(selected ? "Turn around" : "Sort by \(sort.label.lowercased())")
-                .accessibilityAddTraits(selected ? .isSelected : [])
+                .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
             }
 
             Text("Tap the chosen one again to turn it around")
@@ -370,7 +370,7 @@ struct LibraryAddToSheet: View {
                             .accessibilityElement(children: .ignore)
                             .accessibilityLabel(category.name)
                             .accessibilityValue("\(isOn ? "Selected" : "Not selected"), \(count == 1 ? "1 title" : "\(count) titles")")
-                            .accessibilityAddTraits(isOn ? .isSelected : [])
+                            .accessibilityAddTraits(isOn ? [.isButton, .isSelected] : .isButton)
                         }
 
                         Button {

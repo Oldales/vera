@@ -16,6 +16,7 @@ struct LibraryView: View {
 
     @State private var searchOpen = false
     @State private var query = ""
+    @FocusState private var searchFocused: Bool
     @State private var showFilterSheet = false
     @State private var filterSheetTab = 0
     @State private var showAddToSheet = false
@@ -81,6 +82,10 @@ struct LibraryView: View {
     private var libraryBody: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
+                if searchOpen && !selection.on {
+                    inlineSearchBar
+                }
+
                 if selection.on {
                     selectionBanner
                 }
@@ -97,13 +102,7 @@ struct LibraryView: View {
             await stremio.refreshLibraryNow()
         }
         .navigationTitle(selection.on ? "" : "Library")
-        .navigationBarTitleDisplayMode(selection.on ? .inline : .large)
-        .searchable(
-            text: $query,
-            isPresented: $searchOpen,
-            placement: .navigationBarDrawer(displayMode: .automatic),
-            prompt: "Search your library"
-        )
+        .navigationBarTitleDisplayMode(selection.on || searchOpen ? .inline : .large)
         .toolbar { libraryToolbar }
         .onAppear {
             stremio.syncLibraryViewer()
@@ -207,19 +206,11 @@ struct LibraryView: View {
                     .foregroundStyle(Dx.ivory)
                     .accessibilityLabel(librarySelectedWords(selection.count))
             }
-            ToolbarItem(placement: .topBarTrailing) {
-                Button {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Confirm") {
                     guard selection.count > 0 else { return }
                     VeraHaptics.confirm()
                     showAddToSheet = true
-                } label: {
-                    Text("Confirm")
-                        .veraFont(.label)
-                        .foregroundStyle(Dx.ink)
-                        .padding(.horizontal, VeraSpace.md)
-                        .padding(.vertical, VeraSpace.xs + VeraSpace.hair)
-                        .background(Dx.ivory, in: .rect(cornerRadius: VeraRadius.control))
-                        .opacity(selection.count > 0 ? 1 : 0.45)
                 }
                 .disabled(selection.count == 0)
                 .accessibilityLabel(selection.count > 0 ? "Add \(selection.count == 1 ? "1 title" : "\(selection.count) titles") to a category" : "Add to a category")
@@ -229,6 +220,7 @@ struct LibraryView: View {
                 Button {
                     VeraHaptics.tick()
                     searchOpen = true
+                    searchFocused = true
                 } label: {
                     Image(systemName: "magnifyingglass")
                         .foregroundStyle(Dx.text)
@@ -263,6 +255,59 @@ struct LibraryView: View {
                 }
             }
         }
+    }
+
+    /** Inline search bar shown when the toolbar magnifier is tapped (matching Android's LibraryBox) */
+    private var inlineSearchBar: some View {
+        HStack(spacing: VeraSpace.sm) {
+            HStack(spacing: VeraSpace.sm) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(Dx.muted)
+                    .accessibilityHidden(true)
+
+                TextField("", text: $query, prompt: Text.veraPrompt("Search your library"))
+                    .veraFont(.body)
+                    .submitLabel(.search)
+                    .focused($searchFocused)
+                    .accessibilityLabel("Search your library")
+                    .onSubmit { searchFocused = false }
+
+                if !query.isEmpty {
+                    Button {
+                        VeraHaptics.tick()
+                        query = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 17))
+                            .foregroundStyle(Dx.muted)
+                            .frame(width: VeraSize.touch, height: VeraSize.touch)
+                            .contentShape(.rect)
+                    }
+                    .buttonStyle(VeraPressStyle(scale: 0.92))
+                    .accessibilityLabel("Clear search")
+                }
+            }
+            .padding(.leading, VeraSpace.md)
+            .padding(.trailing, query.isEmpty ? VeraSpace.md : VeraSpace.xs)
+            .frame(minHeight: VeraSize.button)
+            .background(Dx.raised, in: .rect(cornerRadius: VeraRadius.control))
+            .overlay(RoundedRectangle(cornerRadius: VeraRadius.control).strokeBorder(Dx.border))
+
+            Button("Cancel") {
+                VeraHaptics.tick()
+                query = ""
+                searchFocused = false
+                searchOpen = false
+            }
+            .veraFont(.control)
+            .foregroundStyle(Dx.secondary)
+            .frame(minHeight: VeraSize.touch)
+            .buttonStyle(VeraPressStyle())
+        }
+        .padding(.horizontal, VeraSpace.gutter)
+        .padding(.top, VeraSpace.xs)
+        .padding(.bottom, VeraSpace.sm)
     }
 
     /** Inline hint bar while picking titles (reminds about range-select on long press) */
@@ -734,6 +779,7 @@ struct LibraryView: View {
 
     private func resetTransientUI() {
         searchOpen = false
+        searchFocused = false
         query = ""
         showFilterSheet = false
         showAddToSheet = false

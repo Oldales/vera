@@ -24,10 +24,10 @@ extension MotionTests {
         waitFor("Add to category")
         Thread.sleep(forTimeInterval: 0.7)
         app.buttons["Add to category"].firstMatch.tap()
-        waitFor("1 selected")
+        waitFor("1 title selected")
         Thread.sleep(forTimeInterval: 0.7)
         element("Paper Tigers").tap()
-        waitFor("2 selected")
+        waitFor("2 titles selected")
         Thread.sleep(forTimeInterval: 0.8)
         let confirm = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "to a category")).firstMatch
         confirm.tap()

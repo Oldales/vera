@@ -70,9 +70,9 @@ extension ScreenTests {
             shot("library-hold")
 
             app.buttons["Add to category"].firstMatch.tap()
-            waitFor("1 selected")
+            waitFor("1 title selected")
             element("Paper Tigers").tap()
-            waitFor("2 selected")
+            waitFor("2 titles selected")
             shot("library-select")
 
             let confirm = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "to a category")).firstMatch
@@ -89,15 +89,18 @@ extension ScreenTests {
 
                 // In-library search
                 app.buttons["Search your library"].firstMatch.tap()
-                let field = app.searchFields.firstMatch
+                let field = app.textFields["Search your library"].firstMatch
                 XCTAssertTrue(field.waitForExistence(timeout: 10))
+                field.tap()
                 field.typeText("pa\n")
                 waitFor("In your library · 1")
                 waitFor("Paper Tigers")
                 shot("library-search")
 
-                let clear = field.buttons["Clear text"].firstMatch
-                if clear.exists { clear.tap() }
+                let clear = app.buttons["Clear search"].firstMatch
+                XCTAssertTrue(clear.waitForExistence(timeout: 5))
+                clear.tap()
+                field.tap()
                 field.typeText("zzz\n")
                 waitFor("No matches in your library")
                 shot("library-search-none")
