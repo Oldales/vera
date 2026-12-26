@@ -73,7 +73,19 @@
     "browse": {
       "New releases": [
         {
-          "grid": {"type": "all", "preset": "New releases", "sort": "popular"},
+          "grid": {
+            "type": "all",
+            "sort": "popular",
+            "reverse": false,
+            "genres": {},
+            "decades": [],
+            "languages": [],
+            "rating": 0,
+            "length": "any",
+            "hideWatched": true,
+            "unreleased": false,
+            "preset": "New releases"
+          },
           "atHome": false,
           "heading": {"title": "New releases", "line": "Just out. Find your next watch.", "dot": 4290766556},
           "titles": [
@@ -87,11 +99,12 @@
           "hidden": 0,
           "types": ["all", "movie", "series"],
           "choices": 0,
-          "genres": [
-            {"id": "28", "name": "Action"},
-            {"id": "35", "name": "Comedy"}
-          ],
-          "keyed": true
+          "genres": [{"id": "16", "name": "Animation"}, {"id": "10751", "name": "Family"}, {"id": "12", "name": "Adventure"}, {"id": "35", "name": "Comedy"}],
+          "oneGenre": false,
+          "keyed": true,
+          "order": {"sort": "popular", "reverse": false},
+          "opened": {"type": "all", "sort": "popular"},
+          "leaveTo": "Browse"
         }
       ]
     }

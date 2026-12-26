@@ -357,4 +357,124 @@ extension ScreenTests {
             }
         }
     }
+
+    /** Opens the grid of [mood] on All moods */
+    private func openMood(_ mood: String) {
+        tapScrolled(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", mood)).firstMatch)
+    }
+
+    /** Browse's grid (Part 3): the list and its name, filters, genres, order, chips, another list */
+    func testBrowseGrid() throws {
+        for size in sizes {
+            try open("search-home", text: size)
+            waitFor("Continue Watching")
+            tab("Search")
+            tapScrolled(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Open in Browse")).firstMatch)
+            waitFor("About 1,240 titles")
+            waitFor("3 you've watched are hidden")
+            waitFor("Signal Hill")
+            shot("browse-grid")
+
+            // The filters, and a genre: only, then hidden
+            tapScrolled(filterButton())
+            waitFor("Languages")
+            shot("browse-filter")
+            tapScrolled(app.buttons["7+"].firstMatch)
+            tapScrolled(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Genres")).firstMatch)
+            waitFor("Tap: only")
+            let horror = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Horror")).firstMatch
+            horror.tap()
+            waitFor("Only")
+            horror.tap()
+            app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Mystery")).firstMatch.tap()
+            waitFor("Hidden")
+            shot("browse-genres")
+            app.navigationBars["Genres"].buttons.firstMatch.tap()
+            waitFor("Filter & Sort")
+
+            // The order, turned around
+            app.buttons["Sort"].firstMatch.tap()
+            waitFor("Newest first")
+            app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Newest")).firstMatch.tap()
+            waitFor("Oldest first")
+            shot("browse-sort")
+            app.buttons["Done"].firstMatch.tap()
+            waitFor("Not Horror")
+            waitFor("Clear all")
+            shot("browse-chips")
+
+            // Another list, from the name: every filter on it, one title watched and one not out yet
+            tapScrolled(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "New releases")).firstMatch)
+            waitFor("Spotlight")
+            shot("browse-lists")
+            tapScrolled(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Top rated")).firstMatch)
+            waitFor("1990s–2010s")
+            waitFor("Out 2031-03-14")
+            shot("browse-filtered")
+        }
+    }
+
+    /** A grid with nothing to show: a genre that only series have, no answer, one still on its way; and one without a TMDB key */
+    func testBrowseGridStates() throws {
+        for size in sizes {
+            try open("search-home", text: size)
+            waitFor("Continue Watching")
+            tab("Search")
+            tapScrolled(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "All moods")).firstMatch)
+
+            // (down the list: it isn't scrolled back up in between)
+            if size == .normal {
+                openMood("Adrenaline")
+                waitFor("Loading titles")
+                shot("browse-loading")
+                app.navigationBars.buttons.firstMatch.tap()
+            }
+
+            openMood("Date night")
+            waitFor("Couldn't load titles")
+            shot("browse-failed")
+            app.navigationBars.buttons.firstMatch.tap()
+
+            openMood("Cozy")
+            waitFor("Harbour Lights")
+            tapScrolled(filterButton())
+            waitFor("Add a TMDB key in Vera settings")
+            shot("browse-nokey")
+            app.buttons["Done"].firstMatch.tap()
+            app.navigationBars.buttons.firstMatch.tap()
+
+            openMood("Scary")
+            waitFor("Kids is a series genre")
+            waitFor("Clear filters")
+            shot("browse-empty")
+        }
+    }
+
+    /** See all of a Home row: the addon's own list, with its own genres, one at a time */
+    func testSeeAllOfARow() throws {
+        try open("search-home", text: .normal)
+        waitFor("Continue Watching")
+        tapScrolled(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Popular Movies")).firstMatch)
+        waitFor("Copper Weather")
+        shot("browse-row")
+        tapScrolled(filterButton())
+        waitFor("An addon's own list")
+        tapScrolled(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Genres")).firstMatch)
+        waitFor("Tap one to show only that genre")
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Western")).firstMatch.tap()
+        shot("browse-row-genres")
+    }
+
+    /** A kids profile's lists and grid */
+    func testBrowseGridKids() throws {
+        try open("search-home-kids", text: .normal)
+        waitFor("Continue Watching")
+        tab("Search")
+        tapScrolled(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Open in Browse")).firstMatch)
+        waitFor("Marble the Otter")
+        shot("browse-kids")
+        tapScrolled(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "New releases")).firstMatch)
+        waitFor("Together")
+        shot("browse-kids-lists")
+    }
 }
