@@ -58,6 +58,20 @@ struct ProfileView: View {
                 }
 
                 SettingsGroupHeading(title: "Help")
+                if let signing = RefreshReminder.shared.signing, stremio.viewer?.kids != true {
+                    Button {
+                        VeraHaptics.tick()
+                        RefreshReminder.shared.asked = true
+                    } label: {
+                        ProfileRow(
+                            icon: "calendar.badge.clock",
+                            title: "Keep Vera working",
+                            note: "Refresh it in SideStore before \(RefreshRules.dayText(signing.expires, now: Date())), \(signing.expires.formatted(date: .omitted, time: .shortened))",
+                            badge: RefreshReminder.shared.soon ? "SOON" : nil
+                        )
+                    }
+                    .buttonStyle(VeraPressStyle(scale: 0.982))
+                }
                 Button {
                     VeraHaptics.tick()
                     Task { await Updates.ask { stremio.show($0) } }
