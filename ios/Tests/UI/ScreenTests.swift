@@ -64,6 +64,9 @@ final class ScreenTests: FixtureCase {
             }
             shot("gallery-sheet")
             // (over the sheet, not behind it)
+            // (in the largest text the last message lies over the button, and the button is further down)
+            XCTAssertTrue(element("Back in your Library").waitForNonExistence(timeout: 20))
+            scroll(to: app.buttons["Say something here"].firstMatch)
             app.buttons["Say something here"].firstMatch.tap()
             waitFor("Removed from Continue Watching")
             shot("gallery-sheet-toast")

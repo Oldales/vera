@@ -525,6 +525,8 @@ extension ScreenTests {
             shot("browse-lists")
             tapScrolled(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Top rated")).firstMatch)
             waitFor("1990s–2010s")
+            // (the last of the four: in the largest text on a small iPhone it's further down)
+            for _ in 0..<8 where !element("Out 2031-03-14").waitForExistence(timeout: 3) { app.swipeUp() }
             waitFor("Out 2031-03-14")
             shot("browse-filtered")
         }

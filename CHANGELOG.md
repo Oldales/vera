@@ -93,6 +93,33 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   of Lumi's three stages, with their touch, picked in *Settings → Look & sound → Video loading screen*. The player's controls
   wait for the picture, *Cancel playback* is always there, and Lumi ducks out in the 180 ms the screen takes to fade
   (`PlayerCurtain.swift`).
+- **Typed search (iPhone and iPad):** Search now uses the shared search contract (`VeraShared`) with a Top Result card,
+  people and genre shortcuts, typo help ("Close to"), live Filter & Sort sheet (minimum rating, decades range slider,
+  hide watched, tri-state genres, and Highest/Lowest rated sort), per-viewer recents with Clear/Undo, and offline
+  recovery via `ReachFailure`, while keeping legacy addon-row search when the shared engine is not yet bundled
+  (`ios/Dxbi/UI/Search`, `ios/Dxbi/Engine/Stremio+Search.swift`). *Addons' AI lists in Search* (Settings → AI & API keys, off
+  at first) asks those lists too, as on Android. A title marked not watched comes back in the results and in Browse without a
+  new search.
+- **Search's first screen and Browse (iPhone and iPad):** Search opens on Browse, Moods, Genres and Studios as on Android, and
+  every list opens the same grid: All, Films and Series, a filter sheet (rating, decades, languages, length, watched, not out
+  yet, genres to show or hide), an order that turns around, a chip for each choice, names and years under the posters, and
+  another list from a tap on the name. See all of a Home row opens it too, on the addon's own list
+  (`ios/Dxbi/UI/Search/SearchGridPage.swift`, `SearchHomeView.swift`).
+- **Title pages like the Android phone's (iPhone and iPad):** A film or show opens with its white logo, its facts and scores on
+  one line each, and My List, Download, Streams and More under Play. Seasons show as posters and open into a list you can
+  filter and turn around; an episode has its own menu, also when you hold it. More has Add to category, Allow for kids, Hide
+  from lists, Info & Credits and Share. The stream list says when a film is still in theaters, and starts with Vera's pick.
+  A title that can't be reached says so and tries again by itself once you're back online. On a Kids profile a title page
+  now stays closed until its rating is known, each time it's opened or gone back to. A season some catalogs list as a show of its own opens in its show
+  (`ios/Dxbi/UI/Title`, `ios/Dxbi/UI/Streams`).
+- **Rate it, and more like it (iPhone and iPad):** Two thumbs come beside Play once you've finished something, and a line
+  further down lets you change your answer. Under the cast are its trailers, the collection it's in and More Like This. A
+  name or a studio opens a page of its own with who that is and everything of theirs, by type and order. Reviews show each
+  source's score, what critics said and what viewers wrote (`ios/Dxbi/UI/Title`).
+- **From one title to the next and back (iPhone and iPad):** The poster you tap stays at the top of the page until its own
+  picture is there. Going back from another title shows the page as you left it, at once and at the same place, and a swipe
+  back you let go of halfway leaves the page on top whole. Holding Back lists the pages you came through
+  (`ios/Dxbi/UI/Title`, `ios/Dxbi/Engine/Stremio+Title.swift`).
 
 ## 2.38.632
 
@@ -141,6 +168,7 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   `CatalogStaticSpec.lean`), cutting most catalog traffic off the dynamic Worker and D1 while failing open seamlessly
   if static files are unavailable. Kids, age-capped, 18+, filtered Browse, Moods, search, and For You stay on the live
   Worker as before, and browser cache TTL on cacheable Worker responses rose from 5 minutes to 1 hour.
+- **Profile tab and Settings pages (iPhone and iPad):** Rebuilt the Profile tab and Settings to match the Android phone app's sections, order, names, search, and sheets — reading every setting from what the page sends rather than a separate Swift list. Adds the centered profile header with an expandable inline profile switcher, *Check for updates* (with update badge), sentence-case *Report a problem*, *Support Vera*, searchable language pickers, a live subtitle preview, dependency-aware toggles, and a fail-closed parental PIN gate for Settings and Addons on Kids profiles (`ios/Dxbi/UI/Profiles/`, `ios/Dxbi/UI/Settings/`, `ios/Dxbi/Engine/Stremio+Profiles.swift`).
 - **Quieter sync (all platforms):** Vera asks the sync server only when it can have something new. On an account's only
   device that is about once a day while the app stays open, and when it is started again after 15 minutes; with a second
   device about, it asks within 15 seconds to 5 minutes of coming back to the front, as often as before while both are in
@@ -153,18 +181,6 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   (`vera/sync/pace.js`, `vera/sync/pack.js`, `SyncPaceSpec.lean`). Two devices that change the same Home or the same Library
   categories now keep both changes. Older apps keep working. A sync server you run yourself
   needs `npm run deploy` for all of it; with an older one the app still asks less often and sends values as before.
-- **Typed search (iPhone and iPad):** Search now uses the shared search contract (`VeraShared`) with a Top Result card,
-  people and genre shortcuts, typo help ("Close to"), live Filter & Sort sheet (minimum rating, decades range slider,
-  hide watched, tri-state genres, and Highest/Lowest rated sort), per-viewer recents with Clear/Undo, and offline
-  recovery via `ReachFailure`, while keeping legacy addon-row search when the shared engine is not yet bundled
-  (`ios/Dxbi/UI/Search`, `ios/Dxbi/Engine/Stremio+Search.swift`). *Addons' AI lists in Search* (Settings → AI & API keys, off
-  at first) asks those lists too, as on Android. A title marked not watched comes back in the results and in Browse without a
-  new search.
-- **Search's first screen and Browse (iPhone and iPad):** Search opens on Browse, Moods, Genres and Studios as on Android, and
-  every list opens the same grid: All, Films and Series, a filter sheet (rating, decades, languages, length, watched, not out
-  yet, genres to show or hide), an order that turns around, a chip for each choice, names and years under the posters, and
-  another list from a tap on the name. See all of a Home row opens it too, on the addon's own list
-  (`ios/Dxbi/UI/Search/SearchGridPage.swift`, `SearchHomeView.swift`).
 - **Watch progress tagged with the starting viewer (iPhone and iPad):** Playback now captures the starting profile id
   and `playbackId` once at launch, tags play requests with explicit `viewer` and monotonic `nextToken` (requiring an
   outstanding matching request so out-of-order or timed-out handoffs cannot open or take another request's destination),
@@ -212,21 +228,6 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   reconnecting or couldn't load. A new version is offered on a sheet with its size and what's new, and only once nothing
   else is on screen; its button opens the release page. What's new and Report a problem have Vera's look, and a report
   shows all of what it sends before you send it (`ios/Dxbi/UI/Party`, `ios/Dxbi/UI/Notices`).
-- **Title pages like the Android phone's (iPhone and iPad):** A film or show opens with its white logo, its facts and scores on
-  one line each, and My List, Download, Streams and More under Play. Seasons show as posters and open into a list you can
-  filter and turn around; an episode has its own menu, also when you hold it. More has Add to category, Allow for kids, Hide
-  from lists, Info & Credits and Share. The stream list says when a film is still in theaters, and starts with Vera's pick.
-  A title that can't be reached says so and tries again by itself once you're back online. On a Kids profile a title page
-  now stays closed until its rating is known, each time it's opened or gone back to. A season some catalogs list as a show of its own opens in its show
-  (`ios/Dxbi/UI/Title`, `ios/Dxbi/UI/Streams`).
-- **Rate it, and more like it (iPhone and iPad):** Two thumbs come beside Play once you've finished something, and a line
-  further down lets you change your answer. Under the cast are its trailers, the collection it's in and More Like This. A
-  name or a studio opens a page of its own with who that is and everything of theirs, by type and order. Reviews show each
-  source's score, what critics said and what viewers wrote (`ios/Dxbi/UI/Title`).
-- **From one title to the next and back (iPhone and iPad):** The poster you tap stays at the top of the page until its own
-  picture is there. Going back from another title shows the page as you left it, at once and at the same place, and a swipe
-  back you let go of halfway leaves the page on top whole. Holding Back lists the pages you came through
-  (`ios/Dxbi/UI/Title`, `ios/Dxbi/Engine/Stremio+Title.swift`).
 - **A watch party stays with the viewer who joined it (all platforms):** Choosing another viewer now leaves the party, also
   when it was still being joined, and friends see that person go at once. Before, the next viewer stayed in it under the
   last one's name, and "Rejoin last party" offered them its code. That code, the chat and being its host are now each
@@ -235,6 +236,10 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 - **Watch party, rejoining:** On the TV, "Rejoin" now goes back into the last party; it did nothing before. On iPhone and
   iPad, Join says at once when no stream is found, instead of after 40 seconds, and two videos with the same title are
   told apart (`dxbi.plugin.js`, `vera/tv2/extras/party-stats.js`, `ios/Dxbi/Engine/Stremio+Party.swift`).
+- **Lumi on iPhone and iPad:** Drew Wick–Porcelain Lumi in SwiftUI from the same model sheet, five sizes, wardrobe
+  and physics as Android. Little Lumi now appears on empty screens, Watch party, update and What's new sheets, and
+  offline failures, with tap hops, triple-tap star-eye cheers, hold-to-pet, calm Reduce Motion, zero-frame idle sleep,
+  and OneLumi keeping one moving Lumi on screen at a time (`ios/Dxbi/UI/Lumi/`, `ios/Dxbi/Engine/Stremio+Lumi.swift`).
 - **Vera's own look (iPhone and iPad):** The app now has Vera's colours, type, buttons, cards and sheets, as on the Android
   phone. The tabs are Home, Search, Library and Profile, with your picture on it; Discover is now **Browse** in Search. For
   development, each part of the app has its own files (`ios/Dxbi/UI/Base`, `ios/README.md`).

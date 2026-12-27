@@ -114,7 +114,8 @@ extension ScreenTests {
 
             // (from the edge that's Back's, and on the row itself it's the row's)
             let heading = element("Cast & Crew").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-            heading.press(forDuration: 0.05, thenDragTo: heading.withOffset(CGVector(dx: 280, dy: 0)))
+            // (past half the page, on an iPad too: less than that and it goes back)
+            heading.press(forDuration: 0.05, thenDragTo: heading.withOffset(CGVector(dx: max(280, app.frame.width * 0.6), dy: 0)))
             XCTAssertTrue(element("Inspector Hall").waitForNonExistence(timeout: 5))
             XCTAssertTrue(app.buttons["Episodes"].firstMatch.isSelected)
         }

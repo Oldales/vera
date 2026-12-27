@@ -126,7 +126,12 @@ extension ScreenTests {
             field.typeText("4")
             XCTAssertTrue(unlock.isEnabled)
 
-            reach(app.buttons["Cancel"].firstMatch).tap()
+            // (in the largest text it's under the number pad, which takes a swipe that starts on it)
+            let cancel = app.buttons["Cancel"].firstMatch
+            for _ in 0..<6 where !(cancel.exists && cancel.isHittable) {
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1)))
+            }
+            reach(cancel).tap()
             waitFor("Robin")
         }
     }
