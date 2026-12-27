@@ -14,6 +14,13 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   opening with slowed animations, it leaves at once instead of lying over the screen you went to for a moment. The one-time
   tip about it now comes from the arrow itself, so a kids profile's "Not for you" page, which has none, doesn't use it up
   (`VeraTitlePage.kt` `rests`, `VeraHoldBack.kt`).
+- **Subtitles that sync themselves (Android phone and tablet):** Vera listens for speech in the sound the player has loaded,
+  works out where an addon's subtitles belong and shows them there, without a pause or a reload. When another file in the same
+  language clearly fits better it shows that one, unless you picked the file yourself. When a file doesn't seem to match the
+  video, it says so after about ten minutes. − and + stay yours: after a press Vera leaves the timing alone until *Reset*. The
+  switch *Auto-sync* in the player's Subtitles menu turns it off. It all happens on the phone. It can't hear HLS and DASH streams, and
+  it isn't used while casting (`SubtitleSync.kt`, `SyncSpeech.kt`, `SyncMatch.kt`, `SyncRules.kt`, `VeraSubtitleLead.kt`,
+  `VeraSoundTap.kt`, `SubtitleSyncSpec.lean`, `tv/README.md`).
 - **A reminder before Vera stops opening (iPhone and iPad):** Vera installed with SideStore or AltStore is signed for a few days
   at a time, 7 with a free Apple Account. Vera now reads that date and offers once to notify you: the day before, and again a few
   hours before, never at night. *Profile → Keep Vera working* has the date, how to refresh, and the switch. A sheet also says so

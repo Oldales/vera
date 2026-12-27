@@ -5,6 +5,7 @@ import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.Timeline
+import androidx.media3.common.text.Cue
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.decoder.DecoderInputBuffer
 import androidx.media3.exoplayer.FormatHolder
@@ -14,9 +15,12 @@ import androidx.media3.exoplayer.source.MediaSource.MediaPeriodId
 import androidx.media3.exoplayer.source.SampleStream
 import androidx.media3.extractor.text.CueDecoder
 import androidx.media3.extractor.text.CueEncoder
+import com.notdxbi.dxbi.tv.playback.VeraLeadOutput
 import com.notdxbi.dxbi.tv.playback.VeraSignLines
 import com.notdxbi.dxbi.tv.playback.VeraSignSink
 import com.notdxbi.dxbi.tv.playback.VeraSubtitleClean
+import com.notdxbi.dxbi.tv.playback.VeraSubtitleFile
+import com.notdxbi.dxbi.tv.playback.VeraSubtitleLead
 import com.notdxbi.dxbi.tv.playback.VeraSubtitleSigns
 
 /**
@@ -25,16 +29,42 @@ import com.notdxbi.dxbi.tv.playback.VeraSubtitleSigns
  *
  * By itself Media3's renderer reads one line each time it draws. That's too slow just after a jump into a scene whose signs
  * are written once per frame, so here it reads on until it's a little ahead (rules and proofs: `vera/proofs/SubtitleReadSpec.lean`).
+ *
+ * With a [VeraSubtitleLead] the renderer goes on as ever, but what shows comes from that one's file, at its own timing: so the
+ * timing can change, or the file, and the video never stops for it.
  */
 @OptIn(UnstableApi::class)
 class DelayedText(
     private val renderer: Renderer, private val signs: VeraSignSink? = null, private val clock: () -> Long = System::nanoTime,
-    private val delayUs: () -> Long,
+    private val output: VeraLeadOutput? = null, private val delayUs: () -> Long,
 ) : Renderer by renderer {
     private var lines: TimedSigns? = null
 
+    /** The subtitle the player reads, and where the video begins on its clock */
+    private var track: String? = null
+    private var startUs = 0L
+    /** The file that shows instead, and what of it shows until when */
+    private var led: VeraSubtitleFile? = null
+    private var shown: VeraSubtitleFile.Now? = null
+    /** The player's own lines for libass, unless those of another file are drawn */
+    private val own = signs?.let { signs ->
+        object : VeraSignSink {
+            override fun track(head: String?) { if (led == null) signs.track(head) }
+            override fun line(startMs: Long, lengthMs: Long, line: ByteArray) { if (led == null) signs.line(startMs, lengthMs, line) }
+            override fun file(name: String) { if (led == null) signs.file(name) }
+            override fun jumped() = signs.jumped()
+        }
+    }
+
     override fun render(positionUs: Long, elapsedRealtimeUs: Long) {
         val now = positionUs - delayUs()
+        val lead = output?.lead(track)
+        if (lead != null) {
+            show(lead, positionUs)
+            renderer.render(now, elapsedRealtimeUs)
+            return
+        }
+        led = null
         val soon = now + AHEAD
         lines?.let { lines ->
             var left = AT_ONCE
@@ -51,13 +81,36 @@ class DelayedText(
         renderer.render(now, elapsedRealtimeUs)
     }
 
+    private fun show(lead: VeraSubtitleLead, positionUs: Long) {
+        if (led !== lead.file) {
+            led = lead.file
+            shown = null
+            signs?.track(null)
+            lead.file.signs?.let { VeraSignLines.take(it, 0, 0, signs) }
+        }
+        val at = lead.at(positionUs - startUs) - delayUs()
+        if (shown?.let { at >= it.fromUs && at < it.untilUs } == true) return
+        val now = lead.file.at(at)
+        // (between two lines, the same nothing)
+        if (now.lines != shown?.lines) output?.show(now.lines.flatMap { line -> line.cues.mapNotNull { drawable(it, line.startTimeUs, line.durationUs, null) } }, at)
+        shown = now
+    }
+
     override fun resetPosition(positionUs: Long, sampleStreamIsResetToKeyFrame: Boolean) {
+        shown = null
         lines?.jumped()
         renderer.resetPosition(positionUs, sampleStreamIsResetToKeyFrame)
     }
 
-    private fun timed(stream: SampleStream, formats: Array<Format>, offsetUs: Long) =
-        TimedSigns(stream, formats.firstOrNull(), offsetUs, signs).also { lines = it }
+    private fun timed(stream: SampleStream, formats: Array<Format>, offsetUs: Long): TimedSigns {
+        led = null
+        shown = null
+        return TimedSigns(stream, formats.firstOrNull(), offsetUs, own).also {
+            lines = it
+            track = formats.firstOrNull()?.id
+            startUs = offsetUs
+        }
+    }
 
     override fun enable(
         configuration: RendererConfiguration, formats: Array<Format>, stream: SampleStream, positionUs: Long, joining: Boolean,
@@ -71,8 +124,13 @@ class DelayedText(
     ) = renderer.replaceStream(formats, timed(stream, formats, offsetUs), startPositionUs, offsetUs, mediaPeriodId)
 
     override fun disable() {
+        // (first: the renderer clears the screen)
+        output?.over()
         renderer.disable()
         lines = null
+        track = null
+        led = null
+        shown = null
         signs?.track(null)
     }
 
@@ -159,12 +217,7 @@ private class TimedSigns(
         val lines = decoder.decode(buffer.timeUs, data.array(), data.arrayOffset(), data.position())
         var filled = false
         val cues = lines.cues.mapNotNull { cue ->
-            val text = cue.text ?: return@mapNotNull cue
-            val words = VeraSignLines.take(text, buffer.timeUs / 1000, lines.durationUs / 1000, signs)
-            val timed = VeraSubtitleSigns.timed(words ?: text, buffer.timeUs / 1000) ?: words ?: return@mapNotNull cue
-            filled = true
-            // (a shape had no words)
-            if (timed.isEmpty()) null else cue.buildUpon().setText(timed).build()
+            drawable(cue, buffer.timeUs, lines.durationUs, signs).also { if (it !== cue) filled = true }
         }
         if (!filled) return
         val bytes = encoder.encode(cues, lines.durationUs)
@@ -172,4 +225,13 @@ private class TimedSigns(
         buffer.ensureSpaceForWrite(bytes.size)
         buffer.data!!.put(bytes)
     }
+}
+
+/** [cue] as it's drawn, now that it's known when it starts: a line for libass goes to [signs]. Null for a shape, which has no words. */
+@OptIn(UnstableApi::class)
+private fun drawable(cue: Cue, startUs: Long, lastsUs: Long, signs: VeraSignSink?): Cue? {
+    val text = cue.text ?: return cue
+    val words = VeraSignLines.take(text, startUs / 1000, lastsUs / 1000, signs)
+    val timed = VeraSubtitleSigns.timed(words ?: text, startUs / 1000) ?: words ?: return cue
+    return if (timed.isEmpty()) null else cue.buildUpon().setText(timed).build()
 }
