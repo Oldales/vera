@@ -523,7 +523,9 @@ extension Stremio {
     }
 
     @discardableResult
-    func saveLibraryCategories(_ next: [LibraryCategory]) async -> Bool {
+    func saveLibraryCategories(_ next: [LibraryCategory], as owner: TitleViewerStamp? = nil) async -> Bool {
+        // (made from [owner]'s categories: they're nobody else's)
+        if let owner, !sameTitleViewer(owner) { return false }
         // Never save while offline or before categories have loaded for this viewer (would overwrite existing synced categories)
         guard ready, libraryLane.categoriesLoaded else { return false }
         guard let who = viewer?.id, let whoTag = veraTag(viewer) else { return false }
@@ -578,7 +580,7 @@ extension Stremio {
                     guard self.sameTitleViewer(stamp), self.viewer?.id == who, self.veraTag(self.viewer) == whoTag else { return }
                     if (undoRaw as? JSON)?.bool("direct") == true {
                         // (changed again since: the page has this one now all the same)
-                        if undoChange?.undo() != true { self.noteTitleWatched(item.title, watched: !to, for: who, stamp: stamp) }
+                        if undoChange?.takenBack() != true { self.noteTitleWatched(item.title, watched: !to, for: who, stamp: stamp) }
                     } else {
                         self.show("Couldn't undo. Try again in a moment.")
                     }
@@ -609,7 +611,7 @@ extension Stremio {
                     let undoRaw = await self.dxForViewer(who, "phone.veraSearchList", item.bridgePayload, true, whoArg)
                     guard self.sameTitleViewer(stamp), self.viewer?.id == who, self.veraTag(self.viewer) == whoTag else { return }
                     if (undoRaw as? JSON)?.bool("ok") == true {
-                        if undoChange?.undo() != true { self.noteTitleInList(item.title, inList: true, for: who, stamp: stamp) }
+                        if undoChange?.takenBack() != true { self.noteTitleInList(item.title, inList: true, for: who, stamp: stamp) }
                     } else {
                         self.show("Couldn't undo. Try again in a moment.")
                     }
@@ -639,7 +641,7 @@ extension Stremio {
                     let undoRaw = await self.dxForViewer(who, "phone.veraHide", item.type, item.id, item.name, item.poster ?? "", false)
                     guard self.sameTitleViewer(stamp), self.viewer?.id == who, self.veraTag(self.viewer) == whoTag else { return }
                     if let obj = undoRaw as? JSON, obj["hidden"] as? Bool == false {
-                        if undoChange?.undo() != true { self.noteTitleHidden(item.title, hidden: false, for: who, stamp: stamp) }
+                        if undoChange?.takenBack() != true { self.noteTitleHidden(item.title, hidden: false, for: who, stamp: stamp) }
                     } else {
                         self.show("Couldn't undo. Try again in a moment.")
                     }

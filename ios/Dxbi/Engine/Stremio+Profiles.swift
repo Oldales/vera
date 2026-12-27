@@ -494,8 +494,11 @@ extension Stremio {
                     homeLane.rules = rules
                 }
             }
+            searchLane.limitsChanged(stremio: self)
             return false
         }
+        // (only now: the page chooses Search's lists by what it has saved)
+        searchLane.limitsChanged(stremio: self)
         return true
     }
 

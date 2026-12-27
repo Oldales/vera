@@ -178,12 +178,12 @@ struct LibraryView: View {
                 if saved {
                     selection.leave()
                     if let undo, let message {
-                        let who = stremio.viewer?.id
-                        let whoTag = stremio.veraTag(stremio.viewer)
+                        let owner = stremio.titleViewerStamp()
                         stremio.show(message) {
-                            guard stremio.viewer?.id == who, stremio.veraTag(stremio.viewer) == whoTag else { return }
+                            guard stremio.sameTitleViewer(owner) else { return }
                             Task {
-                                if !(await stremio.saveLibraryCategories(undo)) {
+                                let ok = await stremio.saveLibraryCategories(undo, as: owner)
+                                if !ok, stremio.sameTitleViewer(owner) {
                                     stremio.show("Couldn't undo. Try again in a moment.")
                                 }
                             }

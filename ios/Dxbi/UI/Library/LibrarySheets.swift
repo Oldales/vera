@@ -327,6 +327,8 @@ struct LibraryAddToSheet: View {
     var afterSave: (@MainActor (Set<String>) async -> Bool)? = nil
     var onDone: @MainActor (_ saved: Bool, _ undo: [LibraryCategory]?, _ message: String?) -> Void
 
+    /** Whose categories are ticked: they're saved for nobody else */
+    @State private var owner: TitleViewerStamp?
     @State private var before: Set<String> = []
     @State private var ticked: Set<String> = []
     @State private var initialized = false
@@ -461,7 +463,7 @@ struct LibraryAddToSheet: View {
                 saving = true
                 saveError = nil
                 Task { @MainActor in
-                    let ok = await stremio.saveLibraryCategories(stremio.libraryLane.categories + [created])
+                    let ok = await stremio.saveLibraryCategories(stremio.libraryLane.categories + [created], as: owner)
                     saving = false
                     if ok {
                         ticked.insert(created.id)
@@ -477,6 +479,7 @@ struct LibraryAddToSheet: View {
     private func syncInitialTicksIfReady() {
         guard !initialized, stremio.libraryLane.categoriesLoaded else { return }
         initialized = true
+        owner = stremio.titleViewerStamp()
         let initial = LibraryCategory.checkedFor(stremio.libraryLane.categories, ids: ids)
         before = initial
         ticked = initial
@@ -504,13 +507,15 @@ struct LibraryAddToSheet: View {
         let beforeSet = before
         let afterSet = ticked
         let hook = afterSave
+        let whose = owner ?? stremio.titleViewerStamp()
         Task { @MainActor in
+            guard stremio.sameTitleViewer(whose) else { return dismiss() }
             let now = stremio.libraryLane.categories
             let next = LibraryCategory.applyPick(now, ids: pickedIds, before: beforeSet, after: afterSet)
             let changed = next != now
             let savedCats: Bool
             if changed {
-                savedCats = await stremio.saveLibraryCategories(next)
+                savedCats = await stremio.saveLibraryCategories(next, as: whose)
             } else {
                 savedCats = true
             }
@@ -521,6 +526,7 @@ struct LibraryAddToSheet: View {
                 savedHook = savedCats
             }
             saving = false
+            guard stremio.sameTitleViewer(whose) else { return dismiss() }
             if savedHook { VeraHaptics.confirm() }
             let names = next.filter { afterSet.contains($0.id) }.map(\.name)
             let message = changed ? LibraryCategory.addedWords(count: pickedIds.count, names: names) : nil
@@ -533,6 +539,9 @@ struct LibraryAddToSheet: View {
 
 struct LibraryEditCategoriesSheet: View {
     @Environment(Stremio.self) private var stremio
+    /** Whose categories the rows are: they're saved for nobody else */
+    @State private var owner: TitleViewerStamp?
+    @State private var saves = 0
     @State private var rows: [LibraryCategory] = []
     @State private var naming = false
     @State private var renaming: LibraryCategory?
@@ -736,14 +745,19 @@ struct LibraryEditCategoriesSheet: View {
             loadFailed = !stremio.libraryLane.categoriesLoaded
             return
         }
+        owner = stremio.titleViewerStamp()
         let ok = await stremio.fetchLibraryCategories(for: who, tag: whoTag)
         loadFailed = !ok && !stremio.libraryLane.categoriesLoaded
         rows = stremio.libraryLane.categories
     }
 
     private func persist(_ next: [LibraryCategory]) {
+        saves += 1
+        let mine = saves
         Task { @MainActor in
-            let ok = await stremio.saveLibraryCategories(next)
+            let ok = await stremio.saveLibraryCategories(next, as: owner)
+            // (an older one can answer last: the newest says whether it was kept)
+            guard mine == saves else { return }
             saveFailed = !ok
             if !ok {
                 rows = stremio.libraryLane.categories
@@ -863,7 +877,7 @@ struct LibraryCategoryPickSheet: View {
                         let raw = await stremio.dxForViewer(who, "phone.veraSearchList", item.bridgePayload, true, whoArg)
                         let ok = (raw as? JSON)?.bool("ok") == true
                         // (Home, Search and the title's page show it too: TitleChanged.swift)
-                        if ok { stremio.noteTitleInList(title, inList: true, for: who) }
+                        if ok { stremio.noteTitleInList(title, inList: true, for: who, stamp: owner) }
                         joinedList = ok
                         listFailed = !ok
                         return ok
@@ -916,7 +930,7 @@ struct LibraryCategoryPickSheet: View {
                 return
             }
             if let undo {
-                Task { _ = await stremio.saveLibraryCategories(undo) }
+                Task { _ = await stremio.saveLibraryCategories(undo, as: owner) }
             }
             stremio.show("Couldn't add \(title.name) to My List. Try again.")
             return
@@ -932,11 +946,11 @@ struct LibraryCategoryPickSheet: View {
                     let whoArg: Any = who.map { $0 as Any } ?? NSNull()
                     let raw = await stremio.dxForViewer(who, "phone.veraSearchList", item.bridgePayload, false, whoArg)
                     ok = (raw as? JSON)?.bool("ok") == true
-                    if ok { stremio.noteTitleInList(title, inList: false, for: who) }
+                    if ok { stremio.noteTitleInList(title, inList: false, for: who, stamp: owner) }
                 }
                 guard stremio.sameTitleViewer(owner) else { return }
                 if ok, let undo {
-                    ok = await stremio.saveLibraryCategories(undo)
+                    ok = await stremio.saveLibraryCategories(undo, as: owner)
                     guard stremio.sameTitleViewer(owner) else { return }
                 }
                 if !ok { stremio.show("Couldn't undo. Try again in a moment.") }

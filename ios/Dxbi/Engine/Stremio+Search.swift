@@ -1171,15 +1171,20 @@ final class SearchLane: LaneState {
      * typing is gone through again, and the first screen's lists are asked for again if they have been
      */
     func limitsChanged(stremio: Stremio?) {
-        spotTask?.cancel()
-        spotTask = nil
-        spotTitles = [:]
+        dropPosters()
         refreshPageIfNeeded()
         guard homeAsked || homeLoading else { return }
         let moods: Bool = homeLoading && homeLoadHasMoods
         // (one that's on its way asked with the old limits: it doesn't do for this one)
         homeLoading = false
         loadHome(stremio: stremio, includeMoods: moods)
+    }
+
+    /** The Browse card goes without until they're asked for again */
+    func dropPosters() {
+        spotTask?.cancel()
+        spotTask = nil
+        spotTitles = [:]
     }
 
     /** Still the same load, for the same viewer */
@@ -1310,7 +1315,17 @@ final class SearchLane: LaneState {
             guard isHome(gen, whoTag) else { return nil }
             let home = stremio.homeLane
             let items: [Title] = Self.popularRows(stremio.allRows, type: type).flatMap { $0.items }
-            let kept: [Title] = HomeTitleFilter.filter(items, rules: home.rules, gone: home.gone, adultMarkedIds: home.adultMarkedIds, kids: stremio.kidsNow)
+            // (as on Home: a kids profile's wait until their ages are known, and Home's rows can be from before the age changed)
+            let kids: Bool = stremio.kidsNow || (home.rules?.kidsAge ?? 0) > 0
+            let kept: [Title] = HomeTitleFilter.filter(
+                items,
+                rules: home.rules,
+                gone: home.gone,
+                allowedIds: home.allowedIds(for: stremio.currentAllowedLimits()),
+                adultMarkedIds: home.adultMarkedIds,
+                kids: stremio.kidsNow,
+                requireAllowed: kids && shared.isHere && !home.allowedFixtureFallback
+            )
             if !kept.isEmpty { return kept }
         }
         return nil

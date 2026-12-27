@@ -259,6 +259,7 @@ struct CategoryPickerSheet: View {
 
     /** Whose categories these are: they're only ever saved for that viewer */
     @State private var who = ""
+    @State private var owner: TitleViewerStamp?
     @State private var categories: [LibraryCategory] = []
     @State private var before: [LibraryCategory] = []
     @State private var ticked: Set<String> = []
@@ -332,6 +333,7 @@ struct CategoryPickerSheet: View {
         }
         .task {
             who = stremio.viewer?.id ?? ""
+            owner = stremio.titleViewerStamp()
             if let loaded = await stremio.libraryCategories(of: who) {
                 categories = loaded
                 before = loaded
@@ -423,15 +425,17 @@ struct CategoryPickerSheet: View {
 
     /** Another title can be open by now: then by its id, as from a hold menu */
     private func setInList(_ on: Bool, for who: String) async -> TitleSaved {
+        guard let owner, stremio.sameTitleViewer(owner) else { return .gone }
         if opened { return await stremio.setInLibrary(on) }
         let answer = await stremio.dxForViewer(who, "phone.veraSearchList", LibraryItem(title).bridgePayload, on, who) as? JSON
-        guard stremio.viewer?.id == who else { return .gone }
+        guard stremio.sameTitleViewer(owner) else { return .gone }
         guard answer?.bool("ok") == true else { return .failed }
-        stremio.noteTitleInList(title, inList: on, for: who)
+        stremio.noteTitleInList(title, inList: on, for: who, stamp: owner)
         return .done
     }
 
     private func save() {
+        guard let owner, stremio.sameTitleViewer(owner) else { return dismiss() }
         saving = true
         let who = self.who, before = self.before, title = self.title
         let updated = categories.map { c in
@@ -454,16 +458,17 @@ struct CategoryPickerSheet: View {
                 case .failed:
                     // (in a category but not in My List it would be nowhere to be seen)
                     _ = await stremio.saveLibraryCategories(before, of: who)
-                    guard stremio.viewer?.id == who else { return dismiss() }
+                    guard stremio.sameTitleViewer(owner) else { return dismiss() }
                     saving = false
                     return stremio.show("Couldn't add \(title.name) to My List. Try again.")
                 }
             }
-            guard stremio.viewer?.id == who else { return dismiss() }
+            guard stremio.sameTitleViewer(owner) else { return dismiss() }
             VeraHaptics.confirm()
             dismiss()
             stremio.show(TitleWords.categoryPickWords(titleName: title.name, names: names, joinedList: joins)) {
                 Task {
+                    guard stremio.sameTitleViewer(owner) else { return }
                     switch await stremio.saveLibraryCategories(before, of: who) {
                     case .gone: return
                     case .failed: return stremio.show("Couldn't undo that. Try again.")

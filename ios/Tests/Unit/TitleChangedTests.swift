@@ -120,6 +120,29 @@ final class TitleChangedTests: XCTestCase {
         XCTAssertEqual(stremio.homeLane.watchedOverrides[key], true)
     }
 
+    /** Undo on a toast, once the page has taken it back: what failed before it doesn't come into it */
+    func testATakenBackChangeStaysAsThePageHasIt() throws {
+        let shared = VeraShared(SpyEngine())
+        let stremio = makeStremio()
+        let film = Title(id: "tt99999901", type: "movie", name: "Harbour Lights")
+        let key = HomeTitleFilter.key(film)
+
+        let late = try XCTUnwrap(stremio.noteTitleWatched(film, watched: true, for: "main", shared: shared))
+        let kept = try XCTUnwrap(stremio.noteTitleWatched(film, watched: false, for: "main", shared: shared))
+        XCTAssertFalse(late.undo())
+        XCTAssertTrue(kept.takenBack())
+        XCTAssertEqual(stremio.homeLane.watchedOverrides[key], true)
+
+        // Changed again before Undo was tapped: the caller makes a new change of it
+        let first = try XCTUnwrap(stremio.noteTitleInList(film, inList: false, for: "main"))
+        let second = try XCTUnwrap(stremio.noteTitleInList(film, inList: true, for: "main"))
+        XCTAssertFalse(first.takenBack())
+        XCTAssertEqual(stremio.homeLane.libraryOverrides[key], true)
+        // ... and it's not one that failed
+        XCTAssertTrue(second.undo())
+        XCTAssertEqual(stremio.homeLane.libraryOverrides[key], false)
+    }
+
     func testMyListPropagatesAcrossHomeBillboardAndLibraryAndRollsBack() throws {
         let stremio = makeStremio()
         let first = Title(id: "tt99999901", type: "movie", name: "Harbour Lights")

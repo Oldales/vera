@@ -17,19 +17,25 @@ struct TitleViewerStamp: Equatable {
 @MainActor
 struct TitleChangeUndo {
     private let revert: @MainActor () -> Bool
+    private let back: @MainActor () -> Bool
 
     fileprivate init(_ revert: @escaping @MainActor () -> Void) {
         self.revert = { revert(); return true }
+        back = self.revert
     }
 
     fileprivate init(_ order: TitleChangeOrder, _ key: String, _ revert: @escaping @MainActor () -> Void) {
         let change = order.begin(key)
         self.revert = { order.undo(change, revert) }
+        back = { order.takenBack(change, revert) }
     }
 
-    /** False when the title was changed again since: that newer change stays */
+    /** Saving it failed. False when the title was changed again since: that newer change stays */
     @discardableResult
     func undo() -> Bool { revert() }
+
+    /** It was saved, and the page has just taken it back (a toast's Undo). False when it was changed again since: nothing is done then */
+    func takenBack() -> Bool { back() }
 }
 
 /**
@@ -65,6 +71,13 @@ final class TitleChangeOrder {
         revert()
         newest[change.key] = change.over
         if let over = change.over, let under = failed.removeValue(forKey: over) { _ = undo(under.change, under.revert) }
+        return true
+    }
+
+    /** It stays the newest: what it was made over doesn't count any more, whether or not that was saved */
+    func takenBack(_ change: Change, _ revert: @MainActor () -> Void) -> Bool {
+        guard newest[change.key] == change.number else { return false }
+        revert()
         return true
     }
 }
@@ -395,7 +408,7 @@ extension Stremio {
         libraryLane.dropTitles()
         LibraryLane.clearCached(defaults: cache)
         shared.moodsChanged()
-        searchLane.limitsChanged(stremio: self)
+        searchLane.dropPosters()
 
         return TitleChangeUndo { [weak self] in
             guard let self, self.sameTitleViewer(expected) else { return }
@@ -409,7 +422,7 @@ extension Stremio {
             self.libraryLane.dropTitles()
             LibraryLane.clearCached(defaults: self.cache)
             shared.moodsChanged()
-            self.searchLane.limitsChanged(stremio: self)
+            self.searchLane.dropPosters()
         }
     }
 }
