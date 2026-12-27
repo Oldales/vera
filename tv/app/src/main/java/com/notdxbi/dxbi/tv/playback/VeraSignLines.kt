@@ -51,6 +51,9 @@ class VeraSignLines {
 
         fun behind(words: String, file: String): String = words + FILE + file
 
+        /** Whether a line for libass travels behind this one */
+        fun marked(text: CharSequence): Boolean = text.any { it in MARKS }
+
         /** [text] without what travels behind it, which goes to [sink]; null when there's nothing behind it */
         fun take(text: CharSequence, startMs: Long, lengthMs: Long, sink: VeraSignSink?): String? {
             val whole = text.toString()

@@ -41,3 +41,40 @@ cd tv
 `-PveraNativeTv` defaults to on for a TV beta (`-PveraBetaBuild`) and off for every other TV build.
 
 `assembleMobilePreview` and `-PveraBetaBuild` use `proguard-android.txt` by default for faster iteration; `main` releases use full `proguard-android-optimize.txt` (pass `-PveraR8Optimize=true` to test full optimization locally).
+
+## Subtitles That Sync Themselves (phone player)
+
+The phone player moves an addon's subtitles to where the voices are, and may show another file in the same language that fits
+better. It is the switch *Auto-sync* in the player's Subtitles menu, on by default and kept per profile. Everything happens on
+the phone: no sound or text leaves it.
+
+1. `VeraSoundTap` hands over the sound track that plays as the file loads, 50–90 seconds ahead of the picture.
+2. `SubtitleSync` decodes it on a background thread, and `SyncEar` cuts it into pieces of 5 seconds, each with how much it sounds
+   like speech every 40 ms. The speech detector (`SyncSpeech`) is Silero VAD v6 in plain Kotlin; `tools/speech-weights.py` makes
+   its numbers (`src/mobile/assets/speech.bin`).
+3. `SyncMatch` weighs every shift up to two minutes and three speeds (as is, and 25 against 23.976 frames a second, either way)
+   by everything heard so far and what is loaded ahead. It counts as sure at 95%.
+4. `SyncDirector` decides by `SyncRules`: only a sure timing moves the subtitles, and only by more than 0.15 s. After 2, 4 and 8
+   minutes of sound it compares up to nine other files in the same language. A file the viewer picked is never swapped, and after
+   − or + the timing is theirs until Reset. After ten minutes played it says so when the subtitles seem to belong to another video.
+5. `VeraSubtitleLead` (`src/main`) shows the lines at the new timing without a seek or a reload. A video's own subtitles are left alone.
+
+**What it gets right.** The numbers were set on one group of episodes and then tried on seven others, on their real sound and
+the files addons gave for them. A line counts as in sync within half a second.
+
+| | Lines in sync |
+|---|---|
+| First file listed, as it is | 15% |
+| Same file, synced | 88% |
+| Synced, and another file taken where it fits better | 97% |
+
+- Over all 58 files in five languages: 25% as they were, 93% synced. In 0.6% of the lines it made things worse.
+- The first sure timing took about two minutes for half of the files and under eight for nearly all. Until then the file's own
+  timing shows.
+- Files of another episode were noticed in about 9 of 10 cases, after ten minutes. That rule was set on the same episodes it was
+  counted on, so expect somewhat less.
+- With files of the right episode in the list, it left the wrong one for a right one in 42 of 42 tries.
+
+**What it can't do.** Streams in parts (HLS, DASH) give no sound to listen to. Subtitles that translate only some of what is said
+sync less well. Music and long quiet scenes tell it nothing. It isn't used while casting (the TV starts with
+the timing of that moment), or in the TV, Windows and iPhone apps.

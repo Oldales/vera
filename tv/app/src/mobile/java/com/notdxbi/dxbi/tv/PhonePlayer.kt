@@ -21,7 +21,9 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 import com.notdxbi.dxbi.tv.playback.CallAudioFocus
 import com.notdxbi.dxbi.tv.playback.CastMediaSpec
+import com.notdxbi.dxbi.tv.playback.SubtitleSync
 import com.notdxbi.dxbi.tv.playback.VeraPlayback
+import com.notdxbi.dxbi.tv.playback.VeraPlayerPrefs
 import com.notdxbi.dxbi.tv.playback.VeraSkipTimes
 
 /**
@@ -35,6 +37,12 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
     private val activity get() = host.activity
     // Vera: the times to skip that come after the player opened (VeraSkipTimes.kt)
     private val veraSkipTimes = VeraSkipTimes(host.activity, stream, PlaybackBus::dispatchControl)
+    // Vera: subtitles that sync themselves
+    private val sync = SubtitleSync(
+        activity, host, VeraPlayerPrefs(activity, stream.optString("viewer"), stream.optString("veraTitle").ifEmpty { stream.optString("metaId") }),
+        stream.optLong("veraHandoffSubtitleDelayMs").takeIf { stream.has("veraHandoffSubtitleDelayMs") },
+    )
+    override val listener get() = sync
     private var exo: ExoPlayer? = null
     private var callFocus: CallAudioFocus? = null
     private var gestures: PlayerGestures? = null
@@ -94,7 +102,7 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
 
     override fun controls(exo: ExoPlayer, sound: SoundMode, zoom: PictureZoom, accent: Int, hasNext: Boolean, showClock: Boolean): Controls =
         PhoneControls(
-            activity, host.playerView, exo, sound, zoom, host::shiftSubtitles, host::subtitleTextSize, accent,
+            activity, host.playerView, exo, sound, zoom, sync, host::subtitleTextSize, accent,
             stream = stream,
             hasNext = hasNext,
             showClock = showClock,
@@ -119,6 +127,7 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
         com.notdxbi.dxbi.tv.phone.ui.settings.VeraLastArt.played(activity, stream)
         veraSkipTimes.start()
         veraPlayback.started(exo)
+        sync.start(exo)
         // headphone buttons, Bluetooth and the small window's controls reach the player
         // (an id of its own: Up Next opens the next player before this one is gone, and two sessions
         // with one id crash the app)
@@ -260,6 +269,7 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
 
     override fun release() {
         veraPlayback.release()
+        sync.release()
         callFocus?.release()
         callFocus = null
         veraSkipTimes.stop()

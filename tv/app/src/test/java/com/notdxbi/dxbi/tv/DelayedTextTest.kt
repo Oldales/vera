@@ -3,14 +3,22 @@ package com.notdxbi.dxbi.tv
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.text.Cue
+import androidx.media3.common.text.CueGroup
 import androidx.media3.decoder.DecoderInputBuffer
 import androidx.media3.exoplayer.FormatHolder
 import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.RendererConfiguration
 import androidx.media3.exoplayer.source.MediaSource.MediaPeriodId
 import androidx.media3.exoplayer.source.SampleStream
+import androidx.media3.extractor.text.CuesWithTiming
 import java.lang.reflect.Proxy
+import com.notdxbi.dxbi.tv.playback.VeraLeadOutput
+import com.notdxbi.dxbi.tv.playback.VeraSignLines
+import com.notdxbi.dxbi.tv.playback.VeraSignSink
 import com.notdxbi.dxbi.tv.playback.VeraSubtitleClean
+import com.notdxbi.dxbi.tv.playback.VeraSubtitleFile
+import com.notdxbi.dxbi.tv.playback.VeraSubtitleLead
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
@@ -39,7 +47,7 @@ class DelayedTextTest {
                 if (reading && given!!.readData(FormatHolder(), DecoderInputBuffer(DecoderInputBuffer.BUFFER_REPLACEMENT_MODE_NORMAL), 0) == C.RESULT_BUFFER_READ) read++
                 null
             }
-            "resetPosition" -> null
+            "resetPosition", "disable" -> null
             "getState" -> state
             else -> error(name)
         }
@@ -205,5 +213,85 @@ class DelayedTextTest {
         reading = true
         text.enable(RendererConfiguration.DEFAULT, arrayOf(ass), lines(10, 20, 30, 40), 0, false, true, 0, 1_000_000, MediaPeriodId(Any()))
         assertEquals(3, draw(1010))
+    }
+
+    // ---- Subtitles that sync themselves show another file, or this one at another timing
+
+    private val onScreen = ArrayList<String>()
+    private var lead: VeraSubtitleLead? = null
+    private val out = VeraLeadOutput({ group -> onScreen += group.cues.joinToString("+") { it.text.toString() } }, { it.run() }) { lead }
+    private val led = DelayedText(renderer, output = out) { 250_000 }
+    private fun file(vararg lines: Pair<Long, String>) = VeraSubtitleFile(
+        lines.map { (ms, text) -> CuesWithTiming(listOf(Cue.Builder().setText(text).build()), ms * 1000, 1_000_000) }, replaces = false,
+    )
+
+    private fun turnOn(track: String) =
+        led.enable(RendererConfiguration.DEFAULT, arrayOf(srt.buildUpon().setId(track).build()), stream(), 0, false, true, 0, 5_000_000, MediaPeriodId(Any()))
+
+    private fun at(videoMs: Long): List<String> {
+        onScreen.clear()
+        led.render(5_000_000 + videoMs * 1000, 0)
+        return onScreen.toList()
+    }
+
+    @Test
+    fun aLeadShowsItsFileAtItsTimingOnTopOfTheViewersDelay() {
+        turnOn("1:addon:0")
+        lead = VeraSubtitleLead("1:addon:0", "addon:1", file(4000L to "a", 6000L to "b"), 1.0, 2.0)
+        // (two seconds on in the file, a quarter back: 4.0 is at 2.25)
+        assertEquals(listOf(""), at(2249))
+        assertEquals(listOf("a"), at(2250))
+        assertEquals(emptyList<String>(), at(2600))
+        assertEquals(listOf(""), at(3250))
+        assertEquals(listOf("b"), at(4300))
+        // the renderer goes on reading, at its own time
+        assertEquals(5_000_000 + 4_300_000 - 250_000, rendered)
+        // another timing, or another file, shows at once
+        lead = VeraSubtitleLead("1:addon:0", "addon:1", lead!!.file, 1.0, 0.0)
+        assertEquals(listOf("a"), at(4310))
+        lead = VeraSubtitleLead("1:addon:0", "addon:2", file(4000L to "c"), 1.0, 0.0)
+        assertEquals(listOf("c"), at(4320))
+        // and after a jump the line there is drawn anew
+        led.resetPosition(0, false)
+        assertEquals(listOf("c"), at(4320))
+    }
+
+    @Test
+    fun theRenderersOwnLinesOnlyShowWithoutOne() {
+        fun own() = onScreen.apply { clear(); out.onCues(CueGroup(listOf(Cue.Builder().setText("own").build()), 0)) }.toList()
+        turnOn("1:addon:0")
+        at(0)
+        assertEquals(listOf("own"), own())
+        // (one for another subtitle says nothing about this)
+        lead = VeraSubtitleLead("1:addon:1", "addon:1", file(0L to "a"), 1.0, 1.0)
+        assertEquals(emptyList<String>(), at(0))
+        assertEquals(listOf("own"), own())
+        lead = VeraSubtitleLead("1:addon:0", "addon:1", file(0L to "a"), 1.0, 1.0)
+        assertEquals(listOf("a"), at(0))
+        assertEquals(emptyList<String>(), own())
+        // turned off: the renderer's empty screen gets through
+        led.disable()
+        assertEquals(listOf("own"), own())
+    }
+
+    @Test
+    fun signsOfTheFileThatShowsAreDrawnAndNotTheOthers() {
+        val told = ArrayList<String>()
+        val sink = object : VeraSignSink {
+            override fun track(head: String?) { told += "track" }
+            override fun line(startMs: Long, lengthMs: Long, line: ByteArray) { told += "line" }
+            override fun file(name: String) { told += name }
+            override fun jumped() { told += "jump" }
+        }
+        val text = DelayedText(renderer, sink, output = out) { 0 }
+        text.enable(RendererConfiguration.DEFAULT, arrayOf(srt.buildUpon().setId("x").build()), stream(), 0, false, true, 0, 0, MediaPeriodId(Any()))
+        told.clear()
+        val signs = file(1000L to VeraSignLines.behind("Exit", "mine"))
+        lead = VeraSubtitleLead("x", "b", signs, 1.0, 0.0)
+        onScreen.clear()
+        text.render(1_000_000, 0)
+        text.render(1_100_000, 0)
+        assertEquals(listOf("track", "mine"), told)
+        assertEquals(listOf("Exit"), onScreen)
     }
 }

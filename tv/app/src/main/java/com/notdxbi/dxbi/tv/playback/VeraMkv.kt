@@ -12,9 +12,11 @@ import androidx.media3.extractor.mkv.MatroskaExtractor
 import androidx.media3.extractor.text.SubtitleParser
 
 /** Vera: Media3's readers, but the one for MKV files also hands over the fonts that come with one, for its signs, and all hand
- *  their subtitle lines to [tracks] */
+ *  their subtitle lines to [tracks], and their sound to [onSound] */
 @OptIn(UnstableApi::class)
-class VeraExtractors(private val onFont: ((name: String, data: ByteArray) -> Unit)?) : ExtractorsFactory {
+class VeraExtractors(
+    private val onFont: ((name: String, data: ByteArray) -> Unit)?, private val onSound: VeraSoundListener? = null,
+) : ExtractorsFactory {
     /** Where the lines of the video opened next go */
     @Volatile
     internal var tracks: VeraTextTracks? = null
@@ -47,7 +49,8 @@ class VeraExtractors(private val onFont: ((name: String, data: ByteArray) -> Uni
         val tracks = tracks
         return Array(all.size) {
             val reader = if (all[it] is MatroskaExtractor && parsers != null && onFont != null) VeraMkv(parsers, onFont) else all[it]
-            if (tracks == null) reader else VeraTextTap(reader, tracks)
+            val told = if (tracks == null) reader else VeraTextTap(reader, tracks)
+            if (onSound == null) told else VeraSoundTap(told, onSound)
         }
     }
 }

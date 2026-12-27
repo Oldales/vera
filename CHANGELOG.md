@@ -6,6 +6,13 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Subtitles that sync themselves (Android phone and tablet):** Vera listens for speech in the sound the player has loaded,
+  works out where an addon's subtitles belong and shows them there, without a pause or a reload. When another file in the same
+  language clearly fits better it shows that one, unless you picked the file yourself. When a file doesn't seem to match the
+  video, it says so after about ten minutes. − and + stay yours: after a press Vera leaves the timing alone until *Reset*. The
+  switch *Auto-sync* in the player's Subtitles menu turns it off. It all happens on the phone. It can't hear HLS and DASH streams, and
+  it isn't used while casting (`SubtitleSync.kt`, `SyncSpeech.kt`, `SyncMatch.kt`, `SyncRules.kt`, `VeraSubtitleLead.kt`,
+  `VeraSoundTap.kt`, `SubtitleSyncSpec.lean`, `tv/README.md`).
 - **Adult titles from addons stay out of the lists with 18+ off (all platforms):** An addon can mark a title adult with a
   flag, a certificate or a genre. Home and Search on phones and native TV, and Search on the web TV app, cut a title down to
   its card before they filtered, which lost the mark, and the phone's filter never looked for one. Such titles showed with

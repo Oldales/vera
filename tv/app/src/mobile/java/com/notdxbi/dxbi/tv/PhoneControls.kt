@@ -59,6 +59,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -127,6 +128,7 @@ import com.notdxbi.dxbi.tv.phone.ui.shared.VeraPreVideoCurtain
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraRadius
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraSheetHandle
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraStarting
+import com.notdxbi.dxbi.tv.phone.ui.shared.VeraSwitch
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraTokens
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraUiIcons
 import com.notdxbi.dxbi.tv.phone.ui.shared.rememberVeraPulledSheet
@@ -142,6 +144,9 @@ import com.notdxbi.dxbi.tv.playback.VeraPlaySpeed
 import com.notdxbi.dxbi.tv.playback.VeraPlayerPrefs
 import com.notdxbi.dxbi.tv.playback.VeraQualities
 import com.notdxbi.dxbi.tv.playback.VeraQuality
+import com.notdxbi.dxbi.tv.playback.SubtitleChoice
+import com.notdxbi.dxbi.tv.playback.SubtitleSync
+import com.notdxbi.dxbi.tv.playback.SyncSays
 import com.notdxbi.dxbi.tv.playback.VeraSubtitles
 import com.notdxbi.dxbi.tv.playback.createExoTrackController
 
@@ -166,7 +171,7 @@ class PhoneControls(
     private val exo: ExoPlayer,
     private val sound: SoundMode,
     private val zoom: PictureZoom,
-    private val subtitleDelay: (Long) -> Long,
+    private val sync: SubtitleSync,
     private val subtitleTextSize: (Float) -> Unit,
     private val accent: Int,
     private val stream: JSONObject,
@@ -1283,7 +1288,7 @@ class PhoneControls(
 
     private fun subtitleSummary(): String {
         if (!tracks.subtitlesOn()) return "Off"
-        val sel = tracks.selectedSubtitle() ?: return "On"
+        val sel = tracks.subtitleChoices().takeIf { sync.shows != null }?.firstOrNull(::showing) ?: tracks.selectedSubtitle() ?: return "On"
         return (if (tracks.autoSubs) "Auto · " else "") + PlayerTrackController.trackName(sel.lang, sel.label, "On")
     }
 
@@ -1322,18 +1327,26 @@ class PhoneControls(
         }
     }
 
-    /** Subtitles: the best three for the viewer's languages and Off, then size and timing, all on one
-     * screen; every other subtitle is under All subtitles */
+    /** The one on screen: Vera may show another file than the player reads */
+    private fun showing(c: SubtitleChoice): Boolean = sync.shows(c.id) ?: c.isSelected
+
+    private fun pickSubtitle(c: SubtitleChoice, isAutoPick: Boolean) {
+        sync.pick(c.id)
+        tracks.pickSubtitle(c, isAutoPick)
+    }
+
+    /** Subtitles: the best three for the viewer's languages (and the one on screen, when it's another) and Off, then size and
+     * timing, all on one screen; every other subtitle is under All subtitles */
     private fun androidx.compose.foundation.lazy.LazyListScope.subtitleRows() {
         val all = tracks.subtitleChoices()
         val on = tracks.subtitlesOn()
         val langs = tracks.preferredLanguages()
-        val best = tracks.topSubtitles(all, langs)
+        val best = tracks.topSubtitles(all, langs).let { top -> if (!on || top.any(::showing)) top else top + all.filter(::showing).take(1) }
         if (best.isEmpty()) item { Text("No subtitles found", color = VeraTokens.TextSecondary, modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp)) }
         best.forEachIndexed { i, c ->
             item {
-                Pick(if (i == 0) "Best match" else null, VeraSubtitles.label(c.lang, c.label), VeraSubtitles.detail(c.lang, c.label, c.source), c.isSelected) {
-                    tracks.pickSubtitle(c, isAutoPick = i == 0)
+                Pick(if (i == 0) "Best match" else null, VeraSubtitles.label(c.lang, c.label), VeraSubtitles.detail(c.lang, c.label, c.source), showing(c)) {
+                    pickSubtitle(c, isAutoPick = i == 0)
                 }
             }
         }
@@ -1344,11 +1357,14 @@ class PhoneControls(
                 Segments(listOf(0.8f to "S", 1f to "M", 1.3f to "L", 1.6f to "XL"), sizeFactor) { f -> sizeFactor = f; prefs.subtitleSize = f; applySize() }
             }
         }
+        if (on && sync.possible) item { AutoSync() }
         if (on) item {
-            var delay by remember { mutableLongStateOf(subtitleDelay(0)) }
+            // (Vera can move them at any moment)
+            @Suppress("UNUSED_EXPRESSION") now
+            val delay = sync.shift(0)
             Setting("Timing") {
-                Stepper("%+.2f s".format(delay / 1000f), { delay = subtitleDelay(-250) }) { delay = subtitleDelay(+250) }
-                if (delay != 0L) Text("Reset", color = VeraTokens.TextSecondary, fontSize = 13.sp, modifier = Modifier.padding(start = 10.dp).veraPress(0.95f).clip(CircleShape).clickable { delay = subtitleDelay(-delay); picked() }.padding(horizontal = 8.dp, vertical = 6.dp))
+                Stepper("%+.2f s".format(delay / 1000f), { sync.shift(-250) }) { sync.shift(+250) }
+                if (if (sync.on && sync.possible) sync.says == SyncSays.HELD else delay != 0L) Text("Reset", color = VeraTokens.TextSecondary, fontSize = 13.sp, modifier = Modifier.padding(start = 10.dp).veraPress(0.95f).clip(CircleShape).clickable { sync.again(); picked() }.padding(horizontal = 8.dp, vertical = 6.dp))
             }
         }
         if (all.size > best.size) {
@@ -1363,8 +1379,8 @@ class PhoneControls(
         for ((language, rows) in tracks.subtitlesByLanguage()) {
             item { Heading(language) }
             items(rows) { (c, number) ->
-                Pick(null, VeraSubtitles.label(c.lang, c.label) + number, VeraSubtitles.detail(c.lang, c.label, c.source) + if (c.source == VeraSubtitles.FROM_ADDON) " · may not match this video" else "", c.isSelected) {
-                    tracks.pickSubtitle(c, isAutoPick = false)
+                Pick(null, VeraSubtitles.label(c.lang, c.label) + number, VeraSubtitles.detail(c.lang, c.label, c.source) + if (c.source == VeraSubtitles.FROM_ADDON) " · may not match this video" else "", showing(c)) {
+                    pickSubtitle(c, isAutoPick = false)
                 }
             }
         }
@@ -1496,6 +1512,22 @@ class PhoneControls(
         Row(Modifier.fillMaxWidth().heightIn(min = 42.dp).padding(start = 18.dp, end = 14.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(name, color = VeraTokens.TextPrimary, fontSize = 14.sp, modifier = Modifier.width(70.dp))
             content()
+        }
+    }
+
+    /** Whether subtitles sync themselves, and how that goes */
+    @Composable
+    private fun AutoSync() {
+        val view = LocalView.current
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(sync.on, role = Role.Switch) { VeraHaptics.tick(view); sync.turn(it); picked() }.padding(horizontal = 18.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                Text("Auto-sync", color = VeraTokens.TextPrimary, fontSize = 14.sp)
+                Text(sync.says.words, color = VeraTokens.TextSecondary, fontSize = 12.sp, lineHeight = 16.sp)
+            }
+            VeraSwitch(sync.on, modifier = Modifier.clearAndSetSemantics {})
         }
     }
 
