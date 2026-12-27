@@ -577,7 +577,8 @@ extension Stremio {
                     let undoRaw = await self.dxForViewer(who, "phone.veraSearchWatched", item.bridgePayload, !to, whoArg, true)
                     guard self.sameTitleViewer(stamp), self.viewer?.id == who, self.veraTag(self.viewer) == whoTag else { return }
                     if (undoRaw as? JSON)?.bool("direct") == true {
-                        undoChange?.undo()
+                        // (changed again since: the page has this one now all the same)
+                        if undoChange?.undo() != true { self.noteTitleWatched(item.title, watched: !to, for: who, stamp: stamp) }
                     } else {
                         self.show("Couldn't undo. Try again in a moment.")
                     }
@@ -608,7 +609,7 @@ extension Stremio {
                     let undoRaw = await self.dxForViewer(who, "phone.veraSearchList", item.bridgePayload, true, whoArg)
                     guard self.sameTitleViewer(stamp), self.viewer?.id == who, self.veraTag(self.viewer) == whoTag else { return }
                     if (undoRaw as? JSON)?.bool("ok") == true {
-                        undoChange?.undo()
+                        if undoChange?.undo() != true { self.noteTitleInList(item.title, inList: true, for: who, stamp: stamp) }
                     } else {
                         self.show("Couldn't undo. Try again in a moment.")
                     }
@@ -638,7 +639,7 @@ extension Stremio {
                     let undoRaw = await self.dxForViewer(who, "phone.veraHide", item.type, item.id, item.name, item.poster ?? "", false)
                     guard self.sameTitleViewer(stamp), self.viewer?.id == who, self.veraTag(self.viewer) == whoTag else { return }
                     if let obj = undoRaw as? JSON, obj["hidden"] as? Bool == false {
-                        undoChange?.undo()
+                        if undoChange?.undo() != true { self.noteTitleHidden(item.title, hidden: false, for: who, stamp: stamp) }
                     } else {
                         self.show("Couldn't undo. Try again in a moment.")
                     }

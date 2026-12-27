@@ -840,6 +840,8 @@ struct LibraryCategoryPickSheet: View {
     @Environment(\.dismiss) private var dismiss
     var title: Title
 
+    /** Whose sheet this is: it saves, says and undoes nothing for anyone else */
+    @State private var owner: TitleViewerStamp?
     @State private var ready = false
     @State private var inList = false
     @State private var libraryIds: Set<String> = []
@@ -853,8 +855,9 @@ struct LibraryCategoryPickSheet: View {
                     ids: [title.id],
                     libraryIds: libraryIds,
                     afterSave: { ticked in
+                        guard let owner, stremio.sameTitleViewer(owner) else { return false }
                         guard !ticked.isEmpty, !inList else { return true }
-                        let who = stremio.viewer?.id
+                        let who = owner.viewerId
                         let whoArg: Any = who.map { $0 as Any } ?? NSNull()
                         let item = LibraryItem(title)
                         let raw = await stremio.dxForViewer(who, "phone.veraSearchList", item.bridgePayload, true, whoArg)
@@ -883,6 +886,7 @@ struct LibraryCategoryPickSheet: View {
             dismiss()
             return
         }
+        owner = stremio.titleViewerStamp()
         guard await stremio.fetchLibraryCategories(for: who, tag: whoTag) else {
             if stremio.viewer?.id == who { stremio.show("Couldn't load your categories. Try again.") }
             dismiss()
@@ -901,11 +905,11 @@ struct LibraryCategoryPickSheet: View {
     }
 
     private func finish(saved: Bool, undo: [LibraryCategory]?) {
-        let who = stremio.viewer?.id
-        let whoTag = stremio.veraTag(stremio.viewer)
         let didJoin = joinedList
         let didFailList = listFailed
         dismiss()
+        guard let owner, stremio.sameTitleViewer(owner) else { return }
+        let who = owner.viewerId
         if !saved {
             if !didFailList {
                 stremio.show("Couldn't save categories. Try again.")
@@ -920,7 +924,7 @@ struct LibraryCategoryPickSheet: View {
         guard undo != nil || didJoin else { return }
         let names = stremio.libraryLane.categories.filter { $0.ids.contains(title.id) }.map(\.name)
         stremio.show(LibraryCategory.pickWords(name: title.name, names: names, joinedList: didJoin)) {
-            guard stremio.viewer?.id == who, stremio.veraTag(stremio.viewer) == whoTag else { return }
+            guard stremio.sameTitleViewer(owner) else { return }
             Task { @MainActor in
                 var ok = true
                 if didJoin {
@@ -930,8 +934,10 @@ struct LibraryCategoryPickSheet: View {
                     ok = (raw as? JSON)?.bool("ok") == true
                     if ok { stremio.noteTitleInList(title, inList: false, for: who) }
                 }
+                guard stremio.sameTitleViewer(owner) else { return }
                 if ok, let undo {
                     ok = await stremio.saveLibraryCategories(undo)
+                    guard stremio.sameTitleViewer(owner) else { return }
                 }
                 if !ok { stremio.show("Couldn't undo. Try again in a moment.") }
             }

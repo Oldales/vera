@@ -16,14 +16,56 @@ struct TitleViewerStamp: Equatable {
  */
 @MainActor
 struct TitleChangeUndo {
-    private let revert: @MainActor () -> Void
+    private let revert: @MainActor () -> Bool
 
     fileprivate init(_ revert: @escaping @MainActor () -> Void) {
-        self.revert = revert
+        self.revert = { revert(); return true }
     }
 
-    func undo() {
+    fileprivate init(_ order: TitleChangeOrder, _ key: String, _ revert: @escaping @MainActor () -> Void) {
+        let change = order.begin(key)
+        self.revert = { order.undo(change, revert) }
+    }
+
+    /** False when the title was changed again since: that newer change stays */
+    @discardableResult
+    func undo() -> Bool { revert() }
+}
+
+/**
+ * Which change of a title is the newest, for each kind (watched, My List, hidden): a save can fail after a later one was
+ * made, and that one stays as it is. When the later one fails too, both go.
+ */
+@MainActor
+final class TitleChangeOrder {
+    struct Change {
+        fileprivate let key: String
+        fileprivate let number: Int
+        /** The one it was made over */
+        fileprivate let over: Int?
+    }
+
+    private var count = 0
+    private var newest: [String: Int] = [:]
+    /** Failed under a newer one, by number */
+    private var failed: [Int: (change: Change, revert: @MainActor () -> Void)] = [:]
+
+    func begin(_ key: String) -> Change {
+        count += 1
+        let change = Change(key: key, number: count, over: newest[key])
+        newest[key] = count
+        return change
+    }
+
+    func undo(_ change: Change, _ revert: @escaping @MainActor () -> Void) -> Bool {
+        guard newest[change.key] == change.number else {
+            failed[change.number] = (change, revert)
+            return false
+        }
         revert()
+        newest[change.key] = change.over
+        if let over = change.over, let under = failed.removeValue(forKey: over) { _ = undo(under.change, under.revert) }
+        return true
     }
 }
 
@@ -105,7 +147,7 @@ extension Stremio {
 
         shared.watched(title.type, title.id, watched)
 
-        return TitleChangeUndo { [weak self] in
+        return TitleChangeUndo(homeLane.changeOrder, "watched|\(key)") { [weak self] in
             guard let self, self.sameTitleViewer(expected) else { return }
             self.libraryLane.titleChanged()
             if let prevHomeWatched {
@@ -207,7 +249,7 @@ extension Stremio {
             }
         }
 
-        return TitleChangeUndo { [weak self] in
+        return TitleChangeUndo(homeLane.changeOrder, "list|\(key)") { [weak self] in
             guard let self, self.sameTitleViewer(expected) else { return }
             self.libraryLane.titleChanged()
             if let prevHomeList {
@@ -299,7 +341,7 @@ extension Stremio {
 
         shared.moodsChanged()
 
-        return TitleChangeUndo { [weak self] in
+        return TitleChangeUndo(homeLane.changeOrder, "hidden|\(key)") { [weak self] in
             guard let self, self.sameTitleViewer(expected) else { return }
             self.libraryLane.titleChanged()
             if wasGone { self.homeLane.gone.insert(key) } else { self.homeLane.gone.remove(key) }
@@ -353,6 +395,7 @@ extension Stremio {
         libraryLane.dropTitles()
         LibraryLane.clearCached(defaults: cache)
         shared.moodsChanged()
+        searchLane.limitsChanged(stremio: self)
 
         return TitleChangeUndo { [weak self] in
             guard let self, self.sameTitleViewer(expected) else { return }
@@ -366,6 +409,7 @@ extension Stremio {
             self.libraryLane.dropTitles()
             LibraryLane.clearCached(defaults: self.cache)
             shared.moodsChanged()
+            self.searchLane.limitsChanged(stremio: self)
         }
     }
 }

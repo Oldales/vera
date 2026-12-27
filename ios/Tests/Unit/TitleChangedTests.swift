@@ -93,6 +93,33 @@ final class TitleChangedTests: XCTestCase {
         XCTAssertEqual(stremio.libraryLane.all?.first?.watched, false)
     }
 
+    /** A save that fails late takes back its own change, never a newer one of the same title */
+    func testAnOlderFailedSaveLeavesTheNewerChange() throws {
+        let shared = VeraShared(SpyEngine())
+        let stremio = makeStremio()
+        let film = Title(id: "tt99999901", type: "movie", name: "Harbour Lights")
+        let key = HomeTitleFilter.key(film)
+        stremio.libraryLane.all = [LibraryItem(id: film.id, type: film.type, name: film.name, watched: false, started: true, progress: 0.42)]
+
+        let first = try XCTUnwrap(stremio.noteTitleWatched(film, watched: true, for: "main", shared: shared))
+        let second = try XCTUnwrap(stremio.noteTitleWatched(film, watched: false, for: "main", shared: shared))
+        XCTAssertFalse(first.undo())
+        XCTAssertEqual(stremio.homeLane.watchedOverrides[key], false)
+        XCTAssertEqual(stremio.libraryLane.all?.first?.watched, false)
+
+        // The newer one fails as well: it's as it was before both
+        XCTAssertTrue(second.undo())
+        XCTAssertNil(stremio.homeLane.watchedOverrides[key])
+        XCTAssertEqual(stremio.libraryLane.all?.first?.progress ?? 0, 0.42, accuracy: 0.001)
+
+        // Another kind of change of the same title is not in the way
+        let listed = try XCTUnwrap(stremio.noteTitleInList(film, inList: false, for: "main"))
+        _ = try XCTUnwrap(stremio.noteTitleWatched(film, watched: true, for: "main", shared: shared))
+        XCTAssertTrue(listed.undo())
+        XCTAssertEqual(stremio.libraryLane.all?.map(\.id), [film.id])
+        XCTAssertEqual(stremio.homeLane.watchedOverrides[key], true)
+    }
+
     func testMyListPropagatesAcrossHomeBillboardAndLibraryAndRollsBack() throws {
         let stremio = makeStremio()
         let first = Title(id: "tt99999901", type: "movie", name: "Harbour Lights")

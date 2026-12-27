@@ -295,8 +295,7 @@ struct HomeView: View {
                                         onStopRotating: { onDone in
                                             homeGate { scope in
                                                 Task {
-                                                    await stremio.stopBillboardRotation(scope: scope)
-                                                    if stremio.sameHomeViewer(scope) { onDone() }
+                                                    if await stremio.stopBillboardRotation(scope: scope) { onDone() }
                                                 }
                                             }
                                         }

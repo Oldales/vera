@@ -24,7 +24,7 @@ struct SearchGridPage: View {
                 SearchGridHead(model: model, canPick: canPick) { picking = true }
                 typeBar
                 SearchGridLines(model: model, watchedHere: watchedHere) { sheet = .sort }
-                SearchGridResults(model: model, titles: titles)
+                SearchGridResults(model: model, titles: titles, watchedHere: watchedHere)
             }
             .padding(.bottom, VeraSpace.section)
         }
@@ -249,6 +249,8 @@ struct SearchGridResults: View {
     @Environment(\.veraWidth) private var screen
     var model: SearchGridModel
     var titles: [Title]
+    /** Hidden since the list came in, because they're watched now */
+    var watchedHere = 0
     @State private var seen = Seen()
 
     private var mixed: Bool { model.grid.type == "all" }
@@ -346,7 +348,7 @@ struct SearchGridResults: View {
             ) {
                 VeraButton(label: "Clear filters", kind: .primary) { model.clear() }
             }
-        } else if model.hidden > 0 {
+        } else if model.hidden + watchedHere > 0 {
             EmptyState(symbol: "eye.slash", title: "You've watched all of these", text: "Show them again, or pick another list.") {
                 VeraButton(label: "Show watched", kind: .primary) { model.change { $0.hideWatched = false } }
             }

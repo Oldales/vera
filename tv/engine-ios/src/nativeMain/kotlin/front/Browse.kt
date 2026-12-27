@@ -121,7 +121,7 @@ internal class Browsing(private val front: Front) {
     /** By a grid's key: its titles as the page gave them, for those that were left out because they're watched */
     private val grids = LinkedHashMap<String, ArrayList<Given>>()
 
-    /** One title of a grid's page. [out]: watched, so not in the grid. [told]: what it was marked since, once that matters */
+    /** One title of a grid's page. [out]: watched, so not in the grid. [told]: what it was marked since, from the first "not watched" on */
     private class Given(val page: Int, val row: JSONObject, val out: Boolean, var told: Boolean? = null) {
         val id: String = row.optString("id")
         val key: String = row.optString("type") + ":" + id
@@ -172,7 +172,8 @@ internal class Browsing(private val front: Front) {
                 if (!key.startsWith("$who|")) continue
                 for (g in given) {
                     if (g.id != id || (type.isNotEmpty() && g.row.optString("type") != type)) continue
-                    if (g.told == null && (on || !g.out)) continue
+                    // (one that was in the grid can have been taken out since, when it was marked watched)
+                    if (g.told == null && on) continue
                     g.told = on
                     if (!on) back = true
                 }

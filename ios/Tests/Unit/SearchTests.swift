@@ -936,6 +936,25 @@ final class SearchTests: XCTestCase {
         XCTAssertTrue(unrelated.noneMatch)
     }
 
+    /** 18+ or a kids profile's age changed: the first screen's lists are asked for again, and what was found is gone through again */
+    func testNewLimitsAskForSearchHomeAgain() async {
+        let engine = FakeSearchEngine(responses: [
+            "spotlights": [#"[{"id":"new","name":"New releases","line":"Just out.","grid":{"type":"all","preset":"New releases"}}]"#],
+        ])
+        let lane = SearchLane(shared: VeraShared(engine), defaults: freshDefaults())
+        lane.syncViewer(id: "main", tag: "main:0", stremio: nil)
+        // (Search hasn't been opened: nothing to ask for)
+        lane.limitsChanged(stremio: nil)
+        XCTAssertFalse(lane.homeLoading)
+        lane.loadSharedHomeSections()
+        await waitUntil { lane.homeAsked && !lane.homeLoading }
+        let before = engine.asked.filter { $0.name == "spotlights" }.count
+        lane.limitsChanged(stremio: nil)
+        await waitUntil { !lane.homeLoading }
+        XCTAssertEqual(engine.asked.filter { $0.name == "spotlights" }.count, before + 1)
+        XCTAssertEqual(lane.spotlights.map(\.id), ["new"])
+    }
+
     func testAnOpenedStudioStaysWhenItsListIsAnotherTypes() async {
         let engine = FakeSearchEngine(responses: [
             "brands": [#"[{"id":"c:1:Northstar","name":"Northstar","network":false,"grid":{"type":"movie","preset":"Northstar"}}]"#],

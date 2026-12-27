@@ -888,6 +888,8 @@ final class HomeLane: LaneState {
     var moodRows: (who: String, rows: [HomeMoodRow])?
     var billboardReady = false
     var billboardSeconds = 9
+    /** Never starts over: a change made for the viewer before is told apart by its number */
+    @ObservationIgnored let changeOrder = TitleChangeOrder()
     var pulled = false
     var refreshing = false
     var homeTurn = 0
@@ -1415,7 +1417,12 @@ extension Stremio {
         let snapshot = HomeRulesSnapshot(raw)
         let who = viewer?.id ?? snapshot.viewerId
         guard !who.isEmpty else { return }
+        let old = homeLane.rules
         homeLane.rules = snapshot
+        // (Search's first screen keeps its posters: they were chosen by the limits from before)
+        if let old, old.viewerId == snapshot.viewerId, old.kidsAge != snapshot.kidsAge || old.adultContent != snapshot.adultContent {
+            searchLane.limitsChanged(stremio: self)
+        }
         let nextLimits = currentAllowedLimits()
         if homeLane.allowedLimits != nil && homeLane.allowedLimits != nextLimits {
             homeLane.allowedIds = nil
@@ -1744,14 +1751,24 @@ extension Stremio {
         try? await Task.sleep(for: .milliseconds(800))
     }
 
-    func stopBillboardRotation(scope: TitleViewerStamp) async {
-        guard sameHomeViewer(scope) else { return }
+    /** False when it wasn't saved (it turns again then), or someone else is watching by now */
+    func stopBillboardRotation(scope: TitleViewerStamp) async -> Bool {
+        guard sameHomeViewer(scope) else { return false }
+        let before = homeLane.billboardSeconds
         homeLane.billboardSeconds = 0
         cache.set(0, forKey: "x.billboardSeconds")
-        await saveSetting("billboardInterval", json: "0")
-        if sameHomeViewer(scope) {
+        let saved = await saveSettingChecked("billboardInterval", json: "0")
+        guard sameHomeViewer(scope) else { return false }
+        if saved {
             show("Billboard rotation turned off")
+        } else {
+            if homeLane.billboardSeconds == 0 {
+                homeLane.billboardSeconds = before
+                cache.set(before, forKey: "x.billboardSeconds")
+            }
+            show("Couldn't turn off billboard rotation. Try again.")
         }
+        return saved
     }
 
     func removeFromContinue(_ id: String) { Task { await ask("dismiss", ["id": id]) } }

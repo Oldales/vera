@@ -141,6 +141,8 @@ internal fun titleJson(t: Title): JSONObject = json(
     "shape" to if (t.wide) "landscape" else null, "year" to t.year, "runtime" to t.runtime, "imdb" to t.imdb,
     "genres" to t.genres.takeIf { it.isNotEmpty() }, "description" to t.description,
     "inLibrary" to t.inLibrary.takeIf { it }, "watched" to t.watched.takeIf { it }, "trailer" to t.trailer,
+    // (Search's page reads it back: 18+ may be off by then)
+    "adult" to t.adult.takeIf { it },
 )
 
 /** A Kids profile's age limit and what it was allowed besides */

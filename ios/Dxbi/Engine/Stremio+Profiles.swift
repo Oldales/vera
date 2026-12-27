@@ -475,7 +475,8 @@ extension Stremio {
         let stamp = titleViewerStamp()
         profilesLane.adultSaving = true
         let undoChange = noteAdultContentChanged(on, for: viewer?.id, stamp: stamp)
-        let state = await dx("phone.veraAdultContent", on) as? JSON
+        // (the page saves it for whoever is watching there: never another viewer than the one who was asked)
+        let state = await dxForViewer(stamp.viewerId, "phone.veraAdultContent", on) as? JSON
         guard sameProfileSession(gen, viewerTag: whoTag) else { return false }
         profilesLane.adultSaving = false
         guard sameTitleViewer(stamp) else { return false }

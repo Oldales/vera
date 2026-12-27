@@ -1166,6 +1166,22 @@ final class SearchLane: LaneState {
         }
     }
 
+    /**
+     * 18+ was switched, or a kids profile's age changed: nothing chosen by the limits from before stays. What was found by
+     * typing is gone through again, and the first screen's lists are asked for again if they have been
+     */
+    func limitsChanged(stremio: Stremio?) {
+        spotTask?.cancel()
+        spotTask = nil
+        spotTitles = [:]
+        refreshPageIfNeeded()
+        guard homeAsked || homeLoading else { return }
+        let moods: Bool = homeLoading && homeLoadHasMoods
+        // (one that's on its way asked with the old limits: it doesn't do for this one)
+        homeLoading = false
+        loadHome(stremio: stremio, includeMoods: moods)
+    }
+
     /** Still the same load, for the same viewer */
     private func isHome(_ gen: Int, _ whoTag: String?) -> Bool {
         !Task.isCancelled && gen == homeGeneration && viewerTag == whoTag

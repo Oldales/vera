@@ -421,6 +421,16 @@ struct CategoryPickerSheet: View {
         stremio.details?.state == .ready && stremio.details?.metaId == title.id && stremio.titleLane.pages.asked == title.id
     }
 
+    /** Another title can be open by now: then by its id, as from a hold menu */
+    private func setInList(_ on: Bool, for who: String) async -> TitleSaved {
+        if opened { return await stremio.setInLibrary(on) }
+        let answer = await stremio.dxForViewer(who, "phone.veraSearchList", LibraryItem(title).bridgePayload, on, who) as? JSON
+        guard stremio.viewer?.id == who else { return .gone }
+        guard answer?.bool("ok") == true else { return .failed }
+        stremio.noteTitleInList(title, inList: on, for: who)
+        return .done
+    }
+
     private func save() {
         saving = true
         let who = self.who, before = self.before, title = self.title
@@ -437,19 +447,29 @@ struct CategoryPickerSheet: View {
                 saving = false
                 return stremio.show("Couldn't save categories. Try again.")
             }
-            let joined: Bool
-            if joins, opened { joined = await stremio.setInLibrary(true) == .done } else { joined = false }
+            if joins {
+                switch await setInList(true, for: who) {
+                case .done: break
+                case .gone: return dismiss()
+                case .failed:
+                    // (in a category but not in My List it would be nowhere to be seen)
+                    _ = await stremio.saveLibraryCategories(before, of: who)
+                    guard stremio.viewer?.id == who else { return dismiss() }
+                    saving = false
+                    return stremio.show("Couldn't add \(title.name) to My List. Try again.")
+                }
+            }
             guard stremio.viewer?.id == who else { return dismiss() }
             VeraHaptics.confirm()
             dismiss()
-            stremio.show(TitleWords.categoryPickWords(titleName: title.name, names: names, joinedList: joined)) {
+            stremio.show(TitleWords.categoryPickWords(titleName: title.name, names: names, joinedList: joins)) {
                 Task {
                     switch await stremio.saveLibraryCategories(before, of: who) {
                     case .gone: return
                     case .failed: return stremio.show("Couldn't undo that. Try again.")
                     case .done: break
                     }
-                    if joined, opened, await stremio.setInLibrary(false) == .failed { stremio.show("Couldn't take it out of My List. Try again.") }
+                    if joins, await setInList(false, for: who) == .failed { stremio.show("Couldn't take it out of My List. Try again.") }
                 }
             }
         }

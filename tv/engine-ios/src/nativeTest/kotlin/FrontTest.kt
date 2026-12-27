@@ -9,6 +9,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -252,6 +253,53 @@ class FrontTest {
         f.watching("ben")
         val ben = f.all("search", json("words" to "lighthouse")).last() as JSONObject
         assertEquals(listOf("tt0000002"), ben.optJSONArray("titles").objects().filter { it.optBoolean("watched") }.map { it.optString("id") })
+    }
+
+    private fun Front.adult(on: Boolean) = tell("page", json("type" to "rules", "data" to json(
+        "viewerId" to "ann", "viewerName" to "ann", "kidsAge" to 0, "adultContent" to on, "hidden" to emptyList<String>(), "allowed" to emptyList<String>(),
+    )).toString())
+
+    @Test
+    fun aTitleMarkedAdultGoesFromWhatWasFoundOnceItsOff() = test {
+        search(metas(film("tt0000001", "Lighthouse"), film("tt0000002", "Lighthouse Two", "adult" to true)))
+        val f = front()
+        f.adult(true)
+        f.addons("ann")
+        f.ready()
+        val found = f.all("search", json("words" to "lighthouse")).last() as JSONObject
+        suspend fun shown(): Set<String> {
+            val o = f.answer("searchPage", json("found" to found, "choices" to json("type" to "all", "sort" to "best"))) as JSONObject
+            return (listOfNotNull(o.optJSONObject("top")) + o.optJSONArray("titles").objects()).map { it.optString("id") }.toSet()
+        }
+        assertEquals(setOf("tt0000001", "tt0000002"), shown())
+        f.adult(false)
+        assertEquals(setOf("tt0000001"), shown())
+    }
+
+    /** The page says "signed out" at every change of its `ctx`: what a guest has open stays */
+    @Test
+    fun aGuestKeepsWhatsOpen() = test {
+        sites["https://addon.example/meta/movie/tt0000001.json"] = { json("meta" to film("tt0000001", "One")).toString() }
+        search(metas(film("tt0000001", "Lighthouse")))
+        browse()
+        val f = front()
+        f.tell("account", """{"key":"","share":""}""")
+        f.watching()
+        f.all("details", json("type" to "movie", "id" to "tt0000001"))
+        val b = Browse(f)
+        b.loaded(1)
+        val had = b.ids()
+        f.tell("account", """{"key":"","share":""}""")
+        assertNotNull(f.net.metaKeep?.get("ann", "movie", "tt0000001"))
+        assertFalse(b.over.isCompleted)
+        b.act("more")
+        b.until { it.optJSONArray("titles").objects().size > had.size && !it.optBoolean("loading") }
+        assertNotNull(f.answer("searchPage", json("found" to f.all("search", json("words" to "lighthouse")).last(), "choices" to json("type" to "all", "sort" to "best"))))
+        // (the file can be thrown away while the app is open: another account is still another one)
+        folder.listFiles().orEmpty().filter { it.name == "vera-account" }.forEach { it.delete() }
+        f.tell("account", """{"key":"one@example.com","share":""}""")
+        assertNull(f.net.metaKeep?.get("ann", "movie", "tt0000001"))
+        b.over.await()
     }
 
     /** With an addon that has an AI list next to its own */
@@ -727,6 +775,28 @@ class FrontTest {
         watched("tt0000011", true)
         b.loaded(10)
         assertTrue("tt0000023" !in b.ids())
+    }
+
+    @Test
+    fun aTitleThatWasInAGridComesBackAfterWatchedAndNotWatched() = test {
+        browse()
+        page["phone.veraSearchBrowse"] = { json("items" to listOf(film("tt0000001", "Title 1"), film("tt0000002", "Title 2"), film("tt0000003", "Title 3")), "more" to false, "total" to 3) }
+        val f = front()
+        f.watching()
+        val b = Browse(f)
+        b.loaded(3)
+        fun watched(on: Boolean) = f.tell("watched", json("type" to "movie", "id" to "tt0000002", "on" to on).toString())
+        watched(true)
+        b.job.cancel()
+        b.over.await()
+        // (opened again without it, then marked not watched after all)
+        val again = Browse(f, id = "again")
+        again.loaded(2)
+        assertEquals(listOf("tt0000001", "tt0000003"), again.ids())
+        watched(false)
+        again.loaded(3)
+        assertEquals(listOf("tt0000001", "tt0000002", "tt0000003"), again.ids())
+        assertEquals(0, again.now.optInt("hidden"))
     }
 
     @Test

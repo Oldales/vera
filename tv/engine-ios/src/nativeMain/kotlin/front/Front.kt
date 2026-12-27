@@ -70,6 +70,8 @@ class Front internal constructor(
 ) {
     private val lock = Any()
     private var savedText = settingsText
+    /** The account it was last told of, as a print. Nil: not told yet since the app opened */
+    private var accountPrint: String? = null
     private var account = ""
 
     @Volatile
@@ -209,10 +211,12 @@ class Front internal constructor(
     private fun accountIs(key: String, share: String) {
         val print = VeraPluginSettings.fingerprint(key)
         val file = File(folder, "vera-account")
-        val saved = if (file.exists()) file.readText() else null
-        val changed = saved != print
-        if (changed || key.isEmpty()) {
-            if (saved != null || key.isEmpty()) {
+        // (the page says who's signed in over and over, a guest too: only another account than the last one clears anything.
+        // The system may throw the file away while the app is open)
+        val last = accountPrint ?: if (file.exists()) file.readText() else null
+        accountPrint = print
+        if (last != print) {
+            if (last != null) {
                 net.clearAccountCaches()
                 browsing.clear()
                 SearchGridKept.clear()
@@ -224,10 +228,8 @@ class Front internal constructor(
                 }
                 before.cancel()
             }
-            if (changed) {
-                folder.mkdirs()
-                file.writeText(print)
-            }
+            folder.mkdirs()
+            file.writeText(print)
         }
         if (account != share) { account = share; readSettings() }
     }
