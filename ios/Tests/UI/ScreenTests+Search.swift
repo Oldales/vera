@@ -464,7 +464,8 @@ extension ScreenTests {
 
             if size == .normal {
                 let create = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Create a mood")).firstMatch
-                scrollBack(to: create)
+                // (clear of the search field that stays at the top: under it, it only counts as tappable)
+                scroll(to: create, inset: 170)
                 create.tap()
                 waitFor("What mood are you in?")
                 XCTAssertFalse(app.staticTexts["Search by description"].exists)
