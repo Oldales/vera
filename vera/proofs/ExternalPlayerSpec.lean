@@ -69,9 +69,35 @@ theorem gone_writes_nothing (s : State) (h : s.gone = true) (es : List Event) : 
 theorem chosen_lets_go (s : State) (v : Nat) (es : List Event) : writes s (.chosen v :: es) = [] := by
   simp [writes, gone_writes_nothing (step s (.chosen v)) rfl es]
 
-/-- It opens on the answer given last, after its place was looked up. -/
-def opens (atFirst afterwards : Bool) : Bool := atFirst && afterwards
+/-- Stremio's core changes profile before Vera's viewer does. Its switches are counted, and Vera's viewer is known to be the
+core's only when the profiles last applied were read since the last one (`veraStremio.settle`). -/
+def settled (readAt switches : Nat) : Bool := readAt == switches
 
-theorem refused_afterwards_stays_closed (atFirst : Bool) : opens atFirst false = false := by simp [opens]
+/-- It opens on the answer given last, after its place was looked up, about a viewer known to be the core's. `askedAt`: the
+switches counted when the title was asked about. -/
+def opens (atFirst afterwards : Bool) (askedAt readAt switches : Nat) : Bool :=
+  atFirst && afterwards && settled readAt switches && askedAt == switches
+
+theorem refused_afterwards_stays_closed (atFirst : Bool) (q r n : Nat) : opens atFirst false q r n = false := by simp [opens]
+
+/-- A switch the viewer hasn't followed yet keeps it closed, whatever was answered for the last viewer. -/
+theorem switched_since_stays_closed (a b : Bool) (q r n : Nat) (h : r < n) : opens a b q r n = false := by
+  have : r ≠ n := Nat.ne_of_lt h
+  simp [opens, settled, this]
+
+/-- Any switch while the title was looked up does too, also there and back: the answer may be the other viewer's. -/
+theorem switched_while_asked_stays_closed (a b : Bool) (q r n : Nat) (h : q < n) : opens a b q r n = false := by
+  have : q ≠ n := Nat.ne_of_lt h
+  simp [opens, this]
+
+/-- Which look-up's video is kept when `mine` is done and `kept` was there: the one opened last. -/
+def keep (kept : Option Nat) (mine : Nat) : Nat :=
+  match kept with
+  | some k => if mine < k then k else mine
+  | none => mine
+
+theorem never_an_older_one (k mine : Nat) : k ≤ keep (some k) mine ∧ mine ≤ keep (some k) mine := by
+  simp only [keep]
+  split <;> omega
 
 end Vera.ExternalPlayer
