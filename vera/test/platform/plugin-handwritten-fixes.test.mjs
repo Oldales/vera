@@ -158,6 +158,7 @@ test("Windows and web TV: a title its addon marks adult is no card with 18+ off,
     scheduleSync: () => { syncs += 1; },
     setTimeout: () => 1, // (the late look has its own test)
     currentRoute: () => "board",
+    location: { hash: "#/" },
     veraSearch: { allowAdult: () => on },
   });
   vm.runInContext([
@@ -180,7 +181,7 @@ test("Windows and web TV: a title its addon marks adult is no card with 18+ off,
   assert.equal(syncs, 2, "and only once");
   const off = (id, own) => {
     const attrs = {};
-    restrict.card({ dataset: {}, toggleAttribute(k, v) { attrs[k] = v; } }, { type: "movie", id }, own);
+    restrict.card({ dataset: {}, closest: () => null, toggleAttribute(k, v) { attrs[k] = v; } }, { type: "movie", id }, own);
     return attrs["data-dx-off"];
   };
   assert.deepEqual(["tt1", "tt2", "tt3", "tt4"].map((id) => off(id)), [false, true, true, false]);
@@ -193,6 +194,7 @@ test("Windows and web TV: an addon's row that comes just after the last look sti
   const src = plugin();
   let on = false;
   let route = "board";
+  let query = "";
   let fails = false;
   let content = [];
   const reads = [];
@@ -203,6 +205,7 @@ test("Windows and web TV: an addon's row that comes just after the last look sti
     setTimeout: (fn, ms) => { timers.push([fn, ms]); return timers.length; },
     metadataSource: { generation: 1, refresh() {} },
     currentRoute: () => route,
+    location: { get hash() { return `#/${route}${query}`; } },
     core: () => ({ getState: async (model) => { reads.push(model); if (fails) throw new Error("not loaded"); return model === "board" ? { catalogs: [{ content: { content } }] } : {}; } }),
     scheduleSync: () => {},
     veraSearch: { allowAdult: () => on },
@@ -215,9 +218,9 @@ test("Windows and web TV: an addon's row that comes just after the last look sti
   ].join("\n"), ctx);
   const { coreMeta, restrict } = ctx.out;
   const title = (id, more) => ({ id, type: "movie", name: id, poster: "p", links: [], ...more });
-  const off = (id, own) => {
+  const off = (id, own, row = "") => {
     const attrs = {};
-    restrict.card({ dataset: {}, toggleAttribute(k, v) { attrs[k] = v; } }, { type: "movie", id }, own);
+    restrict.card({ dataset: {}, closest: (rows) => (row && rows.includes(row) ? {} : null), toggleAttribute(k, v) { attrs[k] = v; } }, { type: "movie", id }, own);
     return attrs["data-dx-off"];
   };
   content = [title("tt1")];
@@ -237,6 +240,9 @@ test("Windows and web TV: an addon's row that comes just after the last look sti
   await look(0);
   assert.deepEqual(reads, ["board"], "only the page's own model");
   assert.deepEqual([off("tt2"), off("tt3")], [true, false]);
+  // Vera's own rows aren't in the core: nothing to ask there
+  off("tt8", false, ".dxe-foryou");
+  assert.equal(timers.length, 1);
   // a title the core never tells of is asked for once, not on every sync
   off("tt4");
   await look(1);
@@ -273,6 +279,33 @@ test("Windows and web TV: an addon's row that comes just after the last look sti
   off("tt6");
   await look(5);
   assert.deepEqual(reads.filter((m) => m === "board"), ["board"]);
+  // another filter on the same page: the read finds the new list still empty, and the title asks again there
+  content = [];
+  off("tt7");
+  query = "?genre=b";
+  await look(6);
+  content = [title("tt7", { links: [{ category: "Genres", name: "Adult" }] })];
+  assert.equal(off("tt7"), false);
+  await look(7);
+  assert.equal(off("tt7"), true);
+  // what comes while a read runs waits for the next one, and what that read was for isn't asked twice
+  off("tt10");
+  reads.length = 0;
+  timers[8][0]();
+  await Promise.resolve();
+  off("tt10");
+  off("tt11");
+  assert.equal(timers.length, 9);
+  await new Promise((done) => setImmediate(done));
+  assert.equal(timers.length, 10);
+  await look(9);
+  assert.deepEqual([reads.length, timers.length], [2, 10]);
+  // another account or language: what waited is dropped with the rest
+  off("tt12");
+  coreMeta.waiting.clear();
+  reads.length = 0;
+  await look(10);
+  assert.deepEqual([reads.length, timers.length], [0, 11]);
 });
 
 test("Switching 18+ has the cards already on the page gone over again", () => {
