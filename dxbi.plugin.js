@@ -20701,7 +20701,7 @@ const syncPack = {
       if (store.get(`moodSearch:${id}`, null) != null) store.set(`moodSearch:${id}`, null); // (and its yes to description search)
       if (store.get(`adultContent:${id}`, null) != null) store.set(`adultContent:${id}`, null); // (and its adult 18+ opt-in)
       const wasCurrent = v.current === id;
-      if (typeof viewerProgress !== "undefined" && viewerProgress.playing && viewerProgress.playing.viewer === id) {
+      if (typeof viewerProgress !== "undefined" && viewerProgress.playing && viewerProgress.who() === id) {
         viewerProgress.playing = null;
         viewerProgress.last = null;
       }
@@ -76262,9 +76262,11 @@ function createMoods(deps = {}) {
     // (Stremio's core changes profile before Vera's viewer does: asked about whoever the core is on, and still is afterwards)
     try {
       if (!await veraStremio.settle()) return false;
-      const who = viewers.current().id, turn = viewers.veraTurn || 0;
+      // (each switch counts, there and back too: the answer may be the other viewer's. The core's own, and Vera's)
+      const now = () => `${viewers.current().id} ${veraStremio.coreTurn} ${viewers.veraTurn || 0}`;
+      const before = now();
       if (await veraExternalVerdict(asked) !== "allow" || !await veraStremio.settle()) return false;
-      return viewers.current().id === who && (viewers.veraTurn || 0) === turn && !veraExternalBarred() ? "allow" : false;
+      return now() === before && !veraExternalBarred() ? "allow" : false;
     } catch (_) {
       return false;
     }

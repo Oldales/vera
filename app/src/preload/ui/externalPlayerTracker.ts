@@ -42,7 +42,7 @@ const MINE = `const viewerNow = () => { const dx = window.__dxbi; return (dx && 
         if (now.turn !== then.turn || (now.id !== id && !(then.profile && now.profile === then.profile))) { ext.active = false; ext.gone = true; }
         return !ext.gone;
     };
-    const mine = (ext) => !!ext && ext.active && theirs(ext);
+    const mine = (ext) => !!ext && theirs(ext) && ext.active;
     const drop = (ext) => {
         if (ext && ext.off) ext.off();
         if (window.__dxbiExternal === ext) delete window.__dxbiExternal;

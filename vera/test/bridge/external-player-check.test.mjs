@@ -37,16 +37,18 @@ function world({ verdict = async () => "allow" } = {}) {
     syncMerge: { same: (x, y) => JSON.stringify(x) === JSON.stringify(y) },
     viewers: {
       veraTurn: 0, list: () => v, save: (next) => { v = next; }, current: () => v.list.find((x) => x.id === v.current),
-      veraHere() { this.veraTurn++; }, signedInNow() {}, signedOutNow() {},
+      veraHere(id) { if (id !== v.current) this.veraTurn++; }, // (as the plugin's: reconcile has saved the new one by then) signedInNow() {}, signedOutNow() {},
     },
     restrict: { kidsAge: () => (ctx.viewers.current().kids ? 7 : 0) },
     veraPlayerLinkVerdict: async () => { w.asked = ctx.viewers.current().id; return { verdict: await verdict(w) }; },
   };
   vm.runInNewContext(`${cut("  const veraStremio = {", "  const veraProfilesPollMs")}
-${cut("  window.__veraCanPlayExternal =", "  accountSession.onAccountSwitch(\"desktopDownloads\"")}`, ctx);
+${cut("  window.__veraCanPlayExternal =", "  accountSession.onAccountSwitch(\"desktopDownloads\"")}
+this.follow = () => veraStremio.read();`, ctx);
   w.ask = () => window.__veraCanPlayExternal({ url: "https://files.test/a.mkv", hash: "#/player/x" });
   w.switch = (to) => { w.core = to; for (const fn of events) fn({ name: "CoreEvent", args: { event: "ProfileSwitched", args: { uid: to } } }); };
   w.viewer = () => ctx.viewers.current().id;
+  w.follow = () => ctx.follow();
   w.dataset = dataset;
   return w;
 }
@@ -72,6 +74,19 @@ test("switched while the title is looked up: the answer was about someone else",
   assert.equal(await w.ask(), false);
   const silent = world({ verdict: async (x) => { x.core = "p2"; return "allow"; } });
   assert.equal(await silent.ask(), false, "also when the core said nothing");
+});
+
+test("there and back while the title is looked up: the answer may be the other viewer's", async () => {
+  const w = world({ verdict: async (x) => {
+    x.switch("p2");
+    await x.follow();
+    assert.equal(x.viewer(), "k");
+    x.switch("p1");
+    return "allow";
+  } });
+  assert.equal(await w.ask(), false);
+  assert.equal(w.viewer(), "a");
+  assert.equal(await world().ask(), "allow");
 });
 
 test("a read that started before the switch doesn't settle it", async () => {
@@ -113,4 +128,18 @@ test("a video open while a sync gives its viewer another id: its place and watch
   assert.equal(data["progress:new"].tt99999901.done, true);
   say("Seek", { time: 0, duration: 3600000 });
   assert.deepEqual(Object.keys(data["progress:new"]), [], "back to the start forgets it there too");
+});
+
+test("the viewer a sync kept is deleted while their video is open: nothing of it is written again", () => {
+  const wrote = [];
+  const viewerProgress = { playing: { id: "tt99999901", viewer: "old" }, last: { time: 5 }, who: () => "new" };
+  const ctx = { viewerProgress, viewerLibrary: { forget() {} }, store: { get: () => null }, applyAccent() {} };
+  const from = source.indexOf("    remove(id) {", source.indexOf("  const viewers = {"));
+  const remove = source.slice(from, source.indexOf("    rename(id, name) {", from));
+  const viewers = vm.runInNewContext(`({ ${remove} })`, ctx);
+  let v = { list: [{ id: "new" }, { id: "b" }], current: "new" };
+  Object.assign(viewers, { list: () => v, save: (x) => { v = x; }, forgetLater() {}, veraHere: () => wrote.push(viewerProgress.playing) });
+  viewers.remove("new");
+  assert.deepEqual(wrote, [null], "let go of before the switch saves the open video's place");
+  assert.equal(viewerProgress.last, null);
 });

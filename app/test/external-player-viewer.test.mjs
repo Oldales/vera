@@ -237,3 +237,14 @@ test("a look-up that ends after a newer one's leaves the newer one", async () =>
     assert.equal(w.window.__dxbiExternal.opened, second.opened);
     assert.equal(w.listeners.size, 1, "only the newer one listens");
 });
+
+test("someone else chosen while the stream is still being loaded: the card goes at the next report", async () => {
+    const w = world({ events: false });
+    const { found } = await w.tracker.prepare(URL);
+    const starting = w.tracker.start(found); // (waits for Stremio's player page)
+    w.choose("v2");
+    await w.at(3);
+    assert.equal(w.card.at(-1), "hidden");
+    await starting;
+    assert.deepEqual(w.writes, []);
+});
