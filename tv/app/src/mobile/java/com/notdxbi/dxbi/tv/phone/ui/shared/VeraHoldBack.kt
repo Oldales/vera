@@ -19,7 +19,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
-import androidx.navigation.NavBackStackEntry
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.notdxbi.dxbi.tv.phone.veraHoldBackTip
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -30,8 +30,11 @@ import kotlinx.coroutines.withContext
  * (HoldBackSpec.lean; the rules are in VeraNav.kt, the steps in VeraTitleMotion.leaveAll).
  */
 
+/** Back held on a title page: [go]es to the start; [routes]: the back stack up to it; [tip]: it may say so */
+internal class VeraHoldBack(val routes: List<String?>, val tip: Boolean, val go: () -> Unit)
+
 /** What holding Back does on this title page; null on the first one, where it does no more than a tap */
-internal val LocalVeraHoldBack = staticCompositionLocalOf<(() -> Unit)?> { null }
+internal val LocalVeraHoldBack = staticCompositionLocalOf<VeraHoldBack?> { null }
 
 /** A title page's Back button: a 48 dp target like an IconButton's, that can also be held */
 @OptIn(ExperimentalFoundationApi::class)
@@ -40,12 +43,14 @@ internal fun VeraBackButton(onBack: () -> Unit, content: @Composable BoxScope.()
     val hold = LocalVeraHoldBack.current
     val context = LocalContext.current
     val view = LocalView.current
-    val all = hold?.let { go ->
+    val all = hold?.let {
         {
             VeraHoldBackSeen.mark(context)
-            go()
+            it.go()
         }
     }
+    // (said by the arrow itself: a page without one, as a kids profile's "Not for you", keeps the tip for later)
+    if (hold?.tip == true) VeraHoldBackTip(hold.routes)
     Box(
         Modifier
             .veraPress(0.92f)
@@ -63,15 +68,16 @@ internal fun VeraBackButton(onBack: () -> Unit, content: @Composable BoxScope.()
     )
 }
 
-/** Says once that Back can be held, on the page of [entry], once it has come to rest with [routes] on the back stack */
+/** Says once that Back can be held, once this page has come to rest with [routes] on the back stack */
 @Composable
-internal fun VeraHoldBackTip(entry: NavBackStackEntry, routes: List<String?>) {
+private fun VeraHoldBackTip(routes: List<String?>) {
     if (!veraHoldBackTip(routes, seen = false)) return
     val context = LocalContext.current
-    LaunchedEffect(entry.id) {
+    val page = LocalLifecycleOwner.current
+    LaunchedEffect(page) {
         if (!veraHoldBackTip(routes, withContext(Dispatchers.IO) { VeraHoldBackSeen.get(context) })) return@LaunchedEffect
         // (RESUMED: the page is in place, on top, and no player is over it)
-        entry.lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.RESUMED) }
+        page.lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.RESUMED) }
         VeraHoldBackSeen.mark(context)
         VeraNotice.say(context, "Hold the back arrow to return to where you started")
     }

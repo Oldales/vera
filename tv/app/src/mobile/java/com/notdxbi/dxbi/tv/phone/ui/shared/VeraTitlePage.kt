@@ -322,6 +322,13 @@ internal class VeraTitlePage(val flight: TitleFlight) {
         woken.trySend(Unit)
     }
 
+    /** At rest from now on, without waiting for the flight's next frame to say so */
+    fun rests() {
+        flight.stay()
+        phase = flight.phase
+        wake()
+    }
+
     fun closes() { inHero = atTop() }
 
     /** Drives the flight, a frame at a time, for as long as the page is there */
@@ -504,8 +511,10 @@ internal class VeraTitleMotion(private val nav: NavHostController, private val s
         val gone = nav.currentBackStack.value.takeLast(steps).map { it.id }
         // (held while it still opened: no flight, and no poster to keep a place for)
         if (p?.phase == FlightPhase.Opening) {
-            p.flight.stay()
-            p.wake()
+            p.rests()
+            // (now, not a frame from now: the NavHost still holds the screen under a pull let go, and a page that flies
+            // in would stay over the screen it's taken off for)
+            changed(p, FlightPhase.Rest)
         }
         if (flying === p) flying = null
         VeraPosters.forget()
