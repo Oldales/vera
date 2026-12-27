@@ -90,7 +90,9 @@ class CastSync(
         if (waits && !waited && now - movedMs > SETTLES_MS && now - readMs < SETTLES_MS) stalls++
         waited = waits
         val plays = ui.playback == CastUiState.Playback.PLAYING && !ui.standsStill && state.seen && !state.reconnecting
-        view = View(state.sync?.on == true, ui.positionMs, ui.positionAtMs, plays, ui.speed, ui.audio.firstOrNull { it.chosen }?.id)
+        // (one that was asked for plays only once the phone has it)
+        val sound = if (state.soundAsked) view.sound else ui.audio.firstOrNull { it.chosen }?.id
+        view = View(state.sync?.on == true, ui.positionMs, ui.positionAtMs, plays, ui.speed, sound)
         if (state.sync?.on != true) return
         val file = state.choice.subtitle
         val language = state.subtitles.firstOrNull { it.url == file }?.language
@@ -119,7 +121,7 @@ class CastSync(
     private fun take(turn: Int, asked: String, state: SyncState, says: SyncSays, found: Boolean, certain: Boolean) {
         val run = run ?: return
         if (turn != this.turn || asked != this.asked || run.state.sync?.on != true) return
-        val there = if (state.held || !found) null else run.fit(asked, CastFit(state.file, state.timing), certain)
+        val there = if (state.held || !found || stalls >= STALLS) null else run.fit(asked, CastFit(state.file, state.timing), certain)
         val fits = says == SyncSays.FITS || says == SyncSays.SWITCHED
         run.sync(CastAutoSync(true, when {
             there == CastRun.Fits.REFUSED -> SyncSays.REFUSED
@@ -213,7 +215,7 @@ class CastSync(
         val busy = stalls >= STALLS
         answer(state, if (counted) SyncSays.COUNTED else if (busy) SyncSays.BUSY else null)
         val listens = view.plays && !deaf && !counted && !busy && !state.held && !state.told
-        awake(listens)
+        awake(listens && (director.follows || director.waits))
         return if (listens && director.follows) listen(now) else IDLE_MS
     }
 

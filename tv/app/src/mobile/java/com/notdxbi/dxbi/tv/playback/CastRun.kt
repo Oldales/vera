@@ -80,6 +80,8 @@ class CastRun(
         val speed = Setting(speed)
         val look = Setting(look)
         val askedBefore = through?.asked ?: 0
+        /** What it was sent for. ([choice] goes on from there with each switch.) */
+        val sentFor = choice
         /** The subtitles ([CastTrack.file]) the TV asked this phone for, also ones that are off: it can have them before they're chosen */
         val fetched = HashSet<Long>()
         /** And the ones this phone couldn't get then: the TV won't ask for them again by itself */
@@ -367,11 +369,12 @@ class CastRun(
                 host.say(if (s.forSound) CANT_SOUND else "The TV couldn't change the subtitles")
                 val back = checkNotNull(worked) { "a reload without a load that worked" }
                 val now = state.choice
-                if (now.subtitle == s.choice.subtitle && s.choice.fit != back.choice.fit) verasRefused = true
+                val refused = s.sentFor
+                if (now.subtitle == refused.subtitle && refused.fit != back.choice.fit) verasRefused = true
                 state = state.copy(choice = when {
-                    now == s.choice -> back.choice
+                    now == refused -> back.choice
                     // (what the viewer did meanwhile stays, and comes after it: `viewersOwnStays`, `refusedFitIsntAskedAgain`)
-                    now.subtitle == s.choice.subtitle && now.fit == s.choice.fit -> now.copy(fit = back.choice.fit.takeIf { back.choice.subtitle == now.subtitle })
+                    now.subtitle == refused.subtitle && now.fit == refused.fit -> now.copy(fit = back.choice.fit.takeIf { back.choice.subtitle == now.subtitle })
                     else -> now
                 })
                 send(s.load.again(step, relay = relays.before != null)!!, relays.before, back.tracks, back.choice, change = true, controls = false, back.line, s.forSound)
