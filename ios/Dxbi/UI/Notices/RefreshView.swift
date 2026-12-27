@@ -23,6 +23,8 @@ struct RefreshSheet: ViewModifier {
     func body(content: Content) -> some View {
         content
             .onChange(of: phase, initial: true) { _, now in
+                // (a sheet that never got its turn doesn't come up by surprise the next time)
+                if now == .background { reminder.asked = false }
                 guard now == .active else { return }
                 turns += 1
                 Task { await reminder.freshen() }
@@ -34,6 +36,8 @@ struct RefreshSheet: ViewModifier {
                 // (What's new and a new version go first)
                 if !reminder.asked { try? await Task.sleep(for: .seconds(3)) }
                 while !Task.isCancelled, !Updates.bare { try? await Task.sleep(for: .seconds(0.5)) }
+                // (opened from a reminder, Vera may not know yet whether iOS allows them: the buttons go by that)
+                await reminder.freshen()
                 guard !Task.isCancelled, wanted else { return }
                 open = true
                 reminder.asked = false
@@ -75,8 +79,8 @@ struct RefreshView: View {
                 VStack(alignment: .leading, spacing: VeraSpace.md) {
                     Text("How to refresh").veraFont(.header).foregroundStyle(Dx.text).accessibilityAddTraits(.isHeader)
                     step(1, "Connect to Wi-Fi and turn on SideStore's VPN.")
-                    step(2, "In SideStore, open My Apps and tap the days beside Vera.")
-                    step(3, "Do the same for SideStore itself.")
+                    step(2, "In SideStore, open My Apps and tap Refresh All.")
+                    step(3, "Check the days beside Vera and SideStore. If SideStore runs out, you need a computer again.")
                 }
                 if reminder.wanted, reminder.permission == .denied {
                     Text("Notifications are off for Vera, so it can't remind you. Turn them on in iOS Settings.").veraFont(.small).foregroundStyle(Dx.warn)

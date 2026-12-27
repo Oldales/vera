@@ -262,6 +262,16 @@ extension ScreenTests {
         }
     }
 
+    /** It runs out tomorrow, on a kids profile: that's for a grown-up */
+    func testRefreshStaysOffKidsProfiles() throws {
+        try open("refresh-kids")
+        waitFor("Continue Watching")
+        XCTAssertFalse(element("How to refresh").waitForExistence(timeout: 8))
+        tab("Profile")
+        waitFor("Report a problem")
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Keep Vera working")).firstMatch.exists)
+    }
+
     func testReport() throws {
         for size in sizes {
             try openReport("report", text: size)

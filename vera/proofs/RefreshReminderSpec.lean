@@ -85,12 +85,10 @@ def notice (o : Open) : Notice :=
   else if o.signedFor ≤ 30 ∧ o.asked = false ∧ o.remindersOn = false then .question
   else .none
 
-/-- What is kept once a notice is on screen. A sheet about running out offers reminders too, so it's also the question -/
+/-- What is kept once the sheet is on screen, by itself or opened by hand. It always offers reminders, so nobody is asked
+about those again -/
 def shown (o : Open) : Open :=
-  match notice o with
-  | .none => o
-  | .due => { o with toldFor := some o.expires, asked := true }
-  | .question => { o with asked := true }
+  { o with asked := true, toldFor := if o.expires - o.now ≤ soon then some o.expires else o.toldFor }
 
 theorem nothingOnceItRanOut (o : Open) (h : o.expires ≤ o.now) : notice o = .none := by
   simp [notice, h]
@@ -99,28 +97,53 @@ theorem soonIsTold (o : Open) (h : o.now < o.expires) (s : o.expires - o.now ≤
     notice o = .due := by
   simp [notice, Nat.not_le.mpr h, s, n]
 
-/-- After a notice, opening Vera again right away shows nothing -/
-theorem onlyOnce (o : Open) (h : notice o ≠ .none) : notice (shown o) = .none ∨ notice o = .question := by
-  cases c : notice o with
-  | none => exact absurd c h
-  | question => exact Or.inr rfl
-  | due =>
-    left
-    have s : shown o = { o with toldFor := some o.expires, asked := true } := by
-      unfold shown; rw [c]
-    rw [s]
-    simp [notice]
+/-- After the sheet, opening Vera again right away shows nothing -/
+theorem onlyOnce (o : Open) : notice (shown o) = .none := by
+  unfold notice shown
+  by_cases s : o.expires - o.now ≤ soon <;> simp [s]
 
-/-- The question never comes a second time, whenever Vera opens -/
-theorem askedOnce (o : Open) (later : Nat) (e : Nat) : notice { shown { o with asked := true } with now := later, expires := e } ≠ .question := by
-  have a : (shown { o with asked := true }).asked = true := by
-    unfold shown
-    split <;> rfl
+/-- The question never comes after the sheet has been seen, whenever Vera opens and whatever it's signed for by then -/
+theorem askedOnce (o : Open) (later e : Nat) : notice { shown o with now := later, expires := e } ≠ .question := by
+  have a : (shown o).asked = true := rfl
   unfold notice
   simp only [a]
   split
   · simp
   · split <;> simp
+
+/-! Planning adds the reminders one by one. iOS takes a moment for each, and in that moment someone can turn them off:
+`turnOff` takes away what's there, and the one iOS is still taking lands after it. -/
+
+/-- Whether reminders are still on, and what iOS holds -/
+abbrev Held := Bool × List Nat
+
+/-- The reminder [id], where [off] is the one during which they're turned off -/
+def add (off : Option Nat) (h : Held) (id : Nat) : Held :=
+  if !h.1 then h else if off = some id then (false, [id]) else (true, h.2 ++ [id])
+
+def plan (ids : List Nat) (off : Option Nat) : List Nat :=
+  let h := ids.foldl (add off) (true, [])
+  if h.1 then h.2 else []
+
+theorem offStaysOff (ids : List Nat) (off : Option Nat) (held : List Nat) : (ids.foldl (add off) (false, held)).1 = false := by
+  induction ids with
+  | nil => rfl
+  | cons _ _ next => simpa [add] using next
+
+/-- Turned off during any of them, none is left -/
+theorem turnedOffLeavesNone (ids : List Nat) (id : Nat) (m : id ∈ ids) : plan ids (some id) = [] := by
+  have off : ∀ held, (ids.foldl (add (some id)) (true, held)).1 = false := by
+    induction ids with
+    | nil => simp at m
+    | cons x xs next =>
+      intro held
+      by_cases e : id = x
+      · simpa [add, e] using offStaysOff xs (some x) [x]
+      · have r : id ∈ xs := by simpa [e] using m
+        simpa [add, e] using next r (held ++ [x])
+  simp [plan, off]
+
+theorem otherwiseBoth : plan [1, 2] none = [1, 2] := by decide
 
 /-- Signed again (a new date), running out soon is told again -/
 theorem toldAgainForTheNext (o : Open) (e : Nat) (h : o.now < e) (s : e - o.now ≤ soon) (new : e ≠ o.expires) (t : o.toldFor = some o.expires) :
