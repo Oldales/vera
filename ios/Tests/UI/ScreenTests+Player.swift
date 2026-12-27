@@ -85,12 +85,23 @@ extension ScreenTests {
         func tapSheetRow(_ label: String) {
             let pred = NSPredicate(format: "label CONTAINS[c] %@", label)
             let button = app.buttons.matching(pred).firstMatch
-            let sheet = app.scrollViews.firstMatch
-            for _ in 0..<4 where !button.isHittable {
-                if sheet.exists { sheet.swipeUp() } else { break }
-            }
+            for _ in 0..<14 where !(button.exists && button.isHittable) { moveSheet() }
             XCTAssertTrue(button.waitForExistence(timeout: 5), "missing sheet row \(label)")
             button.tap()
+        }
+
+        // (half its height at a time, without a fling: at the largest text it shows two rows, and a swipe goes past more)
+        func moveSheet() {
+            let sheet = app.scrollViews.firstMatch
+            guard sheet.waitForExistence(timeout: 5) else { return }
+            sheet.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8))
+                .press(forDuration: 0.05, thenDragTo: sheet.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)))
+        }
+
+        // (the long lists make their rows as they come into view)
+        func waitInSheet(_ word: String) {
+            for _ in 0..<14 where !element(word).waitForExistence(timeout: 2) { moveSheet() }
+            waitFor(word)
         }
 
         func waitForButton(_ label: String) {
@@ -107,7 +118,7 @@ extension ScreenTests {
         func openPage(_ label: String, shows word: String) {
             tapSheetRow(label)
             waitForButton("Back to Settings")
-            waitFor(word)
+            waitInSheet(word)
         }
 
         func backToMain() {
@@ -130,7 +141,7 @@ extension ScreenTests {
             shot("player-subtitles")
             tapSheetRow("All subtitles")
             waitForButton("Back to Subtitles")
-            waitFor("Japanese")
+            waitInSheet("Japanese")
             shot("player-subtitles-all")
             app.buttons["Back to Subtitles"].firstMatch.tap()
             waitFor("Best match")

@@ -251,13 +251,17 @@ extension ScreenTests {
             shot("home-long-no-art")
 
             longMood.tap()
+            // (at the largest text the list's name and what it's about fill the first screen)
+            waitFor("Long winding")
+            let film = element("The Extremely Long Title About an Architect")
+            for _ in 0..<6 where !film.waitForExistence(timeout: 2) { app.swipeUp() }
             waitFor("The Extremely Long Title About an Architect")
             shot("home-see-all-long")
             app.navigationBars.buttons.firstMatch.tap()
             waitFor("Late-Night Quiet Rainy Weekend Mysteries")
 
             let editFooter = app.buttons["Edit Home"].firstMatch
-            for _ in 0..<6 where !(editFooter.exists && editFooter.isHittable) { app.swipeUp() }
+            for _ in 0..<14 where !(editFooter.exists && editFooter.isHittable) { app.swipeUp() }
             XCTAssertTrue(editFooter.waitForExistence(timeout: 5))
             editFooter.tap()
             waitFor("Customise Home")

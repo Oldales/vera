@@ -30,7 +30,9 @@ struct PlayerSettingsSheet: View {
             // (the sheet goes down to the screen's edge: its rows scroll over the home indicator, the last one stops above it)
             let edge = geo.safeAreaInsets.bottom
             let maxSheetHeight = geo.size.height * (sideways ? 0.84 : 0.60) + edge
-            let sheetWidth: CGFloat? = sideways ? min(geo.size.width * 0.50, 380) : nil
+            // (half the screen is too narrow for the largest text sizes: words would break in the middle)
+            let widest = textSize.isAccessibilitySize ? min(geo.size.width * 0.70, 560) : min(geo.size.width * 0.50, 380)
+            let sheetWidth: CGFloat? = sideways ? widest : nil
 
             ZStack(alignment: .bottom) {
                 Color.black.opacity(0.55)
@@ -667,7 +669,11 @@ struct PlayerSettingsSheet: View {
     }
 
     private func pickRow(tag: String?, label: String, detail: String, selected: Bool, enabled: Bool = true, action: @escaping () -> Void) -> some View {
-        Button {
+        // (with the largest text sizes the tag goes under the name)
+        let nameAndTag = textSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: VeraSpace.hair))
+            : AnyLayout(HStackLayout(spacing: VeraSpace.sm))
+        return Button {
             VeraHaptics.tick()
             action()
         } label: {
@@ -682,7 +688,7 @@ struct PlayerSettingsSheet: View {
                 .frame(width: 34, alignment: .leading)
 
                 VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: VeraSpace.sm) {
+                    nameAndTag {
                         Text(label)
                             .veraFont(selected ? .control : .small)
                             .foregroundStyle(Dx.text)
