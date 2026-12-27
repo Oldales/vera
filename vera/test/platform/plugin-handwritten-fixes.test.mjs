@@ -147,6 +147,101 @@ describe("Area 11 #1: downloads match Play's stream, kids, and 18+ rules", () =>
   });
 });
 
+// AdultSafetySpec.lean section 13
+test("Windows and web TV: a title its addon marks adult is no card with 18+ off, but stays in the viewer's own lists", () => {
+  const src = plugin();
+  let on = false;
+  let syncs = 0;
+  const ctx = vm.createContext({
+    Date, Math, Number, String, Array, Map, Set, Object, Promise, parseFloat,
+    isImdb: (id) => /^tt\d+$/.test(id),
+    scheduleSync: () => { syncs += 1; },
+    veraSearch: { allowAdult: () => on },
+  });
+  vm.runInContext([
+    between(src, "/* VERA:BEGIN vera/core/adult-safety.js */", "/* VERA:END vera/core/adult-safety.js */"),
+    between(src, "  const coreMeta = {", "\n  // Posters that already print a rating"),
+    `const restrict = { verdict: () => true,\n${between(src, "    card(card, info, own = false) {", "\n    // A row with nothing left to show")} };`,
+    "this.out = { coreMeta, restrict };",
+  ].join("\n"), ctx);
+  const { coreMeta, restrict } = ctx.out;
+  const list = (name, links) => ({ id: name, type: "movie", name, poster: "p", links });
+  // (as Stremio's core hands a row on: genres as links)
+  const board = { catalogs: [{ content: { content: [
+    list("tt1", [{ category: "Genres", name: "Drama" }]),
+    list("tt2", [{ category: "Genres", name: "Adult" }]),
+    { ...list("tt3", []), behaviorHints: { adult: true } },
+  ] } }] };
+  coreMeta.collect(board, 0);
+  assert.equal(syncs, 2, "a mark that comes after the card has the page gone over again");
+  coreMeta.collect(board, 0);
+  assert.equal(syncs, 2, "and only once");
+  const off = (id, own) => {
+    const attrs = {};
+    restrict.card({ dataset: {}, toggleAttribute(k, v) { attrs[k] = v; } }, { type: "movie", id }, own);
+    return attrs["data-dx-off"];
+  };
+  assert.deepEqual(["tt1", "tt2", "tt3", "tt4"].map((id) => off(id)), [false, true, true, false]);
+  assert.equal(off("tt2", true), false);
+  on = true;
+  assert.deepEqual(["tt1", "tt2", "tt3"].map((id) => off(id)), [false, false, false]);
+});
+
+test("Switching 18+ has the cards already on the page gone over again", () => {
+  const src = plugin();
+  let applied = 0;
+  let kidsAge = 0;
+  const kept = new Map();
+  const document = {};
+  const host = vm.runInNewContext(
+    `${between(src, "      allowAdult() {\n        if (this.isKids() || this.kidsAge() > 0) return false;", "      audienceKey() {").replace(/^/, "({ isKids: () => false, kidsAge: () => age(), key: (n) => n,\n")} })`,
+    {
+      document,
+      age: () => kidsAge,
+      host: { storage: { get: (k, d) => (kept.has(k) ? kept.get(k) : d), set: (k, v) => kept.set(k, v) } },
+      restrict: { apply: () => { applied += 1; } },
+    },
+  );
+  assert.equal(host.setAllowAdult(true), true);
+  assert.equal(host.allowAdult(), true);
+  assert.equal(applied, 0, "no page yet");
+  document.body = {};
+  assert.equal(host.setAllowAdult(true), true);
+  assert.equal(applied, 1);
+  assert.equal(host.setAllowAdult(false), true);
+  assert.equal(applied, 2);
+  kidsAge = 12;
+  assert.equal(host.setAllowAdult(true), false);
+  assert.equal(applied, 2, "refused: nothing changed");
+});
+
+test("Windows: Continue Watching, Library and My List are the viewer's own cards; For you and an addon's row aren't", () => {
+  let route = "board";
+  const own = vm.runInNewContext(
+    `${between(plugin(), "  function isOwnCard(card) {", "\n  function isWideRow(")}; isOwnCard`,
+    { currentRoute: () => route },
+  );
+  // (closest() of a card in a row with these classes, for the two selectors isOwnCard asks for)
+  const card = (...classes) => ({
+    closest(sel) {
+      return sel.split(",").some((one) => {
+        const s = one.trim();
+        const part = /^\[class\*="(.+)"\]$/.exec(s);
+        if (part) return classes.some((c) => c.includes(part[1]));
+        const [, yes, no] = /^\.([\w-]+):not\(\.([\w-]+)\)$/.exec(s);
+        return classes.includes(yes) && !classes.includes(no);
+      }) ? {} : null;
+    },
+  });
+  assert.equal(own(card("board-row", "continue-watching-row-x1")), true);
+  assert.equal(own(card("board-row", "dxe-mylist")), true);
+  assert.equal(own(card("board-row", "dxe-mylist", "dxe-foryou")), false);
+  assert.equal(own(card("board-row")), false);
+  route = "library";
+  assert.equal(own(card("x")), true);
+  assert.match(plugin(), /restrict\.card\(card, info, isOwnCard\(card\)\);/);
+});
+
 describe("Area 11 #2 & #6: restrict.guard() and ages.flush()", () => {
   function makeKidsEnv({ answer }) {
     const src = plugin();
@@ -449,6 +544,7 @@ describe("Area 11 #5: viewerLibrary.switched() clears preview.library.ids and co
       core: () => ({ getState: () => new Promise((r) => { resolveLib = r; }) }),
       currentRoute: () => "board",
       scheduleSync() {},
+      ...adultCtx(),
     };
     const code = [
       coreMetaSrc,

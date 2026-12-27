@@ -1491,6 +1491,37 @@ test("Home Mood Hold-OK: Favorite, Pin to Home (4-pin limit), and Delete custom 
   env.home.teardown();
 });
 
+test("Home Pinned Mood rows are filled again when 18+ is switched", async () => {
+  let on = true;
+  let asked = 0;
+  const mockSearch = makeMoodSearchMock({
+    custom: [{ id: "c_pin", name: "Cozy Robots", line: "Warm sci-fi", type: "movie", custom: true }],
+    pinnedHome: ["c_pin"],
+  });
+  mockSearch.moodRows = async () => {
+    asked += 1;
+    const items = [{ id: "tt901", type: "movie", name: "Plain", poster: "p" }, ...(on ? [{ id: "tt902", type: "movie", name: "Marked", poster: "p" }] : [])];
+    return { viewer: "v1", rows: [{ id: "c_pin", name: "Cozy Robots", line: "", light: "#66d2c3", items }] };
+  };
+  const env = setupEnv({
+    settings: { tmdbKey: "tmdb_ok" },
+    extra: { veraSearch: mockSearch, veraMood: { BUILTIN_MOODS: mockSearch.BUILTIN_MOODS }, veraAdultOptIn: () => on },
+  });
+  const row = () => env.content.querySelector('.vera-tv2-pinned-mood[data-vera-tv2-mood-pin="c_pin"]');
+  await flushMicrotasks();
+  assert.equal(row().querySelectorAll(".vera-tv2-poster").length, 2);
+  const before = asked;
+  env.home.ensure();
+  await flushMicrotasks();
+  assert.equal(asked, before, "nothing changed: nothing asked");
+  on = false;
+  env.home.ensure();
+  await flushMicrotasks();
+  assert.equal(asked, before + 1);
+  assert.equal(row().querySelectorAll(".vera-tv2-poster").length, 1);
+  env.home.teardown();
+});
+
 test("Home Pinned Mood rows: injection, canonical order, See All -> Browse, poster Hold-OK, stale guard & teardown", async () => {
   const mockSearch = makeMoodSearchMock({
     custom: [

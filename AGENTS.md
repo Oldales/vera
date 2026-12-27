@@ -174,6 +174,10 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   with a deadline, as the last thing before the player, YouTube or another app opens (`veraAdultStartVerdict`); a link
   allowed in the last 10 seconds needs no second check, and with 18+ on none is made (`AdultSafetySpec.lean` sections 11
   and 12).
+- A list of cards goes by the mark of the addon's whole answer: whatever cuts a title down to a card (`previewJson`,
+  `preview` in `views.js`, `normalizeMetaItem`) keeps `adult: true` on it (`titleMarkedAdult`, `veraAdultTitleMarked`;
+  `AdultSafetySpec.lean` section 13). On Windows and the web TV app Stremio draws the cards itself: `coreMeta` keeps the
+  mark and `restrict.card` hides them, but only as far as Stremio's core passes it on.
 - Stremio's core turns an addon's `genres` into `links` of the category "Genres" and drops most of its own flags: read
   genres through `veraAdultGenres(meta)`, never `meta.genres` alone.
 - Test with `node --test vera/test/picker/adult-safety-flows.test.mjs vera/test/picker/adult-safety-p0.test.mjs

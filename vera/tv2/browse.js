@@ -569,11 +569,19 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       }
     }
 
+    // 18+ switched since the page was loaded: it's loaded again, with the same choices
+    function adultSwitched() {
+      const on = VERA_TV2.adultOn();
+      const was = state.adultOn;
+      state.adultOn = on;
+      return was !== undefined && was !== on;
+    }
+
     function mount() {
       if (state.mounted) return;
       state.mounted = true;
       const vSig = currentViewerSig();
-      if (state.viewerSig && state.viewerSig !== vSig) resetForViewer(vSig);
+      if (adultSwitched() || (state.viewerSig && state.viewerSig !== vSig)) resetForViewer(vSig);
       state.viewerSig = vSig;
       state.root = document.createElement("div");
       state.root.className = "vera-tv2-browse vera-tv2-added";
@@ -656,7 +664,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       }
       if (!state.mounted) { mount(); return; }
       const vSig = currentViewerSig();
-      if (state.viewerSig && state.viewerSig !== vSig) {
+      if (adultSwitched() || (state.viewerSig && state.viewerSig !== vSig)) {
         resetForViewer(vSig);
         reload(true);
       } else {

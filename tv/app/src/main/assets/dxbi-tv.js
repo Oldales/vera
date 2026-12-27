@@ -1873,10 +1873,11 @@ async function veraAdultStartVerdict(dx, link, { meta, ms = 17000 } = {}) {
 }
 
 // The names of a title's genres. An addon gives them as `genres` (text, or { id, name } as TheTVDB and TMDB do);
-// Stremio's core hands them on as `links` of the category "Genres" and leaves `genres` out, so both are read.
+// Stremio's core hands them on as `links` of the category "Genres" and leaves `genres` out, so both are read. Older
+// addons say `genre`.
 function veraAdultGenres(meta) {
   if (!meta || typeof meta !== "object") return [];
-  const genres = Array.isArray(meta.genres) ? meta.genres : [];
+  const genres = ["genres", "genre"].flatMap((k) => (Array.isArray(meta[k]) ? meta[k] : []));
   const links = Array.isArray(meta.links) ? meta.links.filter((l) => l && l.category === "Genres") : [];
   return genres.concat(links).map((g) => String((g && typeof g === "object" ? g.name : g) || "").trim()).filter(Boolean);
 }
@@ -1893,7 +1894,7 @@ function veraAdultTitleMarked(meta) {
     // (an addon's own flag, as Search and Reco read it: vera/reco/host.js, vera/search/index.js)
     (meta.behaviorHints && typeof meta.behaviorHints === "object" && meta.behaviorHints.adult === true) ||
     veraAdultGenreMarked(meta) ||
-    _VERA_ADULT_CERT_RE.test(String(meta.certification || meta.rated || "").trim())
+    [meta.certification, meta.rated].some((c) => _VERA_ADULT_CERT_RE.test(String(c || "").trim()))
   );
 }
 

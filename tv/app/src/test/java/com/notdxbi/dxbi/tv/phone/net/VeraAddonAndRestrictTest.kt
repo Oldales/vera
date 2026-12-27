@@ -464,6 +464,49 @@ class VeraAddonAndRestrictTest {
     // VeraAddonClient: loadBoard & applyRowFilter
     // -------------------------------------------------------------------------
 
+    /** Section 13 of AdultSafetySpec.lean, from an addon's answer to Home's row and the row's own page */
+    @Test
+    fun titlesMarkedAdultStayOutOfHomeAndDiscoverWithAdultOff() = runBlocking {
+        VeraHttp.initApiCacheDir(tmp.newFolder("marks_http"))
+        LocalHttpServer { _, path, _, _ ->
+            if (path.startsWith("/a/catalog/movie/popular")) jsonResp(
+                200,
+                """{"metas":[
+                    {"id":"tt9999990001","type":"movie","name":"Plain"},
+                    {"id":"tt9999990002","type":"movie","name":"Flag","adult":true},
+                    {"id":"tt9999990003","type":"movie","name":"Hint","behaviorHints":{"adult":true}},
+                    {"id":"tt9999990004","type":"movie","name":"Cert","certification":"XXX"},
+                    {"id":"tt9999990005","type":"movie","name":"Genre","genres":["Adult"]}
+                ]}""",
+            ) else jsonResp(404, "{}")
+        }.use { srv ->
+            val base = "http://127.0.0.1:${srv.port}"
+            val ages = VeraAgeLookup(
+                diskCache = VeraDiskCache(tmp.newFolder("marks_disk"), maxEntries = 100), tmdbAgeLookup = { _, _ -> null },
+                wikidataUrl = "$base/sparql", kitsuBase = "$base/kitsu", cinemetaBase = "$base/cinemeta",
+            )
+            val client = VeraAddonClient(ages)
+            val addon = AddonDescriptor(
+                transportUrl = "$base/a/manifest.json", id = "a", name = "A", types = listOf("movie"), idPrefixes = null,
+                resources = listOf(AddonResource("catalog", null, null)),
+                catalogs = listOf(AddonCatalog("popular", "movie", "Popular", emptyList())),
+            )
+            val off = RulesSnapshot("v", "V", "", 0, unlocked = false, canAllow = true, hidden = emptySet(), allowed = emptySet())
+            var rows = emptyList<VeraAddonClient.RawCatalogRow>()
+            client.loadBoard(listOf(addon)) { rows = it }
+            fun home(rules: RulesSnapshot) = Row.from(client.applyRowFilter(rows[0], rules, "v")).items.map { it.name }
+            assertEquals(listOf("Plain"), home(off))
+            assertEquals(listOf("Plain", "Flag", "Hint", "Cert", "Genre"), home(off.copy(adultContent = true)))
+
+            suspend fun page(rules: RulesSnapshot) = client.loadDiscover(
+                transportUrl = addon.transportUrl, type = "movie", catalogId = "popular", extra = emptyList(), skip = 0,
+                rules = rules, expectedViewer = "v", supportsSkip = false,
+            ).items.map { it.optString("name") }
+            assertEquals(listOf("Plain"), page(off))
+            assertEquals(5, page(off.copy(adultContent = true)).size)
+        }
+    }
+
     @Test
     fun loadBoardFetchesInParallelPreservesTokenAndAppliesFailClosedKidsFilter() = runBlocking {
         VeraHttp.initApiCacheDir(tmp.newFolder("board_http"))

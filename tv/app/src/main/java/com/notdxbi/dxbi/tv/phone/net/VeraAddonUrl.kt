@@ -467,6 +467,8 @@ fun previewJson(m: JSONObject): JSONObject {
         .put("inLibrary", m.optBoolean("inLibrary", false))
         .put("watched", m.optBoolean("watched", false))
         .put("trailer", trailer ?: JSONObject.NULL)
+        // (what a card doesn't draw but its list goes by: filterItems)
+        .apply { if (titleMarkedAdult(m)) put("adult", true) }
 }
 
 /** Converts a raw addon `/meta/...json` `meta` object into `dxbi-engine.js` `views.meta_details` JSON for `Details.from`. */

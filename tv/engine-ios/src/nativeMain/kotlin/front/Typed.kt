@@ -85,7 +85,7 @@ internal fun Front.mayShow(type: String, id: String, now: RulesSnapshot? = rules
     )
 }
 
-private fun Front.shown(t: Title) = mayShow(t.type, t.id) == true
+private fun Front.shown(t: Title) = (!t.adult || rules.value?.adultContent == true) && mayShow(t.type, t.id) == true
 
 /**
  * One search, from the words until every answer is in. All that changes, changes in [run]'s own loop: the lookups beside it

@@ -44,6 +44,8 @@ data class Title(
     // (a Library item's own saved episode, state.video_id: a split series opened from Library opens the merged show
     // on that episode)
     val veraSavedVideoId: String? = null,
+    // (its addon marks it adult, AdultSafetySpec.lean section 13: a list kept from before 18+ went off leaves it out)
+    val adult: Boolean = false,
 ) {
     /** The name Search matches the typed words against */
     val searchName: String get() = veraMatchName ?: name
@@ -71,6 +73,7 @@ data class Title(
             trailer = o.text("trailer"),
             reason = o.text("reason"),
             veraSavedVideoId = o.text("savedVideoId"),
+            adult = o.optBoolean("adult"),
         )
     }
 }

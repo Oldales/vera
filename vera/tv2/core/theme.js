@@ -156,6 +156,12 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
     return `${gen}|${acct}|${vid}|${stremioId}|${kidsAge}|${unlocked}`;
   }
 
+  // Whether 18+ is on. Not part of viewerSig: a change there closes sheets and clears what was typed, and the switch is in
+  // a sheet itself. A screen with addon titles looks at both.
+  function adultOn() {
+    return typeof veraAdultOptIn === "function" && veraAdultOptIn() === true;
+  }
+
   function hasVoiceInput() {
     if (typeof window === "undefined") return false;
     const api = window.StremioEnhancedAPI || {};
@@ -369,6 +375,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       hasNavMenu,
       icons,
       viewerSig,
+      adultOn,
       hasVoiceInput,
       stopWebSpeech,
       voiceInput,

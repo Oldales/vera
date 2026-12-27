@@ -798,11 +798,14 @@ internal fun rememberTypedSearchState(
         settledAt = SystemClock.uptimeMillis()
         if (resultsCurrent) recordNow(query, next.first)
     }
-    val prefixInstant = remember(query, prevRankedQuery, prevRankedTitles, liveSearching, settledResults) {
+    // (18+ may have gone off since those were found)
+    val adultOn = stremio.veraRules.collectAsState().value?.adultContent == true
+    val prefixInstant = remember(query, prevRankedQuery, prevRankedTitles, liveSearching, settledResults, adultOn) {
         if (!liveSearching || settledResults.first.isNotEmpty()) null
-        else computeTypedPrefixNarrowing(query, prevRankedQuery, prevRankedTitles)
+        else computeTypedPrefixNarrowing(query, prevRankedQuery, searchWithoutAdult(prevRankedTitles, adultOn))
     }
-    val (rankedRaw, exactRaw) = if (liveSearching) (prefixInstant ?: settledResults) else liveRanked to liveExact
+    val settledNow = searchWithoutAdult(settledResults.first, adultOn) to searchWithoutAdult(settledResults.second, adultOn)
+    val (rankedRaw, exactRaw) = if (liveSearching) (prefixInstant ?: settledNow) else liveRanked to liveExact
 
     // Series merge (REV 205): split series known to be a season of a longer show give way to it, one entry per show
     // (searchMergeSeries). The list changes only when the results do or a lookup batch below finishes, not on every

@@ -104,7 +104,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
 
     const moodHoldUnbinds = new Set();
     const pinnedRowMoods = new WeakMap();
-    const pinnedState = { sig: "", viewerSig: "", fetching: false, rows: [], retries: 0 };
+    const pinnedState = { sig: "", viewerSig: "", adultOn: undefined, fetching: false, rows: [], retries: 0 };
     let pinnedReqSeq = 0;
     let pinnedRetryTimer = null;
 
@@ -393,10 +393,13 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
     function syncPinnedMoodRows(content) {
       if (!content) return;
       const vSig = currentViewerSig();
-      if (pinnedState.viewerSig && pinnedState.viewerSig !== vSig) {
+      const adultOn = VERA_TV2.adultOn();
+      // (18+ switched: these rows were filled with the old choice)
+      if (pinnedState.viewerSig && (pinnedState.viewerSig !== vSig || pinnedState.adultOn !== adultOn)) {
         resetPinnedState(content, vSig);
       }
       pinnedState.viewerSig = vSig;
+      pinnedState.adultOn = adultOn;
 
       const hasApi = typeof veraSearch !== "undefined" && veraSearch
         && typeof veraSearch.moodRows === "function"

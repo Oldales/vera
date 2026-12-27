@@ -683,6 +683,10 @@ internal fun computeTypedPrefixNarrowing(
     return if (matched.isEmpty()) null else matched to searchTops(matched, query)
 }
 
+/** Results kept from a moment ago, by 18+ as it is now (AdultSafetySpec.lean section 13). The same list when none goes. */
+internal fun searchWithoutAdult(titles: List<Title>, adultOn: Boolean): List<Title> =
+    if (adultOn || titles.none { it.adult }) titles else titles.filterNot { it.adult }
+
 /** The grid once its mood or list is left: the same choices, type and order, without the mood or list. */
 internal fun searchLeft(from: JSONObject): JSONObject {
     val next = from.copySearch()

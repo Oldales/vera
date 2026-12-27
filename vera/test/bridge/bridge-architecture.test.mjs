@@ -22,7 +22,7 @@ import { VERA_LISTS, createEngineRpc } from "../../bridge/engine-rpc.js";
 import { createHostAdapter, createPendingChannel } from "../../bridge/host.js";
 import { createPluginHost } from "../../bridge/plugin-loader.js";
 import { createTvShell } from "../../bridge/tv-shell.js";
-import { createEngineViews, epNum, normalizeCatalogExtra, projectAddonsSnapshot, veraPlace, veraProgress, veraResume, veraText } from "../../bridge/views.js";
+import { createEngineViews, epNum, normalizeCatalogExtra, preview, projectAddonsSnapshot, veraPlace, veraProgress, veraResume, veraText } from "../../bridge/views.js";
 import { SHARED_SETTINGS, SHARED_SETTINGS_JSON } from "../../core/settings-shared.js";
 import { partyRules } from "../../party/rules.js";
 import { androidRoot, iosRoot, repoRoot } from "../repo.mjs";
@@ -1222,3 +1222,40 @@ describe("Review Loop Security, TV Back, and Shipped esbuild Bundle Parity", () 
     assert.equal(readyCount, 1);
   });
 });
+
+// AdultSafetySpec.lean section 13
+test("A card from the page's engine keeps the adult mark of its addon's answer", () => {
+  const card = (m) => preview({ id: "tt1", type: "movie", name: "A", ...m }).adult;
+  assert.equal(card({ adult: true }), true);
+  assert.equal(card({ behaviorHints: { adult: true } }), true);
+  assert.equal(card({ links: [{ category: "Genres", name: "Adult" }] }), true);
+  assert.equal(card({ certification: "XXX" }), true);
+  assert.equal(card({ genre: ["Adult"] }), true);
+  assert.equal(card({ certification: " ", rated: "RX" }), true);
+  assert.equal("adult" in preview({ id: "tt1", type: "movie", name: "Adult Beginners", links: [{ category: "Genres", name: "Drama" }] }), false);
+});
+
+test("The page's engine leaves marked titles out of its lists with 18+ off, and asks nothing about them", () => {
+  const { keep, undecided } = engineLists();
+  const list = [{ id: "tt1", type: "movie" }, { id: "tt2", type: "movie", adult: true }];
+  const ids = (phone) => Array.from(keep(phone, list), (x) => x.id);
+  const phone = (adultContent, verdict = () => true) => ({ veraVerdict: verdict, veraDecide: async () => true, veraRulesSnapshot: () => ({ adultContent }) });
+  assert.deepEqual(ids(phone(false)), ["tt1"]);
+  assert.deepEqual(ids(phone(true)), ["tt1", "tt2"]);
+  // a plugin that can't say, or fails: as with 18+ off
+  assert.deepEqual(ids({ veraVerdict: () => true }), ["tt1"]);
+  assert.deepEqual(ids({ veraVerdict: () => true, veraRulesSnapshot() { throw new Error("x"); } }), ["tt1"]);
+  // a row isn't kept waiting for a title that can't show
+  assert.equal(undecided(phone(false, (t, id) => (id === "tt2" ? null : true)), list), false);
+  assert.equal(undecided(phone(true, (t, id) => (id === "tt2" ? null : true)), list), true);
+});
+
+// The list rules of engine-rpc.js, with a given plugin
+function engineLists() {
+  const src = readFileSync(new URL("../../bridge/engine-rpc.js", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+  const from = src.indexOf("  function veraMarkedOff(");
+  const to = src.indexOf("\n  // a title's page:", from);
+  assert.ok(from > 0 && to > from);
+  const make = (name) => (phone, items) => new Function("veraPhone", "veraAsk", `${src.slice(from, to)}\nreturn ${name};`)(() => phone, () => {})(items);
+  return { keep: make("veraKeep"), undecided: make("veraUndecided") };
+}
