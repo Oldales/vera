@@ -1,25 +1,44 @@
 package com.notdxbi.dxbi.tv.phone.ui.shared
 
 import android.content.Context
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalViewConfiguration
+import androidx.compose.ui.platform.ViewConfiguration
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.notdxbi.dxbi.tv.phone.ui.Dx
+import com.notdxbi.dxbi.tv.phone.veraHoldBackMs
+import com.notdxbi.dxbi.tv.phone.veraHoldBackRing
 import com.notdxbi.dxbi.tv.phone.veraHoldBackTip
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -49,23 +68,58 @@ internal fun VeraBackButton(onBack: () -> Unit, content: @Composable BoxScope.()
             it.go()
         }
     }
+    val touch = remember { MutableInteractionSource() }
+    val pressed by touch.collectIsPressedAsState()
+    val base = LocalViewConfiguration.current
+    val config = remember(base) {
+        object : ViewConfiguration by base {
+            override val longPressTimeoutMillis = veraHoldBackMs(base.longPressTimeoutMillis)
+        }
+    }
+    val ring = remember { mutableFloatStateOf(0f) }
+    if (hold != null) LaunchedEffect(pressed) {
+        if (pressed) {
+            // (by the clock, not an animation: it tells how far the hold is, also with animations slowed or removed)
+            val from = withFrameNanos { it }
+            while (ring.floatValue < 1f) withFrameNanos {
+                ring.floatValue = maxOf(ring.floatValue, veraHoldBackRing((it - from) / 1_000_000f, config.longPressTimeoutMillis))
+            }
+        } else if (ring.floatValue > 0f) {
+            animate(ring.floatValue, 0f, animationSpec = tween(VeraMotion.Dur.Exit, easing = LinearEasing)) { v, _ -> ring.floatValue = v }
+        }
+    }
     // (said by the arrow itself: a page without one, as a kids profile's "Not for you", keeps the tip for later)
     if (hold?.tip == true) VeraHoldBackTip(hold.routes)
-    Box(
+    CompositionLocalProvider(LocalViewConfiguration provides if (hold != null) config else base) { Box(
         Modifier
             .veraPress(0.92f)
             .size(48.dp)
+            .holdRing { ring.floatValue }
             .combinedClickable(
-                interactionSource = remember { MutableInteractionSource() },
+                interactionSource = touch,
                 indication = ripple(bounded = false, radius = 20.dp),
                 role = Role.Button,
                 onLongClickLabel = "Go back to where you started".takeIf { all != null },
-                onLongClick = all?.let { { VeraHaptics.hold(view); it() } },
+                onLongClick = all?.let { { ring.floatValue = 1f; VeraHaptics.hold(view); it() } },
                 onClick = onBack,
             ),
         contentAlignment = Alignment.Center,
         content = content,
-    )
+    ) }
+}
+
+/** The ring that fills around the arrow while it's held, just inside its 40 dp circle; [full]: 0 (nothing) to 1 */
+private fun Modifier.holdRing(full: () -> Float): Modifier = drawWithContent {
+    drawContent()
+    val f = full()
+    if (f <= 0f) return@drawWithContent
+    val line = 3.dp.toPx()
+    val across = 40.dp.toPx() - line
+    val at = Offset((size.width - across) / 2f, (size.height - across) / 2f)
+    val box = Size(across, across)
+    // (its track comes in with the first tenth, not all at once)
+    drawArc(Color.White.copy(alpha = .24f * minOf(1f, f * 10f)), 0f, 360f, false, at, box, style = Stroke(line))
+    drawArc(Dx.Accent, -90f, 360f * f, false, at, box, style = Stroke(line, cap = StrokeCap.Round))
 }
 
 /** Says once that Back can be held, once this page has come to rest with [routes] on the back stack */
