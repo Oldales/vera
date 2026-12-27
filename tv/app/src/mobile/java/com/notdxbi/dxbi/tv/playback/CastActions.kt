@@ -49,6 +49,9 @@ interface CastActions {
     /** Null: off */
     fun chooseSubtitle(url: String?)
     fun shiftSubtitles(byMs: Long)
+    /** Subtitles where they belong again: as the file has them, or as Vera found */
+    fun resetTiming()
+    fun setAutoSync(on: Boolean)
     fun setSubtitleStyle(look: CastSubtitleLook, linePercent: Int?)
     fun retrySubtitles()
 

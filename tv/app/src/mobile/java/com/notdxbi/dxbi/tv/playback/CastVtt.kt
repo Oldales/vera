@@ -1,5 +1,7 @@
 package com.notdxbi.dxbi.tv.playback
 
+import kotlin.math.roundToLong
+
 /** Inline text style preserved in Chromecast WebVTT output. */
 enum class CastTextStyle { BOLD, ITALIC, UNDERLINE }
 
@@ -57,6 +59,13 @@ object CastVtt {
     /** Formats a non-negative millisecond timestamp as `HH:MM:SS.mmm` with locale-independent ASCII digits. */
     fun formatTimestamp(ms: Long): String = buildString(12) { appendTimestamp(this, ms) }
 
+    /** Every line where it is by [timing]: a file made for another speed than the video's first gets the video's */
+    fun move(cues: List<CastCue>, timing: CastTiming): List<CastCue> {
+        val speed = timing.speed
+        if (speed == 1.0) return shift(cues, timing.laterMs)
+        return shift(cues.map { it.copy(startMs = (it.startMs / speed).roundToLong(), endMs = it.endMs?.let { end -> (end / speed).roundToLong() }) }, timing.laterMs)
+    }
+
     /**
      * Resolves unknown cue end times against the original [cues], applies [offsetMs] (positive = later),
      * clamps starts to `0`, drops cues ending at or before `0` or with `start >= end`, and returns
@@ -91,8 +100,9 @@ object CastVtt {
         cues: List<CastCue>,
         offsetMs: Long = 0L,
         verticalOffsetPercent: Int? = null,
+        speed: Double = 1.0,
     ): String {
-        val shifted = shift(cues, offsetMs)
+        val shifted = move(cues, CastTiming(speed, offsetMs))
         if (shifted.isEmpty()) return "$HEADER\n"
 
         val bottomLineSetting = verticalOffsetPercent?.let { " line:${bottomLinePercent(it)}%,end" }
@@ -118,6 +128,27 @@ object CastVtt {
             out.append('\n').append(payloadBuf).append('\n')
         }
         return out.toString()
+    }
+
+    /**
+     * What is said in [cues], to compare with the voices. What is at the top is mostly a sign. A file with styles has a line cut
+     * wherever another one starts or ends: its parts are put together again.
+     */
+    fun spoken(cues: List<CastCue>): List<SyncLine> {
+        val out = ArrayList<SyncLine>(cues.size)
+        val last = HashMap<String, Int>()
+        for (cue in cues) {
+            if (cue.placement == CastCuePlacement.TOP) continue
+            val from = cue.startMs / 1000.0
+            val to = (cue.endMs ?: continue) / 1000.0
+            val before = last[cue.text]
+            if (before != null && out[before].to >= from - 0.001) out[before] = SyncLine(out[before].from, maxOf(out[before].to, to), cue.text)
+            else {
+                last[cue.text] = out.size
+                out += SyncLine(from, to, cue.text)
+            }
+        }
+        return out
     }
 
     internal fun resolveEnds(cues: List<CastCue>): List<CastCue> {

@@ -28,12 +28,14 @@ data class CastKept(
         internal fun json(): JSONObject = JSONObject()
             .put("subtitles", how.subtitles).put("converted", how.converted).put("own", how.own.name)
             .put("subtitle", choice.subtitle).put("offsetMs", choice.offsetMs).put("linePercent", choice.linePercent)
+            .put("fit", choice.fit?.let { JSONObject().put("file", it.file).put("speed", it.timing.speed).put("shift", it.timing.shift) })
             .put("track", track)
 
         companion object {
             internal fun of(json: JSONObject) = Sent(
                 CastLoad.Working(json.getBoolean("subtitles"), json.getBoolean("converted"), CastLoad.Own.valueOf(json.getString("own"))),
-                CastChoice(json.text("subtitle"), json.getLong("offsetMs"), json.number("linePercent")?.toInt()),
+                CastChoice(json.text("subtitle"), json.getLong("offsetMs"), json.number("linePercent")?.toInt(),
+                    json.optJSONObject("fit")?.let { CastFit(it.getString("file"), SyncTiming(it.getDouble("speed"), it.getDouble("shift"))) }),
                 json.number("track"),
             )
         }

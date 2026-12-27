@@ -5,9 +5,12 @@ import com.notdxbi.dxbi.tv.playback.CastExtras
 import com.notdxbi.dxbi.tv.playback.CastNext
 import com.notdxbi.dxbi.tv.playback.CastSkip
 import com.notdxbi.dxbi.tv.playback.CastChoice
+import com.notdxbi.dxbi.tv.playback.CastFit
 import com.notdxbi.dxbi.tv.playback.CastSubtitleList
 import com.notdxbi.dxbi.tv.playback.SubtitleFromTv
 import com.notdxbi.dxbi.tv.playback.subtitleFromTv
+import com.notdxbi.dxbi.tv.playback.CastTiming
+import com.notdxbi.dxbi.tv.playback.SyncTiming
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -54,7 +57,21 @@ class CastExtrasTest {
         assertEquals("S1 · E2", back.getJSONObject("next").getString("title"))
         assertEquals(SubtitleFromTv("addon:1"), subtitleFromTv(back))
         assertEquals(SubtitleFromTv(null), subtitleFromTv(there.forPhone(toTv, 0, CastChoice(null), 1)))
+        // Vera shows another file for the one that was chosen, and the viewer moved it: the phone gets what the TV had there
+        val fitted = CastChoice("https://s.example/2.srt", 250, fit = CastFit("https://s.example/1.srt", SyncTiming(1.04, 2.0)))
+        there.forPhone(toTv, 900_000, fitted, 1).let {
+            assertEquals("https://s.example/1.srt", it.getString("veraHandoffSubtitleUrl"))
+            assertEquals(fitted.timing.lateAt(900_000), it.getLong("veraHandoffSubtitleDelayMs"))
+        }
         assertNull("not from a TV", subtitleFromTv(handed))
+        // What the phone's player had, for a TV: Vera's timing to go on from, or the viewer's own on top of it
+        val vera = SyncTiming(1.04, 2.0)
+        val behind = CastTiming.of(vera).lateAt(900_000)
+        val free = CastChoice.fromPhone("https://s.example/2.srt", vera, behind + 250, 900_000, held = false)
+        assertEquals(listOf(0L, behind + 250), listOf(free.offsetMs, free.timing.lateAt(900_000)))
+        val theirs = CastChoice.fromPhone("https://s.example/2.srt", vera, behind + 250, 900_000, held = true)
+        assertEquals(CastChoice("https://s.example/2.srt", 250, fit = CastFit("https://s.example/2.srt", vera)), theirs)
+        assertEquals(CastChoice("https://s.example/2.srt", 250), CastChoice.fromPhone("https://s.example/2.srt", SyncTiming.OWN, 250, 900_000, held = true))
         // And to a TV once more
         assertEquals(extras.next, CastExtras.of(veraStreamNow(back, emptyList(), back.getJSONObject("next"), emptyList())).next)
     }

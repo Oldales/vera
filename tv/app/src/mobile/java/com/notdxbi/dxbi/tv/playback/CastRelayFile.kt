@@ -137,9 +137,17 @@ class CastRelayFile(private val http: OkHttpClient, private val url: String, pri
         for (track in tracks.values) track.wanted = track === picture || track === sound
     }
 
+    /** Only this [sound], from any moment on. False: the file can only be read from its start. */
+    fun listen(sound: Track): Boolean {
+        this.picture = pictures.firstOrNull()
+        this.sound = sound
+        for (track in tracks.values) track.wanted = track === sound
+        return index?.isSeekable == true
+    }
+
     override fun seek(cutUs: Long) {
         val index = index!!
-        val points = if (index is TrackAwareSeekMap) index.getSeekPoints(cutUs, picture!!.id) else index.getSeekPoints(cutUs)
+        val points = if (index is TrackAwareSeekMap) index.getSeekPoints(cutUs, (picture ?: sound!!).id) else index.getSeekPoints(cutUs)
         val position = when {
             // (an MKV's index begins at the first keyframe it names: sound, or a picture, can come well before that. Not for
             // a moment's difference: what comes first in the file can be megabytes of fonts.)

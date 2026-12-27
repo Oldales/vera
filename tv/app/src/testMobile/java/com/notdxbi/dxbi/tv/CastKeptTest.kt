@@ -1,6 +1,7 @@
 package com.notdxbi.dxbi.tv
 
 import com.notdxbi.dxbi.tv.playback.CastChoice
+import com.notdxbi.dxbi.tv.playback.CastFit
 import com.notdxbi.dxbi.tv.playback.CastFound
 import com.notdxbi.dxbi.tv.playback.CastKeeper
 import com.notdxbi.dxbi.tv.playback.CastKeeper.Owner
@@ -14,6 +15,7 @@ import com.notdxbi.dxbi.tv.playback.CastTitle
 import com.notdxbi.dxbi.tv.playback.CastTrack
 import com.notdxbi.dxbi.tv.playback.CastTv
 import com.notdxbi.dxbi.tv.playback.CastUiState
+import com.notdxbi.dxbi.tv.playback.SyncTiming
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -38,7 +40,7 @@ class CastKeptTest {
     fun allOfACastIsKept() {
         val all = CastKept(
             "a", "https://cdn.example/film.mkv", "video/x-matroska", 7,
-            CastKept.Sent(CastLoad.Working(subtitles = true, converted = true, own = CastLoad.Own.FAILED), CastChoice("https://subs.example/en.srt", -250, 80), 2),
+            CastKept.Sent(CastLoad.Working(subtitles = true, converted = true, own = CastLoad.Own.FAILED), CastChoice("https://subs.example/en.srt", -250, 80, CastFit("https://subs.example/en2.srt", SyncTiming(0.96, -3.21))), 2),
             played = true, sound = "2/eac3", look = CastSubtitleLook(1.5f, 0xFFFFFFFF.toInt(), 0),
             back = plain,
         )

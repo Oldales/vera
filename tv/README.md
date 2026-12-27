@@ -42,7 +42,7 @@ cd tv
 
 `assembleMobilePreview` and `-PveraBetaBuild` use `proguard-android.txt` by default for faster iteration; `main` releases use full `proguard-android-optimize.txt` (pass `-PveraR8Optimize=true` to test full optimization locally).
 
-## Subtitles That Sync Themselves (phone player)
+## Subtitles That Sync Themselves (phone player and casts)
 
 The phone player moves an addon's subtitles to where the voices are, and may show another file in the same language that fits
 better. It is the switch *Auto-sync* in the player's Subtitles menu, on by default and kept per profile. Everything happens on
@@ -76,5 +76,26 @@ the files addons gave for them. A line counts as in sync within half a second.
 - With files of the right episode in the list, it left the wrong one for a right one in 42 of 42 tries.
 
 **What it can't do.** Streams in parts (HLS, DASH) give no sound to listen to. Subtitles that translate only some of what is said
-sync less well. Music and long quiet scenes tell it nothing. It isn't used while casting (the TV starts with
-the timing of that moment), or in the TV, Windows and iPhone apps.
+sync less well. Music and long quiet scenes tell it nothing. It isn't in the TV, Windows and iPhone apps.
+
+### While casting
+
+A TV says nothing of the sound it plays, and can't move the lines of a subtitle it has. So:
+
+1. `CastEars` reads the video's own link a second time, only the sound of it, with the reader and decoder of `CastRelay`.
+2. `SyncHearing` says which pieces to get. Until the timing is sure that's all of them, up to a minute and a half ahead. Then it's the last 40 seconds
+   of every two minutes, more than a minute ahead: the same timing there means nothing changed on the way, another one that the
+   rest is listened to after all.
+3. `CastSync` runs the same `SyncDirector` and tells `CastRun`, which has the TV show another of the subtitle's copies.
+   `CastCopies` are the file that shows, 57 times: a quarter of a second apart up to 4 s either way, and half a second up to 10 s. A switch
+   between them doesn't stop the picture. For a timing further away, another speed or another file the video is loaded anew, which it does by itself
+   only when the timing was the same for a while, and three times at most for one subtitle.
+
+On the same seven unseen episodes (58 files, 25% in sync as they are): 94% on the TV against 95% on the phone, with about 70% of the
+sound listened to. 22 of the 58 files needed no load anew, the others one or two, the first mostly after about three minutes.
+These numbers are worked out with the app's own code on the episodes' real sound and the limits of a cast. The switching was tried on
+Google's receiver page in a browser.
+
+It is off on a connection that counts its data, since the phone gets about as much of the video as it listens to: the sound sits between the picture in
+the file. It stops for the rest of the cast when the TV has to wait for the video twice while the phone reads it too. A phone with its screen off is
+kept awake for it while the video plays.

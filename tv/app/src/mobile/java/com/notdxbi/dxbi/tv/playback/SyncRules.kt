@@ -70,6 +70,10 @@ enum class SyncSays(val words: String) {
     WRONG("These don't seem to match this video. Try others"),
     FEW("Too few lines in this file to go by"),
     SILENT("Can't hear this stream's sound"),
+    // (these three only while casting: the phone gets the sound just for this)
+    COUNTED("Off on a connection that counts your data"),
+    BUSY("Off for now, so the video gets the whole connection"),
+    REFUSED("The TV couldn't change the timing"),
     ;
 
     companion object {

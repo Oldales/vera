@@ -29,6 +29,8 @@ class CastComing(
     val number = ++count
     /** The subtitle the viewer chose for it. Null: nobody was asked. */
     var chosen: CastChoice? = null
+    /** That very one, rather than the one that was marked as the best, or it showed on the phone */
+    var picked = false
     var over = false
         private set
     private var wasSent = false

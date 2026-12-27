@@ -12,7 +12,8 @@ class SyncDirector {
     /** The files by name: null while one is on its way, and one that couldn't be read has too few lines */
     private val files = HashMap<String, SyncFile?>()
     /** The file the player was asked to show, and the others in its language */
-    private var asked = ""
+    var asked = ""
+        private set
     private var others: List<String> = emptyList()
     private var match: Pair<String, SyncMatch>? = null
     /** The pieces the video played with this file, and at how many its timing was sure */
@@ -93,14 +94,23 @@ class SyncDirector {
     var found = false
         private set
 
+    /** The timing at the last [step] was sure */
+    var certain = false
+        private set
+
+    /** A new look at the file that shows, by all that was heard ([SyncHearing]). Null while there's nothing to look at. */
+    fun look(): ((Int) -> SyncGuess)? = state?.let { files[it.file] }?.takeIf { it.usable }?.let { SyncMatch(sound, it)::timing }
+
     /** The video is at [now] seconds */
     fun step(now: Double) {
+        certain = false
         val state = state ?: return
         val file = files[state.file]?.takeIf { it.usable } ?: return
         if (state.held || sound.pieces == 0) return
         val piece = (now / SyncEar.PIECE_S).toInt()
         val match = match?.takeIf { it.first == state.file }?.second ?: SyncMatch(sound, file).also { this.match = state.file to it }
         val guess = match.timing(piece)
+        certain = guess.sure
         if (guess.sure) found = true
         if (sound.knows(piece) && played.add(piece) && guess.sure) sure++
         var next = state.guessed(guess, now)
