@@ -222,6 +222,46 @@ extension ScreenTests {
         waitFor("Vera 2.39.0 is ready")
     }
 
+    /** Vera is signed for a few days at a time: it offers reminders once, and Profile keeps the date */
+    func testRefreshReminders() throws {
+        for size in sizes {
+            try open("refresh", text: size)
+            waitFor("Vera works until")
+            waitFor("How to refresh")
+            shot("refresh")
+            press("Remind me in time")
+            waitFor("Vera will notify you the day before")
+            XCTAssertFalse(app.buttons["Remind me in time"].exists)
+            shot("refresh-on")
+            press("Done")
+            XCTAssertTrue(element("How to refresh").waitForNonExistence(timeout: 5))
+            tab("Profile")
+            waitFor("Edit profile")
+            let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Keep Vera working")).firstMatch
+            for _ in 0..<8 where !(row.exists && row.isHittable) { app.swipeUp() }
+            shot("refresh-profile")
+            row.tap()
+            waitFor("How to refresh")
+            press("Turn off reminders")
+            XCTAssertTrue(app.buttons["Remind me in time"].waitForExistence(timeout: 5))
+        }
+    }
+
+    /** It runs out tomorrow, and iOS says no to notifications */
+    func testRefreshSoon() throws {
+        for size in sizes {
+            try open("refresh-soon", text: size)
+            waitFor("Refresh Vera before")
+            waitFor("hours left")
+            XCTAssertTrue(app.buttons["Open SideStore"].exists)
+            shot("refresh-soon")
+            press("Remind me in time")
+            waitFor("Notifications are off for Vera")
+            XCTAssertTrue(app.buttons["Open iOS Settings"].exists)
+            shot("refresh-denied")
+        }
+    }
+
     func testReport() throws {
         for size in sizes {
             try openReport("report", text: size)

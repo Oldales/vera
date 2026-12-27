@@ -1,0 +1,10 @@
+{
+  "from": "home.json",
+  "dx": {
+    "vera.signing": {
+      "hours": 150.5,
+      "days": 7,
+      "notifications": "allowed"
+    }
+  }
+}
