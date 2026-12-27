@@ -188,7 +188,10 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   (`ios/Packages/MPVKit/Package.swift`, `ios/Dxbi/Player/MPV.swift`, `ios/Tests/Unit/MPVTests.swift`).
 - **mpv and VLC keep the place of whoever opened them (Windows):** When someone switched profile while a video was open in
   another player, its place and watched mark went to the next profile. Vera stops keeping it at a switch now. 18+ and Kids
-  are also checked once more right before the other player opens (`app/src/preload/ui/externalPlayerTracker.ts`,
+  are also checked once more right before the other player opens, about whoever Stremio is on at that moment: right after a
+  switch to a Kids profile it could still go by the last one. The card with the title goes at a switch, the video opened
+  last keeps its place when two are opened quickly, and one still open when a sync joins two copies of a viewer keeps
+  saving to the one that stays (`app/src/preload/ui/externalPlayerTracker.ts`, `vera/profiles/stremio.js`,
   `ExternalPlayerSpec.lean`).
 - **Filtered streams stay hidden (Windows, TV web):** Picking a filter in the grouped stream list now hides rows that don't
   match instead of letting clean-row styling keep them visible (`dxbi.theme.css`, upstream `dx.bi` `#135`).
