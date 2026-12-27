@@ -26,6 +26,7 @@ struct Signing: Equatable, Sendable {
         return Signing(expires: expires, days: days ?? 365)
     }
 
+    @MainActor
     static func ofThisApp() -> Signing? {
         #if DEBUG && targetEnvironment(simulator)
         if let fixture = VeraFixture.current {
