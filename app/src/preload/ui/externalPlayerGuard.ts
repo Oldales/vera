@@ -34,6 +34,9 @@ export function isRestrictedViewer(): boolean {
     }
 }
 
+/** Stremio's core has just changed profile and Vera's viewer hasn't followed yet: what's kept here is still the last one's */
+const isSwitching = () => !!document.body?.dataset.dxSwitching;
+
 /**
  * Asks the plugin about the title in the player:
  *   window.__veraCanPlayExternal({ url, hash }) → true / "allow" to open it; anything else is a no (a promise is awaited)
@@ -68,6 +71,6 @@ async function pluginAllows(url: string, hash: string): Promise<boolean> {
 /** Whether a stream may leave Vera. hash: the player's address, which says which title the link belongs to */
 export async function canOpenExternalPlayer(url: string, hash: string): Promise<boolean> {
     if (isRestrictedViewer()) return false;
-    // (the viewer can change while the plugin looks the title up)
-    return (await pluginAllows(url, hash)) && !isRestrictedViewer();
+    // (the viewer can change while the plugin looks the title up; it waits for a switch itself, so only one since counts)
+    return (await pluginAllows(url, hash)) && !isSwitching() && !isRestrictedViewer();
 }

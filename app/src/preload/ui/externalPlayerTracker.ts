@@ -42,7 +42,7 @@ const MINE = `const viewerNow = () => { const dx = window.__dxbi; return (dx && 
         if (now.turn !== then.turn || (now.id !== id && !(then.profile && now.profile === then.profile))) { ext.active = false; ext.gone = true; }
         return !ext.gone;
     };
-    const mine = (ext) => !!ext && ext.active && theirs(ext);
+    const mine = (ext) => !!ext && theirs(ext) && ext.active;
     const drop = (ext) => {
         if (ext && ext.off) ext.off();
         if (window.__dxbiExternal === ext) delete window.__dxbiExternal;
@@ -68,7 +68,9 @@ const FIND_STREAM = (encodedUrl: string, opened: number) => `(async () => {
     try {
         found = await find();
     } finally {
-        if (!found || !theirs(ext)) { found = null; drop(ext); }
+        // (one opened after this one may have been found first: that one stays)
+        const kept = window.__dxbiExternal;
+        if (!found || !theirs(ext) || (kept && kept.opened > ext.opened)) { found = null; drop(ext); }
     }
     if (!found) return null;
     drop(window.__dxbiExternal);
@@ -146,9 +148,11 @@ const LOAD_PLAYER = (opened: number) => `(async () => {
     return true;
 })()`;
 
+// False when someone else is watching now, null when it isn't loaded (yet)
 const REPORT = (action: string, timeMs: number, durationMs: number) => `(() => {
     ${MINE}
-    if (!mine(window.__dxbiExternal)) return false;
+    const ext = window.__dxbiExternal;
+    if (!mine(ext)) return ext && ext.gone ? false : null;
     core.dispatch({ action: "Player", args: { action: "${action}", args: { time: ${timeMs}, duration: ${durationMs}, device: "dxbi" } } }, "player");
     return true;
 })()`;
@@ -241,10 +245,11 @@ export const externalPlayerTracker = {
         s.last = { ...status, at: now };
         s.ticks++;
         const time = ms(status.position), duration = ms(status.duration);
+        let told: Promise<unknown>;
 
         if (!prev) {
             // The first report sets the video and the place it starts from
-            Helpers._eval(REPORT('TimeChanged', time, duration));
+            told = Helpers._eval(REPORT('TimeChanged', time, duration));
             Helpers._eval(REPORT('Seek', time, duration));
             Helpers._eval(PAUSED(status.state === 'paused'));
         } else {
@@ -253,7 +258,7 @@ export const externalPlayerTracker = {
             const elapsed = (now - prev.at) / 1000;
             const expected = prev.position + (prev.state === 'playing' ? elapsed : 0);
             const jumped = Math.abs(status.position - expected) > Math.max(3, elapsed * 1.5);
-            Helpers._eval(REPORT(jumped ? 'Seek' : 'TimeChanged', time, duration));
+            told = Helpers._eval(REPORT(jumped ? 'Seek' : 'TimeChanged', time, duration));
             if (status.state !== prev.state) Helpers._eval(PAUSED(status.state === 'paused'));
             if (!jumped) s.played += Math.max(0, status.position - prev.position);
         }
@@ -262,15 +267,25 @@ export const externalPlayerTracker = {
 
         if (s.ticks % 5 === 1) {
             Helpers._eval(STILL_OURS).then((ours) => {
-                if (session !== s || ours !== false) return;
-                // Stremio's player took over (another stream started), or someone else is watching: stop reporting to it
-                logger.info("Another stream or viewer now: stopped keeping progress.");
-                session = null;
-                externalPlayerTracker.drop(s);
-                externalPlayerProgress.hide();
+                // Stremio's player took over (another stream started)
+                if (ours === false) externalPlayerTracker.letGo(s);
             }).catch(() => { /* next time */ });
         }
-        externalPlayerProgress.update(s.last, s.watched || finished(s.last));
+        // (the card shows a title and a place: never to someone who isn't watching it)
+        told.then((ours) => {
+            if (session !== s) return;
+            if (ours === false) externalPlayerTracker.letGo(s);
+            else externalPlayerProgress.update(s.last, s.watched || finished(s.last));
+        }).catch(() => { /* next time */ });
+    },
+
+    // Another stream or someone else watching: nothing more is reported or shown, and nothing saved
+    letGo(s: Session): void {
+        if (session !== s) return;
+        logger.info("Another stream or viewer now: stopped keeping progress.");
+        session = null;
+        externalPlayerTracker.drop(s);
+        externalPlayerProgress.hide();
     },
 
     // Another title's player is opening: save this one first, before Stremio loads the new one

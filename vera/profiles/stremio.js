@@ -27,6 +27,7 @@
       const seq = (this.readSeq = (this.readSeq || 0) + 1);
       const epochAt = () => (typeof accountSession !== "undefined" ? accountSession.epoch : 0);
       const epoch = epochAt();
+      const turn = this.coreTurn;
       const ctx = await this.ctx();
       if (!ctx || !ctx.profile) return this.profiles;
       if (epochAt() !== epoch || seq <= (this.appliedSeq || 0)) return this.profiles;
@@ -62,7 +63,25 @@
       // already handed out was filtered the other way, so every list is read again. On the phone the first read is
       // before this one, and Continue Watching stayed empty until something else changed: REV 44)
       if (was !== !!list) { try { viewerLibrary.refresh(); } catch (err) { log("profiles: lists again", err); } }
+      if (turn === this.coreTurn && typeof document !== "undefined" && document.body) delete document.body.dataset.dxSwitching;
       return list;
+    },
+    // Stremio's core is on another profile or account at once; Vera's viewer follows with the next read. In between, a
+    // video could leave for mpv or VLC on the last viewer's rules, so it waits for that read (settle), and the desktop
+    // app looks at the mark right before it opens one (externalPlayerGuard.ts). ExternalPlayerSpec.lean (settled)
+    coreTurn: 0,
+    coreSwitched() {
+      this.coreTurn++;
+      if (typeof document !== "undefined" && document.body) document.body.dataset.dxSwitching = "1";
+    },
+    // Whether Vera's viewer is the one Stremio's core is on, after asking it now
+    async settle() {
+      for (let i = 0; i < 3; i++) {
+        const turn = this.coreTurn, asked = this.readSeq || 0;
+        await this.read();
+        if (turn === this.coreTurn && (this.appliedSeq || 0) > asked) return true;
+      }
+      return false;
     },
     // Vera's viewers follow Stremio's profiles (see above). A viewer with no profile (made on a device
     // before) is left out of the list but not deleted: "veraOutside" keeps it, and its hidden titles and
@@ -404,6 +423,7 @@
       if (!ev) return;
       // Vera (REV 195): Stremio's core says UserAuthenticated only for a sign-in typed now (Authenticate), never for a
       // session restored at start; UserLoggedOut ends what it proved (viewers.proven)
+      if (ev.name === "CoreEvent" && ev.args && ["ProfileSwitched", "UserAuthenticated", "UserLoggedOut"].includes(ev.args.event)) veraStremio.coreSwitched();
       if (ev.name === "CoreEvent" && ev.args && ev.args.event === "UserAuthenticated" && typeof viewers.signedInNow === "function") viewers.signedInNow();
       if (ev.name === "CoreEvent" && ev.args && (ev.args.event === "UserLoggedOut" || ev.args.event === "SessionDeleted") && typeof viewers.signedOutNow === "function") viewers.signedOutNow();
       if (ev.name === "NewState" && Array.isArray(ev.args) && ev.args.includes("ctx")) veraProfilesSoon();
