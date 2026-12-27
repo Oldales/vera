@@ -182,6 +182,16 @@ private const val VERA_HOLD_BACK_TIP_TITLES = 3
 internal fun veraHoldBackTip(routes: List<String?>, seen: Boolean): Boolean =
     !seen && routes.count(::veraIsTitleRoute) >= VERA_HOLD_BACK_TIP_TITLES
 
+/** The ring around a held Back arrow shows nothing for this long, so a tap never flashes it */
+private const val VERA_HOLD_BACK_QUIET_MS = 100L
+
+/** How long Back is held: Android's own time ([system]), but long enough to see the ring fill (`holdTime`) */
+internal fun veraHoldBackMs(system: Long): Long = maxOf(system, 550L)
+
+/** How full the ring is, 0 to 1, after [held] of [hold] ms: full just as the hold counts (`ring`) */
+internal fun veraHoldBackRing(held: Float, hold: Long): Float =
+    ((held - VERA_HOLD_BACK_QUIET_MS) / (hold - VERA_HOLD_BACK_QUIET_MS)).coerceIn(0f, 1f)
+
 private fun veraIsTitleRoute(route: String?): Boolean = route?.startsWith("title/") == true
 
 /** What a tap on a tab in the bar does (main quest phase 1; double taps phase 4) */
