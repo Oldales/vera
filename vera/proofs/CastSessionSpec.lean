@@ -1351,6 +1351,38 @@ theorem refusedIsTheEnd (v : Veras) (fs : List Finding) (h : .chosen ∉ fs) (hr
       · exact absurd rfl h.1
     simp [reloads, this.1, ih _ h.2 this.2]
 
+/-- What's wanted of the subtitles: which, where Vera found its lines to belong, and what the viewer added -/
+structure Wanted where
+  subtitle : Option Nat := none
+  fit : Option Nat := none
+  own : Int := 0
+  deriving DecidableEq
+
+/-- The TV refused the reload for `sent` and goes back to `back`. `now`: what is wanted by then. What the viewer did while the TV
+    was at it stays theirs, and comes after it. Only the timing that was refused isn't asked for again. -/
+def afterRefusal (now sent back : Wanted) : Wanted :=
+  if now = sent then back
+  else if now.subtitle = sent.subtitle ∧ now.fit = sent.fit then
+    { now with fit := if back.subtitle = now.subtitle then back.fit else none }
+  else now
+
+theorem viewersOwnStays (now sent back : Wanted) (h : now ≠ sent) :
+    (afterRefusal now sent back).subtitle = now.subtitle ∧ (afterRefusal now sent back).own = now.own := by
+  simp only [afterRefusal, h, ↓reduceIte]
+  split <;> exact ⟨rfl, rfl⟩
+
+theorem refusedFitIsntAskedAgain (now sent back : Wanted) (hs : now.subtitle = sent.subtitle) (hf : sent.fit ≠ none)
+    (hb : back.fit ≠ sent.fit) : (afterRefusal now sent back).fit ≠ sent.fit := by
+  simp only [afterRefusal]
+  split
+  · exact hb
+  · split
+    · dsimp only
+      split
+      · exact hb
+      · exact fun h => hf h.symm
+    · next h => exact fun h' => h ⟨hs, h'⟩
+
 /-! ## Subtitles earlier or later -/
 
 /-- When a line shows, in ms. -/

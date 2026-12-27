@@ -104,6 +104,8 @@ class SyncMatch(private val sound: SyncSound, private val file: SyncFile) {
     private var chances: DoubleArray? = null
     /** The piece [chances] are at, with it counted */
     private var at = 0
+    /** The piece they're at was heard by then. One that comes in later is counted after all. */
+    private var counted = false
     /** What the pieces ahead say, so each is worked out once */
     private val ahead = HashMap<Int, FloatArray>()
 
@@ -124,11 +126,11 @@ class SyncMatch(private val sound: SyncSound, private val file: SyncFile) {
     private fun until(now: Int): DoubleArray {
         val before = chances
         if (before != null && now >= at && now - at <= AHEAD) {
+            if (!counted && sound.knows(at)) count(before)
             while (at < now) {
                 at++
                 moved(before, USUAL)
-                said(at)?.let { times(before, it) }
-                level(before)
+                count(before)
             }
             ahead.keys.removeAll { it <= now }
             return before
@@ -146,7 +148,14 @@ class SyncMatch(private val sound: SyncSound, private val file: SyncFile) {
         ahead.keys.removeAll { it <= now || it > now + AHEAD }
         chances = made
         at = now
+        counted = sound.knows(now)
         return made
+    }
+
+    private fun count(chances: DoubleArray) {
+        counted = sound.knows(at)
+        said(at)?.let { times(chances, it) }
+        level(chances)
     }
 
     private fun said(number: Int): FloatArray? =

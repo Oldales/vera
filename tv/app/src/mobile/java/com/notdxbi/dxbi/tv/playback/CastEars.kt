@@ -18,6 +18,10 @@ class CastEars(private val file: CastRelayFile, speech: SyncSpeech, private val 
     private var next = NONE
     private var reachedUs = 0L
 
+    /** The one it hears, a [CastAudio.id] */
+    var sound: String? = null
+        private set
+
     /** How many there are in the video */
     var pieces = 0
         private set
@@ -42,9 +46,10 @@ class CastEars(private val file: CastRelayFile, speech: SyncSpeech, private val 
         if (!file.open()) return false
         val all = CastRelay.soundsOf(file)
         val on = CastRelayPlan.heard(all.map { it.second }, playing, languages)
-        val sound = all.firstOrNull { it.second === on }?.first ?: return false
-        val format = sound.format!!
-        if (format.drmInitData != null || !CastFfmpegDecoder.plays(format.sampleMimeType) || !file.listen(sound)) return false
+        val track = all.firstOrNull { it.second === on }?.first ?: return false
+        sound = on!!.id
+        val format = track.format!!
+        if (format.drmInitData != null || !CastFfmpegDecoder.plays(format.sampleMimeType) || !file.listen(track)) return false
         decoder = CastFfmpegDecoder(format)
         pieces = ((file.durationUs + PIECE_US - 1) / PIECE_US).toInt()
         return pieces > 0

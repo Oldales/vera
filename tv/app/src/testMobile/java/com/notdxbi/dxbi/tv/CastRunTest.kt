@@ -762,6 +762,31 @@ class CastRunTest {
         assertEquals(1, tv.done("show").size)
     }
 
+    /** viewersOwnStays, refusedFitIsntAskedAgain */
+    @Test
+    fun whatTheViewerDoesDuringVerasReloadOutlivesItsRefusal() {
+        fun refused(meanwhile: CastRun.() -> Unit): CastRun {
+            tv.loads.clear(); tv.asked.clear()
+            val run = synced()
+            run.fit(EN, at(-30.0), certain = true)
+            run.meanwhile()
+            tv.answers.last()(Answer.NO)
+            assertEquals("back to what worked", CastTiming(), tv.loads.last().tracks.single { it.active }.timing)
+            tv.plays()
+            return run
+        }
+        val off = refused { chooseSubtitle(null) }
+        assertEquals(CastChoice(), off.state.choice)
+        assertEquals("show []", tv.asked.last { it.startsWith("show") })
+        val later = refused { shiftSubtitles(500) }
+        assertEquals("their half second, without what was refused", CastTiming(laterMs = 500), shows(later).timing)
+        assertEquals(Fits.REFUSED, later.fit(EN, at(-30.0), certain = true))
+        val french = refused { chooseSubtitle(FR) }
+        assertEquals(CastChoice(FR), french.state.choice)
+        assertEquals(FR, shows(french).from)
+        assertEquals("nothing was refused for this one", Fits.WAITS, french.fit(FR, at(-30.0, FR), certain = false))
+    }
+
     /** Nothing Vera finds gets in the way of a load on its way, a pause in the connection, or what the viewer just asked */
     @Test
     fun whatVeraFindsWaitsForTheTv() {

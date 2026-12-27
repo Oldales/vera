@@ -28,14 +28,14 @@ class SyncDirector {
 
     /**
      * The player was asked for this [file], by the viewer's pick or by itself. [others]: those Vera may show instead.
-     * [timing]: what it had before Vera listened (it comes back from a TV).
+     * [timing]: what it had before Vera listened (it comes back from a TV). [shows]: the one Vera had put in its place by then.
      */
-    fun show(file: String, picked: Boolean, others: List<String>, timing: SyncTiming = SyncTiming.OWN) {
+    fun show(file: String, picked: Boolean, others: List<String>, timing: SyncTiming = SyncTiming.OWN, shows: String = file) {
         this.others = others.filter { it != file }.distinct().take(MOST_OTHERS)
         if (state != null && file == asked && !picked) return
         if (file != asked) compared = 0
         asked = file
-        state = SyncState(file, timing, picked = picked)
+        state = SyncState(shows, timing, picked = picked)
         before = null
         startOver()
     }

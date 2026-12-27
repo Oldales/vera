@@ -82,7 +82,8 @@ sync less well. Music and long quiet scenes tell it nothing. It isn't in the TV,
 
 A TV says nothing of the sound it plays, and can't move the lines of a subtitle it has. So:
 
-1. `CastEars` reads the video's own link a second time, only the sound of it, with the reader and decoder of `CastRelay`.
+1. `CastEars` reads the video's own link a second time, only the sound of it, with the reader and decoder of `CastRelay`. When another
+   sound is chosen for the TV, it hears that one from there on.
 2. `SyncHearing` says which pieces to get. Until the timing is sure that's all of them, up to a minute and a half ahead. Then it's the last 40 seconds
    of every two minutes, more than a minute ahead: the same timing there means nothing changed on the way, another one that the
    rest is listened to after all.

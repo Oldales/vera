@@ -102,14 +102,14 @@ class CastSync(
         this.others = others
         picked = false
         if (new) toldOf = null
-        // (from the phone's player, or from before Vera was closed)
-        val began = state.choice.fit?.takeIf { it.file == file }?.timing ?: SyncTiming.OWN
+        // (from the phone's player, or from before Vera was closed: it can be another file by then)
+        val began = state.choice.fit
         // (the viewer had moved it by then: that stays theirs)
         val held = new && state.choice.offsetMs != 0L
         tell {
             if (file == null) director.off()
             else {
-                director.show(file, chosen, others, began)
+                director.show(file, chosen, others, began?.timing ?: SyncTiming.OWN, began?.file ?: file)
                 if (failed.remove(file)) again[file] = 0
             }
             if (held) director.press()
@@ -180,6 +180,8 @@ class CastSync(
     private var before: SyncState? = null
     private var broken = 0
     private var deaf = !file
+    /** The sound the TV plays, when that was last looked at */
+    private var wants: String? = null
 
     private val go = object : Runnable {
         override fun run() {
@@ -198,6 +200,7 @@ class CastSync(
             awake(false)
             return IDLE_MS
         }
+        listenTo(view.sound)
         fetch()
         val now = view.nowS()
         follow(now)
@@ -209,9 +212,26 @@ class CastSync(
         val counted = !deaf && (app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).isActiveNetworkMetered
         val busy = stalls >= STALLS
         answer(state, if (counted) SyncSays.COUNTED else if (busy) SyncSays.BUSY else null)
-        awake(view.plays && !deaf)
-        if (deaf || counted || busy || !view.plays || !director.follows || state.held || state.told) return IDLE_MS
-        return listen(now)
+        val listens = view.plays && !deaf && !counted && !busy && !state.held && !state.told
+        awake(listens)
+        return if (listens && director.follows) listen(now) else IDLE_MS
+    }
+
+    /** Another sound plays: from here on that one is heard, as in the phone's player. What was heard so far still says where the lines go. */
+    private fun listenTo(id: String?) {
+        if (id == null || id == wants) return
+        wants = id
+        if (!file || ears?.sound == id) return
+        drop()
+        silent.clear()
+        broken = 0
+        deaf = false
+    }
+
+    private fun drop() {
+        ears?.close()
+        ears?.release()
+        ears = null
     }
 
     /** Hears one more piece, and says how long to wait for the next: twice as fast as the video plays is enough */
@@ -224,6 +244,7 @@ class CastSync(
                 readMs = began
                 if (!it.open(view.sound, languages)) {
                     Log.w(TAG, "nothing to listen to")
+                    drop()
                     deaf = true
                     return 0
                 }
@@ -238,9 +259,7 @@ class CastSync(
             if (closed) return IDLE_MS
             broken++
             Log.w(TAG, "the sound can't be read ($broken): ${e.javaClass.simpleName}")
-            ears?.close()
-            ears?.release()
-            ears = null
+            drop()
             if (broken >= BROKEN) deaf = true
             return if (e is IOException) AGAIN_MS else IDLE_MS
         }
@@ -267,7 +286,8 @@ class CastSync(
         val certain = row >= CERTAIN
         val says = SyncSays.of(state, asked, deaf, director.waits, director.follows, found)
         val instead = why?.takeIf { says == SyncSays.LISTENING || says == SyncSays.FITS || says == SyncSays.SWITCHED }
-        main.post { take(turn, asked, state, instead ?: says, found, certain) }
+        // (what it says is off does nothing either)
+        main.post { take(turn, asked, state, instead ?: says, found && why == null, certain) }
     }
 
     private fun fetch() {

@@ -140,13 +140,12 @@ class CastSubtitleServer internal constructor(
     }
 
     /** That it can't be had is known already: for good, or since a moment ago */
-    private fun failedJustNow(id: Long): LoadOutcome.Failed? =
-        (cache[id]?.getNow(null) as? LoadOutcome.Failed)?.takeIf { !it.transient || System.nanoTime() - it.atNs < againMs * 1_000_000 }
+    private fun failedJustNow(id: Long): LoadOutcome.Failed? = (cache[id]?.getNow(null) as? LoadOutcome.Failed)?.takeUnless(::isOver)
+
+    private fun isOver(failed: LoadOutcome.Failed) = failed.transient && System.nanoTime() - failed.atNs >= againMs * 1_000_000
 
     private fun loadTrack(id: Long, entry: CastSubtitleEntry): LoadOutcome {
-        if (failedJustNow(id) == null) cache.computeIfPresent(id) { _, answer ->
-            answer.takeUnless { (it.getNow(null) as? LoadOutcome.Failed)?.transient == true }
-        }
+        cache.computeIfPresent(id) { _, answer -> answer.takeUnless { (it.getNow(null) as? LoadOutcome.Failed)?.let(::isOver) == true } }
         val created = CompletableFuture<LoadOutcome>()
         val existing = cache.putIfAbsent(id, created)
         if (existing != null) {

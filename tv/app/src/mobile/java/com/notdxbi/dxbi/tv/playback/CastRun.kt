@@ -179,7 +179,7 @@ class CastRun(
         host.keep(
             CastKept(
                 playbackId, url, contentType, sent.tag.load, sentAs(CastLoad.Working(load.subtitles, load.converted, load.own), sent.choice, sent.tracks),
-                load.played, sent.through?.sound, state.look, load.back?.let { sentAs(it, worked!!.choice, worked!!.tracks) },
+                load.played, sent.through?.sound, state.look, state.picked, load.back?.let { sentAs(it, worked!!.choice, worked!!.tracks) },
             ),
         )
     }
@@ -366,8 +366,14 @@ class CastRun(
             CastLoad.Step.GO_BACK -> {
                 host.say(if (s.forSound) CANT_SOUND else "The TV couldn't change the subtitles")
                 val back = checkNotNull(worked) { "a reload without a load that worked" }
-                if (state.choice.fit != back.choice.fit) verasRefused = true
-                state = state.copy(choice = back.choice)
+                val now = state.choice
+                if (now.subtitle == s.choice.subtitle && s.choice.fit != back.choice.fit) verasRefused = true
+                state = state.copy(choice = when {
+                    now == s.choice -> back.choice
+                    // (what the viewer did meanwhile stays, and comes after it: `viewersOwnStays`, `refusedFitIsntAskedAgain`)
+                    now.subtitle == s.choice.subtitle && now.fit == s.choice.fit -> now.copy(fit = back.choice.fit.takeIf { back.choice.subtitle == now.subtitle })
+                    else -> now
+                })
                 send(s.load.again(step, relay = relays.before != null)!!, relays.before, back.tracks, back.choice, change = true, controls = false, back.line, s.forSound)
             }
             // (what the viewer chose meanwhile stays in [state], and comes after it)

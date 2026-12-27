@@ -1041,7 +1041,7 @@ object Cast : CastActions {
             val source = server ?: CastSubtitleLinks(stream)
             val state = CastSessionState(
                 title = titleOf(stream), placeMs = told.placeMs, placeAtMs = SystemClock.elapsedRealtime(), speed = told.speed.takeIf { it > 0 } ?: 1.0,
-                party = stream.optBoolean("party"), guest = guest(stream), subtitles = CastSubtitleList.of(stream), choice = kept.kept.newest.choice, picked = true, look = kept.kept.look,
+                party = stream.optBoolean("party"), guest = guest(stream), subtitles = CastSubtitleList.of(stream), choice = kept.kept.newest.choice, picked = kept.kept.picked, look = kept.kept.look,
                 extras = CastExtras.of(stream).told(pageOf(stream)), best = bestOf(stream, any = source.fromPhone),
             )
             PlaybackBus.pickUp(JSONObject(stream.toString()).put("veraTarget", "Cast").toString())

@@ -41,7 +41,7 @@ class CastKeptTest {
         val all = CastKept(
             "a", "https://cdn.example/film.mkv", "video/x-matroska", 7,
             CastKept.Sent(CastLoad.Working(subtitles = true, converted = true, own = CastLoad.Own.FAILED), CastChoice("https://subs.example/en.srt", -250, 80, CastFit("https://subs.example/en2.srt", SyncTiming(0.96, -3.21))), 2),
-            played = true, sound = "2/eac3", look = CastSubtitleLook(1.5f, 0xFFFFFFFF.toInt(), 0),
+            played = true, sound = "2/eac3", look = CastSubtitleLook(1.5f, 0xFFFFFFFF.toInt(), 0), picked = false,
             back = plain,
         )
         assertEquals(all, CastKept.of(JSONObject(all.json().toString())))
