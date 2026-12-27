@@ -66,18 +66,40 @@ class FixtureCase: XCTestCase {
     }
 
     /** Scrolls until [element] can be tapped clear of the bars, up again too when it's above. A list's rows are only there near the
-        screen: one that isn't there yet is looked for further down */
-    func scroll(to element: XCUIElement, inset: CGFloat = 100, tries: Int = 14) {
-        var back = false
+        screen: one that isn't there yet is looked for further down. Near the screen it's dragged exactly as far as it takes: a
+        swipe goes on by itself, on a small iPhone past the place and back past it again */
+    func scroll(to element: XCUIElement, inset: CGFloat = 100, tries: Int = 20) {
+        var before: CGFloat?
         for _ in 0..<tries {
-            if element.exists, element.frame.height > 1 {
-                let middle = element.frame.midY
-                if middle >= inset, middle <= app.frame.height - inset, element.isHittable { return }
-                back = middle < app.frame.height / 2
+            guard element.exists, element.frame.height > 1 else {
+                app.swipeUp(velocity: .slow)
+                continue
             }
-            // (slowly the second way, or a tall row is passed again)
-            if back { app.swipeDown(velocity: .slow) } else { app.swipeUp() }
+            let height = app.frame.height
+            let middle = element.frame.midY
+            let clear = middle >= inset && middle <= height - inset
+            if element.isHittable {
+                // (at the end of a page it may not get any further)
+                if clear { return }
+                if let before, abs(before - middle) < 2 { return }
+            }
+            before = middle
+            let way = clear ? -height * 0.2 : height / 2 - middle
+            if way < -height {
+                app.swipeUp()
+            } else if way > height {
+                app.swipeDown()
+            } else {
+                drag(by: max(-height * 0.4, min(height * 0.4, way)))
+            }
         }
+    }
+
+    /** Moves the page by [way] points, down when it's more than 0, and holds it there: it doesn't go on by itself */
+    private func drag(by way: CGFloat) {
+        let middle = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        middle.withOffset(CGVector(dx: 0, dy: -way / 2))
+            .press(forDuration: 0.05, thenDragTo: middle.withOffset(CGVector(dx: 0, dy: way / 2)), withVelocity: .slow, thenHoldForDuration: 0.1)
     }
 
     /** Slides the line [element] is in sideways until all of it is on the screen: at the largest text the last tab isn't, and a tap

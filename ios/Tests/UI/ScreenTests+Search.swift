@@ -478,11 +478,9 @@ extension ScreenTests {
     /** Opens the grid of [mood] on All moods */
     private func openMood(_ mood: String) {
         let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", mood)).firstMatch
-        for _ in 0..<6 where !(row.exists && row.isHittable) { app.swipeUp() }
-        // (stopped half under the search field, which stays at the top and would take the tap)
-        let field = app.searchFields.firstMatch
-        if row.exists, field.exists, row.frame.midY < field.frame.maxY + 30 { app.swipeDown(velocity: .slow) }
-        tapScrolled(row)
+        scroll(to: row, inset: 170)
+        XCTAssertTrue(row.exists, "no mood \(mood)")
+        row.tap()
     }
 
     /** Browse's grid (Part 3): the list and its name, filters, genres, order, chips, another list */
@@ -544,7 +542,11 @@ extension ScreenTests {
             try open("search-home", text: size)
             waitFor("Continue Watching")
             tab("Search")
-            tapScrolled(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "All moods")).firstMatch)
+            waitFor("Browse")
+            // (clear of the search field and the line under it, which stay at the top and would take the tap)
+            let all = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "All moods")).firstMatch
+            scroll(to: all, inset: 170)
+            all.tap()
 
             // (down the list: it isn't scrolled back up in between)
             if size == .normal {
