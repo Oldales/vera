@@ -76,6 +76,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     @MainActor
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
         VeraLaunchIntro.shared.markOpenedFromNotification()
+        // ("Refresh Vera": its sheet says how, UI/Notices/RefreshView.swift)
+        if RefreshReminder.isOurs(response.notification.request.identifier) { RefreshReminder.shared.asked = true }
     }
 
     func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
@@ -213,6 +215,7 @@ struct RootView: View {
             }
         }
         .modifier(WhatsNewSheet(quiet: quiet, news: $news))
+        .modifier(RefreshSheet(clear: quiet && news == nil))
         .onOpenURL { openLink($0) }
         .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { _ in launch.skip() }
         .onChange(of: addonDue, initial: true) { _, address in if let address { askAddon(address) } }
