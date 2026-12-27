@@ -19,7 +19,9 @@ extension ScreenTests {
             XCTAssertTrue(lumiMarks(matching: "depth=1,visible=1").firstMatch.waitForExistence(timeout: 5), "LumiMark missing on empty Downloads")
             shot("downloads")
 
-            app.buttons["Settings"].firstMatch.tap()
+            let settings = app.buttons["Settings"].firstMatch
+            slide(to: settings)
+            settings.tap()
             waitFor("Download on Wi-Fi only")
             shot("downloads-settings")
         }

@@ -69,7 +69,9 @@ extension ScreenTests {
             }
             shot("profile-picture")
 
-            app.buttons["Colour"].firstMatch.tap()
+            let colour = app.buttons["Colour"].firstMatch
+            slide(to: colour)
+            colour.tap()
             waitFor("Use this picture")
             shot("profile-picture-colour")
             app.buttons["Done"].firstMatch.tap()

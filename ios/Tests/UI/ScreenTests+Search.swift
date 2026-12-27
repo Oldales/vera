@@ -477,7 +477,12 @@ extension ScreenTests {
 
     /** Opens the grid of [mood] on All moods */
     private func openMood(_ mood: String) {
-        tapScrolled(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", mood)).firstMatch)
+        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", mood)).firstMatch
+        for _ in 0..<6 where !(row.exists && row.isHittable) { app.swipeUp() }
+        // (stopped half under the search field, which stays at the top and would take the tap)
+        let field = app.searchFields.firstMatch
+        if row.exists, field.exists, row.frame.midY < field.frame.maxY + 30 { app.swipeDown(velocity: .slow) }
+        tapScrolled(row)
     }
 
     /** Browse's grid (Part 3): the list and its name, filters, genres, order, chips, another list */

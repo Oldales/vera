@@ -80,6 +80,16 @@ class FixtureCase: XCTestCase {
         }
     }
 
+    /** Slides the line [element] is in sideways until all of it is on the screen: at the largest text the last tab isn't, and a tap
+        there lands nowhere */
+    func slide(to element: XCUIElement) {
+        XCTAssertTrue(element.waitForExistence(timeout: 10), "\(element) isn't there")
+        for _ in 0..<6 where element.frame.maxX > app.frame.width {
+            let line = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: app.frame.width * 0.8, dy: element.frame.midY))
+            line.press(forDuration: 0.05, thenDragTo: line.withOffset(CGVector(dx: -app.frame.width * 0.6, dy: 0)))
+        }
+    }
+
     /** Along the bottom on an iPhone, along the top on an iPad */
     func tab(_ name: String) {
         let bar = app.tabBars.buttons[name].firstMatch

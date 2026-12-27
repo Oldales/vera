@@ -166,7 +166,9 @@ extension ScreenTests {
             let field = app.textFields.firstMatch
             field.tap()
             field.typeText("K7P4QX9M")
-            app.buttons["Continue"].firstMatch.tap()
+            // (the upper one: a new simulator's keyboard first explains itself, with a Continue of its own)
+            let buttons = app.buttons.matching(NSPredicate(format: "label == %@", "Continue")).allElementsBoundByIndex
+            try XCTUnwrap(buttons.min { $0.frame.minY < $1.frame.minY }, "no Continue").tap()
             waitFor("Alexandria's setup")
             waitFor("First Addon")
             waitFor("You can disconnect anytime.")
