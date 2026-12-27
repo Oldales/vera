@@ -2583,23 +2583,32 @@ function selectBrandPills(type, networks, companies, { anime = false, originCoun
 
     // Vera: a card that came after the last look, with 18+ off. refresh() waits 4 s and nothing calls it on a page that
     // stands still, so an addon's late row would show its marked titles (AdultSafetySpec.lean section 13). The page's own
-    // model is read again, once for the cards that came together, and never twice for a card.
+    // model is read again, once for the cards that came together and only for those no other read told of. A card counts
+    // as asked once that read worked on its own page: after a turn to another page it asks again when it's back.
     asked: new Set(),
+    waiting: new Map(), // card → the model of the page it came on
     lateTimer: null,
     late(type, id) {
       const key = `${type}:${id}`;
-      if (this.map.has(key) || this.asked.has(key) || veraSearch.allowAdult()) return;
-      this.asked.add(key);
-      if (this.lateTimer) return;
-      this.lateTimer = setTimeout(async () => {
-        this.lateTimer = null;
-        const model = this.own(currentRoute());
-        const { getState } = core();
-        if (!model || !getState) return;
-        const generation = metadataSource.generation;
-        const state = await getState(model).catch(() => null); // (the next refresh reads it)
-        if (state && generation === metadataSource.generation) this.collect(state, 0);
-      }, 300);
+      if (this.map.has(key) || this.asked.has(key) || this.waiting.has(key) || veraSearch.allowAdult()) return;
+      const model = this.own(currentRoute());
+      if (!model) return;
+      this.waiting.set(key, model);
+      if (!this.lateTimer) this.lateTimer = setTimeout(() => { this.lateTimer = null; this.readLate(); }, 300);
+    },
+    async readLate() {
+      await this.loading; // (it may be bringing these very cards)
+      const model = this.own(currentRoute());
+      const keys = [...this.waiting].filter(([key, on]) => on === model && !this.map.has(key)).map(([key]) => key);
+      this.waiting.clear();
+      const { getState } = core();
+      if (!keys.length || !getState) return;
+      const generation = metadataSource.generation;
+      let state = null;
+      try { state = await getState(model); } catch (_) { /* not loaded: asked again with the next sync */ }
+      if (!state || generation !== metadataSource.generation || this.own(currentRoute()) !== model) return;
+      for (const key of keys) this.asked.add(key);
+      this.collect(state, 0);
     },
 
     // Walk a state tree and remember anything that looks like a title

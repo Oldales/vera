@@ -157,6 +157,7 @@ test("Windows and web TV: a title its addon marks adult is no card with 18+ off,
     isImdb: (id) => /^tt\d+$/.test(id),
     scheduleSync: () => { syncs += 1; },
     setTimeout: () => 1, // (the late look has its own test)
+    currentRoute: () => "board",
     veraSearch: { allowAdult: () => on },
   });
   vm.runInContext([
@@ -192,6 +193,7 @@ test("Windows and web TV: an addon's row that comes just after the last look sti
   const src = plugin();
   let on = false;
   let route = "board";
+  let fails = false;
   let content = [];
   const reads = [];
   const timers = [];
@@ -201,7 +203,7 @@ test("Windows and web TV: an addon's row that comes just after the last look sti
     setTimeout: (fn, ms) => { timers.push([fn, ms]); return timers.length; },
     metadataSource: { generation: 1, refresh() {} },
     currentRoute: () => route,
-    core: () => ({ getState: async (model) => { reads.push(model); return model === "board" ? { catalogs: [{ content: { content } }] } : {}; } }),
+    core: () => ({ getState: async (model) => { reads.push(model); if (fails) throw new Error("not loaded"); return model === "board" ? { catalogs: [{ content: { content } }] } : {}; } }),
     scheduleSync: () => {},
     veraSearch: { allowAdult: () => on },
   });
@@ -231,12 +233,13 @@ test("Windows and web TV: an addon's row that comes just after the last look sti
   assert.deepEqual([off("tt2"), off("tt3")], [false, false]);
   assert.equal(timers.length, 1, "once for the cards that came together");
   assert.ok(timers[0][1] < 1000);
-  await timers[0][0]();
+  const look = async (n) => { timers[n][0](); await new Promise((done) => setImmediate(done)); };
+  await look(0);
   assert.deepEqual(reads, ["board"], "only the page's own model");
   assert.deepEqual([off("tt2"), off("tt3")], [true, false]);
   // a title the core never tells of is asked for once, not on every sync
   off("tt4");
-  await timers[1][0]();
+  await look(1);
   off("tt4");
   assert.equal(timers.length, 2);
   // with 18+ on nobody asks, and a switch back does
@@ -246,11 +249,30 @@ test("Windows and web TV: an addon's row that comes just after the last look sti
   on = false;
   off("tt5");
   assert.equal(timers.length, 3);
-  // left for a page without a list, or a core that fails: nothing breaks
+  // turned to a title's page before the read: nothing is read there, and back on the page it asks again
+  content = [title("tt5", { links: [{ category: "Genres", name: "Adult" }] })];
   route = "detail";
   reads.length = 0;
-  await timers[2][0]();
-  assert.deepEqual(reads, []);
+  await look(2);
+  off("tt5");
+  assert.deepEqual([reads.length, timers.length], [0, 3]);
+  route = "board";
+  assert.equal(off("tt5"), false);
+  // a read that fails doesn't count either
+  fails = true;
+  await look(3);
+  fails = false;
+  assert.equal(off("tt5"), false);
+  await look(4);
+  assert.equal(off("tt5"), true);
+  // cards the usual look is already bringing (a page just opened) aren't read a second time
+  content = [title("tt6")];
+  coreMeta.at = 0;
+  reads.length = 0;
+  coreMeta.refresh();
+  off("tt6");
+  await look(5);
+  assert.deepEqual(reads.filter((m) => m === "board"), ["board"]);
 });
 
 test("Switching 18+ has the cards already on the page gone over again", () => {
