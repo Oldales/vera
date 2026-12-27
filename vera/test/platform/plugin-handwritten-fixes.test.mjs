@@ -156,6 +156,7 @@ test("Windows and web TV: a title its addon marks adult is no card with 18+ off,
     Date, Math, Number, String, Array, Map, Set, Object, Promise, parseFloat,
     isImdb: (id) => /^tt\d+$/.test(id),
     scheduleSync: () => { syncs += 1; },
+    setTimeout: () => 1, // (the late look has its own test)
     veraSearch: { allowAdult: () => on },
   });
   vm.runInContext([
@@ -185,6 +186,71 @@ test("Windows and web TV: a title its addon marks adult is no card with 18+ off,
   assert.equal(off("tt2", true), false);
   on = true;
   assert.deepEqual(["tt1", "tt2", "tt3"].map((id) => off(id)), [false, false, false]);
+});
+
+test("Windows and web TV: an addon's row that comes just after the last look still has its marked titles hidden", async () => {
+  const src = plugin();
+  let on = false;
+  let route = "board";
+  let content = [];
+  const reads = [];
+  const timers = [];
+  const ctx = vm.createContext({
+    Date, Math, Number, String, Array, Map, Set, Object, Promise, parseFloat, IN_TV: false,
+    isImdb: (id) => /^tt\d+$/.test(id),
+    setTimeout: (fn, ms) => { timers.push([fn, ms]); return timers.length; },
+    metadataSource: { generation: 1, refresh() {} },
+    currentRoute: () => route,
+    core: () => ({ getState: async (model) => { reads.push(model); return model === "board" ? { catalogs: [{ content: { content } }] } : {}; } }),
+    scheduleSync: () => {},
+    veraSearch: { allowAdult: () => on },
+  });
+  vm.runInContext([
+    between(src, "/* VERA:BEGIN vera/core/adult-safety.js */", "/* VERA:END vera/core/adult-safety.js */"),
+    between(src, "  const coreMeta = {", "\n  // Posters that already print a rating"),
+    `const restrict = { verdict: () => true,\n${between(src, "    card(card, info, own = false) {", "\n    // A row with nothing left to show")} };`,
+    "this.out = { coreMeta, restrict };",
+  ].join("\n"), ctx);
+  const { coreMeta, restrict } = ctx.out;
+  const title = (id, more) => ({ id, type: "movie", name: id, poster: "p", links: [], ...more });
+  const off = (id, own) => {
+    const attrs = {};
+    restrict.card({ dataset: {}, toggleAttribute(k, v) { attrs[k] = v; } }, { type: "movie", id }, own);
+    return attrs["data-dx-off"];
+  };
+  content = [title("tt1")];
+  await coreMeta.refresh();
+  // the addon answers now, inside the 4 seconds
+  content = [title("tt1"), title("tt2", { links: [{ category: "Genres", name: "Adult" }] }), title("tt3")];
+  await coreMeta.refresh();
+  reads.length = 0;
+  assert.equal(off("tt1"), false);
+  assert.equal(timers.length, 0, "a known title asks nothing");
+  assert.equal(off("tt9", true), false);
+  assert.equal(timers.length, 0, "nor does the viewer's own");
+  assert.deepEqual([off("tt2"), off("tt3")], [false, false]);
+  assert.equal(timers.length, 1, "once for the cards that came together");
+  assert.ok(timers[0][1] < 1000);
+  await timers[0][0]();
+  assert.deepEqual(reads, ["board"], "only the page's own model");
+  assert.deepEqual([off("tt2"), off("tt3")], [true, false]);
+  // a title the core never tells of is asked for once, not on every sync
+  off("tt4");
+  await timers[1][0]();
+  off("tt4");
+  assert.equal(timers.length, 2);
+  // with 18+ on nobody asks, and a switch back does
+  on = true;
+  off("tt5");
+  assert.equal(timers.length, 2);
+  on = false;
+  off("tt5");
+  assert.equal(timers.length, 3);
+  // left for a page without a list, or a core that fails: nothing breaks
+  route = "detail";
+  reads.length = 0;
+  await timers[2][0]();
+  assert.deepEqual(reads, []);
 });
 
 test("Switching 18+ has the cards already on the page gone over again", () => {
