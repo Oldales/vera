@@ -504,18 +504,28 @@ internal class VeraTitleMotion(private val nav: NavHostController, private val s
      */
     fun leaveAll(id: String, steps: Int) {
         if (steps <= 1) { leave(id); return }
-        if (nav.currentBackStackEntry?.id != id) return
+        val entry = nav.currentBackStackEntry?.takeIf { it.id == id } ?: return
         val p = pages[id]
         // (in the hand, or already on its way out)
         if (p != null && p.phase != FlightPhase.Rest && p.phase != FlightPhase.Opening) return
-        val gone = nav.currentBackStack.value.takeLast(steps).map { it.id }
-        // (held while it still opened: no flight, and no poster to keep a place for)
+        // (held while it still opened, or came back up from a pull: no flight, and no poster to keep a place for. At rest
+        // now, not a frame from now: a page that flies in would stay over the screen it's taken off for)
         if (p?.phase == FlightPhase.Opening) {
+            val pulled = p.under
             p.rests()
-            // (now, not a frame from now: the NavHost still holds the screen under a pull let go, and a page that flies
-            // in would stay over the screen it's taken off for)
             changed(p, FlightPhase.Rest)
+            // (the NavHost held this page still for the pull, and takes a few frames to let go of it: taken off before
+            // that, it would lie still over the other screen instead of stepping out)
+            if (pulled) {
+                scope.launch {
+                    var frames = 0
+                    while (!entry.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && frames++ < LOOK_FRAMES) withFrameNanos { }
+                    leaveAll(id, steps)
+                }
+                return
+            }
         }
+        val gone = nav.currentBackStack.value.takeLast(steps).map { it.id }
         if (flying === p) flying = null
         VeraPosters.forget()
         // (one by one: the same search can be on the stack twice, so its route doesn't say how far)
