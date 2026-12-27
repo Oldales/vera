@@ -923,10 +923,11 @@ async function veraAdultStartVerdict(dx, link, { meta, ms = 17000 } = {}) {
 }
 
 // The names of a title's genres. An addon gives them as `genres` (text, or { id, name } as TheTVDB and TMDB do);
-// Stremio's core hands them on as `links` of the category "Genres" and leaves `genres` out, so both are read.
+// Stremio's core hands them on as `links` of the category "Genres" and leaves `genres` out, so both are read. Older
+// addons say `genre`.
 function veraAdultGenres(meta) {
   if (!meta || typeof meta !== "object") return [];
-  const genres = Array.isArray(meta.genres) ? meta.genres : [];
+  const genres = ["genres", "genre"].flatMap((k) => (Array.isArray(meta[k]) ? meta[k] : []));
   const links = Array.isArray(meta.links) ? meta.links.filter((l) => l && l.category === "Genres") : [];
   return genres.concat(links).map((g) => String((g && typeof g === "object" ? g.name : g) || "").trim()).filter(Boolean);
 }
@@ -943,7 +944,7 @@ function veraAdultTitleMarked(meta) {
     // (an addon's own flag, as Search and Reco read it: vera/reco/host.js, vera/search/index.js)
     (meta.behaviorHints && typeof meta.behaviorHints === "object" && meta.behaviorHints.adult === true) ||
     veraAdultGenreMarked(meta) ||
-    _VERA_ADULT_CERT_RE.test(String(meta.certification || meta.rated || "").trim())
+    [meta.certification, meta.rated].some((c) => _VERA_ADULT_CERT_RE.test(String(c || "").trim()))
   );
 }
 
@@ -1079,12 +1080,30 @@ function createEngineRpc({
     });
   }
 
+  // Whether 18+ is on for who's watching, asked once for a list and only when it has a marked title
+  // (AdultSafetySpec.lean section 13; `preview` in views.js marks them)
+  function veraMarkedOff(phone) {
+    let on = null;
+    return (i) => {
+      if (i.adult !== true) return false;
+      if (on === null) {
+        try {
+          on = typeof phone.veraRulesSnapshot === "function" && phone.veraRulesSnapshot().adultContent === true;
+        } catch (_) {
+          on = false;
+        }
+      }
+      return !on;
+    };
+  }
+
   // whether any of these titles is still being decided (asked for by veraKeep); no plugin yet: none decided
   function veraUndecided(items) {
     const phone = veraPhone();
     if (!Array.isArray(items) || !items.length) return false;
     if (!phone) return true;
-    return items.some((i) => i && i.id && i.type && phone.veraVerdict(i.type, i.id) === null);
+    const markedOff = veraMarkedOff(phone);
+    return items.some((i) => i && i.id && i.type && !markedOff(i) && phone.veraVerdict(i.type, i.id) === null);
   }
 
   // only what may show (a title with no id or type is left as it is)
@@ -1092,8 +1111,10 @@ function createEngineRpc({
     const phone = veraPhone();
     if (!Array.isArray(items)) return items;
     if (!phone) return [];
+    const markedOff = veraMarkedOff(phone);
     return items.filter((i) => {
       if (!i || !i.id || !i.type) return true;
+      if (markedOff(i)) return false;
       const v = phone.veraVerdict(i.type, i.id);
       if (v === null) veraAsk(phone, i.type, i.id);
       return v === true;

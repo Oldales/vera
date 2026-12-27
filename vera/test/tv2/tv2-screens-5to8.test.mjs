@@ -71,6 +71,7 @@ function bootTv2Modules(files, extras = {}) {
     AbortController,
     AbortSignal,
     veraAdultTitleMarked,
+    veraAdultOptIn: () => sandbox.veraSearch?.allowAdult?.() === true,
     ...extras.globals,
   };
   vm.createContext(sandbox);
@@ -1483,7 +1484,8 @@ test("TV2 Search and Browse: titles their addon marks adult are cards only with 
     { id: "tt4", type: "movie", name: "Plain cert", certification: "XXX" },
     { id: "tt5", type: "movie", name: "Plain genre", genres: ["Adult"], links: [{ category: "Genres", name: "Drama" }] },
   ];
-  for (const on of [false, true]) {
+  // (with the plugin's own list filter, and on Search's own rules when that isn't there)
+  for (const [on, phone] of [[false, true], [true, true], [false, false], [true, false]]) {
     const wanted = on ? ["tt1", "tt2", "tt3", "tt4", "tt5"] : ["tt1"];
     const { sandbox } = bootTv2Modules(["vera/tv2/search.js"], {
       hash: "#/search",
@@ -1496,7 +1498,8 @@ test("TV2 Search and Browse: titles their addon marks adult are cards only with 
           }] } }),
         }),
         // (as veraKeep does: vera/phone/controls-bridge.js)
-        api: { phone: { veraKeep: async (items) => items.filter((x) => on || !veraAdultTitleMarked(x)) } },
+        api: { phone: phone ? { veraKeep: async (items) => items.filter((x) => on || !veraAdultTitleMarked(x)) } : {} },
+        veraSearch: { allowAdult: () => on },
         fetch: async () => ({ ok: true, json: async () => ({ metas }) }),
       },
     });

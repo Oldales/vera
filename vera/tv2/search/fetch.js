@@ -58,6 +58,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           }
           list = out;
         }
+        if (list.some((x) => x && x.adult === true) && !veraAdultOptIn()) list = list.filter((x) => !x || x.adult !== true);
         if (typeof restrict !== "undefined" && restrict) {
           const kids = typeof restrict.kidsAge === "function" ? Number(restrict.kidsAge()) || 0 : 0;
           list = list.filter((x) => {

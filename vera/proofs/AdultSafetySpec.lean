@@ -919,7 +919,7 @@ theorem desktop_adult_always_blocked (marked0 : Bool) (found : Option (TitleClas
     desktopSavedPlay marked0 .adult found = .block := rfl
 
 /-! ## Section 13: a card in a list (`previewJson` and `filterItems` on phone, TV and iPhone, `preview` in `views.js`,
-`normalizeMetaItem` and `veraKeep` on the web TV)
+with `veraKeep` in `engine-rpc.js`, `normalizeMetaItem` and `veraKeep` on the web TV, `restrict.card` on Windows)
 
 An addon's answer is cut down to what a card draws, and the list is filtered after that. So the mark is worked out from
 the whole answer and goes along with the card. -/
@@ -974,6 +974,18 @@ theorem unmarked_card_unchanged (v : Viewer) (rest : Bool) (l : Listed) (hm : li
 theorem on_shows_marked_card (v : Viewer) (h : allowAdult v = true) (rest : Bool) (c : Card) :
     cardShown v rest c = rest := by
   simp [cardShown, h]
+
+/-- What's kept of Home for the next start (`scrubForDisk`): no marked title, so it doesn't matter whether 18+ is still on
+by then. -/
+def savedCards (cs : List Card) : List Card := cs.filter (fun c => !cardMarked c)
+
+theorem saved_home_shows_no_marked_card (cs : List Card) (c : Card) (h : c ∈ savedCards cs) : cardMarked c = false := by
+  simp [savedCards] at h
+  exact h.2
+
+theorem saved_home_keeps_the_others (cs : List Card) (c : Card) (h : c ∈ cs) (hm : cardMarked c = false) :
+    c ∈ savedCards cs := by
+  simp [savedCards, h, hm]
 
 /-- A card with only its drawn genres (what lists had up to 2.38.632) loses a flag, a certificate and an own genre beside
 links: such a card, saved with Home from last time, can't be told from a clean one. -/

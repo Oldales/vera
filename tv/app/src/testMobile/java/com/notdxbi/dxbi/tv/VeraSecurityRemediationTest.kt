@@ -296,6 +296,15 @@ class VeraSecurityRemediationTest {
         assertFalse(diskBoard.getJSONArray("catalogs").getJSONObject(0).has("discover"))
         assertTrue(board.getJSONArray("catalogs").getJSONObject(0).has("discover"))
 
+        // A title its addon marks adult is never kept: 18+ may be off by the next start
+        val mixed = JSONObject().put("catalogs", JSONArray().put(JSONObject().put("items", JSONArray()
+            .put(JSONObject().put("id", "tt1").put("adult", true))
+            .put(JSONObject().put("id", "tt2").put("genres", JSONArray().put("Drama")))
+            .put(JSONObject().put("id", "tt3").put("genres", JSONArray().put("Adult"))))))
+        val kept = com.notdxbi.dxbi.tv.phone.Stremio.scrubForDisk("board", mixed).getJSONArray("catalogs").getJSONObject(0).getJSONArray("items")
+        assertEquals(listOf("tt2"), (0 until kept.length()).map { kept.getJSONObject(it).getString("id") })
+        assertEquals(3, mixed.getJSONArray("catalogs").getJSONObject(0).getJSONArray("items").length())
+
         // Home's rows come back after a restart, but not those an older version saved without their addons' adult marks
         assertEquals(1, com.notdxbi.dxbi.tv.phone.Stremio.savedBoard(diskBoard.toString())!!.getJSONArray("catalogs").length())
         assertEquals(null, com.notdxbi.dxbi.tv.phone.Stremio.savedBoard(board.toString()))

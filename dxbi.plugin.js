@@ -2755,6 +2755,12 @@ function selectBrandPills(type, networks, companies, { anime = false, originCoun
     allCards: () => [],
   };
 
+  // Vera: whether a card is there because the viewer started or saved the title (My List's look is For you's as well)
+  function isOwnCard(card) {
+    return ["library", "continuewatching"].includes(currentRoute())
+      || !!card.closest('[class*="continue-watching-row"], .dxe-mylist:not(.dxe-foryou)');
+  }
+
   function isWideRow(card) {
     return settings.wideContinue && !!card.closest('[class*="continue-watching-row"]');
   }
@@ -2876,7 +2882,6 @@ function selectBrandPills(type, networks, companies, { anime = false, originCoun
     if (!settings.newEpisodes) document.querySelectorAll("#app .dxe-new-ep").forEach((b) => b.remove());
     if (!settings.animeTitles) document.querySelectorAll("#app .dx-anime-title").forEach((b) => b.remove());
     const marks = `${settings.ratings}|${settings.newEpisodes}|${settings.animeTitles}|${episodes.version}|${metadataSource.generation}`;
-    const ownList = ["library", "continuewatching"].includes(currentRoute());
     for (const card of allCards()) {
       const link = card.querySelector('a[class*="meta-item-link"]');
       seriesOpensOnEpisodes(link);
@@ -2889,7 +2894,7 @@ function selectBrandPills(type, networks, companies, { anime = false, originCoun
       // (only which title it is: cardInfo looks for its name and picture as well)
       const at = link || card.querySelector("a[href]");
       const info = at && parseDetailHref(at.getAttribute("href"));
-      restrict.card(card, info, inContinue || ownList);
+      restrict.card(card, info, isOwnCard(card));
       const key = info ? `${info.type}:${info.id}` : "";
       const wide = String(settings.wideContinue && inContinue);
       if (card.dataset.dxKey === key && card.dataset.dxWide === wide && card.dataset.dxRatings === marks) continue;
@@ -5516,10 +5521,11 @@ async function veraAdultStartVerdict(dx, link, { meta, ms = 17000 } = {}) {
 }
 
 // The names of a title's genres. An addon gives them as `genres` (text, or { id, name } as TheTVDB and TMDB do);
-// Stremio's core hands them on as `links` of the category "Genres" and leaves `genres` out, so both are read.
+// Stremio's core hands them on as `links` of the category "Genres" and leaves `genres` out, so both are read. Older
+// addons say `genre`.
 function veraAdultGenres(meta) {
   if (!meta || typeof meta !== "object") return [];
-  const genres = Array.isArray(meta.genres) ? meta.genres : [];
+  const genres = ["genres", "genre"].flatMap((k) => (Array.isArray(meta[k]) ? meta[k] : []));
   const links = Array.isArray(meta.links) ? meta.links.filter((l) => l && l.category === "Genres") : [];
   return genres.concat(links).map((g) => String((g && typeof g === "object" ? g.name : g) || "").trim()).filter(Boolean);
 }
@@ -5536,7 +5542,7 @@ function veraAdultTitleMarked(meta) {
     // (an addon's own flag, as Search and Reco read it: vera/reco/host.js, vera/search/index.js)
     (meta.behaviorHints && typeof meta.behaviorHints === "object" && meta.behaviorHints.adult === true) ||
     veraAdultGenreMarked(meta) ||
-    _VERA_ADULT_CERT_RE.test(String(meta.certification || meta.rated || "").trim())
+    [meta.certification, meta.rated].some((c) => _VERA_ADULT_CERT_RE.test(String(c || "").trim()))
   );
 }
 
@@ -41201,6 +41207,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           }
           list = out;
         }
+        if (list.some((x) => x && x.adult === true) && !veraAdultOptIn()) list = list.filter((x) => !x || x.adult !== true);
         if (typeof restrict !== "undefined" && restrict) {
           const kids = typeof restrict.kidsAge === "function" ? Number(restrict.kidsAge()) || 0 : 0;
           list = list.filter((x) => {
@@ -53328,6 +53335,8 @@ function createPluginHost(overrides = {}) {
         if (yes && (this.isKids() || this.kidsAge() > 0)) return false;
         const key = this.key("adultContent");
         if (key) host.storage.set(key, yes);
+        // (Windows and web TV: the cards already on the page, AdultSafetySpec.lean section 13)
+        if (typeof document !== "undefined" && typeof restrict !== "undefined" && restrict && typeof restrict.apply === "function") restrict.apply();
         return true;
       },
       audienceKey() {

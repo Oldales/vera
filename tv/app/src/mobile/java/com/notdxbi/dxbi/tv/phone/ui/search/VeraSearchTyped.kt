@@ -798,9 +798,11 @@ internal fun rememberTypedSearchState(
         settledAt = SystemClock.uptimeMillis()
         if (resultsCurrent) recordNow(query, next.first)
     }
-    val prefixInstant = remember(query, prevRankedQuery, prevRankedTitles, liveSearching, settledResults) {
+    // (18+ may have gone off since those were found)
+    val adultOn = stremio.rulesSnapshot.collectAsState().value?.adultContent == true
+    val prefixInstant = remember(query, prevRankedQuery, prevRankedTitles, liveSearching, settledResults, adultOn) {
         if (!liveSearching || settledResults.first.isNotEmpty()) null
-        else computeTypedPrefixNarrowing(query, prevRankedQuery, prevRankedTitles)
+        else computeTypedPrefixNarrowing(query, prevRankedQuery, prevRankedTitles.filter { adultOn || !it.adult })
     }
     val (rankedRaw, exactRaw) = if (liveSearching) (prefixInstant ?: settledResults) else liveRanked to liveExact
 

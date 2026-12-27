@@ -146,6 +146,8 @@ export function createPluginHost(overrides = {}) {
         if (yes && (this.isKids() || this.kidsAge() > 0)) return false;
         const key = this.key("adultContent");
         if (key) host.storage.set(key, yes);
+        // (Windows and web TV: the cards already on the page, AdultSafetySpec.lean section 13)
+        if (typeof document !== "undefined" && typeof restrict !== "undefined" && restrict && typeof restrict.apply === "function") restrict.apply();
         return true;
       },
       audienceKey() {

@@ -89,8 +89,7 @@ fun titleMarkedAdult(m: JSONObject): Boolean {
             if (ADULT_GENRE.matches(name.trim())) return true
         }
     }
-    val cert = listOf("certification", "rated").firstNotNullOfOrNull { k -> (m.opt(k) as? String)?.trim()?.takeIf { it.isNotEmpty() } }
-    return cert != null && ADULT_CERT.matches(cert)
+    return listOf("certification", "rated").any { k -> (m.opt(k) as? String)?.let { ADULT_CERT.matches(it.trim()) } == true }
 }
 
 private val US_RATINGS = mapOf(

@@ -15,6 +15,7 @@ import com.notdxbi.dxbi.tv.phone.net.VeraPluginSettings
 import com.notdxbi.dxbi.tv.phone.net.veraPluginSettings
 import com.notdxbi.dxbi.tv.phone.net.VeraTmdbClient
 import com.notdxbi.dxbi.tv.phone.net.parseAddonBundle
+import com.notdxbi.dxbi.tv.phone.net.titleMarkedAdult
 import com.notdxbi.dxbi.tv.phone.net.sanitizeAddonName
 import com.notdxbi.dxbi.tv.phone.net.titleState
 import kotlinx.coroutines.CoroutineScope
@@ -129,7 +130,7 @@ class Stremio(
         .stateIn(scope, SharingStarted.Eagerly, parseAddonBundle(engine.addons.value))
     /** The viewer's limits and hidden titles, once the page has sent them (Home's rows on screen: VeraHomeQuiet.kt) */
     val veraRules: StateFlow<RulesSnapshot?> get() = rulesSnapshot
-    private val rulesSnapshot: StateFlow<RulesSnapshot?> = engine.rules
+    internal val rulesSnapshot: StateFlow<RulesSnapshot?> = engine.rules
         .map { RulesSnapshot.fromJson(it) }
         .stateIn(scope, SharingStarted.Eagerly, RulesSnapshot.fromJson(engine.rules.value))
     private val catalogPipeline = CatalogAgePipeline(
@@ -217,7 +218,13 @@ class Stremio(
                 "ctx" -> copy.remove("addons")
                 "board" -> copy.put(BOARD_MARKS, true).optJSONArray("catalogs")?.let { catalogs ->
                     for (i in 0 until catalogs.length()) {
-                        catalogs.optJSONObject(i)?.remove("discover")
+                        val row = catalogs.optJSONObject(i) ?: continue
+                        row.remove("discover")
+                        // (18+ may be off by the next start: a marked title comes back with its addon's answer)
+                        val items = row.optJSONArray("items") ?: continue
+                        for (n in items.length() - 1 downTo 0) {
+                            if (items.optJSONObject(n)?.let(::titleMarkedAdult) == true) items.remove(n)
+                        }
                     }
                 }
                 "continue_watching_preview" -> copy.optJSONArray("items")?.let { items ->

@@ -327,9 +327,11 @@ internal fun rememberTvSearchData(
         }
     }
 
-    val prefixInstant = remember(trimmed, prevRankedQuery, prevRankedTitles, liveSearching, settledResults) {
+    // (18+ may have gone off since those were found)
+    val adultOn = stremio.rulesSnapshot.collectAsState().value?.adultContent == true
+    val prefixInstant = remember(trimmed, prevRankedQuery, prevRankedTitles, liveSearching, settledResults, adultOn) {
         if (trimmed.length < 2 || !liveSearching || settledResults.first.isNotEmpty()) null
-        else computeTypedPrefixNarrowing(trimmed, prevRankedQuery, prevRankedTitles)
+        else computeTypedPrefixNarrowing(trimmed, prevRankedQuery, prevRankedTitles.filter { adultOn || !it.adult })
     }
     val (rankedRaw, exactRaw) = if (liveSearching) (prefixInstant ?: settledResults) else liveRanked to liveExact
 
