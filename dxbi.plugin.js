@@ -20913,6 +20913,7 @@ const syncPack = {
       const seq = (this.readSeq = (this.readSeq || 0) + 1);
       const epochAt = () => (typeof accountSession !== "undefined" ? accountSession.epoch : 0);
       const epoch = epochAt();
+      const turn = this.coreTurn;
       const ctx = await this.ctx();
       if (!ctx || !ctx.profile) return this.profiles;
       if (epochAt() !== epoch || seq <= (this.appliedSeq || 0)) return this.profiles;
@@ -20948,7 +20949,25 @@ const syncPack = {
       // already handed out was filtered the other way, so every list is read again. On the phone the first read is
       // before this one, and Continue Watching stayed empty until something else changed: REV 44)
       if (was !== !!list) { try { viewerLibrary.refresh(); } catch (err) { log("profiles: lists again", err); } }
+      if (turn === this.coreTurn && typeof document !== "undefined" && document.body) delete document.body.dataset.dxSwitching;
       return list;
+    },
+    // Stremio's core is on another profile or account at once; Vera's viewer follows with the next read. In between, a
+    // video could leave for mpv or VLC on the last viewer's rules, so it waits for that read (settle), and the desktop
+    // app looks at the mark right before it opens one (externalPlayerGuard.ts). ExternalPlayerSpec.lean (settled)
+    coreTurn: 0,
+    coreSwitched() {
+      this.coreTurn++;
+      if (typeof document !== "undefined" && document.body) document.body.dataset.dxSwitching = "1";
+    },
+    // Whether Vera's viewer is the one Stremio's core is on, after asking it now
+    async settle() {
+      for (let i = 0; i < 3; i++) {
+        const turn = this.coreTurn, asked = this.readSeq || 0;
+        await this.read();
+        if (turn === this.coreTurn && (this.appliedSeq || 0) > asked) return true;
+      }
+      return false;
     },
     // Vera's viewers follow Stremio's profiles (see above). A viewer with no profile (made on a device
     // before) is left out of the list but not deleted: "veraOutside" keeps it, and its hidden titles and
@@ -21290,6 +21309,7 @@ const syncPack = {
       if (!ev) return;
       // Vera (REV 195): Stremio's core says UserAuthenticated only for a sign-in typed now (Authenticate), never for a
       // session restored at start; UserLoggedOut ends what it proved (viewers.proven)
+      if (ev.name === "CoreEvent" && ev.args && ["ProfileSwitched", "UserAuthenticated", "UserLoggedOut"].includes(ev.args.event)) veraStremio.coreSwitched();
       if (ev.name === "CoreEvent" && ev.args && ev.args.event === "UserAuthenticated" && typeof viewers.signedInNow === "function") viewers.signedInNow();
       if (ev.name === "CoreEvent" && ev.args && (ev.args.event === "UserLoggedOut" || ev.args.event === "SessionDeleted") && typeof viewers.signedOutNow === "function") viewers.signedOutNow();
       if (ev.name === "NewState" && Array.isArray(ev.args) && ev.args.includes("ctx")) veraProfilesSoon();
@@ -21335,13 +21355,19 @@ const syncPack = {
     // (Vera, REV 140: 90%, Stremio's own line and the close's, veraFinished)
     finished(r) { return !!r && (r.done || (r.d > 0 && r.t / r.d >= 0.9)); },
 
+    // (Vera: whoever opened it, under the id a sync gave them since: cloudSync.rekey moved their places there)
+    who() {
+      const id = (this.playing && this.playing.viewer) || viewers.current().id;
+      return (viewers.veraWas && viewers.veraWas[id]) || id;
+    },
+
     save(force) {
       const p = this.playing;
       const l = this.last;
       if (!p || !l || !(l.time > 0)) return;
       if (!force && Date.now() - this.savedAt < 15000) return;
       this.savedAt = Date.now();
-      const who = p.viewer || viewers.current().id;
+      const who = this.who();
       const all = { ...this.all(who) };
       // (Vera, REV 195: a video marked watched stays watched when the player saves its place again on the way out)
       const had = all[p.id];
@@ -21385,7 +21411,7 @@ const syncPack = {
             this.save(true);
           } else {
             this.last = null;
-            const who = this.playing.viewer || viewers.current().id;
+            const who = this.who();
             const all = { ...this.all(who) };
             if (all[this.playing.id]) { delete all[this.playing.id]; store.set(this.key(who), all); }
           }
@@ -21393,7 +21419,7 @@ const syncPack = {
         // (Vera, REV 140: a close the page counts as finished marks the video watched: done, as at its end)
         else if ((name === "Ended" || (name === "MarkVideoAsWatched" && Array.isArray(args) && args[1] === true && args[0] && args[0].id === this.playing?.video)) && this.playing) {
           this.save(true);
-          const who = this.playing.viewer || viewers.current().id;
+          const who = this.who();
           const all = { ...this.all(who) };
           if (all[this.playing.id]) { all[this.playing.id] = { ...all[this.playing.id], done: true, at: cloudSync.time(all[this.playing.id].at) }; store.set(this.key(who), all); }
         }
@@ -76232,10 +76258,24 @@ function createMoods(deps = {}) {
   });
   core(); // Vera (P1-1): patch window.core immediately if already present
   window.__dxbi = api;
-  window.__veraCanPlayExternal = async ({ url, hash } = {}) => {
+  window.__veraCanPlayExternal = async (asked = {}) => {
+    // (Stremio's core changes profile before Vera's viewer does: asked about whoever the core is on, and still is afterwards)
     try {
-      if (typeof viewers !== "undefined" && viewers.lockedNow && viewers.lockedNow()) return false;
-      if (typeof restrict !== "undefined" && restrict && typeof restrict.kidsAge === "function" && restrict.kidsAge() && !restrict.unlocked) return false;
+      if (!await veraStremio.settle()) return false;
+      const who = viewers.current().id, turn = viewers.veraTurn || 0;
+      if (await veraExternalVerdict(asked) !== "allow" || !await veraStremio.settle()) return false;
+      return viewers.current().id === who && (viewers.veraTurn || 0) === turn && !veraExternalBarred() ? "allow" : false;
+    } catch (_) {
+      return false;
+    }
+  };
+  function veraExternalBarred() {
+    if (typeof viewers !== "undefined" && viewers.lockedNow && viewers.lockedNow()) return true;
+    return !!(typeof restrict !== "undefined" && restrict && typeof restrict.kidsAge === "function" && restrict.kidsAge() && !restrict.unlocked);
+  }
+  async function veraExternalVerdict({ url, hash } = {}) {
+    try {
+      if (veraExternalBarred()) return false;
       const targetHash = typeof hash === "string" && /^#\/player\//.test(hash) ? hash : (typeof location !== "undefined" && /^#\/player\//.test(location.hash) ? location.hash : "");
       if (targetHash && typeof veraPlayerLinkVerdict === "function") {
         const ans = await veraPlayerLinkVerdict(targetHash, { meta: typeof phoneStreams !== "undefined" && phoneStreams ? veraReadyMeta(phoneStreams.state) : null });
@@ -76247,7 +76287,7 @@ function createMoods(deps = {}) {
     } catch (_) {
       return false;
     }
-  };
+  }
   accountSession.onAccountSwitch("desktopDownloads", () => {
     if (typeof downloads !== "undefined" && downloads) {
       if (typeof downloads.close === "function") downloads.close();

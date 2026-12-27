@@ -9,7 +9,7 @@ const HOUR = 3600;
 const settle = () => new Promise((r) => setTimeout(r, 5));
 
 function world({ events = true, type = "series" } = {}) {
-    const w = { viewer: "v1", stremio: "", turn: 0, was: {}, profile: "p1", asks: async () => {}, writes: [], saved: [], listeners: new Set() };
+    const w = { viewer: "v1", stremio: "", turn: 0, was: {}, profile: "p1", asks: async () => {}, writes: [], saved: [], card: [], listeners: new Set() };
     const video = { id: "tt99999901:1:1", season: 1, episode: 1 };
     const found = {
         selected: { stream: { url: URL }, streamRequest: { path: { id: type === "series" ? video.id : "tt99999901" } } },
@@ -32,7 +32,7 @@ function world({ events = true, type = "series" } = {}) {
     const { externalPlayerTracker: tracker } = loadTsModule("src/preload/ui/externalPlayerTracker.ts", {
         "../../utils/logger": { getLogger: () => ({ info() {}, warn() {}, error() {} }) },
         "../../utils/Helpers": { default: { _eval: evaluate } },
-        "./externalPlayerProgress": { externalPlayerProgress: { show() {}, hide() {}, update() {}, saved: (...a) => w.saved.push(a) } },
+        "./externalPlayerProgress": { externalPlayerProgress: { show: (f) => w.card.push(f.name), hide: () => w.card.push("hidden"), update: (st) => w.card.push(st.position), saved: (...a) => w.saved.push(a) } },
     }, { window, location: { hash: "#/" } });
     w.tracker = tracker;
     w.open = async () => {
@@ -199,4 +199,41 @@ test("one allowed late never gives its place to the video found after it", async
     await w.at(600);
     await w.close();
     assert.deepEqual(w.writes, []);
+});
+
+test("after a switch the card with the title goes at the next report, and isn't filled in again", async () => {
+    const w = world();
+    await w.open();
+    await w.at(600);
+    assert.deepEqual(w.card.slice(-2), ["Quiet Harbour", 600]);
+    w.core("p2");
+    w.card.length = 0;
+    await w.at(601);
+    assert.deepEqual(w.card, ["hidden"]);
+    await w.at(602);
+    assert.deepEqual(w.card, ["hidden"]);
+    assert.equal(w.listeners.size, 0);
+});
+
+test("the card counts on while the stream isn't loaded into Stremio's player yet", async () => {
+    const w = world();
+    const { found } = await w.tracker.prepare(URL); // (Stremio's player page still has it: start() waits for that)
+    const starting = w.tracker.start(found);
+    await w.at(3);
+    assert.deepEqual(w.card.slice(-2), ["Quiet Harbour", 3]);
+    w.tracker.finish(false);
+    await starting;
+});
+
+test("a look-up that ends after a newer one's leaves the newer one", async () => {
+    const w = world();
+    let answer;
+    w.asks = () => { w.asks = async () => {}; return new Promise((r) => { answer = r; }); };
+    const first = w.tracker.prepare(URL);
+    await settle();
+    const { found: second } = await w.tracker.prepare(URL);
+    answer();
+    assert.equal((await first).found, null);
+    assert.equal(w.window.__dxbiExternal.opened, second.opened);
+    assert.equal(w.listeners.size, 1, "only the newer one listens");
 });

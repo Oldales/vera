@@ -257,6 +257,15 @@ describe("External player: Kids and 18+ first", () => {
         assert.deepEqual(await intercept(switched), ["extPlayerError"]);
     });
 
+    test("Stremio's core on another profile that Vera's viewer hasn't followed yet: nothing opens", async () => {
+        const p = page({ data: adult, hook: () => { p.globals.document.body.dataset.dxSwitching = "1"; return true; } });
+        assert.deepEqual(await intercept(p), ["extPlayerError"]);
+        // (a switch from before is waited for by the plugin itself)
+        const settled = page({ data: adult, hook: () => { delete settled.globals.document.body.dataset.dxSwitching; return true; } });
+        settled.globals.document.body.dataset.dxSwitching = "1";
+        assert.deepEqual(await intercept(settled), OPENED);
+    });
+
     test("18+ switched off, or a Kids viewer, while its place is looked up opens nothing", async () => {
         for (const change of [(w) => { w.allowed = false; }, (w) => { w.p.globals.document.body.dataset.dxKids = "7"; }]) {
             const w = { allowed: true, let: 0 };
