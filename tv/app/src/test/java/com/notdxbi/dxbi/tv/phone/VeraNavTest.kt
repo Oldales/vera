@@ -26,6 +26,17 @@ class VeraNavTest {
         assertFalse(veraRestoresTab("search", "search?focus=false"))
     }
 
+    @Test fun theRingAroundAHeldBackFillsJustAsTheHoldCounts() {
+        assertEquals("long enough to see", 550L, veraHoldBackMs(400))
+        assertEquals("a longer time set in Android stays", 1500L, veraHoldBackMs(1500))
+        assertEquals(0f, veraHoldBackRing(0f, 550), 0f)
+        assertEquals(0f, veraHoldBackRing(100f, 550), 0f)
+        assertEquals(.5f, veraHoldBackRing(325f, 550), 1e-4f)
+        assertTrue("not full before", veraHoldBackRing(549f, 550) < 1f)
+        assertEquals(1f, veraHoldBackRing(550f, 550), 0f)
+        assertEquals(1f, veraHoldBackRing(4000f, 550), 0f)
+    }
+
     // Back held on a title page (HoldBackSpec.lean)
     private val home = "home"
     private val search = "search?q={q}&focus={focus}"

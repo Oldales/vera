@@ -6,6 +6,14 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Hold Back shows it's working (Android phone and tablet):** a ring in your accent colour fills around the arrow while you
+  hold it, and you're taken back as it closes. Let go early and it empties, and you go back one title as with a tap. A tap
+  shows no ring. The hold takes 0.55 s instead of 0.4 s, so there is time to see it; a longer time set in Android stays
+  (`VeraHoldBack.kt`, `HoldBackSpec.lean`).
+- **Hold Back, the last edges (Android phone and tablet):** held while a title page is still springing back from a pull, or
+  opening with slowed animations, it leaves at once instead of lying over the screen you went to for a moment. The one-time
+  tip about it now comes from the arrow itself, so a kids profile's "Not for you" page, which has none, doesn't use it up
+  (`VeraTitlePage.kt` `rests`, `VeraHoldBack.kt`).
 - **Subtitles that sync themselves (Android phone and tablet):** Vera listens for speech in the sound the player has loaded,
   works out where an addon's subtitles belong and shows them there, without a pause or a reload. When another file in the same
   language clearly fits better it shows that one, unless you picked the file yourself. When a file doesn't seem to match the
