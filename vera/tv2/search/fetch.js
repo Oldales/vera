@@ -34,6 +34,8 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       async function filterAllowed(items) {
         if (!Array.isArray(items) || !items.length) return [];
         let list = items;
+        if (list.some((x) => x && x.adult === true) && !veraAdultOptIn()) list = list.filter((x) => !x || x.adult !== true);
+        if (!list.length) return [];
         const keepFn = (typeof api !== "undefined" && api && api.phone && typeof api.phone.veraKeep === "function")
           ? api.phone.veraKeep.bind(api.phone)
           : (typeof window !== "undefined" && window.__dxbi && window.__dxbi.phone && typeof window.__dxbi.phone.veraKeep === "function")
@@ -78,7 +80,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         const kids = typeof restrict.kidsAge === "function" ? Number(restrict.kidsAge()) || 0 : 0;
         if (!kids || typeof restrict.verdict !== "function") return false;
         for (const x of items) {
-          if (!x || !x.id || !x.type) continue;
+          if (!x || !x.id || !x.type || x.adult === true) continue;
           if (typeof restrict.isHidden === "function" && restrict.isHidden(x.type, x.id)) continue;
           if (typeof restrict.isAllowed === "function" && restrict.isAllowed(x.type, x.id)) continue;
           if (restrict.verdict(x.type, x.id) === null) return true;
@@ -176,6 +178,8 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           runtime: m.runtime || "",
           inList: !!m.inLibrary,
           watched: !!m.watched,
+          // (filterAllowed goes by it: AdultSafetySpec.lean section 13)
+          ...(veraAdultTitleMarked(m) ? { adult: true } : {}),
         };
       }
 

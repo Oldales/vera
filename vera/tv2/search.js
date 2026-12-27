@@ -933,8 +933,18 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       state.scrollRightTop = 0;
     }
 
+    // 18+ switched since the results were found: the same words are asked again
+    function adultSwitched() {
+      const on = VERA_TV2.adultOn();
+      const was = state.adultOn;
+      state.adultOn = on;
+      return was !== undefined && was !== on;
+    }
+
     function mount() {
       if (state.mounted) return;
+      const again = adultSwitched();
+      if (again) resetViewerSearchState(false);
       const nextSig = currentViewerSig();
       const viewerChanged = !!state.viewerSig && state.viewerSig !== nextSig;
       const accountChanged = viewerChanged && sigAccountPrefix(state.viewerSig) !== sigAccountPrefix(nextSig);
@@ -951,6 +961,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       document.body.appendChild(state.root);
       document.documentElement.classList.add("vera-tv2-on-search");
       render();
+      if (again && state.q.trim()) runSearch(state.q);
     }
 
     function unmount() {
@@ -989,6 +1000,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         return;
       }
       const vSig = currentViewerSig();
+      const again = adultSwitched();
       if (state.viewerSig && state.viewerSig !== vSig) {
         state.viewerSig = vSig;
         resetViewerSearchState(true);
@@ -999,6 +1011,11 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         render();
       } else {
         state.viewerSig = vSig;
+        if (again) {
+          resetViewerSearchState(false);
+          render();
+          if (state.q.trim()) runSearch(state.q);
+        }
       }
     }
 

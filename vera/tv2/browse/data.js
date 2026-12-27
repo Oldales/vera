@@ -240,8 +240,11 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       const f = state.filters;
       const inc = Object.keys(f.genres || {}).filter((g) => f.genres[g] > 0);
       const exc = Object.keys(f.genres || {}).filter((g) => f.genres[g] < 0);
+      const adultOn = typeof veraSearch !== "undefined" && veraSearch && typeof veraSearch.allowAdult === "function" && veraSearch.allowAdult() === true;
       const out = list.filter((it) => {
         if (!it) return false;
+        // (these lists come straight from an addon: AdultSafetySpec.lean section 13)
+        if (!adultOn && veraAdultTitleMarked(it.raw)) return false;
         if (state.tab === 1 && it.type !== "movie") return false;
         if (state.tab === 2 && it.type !== "series") return false;
         const yr = parseInt(it.year, 10) || 0;

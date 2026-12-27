@@ -99,12 +99,30 @@ export function createEngineRpc({
     });
   }
 
+  // Whether 18+ is on for who's watching, asked once for a list and only when it has a marked title
+  // (AdultSafetySpec.lean section 13; `preview` in views.js marks them)
+  function veraMarkedOff(phone) {
+    let on = null;
+    return (i) => {
+      if (i.adult !== true) return false;
+      if (on === null) {
+        try {
+          on = typeof phone.veraRulesSnapshot === "function" && phone.veraRulesSnapshot().adultContent === true;
+        } catch (_) {
+          on = false;
+        }
+      }
+      return !on;
+    };
+  }
+
   // whether any of these titles is still being decided (asked for by veraKeep); no plugin yet: none decided
   function veraUndecided(items) {
     const phone = veraPhone();
     if (!Array.isArray(items) || !items.length) return false;
     if (!phone) return true;
-    return items.some((i) => i && i.id && i.type && phone.veraVerdict(i.type, i.id) === null);
+    const markedOff = veraMarkedOff(phone);
+    return items.some((i) => i && i.id && i.type && !markedOff(i) && phone.veraVerdict(i.type, i.id) === null);
   }
 
   // only what may show (a title with no id or type is left as it is)
@@ -112,8 +130,10 @@ export function createEngineRpc({
     const phone = veraPhone();
     if (!Array.isArray(items)) return items;
     if (!phone) return [];
+    const markedOff = veraMarkedOff(phone);
     return items.filter((i) => {
       if (!i || !i.id || !i.type) return true;
+      if (markedOff(i)) return false;
       const v = phone.veraVerdict(i.type, i.id);
       if (v === null) veraAsk(phone, i.type, i.id);
       return v === true;

@@ -2603,7 +2603,11 @@ function selectBrandPills(type, networks, companies, { anime = false, originCoun
       const genres = links.filter((l) => l && l.category === "Genres").map((l) => l.name).slice(0, 4);
       const key = `${item.type}:${id}`;
       const prev = this.map.get(key) || {};
+      // Vera: whether its addon marks it adult, for restrict.card. The cards are on the page by now: they're gone over again
+      const adult = prev.adult === true || veraAdultTitleMarked(item);
+      if (adult && !prev.adult) scheduleSync();
       this.map.set(key, {
+        adult,
         name: item.name || prev.name,
         description: item.description || prev.description || "",
         releaseInfo: item.releaseInfo || prev.releaseInfo || "",
@@ -2751,6 +2755,12 @@ function selectBrandPills(type, networks, companies, { anime = false, originCoun
     allCards: () => [],
   };
 
+  // Vera: whether a card is there because the viewer started or saved the title (My List's look is For you's as well)
+  function isOwnCard(card) {
+    return ["library", "continuewatching"].includes(currentRoute())
+      || !!card.closest('[class*="continue-watching-row"], .dxe-mylist:not(.dxe-foryou)');
+  }
+
   function isWideRow(card) {
     return settings.wideContinue && !!card.closest('[class*="continue-watching-row"]');
   }
@@ -2884,7 +2894,7 @@ function selectBrandPills(type, networks, companies, { anime = false, originCoun
       // (only which title it is: cardInfo looks for its name and picture as well)
       const at = link || card.querySelector("a[href]");
       const info = at && parseDetailHref(at.getAttribute("href"));
-      restrict.card(card, info);
+      restrict.card(card, info, isOwnCard(card));
       const key = info ? `${info.type}:${info.id}` : "";
       const wide = String(settings.wideContinue && inContinue);
       if (card.dataset.dxKey === key && card.dataset.dxWide === wide && card.dataset.dxRatings === marks) continue;
@@ -5511,10 +5521,11 @@ async function veraAdultStartVerdict(dx, link, { meta, ms = 17000 } = {}) {
 }
 
 // The names of a title's genres. An addon gives them as `genres` (text, or { id, name } as TheTVDB and TMDB do);
-// Stremio's core hands them on as `links` of the category "Genres" and leaves `genres` out, so both are read.
+// Stremio's core hands them on as `links` of the category "Genres" and leaves `genres` out, so both are read. Older
+// addons say `genre`.
 function veraAdultGenres(meta) {
   if (!meta || typeof meta !== "object") return [];
-  const genres = Array.isArray(meta.genres) ? meta.genres : [];
+  const genres = ["genres", "genre"].flatMap((k) => (Array.isArray(meta[k]) ? meta[k] : []));
   const links = Array.isArray(meta.links) ? meta.links.filter((l) => l && l.category === "Genres") : [];
   return genres.concat(links).map((g) => String((g && typeof g === "object" ? g.name : g) || "").trim()).filter(Boolean);
 }
@@ -5531,7 +5542,7 @@ function veraAdultTitleMarked(meta) {
     // (an addon's own flag, as Search and Reco read it: vera/reco/host.js, vera/search/index.js)
     (meta.behaviorHints && typeof meta.behaviorHints === "object" && meta.behaviorHints.adult === true) ||
     veraAdultGenreMarked(meta) ||
-    _VERA_ADULT_CERT_RE.test(String(meta.certification || meta.rated || "").trim())
+    [meta.certification, meta.rated].some((c) => _VERA_ADULT_CERT_RE.test(String(c || "").trim()))
   );
 }
 
@@ -22841,9 +22852,12 @@ const syncPack = {
 
     ...(typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ !== "mobile" ? {
     // Every title on the page, every sync: out of sight when it mustn't show
-    card(card, info) {
+    // Vera: with 18+ off also one its addon marks adult (AdultSafetySpec.lean section 13). `own`: it's there because the
+    // viewer started or saved it, not because an addon lists it
+    card(card, info, own = false) {
       if (!info) return;
-      const v = this.verdict(info.type, info.id);
+      const marked = !own && (coreMeta.get(info.type, info.id) || {}).adult === true && !veraSearch.allowAdult();
+      const v = marked ? false : this.verdict(info.type, info.id);
       card.toggleAttribute("data-dx-off", v === false);
       card.toggleAttribute("data-dx-pending", v === null);
       if (v === null && !card.dataset.dxAsked) {
@@ -27780,6 +27794,12 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
     return `${gen}|${acct}|${vid}|${stremioId}|${kidsAge}|${unlocked}`;
   }
 
+  // Whether 18+ is on. Not part of viewerSig: a change there closes sheets and clears what was typed, and the switch is in
+  // a sheet itself. A screen with addon titles looks at both.
+  function adultOn() {
+    return typeof veraAdultOptIn === "function" && veraAdultOptIn() === true;
+  }
+
   function hasVoiceInput() {
     if (typeof window === "undefined") return false;
     const api = window.StremioEnhancedAPI || {};
@@ -27993,6 +28013,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       hasNavMenu,
       icons,
       viewerSig,
+      adultOn,
       hasVoiceInput,
       stopWebSpeech,
       voiceInput,
@@ -29137,6 +29158,7 @@ globalThis.VERA_TV2 = (() => {
     pickVisible: theme.pickVisible,
     hasNavMenu: theme.hasNavMenu,
     viewerSig: theme.viewerSig,
+    adultOn: theme.adultOn,
     hasVoiceInput: theme.hasVoiceInput,
     voiceInput: theme.voiceInput,
     stopWebSpeech: theme.stopWebSpeech,
@@ -31939,7 +31961,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
 
     const moodHoldUnbinds = new Set();
     const pinnedRowMoods = new WeakMap();
-    const pinnedState = { sig: "", viewerSig: "", fetching: false, rows: [], retries: 0 };
+    const pinnedState = { sig: "", viewerSig: "", adultOn: undefined, fetching: false, rows: [], retries: 0 };
     let pinnedReqSeq = 0;
     let pinnedRetryTimer = null;
 
@@ -32228,10 +32250,13 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
     function syncPinnedMoodRows(content) {
       if (!content) return;
       const vSig = currentViewerSig();
-      if (pinnedState.viewerSig && pinnedState.viewerSig !== vSig) {
+      const adultOn = VERA_TV2.adultOn();
+      // (18+ switched: these rows were filled with the old choice)
+      if (pinnedState.viewerSig && (pinnedState.viewerSig !== vSig || pinnedState.adultOn !== adultOn)) {
         resetPinnedState(content, vSig);
       }
       pinnedState.viewerSig = vSig;
+      pinnedState.adultOn = adultOn;
 
       const hasApi = typeof veraSearch !== "undefined" && veraSearch
         && typeof veraSearch.moodRows === "function"
@@ -38128,8 +38153,11 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       const f = state.filters;
       const inc = Object.keys(f.genres || {}).filter((g) => f.genres[g] > 0);
       const exc = Object.keys(f.genres || {}).filter((g) => f.genres[g] < 0);
+      const adultOn = typeof veraSearch !== "undefined" && veraSearch && typeof veraSearch.allowAdult === "function" && veraSearch.allowAdult() === true;
       const out = list.filter((it) => {
         if (!it) return false;
+        // (these lists come straight from an addon: AdultSafetySpec.lean section 13)
+        if (!adultOn && veraAdultTitleMarked(it.raw)) return false;
         if (state.tab === 1 && it.type !== "movie") return false;
         if (state.tab === 2 && it.type !== "series") return false;
         const yr = parseInt(it.year, 10) || 0;
@@ -39345,11 +39373,19 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       }
     }
 
+    // 18+ switched since the page was loaded: it's loaded again, with the same choices
+    function adultSwitched() {
+      const on = VERA_TV2.adultOn();
+      const was = state.adultOn;
+      state.adultOn = on;
+      return was !== undefined && was !== on;
+    }
+
     function mount() {
       if (state.mounted) return;
       state.mounted = true;
       const vSig = currentViewerSig();
-      if (state.viewerSig && state.viewerSig !== vSig) resetForViewer(vSig);
+      if (adultSwitched() || (state.viewerSig && state.viewerSig !== vSig)) resetForViewer(vSig);
       state.viewerSig = vSig;
       state.root = document.createElement("div");
       state.root.className = "vera-tv2-browse vera-tv2-added";
@@ -39432,7 +39468,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       }
       if (!state.mounted) { mount(); return; }
       const vSig = currentViewerSig();
-      if (state.viewerSig && state.viewerSig !== vSig) {
+      if (adultSwitched() || (state.viewerSig && state.viewerSig !== vSig)) {
         resetForViewer(vSig);
         reload(true);
       } else {
@@ -41166,6 +41202,8 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       async function filterAllowed(items) {
         if (!Array.isArray(items) || !items.length) return [];
         let list = items;
+        if (list.some((x) => x && x.adult === true) && !veraAdultOptIn()) list = list.filter((x) => !x || x.adult !== true);
+        if (!list.length) return [];
         const keepFn = (typeof api !== "undefined" && api && api.phone && typeof api.phone.veraKeep === "function")
           ? api.phone.veraKeep.bind(api.phone)
           : (typeof window !== "undefined" && window.__dxbi && window.__dxbi.phone && typeof window.__dxbi.phone.veraKeep === "function")
@@ -41210,7 +41248,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         const kids = typeof restrict.kidsAge === "function" ? Number(restrict.kidsAge()) || 0 : 0;
         if (!kids || typeof restrict.verdict !== "function") return false;
         for (const x of items) {
-          if (!x || !x.id || !x.type) continue;
+          if (!x || !x.id || !x.type || x.adult === true) continue;
           if (typeof restrict.isHidden === "function" && restrict.isHidden(x.type, x.id)) continue;
           if (typeof restrict.isAllowed === "function" && restrict.isAllowed(x.type, x.id)) continue;
           if (restrict.verdict(x.type, x.id) === null) return true;
@@ -41308,6 +41346,8 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           runtime: m.runtime || "",
           inList: !!m.inLibrary,
           watched: !!m.watched,
+          // (filterAllowed goes by it: AdultSafetySpec.lean section 13)
+          ...(veraAdultTitleMarked(m) ? { adult: true } : {}),
         };
       }
 
@@ -43306,8 +43346,18 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       state.scrollRightTop = 0;
     }
 
+    // 18+ switched since the results were found: the same words are asked again
+    function adultSwitched() {
+      const on = VERA_TV2.adultOn();
+      const was = state.adultOn;
+      state.adultOn = on;
+      return was !== undefined && was !== on;
+    }
+
     function mount() {
       if (state.mounted) return;
+      const again = adultSwitched();
+      if (again) resetViewerSearchState(false);
       const nextSig = currentViewerSig();
       const viewerChanged = !!state.viewerSig && state.viewerSig !== nextSig;
       const accountChanged = viewerChanged && sigAccountPrefix(state.viewerSig) !== sigAccountPrefix(nextSig);
@@ -43324,6 +43374,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       document.body.appendChild(state.root);
       document.documentElement.classList.add("vera-tv2-on-search");
       render();
+      if (again && state.q.trim()) runSearch(state.q);
     }
 
     function unmount() {
@@ -43362,6 +43413,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         return;
       }
       const vSig = currentViewerSig();
+      const again = adultSwitched();
       if (state.viewerSig && state.viewerSig !== vSig) {
         state.viewerSig = vSig;
         resetViewerSearchState(true);
@@ -43372,6 +43424,11 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         render();
       } else {
         state.viewerSig = vSig;
+        if (again) {
+          resetViewerSearchState(false);
+          render();
+          if (state.q.trim()) runSearch(state.q);
+        }
       }
     }
 
@@ -53315,6 +53372,8 @@ function createPluginHost(overrides = {}) {
         if (yes && (this.isKids() || this.kidsAge() > 0)) return false;
         const key = this.key("adultContent");
         if (key) host.storage.set(key, yes);
+        // (Windows and web TV: the cards already on the page, AdultSafetySpec.lean section 13)
+        if (typeof document !== "undefined" && document.body && typeof restrict !== "undefined" && restrict && typeof restrict.apply === "function") restrict.apply();
         return true;
       },
       audienceKey() {

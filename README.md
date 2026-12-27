@@ -54,7 +54,7 @@ Each release also includes `SHA256SUMS.txt` and GitHub SLSA build provenance att
 
 ### Vera's standout features
 - `Just press Play` — stream picker weighs your languages, exact episode, device decode capabilities (Dolby Vision, HDR, 4K, AV1, Atmos), bitrate cap, and quality preferences while skipping dead links and trailers.
-- `Wrong-video & 18+ protection` — adult and VR releases are filtered before ranking. The 18+ option is off by default and never available to Kids profiles. Mislabeled files can be hidden across all synced devices.
+- `Wrong-video & 18+ protection` — adult and VR releases are filtered before ranking, and titles an addon marks adult stay out of Home and Search. The 18+ option is off by default and never available to Kids profiles. Mislabeled files can be hidden across all synced devices.
 - `Auto subtitles` — subtitles in your language start on their own when the audio is in another one, full tracks ahead of signs-only ones. Or have them always on, or always off.
 - `Signs as they were made` — on Android phones, tablets and TV, translated signs in anime show in their subtitle file's own fonts, shapes, colours and effects, on their spot, and move with the picture. What people say moves out of their way.
 - `Subtitles that are easy on the eyes` — on Android phones, tablets and TV, what people say has a thin edge and a soft shade instead of a thick outline. Size, colours and Bold are yours to choose.

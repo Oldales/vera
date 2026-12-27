@@ -737,6 +737,7 @@ globalThis.VERA_TV2 = (() => {
     pickVisible: theme.pickVisible,
     hasNavMenu: theme.hasNavMenu,
     viewerSig: theme.viewerSig,
+    adultOn: theme.adultOn,
     hasVoiceInput: theme.hasVoiceInput,
     voiceInput: theme.voiceInput,
     stopWebSpeech: theme.stopWebSpeech,
