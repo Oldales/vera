@@ -4,7 +4,7 @@ import android.content.Context
 
 /**
  * Vera: what the phone player remembers, per profile. For each series or film: subtitles on or off
- * (and their language), the audio language and the speed. Everywhere: the subtitle size, the sound
+ * (and their language), the audio language and the speed. Everywhere: the subtitle size, Auto-sync, the sound
  * mode and the picture's fit and zoom. Subtitle timing and the stream aren't kept: they belong to one
  * file. The series page's episode filter and order are kept here too, per series. Kept on this phone.
  */
@@ -38,6 +38,10 @@ class VeraPlayerPrefs(context: Context, viewer: String, title: String) {
     var subtitleSize: Float?
         get() = get(everywhere + "subSize")?.toFloatOrNull()
         set(v) = put(everywhere + "subSize", v?.toString())
+    /** Subtitles sync themselves (SubtitleSync.kt), unless turned off */
+    var autoSync: Boolean
+        get() = get(everywhere + "autoSync") != "0"
+        set(v) = put(everywhere + "autoSync", if (v) null else "0")
     var sound: String?
         get() = get(everywhere + "sound")
         set(v) = put(everywhere + "sound", v)

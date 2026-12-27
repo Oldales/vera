@@ -69,6 +69,8 @@ comes from or is endorsed by dx.bi, without permission. Give your fork its own n
   [FriBidi](https://github.com/fribidi/fribidi) (LGPL-2.1-or-later),
   [Fontconfig](https://www.freedesktop.org/wiki/Software/fontconfig/) (MIT-style),
   [Expat](https://github.com/libexpat/libexpat) (MIT) and [libunibreak](https://github.com/adah1972/libunibreak) (zlib).
+- Vera for Android finds speech with the numbers of [Silero VAD](https://github.com/snakers4/silero-vad) v6 by the Silero Team
+  (MIT licence, copyright (c) 2020-present Silero Team), in Vera's own code (`SyncSpeech.kt`).
 - Cast photos in the phone apps come from [TMDB](https://www.themoviedb.org) (with a TMDB key) or from
   Wikipedia and [Wikimedia Commons](https://commons.wikimedia.org), each under its own licence; they're
   shown, never bundled.

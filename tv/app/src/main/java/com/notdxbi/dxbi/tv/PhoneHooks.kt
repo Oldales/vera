@@ -5,6 +5,9 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
+import com.notdxbi.dxbi.tv.playback.VeraSoundListener
+import com.notdxbi.dxbi.tv.playback.VeraSubtitleFile
+import com.notdxbi.dxbi.tv.playback.VeraSubtitleLead
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -108,6 +111,10 @@ data class SelectedSubtitle(
     val label: String?,
 )
 
+/** Vera: a subtitle file the player can show. [id]: the player's name for it */
+data class SubtitleFile(val id: String, val url: String, val lang: String?, val label: String?)
+
+@UnstableApi
 interface PlayerHost {
     val activity: PlayerActivity
     val playerView: PlayerView
@@ -123,6 +130,16 @@ interface PlayerHost {
     fun activeResolvedHint(uri: String): String? = null
     fun consumeResolvedHint(uri: String): String? = null
     fun activeExternalSubtitle(): SelectedSubtitle? = null
+    /** Vera: every subtitle file, those the video has and those that came later */
+    fun subtitleFiles(): List<SubtitleFile> = emptyList()
+    /** The one turned on, with its track's id; null for the video's own or none. A [lead] doesn't change it. */
+    fun subtitleFileOn(): Pair<String, SubtitleFile>? = null
+    /** [file] as the player shows it; null when it can't be had. Blocks. [toShow]: else only its words matter. */
+    fun readSubtitles(file: SubtitleFile, toShow: Boolean): VeraSubtitleFile? = null
+    /** Shows this instead of the track it's for (VeraSubtitleLead.kt) */
+    fun lead(lead: VeraSubtitleLead?) {}
+    /** How much later the viewer wants subtitles, on top of a [lead]'s timing */
+    fun delaySubtitles(toMs: Long) {}
     /** [stream] with all that came after the player opened: the TV goes on with that (Cast.takeOver) */
     fun streamNow(stream: JSONObject): JSONObject = stream
     fun attachLateSubtitlesAndSelect(lang: String?, label: String?, url: String?, all: List<LateSubtitle> = emptyList()) {}
@@ -138,6 +155,8 @@ interface PlayerHooks {
     fun dataSource(online: DataSource.Factory): DataSource.Factory = online
     fun controls(exo: ExoPlayer, sound: SoundMode, zoom: PictureZoom, accent: Int, hasNext: Boolean, showClock: Boolean): Controls? = null
     fun started(exo: ExoPlayer, controls: Controls) {}
+    /** Vera: who listens to the video's sound as it loads */
+    val listener: VeraSoundListener? get() = null
     /** A subtitle's id: where it came from, for the subtitle menu */
     fun subtitleId(source: String, index: Int): String? = null
     /** The video's shape, or playing or not, changed */

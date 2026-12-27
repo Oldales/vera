@@ -33,11 +33,11 @@ import kotlin.math.max
  *
  * Rules and proofs: `vera/proofs/SubtitleStageSpec.lean`.
  *
- * [files]: where whole files were left; [delayMs]: how much later than the file says the viewer wants subtitles;
+ * [files]: where whole files were left; [delayMs]: how much later than the file says subtitles show at a moment of the video;
  * [onDrawn]: there's something new to [draw] (on any thread).
  */
 class VeraSignStage private constructor(
-    private val context: Context, private val files: VeraSignLines, private val delayMs: () -> Long,
+    private val context: Context, private val files: VeraSignLines, private val delayMs: (timeMs: Long) -> Long,
 ) : VeraSignSink {
     private class Drawn(val picture: Bitmap, val x: Int, val y: Int)
     private class Line(val start: Long, val stop: Long, val text: ByteArray)
@@ -111,9 +111,8 @@ class VeraSignStage private constructor(
             lines.add(new)
             add(new)
             // (after a jump the frame can be there before its lines are)
-            val delay = delayMs()
-            guess?.let { if (it.timeMs - delay in new.start until new.stop) guess = null }
-            if ((last ?: return@post).timeMs - delay in new.start until new.stop) redo()
+            guess?.let { if (it.timeMs - delayMs(it.timeMs) in new.start until new.stop) guess = null }
+            if ((last ?: return@post).let { it.timeMs - delayMs(it.timeMs) } in new.start until new.stop) redo()
         }
     }
 
@@ -298,8 +297,8 @@ class VeraSignStage private constructor(
             return
         }
         // (a little slack: the viewer's delay can change, and a frame can be drawn again)
-        keep(frame.timeMs - delayMs() - SLACK_MS)
-        if (!new || guessed == null || !VeraFramePace.right(guessed, frame, delayMs(), edges())) draw(frame)
+        keep(frame.timeMs - delayMs(frame.timeMs) - SLACK_MS)
+        if (!new || guessed == null || !VeraFramePace.right(guessed, frame, delayMs(frame.timeMs), edges())) draw(frame)
         if (after == null || next.get() != null || !drawings.room(System.nanoTime())) return
         draw(after)
         guess = after
@@ -310,7 +309,7 @@ class VeraSignStage private constructor(
     private fun edges() = if (fileNow != null) null else lines.asSequence().flatMap { sequenceOf(it.start, it.stop) }
 
     private fun draw(frame: VeraFrame) {
-        val drawn = renderer?.renderFrame(frame.timeMs - delayMs(), AssTexType.BITMAP_ALPHA)
+        val drawn = renderer?.renderFrame(frame.timeMs - delayMs(frame.timeMs), AssTexType.BITMAP_ALPHA)
         when {
             drawn == null -> if (!blank) put(null, frame.shownNs)
             // (nothing changed since the last one)
@@ -372,7 +371,7 @@ class VeraSignStage private constructor(
         private var ready = false
 
         /** Null on a device that can't load libass: its signs are drawn in a simpler way ([VeraSubtitleLayer]) */
-        fun create(context: Context, files: VeraSignLines, delayMs: () -> Long): VeraSignStage? {
+        fun create(context: Context, files: VeraSignLines, delayMs: (timeMs: Long) -> Long): VeraSignStage? {
             // (its Kotlin side leaves three references behind for each piece of a frame, and Android 7 ends an app at 512)
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return null
             return try {
