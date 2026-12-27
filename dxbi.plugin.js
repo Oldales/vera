@@ -1857,7 +1857,7 @@ function selectBrandPills(type, networks, companies, { anime = false, originCoun
         addonMetaCache.clear();
         coreMeta.map.clear();
         coreMeta.asked.clear();
-        coreMeta.waiting.clear();
+        if (changed) coreMeta.waiting.clear(); // (at the start the first cards may wait already, and nothing else has them read)
         coreMeta.at = 0;
         if (changed) { hero.reset(); if (preview.close) { preview.prep = null; preview.close(true); } }
       })().catch(() => { /* core is still starting */ }).finally(() => { this.pending = null; });
