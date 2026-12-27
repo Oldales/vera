@@ -125,11 +125,16 @@ struct PlayerScreen: View {
                         page: $activeSheet,
                         onDismiss: { poke() }
                     )
+                    // (VoiceOver stays in it: what's behind can't be tapped either)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityAddTraits(.isModal)
                     .transition(.opacity)
                 }
 
                 if guideShown {
                     PlayerGestureGuide(onDismiss: dismissGuide)
+                        .accessibilityElement(children: .contain)
+                        .accessibilityAddTraits(.isModal)
                         .transition(.opacity)
                 }
             }
@@ -556,7 +561,7 @@ struct PlayerScreen: View {
                     .foregroundStyle(.white)
                     .frame(width: 76, height: 76)
                     .background(Color.black.opacity(0.35), in: .circle)
-                    .contentTransition(.symbolEffect(.replace))
+                    .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
             }
             .buttonStyle(VeraPressStyle(scale: 0.92))
             .accessibilityLabel(playback.paused ? "Play" : "Pause")

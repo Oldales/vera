@@ -206,6 +206,10 @@ extension ScreenTests {
             let body = app.otherElements["LumiBodyTarget"].firstMatch
             XCTAssertTrue(body.waitForExistence(timeout: 5), "LumiBodyTarget missing on \(style)")
             coordCenter(body).tap()
+            if style == "lumi_spiral", !(app.descendants(matching: .any)["LumiStageStatus"].firstMatch.value as? String ?? "").contains("happy") {
+                // (it hops: by the time of the tap it can be somewhere else)
+                coordCenter(body).tap()
+            }
             _ = waitStatus("LumiStageStatus", contains: "faces=awe happy", timeout: 5)
             try snap("lumi-stage-\(style)-tapped")
 

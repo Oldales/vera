@@ -432,13 +432,15 @@ struct TitleView: View {
             // (iOS won't open a sheet while the player is still going, and says nothing about it)
             .task(id: reopening) {
                 guard reopening != nil else { return }
+                var clear = false
                 for _ in 0..<40 {
-                    if stremio.playback == nil, let front = PlayerHost.front(), !(front is PlayerHost) { break }
+                    if stremio.playback == nil, let front = PlayerHost.front(), !(front is PlayerHost) { clear = true; break }
                     try? await Task.sleep(for: .milliseconds(150))
                     if Task.isCancelled { return }
                 }
                 reopening = nil
-                guard !blocked, sheet == nil else { return }
+                // (something else is open by now)
+                guard clear, !blocked, sheet == nil else { return }
                 pressed = PlayWait(fromStart: playedFromStart)
                 sheet = .streams
             }
@@ -1078,7 +1080,8 @@ struct TitleView: View {
         switch sheet {
         case .streams:
             StreamsSheet(
-                choices: current,
+                // (the list for going on isn't the one for a Restart: that one is on its way)
+                choices: read.fits(pressed) ? current : nil,
                 heading: downloading ? "Download: tap a stream" : title.name,
                 subheading: downloading ? [title.name, episodeLine].compactMap { $0 }.joined(separator: " · ") : episodeLine,
                 downloading: downloading,

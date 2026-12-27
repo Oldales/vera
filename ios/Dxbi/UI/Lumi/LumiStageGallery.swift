@@ -85,7 +85,8 @@ struct LumiStageGallery: View {
             if hit.starR > 2 {
                 starPt = CGPoint(x: CGFloat(hit.starX), y: CGFloat(hit.starY))
             }
-            ready = hit.rx > 2 && physics.isTouchReady
+            // (stays so: the Spiral is at rest for a second of each hop, and a busy Mac looks less often than that)
+            if hit.rx > 2 && physics.isTouchReady { ready = true }
         }
     }
 
