@@ -11,8 +11,8 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   its card before they filtered, which lost the mark, and the phone's filter never looked for one. Such titles showed with
   18+ off, and on a Kids profile when they were also rated low. The mark goes along with the card now, and no such list shows
   a marked title with 18+ off, whatever its rating or a parent's Allow says. On Windows and the web TV app Stremio draws Home
-  and Discover itself: marked titles are hidden there as far as its core passes the mark on (always for a genre). Library
-  and Continue Watching stay as they are. Home saved by an older version has no marks, so the first start after the update
+  and Discover itself: marked titles are hidden there as far as its core passes the mark on (always for a genre), also
+  in a row that comes in late. Library and Continue Watching stay as they are. Home saved by an older version has no marks, so the first start after the update
   waits for the addons instead of showing it (`VeraRestrict.kt` `titleMarkedAdult`, `VeraAddonUrl.kt`, `Stremio.kt`,
   `dxbi.plugin.js` `restrict.card`, `vera/bridge/views.js`, `vera/tv2/search/fetch.js`, `vera/tv2/browse/data.js`,
   `AdultSafetySpec.lean` section 13).
