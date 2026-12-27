@@ -704,10 +704,13 @@ extension Stremio {
         closeContext: StreamRetry.CloseContext? = nil
     ) {
         let active = payload ?? playback?.payload
+        let ctx = closeContext ?? (payload == nil ? playback?.closeContext : nil) ?? StreamRetry.CloseContext()
         // a download: it keeps its own place (the page didn't hand it over, so there's nothing to tell it)
         if let id = active?.text("offline") {
             let isCurrentOffline = playback == nil || playback?.payload.text("offline") == id
-            Downloads.shared.leftAt(id, ms: position * 1000, durationMs: duration * 1000, ended: ended)
+            if Downloads.knowsPlace(ms: position * 1000, ended: ended, atZero: atZero, rendered: ctx.veraRendered) {
+                Downloads.shared.leftAt(id, ms: position * 1000, durationMs: duration * 1000, ended: ended)
+            }
             if let error, isCurrentOffline { show("That download couldn't be played: \(error)") }
             if isCurrentOffline {
                 playback = nil
@@ -715,7 +718,6 @@ extension Stremio {
             }
             return
         }
-        let ctx = closeContext ?? (payload == nil ? playback?.closeContext : nil) ?? StreamRetry.CloseContext()
         let closingOwner = owner
             ?? (payload == nil ? playback?.owner : nil)
             ?? active.map { WatchProgress.Owner(payload: $0, startingViewer: viewer?.id) }

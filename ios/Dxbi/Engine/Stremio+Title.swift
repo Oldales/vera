@@ -346,8 +346,9 @@ extension Stremio {
     /** [who]'s categories; nil when they couldn't be read */
     func libraryCategories(of who: String) async -> [LibraryCategory]? {
         guard !who.isEmpty else { return nil }
+        let saves = libraryLane.categoriesSeq
         let list = Self.categories(await dxForViewer(who, "phone.veraLibraryCategories"), of: who, now: viewer?.id)
-        keepInLibrary(list)
+        if saves == libraryLane.categoriesSeq { keepInLibrary(list) }
         return list
     }
 
@@ -361,6 +362,7 @@ extension Stremio {
     /** Saves [list] in place of all of [who]'s categories: only ever one made from what was read */
     func saveLibraryCategories(_ list: [LibraryCategory], of who: String) async -> TitleSaved {
         guard viewer?.id == who else { return .gone }
+        let mine = libraryLane.beginCategoriesSave()
         let answer = await dxForViewer(who, "phone.veraSaveLibraryCategories", LibraryCategory.json(list)) as? JSON
         guard viewer?.id == who else { return .gone }
         guard let answer, answer.bool("ok") else {
@@ -368,7 +370,7 @@ extension Stremio {
             _ = await libraryCategories(of: who)
             return viewer?.id == who ? .failed : .gone
         }
-        keepInLibrary(Self.categories(answer, of: who, now: who) ?? list)
+        if mine == libraryLane.categoriesSeq { keepInLibrary(Self.categories(answer, of: who, now: who) ?? list) }
         return .done
     }
 

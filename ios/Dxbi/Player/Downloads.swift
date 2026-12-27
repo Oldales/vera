@@ -316,6 +316,13 @@ final class Downloads: NSObject {
         redownloadingIds.remove(id)
     }
 
+    /** No fresh stream came for a download that waited its turn: it says so and can be tried again, and the next one gets its
+        turn. Without a connection it goes on waiting for one */
+    func freshStreamFailed(_ id: String) {
+        guard !waitingForNetwork, let item = all.first(where: { $0.id == id }), owns(item), item.state == .waiting else { return }
+        update(id) { $0.state = .failed }
+    }
+
     func isRedownloading(_ id: String) -> Bool {
         redownloadingIds.contains(id)
     }
@@ -621,6 +628,9 @@ final class Downloads: NSObject {
         let id = item.id
         preparing.removeValue(forKey: id)?.cancel()
         preparingTokens.removeValue(forKey: id)
+        // (a fresh stream still being looked for would start it again)
+        stremio?.cancelRedownload(id)
+        endRedownload(id)
         pausingIds.insert(id)
         update(id) { $0.state = .paused }
         session.getAllTasks { [weak self] tasks in
@@ -760,7 +770,7 @@ final class Downloads: NSObject {
                 // Wait until the web page and viewer have settled rather than timing out on launch
                 guard stremio?.ready == true, stremio?.veraMayOpenDownloads == true else { continue }
                 stremio?.redownload(item)
-                activeCount += 1
+                if redownloadingIds.contains(id) { activeCount += 1 }
             }
         }
     }
@@ -838,6 +848,12 @@ final class Downloads: NSObject {
     func reached(_ id: String, ms: Double) {
         guard ms > 0, ms.isFinite else { return }
         UserDefaults.standard.set(ms, forKey: "download.at.\(id)")
+    }
+
+    /** Whether a closing player knows where it was: closed before its first picture, or by a fault, it says 0 for "never got
+        there", and the place from last time stays */
+    nonisolated static func knowsPlace(ms: Double, ended: Bool, atZero: Bool, rendered: Bool) -> Bool {
+        ended || ms > 0 || (atZero && rendered)
     }
 
     /** Where a download was left (the player says when it closes; marks watched at EOF or >= 90% when duration > 60s) */

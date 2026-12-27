@@ -412,6 +412,51 @@ final class DownloadsTests: XCTestCase {
 
     // MARK: - Review fixes: leftAt 90%, preparing abort, 4xx/5xx & cleanup, Kids silence, wifiOnly resumeData, fetching
 
+    /** Back before the first picture, or a file that can't be played, says 0 without having been there */
+    func testADownloadClosedBeforeItPlayedKeepsItsPlace() {
+        XCTAssertFalse(Downloads.knowsPlace(ms: 0, ended: false, atZero: false, rendered: false), "closed before it started")
+        XCTAssertFalse(Downloads.knowsPlace(ms: 0, ended: false, atZero: true, rendered: false), "started, nothing shown yet")
+        XCTAssertTrue(Downloads.knowsPlace(ms: 0, ended: false, atZero: true, rendered: true), "taken back to the start")
+        XCTAssertTrue(Downloads.knowsPlace(ms: 42_000, ended: false, atZero: false, rendered: true))
+        XCTAssertTrue(Downloads.knowsPlace(ms: 0, ended: true, atZero: false, rendered: true))
+    }
+
+    @MainActor
+    func testAWaitingDownloadIsPausedForGoodAndFailsWithoutAFreshStream() {
+        let downloads = Downloads.shared
+        downloads.setAccount("acct-fresh")
+        let id = "dl-fresh-\(UUID().uuidString)"
+        let item = Downloads.Item(
+            id: id,
+            payload: ["title": "Harbour Lights", "metaType": "movie", "veraTitle": "tt99999901", "videoId": "tt99999901"],
+            state: .waiting,
+            account: "acct-fresh"
+        )
+        downloads.seedForTesting(item)
+        defer { downloads.clearForTesting(id) }
+
+        // Pause while its stream is looked for: it isn't any more
+        XCTAssertTrue(downloads.beginRedownload(id))
+        downloads.pause(item)
+        XCTAssertFalse(downloads.isRedownloading(id))
+        XCTAssertEqual(downloads.items.first { $0.id == id }?.state, .paused)
+        downloads.freshStreamFailed(id)
+        XCTAssertEqual(downloads.items.first { $0.id == id }?.state, .paused, "the one paused stays paused")
+
+        downloads.seedForTesting(item)
+        let offline = downloads.waitingForNetwork
+        downloads.freshStreamFailed(id)
+        XCTAssertEqual(downloads.items.first { $0.id == id }?.state, offline ? .waiting : .failed)
+    }
+
+    @MainActor
+    func testATokenOfALookForAStreamIsNeverUsedAgain() {
+        let lane = LibraryLane()
+        let first = lane.nextRedownload("a")
+        lane.redownloadSeq.removeAll()
+        XCTAssertNotEqual(lane.nextRedownload("a"), first)
+    }
+
     @MainActor
     func testLeftAtMarksWatchedAndResetsPositionAt90PercentAndAutoDeletes() {
         let downloads = Downloads.shared

@@ -51,6 +51,20 @@ final class LibraryLane: LaneState {
     @ObservationIgnored var downloadForgetGen = 0
     /** Per-item redownload tokens so parallel queued redownloads never cancel each other or a season batch */
     @ObservationIgnored var redownloadSeq: [String: Int] = [:]
+    /** Never starts over, so a token is never one from before */
+    @ObservationIgnored private var redownloadCount = 0
+    func nextRedownload(_ id: String) -> Int {
+        redownloadCount += 1
+        redownloadSeq[id] = redownloadCount
+        return redownloadCount
+    }
+
+    /** Counts the saves of the categories: only the newest one's answer, or a read begun after it, says what they are now */
+    @ObservationIgnored private(set) var categoriesSeq = 0
+    func beginCategoriesSave() -> Int {
+        categoriesSeq += 1
+        return categoriesSeq
+    }
     /** Preserved "Choose the source myself" callback while `downloadAsk` sheet is open */
     @ObservationIgnored var downloadOnChoose: ((String) -> Void)?
 
@@ -492,10 +506,13 @@ extension Stremio {
 
     @discardableResult
     func fetchLibraryCategories(for who: String, tag whoTag: String) async -> Bool {
+        let saves = libraryLane.categoriesSeq
         guard let obj = await dxForViewer(who, "phone.veraLibraryCategories") as? JSON else { return false }
         guard !Task.isCancelled, viewer?.id == who, veraTag(viewer) == whoTag else { return false }
         let answerViewer = obj.string("viewer")
         if !answerViewer.isEmpty && answerViewer != who { return false }
+        // (changed since it was asked: what shows now is newer)
+        guard saves == libraryLane.categoriesSeq else { return true }
         libraryLane.categories = LibraryCategory.list(from: obj["list"] as? [Any])
         libraryLane.categoriesLoaded = true
         let validTabs = LibraryTab.tabs(for: libraryLane.choice.group, categories: libraryLane.categories)
@@ -511,9 +528,12 @@ extension Stremio {
         guard ready, libraryLane.categoriesLoaded else { return false }
         guard let who = viewer?.id, let whoTag = veraTag(viewer) else { return false }
         let before = libraryLane.categories
+        let mine = libraryLane.beginCategoriesSave()
         libraryLane.categories = next
         let raw = await dxForViewer(who, "phone.veraSaveLibraryCategories", LibraryCategory.json(next))
         guard !Task.isCancelled, viewer?.id == who, veraTag(viewer) == whoTag else { return false }
+        // (saved again since, with this change in it: that one's answer counts, and it says so when it fails)
+        guard mine == libraryLane.categoriesSeq else { return true }
         if let obj = raw as? JSON, obj.bool("ok") {
             let answerViewer = obj.string("viewer")
             if answerViewer.isEmpty || answerViewer == who {
@@ -755,9 +775,9 @@ extension Stremio {
         libraryLane.setDownloadBatchTask(task)
     }
 
-    /** Invalidates any in-flight `redownload` for [id] (called when the viewer deletes the row) */
+    /** Invalidates any in-flight `redownload` for [id] (called when the viewer deletes or pauses the row) */
     func cancelRedownload(_ id: String) {
-        libraryLane.redownloadSeq[id] = (libraryLane.redownloadSeq[id] ?? 0) + 1
+        _ = libraryLane.nextRedownload(id)
     }
 
     /** Re-fetches a fresh stream for a paused (post-restart) or failed download, viewer-guarded after every await */
@@ -768,6 +788,7 @@ extension Stremio {
         let videoId = item.videoId.isEmpty ? metaId : item.videoId
         guard !type.isEmpty, !metaId.isEmpty else {
             show("Couldn't retry \(item.title). Try downloading it from its title page.")
+            Downloads.shared.freshStreamFailed(item.id)
             return
         }
         let quality = Downloads.shared.settings.quality == "ask" ? "best" : Downloads.shared.settings.quality
@@ -776,11 +797,17 @@ extension Stremio {
         let whoTag = veraTag(viewer)
         let acct = libraryAccountKey
         let forgetGen = libraryLane.downloadForgetGen
-        let itemSeq = (libraryLane.redownloadSeq[item.id] ?? 0) + 1
-        libraryLane.redownloadSeq[item.id] = itemSeq
+        let itemSeq = libraryLane.nextRedownload(item.id)
 
         Task { @MainActor [weak self] in
-            defer { Downloads.shared.endRedownload(item.id) }
+            defer {
+                // (paused or deleted meanwhile, it may be looked for again by now: that one isn't over)
+                let newest = self?.libraryLane.redownloadSeq[item.id]
+                if newest == nil || newest == itemSeq {
+                    Downloads.shared.endRedownload(item.id)
+                    Downloads.shared.pumpQueue()
+                }
+            }
             guard let self else { return }
             let result = await self.fetchDownloadStream(type: type, metaId: metaId, videoId: videoId, quality: quality, for: who)
             guard !Task.isCancelled,
@@ -801,11 +828,13 @@ extension Stremio {
             case .success(let stream):
                 if NetGuard.webURL(stream.text("url")) == nil {
                     self.show(Downloads.torrentOnlyError)
-                } else {
-                    Downloads.shared.add(stream, replacingPending: true, requireExistingId: item.id)
+                    Downloads.shared.freshStreamFailed(item.id)
+                } else if !Downloads.shared.add(stream, replacingPending: true, requireExistingId: item.id) {
+                    Downloads.shared.freshStreamFailed(item.id)
                 }
             case .failure(let error):
                 self.show(error.localizedDescription)
+                Downloads.shared.freshStreamFailed(item.id)
             }
         }
     }

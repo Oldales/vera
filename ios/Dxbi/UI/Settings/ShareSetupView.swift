@@ -383,7 +383,8 @@ struct ShareSetupView: View {
         let whoTag = stremio.veraTag(stremio.viewer)
         loading = true
         let got = await stremio.veraShare("State")
-        guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
+        // (cancelled: it's being read again, and that answer is the newer one)
+        guard !Task.isCancelled, stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
         loading = false
         guard let got else {
             problem = "Vera isn't ready yet. Try again in a moment."
