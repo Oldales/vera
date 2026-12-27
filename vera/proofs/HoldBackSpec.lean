@@ -133,4 +133,39 @@ theorem tip_means_more_than_a_tap (rest : List Screen) (home : Nat) (seen : Bool
   rw [ite_eq_right hb]
   omega
 
+/-! ## The ring that fills while Back is held (milliseconds; how full, in thousandths) -/
+
+/-- Nothing shows for this long: a tap never flashes the ring -/
+def quiet : Nat := 100
+
+/-- How long a hold takes: Android's own time, but long enough to see the ring fill -/
+def holdTime (system : Nat) : Nat := max system 550
+
+def ring (held hold : Nat) : Nat := min 1000 ((held - quiet) * 1000 / (hold - quiet))
+
+theorem quiet_lt_hold (system : Nat) : quiet < holdTime system := by
+  unfold quiet holdTime; omega
+
+theorem never_shorter_than_android (system : Nat) : system ≤ holdTime system := Nat.le_max_left _ _
+
+theorem ring_not_on_a_tap (held hold : Nat) (h : held ≤ quiet) : ring held hold = 0 := by
+  simp [ring, Nat.sub_eq_zero_of_le h]
+
+/-- Full exactly when the hold counts: never before, never late. -/
+theorem ring_full_iff (held system : Nat) : ring held (holdTime system) = 1000 ↔ holdTime system ≤ held := by
+  have hq := quiet_lt_hold system
+  have pos : 0 < holdTime system - quiet := by omega
+  have key : 1000 ≤ (held - quiet) * 1000 / (holdTime system - quiet) ↔ holdTime system ≤ held := by
+    rw [Nat.le_div_iff_mul_le pos]; omega
+  unfold ring
+  rw [← key]
+  omega
+
+/-- It only ever fills while the finger stays. -/
+theorem ring_grows (a b hold : Nat) (h : a ≤ b) : ring a hold ≤ ring b hold := by
+  have : (a - quiet) * 1000 / (hold - quiet) ≤ (b - quiet) * 1000 / (hold - quiet) :=
+    Nat.div_le_div_right (Nat.mul_le_mul_right _ (Nat.sub_le_sub_right h _))
+  unfold ring
+  omega
+
 end HoldBack

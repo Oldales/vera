@@ -13,6 +13,14 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   switch *Auto-sync* in the player's Subtitles menu turns it off. It all happens on the phone. It can't hear HLS and DASH streams, and
   it isn't used while casting (`SubtitleSync.kt`, `SyncSpeech.kt`, `SyncMatch.kt`, `SyncRules.kt`, `VeraSubtitleLead.kt`,
   `VeraSoundTap.kt`, `SubtitleSyncSpec.lean`, `tv/README.md`).
+- **Hold Back shows it's working (Android phone and tablet):** a ring in your accent colour fills around the arrow while you
+  hold it, and you're taken back as it closes. Let go early and it empties, and you go back one title as with a tap. A tap
+  shows no ring. The hold takes 0.55 s instead of 0.4 s, so there is time to see it; a longer time set in Android stays
+  (`VeraHoldBack.kt`, `HoldBackSpec.lean`).
+- **Hold Back, the last edges (Android phone and tablet):** held while a title page is still springing back from a pull, or
+  opening with slowed animations, it leaves at once instead of lying over the screen you went to for a moment. The one-time
+  tip about it now comes from the arrow itself, so a kids profile's "Not for you" page, which has none, doesn't use it up
+  (`VeraTitlePage.kt` `rests`, `VeraHoldBack.kt`).
 - **Adult titles from addons stay out of the lists with 18+ off (all platforms):** An addon can mark a title adult with a
   flag, a certificate or a genre. Home and Search on phones and native TV, and Search on the web TV app, cut a title down to
   its card before they filtered, which lost the mark, and the phone's filter never looked for one. Such titles showed with

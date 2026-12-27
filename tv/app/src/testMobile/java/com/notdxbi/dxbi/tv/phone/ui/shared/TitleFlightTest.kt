@@ -337,6 +337,18 @@ class TitleFlightTest {
         assertFull(f)
     }
 
+    @Test fun aPageTakenOffSaysSoBeforeTheNextFrame() {
+        val f = opened()
+        f.grab(200f, 100f, side = false, time = 0)
+        f.hold(200f, 160f, 16)
+        f.comeBack(calm = false)
+        val page = VeraTitlePage(f)
+        assertEquals(FlightPhase.Opening, page.phase)
+        page.rests()
+        assertEquals(FlightPhase.Rest, page.phase)
+        assertFull(f)
+    }
+
     @Test fun aBackWithNoPlaceTakesHoldOfNothing() {
         val f = opened()
         f.grab(Float.NaN, Float.NaN, side = true, time = 0)
