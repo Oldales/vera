@@ -16,6 +16,9 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   waits for the addons instead of showing it (`VeraRestrict.kt` `titleMarkedAdult`, `VeraAddonUrl.kt`, `Stremio.kt`,
   `dxbi.plugin.js` `restrict.card`, `vera/bridge/views.js`, `vera/tv2/search/fetch.js`, `vera/tv2/browse/data.js`,
   `AdultSafetySpec.lean` section 13).
+- **Two more switches in Settings (iPhone and iPad):** *Settings → AI & API keys* has *Moods by description* and *Similar
+  stories in More Like This*, as on Android. Both were already at work on the iPhone, but couldn't be switched off there
+  (`ios/Dxbi/UI/Settings/VeraSettingsView.swift`).
 - **Small player fixes (iPhone and iPad):** Going on to another video in a watch party no longer shows the page behind the
   player for a moment, Restart's list of streams waits for its own answer, turning the phone works again after *Upright*,
   VoiceOver stays in the player's settings and guide while they're open, and a quick tap on Lumi counts as a tap on a busy phone.
