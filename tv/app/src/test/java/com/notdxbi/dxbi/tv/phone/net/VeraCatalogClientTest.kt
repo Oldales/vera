@@ -999,4 +999,84 @@ class VeraCatalogClientTest {
             }
         }
     }
+
+    @Test
+    fun `static shard top-level json extractor handles nested strings escapes corruption and disk tmdbId`() = runBlocking {
+        val sample = """{"other":{"a":"brace } [ \" ]","arr":[1,2,{"k":true}]},"tt0133093":{"id":"tt0133093","media":"movie","tmdbId":603,"title":"The Matrix"},"nullKey":null}"""
+        assertTrue(VeraCatalogClient.isValidTopLevelJsonObject(sample))
+        assertTrue(VeraCatalogClient.isValidTopLevelJsonObject("{}"))
+        assertFalse(VeraCatalogClient.isValidTopLevelJsonObject("[]"))
+        assertFalse(VeraCatalogClient.isValidTopLevelJsonObject("""{"a":{"b":1]}"""))
+        assertFalse(VeraCatalogClient.isValidTopLevelJsonObject("""{"a":1,}"""))
+        assertFalse(VeraCatalogClient.isValidTopLevelJsonObject("""{"a":"unterminated"""))
+        assertFalse(VeraCatalogClient.isValidTopLevelJsonObject("""{"a":1} trailing"""))
+
+        val hit = VeraCatalogClient.extractTopLevelJsonValue(sample, "tt0133093")
+        assertTrue(hit is VeraCatalogClient.ShardField.Present)
+        assertEquals(603, JSONObject((hit as VeraCatalogClient.ShardField.Present).raw).getInt("tmdbId"))
+        assertEquals(VeraCatalogClient.ShardField.Missing, VeraCatalogClient.extractTopLevelJsonValue(sample, "tt9999999"))
+        assertEquals(VeraCatalogClient.ShardField.Present("null"), VeraCatalogClient.extractTopLevelJsonValue(sample, "nullKey"))
+        assertEquals(VeraCatalogClient.ShardField.Corrupt, VeraCatalogClient.extractTopLevelJsonValue("""{"a":{1]}""", "a"))
+
+        // Corrupt static shard fails open to Worker and trips ONLY static cooldown
+        val shard = VeraCatalogClient.shardOf("tt0133093", 12)
+        val staticSrv = LocalHttpServer { _, path, _, _ ->
+            if (path == "/s/v1/t/$shard.json") Triple(200, mapOf("Content-Type" to "application/json"), """{"tt0133093":{"truncated":true""".toByteArray())
+            else Triple(404, mapOf("Content-Type" to "application/json"), "{}".toByteArray())
+        }
+        val workerSrv = LocalHttpServer { _, path, _, _ ->
+            if (path == "/v1/title/tt0133093") {
+                Triple(200, mapOf("Content-Type" to "application/json"), """{"title":{"id":"tt0133093","media":"movie","tmdbId":603,"title":"The Matrix"}}""".toByteArray())
+            } else Triple(404, mapOf("Content-Type" to "application/json"), "{}".toByteArray())
+        }
+        staticSrv.use { s ->
+            workerSrv.use { w ->
+                val disk = VeraDiskCache(tmp.newFolder("corrupt-disk"))
+                val client = VeraCatalogClient(
+                    diskCache = disk,
+                    baseUrl = "http://127.0.0.1:${w.port}",
+                    staticBaseUrl = "http://127.0.0.1:${s.port}",
+                    clientOverride = OkHttpClient(),
+                )
+                val got = client.fetchTitleIntel("tt0133093")
+                assertEquals("The Matrix", got?.getString("title"))
+                assertFalse("corrupt static shard trips static cooldown", client.staticEnabled())
+                assertTrue("Worker stays enabled", client.enabled())
+
+                // resolveCachedTmdbId recovers from diskCache after RAM clear (app restart) — plain and :ep keys
+                client.clearMemory()
+                assertNull(client.cachedTmdbId("tt0133093", "movie"))
+                assertEquals(603, client.resolveCachedTmdbId("tt0133093", "movie"))
+                assertNull(client.resolveCachedTmdbId("tt0133093", "tv"))
+
+                disk.put("veraCatalogTitle:v1:tt0944947:ep", JSONObject().put("media", "tv").put("tmdbId", 1399), 60_000L)
+                assertEquals(1399, client.resolveCachedTmdbId("tt0944947", "tv"))
+            }
+        }
+
+        // Valid non-object JSON value for a key is treated as a miss (0 Worker calls, static stays enabled)
+        val nonObjShard = VeraCatalogClient.shardOf("tt0000123", 12)
+        val nonObjStatic = LocalHttpServer { _, path, _, _ ->
+            if (path == "/s/v1/t/$nonObjShard.json") Triple(200, mapOf("Content-Type" to "application/json"), """{"tt0000123":123}""".toByteArray())
+            else Triple(404, mapOf("Content-Type" to "application/json"), "{}".toByteArray())
+        }
+        val nonObjWorker = LocalHttpServer { _, _, _, _ ->
+            Triple(200, mapOf("Content-Type" to "application/json"), """{"title":{"id":"tt0000123","media":"movie","tmdbId":123,"title":"Should Not Call"}}""".toByteArray())
+        }
+        nonObjStatic.use { s ->
+            nonObjWorker.use { w ->
+                val client = VeraCatalogClient(
+                    diskCache = null,
+                    baseUrl = "http://127.0.0.1:${w.port}",
+                    staticBaseUrl = "http://127.0.0.1:${s.port}",
+                    clientOverride = OkHttpClient(),
+                )
+                val res = client.fetchTitleIntelStatus("tt0000123")
+                assertNull(res.title)
+                assertFalse(res.failed)
+                assertTrue("non-object JSON value must not trip static cooldown", client.staticEnabled())
+                assertEquals("non-object JSON value must not hit Worker", 0, w.recorded.size)
+            }
+        }
+    }
 }

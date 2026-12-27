@@ -1,6 +1,7 @@
 package com.notdxbi.dxbi.tv.phone.net
 
 import com.notdxbi.dxbi.tv.diagnostics.VeraHttp
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -42,7 +43,9 @@ internal interface MoreLikeTmdbPort {
 
 /** Internal provider port for Layer 2 catalog neighbors and cached TMDB IDs. */
 internal interface MoreLikeCatalogPort {
+    fun isStaticEnabled(): Boolean = false
     fun cachedTmdbId(id: String, media: String): Int?
+    suspend fun resolveCachedTmdbId(id: String, media: String): Int? = cachedTmdbId(id, media)
     suspend fun fetchNeighbors(media: String, tmdbId: Int, limit: Int): VeraCatalogClient.NeighborResult
     suspend fun fetchNeighbors(
         media: String,
@@ -94,7 +97,9 @@ class VeraMoreLikeEngine internal constructor(
         franchises = franchises,
         catalogPort = catalog?.let { c ->
             object : MoreLikeCatalogPort {
+                override fun isStaticEnabled(): Boolean = c.staticEnabled()
                 override fun cachedTmdbId(id: String, media: String): Int? = c.cachedTmdbId(id, media)
+                override suspend fun resolveCachedTmdbId(id: String, media: String): Int? = c.resolveCachedTmdbId(id, media)
                 override suspend fun fetchNeighbors(media: String, tmdbId: Int, limit: Int) =
                     c.fetchNeighbors(media, tmdbId, limit)
                 override suspend fun fetchNeighbors(
@@ -197,7 +202,7 @@ class VeraMoreLikeEngine internal constructor(
         val auth = tmdbPort.authState() ?: return null
         val media = if (type == "movie") "movie" else "tv"
         return withTimeoutOrNull(moreDeadlineMs) {
-            val catalogId = catalogPort?.cachedTmdbId(clean, media)
+            val catalogId = catalogPort?.resolveCachedTmdbId(clean, media)
             val fromCatalog = catalogId?.let { videosFor(auth, media, it) }
             if (!fromCatalog.isNullOrEmpty()) return@withTimeoutOrNull fromCatalog
             // No catalog id, or one that may be stale or deleted on TMDB: ask `/find`, as moreFresh does.
@@ -312,37 +317,75 @@ class VeraMoreLikeEngine internal constructor(
         kidsSafe: Boolean = false,
         maxAge: Int? = null,
         includeAdult: Boolean = false,
-    ): MoreRaw {
+    ): MoreRaw = coroutineScope {
         val media = if (type == "movie") "movie" else "tv"
-        val cachedCatId = catalogPort?.cachedTmdbId(clean, media)
-        suspend fun runForId(tmdbId: Int): MoreRaw = coroutineScope {
-            val likeDef = async {
-                moreLike(auth, type, media, tmdbId, clean, deadlineMs, kidsSafe = kidsSafe, maxAge = maxAge, includeAdult = includeAdult)
+        val today = VeraCollectionRules.localTodayIso()
+        // Only pre-fetch static-hosted default-audience franchises before TMDB resolves so restricted/18+
+        // or static-cooldown Worker traffic is never spent on failed opens (`CatalogStaticSpec.prestartStaticAllowed`).
+        val defaultAudience = !kidsSafe && maxAge == null && !includeAdult
+        val prestartedFranchise = if (defaultAudience && franchises.hasStaticCatalog && IMDB_ID_RE.matches(clean)) {
+            val availableMs = deadlineMs - System.currentTimeMillis() - POST_COLLECTION_RESERVE_MS
+            if (availableMs >= 400L) {
+                val colBudgetMs = minOf(
+                    VeraFranchiseResolver.COLLECTION_DEADLINE_MS + VeraFranchiseResolver.COLLECTION_ENRICH_DEADLINE_MS,
+                    availableMs,
+                )
+                val colDeadlineMs = System.currentTimeMillis() + colBudgetMs
+                async {
+                    franchises.prefetchCatalogFranchise(
+                        type = type,
+                        imdbId = clean,
+                        today = today,
+                        colDeadlineMs = colDeadlineMs,
+                        imgBase = tmdbPort.imageBase.trimEnd('/'),
+                    )
+                }
+            } else null
+        } else null
+        try {
+            val cachedCatId = catalogPort?.resolveCachedTmdbId(clean, media)
+            suspend fun runForId(tmdbId: Int): MoreRaw = coroutineScope {
+                val likeDef = async {
+                    moreLike(
+                        auth,
+                        type,
+                        media,
+                        tmdbId,
+                        clean,
+                        deadlineMs,
+                        kidsSafe = kidsSafe,
+                        maxAge = maxAge,
+                        includeAdult = includeAdult,
+                        prestartedFranchise = prestartedFranchise,
+                    )
+                }
+                val videosDef = async { videosFor(auth, media, tmdbId) }
+                val likeRes = likeDef.await()
+                val videosRes = videosDef.await()
+                MoreRaw(
+                    tmdb = true,
+                    candidates = likeRes?.candidates ?: emptyList(),
+                    videos = videosRes ?: emptyList(),
+                    complete = likeRes != null && likeRes.complete && videosRes != null,
+                    collection = likeRes?.collection,
+                )
             }
-            val videosDef = async { videosFor(auth, media, tmdbId) }
-            val likeRes = likeDef.await()
-            val videosRes = videosDef.await()
-            MoreRaw(
-                tmdb = true,
-                candidates = likeRes?.candidates ?: emptyList(),
-                videos = videosRes ?: emptyList(),
-                complete = likeRes != null && likeRes.complete && videosRes != null,
-                collection = likeRes?.collection,
-            )
+            if (cachedCatId != null) {
+                val fromCat = runForId(cachedCatId)
+                if (fromCat.complete || fromCat.candidates.isNotEmpty() || fromCat.videos.isNotEmpty() || fromCat.collection != null) return@coroutineScope fromCat
+                // Catalog ID may be stale or deleted on TMDB: fall back once to `/find`.
+                val (foundId, findOk) = findTmdbId(type, clean)
+                if (!findOk) return@coroutineScope MoreRaw(tmdb = true, candidates = emptyList(), videos = emptyList(), complete = false)
+                if (foundId == null) return@coroutineScope MoreRaw(tmdb = true, candidates = emptyList(), videos = emptyList(), complete = true)
+                return@coroutineScope if (foundId == cachedCatId) fromCat else runForId(foundId)
+            }
+            val (tmdbId, findOk) = findTmdbId(type, clean)
+            if (!findOk) return@coroutineScope MoreRaw(tmdb = true, candidates = emptyList(), videos = emptyList(), complete = false)
+            if (tmdbId == null) return@coroutineScope MoreRaw(tmdb = true, candidates = emptyList(), videos = emptyList(), complete = true)
+            runForId(tmdbId)
+        } finally {
+            prestartedFranchise?.cancel()
         }
-        if (cachedCatId != null) {
-            val fromCat = runForId(cachedCatId)
-            if (fromCat.complete || fromCat.candidates.isNotEmpty() || fromCat.videos.isNotEmpty() || fromCat.collection != null) return fromCat
-            // Catalog ID may be stale or deleted on TMDB: fall back once to `/find`.
-            val (foundId, findOk) = findTmdbId(type, clean)
-            if (!findOk) return MoreRaw(tmdb = true, candidates = emptyList(), videos = emptyList(), complete = false)
-            if (foundId == null) return MoreRaw(tmdb = true, candidates = emptyList(), videos = emptyList(), complete = true)
-            return if (foundId == cachedCatId) fromCat else runForId(foundId)
-        }
-        val (tmdbId, findOk) = findTmdbId(type, clean)
-        if (!findOk) return MoreRaw(tmdb = true, candidates = emptyList(), videos = emptyList(), complete = false)
-        if (tmdbId == null) return MoreRaw(tmdb = true, candidates = emptyList(), videos = emptyList(), complete = true)
-        return runForId(tmdbId)
     }
 
     private fun franchisePortFor(
@@ -375,16 +418,37 @@ class VeraMoreLikeEngine internal constructor(
         kidsSafe: Boolean = false,
         maxAge: Int? = null,
         includeAdult: Boolean = false,
-    ): MoreLikeOutcome? {
+        prestartedFranchise: Deferred<Pair<VeraFranchiseResolver.CollectionResolveResult, Boolean>>? = null,
+    ): MoreLikeOutcome? = coroutineScope {
         val allowAdult = includeAdult && !kidsSafe && maxAge == null
+        val defaultAudience = !kidsSafe && maxAge == null && !allowAdult
         val imgBase = tmdbPort.imageBase.trimEnd('/')
+        // Start static-hosted default-audience neighbor fetch in parallel with TMDB details so the static `nb`
+        // shard never adds to the critical path while restricted/18+/Worker requests still wait for TMDB details.
+        val catNeighborsDef = if (defaultAudience && catalogPort?.isStaticEnabled() == true) {
+            catalogPort?.let { c ->
+                async {
+                    c.fetchNeighbors(
+                        media,
+                        tmdbId,
+                        limit = 18,
+                        kidsSafe = kidsSafe,
+                        maxAge = maxAge,
+                        includeAdult = allowAdult,
+                    )
+                }
+            }
+        } else null
         val dRes = tmdbPort.fetchJson(
             auth = auth,
             path = "$media/$tmdbId",
             params = mapOf("append_to_response" to "keywords,credits,recommendations,similar"),
         )
         val d = if (dRes.ok) dRes.json else null
-        if (d == null) return null
+        if (d == null) {
+            catNeighborsDef?.cancel()
+            return@coroutineScope null
+        }
 
         val recObj = d.optJSONObject("recommendations")
         val simObj = d.optJSONObject("similar")
@@ -474,7 +538,8 @@ class VeraMoreLikeEngine internal constructor(
         val today = VeraCollectionRules.localTodayIso()
         val isAnime = d.optStr("original_language") == "ja" && 16 in genreSet
 
-        val subSem = Semaphore(6)
+        // OkHttp allows 12 concurrent requests per host over HTTP/2; 10 cuts 16-keyword discover from 4 waves to 2.
+        val subSem = Semaphore(10)
         suspend fun softGet(path: String, params: Map<String, String> = emptyMap()): JSONObject? {
             return subSem.withPermit {
                 currentCoroutineContext().ensureActive()
@@ -522,6 +587,7 @@ class VeraMoreLikeEngine internal constructor(
                             kidsSafe = kidsSafe,
                             maxAge = maxAge,
                             includeAdult = allowAdult,
+                            prestartedCatalog = prestartedFranchise,
                         )
                     }
                     if (bounded == null) {
@@ -544,18 +610,18 @@ class VeraMoreLikeEngine internal constructor(
                 async { softGet("discover/$media", mapOf("with_keywords" to kw.toString(), "sort_by" to "vote_count.desc") + adultDiscover) }
             }
             val catDef = async {
-                catalogPort?.let { c ->
-                    val res = c.fetchNeighbors(
-                        media,
-                        tmdbId,
-                        limit = 18,
-                        kidsSafe = kidsSafe,
-                        maxAge = maxAge,
-                        includeAdult = allowAdult,
-                    )
+                val res = catNeighborsDef?.await() ?: catalogPort?.fetchNeighbors(
+                    media,
+                    tmdbId,
+                    limit = 18,
+                    kidsSafe = kidsSafe,
+                    maxAge = maxAge,
+                    includeAdult = allowAdult,
+                )
+                if (res != null) {
                     if (res.failed) completeFlag.set(false)
                     res.items
-                }.orEmpty()
+                } else emptyList()
             }
             MoreLikeSources(colDef.await(), studioDef.await(), netDef.await(), madeDefs.awaitAll(), wordDefs.awaitAll(), catDef.await())
         }
@@ -853,7 +919,7 @@ class VeraMoreLikeEngine internal constructor(
             )
             if (out.size >= MORE_KEPT) break
         }
-        return MoreLikeOutcome(candidates = out, collection = builtCollection, complete = completeFlag.get())
+        return@coroutineScope MoreLikeOutcome(candidates = out, collection = builtCollection, complete = completeFlag.get())
     }
 
     private suspend fun moreVideos(

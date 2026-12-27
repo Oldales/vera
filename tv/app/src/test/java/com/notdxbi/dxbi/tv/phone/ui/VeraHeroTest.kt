@@ -8,12 +8,15 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import com.notdxbi.dxbi.tv.phone.ui.detail.VeraAbout
+import com.notdxbi.dxbi.tv.phone.ui.detail.VeraHeroCandidate
 import com.notdxbi.dxbi.tv.phone.ui.detail.VeraHeroFace
+import com.notdxbi.dxbi.tv.phone.ui.detail.veraFirstDistinctHeroCandidate
 import com.notdxbi.dxbi.tv.phone.ui.detail.veraHeroBase
 import com.notdxbi.dxbi.tv.phone.ui.detail.veraHeroBias
 import com.notdxbi.dxbi.tv.phone.ui.detail.veraHeroFaceFrom
 import com.notdxbi.dxbi.tv.phone.ui.detail.veraHeroPortrait
 import com.notdxbi.dxbi.tv.phone.ui.detail.veraPosterWorded
+import com.notdxbi.dxbi.tv.phone.ui.detail.veraSameTmdbImage
 
 /** The title page's hero (VeraHero.kt): its frame chosen at entry, the art under it, and posters with words */
 class VeraHeroTest {
@@ -106,5 +109,16 @@ class VeraHeroTest {
         assertNull(veraHeroFaceFrom(null))
         assertNull(veraHeroFaceFrom(JSONObject("""{"hasFace":{"type":"noul","noul":0.9}}""")))
         assertNull(veraHeroFaceFrom(JSONObject("""{"face":{"box":{"top":0.6,"bottom":0.4}},"hasFace":{"noul":0.9}}""")))
+    }
+
+    @Test
+    fun sameTmdbImageSkipsExactFileMatchAcrossSizes() {
+        val c1 = VeraHeroCandidate("https://image.tmdb.org/t/p/w780/card.jpg", "https://image.tmdb.org/t/p/w185/card.jpg")
+        val c2 = VeraHeroCandidate("https://image.tmdb.org/t/p/w780/alt.jpg", "https://image.tmdb.org/t/p/w185/alt.jpg")
+        assertTrue(veraSameTmdbImage("https://image.tmdb.org/t/p/w342/card.jpg", c1.url))
+        assertFalse(veraSameTmdbImage("https://image.tmdb.org/t/p/w342/card.jpg", c2.url))
+        assertFalse(veraSameTmdbImage("https://images.metahub.space/poster/medium/tt0000001/img", c1.url))
+        assertEquals(c2, veraFirstDistinctHeroCandidate("https://image.tmdb.org/t/p/w342/card.jpg", listOf(c1, c2)))
+        assertEquals(c1, veraFirstDistinctHeroCandidate("https://image.tmdb.org/t/p/w342/card.jpg", listOf(c1)))
     }
 }

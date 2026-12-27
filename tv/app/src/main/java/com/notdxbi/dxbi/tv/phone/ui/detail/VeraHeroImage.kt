@@ -83,11 +83,35 @@ internal object VeraHeroPick {
         ahead: Boolean,
         onLost: (String) -> Unit = {},
     ): String? = coroutineScope {
-        val likeliest = candidates.firstOrNull()?.url?.takeIf { ahead && cached(key) == null }
+        val likeliest = veraFirstDistinctHeroCandidate(card, candidates)?.url?.takeIf { ahead && cached(key) == null }
         val early = likeliest?.let { launch { fetch(context, it) } }
         val pick = choose(context, key, card, candidates)
         if (pick != likeliest) early?.cancel()
         if (pick != null && !fetch(context, pick)) onLost(pick)
+        pick
+    }
+
+    /**
+     * Interactive variant for an already-open detail page ([VeraFilmPage]): speculatively warms the likeliest distinct
+     * candidate while comparing when [ahead] is true, but hands a non-speculated [pick] straight to Compose's
+     * `AsyncImage` instead of blocking on a redundant 96px download+decode pass before full-res display decoding.
+     */
+    suspend fun chooseForDisplay(
+        context: Context,
+        key: String,
+        card: String?,
+        candidates: List<VeraHeroCandidate>,
+        ahead: Boolean,
+        onLost: (String) -> Unit = {},
+    ): String? = coroutineScope {
+        val likeliest = veraFirstDistinctHeroCandidate(card, candidates)?.url?.takeIf { ahead && cached(key) == null }
+        val early = likeliest?.let { async { fetch(context, it) } }
+        val pick = choose(context, key, card, candidates)
+        if (pick != likeliest) {
+            early?.cancel()
+        } else if (pick != null && early != null && !early.await()) {
+            onLost(pick)
+        }
         pick
     }
 
@@ -102,33 +126,35 @@ internal object VeraHeroPick {
         // (kept only when it was really decided: a picture that didn't load, on a bad connection, leaves the choice
         // to be made again next time instead of keeping the fallback for the session)
         var decided = true
-        val pick = if (card == null || candidates.size == 1) candidates.first().url
+        val normCard = veraGridPoster(card) ?: card
+        val distinct = if (normCard == null) candidates else candidates.filterNot { veraSameTmdbImage(normCard, it.url) }
+        val pick = if (normCard == null || candidates.size == 1 || distinct.isEmpty()) candidates.first().url
         else coroutineScope {
-            val cardDeferred = async { signatureOf(context, card) }
-            val eagerCount = minOf(3, candidates.size)
-            val eagerDeferred = candidates.take(eagerCount).map { c -> async { signatureOf(context, c.thumb) } }
+            val cardDeferred = async { signatureOf(context, normCard) }
+            val eagerCount = minOf(3, distinct.size)
+            val eagerDeferred = distinct.take(eagerCount).map { c -> async { signatureOf(context, c.thumb) } }
             val cardSig = cardDeferred.await()
             if (cardSig == null) {
                 eagerDeferred.forEach { it.cancel() }
                 decided = false
-                candidates.first().url
+                distinct.first().url
             } else {
                 var chosenUrl: String? = null
                 for (i in 0 until eagerCount) {
                     val sig = eagerDeferred[i].await()
                     if (sig == null) decided = false
                     if (sig != null && !VeraHeroSimilarity.sameArt(cardSig, sig)) {
-                        chosenUrl = candidates[i].url
+                        chosenUrl = distinct[i].url
                         for (j in i + 1 until eagerCount) eagerDeferred[j].cancel()
                         break
                     }
                 }
-                if (chosenUrl == null && candidates.size > eagerCount) {
-                    for (i in eagerCount until candidates.size) {
-                        val sig = signatureOf(context, candidates[i].thumb)
+                if (chosenUrl == null && distinct.size > eagerCount) {
+                    for (i in eagerCount until distinct.size) {
+                        val sig = signatureOf(context, distinct[i].thumb)
                         if (sig == null) decided = false
                         if (sig != null && !VeraHeroSimilarity.sameArt(cardSig, sig)) {
-                            chosenUrl = candidates[i].url
+                            chosenUrl = distinct[i].url
                             break
                         }
                     }

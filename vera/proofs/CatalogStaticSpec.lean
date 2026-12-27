@@ -229,4 +229,26 @@ theorem static_neighbors_match_worker_default (top24 : List NbRow) (wantMedia : 
       = workerDefaultNeighbors top24 wantMedia limit := by
   rfl
 
+/-- Early speculative prestart of franchise/neighbor lookups before TMDB details resolve is allowed
+    only when both the audience is static-eligible AND static assets are enabled (not in cooldown),
+    guaranteeing zero speculative dynamic Worker traffic. -/
+def prestartStaticAllowed (kind : RouteKind) (a : Audience) (staticEnabled : Bool) : Bool :=
+  staticAllowed kind a && staticEnabled
+
+theorem prestart_never_hits_worker_when_static_down (kind : RouteKind) (a : Audience) :
+    prestartStaticAllowed kind a false = false := by
+  simp [prestartStaticAllowed]
+
+theorem prestart_never_runs_for_restricted_franchise (a : Audience) (staticEnabled : Bool)
+    (h : a.kidsSafe = true ∨ a.maxAge.isSome = true ∨ a.includeAdult = true) :
+    prestartStaticAllowed .franchise a staticEnabled = false := by
+  have hna := restricted_never_static_franchise a h
+  simp [prestartStaticAllowed, hna]
+
+theorem prestart_never_runs_for_restricted_neighbors (a : Audience) (staticEnabled : Bool)
+    (h : a.kidsSafe = true ∨ a.maxAge.isSome = true ∨ a.includeAdult = true) :
+    prestartStaticAllowed .neighbors a staticEnabled = false := by
+  have hna := restricted_never_static_neighbors a h
+  simp [prestartStaticAllowed, hna]
+
 end CatalogStaticSpec

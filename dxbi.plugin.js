@@ -67641,6 +67641,56 @@ function createMoreLike(deps = {}) {
       });
     },
     async moreOf(type, id, valid = () => true, until = Date.now() + this.MORE_DEADLINE, opts = null) {
+      const media = type === "movie" ? "movie" : "tv";
+      const allowAdult = opts && typeof opts.allowAdult === "boolean" ? opts.allowAdult : !!(host.viewer.allowAdult && host.viewer.allowAdult());
+      const today = localTodayIso();
+      // Start static-hosted catalog franchise lookup at t=0 in parallel with TMDB /find + details so `frt -> fr`
+      // never sits on the critical path (static uses its own cooldown, so it can never block Worker neighbor calls).
+      let catFranchiseP = null;
+      if (veraCatalog && typeof veraCatalog.fetchFranchise === "function"
+        && typeof veraCatalog.staticEnabled === "function" && veraCatalog.staticEnabled()
+        && !allowAdult
+        && !(host.viewer.isKids && host.viewer.isKids())
+        && !(host.viewer.kidsAge && Number(host.viewer.kidsAge()) > 0)
+        && /^tt\d+$/.test(id || "")) {
+        const reserveMs = Math.min(5000, Math.floor(this.MORE_DEADLINE * 0.42));
+        const avail = until - Date.now() - reserveMs;
+        if (avail >= 400) {
+          const colBudget = Math.min(this.COLLECTION_DEADLINE + this.COLLECTION_ENRICH_DEADLINE, avail);
+          const colUntil = Date.now() + colBudget;
+          const colValid = () => valid() && Date.now() < colUntil;
+          catFranchiseP = this.catalogFranchiseCollection(type, id, today, colValid, colUntil, { includeAdult: allowAdult })
+            .catch(() => ({ collection: null, tmdbIds: new Set(), tmdbByImdb: new Map(), complete: false }));
+        }
+      }
+      const runForId = async (tmdbId) => {
+        const [like, videos] = await Promise.all([
+          this.moreLike(type, media, tmdbId, valid, until, { ...(opts || {}), imdbId: id, ...(catFranchiseP ? { catFranchiseP } : {}) }).catch(() => null),
+          this.moreVideos(media, tmdbId).catch(() => null),
+        ]);
+        const res = {
+          tmdb: true,
+          like: like ? like.list : [],
+          videos: videos || [],
+          complete: !!like && like.complete && !!videos,
+          aiFailed: !!(like && like.aiFailed),
+        };
+        if (like && like.collection) res.collection = like.collection;
+        if (like && like.refine) res.refine = like.refine;
+        return res;
+      };
+      // Skip TMDB `/find` when `veraCatalog` already has this title's TMDB ID cached in RAM, falling back once on stale IDs.
+      const cachedIntel = veraCatalog && typeof veraCatalog.cachedTitleIntel === "function"
+        ? veraCatalog.cachedTitleIntel(media, id)
+        : null;
+      const cachedTmdbId = cachedIntel && cachedIntel.media === media && Number(cachedIntel.tmdbId) > 0
+        ? Number(cachedIntel.tmdbId)
+        : 0;
+      let fromCat = null;
+      if (cachedTmdbId > 0) {
+        fromCat = await runForId(cachedTmdbId);
+        if (!valid() || fromCat.complete || fromCat.like.length || fromCat.videos.length || fromCat.collection) return fromCat;
+      }
       let found;
       try {
         found = await veraSearch.tmdbFind(id);
@@ -67650,21 +67700,8 @@ function createMoreLike(deps = {}) {
       if (!valid()) return { tmdb: true, like: [], videos: [], complete: false };
       const hit = ((type === "movie" ? found && found.movie_results : found && found.tv_results) || [])[0];
       if (!hit || !hit.id) return { tmdb: true, like: [], videos: [], complete: true };
-      const media = type === "movie" ? "movie" : "tv";
-      const [like, videos] = await Promise.all([
-        this.moreLike(type, media, hit.id, valid, until, { ...(opts || {}), imdbId: id }).catch(() => null),
-        this.moreVideos(media, hit.id).catch(() => null),
-      ]);
-      const res = {
-        tmdb: true,
-        like: like ? like.list : [],
-        videos: videos || [],
-        complete: !!like && like.complete && !!videos,
-        aiFailed: !!(like && like.aiFailed),
-      };
-      if (like && like.collection) res.collection = like.collection;
-      if (like && like.refine) res.refine = like.refine;
-      return res;
+      if (cachedTmdbId > 0 && Number(hit.id) === cachedTmdbId) return fromCat;
+      return runForId(hit.id);
     },
     // Vera's own More Like This. TMDB's recommendations alone are odd (Inception's include Dirty Mary
     // Crazy Larry, and miss Nolan's other films), so the candidates come from several places, and each
@@ -67693,6 +67730,27 @@ function createMoreLike(deps = {}) {
       const wantSemantic = opts && typeof opts.wantSemantic === "boolean" ? opts.wantSemantic : semanticOn();
       const wantAi = opts && typeof opts.wantAi === "boolean" ? opts.wantAi : aiRerankOn();
       const allowAdult = opts && typeof opts.allowAdult === "boolean" ? opts.allowAdult : !!(host.viewer.allowAdult && host.viewer.allowAdult());
+      let catalogFailed = false;
+      const nbOpts = () => ({
+        sameMedia: true,
+        limit: 18,
+        includeAdult: allowAdult,
+        timeoutMs: Math.max(500, Math.min(2500, until - Date.now())),
+        onFailure: () => { catalogFailed = true; },
+      });
+      const canPrestartStaticNb = !allowAdult
+        && !(host.viewer.isKids && host.viewer.isKids())
+        && !(host.viewer.kidsAge && Number(host.viewer.kidsAge()) > 0)
+        && veraCatalog && typeof veraCatalog.staticEnabled === "function" && veraCatalog.staticEnabled();
+      const fetchCatNeighbors = () => (!veraCatalog || typeof veraCatalog.fetchNeighbors !== "function"
+        ? Promise.resolve({ neighbors: [], semantic: [] })
+        : (wantSemantic
+          ? veraCatalog.fetchNeighborLists(media, tmdbId, nbOpts())
+          : veraCatalog.fetchNeighbors(media, tmdbId, nbOpts()).then((neighbors) => ({ neighbors, semantic: [] }))
+        ).catch(() => ((catalogFailed = true), { neighbors: [], semantic: [] })));
+      // Start static-hosted default-audience neighbor fetch in parallel with TMDB details so the static `nb` shard
+      // never blocks the critical path while restricted/18+/Worker requests still wait for TMDB details to succeed.
+      const catNeighborsP = canPrestartStaticNb ? fetchCatNeighbors() : null;
       const d = await veraSearch.get(media + "/" + tmdbId, { append_to_response: "keywords,credits,recommendations,similar" });
       if (!valid()) return { list: [], collection: null, complete: false };
       const genres = (d.genres || []).map((g) => g && g.id).filter(Boolean);
@@ -67708,14 +67766,6 @@ function createMoreLike(deps = {}) {
         !!d.credits && d.credits.success !== false && Array.isArray(d.credits.crew) &&
         !!d.keywords && d.keywords.success !== false && Array.isArray(type === "movie" ? d.keywords.keywords : d.keywords.results);
       const soft = (p) => p.catch(() => ((complete = false), null));
-      let catalogFailed = false;
-      const nbOpts = () => ({
-        sameMedia: true,
-        limit: 18,
-        includeAdult: allowAdult,
-        timeoutMs: Math.max(500, Math.min(2500, until - Date.now())),
-        onFailure: () => { complete = false; catalogFailed = true; },
-      });
       const today = localTodayIso();
       const hasTmdbCol = type === "movie" && d.belongs_to_collection && d.belongs_to_collection.id;
       const hasTvdb = !!(veraTags && typeof veraTags.tvdbKey === "function" && veraTags.tvdbKey());
@@ -67725,9 +67775,11 @@ function createMoreLike(deps = {}) {
       const resolveCollectionInner = async (colValid, colUntil, onTmdbReady = null) => {
         let catFranchiseComplete = true;
         if (hasCatalogFranchise) {
-          const catRes = await this.catalogFranchiseCollection(type, imdbId, today, colValid, colUntil, { includeAdult: allowAdult });
-          if (catRes.collection) return catRes;
-          if (!catRes.complete) catFranchiseComplete = false;
+          const catRes = opts && opts.catFranchiseP
+            ? await opts.catFranchiseP
+            : await this.catalogFranchiseCollection(type, imdbId, today, colValid, colUntil, { includeAdult: allowAdult });
+          if (catRes && catRes.collection) return catRes;
+          if (!catRes || !catRes.complete) catFranchiseComplete = false;
         }
         const resolveTmdbCol = async () => {
           const col = await soft(veraSearch.get("collection/" + d.belongs_to_collection.id));
@@ -67880,13 +67932,9 @@ function createMoreLike(deps = {}) {
         network ? soft(veraSearch.get("discover/" + media, { with_networks: network.id, sort_by: "vote_count.desc" })) : null,
         Promise.all(makers.map((mk) => soft(veraSearch.get("person/" + mk.id + "/" + media + "_credits")))),
         Promise.all(words.map((k) => soft(veraSearch.get("discover/" + media, { with_keywords: k.id, sort_by: "vote_count.desc" })))),
-        // (one request either way; with the setting on its answer also has the titles close in story and mood)
-        !veraCatalog || typeof veraCatalog.fetchNeighbors !== "function" ? { neighbors: [], semantic: [] }
-          : (wantSemantic
-            ? veraCatalog.fetchNeighborLists(media, tmdbId, nbOpts())
-            : veraCatalog.fetchNeighbors(media, tmdbId, nbOpts()).then((neighbors) => ({ neighbors, semantic: [] }))
-          ).catch(() => ((complete = false), (catalogFailed = true), { neighbors: [], semantic: [] })),
+        catNeighborsP || fetchCatNeighbors(),
       ]);
+      if (catalogFailed) complete = false;
       if (!valid()) return { list: [], collection: null, complete: false };
       const normTitle = (t) => String(t || "").toLowerCase().replace(/[^a-z0-9\s]/g, "").replace(/\s+/g, " ").trim();
       const stemOf = (t) => {

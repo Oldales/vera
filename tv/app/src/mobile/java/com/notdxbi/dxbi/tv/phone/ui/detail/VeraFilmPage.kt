@@ -444,7 +444,7 @@ internal fun VeraFilmPage(
     }
     // Tall: About's chosen textless poster, falling back to title artwork only if no candidate can be shown.
     // Short: the backdrop.
-    val heroCard = title.poster ?: title.art
+    val heroCard = com.notdxbi.dxbi.tv.phone.ui.veraGridPoster(title.poster ?: title.art) ?: (title.poster ?: title.art)
     val heroKey = VeraHeroPick.key(title.type, title.id, heroCard)
     val candidates = if (usePortrait) about?.heroPosters.orEmpty() else emptyList()
     var heroPick by remember(heroKey) { mutableStateOf(VeraHeroPick.cached(heroKey)) }
@@ -455,7 +455,7 @@ internal fun VeraFilmPage(
         if (candidates.isEmpty()) return@LaunchedEffect
         if (heroPick == null || candidates.none { it.url == heroPick }) {
             pickDone = false
-            heroPick = VeraHeroPick.ready(context, heroKey, heroCard, candidates, ahead = com.notdxbi.dxbi.tv.phone.net.VeraPreload.now(context) == com.notdxbi.dxbi.tv.phone.net.VeraPreload.Full) { failedArt = failedArt + it }
+            heroPick = VeraHeroPick.chooseForDisplay(context, heroKey, heroCard, candidates, ahead = com.notdxbi.dxbi.tv.phone.net.VeraPreload.now(context) == com.notdxbi.dxbi.tv.phone.net.VeraPreload.Full) { failedArt = failedArt + it }
         }
         pickDone = true
     }

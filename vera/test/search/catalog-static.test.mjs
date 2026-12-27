@@ -2,7 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { createCatalog } from "../../reco/catalog.js";
+import { createMoreLike } from "../../reco/more-like.js";
 import { createTestHost } from "../../reco/host.js";
+import { veraVectors } from "../../reco/vector-search.js";
 import { NEIGHBOR_SHARD_BITS, SHARD_BITS, shardOf } from "../../../tools/catalog-shared/taxonomy.mjs";
 
 function makeResponse(status, body) {
@@ -201,4 +203,101 @@ test("cross-build skew where frt maps to a cid absent from fr fails open to Work
   const fr = await catalog.fetchFranchise("tt0468569");
   assert.equal(fr.name, "Recovered From Worker");
   assert.ok(calls.some((c) => c.url === "https://worker.test/v1/franchise/tt0468569"));
+});
+
+test("moreOf skips tmdbFind when cachedTitleIntel is warm and falls back once on stale catalog id", async () => {
+  const tShard = shardOf("tt0133093", NEIGHBOR_SHARD_BITS);
+  const nbShard = shardOf("movie:603", NEIGHBOR_SHARD_BITS);
+  const frtShard = shardOf("tt0133093", SHARD_BITS);
+  const frShard = shardOf("tmdb_col:2344", SHARD_BITS);
+  const { catalog, host, calls } = makeHarness({
+    [`https://static.test/s/v1/t/${tShard}.json`]: {
+      "tt0133093": { id: "tt0133093", catalogId: "movie:603", media: "movie", tmdbId: 603, imdbId: "tt0133093", title: "The Matrix", year: 1999 },
+    },
+    [`https://static.test/s/v1/nb/${nbShard}.json`]: {
+      "movie:603": {
+        id: "tt0133093",
+        catalogId: "movie:603",
+        neighbors: [{ id: "movie:604", media: "movie", tmdbId: 604, imdbId: "tt0234215", title: "Reloaded", releaseDate: "2003-05-15", posterPath: "/r.jpg", genreIds: [28], score: 720, sim: 900, why: ["tone"] }],
+        semantic: [],
+      },
+    },
+    [`https://static.test/s/v1/frt/${frtShard}.json`]: { "tt0133093": "tmdb_col:2344" },
+    [`https://static.test/s/v1/fr/${frShard}.json`]: {
+      "tmdb_col:2344": {
+        schemaVersion: 1,
+        collectionId: "tmdb_col:2344",
+        name: "Matrix Collection",
+        items: [
+          { id: "tt0133093", imdbId: "tt0133093", media: "movie", tmdbId: 603, title: "The Matrix", releaseDate: "1999-03-31", posterPath: "/m1.jpg" },
+          { id: "tt0234215", imdbId: "tt0234215", media: "movie", tmdbId: 604, title: "Reloaded", releaseDate: "2003-05-15", posterPath: "/m2.jpg" },
+        ],
+      },
+    },
+  }, { hostOpts: { apiKeys: { tmdbKey: "k" }, settings: { veraVectorMoreLike: true, veraAiRerank: false } } });
+
+  let findCalls = 0;
+  const search = {
+    async tmdbFind() { findCalls++; return { movie_results: [{ id: 603 }] }; },
+    async get(path) {
+      if (path === "movie/603") {
+        return {
+          id: 603, title: "The Matrix", original_language: "en", genres: [{ id: 28 }],
+          keywords: { keywords: [] }, credits: { crew: [] },
+          recommendations: { results: [] }, similar: { results: [] },
+        };
+      }
+      if (path === "movie/603/videos") return { results: [] };
+      return {};
+    },
+    async imdb() { return null; },
+    async libraryFlags() { return new Map(); },
+    viewerStillActive() { return () => true; },
+  };
+  await catalog.fetchTitleIntel("movie", "tt0133093");
+  const ml = createMoreLike({ host, search, catalog, vectors: veraVectors });
+  const res = await ml.more("movie", "tt0133093");
+  assert.equal(findCalls, 0, "warm cachedTitleIntel skips tmdbFind");
+  assert.equal(res.collection.name, "Matrix Collection");
+  assert.ok(calls.every((c) => c.url.startsWith("https://static.test/")), "stays 100% on static host");
+
+  // Stale cached catalog tmdbId (999999 -> detail fails) falls back once to tmdbFind (603) and reuses prestarted franchise
+  const staleShard = shardOf("tt0133094", NEIGHBOR_SHARD_BITS);
+  const staleFrt = shardOf("tt0133094", SHARD_BITS);
+  const stale = makeHarness({
+    [`https://static.test/s/v1/t/${staleShard}.json`]: {
+      "tt0133094": { id: "tt0133094", catalogId: "movie:999999", media: "movie", tmdbId: 999999, imdbId: "tt0133094", title: "Stale" },
+    },
+    [`https://static.test/s/v1/nb/${nbShard}.json`]: {
+      "movie:603": { id: "tt0133094", catalogId: "movie:603", neighbors: [], semantic: [] },
+    },
+    [`https://static.test/s/v1/nb/${shardOf("movie:999999", NEIGHBOR_SHARD_BITS)}.json`]: {},
+    [`https://static.test/s/v1/frt/${staleFrt}.json`]: {},
+  }, { hostOpts: { apiKeys: { tmdbKey: "k" }, settings: { veraVectorMoreLike: true, veraAiRerank: false } } });
+  let staleFinds = 0;
+  const staleSearch = {
+    async tmdbFind() { staleFinds++; return { movie_results: [{ id: 603 }] }; },
+    async get(path) {
+      if (path === "movie/999999" || path === "movie/999999/videos") throw new Error("404");
+      if (path === "movie/603") {
+        return {
+          id: 603, title: "Recovered", original_language: "en", genres: [{ id: 28 }],
+          keywords: { keywords: [] }, credits: { crew: [] },
+          recommendations: { results: [] }, similar: { results: [] },
+        };
+      }
+      if (path === "movie/603/videos") return { results: [{ site: "YouTube", key: "vKQi3bBA1y8", name: "Trailer", type: "Trailer" }] };
+      return {};
+    },
+    async imdb() { return null; },
+    async libraryFlags() { return new Map(); },
+    viewerStillActive() { return () => true; },
+  };
+  await stale.catalog.fetchTitleIntel("movie", "tt0133094");
+  const staleMl = createMoreLike({ host: stale.host, search: staleSearch, catalog: stale.catalog, vectors: veraVectors });
+  const recovered = await staleMl.more("movie", "tt0133094");
+  assert.equal(staleFinds, 1, "stale catalog id falls back once to tmdbFind");
+  assert.equal(recovered.videos.length, 1);
+  assert.equal(stale.calls.filter((c) => c.url.includes("/s/v1/frt/")).length, 1, "prestarted franchise is reused without re-fetching");
+  assert.ok(stale.calls.every((c) => c.url.startsWith("https://static.test/")), "stale fallback still uses 0 Worker calls");
 });

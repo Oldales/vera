@@ -156,7 +156,7 @@ class VeraAboutClient(
 
     private suspend fun tmdbLookup(type: String, cleanId: String): TmdbLookup {
         val kind = if (type == "movie") "movie" else "tv"
-        val cachedCatId = catalog?.cachedTmdbId(cleanId, kind)
+        val cachedCatId = catalog?.resolveCachedTmdbId(cleanId, kind)
         if (cachedCatId != null) {
             val info = tmdb.detailForAbout(kind, cachedCatId, timeoutMs = 5000)
             if (info != null) return TmdbLookup(JSONObject(), cachedCatId, info)
@@ -587,10 +587,21 @@ class VeraAboutClient(
         }
 
         // Fill still-missing metadata from Vera Catalog `/v1/title/:id` without overriding TMDB/TVDB/TVMaze rich data.
-        val catRes = if (catalogAhead != null) {
+        // Skip blocking up to 350 ms on a still-in-flight static shard when TMDB already filled every catalog fallback
+        // field (the underlying DETACHED_SHARED catalog fetch still finishes warming titleCache for More Like This).
+        val tmdbAnswered = ahead?.info != null
+        val needsCatalogFill = !tmdbAnswered ||
+            tmdbScore == null ||
+            certification == null ||
+            (type == "series" && status.isNullOrBlank()) ||
+            released.isNullOrBlank() ||
+            country.isNullOrBlank() ||
+            (type == "series" && (networks.isEmpty() || creators.isEmpty())) ||
+            companies.isEmpty() ||
+            (type == "movie" && (directorItems.isEmpty() || movieRelease == null))
+        val catRes = if (catalogAhead != null && (needsCatalogFill || catalogAhead.isCompleted)) {
             withTimeoutOrNull(350L) { catalogAhead.await() } ?: VeraCatalogClient.TitleIntelResult(null, failed = true)
         } else null
-        val tmdbAnswered = ahead?.info != null
         if (catRes != null && catRes.failed && !tmdbAnswered) {
             shaky.set(true)
         }
