@@ -2,6 +2,7 @@ package com.notdxbi.dxbi.tv.castlab
 
 import com.notdxbi.dxbi.tv.phone.ui.cast.CastClock
 import com.notdxbi.dxbi.tv.playback.CastActions
+import com.notdxbi.dxbi.tv.playback.CastAutoSync
 import com.notdxbi.dxbi.tv.playback.CastNext
 import com.notdxbi.dxbi.tv.playback.CastPending
 import com.notdxbi.dxbi.tv.playback.CastSubtitleLook
@@ -9,6 +10,7 @@ import com.notdxbi.dxbi.tv.playback.CastTitle
 import com.notdxbi.dxbi.tv.playback.CastTransition
 import com.notdxbi.dxbi.tv.playback.CastUiState
 import com.notdxbi.dxbi.tv.playback.CastUiState.Playback
+import com.notdxbi.dxbi.tv.playback.SyncSays
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -78,7 +80,17 @@ internal class LabCast(
     }
 
     override fun chooseSubtitle(url: String?) = reload { it.copy(choice = it.choice.copy(subtitle = url)) }
-    override fun shiftSubtitles(byMs: Long) = reload { it.copy(choice = it.choice.copy(offsetMs = it.choice.offsetMs + byMs)) }
+    /** At once: the TV has a copy for each step */
+    private fun moves(says: SyncSays, f: (Long) -> Long) {
+        if (mine) set { it.copy(choice = it.choice.copy(offsetMs = f(it.choice.offsetMs)), sync = it.sync?.let { sync -> if (sync.on) sync.copy(says = says) else sync }) }
+    }
+    override fun shiftSubtitles(byMs: Long) = moves(SyncSays.HELD) { it + byMs }
+    override fun resetTiming() = moves(SyncSays.FITS) { 0 }
+    override fun setAutoSync(on: Boolean) {
+        if (!mine) return
+        set { it.copy(sync = CastAutoSync(on), choice = it.choice.copy(offsetMs = if (on) 0 else it.choice.offsetMs, fit = null)) }
+        if (on) later(4_000L to { it.copy(sync = CastAutoSync(true, SyncSays.FITS), choice = it.choice.copy(fit = LabFrames.playing.choice.fit)) })
+    }
     override fun setSubtitleStyle(look: CastSubtitleLook, linePercent: Int?) {
         if (mine) set { it.copy(subtitleLook = look, choice = it.choice.copy(linePercent = linePercent)) }
     }

@@ -133,6 +133,22 @@ class SubtitleSyncTest {
         for (by in listOf(0.0, 3.2, -11.0, 47.0)) assertTrue("$by", off(talk.file { by }, 400.0, 400.0 + by) < 0.2)
     }
 
+    /** After a jump the video is at a piece before that is heard */
+    @Test
+    fun aPieceThatComesInLateCountsAsMuch() {
+        val file = talk.file { 3.0 }
+        val there = 40
+        val inTime = SyncSound().also { talk.hear(it, 0, there + 1) }
+        val late = SyncSound().also { talk.hear(it, 0, there) }
+        val match = SyncMatch(late, file)
+        match.timing(there)
+        talk.hear(late, 0, there + 1)
+        val (a, b) = SyncMatch(inTime, file).timing(there) to match.timing(there)
+        assertEquals(a.certainty, b.certainty, 1e-9)
+        assertEquals(a.timing.shift, b.timing.shift, 1e-9)
+        assertEquals("once", b.certainty, match.timing(there).certainty, 0.0)
+    }
+
     @Test
     fun itFindsAFileForAFasterVideo() {
         for (speed in listOf(24000.0 / 25025, 25025.0 / 24000)) assertTrue("$speed", off(talk.file(speed) { 2.0 }, 600.0, speed * 602) < 0.25)
@@ -179,6 +195,22 @@ class SubtitleSyncTest {
         }
         assertFalse(end.told)
         assertTrue(director.found)
+    }
+
+    /** Vera was closed and opened again, with another file on the TV than the one that was asked for */
+    @Test
+    fun aFileVeraHadSwappedInStays() {
+        val files = mapOf("a" to talk.file { 9.0 }, "b" to talk.file { 2.0 })
+        val director = SyncDirector()
+        director.show("a", picked = false, others = listOf("b"), timing = SyncTiming(shift = 2.0), shows = "b")
+        val state = play(director, files)
+        assertEquals("b", state.file)
+        assertEquals(2.0, state.timing.shift, 0.2)
+        assertEquals("a", director.asked)
+        // and when that one can't be had any more, it's the one that was asked for
+        val gone = SyncDirector()
+        gone.show("a", picked = false, others = listOf("b"), timing = SyncTiming(shift = 2.0), shows = "b")
+        assertEquals("a", play(gone, files + ("b" to null)).file)
     }
 
     @Test

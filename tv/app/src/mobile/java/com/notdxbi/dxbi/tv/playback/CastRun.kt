@@ -70,8 +70,8 @@ class CastRun(
         look: CastSubtitleLook,
         /** Google's screen opens for it. Never for a change of subtitles: nobody asked for a screen then. */
         val controls: Boolean,
-        /** How its tracks were made: later, and how far down. ([choice] can say otherwise while they're off.) */
-        val made: CastChoice,
+        /** How far down its tracks are. ([choice] can say otherwise while they're off.) */
+        val line: Int?,
         /** It's there for another sound */
         val forSound: Boolean,
         /** Vera was closed since: the TV has its subtitles from a server that is gone */
@@ -80,7 +80,9 @@ class CastRun(
         val speed = Setting(speed)
         val look = Setting(look)
         val askedBefore = through?.asked ?: 0
-        /** The subtitles the TV asked this phone for, also ones that are off: it can have them before they're chosen */
+        /** What it was sent for. ([choice] goes on from there with each switch.) */
+        val sentFor = choice
+        /** The subtitles ([CastTrack.file]) the TV asked this phone for, also ones that are off: it can have them before they're chosen */
         val fetched = HashSet<Long>()
         /** And the ones this phone couldn't get then: the TV won't ask for them again by itself */
         val failed = HashSet<Long>()
@@ -96,7 +98,7 @@ class CastRun(
     private var over = false
     private lateinit var sent: Sent
     /** What the last load that worked showed, and how that was made */
-    private class Shown(val choice: CastChoice, val tracks: List<CastTrack>, val made: CastChoice)
+    private class Shown(val choice: CastChoice, val tracks: List<CastTrack>, val line: Int?)
     private var worked: Shown? = null
     private val relays = CastRelays<CastThrough> { it.stop() }
     private val urls = HashSet<String>()
@@ -161,10 +163,10 @@ class CastRun(
         val s = Sent(
             CastLoad.pickedUp(now.how, kept.played, back?.how), CastLoad.Tag(playbackId, tvs), through = null,
             tracks = now.track?.let { listOf(CastTrack(it, "", "", null, active = true)) }.orEmpty(), now.choice, state.speed, state.look,
-            controls = false, made = now.choice.copy(subtitle = null), forSound = false, pickedUp = true,
+            controls = false, line = now.choice.linePercent, forSound = false, pickedUp = true,
         )
         if (back == null) s.moving = CastMoving(seen = kept.played)
-        else worked = Shown(back.choice, tracksFor(back.choice, null), back.choice.copy(subtitle = null))
+        else worked = Shown(back.choice, tracksFor(back.choice, null), back.choice.linePercent)
         sent = s
         state = state.sent(change = false, throughPhone = now.how.converted).answered().copy(playing = tv.told?.says != CastTv.Says.PAUSED)
         if (now.how.converted) wantedSound = kept.sound
@@ -179,7 +181,7 @@ class CastRun(
         host.keep(
             CastKept(
                 playbackId, url, contentType, sent.tag.load, sentAs(CastLoad.Working(load.subtitles, load.converted, load.own), sent.choice, sent.tracks),
-                load.played, sent.through?.sound, state.look, load.back?.let { sentAs(it, worked!!.choice, worked!!.tracks) },
+                load.played, sent.through?.sound, state.look, state.picked, load.back?.let { sentAs(it, worked!!.choice, worked!!.tracks) },
             ),
         )
     }
@@ -187,18 +189,18 @@ class CastRun(
     /** What a load lists for [choice] when the video comes [through] the phone, or from its own link. Nothing when the TV can't show it. */
     private fun tracksFor(choice: CastChoice, through: CastThrough?): List<CastTrack> {
         source.directLink = through == null
-        val tracks = source.tracks(choice.subtitle, choice.offsetMs, choice.linePercent)
+        val tracks = source.tracks(CastMade(choice.file, choice.timing, choice.linePercent, othersLaterMs = if (syncs) 0 else choice.offsetMs))
         return if (choice.subtitle == null || tracks.any { it.active }) tracks else emptyList()
     }
 
     private fun send(
         load: CastLoad, through: CastThrough?, tracks: List<CastTrack>, choice: CastChoice, change: Boolean, controls: Boolean,
-        made: CastChoice = choice.copy(subtitle = null), forSound: Boolean = false,
+        line: Int? = choice.linePercent, forSound: Boolean = false,
     ) {
         callOffAll()
         val tag = numbers.next(playbackId, playerNumber, tv.told?.tag?.takeIf { it.playback == playbackId }?.load ?: 0)
         relays.sent(through)
-        val s = Sent(load, tag, through, tracks, choice, state.speed, state.look, controls, made, forSound)
+        val s = Sent(load, tag, through, tracks, choice, state.speed, state.look, controls, line, forSound)
         sent = s
         state = state.sent(change, throughPhone = through != null, sound = forSound)
         showSound()
@@ -305,23 +307,23 @@ class CastRun(
         if (plays && Wait.SUBTITLES !in waits) after(Wait.SUBTITLES, left) { if (!watchdog.tick(host.nowMs)) watchSubtitles() }
     }
 
-    private fun isOn(track: Long) = sent.tracks.any { it.active && it.id == track }
+    private fun isOn(file: Long) = sent.tracks.any { it.active && it.file == file }
 
-    /** The TV asked this phone for a subtitle */
-    fun subtitleAsked(track: Long) {
+    /** The TV asked this phone for a subtitle: a [CastTrack.file] */
+    fun subtitleAsked(file: Long) {
         if (over) return
-        sent.fetched += track
-        sent.failed -= track
-        if (!isOn(track)) return
+        sent.fetched += file
+        sent.failed -= file
+        if (!isOn(file)) return
         watchdog.onSubtitleRequested()
         if (state.subtitlesFailed) { state = state.copy(subtitlesFailed = false); host.show(state) }
     }
 
     /** And this phone couldn't get it. [unreadable]: it could, and found nothing in it to show. */
-    fun subtitleFailed(track: Long, unreadable: Boolean = false) {
+    fun subtitleFailed(file: Long, unreadable: Boolean = false) {
         if (over) return
-        sent.failed += track
-        if (isOn(track)) subtitlesFailed(if (unreadable) "This subtitle file can't be read. Pick another one." else "Subtitles couldn't load")
+        sent.failed += file
+        if (isOn(file)) subtitlesFailed(if (unreadable) "This subtitle file can't be read. Pick another one." else "Subtitles couldn't load")
     }
 
     private fun subtitlesFailed(message: String) {
@@ -366,12 +368,20 @@ class CastRun(
             CastLoad.Step.GO_BACK -> {
                 host.say(if (s.forSound) CANT_SOUND else "The TV couldn't change the subtitles")
                 val back = checkNotNull(worked) { "a reload without a load that worked" }
-                state = state.copy(choice = back.choice)
-                send(s.load.again(step, relay = relays.before != null)!!, relays.before, back.tracks, back.choice, change = true, controls = false, back.made, s.forSound)
+                val now = state.choice
+                val refused = s.sentFor
+                if (now.subtitle == refused.subtitle && refused.fit != back.choice.fit) verasRefused = true
+                state = state.copy(choice = when {
+                    now == refused -> back.choice
+                    // (what the viewer did meanwhile stays, and comes after it: `viewersOwnStays`, `refusedFitIsntAskedAgain`)
+                    now.subtitle == refused.subtitle && now.fit == refused.fit -> now.copy(fit = back.choice.fit.takeIf { back.choice.subtitle == now.subtitle })
+                    else -> now
+                })
+                send(s.load.again(step, relay = relays.before != null)!!, relays.before, back.tracks, back.choice, change = true, controls = false, back.line, s.forSound)
             }
             // (what the viewer chose meanwhile stays in [state], and comes after it)
             CastLoad.Step.SAME_AGAIN ->
-                send(s.load.again(step)!!, s.through, s.tracks, s.choice, change = s.load.back != null, controls = s.controlsWait, s.made, s.forSound)
+                send(s.load.again(step)!!, s.through, s.tracks, s.choice, change = s.load.back != null, controls = s.controlsWait, s.line, s.forSound)
             CastLoad.Step.ENDED -> finish(ended = true)
             CastLoad.Step.STOPPED -> finish(ended = false)
             CastLoad.Step.FAILED -> {
@@ -489,23 +499,73 @@ class CastRun(
     /** [url]: one of [CastSessionState.subtitles]; null: off */
     fun chooseSubtitle(url: String?) {
         if (over) return
-        state = state.copy(choice = state.choice.copy(subtitle = url), subtitlesFailed = state.subtitlesFailed && url == state.choice.subtitle)
+        // (while they sync themselves, what was found and set for the one before says nothing about this one)
+        val choice = state.choice.copy(subtitle = url, offsetMs = if (syncs) 0 else state.choice.offsetMs, fit = null)
+        state = state.copy(choice = choice, picked = url != null, subtitlesFailed = state.subtitlesFailed && url == state.choice.subtitle)
+        verasLeft = VERAS_RELOADS
+        verasRefused = false
         applyChoice()
         if (!over) host.show(state)
     }
 
-    /** Later ([byMs] above 0) or earlier. The TV gets them [CHANGE_MS] after the last tap. */
-    fun shiftSubtitles(byMs: Long) {
+    /** Later ([byMs] above 0) or earlier. At once where the TV has a copy for it, else [CHANGE_MS] after the last tap. */
+    fun shiftSubtitles(byMs: Long) = move(state.choice.copy(offsetMs = state.choice.offsetMs + byMs))
+
+    /** As Vera found them, or as the file has them */
+    fun resetTiming() = move(state.choice.copy(offsetMs = 0))
+
+    private fun move(choice: CastChoice) {
         if (over) return
-        state = state.copy(choice = state.choice.copy(offsetMs = state.choice.offsetMs + byMs))
-        applyChoiceSoon()
-        host.show(state)
+        state = state.copy(choice = choice)
+        if (copyFor(sent, choice) != null) applyChoice() else applyChoiceSoon()
+        if (!over) host.show(state)
+    }
+
+    // --- subtitles that sync themselves (CastSync.kt) ---------------------------------------------
+
+    private val syncs get() = state.sync?.on == true
+    private var verasLeft = VERAS_RELOADS
+    /** The TV refused a change of Vera's: it makes no more of them for this subtitle */
+    private var verasRefused = false
+
+    /** [sync]: how it goes. Turned on it starts from the file as it is, and so it is again once it's off. */
+    fun sync(sync: CastAutoSync) {
+        if (over || sync == state.sync) return
+        val turned = sync.on != state.sync?.on
+        state = state.copy(sync = sync)
+        if (turned) move(state.choice.copy(fit = null, offsetMs = if (sync.on) 0 else state.choice.offsetMs))
+        else host.show(state)
+    }
+
+    /** Whether the TV shows subtitles where Vera found they belong. [REFUSED]: it won't. */
+    enum class Fits { SHOWS, WAITS, REFUSED }
+
+    /**
+     * Where Vera found that the subtitle [asked] belongs: the TV is switched to the copy for it. Without one it takes a reload,
+     * which nobody asked for, so only when it's [certain], and [VERAS_RELOADS] times for one subtitle (`fewReloads`).
+     */
+    fun fit(asked: String, fit: CastFit, certain: Boolean): Fits {
+        if (over || !syncs || state.choice.subtitle != asked) return Fits.WAITS
+        val same = state.choice.fit == fit || state.choice.fit == null && fit == CastFit(asked, SyncTiming.OWN)
+        if (same) return if (state.choice == sent.choice) Fits.SHOWS else Fits.WAITS
+        if (verasRefused) return Fits.REFUSED
+        if (!sent.works || !listens || state.reconnecting || state.checking || Wait.CHANGE in waits || state.choice != sent.choice) return Fits.WAITS
+        val want = state.choice.copy(fit = fit)
+        if (copyFor(sent, want) == null) {
+            if (verasLeft == 0) return Fits.REFUSED
+            if (!certain) return Fits.WAITS
+            verasLeft--
+        }
+        state = state.copy(choice = want)
+        applyChoice()
+        if (!over) host.show(state)
+        return if (state.choice == want) Fits.SHOWS else Fits.WAITS
     }
 
     /** The chosen subtitle once more, after it didn't get to the TV */
     fun retrySubtitles() {
         if (over || sent.load.over || state.reconnecting || state.checking || state.choice.subtitle == null) return
-        source.forget(state.choice.subtitle!!)
+        source.forget(state.choice.file!!)
         val tracks = tracksFor(state.choice, relays.newest)
         if (tracks.isNotEmpty()) reloadTracks(sent, state.choice, tracks)
         if (!over) host.show(state)
@@ -536,6 +596,13 @@ class CastRun(
 
     private fun applyChoiceSoon() = after(Wait.CHANGE, CHANGE_MS) { applyChoice() }
 
+    /** The track the TV has for this choice, near enough where its lines should be. Null: none, or its server is gone. */
+    private fun copyFor(s: Sent, want: CastChoice): CastTrack? {
+        if (s.pickedUp || want.linePercent != s.line) return null
+        return CastCopies.find(s.tracks, want.file ?: return null, want.timing, if (want.offsetMs != 0L) CastCopies.EXACT_MS else CastCopies.NEAR_MS)
+            ?.takeIf { it.file !in s.failed }
+    }
+
     /**
      * Gives the TV the subtitles chosen last. Off, and a track it has as it should be, is switched at once
      * (`reloadOnlyForWhatIsntThere`). Anything else takes a reload, also a track this phone couldn't get when the TV asked:
@@ -550,15 +617,18 @@ class CastRun(
             if (s.load.answered) switch(s, want, s.tracks.map { it.copy(active = false) })
             return
         }
+        val there = copyFor(s, want)
+        if (there != null) {
+            if (s.load.answered) switch(s, want, s.tracks.map { it.copy(active = it.id == there.id) })
+            return
+        }
         val tracks = tracksFor(want, relays.newest)
         val active = tracks.firstOrNull { it.active }
         if (active == null) {
             host.say(CANT_SHOW)
             state = state.copy(choice = s.choice)
-        } else if (!s.pickedUp && want.copy(subtitle = null) == s.made && s.tracks.any { it.id == active.id } && active.id !in s.failed) {
-            if (s.load.answered) switch(s, want, s.tracks.map { it.copy(active = it.id == active.id) })
         } else {
-            if (active.id in s.failed) source.forget(want.subtitle)
+            if (active.file in s.failed) source.forget(want.file!!)
             reloadTracks(s, want, tracks)
         }
     }
@@ -571,6 +641,7 @@ class CastRun(
             if (done || !isNewest(s) || s.choice != want) return@show
             shows(s, before.first, before.second)
             if (gone) return@show
+            if (want.fit != before.first.fit) verasRefused = true
             if (state.choice == want) state = state.copy(choice = before.first)
             host.say("The TV couldn't change the subtitles")
             host.show(state)
@@ -584,7 +655,7 @@ class CastRun(
         s.load.switched(on != null)
         waits.remove(Wait.SUBTITLES)?.invoke()
         watchdog.onLoad(source.fromPhone && on != null)
-        if (on != null && on.id in s.fetched) watchdog.onSubtitleRequested()
+        if (on != null && on.file in s.fetched) watchdog.onSubtitleRequested()
         watchSubtitles()
         keep()
     }
@@ -596,7 +667,7 @@ class CastRun(
     private fun reloadTracks(s: Sent, want: CastChoice, tracks: List<CastTrack>) {
         val through = relays.newest
         val next = s.load.reload(CastLoad.Working(subtitles = true, converted = through != null, own = s.load.own)) ?: return
-        if (s.load.back == null) worked = Shown(s.choice, s.tracks, s.made)
+        if (s.load.back == null) worked = Shown(s.choice, s.tracks, s.line)
         hearPlace(s)
         // (one for another sound that wasn't seen playing yet brings that sound along)
         send(next, through, tracks, want, change = true, controls = false, forSound = s.forSound && !s.works)
@@ -669,7 +740,7 @@ class CastRun(
         val next = if (state.reconnecting || state.checking) null else s.load.reload(CastLoad.Working(tracks.any { it.active }, converted = true, own))
         // (it's looked for again once there's a load that works)
         if (next == null) return through.stop()
-        if (s.load.back == null) worked = Shown(s.choice, s.tracks, s.made)
+        if (s.load.back == null) worked = Shown(s.choice, s.tracks, s.line)
         wantedSound = null
         hearPlace(s)
         send(next, through, tracks, state.choice, change = true, controls = false, forSound = true)
@@ -864,6 +935,8 @@ class CastRun(
         const val UNANSWERED_MS = 25_000L
         const val CALLED_OFF_MS = 1_000L
         const val LOOK_MS = 1_000L
+        /** How often Vera loads the video anew for one subtitle, because its lines belong somewhere the TV has no copy for */
+        const val VERAS_RELOADS = 3
         /** From the last tap on a change of subtitles to its reload */
         const val CHANGE_MS = 600L
         /** How long a dropped connection is waited for */

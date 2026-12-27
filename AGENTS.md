@@ -220,12 +220,15 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   made for a guess only stays when the frame that comes has the same lines. `VeraSubtitleLayer.kt` still works out where signs
   are, to keep dialogue off them, and draws them itself where libass isn't used (Android 7, or no room left for its font settings). Dialogue never goes to libass: it keeps the
   viewer's look. The emulator is too slow to judge a sign's timing by; the ARM build there also can't see the font settings.
-- **Subtitles that sync themselves** (phone only, `SubtitleSyncSpec.lean`, how it works and its results in
+- **Subtitles that sync themselves** (the phone's player and its casts, `SubtitleSyncSpec.lean`, how it works and its results in
   [tv/README.md](tv/README.md)): `SyncSpeech`, `SyncEar`, `SyncMatch`, `SyncRules` and `SyncDirector` have nothing of Android in
   them, `SubtitleSync.kt` joins them to the player. `VeraSubtitleLead` shows a file at Vera's timing: the renderer goes on
   reading its own track and what it draws is dropped, so a change needs no seek. What the viewer adds with − and + stays the
   player's own delay, on top. The numbers in `SyncMatch` were set by tests on real episodes: don't tune them on one video.
   It starts from `PhonePlayer`'s `listener`; the TV app has none, so nothing of it runs there.
+  While casting, `CastSync.kt` does what `SubtitleSync` does: `CastEars.kt` reads the sound from the video's link with the relay's
+  own reader, and `SyncHearing.kt` says which pieces are needed. A guess for a piece past what was heard spoils a
+  `SyncMatch` for good: `SyncHearing` takes a new look instead (`SyncDirector.look`).
 - **Audio from another copy** (phone only, `BorrowAudioSpec.lean`, how it works in [tv/README.md](tv/README.md)):
   `BorrowedAudio.kt` decides, `BorrowRules.kt` has the pure rules, `BorrowTrack.kt` loads. Every request goes through
   `BorrowPace`: TorBox locks the address out at about 300 a minute, so try changes on a local server, not on real links.
@@ -238,7 +241,10 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   start: use them for Play and the player, and `rememberCasting()` or `Cast.ready` while a screen is drawn.
   One playback on the TV is a `CastRun` (no SDK in it, so `CastRunTest` plays the TV through `CastTv`); screens read
   `Cast.state` and call `Cast`. Each load carries its playback and number (`customData`), and a status about another one says
-  nothing. A TV's word PLAYING isn't playing: that takes a place that has moved on a second (`CastMoving.kt`). Subtitles come from
+  nothing. **A TV can't move a subtitle's lines**, so it gets the file that shows as 57 copies (`CastCopies.kt`), and a new timing is
+  a switch between them; `CastTrack.file` says which subtitle a track is a copy of, and what the server tells of goes by that. What Vera finds goes
+  through `CastRun.fit`, which loads the video anew three times at most for one subtitle.
+  A TV's word PLAYING isn't playing: that takes a place that has moved on a second (`CastMoving.kt`). Subtitles come from
   the phone (`CastSubtitleServer.kt`), else from the addons' links. `CastService` runs for every cast, or Android freezes Vera.
   The cast screen, its sheets and the bar over the tabs (`phone/ui/cast/`) draw a `CastUiState` and call `CastActions`,
   never the SDK; `CastPlug.kt` is the one place that says which. What a state shows is `CastRules.kt` (pure,

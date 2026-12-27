@@ -1,12 +1,16 @@
 package com.notdxbi.dxbi.tv
 
 import androidx.media3.common.MimeTypes
+import com.notdxbi.dxbi.tv.playback.CastCopies
 import com.notdxbi.dxbi.tv.playback.CastCue
 import com.notdxbi.dxbi.tv.playback.CastCuePlacement
+import com.notdxbi.dxbi.tv.playback.CastMade
 import com.notdxbi.dxbi.tv.playback.CastSubtitleEntry
 import com.notdxbi.dxbi.tv.playback.CastSubtitleRegistry
 import com.notdxbi.dxbi.tv.playback.CastSubtitleResult
 import com.notdxbi.dxbi.tv.playback.CastSubtitleWatchdog
+import com.notdxbi.dxbi.tv.playback.CastTiming
+import com.notdxbi.dxbi.tv.playback.CastTrack
 import fi.iki.elonen.NanoHTTPD
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -65,6 +69,7 @@ class CastSubtitleServerTest {
         maxBytes: Long = CastSubtitleServer.MAX_SUBTITLE_BYTES,
         onRequest: ((Long) -> Unit)? = null,
         onError: ((Long, CastSubtitleError) -> Unit)? = null,
+        againMs: Long = 0,
         parseSubtitle: (ByteArray, String?, String?, String?) -> CastSubtitleResult = { bytes, _, _, _ ->
             val text = String(bytes, Charsets.UTF_8)
             when {
@@ -91,10 +96,15 @@ class CastSubtitleServerTest {
             onError = onError,
             parseSubtitle = parseSubtitle,
             log = { logged += it },
+            againMs = againMs,
         )
         toStop += { srv.stop() }
         return srv
     }
+
+    /** What a load lists for a subtitle that shows this much later, without the copies of it that wait */
+    private fun CastSubtitleServer.shows(file: String?, laterMs: Long = 0L, line: Int? = null) =
+        tracks(CastMade(file, CastTiming(laterMs = laterMs), line)).filter { it.active || it.id == CastCopies.id(it.file) }
 
     /** A TV asks for the same file twice at once: a reader that breaks must leave neither waiting, nor the next try. */
     @Test(timeout = 20_000)
@@ -114,7 +124,7 @@ class CastSubtitleServerTest {
                 CastSubtitleResult.Parsed(listOf(CastCue(startMs = 0L, endMs = 1_000L, text = "Hello", placement = CastCuePlacement.BOTTOM)), MimeTypes.APPLICATION_SUBRIP)
             },
         )
-        val url = server.tracks(active = "$upstreamBase/en.srt", offsetMs = 0L, linePercent = null).single().url
+        val url = server.shows("$upstreamBase/en.srt", 0L, null).single().url
         fun code() = client.newCall(Request.Builder().url(url).build()).execute().use { it.code }
         val codes = CopyOnWriteArrayList<Int>()
         List(2) { Thread { codes += code() }.apply { start() } }.forEach(Thread::join)
@@ -149,10 +159,10 @@ class CastSubtitleServerTest {
         assertTrue(server.secret.all { it in '0'..'9' || it in 'a'..'f' })
 
         // First load: offset=+500 ms, line=95 (height 5%)
-        val tracks1 = server.tracks(active = subUrl, offsetMs = 500L, linePercent = 95)
+        val tracks1 = server.shows(subUrl, 500L, 95)
         assertEquals(1, tracks1.size)
         val t1 = tracks1[0]
-        assertEquals(1L, t1.id)
+        assertEquals(1L, t1.file)
         assertTrue(t1.active)
         assertTrue(t1.url.endsWith("/${server.secret}/1.vtt?offset=500&line=95"))
 
@@ -198,7 +208,7 @@ class CastSubtitleServerTest {
         assertFalse(watchdog.tick(10_000L))
 
         // Second GET with different offset (-500 ms) and line (80%): served from RAM cache, NO second upstream fetch!
-        val t2 = server.tracks(active = subUrl, offsetMs = -500L, linePercent = 80).single()
+        val t2 = server.shows(subUrl, -500L, 80).single()
         client.newCall(Request.Builder().url(t2.url).get().build()).execute().use { resp ->
             assertEquals(200, resp.code)
             assertEquals(
@@ -212,7 +222,7 @@ class CastSubtitleServerTest {
         }
 
         // Third GET with linePercent = null: bottom cue has no line: setting, top sign still has line:5%, still 1 upstream hit.
-        val t3 = server.tracks(active = subUrl, offsetMs = 0L, linePercent = null).single()
+        val t3 = server.shows(subUrl, 0L, null).single()
         assertFalse(t3.url.contains("line="))
         client.newCall(Request.Builder().url(t3.url).get().build()).execute().use { resp ->
             assertEquals(200, resp.code)
@@ -352,6 +362,49 @@ class CastSubtitleServerTest {
         assertEquals(listOf(2L to CastSubtitleError.TOO_LARGE, 3L to CastSubtitleError.TOO_LARGE), errors)
     }
 
+    /** A TV asks for all of them at once. What the addon gave is fetched for all together, also when that's nothing. */
+    @Test
+    fun theFileThatShowsHasManyCopiesOfOneFetch() {
+        val works = java.util.concurrent.atomic.AtomicBoolean(true)
+        val (upstreamBase, hits) = startUpstream {
+            val bytes = "Hello".toByteArray(Charsets.UTF_8)
+            if (works.get()) NanoHTTPD.newFixedLengthResponse(NanoHTTPD.Response.Status.OK, "text/plain", bytes.inputStream(), bytes.size.toLong())
+            else NanoHTTPD.newFixedLengthResponse(NanoHTTPD.Response.Status.INTERNAL_ERROR, "text/plain", "")
+        }
+        val told = CopyOnWriteArrayList<String>()
+        val server = startSubtitleServer(
+            entries = listOf("en", "fr").map { CastSubtitleEntry("$upstreamBase/$it.srt", if (it == "en") "eng" else "fre", it) },
+            preferredLanguages = listOf("eng", "fre"), againMs = 60_000,
+            onRequest = { told += "asked $it" }, onError = { id, _ -> told += "failed $id" },
+        )
+        fun get(track: CastTrack) = client.newCall(Request.Builder().url(track.url).build()).execute().use { it.code to it.body!!.string() }
+        // where Vera found it, 25 frames a second for a video of 24 and 2 s later, and the other one as it is
+        val made = server.tracks(CastMade("$upstreamBase/en.srt", CastTiming(1.25, 2_000), othersLaterMs = 0))
+        val (copies, others) = made.partition { it.from == "$upstreamBase/en.srt" }
+        assertEquals(CastCopies.STEPS.size, copies.size)
+        assertEquals("each its own", made.size, made.map { it.id }.toSet().size)
+        assertEquals("the one that shows is where it was found", listOf(CastTiming(1.25, 2_000)), copies.filter { it.active }.map { it.timing })
+        assertEquals(listOf(CastTiming()), others.map { it.timing })
+        // 1 s to 3 s in the file: 0.8 s to 2.4 s at this speed
+        for ((later, shows) in mapOf(2_000L to "00:00:02.800 --> 00:00:04.400", 2_250L to "00:00:03.050 --> 00:00:04.650", -8_000L to null)) {
+            val (code, text) = get(copies.single { it.timing!!.laterMs == later })
+            assertEquals(200, code)
+            if (shows == null) assertEquals("nothing is left of it", "WEBVTT", text.trim()) else assertTrue(text, text.contains(shows))
+        }
+        assertEquals(1, hits.get())
+        // The other one, which its addon can't give now
+        works.set(false)
+        told.clear()
+        val french = server.tracks(CastMade("$upstreamBase/fr.srt")).filter { it.from == "$upstreamBase/fr.srt" }
+        assertEquals(setOf(502), french.map { get(it).first }.toSet())
+        assertEquals(2, hits.get())
+        assertEquals("asked for once, so what's said of it stays said", listOf("asked 2") + List(french.size) { "failed 2" }, told.toList())
+        // Vera reads it from the same place
+        assertNull(server.read("$upstreamBase/fr.srt"))
+        assertEquals("Hello", server.read("$upstreamBase/en.srt")!!.last().text)
+        assertEquals(2, hits.get())
+    }
+
     /** Retry fetches again, also what looked refused for good; one that was had isn't fetched twice */
     @Test
     fun aFailedSubtitleIsFetchedAgainOnceItsForgotten() {
@@ -363,7 +416,7 @@ class CastSubtitleServerTest {
         }
         val link = "$upstreamBase/en.srt"
         val server = startSubtitleServer(entries = listOf(CastSubtitleEntry(link, "eng", "English")))
-        val url = server.tracks(active = link, offsetMs = 0L, linePercent = null).single().url
+        val url = server.shows(link, 0L, null).single().url
         fun code() = client.newCall(Request.Builder().url(url).build()).execute().use { it.code }
         assertEquals(listOf(422, 422, 1), listOf(code(), code(), hits.get()))
         server.forget(link)
@@ -407,7 +460,7 @@ class CastSubtitleServerTest {
             onError = { id, err -> errors += id to err },
         )
 
-        val trackUrl = server.tracks(active = subUrl, offsetMs = 0L, linePercent = null).single().url
+        val trackUrl = server.shows(subUrl, 0L, null).single().url
 
         // First request times out -> 504 + TIMEOUT callback, never 200 OK
         client.newCall(Request.Builder().url(trackUrl).get().build()).execute().use { resp ->
@@ -483,8 +536,8 @@ class CastSubtitleServerTest {
 
         val subUrl = "$upstreamBase/shared.srt"
         val server = startSubtitleServer(entries = listOf(CastSubtitleEntry(subUrl, "eng", "Shared")))
-        val urlA = server.tracks(active = subUrl, offsetMs = 0L, linePercent = 95).single().url
-        val urlB = server.tracks(active = subUrl, offsetMs = 1_000L, linePercent = 80).single().url
+        val urlA = server.shows(subUrl, 0L, 95).single().url
+        val urlB = server.shows(subUrl, 1_000L, 80).single().url
 
         var bodyA: String? = null
         var bodyB: String? = null
@@ -506,7 +559,7 @@ class CastSubtitleServerTest {
         assertEquals(1, upstreamHits.get())
         assertTrue(bodyA!!.contains("00:00:01.000 --> 00:00:03.000 line:95%,end"))
         assertTrue(bodyB!!.contains("00:00:02.000 --> 00:00:04.000 line:80%,end"))
-        assertNull(server.tracks(active = null, offsetMs = 0L, linePercent = null).firstOrNull())
+        assertNull(server.shows(null, 0L, null).firstOrNull())
     }
 
     @Test
@@ -521,12 +574,12 @@ class CastSubtitleServerTest {
             entries = listOf(CastSubtitleEntry(initialUrl, "eng", "English")),
             preferredLanguages = listOf("eng", "fre"),
         )
-        val before = server.tracks(active = initialUrl, offsetMs = 0L, linePercent = 95)
-        assertEquals(listOf(1L), before.map { it.id })
+        val before = server.shows(initialUrl, 0L, 95)
+        assertEquals(listOf(1L), before.map { it.file })
 
         server.add(listOf(CastSubtitleEntry(lateUrl, "fre", "French Late")))
-        val after = server.tracks(active = lateUrl, offsetMs = 0L, linePercent = 95)
-        assertEquals(listOf(2L, 1L), after.map { it.id })
+        val after = server.shows(lateUrl, 0L, 95)
+        assertEquals(listOf(2L, 1L), after.map { it.file })
         assertTrue(after[0].active)
         assertFalse(after[1].active)
 
@@ -536,6 +589,6 @@ class CastSubtitleServerTest {
         }
 
         server.stop()
-        assertTrue(server.tracks(active = lateUrl, offsetMs = 0L, linePercent = 95).isEmpty())
+        assertTrue(server.shows(lateUrl, 0L, 95).isEmpty())
     }
 }

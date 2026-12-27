@@ -1,5 +1,5 @@
 /-!
-# Subtitles that sync themselves (phone player)
+# Subtitles that sync themselves (the phone's player, and a TV it casts to)
 
 `SyncRules.kt` follows these rules. Vera listens for speech in the sound the player has loaded and works out where in an
 addon's subtitle file that sound belongs (`SyncMatch.kt`). What it hears is never certain, so this says what may happen with it:
@@ -232,5 +232,105 @@ theorem reset_shows_found (asked : Nat) (now : Option Shown) (s : State) (d : In
     (onScreen asked now (step (step s (.press d)) .again)).getD ⟨asked, .own⟩ = ⟨s.file, s.timing⟩ := by
   rw [screen_follows _ _ _ (by simp [step])]
   simp [step]
+
+/-! ## What is listened to (`SyncHearing.kt`)
+
+While a TV plays the video the phone has no sound of its own: it reads the video from its link a second time, which costs
+data. So once the timing is sure it listens only to the end of every stretch, well ahead of the TV. The same timing there means that
+nothing changed on the way. Another one means that something did: then the stretch is heard after all, before the TV gets to it. -/
+
+structure Plan where
+  /-- Pieces at the end of a stretch that are always heard -/
+  window : Nat
+  /-- The length of a stretch -/
+  every : Nat
+  /-- How far ahead of the TV a stretch may end -/
+  ahead : Nat
+  /-- The same, for one piece after the other -/
+  near : Nat
+
+inductive Next
+  /-- Get this piece -/
+  | hear (piece : Nat)
+  /-- All before this piece is known well enough -/
+  | close (upTo : Nat)
+  /-- Nothing for the moment -/
+  | rest
+deriving DecidableEq, Repr
+
+/-- The first of the `n` pieces from `start` on that wasn't heard -/
+def firstUnheard (heard : Nat → Bool) (start : Nat) : Nat → Option Nat
+  | 0 => none
+  | n + 1 => if heard start then firstUnheard heard (start + 1) n else some start
+
+/-- All before `closed` is known well enough; the TV is at `now`. `settled`: the timing was sure for a while. `same`: at the end of
+    the stretch it's sure too, and the same as before it. -/
+def Plan.next (p : Plan) (heard : Nat → Bool) (now closed : Nat) (settled same : Bool) : Next :=
+  if settled then
+    if closed + p.every > now + p.ahead then .rest
+    else match firstUnheard heard (closed + p.every - p.window) p.window with
+      | some piece => .hear piece
+      | none => if same then .close (closed + p.every) else match firstUnheard heard closed p.every with
+        | some piece => .hear piece
+        | none => .close (closed + p.every)
+  else if closed > now + p.near then .rest
+  else if heard closed then .close (closed + 1) else .hear closed
+
+theorem firstUnheard_some (heard : Nat → Bool) (start n piece : Nat) (h : firstUnheard heard start n = some piece) :
+    heard piece = false ∧ start ≤ piece ∧ piece < start + n := by
+  induction n generalizing start with
+  | zero => simp [firstUnheard] at h
+  | succ n ih =>
+    simp only [firstUnheard] at h
+    split at h
+    · have := ih _ h; exact ⟨this.1, by omega, by omega⟩
+    · next hh => cases h; exact ⟨by simpa using hh, by omega, by omega⟩
+
+theorem firstUnheard_none (heard : Nat → Bool) (start n : Nat) (h : firstUnheard heard start n = none) (piece : Nat)
+    (a : start ≤ piece) (b : piece < start + n) : heard piece = true := by
+  induction n generalizing start with
+  | zero => omega
+  | succ n ih =>
+    simp only [firstUnheard] at h
+    split at h
+    · next hh =>
+      by_cases e : piece = start
+      · exact e ▸ hh
+      · exact ih _ h (by omega) (by omega)
+    · simp at h
+
+/-- Nothing is got twice, nothing from before what is known, and nothing further ahead than allowed. -/
+theorem hears_only_what_it_needs (p : Plan) (heard : Nat → Bool) (now closed piece : Nat) (settled same : Bool) (w : p.window ≤ p.every)
+    (h : p.next heard now closed settled same = .hear piece) :
+    heard piece = false ∧ closed ≤ piece ∧ piece ≤ now + max p.ahead p.near := by
+  simp only [Plan.next] at h
+  repeat' split at h
+  all_goals first
+    | (simp at h; done)
+    | (next hh => cases h; have := firstUnheard_some _ _ _ _ hh; exact ⟨this.1, by omega, by omega⟩)
+    | (cases h; next hh => exact ⟨by simpa using hh, by omega, by omega⟩)
+
+/-- A piece is left out only with a sure timing on both sides of it that is the same. -/
+theorem left_out_only_between_the_same (p : Plan) (heard : Nat → Bool) (now closed upTo piece : Nat) (settled same : Bool)
+    (h : p.next heard now closed settled same = .close upTo) (a : closed ≤ piece) (b : piece < upTo) (out : heard piece = false) :
+    settled = true ∧ same = true ∧ ∀ q, upTo - p.window ≤ q → q < upTo → heard q = true := by
+  simp only [Plan.next] at h
+  repeat' split at h
+  all_goals first
+    | (simp at h; done)
+    | (cases h; next hn hs => exact ⟨by assumption, hs, fun q x y => firstUnheard_none _ _ _ hn q x (by omega)⟩)
+    | (cases h; next hn => have := firstUnheard_none _ _ _ hn piece a b; simp_all)
+    | (cases h; next hh => have : piece = closed := by omega
+                           simp_all)
+
+/-- When the timing at the end isn't the same, all of the stretch gets heard. -/
+theorem goes_back_for_the_rest (p : Plan) (heard : Nat → Bool) (now closed piece : Nat) (settled : Bool)
+    (a : closed ≤ piece) (b : piece < closed + p.every) (out : heard piece = false) :
+    p.next heard now closed settled false ≠ .close (closed + p.every) ∨ p.every = 1 := by
+  by_cases one : p.every = 1
+  · exact .inr one
+  · refine .inl fun h => ?_
+    have := left_out_only_between_the_same p heard now closed _ piece settled false h a b out
+    simp at this
 
 end SubtitleSync

@@ -71,6 +71,8 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
             exo.currentPosition,
             selectedSubtitle = host.activeExternalSubtitle(),
             subtitleDelayMs = host.shiftSubtitles(0),
+            subtitleTiming = sync.timing,
+            subtitleHeld = sync.says == com.notdxbi.dxbi.tv.playback.SyncSays.HELD,
             positionProvider = { this.exo?.currentPosition ?: -1L },
         ) {
             if (castHandOff || activity.isFinishing || activity.isDestroyed) return@takeOver

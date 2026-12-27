@@ -1,14 +1,19 @@
 package com.notdxbi.dxbi.tv
 
 import com.notdxbi.dxbi.tv.playback.CastAudio
+import com.notdxbi.dxbi.tv.playback.CastAutoSync
 import com.notdxbi.dxbi.tv.playback.CastChoice
+import com.notdxbi.dxbi.tv.playback.CastCopies
+import com.notdxbi.dxbi.tv.playback.CastFit
 import com.notdxbi.dxbi.tv.playback.CastKept
 import com.notdxbi.dxbi.tv.playback.CastLoad
 import com.notdxbi.dxbi.tv.playback.CastLoad.Event
 import com.notdxbi.dxbi.tv.playback.CastLoad.Tag
 import com.notdxbi.dxbi.tv.playback.CastLoadNumbers
+import com.notdxbi.dxbi.tv.playback.CastMade
 import com.notdxbi.dxbi.tv.playback.CastNext
 import com.notdxbi.dxbi.tv.playback.CastRun
+import com.notdxbi.dxbi.tv.playback.CastRun.Fits
 import com.notdxbi.dxbi.tv.playback.CastSessionState
 import com.notdxbi.dxbi.tv.playback.CastSubtitle
 import com.notdxbi.dxbi.tv.playback.CastSubtitleEntry
@@ -16,12 +21,15 @@ import com.notdxbi.dxbi.tv.playback.CastSubtitleSource
 import com.notdxbi.dxbi.tv.playback.CastSubtitleLook
 import com.notdxbi.dxbi.tv.playback.CastSubtitleStyle
 import com.notdxbi.dxbi.tv.playback.CastThrough
+import com.notdxbi.dxbi.tv.playback.CastTiming
 import com.notdxbi.dxbi.tv.playback.CastTitle
 import com.notdxbi.dxbi.tv.playback.CastTrack
 import com.notdxbi.dxbi.tv.playback.CastTv
 import com.notdxbi.dxbi.tv.playback.CastTv.Answer
 import com.notdxbi.dxbi.tv.playback.CastTv.Says
 import com.notdxbi.dxbi.tv.playback.CastUiState.Playback
+import com.notdxbi.dxbi.tv.playback.SyncSays
+import com.notdxbi.dxbi.tv.playback.SyncTiming
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -154,13 +162,24 @@ class CastRunTest {
         override fun stop() { stops++ }
     }
 
-    /** As a server on the phone would do it: each subtitle its own id, and a new address for each offset */
+    /** As a server on the phone would do it: each subtitle its own id, and a new address for each offset. With [copies] it lists those too. */
     private inner class Source : CastSubtitleSource {
         var stops = 0
         override var directLink = true
         override var fromPhone = false
-        override fun tracks(active: String?, offsetMs: Long, linePercent: Int?) =
-            (if (active == null && directLink) emptyList() else if (few) listOfNotNull(active) else listOf(EN, FR) + added).filter { active != BROKEN }.map { CastTrack(when (it) { EN -> 1; FR -> 2; else -> 3 }, "$it?offset=$offsetMs&line=$linePercent", it, null, it == active) }
+        override fun tracks(made: CastMade): List<CastTrack> {
+            val active = made.file
+            val files = if (active == null && directLink) emptyList() else if (few) listOfNotNull(active) else listOf(EN, FR) + added
+            return files.filter { active != BROKEN }.flatMap { from ->
+                val file = when (from) { EN -> 1L; FR -> 2L; else -> 3L }
+                fun track(id: Long, timing: CastTiming, on: Boolean) =
+                    CastTrack(id, "$from?offset=${timing.laterMs}&line=${made.linePercent}", from, null, on, file, from, timing)
+                if (from != active) listOf(track(if (copies) CastCopies.id(file) else file, CastTiming(laterMs = made.othersLaterMs), false))
+                else if (!copies) listOf(track(file, made.timing, true))
+                else CastCopies.STEPS.mapIndexed { i, step -> track(CastCopies.id(file, i), made.timing.later(step), i == 0) }
+            }
+        }
+        var copies = false
         /** Lists only the chosen one */
         var few = false
         val forgotten = ArrayList<String>()
@@ -623,6 +642,206 @@ class CastRunTest {
         assertEquals(1, tv.loads.size)
         assertEquals(listOf("stop"), tv.done("stop"))
         assertEquals(1, around.ends.size)
+    }
+
+    // --- the same subtitle somewhere else: copies, and Vera's own changes ---
+
+    /** A cast whose server lists copies, playing, with subtitles that sync themselves [on] */
+    private fun synced(on: Boolean = true, through: CastThrough? = null): CastRun {
+        source.copies = true
+        source.directLink = through == null
+        return CastRun(
+            "a", LINK, "video/x-matroska", CastSessionState(CastTitle("A film", "", null), placeMs = 600_000, choice = CastChoice(EN), sync = CastAutoSync(on)),
+            source, { CastSubtitleStyle.from(null, it) }, CastLoadNumbers({ kept }, { kept = it }), 0, tv, around,
+        ).also { last = it; it.start(through, CastLoad.Own.KNOWN); tv.plays(); around.take() }
+    }
+    private fun at(shift: Double, file: String = EN, speed: Double = 1.0) = CastFit(file, SyncTiming(speed, shift))
+    /** What the TV shows now */
+    private fun shows(run: CastRun): CastTrack {
+        val on = tv.asked.lastOrNull { it.startsWith("show") }?.removeSurrounding("show [", "]")?.toLong() ?: return tv.loads.last().tracks.single { it.active }
+        return tv.loads.last().tracks.single { it.id == on }.also { assertEquals(run.state.choice.file, it.from) }
+    }
+
+    /** tapsAreAtOnce */
+    @Test
+    fun plusAndMinusAreAtOnceWhereTheTvHasACopy() {
+        val run = synced(on = false)
+        for (tap in 1..16) {
+            run.shiftSubtitles(250)
+            assertEquals(CastTiming(laterMs = 250L * tap), shows(run).timing)
+            tv.done()
+        }
+        assertEquals(1, tv.loads.size)
+        run.resetTiming()
+        assertEquals(CastTiming(), shows(run).timing)
+        // (half a step off is still near enough, further than the last copy isn't)
+        run.shiftSubtitles(-10_000)
+        assertEquals(1, tv.loads.size)
+        tv.done(); tv.asked.clear()
+        run.shiftSubtitles(-250)
+        around.pass(CastRun.CHANGE_MS)
+        assertEquals("from there it has them all again", CastTiming(laterMs = -10_250), shows(run).timing)
+        assertEquals(2, tv.loads.size)
+        tv.plays()
+        run.shiftSubtitles(-250)
+        assertEquals(2, tv.loads.size)
+    }
+
+    /** foundIsAtOnce, reloadOnlyForWhatIsntThere */
+    @Test
+    fun whatVeraFindsIsSwitchedToAtOnceWhereTheTvHasACopy() {
+        val run = synced()
+        assertEquals(Fits.SHOWS, run.fit(EN, at(-3.3), certain = false))
+        assertEquals("a quarter of a second off at most", CastTiming(laterMs = 3_250), shows(run).timing)
+        tv.done()
+        // one that belongs further away is waited for until it's certain
+        assertEquals(Fits.WAITS, run.fit(EN, at(-25.0), certain = false))
+        assertEquals(listOf(1, at(-3.3)), listOf(tv.loads.size, run.state.choice.fit))
+        assertEquals(Fits.SHOWS, run.fit(EN, at(-25.0), certain = true))
+        assertEquals(2, tv.loads.size)
+        assertEquals(CastTiming(laterMs = 25_000), tv.loads.last().tracks.single { it.active }.timing)
+        assertEquals("the others stay as they are", listOf(CastTiming()), tv.loads.last().tracks.filter { it.from == FR }.map { it.timing })
+        assertEquals("nobody asked for a screen, or for a word about it", emptyList<String>(), around.take().filter { it.startsWith("controls") || it == "said" })
+    }
+
+    @Test
+    fun aFileForAnotherSpeedOrAnotherFileIsLoadedAnew() {
+        val run = synced()
+        run.fit(EN, at(0.0, FR), certain = true)
+        // (the other file is there, once, as it is)
+        assertEquals(listOf(1, FR), listOf(tv.loads.size, shows(run).from))
+        assertEquals("the viewer's own choice is what it was", EN, run.state.choice.subtitle)
+        tv.done(); tv.asked.clear()
+        run.fit(EN, at(1.0, FR, 1.04), certain = true)
+        assertEquals(CastTiming(1.04, -1_000), shows(run).timing)
+        assertEquals(2, tv.loads.size)
+        // − and + go on from there
+        tv.plays()
+        run.shiftSubtitles(250)
+        assertEquals(CastTiming(1.04, -750), shows(run).timing)
+        assertEquals(2, tv.loads.size)
+    }
+
+    /** fewReloads */
+    @Test
+    fun veraLoadsTheVideoAnewOnlyAFewTimes() {
+        val run = synced()
+        for (n in 1..CastRun.VERAS_RELOADS) {
+            assertEquals(Fits.SHOWS, run.fit(EN, at(-20.0 * n), certain = true))
+            tv.plays()
+            assertEquals(1 + n, tv.loads.size)
+        }
+        assertEquals(Fits.REFUSED, run.fit(EN, at(-300.0), certain = true))
+        assertEquals(1 + CastRun.VERAS_RELOADS, tv.loads.size)
+        assertEquals("a switch is free", Fits.SHOWS, run.fit(EN, at(-20.0 * CastRun.VERAS_RELOADS - 2), certain = false))
+        assertEquals(1, tv.done("show").size)
+        // another subtitle starts anew
+        run.chooseSubtitle(FR)
+        tv.plays()
+        val before = tv.loads.size
+        assertEquals(Fits.SHOWS, run.fit(FR, at(-50.0, FR), certain = true))
+        assertEquals(before + 1, tv.loads.size)
+    }
+
+    /** refusedIsTheEnd */
+    @Test
+    fun aTvThatRefusesIsLeftAlone() {
+        val run = synced()
+        run.fit(EN, at(-30.0), certain = true)
+        tv.answers.last()(Answer.NO)
+        assertEquals("back to what worked", CastTiming(), tv.loads.last().tracks.single { it.active }.timing)
+        assertNull(run.state.choice.fit)
+        tv.plays()
+        val loads = tv.loads.size
+        assertEquals(Fits.REFUSED, run.fit(EN, at(-30.0), certain = true))
+        assertEquals(Fits.REFUSED, run.fit(EN, at(-1.0), certain = true))
+        assertEquals("as the file has it is what shows", Fits.SHOWS, run.fit(EN, at(0.0), certain = true))
+        assertEquals(listOf(loads, 0), listOf(tv.loads.size, tv.done("show").size))
+        // the viewer's own − and + still go through
+        run.shiftSubtitles(250)
+        assertEquals(1, tv.done("show").size)
+    }
+
+    /** viewersOwnStays, refusedFitIsntAskedAgain */
+    @Test
+    fun whatTheViewerDoesDuringVerasReloadOutlivesItsRefusal() {
+        // (at once, or after it took it: then what the viewer does is switched there already)
+        for (takes in listOf(false, true)) {
+            fun refused(meanwhile: CastRun.() -> Unit): CastRun {
+                tv.loads.clear(); tv.asked.clear()
+                val run = synced()
+                run.fit(EN, at(-30.0), certain = true)
+                if (takes) tv.accepts()
+                run.meanwhile()
+                if (takes) tv.says(Says.IDLE, why = Event.ERROR) else tv.answers.last()(Answer.NO)
+                assertEquals("back to what worked", CastTiming(), tv.loads.last().tracks.single { it.active }.timing)
+                tv.plays()
+                return run
+            }
+            val off = refused { chooseSubtitle(null) }
+            assertEquals(CastChoice(), off.state.choice)
+            assertEquals("show []", tv.asked.last { it.startsWith("show") })
+            val later = refused { shiftSubtitles(500) }
+            assertEquals("their half second, without what was refused", CastTiming(laterMs = 500), shows(later).timing)
+            assertEquals(Fits.REFUSED, later.fit(EN, at(-30.0), certain = true))
+            val french = refused { chooseSubtitle(FR) }
+            assertEquals(CastChoice(FR), french.state.choice)
+            assertEquals(FR, shows(french).from)
+            assertEquals("nothing was refused for this one", Fits.WAITS, french.fit(FR, at(-30.0, FR), certain = false))
+        }
+    }
+
+    /** Nothing Vera finds gets in the way of a load on its way, a pause in the connection, or what the viewer just asked */
+    @Test
+    fun whatVeraFindsWaitsForTheTv() {
+        source.copies = true
+        val run = run(EN).also { it.sync(CastAutoSync(true)) }
+        assertEquals(Fits.WAITS, run.fit(EN, at(-1.0), certain = true))
+        assertNull("before the first picture", run.state.choice.fit)
+        tv.plays()
+        run.suspended()
+        assertEquals(Fits.WAITS, run.fit(EN, at(-1.0), certain = true))
+        assertNull("without a connection", run.state.choice.fit)
+        run.resumed(tv)
+        tv.says(Says.PLAYING)
+        assertEquals(Fits.WAITS, run.fit(FR, at(-1.0, FR), certain = true))
+        assertNull("about another subtitle", run.state.choice.fit)
+        run.fit(EN, at(-1.0), certain = true)
+        assertEquals(at(-1.0), run.state.choice.fit)
+    }
+
+    @Test
+    fun turnedOffTheFileIsAsItIsAndTurnedOnItStartsFromThere() {
+        val run = synced()
+        run.fit(EN, at(-2.0), certain = true); tv.done()
+        run.shiftSubtitles(500); tv.done()
+        assertEquals(CastTiming(laterMs = 2_500), shows(run).timing)
+        run.sync(CastAutoSync(false)); tv.done()
+        assertEquals("the viewer's own stays", CastTiming(laterMs = 500), shows(run).timing)
+        assertEquals("nothing comes after that", Fits.WAITS, run.fit(EN, at(-2.0), certain = true))
+        assertNull(run.state.choice.fit)
+        run.sync(CastAutoSync(true)); tv.done()
+        assertEquals(CastTiming(), shows(run).timing)
+        run.sync(CastAutoSync(true, SyncSays.FITS))
+        assertEquals(SyncSays.FITS, around.shown.last().ui("TV").sync!!.says)
+        assertEquals(1, tv.loads.size)
+        // another subtitle: what was found for this one says nothing about it
+        run.fit(EN, at(-2.0), certain = true)
+        run.chooseSubtitle(FR)
+        assertEquals(CastChoice(FR), run.state.choice)
+    }
+
+    /** Vera was closed and opened again: the TV goes on with what it had, and Vera goes on from there */
+    @Test
+    fun whatVeraFoundIsKeptWithTheCast() {
+        val run = synced()
+        run.fit(EN, at(-2.0), certain = true)
+        tv.done()
+        assertEquals(CastChoice(EN, fit = at(-2.0)), around.keeps.last().newest.choice)
+        tv.asked.clear()
+        val again = pickedUp()
+        assertEquals(CastTiming(laterMs = 2_000), again.state.choice.timing)
+        assertEquals("nothing is sent for it", listOf(1, 0), listOf(tv.loads.size, tv.done("show").size))
     }
 
     // --- the phone in between ---

@@ -58,9 +58,11 @@ import com.notdxbi.dxbi.tv.playback.CastSubtitleList
 import com.notdxbi.dxbi.tv.playback.CastSubtitleLook
 import com.notdxbi.dxbi.tv.playback.CastSubtitleSource
 import com.notdxbi.dxbi.tv.playback.CastSubtitleStyle
+import com.notdxbi.dxbi.tv.playback.CastSync
 import com.notdxbi.dxbi.tv.playback.CastThrough
 import com.notdxbi.dxbi.tv.playback.CastTitle
 import com.notdxbi.dxbi.tv.playback.CastTransition
+import com.notdxbi.dxbi.tv.playback.SyncTiming
 import com.notdxbi.dxbi.tv.playback.CastTv
 import com.notdxbi.dxbi.tv.playback.CastUiState
 import com.notdxbi.dxbi.tv.playback.SavedSubtitles
@@ -441,9 +443,11 @@ object Cast : CastActions {
     /** The answer to [pending]: one of its subtitles, or null for off */
     override fun startPending(subtitle: String?) {
         val mine = coming?.takeIf { it.waitsFor(CastComing.Need.SUBTITLES) } ?: return
-        if (subtitle != waiting.value?.best) keepSubtitle(mine.stream, subtitle)
+        val best = waiting.value?.best
+        if (subtitle != best) keepSubtitle(mine.stream, subtitle)
         waiting.value = null
         mine.chosen = CastChoice(subtitle)
+        mine.picked = subtitle != null && subtitle != best
         starts(mine)
         mine.got(CastComing.Need.SUBTITLES)
     }
@@ -503,6 +507,8 @@ object Cast : CastActions {
         positionMs: Long,
         selectedSubtitle: SelectedSubtitle? = null,
         subtitleDelayMs: Long = 0L,
+        subtitleTiming: SyncTiming = SyncTiming.OWN,
+        subtitleHeld: Boolean = false,
         positionProvider: (() -> Long)? = null,
         onHandedOff: (() -> Unit)? = null,
     ): Boolean {
@@ -514,7 +520,11 @@ object Cast : CastActions {
         val mine = CastComing(stream.optString("playbackId"), JSONObject(stream.toString()).put("startMs", positionMs), fromPlayer = true)
         // (an addon can have brought it after the page handed the stream over)
         selectedSubtitle?.let { CastSubtitleList.add(mine.stream, JSONArray().put(JSONObject().put("url", it.url).put("lang", it.lang).put("label", it.label))) }
-        mine.chosen = CastChoice(selectedSubtitle?.url?.trim()?.ifEmpty { null }, subtitleDelayMs)
+        val subtitle = selectedSubtitle?.url?.trim()?.ifEmpty { null }
+        mine.chosen =
+            if (subtitle == null || !prefsOf(context, stream).autoSync) CastChoice(subtitle, subtitleDelayMs)
+            else CastChoice.fromPhone(subtitle, subtitleTiming, subtitleDelayMs, positionMs, subtitleHeld)
+        mine.picked = subtitle != null
         comes(mine)
         load(context, mine, positionProvider, onHandedOff)
         return true
@@ -654,6 +664,8 @@ object Cast : CastActions {
         if (coming?.calledOff() == true) publish()
     }
 
+    private fun agentOf(context: Context) = "dxbi-tv/${BuildConfigVersion.name(context)}"
+
     /** Looks into the file, for [limitMs] at most. [then] always hears what was found (main thread); cancelled, that's nothing. */
     private fun lookInto(
         context: Context, stream: JSONObject, languages: List<String>, serve: CastRelay.Serve = CastRelay.Serve.IF_NEEDED,
@@ -666,7 +678,7 @@ object Cast : CastActions {
             playing = sound ?: stream.optString("veraSoundTrack").ifEmpty { null },
             languages = languages,
             tv = tv,
-            agent = "dxbi-tv/${BuildConfigVersion.name(context)}",
+            agent = agentOf(context),
             serve = serve,
         )
         val late = Runnable { look.cancel() }
@@ -714,20 +726,24 @@ object Cast : CastActions {
             party = stream.optBoolean("party"),
             guest = guest(stream),
             subtitles = CastSubtitleList.of(stream),
-            choice = CastChoice(subtitle, coming.chosen?.offsetMs ?: 0L, linePercent = if (style != null) style.linePercent else CastSubtitleStyle.from(settings).linePercent),
+            picked = coming.picked,
+            choice = CastChoice(subtitle, coming.chosen?.offsetMs ?: 0L, fit = coming.chosen?.fit, linePercent = if (style != null) style.linePercent else CastSubtitleStyle.from(settings).linePercent),
             look = (style?.look ?: CastSubtitleLook()).copy(size = saved.subtitleSize ?: 1f),
             extras = coming.extras.told(pageOf(stream)),
             best = bestOf(stream, any = source.fromPhone),
         )
         val playbackId = stream.optString("playbackId")
         coming.sent()
+        val sync = around.syncs(source, spec.contentType)
         val next = CastRun(
-            playbackId, spec.url, spec.contentType, start, source, { CastSubtitleStyle.from(settings, it) }, numbers(app),
+            playbackId, spec.url, spec.contentType, start.copy(sync = sync?.first), source, { CastSubtitleStyle.from(settings, it) }, numbers(app),
             // (left by "Watch on phone" in what the player was opened with)
             playerNumber = stream.optInt("veraCastLoad"), tv, around,
         )
         asks.by = next
         onTv = next
+        syncing = sync
+        sync?.begin(next)
         video = stream
         if (coming.fromPlayer) PlaybackBus.moved(playbackId, "Cast")
         next.start(through, own)
@@ -799,7 +815,15 @@ object Cast : CastActions {
             handler.post { onTv?.takeIf { it.playbackId == playbackId }?.around { it.heard(JSONObject(command)).told(pageOf(stream)) } }
         }
 
+        /** Subtitles that sync themselves: only with a server of the phone's own, which moves them */
+        var sync: CastSync? = null
+            private set
+        fun syncs(source: CastSubtitleSource, contentType: String?): CastSync? =
+            if (!source.fromPhone) null
+            else CastSync(app, stream.optString("url"), agentOf(app), isFile(contentType), source, prefsOf(app, stream), languages, ::say).also { sync = it }
+
         override fun show(state: CastSessionState) {
+            sync?.look(state)
             if (state.seen) {
                 skipTimes.start()
                 if (listSounds) {
@@ -851,6 +875,7 @@ object Cast : CastActions {
         override fun closeControls() = CastControls.close()
 
         override fun gone() {
+            sync?.let { if (syncing === it) syncing = null; it.release() }
             skipTimes.stop()
             look?.cancel()
             keeper(app).over()
@@ -1016,17 +1041,20 @@ object Cast : CastActions {
             val source = server ?: CastSubtitleLinks(stream)
             val state = CastSessionState(
                 title = titleOf(stream), placeMs = told.placeMs, placeAtMs = SystemClock.elapsedRealtime(), speed = told.speed.takeIf { it > 0 } ?: 1.0,
-                party = stream.optBoolean("party"), guest = guest(stream), subtitles = CastSubtitleList.of(stream), choice = kept.kept.newest.choice, look = kept.kept.look,
+                party = stream.optBoolean("party"), guest = guest(stream), subtitles = CastSubtitleList.of(stream), choice = kept.kept.newest.choice, picked = kept.kept.picked, look = kept.kept.look,
                 extras = CastExtras.of(stream).told(pageOf(stream)), best = bestOf(stream, any = source.fromPhone),
             )
             PlaybackBus.pickUp(JSONObject(stream.toString()).put("veraTarget", "Cast").toString())
+            val around = Around(app, stream, soundLanguages(stream, saved.audioLanguage), listSounds = isFile(kept.kept.contentType) && !kept.kept.newest.how.converted)
+            val sync = around.syncs(source, kept.kept.contentType)
             val run = CastRun(
-                kept.kept.playback, kept.kept.url, kept.kept.contentType, state, source, { CastSubtitleStyle.from(stream.optJSONObject("subtitleStyle"), it) },
-                numbers(app), playerNumber = 0, tv,
-                Around(app, stream, soundLanguages(stream, saved.audioLanguage), listSounds = isFile(kept.kept.contentType) && !kept.kept.newest.how.converted),
+                kept.kept.playback, kept.kept.url, kept.kept.contentType, state.copy(sync = sync?.first), source,
+                { CastSubtitleStyle.from(stream.optJSONObject("subtitleStyle"), it) }, numbers(app), playerNumber = 0, tv, around,
             )
             asks.by = run
             onTv = run
+            syncing = sync
+            sync?.begin(run)
             video = stream
             run.pickUp(kept.kept, told.tag!!.load)
         }
@@ -1112,6 +1140,7 @@ object Cast : CastActions {
 
     /** [url]: one of [CastUiState.subtitles]; null: off */
     override fun chooseSubtitle(url: String?) {
+        syncing?.pick()
         onTv?.chooseSubtitle(url)
         video?.let { keepSubtitle(it, url) }
     }
@@ -1123,8 +1152,19 @@ object Cast : CastActions {
         prefs.subtitles =
             if (url == null) SavedSubtitles.off(null, prefs.subtitles) else CastSubtitleEntry.fromStream(stream).firstOrNull { it.url == url }?.let(SavedSubtitles::on) ?: return
     }
-    /** Later ([byMs] above 0) or earlier, by one tap. The TV gets the subtitles again a moment after the last one. */
-    override fun shiftSubtitles(byMs: Long) { onTv?.shiftSubtitles(byMs) }
+    /** Of what the TV plays */
+    private var syncing: CastSync? = null
+
+    /** Later ([byMs] above 0) or earlier, by one tap */
+    override fun shiftSubtitles(byMs: Long) {
+        syncing?.press()
+        onTv?.shiftSubtitles(byMs)
+    }
+    override fun resetTiming() {
+        syncing?.again()
+        onTv?.resetTiming()
+    }
+    override fun setAutoSync(on: Boolean) { syncing?.turn(on) }
     /** [linePercent]: how far down the picture they are; null: where the file says */
     override fun setSubtitleStyle(look: CastSubtitleLook, linePercent: Int?) {
         val app = app ?: return
@@ -1137,7 +1177,10 @@ object Cast : CastActions {
     private class Style(val look: CastSubtitleLook, val linePercent: Int?)
     private var subtitleStyle: Style? = null
     /** After [CastUiState.subtitlesFailed] */
-    override fun retrySubtitles() { onTv?.retrySubtitles() }
+    override fun retrySubtitles() {
+        syncing?.pick()
+        onTv?.retrySubtitles()
+    }
 
     override fun chooseAudio(id: String) {
         val run = onTv ?: return

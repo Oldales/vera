@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.PaddingValues
@@ -24,6 +25,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
@@ -41,6 +43,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -57,13 +60,16 @@ import com.notdxbi.dxbi.tv.phone.ui.shared.VeraMotion
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraRadius
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraSize
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace
+import com.notdxbi.dxbi.tv.phone.ui.shared.VeraSwitch
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraTokens
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraUiIcons
 import com.notdxbi.dxbi.tv.phone.ui.shared.veraStepIn
 import com.notdxbi.dxbi.tv.phone.ui.shared.veraStepOut
 import com.notdxbi.dxbi.tv.playback.CastActions
+import com.notdxbi.dxbi.tv.playback.CastAutoSync
 import com.notdxbi.dxbi.tv.playback.CastSubtitle
 import com.notdxbi.dxbi.tv.playback.CastUiState
+import com.notdxbi.dxbi.tv.playback.SyncSays
 import kotlin.math.abs
 
 /** The pages of the cast screen's sheet. The four without a [from] are its tabs; [DEVICE] is a sheet of its own. */
@@ -85,7 +91,8 @@ internal fun CastSheet(page: CastPage?, s: CastUiState, actions: CastActions, on
     // (put in order as it opens, and not again as it slides away)
     val times = remember { intArrayOf(0) }
     val opening = remember(page != null) { if (page != null) ++times[0] else times[0] }
-    val subtitles = rememberCastTop(s.subtitles, s.bestSubtitle, s.choice.subtitle, opening)
+    // (the one marked is the one that shows, also when Vera found another that fits better)
+    val subtitles = rememberCastTop(s.subtitles, s.bestSubtitle, s.choice.file, opening)
     CastSheetFrame(page != null, shown.title, { onPage(null) }) {
         // (the frame's own Back closes it: this one, asked first, goes back a page)
         BackHandler(page?.from != null) { onPage(page?.from) }
@@ -202,7 +209,12 @@ private fun CastSubtitlesPage(s: CastUiState, rows: List<CastSubtitleRow>, actio
                 actions.setSubtitleStyle(s.subtitleLook.copy(size = it), s.choice.linePercent)
             }
         }
-        CastSettingRow("Timing") { CastTiming(s.choice.offsetMs, actions::shiftSubtitles) }
+        s.sync?.let { CastSyncRow(it, actions::setAutoSync) }
+        CastTimingRow {
+            // (all of it, Vera's part too, as in the phone's player)
+            val can = if (s.sync?.on == true) s.sync.says == SyncSays.HELD else s.choice.offsetMs != 0L
+            CastTiming(s.choice.timing.lateAt(s.positionMs), can, actions::shiftSubtitles, actions::resetTiming)
+        }
     }
     if (s.subtitles.isNotEmpty()) {
         CastDivider()
@@ -211,8 +223,45 @@ private fun CastSubtitlesPage(s: CastUiState, rows: List<CastSubtitleRow>, actio
     else CastFootnote("No subtitles were found for this video.")
 }
 
+/** Whether subtitles sync themselves, and how that goes: as in the phone's player */
 @Composable
-private fun CastTiming(offsetMs: Long, onShift: (Long) -> Unit) {
+private fun CastSyncRow(sync: CastAutoSync, onTurn: (Boolean) -> Unit) {
+    val touch = rememberCastTouch()
+    val view = LocalView.current
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 52.dp)
+            .toggleable(sync.on, interactionSource = touch.source, indication = null, role = Role.Switch) {
+                VeraHaptics.tick(view)
+                onTurn(it)
+            }
+            .castRing(touch, VeraRadius.Control, within = true)
+            .drawBehind { drawRect(VeraTokens.Surface2, alpha = touch.pressed.value) }
+            .padding(horizontal = VeraSpace.gutter, vertical = VeraSpace.xs),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(VeraSpace.md),
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text("Auto-sync", color = VeraTokens.TextPrimary, style = castStyle(14f, FontWeight.Medium))
+            Text(
+                sync.says.words, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                color = VeraTokens.TextSecondary, style = castStyle(12f, FontWeight.Normal),
+            )
+        }
+        VeraSwitch(sync.on, modifier = Modifier.clearAndSetSemantics {})
+    }
+}
+
+/** With large text its buttons don't fit next to its name: they get a line of their own */
+@Composable
+private fun CastTimingRow(content: @Composable RowScope.() -> Unit) {
+    if (LocalDensity.current.fontScale < CastSizes.LARGE_TEXT) return CastSettingRow("Timing", content = content)
+    Column(Modifier.fillMaxWidth().padding(horizontal = VeraSpace.gutter, vertical = VeraSpace.xs)) {
+        Text("Timing", color = VeraTokens.TextPrimary, style = castStyle(14f, FontWeight.Medium), maxLines = 1)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically, content = content)
+    }
+}
+
+@Composable
+private fun CastTiming(offsetMs: Long, can: Boolean, onShift: (Long) -> Unit, onReset: () -> Unit) {
     CastStep("−", "Earlier by 0.25 seconds") { onShift(-CastRules.TIMING_STEP_MS) }
     Text(
         CastRules.timing(offsetMs), Modifier.padding(horizontal = VeraSpace.xs).widthIn(min = 60.dp).semantics { liveRegion = LiveRegionMode.Polite },
@@ -221,10 +270,9 @@ private fun CastTiming(offsetMs: Long, onShift: (Long) -> Unit) {
     CastStep("+", "Later by 0.25 seconds") { onShift(CastRules.TIMING_STEP_MS) }
     // (its room stays when there is nothing to reset: the buttons would move under the finger)
     val touch = rememberCastTouch()
-    val can = offsetMs != 0L
     Box(
         Modifier.padding(start = VeraSpace.xs).widthIn(min = VeraSize.touch).heightIn(min = VeraSize.touch).graphicsLayer { alpha = if (can) 1f else 0f }
-            .castTap(touch, "Reset the timing", enabled = can) { onShift(-offsetMs) }
+            .castTap(touch, "Reset the timing", enabled = can, onClick = onReset)
             .then(if (can) Modifier else Modifier.clearAndSetSemantics {})
             .castRing(touch, within = true).padding(horizontal = VeraSpace.sm),
         Alignment.Center,
@@ -281,7 +329,7 @@ private fun CastMorePage(s: CastUiState, actions: CastActions, onPage: (CastPage
 @Composable
 private fun ColumnScope.CastFurtherPage(page: CastPage, s: CastUiState, actions: CastActions, onPage: (CastPage?) -> Unit) {
     when (page) {
-        CastPage.ALL_SUBTITLES -> CastAllSubtitles(s.subtitles, s.bestSubtitle, s.choice.subtitle) { actions.chooseSubtitle(it) }
+        CastPage.ALL_SUBTITLES -> CastAllSubtitles(s.subtitles, s.bestSubtitle, s.choice.file) { actions.chooseSubtitle(it) }
         CastPage.SPEED -> CastList {
             Column(Modifier.selectableGroup()) {
                 CastRules.SPEEDS.forEach { CastPickRow(CastRules.speed(it), abs(it - s.speed) < .01) { actions.setSpeed(it) } }

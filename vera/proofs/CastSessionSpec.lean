@@ -1192,34 +1192,196 @@ example :
 inductive Change | atOnce | reload
   deriving DecidableEq
 
-/-- What a change of subtitles takes. `loaded`: how much later each track the device has was made. None: it hasn't it, or it
-    asked the phone for it, also while it was off, and the phone couldn't give it. -/
-def change (loaded : Nat → Option Int) : Option (Nat × Int) → Change
-  | none => .atOnce
-  | some (track, offset) => if loaded track = some offset then .atOnce else .reload
+/-- A subtitle as the device has it, or as it's wanted: which file, at what speed its lines go by, and how much later they are (ms).
+    The device can't move a line, so it's given the same file many times over, each copy with its lines somewhere else. -/
+structure Copy where
+  file : Nat
+  speed : Nat := 1
+  later : Int := 0
+  deriving DecidableEq
 
-/-- Off, or a track the device has with this very offset, is switched at once. A new offset and a subtitle that arrived
-    late need a reload, and nothing else does. -/
-theorem reloadOnlyForWhatIsntThere (loaded : Nat → Option Int) (want : Option (Nat × Int)) :
-    change loaded want = .reload ↔
-      ∃ track offset, want = some (track, offset) ∧ (loaded track = none ∨ ∃ old, loaded track = some old ∧ old ≠ offset) := by
-  rcases want with _ | ⟨track, offset⟩
+/-- This copy will do: no further off than `most` -/
+def Copy.does (most : Nat) (want has : Copy) : Bool :=
+  has.file == want.file && has.speed == want.speed && (has.later - want.later).natAbs ≤ most
+
+/-- What a change of subtitles takes. `has`: what the device got. A file it asked the phone for, also while it was off, and the
+    phone couldn't give, isn't in it. -/
+def change (most : Nat) (has : List Copy) : Option Copy → Change
+  | none => .atOnce
+  | some want => if has.any (want.does most) then .atOnce else .reload
+
+/-- Off, or a copy the device has near enough, is switched at once. Too far off, another speed and a subtitle that arrived late
+    need a reload, and nothing else does. -/
+theorem reloadOnlyForWhatIsntThere (most : Nat) (has : List Copy) (want : Option Copy) :
+    change most has want = .reload ↔ ∃ w, want = some w ∧ ∀ c ∈ has,
+      c.file ≠ w.file ∨ c.speed ≠ w.speed ∨ most < (c.later - w.later).natAbs := by
+  rcases want with _ | w
   · simp [change]
-  · constructor
-    · intro h
-      refine ⟨track, offset, rfl, ?_⟩
-      cases hl : loaded track with
-      | none => exact .inl rfl
-      | some old => exact .inr ⟨old, rfl, by rintro rfl; simp [change, hl] at h⟩
-    · rintro ⟨_, _, hw, h⟩
-      cases hw
-      rcases h with h | ⟨old, h, ho⟩ <;> simp [change, h]
-      exact ho
+  · simp only [change, Option.some.injEq, exists_eq_left']
+    split
+    · next h =>
+      obtain ⟨c, hc, hd⟩ := List.any_eq_true.mp h
+      simp only [Copy.does, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hd
+      simp only [reduceCtorEq, false_iff]
+      intro hn
+      rcases hn c hc with h | h | h
+      · exact h hd.1.1
+      · exact h hd.1.2
+      · omega
+    · next h =>
+      simp only [true_iff]
+      intro c hc
+      have := mt (fun hd => List.any_eq_true.mpr ⟨c, hc, hd⟩) h
+      simp only [Copy.does, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq, not_and] at this
+      by_cases hf : c.file = w.file <;> by_cases hs : c.speed = w.speed
+      · exact .inr (.inr (by have := this ⟨hf, hs⟩; omega))
+      · exact .inr (.inl hs)
+      · exact .inl hf
+      · exact .inl hf
+
+/-- Where the copies of the file that shows are, from the one the load is made for: a quarter of a second apart up to 4 s, and half
+    a second up to 10 (`CastCopies.STEPS`). -/
+def steps : List Int :=
+  (List.range 33).map (fun i : Nat => 250 * (i : Int) - 4000) ++ (List.range 12).map (fun i : Nat => 500 * (i : Int) + 4500) ++
+    (List.range 12).map (fun i : Nat => -500 * (i : Int) - 4500)
+
+theorem copiesAre57 : steps.length = 57 ∧ (0 : Int) ∈ steps := by decide
+
+def copies (made : Copy) : List Copy := steps.map fun d => { made with later := made.later + d }
+
+/-- Sixteen taps on − or + either way take no reload: each has a copy of its own, to the millisecond. -/
+theorem tapsAreAtOnce (made : Copy) (taps : Int) (h : -16 ≤ taps) (h' : taps ≤ 16) :
+    change 0 (copies made) (some { made with later := made.later + 250 * taps }) = .atOnce := by
+  have : (copies made).any (Copy.does 0 { made with later := made.later + 250 * taps }) = true := by
+    refine List.any_eq_true.mpr ⟨{ made with later := made.later + 250 * taps }, ?_, by simp [Copy.does]⟩
+    refine List.mem_map.mpr ⟨250 * taps, ?_, rfl⟩
+    simp only [steps, List.mem_append, List.mem_map, List.mem_range]
+    exact .inl (.inl ⟨(taps + 16).toNat, by omega, by omega⟩)
+  simp [change, this]
+
+/-- What Vera finds within 10 s is never further from a copy than a quarter of a second: no reload. -/
+theorem foundIsAtOnce (made : Copy) (later : Int) (h : (later - made.later).natAbs ≤ 10250) :
+    change 250 (copies made) (some { made with later }) = .atOnce := by
+  have near : ∃ d ∈ steps, (made.later + d - later).natAbs ≤ 250 := by
+    simp only [steps, List.mem_append, List.mem_map, List.mem_range]
+    by_cases hi : later - made.later ≥ 4250
+    · refine ⟨500 * (min 11 (((later - made.later - 4250) / 500).toNat) : Nat) + 4500, .inl (.inr ⟨_, by omega, rfl⟩), by omega⟩
+    · by_cases lo : later - made.later ≤ -4250
+      · refine ⟨-500 * (min 11 (((-(later - made.later) - 4250) / 500).toNat) : Nat) - 4500, .inr ⟨_, by omega, rfl⟩, by omega⟩
+      · refine ⟨250 * (min 32 (((later - made.later + 4125) / 250).toNat) : Nat) - 4000, .inl (.inl ⟨_, by omega, rfl⟩), by omega⟩
+  obtain ⟨d, hd, hn⟩ := near
+  have : (copies made).any (Copy.does 250 { made with later }) = true :=
+    List.any_eq_true.mpr ⟨_, List.mem_map.mpr ⟨d, hd, rfl⟩, by simpa [Copy.does] using hn⟩
+  simp [change, this]
 
 example :
-    let loaded : Nat → Option Int := fun t => if t = 1 then some 0 else none
-    change loaded (some (1, 0)) = .atOnce ∧ change loaded none = .atOnce ∧
-    change loaded (some (1, 250)) = .reload ∧ change loaded (some (2, 0)) = .reload := by decide
+    let has := copies { file := 1 } ++ [{ file := 2 }]
+    change 125 has (some { file := 1, later := 4250 }) = .reload ∧ change 125 has none = .atOnce ∧
+    change 125 has (some { file := 2 }) = .atOnce ∧ change 125 has (some { file := 2, later := 250 }) = .reload ∧
+    change 250 has (some { file := 1, speed := 2 }) = .reload ∧ change 250 has (some { file := 3 }) = .reload := by decide
+
+/-! ### Vera's own changes
+
+The phone listens along and finds out where the lines belong (`SubtitleSyncSpec`). A switch among the copies is free. A reload makes
+the video stand still for a second or two, which nobody asked for: Vera makes few, and none once the TV refused one. -/
+
+structure Veras where
+  /-- Reloads of its own that are left for this subtitle -/
+  left : Nat := 3
+  /-- The TV refused one, or a switch -/
+  refused : Bool := false
+  deriving DecidableEq
+
+inductive Finding
+  /-- `atOnce`: there's a copy. `sure`: the same was found several times in a row. `works`: the newest load was seen playing. -/
+  | found (atOnce sure works : Bool)
+  | refused
+  /-- The viewer chose another subtitle -/
+  | chosen
+  deriving DecidableEq
+
+def Veras.step (v : Veras) : Finding → Veras × Option Change
+  | .found atOnce sure works =>
+    if v.refused || !works then (v, none)
+    else if atOnce then (v, some .atOnce)
+    else if sure && v.left != 0 then ({ v with left := v.left - 1 }, some .reload)
+    else (v, none)
+  | .refused => ({ v with refused := true }, none)
+  | .chosen => ({}, none)
+
+theorem verasReloadIsSure (v : Veras) (f : Finding) (h : (v.step f).2 = some .reload) :
+    f = .found false true true ∧ v.refused = false ∧ (v.step f).1.left + 1 = v.left := by
+  rcases f with ⟨a, s, w⟩ | _ | _ <;> simp only [Veras.step] at h ⊢
+  · cases a <;> cases s <;> cases w <;> cases hr : v.refused <;> simp_all
+    split at h <;> simp_all
+    omega
+  · simp at h
+  · simp at h
+
+def reloads (v : Veras) : List Finding → Nat
+  | [] => 0
+  | f :: fs => (if (v.step f).2 = some .reload then 1 else 0) + reloads (v.step f).1 fs
+
+/-- However much it finds, for one subtitle the video never stands still for it more than three times. -/
+theorem fewReloads (v : Veras) (fs : List Finding) (h : .chosen ∉ fs) : reloads v fs ≤ v.left := by
+  induction fs generalizing v with
+  | nil => simp [reloads]
+  | cons f fs ih =>
+    simp only [List.mem_cons, not_or] at h
+    have := ih (v.step f).1 h.2
+    simp only [reloads]
+    split
+    · next hr => have := (verasReloadIsSure v f hr).2.2; omega
+    · have : (v.step f).1.left ≤ v.left := by
+        rcases f with ⟨a, s, w⟩ | _ | _
+        · simp only [Veras.step]; (repeat' split) <;> simp
+        · simp [Veras.step]
+        · exact absurd rfl h.1
+      omega
+
+theorem refusedIsTheEnd (v : Veras) (fs : List Finding) (h : .chosen ∉ fs) (hr : v.refused = true) : reloads v fs = 0 := by
+  induction fs generalizing v with
+  | nil => rfl
+  | cons f fs ih =>
+    simp only [List.mem_cons, not_or] at h
+    have : (v.step f).2 ≠ some .reload ∧ (v.step f).1.refused = true := by
+      rcases f with ⟨a, s, w⟩ | _ | _
+      · simp [Veras.step, hr]
+      · simp [Veras.step]
+      · exact absurd rfl h.1
+    simp [reloads, this.1, ih _ h.2 this.2]
+
+/-- What's wanted of the subtitles: which, where Vera found its lines to belong, and what the viewer added -/
+structure Wanted where
+  subtitle : Option Nat := none
+  fit : Option Nat := none
+  own : Int := 0
+  deriving DecidableEq
+
+/-- The TV refused the reload for `sent` and goes back to `back`. `now`: what is wanted by then. What the viewer did while the TV
+    was at it stays theirs, and comes after it. Only the timing that was refused isn't asked for again. -/
+def afterRefusal (now sent back : Wanted) : Wanted :=
+  if now = sent then back
+  else if now.subtitle = sent.subtitle ∧ now.fit = sent.fit then
+    { now with fit := if back.subtitle = now.subtitle then back.fit else none }
+  else now
+
+theorem viewersOwnStays (now sent back : Wanted) (h : now ≠ sent) :
+    (afterRefusal now sent back).subtitle = now.subtitle ∧ (afterRefusal now sent back).own = now.own := by
+  simp only [afterRefusal, h, ↓reduceIte]
+  split <;> exact ⟨rfl, rfl⟩
+
+theorem refusedFitIsntAskedAgain (now sent back : Wanted) (hs : now.subtitle = sent.subtitle) (hf : sent.fit ≠ none)
+    (hb : back.fit ≠ sent.fit) : (afterRefusal now sent back).fit ≠ sent.fit := by
+  simp only [afterRefusal]
+  split
+  · exact hb
+  · split
+    · dsimp only
+      split
+      · exact hb
+      · exact fun h => hf h.symm
+    · next h => exact fun h' => h ⟨hs, h'⟩
 
 /-! ## Subtitles earlier or later -/
 
@@ -1264,6 +1426,13 @@ theorem sameAsThePhone (offset : Int) (c : Cue) (position : Nat) :
   split
   · simp only [Option.some.injEq, exists_eq_left']; omega
   · simp only [reduceCtorEq, false_and, exists_false, false_iff]; omega
+
+/-- A file made for another speed (`num / den` of the video's) has its lines moved by that first. On the TV a line begins at
+    `start / speed + later`, which is the moment the phone's player gets to `start` in the file. -/
+theorem sameAsThePhoneAtAnySpeed (num den start position : Nat) (later : Int) :
+    (start * den : Int) + later * num ≤ position * num ↔ (start * den : Int) ≤ num * (position - later) := by
+  rw [Int.mul_sub, Int.mul_comm (num : Int) position, Int.mul_comm (num : Int) later]
+  omega
 
 /-- A line is left out exactly when it would be over at 0 or before. -/
 theorem leftOutOnlyWhenOver (offset : Int) (c : Cue) : shiftCue offset c = none ↔ c.stop + offset ≤ 0 := by
