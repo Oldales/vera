@@ -71,6 +71,7 @@ interface CastActions {
     fun disconnect()
 
     /** The answer to a [CastPending]: null is off */
-    fun startPending(subtitle: String?)
+    /** [picked]: the viewer tapped it, rather than leaving the one that was marked */
+    fun startPending(subtitle: String?, picked: Boolean)
     fun cancelPending()
 }

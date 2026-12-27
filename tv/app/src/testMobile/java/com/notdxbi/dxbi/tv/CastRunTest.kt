@@ -762,6 +762,37 @@ class CastRunTest {
         assertEquals(1, tv.done("show").size)
     }
 
+    @Test
+    fun aLateNoToASwitchBeforeTheLastUndoesNothing() {
+        val run = synced()
+        run.fit(EN, at(-1.0), certain = true)
+        run.shiftSubtitles(250)
+        run.shiftSubtitles(-250)
+        assertEquals("three switches, the last to where the first was", 3, tv.waiting.size)
+        val (first, _, last) = tv.waiting.toList()
+        last(true)
+        first(false)
+        assertEquals(CastTiming(laterMs = 1_000), run.state.choice.timing)
+        assertEquals(CastChoice(EN, fit = at(-1.0)), around.keeps.last().newest.choice)
+        assertEquals("nor does Vera take it for a refusal", Fits.SHOWS, run.fit(EN, at(-2.0), certain = true))
+    }
+
+    /** What the viewer moved by hand stays theirs over a restart, also where it's back at nothing, and fewReloads counts on */
+    @Test
+    fun aRestartKeepsWhoseTimingItIsAndHowManyReloadsAreLeft() {
+        val run = synced()
+        run.fit(EN, at(-20.0), certain = true)
+        tv.plays()
+        assertEquals(listOf(false, CastRun.VERAS_RELOADS - 1), around.keeps.last().let { listOf(it.held, it.reloads) })
+        run.sync(CastAutoSync(true, SyncSays.HELD))
+        run.shiftSubtitles(250); run.shiftSubtitles(-250); tv.done()
+        assertEquals(listOf(true, 0L), around.keeps.last().let { listOf(it.held, it.newest.choice.offsetMs) })
+        run.sync(CastAutoSync(true)) // Reset
+        assertEquals(false, around.keeps.last().held)
+        val again = pickedUp(around.keeps.last().copy(reloads = 0), sync = CastAutoSync(true)).also { tv.playsOn(2_000) }
+        assertEquals(Fits.REFUSED, again.fit(EN, at(-60.0), certain = true))
+    }
+
     /** viewersOwnStays, refusedFitIsntAskedAgain */
     @Test
     fun whatTheViewerDoesDuringVerasReloadOutlivesItsRefusal() {
@@ -1536,11 +1567,11 @@ class CastRunTest {
     // --- Vera was closed, and the TV played on ---
 
     /** Vera is opened again: what was [kept] goes on with the TV, which still has load [tvs] */
-    private fun pickedUp(kept: CastKept = around.keeps.last(), tvs: Int = kept.load): CastRun {
+    private fun pickedUp(kept: CastKept = around.keeps.last(), tvs: Int = kept.load, sync: CastAutoSync? = null): CastRun {
         around.take()
         return CastRun(
             kept.playback, kept.url, kept.contentType,
-            CastSessionState(CastTitle("A film", "", null), placeMs = tv.told!!.placeMs, choice = kept.newest.choice, look = kept.look),
+            CastSessionState(CastTitle("A film", "", null), placeMs = tv.told!!.placeMs, choice = kept.newest.choice, look = kept.look, sync = sync),
             Source(), { CastSubtitleStyle.from(null, it) }, CastLoadNumbers({ this.kept }, { this.kept = it }), 0, tv, around,
         ).also { last = it; it.pickUp(kept, tvs) }
     }

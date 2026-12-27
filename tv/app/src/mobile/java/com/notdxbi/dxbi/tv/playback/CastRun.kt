@@ -82,6 +82,8 @@ class CastRun(
         val askedBefore = through?.asked ?: 0
         /** What it was sent for. ([choice] goes on from there with each switch.) */
         val sentFor = choice
+        /** Counts its switches: an answer to one before the last says nothing */
+        var switches = 0
         /** The subtitles ([CastTrack.file]) the TV asked this phone for, also ones that are off: it can have them before they're chosen */
         val fetched = HashSet<Long>()
         /** And the ones this phone couldn't get then: the TV won't ask for them again by itself */
@@ -160,6 +162,7 @@ class CastRun(
         // (the newest never got there: what the TV has is the one before it)
         val now = if (tvs == kept.load) kept.newest else kept.back ?: CastKept.Sent(CastLoad.Working(subtitles = false, converted = false), CastChoice(), null)
         relays.sent(null)
+        verasLeft = kept.reloads
         val s = Sent(
             CastLoad.pickedUp(now.how, kept.played, back?.how), CastLoad.Tag(playbackId, tvs), through = null,
             tracks = now.track?.let { listOf(CastTrack(it, "", "", null, active = true)) }.orEmpty(), now.choice, state.speed, state.look,
@@ -181,7 +184,8 @@ class CastRun(
         host.keep(
             CastKept(
                 playbackId, url, contentType, sent.tag.load, sentAs(CastLoad.Working(load.subtitles, load.converted, load.own), sent.choice, sent.tracks),
-                load.played, sent.through?.sound, state.look, state.picked, load.back?.let { sentAs(it, worked!!.choice, worked!!.tracks) },
+                load.played, sent.through?.sound, state.look, state.picked, holds, if (verasRefused) 0 else verasLeft,
+                load.back?.let { sentAs(it, worked!!.choice, worked!!.tracks) },
             ),
         )
     }
@@ -524,6 +528,8 @@ class CastRun(
     // --- subtitles that sync themselves (CastSync.kt) ---------------------------------------------
 
     private val syncs get() = state.sync?.on == true
+    /** The timing is the viewer's until Reset */
+    private val holds get() = syncs && state.sync?.says == SyncSays.HELD
     private var verasLeft = VERAS_RELOADS
     /** The TV refused a change of Vera's: it makes no more of them for this subtitle */
     private var verasRefused = false
@@ -532,7 +538,9 @@ class CastRun(
     fun sync(sync: CastAutoSync) {
         if (over || sync == state.sync) return
         val turned = sync.on != state.sync?.on
+        val held = holds
         state = state.copy(sync = sync)
+        if (held != holds && ::sent.isInitialized) keep()
         if (turned) move(state.choice.copy(fit = null, offsetMs = if (sync.on) 0 else state.choice.offsetMs))
         else host.show(state)
     }
@@ -635,13 +643,14 @@ class CastRun(
 
     private fun switch(s: Sent, want: CastChoice, tracks: List<CastTrack>) {
         val before = s.choice to s.tracks
+        val no = ++s.switches
         shows(s, want, tracks)
         if (tracks == before.second) return
         tv.show(tracks.filter { it.active }) { done ->
-            if (done || !isNewest(s) || s.choice != want) return@show
+            if (done || !isNewest(s) || s.switches != no) return@show
+            if (!gone && want.fit != before.first.fit) verasRefused = true
             shows(s, before.first, before.second)
             if (gone) return@show
-            if (want.fit != before.first.fit) verasRefused = true
             if (state.choice == want) state = state.copy(choice = before.first)
             host.say("The TV couldn't change the subtitles")
             host.show(state)
