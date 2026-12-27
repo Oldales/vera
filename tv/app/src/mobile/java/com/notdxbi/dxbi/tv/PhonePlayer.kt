@@ -19,6 +19,8 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaSession
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import com.notdxbi.dxbi.tv.playback.BorrowTrack
+import com.notdxbi.dxbi.tv.playback.BorrowedAudio
 import com.notdxbi.dxbi.tv.playback.CallAudioFocus
 import com.notdxbi.dxbi.tv.playback.CastMediaSpec
 import com.notdxbi.dxbi.tv.playback.SubtitleSync
@@ -37,9 +39,10 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
     private val activity get() = host.activity
     // Vera: the times to skip that come after the player opened (VeraSkipTimes.kt)
     private val veraSkipTimes = VeraSkipTimes(host.activity, stream, PlaybackBus::dispatchControl)
+    private val prefs = VeraPlayerPrefs(activity, stream.optString("viewer"), stream.optString("veraTitle").ifEmpty { stream.optString("metaId") })
     // Vera: subtitles that sync themselves
     private val sync = SubtitleSync(
-        activity, host, VeraPlayerPrefs(activity, stream.optString("viewer"), stream.optString("veraTitle").ifEmpty { stream.optString("metaId") }),
+        activity, host, prefs,
         stream.optLong("veraHandoffSubtitleDelayMs").takeIf { stream.has("veraHandoffSubtitleDelayMs") },
     )
     override val listener get() = sync
@@ -56,8 +59,9 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
         val exo = exo ?: return
         if (castHandOff || veraSavedId != null || offlineId != null) return // (Vera: a download stays on the phone)
         // (the sound it plays now, surer than what the file's name says; with several in the file, the TV may start another)
-        val heard = exo.audioFormat
-        val several = exo.currentTracks.groups.count { it.type == androidx.media3.common.C.TRACK_TYPE_AUDIO } > 1
+        // (the TV plays the video's own, not one borrowed from another copy)
+        val heard = borrowed.ownFormat(exo.audioFormat)
+        val several = exo.currentTracks.groups.count { it.type == androidx.media3.common.C.TRACK_TYPE_AUDIO && it.mediaTrackGroup.id != BorrowTrack.ID } > 1
         val sound = com.notdxbi.dxbi.tv.playback.CastSound.ofTrack(heard?.sampleMimeType, heard?.channelCount ?: 0).takeIf { !several || com.notdxbi.dxbi.tv.playback.CastSound.risky(it) }.orEmpty()
         Cast.takeOver(
             activity,
@@ -86,6 +90,11 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
 
     private val veraSavedId = if (offlineId != null) null else stream.optString("url").takeIf { it.isNotEmpty() }?.let { u -> Downloads.items.value.firstOrNull { it.done && it.stream.optString("url") == u }?.id }
 
+    // Vera: languages the video doesn't have, from another copy
+    private val borrowed by lazy {
+        BorrowedAudio(host, stream, prefs, sync, possible = offlineId == null && veraSavedId == null && veraPlayback.streaming, onWait = veraPlayback::reloading)
+    }
+
     // Carrying on in another app (VLC, mpv…) from where this one is: where it got to is where this
     // video's progress stands
     override var elsewhere = false
@@ -102,7 +111,7 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
 
     override fun controls(exo: ExoPlayer, sound: SoundMode, zoom: PictureZoom, accent: Int, hasNext: Boolean, showClock: Boolean): Controls =
         PhoneControls(
-            activity, host.playerView, exo, sound, zoom, sync, host::subtitleTextSize, accent,
+            activity, host.playerView, exo, sound, zoom, sync, borrowed, host::subtitleTextSize, accent,
             stream = stream,
             hasNext = hasNext,
             showClock = showClock,
@@ -128,6 +137,7 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
         veraSkipTimes.start()
         veraPlayback.started(exo)
         sync.start(exo)
+        borrowed.start(exo)
         // headphone buttons, Bluetooth and the small window's controls reach the player
         // (an id of its own: Up Next opens the next player before this one is gone, and two sessions
         // with one id crash the app)
@@ -168,6 +178,7 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
 
     override fun http(builder: okhttp3.OkHttpClient.Builder) = veraPlayback.http(builder)
     override fun player(builder: ExoPlayer.Builder, sources: androidx.media3.exoplayer.source.DefaultMediaSourceFactory) = veraPlayback.player(builder, sources)
+    override fun sources(own: androidx.media3.exoplayer.source.MediaSource.Factory) = borrowed.sources(own)
     override fun failed(error: androidx.media3.common.PlaybackException, close: (androidx.media3.common.PlaybackException) -> Unit): Boolean {
         val waits = veraPlayback.failed(error, close)
         // (a link that no longer plays may come from a kept answer: the next look at the streams asks again)
@@ -270,6 +281,7 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
     override fun release() {
         veraPlayback.release()
         sync.release()
+        borrowed.release()
         callFocus?.release()
         callFocus = null
         veraSkipTimes.stop()

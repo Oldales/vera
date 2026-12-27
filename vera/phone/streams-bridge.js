@@ -214,6 +214,82 @@
           })), ...library.map(({ library: _files, ...item }) => item)],
         };
       },
+      // Audio from another copy (vera/playback/borrow-audio.js): the player's own title and episode. The list made for the
+      // title page is used when it's this one's; a video started from Continue watching has none, so the page looks its
+      // streams up here, as opening its title would. Not while another title's page is open: that one is on screen.
+      async veraAudioList({ type, metaId, videoId, hash } = {}) {
+        const viewer = window.__dxbi?.veraViewer?.();
+        const of = (all, state, options) => {
+          const meta = veraReadyMeta(state);
+          // (what the viewer hides, or marked Wrong video since the list was made; the one that plays stays, to compare with)
+          const kept = new Set(veraStreamRules.keep(all));
+          const here = veraAudioKey(hash);
+          const items = all.filter((x) => kept.has(x) || veraAudioKey(x.st?.deepLinks?.player) === here);
+          return {
+            items, viewer, videoId, options,
+            opts: {
+              playing: hash, torrents: !!options.torrents, desired: Array.isArray(options.desiredLangs) ? options.desiredLangs : [],
+              allowed: (x) => veraItemAdultVerdict(x, meta, { videoId }) === "allow",
+              playable: (d) => veraPick.playable(d), dedupe: (x) => veraPick.dedupeKey(x),
+            },
+          };
+        };
+        const ps = phoneStreams;
+        const shown = ps && (ps.videoId || ps.state?.selected?.streamPath?.id);
+        if (videoId && shown === videoId) return of(ps.items, ps.state, ps.options);
+        const kept = quickPlay.veraAudioKept;
+        if (kept && kept.videoId === videoId && kept.viewer === viewer) return of(kept.items, kept.state, kept.options);
+        if (!type || !metaId || !videoId) return null;
+        const read = () => core().getState("meta_details").catch(() => null);
+        const is = (s) => s?.selected?.metaPath?.id === metaId && s.selected.streamPath?.id === videoId;
+        let state = await read();
+        const open = state?.selected?.metaPath?.id;
+        if (open && open !== metaId) return null;
+        if (!is(state)) {
+          const path = (resource, id) => ({ resource, type, id, extra: [] });
+          await core().dispatch({ action: "Load", args: { model: "MetaDetails", args: { metaPath: path("meta", metaId), streamPath: path("stream", videoId), guessStream: false } } }, "meta_details");
+        }
+        const until = Date.now() + 15000;
+        for (;;) {
+          state = await read();
+          if (viewer !== window.__dxbi?.veraViewer?.()) return null;
+          const now = state?.selected?.metaPath?.id;
+          if (now && now !== metaId) return null;
+          const groups = is(state) && Array.isArray(state.streams) ? state.streams : [];
+          const meta = state?.metaItem?.content?.type;
+          if (groups.length && meta && meta !== "Loading" && !groups.some((g) => g?.content?.type === "Loading")) break;
+          if (Date.now() >= until) break;
+          await new Promise((r) => setTimeout(r, 300));
+        }
+        if (!is(state)) return null;
+        const meta = veraReadyMeta(state);
+        const items = veraStreamPicker.prepareStreams({ state, meta, type, videoId, metaId, keepHidden: false, onlyThisEpisode: true, requirePlayerLink: true, excludeExternal: true, warm: false });
+        const [server, ctx] = await Promise.all([core().getState("streaming_server").catch(() => null), core().getState("ctx").catch(() => null)]);
+        const options = {
+          limit: veraPick.limit(settings.quickPlayQuality), fallback: settings.quickPlayFallback,
+          torrents: !!(server && server.settings && server.settings.type === "Ready"),
+          desiredLangs: veraDesiredLangs(ctx && ctx.profile, meta),
+        };
+        if (items.length) quickPlay.veraAudioKept = { items, state, options, videoId, viewer };
+        return of(items, state, options);
+      },
+      // [{ name, code, region }]: what other copies speak
+      async veraAudioElsewhere(what) {
+        const list = await this.veraAudioList(what);
+        return list ? veraAudioLanguages(list.items, list.opts) : [];
+      },
+      // One of them, picked: the copies whose sound to try ({ url, headers }) and the player link to go on with when none
+      // can be used. Asked at the tap, so that the 18+ setting is the one now. [without]: those opened that don't have it.
+      async veraAudioFrom(what, name, without) {
+        const list = await this.veraAudioList(what);
+        if (!list) return { copies: [], link: "" };
+        const lacking = veraAudioLacking(list.items, without, list.opts.dedupe);
+        const item = veraAudioSwitch(list.items, name, { ...list.opts, lacking, choose: (pool) => veraPick.choose(pool, null, { ...list.options, desiredLangs: [name] }) });
+        const link = item ? item.st.deepLinks.player : "";
+        // (a link that turns out dead has another copy in the same quality play instead: that one must speak it too)
+        quickPlay.veraAudioWish = link ? { link: veraAudioKey(link), name, viewer: list.viewer, lacking } : null;
+        return { copies: veraAudioCopies(list.items, name, list.opts), link: link && !link.startsWith("#") ? "#" + link : link };
+      },
       // Playing one of those: like Just press Play, the next best are kept in case it won't play.
       // A library file: its stream from the library addon, played as this episode (so its progress
       // and Continue Watching are the show's)

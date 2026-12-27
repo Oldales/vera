@@ -78,3 +78,32 @@ the files addons gave for them. A line counts as in sync within half a second.
 **What it can't do.** Streams in parts (HLS, DASH) give no sound to listen to. Subtitles that translate only some of what is said
 sync less well. Music and long quiet scenes tell it nothing. It isn't used while casting (the TV starts with
 the timing of that moment), or in the TV, Windows and iPhone apps.
+
+## Audio From Another Copy (phone player)
+
+*Audio → More languages* lists the languages the video doesn't have and other streams of the same title say they do. The picture
+stays and only the sound comes from the other file when the two fit; otherwise the player switches files.
+
+1. The page names the languages and up to four copies to try (`vera/playback/borrow-audio.js`), from the streams it has
+   already found and may play: the 18+ check, Wrong video, hidden streams and "not cached" all hold here too.
+2. `BorrowLink` opens a copy and `BorrowFile` reads its tracks and index (`BorrowMkv`, `BorrowMp4`). It fits when it has the
+   language, is as long as the video within 500 ms, and its host sends several pieces of a file in one answer. A copy that turns
+   out not to have the language, whatever its name says, isn't switched to either.
+3. `BorrowTrack` loads the sound ahead of the picture on its own thread. MP4 says where every piece of sound is. In MKV only
+   each cluster's place is known, so it reads the heads of the blocks, up to 100 places in one request. With less than 15
+   seconds ahead it reads the file whole until there's enough.
+4. `BorrowSource` adds it to the video's own tracks as one more, with 8 seconds loaded first. The change is a reload at the
+   same place, up to a second on a fast connection.
+5. After 10 seconds without sound, or when the link is refused, the video goes on with its own sound and says so.
+6. The language is kept for that series or film, per profile. The next episode without it borrows it by itself, but never
+   switches files by itself.
+
+**How often a host is asked.** TorBox locks a home address out for an hour at about 300 requests a minute, whatever their size.
+`BorrowPace` therefore allows one host 150 at once and then one a second. Never test against a real host without it.
+
+**What was measured** (modern episodes, before this was built): all 23 pairs of web releases with the same length lined up as they
+are, and the median distance between a dub and the original sound was 10 ms. Of the pairs with other lengths half didn't, which is why those switch. Reading only the
+sound took 3 to 17% of the file, least in large ones.
+
+**What it can't do.** Streams in parts (HLS, DASH), torrents and downloads have no single file to compare. TrueHD, PCM and AC-4 aren't
+borrowed. A language is only offered when the stream's name says it. While casting, or in another app, the file's own sound plays.

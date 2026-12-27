@@ -681,7 +681,7 @@ class PlayerActivity : AppCompatActivity() {
         }
         val ownText = VeraOwnText(veraSources, veraExtractors) { runOnUiThread { extras?.reloading() } }
         val exo = ExoPlayer.Builder(this, renderers)
-            .setMediaSourceFactory(ownText)
+            .setMediaSourceFactory(extras?.sources(ownText) ?: ownText)
             // Vera (REV 88, phone): a stream's buffers, and its retries for its own link (VeraPlayback.kt)
             .also { extras?.player(it, veraSources) }
             .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
@@ -1732,6 +1732,12 @@ class PlayerActivity : AppCompatActivity() {
             this@PlayerActivity.attachLateSubtitlesAndSelect(picked, list)
         }
 
+        override fun reload(choose: (ExoPlayer) -> Unit) {
+            // (the subtitles on now show again without a seek of their own)
+            if (player?.currentTracks?.groups?.any { it.type == C.TRACK_TYPE_TEXT && it.isSelected } == true) skipNextTextSeek = true
+            this@PlayerActivity.reload(currentSubtitles, choose)
+        }
+
         override fun userSubtitleAction() {
             initialAutoTextPending = false
             pendingSelectSubId = null
@@ -1739,7 +1745,7 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     private fun attachLateSubtitlesAndSelect(chosen: LateSubtitle, all: List<LateSubtitle>) {
-        val exo = player ?: return
+        if (player == null) return
         val list = if (all.isNotEmpty()) all else lateSubtitles
         val merged = ArrayList(currentSubtitles)
         val existingUrls = merged.map { it.uri.toString() }.toMutableSet()
@@ -1762,19 +1768,27 @@ class PlayerActivity : AppCompatActivity() {
         currentSubtitles = merged
         lateSubtitles = emptyList()
         if (::controls.isInitialized) controls.lateSubtitlesUpdated(emptyList())
-        val targetUrl = canonicalUrl.ifEmpty { return }
-        val pos = exo.currentPosition
-        val play = exo.playWhenReady
+        if (canonicalUrl.isEmpty()) return
         initialAutoTextPending = false
         skipNextTextSeek = true
         pendingSelectSubId = chosenId
+        reload(merged) {}
+    }
+
+    /** The video made anew where it is */
+    private fun reload(subtitles: List<MediaItem.SubtitleConfiguration>, choose: (ExoPlayer) -> Unit) {
+        val exo = player ?: return
+        val targetUrl = canonicalUrl.ifEmpty { return }
+        val pos = exo.currentPosition
+        val play = exo.playWhenReady
         val item = MediaItem.Builder()
             .setUri(Uri.parse(targetUrl))
             .apply { detectedMimeType?.let { setMimeType(it) } }
-            .setSubtitleConfigurations(merged)
+            .setSubtitleConfigurations(subtitles)
             .build()
         extras?.reloading() // (Vera: the wait that follows isn't a stall, nor a sign of a slow connection)
         exo.setMediaItem(item, pos)
+        choose(exo)
         exo.prepare()
         exo.playWhenReady = play
     }
