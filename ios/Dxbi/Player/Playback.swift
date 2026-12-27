@@ -851,6 +851,8 @@ final class Playback: Identifiable, PlayLaneActive {
     }
 
     private func loaded() {
+        // (mpv's last words can come after closing: nothing is fetched for it any more)
+        guard !closing else { return }
         fileLoaded = true
         addSubtitles(subtitles)
         startSubtitles()

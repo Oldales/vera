@@ -243,7 +243,7 @@ fileprivate final class LumiStageGestureRecognizer: UIGestureRecognizer {
     private let slop: CGFloat = 12
     private weak var activeTouch: UITouch?
     private var downPos: CGPoint = .zero
-    private var downTime: CFTimeInterval = 0
+    private var downTime: TimeInterval = 0
     private var onStar = false
     private var onBody = false
     private var replays = false
@@ -271,7 +271,8 @@ fileprivate final class LumiStageGestureRecognizer: UIGestureRecognizer {
         guard activeTouch == nil, let touch = touches.first, let view, let physics, let hit else { return }
         activeTouch = touch
         downPos = touch.location(in: view)
-        downTime = CACurrentMediaTime()
+        // (when the finger did it, not when the app got round to it: on a busy phone a quick tap would count as a hold)
+        downTime = touch.timestamp
         moved = false
         woke = false
 
@@ -312,7 +313,7 @@ fileprivate final class LumiStageGestureRecognizer: UIGestureRecognizer {
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
         super.touchesEnded(touches, with: event)
         guard let touch = activeTouch, touches.contains(touch) else { return }
-        let heldMs = Int64(max(0, (CACurrentMediaTime() - downTime) * 1000))
+        let heldMs = Int64(max(0, (touch.timestamp - downTime) * 1000))
         finish(lifted: true, heldMs: heldMs)
     }
 

@@ -16,6 +16,9 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   waits for the addons instead of showing it (`VeraRestrict.kt` `titleMarkedAdult`, `VeraAddonUrl.kt`, `Stremio.kt`,
   `dxbi.plugin.js` `restrict.card`, `vera/bridge/views.js`, `vera/tv2/search/fetch.js`, `vera/tv2/browse/data.js`,
   `AdultSafetySpec.lean` section 13).
+- **Small player fixes (iPhone and iPad):** Going on to another video in a watch party no longer shows the page behind the
+  player for a moment, Restart's list of streams waits for its own answer, turning the phone works again after *Upright*,
+  VoiceOver stays in the player's settings and guide while they're open, and a quick tap on Lumi counts as a tap on a busy phone.
 - **One change, everywhere (iPhone and iPad):** A title marked as watched, put in My List or hidden shows that way on Home, in
   Search, in Library and on its own page at once, and goes back everywhere when it couldn't be saved. Switching 18+ off, or a
   lower Kids age, also clears what Browse still had open. Signing out, also without a connection, leaves nothing of the last

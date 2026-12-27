@@ -110,6 +110,11 @@ final class PlayerHost: UIHostingController<AnyView> {
     static func toggleOrientation(currentlySideways: Bool) {
         let nextHold: PlayerControlsModel.HeldOrientation = currentlySideways ? .portrait : .landscape
         setOrientation(mask(for: nextHold), hold: nextHold, request: mask(for: nextHold))
+        // (held upright already: iOS says nothing about that, as it hasn't changed. Once the picture has turned, turning the
+        // phone turns it again)
+        if nextHold == .portrait {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { handlePhysicalRotation() }
+        }
     }
 
     /**

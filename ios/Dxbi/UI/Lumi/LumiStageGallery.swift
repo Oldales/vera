@@ -8,7 +8,7 @@ import SwiftUI
  */
 struct LumiStageGallery: View {
     @State private var style = "lumi_flare"
-    @State private var physics = LumiStagePhysics.forStyle("lumi_flare")
+    @State private var physics = LumiStageGallery.awake("lumi_flare")
     @State private var hit = LumiHit()
     @State private var driver = LumiStageDriver()
     @State private var calm = false
@@ -85,15 +85,23 @@ struct LumiStageGallery: View {
             if hit.starR > 2 {
                 starPt = CGPoint(x: CGFloat(hit.starX), y: CGFloat(hit.starY))
             }
-            ready = hit.rx > 2 && physics.isTouchReady
+            // (stays so: the Spiral is at rest for a second of each hop, and a busy Mac looks less often than that)
+            if hit.rx > 2 && physics.isTouchReady { ready = true }
         }
+    }
+
+    /** One that never dozes off: a busy Mac takes so long to get to its tap that the tap would only wake it */
+    private static func awake(_ style: String) -> LumiStagePhysics {
+        let physics = LumiStagePhysics.forStyle(style)
+        physics.naps = false
+        return physics
     }
 
     private func play(_ next: String) {
         driver.stop()
         style = next
         calm = false
-        physics = LumiStagePhysics.forStyle(next)
+        physics = Self.awake(next)
         hit = LumiHit()
         driver = LumiStageDriver()
         faces = [.awe]

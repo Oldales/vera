@@ -105,9 +105,12 @@ extension ScreenTests {
         XCUIDevice.shared.orientation = .portrait
         try open(fixture, title: "movie/tt99999902", text: text)
         waitFor("The Long Orbit")
+        let best = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Play the Best Stream")).firstMatch
         app.buttons["Play"].firstMatch.tap()
+        // (the page may still have been filling in: with the largest text Play then moves away from under the tap)
+        if !best.waitForExistence(timeout: 5) { app.buttons["Play"].firstMatch.tap() }
         waitFor("Play the Best Stream")
-        app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Play the Best Stream")).firstMatch.tap()
+        best.tap()
         if !upright { XCUIDevice.shared.orientation = .landscapeLeft }
         _ = waitStatus("PlayerCurtainStatus", contains: "style=\(style),")
     }
@@ -206,6 +209,10 @@ extension ScreenTests {
             let body = app.otherElements["LumiBodyTarget"].firstMatch
             XCTAssertTrue(body.waitForExistence(timeout: 5), "LumiBodyTarget missing on \(style)")
             coordCenter(body).tap()
+            if style == "lumi_spiral", !(app.descendants(matching: .any)["LumiStageStatus"].firstMatch.value as? String ?? "").contains("happy") {
+                // (it hops: by the time of the tap it can be somewhere else)
+                coordCenter(body).tap()
+            }
             _ = waitStatus("LumiStageStatus", contains: "faces=awe happy", timeout: 5)
             try snap("lumi-stage-\(style)-tapped")
 

@@ -26,6 +26,8 @@ final class PlayLane: LaneState {
     }
 
     var transition: Transition?
+    /** The video that's open ends because another takes its place: the player's screen stays for that one */
+    @ObservationIgnored var replacing = false
 
     @ObservationIgnored var requestSeq = 0
     @ObservationIgnored var pendingRequest: PendingRequest?
@@ -514,12 +516,15 @@ extension Stremio {
             return
         }
         _ = playLane.clearTransition()
-        // (a video still playing ends first: replaced, it would play on with nothing to stop it)
-        playback?.finish(ended: false)
         // (a kids profile has neither another app nor Downloads: no buttons for them, and none here either; nor before
         // the page has said who's watching)
         let requestedTarget = playLane.takeTarget(for: viewer?.id, token: token)
         let target = viewer?.kids == false ? requestedTarget : .player
+        // (a video still playing ends first: replaced, it would play on with nothing to stop it. The host of a watch party
+        // went on to another one, say: the page behind the player isn't shown in between, nor is it turned upright)
+        playLane.replacing = target == .player
+        playback?.finish(ended: false)
+        playLane.replacing = false
         page.js("window.__dxbiIos.active = \(Json.quote(json))")
         if target == .download {
             Downloads.shared.add(payload)
@@ -714,7 +719,7 @@ extension Stremio {
             if let error, isCurrentOffline { show("That download couldn't be played: \(error)") }
             if isCurrentOffline {
                 playback = nil
-                PlayerHost.hide()
+                if !playLane.replacing { PlayerHost.hide() }
             }
             return
         }
@@ -803,7 +808,7 @@ extension Stremio {
             playback = nil
             if transitionToken > 0, let kind = transitionPlan.kind {
                 watchTransition(token: transitionToken, kind: kind)
-            } else if playLane.transition == nil {
+            } else if playLane.transition == nil, !playLane.replacing {
                 PlayerHost.hide()
             }
         }

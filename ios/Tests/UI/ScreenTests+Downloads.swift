@@ -22,6 +22,9 @@ extension ScreenTests {
             let settings = app.buttons["Settings"].firstMatch
             slide(to: settings)
             settings.tap()
+            waitFor("Download preferences")
+            // (with the largest text on a small iPhone it's further down)
+            scroll(to: element("Download on Wi-Fi only"))
             waitFor("Download on Wi-Fi only")
             shot("downloads-settings")
         }
