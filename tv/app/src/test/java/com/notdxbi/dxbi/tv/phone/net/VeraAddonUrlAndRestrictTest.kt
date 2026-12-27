@@ -668,6 +668,7 @@ class VeraAddonUrlAndRestrictTest {
         """{"id":"hint","type":"movie","name":"A","behaviorHints":{"adult":true}}""",
         """{"id":"cert","type":"movie","name":"A","certification":"XXX"}""",
         """{"id":"rated","type":"movie","name":"A","rated":" rx "}""",
+        """{"id":"both","type":"movie","name":"A","certification":"NR","rated":"XXX"}""",
         """{"id":"genre","type":"movie","name":"A","genres":["Drama","Adult"]}""",
         """{"id":"one","type":"movie","name":"A","genre":["hentai"]}""",
         """{"id":"object","type":"movie","name":"A","genres":[{"id":1,"name":"Porn"}]}""",

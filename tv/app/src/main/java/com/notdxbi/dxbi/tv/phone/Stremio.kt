@@ -130,7 +130,7 @@ class Stremio(
         .stateIn(scope, SharingStarted.Eagerly, parseAddonBundle(engine.addons.value))
     /** The viewer's limits and hidden titles, once the page has sent them (Home's rows on screen: VeraHomeQuiet.kt) */
     val veraRules: StateFlow<RulesSnapshot?> get() = rulesSnapshot
-    internal val rulesSnapshot: StateFlow<RulesSnapshot?> = engine.rules
+    private val rulesSnapshot: StateFlow<RulesSnapshot?> = engine.rules
         .map { RulesSnapshot.fromJson(it) }
         .stateIn(scope, SharingStarted.Eagerly, RulesSnapshot.fromJson(engine.rules.value))
     private val catalogPipeline = CatalogAgePipeline(

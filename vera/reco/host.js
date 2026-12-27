@@ -147,7 +147,7 @@ export function createPluginHost(overrides = {}) {
         const key = this.key("adultContent");
         if (key) host.storage.set(key, yes);
         // (Windows and web TV: the cards already on the page, AdultSafetySpec.lean section 13)
-        if (typeof document !== "undefined" && typeof restrict !== "undefined" && restrict && typeof restrict.apply === "function") restrict.apply();
+        if (typeof document !== "undefined" && document.body && typeof restrict !== "undefined" && restrict && typeof restrict.apply === "function") restrict.apply();
         return true;
       },
       audienceKey() {

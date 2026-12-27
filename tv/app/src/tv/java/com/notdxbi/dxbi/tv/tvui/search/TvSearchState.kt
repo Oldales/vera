@@ -54,6 +54,7 @@ import com.notdxbi.dxbi.tv.phone.ui.search.searchLatePending
 import com.notdxbi.dxbi.tv.phone.ui.search.searchMatch
 import com.notdxbi.dxbi.tv.phone.ui.search.searchMergeSeries
 import com.notdxbi.dxbi.tv.phone.ui.search.searchWaiting
+import com.notdxbi.dxbi.tv.phone.ui.search.searchWithoutAdult
 import com.notdxbi.dxbi.tv.phone.ui.search.searchYear
 import com.notdxbi.dxbi.tv.phone.ui.search.veraBrandSpecs
 import com.notdxbi.dxbi.tv.phone.ui.search.veraOrderedMoodSpecs
@@ -328,12 +329,13 @@ internal fun rememberTvSearchData(
     }
 
     // (18+ may have gone off since those were found)
-    val adultOn = stremio.rulesSnapshot.collectAsState().value?.adultContent == true
+    val adultOn = stremio.veraRules.collectAsState().value?.adultContent == true
     val prefixInstant = remember(trimmed, prevRankedQuery, prevRankedTitles, liveSearching, settledResults, adultOn) {
         if (trimmed.length < 2 || !liveSearching || settledResults.first.isNotEmpty()) null
-        else computeTypedPrefixNarrowing(trimmed, prevRankedQuery, prevRankedTitles.filter { adultOn || !it.adult })
+        else computeTypedPrefixNarrowing(trimmed, prevRankedQuery, searchWithoutAdult(prevRankedTitles, adultOn))
     }
-    val (rankedRaw, exactRaw) = if (liveSearching) (prefixInstant ?: settledResults) else liveRanked to liveExact
+    val settledNow = searchWithoutAdult(settledResults.first, adultOn) to searchWithoutAdult(settledResults.second, adultOn)
+    val (rankedRaw, exactRaw) = if (liveSearching) (prefixInstant ?: settledNow) else liveRanked to liveExact
 
     // Series merge (REV 205, same as phone)
     val seriesMerge = stremio.seriesMerge

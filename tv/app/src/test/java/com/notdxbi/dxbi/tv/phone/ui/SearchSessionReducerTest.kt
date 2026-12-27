@@ -15,6 +15,7 @@ import com.notdxbi.dxbi.tv.phone.ui.search.reduceSearchSession
 import com.notdxbi.dxbi.tv.phone.ui.search.searchFirstScreen
 import com.notdxbi.dxbi.tv.phone.ui.search.searchOpensHome
 import com.notdxbi.dxbi.tv.phone.ui.search.searchLaunchType
+import com.notdxbi.dxbi.tv.phone.ui.search.searchWithoutAdult
 import com.notdxbi.dxbi.tv.phone.ui.search.veraBrandGrid
 import com.notdxbi.dxbi.tv.phone.ui.search.veraMoodSpecs
 import com.notdxbi.dxbi.tv.phone.ui.search.veraPersonGrid
@@ -332,6 +333,18 @@ class SearchSessionReducerTest {
         assertEquals(listOf("ttReady"), engine.state.rows.map { it.optString("id") })
         assertFalse(engine.state.more)
         assertFalse(engine.state.loading)
+    }
+
+    @Test
+    fun keptResultsGoByAdultAsItIsNow() {
+        val marked = Title.from(JSONObject("""{"id":"tt1","type":"movie","name":"A","adult":true}"""))
+        val clean = Title.from(JSONObject("""{"id":"tt2","type":"movie","name":"B"}"""))
+        assertEquals(listOf(true, false), listOf(marked.adult, clean.adult))
+        val both = listOf(marked, clean)
+        assertEquals(listOf(clean), searchWithoutAdult(both, adultOn = false))
+        assertTrue(both === searchWithoutAdult(both, adultOn = true))
+        val only = listOf(clean)
+        assertTrue(only === searchWithoutAdult(only, adultOn = false))
     }
 
     @Test

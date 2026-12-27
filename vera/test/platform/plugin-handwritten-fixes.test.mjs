@@ -192,10 +192,11 @@ test("Switching 18+ has the cards already on the page gone over again", () => {
   let applied = 0;
   let kidsAge = 0;
   const kept = new Map();
+  const document = {};
   const host = vm.runInNewContext(
     `${between(src, "      allowAdult() {\n        if (this.isKids() || this.kidsAge() > 0) return false;", "      audienceKey() {").replace(/^/, "({ isKids: () => false, kidsAge: () => age(), key: (n) => n,\n")} })`,
     {
-      document: {},
+      document,
       age: () => kidsAge,
       host: { storage: { get: (k, d) => (kept.has(k) ? kept.get(k) : d), set: (k, v) => kept.set(k, v) } },
       restrict: { apply: () => { applied += 1; } },
@@ -203,6 +204,9 @@ test("Switching 18+ has the cards already on the page gone over again", () => {
   );
   assert.equal(host.setAllowAdult(true), true);
   assert.equal(host.allowAdult(), true);
+  assert.equal(applied, 0, "no page yet");
+  document.body = {};
+  assert.equal(host.setAllowAdult(true), true);
   assert.equal(applied, 1);
   assert.equal(host.setAllowAdult(false), true);
   assert.equal(applied, 2);

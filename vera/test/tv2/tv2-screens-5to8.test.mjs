@@ -1518,6 +1518,95 @@ test("TV2 Search and Browse: titles their addon marks adult are cards only with 
   }
 });
 
+test("TV2 Search and Browse: switching 18+ asks again for what's on screen, and closes or clears nothing", async () => {
+  let on = true;
+  const metas = [{ id: "tt1", type: "movie", name: "Plain" }, { id: "tt2", type: "movie", name: "Plain flag", adult: true }];
+  const boot = (file, hash, globals) => bootTv2Modules([file], { hash, globals: { veraSearch: { allowAdult: () => on, ...globals.veraSearch }, viewers: { current: () => ({ id: "v1", name: "V" }) }, ...globals.rest } });
+  const s = boot("vera/tv2/search.js", "#/search", { rest: {
+    core: () => ({
+      getState: async () => ({ profile: { addons: [{
+        transportUrl: "https://cat.example/manifest.json",
+        manifest: { id: "cat", name: "Cat", catalogs: [{ id: "m", type: "movie", name: "M", extra: [{ name: "search" }] }] },
+      }] } }),
+    }),
+    api: { phone: {} },
+    fetch: async () => ({ ok: true, json: async () => ({ metas }) }),
+  } });
+  const tv2 = s.sandbox.VERA_TV2;
+  const search = tv2.get("search");
+  const ids = () => [...new Set(search.state.rows.flatMap((r) => r.items.map((t) => t.id)))].sort();
+  const settled = () => new Promise((r) => setTimeout(r, 30));
+  tv2.ensure();
+  search.state.q = "plain";
+  await search._test.runSearch("plain");
+  assert.deepEqual(ids(), ["tt1", "tt2"]);
+  let closed = 0;
+  const closeAll = tv2.closeAllModals;
+  tv2.closeAllModals = (...a) => { closed += 1; return closeAll(...a); };
+  on = false;
+  search.ensure();
+  assert.deepEqual(ids(), [], "gone at once");
+  await settled();
+  assert.deepEqual(ids(), ["tt1"]);
+  assert.equal(search.state.q, "plain");
+  assert.equal(closed, 0, "the switch is in a sheet over Search");
+  // switched while another screen was open
+  s.setHash("#/");
+  search.ensure();
+  on = true;
+  s.setHash("#/search");
+  search.ensure();
+  await settled();
+  assert.deepEqual(ids(), ["tt1", "tt2"]);
+  search.teardown();
+
+  on = true;
+  const b = boot("vera/tv2/browse.js", "#/discover", { rest: {} });
+  const browse = b.sandbox.VERA_TV2.get("browse");
+  browse.ensure();
+  await settled();
+  const card = { id: "tt2", type: "movie", name: "Plain flag", genres: [] };
+  browse.state.items = [card];
+  browse.ensure();
+  assert.equal(browse.state.items.length, 1);
+  on = false;
+  browse.ensure();
+  assert.equal(browse.state.items.length, 0);
+  browse.state.items = [card];
+  b.setHash("#/");
+  browse.ensure();
+  on = true;
+  b.setHash("#/discover");
+  browse.ensure();
+  assert.equal(browse.state.items.length, 0);
+  browse.teardown();
+});
+
+test("TV2 Search on a Kids profile: a marked title is neither looked up nor waited for", async () => {
+  const asked = [];
+  const { sandbox } = bootTv2Modules(["vera/tv2/search.js"], {
+    hash: "#/search",
+    globals: {
+      viewers: { current: () => ({ id: "k", name: "Kid", kids: true }) },
+      core: () => ({ getState: async () => ({ profile: { addons: [{
+        transportUrl: "https://cat.example/manifest.json",
+        manifest: { id: "cat", name: "Cat", catalogs: [{ id: "m", type: "movie", name: "M", extra: [{ name: "search" }] }] },
+      }] } }) }),
+      restrict: { kidsAge: () => 7, isHidden: () => false, isAllowed: () => false, verdict: (t, id) => (id === "tt1" ? true : null), decide: async (t, id) => { asked.push(id); return true; } },
+      api: { phone: {} },
+      fetch: async () => ({ ok: true, json: async () => ({ metas: [{ id: "tt1", type: "movie", name: "Plain" }, { id: "tt2", type: "movie", name: "Plain flag", adult: true }] }) }),
+    },
+  });
+  const search = sandbox.VERA_TV2.get("search");
+  sandbox.VERA_TV2.ensure();
+  search.state.q = "plain";
+  await search._test.runSearch("plain");
+  assert.deepEqual(asked, []);
+  assert.deepEqual(Array.from(search.state.rows, (r) => [r.undecided, r.items.map((x) => x.id).join()]), [[false, "tt1"]]);
+  assert.equal(search._test.hasUndecidedKidsVerdict([{ id: "tt3", type: "movie" }]), true);
+  search.teardown();
+});
+
 test("TV2 Search M3A: __dxbiTv.rankSearch bridge parity, Top Result exclusion, streaming focus stability & Hold-OK", async () => {
   let bridgeCalls = 0;
   let bridgeMode = "mirror";

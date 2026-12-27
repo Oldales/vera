@@ -27794,6 +27794,12 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
     return `${gen}|${acct}|${vid}|${stremioId}|${kidsAge}|${unlocked}`;
   }
 
+  // Whether 18+ is on. Not part of viewerSig: a change there closes sheets and clears what was typed, and the switch is in
+  // a sheet itself. A screen with addon titles looks at both.
+  function adultOn() {
+    return typeof veraAdultOptIn === "function" && veraAdultOptIn() === true;
+  }
+
   function hasVoiceInput() {
     if (typeof window === "undefined") return false;
     const api = window.StremioEnhancedAPI || {};
@@ -28007,6 +28013,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       hasNavMenu,
       icons,
       viewerSig,
+      adultOn,
       hasVoiceInput,
       stopWebSpeech,
       voiceInput,
@@ -29151,6 +29158,7 @@ globalThis.VERA_TV2 = (() => {
     pickVisible: theme.pickVisible,
     hasNavMenu: theme.hasNavMenu,
     viewerSig: theme.viewerSig,
+    adultOn: theme.adultOn,
     hasVoiceInput: theme.hasVoiceInput,
     voiceInput: theme.voiceInput,
     stopWebSpeech: theme.stopWebSpeech,
@@ -31953,7 +31961,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
 
     const moodHoldUnbinds = new Set();
     const pinnedRowMoods = new WeakMap();
-    const pinnedState = { sig: "", viewerSig: "", fetching: false, rows: [], retries: 0 };
+    const pinnedState = { sig: "", viewerSig: "", adultOn: undefined, fetching: false, rows: [], retries: 0 };
     let pinnedReqSeq = 0;
     let pinnedRetryTimer = null;
 
@@ -32242,10 +32250,13 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
     function syncPinnedMoodRows(content) {
       if (!content) return;
       const vSig = currentViewerSig();
-      if (pinnedState.viewerSig && pinnedState.viewerSig !== vSig) {
+      const adultOn = VERA_TV2.adultOn();
+      // (18+ switched: these rows were filled with the old choice)
+      if (pinnedState.viewerSig && (pinnedState.viewerSig !== vSig || pinnedState.adultOn !== adultOn)) {
         resetPinnedState(content, vSig);
       }
       pinnedState.viewerSig = vSig;
+      pinnedState.adultOn = adultOn;
 
       const hasApi = typeof veraSearch !== "undefined" && veraSearch
         && typeof veraSearch.moodRows === "function"
@@ -39362,11 +39373,19 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       }
     }
 
+    // 18+ switched since the page was loaded: it's loaded again, with the same choices
+    function adultSwitched() {
+      const on = VERA_TV2.adultOn();
+      const was = state.adultOn;
+      state.adultOn = on;
+      return was !== undefined && was !== on;
+    }
+
     function mount() {
       if (state.mounted) return;
       state.mounted = true;
       const vSig = currentViewerSig();
-      if (state.viewerSig && state.viewerSig !== vSig) resetForViewer(vSig);
+      if (adultSwitched() || (state.viewerSig && state.viewerSig !== vSig)) resetForViewer(vSig);
       state.viewerSig = vSig;
       state.root = document.createElement("div");
       state.root.className = "vera-tv2-browse vera-tv2-added";
@@ -39449,7 +39468,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       }
       if (!state.mounted) { mount(); return; }
       const vSig = currentViewerSig();
-      if (state.viewerSig && state.viewerSig !== vSig) {
+      if (adultSwitched() || (state.viewerSig && state.viewerSig !== vSig)) {
         resetForViewer(vSig);
         reload(true);
       } else {
@@ -41183,6 +41202,8 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       async function filterAllowed(items) {
         if (!Array.isArray(items) || !items.length) return [];
         let list = items;
+        if (list.some((x) => x && x.adult === true) && !veraAdultOptIn()) list = list.filter((x) => !x || x.adult !== true);
+        if (!list.length) return [];
         const keepFn = (typeof api !== "undefined" && api && api.phone && typeof api.phone.veraKeep === "function")
           ? api.phone.veraKeep.bind(api.phone)
           : (typeof window !== "undefined" && window.__dxbi && window.__dxbi.phone && typeof window.__dxbi.phone.veraKeep === "function")
@@ -41207,7 +41228,6 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           }
           list = out;
         }
-        if (list.some((x) => x && x.adult === true) && !veraAdultOptIn()) list = list.filter((x) => !x || x.adult !== true);
         if (typeof restrict !== "undefined" && restrict) {
           const kids = typeof restrict.kidsAge === "function" ? Number(restrict.kidsAge()) || 0 : 0;
           list = list.filter((x) => {
@@ -41228,7 +41248,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         const kids = typeof restrict.kidsAge === "function" ? Number(restrict.kidsAge()) || 0 : 0;
         if (!kids || typeof restrict.verdict !== "function") return false;
         for (const x of items) {
-          if (!x || !x.id || !x.type) continue;
+          if (!x || !x.id || !x.type || x.adult === true) continue;
           if (typeof restrict.isHidden === "function" && restrict.isHidden(x.type, x.id)) continue;
           if (typeof restrict.isAllowed === "function" && restrict.isAllowed(x.type, x.id)) continue;
           if (restrict.verdict(x.type, x.id) === null) return true;
@@ -43326,8 +43346,18 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       state.scrollRightTop = 0;
     }
 
+    // 18+ switched since the results were found: the same words are asked again
+    function adultSwitched() {
+      const on = VERA_TV2.adultOn();
+      const was = state.adultOn;
+      state.adultOn = on;
+      return was !== undefined && was !== on;
+    }
+
     function mount() {
       if (state.mounted) return;
+      const again = adultSwitched();
+      if (again) resetViewerSearchState(false);
       const nextSig = currentViewerSig();
       const viewerChanged = !!state.viewerSig && state.viewerSig !== nextSig;
       const accountChanged = viewerChanged && sigAccountPrefix(state.viewerSig) !== sigAccountPrefix(nextSig);
@@ -43344,6 +43374,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       document.body.appendChild(state.root);
       document.documentElement.classList.add("vera-tv2-on-search");
       render();
+      if (again && state.q.trim()) runSearch(state.q);
     }
 
     function unmount() {
@@ -43382,6 +43413,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         return;
       }
       const vSig = currentViewerSig();
+      const again = adultSwitched();
       if (state.viewerSig && state.viewerSig !== vSig) {
         state.viewerSig = vSig;
         resetViewerSearchState(true);
@@ -43392,6 +43424,11 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         render();
       } else {
         state.viewerSig = vSig;
+        if (again) {
+          resetViewerSearchState(false);
+          render();
+          if (state.q.trim()) runSearch(state.q);
+        }
       }
     }
 
@@ -53336,7 +53373,7 @@ function createPluginHost(overrides = {}) {
         const key = this.key("adultContent");
         if (key) host.storage.set(key, yes);
         // (Windows and web TV: the cards already on the page, AdultSafetySpec.lean section 13)
-        if (typeof document !== "undefined" && typeof restrict !== "undefined" && restrict && typeof restrict.apply === "function") restrict.apply();
+        if (typeof document !== "undefined" && document.body && typeof restrict !== "undefined" && restrict && typeof restrict.apply === "function") restrict.apply();
         return true;
       },
       audienceKey() {
