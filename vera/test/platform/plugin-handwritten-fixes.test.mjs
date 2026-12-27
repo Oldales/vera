@@ -156,6 +156,9 @@ test("Windows and web TV: a title its addon marks adult is no card with 18+ off,
     Date, Math, Number, String, Array, Map, Set, Object, Promise, parseFloat,
     isImdb: (id) => /^tt\d+$/.test(id),
     scheduleSync: () => { syncs += 1; },
+    setTimeout: () => 1, // (the late look has its own test)
+    currentRoute: () => "board",
+    location: { hash: "#/" },
     veraSearch: { allowAdult: () => on },
   });
   vm.runInContext([
@@ -178,13 +181,131 @@ test("Windows and web TV: a title its addon marks adult is no card with 18+ off,
   assert.equal(syncs, 2, "and only once");
   const off = (id, own) => {
     const attrs = {};
-    restrict.card({ dataset: {}, toggleAttribute(k, v) { attrs[k] = v; } }, { type: "movie", id }, own);
+    restrict.card({ dataset: {}, closest: () => null, toggleAttribute(k, v) { attrs[k] = v; } }, { type: "movie", id }, own);
     return attrs["data-dx-off"];
   };
   assert.deepEqual(["tt1", "tt2", "tt3", "tt4"].map((id) => off(id)), [false, true, true, false]);
   assert.equal(off("tt2", true), false);
   on = true;
   assert.deepEqual(["tt1", "tt2", "tt3"].map((id) => off(id)), [false, false, false]);
+});
+
+test("Windows and web TV: an addon's row that comes just after the last look still has its marked titles hidden", async () => {
+  const src = plugin();
+  let on = false;
+  let route = "board";
+  let query = "";
+  let fails = false;
+  let content = [];
+  const reads = [];
+  const timers = [];
+  const ctx = vm.createContext({
+    Date, Math, Number, String, Array, Map, Set, Object, Promise, parseFloat, IN_TV: false,
+    isImdb: (id) => /^tt\d+$/.test(id),
+    setTimeout: (fn, ms) => { timers.push([fn, ms]); return timers.length; },
+    metadataSource: { generation: 1, refresh() {} },
+    currentRoute: () => route,
+    location: { get hash() { return `#/${route}${query}`; } },
+    core: () => ({ getState: async (model) => { reads.push(model); if (fails) throw new Error("not loaded"); return model === "board" ? { catalogs: [{ content: { content } }] } : {}; } }),
+    scheduleSync: () => {},
+    veraSearch: { allowAdult: () => on },
+  });
+  vm.runInContext([
+    between(src, "/* VERA:BEGIN vera/core/adult-safety.js */", "/* VERA:END vera/core/adult-safety.js */"),
+    between(src, "  const coreMeta = {", "\n  // Posters that already print a rating"),
+    `const restrict = { verdict: () => true,\n${between(src, "    card(card, info, own = false) {", "\n    // A row with nothing left to show")} };`,
+    "this.out = { coreMeta, restrict };",
+  ].join("\n"), ctx);
+  const { coreMeta, restrict } = ctx.out;
+  const title = (id, more) => ({ id, type: "movie", name: id, poster: "p", links: [], ...more });
+  const off = (id, own, row = "") => {
+    const attrs = {};
+    restrict.card({ dataset: {}, closest: (rows) => (row && rows.includes(row) ? {} : null), toggleAttribute(k, v) { attrs[k] = v; } }, { type: "movie", id }, own);
+    return attrs["data-dx-off"];
+  };
+  content = [title("tt1")];
+  await coreMeta.refresh();
+  // the addon answers now, inside the 4 seconds
+  content = [title("tt1"), title("tt2", { links: [{ category: "Genres", name: "Adult" }] }), title("tt3")];
+  await coreMeta.refresh();
+  reads.length = 0;
+  assert.equal(off("tt1"), false);
+  assert.equal(timers.length, 0, "a known title asks nothing");
+  assert.equal(off("tt9", true), false);
+  assert.equal(timers.length, 0, "nor does the viewer's own");
+  assert.deepEqual([off("tt2"), off("tt3")], [false, false]);
+  assert.equal(timers.length, 1, "once for the cards that came together");
+  assert.ok(timers[0][1] < 1000);
+  const look = async (n) => { timers[n][0](); await new Promise((done) => setImmediate(done)); };
+  await look(0);
+  assert.deepEqual(reads, ["board"], "only the page's own model");
+  assert.deepEqual([off("tt2"), off("tt3")], [true, false]);
+  // Vera's own rows aren't in the core: nothing to ask there
+  off("tt8", false, ".dxe-foryou");
+  assert.equal(timers.length, 1);
+  // a title the core never tells of is asked for once, not on every sync
+  off("tt4");
+  await look(1);
+  off("tt4");
+  assert.equal(timers.length, 2);
+  // with 18+ on nobody asks, and a switch back does
+  on = true;
+  off("tt5");
+  assert.equal(timers.length, 2);
+  on = false;
+  off("tt5");
+  assert.equal(timers.length, 3);
+  // turned to a title's page before the read: nothing is read there, and back on the page it asks again
+  content = [title("tt5", { links: [{ category: "Genres", name: "Adult" }] })];
+  route = "detail";
+  reads.length = 0;
+  await look(2);
+  off("tt5");
+  assert.deepEqual([reads.length, timers.length], [0, 3]);
+  route = "board";
+  assert.equal(off("tt5"), false);
+  // a read that fails doesn't count either
+  fails = true;
+  await look(3);
+  fails = false;
+  assert.equal(off("tt5"), false);
+  await look(4);
+  assert.equal(off("tt5"), true);
+  // cards the usual look is already bringing (a page just opened) aren't read a second time
+  content = [title("tt6")];
+  coreMeta.at = 0;
+  reads.length = 0;
+  coreMeta.refresh();
+  off("tt6");
+  await look(5);
+  assert.deepEqual(reads.filter((m) => m === "board"), ["board"]);
+  // another filter on the same page: the read finds the new list still empty, and the title asks again there
+  content = [];
+  off("tt7");
+  query = "?genre=b";
+  await look(6);
+  content = [title("tt7", { links: [{ category: "Genres", name: "Adult" }] })];
+  assert.equal(off("tt7"), false);
+  await look(7);
+  assert.equal(off("tt7"), true);
+  // what comes while a read runs waits for the next one, and what that read was for isn't asked twice
+  off("tt10");
+  reads.length = 0;
+  timers[8][0]();
+  await Promise.resolve();
+  off("tt10");
+  off("tt11");
+  assert.equal(timers.length, 9);
+  await new Promise((done) => setImmediate(done));
+  assert.equal(timers.length, 10);
+  await look(9);
+  assert.deepEqual([reads.length, timers.length], [2, 10]);
+  // another account or language: what waited is dropped with the rest
+  off("tt12");
+  coreMeta.waiting.clear();
+  reads.length = 0;
+  await look(10);
+  assert.deepEqual([reads.length, timers.length], [0, 11]);
 });
 
 test("Switching 18+ has the cards already on the page gone over again", () => {

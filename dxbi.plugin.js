@@ -1856,6 +1856,8 @@ function selectBrandPills(type, networks, companies, { anime = false, originCoun
         this.generation++;
         addonMetaCache.clear();
         coreMeta.map.clear();
+        coreMeta.asked.clear();
+        if (changed) coreMeta.waiting.clear(); // (at the start the first cards may wait already, and nothing else has them read)
         coreMeta.at = 0;
         if (changed) { hero.reset(); if (preview.close) { preview.prep = null; preview.close(true); } }
       })().catch(() => { /* core is still starting */ }).finally(() => { this.pending = null; });
@@ -2543,12 +2545,17 @@ function selectBrandPills(type, networks, companies, { anime = false, originCoun
     MODELS: ["board", "discover", "search", "library", "continue_watching_preview"],
     page: null,
 
+    // The model behind a page
+    own(page) {
+      return { board: "board", discover: "discover", search: "search", library: "library", continuewatching: "library" }[page];
+    },
+
     // Vera (REV 178): on the computer, the model behind the page on screen (and Continue Watching). Reading all five
     // copied every one of them out of Stremio's core, up to every 4 s. A page that isn't one of them (a title's) reads
     // them all once, when it opens.
     models(fresh) {
       if (IN_TV) return this.MODELS;
-      const own = { board: "board", discover: "discover", search: "search", library: "library", continuewatching: "library" }[this.page];
+      const own = this.own(this.page);
       return own ? [own, "continue_watching_preview"] : fresh ? this.MODELS : ["continue_watching_preview"];
     },
 
@@ -2573,6 +2580,55 @@ function selectBrandPills(type, networks, companies, { anime = false, originCoun
         }
       })();
       return this.loading;
+    },
+
+    // Vera: a card that came after the last look, with 18+ off. refresh() waits 4 s and nothing calls it on a page that
+    // stands still, so an addon's late row would show its marked titles (AdultSafetySpec.lean section 13). The page's own
+    // model is read again, once for the cards that came together and only for those no other read told of. Which cards
+    // wait and which were asked for goes by the whole address: another search or filter starts afresh. Vera's own rows
+    // (For you, a pinned Mood) aren't in the core.
+    place: null,
+    asked: new Set(),
+    waiting: new Set(),
+    lateTimer: null,
+    late(type, id, card) {
+      const key = `${type}:${id}`;
+      if (this.map.has(key) || veraSearch.allowAdult()) return;
+      if (this.place !== location.hash) {
+        this.place = location.hash;
+        this.asked.clear();
+        this.waiting.clear();
+      }
+      if (this.asked.has(key) || this.waiting.has(key) || !this.own(currentRoute())) return;
+      if (card.closest(".dxe-foryou, .vera-tv2-pinned-mood")) return;
+      this.waiting.add(key);
+      this.lateSoon();
+    },
+    // One at a time: what comes while it reads has the next one
+    lateSoon() {
+      if (this.lateTimer) return;
+      this.lateTimer = setTimeout(async () => {
+        try { await this.readLate(); } finally { this.lateTimer = null; }
+        if (this.waiting.size) this.lateSoon();
+      }, 300);
+    },
+    async readLate() {
+      for (let seen = null; seen !== this.loading;) { seen = this.loading; await seen; } // (it may be bringing these)
+      const place = location.hash;
+      if (place !== this.place) { this.waiting.clear(); return; } // (back there, they ask again)
+      for (const key of [...this.waiting]) if (this.map.has(key)) this.waiting.delete(key);
+      const keys = [...this.waiting];
+      const { getState } = core();
+      if (!keys.length || !getState) { this.waiting.clear(); return; }
+      const generation = metadataSource.generation;
+      let state = null;
+      try { state = await getState(this.own(currentRoute())); } catch (_) { /* not loaded: asked again with the next sync */ }
+      if (generation !== metadataSource.generation || place !== this.place || place !== location.hash) return;
+      for (const key of keys) {
+        this.waiting.delete(key);
+        if (state) this.asked.add(key);
+      }
+      if (state) this.collect(state, 0);
     },
 
     // Walk a state tree and remember anything that looks like a title
@@ -22856,6 +22912,7 @@ const syncPack = {
     // viewer started or saved it, not because an addon lists it
     card(card, info, own = false) {
       if (!info) return;
+      if (!own) coreMeta.late(info.type, info.id, card);
       const marked = !own && (coreMeta.get(info.type, info.id) || {}).adult === true && !veraSearch.allowAdult();
       const v = marked ? false : this.verdict(info.type, info.id);
       card.toggleAttribute("data-dx-off", v === false);

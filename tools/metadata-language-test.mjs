@@ -103,6 +103,14 @@ assert.equal(a.requests.filter(url => url.includes("/meta/")).length, count, "sa
 assert.ok(!JSON.stringify([...a.persisted]).includes("key=fixture"));
 console.log("PASS previews prefer configured text; metadata cache stays in memory and preserves URL configuration");
 
+const starting = setup();
+starting.coreMeta.waiting.add("movie:tt1234567");
+await starting.metadataSource.refresh();
+assert.equal(starting.coreMeta.waiting.size, 1, "the first setup of a start keeps the cards that wait for their marks");
+starting.state.profile.settings.interfaceLanguage = "de-DE";
+await starting.refresh();
+assert.equal(starting.coreMeta.waiting.size, 0, "another setup drops them");
+
 const catalogOnly = setup();
 catalogOnly.state.profile.addons = [catalogOnly.stock];
 await catalogOnly.metadataSource.refresh(); await catalogOnly.coreMeta.refresh(true);
