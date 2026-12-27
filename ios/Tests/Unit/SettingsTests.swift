@@ -127,6 +127,13 @@ final class SettingsTests: XCTestCase {
         }
     }
 
+    /** The three switches for matching by story and taste, as on Android: Moods, More Like This and For you use them here too */
+    func testSimilarStoryAndTasteCanBeSet() {
+        for key in ["veraVectorMoods", "veraVectorMoreLike", "veraVectorForYou"] {
+            XCTAssertFalse(DxbiSettingsView.leaveOut.contains(key), key)
+        }
+    }
+
     func testNamesShortLabelsAndSummaries() {
         XCTAssertEqual(SettingsCatalog.shortLabel("Watch party: follow the host"), "Follow the host")
         XCTAssertEqual(SettingsCatalog.shortLabel("Reviews: critics"), "Critics")

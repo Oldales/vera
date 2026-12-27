@@ -90,6 +90,19 @@ extension ScreenTests {
                     app.buttons["Done"].firstMatch.tap()
                 }
             }
+
+            // Similar story & taste: the switches for Moods and More Like This are there, and work
+            for name in ["Moods by description", "Similar stories in More Like This"] {
+                let row = app.switches.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
+                scroll(to: row, inset: 170)
+                XCTAssertTrue(row.exists, "\"\(name)\" isn't in Settings")
+                XCTAssertEqual(row.value as? String, "1", "\(name): on from the start, as on Android")
+                for value in ["0", "1"] {
+                    row.tap()
+                    wait(for: [expectation(for: NSPredicate(format: "value == %@", value), evaluatedWith: row)], timeout: 5)
+                }
+            }
+            shot("settings-ai-api-keys-2")
             goBack()
 
             // Privacy & sync + Sync server + Delete my data
