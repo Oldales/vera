@@ -17,7 +17,6 @@ struct DxbiSettingsView: View {
         "addonTools", "posterAccent", "crispPosters", "streamTools", "streamRows", "splash", "introSound",
         "uiSounds", "focusColour", "videoRowsOnly", "newEpisodes", "accent", "tvTorrents",
         "trailerDelay", "watchedTitles", "myList",
-        "veraVectorMoods", "veraVectorMoreLike",
     ]
 
     nonisolated static var leaveOut: Set<String> { webOnly }

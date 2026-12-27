@@ -20,6 +20,143 @@ final class NoticesTests: XCTestCase {
         XCTAssertEqual(Updates.release(from: answer(["name": "Vera-iOS.ipa"]))?.size, 0)
     }
 
+    // MARK: - Refresh Vera (Engine/RefreshReminder.swift, RefreshReminderSpec.lean)
+
+    private func profile(_ list: String) -> Data {
+        // (as signed files are: other bytes before and after the list)
+        Data([0x30, 0x82, 0xFF, 0x00]) + Data("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\(list)</dict></plist>".utf8) + Data([0x00, 0xA0, 0x82])
+    }
+
+    func testUntilWhenVeraIsSigned() throws {
+        let dates = "<key>CreationDate</key><date>2027-01-01T10:00:00Z</date><key>ExpirationDate</key><date>2027-01-08T10:00:00Z</date>"
+        let free = try XCTUnwrap(Signing.read(profile(dates + "<key>TimeToLive</key><integer>7</integer>")))
+        XCTAssertEqual(free.expires, ISO8601DateFormatter().date(from: "2027-01-08T10:00:00Z"))
+        XCTAssertEqual(free.days, 7)
+        XCTAssertEqual(Signing.read(profile(dates))?.days, 7, "from its dates")
+        XCTAssertNil(Signing.read(profile("<key>Name</key><string>x</string>")))
+        XCTAssertNil(Signing.read(Data("no list".utf8)))
+        XCTAssertNil(Signing.read(Data()))
+    }
+
+    private var newYork: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "America/New_York")!
+        return calendar
+    }
+
+    private func at(_ day: Int, _ hour: Int, _ minute: Int = 0) -> Date {
+        newYork.date(from: DateComponents(year: 2027, month: 1, day: day, hour: hour, minute: minute))!
+    }
+
+    func testRemindersComeInTimeAndNotAtNight() {
+        func planned(_ expires: Date, now: Date) -> [Date] { RefreshRules.planned(expires: expires, now: now, newYork) }
+        XCTAssertEqual(planned(at(8, 15), now: at(1, 15)), [at(7, 15), at(8, 12)])
+        XCTAssertEqual(planned(at(8, 2), now: at(1, 2)), [at(6, 20), at(7, 20)], "never at two in the morning")
+        XCTAssertEqual(planned(at(8, 23, 30), now: at(1, 23)), [at(7, 20), at(8, 20, 30)])
+        XCTAssertEqual(planned(at(8, 15), now: at(8, 9)), [at(8, 12)], "the day before has passed")
+        XCTAssertEqual(planned(at(8, 15), now: at(8, 14)), [])
+        for hour in 0..<24 {
+            for minute in [0, 59] {
+                let expires = at(10, hour, minute), found = planned(expires, now: at(1, 0))
+                XCTAssertEqual(found.count, 2)
+                XCTAssertLessThan(found[0], found[1])
+                XCTAssertLessThan(found[1], expires)
+                for moment in found { XCTAssertTrue((9..<21).contains(newYork.component(.hour, from: moment)), "\(hour):\(minute)") }
+            }
+        }
+    }
+
+    func testWhatComesByItself() {
+        let free = Signing(expires: at(8, 15), days: 7), paid = Signing(expires: at(8, 15), days: 365)
+        func notice(_ signing: Signing, _ now: Date, told: Date? = nil, asked: Bool = false, on: Bool = false) -> RefreshRules.Notice {
+            RefreshRules.notice(signing, now: now, toldFor: told, asked: asked, remindersOn: on)
+        }
+        XCTAssertEqual(notice(free, at(1, 15)), .question)
+        XCTAssertEqual(notice(free, at(1, 15), asked: true), .none)
+        XCTAssertEqual(notice(free, at(1, 15), on: true), .none)
+        XCTAssertEqual(notice(paid, at(1, 15)), .none)
+        XCTAssertEqual(notice(free, at(7, 15), asked: true, on: true), .due)
+        XCTAssertEqual(notice(paid, at(7, 15)), .due)
+        XCTAssertEqual(notice(free, at(7, 15), told: free.expires, asked: true), .none, "once for each signing")
+        XCTAssertEqual(notice(free, at(7, 15), told: at(1, 15), asked: true), .due, "signed again since")
+        XCTAssertEqual(notice(free, at(8, 15)), .none)
+    }
+
+    @MainActor
+    private final class Centre: ReminderCentre {
+        var allowed = RefreshReminder.Permission.unknown
+        var says = RefreshReminder.Permission.allowed
+        var planned: [String: Date] = [:]
+        var bodies: [String] = []
+        var cleared = 0
+        /** While iOS is still taking a reminder */
+        var during: (@MainActor () -> Void)?
+
+        func ask() async { allowed = says }
+        func permission() async -> RefreshReminder.Permission { allowed }
+        func add(_ id: String, title: String, body: String, at moment: Date) async {
+            during?()
+            planned[id] = moment
+            bodies.append(body)
+        }
+        func removePlanned(_ ids: [String]) { for id in ids { planned[id] = nil } }
+        func removeShown(_ ids: [String]) { cleared += 1 }
+    }
+
+    @MainActor
+    func testRemindersAreOnlyThereWhenAskedForAndAllowed() async throws {
+        let store = "vera.tests.refresh", defaults = try XCTUnwrap(UserDefaults(suiteName: store))
+        defaults.removePersistentDomain(forName: store)
+        defer { defaults.removePersistentDomain(forName: store) }
+        let centre = Centre(), signing = Signing(expires: Date().addingTimeInterval(6 * 86_400), days: 7)
+        let reminder = RefreshReminder(signing: signing, centre: centre, defaults: defaults)
+
+        await reminder.freshen()
+        XCTAssertEqual(centre.planned, [:], "nobody asked for them")
+        await reminder.turnOn()
+        XCTAssertTrue(reminder.on)
+        XCTAssertEqual(centre.planned.values.sorted(), RefreshRules.planned(expires: signing.expires, now: Date()))
+        XCTAssertTrue(centre.bodies.allSatisfy { $0.contains("Refresh All") })
+        await reminder.freshen()
+        XCTAssertEqual(centre.planned.count, 2, "planned again, not twice")
+        XCTAssertEqual(centre.cleared, 1, "what was shown stays while the date does")
+
+        // the next start, with Vera signed again
+        let next = Signing(expires: signing.expires.addingTimeInterval(86_400), days: 7)
+        let again = RefreshReminder(signing: next, centre: centre, defaults: defaults)
+        await again.freshen()
+        XCTAssertEqual(centre.planned.values.sorted(), RefreshRules.planned(expires: next.expires, now: Date()))
+        XCTAssertEqual(centre.cleared, 2)
+
+        again.turnOff()
+        XCTAssertEqual(centre.planned, [:])
+        await again.freshen()
+        XCTAssertEqual(centre.planned, [:])
+
+        // turned off while iOS is still taking the first one
+        centre.during = { again.turnOff() }
+        await again.turnOn()
+        XCTAssertEqual(centre.planned, [:])
+        XCTAssertFalse(again.on)
+
+        // a no in iOS
+        centre.during = nil
+        centre.says = .denied
+        await again.turnOn()
+        XCTAssertFalse(again.on)
+        XCTAssertEqual(again.permission, .denied)
+        XCTAssertEqual(centre.planned, [:])
+    }
+
+    func testHowLongIsLeft() {
+        XCTAssertEqual(RefreshRules.leftText(7 * 86_400 - 60), "6 days left")
+        XCTAssertEqual(RefreshRules.leftText(48 * 3600), "2 days left")
+        XCTAssertEqual(RefreshRules.leftText(47.5 * 3600), "47 hours left")
+        XCTAssertEqual(RefreshRules.leftText(3600), "1 hour left")
+        XCTAssertEqual(RefreshRules.leftText(60), "Less than an hour left")
+        XCTAssertEqual(RefreshRules.leftText(0), "Run out")
+    }
+
     func testSizeAsAndroidWritesIt() {
         XCTAssertEqual(Updates.sizeText(48_024_781), "45.8 MB")
         XCTAssertEqual(Updates.sizeText(500_000), "488 KB")

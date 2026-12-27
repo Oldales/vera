@@ -59,6 +59,12 @@ What Vera tells of itself (a new version, What's new) is a `NoticeSheet`: as tal
 reach. A screen with nothing on it because its sources failed shows `ReachFailure`, Android's *Couldn't reach your addons*.
 Both are in `UI/Notices/`.
 
+**Until when Vera opens** is in the profile it was signed with (`embedded.mobileprovision`, 7 days with a free Apple Account), which
+`Engine/RefreshReminder.swift` reads. Its reminders are iOS notifications of the phone itself, planned again each time Vera opens; SideStore
+may refresh Vera without opening it, so their words allow for that. `RefreshSheet` waits its turn behind What's new and a new
+version. A fixture says when it runs out with `vera.signing` (`hours`, `days`, `notifications`); the simulator has no such profile
+otherwise, so the real date and the real notification only show on an iPhone.
+
 Wick–Porcelain Lumi is drawn in `UI/Lumi/` (`LumiArtwork.swift`, `LumiCostume.swift`, `LumiAppearance.swift`,
 `LumiSpiralHop.swift`, `LumiLife.swift`, `LumiFlarePose.swift`, `LumiMarkLife.swift`, `LumiStageArt.swift`,
 `LumiOnScreen.swift`, `LumiMark.swift`) from the same 136-unit model sheet, wardrobe rules and timings as Android.

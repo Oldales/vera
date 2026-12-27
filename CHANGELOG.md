@@ -14,6 +14,11 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   opening with slowed animations, it leaves at once instead of lying over the screen you went to for a moment. The one-time
   tip about it now comes from the arrow itself, so a kids profile's "Not for you" page, which has none, doesn't use it up
   (`VeraTitlePage.kt` `rests`, `VeraHoldBack.kt`).
+- **A reminder before Vera stops opening (iPhone and iPad):** Vera installed with SideStore or AltStore is signed for a few days
+  at a time, 7 with a free Apple Account. Vera now reads that date and offers once to notify you: the day before, and again a few
+  hours before, never at night. *Profile → Keep Vera working* has the date, how to refresh, and the switch. A sheet also says so
+  when it runs out within two days (`ios/Dxbi/Engine/RefreshReminder.swift`, `ios/Dxbi/UI/Notices/RefreshView.swift`,
+  `RefreshReminderSpec.lean`).
 - **Adult titles from addons stay out of the lists with 18+ off (all platforms):** An addon can mark a title adult with a
   flag, a certificate or a genre. Home and Search on phones and native TV, and Search on the web TV app, cut a title down to
   its card before they filtered, which lost the mark, and the phone's filter never looked for one. Such titles showed with
@@ -24,6 +29,9 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   waits for the addons instead of showing it (`VeraRestrict.kt` `titleMarkedAdult`, `VeraAddonUrl.kt`, `Stremio.kt`,
   `dxbi.plugin.js` `restrict.card`, `vera/bridge/views.js`, `vera/tv2/search/fetch.js`, `vera/tv2/browse/data.js`,
   `AdultSafetySpec.lean` section 13).
+- **Two more switches in Settings (iPhone and iPad):** *Settings → AI & API keys* has *Moods by description* and *Similar
+  stories in More Like This*, as on Android. Both were already at work on the iPhone, but couldn't be switched off there
+  (`ios/Dxbi/UI/Settings/VeraSettingsView.swift`).
 - **Small player fixes (iPhone and iPad):** Going on to another video in a watch party no longer shows the page behind the
   player for a moment, Restart's list of streams waits for its own answer, turning the phone works again after *Upright*,
   VoiceOver stays in the player's settings and guide while they're open, and a quick tap on Lumi counts as a tap on a busy phone.

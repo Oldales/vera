@@ -1,0 +1,10 @@
+{
+  "from": "kids-pin.json",
+  "dx": {
+    "vera.signing": {
+      "hours": 26.5,
+      "days": 7,
+      "notifications": "allowed"
+    }
+  }
+}
