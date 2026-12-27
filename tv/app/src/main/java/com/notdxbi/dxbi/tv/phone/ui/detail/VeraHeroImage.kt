@@ -19,7 +19,9 @@ import com.notdxbi.dxbi.tv.phone.net.veraPluginSettings
 import com.notdxbi.dxbi.tv.phone.ui.veraGridPoster
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -39,9 +41,21 @@ import java.util.concurrent.ConcurrentHashMap
  */
 internal object VeraHeroPick {
     private const val MAX = 300
+    private const val DISK_TTL_MS = 30L * 86_400_000L
     private val chosen = CoalescedCache<String, String>(MAX, mode = CoalescingMode.REF_COUNTED)
     /** The posters downloaded this session (Coil keeps them on disk) */
     private val fetched = CoalescedCache<String, Boolean>(MAX, mode = CoalescingMode.REF_COUNTED)
+    @Volatile private var disk: VeraDiskCache? = null
+    @Volatile private var appContext: Context? = null
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private fun disk(context: Context): VeraDiskCache {
+        val app = context.applicationContext
+        appContext = app
+        return disk ?: synchronized(this) {
+            disk ?: VeraDiskCache(File(app.cacheDir, "vera-hero-picks"), maxEntries = 500).also { disk = it }
+        }
+    }
 
     // (the card at grid size, as Search, the rows and the prefetch have it: the banner's w1280 poster is the same)
     fun key(type: String, id: String, card: String?) = "$type:$id|${veraGridPoster(card).orEmpty()}"
@@ -49,9 +63,16 @@ internal object VeraHeroPick {
     fun cached(key: String): String? = chosen.get(key)
 
     /** (what's being compared or downloaded goes on: a page may be waiting for it) */
-    fun clear() {
+    fun clear(context: Context? = null) {
         chosen.clear(cancelInFlight = false)
         fetched.clear(cancelInFlight = false)
+        val ctx = context?.applicationContext ?: appContext
+        val existing = disk
+        if (existing != null) {
+            ioScope.launch { runCatching { existing.clear() } }
+        } else if (ctx != null) {
+            ioScope.launch { runCatching { disk(ctx).clear() } }
+        }
     }
 
     private class Pick(val url: String, val decided: Boolean)
@@ -62,12 +83,22 @@ internal object VeraHeroPick {
             if (candidates.any { it.url == c }) return c
             chosen.remove(key)
         }
+        val diskKey = "pick:$key"
+        val saved = withContext(Dispatchers.IO) { disk(context).getString(diskKey) }
+        if (saved != null && candidates.any { it.url == saved }) {
+            chosen.put(key, saved)
+            return saved
+        }
         return chosen.getOrFetchMapped(
             key,
             flightKey = key to candidates.map { it.url },
             fromCached = { Pick(it, true) },
             extractCacheValue = { p -> p.url.takeIf { p.decided } },
-        ) { compare(context, card, candidates) }.url
+        ) {
+            compare(context, card, candidates).also { p ->
+                if (p.decided) withContext(Dispatchers.IO) { disk(context).put(diskKey, p.url, DISK_TTL_MS) }
+            }
+        }.url
     }
 
     /**

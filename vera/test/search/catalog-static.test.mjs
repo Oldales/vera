@@ -301,3 +301,342 @@ test("moreOf skips tmdbFind when cachedTitleIntel is warm and falls back once on
   assert.equal(stale.calls.filter((c) => c.url.includes("/s/v1/frt/")).length, 1, "prestarted franchise is reused without re-fetching");
   assert.ok(stale.calls.every((c) => c.url.startsWith("https://static.test/")), "stale fallback still uses 0 Worker calls");
 });
+
+test("Catalog Fast Path skips TMDB discover/credits/external_ids fan-out and uses direct fr via collectionId with 0 Worker calls", async () => {
+  const tShard = shardOf("tt0133093", NEIGHBOR_SHARD_BITS);
+  const nbShard = shardOf("movie:603", NEIGHBOR_SHARD_BITS);
+  const frShard = shardOf("tvdb:3", SHARD_BITS);
+  const neighbors = Array.from({ length: 14 }, (_, i) => ({
+    id: `movie:${1000 + i}`, catalogId: `movie:${1000 + i}`, media: "movie",
+    tmdbId: 1000 + i, imdbId: `tt00100${String(i).padStart(2, "0")}`,
+    title: `Neighbor ${i}`, releaseDate: "2005-01-01", posterPath: `/n${i}.jpg`,
+    genreIds: [28, 878], score: 820 - i * 5, sim: 860 - i * 15, why: ["Cyberpunk"], isAdult: false,
+    scores: { tmdb: { r: 7.9, v: 2000 } },
+  }));
+  const semantic = Array.from({ length: 10 }, (_, i) => ({
+    id: `movie:${2000 + i}`, catalogId: `movie:${2000 + i}`, media: "movie",
+    tmdbId: 2000 + i, imdbId: `tt00200${String(i).padStart(2, "0")}`,
+    title: `Semantic ${i}`, releaseDate: "2008-01-01", posterPath: `/s${i}.jpg`,
+    genreIds: [28, 878], score: 800 - i * 5, sim: 870 - i * 10, isAdult: false,
+    scores: { tmdb: { r: 7.8, v: 1500 } },
+  }));
+  const { catalog, host, calls } = makeHarness({
+    [`https://static.test/s/v1/t/${tShard}.json`]: {
+      "tt0133093": { id: "tt0133093", catalogId: "movie:603", media: "movie", tmdbId: 603, imdbId: "tt0133093", title: "The Matrix", year: 1999, genreIds: [28, 878], collectionId: "tvdb:3" },
+    },
+    [`https://static.test/s/v1/nb/${nbShard}.json`]: {
+      "movie:603": { id: "tt0133093", catalogId: "movie:603", neighbors, semantic, semanticGeneration: "g1" },
+    },
+    [`https://static.test/s/v1/fr/${frShard}.json`]: {
+      "tvdb:3": {
+        schemaVersion: 1, collectionId: "tvdb:3", name: "The Matrix Collection",
+        items: [
+          { id: "tt0133093", imdbId: "tt0133093", media: "movie", tmdbId: 603, title: "The Matrix", releaseDate: "1999-03-31", posterPath: "/m1.jpg" },
+          { id: "tt0234215", imdbId: "tt0234215", media: "movie", tmdbId: 604, title: "Reloaded", releaseDate: "2003-05-15", posterPath: "/m2.jpg" },
+        ],
+      },
+    },
+  }, { hostOpts: { apiKeys: { tmdbKey: "k" }, settings: { veraVectorMoreLike: true, veraAiRerank: false } } });
+
+  const tmdbPaths = [];
+  const search = {
+    async tmdbFind() { tmdbPaths.push("find"); return { movie_results: [{ id: 603 }] }; },
+    async get(path) {
+      tmdbPaths.push(path);
+      if (path === "movie/603/videos") return { results: [{ site: "YouTube", key: "vKQi3bBA1y8", name: "Trailer", type: "Trailer" }] };
+      if (path === "movie/603") return { id: 603, title: "The Matrix", genres: [{ id: 28 }, { id: 878 }], keywords: { keywords: [] }, credits: { crew: [] }, recommendations: { results: [] }, similar: { results: [] } };
+      throw new Error("Catalog Fast Path must not call TMDB fan-out " + path);
+    },
+    async imdb() { throw new Error("Catalog Fast Path must not call external_ids"); },
+    async libraryFlags() { return new Map(); },
+    viewerStillActive() { return () => true; },
+  };
+  await catalog.fetchTitleIntel("movie", "tt0133093");
+  const ml = createMoreLike({ host, search, catalog, vectors: veraVectors });
+  const res = await ml.more("movie", "tt0133093");
+  assert.equal(res.like.length, 20);
+  assert.equal(res.collection.name, "The Matrix Collection");
+  assert.equal(res.videos.length, 1);
+  assert.ok(tmdbPaths.every((p) => p === "movie/603" || p === "movie/603/videos"), "no discover/person/external_ids TMDB calls");
+  assert.equal(calls.filter((c) => c.url.includes("/s/v1/frt/")).length, 0, "canonical collectionId skips frt hop");
+  assert.ok(calls.every((c) => c.url.startsWith("https://static.test/")), "0 Worker calls");
+});
+
+test("Catalog Fast Path falls back on restricted audience, AI on, <12 eligible, series without collection, and tmdb_col alias uses frt", async () => {
+  const tShard = shardOf("tt0133093", NEIGHBOR_SHARD_BITS);
+  const nbShard = shardOf("movie:603", NEIGHBOR_SHARD_BITS);
+  const frShard = shardOf("tvdb:3", SHARD_BITS);
+  const strongNeighbors = Array.from({ length: 14 }, (_, i) => ({
+    id: `movie:${1000 + i}`, catalogId: `movie:${1000 + i}`, media: "movie",
+    tmdbId: 1000 + i, imdbId: `tt00100${String(i).padStart(2, "0")}`,
+    title: `Neighbor ${i}`, releaseDate: "2005-01-01", posterPath: `/n${i}.jpg`,
+    genreIds: [28, 878], score: 820 - i * 5, sim: 860 - i * 15, why: ["Cyberpunk"], isAdult: false,
+    scores: { tmdb: { r: 7.9, v: 2000 } },
+  }));
+  const fullDetail = (id = 603, media = "movie") => ({
+    id, title: "Title", name: "Title", original_language: "en", genres: [{ id: 28 }],
+    keywords: { keywords: [], results: [] }, credits: { crew: [] },
+    recommendations: { results: [] }, similar: { results: [] },
+  });
+
+  // 1. Restricted audience (kidsSafe) must NOT take fast path or touch static host
+  {
+    const { catalog, host, calls } = makeHarness({
+      [`https://static.test/s/v1/t/${tShard}.json`]: {
+        "tt0133093": { id: "tt0133093", catalogId: "movie:603", media: "movie", tmdbId: 603, imdbId: "tt0133093", title: "The Matrix", genreIds: [28, 878], collectionId: "tvdb:3" },
+      },
+      [`https://static.test/s/v1/nb/${nbShard}.json`]: {
+        "movie:603": { id: "tt0133093", catalogId: "movie:603", neighbors: strongNeighbors, semantic: [] },
+      },
+      [`https://worker.test/v1/neighbors/movie:603?limit=18&media=movie&kidsSafe=1&semantic=1`]: { neighbors: [], semantic: [] },
+      [`https://worker.test/v1/franchise/tt0133093?kidsSafe=1`]: { collectionId: null, items: [] },
+    }, { hostOpts: { apiKeys: { tmdbKey: "k" }, settings: { veraVectorMoreLike: true, veraAiRerank: false }, viewer: { id: "kid1", kids: true } } });
+    let detailCalled = 0;
+    const search = {
+      async tmdbFind() { return { movie_results: [{ id: 603 }] }; },
+      async get(path) {
+        if (path === "movie/603") { detailCalled++; return fullDetail(603); }
+        if (path === "movie/603/videos") return { results: [] };
+        return {};
+      },
+      async imdb() { return null; },
+      async libraryFlags() { return new Map(); },
+      viewerStillActive() { return () => true; },
+    };
+    const ml = createMoreLike({ host, search, catalog, vectors: veraVectors });
+    await ml.more("movie", "tt0133093");
+    assert.equal(detailCalled, 1, "kids profile must skip Catalog Fast Path and run full TMDB detail");
+    assert.equal(calls.filter((c) => c.url.includes("/s/v1/t/")).length, 0, "kids profile never prestarts fast-path static title shard");
+  }
+
+  // 1a. 18+ profile must skip Catalog Fast Path AND never touch static shards
+  {
+    const { catalog, host, calls } = makeHarness({
+      [`https://static.test/s/v1/t/${tShard}.json`]: {
+        "tt0133093": { id: "tt0133093", catalogId: "movie:603", media: "movie", tmdbId: 603, imdbId: "tt0133093", title: "The Matrix", genreIds: [28, 878], collectionId: "tvdb:3" },
+      },
+      [`https://static.test/s/v1/nb/${nbShard}.json`]: {
+        "movie:603": { id: "tt0133093", catalogId: "movie:603", neighbors: strongNeighbors, semantic: [] },
+      },
+      [`https://worker.test/v1/neighbors/movie:603?limit=18&media=movie&includeAdult=1&semantic=1`]: { neighbors: [], semantic: [] },
+      [`https://worker.test/v1/franchise/tt0133093?includeAdult=1`]: { collectionId: null, items: [] },
+    }, { hostOpts: { apiKeys: { tmdbKey: "k" }, settings: { veraVectorMoreLike: true, veraAiRerank: false }, viewer: { id: "adult1", kids: false } } });
+    host.viewer.setAllowAdult(true);
+    let detailCalled = 0;
+    const search = {
+      async tmdbFind() { return { movie_results: [{ id: 603 }] }; },
+      async get(path) {
+        if (path === "movie/603") { detailCalled++; return fullDetail(603); }
+        if (path === "movie/603/videos") return { results: [] };
+        return {};
+      },
+      async imdb() { return null; },
+      async libraryFlags() { return new Map(); },
+      viewerStillActive() { return () => true; },
+    };
+    const ml = createMoreLike({ host, search, catalog, vectors: veraVectors });
+    await ml.more("movie", "tt0133093");
+    assert.equal(detailCalled, 1, "18+ profile must skip Catalog Fast Path and run full TMDB detail");
+    assert.equal(calls.filter((c) => c.url.startsWith("https://static.test/")).length, 0, "18+ profile never reads static shards");
+  }
+
+  // 1b. AI rerank on must skip Catalog Fast Path and run full TMDB detail
+  {
+    const { catalog, host } = makeHarness({
+      [`https://static.test/s/v1/t/${tShard}.json`]: {
+        "tt0133093": { id: "tt0133093", catalogId: "movie:603", media: "movie", tmdbId: 603, imdbId: "tt0133093", title: "The Matrix", genreIds: [28, 878], collectionId: "tvdb:3" },
+      },
+      [`https://static.test/s/v1/nb/${nbShard}.json`]: {
+        "movie:603": { id: "tt0133093", catalogId: "movie:603", neighbors: strongNeighbors, semantic: [] },
+      },
+      [`https://static.test/s/v1/fr/${frShard}.json`]: {
+        "tvdb:3": { schemaVersion: 1, collectionId: "tvdb:3", name: "The Matrix", items: [{ imdbId: "tt0133093", media: "movie", tmdbId: 603, title: "The Matrix" }] },
+      },
+    }, { hostOpts: { apiKeys: { tmdbKey: "k", openrouterKey: "or-key" }, settings: { veraVectorMoreLike: true, veraAiRerank: true } } });
+    let detailCalled = 0;
+    const search = {
+      async tmdbFind() { return { movie_results: [{ id: 603 }] }; },
+      async get(path) {
+        if (path === "movie/603") { detailCalled++; return fullDetail(603); }
+        if (path === "movie/603/videos") return { results: [] };
+        return {};
+      },
+      async imdb() { return null; },
+      async libraryFlags() { return new Map(); },
+      viewerStillActive() { return () => true; },
+    };
+    const fakeAi = {
+      key: () => "or-key",
+      cacheTag: () => "ai1",
+      cachedMoreLike: () => null,
+      rerankMoreLike: async () => null,
+    };
+    const ml = createMoreLike({ host, search, catalog, vectors: veraVectors, ai: fakeAi });
+    await ml.more("movie", "tt0133093");
+    assert.equal(detailCalled, 1, "AI rerank on must skip Catalog Fast Path and run full TMDB detail");
+  }
+
+  // 2. Weak neighbors (<0.45 sim, no shared genre, low votes) fail eligibility filter (<12) -> falls back to TMDB detail
+  {
+    const weakNeighbors = Array.from({ length: 14 }, (_, i) => ({
+      id: `movie:${3000 + i}`, catalogId: `movie:${3000 + i}`, media: "movie",
+      tmdbId: 3000 + i, imdbId: `tt00300${String(i).padStart(2, "0")}`,
+      title: `Weak ${i}`, releaseDate: "2005-01-01", posterPath: `/w${i}.jpg`,
+      genreIds: [99], score: 500, sim: 250, why: [], isAdult: false,
+      scores: { tmdb: { r: 6.0, v: 10 } },
+    }));
+    const { catalog, host } = makeHarness({
+      [`https://static.test/s/v1/t/${tShard}.json`]: {
+        "tt0133093": { id: "tt0133093", catalogId: "movie:603", media: "movie", tmdbId: 603, imdbId: "tt0133093", title: "The Matrix", genreIds: [28, 878], collectionId: "tvdb:3" },
+      },
+      [`https://static.test/s/v1/nb/${nbShard}.json`]: {
+        "movie:603": { id: "tt0133093", catalogId: "movie:603", neighbors: weakNeighbors, semantic: [] },
+      },
+      [`https://static.test/s/v1/fr/${frShard}.json`]: { "tvdb:3": { schemaVersion: 1, collectionId: "tvdb:3", name: "The Matrix", items: [] } },
+    }, { hostOpts: { apiKeys: { tmdbKey: "k" }, settings: { veraVectorMoreLike: false, veraAiRerank: false } } });
+    let detailCalled = 0;
+    const search = {
+      async tmdbFind() { return { movie_results: [{ id: 603 }] }; },
+      async get(path) {
+        if (path === "movie/603") { detailCalled++; return fullDetail(603); }
+        if (path === "movie/603/videos") return { results: [] };
+        return {};
+      },
+      async imdb() { return null; },
+      async libraryFlags() { return new Map(); },
+      viewerStillActive() { return () => true; },
+    };
+    const ml = createMoreLike({ host, search, catalog, vectors: veraVectors });
+    await ml.more("movie", "tt0133093");
+    assert.equal(detailCalled, 1, "weak neighbors failing eligibility filter must fall back to full TMDB path");
+  }
+
+  // 3. Series without catalog collectionId skips fast path so series anchor/sibling + TVDB still run
+  {
+    const sId = "tt0944947";
+    const stShard = shardOf(sId, NEIGHBOR_SHARD_BITS);
+    const snbShard = shardOf("tv:1399", NEIGHBOR_SHARD_BITS);
+    const sfrtShard = shardOf(sId, SHARD_BITS);
+    const tvNeighbors = Array.from({ length: 14 }, (_, i) => ({
+      id: `tv:${4000 + i}`, catalogId: `tv:${4000 + i}`, media: "tv",
+      tmdbId: 4000 + i, imdbId: `tt00400${String(i).padStart(2, "0")}`,
+      title: `Show ${i}`, releaseDate: "2012-01-01", posterPath: `/tv${i}.jpg`,
+      genreIds: [18, 10765], score: 850, sim: 800, why: ["Fantasy"], isAdult: false,
+      scores: { tmdb: { r: 8.1, v: 1500 } },
+    }));
+    const { catalog, host } = makeHarness({
+      [`https://static.test/s/v1/t/${stShard}.json`]: {
+        [sId]: { id: sId, catalogId: "tv:1399", media: "tv", tmdbId: 1399, imdbId: sId, title: "Example Series", genreIds: [18, 10765], collectionId: null },
+      },
+      [`https://static.test/s/v1/nb/${snbShard}.json`]: {
+        "tv:1399": { id: sId, catalogId: "tv:1399", neighbors: tvNeighbors, semantic: [] },
+      },
+      [`https://static.test/s/v1/frt/${sfrtShard}.json`]: {},
+    }, { hostOpts: { apiKeys: { tmdbKey: "k" }, settings: { veraVectorMoreLike: true, veraAiRerank: false } } });
+    let detailCalled = 0;
+    const search = {
+      async tmdbFind() { return { tv_results: [{ id: 1399 }] }; },
+      async get(path) {
+        if (path === "tv/1399") { detailCalled++; return fullDetail(1399, "tv"); }
+        if (path === "tv/1399/videos") return { results: [] };
+        return {};
+      },
+      async imdb() { return null; },
+      async libraryFlags() { return new Map(); },
+      viewerStillActive() { return () => true; },
+    };
+    const ml = createMoreLike({ host, search, catalog, vectors: veraVectors });
+    await ml.more("series", sId);
+    assert.equal(detailCalled, 1, "series without catalog collection must fall back to full TMDB path");
+  }
+
+  // 4. `tmdb_col:` alias in cached title intel still resolves via `/s/v1/frt/` (never skips frt)
+  {
+    const aliasId = "tt0120737";
+    const atShard = shardOf(aliasId, NEIGHBOR_SHARD_BITS);
+    const afrtShard = shardOf(aliasId, SHARD_BITS);
+    const afrShard = shardOf("tvdb:119", SHARD_BITS);
+    const { catalog, calls } = makeHarness({
+      [`https://static.test/s/v1/t/${atShard}.json`]: {
+        [aliasId]: { id: aliasId, catalogId: "movie:120", media: "movie", tmdbId: 120, imdbId: aliasId, title: "LOTR", genreIds: [12, 14], collectionId: "tmdb_col:119" },
+      },
+      [`https://static.test/s/v1/frt/${afrtShard}.json`]: { [aliasId]: "tvdb:119" },
+      [`https://static.test/s/v1/fr/${afrShard}.json`]: {
+        "tvdb:119": { schemaVersion: 1, collectionId: "tvdb:119", name: "LOTR", items: [{ imdbId: aliasId, media: "movie", tmdbId: 120, title: "LOTR" }] },
+      },
+    });
+    await catalog.fetchTitleIntel("movie", aliasId);
+    const fr = await catalog.fetchFranchise(aliasId);
+    assert.equal(fr.name, "LOTR");
+    assert.equal(calls.filter((c) => c.url.includes("/s/v1/frt/")).length, 1, "tmdb_col alias must still resolve through frt");
+  }
+
+  // 5. Fast-path miss starts TMDB detail in parallel with slow static `nb` (zero added wait)
+  {
+    let nbResolvedAt = 0;
+    let detailStartedAt = 0;
+    const { catalog, host } = makeHarness({
+      [`https://static.test/s/v1/t/${tShard}.json`]: {
+        "tt0133093": { id: "tt0133093", catalogId: "movie:603", media: "movie", tmdbId: 603, imdbId: "tt0133093", title: "The Matrix", genreIds: [28, 878], collectionId: null },
+      },
+      [`https://static.test/s/v1/nb/${nbShard}.json`]: async () => {
+        await new Promise((r) => setTimeout(r, 150));
+        nbResolvedAt = Date.now();
+        return makeResponse(200, { "movie:603": { id: "tt0133093", catalogId: "movie:603", neighbors: [], semantic: [] } });
+      },
+      [`https://static.test/s/v1/frt/${shardOf("tt0133093", SHARD_BITS)}.json`]: {},
+    }, { hostOpts: { apiKeys: { tmdbKey: "k" }, settings: { veraVectorMoreLike: false, veraAiRerank: false } } });
+    await catalog.fetchTitleIntel("movie", "tt0133093");
+    const search = {
+      async tmdbFind() { return { movie_results: [{ id: 603 }] }; },
+      async get(path) {
+        if (path === "movie/603") { detailStartedAt = Date.now(); return fullDetail(603); }
+        if (path === "movie/603/videos") return { results: [] };
+        return {};
+      },
+      async imdb() { return null; },
+      async libraryFlags() { return new Map(); },
+      viewerStillActive() { return () => true; },
+    };
+    const ml = createMoreLike({ host, search, catalog, vectors: veraVectors });
+    await ml.more("movie", "tt0133093");
+    assert.ok(detailStartedAt > 0 && nbResolvedAt > 0 && detailStartedAt < nbResolvedAt, "TMDB detail must start before slow nb finishes");
+  }
+
+  // 6. Movie with catalog `collectionId: null` but TMDB `belongs_to_collection` falls through and preserves Collection
+  {
+    const { catalog, host } = makeHarness({
+      [`https://static.test/s/v1/t/${tShard}.json`]: {
+        "tt0133093": { id: "tt0133093", catalogId: "movie:603", media: "movie", tmdbId: 603, imdbId: "tt0133093", title: "The Matrix", genreIds: [28, 878], collectionId: null },
+      },
+      [`https://static.test/s/v1/nb/${nbShard}.json`]: {
+        "movie:603": { id: "tt0133093", catalogId: "movie:603", neighbors: strongNeighbors, semantic: [] },
+      },
+      [`https://static.test/s/v1/frt/${shardOf("tt0133093", SHARD_BITS)}.json`]: {},
+    }, { hostOpts: { apiKeys: { tmdbKey: "k" }, settings: { veraVectorMoreLike: false, veraAiRerank: false } } });
+    await catalog.fetchTitleIntel("movie", "tt0133093");
+    const search = {
+      async tmdbFind() { return { movie_results: [{ id: 603 }] }; },
+      async get(path) {
+        if (path === "movie/603") return { ...fullDetail(603), belongs_to_collection: { id: 2344, name: "TMDB Matrix" } };
+        if (path === "collection/2344") {
+          return {
+            name: "TMDB Matrix",
+            parts: [
+              { id: 603, title: "The Matrix", release_date: "1999-03-31", poster_path: "/m1.jpg" },
+              { id: 604, title: "Reloaded", release_date: "2003-05-15", poster_path: "/m2.jpg" },
+            ],
+          };
+        }
+        if (path === "movie/603/videos") return { results: [] };
+        return {};
+      },
+      async imdb(media, tid) { return tid === 604 ? "tt0234215" : "tt0133093"; },
+      async libraryFlags() { return new Map(); },
+      viewerStillActive() { return () => true; },
+    };
+    const ml = createMoreLike({ host, search, catalog, vectors: veraVectors });
+    const res = await ml.more("movie", "tt0133093");
+    assert.equal(res.collection?.name, "TMDB Matrix", "movie with TMDB belongs_to_collection must not drop its Collection row");
+  }
+});

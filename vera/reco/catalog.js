@@ -1149,7 +1149,7 @@ export function createCatalog(deps = {}) {
     /** Synchronous RAM lookup of cached `/v1/title/:id` intelligence (returns null on miss/expiry). */
     cachedTitleIntel(media, idOrImdb, { episodes = false } = {}) {
       const raw = String(idOrImdb || "").trim();
-      const pathId = /^tt\d{5,12}$/.test(raw)
+      const pathId = /^(?:tt\d{5,12}|(?:movie|tv):\d+)$/.test(raw)
         ? raw
         : `${media === "tv" || media === "series" ? "tv" : "movie"}:${Number(raw)}`;
       if (!/^(?:tt\d{5,12}|(?:movie|tv):\d+)$/.test(pathId)) return null;
@@ -1159,6 +1159,48 @@ export function createCatalog(deps = {}) {
         if (hit && Date.now() - hit.at < TITLE_INTEL_TTL) return hit.title;
       }
       return null;
+    },
+
+    /**
+     * Static-only title intelligence lookup (RAM -> static `/s/v1/t/` shard) that NEVER falls back
+     * to the dynamic Worker. Used by the default-audience Catalog Fast Path so genre/title/collectionId
+     * metadata is ready on cold opens while coalescing on `staticInFlight` with About's `t` shard.
+     */
+    async fetchTitleIntelStatic(media, idOrImdb, { timeoutMs = 2000 } = {}) {
+      const cached = this.cachedTitleIntel(media, idOrImdb);
+      if (cached) return cached;
+      if (!this.staticEnabled() || !getFetch()) return null;
+      const raw = String(idOrImdb || "").trim();
+      const pathId = /^(?:tt\d{5,12}|(?:movie|tv):\d+)$/.test(raw)
+        ? raw
+        : `${media === "tv" || media === "series" ? "tv" : "movie"}:${Number(raw)}`;
+      if (!/^(?:tt\d{5,12}|(?:movie|tv):\d+)$/.test(pathId)) return null;
+      const gen = titleIntelGen;
+      const st = await fetchStaticJson(`/s/v1/t/${shardOf(pathId, 12)}.json`, { timeoutMs });
+      if (!st.ok) return null;
+      const rawTitle = st.data[pathId];
+      if (!rawTitle || typeof rawTitle !== "object") return null;
+      const title = { ...rawTitle };
+      if (titleIntelGen === gen) {
+        if (titleIntelCache.has(pathId)) titleIntelCache.delete(pathId);
+        titleIntelCache.set(pathId, { at: Date.now(), title });
+        while (titleIntelCache.size > TITLE_INTEL_KEEP) titleIntelCache.delete(titleIntelCache.keys().next().value);
+        const tt = (typeof title.imdbId === "string" && /^tt\d+$/.test(title.imdbId) && title.imdbId) || (/^tt\d+$/.test(pathId) ? pathId : "");
+        if (tt && veraSearch && typeof veraSearch.rememberTitleIdentity === "function" && Array.isArray(title.namesakes)) {
+          try {
+            veraSearch.rememberTitleIdentity(tt, {
+              media: title.media === "tv" ? "tv" : "movie",
+              year: Number(title.year) || 0,
+              releaseDate: typeof title.releaseDate === "string" ? title.releaseDate : "",
+              runtime: Number(title.runtime) || 0,
+              net: typeof title.net === "string" ? title.net : "",
+              status: typeof title.status === "string" ? title.status : "",
+              namesakes: title.namesakes,
+            });
+          } catch (_) { /* optional picker cache */ }
+        }
+      }
+      return title;
     },
 
     /** Compact identity summary (`{ year, runtime, net, status, namesakes }`) from `/v1/title/:id` for picker disambiguation. */
@@ -1287,6 +1329,19 @@ export function createCatalog(deps = {}) {
       if (!cid || cid.length > 64) return null;
       if (isDefaultAudience({ kidsAge, isKids, includeAdult: includeAdult === true }) && this.staticEnabled()) {
         const isTitleLookup = /^(?:tt\d{5,12}|(?:movie|tv):\d+)$/.test(cid);
+        // Direct `/s/v1/fr/<shard>.json` shortcut when cached title intel already carries a canonical
+        // (non-`tmdb_col:`) `collectionId`, skipping the `/s/v1/frt/` hop (`CatalogStaticSpec.directFranchiseTry`).
+        if (isTitleLookup) {
+          const cached = this.cachedTitleIntel(null, cid);
+          const directCid = cached && typeof cached.collectionId === "string" ? cached.collectionId.trim() : "";
+          if (directCid && !directCid.startsWith("tmdb_col:")) {
+            const directFr = await fetchStaticJson(`/s/v1/fr/${shardOf(directCid, 10)}.json`, { timeoutMs });
+            if (directFr.ok) {
+              const directData = Object.prototype.hasOwnProperty.call(directFr.data, directCid) ? directFr.data[directCid] : null;
+              if (directData && Array.isArray(directData.items)) return directData;
+            }
+          }
+        }
         let targetCid = cid;
         let mappedByFrt = false;
         let staticFailed = false;

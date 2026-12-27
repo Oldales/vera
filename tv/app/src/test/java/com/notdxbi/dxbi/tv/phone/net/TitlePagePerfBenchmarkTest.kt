@@ -137,18 +137,20 @@ class TitlePagePerfBenchmarkTest {
         val tShardPath = "/s/v1/t/${VeraCatalogClient.shardOf("tt0133093", 12)}.json"
         val nbShardPath = "/s/v1/nb/${VeraCatalogClient.shardOf("movie:603", 12)}.json"
         val frtShardPath = "/s/v1/frt/${VeraCatalogClient.shardOf("tt0133093", 10)}.json"
-        val frShardPath = "/s/v1/fr/${VeraCatalogClient.shardOf("tmdb_col:2344", 10)}.json"
+        val frShardPath = "/s/v1/fr/${VeraCatalogClient.shardOf("tvdb:3", 10)}.json"
         val kwCount = AtomicInteger(16)
         val staticTDelay = AtomicInteger(650)
+        val staticNbDelay = AtomicInteger(283)
+        val staticFrDelay = AtomicInteger(197)
 
         TimedServer { path ->
             when {
                 path == tShardPath -> { Thread.sleep(staticTDelay.get().toLong()); 200 to realTShard }
-                path == nbShardPath -> { Thread.sleep(283); 200 to realNbShard }
-                path == frtShardPath -> { Thread.sleep(175); 200 to """{"tt0133093":"tmdb_col:2344"}""" }
+                path == nbShardPath -> { Thread.sleep(staticNbDelay.get().toLong()); 200 to realNbShard }
+                path == frtShardPath -> { Thread.sleep(175); 200 to """{"tt0133093":"tvdb:3"}""" }
                 path == frShardPath -> {
-                    Thread.sleep(197)
-                    200 to """{"tmdb_col:2344":{"schemaVersion":1,"collectionId":"tmdb_col:2344","name":"The Matrix Collection","items":[{"id":"tt0133093","imdbId":"tt0133093","media":"movie","tmdbId":603,"title":"The Matrix","releaseDate":"1999-03-31","posterPath":"/m1.jpg"},{"id":"tt0234215","imdbId":"tt0234215","media":"movie","tmdbId":604,"title":"The Matrix Reloaded","releaseDate":"2003-05-15","posterPath":"/m2.jpg"}]}}"""
+                    Thread.sleep(staticFrDelay.get().toLong())
+                    200 to """{"tvdb:3":{"schemaVersion":1,"collectionId":"tvdb:3","name":"The Matrix Collection","items":[{"id":"tt0133093","imdbId":"tt0133093","media":"movie","tmdbId":603,"title":"The Matrix","releaseDate":"1999-03-31","posterPath":"/m1.jpg"},{"id":"tt0234215","imdbId":"tt0234215","media":"movie","tmdbId":604,"title":"The Matrix Reloaded","releaseDate":"2003-05-15","posterPath":"/m2.jpg"}]}}"""
                 }
                 path.startsWith("/meta/movie/tt0133093.json") -> {
                     Thread.sleep(180)
@@ -212,7 +214,8 @@ class TitlePagePerfBenchmarkTest {
             val abColdMs = (System.nanoTime() - a0) / 1_000_000
             assertNotNull(ab1)
 
-            // Cold MoreLike 16-kw (simulate fresh RAM, no disk title intel yet)
+            // Cold MoreLike 16-kw (simulate fresh RAM, no disk title intel yet; measured live static t avg = 268ms)
+            staticTDelay.set(268)
             disk.clear(); catalog.clearMemory(); tmdb.clearMemory(); moreLike.clearMemory()
             srv.findHits.set(0); srv.workerHits.set(0)
             kwCount.set(16)
@@ -250,8 +253,22 @@ class TitlePagePerfBenchmarkTest {
             val mlRestartMs = (System.nanoTime() - m2) / 1_000_000
             val mlRestartFinds = srv.findHits.get()
 
+            // Edge HIT warm title (real live edge-HIT RTTs: nb=63ms, fr=60ms)
+            catalog.clearMemory(); tmdb.clearMemory(); moreLike.clearMemory()
+            staticNbDelay.set(63); staticFrDelay.set(60)
+            val m3 = System.nanoTime()
+            assertTrue(moreLike.moreRaw("movie", "tt0133093").candidates.isNotEmpty())
+            val mlEdgeHitMs = (System.nanoTime() - m3) / 1_000_000
+
+            // Prefetched / warm RAM shards + cached videos (re-open or press-down prefetch)
+            moreLike.clearMemory()
+            // Keep catalog shards warm (as VeraTitlePrefetch does on finger-down)
+            val m4 = System.nanoTime()
+            assertTrue(moreLike.moreRaw("movie", "tt0133093").candidates.isNotEmpty())
+            val mlPrefetchedMs = (System.nanoTime() - m4) / 1_000_000
+
             assertEquals("default-audience title-page pipeline must make 0 dynamic Worker calls", 0, srv.workerHits.get())
-            println("PERF about_cold=${abColdMs}ms about_restart=${abRestartMs}ms(finds=$abRestartFinds) moreLike16_cold=${ml16ColdMs}ms(finds=$ml16Finds) moreLike2_cold=${ml2ColdMs}ms moreLike2_restart=${mlRestartMs}ms(finds=$mlRestartFinds) workerHits=${srv.workerHits.get()}")
+            println("PERF about_cold=${abColdMs}ms about_restart=${abRestartMs}ms(finds=$abRestartFinds) moreLike16_cold=${ml16ColdMs}ms(finds=$ml16Finds) moreLike2_cold=${ml2ColdMs}ms moreLike2_restart=${mlRestartMs}ms(finds=$mlRestartFinds) moreLike_edgeHit=${mlEdgeHitMs}ms moreLike_prefetched=${mlPrefetchedMs}ms workerHits=${srv.workerHits.get()}")
         }
     }
 }

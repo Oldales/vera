@@ -1079,4 +1079,152 @@ class VeraCatalogClientTest {
             }
         }
     }
+
+    @Test
+    fun `direct static franchise via cached collectionId skips frt and Catalog Fast Path skips TMDB fanout`() = runBlocking {
+        val tShard = VeraCatalogClient.shardOf("tt0133093", 12)
+        val nbShard = VeraCatalogClient.shardOf("movie:603", 12)
+        val frShard = VeraCatalogClient.shardOf("tvdb:3", 10)
+        val nbItems = (0 until 14).joinToString(",") { i ->
+            """{"id":"movie:${1000 + i}","media":"movie","tmdbId":${1000 + i},"imdbId":"tt00100${i.toString().padStart(2, '0')}","title":"Neighbor $i","releaseDate":"2005-01-01","posterPath":"/n$i.jpg","genreIds":[28,878],"score":${820 - i * 5},"sim":${860 - i * 15},"why":["Cyberpunk"],"isAdult":false,"scores":{"tmdb":{"r":7.9,"v":2000}}}"""
+        }
+        val semItems = (0 until 10).joinToString(",") { i ->
+            """{"id":"movie:${2000 + i}","media":"movie","tmdbId":${2000 + i},"imdbId":"tt00200${i.toString().padStart(2, '0')}","title":"Semantic $i","releaseDate":"2008-01-01","posterPath":"/s$i.jpg","genreIds":[28,878],"score":${800 - i * 5},"sim":${870 - i * 10},"isAdult":false,"scores":{"tmdb":{"r":7.8,"v":1500}}}"""
+        }
+        val staticSrv = LocalHttpServer { _, path, _, _ ->
+            when (path) {
+                "/s/v1/t/$tShard.json" -> jsonResp("""{"tt0133093":{"id":"tt0133093","catalogId":"movie:603","media":"movie","tmdbId":603,"imdbId":"tt0133093","title":"The Matrix","genreIds":[28,878],"collectionId":"tvdb:3"}}""")
+                "/s/v1/nb/$nbShard.json" -> jsonResp("""{"movie:603":{"id":"tt0133093","catalogId":"movie:603","neighbors":[$nbItems],"semantic":[$semItems]}}""")
+                "/s/v1/fr/$frShard.json" -> jsonResp("""{"tvdb:3":{"schemaVersion":1,"collectionId":"tvdb:3","name":"The Matrix Collection","items":[{"imdbId":"tt0133093","media":"movie","tmdbId":603,"title":"The Matrix","releaseDate":"1999-03-31","posterPath":"/m1.jpg"},{"imdbId":"tt0234215","media":"movie","tmdbId":604,"title":"Reloaded","releaseDate":"2003-05-15","posterPath":"/m2.jpg"}]}}""")
+                else -> jsonResp("{}", 404)
+            }
+        }
+        val workerAndTmdbSrv = LocalHttpServer { _, path, _, _ ->
+            when {
+                path.startsWith("/tmdb/movie/603/videos") -> jsonResp("""{"results":[{"site":"YouTube","key":"vKQi3bBA1y8","name":"Trailer","type":"Trailer"}]}""")
+                path.startsWith("/tmdb/movie/603?") -> jsonResp("""{"id":603,"title":"The Matrix","genres":[{"id":28},{"id":878}],"keywords":{"keywords":[]},"credits":{"crew":[]},"recommendations":{"results":[]},"similar":{"results":[]}}""")
+                else -> jsonResp("""{"error":"unexpected $path"}""", 500)
+            }
+        }
+        staticSrv.use { s ->
+            workerAndTmdbSrv.use { w ->
+                val disk = VeraDiskCache(tmp.newFolder("fast-path-disk"))
+                val settings = { PluginSettings(tmdbKey = "test-key", veraVectorMoreLike = true) }
+                val catalog = VeraCatalogClient(
+                    diskCache = disk,
+                    baseUrl = "http://127.0.0.1:${w.port}",
+                    staticBaseUrl = "http://127.0.0.1:${s.port}",
+                    clientOverride = OkHttpClient(),
+                )
+                val tmdb = VeraTmdbClient(
+                    settings = settings,
+                    diskCache = disk,
+                    baseUrl = "http://127.0.0.1:${w.port}/tmdb",
+                    clientOverride = OkHttpClient(),
+                )
+                val moreLike = VeraMoreLikeEngine(
+                    settings = settings,
+                    tmdb = tmdb,
+                    franchises = VeraFranchiseResolver(catalog = catalog),
+                    catalog = catalog,
+                )
+                assertNotNull(catalog.fetchTitleIntel("tt0133093"))
+                val raw = moreLike.moreRaw("movie", "tt0133093")
+                assertTrue(raw.complete)
+                assertEquals(24, raw.candidates.size)
+                assertEquals("The Matrix Collection", raw.collection?.name)
+                assertEquals(1, raw.videos.size)
+                assertEquals("canonical collectionId skips frt hop", 0, s.recorded.count { it.path.startsWith("/s/v1/frt/") })
+                assertEquals("0 Worker calls", 0, w.recorded.count { it.path.startsWith("/v1/") })
+                assertTrue(
+                    "no TMDB discover/person/external_ids fan-out calls ran",
+                    w.recorded.none { it.path.contains("/discover/") || it.path.contains("/person/") || it.path.contains("/external_ids") },
+                )
+            }
+        }
+    }
+
+    @Test
+    fun `Catalog Fast Path falls back on restricted audience weak candidates series without collection and static prefetch never hits Worker`() = runBlocking {
+        val tShard = VeraCatalogClient.shardOf("tt0133093", 12)
+        val nbShard = VeraCatalogClient.shardOf("movie:603", 12)
+        val frtShard = VeraCatalogClient.shardOf("tt0133093", 10)
+        val frShard = VeraCatalogClient.shardOf("tvdb:3", 10)
+        val weakNbItems = (0 until 14).joinToString(",") { i ->
+            """{"id":"movie:${3000 + i}","media":"movie","tmdbId":${3000 + i},"imdbId":"tt00300${i.toString().padStart(2, '0')}","title":"Weak $i","releaseDate":"2005-01-01","posterPath":"/w$i.jpg","genreIds":[99],"score":500,"sim":250,"why":[],"isAdult":false,"scores":{"tmdb":{"r":6.0,"v":10}}}"""
+        }
+        val seriesId = "tt0944947"
+        val stShard = VeraCatalogClient.shardOf(seriesId, 12)
+        val snbShard = VeraCatalogClient.shardOf("tv:1399", 12)
+        val sfrtShard = VeraCatalogClient.shardOf(seriesId, 10)
+        val tvNbItems = (0 until 14).joinToString(",") { i ->
+            """{"id":"tv:${4000 + i}","media":"tv","tmdbId":${4000 + i},"imdbId":"tt00400${i.toString().padStart(2, '0')}","title":"Show $i","releaseDate":"2012-01-01","posterPath":"/tv$i.jpg","genreIds":[18,10765],"score":850,"sim":800,"why":["Fantasy"],"isAdult":false,"scores":{"tmdb":{"r":8.1,"v":1500}}}"""
+        }
+        val staticSrv = LocalHttpServer { _, path, _, _ ->
+            when (path) {
+                "/s/v1/t/$tShard.json" -> jsonResp("""{"tt0133093":{"id":"tt0133093","catalogId":"movie:603","media":"movie","tmdbId":603,"imdbId":"tt0133093","title":"The Matrix","genreIds":[28,878],"collectionId":"tvdb:3"}}""")
+                "/s/v1/nb/$nbShard.json" -> jsonResp("""{"movie:603":{"id":"tt0133093","catalogId":"movie:603","neighbors":[$weakNbItems],"semantic":[]}}""")
+                "/s/v1/frt/$frtShard.json" -> jsonResp("""{"tt0133093":"tvdb:3"}""")
+                "/s/v1/fr/$frShard.json" -> jsonResp("""{"tvdb:3":{"schemaVersion":1,"collectionId":"tvdb:3","name":"The Matrix","items":[]}}""")
+                "/s/v1/t/$stShard.json" -> jsonResp("""{"$seriesId":{"id":"$seriesId","catalogId":"tv:1399","media":"tv","tmdbId":1399,"imdbId":"$seriesId","title":"Example Series","genreIds":[18,10765],"collectionId":null}}""")
+                "/s/v1/nb/$snbShard.json" -> jsonResp("""{"tv:1399":{"id":"$seriesId","catalogId":"tv:1399","neighbors":[$tvNbItems],"semantic":[]}}""")
+                "/s/v1/frt/$sfrtShard.json" -> jsonResp("{}")
+                else -> jsonResp("{}", 500)
+            }
+        }
+        val detailJson = """{"id":603,"title":"Title","name":"Title","original_language":"en","genres":[{"id":28}],"keywords":{"keywords":[],"results":[]},"credits":{"crew":[]},"recommendations":{"results":[]},"similar":{"results":[]}}"""
+        val workerAndTmdbSrv = LocalHttpServer { _, path, _, _ ->
+            when {
+                path.startsWith("/tmdb/find/") -> jsonResp("""{"movie_results":[{"id":603}],"tv_results":[{"id":1399}]}""")
+                path.startsWith("/tmdb/movie/603/videos") || path.startsWith("/tmdb/tv/1399/videos") -> jsonResp("""{"results":[]}""")
+                path.startsWith("/tmdb/movie/603") || path.startsWith("/tmdb/tv/1399") -> jsonResp(detailJson)
+                path.startsWith("/v1/neighbors/") -> jsonResp("""{"neighbors":[],"semantic":[]}""")
+                path.startsWith("/v1/franchise/") -> jsonResp("""{"collectionId":null,"items":[]}""")
+                else -> jsonResp("{}", 404)
+            }
+        }
+        staticSrv.use { s ->
+            workerAndTmdbSrv.use { w ->
+                val settings = { PluginSettings(tmdbKey = "test-key", veraVectorMoreLike = false) }
+                val catalog = VeraCatalogClient(
+                    diskCache = null,
+                    baseUrl = "http://127.0.0.1:${w.port}",
+                    staticBaseUrl = "http://127.0.0.1:${s.port}",
+                    clientOverride = OkHttpClient(),
+                )
+                val tmdb = VeraTmdbClient(
+                    settings = settings,
+                    diskCache = null,
+                    baseUrl = "http://127.0.0.1:${w.port}/tmdb",
+                    clientOverride = OkHttpClient(),
+                )
+                val moreLike = VeraMoreLikeEngine(
+                    settings = settings,
+                    tmdb = tmdb,
+                    franchises = VeraFranchiseResolver(catalog = catalog),
+                    catalog = catalog,
+                )
+
+                // 1. Weak candidates fail eligibility -> falls back to TMDB detail AND never waits on fr twice
+                moreLike.moreRaw("movie", "tt0133093")
+                assertTrue("weak neighbors must fall back to TMDB detail", w.recorded.any { it.path.startsWith("/tmdb/movie/603?") })
+                assertEquals("0 Worker calls on default audience fallback", 0, w.recorded.count { it.path.startsWith("/v1/") })
+
+                // 2. Series without catalog collectionId falls back to TMDB detail (preserves sibling/TVDB collections)
+                moreLike.moreRaw("series", seriesId)
+                assertTrue("series without catalog collection must fall back to TMDB detail", w.recorded.any { it.path.startsWith("/tmdb/tv/1399?") })
+
+                // 3. Restricted audience skips static shards completely
+                val staticBefore = s.recorded.size
+                moreLike.moreRaw("movie", "tt0133093", kidsSafe = true)
+                assertEquals("kidsSafe must not touch static shards", staticBefore, s.recorded.size)
+
+                // 4. Static-only warmStaticFranchise/warmStaticNeighbors NEVER fall back to Worker even on static 500
+                val workerBefore = w.recorded.size
+                catalog.warmStaticFranchise("tt9999999")
+                catalog.warmStaticNeighbors("movie", 999999)
+                assertEquals("static-only prefetch must never hit Worker", workerBefore, w.recorded.size)
+            }
+        }
+    }
 }

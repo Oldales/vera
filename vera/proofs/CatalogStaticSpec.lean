@@ -251,4 +251,109 @@ theorem prestart_never_runs_for_restricted_neighbors (a : Audience) (staticEnabl
   have hna := restricted_never_static_neighbors a h
   simp [prestartStaticAllowed, hna]
 
+/-- Minimum unique, released, non-adult, same-media catalog candidates (carrying both IMDb ID and poster
+    and passing the full-path eligibility filter) required for More Like This to answer directly from
+    precomputed static Layer 2 + Layer 3 shards without awaiting TMDB detail (when catalog built a Collection)
+    or issuing TMDB keyword-discover, studio/network/credits, or external_ids fan-out requests. -/
+def FAST_CATALOG_MIN : Nat := 12
+
+/-- Whether More Like This may use the zero-TMDB-fanout static catalog fast path:
+    - default audience only (`staticAllowed .neighbors` and `.franchise`),
+    - static edge assets enabled (not in cooldown),
+    - AI reranking off,
+    - static neighbor lookup succeeded (`catOk`),
+    - franchise lookup completed (`frComplete`),
+    - either the catalog returned a Collection OR the title is a standalone movie whose cached catalog
+      title record confirms no `collectionId` AND parallel TMDB detail confirms `belongs_to_collection` is
+      absent (`hasCollectionOrStandaloneMovie`, preserving TMDB/TVDB and series sibling collection building),
+    - media-matched cached title genres are available (`hasCachedGenres`, preserving genre-overlap scoring
+      and stem/remake promotion parity with the full path),
+    - at least `FAST_CATALOG_MIN` eligible candidates remain after collection exclusions. -/
+def catalogFastPathAllowed
+    (a : Audience)
+    (staticEnabled : Bool)
+    (wantAi : Bool)
+    (catOk : Bool)
+    (frComplete : Bool)
+    (hasCollectionOrStandaloneMovie : Bool)
+    (hasCachedGenres : Bool)
+    (validCount : Nat) : Bool :=
+  staticAllowed .neighbors a
+    && staticAllowed .franchise a
+    && staticEnabled
+    && !wantAi
+    && catOk
+    && frComplete
+    && hasCollectionOrStandaloneMovie
+    && hasCachedGenres
+    && decide (validCount ≥ FAST_CATALOG_MIN)
+
+theorem fast_path_never_for_restricted (a : Audience)
+    (staticEnabled wantAi catOk frComplete hasColOrStandalone hasGenres : Bool) (n : Nat)
+    (h : a.kidsSafe = true ∨ a.maxAge.isSome = true ∨ a.includeAdult = true) :
+    catalogFastPathAllowed a staticEnabled wantAi catOk frComplete hasColOrStandalone hasGenres n = false := by
+  have hna := restricted_never_static_neighbors a h
+  simp [catalogFastPathAllowed, hna]
+
+theorem fast_path_never_when_static_down (a : Audience)
+    (wantAi catOk frComplete hasColOrStandalone hasGenres : Bool) (n : Nat) :
+    catalogFastPathAllowed a false wantAi catOk frComplete hasColOrStandalone hasGenres n = false := by
+  simp [catalogFastPathAllowed]
+
+theorem fast_path_never_when_ai_rerank_on (a : Audience)
+    (staticEnabled catOk frComplete hasColOrStandalone hasGenres : Bool) (n : Nat) :
+    catalogFastPathAllowed a staticEnabled true catOk frComplete hasColOrStandalone hasGenres n = false := by
+  simp [catalogFastPathAllowed]
+
+theorem fast_path_never_when_catalog_failed (a : Audience)
+    (staticEnabled wantAi frComplete hasColOrStandalone hasGenres : Bool) (n : Nat) :
+    catalogFastPathAllowed a staticEnabled wantAi false frComplete hasColOrStandalone hasGenres n = false := by
+  simp [catalogFastPathAllowed]
+
+theorem fast_path_never_when_franchise_incomplete (a : Audience)
+    (staticEnabled wantAi catOk hasColOrStandalone hasGenres : Bool) (n : Nat) :
+    catalogFastPathAllowed a staticEnabled wantAi catOk false hasColOrStandalone hasGenres n = false := by
+  simp [catalogFastPathAllowed]
+
+theorem fast_path_never_without_collection_or_standalone_movie (a : Audience)
+    (staticEnabled wantAi catOk frComplete hasGenres : Bool) (n : Nat) :
+    catalogFastPathAllowed a staticEnabled wantAi catOk frComplete false hasGenres n = false := by
+  simp [catalogFastPathAllowed]
+
+theorem fast_path_never_without_cached_genres (a : Audience)
+    (staticEnabled wantAi catOk frComplete hasColOrStandalone : Bool) (n : Nat) :
+    catalogFastPathAllowed a staticEnabled wantAi catOk frComplete hasColOrStandalone false n = false := by
+  simp [catalogFastPathAllowed]
+
+theorem fast_path_never_when_under_min (a : Audience)
+    (staticEnabled wantAi catOk frComplete hasColOrStandalone hasGenres : Bool) (n : Nat)
+    (h : n < FAST_CATALOG_MIN) :
+    catalogFastPathAllowed a staticEnabled wantAi catOk frComplete hasColOrStandalone hasGenres n = false := by
+  have hge : ¬ (n ≥ FAST_CATALOG_MIN) := Nat.not_le.mpr h
+  simp [catalogFastPathAllowed, hge]
+
+/-- Title card hover/press prefetch may warm static catalog shards ONLY for the default audience when
+    static assets are enabled, and MUST use static-only entry points (never falling back to the Worker). -/
+def staticPrefetchAllowed (a : Audience) (staticEnabled : Bool) : Bool :=
+  staticAllowed .franchise a && staticAllowed .neighbors a && staticEnabled
+
+theorem static_prefetch_never_for_restricted (a : Audience) (staticEnabled : Bool)
+    (h : a.kidsSafe = true ∨ a.maxAge.isSome = true ∨ a.includeAdult = true) :
+    staticPrefetchAllowed a staticEnabled = false := by
+  have hfr := restricted_never_static_franchise a h
+  simp [staticPrefetchAllowed, hfr]
+
+theorem static_prefetch_never_when_static_down (a : Audience) :
+    staticPrefetchAllowed a false = false := by
+  simp [staticPrefetchAllowed]
+
+/-- Direct `/s/v1/fr/<shard>.json` lookup from a cached title's `collectionId` skips the `frt` hop
+    only when `isTmdbColAlias = false`; a miss in `fr` still falls back to `frt -> fr`. -/
+def directFranchiseTry (hasCachedCid : Bool) (isTmdbColAlias : Bool) : Bool :=
+  hasCachedCid && !isTmdbColAlias
+
+theorem tmdb_col_alias_never_skips_frt (hasCachedCid : Bool) :
+    directFranchiseTry hasCachedCid true = false := by
+  simp [directFranchiseTry]
+
 end CatalogStaticSpec

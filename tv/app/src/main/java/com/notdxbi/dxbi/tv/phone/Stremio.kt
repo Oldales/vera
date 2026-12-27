@@ -664,6 +664,11 @@ class Stremio(
                 veraSavedHome.complete(rowsWho)
             }
         }
+        com.notdxbi.dxbi.tv.phone.ui.detail.VeraTitlePrefetch.setAudienceCheck {
+            val v = viewer.value
+            val r = rulesSnapshot.value
+            v != null && r != null && r.viewerId == v.id && !v.kids && r.kidsAge <= 0 && !r.adultContent
+        }
         // Vera: a profile made a kids one, or 18+ switched: For you, New for you and the moods are asked for again
         scope.launch {
             kotlinx.coroutines.flow.combine(rulesSnapshot, viewer) { _, v -> v }.collect { v ->

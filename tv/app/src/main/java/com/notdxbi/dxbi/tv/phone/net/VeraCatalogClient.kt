@@ -68,6 +68,7 @@ class VeraCatalogClient(
     data class NeighborResult(
         val items: List<CatalogNeighbor>,
         val failed: Boolean,
+        val semantic: List<CatalogNeighbor> = emptyList(),
     )
 
     data class TitleIntelResult(
@@ -154,9 +155,9 @@ class VeraCatalogClient(
             ?.optInt("tmdbId", 0)
             ?.takeIf { it > 0 }
 
-    /** RAM-first, disk-backed lookup for a cached TMDB ID verified against `media` ("movie" | "tv"). */
-    suspend fun resolveCachedTmdbId(id: String, media: String): Int? {
-        cachedTmdbId(id, media)?.let { return it }
+    /** RAM-first, disk-backed lookup for a cached title intel payload (`clean` or `clean:ep`). */
+    suspend fun resolveCachedTitleIntel(id: String): JSONObject? {
+        cachedTitleIntel(id)?.let { return it }
         val clean = normalizeTitleId(id) ?: return null
         val (memKey, saved) = withContext(Dispatchers.IO) {
             val plain = diskCache?.getJsonObject("$TITLE_DISK_PREFIX$clean")
@@ -168,9 +169,73 @@ class VeraCatalogClient(
         } ?: return null
         titleCache.put(memKey, saved)
         return saved
-            .takeIf { it.optStr("media") == media }
+    }
+
+    /** RAM-first, disk-backed lookup for a cached TMDB ID verified against `media` ("movie" | "tv"). */
+    suspend fun resolveCachedTmdbId(id: String, media: String): Int? =
+        resolveCachedTitleIntel(id)
+            ?.takeIf { it.optStr("media") == media }
             ?.optInt("tmdbId", 0)
             ?.takeIf { it > 0 }
+
+    /**
+     * Static-only title intelligence lookup (RAM -> disk -> static `/s/v1/t/` shard) that NEVER falls back
+     * to the dynamic Worker (`0` Worker invocations). Used by the default-audience Catalog Fast Path so
+     * genre/title/collectionId metadata is available on cold opens while coalescing with About's `t` shard.
+     */
+    internal suspend fun fetchTitleIntelStatic(
+        id: String,
+        timeoutMs: Long = TITLE_TIMEOUT_MS,
+    ): JSONObject? {
+        resolveCachedTitleIntel(id)?.let { return it }
+        if (!staticEnabled()) return null
+        val clean = normalizeTitleId(id) ?: return null
+        val startGen = titleCache.generation()
+        val res = try {
+            fetchTitleStatic(clean, episodes = false, timeoutMs = timeoutMs)
+        } catch (ce: CancellationException) {
+            currentCoroutineContext().ensureActive()
+            null
+        } catch (_: Throwable) {
+            null
+        } ?: return null
+        val title = res.title ?: return null
+        if (titleCache.generation() == startGen) {
+            titleCache.put(clean, title)
+            withContext(Dispatchers.IO) {
+                diskCache?.put("$TITLE_DISK_PREFIX$clean", title, TITLE_DISK_TTL_MS)
+            }
+        }
+        return title
+    }
+
+    /**
+     * Static-only franchise shard warm for default-audience prefetch (`CatalogStaticSpec.staticPrefetchAllowed`).
+     * Never falls back to the dynamic Worker.
+     */
+    internal suspend fun warmStaticFranchise(
+        collectionOrTitleId: String,
+        timeoutMs: Long = FRANCHISE_TIMEOUT_MS,
+    ) {
+        if (!staticEnabled()) return
+        val clean = collectionOrTitleId.trim()
+        if (clean.isEmpty() || clean.length > 64) return
+        fetchFranchiseStatic(clean, timeoutMs)
+    }
+
+    /**
+     * Static-only neighbors shard warm for default-audience prefetch (`CatalogStaticSpec.staticPrefetchAllowed`).
+     * Never falls back to the dynamic Worker.
+     */
+    internal suspend fun warmStaticNeighbors(
+        media: String,
+        tmdbId: Int,
+        limit: Int = 18,
+        timeoutMs: Long = NEIGHBORS_TIMEOUT_MS,
+    ) {
+        if (!staticEnabled() || tmdbId <= 0) return
+        val m = if (media == "tv" || media == "series") "tv" else "movie"
+        fetchNeighborsStatic(m, tmdbId, limit.coerceIn(1, 24), timeoutMs)
     }
 
     /** Fetches single-request Layer 2 title intelligence (`GET /v1/title/:id`), returning only the `title` object. */
@@ -409,27 +474,42 @@ class VeraCatalogClient(
         }
     }
 
-    private suspend fun fetchStaticShard(path: String, timeoutMs: Long): String? {
+    private suspend fun fetchStaticShard(path: String, timeoutMs: Long): String? =
+        fetchStaticShardAndField(path, targetKey = null, timeoutMs = timeoutMs)?.first
+
+    private suspend fun fetchStaticShardAndField(
+        path: String,
+        targetKey: String?,
+        timeoutMs: Long,
+    ): Pair<String, ShardField?>? {
         if (!staticEnabled()) return null
-        shardCache.get(path)?.let { return it }
-        return try {
+        shardCache.get(path)?.let { cached ->
+            val field = if (targetKey != null) withContext(Dispatchers.Default) { extractTopLevelJsonValue(cached, targetKey) } else null
+            return cached to field
+        }
+        var extracted: ShardField? = null
+        val shard = try {
             shardCache.getOrFetchMapped(
                 key = path,
                 fromCached = { it },
                 extractCacheValue = { it },
                 onFlightCancelled = { null },
             ) {
-                fetchStaticShardBlocking(path, timeoutMs)
+                val res = fetchStaticShardBlocking(path, targetKey, timeoutMs)
+                if (res != null) extracted = res.second
+                res?.first
             }
         } catch (ce: CancellationException) {
             currentCoroutineContext().ensureActive()
             null
         } catch (_: Exception) {
             null
-        }
+        } ?: return null
+        val field = extracted ?: if (targetKey != null) withContext(Dispatchers.Default) { extractTopLevelJsonValue(shard, targetKey) } else null
+        return shard to field
     }
 
-    private suspend fun fetchStaticShardBlocking(path: String, timeoutMs: Long): String? = withContext(Dispatchers.IO) {
+    private suspend fun fetchStaticShardBlocking(path: String, targetKey: String?, timeoutMs: Long): Pair<String, ShardField>? = withContext(Dispatchers.IO) {
         var failureCause: String? = null
         val resp = try {
             VeraHttp.getCached(
@@ -454,11 +534,12 @@ class VeraCatalogClient(
             staticCooldownUntilMs = clock() + COOLDOWN_MS
             return@withContext null
         }
-        if (!isValidTopLevelJsonObject(resp.body)) {
+        val scan = scanTopLevelObject(resp.body, targetKey, validateWhole = true)
+        if (scan === ShardField.Corrupt) {
             staticCooldownUntilMs = clock() + COOLDOWN_MS
             return@withContext null
         }
-        resp.body
+        resp.body to scan
     }
 
     private fun failCorruptStatic(): Nothing? {
@@ -472,13 +553,8 @@ class VeraCatalogClient(
         data object Corrupt : ParsedShardObj
     }
 
-    /**
-     * Extracts and parses a single top-level JSON object entry off the caller's thread.
-     * Valid non-object JSON values (e.g. `null`, primitive, array) match pre-existing `optJSONObject`
-     * semantics (terminal miss without tripping the static cooldown); only malformed JSON fails open.
-     */
-    private suspend fun extractShardObject(shard: String, key: String): ParsedShardObj = withContext(Dispatchers.Default) {
-        when (val found = extractTopLevelJsonValue(shard, key)) {
+    private suspend fun parseShardObjectField(found: ShardField): ParsedShardObj = withContext(Dispatchers.Default) {
+        when (found) {
             is ShardField.Missing -> ParsedShardObj.Missing
             is ShardField.Corrupt -> ParsedShardObj.Corrupt
             is ShardField.Present -> {
@@ -494,17 +570,17 @@ class VeraCatalogClient(
     }
 
     private suspend fun fetchTitleStatic(cleanId: String, episodes: Boolean, timeoutMs: Long): TitleIntelResult? {
-        val shard = fetchStaticShard("/s/v1/t/${shardOf(cleanId, 12)}.json", timeoutMs) ?: return null
-        val entry = when (val parsed = extractShardObject(shard, cleanId)) {
+        val (_, rawField) = fetchStaticShardAndField("/s/v1/t/${shardOf(cleanId, 12)}.json", cleanId, timeoutMs) ?: return null
+        val entry = when (val parsed = parseShardObjectField(rawField ?: ShardField.Corrupt)) {
             is ParsedShardObj.Missing -> return TitleIntelResult(null, failed = false)
             is ParsedShardObj.Corrupt -> return failCorruptStatic()
             is ParsedShardObj.Hit -> parsed.obj
         }
         if (!episodes || entry.optStr("media") != "tv") return TitleIntelResult(entry, failed = false)
         val catalogId = entry.optNonBlank("catalogId") ?: entry.optNonBlank("id") ?: return TitleIntelResult(entry, failed = false)
-        val epShard = fetchStaticShard("/s/v1/ep/${shardOf(catalogId, 10)}.json", timeoutMs) ?: return null
+        val (_, epField) = fetchStaticShardAndField("/s/v1/ep/${shardOf(catalogId, 10)}.json", catalogId, timeoutMs) ?: return null
         val curve: Any = withContext(Dispatchers.Default) {
-            when (val found = extractTopLevelJsonValue(epShard, catalogId)) {
+            when (val found = epField ?: ShardField.Corrupt) {
                 is ShardField.Missing -> JSONObject.NULL
                 is ShardField.Corrupt -> null
                 is ShardField.Present -> {
@@ -519,34 +595,55 @@ class VeraCatalogClient(
 
     private suspend fun fetchNeighborsStatic(media: String, tmdbId: Int, limit: Int, timeoutMs: Long): NeighborResult? {
         val key = "$media:$tmdbId"
-        val shard = fetchStaticShard("/s/v1/nb/${shardOf(key, 12)}.json", timeoutMs) ?: return null
-        val entry = when (val parsed = extractShardObject(shard, key)) {
+        val (_, rawField) = fetchStaticShardAndField("/s/v1/nb/${shardOf(key, 12)}.json", key, timeoutMs) ?: return null
+        val entry = when (val parsed = parseShardObjectField(rawField ?: ShardField.Corrupt)) {
             is ParsedShardObj.Missing -> return NeighborResult(emptyList(), failed = false)
             is ParsedShardObj.Corrupt -> return failCorruptStatic()
             is ParsedShardObj.Hit -> parsed.obj
         }
-        val arr = entry.optJSONArray("neighbors")
-        val out = ArrayList<CatalogNeighbor>(arr?.length() ?: 0)
-        if (arr != null) {
-            for (i in 0 until arr.length()) {
-                val row = parseNeighborRow(arr.optJSONObject(i)) ?: continue
-                if (row.media == media) {
-                    out.add(row)
-                    if (out.size >= limit) break
+        fun parseList(arr: JSONArray?): List<CatalogNeighbor> {
+            val out = ArrayList<CatalogNeighbor>(arr?.length() ?: 0)
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val row = parseNeighborRow(arr.optJSONObject(i)) ?: continue
+                    if (row.media == media) {
+                        out.add(row)
+                        if (out.size >= limit) break
+                    }
                 }
             }
+            return out
         }
-        return NeighborResult(out, failed = false)
+        return NeighborResult(
+            items = parseList(entry.optJSONArray("neighbors")),
+            failed = false,
+            semantic = parseList(entry.optJSONArray("semantic")),
+        )
     }
 
     private suspend fun fetchFranchiseStatic(clean: String, timeoutMs: Long): FranchiseResult? {
         val isTitleLookup = VALID_TITLE_ID_RE.matches(clean)
+        // Direct `/s/v1/fr/<shard>.json` shortcut when cached title intel already carries a canonical
+        // (non-`tmdb_col:`) `collectionId`, skipping the `/s/v1/frt/` round-trip (`CatalogStaticSpec.directFranchiseTry`).
+        if (isTitleLookup) {
+            val directCid = cachedTitleIntel(clean)?.optNonBlank("collectionId")
+            if (directCid != null && !directCid.startsWith("tmdb_col:")) {
+                val directRes = fetchStaticShardAndField("/s/v1/fr/${shardOf(directCid, 10)}.json", directCid, timeoutMs)
+                if (directRes != null) {
+                    when (val parsed = parseShardObjectField(directRes.second ?: ShardField.Corrupt)) {
+                        is ParsedShardObj.Hit -> return parseFranchiseBody(parsed.obj)
+                        is ParsedShardObj.Corrupt -> return failCorruptStatic()
+                        is ParsedShardObj.Missing -> { /* fall through to frt -> fr */ }
+                    }
+                }
+            }
+        }
         var targetCid = clean
         var mappedByFrt = false
         if (isTitleLookup || clean.startsWith("tmdb_col:")) {
-            val frt = fetchStaticShard("/s/v1/frt/${shardOf(clean, 10)}.json", timeoutMs) ?: return null
+            val (_, frtField) = fetchStaticShardAndField("/s/v1/frt/${shardOf(clean, 10)}.json", clean, timeoutMs) ?: return null
             val frtRes = withContext(Dispatchers.Default) {
-                when (val found = extractTopLevelJsonValue(frt, clean)) {
+                when (val found = frtField ?: ShardField.Corrupt) {
                     is ShardField.Missing -> false to null
                     is ShardField.Corrupt -> true to null
                     is ShardField.Present -> {
@@ -570,8 +667,8 @@ class VeraCatalogClient(
                 return FranchiseResult(null, null, emptyList(), failed = false)
             }
         }
-        val fr = fetchStaticShard("/s/v1/fr/${shardOf(targetCid, 10)}.json", timeoutMs) ?: return null
-        val body: JSONObject? = when (val parsed = extractShardObject(fr, targetCid)) {
+        val (_, frField) = fetchStaticShardAndField("/s/v1/fr/${shardOf(targetCid, 10)}.json", targetCid, timeoutMs) ?: return null
+        val body: JSONObject? = when (val parsed = parseShardObjectField(frField ?: ShardField.Corrupt)) {
             is ParsedShardObj.Missing -> null
             is ParsedShardObj.Corrupt -> return failCorruptStatic()
             is ParsedShardObj.Hit -> parsed.obj
@@ -892,29 +989,43 @@ class VeraCatalogClient(
             return decoded == target
         }
 
-        /** Single-pass top-level JSON object scanner: validates when [targetKey] is null, else extracts its raw value. */
-        private fun scanTopLevelObject(raw: String, targetKey: String?): ShardField {
+        /**
+         * Single-pass top-level JSON object scanner:
+         * - When [targetKey] is null, validates the entire top-level object (`Missing` = valid, `Corrupt` = invalid).
+         * - When [validateWhole] is true, validates the entire object while capturing [targetKey] in one pass.
+         * - When [validateWhole] is false (already validated in cache), stops immediately once [targetKey] is found.
+         */
+        private fun scanTopLevelObject(raw: String, targetKey: String?, validateWhole: Boolean = false): ShardField {
             val n = raw.length
             var i = skipWs(raw, 0)
             if (i >= n || raw[i] != '{') return ShardField.Corrupt
             i = skipWs(raw, i + 1)
             if (i < n && raw[i] == '}') return if (skipWs(raw, i + 1) == n) ShardField.Missing else ShardField.Corrupt
+            var foundStart = -1
+            var foundEnd = -1
             while (i < n) {
                 if (raw[i] != '"') return ShardField.Corrupt
                 val keyEnd = skipJsonString(raw, i)
                 if (keyEnd < 0) return ShardField.Corrupt
-                val matched = targetKey != null && keyMatches(raw, i, keyEnd, targetKey)
+                val matched = foundStart < 0 && targetKey != null && keyMatches(raw, i, keyEnd, targetKey)
                 i = skipWs(raw, keyEnd)
                 if (i >= n || raw[i] != ':') return ShardField.Corrupt
                 val valStart = skipWs(raw, i + 1)
                 val valEnd = skipJsonValue(raw, valStart)
                 if (valEnd < 0) return ShardField.Corrupt
-                if (matched) return ShardField.Present(raw.substring(valStart, valEnd))
+                if (matched) {
+                    if (!validateWhole) return ShardField.Present(raw.substring(valStart, valEnd))
+                    foundStart = valStart
+                    foundEnd = valEnd
+                }
                 i = skipWs(raw, valEnd)
                 if (i >= n) return ShardField.Corrupt
                 when (raw[i]) {
                     ',' -> i = skipWs(raw, i + 1)
-                    '}' -> return if (skipWs(raw, i + 1) == n) ShardField.Missing else ShardField.Corrupt
+                    '}' -> {
+                        if (skipWs(raw, i + 1) != n) return ShardField.Corrupt
+                        return if (foundStart >= 0) ShardField.Present(raw.substring(foundStart, foundEnd)) else ShardField.Missing
+                    }
                     else -> return ShardField.Corrupt
                 }
             }

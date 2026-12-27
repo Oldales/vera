@@ -285,8 +285,36 @@ class VeraTmdbClient(
                 path = "find/${pctEncode(clean)}",
                 params = mapOf("external_source" to "imdb_id"),
                 policy = VeraHttp.VeraCachePolicy(1800, 0),
-            )
+            ).also { res ->
+                if (res.ok && res.json != null && isCurrentAuth(fp, gen)) {
+                    withContext(Dispatchers.IO) { persistFindIds(clean, res.json) }
+                }
+            }
         }
+    }
+
+    private fun persistFindIds(imdbId: String, findJson: JSONObject) {
+        val disk = diskCache ?: return
+        val mId = findJson.optJSONArray("movie_results").firstJsonObject()?.optInt("id", 0)?.takeIf { it > 0 }
+        val tId = findJson.optJSONArray("tv_results").firstJsonObject()?.optInt("id", 0)?.takeIf { it > 0 }
+        if (mId == null && tId == null) return
+        val obj = JSONObject()
+        if (mId != null) obj.put("movie", mId)
+        if (tId != null) obj.put("tv", tId)
+        disk.put("tmdb:find-id:$imdbId", obj, IMDB_CACHE_TTL_MS)
+    }
+
+    /** RAM-first, disk-backed lookup of a previously resolved TMDB id for [imdbId] and [media] ("movie" | "tv"). */
+    internal suspend fun cachedTmdbIdForImdb(imdbId: String, media: String): Int? {
+        val clean = imdbId.trim()
+        if (!IMDB_ID_RE.matches(clean)) return null
+        val m = if (media == "movie") "movie" else "tv"
+        findCache.get(clean)?.let { cached ->
+            val key = if (m == "movie") "movie_results" else "tv_results"
+            return cached.optJSONArray(key).firstJsonObject()?.optInt("id", 0)?.takeIf { it > 0 }
+        }
+        val saved = withContext(Dispatchers.IO) { diskCache?.getJsonObject("tmdb:find-id:$clean") } ?: return null
+        return saved.optInt(m, 0).takeIf { it > 0 }
     }
 
     /** Coalesced TMDB `/find/{imdbId}` lookup, cached in memory only on HTTP 200 successes. */
