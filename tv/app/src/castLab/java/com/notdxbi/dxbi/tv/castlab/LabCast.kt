@@ -145,7 +145,7 @@ internal class LabCast(
     override fun stop() = over()
     override fun disconnect() { change?.cancel(); state.value = CastUiState() }
 
-    override fun startPending(subtitle: String?) {
+    override fun startPending(subtitle: String?, picked: Boolean) {
         if (pending.value == null) return
         pending.value = null
         state.value = LabFrames.playing.copy(playback = Playback.STARTING, positionMs = 0)

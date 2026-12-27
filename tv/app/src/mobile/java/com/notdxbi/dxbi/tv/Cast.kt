@@ -441,13 +441,13 @@ object Cast : CastActions {
     }
 
     /** The answer to [pending]: one of its subtitles, or null for off */
-    override fun startPending(subtitle: String?) {
+    override fun startPending(subtitle: String?, picked: Boolean) {
         val mine = coming?.takeIf { it.waitsFor(CastComing.Need.SUBTITLES) } ?: return
         val best = waiting.value?.best
         if (subtitle != best) keepSubtitle(mine.stream, subtitle)
         waiting.value = null
         mine.chosen = CastChoice(subtitle)
-        mine.picked = subtitle != null && subtitle != best
+        mine.picked = subtitle != null && (picked || subtitle != best)
         starts(mine)
         mine.got(CastComing.Need.SUBTITLES)
     }
@@ -525,6 +525,7 @@ object Cast : CastActions {
             if (subtitle == null || !prefsOf(context, stream).autoSync) CastChoice(subtitle, subtitleDelayMs)
             else CastChoice.fromPhone(subtitle, subtitleTiming, subtitleDelayMs, positionMs, subtitleHeld)
         mine.picked = subtitle != null
+        mine.held = subtitleHeld
         comes(mine)
         load(context, mine, positionProvider, onHandedOff)
         return true
@@ -743,7 +744,7 @@ object Cast : CastActions {
         asks.by = next
         onTv = next
         syncing = sync
-        sync?.begin(next)
+        sync?.begin(next, coming.held)
         video = stream
         if (coming.fromPlayer) PlaybackBus.moved(playbackId, "Cast")
         next.start(through, own)
@@ -1054,7 +1055,7 @@ object Cast : CastActions {
             asks.by = run
             onTv = run
             syncing = sync
-            sync?.begin(run)
+            sync?.begin(run, kept.kept.held)
             video = stream
             run.pickUp(kept.kept, told.tag!!.load)
         }

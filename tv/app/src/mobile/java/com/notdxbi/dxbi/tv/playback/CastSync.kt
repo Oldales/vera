@@ -41,6 +41,7 @@ class CastSync(
     private var asked: String? = null
     private var others: List<String> = emptyList()
     private var picked = false
+    private var comesHeld = false
     private var toldOf: String? = null
     /** When the video last began, was moved or loaded: that it waits then is nothing the phone does */
     private var movedMs = 0L
@@ -49,8 +50,10 @@ class CastSync(
     /** How it begins */
     val first get() = CastAutoSync(prefs.autoSync)
 
-    fun begin(run: CastRun) {
+    /** [held]: the viewer had moved the lines by then, and that stays theirs */
+    fun begin(run: CastRun, held: Boolean) {
         this.run = run
+        comesHeld = held
         work.post(go)
     }
 
@@ -106,8 +109,8 @@ class CastSync(
         if (new) toldOf = null
         // (from the phone's player, or from before Vera was closed: it can be another file by then)
         val began = state.choice.fit
-        // (the viewer had moved it by then: that stays theirs)
-        val held = new && state.choice.offsetMs != 0L
+        val held = new && (comesHeld || state.choice.offsetMs != 0L)
+        comesHeld = false
         tell {
             if (file == null) director.off()
             else {
@@ -121,7 +124,8 @@ class CastSync(
     private fun take(turn: Int, asked: String, state: SyncState, says: SyncSays, found: Boolean, certain: Boolean) {
         val run = run ?: return
         if (turn != this.turn || asked != this.asked || run.state.sync?.on != true) return
-        val there = if (state.held || !found || stalls >= STALLS) null else run.fit(asked, CastFit(state.file, state.timing), certain)
+        // (no reload on top of a TV that waits for the video)
+        val there = if (state.held || !found || stalls >= STALLS) null else run.fit(asked, CastFit(state.file, state.timing), certain && view.plays)
         val fits = says == SyncSays.FITS || says == SyncSays.SWITCHED
         run.sync(CastAutoSync(true, when {
             there == CastRun.Fits.REFUSED -> SyncSays.REFUSED
@@ -203,7 +207,8 @@ class CastSync(
             return IDLE_MS
         }
         listenTo(view.sound)
-        fetch()
+        val metered = (app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).isActiveNetworkMetered
+        if (!metered) fetch()
         val now = view.nowS()
         follow(now)
         val state = director.state!!
@@ -211,7 +216,7 @@ class CastSync(
             hears = state.file
             hearing.again()
         }
-        val counted = !deaf && (app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).isActiveNetworkMetered
+        val counted = metered && !deaf
         val busy = stalls >= STALLS
         answer(state, if (counted) SyncSays.COUNTED else if (busy) SyncSays.BUSY else null)
         val listens = view.plays && !deaf && !counted && !busy && !state.held && !state.told
@@ -273,10 +278,11 @@ class CastSync(
         director.step(now)
         last = listOf(by[0], by[1], director.state, by[3])
         val here = by[0] as Int
-        if (here == piece) return
-        piece = here
         val state = director.state!!
         val same = before.let { it != null && it.file == state.file && abs(it.timing.at(now) - state.timing.at(now)) <= SAME_S }
+        // (within one piece another timing can come of what was heard since: that one isn't certain yet)
+        if (here == piece && same) return
+        piece = here
         row = if (!director.certain) 0 else if (same) row + 1 else 1
         before = state
     }
