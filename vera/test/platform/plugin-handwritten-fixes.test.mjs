@@ -147,6 +147,46 @@ describe("Area 11 #1: downloads match Play's stream, kids, and 18+ rules", () =>
   });
 });
 
+// AdultSafetySpec.lean section 13
+test("Windows and web TV: a title its addon marks adult is no card with 18+ off, but stays in the viewer's own lists", () => {
+  const src = plugin();
+  let on = false;
+  let syncs = 0;
+  const ctx = vm.createContext({
+    Date, Math, Number, String, Array, Map, Set, Object, Promise, parseFloat,
+    isImdb: (id) => /^tt\d+$/.test(id),
+    scheduleSync: () => { syncs += 1; },
+    veraSearch: { allowAdult: () => on },
+  });
+  vm.runInContext([
+    between(src, "/* VERA:BEGIN vera/core/adult-safety.js */", "/* VERA:END vera/core/adult-safety.js */"),
+    between(src, "  const coreMeta = {", "\n  // Posters that already print a rating"),
+    `const restrict = { verdict: () => true,\n${between(src, "    card(card, info, own = false) {", "\n    // A row with nothing left to show")} };`,
+    "this.out = { coreMeta, restrict };",
+  ].join("\n"), ctx);
+  const { coreMeta, restrict } = ctx.out;
+  const list = (name, links) => ({ id: name, type: "movie", name, poster: "p", links });
+  // (as Stremio's core hands a row on: genres as links)
+  const board = { catalogs: [{ content: { content: [
+    list("tt1", [{ category: "Genres", name: "Drama" }]),
+    list("tt2", [{ category: "Genres", name: "Adult" }]),
+    { ...list("tt3", []), behaviorHints: { adult: true } },
+  ] } }] };
+  coreMeta.collect(board, 0);
+  assert.equal(syncs, 2, "a mark that comes after the card has the page gone over again");
+  coreMeta.collect(board, 0);
+  assert.equal(syncs, 2, "and only once");
+  const off = (id, own) => {
+    const attrs = {};
+    restrict.card({ dataset: {}, toggleAttribute(k, v) { attrs[k] = v; } }, { type: "movie", id }, own);
+    return attrs["data-dx-off"];
+  };
+  assert.deepEqual(["tt1", "tt2", "tt3", "tt4"].map((id) => off(id)), [false, true, true, false]);
+  assert.equal(off("tt2", true), false);
+  on = true;
+  assert.deepEqual(["tt1", "tt2", "tt3"].map((id) => off(id)), [false, false, false]);
+});
+
 describe("Area 11 #2 & #6: restrict.guard() and ages.flush()", () => {
   function makeKidsEnv({ answer }) {
     const src = plugin();
@@ -449,6 +489,7 @@ describe("Area 11 #5: viewerLibrary.switched() clears preview.library.ids and co
       core: () => ({ getState: () => new Promise((r) => { resolveLib = r; }) }),
       currentRoute: () => "board",
       scheduleSync() {},
+      ...adultCtx(),
     };
     const code = [
       coreMetaSrc,

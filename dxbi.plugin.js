@@ -2603,7 +2603,11 @@ function selectBrandPills(type, networks, companies, { anime = false, originCoun
       const genres = links.filter((l) => l && l.category === "Genres").map((l) => l.name).slice(0, 4);
       const key = `${item.type}:${id}`;
       const prev = this.map.get(key) || {};
+      // Vera: whether its addon marks it adult, for restrict.card. The cards are on the page by now: they're gone over again
+      const adult = prev.adult === true || veraAdultTitleMarked(item);
+      if (adult && !prev.adult) scheduleSync();
       this.map.set(key, {
+        adult,
         name: item.name || prev.name,
         description: item.description || prev.description || "",
         releaseInfo: item.releaseInfo || prev.releaseInfo || "",
@@ -2872,6 +2876,7 @@ function selectBrandPills(type, networks, companies, { anime = false, originCoun
     if (!settings.newEpisodes) document.querySelectorAll("#app .dxe-new-ep").forEach((b) => b.remove());
     if (!settings.animeTitles) document.querySelectorAll("#app .dx-anime-title").forEach((b) => b.remove());
     const marks = `${settings.ratings}|${settings.newEpisodes}|${settings.animeTitles}|${episodes.version}|${metadataSource.generation}`;
+    const ownList = ["library", "continuewatching"].includes(currentRoute());
     for (const card of allCards()) {
       const link = card.querySelector('a[class*="meta-item-link"]');
       seriesOpensOnEpisodes(link);
@@ -2884,7 +2889,7 @@ function selectBrandPills(type, networks, companies, { anime = false, originCoun
       // (only which title it is: cardInfo looks for its name and picture as well)
       const at = link || card.querySelector("a[href]");
       const info = at && parseDetailHref(at.getAttribute("href"));
-      restrict.card(card, info);
+      restrict.card(card, info, inContinue || ownList);
       const key = info ? `${info.type}:${info.id}` : "";
       const wide = String(settings.wideContinue && inContinue);
       if (card.dataset.dxKey === key && card.dataset.dxWide === wide && card.dataset.dxRatings === marks) continue;
@@ -22841,9 +22846,12 @@ const syncPack = {
 
     ...(typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ !== "mobile" ? {
     // Every title on the page, every sync: out of sight when it mustn't show
-    card(card, info) {
+    // Vera: with 18+ off also one its addon marks adult (AdultSafetySpec.lean section 13). `own`: it's there because the
+    // viewer started or saved it, not because an addon lists it
+    card(card, info, own = false) {
       if (!info) return;
-      const v = this.verdict(info.type, info.id);
+      const marked = !own && (coreMeta.get(info.type, info.id) || {}).adult === true && !veraSearch.allowAdult();
+      const v = marked ? false : this.verdict(info.type, info.id);
       card.toggleAttribute("data-dx-off", v === false);
       card.toggleAttribute("data-dx-pending", v === null);
       if (v === null && !card.dataset.dxAsked) {
@@ -38128,8 +38136,11 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       const f = state.filters;
       const inc = Object.keys(f.genres || {}).filter((g) => f.genres[g] > 0);
       const exc = Object.keys(f.genres || {}).filter((g) => f.genres[g] < 0);
+      const adultOn = typeof veraSearch !== "undefined" && veraSearch && typeof veraSearch.allowAdult === "function" && veraSearch.allowAdult() === true;
       const out = list.filter((it) => {
         if (!it) return false;
+        // (these lists come straight from an addon: AdultSafetySpec.lean section 13)
+        if (!adultOn && veraAdultTitleMarked(it.raw)) return false;
         if (state.tab === 1 && it.type !== "movie") return false;
         if (state.tab === 2 && it.type !== "series") return false;
         const yr = parseInt(it.year, 10) || 0;
@@ -41308,6 +41319,8 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           runtime: m.runtime || "",
           inList: !!m.inLibrary,
           watched: !!m.watched,
+          // (filterAllowed goes by it: AdultSafetySpec.lean section 13)
+          ...(veraAdultTitleMarked(m) ? { adult: true } : {}),
         };
       }
 

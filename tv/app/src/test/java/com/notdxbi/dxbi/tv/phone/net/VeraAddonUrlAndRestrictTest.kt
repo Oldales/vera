@@ -659,4 +659,59 @@ class VeraAddonUrlAndRestrictTest {
             result.pending,
         )
     }
+
+    // ---- Titles their addon marks adult (AdultSafetySpec.lean section 13) ----
+
+    private val marked = listOf(
+        """{"id":"flag","type":"movie","name":"A","adult":true}""",
+        """{"id":"is","type":"movie","name":"A","isAdult":true}""",
+        """{"id":"hint","type":"movie","name":"A","behaviorHints":{"adult":true}}""",
+        """{"id":"cert","type":"movie","name":"A","certification":"XXX"}""",
+        """{"id":"rated","type":"movie","name":"A","rated":" rx "}""",
+        """{"id":"genre","type":"movie","name":"A","genres":["Drama","Adult"]}""",
+        """{"id":"one","type":"movie","name":"A","genre":["hentai"]}""",
+        """{"id":"object","type":"movie","name":"A","genres":[{"id":1,"name":"Porn"}]}""",
+        """{"id":"link","type":"movie","name":"A","links":[{"category":"Genres","name":"Adult"}]}""",
+        """{"id":"beside","type":"movie","name":"A","genres":["Adult"],"links":[{"category":"Genres","name":"Drama"}]}""",
+    ).map(::JSONObject)
+
+    private val clean = listOf(
+        """{"id":"plain","type":"movie","name":"Adult Beginners"}""",
+        """{"id":"false","type":"movie","name":"B","adult":false,"behaviorHints":{"adult":false}}""",
+        """{"id":"word","type":"movie","name":"B","genres":["Adult Animation","Young Adult"],"certification":"R"}""",
+        """{"id":"cast","type":"movie","name":"B","links":[{"category":"Cast","name":"Adult"}]}""",
+        """{"id":"null","type":"movie","name":"B","genres":null,"rated":null,"links":[null]}""",
+    ).map(::JSONObject)
+
+    @Test
+    fun aCardKeepsTheAdultMarkOfItsAddonsAnswer() {
+        for (m in marked) {
+            assertTrue(m.toString(), titleMarkedAdult(m))
+            assertTrue(m.toString(), titleMarkedAdult(previewJson(m)))
+        }
+        for (m in clean) {
+            assertFalse(m.toString(), titleMarkedAdult(m))
+            assertFalse(m.toString(), previewJson(m).has("adult"))
+        }
+    }
+
+    @Test
+    fun markedTitlesAreCardsOnlyWithAdultOn() {
+        val off = RulesSnapshot("a", "A", "", 0, unlocked = false, canAllow = true, hidden = emptySet(), allowed = emptySet())
+        val on = off.copy(adultContent = true)
+        val cards = (marked + clean).map(::previewJson)
+        fun ids(rules: RulesSnapshot, age: AgeState) =
+            filterItems(rules, "a", cards, { _, _ -> age }, { null }).kept.map { it.optString("id") }
+
+        val cleanIds = clean.map { it.optString("id") }
+        assertEquals(cleanIds, ids(off, AgeState.Rated(0)))
+        assertEquals(cards.map { it.optString("id") }, ids(on, AgeState.Unknown))
+
+        // Kids: a low rating doesn't bring one back, nor does a parent's Allow, nor an opt-in from before
+        val kids = RulesSnapshot.fromJson(JSONObject("""{"viewerId":"a","kidsAge":12,"adultContent":true,"allowed":["movie:flag"]}"""))!!
+        assertEquals(cleanIds, ids(kids, AgeState.Rated(7)))
+        // (and none waits for its rating to be looked up)
+        val asked = filterItems(kids, "a", cards, { _, _ -> AgeState.Unknown }, { null }).pending.map { it.second }
+        assertEquals(cleanIds, asked)
+    }
 }

@@ -1,6 +1,8 @@
 // Pure Stremio state projection views for native phone/iOS screens.
 // Zero DOM access, zero implicit globals: all Kids/viewer/nextUp rules are injected at the seam.
 
+import { veraAdultTitleMarked } from "../core/adult-safety.js";
+
 const VERA_ENTITIES = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: "\u00a0" };
 
 export const loadable = (l) => (!l ? "None" : l.type);
@@ -77,6 +79,8 @@ export function preview(m) {
     inLibrary: !!m.inLibrary,
     watched: !!m.watched,
     trailer: (m.trailerStreams && m.trailerStreams[0] && m.trailerStreams[0].ytId) || null,
+    // (what a card doesn't draw but its list goes by: AdultSafetySpec.lean section 13)
+    ...(veraAdultTitleMarked(m) ? { adult: true } : {}),
   };
 }
 

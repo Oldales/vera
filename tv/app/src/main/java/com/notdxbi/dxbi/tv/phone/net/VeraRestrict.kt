@@ -70,6 +70,29 @@ sealed interface AgeState {
 val KID_GENRES = Regex("^(family|kids|children)$", RegexOption.IGNORE_CASE)
 val GROWN_GENRES = Regex("^(horror|thriller|crime|war|mystery|reality(-tv)?|talk(-show)?|news|erotic|adult|film-noir)$", RegexOption.IGNORE_CASE)
 
+private val ADULT_GENRE = Regex("^(adult|hentai|porn|xxx)$", RegexOption.IGNORE_CASE)
+private val ADULT_CERT = Regex("^(xxx|rx)$", RegexOption.IGNORE_CASE)
+
+/**
+ * Whether an addon's own answer says a title is adult: a flag, an adult genre or an adult certificate
+ * (`veraAdultTitleMarked` in vera/core/adult-safety.js, AdultSafetySpec.lean section 13).
+ */
+fun titleMarkedAdult(m: JSONObject): Boolean {
+    if (m.opt("adult") == true || m.opt("isAdult") == true || m.optJSONObject("behaviorHints")?.opt("adult") == true) return true
+    // (Stremio's core hands genres on as links; an addon gives text or { id, name })
+    for (key in listOf("genres", "genre", "links")) {
+        val list = m.optJSONArray(key) ?: continue
+        for (i in 0 until list.length()) {
+            val g = list.opt(i)
+            if (key == "links" && (g as? JSONObject)?.opt("category") != "Genres") continue
+            val name = (if (g is JSONObject) g.opt("name") else g) as? String ?: continue
+            if (ADULT_GENRE.matches(name.trim())) return true
+        }
+    }
+    val cert = listOf("certification", "rated").firstNotNullOfOrNull { k -> (m.opt(k) as? String)?.trim()?.takeIf { it.isNotEmpty() } }
+    return cert != null && ADULT_CERT.matches(cert)
+}
+
 private val US_RATINGS = mapOf(
     "G" to 0,
     "PG" to 8,
@@ -187,6 +210,8 @@ data class FilterResult(
 /**
  * Filters a list of title JSON objects against [rules], failing closed when rules are missing or mismatched
  * and collecting items with `null` verdicts in [FilterResult.pending] so callers can resolve missing ratings/genres.
+ * With 18+ off a title marked adult is never kept, whatever its rating and whatever a parent allowed
+ * (AdultSafetySpec.lean section 13): [previewJson] keeps the mark of the addon's answer for this.
  */
 fun filterItems(
     rules: RulesSnapshot?,
@@ -201,6 +226,7 @@ fun filterItems(
     val kept = ArrayList<JSONObject>(items.size)
     val pending = ArrayList<Triple<String, String, List<String>?>>()
     for (item in items) {
+        if (!rules.adultContent && titleMarkedAdult(item)) continue
         val type = if (item.isNull("type")) "" else item.optString("type", "")
         val id = if (item.isNull("id")) "" else item.optString("id", "")
         if (type.isBlank() || id.isBlank()) {

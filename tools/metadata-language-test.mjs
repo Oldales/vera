@@ -4,6 +4,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
+import { veraAdultTitleMarked } from "../vera/core/adult-safety.js";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const source = readFileSync(join(root, "dxbi.plugin.js"), "utf8");
@@ -64,7 +65,7 @@ function setup() {
         preload: async url => { images.push(url); return !!url; },
         art: { background: id => `https://images.metahub.space/background/large/${id}/img`, backgroundMedium: id => `https://images.metahub.space/background/medium/${id}/img`, logo: id => `https://images.metahub.space/logo/medium/${id}/img` },
         restrict: { kidsAge: () => state.kids, decide: async () => true },
-        animeScore: { parse: () => null }, scheduleSync() {},
+        animeScore: { parse: () => null }, scheduleSync() {}, veraAdultTitleMarked,
         trailer: { stop() {} }, decodeImage: async () => true, IN_TV: false,
         cardInfo: card => card.info, crisp: { card() {} }, newEpisodeBadge() {}, animeCaption() {},
         document,

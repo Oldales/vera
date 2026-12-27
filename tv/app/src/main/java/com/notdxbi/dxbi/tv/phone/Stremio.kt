@@ -200,6 +200,13 @@ class Stremio(
             preloadedCtx.also { preloadedCtx = null }
         }
 
+        // Home's rows saved up to 2.38.632 don't say which titles their addon marked adult, so they can't be told from
+        // the others (AdultSafetySpec.lean section 13): they aren't shown, and the addons are asked as on a first start
+        private const val BOARD_MARKS = "adultMarks"
+
+        internal fun savedBoard(json: String?): JSONObject? =
+            json?.let { runCatching { JSONObject(it) }.getOrNull() }?.takeIf { it.optBoolean(BOARD_MARKS) }
+
         /**
          * Strips sensitive/ephemeral fields before persisting `phone-cache` SharedPreferences
          * (mirroring iOS `forDisk()`), while leaving live in-memory JSON untouched.
@@ -208,7 +215,7 @@ class Stremio(
             val copy = JSONObject(live.toString())
             when (field) {
                 "ctx" -> copy.remove("addons")
-                "board" -> copy.optJSONArray("catalogs")?.let { catalogs ->
+                "board" -> copy.put(BOARD_MARKS, true).optJSONArray("catalogs")?.let { catalogs ->
                     for (i in 0 until catalogs.length()) {
                         catalogs.optJSONObject(i)?.remove("discover")
                     }
@@ -611,7 +618,7 @@ class Stremio(
         // Hydrate large cached Home JSON blobs off the main thread unless live state or viewer switch already arrived
         session.launchForViewer(Dispatchers.IO) {
             val hasCacheViewer = cache.getString("x.cacheViewer", null) != null
-            val b = if (hasCacheViewer) cache.getString("board", null)?.let { runCatching { JSONObject(it) }.getOrNull() } else null
+            val b = if (hasCacheViewer) savedBoard(cache.getString("board", null)) else null
             val c = if (hasCacheViewer) cache.getString("continue_watching_preview", null)?.let { runCatching { JSONObject(it) }.getOrNull() } else null
             val a = if (hasCacheViewer) saved("x.airing").objects().map(Airing::from) else emptyList()
             val l = if (hasCacheViewer) cache.getString("x.layout", null)?.let { runCatching { HomeLayout.from(JSONObject(it)) }.getOrNull() } else null

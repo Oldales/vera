@@ -5,6 +5,7 @@ import { test } from "node:test";
 import vm from "node:vm";
 import { repoRoot } from "../repo.mjs";
 import { createTv2Dom, loadTv2Screen } from "../tv2-dom.mjs";
+import { veraAdultTitleMarked } from "../../core/adult-safety.js";
 
 const makeFakeDom = () => createTv2Dom({ defaultRect: { left: 0, top: 0, right: 200, bottom: 300, width: 200, height: 300 } });
 
@@ -69,6 +70,7 @@ function bootTv2Modules(files, extras = {}) {
     URL,
     AbortController,
     AbortSignal,
+    veraAdultTitleMarked,
     ...extras.globals,
   };
   vm.createContext(sandbox);
@@ -1470,6 +1472,47 @@ test("TV2 Search M3A: SEARCH_LATE_MS, kids veraKeep undecided hold, sanitized no
   await new Promise((r) => setTimeout(r, 80));
   assert.equal(srchKids.state.waiting, false, "row stops blocking once SEARCH_LATE_MS marks it late");
   srchKids.teardown();
+});
+
+// AdultSafetySpec.lean section 13
+test("TV2 Search and Browse: titles their addon marks adult are cards only with 18+ on", async () => {
+  const metas = [
+    { id: "tt1", type: "movie", name: "Plain" },
+    { id: "tt2", type: "movie", name: "Plain flag", adult: true },
+    { id: "tt3", type: "movie", name: "Plain hint", behaviorHints: { adult: true } },
+    { id: "tt4", type: "movie", name: "Plain cert", certification: "XXX" },
+    { id: "tt5", type: "movie", name: "Plain genre", genres: ["Adult"], links: [{ category: "Genres", name: "Drama" }] },
+  ];
+  for (const on of [false, true]) {
+    const wanted = on ? ["tt1", "tt2", "tt3", "tt4", "tt5"] : ["tt1"];
+    const { sandbox } = bootTv2Modules(["vera/tv2/search.js"], {
+      hash: "#/search",
+      globals: {
+        viewers: { current: () => ({ id: "v1", name: "V" }) },
+        core: () => ({
+          getState: async () => ({ profile: { addons: [{
+            transportUrl: "https://cat.example/manifest.json",
+            manifest: { id: "cat", name: "Cat", catalogs: [{ id: "m", type: "movie", name: "M", extra: [{ name: "search" }] }] },
+          }] } }),
+        }),
+        // (as veraKeep does: vera/phone/controls-bridge.js)
+        api: { phone: { veraKeep: async (items) => items.filter((x) => on || !veraAdultTitleMarked(x)) } },
+        fetch: async () => ({ ok: true, json: async () => ({ metas }) }),
+      },
+    });
+    const search = sandbox.VERA_TV2.get("search");
+    sandbox.VERA_TV2.ensure();
+    search.state.q = "plain";
+    await search._test.runSearch("plain");
+    const shown = search.state.rows.flatMap((r) => r.items.map((t) => t.id));
+    assert.deepEqual([...new Set(shown)].sort(), wanted);
+    search.teardown();
+
+    const b = bootTv2Modules(["vera/tv2/browse.js"], { hash: "#/discover", globals: { veraSearch: { allowAdult: () => on } } });
+    const browse = b.sandbox.VERA_TV2.get("browse");
+    const items = metas.map((m) => ({ id: m.id, type: m.type, name: m.name, genres: [], raw: m }));
+    assert.deepEqual(Array.from(browse._test.filterLocalItems(items), (x) => x.id).sort(), wanted);
+  }
 });
 
 test("TV2 Search M3A: __dxbiTv.rankSearch bridge parity, Top Result exclusion, streaming focus stability & Hold-OK", async () => {

@@ -19,6 +19,8 @@ handoffs that act on its answer (`Stremio.kt` / `Stremio.swift` phone.play, `Ver
   that episode's own title, the same ones for the stream list and for Play (Section 9).
 * A check that waits (a link read, a title looked up) answers for the setting at its end (Section 11), and a video is
   checked once more as it starts, with a deadline (Section 12).
+* A card in a list goes by the marks of the addon's own answer, read before that answer is cut down to a card
+  (Section 13).
 -/
 
 namespace AdultSafety
@@ -915,5 +917,68 @@ theorem desktop_clean_blocks_found_adult_and_keeps_on_fail (marked0 m : Bool) :
 /-- On desktop with 18+ off, an adult download is always blocked regardless of lookup result. -/
 theorem desktop_adult_always_blocked (marked0 : Bool) (found : Option (TitleClass × Bool)) :
     desktopSavedPlay marked0 .adult found = .block := rfl
+
+/-! ## Section 13: a card in a list (`previewJson` and `filterItems` on phone, TV and iPhone, `preview` in `views.js`,
+`normalizeMetaItem` and `veraKeep` on the web TV)
+
+An addon's answer is cut down to what a card draws, and the list is filtered after that. So the mark is worked out from
+the whole answer and goes along with the card. -/
+
+/-- What an addon says of a title. Its genres come as `links` or as `genres`: a card draws the first that has any. -/
+structure Listed where
+  flag : Bool
+  cert : Bool
+  hasLinks : Bool
+  linkGenre : Bool
+  ownGenre : Bool
+  deriving DecidableEq, Repr
+
+/-- `veraAdultTitleMarked`, `titleMarkedAdult`. -/
+def listedMarked (l : Listed) : Bool := l.flag || l.cert || (l.hasLinks && l.linkGenre) || l.ownGenre
+
+structure Card where
+  mark : Bool
+  genre : Bool
+  deriving DecidableEq, Repr
+
+def drawnGenre (l : Listed) : Bool := if l.hasLinks then l.linkGenre else l.ownGenre
+
+def toCard (l : Listed) : Card := { mark := listedMarked l, genre := drawnGenre l }
+
+def cardMarked (c : Card) : Bool := c.mark || c.genre
+
+/-- `filterItems`: `rest` is what the hidden titles and the age limit say, with a parent's Allow in it. -/
+def cardShown (v : Viewer) (rest : Bool) (c : Card) : Bool := (allowAdult v || !cardMarked c) && rest
+
+/-- Cutting an answer down to a card neither loses a mark nor makes one up. -/
+theorem card_keeps_the_mark (l : Listed) : cardMarked (toCard l) = listedMarked l := by
+  rcases l with ⟨f, c, h, g, o⟩
+  cases f <;> cases c <;> cases h <;> cases g <;> cases o <;> rfl
+
+/-- With 18+ off no marked title is a card, whatever its age rating says and whatever a parent allowed. -/
+theorem off_shows_no_marked_card (v : Viewer) (h : allowAdult v = false) (rest : Bool) (l : Listed)
+    (hm : listedMarked l = true) : cardShown v rest (toCard l) = false := by
+  simp [cardShown, h, card_keeps_the_mark, hm]
+
+/-- So a Kids profile has none, also with an opt-in left over from before. -/
+theorem kids_have_no_marked_card (v : Viewer) (hk : v.kids = true) (rest : Bool) (l : Listed)
+    (hm : listedMarked l = true) : cardShown v rest (toCard l) = false :=
+  off_shows_no_marked_card v (by simp [allowAdult, hk]) rest l hm
+
+/-- Every other title is shown as before. -/
+theorem unmarked_card_unchanged (v : Viewer) (rest : Bool) (l : Listed) (hm : listedMarked l = false) :
+    cardShown v rest (toCard l) = rest := by
+  simp [cardShown, card_keeps_the_mark, hm]
+
+/-- With 18+ on the mark hides nothing. -/
+theorem on_shows_marked_card (v : Viewer) (h : allowAdult v = true) (rest : Bool) (c : Card) :
+    cardShown v rest c = rest := by
+  simp [cardShown, h]
+
+/-- A card with only its drawn genres (what lists had up to 2.38.632) loses a flag, a certificate and an own genre beside
+links: such a card, saved with Home from last time, can't be told from a clean one. -/
+example : drawnGenre { flag := true, cert := false, hasLinks := true, linkGenre := false, ownGenre := false } = false ∧
+    drawnGenre { flag := false, cert := true, hasLinks := false, linkGenre := false, ownGenre := false } = false ∧
+    drawnGenre { flag := false, cert := false, hasLinks := true, linkGenre := false, ownGenre := true } = false := by decide
 
 end AdultSafety

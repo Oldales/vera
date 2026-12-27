@@ -383,6 +383,8 @@ function preview(m) {
     inLibrary: !!m.inLibrary,
     watched: !!m.watched,
     trailer: (m.trailerStreams && m.trailerStreams[0] && m.trailerStreams[0].ytId) || null,
+    // (what a card doesn't draw but its list goes by: AdultSafetySpec.lean section 13)
+    ...(veraAdultTitleMarked(m) ? { adult: true } : {}),
   };
 }
 

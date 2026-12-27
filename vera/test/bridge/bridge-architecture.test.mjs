@@ -22,7 +22,7 @@ import { VERA_LISTS, createEngineRpc } from "../../bridge/engine-rpc.js";
 import { createHostAdapter, createPendingChannel } from "../../bridge/host.js";
 import { createPluginHost } from "../../bridge/plugin-loader.js";
 import { createTvShell } from "../../bridge/tv-shell.js";
-import { createEngineViews, epNum, normalizeCatalogExtra, projectAddonsSnapshot, veraPlace, veraProgress, veraResume, veraText } from "../../bridge/views.js";
+import { createEngineViews, epNum, normalizeCatalogExtra, preview, projectAddonsSnapshot, veraPlace, veraProgress, veraResume, veraText } from "../../bridge/views.js";
 import { SHARED_SETTINGS, SHARED_SETTINGS_JSON } from "../../core/settings-shared.js";
 import { partyRules } from "../../party/rules.js";
 import { androidRoot, iosRoot, repoRoot } from "../repo.mjs";
@@ -1221,4 +1221,14 @@ describe("Review Loop Security, TV Back, and Shipped esbuild Bundle Parity", () 
     assert.ok(appended[1].textContent.includes("window.__veraPluginLoaded = true;"));
     assert.equal(readyCount, 1);
   });
+});
+
+// AdultSafetySpec.lean section 13
+test("A card from the page's engine keeps the adult mark of its addon's answer", () => {
+  const card = (m) => preview({ id: "tt1", type: "movie", name: "A", ...m }).adult;
+  assert.equal(card({ adult: true }), true);
+  assert.equal(card({ behaviorHints: { adult: true } }), true);
+  assert.equal(card({ links: [{ category: "Genres", name: "Adult" }] }), true);
+  assert.equal(card({ certification: "XXX" }), true);
+  assert.equal("adult" in preview({ id: "tt1", type: "movie", name: "Adult Beginners", links: [{ category: "Genres", name: "Drama" }] }), false);
 });

@@ -176,6 +176,8 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           runtime: m.runtime || "",
           inList: !!m.inLibrary,
           watched: !!m.watched,
+          // (filterAllowed goes by it: AdultSafetySpec.lean section 13)
+          ...(veraAdultTitleMarked(m) ? { adult: true } : {}),
         };
       }
 

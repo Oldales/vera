@@ -296,6 +296,12 @@ class VeraSecurityRemediationTest {
         assertFalse(diskBoard.getJSONArray("catalogs").getJSONObject(0).has("discover"))
         assertTrue(board.getJSONArray("catalogs").getJSONObject(0).has("discover"))
 
+        // Home's rows come back after a restart, but not those an older version saved without their addons' adult marks
+        assertEquals(1, com.notdxbi.dxbi.tv.phone.Stremio.savedBoard(diskBoard.toString())!!.getJSONArray("catalogs").length())
+        assertEquals(null, com.notdxbi.dxbi.tv.phone.Stremio.savedBoard(board.toString()))
+        assertEquals(null, com.notdxbi.dxbi.tv.phone.Stremio.savedBoard("{"))
+        assertEquals(null, com.notdxbi.dxbi.tv.phone.Stremio.savedBoard(null))
+
         val cw = JSONObject().put(
             "items",
             JSONArray().put(JSONObject().put("id", "tt1").put("play", "#/player/secret-stream-link")),
