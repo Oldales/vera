@@ -118,7 +118,7 @@ final class Stremio {
         veraLastAccount = account?.accountKey ?? ""
         veraLastAccountHasId = account?.signedIn == true && !(account?.accountId ?? "").isEmpty
         if veraCacheViewer != nil {
-            apply("board", remembered("board"))
+            apply("board", Self.savedBoard(remembered("board")))
             apply("continue_watching_preview", remembered("continue_watching_preview"))
             if veraBillboardViewer != nil && veraBillboardViewer == veraCacheViewer {
                 billboard = (savedList("x.billboard") ?? []).map(Title.init)
@@ -172,9 +172,10 @@ final class Stremio {
     /**
      * What's kept on the phone of a state (the live one stays whole). An addon's address often has a debrid key in it, so
      * none is kept: not the account's addon list, a row's Discover link, or a Continue Watching item's player link. Rows
-     * have See All again once the page answers.
+     * have See All again once the page answers. A title its addon marks adult isn't kept either: 18+ may be off by the next
+     * start, and it comes back with the addon's answer.
      */
-    private static func forDisk(_ field: String, _ data: JSON) -> JSON {
+    static func forDisk(_ field: String, _ data: JSON) -> JSON {
         var kept = data
         switch field {
         case "ctx":
@@ -183,8 +184,10 @@ final class Stremio {
             kept["catalogs"] = data.objects("catalogs").map { row -> JSON in
                 var row = row
                 row["discover"] = nil
+                if row["items"] != nil { row["items"] = row.objects("items").filter { !HomeTitleFilter.isAdultJSON($0) } }
                 return row
             }
+            kept[boardMarks] = true
         case "continue_watching_preview":
             kept["items"] = data.objects("items").map { item -> JSON in
                 var item = item
@@ -196,11 +199,18 @@ final class Stremio {
         return kept
     }
 
+    /**
+     * Home's rows saved up to 2.38.632 don't say which titles their addon marked adult, so they can't be told from the others:
+     * they aren't shown, and the addons are asked as on a first start (Android's savedBoard, AdultSafetySpec.lean section 13)
+     */
+    private static let boardMarks = "adultMarks"
+    static func savedBoard(_ saved: JSON?) -> JSON? { saved.flatMap { $0.bool(boardMarks) ? $0 : nil } }
+
     /** Copies saved by a version that kept those addresses: cleaned, once */
     private func scrubSaved() {
         guard !cache.bool(forKey: "state.scrubbed") else { return }
         for field in ["ctx", "board", "continue_watching_preview"] where cache.object(forKey: "state.\(field)") != nil {
-            if let old = remembered(field) {
+            if let old = remembered(field), field != "board" || Self.savedBoard(old) != nil {
                 cache.set(Json.encode(Self.forDisk(field, old)), forKey: "state.\(field)")
             } else {
                 cache.removeObject(forKey: "state.\(field)")

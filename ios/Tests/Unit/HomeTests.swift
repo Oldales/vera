@@ -214,6 +214,7 @@ final class HomeTests: XCTestCase {
 
     // MARK: - HomeLimits, filtering, row ordering, and viewer isolation
 
+    @MainActor
     func testHomeLimitsAndFiltering() {
         let limits = HomeLimits()
         XCTAssertEqual(HomeLimits.of(kids: true, rules: nil), HomeLimits.kids)
@@ -243,6 +244,21 @@ final class HomeTests: XCTestCase {
         // Kids profile fails closed when VeraShared.allowed is required and hasn't answered yet
         let pendingKids = HomeTitleFilter.filter([clean], rules: nil, gone: [], allowedIds: nil, kids: true, requireAllowed: true)
         XCTAssertTrue(pendingKids.isEmpty)
+
+        // Home's saved rows: none that's marked, however the addon says it, and none from before they were left out
+        let named: [JSON] = [
+            ["id": "tt99999931", "type": "movie", "name": "B1", "links": [["name": "Adult", "category": "Genres"] as JSON]],
+            ["id": "tt99999932", "type": "movie", "name": "B2", "genres": [["id": 1, "name": "Hentai"] as JSON]],
+            ["id": "tt99999933", "type": "movie", "name": "B3", "adult": true],
+            ["id": "tt99999934", "type": "movie", "name": "Adult", "links": [["name": "Adult", "category": "Cast"] as JSON]],
+        ]
+        let live: JSON = ["catalogs": [["name": "Row", "discover": "https://addon.test/KEY", "items": named] as JSON]]
+        let disk = Stremio.forDisk("board", live)
+        XCTAssertEqual(disk.objects("catalogs").first?.objects("items").map { $0.string("id") }, ["tt99999934"])
+        XCTAssertNil(disk.objects("catalogs").first?["discover"])
+        XCTAssertEqual(Stremio.savedBoard(Json.decode(Json.encode(disk)) as? JSON)?.objects("catalogs").count, 1)
+        XCTAssertNil(Stremio.savedBoard(live), "saved by an older version")
+        XCTAssertNil(Stremio.savedBoard(nil))
 
         // Full adult JSON markers (adult, isAdult, behaviorHints.adult, certification XXX, rated RX) survive decoding/cache reads
         let rawItems: [JSON] = [

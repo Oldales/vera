@@ -271,7 +271,9 @@ enum HomeTitleFilter {
     static func isAdultJSON(_ o: JSON) -> Bool {
         if o.bool("adult") || o.bool("isAdult") { return true }
         if o.object("behaviorHints")?.bool("adult") == true { return true }
-        let genres = o.strings("genres") + o.strings("genre")
+        // (Stremio's core hands genres on as links; an addon gives text or { id, name })
+        let named = o.objects("genres") + o.objects("genre") + o.objects("links").filter { $0.string("category") == "Genres" }
+        let genres = o.strings("genres") + o.strings("genre") + named.map { $0.string("name") }
         if genres.contains(where: { adultGenres.contains($0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) }) { return true }
         for field in ["certification", "rated"] {
             if let cert = o.text(field)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), adultCerts.contains(cert) {
