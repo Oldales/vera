@@ -16,6 +16,120 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   waits for the addons instead of showing it (`VeraRestrict.kt` `titleMarkedAdult`, `VeraAddonUrl.kt`, `Stremio.kt`,
   `dxbi.plugin.js` `restrict.card`, `vera/bridge/views.js`, `vera/tv2/search/fetch.js`, `vera/tv2/browse/data.js`,
   `AdultSafetySpec.lean` section 13).
+- **One change, everywhere (iPhone and iPad):** A title marked as watched, put in My List or hidden shows that way on Home, in
+  Search, in Library and on its own page at once, and goes back everywhere when it couldn't be saved. Switching 18+ off, or a
+  lower Kids age, also clears what Browse still had open. Signing out, also without a connection, leaves nothing of the last
+  account behind in Library or Search (`ios/Dxbi/Engine/TitleChanged.swift`, `tv/engine-ios/src/nativeMain/kotlin/front/`).
+- **Calmer and steadier rows (iPhone and iPad):** Posters, buttons and chips keep still under a finger with *Reduce Motion* on, and
+  a row where an addon sends the same title twice no longer mixes the two up (`ios/Dxbi/UI/Base/`).
+- **Home closer to Android's (iPhone and iPad):** See all of a pinned Mood opens Browse's own grid, with its filters, order and
+  every page. Holding a poster knows what is already watched or in My List, and *Add to category* is there too. A Mood pinned
+  or changed in Search shows right on Home, a title removed from Continue Watching comes back once it's watched again, and a
+  row just moved stays where it was put. *Stop rotating* asks for the parental PIN on a locked Kids profile, and *Settings →
+  Look & sound* has *Poster titles & years* (`ios/Dxbi/UI/Home/`, `ios/Dxbi/Engine/Stremio+Home.swift`).
+- **Android-parity player controls, gestures, sheets, and skip overlays (iPhone and iPad):** Rebuilt the in-player
+  controls and overlays to match Android (`PhoneControls.kt` / `PlayerGestures.kt`): segmented seek bar split at intro /
+  recap / credits cuts with haptic segment crossings, top bar with Back, formatted `S1 · E3` episode subtitle, Settings,
+  Lock, and active Sleep timer / Watch party badges, bottom bar with segment label, end-time clock, Next pill, one-tap
+  CC toggle with accent underline, and Upright/Sideways orientation toggle (kept, with the player's screen, when
+  another stream or episode takes over), unified dark bottom Settings sheet
+  (`Subtitles` with `Best match`, S/M/L/XL size, ±0.25 s timing stepper + Reset, and `All subtitles` grouped by
+  language; `Audio` with channel/codec labels and `Dialogue boost`; `Speed` locked to
+  Normal in Watch Party; `Quality`; `Picture` fit & zoom; `Episodes`; `Sleep timer` with minute countdowns and End of
+  episode; `Watch party`; `Stream info`; and `Play in another app` for non-kids profiles), Skip intro/recap/outro
+  capsule, Up Next countdown card with `Play next` and `Watch credits`, both by Android's rules (when the card comes, how
+  long it counts, the *When credit times aren't known* and *Skip credits button* settings, credits skipped on their own only after the
+  episode, a next episode that's known late), a watch party followed as it changes (a guest's player waits at the end for
+  the host), the same sound and subtitles after a reconnect, a title's subtitles remembered as on Android, first-time Gestures guide, Android's six gesture
+  switches and *Show the gestures guide* in Settings → Player (`ios/Dxbi/Player/GestureSettings.swift`), and per-profile
+  player preferences (`ios/Dxbi/Player/PlayerControlsModel.swift`, `ios/Dxbi/Player/PlayerSheets.swift`,
+  `ios/Dxbi/Player/PlayerScreen.swift`, `ios/Dxbi/Player/PlayerHost.swift`, `ios/Dxbi/Player/Playback.swift`,
+  `ios/Dxbi/Player/MPV.swift`, `vera/proofs/PlayerControlsSpec.lean`, `ios/Tests/Unit/PlayerControlsTests.swift`,
+  `ios/Tests/UI/ScreenTests+Player.swift`). The iPhone has no `Night mode` (it needs a compressor, and the FFmpeg in
+  MPVKit is built without one; `Dialogue boost` is therefore the tone part only) and no `Remove black bars` picture mode
+  (`AVSampleBufferDisplayLayer` does not expose decoded frame pixels to measure letterbox bars, matching Android's
+  `zoom.canMeasure` gate). *Show the time in the player*, *When credit times aren't known* and *Skip credits button* are
+  in the iPhone's Settings now, with Android's words and defaults, and signing out forgets what each viewer picked in the
+  player.
+- **Automatic stream replacement, reconnect, and `veraAdultVerdict` checks (iPhone and iPad):** The built-in player now
+  classifies mpv startup, HTTP, container/manifest, and decoder failures into Android's `VERA_TRY_NEXT` /
+  `VERA_OFFER_ELSEWHERE` codes (keeping video-output init and software-decode fallbacks separate from codec penalties),
+  forwards `veraFailed`, `veraRendered`, `creditsAt`, `veraSwitch`, `nextToken`, `veraManual`, `startMs`, `veraFromZero`, and carry-over fields on `pendingClose`,
+  holds a seamless transition cover (`Trying another stream…`, `Switching to …`, `Starting …` with Cancel) across
+  replacements, enforces a 15 s online startup/reopen deadline gated on current-load frame delivery, treats premature
+  connection-drop EOFs (using current-load render/timing and terminal logs) as recoverable instead of completed episodes,
+  reopens once mid-playback preserving backward and offline-waited seeks across repeated drops until render confirms,
+  waits up to 120 s offline without burning spares (preserving active waits across prior reopens and in-flight segment
+  errors), offers an external player after spares run out on unplayable formats, exposes `cancelPendingPlay(_:)` (with
+  `@discardableResult play(...) -> Int`) so leaving a title page calls off an in-flight Play silently without touching
+  active playback or transition covers, forwards `manual` on `play` RPCs and shows `PlayAnswer.launch` refusal messages
+  when `play` is refused while still current, passes `durationMs` to `Downloads.shared.leftAt` so leaving a download
+  during its credits counts as watched, and routes `play(_ option:)` (with
+  unconditional launch-boundary `veraLinkVerdict` validation) and `play(link:)` through `PlayAnswer` so denials stay
+  distinct from failed checks and 18+ off never falls back and closes the *Trying another stream…* / *Starting …* cover as soon as the
+  page says nothing more is coming (`veraNextEnd` in `ios/Dxbi/Engine/Page.swift`; `ios/Dxbi/Player/StreamRetry.swift`, `ios/Dxbi/Player/PlayAnswer.swift`, `ios/Dxbi/Player/MPV.swift`,
+  `ios/Dxbi/Player/Playback.swift`, `ios/Dxbi/Player/PlayerHost.swift`, `ios/Dxbi/Engine/Stremio+Play.swift`,
+  `vera/proofs/StreamRetrySpec.lean`, `ios/Tests/Unit/StreamRetryTests.swift`, `ios/Tests/UI/ScreenTests+Player.swift`).
+- **Downloads (iPhone and iPad):** Upgraded Downloads to match Android: pause and resume (with in-memory resume data,
+  never persisted to disk), whole-season downloads, waiting/Wi-Fi-only/failed states with retry, quality and auto-delete
+  watched settings, iPhone storage breakdown sheet (*By title*, *Delete watched*, *Delete all downloads*), and
+  `play(download:fromStart:)` support for restarting downloaded copies offline. Enforces account ownership, viewer/Kids
+  re-checks after every async step, and zero stored stream URLs or headers (`ios/Dxbi/Player/Downloads*.swift`,
+  `ios/Dxbi/Player/SavedDownload.swift`, `ios/Dxbi/UI/Library/Downloads*.swift`, `ios/Dxbi/Engine/Stremio+Library.swift`).
+- **Library tab (iPhone and iPad):** Rebuilt the Library tab to match Android: custom categories (create, rename,
+  reorder, delete, *Add N titles to* with Undo), inline search with *Search everywhere* handoff, tri-state filters
+  (Films/Series, Downloaded, Not started, In progress, Watched), reversible sorting, grouping by Categories/Status,
+  *Show titles* toggle, multi-select picking with long-press range selection, hold menu (*Mark as watched*, *Add to
+  category*, *Remove from My List*, *Not interested* with Undo), and loading, empty, offline, and *Couldn't reach your
+  addons* states. Kids age caps, hidden titles, and 18+ rules are enforced on live and cached reads
+  (`ios/Dxbi/UI/Library/`, `ios/Dxbi/Engine/Stremio+Library.swift`).
+- **Profile tab and Settings pages (iPhone and iPad):** Rebuilt the Profile tab and Settings to match the Android phone app's sections, order, names, search, and sheets — reading every setting from what the page sends rather than a separate Swift list. Adds the centered profile header with an expandable inline profile switcher, *Check for updates* (with update badge), sentence-case *Report a problem*, *Support Vera*, searchable language pickers, a live subtitle preview, dependency-aware toggles, and a fail-closed parental PIN gate for Settings and Addons on Kids profiles (`ios/Dxbi/UI/Profiles/`, `ios/Dxbi/UI/Settings/`, `ios/Dxbi/Engine/Stremio+Profiles.swift`).
+- **Profile editing, Who's watching?, and Sign in (iPhone and iPad):** Added full *Edit profile* support (name, Stremio, Shows character catalog via `VeraShared`, illustrated with paced retries, colour/emoji, and device photo picture chooser, Kids age levels, parental & Stremio PINs, addon management permission, autoplay, and delete), upgraded *Who's watching?* with Edit mode, hold-to-edit, Kids age/Admin/lock badges, Add profile, and locked-profile recovery, plus Android-parity *Sign in* with password visibility toggle and *Forgot password?* (`ios/Dxbi/UI/Profiles/`, `ios/Dxbi/Engine/Stremio+Profiles.swift`).
+- **API keys, sync, encrypted key sync, Share your setup, and Delete my data (iPhone and iPad):** Added the dedicated *AI & API keys* screen, Vera-styled *Sync server* (with HTTPS validation and custom-server session-token warning), *Encrypted API-key sync* (with masked/privacy-sensitive recovery key and local-only expiring copy), *Delete my data* (with post-delete sync refresh), and *Share your setup* v2 (end-to-end encrypted 8-character code and QR code, 6-digit security code verification, explicit owner approval, monotonic update controls, member Disconnect, and zero API-key sharing), all behind fail-closed parental PIN and viewer-session guards (`ios/Dxbi/UI/Settings/`, `ios/Dxbi/UI/Profiles/ProfileView.swift`, `ios/Dxbi/Engine/Stremio+Profiles.swift`).
+- **Profiles, settings and sharing hold up better (iPhone and iPad):** An adult alone without a PIN gets to their
+  downloads offline again: the start reads `phone.veraProfiles`, as Android does. Switching 18+ clears every kept Home row
+  and Search's kept posters. *Show* keeps a key's field editable. A late answer about an old share code no longer changes
+  the new one, and the notes on the share screens scroll. A large photo is read small. No answer to a PIN isn't called a
+  wrong PIN, and only 4 to 8 digits are sent. *Sync server*, *Encrypted API-key sync*, *Delete my data* and *Addons* have
+  *Try again* when they don't load, and a kids profile is locked again when the hidden page restarts
+  (`ios/Dxbi/UI/Settings/`, `ios/Dxbi/UI/Profiles/`, `ios/Dxbi/Engine/Stremio+Profiles.swift`).
+- **Lumi on iPhone and iPad:** Drew Wick–Porcelain Lumi in SwiftUI from the same model sheet, five sizes, wardrobe
+  and physics as Android. Little Lumi now appears on empty screens, Watch party, update and What's new sheets, and
+  offline failures, with tap hops, triple-tap star-eye cheers, hold-to-pet, calm Reduce Motion, zero-frame idle sleep,
+  and OneLumi keeping one moving Lumi on screen at a time (`ios/Dxbi/UI/Lumi/`, `ios/Dxbi/Engine/Stremio+Lumi.swift`).
+- **Launch, Customise Lumi and App logo (iPhone and iPad):** The app opens with Lumi's launch, and *Settings → Look & sound*
+  has Android's *Customise Lumi* and *App logo* (13 icons) (`ios/Dxbi/UI/Lumi/`).
+- **Video loading screen (iPhone and iPad):** Until a stream's first picture the player shows Android's Cinema backdrop or one
+  of Lumi's three stages, with their touch, picked in *Settings → Look & sound → Video loading screen*. The player's controls
+  wait for the picture, *Cancel playback* is always there, and Lumi ducks out in the 180 ms the screen takes to fade
+  (`PlayerCurtain.swift`).
+- **Typed search (iPhone and iPad):** Search now uses the shared search contract (`VeraShared`) with a Top Result card,
+  people and genre shortcuts, typo help ("Close to"), live Filter & Sort sheet (minimum rating, decades range slider,
+  hide watched, tri-state genres, and Highest/Lowest rated sort), per-viewer recents with Clear/Undo, and offline
+  recovery via `ReachFailure`, while keeping legacy addon-row search when the shared engine is not yet bundled
+  (`ios/Dxbi/UI/Search`, `ios/Dxbi/Engine/Stremio+Search.swift`). *Addons' AI lists in Search* (Settings → AI & API keys, off
+  at first) asks those lists too, as on Android. A title marked not watched comes back in the results and in Browse without a
+  new search.
+- **Search's first screen and Browse (iPhone and iPad):** Search opens on Browse, Moods, Genres and Studios as on Android, and
+  every list opens the same grid: All, Films and Series, a filter sheet (rating, decades, languages, length, watched, not out
+  yet, genres to show or hide), an order that turns around, a chip for each choice, names and years under the posters, and
+  another list from a tap on the name. See all of a Home row opens it too, on the addon's own list
+  (`ios/Dxbi/UI/Search/SearchGridPage.swift`, `SearchHomeView.swift`).
+- **Title pages like the Android phone's (iPhone and iPad):** A film or show opens with its white logo, its facts and scores on
+  one line each, and My List, Download, Streams and More under Play. Seasons show as posters and open into a list you can
+  filter and turn around; an episode has its own menu, also when you hold it. More has Add to category, Allow for kids, Hide
+  from lists, Info & Credits and Share. The stream list says when a film is still in theaters, and starts with Vera's pick.
+  A title that can't be reached says so and tries again by itself once you're back online. On a Kids profile a title page
+  now stays closed until its rating is known, each time it's opened or gone back to. A season some catalogs list as a show of its own opens in its show
+  (`ios/Dxbi/UI/Title`, `ios/Dxbi/UI/Streams`).
+- **Rate it, and more like it (iPhone and iPad):** Two thumbs come beside Play once you've finished something, and a line
+  further down lets you change your answer. Under the cast are its trailers, the collection it's in and More Like This. A
+  name or a studio opens a page of its own with who that is and everything of theirs, by type and order. Reviews show each
+  source's score, what critics said and what viewers wrote (`ios/Dxbi/UI/Title`).
+- **From one title to the next and back (iPhone and iPad):** The poster you tap stays at the top of the page until its own
+  picture is there. Going back from another title shows the page as you left it, at once and at the same place, and a swipe
+  back you let go of halfway leaves the page on top whole. Holding Back lists the pages you came through
+  (`ios/Dxbi/UI/Title`, `ios/Dxbi/Engine/Stremio+Title.swift`).
 
 ## 2.38.632
 

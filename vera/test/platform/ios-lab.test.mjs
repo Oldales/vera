@@ -7,7 +7,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { sources } from "../../../ios/Tests/made-from.mjs";
-import { plan } from "../../../ios/Tests/plan.mjs";
+import { parts, partsOf, plan, shared } from "../../../ios/Tests/plan.mjs";
+import { remember, results } from "../../../ios/Tests/said.mjs";
 import { repoRoot } from "../repo.mjs";
 
 const read = (path) => readFileSync(join(repoRoot, path), "utf8").replace(/\r\n/g, "\n");
@@ -32,7 +33,7 @@ test("made-up accounts hold no web address, no real title and no picture that is
     for (const [key, text] of strings(fixture)) {
       if (key === "transportUrl") assert.match(text, /^https:\/\/[a-z.]+\.invalid\//, `${file}: ${text}`);
       else assert.doesNotMatch(text, /https?:/i, `${file}: ${key}`);
-      if (["poster", "background", "logo", "still", "thumbnail", "photo", "image"].includes(key)) assert.match(text, /^(drawn:(poster|wide|logo):.+)?$/, `${file}: ${key}`);
+      if (["poster", "background", "logo", "still", "thumbnail", "photo", "image"].includes(key)) assert.match(text, /^(drawn:(poster|wide|logo|art):.+)?$/, `${file}: ${key}`);
       if (key === "email") assert.match(text, /@example\.com$/);
       // (real IMDb ids are far below these)
       for (const id of text.match(/\btt\d+/g) ?? []) assert.match(id, /^tt999999\d\d$/, `${file}: ${id}`);
@@ -98,65 +99,152 @@ test("no picture can hold anything of the page or the shared engine", () => {
   }
 });
 
-test("a Mac only for what's new, and never fewer when something isn't known", () => {
-  const none = { iphone: false, small: false, ipad: false, units: false };
-  const differs = { screens: false, lab: false };
-  const said = (kind, passed, same) => plan({ kind, passed: { ...none, ...passed }, same: { ...differs, ...same } }).map(({ device, only }) => device + (only && `:${only}`));
+// (ios/Tests/plan.mjs, on an app of two parts)
+const app = (changed = {}) => ({ tests: { testAround: "base", testHome: "home", testRow: "home", testSearch: "search" }, words: { app: "a", base: "b", home: "h", search: "s", motion: "m", ...changed } });
+const pass = (test, more) => ({ ok: true, full: false, s: 40, app: "a", base: "b", part: app().words[test === "motion" ? "motion" : app().tests[test]], ...more });
+const all = (more) => Object.fromEntries(["testAround", "testHome", "testRow", "testSearch"].map((test) => [test, pass(test, more)]));
+const units = { ok: true, lab: "l" };
+const macs = (kind, { now = app(), main = app({ app: "x", base: "x", home: "x", search: "x" }), said = {}, same = {}, lab = "l", asked } = {}) =>
+  plan({ kind, now, main, said, lab, asked, same: { screens: false, lab: false, ...same } }).map(({ device, full, tests }) => `${device}${full && " full"}: ${tests}`);
 
-  assert.deepEqual(said("full"), ["iphone", "small", "ipad"]);
-  assert.deepEqual(said("short"), ["iphone"]);
-  // the same files again
-  assert.deepEqual(said("full", { iphone: true, small: true, ipad: true, units: true }), []);
-  // main came in with a change to the page only
-  assert.deepEqual(said("full", { iphone: true, small: true, ipad: true }), ["iphone:units"]);
-  // one device failed the time before
-  assert.deepEqual(said("full", { iphone: true, units: true, small: true }), ["ipad"]);
-  // the pull request leaves the app as it is on main, and changes the page, or nothing that counts
-  assert.deepEqual(said("full", {}, { screens: true }), ["iphone:units"]);
-  assert.deepEqual(said("full", {}, { screens: true, lab: true }), []);
-  // changed pictures are taken whatever the unit tests did
-  assert.deepEqual(said("short", { units: true }), ["iphone"]);
+test("a draft runs what changed and what failed, on the iPhone", () => {
+  assert.deepEqual(macs("short"), ["iphone: units testAround testHome testRow testSearch"], "nothing known yet");
+  const passed = { iphone: { units, ...all() } };
+  assert.deepEqual(macs("short", { said: passed }), []);
+  // only Search changed since; or only on this branch
+  assert.deepEqual(macs("short", { said: passed, now: app({ app: "a2", search: "s2" }), lab: "l2" }), ["iphone: units testSearch"]);
+  assert.deepEqual(macs("short", { main: app({ search: "x" }), said: { iphone: { units } } }), ["iphone: testSearch"]);
+  // a shared file: its own tests, the others in the full run
+  assert.deepEqual(macs("short", { said: passed, now: app({ app: "a2", base: "b2" }) }), ["iphone: testAround"]);
+  // what failed, whatever changed. On the device and at the size it did
+  const failed = { iphone: { units, ...all(), testRow: pass("testRow", { ok: false }) }, ipad: { ...all(), testHome: pass("testHome", { ok: false }) }, small: { testAround: pass("testAround", { ok: false, full: true }) } };
+  assert.deepEqual(macs("short", { said: failed }), ["iphone: testRow", "small full: testAround", "ipad: testHome"]);
+  assert.deepEqual(macs("short", { said: { iphone: { ...all(), units: { ok: false, lab: "l" } } } }), ["iphone: units"]);
+  // the page or the engine alone changed: that's in no picture
+  assert.deepEqual(macs("short", { same: { screens: true } }), ["iphone: units"]);
+  assert.deepEqual(macs("short", { same: { screens: true, lab: true } }), []);
+  assert.deepEqual(macs("short", { main: null, said: { iphone: { units } } }), ["iphone: testAround testHome testRow testSearch"], "main isn't known");
+});
 
-  const cli = (env) => spawnSync(process.execPath, [join(repoRoot, "ios/Tests/plan.mjs")], { env: { ...process.env, ...env }, encoding: "utf8" });
+test("a draft's last commit can say which tests to run", () => {
+  const said = { iphone: { units } };
+  assert.deepEqual(macs("short", { said, asked: "home" }), ["iphone: testHome testRow"]);
+  assert.deepEqual(macs("short", { said, asked: "testSearch, base full" }), ["iphone full: testAround testSearch"]);
+  assert.deepEqual(macs("short", { said, asked: "all" }), ["iphone: testAround testHome testRow testSearch"]);
+  assert.throws(() => macs("short", { asked: "serach" }), /serach/);
+  // never fewer once it's ready
+  assert.deepEqual(macs("full", { said, asked: "home" }), macs("full", { said }));
+});
+
+test("ready for review is every test on every device, unless it passed on these very files", () => {
+  const every = "testAround testHome testRow testSearch";
+  assert.deepEqual(macs("full"), [`iphone: units motion ${every}`, `small full: ${every}`, `ipad: ${every}`]);
+  const passed = { iphone: { units, ...all(), motion: pass("motion") }, small: all({ full: true }), ipad: all() };
+  assert.deepEqual(macs("full", { said: passed }), []);
+  // the largest text wasn't there
+  assert.deepEqual(macs("full", { said: { ...passed, small: all() } }), [`small full: ${every}`]);
+  // one test was put right: that one, everywhere. Anything of the app or the shared parts: all of them
+  assert.deepEqual(macs("full", { said: passed, now: app({ search: "s2" }) }), ["iphone: testSearch", "small full: testSearch", "ipad: testSearch"]);
+  for (const now of [app({ app: "a2" }), app({ base: "b2" })]) assert.deepEqual(macs("full", { said: passed, now }), [`iphone: motion ${every}`, `small full: ${every}`, `ipad: ${every}`]);
+  assert.deepEqual(macs("full", { said: { ...passed, ipad: { ...all(), testRow: pass("testRow", { ok: false }) } } }), ["ipad: testRow"]);
+});
+
+test("the tests are shared over the Macs, each once, and none has much more than the others", () => {
+  const seconds = { a: 1200, b: 900, c: 600, d: 600, e: 300, f: 30 };
+  const over = shared(Object.keys(seconds), (test) => seconds[test]);
+  assert.deepEqual(over.flat().sort(), Object.keys(seconds));
+  assert.equal(over.length, 3);
+  for (const one of over) assert.ok(one.reduce((sum, test) => sum + seconds[test], 0) <= 1800);
+  assert.deepEqual(shared([], () => 1), []);
+});
+
+test("every file of the iPhone app belongs to a part that has tests", () => {
+  const now = parts(repoRoot);
+  assert.ok(Object.keys(now.tests).length > 80);
+  const known = new Set([...Object.values(now.tests), "motion"]);
+  for (const name of Object.keys(now.words)) assert.ok(name === "app" || known.has(name), name);
+  for (const file of readdirSync(join(repoRoot, "ios/Dxbi"), { recursive: true }).map((name) => `ios/Dxbi/${String(name).replaceAll("\\", "/")}`)) {
+    if (!file.endsWith(".swift")) continue;
+    for (const part of partsOf(file)) assert.ok(known.has(part), `${file}: ${part}`);
+    assert.ok(partsOf(file).length, `${file} is in no part`);
+  }
+  // (a folder nobody put in a part counts as shared, which most drafts don't test much of)
+  for (const folder of readdirSync(join(repoRoot, "ios/Dxbi/UI"))) if (folder !== "Base") assert.notDeepEqual(partsOf(`ios/Dxbi/UI/${folder}/X.swift`), ["base"], `UI/${folder}: say in plan.mjs which tests open it`);
+  assert.deepEqual(partsOf("ios/Dxbi/Engine/Stremio+Search.swift"), ["search"]);
+  assert.deepEqual(partsOf("ios/Dxbi/Engine/Page.swift"), ["base"]);
+  assert.deepEqual(partsOf("ios/Tests/lab.sh"), ["base"]);
+  assert.deepEqual(partsOf("ios/Tests/Unit/HomeTests.swift"), []);
+  assert.deepEqual(partsOf("ios/Tests/Fixtures/home-moods.json", (name) => (name === "home-moods" ? ["home"] : [])), ["home"]);
+});
+
+test("what a test said last is kept, and a run that was stopped says nothing of the rest", () => {
+  const line = (name, how) => `t = 1s noise Test Case '-[DxbiUITests.ScreenTests ${name}]' ${how} (12.6 seconds).\n`;
+  assert.deepEqual(results([line("testHome", "failed") + line("testRow", "passed"), line("testHome", "passed")]), { testHome: { ok: true, s: 13 }, testRow: { ok: true, s: 13 } });
+
+  const mac = { device: "iphone", part: "1", full: "", tests: "units testHome testRow testSearch", logs: [line("testHome", "passed") + line("testRow", "failed")], marks: ["units-passed"] };
+  const before = { iphone: { testAround: pass("testAround"), testGone: pass("testHome"), testSearch: pass("testSearch") } };
+  const said = (cancelled, more) => remember(before, { macs: [{ ...mac, ...more }], now: app(), lab: "l", cancelled });
+  assert.deepEqual(said(false).iphone, {
+    testAround: pass("testAround"), units, testHome: pass("testHome", { s: 13 }), testRow: pass("testRow", { s: 13, ok: false }),
+    testSearch: { ok: false, full: false, app: "a", base: "b", part: "s" },
+  });
+  assert.deepEqual(said(true).iphone.testSearch, pass("testSearch"));
+  assert.equal(said(true, { marks: [] }).iphone.units, undefined);
+  assert.equal(said(false, { marks: [] }).iphone.units.ok, false);
+  // (a Mac that never started, or left nothing)
+  assert.deepEqual(said(false, { logs: undefined }).iphone, { testAround: pass("testAround"), testSearch: pass("testSearch") });
+});
+
+test("nothing counts as known when it can't be told", () => {
+  const cli = (env) => spawnSync(process.execPath, [join(repoRoot, "ios/Tests/plan.mjs")], { cwd: repoRoot, env: { ...process.env, MAIN: "nowhere", SAID: "nowhere", ...env }, encoding: "utf8", maxBuffer: 1 << 24 });
   const words = { KIND: "full", SCREENS: "a", LAB: "b" };
-  const everything = [{ device: "iphone", only: "" }, { device: "small", only: "" }, { device: "ipad", only: "" }];
   // (the step that looks at main failed)
-  assert.deepEqual(JSON.parse(cli({ ...words, MAIN_SCREENS: "", MAIN_LAB: "" }).stdout), everything);
+  const listed = JSON.parse(cli({ ...words, MAIN_SCREENS: "", MAIN_LAB: "" }).stdout);
+  const names = Object.keys(parts(repoRoot).tests).sort();
+  for (const [device, more] of [["iphone", ["motion", "units"]], ["small", []], ["ipad", []]]) {
+    assert.deepEqual(listed.filter((mac) => mac.device === device).flatMap((mac) => mac.tests.split(" ")).sort(), [...more, ...names].sort(), device);
+  }
   assert.deepEqual(JSON.parse(cli({ ...words, MAIN_SCREENS: "a", MAIN_LAB: "b" }).stdout), []);
   assert.notEqual(cli({ ...words, SCREENS: "", MAIN_SCREENS: "" }).status, 0, "no word is not the same word");
 });
 
-// (.github/workflows/ios.yml keeps what these say passed, under what each is made from)
-test("the unit tests and the pictures each pass by themselves, and only when they do", () => {
+// (said.mjs keeps what the marks say)
+test("lab.sh runs what it's asked for, and the unit tests and the clip each pass by themselves", () => {
   const script = read("ios/Tests/lab.sh");
-  const end = script.slice(script.indexOf('if [ "$name" = iphone ]; then\n  run units'));
+  const end = script.slice(script.indexOf("# What to run: all of it"));
+  assert.ok(end.length > 500 && end.length < script.length);
   // (the script's own last part, with its tests made up)
-  const lab = (args, fails) => {
+  const lab = (name, { full = "", tests = "", fails = "" } = {}) => {
     const folder = mkdtempSync(join(tmpdir(), "vera-lab-"));
-    const [name, how = ""] = args;
     const made = `set -uo pipefail
-lab=. name=${name} full=${how === "units" ? "" : how} units=${how === "units" ? "yes" : ""} failed=0 device=x
+lab=. name=${name} full=${full} failed=0 device=x VERA_TESTS="${tests}"
 step() { :; }
-xcrun() { : > motion.mp4; echo clip > motion.mp4; }
+xcrun() { echo clip > motion.mp4; }
 kill() { :; }
-run() { echo "ran $1"; mkdir -p "$name"; case $1 in units) : > "$name/unit.png";; screens) case " ${fails} " in *" nothing "*) ;; *) : > "$name/home.png";; esac;; esac; case " ${fails} " in *" $1 "*) failed=1;; esac; return 0; }
+run() { echo "ran $*"; mkdir -p "$name"; case $1 in units) : > "$name/unit.png";; screens) case " ${fails} " in *" nothing "*) ;; *) : > "$name/home.png";; esac;; esac; case " ${fails} " in *" $1 "*) failed=1;; esac; return 0; }
 ${end}`;
     const ran = spawnSync("bash", ["-s"], { cwd: folder, input: made, encoding: "utf8" });
-    const said = { ran: [...ran.stdout.matchAll(/^ran (\w+)/gm)].map((m) => m[1]).join(" "), ok: ran.status === 0, kept: readdirSync(folder).filter((f) => f.endsWith("-passed")).sort().join(" ") };
+    const said = [[...ran.stdout.matchAll(/^ran (\w+)/gm)].map((m) => m[1]).join(" "), ran.status === 0, readdirSync(folder).filter((f) => f.endsWith("-passed")).sort().join(" ")];
+    said.only = [...ran.stdout.matchAll(/ScreenTests\/(\w+)/g)].map((m) => m[1]).join(" ");
     rmSync(folder, { recursive: true, force: true });
     return said;
   };
-  assert.deepEqual(lab(["iphone"], ""), { ran: "units screens", ok: true, kept: "pictures-passed units-passed" });
-  assert.deepEqual(lab(["iphone"], "units"), { ran: "units screens", ok: false, kept: "pictures-passed" });
-  assert.deepEqual(lab(["iphone"], "screens"), { ran: "units screens", ok: false, kept: "units-passed" });
-  assert.deepEqual(lab(["iphone", "full"], "motion"), { ran: "units screens motion", ok: false, kept: "units-passed" });
-  assert.deepEqual(lab(["iphone", "units"], ""), { ran: "units", ok: true, kept: "units-passed" });
-  assert.deepEqual(lab(["iphone", "units"], "units"), { ran: "units", ok: false, kept: "" });
+  const same = (got, ...want) => assert.deepEqual([...got], want);
+  same(lab("iphone"), "units screens", true, "units-passed");
+  same(lab("iphone", { fails: "units" }), "units screens", false, "");
+  same(lab("iphone", { fails: "screens" }), "units screens", false, "units-passed");
+  same(lab("iphone", { full: "full" }), "units screens motion", true, "motion-passed units-passed");
+  same(lab("iphone", { full: "full", fails: "motion" }), "units screens motion", false, "units-passed");
+  same(lab("ipad", { full: "full" }), "screens", true, "");
   // (tests that passed and took nothing. A unit test's own picture isn't one of theirs)
-  assert.deepEqual(lab(["iphone"], "nothing"), { ran: "units screens", ok: false, kept: "units-passed" });
-  assert.deepEqual(lab(["ipad"], "nothing"), { ran: "screens", ok: false, kept: "" });
-  assert.deepEqual(lab(["ipad", "full"], ""), { ran: "screens", ok: true, kept: "pictures-passed" });
-  assert.deepEqual(lab(["ipad", "full"], "screens"), { ran: "screens", ok: false, kept: "" });
+  same(lab("iphone", { fails: "nothing" }), "units screens", false, "units-passed");
+  // (what plan.mjs asks for)
+  same(lab("iphone", { tests: "units" }), "units", true, "units-passed");
+  same(lab("iphone", { tests: "motion" }), "motion", true, "motion-passed");
+  const some = lab("small", { full: "full", tests: "testHome testRow" });
+  same(some, "screens", true, "");
+  assert.equal(some.only, "testHome testRow");
+  same(lab("ipad", { tests: "testHome", fails: "screens" }), "screens", false, "");
 });
 
 test("only a debug build for the simulator can open on a made-up account", () => {

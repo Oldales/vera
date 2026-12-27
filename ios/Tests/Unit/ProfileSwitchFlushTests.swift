@@ -290,6 +290,18 @@ final class ProfileSwitchFlushTests: XCTestCase {
         func stopForViewerSwitch() { stopCount += 1 }
     }
 
+    private final class SharedAccountSpy: SharedEngine, @unchecked Sendable {
+        let isHere = true
+        private let lock = NSLock()
+        private(set) var told: [(name: String, args: String)] = []
+
+        func ask(_ name: String, _ args: String) async -> String? { nil }
+        func listen(_ name: String, _ args: String) -> AsyncStream<String> { AsyncStream { $0.finish() } }
+        func tell(_ name: String, _ args: String) {
+            lock.withLock { told.append((name, args)) }
+        }
+    }
+
     /** Real `Stremio` lifecycle: `signOut()` tears down active playback & bumps sequences; `veraChooseViewer` balances `veraSwitchDepth` */
     @MainActor
     func testStremioSignOutAndChooseViewerLifecycle() async {
@@ -308,9 +320,22 @@ final class ProfileSwitchFlushTests: XCTestCase {
         let seqBefore = stremio.veraSignOutSeq
         let genBefore = stremio.profilesLane.generation
 
+        // (what they picked in the player goes with them; the phone's gestures stay)
+        let picked = PlayerControlsModel.Prefs(viewer: "vera-test-viewer", title: "tt99999911")
+        picked.speed = 1.5
+        picked.subtitleChoice = "off"
+        let priorSeek = PlayerControlsModel.Prefs.gestureOn("seek")
+        PlayerControlsModel.Prefs.setGesture("seek", on: !priorSeek)
+        defer {
+            PlayerControlsModel.Prefs.setGesture("seek", on: priorSeek)
+            picked.speed = nil
+            picked.subtitleChoice = nil
+        }
+
         // veraChooseViewer balances veraSwitchDepth back to 0 even when fixture returns nil
         _ = await stremio.veraChooseViewer("v2", pin: nil)
         XCTAssertEqual(stremio.veraSwitchDepth, 0)
+        XCTAssertEqual(picked.speed, 1.5, "another viewer of the same account takes nothing away")
 
         // signOut() flushes, tears down active playback via PlayLane.forget(), clears viewer, and increments counters
         stremio.signOut()
@@ -318,5 +343,97 @@ final class ProfileSwitchFlushTests: XCTestCase {
         XCTAssertNil(stremio.viewer)
         XCTAssertGreaterThan(stremio.veraSignOutSeq, seqBefore)
         XCTAssertGreaterThan(stremio.profilesLane.generation, genBefore)
+        XCTAssertNil(picked.speed)
+        XCTAssertNil(picked.subtitleChoice)
+        XCTAssertEqual(PlayerControlsModel.Prefs.gestureOn("seek"), !priorSeek)
+    }
+
+    /**
+     * Sign-out and account switch (`veraClearAccountState`) must wipe every account- and viewer-scoped
+     * cache and preference across Library, Title, Home, Search, and Party so nothing leaks into the next account.
+     */
+    @MainActor
+    func testClearAccountStateWipesLibraryAndLaneCaches() {
+        let defaults = UserDefaults.standard
+        let trackedKeys = [
+            "partyName", "x.billboardSeconds", "x.fresh", "x.moods", "x.homeLimits", "x.homeRules", "x.adultMarked",
+            "x.billboard", "x.layout", "recentSearches.main", "recentSearches.first.main:0", "state.ctx",
+            "library.items.acct-a.main:0", "library.choice.acct-a.main",
+            "title.epFilter.main:tt99999911", "title.epOrder.main:tt99999911",
+        ]
+        let saved = Dictionary(uniqueKeysWithValues: trackedKeys.map { ($0, defaults.object(forKey: $0)) })
+        defer {
+            for key in trackedKeys {
+                if let value = saved[key] ?? nil { defaults.set(value, forKey: key) } else { defaults.removeObject(forKey: key) }
+            }
+        }
+
+        let stremio = Stremio()
+        let sampleItem = LibraryItem(id: "tt99999901", type: "movie", name: "Harbour Lights")
+        let customChoice = LibraryChoice(sort: .name, down: true, filters: [.watched: 1], showTitles: true, group: .status)
+
+        func seed() {
+            stremio.viewer = Viewer(id: "main", name: "Sam")
+            stremio.libraryLane.all = [sampleItem]
+            stremio.libraryLane.categories = [LibraryCategory(id: "c1", name: "Rainy days", ids: ["tt99999901"])]
+            LibraryLane.saveCached([sampleItem], account: "acct-a", viewerTag: "main:0", defaults: defaults)
+            customChoice.save(account: "acct-a", viewer: "main", defaults: defaults)
+            stremio.titleLane.keepEpisodePrefs(viewer: "main", titleId: "tt99999911", filter: .notWatched, order: .lastToFirst)
+            stremio.homeLane.billboardSeconds = 0
+            defaults.set(0, forKey: "x.billboardSeconds")
+            defaults.set("{}", forKey: "x.fresh")
+            defaults.set("{}", forKey: "x.moods")
+            defaults.set("{}", forKey: "x.homeLimits")
+            defaults.set("{}", forKey: "x.homeRules")
+            defaults.set("{}", forKey: "x.adultMarked")
+            defaults.set("[]", forKey: "x.billboard")
+            defaults.set("{}", forKey: "x.layout")
+            defaults.set("[{\"q\":\"orbit\"}]", forKey: "recentSearches.main")
+            defaults.set("{\"moods\":[]}", forKey: "recentSearches.first.main:0")
+            defaults.set("Sam", forKey: "partyName")
+            defaults.set("{\"signedIn\":true}", forKey: "state.ctx")
+        }
+
+        func assertCleared(signingOut: Bool) {
+            XCTAssertNil(LibraryLane.readCached(account: "acct-a", viewerTag: "main:0", defaults: defaults))
+            XCTAssertEqual(LibraryChoice.load(account: "acct-a", viewer: "main", defaults: defaults), LibraryChoice())
+            XCTAssertNil(stremio.libraryLane.all)
+            XCTAssertTrue(stremio.libraryLane.categories.isEmpty)
+
+            let ep = stremio.titleLane.episodePrefs(viewer: "main", titleId: "tt99999911")
+            XCTAssertEqual(ep.0, .all)
+            XCTAssertEqual(ep.1, .firstToLast)
+
+            XCTAssertEqual(stremio.homeLane.billboardSeconds, 9)
+            XCTAssertNil(defaults.object(forKey: "x.billboardSeconds"))
+            XCTAssertNil(defaults.object(forKey: "x.fresh"))
+            XCTAssertNil(defaults.object(forKey: "x.moods"))
+            XCTAssertNil(defaults.object(forKey: "x.homeLimits"))
+            XCTAssertNil(defaults.object(forKey: "x.homeRules"))
+            XCTAssertNil(defaults.object(forKey: "x.adultMarked"))
+            XCTAssertNil(defaults.object(forKey: "x.billboard"))
+            XCTAssertNil(defaults.object(forKey: "x.layout"))
+            XCTAssertNil(defaults.object(forKey: "recentSearches.main"))
+            XCTAssertNil(defaults.object(forKey: "recentSearches.first.main:0"))
+            XCTAssertNil(defaults.object(forKey: "partyName"))
+            if signingOut {
+                XCTAssertNil(defaults.object(forKey: "state.ctx"))
+            }
+        }
+
+        // Account switch (signingOut: false)
+        let spy = SharedAccountSpy()
+        let shared = VeraShared(spy)
+        seed()
+        stremio.veraClearAccountState(signingOut: false, shared: shared)
+        assertCleared(signingOut: false)
+        XCTAssertTrue(spy.told.isEmpty)
+
+        // Sign-out (signingOut: true) — also notifies VeraShared immediately for offline sign-out
+        seed()
+        stremio.veraClearAccountState(signingOut: true, shared: shared)
+        assertCleared(signingOut: true)
+        XCTAssertEqual(spy.told.last?.name, "account")
+        XCTAssertTrue(spy.told.last?.args.contains("\"key\":\"\"") == true)
     }
 }

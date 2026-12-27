@@ -104,7 +104,8 @@ test("Skip credits is opt-in: a setting off by default, the player hides the cre
   assert.match(plugin, /"skipButtons","autoSkip","veraSkipCredits",/, "SHARED_SETTINGS");
   assert.match(plugin, /newSettingFields: \[[^\]]*"veraUpNextCard", "veraSkipCredits", "veraAiStreamCheck"\]/, "an older sync service still syncs the rest");
   assert.match(read("tools/profile-sync/worker.js"), /"skipButtons","autoSkip","veraSkipCredits",/);
-  assert.match(read("ios/Dxbi/UI/Settings/VeraSettingsView.swift"), /"veraSkipCredits",\n\s+\]/);
+  assert.doesNotMatch(read("ios/Dxbi/UI/Settings/VeraSettingsView.swift"), /"veraSkipCredits"/, "not left out on the iPhone: its player follows it");
+  assert.match(read("ios/Dxbi/UI/Settings/SettingsCatalog.swift"), /name: "Skipping", keys: \["skipButtons", "autoSkip", "veraSkipCredits"\]/);
   assert.match(read("tv/app/src/main/java/com/notdxbi/dxbi/tv/phone/ui/settings/VeraSettingsCatalog.kt"), /Group\("Skipping", listOf\("skipButtons", "autoSkip", "veraSkipCredits"\)\)/);
   assert.match(tv, /skipCredits: !!\(settings && settings\.veraSkipCredits === true\),/);
   assert.match(player, /skipCredits = stream\.optBoolean\("skipCredits", false\)\n/);

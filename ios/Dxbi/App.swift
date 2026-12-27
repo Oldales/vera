@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UserNotifications
 
 @main
 struct DxbiApp: App {
@@ -18,6 +19,7 @@ struct DxbiApp: App {
         #if DEBUG && targetEnvironment(simulator)
         stremio.pendingTitle = VeraFixture.title
         #endif
+        VeraLaunchIntro.shared.claimIfNeeded(skip: stremio.pendingTitle != nil || stremio.pendingAddon != nil)
         _stremio = State(initialValue: stremio)
     }
 
@@ -44,9 +46,37 @@ struct DxbiApp: App {
     }
 }
 
-final class AppDelegate: NSObject, UIApplicationDelegate {
+final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     /** Upright, apart from the player, which turns the phone sideways */
     static var orientations: UIInterfaceOrientationMask = .portrait
+
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        UNUserNotificationCenter.current().delegate = self
+        if launchOptions?[.remoteNotification] != nil {
+            MainActor.assumeIsolated { VeraLaunchIntro.shared.markOpenedFromNotification() }
+        } else if launchOptions?[.url] != nil || launchOptions?[.userActivityDictionary] != nil {
+            MainActor.assumeIsolated { VeraLaunchIntro.shared.skip() }
+        }
+        return true
+    }
+
+    func application(
+        _ application: UIApplication,
+        configurationForConnecting connectingSceneSession: UISceneSession,
+        options: UIScene.ConnectionOptions
+    ) -> UISceneConfiguration {
+        if options.notificationResponse != nil {
+            MainActor.assumeIsolated { VeraLaunchIntro.shared.markOpenedFromNotification() }
+        } else if !options.urlContexts.isEmpty || !options.userActivities.isEmpty {
+            MainActor.assumeIsolated { VeraLaunchIntro.shared.skip() }
+        }
+        return UISceneConfiguration(name: nil, sessionRole: connectingSceneSession.role)
+    }
+
+    @MainActor
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+        VeraLaunchIntro.shared.markOpenedFromNotification()
+    }
 
     func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
         Self.orientations
@@ -80,16 +110,32 @@ struct RootView: View {
     /** Which asking an answer belongs to: one from before a sign-out, or after someone chose, is dropped */
     @State private var veraWhoRun = 0
     @State private var veraWhoSettled = false
+    @State private var veraWhoTask: Task<Void, Never>?
     // Vera: "What's new", once on the first open after an update (UI/Notices/WhatsNewView.swift)
     @State private var news: WhatsNew.News?
+    @State private var launch = VeraLaunchIntro.shared
 
     /** Past the welcome screen: signed in, or browsing without an account */
     private var inside: Bool { stremio.account?.signedIn == true || stremio.guest }
 
-    /** Nothing else is on screen or about to be: signed in, Who's watching done with, no video, no update offer */
-    private var quiet: Bool {
-        inside && veraWhoClear && veraWhoSettled && !veraWho && update == nil && stremio.playback == nil
+    private var launchGate: LaunchGateDecision {
+        LaunchVisibility.resolve(LaunchGateInput(
+            inside: inside,
+            viewerGateClear: veraWhoClear,
+            wantsWhoPicker: veraWho,
+            viewerSettled: veraWhoSettled,
+            launchActive: launch.active,
+            hasUpdateOffer: update != nil,
+            hasWhatsNew: news != nil,
+            hasPlayback: stremio.playback != nil,
+            openedFromLink: stremio.pendingTitle != nil || stremio.pendingAddon != nil,
+            openedFromNotification: launch.openedFromNotification,
+            inPictureInPicture: launch.inPictureInPicture || stremio.playback?.pip.active == true
+        ))
     }
+
+    /** Nothing else is on screen or about to be: signed in, Who's watching done with, no video, no update offer */
+    private var quiet: Bool { launchGate.isQuiet }
 
     var body: some View {
         ZStack {
@@ -99,15 +145,27 @@ struct RootView: View {
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
                 .ignoresSafeArea()
-            if inside {
-                if veraWhoClear { tabs } else { LaunchCover().toasts().task { await veraWhoUnanswered() } }
-            } else {
-                WelcomeView().toasts()
+            Group {
+                if inside {
+                    if launchGate.showTabs {
+                        tabs
+                    } else {
+                        LaunchCover(covered: launchGate.presentWhoPicker)
+                            .toasts()
+                            .task { await veraWhoUnanswered() }
+                    }
+                } else {
+                    WelcomeView().toasts()
+                }
             }
+            .allowsHitTesting(!launch.active)
+            .accessibilityHidden(launch.active)
+            VeraLaunchIntroOverlay()
         }
         .screenBackground()
-        .fullScreenCover(isPresented: $veraWho) {
-            WhoIsWatchingView { veraWhoDone() }
+        .onChange(of: launchGate.skipLaunch, initial: true) { _, skip in if skip { launch.skip() } }
+        .fullScreenCover(isPresented: Binding(get: { launchGate.presentWhoPicker }, set: { if !$0 { veraWho = false } })) {
+            WhoIsWatchingView(stuckAtStart: veraWhoStuck) { veraWhoDone() }
                 .environment(stremio)
                 .updateOffer($update, waits: news != nil || !veraWhoStuck)
         }
@@ -121,41 +179,59 @@ struct RootView: View {
             veraWhoAsked = true
             let seq = stremio.veraSignOutSeq
             let run = veraWhoRun
-            Task {
+            veraWhoTask?.cancel()
+            veraWhoTask = Task {
                 // (REV 195: a few tries for an engine still starting; no answer at all isn't proof the viewer in use
-                // may open, so the picker shows and says what's needed. mustChoose: the viewer in use is locked.)
-                var who = await stremio.veraWho()
+                // may open, so the picker shows and says what's needed. mustChoose: the viewer in use is locked. It's
+                // veraProfiles, as on Android: only that one says whether the next start may open offline.)
+                var asked = stremio.veraTag(stremio.viewer)
+                var who = await stremio.veraProfiles()
                 var tries = 0
-                while who == nil, tries < 3, stremio.veraSignOutSeq == seq, run == veraWhoRun {
+                while who == nil, tries < 3, !Task.isCancelled, stremio.veraSignOutSeq == seq, run == veraWhoRun {
                     tries += 1
                     try? await Task.sleep(for: .seconds(1))
-                    who = await stremio.veraWho()
+                    guard !Task.isCancelled, stremio.veraSignOutSeq == seq, run == veraWhoRun else { break }
+                    asked = stremio.veraTag(stremio.viewer)
+                    who = await stremio.veraProfiles()
                 }
-                let wanted = who == nil || who?.bool("show") == true || who?.bool("mustChoose") == true
+                guard !Task.isCancelled else { return }
                 if run == veraWhoRun, stremio.veraSignOutSeq == seq, stremio.account?.signedIn == true || stremio.guest {
                     if who != nil, update == nil { veraWhoStuck = false }
-                    veraWhoClear = !wanted
-                    veraWho = wanted
+                    let closes = StartupWhoGate.closes(
+                        answered: who != nil,
+                        show: who?.bool("show") == true,
+                        mustChoose: who?.bool("mustChoose") == true,
+                        alreadyOpen: veraWhoClear,
+                        sameViewer: asked == nil || asked == stremio.veraTag(stremio.viewer)
+                    )
+                    if let closes {
+                        veraWhoClear = !closes
+                        veraWho = closes
+                    }
                 }
-                if stremio.veraSignOutSeq == seq { veraWhoSettled = true }
+                if run == veraWhoRun, stremio.veraSignOutSeq == seq { veraWhoSettled = true }
             }
         }
         .modifier(WhatsNewSheet(quiet: quiet, news: $news))
         .onOpenURL { openLink($0) }
+        .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { _ in launch.skip() }
         .onChange(of: addonDue, initial: true) { _, address in if let address { askAddon(address) } }
         // A new release: offered once when the app opens or comes back (every few hours at most)
         .onChange(of: scenePhase, initial: true) { _, phase in
+            // (iOS may end the app from here on: what plays keeps its place)
+            if phase == .background { stremio.playback?.flushProgress() }
             guard phase == .active else { return }
             if stremio.ready { stremio.freshen() }
             Task { if let found = await Updates.check(onFailure: { stremio.page.js("window.veraLog?.add('update', 'noRelease')") }) { update = found } }
         }
-        .updateOffer($update, waits: news != nil || veraWho)
+        .updateOffer($update, waits: launchGate.updateWaits)
     }
 
     // MARK: - stremio:// links
 
     /** Who's watching may still be asked, or the player open: an addon waits for that, a title opens underneath */
     private func openLink(_ url: URL) {
+        launch.skip()
         switch StremioLink.read(url) {
         case .addon(let address)?:
             stremio.pendingAddon = address
@@ -193,6 +269,8 @@ struct RootView: View {
 
     private func veraWhoReset() {
         veraWhoRun += 1
+        veraWhoTask?.cancel()
+        veraWhoTask = nil
         tab = .home
         veraWhoAsked = false
         veraWhoClear = false
@@ -204,6 +282,8 @@ struct RootView: View {
     /** The picker closed: a viewer was opened (or it was a sign-out, which goes to the welcome screen) */
     private func veraWhoDone() {
         veraWhoRun += 1
+        veraWhoTask?.cancel()
+        veraWhoTask = nil
         veraWho = false
         veraWhoStuck = false
         veraWhoClear = inside
@@ -215,6 +295,7 @@ struct RootView: View {
     private func veraWhoUnanswered() async {
         try? await Task.sleep(for: .seconds(15))
         guard !Task.isCancelled, inside, !veraWhoClear, !veraWho else { return }
+        // (the asking goes on: a late answer still closes a picker nobody needs. `StartupWhoGate.closes` says what it may do)
         if stremio.veraWasOpen {
             veraWhoClear = true
             veraWhoSettled = true
@@ -227,16 +308,24 @@ struct RootView: View {
     private var tabs: some View {
         TabView(selection: $tab) {
             Tab("Home", systemImage: "house.fill", value: AppTab.home) {
-                Stack(opened: Binding(get: { stremio.pendingTitle }, set: { stremio.pendingTitle = $0 })) { HomeView() }
+                Stack(opened: Binding(get: { stremio.pendingTitle }, set: { stremio.pendingTitle = $0 })) {
+                    // (its own screen says so too: the line below only reaches what UIKit draws around it)
+                    HomeView().accessibilityHidden(launch.active)
+                }
+                    .lumiPage(host: "tab", page: "home")
+                    .background { TabsSilenced(on: launch.active) }
             }
             Tab("Search", systemImage: "magnifyingglass", value: AppTab.search) {
                 Stack(asked: stremio.searchLane.asked) { SearchView() }
+                    .lumiPage(host: "tab", page: "search")
             }
             Tab("Library", systemImage: "rectangle.stack.fill", value: AppTab.library) {
                 Stack { LibraryView() }
+                    .lumiPage(host: "tab", page: "library")
             }
             Tab(value: AppTab.profile) {
                 Stack { ProfileView() }
+                    .lumiPage(host: "tab", page: "profile")
             } label: {
                 Label { Text("Profile") } icon: { face.map(Image.init(uiImage:)) ?? Image(systemName: "person.crop.circle.fill") }
             }

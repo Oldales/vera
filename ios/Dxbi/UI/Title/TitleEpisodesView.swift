@@ -1,0 +1,435 @@
+import SwiftUI
+
+// A show's seasons and episodes (VeraSeriesPage.kt): first its seasons as posters, then the one tapped as a list, with the cast
+// on a tab beside it (TitleSeriesTabs.swift).
+
+/** The seasons as posters */
+struct TitleSeasonsShelf: View {
+    @Environment(\.veraWidth) private var screenWidth
+    @Environment(\.dynamicTypeSize) private var textSize
+
+    var seasons: [Int]
+    var videos: [Video]
+    var posters: [Int: String]
+    var fallback: URL?
+    var onPick: (Int) -> Void
+
+    var body: some View {
+        if !seasons.isEmpty {
+            VStack(alignment: .leading, spacing: VeraSpace.md) {
+                if textSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: VeraSpace.xs) {
+                        Text(TitleWords.seasonsHeading(seasons))
+                            .veraFont(.header)
+                            .foregroundStyle(Dx.text)
+                            .accessibilityAddTraits(.isHeader)
+                        Text("Tap a season for episodes")
+                            .veraFont(.meta)
+                            .foregroundStyle(Dx.muted)
+                    }
+                    .padding(.horizontal, VeraSpace.gutter)
+                } else {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(TitleWords.seasonsHeading(seasons))
+                            .veraFont(.header)
+                            .foregroundStyle(Dx.text)
+                            .accessibilityAddTraits(.isHeader)
+                        Spacer(minLength: VeraSpace.sm)
+                        Text("Tap a season for episodes")
+                            .veraFont(.meta)
+                            .foregroundStyle(Dx.muted)
+                    }
+                    .padding(.horizontal, VeraSpace.gutter)
+                }
+
+                let cardWidth = VeraSize.poster(screenWidth)
+                ScrollView(.horizontal) {
+                    LazyHStack(alignment: .top, spacing: VeraSpace.posterGap) {
+                        ForEach(seasons, id: \.self) { season in
+                            seasonCard(season, width: cardWidth)
+                        }
+                    }
+                    .scrollTargetLayout()
+                }
+                .contentMargins(.horizontal, VeraSpace.gutter, for: .scrollContent)
+                .scrollTargetBehavior(.viewAligned)
+                .scrollIndicators(.hidden)
+            }
+        }
+    }
+
+    private func seasonCard(_ season: Int, width: CGFloat) -> some View {
+        let epList = videos.filter { $0.season == season }
+        let allWatched = !epList.isEmpty && epList.allSatisfy(\.watched)
+        let artURL = posters[season].flatMap { URL(string: $0) } ?? fallback
+        let name = TitleWords.seasonName(season)
+
+        return Button {
+            VeraHaptics.tick()
+            onPick(season)
+        } label: {
+            VStack(alignment: .leading, spacing: VeraSpace.xs) {
+                Color.clear
+                    .frame(width: width, height: (width * 1.5).rounded())
+                    .overlay { Art(url: artURL, maxPixelSize: 640, name: name) }
+                    .overlay(alignment: .topTrailing) {
+                        if allWatched { WatchedTick() }
+                    }
+                    .background(Dx.placeholder)
+                    .veraCard(VeraRadius.poster)
+                Text(name)
+                    .veraFont(.label)
+                    .foregroundStyle(Dx.text)
+                    .lineLimit(textSize.isAccessibilitySize ? 2 : 1)
+                    .padding(.top, VeraSpace.xs)
+                if !epList.isEmpty {
+                    Text("\(epList.count) episode\(epList.count == 1 ? "" : "s")")
+                        .veraFont(.meta)
+                        .foregroundStyle(Dx.muted)
+                        .lineLimit(textSize.isAccessibilitySize ? 2 : 1)
+                }
+            }
+            // (at the very largest "Season" is wider than its poster)
+            .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+            .frame(width: width, alignment: .leading)
+        }
+        .buttonStyle(VeraPressStyle())
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/** One season's episodes under its controls: which season, and which of its episodes */
+struct TitleEpisodesList: View {
+    @Environment(Stremio.self) private var stremio
+
+    var title: Title
+    /** What's watched and where they left off */
+    var details: Details?
+    /** None: a show whose episodes aren't in seasons */
+    var seasons: [Int]
+    var season: Int?
+    var videos: [Video]
+    @Binding var filter: EpisodeFilter
+    @Binding var order: EpisodeOrder
+    var onAllSeasons: () -> Void
+    var onSeason: (Int) -> Void
+    var onPlay: (Video) -> Void
+    var onStreams: (Video) -> Void
+    /** Episodes to download, and what they are in words */
+    var onDownload: ([String], String) -> Void
+    /** The episode, whether it's watched now, and whether that goes for the ones before it too */
+    var onWatched: (Video, Bool, Bool) -> Void
+
+    private func download(_ video: Video) -> Downloads.Item? {
+        stremio.kidsNow ? nil : stremio.savedDownload(of: title.id, videoId: video.id)
+    }
+
+    /** All of the season, whatever the filter leaves of it */
+    private var ofSeason: [Video] { videos.filter { seasons.isEmpty || $0.season == season } }
+
+    private var shown: [Video] {
+        let listed = ofSeason.filter { video in
+            switch filter {
+            case .all: return true
+            case .notWatched: return !video.watched
+            case .downloaded: return download(video)?.state == .done
+            }
+        }
+        return order == .lastToFirst ? listed.reversed() : listed
+    }
+
+    var body: some View {
+        let shown = self.shown
+        VStack(alignment: .leading, spacing: 0) {
+            controls
+            if shown.isEmpty {
+                Text("No episodes match this filter.")
+                    .veraFont(.small)
+                    .foregroundStyle(Dx.muted)
+                    .padding(.horizontal, VeraSpace.gutter)
+                    .padding(.vertical, VeraSpace.xl)
+            }
+            LazyVStack(spacing: 0) {
+                ForEach(TitleWords.lines(shown)) { episodeRow($0.value) }
+            }
+        }
+    }
+
+    private var controls: some View {
+        HStack(spacing: VeraSpace.sm) {
+            if seasons.isEmpty {
+                seasonChipLabel(TitleWords.seasonName(nil), chevron: false)
+            } else {
+                Menu {
+                    Button { onAllSeasons() } label: { Label("All Seasons", systemImage: "square.grid.2x2") }
+                    Divider()
+                    Picker("Season", selection: Binding(get: { season }, set: { if let picked = $0 { onSeason(picked) } })) {
+                        ForEach(seasons, id: \.self) { Text(TitleWords.seasonName($0)).tag(Int?.some($0)) }
+                    }
+                } label: {
+                    seasonChipLabel(TitleWords.seasonName(season), chevron: true)
+                }
+                .accessibilityLabel("Season: \(TitleWords.seasonName(season))")
+            }
+            Spacer(minLength: 0)
+            Menu {
+                // (toggles: with a Picker in it, a menu's section doesn't show its name)
+                Section("Show") {
+                    // (a kids profile has no downloads)
+                    ForEach(EpisodeFilter.allCases.filter { $0 != .downloaded || !stremio.kidsNow }, id: \.self) { choice in
+                        Toggle(choice.rawValue, isOn: Binding(get: { filter == choice }, set: { _ in filter = choice }))
+                    }
+                }
+                Section("Order") {
+                    ForEach(EpisodeOrder.allCases, id: \.self) { choice in
+                        Toggle(choice.rawValue, isOn: Binding(get: { order == choice }, set: { _ in order = choice }))
+                    }
+                }
+            } label: {
+                Image(systemName: "line.3.horizontal.decrease")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(filter != .all || order != .firstToLast ? Dx.accent : Dx.text)
+                    .frame(width: VeraSize.touch, height: VeraSize.touch)
+                    .contentShape(.rect)
+            }
+            .accessibilityLabel("Filter and sort episodes")
+            // (Downloads never open on a kids profile, nor before the page has said who's watching)
+            if stremio.viewer?.kids == false, let all = TitleDownloadRules.season(ofSeason, state: { stremio.savedDownload(of: title.id, videoId: $0)?.state }) {
+                TitleSeasonDownload(season: all, busy: stremio.libraryLane.downloadBusy != nil) { ids in
+                    onDownload(ids, TitleDownloadRules.detail(season: seasons.isEmpty ? nil : season, count: ids.count))
+                }
+            }
+        }
+        .padding(.leading, VeraSpace.gutter)
+        .padding(.trailing, VeraSpace.sm)
+        .padding(.vertical, VeraSpace.sm)
+    }
+
+    /** Held, or from its ⋮: what can be done with an episode */
+    @ViewBuilder
+    private func actions(_ video: Video) -> some View {
+        let saved = download(video)
+        if !video.upcoming {
+            chooseStream(video)
+            // (Downloads never open on a kids profile, nor before the page has said who's watching)
+            if stremio.viewer?.kids == false {
+                if let saved {
+                    TitleDownloadChoices(item: saved) { stremio.play(download: $0) }
+                } else {
+                    Button { onDownload([video.id], TitleDownloadRules.detail(of: video)) } label: { Label("Download this episode", systemImage: "arrow.down.circle") }
+                }
+            }
+            Divider()
+        }
+        watchedActions(video)
+        if let saved {
+            Divider()
+            TitleDownloadRemoval(item: saved)
+        }
+    }
+
+    private func chooseStream(_ video: Video) -> some View {
+        Button { onStreams(video) } label: { Label("Choose stream", systemImage: "list.bullet") }
+    }
+
+    @ViewBuilder
+    private func watchedActions(_ video: Video) -> some View {
+        Button { onWatched(video, !video.watched, false) } label: {
+            Label(video.watched ? "Mark as not watched" : "Mark as watched", systemImage: video.watched ? "eye.slash" : "eye")
+        }
+        if let number = video.episode, number > 1 {
+            Button { onWatched(video, true, true) } label: {
+                Label("Mark up to E\(number) as watched", systemImage: "checkmark.circle")
+            }
+        }
+    }
+
+    private func name(_ video: Video) -> String { video.title.ifEmpty(video.episode.map { "Episode \($0)" } ?? "Episode") }
+
+    private func seasonChipLabel(_ text: String, chevron: Bool) -> some View {
+        let shape = RoundedRectangle(cornerRadius: VeraRadius.poster)
+        return HStack(spacing: VeraSpace.xs) {
+            Text(text).veraFont(.label).foregroundStyle(Dx.text).lineLimit(1)
+            if chevron {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Dx.text)
+                    .accessibilityHidden(true)
+            }
+        }
+        .padding(.horizontal, VeraSpace.md)
+        .frame(minHeight: VeraSize.chip)
+        .background(Dx.surface, in: shape)
+        .overlay(shape.strokeBorder(Dx.border))
+        .frame(minHeight: VeraSize.touch)
+        .contentShape(.rect)
+    }
+
+    private func episodeRow(_ video: Video) -> some View {
+        let saved = download(video)
+        let started = !video.watched && ((video.progress ?? 0) > 0 || (video.id == details?.resumeVideoId && (details?.resumeMs ?? 0) > 0))
+        let rowOpacity: Double = (video.watched || video.upcoming) ? 0.56 : 1.0
+        let left = started ? TitleWords.episodeRemainingText(video: video, details: details, runtime: title.runtime) : nil
+        let date = TitleWords.airDate(video.released)
+        let stateText: String? = video.upcoming ? "Coming soon" : (video.watched ? "Watched" : left)
+        // (with a download on the line its state is what counts: there's no room for the date as well)
+        let baseMeta = [saved == nil ? date : nil, stateText].compactMap { $0 }.joined(separator: " · ")
+        let progressValue: Double = {
+            if let p = video.progress, p > 0 { return p }
+            if video.id == details?.resumeVideoId, let d = details, d.durationMs > 0 {
+                return min(max(d.resumeMs / d.durationMs, 0), 1)
+            }
+            return 0
+        }()
+
+        return VStack(spacing: 0) {
+            HStack(alignment: .center, spacing: VeraSpace.md) {
+                Button {
+                    guard !video.upcoming else { return }
+                    VeraHaptics.tick()
+                    onPlay(video)
+                } label: {
+                    HStack(alignment: .center, spacing: VeraSpace.md) {
+                        episodeThumbnail(video, started: started, progress: progressValue, opacity: rowOpacity)
+                        VStack(alignment: .leading, spacing: VeraSpace.hair) {
+                            Text(name(video))
+                                .veraFont(.card)
+                                .foregroundStyle(Dx.text)
+                                .lineLimit(1)
+                            if !baseMeta.isEmpty || saved != nil {
+                                episodeMetaLine(baseMeta: baseMeta, saved: saved)
+                            }
+                            if let overview = video.overview, !overview.isEmpty {
+                                Text(overview)
+                                    .veraFont(.meta)
+                                    .foregroundStyle(Dx.quiet)
+                                    .lineLimit(2)
+                                    .multilineTextAlignment(.leading)
+                                    .padding(.top, VeraSpace.hair)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .opacity(rowOpacity)
+                    }
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .disabled(video.upcoming)
+                .holdMenu(name(video), meta: [TitleWords.seasonName(video.season), video.episode.map { "Episode \($0)" }].compactMap { $0 }.joined(separator: " · ")) { actions(video) }
+
+                // (a download takes the place of ⋮ until it's done, as on Android; holding the row still has everything)
+                if let saved, saved.state != .done {
+                    DownloadStatusIcon(item: saved, onDownload: {}) {
+                        Menu("More episode options") {
+                            if !video.upcoming { chooseStream(video) }
+                            watchedActions(video)
+                        }
+                    }
+                } else {
+                    Menu {
+                        actions(video)
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(Dx.muted)
+                            .frame(width: VeraSize.touch, height: VeraSize.touch)
+                            .contentShape(.circle)
+                    }
+                    .accessibilityLabel("Episode actions for \(name(video))")
+                }
+            }
+            .padding(.leading, VeraSpace.gutter)
+            .padding(.trailing, VeraSpace.sm)
+            .padding(.vertical, VeraSpace.md)
+
+            Rectangle()
+                .fill(Dx.hairline)
+                .frame(height: 1)
+                .padding(.horizontal, VeraSpace.gutter)
+        }
+    }
+
+    private func episodeThumbnail(_ video: Video, started: Bool, progress: Double, opacity: Double) -> some View {
+        let shape = RoundedRectangle(cornerRadius: VeraRadius.small)
+        return ZStack {
+            Art(url: URL(string: video.thumbnail ?? "") ?? title.backdrop, maxPixelSize: 640)
+            if video.upcoming {
+                VStack {
+                    Spacer()
+                    HStack {
+                        Text("UPCOMING")
+                            .veraFont(.micro)
+                            .foregroundStyle(Dx.ink)
+                            .padding(.horizontal, VeraSpace.xs)
+                            .padding(.vertical, VeraSpace.hair)
+                            .background(Dx.ivory, in: RoundedRectangle(cornerRadius: VeraRadius.micro))
+                        Spacer()
+                    }
+                    .padding(VeraSpace.xs)
+                }
+            } else if started {
+                Image(systemName: "play.fill")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(Dx.ivory)
+                    .frame(width: 28, height: 28)
+                    .background(Dx.ground.opacity(0.62), in: .circle)
+                VStack {
+                    Spacer()
+                    ProgressLine(value: progress)
+                }
+            }
+            if let ep = video.episode {
+                VStack {
+                    HStack {
+                        Text("E\(ep)")
+                            .veraFont(.micro)
+                            .foregroundStyle(Dx.ivory)
+                            .padding(.horizontal, VeraSpace.sm)
+                            .padding(.vertical, VeraSpace.hair)
+                            .background(Dx.ground.opacity(0.78), in: RoundedRectangle(cornerRadius: VeraRadius.micro))
+                            .overlay(RoundedRectangle(cornerRadius: VeraRadius.micro).strokeBorder(Dx.hairline))
+                        Spacer()
+                    }
+                    .padding(VeraSpace.xs)
+                    Spacer()
+                }
+            }
+        }
+        // (the picture doesn't grow, so what's written on it only does a little)
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        .frame(width: 136, height: 77)
+        .clipShape(shape)
+        .background(Dx.placeholder, in: shape)
+        .opacity(opacity)
+    }
+
+    private func downloadColour(_ state: Downloads.Item.State) -> Color {
+        switch state {
+        case .done: Dx.ok
+        case .failed: Dx.danger
+        case .downloading: Dx.accent
+        case .paused, .waiting: Dx.muted
+        }
+    }
+
+    @ViewBuilder
+    private func episodeMetaLine(baseMeta: String, saved: Downloads.Item?) -> some View {
+        let watched = Text(baseMeta).veraFont(.meta).foregroundStyle(Dx.muted)
+        if let saved {
+            let state = Text(TitleDownloadRules.line(saved.state, progress: saved.progress)).veraFont(.meta).foregroundStyle(downloadColour(saved.state))
+            // (never cut off: what's watched goes when there's no room for both)
+            ViewThatFits(in: .horizontal) {
+                if !baseMeta.isEmpty {
+                    HStack(spacing: VeraSpace.xs) {
+                        watched.lineLimit(1)
+                        Text("·").veraFont(.meta).foregroundStyle(Dx.muted)
+                        state.lineLimit(1)
+                    }
+                }
+                state.lineLimit(2).multilineTextAlignment(.leading)
+            }
+        } else {
+            watched.lineLimit(1)
+        }
+    }
+}

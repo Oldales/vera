@@ -70,6 +70,8 @@ class Front internal constructor(
 ) {
     private val lock = Any()
     private var savedText = settingsText
+    /** The account it was last told of, as a print. Nil: not told yet since the app opened */
+    private var accountPrint: String? = null
     private var account = ""
 
     @Volatile
@@ -144,7 +146,8 @@ class Front internal constructor(
                 "account" -> accountIs(o.optString("key"), o.optString("share"))
                 "settings" -> settingsAre(if (o.isNull("text")) null else o.optString("text"))
                 "browse" -> browsing.tell(o)
-                "watched" -> SearchGridKept.onTitleWatched(viewerId, o.optString("type"), o.optString("id"), o.optBoolean("on"))
+                "watched" -> browsing.watched(o.optString("type"), o.optString("id"), o.optBoolean("on"))
+                "moodsChanged" -> SearchGridKept.clear()
                 else -> host.log("$name: not something the engine is told")
             }
         } catch (e: Exception) {
@@ -176,8 +179,13 @@ class Front internal constructor(
         before?.cancel()
         // (hidden or shown again: the grids kept for coming back to follow, as after Android's Hide)
         if (new != null && old?.viewerId == new.viewerId) {
-            for (key in new.hidden - old.hidden) SearchGridKept.onTitleHidden(new.viewerId, key.substringBefore(':'), key.substringAfter(':'), true)
-            for (key in old.hidden - new.hidden) SearchGridKept.onTitleHidden(new.viewerId, key.substringBefore(':'), key.substringAfter(':'), false)
+            if (old.adultContent != new.adultContent || old.kidsAge != new.kidsAge) {
+                SearchGridKept.clear()
+                browsing.clearLeft(new.viewerId)
+            } else {
+                for (key in new.hidden - old.hidden) SearchGridKept.onTitleHidden(new.viewerId, key.substringBefore(':'), key.substringAfter(':'), true)
+                for (key in old.hidden - new.hidden) SearchGridKept.onTitleHidden(new.viewerId, key.substringBefore(':'), key.substringAfter(':'), false)
+            }
         }
         if (new != null && !agesAsked) {
             agesAsked = true
@@ -203,9 +211,23 @@ class Front internal constructor(
     private fun accountIs(key: String, share: String) {
         val print = VeraPluginSettings.fingerprint(key)
         val file = File(folder, "vera-account")
-        val saved = if (file.exists()) file.readText() else null
-        if (saved != print) {
-            if (saved != null) net.clearAccountCaches()
+        // (the page says who's signed in over and over, a guest too: only another account than the last one clears anything.
+        // The system may throw the file away while the app is open)
+        val last = accountPrint ?: if (file.exists()) file.readText() else null
+        accountPrint = print
+        if (last != print) {
+            if (last != null) {
+                net.clearAccountCaches()
+                browsing.clear()
+                SearchGridKept.clear()
+                agesAsked = false
+                val before = locked(lock) {
+                    rules.value = null
+                    bundle.value = null
+                    viewing.also { viewing = newViewing() }
+                }
+                before.cancel()
+            }
             folder.mkdirs()
             file.writeText(print)
         }

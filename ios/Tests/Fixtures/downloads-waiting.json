@@ -1,0 +1,30 @@
+{
+  "from": "library-full.json",
+  "dx": {
+    "phone.veraFixtureDownloads": {
+      "isOnline": true,
+      "isExpensive": true,
+      "settings": {"quality": "720", "autoDelete": "day", "wifiOnly": true},
+      "items": [
+        {
+          "id": "dl-wait-1",
+          "state": "waiting",
+          "written": 320000000,
+          "expected": 1000000000,
+          "payload": {
+            "title": "Paper Tigers",
+            "subtitle": "",
+            "metaType": "movie",
+            "veraTitle": "tt99999903",
+            "videoId": "tt99999903",
+            "poster": "drawn:poster:Paper Tigers",
+            "background": "drawn:wide:Paper Tigers",
+            "quality": "720p",
+            "provider": "Fixture",
+            "veraAdult": "clean"
+          }
+        }
+      ]
+    }
+  }
+}

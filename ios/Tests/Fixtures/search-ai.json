@@ -1,0 +1,130 @@
+{
+  "from": "settings.json",
+  "shared": {
+    "search": {
+      "orbit": [
+        {
+          "words": "orbit",
+          "state": "results",
+          "waiting": false,
+          "aiWaiting": false,
+          "facts": "done",
+          "titles": [
+            {
+              "id": "tt99999902",
+              "type": "movie",
+              "name": "The Long Orbit",
+              "poster": "drawn:poster:The Long Orbit",
+              "background": "drawn:wide:The Long Orbit",
+              "logo": "drawn:logo:The Long Orbit",
+              "year": "2025",
+              "rating": 8.4,
+              "tmdbGenres": [
+                "Science Fiction",
+                "Adventure"
+              ]
+            },
+            {
+              "id": "tt99999906",
+              "type": "movie",
+              "name": "Red Line",
+              "poster": "drawn:poster:Red Line",
+              "background": "drawn:wide:Red Line",
+              "logo": "drawn:logo:Red Line",
+              "year": "2025",
+              "rating": 7.6,
+              "tmdbGenres": [
+                "Drama",
+                "Mystery"
+              ]
+            }
+          ]
+        }
+      ],
+      "ai:orbit": [
+        {
+          "words": "orbit",
+          "state": "results",
+          "waiting": true,
+          "aiWaiting": true,
+          "facts": "done",
+          "titles": [
+            {
+              "id": "tt99999902",
+              "type": "movie",
+              "name": "The Long Orbit",
+              "poster": "drawn:poster:The Long Orbit",
+              "background": "drawn:wide:The Long Orbit",
+              "logo": "drawn:logo:The Long Orbit",
+              "year": "2025",
+              "rating": 8.4,
+              "tmdbGenres": [
+                "Science Fiction",
+                "Adventure"
+              ]
+            },
+            {
+              "id": "tt99999906",
+              "type": "movie",
+              "name": "Red Line",
+              "poster": "drawn:poster:Red Line",
+              "background": "drawn:wide:Red Line",
+              "logo": "drawn:logo:Red Line",
+              "year": "2025",
+              "rating": 7.6,
+              "tmdbGenres": [
+                "Drama",
+                "Mystery"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "searchPage": {
+      "": {
+        "top": {
+          "id": "tt99999902",
+          "type": "movie",
+          "name": "The Long Orbit",
+          "poster": "drawn:poster:The Long Orbit",
+          "background": "drawn:wide:The Long Orbit",
+          "logo": "drawn:logo:The Long Orbit",
+          "year": "2025",
+          "rating": 8.4,
+          "tmdbGenres": [
+            "Science Fiction",
+            "Adventure"
+          ]
+        },
+        "titles": [
+          {
+            "id": "tt99999906",
+            "type": "movie",
+            "name": "Red Line",
+            "poster": "drawn:poster:Red Line",
+            "background": "drawn:wide:Red Line",
+            "logo": "drawn:logo:Red Line",
+            "year": "2025",
+            "rating": 7.6,
+            "tmdbGenres": [
+              "Drama",
+              "Mystery"
+            ]
+          }
+        ],
+        "hiddenWatched": 0,
+        "genres": [
+          {
+            "name": "Adventure",
+            "count": 1
+          },
+          {
+            "name": "Drama",
+            "count": 1
+          }
+        ]
+      }
+    }
+  }
+}

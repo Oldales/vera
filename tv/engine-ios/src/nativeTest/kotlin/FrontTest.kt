@@ -9,6 +9,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -226,6 +227,137 @@ class FrontTest {
         assertEquals(listOf("tt0000002"), ids(page("decades" to listOf(1990))))
         assertEquals(listOf("tt0000003", "tt0000002"), ids(page("sort" to "newest")))
         assertEquals(emptyList(), ids(page("type" to "series")))
+    }
+
+    @Test
+    fun aTitleMarkedNotWatchedComesBackInWhatWasFound() = test {
+        search(metas(film("tt0000001", "Lighthouse"), film("tt0000002", "Lighthouse Two"), film("tt0000003", "Lighthouse Three")))
+        val f = front()
+        f.watching()
+        val found = f.all("search", json("words" to "lighthouse")).last() as JSONObject
+        suspend fun shown(): Pair<Set<String>, Int> {
+            val o = f.answer("searchPage", json("found" to found, "choices" to json("type" to "all", "sort" to "best", "hideWatched" to true))) as JSONObject
+            val all = listOfNotNull(o.optJSONObject("top")) + o.optJSONArray("titles").objects()
+            assertTrue(all.none { it.optBoolean("watched") })
+            return all.map { it.optString("id") }.toSet() to o.optInt("hiddenWatched")
+        }
+        assertEquals(setOf("tt0000001", "tt0000003") to 1, shown())
+        f.tell("watched", """{"type":"movie","id":"tt0000002","on":false}""")
+        assertEquals(setOf("tt0000001", "tt0000002", "tt0000003") to 0, shown())
+        f.tell("watched", """{"type":"movie","id":"tt0000003","on":true}""")
+        assertEquals(setOf("tt0000001", "tt0000002") to 1, shown())
+        // (the account's list hasn't got it yet: a search right after has the new mark all the same)
+        val after = f.all("search", json("words" to "lighthouse")).last() as JSONObject
+        assertEquals(listOf("tt0000003"), after.optJSONArray("titles").objects().filter { it.optBoolean("watched") }.map { it.optString("id") })
+        // (nothing of it for the next viewer)
+        f.watching("ben")
+        val ben = f.all("search", json("words" to "lighthouse")).last() as JSONObject
+        assertEquals(listOf("tt0000002"), ben.optJSONArray("titles").objects().filter { it.optBoolean("watched") }.map { it.optString("id") })
+    }
+
+    private fun Front.adult(on: Boolean) = tell("page", json("type" to "rules", "data" to json(
+        "viewerId" to "ann", "viewerName" to "ann", "kidsAge" to 0, "adultContent" to on, "hidden" to emptyList<String>(), "allowed" to emptyList<String>(),
+    )).toString())
+
+    @Test
+    fun aTitleMarkedAdultGoesFromWhatWasFoundOnceItsOff() = test {
+        search(metas(film("tt0000001", "Lighthouse"), film("tt0000002", "Lighthouse Two", "adult" to true)))
+        val f = front()
+        f.adult(true)
+        f.addons("ann")
+        f.ready()
+        val found = f.all("search", json("words" to "lighthouse")).last() as JSONObject
+        suspend fun shown(): Set<String> {
+            val o = f.answer("searchPage", json("found" to found, "choices" to json("type" to "all", "sort" to "best"))) as JSONObject
+            return (listOfNotNull(o.optJSONObject("top")) + o.optJSONArray("titles").objects()).map { it.optString("id") }.toSet()
+        }
+        assertEquals(setOf("tt0000001", "tt0000002"), shown())
+        f.adult(false)
+        assertEquals(setOf("tt0000001"), shown())
+    }
+
+    /** The page says "signed out" at every change of its `ctx`: what a guest has open stays */
+    @Test
+    fun aGuestKeepsWhatsOpen() = test {
+        sites["https://addon.example/meta/movie/tt0000001.json"] = { json("meta" to film("tt0000001", "One")).toString() }
+        search(metas(film("tt0000001", "Lighthouse")))
+        browse()
+        val f = front()
+        f.tell("account", """{"key":"","share":""}""")
+        f.watching()
+        f.all("details", json("type" to "movie", "id" to "tt0000001"))
+        val b = Browse(f)
+        b.loaded(1)
+        val had = b.ids()
+        f.tell("account", """{"key":"","share":""}""")
+        assertNotNull(f.net.metaKeep?.get("ann", "movie", "tt0000001"))
+        assertFalse(b.over.isCompleted)
+        b.act("more")
+        b.until { it.optJSONArray("titles").objects().size > had.size && !it.optBoolean("loading") }
+        assertNotNull(f.answer("searchPage", json("found" to f.all("search", json("words" to "lighthouse")).last(), "choices" to json("type" to "all", "sort" to "best"))))
+        // (the file can be thrown away while the app is open: another account is still another one)
+        folder.listFiles().orEmpty().filter { it.name == "vera-account" }.forEach { it.delete() }
+        f.tell("account", """{"key":"one@example.com","share":""}""")
+        assertNull(f.net.metaKeep?.get("ann", "movie", "tt0000001"))
+        b.over.await()
+    }
+
+    /** With an addon that has an AI list next to its own */
+    private fun Front.withAiList(viewer: String) {
+        rules(viewer)
+        fun list(id: String, name: String) = json("id" to id, "type" to "movie", "name" to name, "extra" to listOf(json("name" to "search", "isRequired" to true)))
+        tell("page", json("type" to "addons", "data" to json("viewer" to viewer, "settled" to true, "addons" to listOf(json("transportUrl" to "https://addon.example/manifest.json", "manifest" to json(
+            "id" to "example", "name" to "Example", "types" to listOf("movie"), "idPrefixes" to listOf("tt"), "resources" to listOf("catalog", "meta"),
+            "catalogs" to listOf(list("top", "Films"), list("gemini.search", "AI Search")),
+        ))))).toString())
+        ready()
+    }
+
+    @Test
+    fun anAddonsAiListIsAskedOnlyWhenItsSwitchedOn() = test {
+        search(metas(film("tt0000001", "Lighthouse")))
+        val slow = CompletableDeferred<Unit>()
+        sites["https://addon.example/catalog/movie/gemini.search/search="] = { slow.await(); metas(film("tt0000009", "The Keeper of the Light")) }
+        val f = front()
+        f.withAiList("ann")
+        val off = f.all("search", json("words" to "lighthouse", "aiLists" to false)).map { it as JSONObject }
+        assertTrue(asked.none { "gemini.search" in it })
+        assertTrue(off.none { it.optBoolean("aiWaiting") })
+        assertEquals(false, off.last().optBoolean("waiting"))
+
+        val said = CopyOnWriteArrayList<JSONObject>()
+        val over = CompletableDeferred<Unit>()
+        f.listen("search", json("words" to "lighthouse", "aiLists" to true).toString(), { said.add(JSONObject(it)) }) { over.complete(Unit) }
+        until { said.lastOrNull()?.optBoolean("aiWaiting") == true }
+        assertEquals("results", said.last().optString("state"))
+        assertEquals(true, said.last().optBoolean("waiting"))
+        assertEquals(listOf("tt0000001"), said.last().optJSONArray("titles").objects().map { it.optString("id") })
+        slow.complete(Unit)
+        over.await()
+        assertEquals(false, said.last().optBoolean("aiWaiting"))
+        assertEquals(false, said.last().optBoolean("waiting"))
+        assertEquals(setOf("tt0000001", "tt0000009"), said.last().optJSONArray("titles").objects().map { it.optString("id") }.toSet())
+    }
+
+    @Test
+    fun aLateAiAnswerIsNotForTheNextViewer() = test {
+        search(metas(film("tt0000001", "Lighthouse")))
+        val slow = CompletableDeferred<Unit>()
+        sites["https://addon.example/catalog/movie/gemini.search/search="] = { slow.await(); metas(film("tt0000009", "The Keeper of the Light")) }
+        val f = front()
+        f.withAiList("ann")
+        val said = CopyOnWriteArrayList<JSONObject>()
+        val over = CompletableDeferred<Unit>()
+        f.listen("search", json("words" to "lighthouse", "aiLists" to true).toString(), { said.add(JSONObject(it)) }) { over.complete(Unit) }
+        until { said.lastOrNull()?.optBoolean("aiWaiting") == true }
+        f.withAiList("ben")
+        over.await()
+        val before = said.size
+        slow.complete(Unit)
+        val next = f.all("search", json("words" to "lighthouse", "aiLists" to false)).map { it as JSONObject }
+        assertEquals(before, said.size)
+        assertTrue((said + next).all { o -> o.optJSONArray("titles").objects().none { it.optString("id") == "tt0000009" } })
+        assertTrue(next.isNotEmpty() && next.all { it.optString("viewer") == "ben" })
     }
 
     @Test
@@ -487,6 +619,22 @@ class FrontTest {
         assertEquals("[7]", sorted("Addon", "ready" to true))
     }
 
+    @Test
+    fun aSeasonPackAsSeasonsAndEpisodes() = test {
+        val f = front()
+        fun file(name: String, vararg more: Pair<String, Any?>) = json("id" to "pack:$name", "title" to name, *more)
+        val files = listOf(file("Specials/NCOP.mkv"), file("Season 2/Show S02E01.mkv"), file("Season 1/Show S01E10.mkv"), file("Season 1/Show S01E02.mkv"), file("Clip 11.mkv", "episode" to 0), file("A sample.mkv"))
+        val packed = (f.answer("pack", json("videos" to files)) as JSONArray).objects()
+        assertEquals(
+            listOf("Season 1/Show S01E02.mkv", "Season 1/Show S01E10.mkv", "Clip 11.mkv", "A sample.mkv", "Season 2/Show S02E01.mkv", "Specials/NCOP.mkv").map { "pack:$it" },
+            packed.map { it.optString("id") },
+        )
+        assertEquals(listOf(1, 1, 1, 1, 2, 0), packed.map { it.getInt("season") })
+        // (none, not 0)
+        assertEquals(listOf(false, false, false, true, false, true), packed.map { it.isNull("episode") })
+        assertEquals("[]", f.answer("pack", json("videos" to emptyList<Any>())).toString())
+    }
+
     // MARK: Browse
 
     private inner class Browse(val front: Front, start: JSONObject? = null, id: String = "b", said: () -> Unit = {}) {
@@ -577,6 +725,98 @@ class FrontTest {
     }
 
     @Test
+    fun aTitleMarkedNotWatchedComesBackWhereItWasInAGrid() = test {
+        browse()
+        val slow = CompletableDeferred<Unit>()
+        page["phone.veraSearchBrowse"] = { a ->
+            val at = a.optInt(1)
+            if (at == 3) slow.await()
+            fun one(n: Int, watched: Boolean) = film("tt00000$at$n", "Title $at$n", "watched" to watched)
+            json("items" to listOf(one(1, at == 1), one(2, false), one(3, at == 2), one(4, false)), "more" to (at < 3), "total" to 12)
+        }
+        val f = front()
+        f.watching()
+        val b = Browse(f)
+        b.loaded(3)
+        b.act("more")
+        b.loaded(6)
+        assertEquals(listOf("tt0000012", "tt0000013", "tt0000014", "tt0000021", "tt0000022", "tt0000024"), b.ids())
+        assertEquals(2, b.now.optInt("hidden"))
+        assertTrue(pageAsked.filter { "veraSearchBrowse" in it }.all { "\"hideWatched\":false" in it })
+        val asks = pageAsked.count { "veraSearchBrowse" in it }
+
+        fun watched(id: String, on: Boolean) = f.tell("watched", json("type" to "movie", "id" to id, "on" to on).toString())
+        watched("tt0000023", false)
+        b.loaded(7)
+        watched("tt0000011", false)
+        b.loaded(8)
+        assertEquals(listOf("tt0000011", "tt0000012", "tt0000013", "tt0000014", "tt0000021", "tt0000022", "tt0000023", "tt0000024"), b.ids())
+        assertEquals(0, b.now.optInt("hidden"))
+        assertTrue(b.now.optJSONArray("titles").objects().none { it.optBoolean("watched") })
+        // (saving it failed after all, or it's marked watched again)
+        watched("tt0000011", true)
+        b.loaded(7)
+        assertEquals(1, b.now.optInt("hidden"))
+        assertEquals(asks, pageAsked.count { "veraSearchBrowse" in it })
+
+        // (while the next page is on its way, too)
+        b.act("more")
+        b.until { it.optBoolean("loading") }
+        watched("tt0000011", false)
+        slow.complete(Unit)
+        b.loaded(12)
+        assertEquals("tt0000011", b.ids().first())
+        assertEquals(0, b.now.optInt("hidden"))
+        // (one hidden in between stays away)
+        watched("tt0000023", true)
+        b.loaded(11)
+        f.rules("ann", 0, "movie:tt0000023")
+        watched("tt0000023", false)
+        watched("tt0000011", true)
+        b.loaded(10)
+        assertTrue("tt0000023" !in b.ids())
+    }
+
+    @Test
+    fun aTitleThatWasInAGridComesBackAfterWatchedAndNotWatched() = test {
+        browse()
+        page["phone.veraSearchBrowse"] = { json("items" to listOf(film("tt0000001", "Title 1"), film("tt0000002", "Title 2"), film("tt0000003", "Title 3")), "more" to false, "total" to 3) }
+        val f = front()
+        f.watching()
+        val b = Browse(f)
+        b.loaded(3)
+        fun watched(on: Boolean) = f.tell("watched", json("type" to "movie", "id" to "tt0000002", "on" to on).toString())
+        watched(true)
+        b.job.cancel()
+        b.over.await()
+        // (opened again without it, then marked not watched after all)
+        val again = Browse(f, id = "again")
+        again.loaded(2)
+        assertEquals(listOf("tt0000001", "tt0000003"), again.ids())
+        watched(false)
+        again.loaded(3)
+        assertEquals(listOf("tt0000001", "tt0000002", "tt0000003"), again.ids())
+        assertEquals(0, again.now.optInt("hidden"))
+    }
+
+    @Test
+    fun aMoodAndAGridWithTheWatchedOnesInItAreAskedForAsTheyAre() = test {
+        browse()
+        page["phone.veraSearchBrowse"] = { json("items" to listOf(film("tt0000001", "Title 1", "watched" to true), film("tt0000002", "Title 2")), "more" to false, "total" to 2) }
+        val f = front()
+        f.watching()
+        val b = Browse(f, json("type" to "movie", "sort" to "popular", "genres" to JSONObject(), "hideWatched" to false))
+        b.loaded(2)
+        pageAsked.clear()
+        // (a mood's titles are picked by the page, by what they've seen)
+        val mood = (f.answer("moods") as JSONArray).objects().first { it.optString("id") == "cozy" }
+        val m = Browse(f, mood.optJSONObject("grid"), "m")
+        m.loaded(2)
+        val asks = pageAsked.filter { "veraSearchBrowse" in it }
+        assertTrue(asks.isNotEmpty() && asks.none { "\"hideWatched\":false" in it })
+    }
+
+    @Test
     fun whatIsSaidBeforeABrowseIsOnIsKept() = test {
         browse()
         val f = front()
@@ -588,6 +828,52 @@ class FrontTest {
         repeat(30) { f.tell("browse", """{"session":"never$it","do":"more"}""") }
         b.act("more")
         b.loaded(2)
+    }
+
+    @Test
+    fun aListKnowsWhereItLeadsBackTo() = test {
+        browse(pages = 1)
+        val f = front()
+        f.watching()
+        val popular = (f.answer("spotlights") as JSONArray).objects().single { it.optString("id") == "popular" }.optJSONObject("grid")!!
+        val b = Browse(f, popular)
+        b.loaded(1)
+        assertEquals("Popular now", b.now.optJSONObject("heading")?.optString("title"))
+        assertEquals("popular", b.now.optJSONObject("opened")?.optString("sort"))
+        assertTrue(b.now.isNull("leaveTo"))
+        val cozy = (f.answer("moods") as JSONArray).objects().first { it.optString("id") == "cozy" }.optJSONObject("grid")!!
+        val m = Browse(f, cozy, "m")
+        m.loaded(1)
+        assertEquals("Browse", m.now.optString("leaveTo"))
+        assertEquals("all", m.now.optJSONObject("opened")?.optString("type"))
+        m.act("show", "grid" to JSONObject(m.now.optJSONObject("grid").toString()).put("sort", "newest").put("rating", 7))
+        m.until { it.optJSONObject("order")?.optString("sort") == "newest" && !it.optBoolean("loading") }
+        assertEquals(1, m.now.optInt("choices"))
+        assertEquals("popular", m.now.optJSONObject("opened")?.optString("sort"))
+        m.act("reset")
+        m.until { it.optInt("choices") == 0 && it.optJSONObject("order")?.optString("sort") == "popular" }
+        assertEquals("Cozy", m.now.optJSONObject("heading")?.optString("title"))
+        m.act("leaveList")
+        m.until { it.isNull("leaveTo") && it.optJSONObject("heading")?.optString("title") == "Browse" }
+    }
+
+    @Test
+    fun anAddonsListHasItsOwnGenres() = test {
+        browse(pages = 1)
+        page["phone.veraSearchConfig"] = { _ ->
+            json("keyed" to true, "tmdb" to true, "genres" to listOf(json("id" to "28", "name" to "Action")),
+                "catalogs" to listOf(json("key" to "https://a.invalid|movie|top", "name" to "Top", "acceptsGenre" to true, "genres" to listOf("Noir", "Western"))),
+                "prefs" to json("type" to "movie", "sort" to "popular", "genres" to JSONObject()))
+        }
+        val f = front()
+        f.watching()
+        val row = json("type" to "movie", "sort" to "popular", "genres" to JSONObject(), "preset" to "Top", "catalog" to "https://a.invalid|movie|top",
+            "base" to json("catalog" to "https://a.invalid|movie|top"))
+        val b = Browse(f, row)
+        b.loaded(1)
+        b.until { it.optJSONArray("genres").objects().isNotEmpty() }
+        assertEquals(listOf("Noir", "Western"), b.now.optJSONArray("genres").objects().map { it.optString("name") })
+        assertTrue(b.now.optBoolean("oneGenre"))
     }
 
     @Test
@@ -621,5 +907,159 @@ class FrontTest {
         assertNotNull(f.answer("categoryProblem", json("name" to "Comfort", "others" to listOf("comfort"))))
         assertNull(f.answer("categoryProblem", json("name" to "Comfort", "others" to emptyList<String>())))
         assertEquals(emptyList(), logs.toList())
+    }
+
+    @Test
+    fun anotherAccountWithSameViewerClearsSearchAndBrowse() = test {
+        search(metas(film("tt0000001", "Lighthouse"), film("tt0000002", "The Lighthouse Road")))
+        browse(pages = 1)
+        val f = front()
+        f.tell("account", """{"key":"one@example.com","share":""}""")
+        f.watching("main")
+
+        // Populate typed search cache/marks and Browse left/genres/SearchGridKept under Account A ("main")
+        val foundA = f.all("search", json("words" to "lighthouse")).last() as JSONObject
+        assertTrue(foundA.optJSONArray("titles").objects().any { it.optString("id") == "tt0000002" && it.optBoolean("watched") })
+        val bA = Browse(f, id = "acctA")
+        bA.loaded(1)
+        val cozy = (f.answer("moods") as JSONArray).objects().first { it.optString("id") == "cozy" }.optJSONObject("grid")!!
+        bA.act("show", "grid" to cozy)
+        bA.until { it.optJSONObject("heading")?.optString("title") == "Cozy" && !it.optBoolean("loading") }
+        bA.job.cancel()
+        bA.over.await()
+
+        // Switch to Account B whose viewer id is also "main", with empty catalog & no watched marks
+        sites["https://addon.example/catalog/movie/top/search="] = { metas(film("tt0000002", "The Lighthouse Road")) }
+        page["phone.veraSearchMarks"] = { json("marks" to JSONObject()) }
+        pageAsked.clear()
+        f.tell("account", """{"key":"two@example.com","share":""}""")
+        f.watching("main")
+
+        // Browse must not restore Account A's "Cozy" grid or cached SearchGridKept rows
+        val bB = Browse(f, id = "acctB")
+        bB.loaded(1)
+        assertNotEquals("Cozy", bB.now.optJSONObject("heading")?.optString("title"))
+        assertTrue(pageAsked.any { it.contains("veraSearchBrowse") })
+        bB.job.cancel()
+        bB.over.await()
+
+        // Typed search for a prefix must not leak Account A's cached results or watched marks
+        val foundB = f.all("search", json("words" to "lighthouse r")).last() as JSONObject
+        val titlesB = foundB.optJSONArray("titles").objects()
+        assertEquals(listOf("tt0000002"), titlesB.map { it.optString("id") })
+        assertTrue(titlesB.none { it.optBoolean("watched") })
+    }
+
+    @Test
+    fun adultAndKidsAgeChangesClearKeptAndReloadOpenBrowse() = test {
+        var adultOn = true
+        var ageCap = 12
+        browse(pages = 1)
+        page["phone.veraSearchBrowse"] = { _ ->
+            val id = when {
+                ageCap in 1..7 -> "age7-1"
+                ageCap > 0 -> "age12-1"
+                adultOn -> "adult-1"
+                else -> "clean-1"
+            }
+            json("items" to listOf(film(id, id)), "more" to false, "total" to 1, "hidden" to 0, "pending" to false)
+        }
+
+        val f = front()
+        // 1. Adult viewer toggles 18+ OFF while Browse is open -> open grid drops 18+ title and reloads
+        ageCap = 0
+        f.addons("main")
+        f.ready()
+        f.tell("page", json("type" to "rules", "data" to json(
+            "viewerId" to "main", "viewerName" to "main", "kidsAge" to 0, "adultContent" to true,
+            "hidden" to emptyList<String>(), "allowed" to emptyList<String>(),
+        )).toString())
+        val adultBrowse = Browse(f, id = "adult-open")
+        adultBrowse.until { it.optJSONArray("titles").objects().map { t -> t.optString("id") } == listOf("adult-1") && !it.optBoolean("loading") }
+
+        adultOn = false
+        f.tell("page", json("type" to "rules", "data" to json(
+            "viewerId" to "main", "viewerName" to "main", "kidsAge" to 0, "adultContent" to false,
+            "hidden" to emptyList<String>(), "allowed" to emptyList<String>(),
+        )).toString())
+        adultBrowse.until { it.optJSONArray("titles").objects().map { t -> t.optString("id") } == listOf("clean-1") && !it.optBoolean("loading") }
+        adultBrowse.job.cancel()
+        adultBrowse.over.await()
+
+        // 2. Kids viewer lowers kidsAge 12 -> 7 while Browse is open -> open grid drops 12+ title and reloads,
+        // and a closed kept grid also drops its stale 12+ titles when reopened.
+        ageCap = 12
+        f.addons("kid")
+        f.kid(12)
+        val kidBrowse = Browse(f, id = "kid-open")
+        kidBrowse.until { it.optJSONArray("titles").objects().map { t -> t.optString("id") } == listOf("age12-1") && !it.optBoolean("loading") }
+
+        ageCap = 7
+        f.kid(7)
+        kidBrowse.until { it.optJSONArray("titles").objects().map { t -> t.optString("id") } == listOf("age7-1") && !it.optBoolean("loading") }
+        kidBrowse.job.cancel()
+        kidBrowse.over.await()
+
+        // Reopen Browse after lowering age cap to 5 while closed: must not show stale kept age7-1
+        ageCap = 5
+        page["phone.veraSearchBrowse"] = { _ ->
+            json("items" to listOf(film("age5-1", "age5-1")), "more" to false, "total" to 1, "hidden" to 0, "pending" to false)
+        }
+        f.kid(5)
+        val reopened = Browse(f, id = "kid-reopened")
+        reopened.until { it.optJSONArray("titles").objects().map { t -> t.optString("id") } == listOf("age5-1") && !it.optBoolean("loading") }
+        assertTrue(reopened.states.none { it.optJSONArray("titles").objects().any { t -> t.optString("id") == "age7-1" } })
+        reopened.job.cancel()
+        reopened.over.await()
+    }
+
+    /** The page is asked for the Browse card's posters with these, as Android asks: never with the list still folded up in "base" */
+    @Test
+    fun eachSpotlightSaysWhatThePageIsAskedWith() = test {
+        val f = front("""{"tmdbKey":"k"}""")
+        val asked = (f.answer("spotlights") as JSONArray).objects().associate { it.optString("id") to it.optJSONObject("filter")!! }
+        assertEquals(setOf("new", "gems", "popular", "rated"), asked.keys)
+        assertEquals(60, asked.getValue("new").optInt("recentDays"))
+        assertTrue(asked.getValue("new").optBoolean("fresh"))
+        assertTrue(asked.getValue("gems").optBoolean("gems"))
+        assertEquals("rated", asked.getValue("rated").optString("sort"))
+        assertEquals(8, asked.getValue("rated").optInt("rating"))
+        assertEquals("popular", asked.getValue("popular").optString("sort"))
+        for ((id, filter) in asked) for (key in listOf("base", "veraSpot", "type")) assertTrue(filter.isNull(key), "$id: $key")
+    }
+
+    @Test
+    fun moodsCarrySupportedTypesAndSearchReportsNoAddonsAndNoneMatch() = test {
+        val f = front()
+        f.rules("ann")
+        val saved = json(
+            "custom" to listOf(
+                json("id" to "film-only", "name" to "Films Only", "line" to "Studio", "type" to "movie", "supportsMovies" to true, "supportsSeries" to false),
+                json("id" to "series-only", "name" to "Series Only", "line" to "Network", "type" to "series", "supportsMovies" to false, "supportsSeries" to true),
+            ),
+        )
+        val moods = (f.answer("moods", json("saved" to saved)) as JSONArray).objects()
+        val filmOnly = moods.first { it.optString("id") == "film-only" }
+        val seriesOnly = moods.first { it.optString("id") == "series-only" }
+        assertEquals(true, filmOnly.optBoolean("supportsMovies"))
+        assertEquals(false, filmOnly.optBoolean("supportsSeries"))
+        assertEquals(false, seriesOnly.optBoolean("supportsMovies"))
+        assertEquals(true, seriesOnly.optBoolean("supportsSeries"))
+
+        // Viewer with no search-capable addons emits noAddons = true
+        f.tell("page", json("type" to "addons", "data" to json("viewer" to "ann", "settled" to true, "addons" to emptyList<Any>())).toString())
+        f.ready()
+        val noAddons = f.all("search", json("words" to "orbit")).last() as JSONObject
+        assertEquals("empty", noAddons.optString("state"))
+        assertEquals(true, noAddons.optBoolean("noAddons"))
+        assertEquals(false, noAddons.optBoolean("noneMatch"))
+
+        // Addon returns unrelated titles -> noneMatch = true
+        f.addons("ann")
+        search(metas(film("tt0000099", "Unrelated Lantern")))
+        val unrelated = f.all("search", json("words" to "zebra")).last() as JSONObject
+        assertEquals("results", unrelated.optString("state"))
+        assertEquals(false, unrelated.optBoolean("noAddons"))
+        assertEquals(true, unrelated.optBoolean("noneMatch"))
     }
 }

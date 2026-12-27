@@ -10,6 +10,7 @@ enum SavedDownload {
     private static let keys: Set<String> = [
         "title", "subtitle", "background", "poster", "accent", "metaType", "veraTitle", "videoId", "veraAdult", "autoSkip",
         "upNext", "subtitleStyle", "audioLanguage", "subtitleLanguage", "filename", "subtitles",
+        "season", "number", "quality", "provider", "size",
     ]
     private static let subtitleKeys: Set<String> = ["file", "label", "lang", "source", "start"]
     private static let mediaEndings: Set<String> = ["mkv", "mp4", "m4v", "avi", "mov", "webm", "ts", "m2ts", "mpg", "mpeg", "wmv", "flv", "ogv", "3gp"]
@@ -17,6 +18,9 @@ enum SavedDownload {
     /** [payload] without its address, headers and links. Doing it again changes nothing */
     static func kept(_ payload: JSON) -> JSON {
         var out = payload.filter { keys.contains($0.key) }
+        // Normalize phone.download fields ("type" / "metaId") to the player handoff's ("metaType" / "veraTitle")
+        if out.text("metaType") == nil, let type = payload.text("type") { out["metaType"] = type }
+        if out.text("veraTitle") == nil, let metaId = payload.text("metaId") { out["veraTitle"] = metaId }
         out["subtitles"] = payload.objects("subtitles").filter { $0.text("file") != nil }.map { $0.filter { subtitleKeys.contains($0.key) } }
         out["filename"] = payload.text("filename").flatMap(mediaName) ?? fileName(of: payload.string("url"))
         return out

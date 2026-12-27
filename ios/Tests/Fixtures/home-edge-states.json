@@ -1,0 +1,123 @@
+{
+  "from": "home.json",
+  "settings": [
+    {"key": "forYou", "type": "boolean", "label": "For you", "value": false}
+  ],
+  "dx": {
+    "phone.veraLocked": false,
+    "phone.veraSaveLayout": {"ok": true},
+    "phone.forYou": {"name": "For you", "items": []},
+    "phone.veraMoodsState": {
+      "pinnedHome": ["mood-long"],
+      "custom": [
+        {"id": "mood-long", "name": "Late-Night Quiet Rainy Weekend Mysteries", "type": "all"}
+      ]
+    },
+    "phone.veraMoodRows": {
+      "partial": false,
+      "rows": [
+        {
+          "id": "mood-long",
+          "name": "Late-Night Quiet Rainy Weekend Mysteries",
+          "line": "Long winding investigations set along misty coastal towns with quiet clues and unhurried pacing.",
+          "light": "#E5A93C",
+          "filter": {"type": "all", "preset": "Late-Night Quiet Rainy Weekend Mysteries"},
+          "items": [
+            {
+              "id": "fixture:21",
+              "type": "movie",
+              "name": "The Extremely Long Title About an Architect Who Built a Bridge Over Foggy Mountains",
+              "poster": "",
+              "background": "",
+              "logo": "",
+              "year": "2024"
+            },
+            {
+              "id": "tt99999901",
+              "type": "movie",
+              "name": "Harbour Lights",
+              "poster": "drawn:poster:Harbour Lights",
+              "background": "drawn:wide:Harbour Lights",
+              "logo": "drawn:logo:Harbour Lights",
+              "year": "2024"
+            },
+            {
+              "id": "fixture:22",
+              "type": "series",
+              "name": "Cold Water Bay",
+              "poster": "",
+              "background": "",
+              "logo": "",
+              "year": "2023"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "shared": {
+    "moods": {
+      "": [
+        {
+          "id": "mood-long",
+          "name": "Late-Night Quiet Rainy Weekend Mysteries",
+          "line": "Long winding investigations set along misty coastal towns with quiet clues and unhurried pacing.",
+          "icon": "sparkles",
+          "light": 4293241148,
+          "ground": 4280295466,
+          "custom": false,
+          "favorite": false,
+          "pinned": true,
+          "grid": {"type": "all", "name": "Late-Night Quiet Rainy Weekend Mysteries"}
+        }
+      ]
+    },
+    "browse": {
+      "": {
+        "grid": {"type": "all", "name": "Late-Night Quiet Rainy Weekend Mysteries"},
+        "atHome": false,
+        "heading": {
+          "title": "Late-Night Quiet Rainy Weekend Mysteries",
+          "line": "Long winding investigations set along misty coastal towns with quiet clues and unhurried pacing."
+        },
+        "titles": [
+          {
+            "id": "fixture:21",
+            "type": "movie",
+            "name": "The Extremely Long Title About an Architect Who Built a Bridge Over Foggy Mountains",
+            "poster": "",
+            "background": "",
+            "logo": "",
+            "year": "2024"
+          },
+          {
+            "id": "tt99999901",
+            "type": "movie",
+            "name": "Harbour Lights",
+            "poster": "drawn:poster:Harbour Lights",
+            "background": "drawn:wide:Harbour Lights",
+            "logo": "drawn:logo:Harbour Lights",
+            "year": "2024"
+          },
+          {
+            "id": "fixture:22",
+            "type": "series",
+            "name": "Cold Water Bay",
+            "poster": "",
+            "background": "",
+            "logo": "",
+            "year": "2023"
+          }
+        ],
+        "loading": false,
+        "more": false,
+        "count": "3 titles",
+        "hidden": 0,
+        "types": ["all", "movie", "series"],
+        "choices": 0,
+        "genres": [],
+        "keyed": false
+      }
+    }
+  }
+}

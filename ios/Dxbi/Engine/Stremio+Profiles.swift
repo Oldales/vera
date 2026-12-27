@@ -1,5 +1,12 @@
 import Foundation
 import Observation
+import UIKit
+
+struct ProfileWriteSession: Hashable {
+    let generation: Int
+    let viewerTag: String?
+    let signOutSeq: Int
+}
 
 /** Profiles' and settings' own state (LaneState, Stremio.swift) */
 @MainActor
@@ -17,6 +24,8 @@ final class ProfilesLane: LaneState {
     var adultOn: Bool?
     /** Parental PIN unlocked for the current kids viewer session (cleared on switch) */
     private(set) var kidsUnlocked = false
+    /** The installed addons have been asked for and may still come */
+    var addonsLoading = false
     /** Whether encrypted API-key sync is configured (for AI & API keys summary; never holds the key) */
     var vaultConfigured = false
     /** Sync server status summary (for Privacy & sync) */
@@ -24,16 +33,31 @@ final class ProfilesLane: LaneState {
     var syncServerBuiltIn = ""
     var syncServerActive = ""
     var syncServerFull = ""
+    /** What Profile's Share your setup row says (who you share with or whose setup you get) */
+    var shareNote: String?
 
     /** Optimistic Stremio core setting overrides until Stremio confirms (or reverts after 5 s) */
     var stremioChosen: [String: Any] = [:]
     @ObservationIgnored private var stremioAsked = 0
     @ObservationIgnored private var stremioAskedFor: [String: Int] = [:]
     @ObservationIgnored private var stremioPendingWrites: JSON = [:]
+    @ObservationIgnored var stremioWriteSession: ProfileWriteSession?
     @ObservationIgnored var stremioWriteTask: Task<Void, Never>?
     @ObservationIgnored private var pluginSaveSeq = 0
     @ObservationIgnored private var pluginSaveFor: [String: Int] = [:]
+    @ObservationIgnored private var sensitivePasteboardChangeCount: Int?
     @ObservationIgnored var adultSaving = false
+
+    /** Remembers the pasteboard changeCount when a recovery key is copied so forget() can wipe it if still ours */
+    func recordSensitiveClipboardCopy(changeCount: Int = UIPasteboard.general.changeCount) {
+        sensitivePasteboardChangeCount = changeCount
+    }
+
+    /** True only when Vera still owns the most recent clipboard entry */
+    func shouldClearSensitiveClipboard(currentChangeCount: Int) -> Bool {
+        guard let owned = sensitivePasteboardChangeCount else { return false }
+        return owned == currentChangeCount
+    }
 
     /** True only when an edit or sheet action still belongs to the active viewer session */
     func shouldAcceptEdit(for sessionGeneration: Int) -> Bool {
@@ -47,6 +71,9 @@ final class ProfilesLane: LaneState {
         kidsUnlocked = true
         return true
     }
+
+    /** The page that had the PIN is gone, and its next one is locked again */
+    func lockKids() { kidsUnlocked = false }
 
     func recordStremioChoice(_ key: String, value: Any?) -> Int {
         stremioAsked += 1
@@ -116,14 +143,20 @@ final class ProfilesLane: LaneState {
         syncServerBuiltIn = ""
         syncServerActive = ""
         syncServerFull = ""
+        shareNote = nil
         stremioChosen = [:]
         stremioAsked += 1
         stremioAskedFor = [:]
         stremioPendingWrites = [:]
+        stremioWriteSession = nil
         stremioWriteTask?.cancel()
         stremioWriteTask = nil
         pluginSaveSeq += 1
         pluginSaveFor = [:]
+        if shouldClearSensitiveClipboard(currentChangeCount: UIPasteboard.general.changeCount) {
+            UIPasteboard.general.items = []
+        }
+        sensitivePasteboardChangeCount = nil
         adultSaving = false
     }
 }
@@ -177,24 +210,51 @@ extension Stremio {
     }
 
     func loadAddons() {
-        Task { await ask("load", ["field": "installed_addons", "model": "InstalledAddonsWithFilters", "args": ["request": ["type": NSNull()] as JSON]]) }
+        profilesLane.addonsLoading = true
+        Task {
+            do {
+                _ = try await page.call("load", ["field": "installed_addons", "model": "InstalledAddonsWithFilters", "args": ["request": ["type": NSNull()] as JSON]])
+                // (the list itself comes on its own, as a state of Stremio's)
+                try? await Task.sleep(for: .seconds(1))
+            } catch {
+                print("[dx.bi] installed addons failed: \(error.localizedDescription)")
+            }
+            profilesLane.addonsLoading = false
+        }
     }
 
     /** Stremio's addon lists: "official" or "community" */
     func loadRemoteAddons(_ catalog: String) {
         let request: JSON = ["base": "https://v3-cinemeta.strem.io/manifest.json", "path": ["resource": "addon_catalog", "type": "all", "id": catalog, "extra": [Any]()] as JSON]
         remoteAddonsLoading = true
-        Task { await ask("load", ["field": "remote_addons", "model": "CatalogWithFilters", "args": ["request": request]]) }
+        Task {
+            do {
+                _ = try await page.call("load", ["field": "remote_addons", "model": "CatalogWithFilters", "args": ["request": request]])
+            } catch {
+                print("[dx.bi] \(catalog) addons failed: \(error.localizedDescription)")
+                remoteAddonsLoading = false
+            }
+        }
     }
 
     /** Each returns nil when it worked, else what went wrong */
-    func install(_ addon: Addon) async -> String? { await attempt("addonInstall", ["transportUrl": addon.transportUrl]) }
-    func uninstall(_ addon: Addon) async -> String? { await attempt("addonUninstall", ["transportUrl": addon.transportUrl]) }
-    func install(link: String) async -> String? { await attempt("addonFromUrl", ["url": link]) }
+    func install(_ addon: Addon, session: ProfileWriteSession) async -> String? {
+        await attempt("addonInstall", ["transportUrl": addon.transportUrl], addonSession: session)
+    }
 
-    func attempt(_ op: String, _ args: JSON) async -> String? {
+    func uninstall(_ addon: Addon, session: ProfileWriteSession) async -> String? {
+        await attempt("addonUninstall", ["transportUrl": addon.transportUrl], addonSession: session)
+    }
+
+    func install(link: String, session: ProfileWriteSession? = nil) async -> String? {
+        await attempt("addonFromUrl", ["url": link], addonSession: session ?? profileWriteSession)
+    }
+
+    func attempt(_ op: String, _ args: JSON, addonSession: ProfileWriteSession? = nil) async -> String? {
+        if let addonSession, !canWriteAddons(for: addonSession) { return "Profile changed." }
         do {
             _ = try await page.call(op, args)
+            if let addonSession, !canWriteAddons(for: addonSession) { return "Profile changed." }
             await loadHome()
             return nil
         } catch {
@@ -207,12 +267,22 @@ extension Stremio {
         profilesLane.generation == generation && veraTag(viewer) == viewerTag
     }
 
+    var profileWriteSession: ProfileWriteSession {
+        ProfileWriteSession(generation: profilesLane.generation, viewerTag: veraTag(viewer), signOutSeq: veraSignOutSeq)
+    }
+
+    func canWriteProfile(for session: ProfileWriteSession) -> Bool {
+        veraSwitchDepth == 0 && profileWriteSession == session
+    }
+
+    func canWriteAddons(for session: ProfileWriteSession) -> Bool {
+        canWriteProfile(for: session) && viewer != nil && (viewer?.kids == false || profilesLane.kidsUnlocked)
+    }
+
     func updateSettings(_ changes: JSON) {
-        let gen = profilesLane.generation
-        for (key, value) in changes {
-            profilesLane.enqueueStremioWrite(key, value: value is NSNull ? nil : value)
-        }
-        flushStremioWrites(for: gen)
+        let session = profileWriteSession
+        guard canWriteProfile(for: session) else { return }
+        queueStremioWrites(changes, for: session)
     }
 
     func settings() async -> [Setting] {
@@ -318,30 +388,40 @@ extension Stremio {
     func setStremioSetting(
         _ key: String,
         value: Any?,
-        expectedGeneration: Int? = nil,
-        expectedViewerTag: String? = nil
+        expectedSession: ProfileWriteSession? = nil
     ) {
-        let gen = expectedGeneration ?? profilesLane.generation
-        let whoTag = expectedGeneration != nil ? expectedViewerTag : veraTag(viewer)
-        guard sameProfileSession(gen, viewerTag: whoTag) else { return }
+        let session = expectedSession ?? profileWriteSession
+        guard canWriteProfile(for: session) else { return }
         let token = profilesLane.recordStremioChoice(key, value: value)
-        profilesLane.enqueueStremioWrite(key, value: value)
-        flushStremioWrites(for: gen, viewerTag: whoTag)
+        queueStremioWrites([key: value ?? NSNull()], for: session)
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(5))
-            self?.profilesLane.clearStremioChoiceIfCurrent(key, token: token, sessionGeneration: gen)
+            self?.profilesLane.clearStremioChoiceIfCurrent(key, token: token, sessionGeneration: session.generation)
         }
     }
 
-    private func flushStremioWrites(for generation: Int, viewerTag: String? = nil) {
+    private func queueStremioWrites(_ changes: JSON, for session: ProfileWriteSession) {
+        if profilesLane.stremioWriteSession != session {
+            _ = profilesLane.drainStremioWrites()
+            profilesLane.stremioWriteSession = session
+        }
+        for (key, value) in changes {
+            profilesLane.enqueueStremioWrite(key, value: value)
+        }
+        flushStremioWrites()
+    }
+
+    private func flushStremioWrites() {
         guard profilesLane.stremioWriteTask == nil else { return }
-        let expectedTag = viewerTag ?? veraTag(viewer)
         profilesLane.stremioWriteTask = Task { @MainActor [weak self] in
-            while let self, !Task.isCancelled, self.sameProfileSession(generation, viewerTag: expectedTag),
+            while let self, !Task.isCancelled,
+                  let session = self.profilesLane.stremioWriteSession, self.canWriteProfile(for: session),
                   let batch = self.profilesLane.drainStremioWrites() {
                 await self.ask("updateSettings", ["changes": batch])
             }
-            if let self, self.profilesLane.generation == generation {
+            if let self, !Task.isCancelled {
+                _ = self.profilesLane.drainStremioWrites()
+                self.profilesLane.stremioWriteSession = nil
                 self.profilesLane.stremioWriteTask = nil
             }
         }
@@ -349,9 +429,11 @@ extension Stremio {
 
     /** Re-probes the configured streaming server when Core left it in Err */
     func reloadStreamingServer() {
+        let session = profileWriteSession
         let url = (stremioSettingValue("streamingServerUrl") as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !url.isEmpty, streamingServer?.string("state") == "Err" else { return }
         Task {
+            guard canWriteProfile(for: session) else { return }
             await ask("dispatch", ["action": ["action": "StreamingServer", "args": ["action": "Reload"]] as JSON])
         }
     }
@@ -390,20 +472,33 @@ extension Stremio {
         let gen = expectedGeneration ?? profilesLane.generation
         let whoTag = expectedGeneration != nil ? expectedViewerTag : veraTag(viewer)
         guard sameProfileSession(gen, viewerTag: whoTag), viewer?.kids == false, !profilesLane.adultSaving, profilesLane.adultOn != nil else { return false }
+        let stamp = titleViewerStamp()
         profilesLane.adultSaving = true
-        let was = profilesLane.adultOn
-        profilesLane.adultOn = on
-        // Cached Home rows were built with the old 18+ choice: clear them right away
-        for key in ["x.forYou", "x.billboard", "x.billboardViewer"] { cache.removeObject(forKey: key) }
-        let state = await dx("phone.veraAdultContent", on) as? JSON
+        let undoChange = noteAdultContentChanged(on, for: viewer?.id, stamp: stamp)
+        // (the page saves it for whoever is watching there: never another viewer than the one who was asked)
+        let state = await dxForViewer(stamp.viewerId, "phone.veraAdultContent", on) as? JSON
         guard sameProfileSession(gen, viewerTag: whoTag) else { return false }
         profilesLane.adultSaving = false
+        guard sameTitleViewer(stamp) else { return false }
+        // (again: what was asked for before the page knew may have come in since)
+        noteAdultContentChanged(on, for: viewer?.id, stamp: stamp)
+        // (also when it wasn't saved: Home's rows are gone either way, and have to come back)
+        refreshExtras()
         let now = Self.adultOptIn(from: state)
         if now != on {
-            profilesLane.adultOn = state?.object("adultContent") == nil ? was : now
+            undoChange?.undo()
+            if state?.object("adultContent") != nil {
+                profilesLane.adultOn = now
+                if var rules = homeLane.rules, let now {
+                    rules.adultContent = now
+                    homeLane.rules = rules
+                }
+            }
+            searchLane.limitsChanged(stremio: self)
             return false
         }
-        refreshExtras()
+        // (only now: the page chooses Search's lists by what it has saved)
+        searchLane.limitsChanged(stremio: self)
         return true
     }
 
@@ -422,13 +517,29 @@ extension Stremio {
         await dx("phone.veraForgetPlayFails") as? JSON
     }
 
-    // Vera: "Who's watching?" (UI/Profiles/WhoIsWatchingView.swift), with the computer's rules (dx.bi's plugin, phone.vera*)
-    func veraWho() async -> JSON? {
-        let who = await dx("phone.veraWho") as? JSON
-        if let who {
-            let open = !who.bool("show") && !who.bool("mustChoose")
-            cache.set(open ? veraTag(viewer) : nil, forKey: "x.openViewer")
+    /** Single session-bound writer for `x.openViewer` so stale replies, wrong accounts, or PIN-unlocked sessions never authorize offline open */
+    private func updateOfflineOpenMarker(expectedSession: ProfileWriteSession, expectedMarker: String?, allow: Bool) {
+        guard profileWriteSession == expectedSession else { return }
+        let currentMarker = veraOfflineOpenMarker(for: expectedSession.viewerTag)
+        if allow, let marker = expectedMarker, currentMarker == marker {
+            cache.set(marker, forKey: "x.openViewer")
+        } else {
+            cache.removeObject(forKey: "x.openViewer")
         }
+    }
+
+    /** Clears the offline open marker whenever profile access rules, PINs, or viewer counts change */
+    private func clearOfflineOpenMarker() {
+        cache.removeObject(forKey: "x.openViewer")
+    }
+
+    // Vera: "Who's watching?" (UI/Profiles/WhoIsWatchingView.swift), with the computer's rules (dx.bi's plugin, phone.vera*)
+    // Its short answer, for when veraProfiles has none. It never says `instantHomeSafe`, so it can take the offline
+    // marker away, not give it, and it leaves a marker alone that veraProfiles gave
+    func veraWho() async -> JSON? {
+        let session = profileWriteSession
+        let who = await dx("phone.veraWho") as? JSON
+        if let who, profileWriteSession == session, ProfilePolicy.endsOfflineOpen(who: who, viewers: viewers.count) { clearOfflineOpenMarker() }
         return who
     }
 
@@ -439,6 +550,43 @@ extension Stremio {
 
     func veraSyncVault(_ action: String, _ key: String = "", _ account: String = "") async -> JSON? { await ask("dx", ["method": "phone.veraSyncVault", "args": [action, key, account]], timeout: 90) as? JSON }
 
+    /** Share your setup RPCs (phone.veraShare<method>), with Android's timeouts for slow crypto/addon steps */
+    func veraShare(_ method: String, _ args: Any...) async -> JSON? {
+        let timeout: Double
+        switch method {
+        case "Sync": timeout = 240
+        case "Code", "Approve": timeout = 210
+        case "Step", "Disconnect": timeout = 150
+        case "Options": timeout = 120
+        case "State", "Peek", "Claim", "ClaimState": timeout = 90
+        default: timeout = 30
+        }
+        return await ask("dx", ["method": "phone.veraShare\(method)", "args": args], timeout: timeout) as? JSON
+    }
+
+    /** Refreshes addons, Home, extras and settings after a Share your setup apply or disconnect */
+    func veraAfterShare() async {
+        let gen = profilesLane.generation
+        let whoTag = veraTag(viewer)
+        loadAddons()
+        await loadHome()
+        guard sameProfileSession(gen, viewerTag: whoTag) else { return }
+        refreshExtras()
+        if profilesLane.settings != nil {
+            await refreshSettings(leaveOut: DxbiSettingsView.leaveOut)
+        }
+    }
+
+    /** Updates Profile's Share your setup subtitle for the active adult signed-in viewer */
+    func refreshShareNote() async {
+        guard account?.signedIn == true, viewer?.kids == false else { return }
+        let gen = profilesLane.generation
+        let whoTag = veraTag(viewer)
+        guard let state = await veraShare("State"), sameProfileSession(gen, viewerTag: whoTag) else { return }
+        guard state.bool("signedIn"), state.text("error") == nil else { return }
+        profilesLane.shareNote = ShareParts.note(from: state)
+    }
+
     func veraViewers() async -> JSON? { await dx("phone.viewers") as? JSON }
 
     func veraChooseViewer(_ id: String, pin: String?) async -> JSON? {
@@ -448,7 +596,8 @@ extension Stremio {
         // (a switch waits up to 30 s for Stremio's answer: vera/profiles.js, switchTo)
         veraSwitchDepth += 1
         let r = await ask("dx", ["method": "phone.veraChooseViewer", "args": [id, arg]], timeout: 40) as? JSON
-        if r?.bool("ok") == true {
+        let pinBlocked = r?.bool("needPin") == true || r?.bool("wrongPin") == true || r?.bool("locked") == true
+        if r?.bool("ok") == true && !pinBlocked {
             let target = viewers.first { $0.id == id }
             let targetTag = veraTag(target)
             let switched = viewer?.id != id || (veraCacheViewer != nil && veraCacheViewer != targetTag) || (veraBillboardViewer != nil && veraBillboardViewer != targetTag)
@@ -463,11 +612,230 @@ extension Stremio {
     }
 
     /** Adds a viewer. The page can ask for the parental PIN first ({ needPin }, then { wrongPin, locked, retryAfterMs }) */
-    func veraAddViewer(_ name: String, pin: String? = nil) async -> JSON? {
+    func veraAddViewer(
+        _ name: String,
+        pin: String? = nil,
+        expectedGeneration: Int? = nil,
+        expectedViewerTag: String? = nil
+    ) async -> JSON? {
+        let gen = expectedGeneration ?? profilesLane.generation
+        let whoTag = expectedGeneration != nil ? expectedViewerTag : veraTag(viewer)
+        guard sameProfileSession(gen, viewerTag: whoTag) else { return nil }
         var args: [Any] = [name]
         if let pin, !pin.isEmpty { args.append(pin) }
         let r = await ask("dx", ["method": "phone.veraAddViewer", "args": args]) as? JSON
+        guard sameProfileSession(gen, viewerTag: whoTag) else { return nil }
+        if r?.bool("ok") == true {
+            clearOfflineOpenMarker()
+            refreshExtras()
+        }
+        return r
+    }
+
+    /** Full profile management payload (profiles, kids ages, Stremio profiles & avatars, colour/emoji palettes) */
+    func veraProfiles() async -> JSON? {
+        let session = profileWriteSession
+        let marker = veraOfflineOpenMarker(for: session.viewerTag)
+        let profiles = await ask("dx", ["method": "phone.veraProfiles", "args": [Any]()], timeout: 30) as? JSON
+        if let profiles, profileWriteSession == session {
+            let safeOffline = ProfilePolicy.mayMarkOfflineOpen(profiles: profiles)
+            updateOfflineOpenMarker(expectedSession: session, expectedMarker: marker, allow: safeOffline)
+        }
+        return profiles
+    }
+
+    /** Forces App.swift's startup Who's watching / mustChoose check to re-run (e.g. after deleting the active profile) */
+    func veraRequireViewerRecheck() {
+        clearOfflineOpenMarker()
+        viewers = []
+        veraSignOutSeq += 1
+        refreshExtras()
+    }
+
+    /** Verifies the parental PIN for profile management ({ ok }, or { ok: false, locked, retryAfterMs }) */
+    func veraPinCheck(_ pin: String) async -> JSON? {
+        await dx("phone.veraPinCheck", pin) as? JSON
+    }
+
+    /** Saves profile edits (name, picture/colour/icon, kids age, pinToOpen, autoplay, manageAddons) */
+    func veraSaveProfile(
+        _ id: String,
+        change: JSON,
+        pin: String?,
+        expectedGeneration: Int? = nil,
+        expectedViewerTag: String? = nil
+    ) async -> JSON? {
+        let gen = expectedGeneration ?? profilesLane.generation
+        let whoTag = expectedGeneration != nil ? expectedViewerTag : veraTag(viewer)
+        guard sameProfileSession(gen, viewerTag: whoTag) else { return nil }
+        let pinArg: Any = pin.map { $0 as Any } ?? NSNull()
+        let r = await ask("dx", ["method": "phone.veraSaveProfile", "args": [id, change, pinArg] as [Any]], timeout: 30) as? JSON
+        guard sameProfileSession(gen, viewerTag: whoTag) else { return nil }
+        if r?.bool("ok") == true {
+            if change["pinToOpen"] != nil || change["kids"] != nil {
+                clearOfflineOpenMarker()
+            }
+            refreshExtras()
+        }
+        return r
+    }
+
+    /** Saves a cropped JPEG data URL photo for a profile */
+    func veraSaveProfilePhoto(
+        _ id: String,
+        data: String,
+        pin: String?,
+        expectedGeneration: Int? = nil,
+        expectedViewerTag: String? = nil
+    ) async -> JSON? {
+        let gen = expectedGeneration ?? profilesLane.generation
+        let whoTag = expectedGeneration != nil ? expectedViewerTag : veraTag(viewer)
+        guard sameProfileSession(gen, viewerTag: whoTag) else { return nil }
+        let pinArg: Any = pin.map { $0 as Any } ?? NSNull()
+        let r = await ask("dx", ["method": "phone.veraSaveProfilePhoto", "args": [id, data, pinArg] as [Any]], timeout: 30) as? JSON
+        guard sameProfileSession(gen, viewerTag: whoTag) else { return nil }
         if r?.bool("ok") == true { refreshExtras() }
         return r
+    }
+
+    /** Deletes a profile (clearing active viewer caches immediately when deleting the current profile) */
+    func veraRemoveProfile(
+        _ id: String,
+        pin: String?,
+        expectedGeneration: Int? = nil,
+        expectedViewerTag: String? = nil
+    ) async -> JSON? {
+        let gen = expectedGeneration ?? profilesLane.generation
+        let whoTag = expectedGeneration != nil ? expectedViewerTag : veraTag(viewer)
+        guard sameProfileSession(gen, viewerTag: whoTag) else { return nil }
+        let wasActive = viewer?.id == id
+        let pinArg: Any = pin.map { $0 as Any } ?? NSNull()
+        let r = await ask("dx", ["method": "phone.veraRemoveProfile", "args": [id, pinArg] as [Any]], timeout: 30) as? JSON
+        guard sameProfileSession(gen, viewerTag: whoTag) else { return nil }
+        if r?.bool("ok") == true {
+            clearOfflineOpenMarker()
+            if wasActive { veraOnViewerSwitch(to: nil) }
+            refreshExtras()
+        }
+        return r
+    }
+
+    /** Sets or removes (empty string) a Stremio profile's 4-digit PIN */
+    func veraStremioPin(
+        _ id: String,
+        pin: String,
+        expectedGeneration: Int? = nil,
+        expectedViewerTag: String? = nil
+    ) async -> JSON? {
+        let gen = expectedGeneration ?? profilesLane.generation
+        let whoTag = expectedGeneration != nil ? expectedViewerTag : veraTag(viewer)
+        guard sameProfileSession(gen, viewerTag: whoTag) else { return nil }
+        let r = await ask("dx", ["method": "phone.veraStremioPin", "args": [id, pin]], timeout: 30) as? JSON
+        guard sameProfileSession(gen, viewerTag: whoTag) else { return nil }
+        if r?.bool("ok") == true { clearOfflineOpenMarker() }
+        return r
+    }
+
+    /** Creates the device's parental PIN (4-8 digits) when none is set yet */
+    func veraSetParentPin(
+        _ pin: String,
+        expectedGeneration: Int? = nil,
+        expectedViewerTag: String? = nil
+    ) async -> JSON? {
+        let gen = expectedGeneration ?? profilesLane.generation
+        let whoTag = expectedGeneration != nil ? expectedViewerTag : veraTag(viewer)
+        guard sameProfileSession(gen, viewerTag: whoTag) else { return nil }
+        let r = await ask("dx", ["method": "phone.veraSetParentPin", "args": [pin]], timeout: 30) as? JSON
+        guard sameProfileSession(gen, viewerTag: whoTag) else { return nil }
+        if r?.bool("ok") == true { clearOfflineOpenMarker() }
+        return r
+    }
+
+    /** The plugin's curated illustrated avatar list */
+    func veraIllustrated(
+        expectedGeneration: Int? = nil,
+        expectedViewerTag: String? = nil
+    ) async -> [String] {
+        let gen = expectedGeneration ?? profilesLane.generation
+        let whoTag = expectedGeneration != nil ? expectedViewerTag : veraTag(viewer)
+        guard sameProfileSession(gen, viewerTag: whoTag) else { return [] }
+        let raw = await dx("phone.veraIllustrated") as? [Any]
+        guard sameProfileSession(gen, viewerTag: whoTag) else { return [] }
+        return raw?.compactMap { $0 as? String }.filter { !$0.isEmpty } ?? []
+    }
+
+    /** Shows and anime watched on [viewerId], for the profile picture chooser's Shows tab */
+    func veraAvatarShows(
+        viewerId: String,
+        expectedGeneration: Int? = nil,
+        expectedViewerTag: String? = nil
+    ) async -> [AvatarShow]? {
+        let gen = expectedGeneration ?? profilesLane.generation
+        let whoTag = expectedGeneration != nil ? expectedViewerTag : veraTag(viewer)
+        guard sameProfileSession(gen, viewerTag: whoTag) else { return nil }
+        let raw = await dx("phone.veraAvatarShows", viewerId) as? [Any]
+        guard sameProfileSession(gen, viewerTag: whoTag) else { return nil }
+        guard let raw else { return [] }
+        return Self.dedupeAvatarShows(raw.compactMap { ($0 as? JSON).map(AvatarShow.init) })
+    }
+
+    /** Searches shows and anime for character avatars (uses `VeraShared` when present, else the page bridge) */
+    func veraAvatarSearch(
+        _ words: String,
+        expectedGeneration: Int? = nil,
+        expectedViewerTag: String? = nil
+    ) async -> [AvatarShow]? {
+        let clean = String(words.trimmingCharacters(in: .whitespacesAndNewlines).prefix(60))
+        guard !clean.isEmpty else { return [] }
+        let gen = expectedGeneration ?? profilesLane.generation
+        let whoTag = expectedGeneration != nil ? expectedViewerTag : veraTag(viewer)
+        guard sameProfileSession(gen, viewerTag: whoTag) else { return nil }
+        let found: [AvatarShow]?
+        if VeraShared.shared.isHere {
+            found = await VeraShared.shared.avatarShows(clean)
+        } else {
+            let r = await dx("phone.veraAvatarSearch", clean) as? JSON
+            if let list = r?["list"] as? [Any] {
+                found = list.compactMap { ($0 as? JSON).map(AvatarShow.init) }
+            } else {
+                found = nil
+            }
+        }
+        guard sameProfileSession(gen, viewerTag: whoTag) else { return nil }
+        return found.map(Self.dedupeAvatarShows)
+    }
+
+    /** Loads character/person pictures for one show (uses `VeraShared` when present, else the page bridge) */
+    func veraAvatarFaces(
+        _ show: AvatarShow,
+        expectedGeneration: Int? = nil,
+        expectedViewerTag: String? = nil
+    ) async -> [AvatarFace]? {
+        let gen = expectedGeneration ?? profilesLane.generation
+        let whoTag = expectedGeneration != nil ? expectedViewerTag : veraTag(viewer)
+        guard sameProfileSession(gen, viewerTag: whoTag) else { return nil }
+        let found: [AvatarFace]?
+        if VeraShared.shared.isHere {
+            found = await VeraShared.shared.avatarFaces(show)
+        } else {
+            let r = await dx("phone.veraAvatarCharacters", show.key, show.name) as? JSON
+            if let list = r?["list"] as? [Any] {
+                found = list.compactMap { ($0 as? JSON).map(AvatarFace.init) }
+            } else {
+                found = nil
+            }
+        }
+        guard sameProfileSession(gen, viewerTag: whoTag) else { return nil }
+        return found.map(Self.dedupeAvatarFaces)
+    }
+
+    private static func dedupeAvatarShows(_ list: [AvatarShow]) -> [AvatarShow] {
+        var seen = Set<String>()
+        return list.filter { !$0.key.isEmpty && seen.insert($0.key).inserted }
+    }
+
+    private static func dedupeAvatarFaces(_ list: [AvatarFace]) -> [AvatarFace] {
+        var seen = Set<String>()
+        return list.filter { !$0.picture.isEmpty && seen.insert($0.picture).inserted }
     }
 }

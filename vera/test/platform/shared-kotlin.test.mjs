@@ -49,8 +49,8 @@ describe("VeraShared", () => {
   test("has every function the screens were promised", () => {
     const asked = [...swift.matchAll(/\b(?:ask|listen|tell)\("(\w+)"/g)].map((m) => m[1]);
     assert.deepEqual([...new Set(asked)].sort(), [
-      "about", "account", "allowed", "avatarFaces", "avatarShows", "brands", "browse", "categoryProblem", "closeTo", "details", "filled", "genreIcon", "icon", "moods",
-      "more", "page", "person", "personGrid", "releaseBadge", "reviews", "rowGrid", "search", "searchPage", "settings", "skipTimes", "sorted", "split", "splitEpisode",
+      "about", "account", "allowed", "avatarFaces", "avatarShows", "brands", "browse", "categoryProblem", "closeTo", "details", "filled", "genreIcon", "icon", "moods", "moodsChanged",
+      "more", "pack", "page", "person", "personGrid", "releaseBadge", "reviews", "rowGrid", "search", "searchPage", "settings", "skipTimes", "sorted", "split", "splitEpisode",
       "spotlights", "studio", "studioGrid", "trailers", "watched",
     ], "the list is frozen: add to it, and to this test, but don't rename or drop one");
   });

@@ -10,6 +10,7 @@ struct ProfileView: View {
     @State private var switcherOpen = false
     @State private var switchingId: String?
     @State private var askSignOut = false
+    @State private var onScreen = false
 
     private var others: [Viewer] {
         guard let me = stremio.viewer else { return [] }
@@ -44,6 +45,17 @@ struct ProfileView: View {
                     ProfileRow(icon: "puzzlepiece.extension", title: "Addons", note: "Add, remove and order your addons")
                 }
                 .buttonStyle(VeraPressStyle(scale: 0.982))
+                if stremio.account?.signedIn == true {
+                    NavigationLink(value: Route.shareSetup) {
+                        ProfileRow(
+                            icon: "person.2.badge.plus",
+                            title: "Share your setup",
+                            note: stremio.profilesLane.shareNote ?? "Give someone your addons and Home, or use their code",
+                            badge: "NEW"
+                        )
+                    }
+                    .buttonStyle(VeraPressStyle(scale: 0.982))
+                }
 
                 SettingsGroupHeading(title: "Help")
                 Button {
@@ -109,10 +121,15 @@ struct ProfileView: View {
         .navigationTitle("Profile")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .navigationBar)
+        .onAppear { onScreen = true }
+        .onDisappear { onScreen = false }
         .onChange(of: stremio.viewer?.id) { _, _ in switcherOpen = false }
         .onChange(of: stremio.profilesLane.generation) { _, _ in
             switcherOpen = false
             askSignOut = false
+        }
+        .task(id: "\(stremio.profilesLane.generation):\(stremio.veraTag(stremio.viewer) ?? ""):\(stremio.account?.signedIn == true)") {
+            await stremio.refreshShareNote()
         }
         .fullScreenCover(isPresented: $veraWho) { WhoIsWatchingView { veraWho = false }.environment(stremio) }
         .alert("Sign out?", isPresented: $askSignOut) {
@@ -149,15 +166,12 @@ struct ProfileView: View {
                     }
                 }
 
-                Button {
-                    VeraHaptics.tick()
-                    veraWho = true
-                } label: {
+                NavigationLink(value: Route.editProfile(id: me.id)) {
                     HStack(spacing: VeraSpace.xs + VeraSpace.hair) {
-                        Image(systemName: "person.2")
+                        Image(systemName: "pencil")
                             .font(.system(size: 14, weight: .semibold))
                             .accessibilityHidden(true)
-                        Text("Switch profile")
+                        Text("Edit profile")
                             .veraFont(.control)
                     }
                     .foregroundStyle(Dx.text)
@@ -292,13 +306,15 @@ struct ProfileView: View {
     private func chooseInline(_ viewer: Viewer) {
         guard switchingId == nil else { return }
         switchingId = viewer.id
+        let signOutSeq = stremio.veraSignOutSeq
         Task {
             let r = await stremio.veraChooseViewer(viewer.id, pin: nil)
             switchingId = nil
             if r?.bool("ok") == true {
                 switcherOpen = false
-            } else {
-                // PIN required or switch blocked: open Who's watching to prompt cleanly
+            } else if onScreen, signOutSeq == stremio.veraSignOutSeq {
+                // PIN required or switch blocked: open Who's watching to prompt cleanly. (An answer can take 40 s: not over
+                // another tab or page, or once someone signed out)
                 veraWho = true
             }
         }

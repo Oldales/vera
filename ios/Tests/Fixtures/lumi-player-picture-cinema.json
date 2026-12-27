@@ -1,0 +1,22 @@
+{
+  "from": "home.json",
+  "dx": {
+    "phone.play": "#/player/fixture-starting",
+    "veraLinkVerdict": "allow",
+    "vera.startScreenStyle": "cinema",
+    "phone.veraFixturePlayer": {
+      "title": "The Long Orbit",
+      "veraTitle": "tt99999902",
+      "metaType": "movie",
+      "videoId": "tt99999902",
+      "background": "drawn:wide:The Long Orbit",
+      "accent": "#E5A93C",
+      "clock": true,
+      "quality": "1080p",
+      "provider": "First Addon",
+      "_veraPosition": 0,
+      "_veraDuration": 6240,
+      "_veraStarting": 8
+    }
+  }
+}

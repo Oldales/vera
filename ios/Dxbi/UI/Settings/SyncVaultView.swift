@@ -1,76 +1,281 @@
 import SwiftUI
+import UIKit
+import UniformTypeIdentifiers
 
+/** Encrypted API-key sync: local recovery key (never sent to Cloudflare, never logged), local-only expiring copy, Start over */
 struct VeraSyncVaultView: View {
     @Environment(Stremio.self) private var stremio
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
+
     @State private var key = ""
     @State private var account = ""
     @State private var problem = ""
+    @State private var note = ""
+    @State private var reveal = false
+    @State private var loading = true
+    @State private var edited = false
     @State private var busy = false
     @State private var confirmStartOver = false
+    @State private var viewToken = 0
+    @State private var loadedSession: ProfileWriteSession?
+    @State private var loadFailed = false
+
+    private var needsGate: Bool {
+        stremio.viewer == nil || (stremio.viewer?.kids == true && !stremio.profilesLane.kidsUnlocked)
+    }
+
+    private var trimmedKey: String { key.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
-        VeraList {
-            Section {
-                Text("Create a recovery key on your first device, save a safe copy, then enter it on your other devices. Cloudflare never receives this key. Losing every copy means re-entering your API keys.")
-                TextField("Recovery key", text: $key)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                if key.isEmpty {
-                    Button("Create recovery key") {
-                        Task {
-                            guard let result = await stremio.veraSyncVault("generate", "", account) else {
-                                problem = "Sync did not answer. Try again."
-                                return
-                            }
-                            key = result.string("key")
-                            problem = result.string("error")
-                        }
-                    }
-                }
-                if !problem.isEmpty { Text(problem).foregroundStyle(Dx.muted) }
-                Button(busy ? "Saving…" : "Save") {
-                    busy = true
-                    Task {
-                        let result = await stremio.veraSyncVault("save", key.trimmingCharacters(in: .whitespacesAndNewlines), account)
-                        busy = false
-                        if result?.bool("saved") == true { dismiss() }
-                        else { problem = result?.string("error") ?? "Sync did not answer. Try again." }
-                    }
-                }
-                .disabled(key.isEmpty)
+        Group {
+            if needsGate {
+                KidsPinGateView(
+                    reason: "Encrypted API-key sync needs the parental PIN.",
+                    onUnlocked: { Task { await load() } },
+                    onCancel: { dismiss() }
+                )
+            } else {
+                content
             }
-            .disabled(busy)
-            Section {
-                Button("Lost the key? Start over", role: .destructive) { confirmStartOver = true }
-                    .confirmationDialog("Start over with a new recovery key?", isPresented: $confirmStartOver, titleVisibility: .visible) {
-                        Button("Start over", role: .destructive) {
-                            busy = true
-                            problem = ""
-                            Task {
-                                let result = await stremio.veraSyncVault("startOver", "", account)
-                                busy = false
-                                if result?.bool("saved") == true {
-                                    key = result?.string("key") ?? ""
-                                    problem = "New recovery key in use. Save a copy of it, then enter it on your other devices."
-                                } else {
-                                    problem = result?.string("error") ?? "Sync did not answer. Try again."
-                                }
-                            }
-                        }
-                    } message: {
-                        Text("The old key stops working on every device. API keys saved on this device are kept; any others have to be typed again.")
-                    }
-            }
-            .disabled(busy)
         }
         .navigationTitle("Encrypted API-key sync")
-        .task {
-            if let result = await stremio.veraSyncVault("show") {
-                key = result.string("key")
-                account = result.string("account")
-                problem = result.string("error")
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(busy)
+        .task(id: stremio.profileWriteSession) {
+            clearSensitiveState()
+            guard !needsGate else { return }
+            await load()
+        }
+        .onChange(of: stremio.profileWriteSession) { _, _ in clearSensitiveState() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { reveal = false }
+        }
+        .onDisappear { clearSensitiveState() }
+        .alert("Start over with a new recovery key?", isPresented: $confirmStartOver) {
+            Button("Start over", role: .destructive) { startOver() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("The old key stops working on every device. API keys saved on this phone are kept; any others have to be typed again. You then enter the new key on your other devices.")
+        }
+    }
+
+    private var content: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: VeraSpace.lg) {
+                Text("Create a recovery key on your first device, keep a safe copy, then enter it on your other devices. Cloudflare never receives it. Losing every copy means re-entering your API keys.")
+                    .veraFont(.body)
+                    .foregroundStyle(Dx.secondary)
+
+                if loading && key.isEmpty && problem.isEmpty {
+                    Loading(text: "Checking key sync…")
+                } else if loadFailed {
+                    ReachFailure(title: "Vera isn't ready yet", text: "Your recovery key couldn't be read. Try again in a moment.") {
+                        Task { await load() }
+                    }
+                } else {
+                    VStack(alignment: .leading, spacing: VeraSpace.xs) {
+                        Text("Recovery key")
+                            .veraFont(.label)
+                            .foregroundStyle(Dx.muted)
+                        HStack(spacing: VeraSpace.sm) {
+                            keyField
+                                .disabled(busy || loading)
+                            Button {
+                                reveal.toggle()
+                            } label: {
+                                Image(systemName: reveal ? "eye.slash" : "eye")
+                                    .font(.system(size: 18))
+                                    .foregroundStyle(Dx.muted)
+                                    .frame(width: VeraSize.touch, height: VeraSize.touch)
+                                    .contentShape(.rect)
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(busy || loading)
+                            .accessibilityLabel(reveal ? "Hide recovery key" : "Show recovery key")
+                        }
+                        .veraField()
+                    }
+
+                    if !problem.isEmpty {
+                        Text(problem)
+                            .veraFont(.small)
+                            .foregroundStyle(Dx.danger)
+                    }
+                    if !note.isEmpty {
+                        Text(note)
+                            .veraFont(.small)
+                            .foregroundStyle(Dx.text)
+                    }
+
+                    VStack(spacing: VeraSpace.sm) {
+                        VeraButton(label: busy ? "Saving…" : "Save", kind: .primary, wide: true) {
+                            save()
+                        }
+                        .disabled(busy || loading || account.isEmpty || trimmedKey.isEmpty)
+
+                        if trimmedKey.isEmpty {
+                            VeraButton(label: "Create key", icon: "key", wide: true) {
+                                generate()
+                            }
+                            .disabled(busy || loading || account.isEmpty)
+                        } else {
+                            VeraButton(label: "Copy", icon: "doc.on.doc", wide: true) {
+                                copySensitiveKey(trimmedKey)
+                            }
+                            .disabled(busy || loading)
+                        }
+
+                        VeraButton(label: "Lost the key? Start over", kind: .destructive, wide: true) {
+                            confirmStartOver = true
+                        }
+                        .disabled(busy || loading || account.isEmpty)
+                    }
+                }
+            }
+            .padding(.horizontal, VeraSpace.gutter)
+            .padding(.top, VeraSpace.lg)
+            .padding(.bottom, VeraSpace.xxxl)
+            .frame(maxWidth: 680, alignment: .leading)
+            .frame(maxWidth: .infinity)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .screenBackground()
+    }
+
+    private var keyField: some View {
+        SecretField(
+            label: "Recovery key",
+            prompt: "Recovery key",
+            text: Binding(
+                get: { key },
+                set: { next in
+                    key = next
+                    edited = true
+                    problem = ""
+                }
+            ),
+            shown: reveal && scenePhase == .active && loadedSession == stremio.profileWriteSession
+        )
+        .privacySensitive()
+    }
+
+    private func clearSensitiveState() {
+        confirmStartOver = false
+        key = ""
+        loadedSession = nil
+        account = ""
+        problem = ""
+        note = ""
+        reveal = false
+        edited = false
+        busy = false
+        loading = true
+        loadFailed = false
+        viewToken += 1
+    }
+
+    private func load() async {
+        let session = stremio.profileWriteSession
+        let token = viewToken
+        loadedSession = session
+        loading = true
+        loadFailed = false
+        problem = ""
+        let result = await stremio.veraSyncVault("show")
+        guard !Task.isCancelled, viewToken == token, stremio.profileWriteSession == session else { return }
+        loading = false
+        loadFailed = result == nil
+        if let result {
+            let loadedKey = result.string("key")
+            if !edited { key = loadedKey }
+            account = result.string("account")
+            problem = result.string("error")
+            stremio.profilesLane.vaultConfigured = !loadedKey.isEmpty
+        }
+    }
+
+    private func generate() {
+        let token = viewToken
+        let boundAccount = account
+        guard let session = loadedSession, !needsGate, stremio.canWriteProfile(for: session) else { return }
+        Task {
+            guard !busy, viewToken == token, stremio.canWriteProfile(for: session) else { return }
+            busy = true
+            problem = ""
+            note = ""
+            let result = await stremio.veraSyncVault("generate", "", boundAccount)
+            guard viewToken == token, stremio.profileWriteSession == session else { return }
+            busy = false
+            guard let result else {
+                problem = "Sync did not answer. Try again."
+                return
+            }
+            let made = result.string("key")
+            key = made
+            edited = !made.isEmpty
+            reveal = false
+            problem = result.string("error")
+        }
+    }
+
+    private func save() {
+        let token = viewToken
+        let boundAccount = account
+        let candidate = trimmedKey
+        guard !candidate.isEmpty, let session = loadedSession, !needsGate, stremio.canWriteProfile(for: session) else { return }
+        Task {
+            guard !busy, viewToken == token, stremio.canWriteProfile(for: session) else { return }
+            busy = true
+            problem = ""
+            note = ""
+            let result = await stremio.veraSyncVault("save", candidate, boundAccount)
+            guard viewToken == token, stremio.profileWriteSession == session else { return }
+            busy = false
+            if result?.bool("saved") == true {
+                stremio.profilesLane.vaultConfigured = true
+                dismiss()
+            } else {
+                let err = result?.string("error") ?? ""
+                problem = err.isEmpty ? "Sync did not answer. Try again." : err
             }
         }
+    }
+
+    private func startOver() {
+        let token = viewToken
+        let boundAccount = account
+        guard let session = loadedSession, !needsGate, stremio.canWriteProfile(for: session) else { return }
+        Task {
+            guard !busy, viewToken == token, stremio.canWriteProfile(for: session) else { return }
+            busy = true
+            problem = ""
+            note = ""
+            let result = await stremio.veraSyncVault("startOver", "", boundAccount)
+            guard viewToken == token, stremio.profileWriteSession == session else { return }
+            busy = false
+            if result?.bool("saved") == true {
+                key = result?.string("key") ?? ""
+                edited = !key.isEmpty
+                reveal = false
+                stremio.profilesLane.vaultConfigured = true
+                note = "New recovery key in use. Save a copy of it, then enter it on your other devices."
+            } else {
+                let err = result?.string("error") ?? ""
+                problem = err.isEmpty ? "Sync did not answer. Try again." : err
+            }
+        }
+    }
+
+    /** Copies the recovery key locally only, expiring after 2 minutes, and tracks ownership so forget() clears it */
+    private func copySensitiveKey(_ value: String) {
+        guard let session = loadedSession, !needsGate, stremio.canWriteProfile(for: session) else { return }
+        UIPasteboard.general.setItems(
+            [[UTType.plainText.identifier: value]],
+            options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(120)]
+        )
+        stremio.profilesLane.recordSensitiveClipboardCopy()
+        VeraHaptics.confirm()
+        stremio.show("Recovery key copied (clears from clipboard in 2 min)")
     }
 }

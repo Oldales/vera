@@ -423,6 +423,11 @@ final class LumiStagePhysics {
         return introElapsed > Self.introDurationS
     }
 
+    /** True once the intro has settled and both body pokes and star tosses are accepted. */
+    var isTouchReady: Bool {
+        replayDipRemaining <= 0 && introElapsed >= pokeMinS && starReady
+    }
+
     private var nod: Float { nap.doze * (0.5 - 0.5 * cosf(clock * 2 * Float.pi / 4.6)) }
     var playSX: Float {
         (1 + pokeSX) * (1 + 0.025 * petting.stroke + 0.011 * nap.sleepy + 0.020 * nod - 0.015 * nap.startled - 0.010 * petting.laugh)

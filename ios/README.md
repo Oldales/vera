@@ -5,8 +5,8 @@ SwiftUI + MPVKit app for iPhone and iPad (iOS 18+, Liquid Glass on iOS 26+). Sha
 ## Architecture (`ios/Dxbi/`)
 
 - **`Engine/`:** `Page.swift` hosts the hidden `WKWebView` pointing at `https://vera-web-cxg.pages.dev/` with a JS bridge matching Android's `DxbiTV` / `__veraBridge` contract (`vera/bridge/contract.js`); `Stremio.swift` and `Models.swift` expose reactive state to SwiftUI (each part of the app has its own file next to it, below); `SavedSettings.swift` keeps the plugin's settings in UserDefaults and its API keys in the Keychain (`Keychain.swift`), so a new API key's name goes in `SavedSettings.secretKeys` as well; no addon address is saved with the kept account, board or Continue Watching state (`Stremio.forDisk`); `Updates.swift` checks `Oldales/vera` releases once a day for `Vera-iOS.ipa`, offers a newer one once nothing else is on screen (`Updates.desk.clear`, which `WhatsNewSheet` keeps), and only opens release pages on `https://github.com`; `Updates.ask` is *Check for updates*, for a row that asks at once (Vera Beta never offers a release: there it only says that SideStore or AltStore updates it); `NetGuard.swift` has the rules for addresses and headers that come from addons or the page: which headers may be sent, what stays behind on a redirect to another site, no redirect from https to http, and which addresses are private; `StremioLink.swift` reads `stremio://` links (an addon's `https` manifest, which `App.swift` asks about before installing, or a title, which opens on Home). A sign-out is kept (`signingOut`) and asked of the page again until it says no one is signed in.
-- **`Player/`:** `MPV.swift` (`streamyfin/MPVKit` `1.1.1-av1` — mpv 0.42.0 + FFmpeg 9.1, LGPL-3.0-or-later — wrapped in `ios/Packages/MPVKit/Package.swift` with AVFoundation video output for Picture-in-Picture and HTTPS certificate verification against the bundled Mozilla CA roots in `Dxbi/Resources/cacert.pem`), `WatchProgress.swift` (pure viewer-ownership and watch-progress guards proved in `vera/proofs/PlaybackProgressSpec.lean`: every `Playback` keeps its starting profile id and `playbackId`, `PlayLane` binds play requests and destinations by outstanding monotonic `nextToken` and tears down active playback on viewer switch or sign-out, rejected handoffs park on `#/dxbi` without popping earlier player routes, queued progress/party/error-log/watched-elsewhere calls carry a page-side Vera viewer guard, and `pendingClose` carries `"viewer"` for WebView-restart recovery), `Playback.swift` (a stream with its own headers has its redirects followed first, so its cookies and tokens aren't sent on to another site), `PlayerHost.swift`, `Downloads.swift` (background `URLSession`, redirects followed first in the same way; each download belongs to the account that made it, as on Windows, and the others don't see it), `SavedDownload.swift` (what a download's `item.json` keeps: never the stream's address or headers; older ones are cleaned at start), `SubtitleFetch.swift` (subtitles from the web, fetched without the stream's headers and up to 5 MB, and from a private or local address only when the stream itself is on that same one; mpv only gets the local file), and `OtherApp.swift` (Infuse, VLC, Outplayer, SenPlayer). Because iOS cannot run a local torrent engine, torrents require a Stremio streaming server on the network or debrid streams.
-- **`UI/`:** Native SwiftUI views. `App.swift` keeps a cover over the tabs at start until the page has said who may use them. Everything kept from kids (other apps, downloads, Sign In and Sign Out) also stays closed until then; only Downloads opens without the page, when the last viewer it was opened for wasn't a kid. On a Kids profile, Settings and Addons open behind a fail-closed parental PIN gate. Saved pictures are cleared when the viewer changes or signs out. Settings pages and search (`UI/Settings/`) read directly from what the page sends (`stremio.settings()`) and place keys in Android's section order, with any new key landing in *More*.
+- **`Player/`:** `MPV.swift` (`streamyfin/MPVKit` `1.1.1-av1` — mpv 0.42.0 + FFmpeg 9.1, LGPL-3.0-or-later — wrapped in `ios/Packages/MPVKit/Package.swift` with AVFoundation video output for Picture-in-Picture, sanitized warn-level log capture, `vo-configured` render tracking, and HTTPS certificate verification against the bundled Mozilla CA roots in `Dxbi/Resources/cacert.pem`), `WatchProgress.swift` (pure viewer-ownership and watch-progress guards proved in `vera/proofs/PlaybackProgressSpec.lean`: every `Playback` keeps its starting profile id and `playbackId`, `PlayLane` binds play requests and destinations by outstanding monotonic `nextToken` and tears down active playback on viewer switch or sign-out, rejected handoffs park on `#/dxbi` without popping earlier player routes, queued progress/party/error-log/watched-elsewhere calls carry a page-side Vera viewer guard, and `pendingClose` carries `"viewer"` for WebView-restart recovery), `PlayAnswer.swift` (native `veraAdultVerdict` answer and `play` RPC `Launch` refusal parser matching Android `VeraPlayAnswer.kt` and `vera/proofs/AdultSafetySpec.lean`: keeps `deny` distinct from `unavailable` and never falls back with 18+ off), `StreamRetry.swift` (pure failure classification, inline reconnect / seek-preservation, offline wait, external-player offer, `veraManual` / `startMs` / `veraFromZero` `pendingClose` carry-over, and transition-cover rules proved in `vera/proofs/StreamRetrySpec.lean`; `Stremio+Play.swift` also sends `manual` on `play` RPCs, returns a discardable request token from `play(...)`, and exposes `cancelPendingPlay(_:)` to silently call off an in-flight play when leaving a title page), `Playback.swift` (a stream with its own headers has its redirects followed first, so its cookies and tokens aren't sent on to another site; adds `NWPathMonitor` offline wait, 15 s startup/reopen watchdogs, single mid-playback reopen, and spare-exhausted external-player offer), `PlayerHost.swift` (reactive `PlayerStage` with portrait/landscape orientation toggle, seamless `PlayerTransitionCover`, and empty-stage auto-dismiss), `PlayerControlsModel.swift` (pure Watch Party speed lock, sleep timer, gesture math, subtitle ranking/timing/scaling and what a title remembers of them, skipping and Up Next, sound modes, quality options, stream stats, and per-viewer `UserDefaults` preferences proved in `vera/proofs/PlayerControlsSpec.lean`), `PlayerScreen.swift` & `PlayerSheets.swift` (Android-parity controls, segmented seek bar, touch gestures, lock mode, skip capsule, Up Next countdown card, first-time gestures guide, and unified dark Settings sheet), `Downloads.swift` and `DownloadsRules.swift` (background `URLSession`, redirects followed first in the same way; pause/resume with in-memory-only resume data, whole-season queue, waiting/Wi-Fi-only/failed states, auto-delete watched, and storage summary; each download belongs to the account that made it, as on Windows, the others don't see or control it, and viewer/Kids guards re-run after every async step), `SavedDownload.swift` (what a download's `item.json` keeps: never the stream's address or headers; older ones are cleaned at start), `SubtitleFetch.swift` (subtitles from the web, fetched without the stream's headers and up to 5 MB, and from a private or local address only when the stream itself is on that same one; mpv only gets the local file), and `OtherApp.swift` (Infuse, VLC, Outplayer, SenPlayer; switching mid-playback pauses and waits for iOS to confirm the other app opened before closing, keeping Vera's saved position since iOS URL schemes neither accept nor return watch progress). **The iPhone has no Night mode** (unlike Android and Windows: it needs a compressor, `acompressor` / `alimiter`, and MPVKit's FFmpeg is built without them, so Dialogue boost is only its tone part and `MPVTests` plays a tone through every sound mode) **and no "Remove black bars" picture mode** (`MPV` draws into `AVSampleBufferDisplayLayer` without exposing decoded frame pixels to measure letterbox bars, matching Android's `zoom.canMeasure` gate). Because iOS cannot run a local torrent engine, torrents require a Stremio streaming server on the network or debrid streams.
+- **`UI/`:** Native SwiftUI views. `App.swift` keeps a cover over the tabs at start until the page has said who may use them. Everything kept from kids (other apps, downloads, Sign In and Sign Out) also stays closed until then; only Downloads opens without the page, when `phone.veraProfiles` last said `instantHomeSafe`: an adult alone without a PIN (`phone.veraWho` never says it). On a Kids profile, Settings, Addons, AI & API keys, Sync server, Encrypted API-key sync, Delete my data, and Share your setup open behind a fail-closed parental PIN gate. Saved pictures are cleared when the viewer changes or signs out. Settings pages and search (`UI/Settings/`) read directly from what the page sends (`stremio.settings()`) and place keys in Android's section order, with any new key landing in *More*. The Library tab (`UI/Library/`, `Stremio+Library.swift`) matches Android's categories, inline search, tri-state filters, reversible sort, grouping, multi-select picking with range select, hold menu with Undo, and loading/empty/offline/`ReachFailure` states, enforcing Kids age limits, hidden titles, and 18+ rules on live and cached reads. Profile management (`UI/Profiles/`) covers the Profile tab with inline switcher, *Edit profile* (name, Stremio, Shows character catalog via `VeraShared`, illustrated with paced retries, colour/emoji, and device photo picture chooser, Kids age levels, parental & Stremio PINs, addon permission, autoplay, delete), upgraded *Who's watching?* (Edit mode, hold-to-edit, Kids age/Admin/lock badges, Add profile, locked `mustChoose` recovery), and *Sign in* with password visibility toggle and *Forgot password?*.
 
 ### The base (`UI/Base/`)
 
@@ -16,22 +16,29 @@ Every screen takes its look from here, and writes out no colour, text style or a
 | File | What's in it |
 |---|---|
 | `Theme.swift`, `Type.swift` | [DESIGN.md](../DESIGN.md)'s colours (`Dx`), spacing, corners, sizes, motion, haptics and type (`.veraFont(.header)`) |
-| `Cards.swift`, `Rows.swift` | Poster, wide, Continue Watching and episode cards; row header, shelf, grid, list |
+| `Cards.swift`, `Rows.swift` | Poster and episode cards; row header, shelf, grid, list; `veraUniqueTitles` for a row or grid of titles, as an addon may send one twice |
 | `Controls.swift`, `ViewerFace.swift` | Buttons, chips, badges, progress line, text field, loading; a viewer's face |
 | `Overlays.swift`, `TitleMenu.swift` | Sheet, hold menu and the one every poster has, the message at the foot (`stremio.show("Removed") { undo }`), empty state |
 | `Navigation.swift` | The tabs, and `Route`: every screen a tab can open |
 | `Pictures.swift`, `Compat.swift` | Loading pictures and logos; glass on iOS 26 and what stands in for it before |
-| `Gallery.swift` | All of the parts on made-up data, for their pictures. Only in a debug build for the simulator: `-VeraFixture <file> -VeraGallery type`, `controls`, `cards` or `overlays` |
+| `Gallery.swift` | All of the parts on made-up data, for their pictures. Only in a debug build for the simulator: `-VeraFixture <file> -VeraGallery type`, `controls`, `cards`, `overlays` or `lumi` |
 
 ### Where things go
 
 Each part of the app keeps to its own files, so work on two of them never meets. What a part asks of the page, and what it
 keeps, goes in its own `Engine/Stremio+….swift`; its `…Lane` class there is told to `forget()` when another viewer opens Vera.
 
-Still to do here, as on Android (#111, #115): send the viewer who tapped as `viewer` with `watched` and `videoWatched`
-(`WatchProgress.wireViewer`), and `manual` with `play`: `true` for a stream tapped in the list unless it's the one Play would
-take, then `false`. `play` can answer `{ veraDenied: "deny" | "unavailable", message }`: end that request and show the message.
-Copy `veraManual`, `startMs` and `veraFromZero` from the play payload into `pendingClose`.
+Two things go through one place for all parts. **A title that changed** (watched, My List, hidden, 18+) is told to
+`Engine/TitleChanged.swift`, which changes it in every part and in the shared engine, and takes it back when saving fails.
+Library reads again what was asked for before such a change (`LibraryLane.changes`), and only keeps on the phone what was checked
+(`allVerified`). **What the page does for a viewer** goes through `dxForViewer`: it isn't done once somebody else is watching.
+
+Playback ownership and manual picks match Android: `watched` and `videoWatched` (`Stremio+Title.swift`, `Stremio+Play.swift`)
+send the tapping viewer as `viewer` (`WatchProgress.wireViewer`); `TitleView.swift` passes `manual: true` to
+`Stremio.play(_:in:manual:fromStart:)` for a stream tapped in the list unless it's the one Play would take (`false`), and calls
+`cancelPendingPlay(_:)` when leaving while Play is still looking; `Stremio+Play.swift` forwards `manual` and `fromStart` on
+`play`, handles `{ veraDenied: "deny" | "unavailable", message }`, copies `veraManual`, `startMs`, and `veraFromZero` into
+`pendingClose`, and dispatches `VeraPickFailed` to `Stremio.veraPickFailed(_:)`.
 
 | Part | Screens | Engine |
 |---|---|---|
@@ -45,7 +52,8 @@ Copy `veraManual`, `startMs` and `veraFromZero` from the play payload into `pend
 | Watch party, notices, stats | `UI/Party/`, `UI/Notices/`, `UI/Stats/` | `Stremio+Party.swift`, `Stremio+Stats.swift` |
 
 Each part's screen tests are in its own `Tests/UI/ScreenTests+….swift`. A row or button that opens another part's screen
-is added by the part whose list it's in: the rows for Customise Lumi and the app icon come with Settings.
+is added by the part whose list it's in: the rows for Customise Lumi and the app logo are in
+`SettingsCatalog.swift`.
 
 What Vera tells of itself (a new version, What's new) is a `NoticeSheet`: as tall as its words, with its buttons always in
 reach. A screen with nothing on it because its sources failed shows `ReachFailure`, Android's *Couldn't reach your addons*.
@@ -57,6 +65,81 @@ Wick–Porcelain Lumi is drawn in `UI/Lumi/` (`LumiArtwork.swift`, `LumiCostume.
 `LumiMark` and `LumiCompanion` read the saved device-wide look from `VeraLumiLook` (`Engine/Stremio+Lumi.swift`),
 freeze cleanly under Reduce Motion, stop their display link while resting or clipped, and follow `LumiLineup`
 (`OneLumiSpec.lean`) so only the newest visible Lumi on screen shows.
+
+### The title page (`UI/Title/`)
+
+`TitleView.swift` asks and decides; the other files only draw what they're given. `TitleRules.swift` has its rules and words,
+free of any view (`Tests/Unit/TitleTests.swift`).
+
+- **Two answers fill it.** The page's (`stremio.details`) says what's watched, where they left off and which streams there
+  are, so Play waits for it. The shared engine's may have the words and the episodes sooner. An answer is kept with the viewer
+  and title it's for, and one for another is never shown.
+- **Nothing on screen moves.** What the extras fill (the scores, who made it, the studios) has its place held from the start, and
+  how tall the top is gets decided once, as the page opens.
+- **Whether it may open** is `TitleAccess.block`: either no is a no, and a kids profile waits until someone has answered. So does a
+  page opened before it's known who's watching. On both, nothing is kept once the page is left (`TitleMemory`): back on it, it's
+  closed until this visit's answer.
+- **What's changed is for whoever asked.** Each change goes to the page with their id (`dxForViewer`) and ends in a `TitleSaved`:
+  done, failed (said), or gone, when someone else is watching by then (nothing is said).
+- **The streams are read again** whenever the page comes back: Stremio's page keeps one list of them, and a tap only says which
+  one of that list. No answer at all is said, with Try again.
+- **Opened at one season** (`TitleRef.videoId`, from Search): that season's episodes show at once and Play starts there, wherever
+  they are in the show. Opened to play, it plays that episode. One the show doesn't have changes nothing (`TitleOpening`).
+- **Stremio holds one title at a time.** A page under another one keeps its last whole answer (`TitleMemory`) and stays as it was left;
+  it asks again once it's alone on screen (`TitlePages`), so a swipe back that's let go halfway costs the page on top nothing.
+  What changes "the title that's open" (My List, watched) waits for that answer (`whenLive`), says it worked only once it did, and
+  says so when it didn't.
+  A title hidden meanwhile leaves the rows and grids that are already there (`TitleLane.hidden`).
+- **Into the page and back** is Apple's own zoom (`Stack` in `Base/Navigation.swift`): the poster grows into the page, a swipe
+  puts it back, and Back, held, lists the pages by name, so a title always sets its `navigationTitle`. The poster stays at
+  the top until the page's own picture is here.
+- **The rows at the foot** (`TitleRowsView.swift`) come only once those over them are settled: the cast, then the trailers, the
+  collection and More Like This. Until then one placeholder says something is on its way.
+- **The thumbs** (`TitleThumbs.swift`): `ThumbVisit` is one visit to a page, by the same rules as Android's `RatingVisit`
+  (`vera/proofs/RatingBarSpec.lean`). They come by themselves once at most, for something finished and not rated yet, never on a
+  kids profile, and not again after they were let pass three times.
+- **A person's and a studio's page** are a card over `TitleScopeGrid`: Browse's own grid (`SearchGridModel` and its parts), with
+  its filters and order. A name TMDB has no id for is searched for instead (`PersonLink`). From Search: `PersonRef(found)`, and
+  `StudioView(ref:grid:)` with `StudioRef(brand.grid)`, which keeps that studio's own list.
+- **A show's two tabs** (`TitleSeriesTabs.swift`): `TitleTabs` knows which is chosen, how far a swipe is and how far the page is
+  scrolled. The one that comes is drawn as much lower as the page has to go up for it, so nothing jumps when it's the one shown.
+  The bar in the page goes on under a copy of itself once it's at the top. A swipe that ends on an episode is no tap (`quiet`).
+- **A season pack** (type `other`, from a library addon): `VeraShared.pack` says where its files belong (`AddonFiles.kt`), and
+  nothing of them shows before that. `TitleWords.packed` puts them there on every read.
+- **One sheet at a time:** `TitleSheet`. A sheet never closes itself to open another.
+- **Downloads** (`TitleDownloads.swift`): the page asks for a film, an episode or what's left of a season with `requestDownload`
+  and shows the question about quality itself (`TitleSheet.quality`). That sheet does close itself, so "Choose the source myself"
+  opens the streams only once it's gone (`choosing`).
+- **A stream the viewer picked themselves** (another one than Play would take) is said to be so (`manual`): when it won't play,
+  the page sends `VeraPickFailed` in place of trying the next one, and the list opens again.
+
+Typed search (`UI/Search/SearchTypedView.swift`, `SearchTypedSheet.swift`, `Engine/Stremio+Search.swift`) binds to
+`VeraShared.shared.search`, `searchPage`, and `closeTo` for Top Result, people/genre shortcuts, typo help, live Filter &
+Sort (rating, decades slider, hide watched, tri-state genres, sort order), per-viewer recents with Undo, and offline
+recovery via `ReachFailure` (hiding Downloads on Kids profiles), falling back to legacy addon-row search when
+`VeraShared.shared.isHere` is `false`. The addons' AI lists are asked only while `SearchAiLists.shared.on`, read at each search.
+
+What's marked watched or not reaches Search through the engine (`VeraShared.watched`, `Browsing.watched` in
+`tv/engine-ios/…/front/Browse.kt`): the grid's watched titles are left out there and not by the page, so one that isn't watched
+any more is put back where it was. A mood's are left out by the page, which picks them by what the viewer has seen.
+
+A mood, a spotlight, a genre, a studio and a Home row's See all all open Browse's grid, `UI/Search/SearchGridPage.swift`. Its
+`SearchGridModel` owns the `BrowseSession` and shows a choice before the engine has answered it; what a choice is, its chip and
+what a tap leads to are the pure rules in `SearchGridRules.swift` (`SearchGridTests`). Typed results' sheet and the grid's are
+built from the same `SearchSheetParts.swift`, the tabs, count line, chips and poster from `SearchGridParts.swift`. To open a grid
+from elsewhere: `Route.mood(id:)` with a mood's id, `spot:…`, `brand:…` or a `SearchGenreLink`, or `Route.browse(link:name:)`.
+Home's pinned moods open it with `HomeMoodGrid.target`.
+
+**A held poster's menu** (`.homeTitleMenu`, `UI/Home/HomeCards.swift`) is the same on Home and in Search's grids. iOS builds it
+without waiting, so `ensureHomeMarks` asks the page what the viewer has of a title as its poster shows; until that is known the
+menu says "Loading your library…" and doesn't guess. Everything it changes, and each Undo, takes a `TitleViewerStamp`
+(`TitleChanged.swift`) and does nothing once that isn't who is on, or when nobody was known.
+
+`LaunchIntro.swift` is the launch, `LumiLoadingStage` the three loading stages with their touch (`LumiTouch.swift`). `PlayerCurtain.swift`
+is what the player shows until a stream's first picture (`Playback.hasEverRendered`): one of those stages or the Cinema backdrop,
+as *Video loading screen* says. `PlayerScreen` puts it in once, under everything that can be over a video, and it takes itself
+away. The player lives in a UIKit host, which SwiftUI tells nothing about the background: the curtain passes `scenePhase` on
+itself. To see the stages play, open the gallery's page `-VeraGallery lumi`. The app's 13 icons are `VeraAppIcon.swift`, with Android's ids and names.
 
 ### The shared engine (`Shared/`)
 
@@ -112,16 +195,22 @@ open Dxbi.xcodeproj
 
 `ios/Tests/lab.sh` (on a Mac, after the bundles above) builds the app for the simulator, runs the unit tests in
 `Tests/Unit`, then opens every screen on a simulator and leaves pictures in `ios/build/lab`. Pull requests run it on GitHub
-(`.github/workflows/ios.yml`): one iPhone for a draft, two iPhones and an iPad once it's ready for review.
+(`.github/workflows/ios.yml`).
 `python tools/ios-check.py` fetches the pictures from any computer.
 
-GitHub gives five Macs for every pull request together, so a run takes one only for what's new (`Tests/plan.mjs`):
+GitHub gives five Macs for every pull request together, so a run only tests what still has to pass (`Tests/plan.mjs`):
 
-- **Pictures** depend on the app's own files only, since a made-up account answers in place of the page and the shared engine.
-  A device that passed on exactly the same ones before isn't run again: its pictures are handed on. A pull request that leaves
-  them as they are on `main` takes none.
-- **Unit tests** depend on the page's bundles and the shared engine too. When only those changed, they run by themselves, on one
-  Mac. When they fail, the pictures of that run still count, and the other way round.
+- **A draft** gets the quick run, on the iPhone: the screens of the parts that changed since they last passed, and every test that
+  failed, on the device it failed on. A test's part is its file's name (`ScreenTests+Search.swift`: `UI/Search`,
+  `Stremio+Search.swift` and the fixtures it opens). Shared files (`UI/Base`, `Engine`, `App.swift`) only run `ScreenTests.swift`.
+- **Ready for review** runs every test on the iPhone, a small iPhone (in the largest text too) and an iPad, and films the clip.
+  A test only counts as passed before when the app, the shared parts and the test itself are the same as then.
+- `iPhone-tests: search testGallery` as a line in a draft's last commit says what to run instead: parts, tests, `all`, and `full`
+  for the largest text too.
+- **Unit tests** depend on the page's bundles and the shared engine too. When only those changed, they run by themselves.
+
+What each test said last is kept between a pull request's runs (`Tests/said.mjs`), with its time, so the Macs get equal shares.
+So fix failures in a draft: marking it ready runs everything the fix could have changed.
 
 `Tests/made-from.mjs` knows what each is made from; `vera/test/platform/ios-lab.test.mjs` fails when a screen gets at the page
 or the engine past the made-up account. The shared engine and Kotlin's compilers are kept by `main` (`.github/workflows/ios-engine.yml`). The

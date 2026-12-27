@@ -2,19 +2,29 @@ import SwiftUI
 
 // Sheets opened from a Settings row: choices, searchable languages, toggle info, typed input / secret key, streaming server.
 
+/** Tells the VeraSheet around this ScrollView how tall its content is, so on an iPad the sheet is no taller (VeraList says it itself) */
+private struct TellsSheetHeight: ViewModifier {
+    @Environment(\.veraSheetMeasure) private var measure
+
+    func body(content: Content) -> some View {
+        content.onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, height in
+            measure?(height)
+        }
+    }
+}
+
+extension View {
+    func tellsSheetHeight() -> some View { modifier(TellsSheetHeight()) }
+}
+
 struct SettingSheetTarget: Identifiable, Hashable {
     var key: String
-    var generation: Int
-    var viewerTag: String?
-    var id: String { "\(generation):\(viewerTag ?? ""):\(key)" }
-
-    func isCurrent(generation currentGeneration: Int, viewerTag currentTag: String?) -> Bool {
-        generation == currentGeneration && viewerTag == currentTag
-    }
+    var session: ProfileWriteSession
+    var id: Self { self }
 
     @MainActor
     func isCurrent(in stremio: Stremio) -> Bool {
-        isCurrent(generation: stremio.profilesLane.generation, viewerTag: stremio.veraTag(stremio.viewer))
+        stremio.profileWriteSession == session
     }
 }
 
@@ -71,6 +81,7 @@ struct SettingChoiceSheet: View {
                 }
                 .padding(.bottom, VeraSpace.xxl)
             }
+            .tellsSheetHeight()
         }
     }
 }
@@ -274,13 +285,16 @@ struct SettingInfoSheet: View {
                 .padding(.top, VeraSpace.sm)
                 .padding(.bottom, VeraSpace.xxl)
             }
+            .tellsSheetHeight()
         }
     }
 }
 
 /** Typed setting sheet: stream words, AI model, or secret API key (hidden until Show; Clear asks first) */
 struct SettingTextSheet: View {
+    @Environment(Stremio.self) private var stremio
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     var setting: Setting
     var onSave: @MainActor (String) async -> Bool
 
@@ -289,9 +303,6 @@ struct SettingTextSheet: View {
     @State private var confirmClear = false
     @State private var saving = false
     @State private var problem: String?
-    @FocusState private var typing: Box?
-
-    private enum Box { case dots, plain }
 
     private var isSecret: Bool { DxbiSettingsView.secret.contains(setting.key) }
     private var savedText: String { setting.textValue }
@@ -328,7 +339,6 @@ struct SettingTextSheet: View {
                         if isSecret {
                             Button {
                                 reveal.toggle()
-                                if typing != nil { typing = reveal ? .plain : .dots }
                             } label: {
                                 Image(systemName: reveal ? "eye.slash" : "eye")
                                     .font(.system(size: 18))
@@ -371,10 +381,16 @@ struct SettingTextSheet: View {
                 .padding(.top, VeraSpace.sm)
                 .padding(.bottom, VeraSpace.xxl)
             }
+            .tellsSheetHeight()
             .scrollDismissesKeyboard(.interactively)
         }
         .interactiveDismissDisabled(saving)
         .onAppear { draft = savedText }
+        .onChange(of: scenePhase) { _, phase in
+            if isSecret, phase != .active { reveal = false }
+        }
+        .onChange(of: stremio.profileWriteSession) { _, _ in clearSecret() }
+        .onDisappear { clearSecret() }
         .alert("Clear \(SettingsCatalog.name(of: setting))?", isPresented: $confirmClear) {
             Button("Clear", role: .destructive) {
                 submit("", clearing: true)
@@ -383,6 +399,13 @@ struct SettingTextSheet: View {
         } message: {
             Text(SettingsCatalog.clearWarning(of: setting))
         }
+    }
+
+    private func clearSecret() {
+        guard isSecret else { return }
+        reveal = false
+        draft = ""
+        confirmClear = false
     }
 
     private func submit(_ text: String, clearing: Bool) {
@@ -400,26 +423,16 @@ struct SettingTextSheet: View {
         }
     }
 
+    @ViewBuilder
     private var field: some View {
-        let dots = isSecret && !reveal
-        return ZStack {
-            if isSecret {
-                SecureField(placeholder, text: $draft)
-                    .focused($typing, equals: .dots)
-                    .privacySensitive()
-                    .opacity(dots ? 1 : 0)
-                    .allowsHitTesting(dots)
-                    .accessibilityHidden(!dots)
-            }
+        if isSecret {
+            SecretField(label: SettingsCatalog.name(of: setting), prompt: placeholder, text: $draft, shown: reveal && scenePhase == .active)
+                .privacySensitive()
+        } else {
             TextField(placeholder, text: $draft)
-                .focused($typing, equals: .plain)
-                .privacySensitive(isSecret)
-                .opacity(dots ? 0 : 1)
-                .allowsHitTesting(!dots)
-                .accessibilityHidden(dots)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
         }
-        .textInputAutocapitalization(.never)
-        .autocorrectionDisabled()
     }
 }
 
@@ -428,8 +441,7 @@ struct StreamingServerSheet: View {
     @Environment(Stremio.self) private var stremio
     @Environment(\.dismiss) private var dismiss
 
-    var generation: Int
-    var viewerTag: String?
+    var session: ProfileWriteSession
     @State private var url = ""
 
     private var savedUrl: String {
@@ -444,7 +456,7 @@ struct StreamingServerSheet: View {
         VeraSheet(title: "Streaming server", detents: [.medium, .large]) {
             ScrollView {
                 VStack(alignment: .leading, spacing: VeraSpace.lg) {
-                    Text("For torrents. Vera on a computer on your network runs one, at http://<its address>:11470/. Debrid streams don't need one.")
+                    Text(verbatim: "For torrents. Vera on a computer on your network runs one, at http://<its address>:11470/. Debrid streams don't need one.")
                         .veraFont(.small)
                         .foregroundStyle(Dx.muted)
                     if !savedUrl.isEmpty {
@@ -457,7 +469,11 @@ struct StreamingServerSheet: View {
                                 .foregroundStyle(Dx.secondary)
                         }
                     }
-                    TextField("http://192.168.1.10:11470/", text: $url)
+                    TextField(
+                        "Streaming server URL",
+                        text: $url,
+                        prompt: Text(verbatim: "http://192.168.1.10:11470/").foregroundStyle(Dx.quiet)
+                    )
                         .keyboardType(.URL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -468,8 +484,7 @@ struct StreamingServerSheet: View {
                             stremio.setStremioSetting(
                                 "streamingServerUrl",
                                 value: url.trimmingCharacters(in: .whitespacesAndNewlines),
-                                expectedGeneration: generation,
-                                expectedViewerTag: viewerTag
+                                expectedSession: session
                             )
                             dismiss()
                         }
@@ -477,7 +492,7 @@ struct StreamingServerSheet: View {
 
                         if !savedUrl.isEmpty && serverState == "Err" {
                             VeraButton(label: "Retry", wide: true) {
-                                guard stremio.sameProfileSession(generation, viewerTag: viewerTag) else {
+                                guard stremio.canWriteProfile(for: session) else {
                                     dismiss()
                                     return
                                 }
@@ -490,12 +505,13 @@ struct StreamingServerSheet: View {
                 .padding(.top, VeraSpace.sm)
                 .padding(.bottom, VeraSpace.xxl)
             }
+            .tellsSheetHeight()
             .scrollDismissesKeyboard(.interactively)
         }
         .onAppear {
             url = savedUrl
             stremio.reloadStreamingServer()
         }
-        .onChange(of: stremio.profilesLane.generation) { _, _ in dismiss() }
+        .onChange(of: stremio.profileWriteSession) { _, _ in dismiss() }
     }
 }

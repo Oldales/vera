@@ -106,8 +106,8 @@ test("Windows offers the update as ready in the same words", () => {
     assert.doesNotMatch(autoUpdateTs, /is ready to install\./);
 });
 
-test("README says once a day for the Android apps and the iPad, once a week for Windows, and quotes the popup", () => {
-    assert.match(readme, /The Android phone, Android TV and iPad look for a new release at most once a day, and Windows at most once a week\./);
+test("README says once a day for the Android apps, the iPhone and the iPad, once a week for Windows, and quotes the popup", () => {
+    assert.match(readme, /The Android phone, Android TV, iPhone and iPad look for a new release at most once a day, and Windows at most once a week\./);
     assert.match(readme, /\*\*"Update available"\*\* prompt/);
     assert.match(readme, /To check right away: \*Profile → Check for updates\* on the phone,\nthe profile menu on TV, or \*Settings → Check for updates\* on Windows\./);
     assert.doesNotMatch(readme, /every app looks for an update by itself at most once a week/);

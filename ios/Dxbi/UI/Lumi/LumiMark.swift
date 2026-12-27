@@ -43,6 +43,7 @@ struct LumiMark: View {
     var size: CGFloat
     var tint: LumiARGB
     var glintTint: LumiARGB
+    var useAccentGlint: Bool
     var eyeCutout: LumiARGB
     var mood: LumiMood
     var interactive: Bool
@@ -69,30 +70,35 @@ struct LumiMark: View {
             // Connection failures ("Couldn't reach your addons"): muted grey dome, 35% dim star, completely still.
             self.tint = .muted
             self.glintTint = .amberDim
+            self.useAccentGlint = false
             self.mood = .idle
             self.interactive = false
             self.still = true
         case "person.2.fill", "checkmark":
             self.tint = .ivory
             self.glintTint = .amber
+            self.useAccentGlint = true
             self.mood = .party
             self.interactive = true
             self.still = false
         case "sparkles", "arrow.down.circle":
             self.tint = .ivory
             self.glintTint = .amber
+            self.useAccentGlint = true
             self.mood = .welcome
             self.interactive = true
             self.still = false
-        case "eye.slash", "lock.fill":
+        case "eye.slash", "lock", "lock.fill":
             self.tint = .ivory
             self.glintTint = .errorAmber
+            self.useAccentGlint = false
             self.mood = .error
             self.interactive = true
             self.still = false
         default:
             self.tint = .ivory
             self.glintTint = .amber
+            self.useAccentGlint = true
             self.mood = .empty
             self.interactive = true
             self.still = false
@@ -117,6 +123,7 @@ struct LumiMark: View {
         self.size = size
         self.tint = tint
         self.glintTint = glintTint
+        self.useAccentGlint = false
         self.eyeCutout = eyeCutout
         self.mood = mood
         self.interactive = interactive
@@ -130,6 +137,7 @@ struct LumiMark: View {
     }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.inSheet) private var inSheet
     @Environment(\.lumiPages) private var pages
 
@@ -164,14 +172,13 @@ struct LumiMark: View {
         let mountedOnScreen = lineupOnScreen
         let alpha = managed ? (presence.mounted ? presenceAlpha : 1) : 1
         let starAlpha: CGFloat = (starStays && mountedOnScreen) ? 1 : alpha
-
-        let screenBounds = LumiWindowBounds.current
+        let resolvedGlint = useAccentGlint ? LumiARGB(rgb: VeraAccent.shared.rgb) : glintTint
 
         LumiMarkAlphaHost(
             driver: driver,
             look: currentLook,
             tint: tint,
-            glintTint: glintTint,
+            glintTint: resolvedGlint,
             eyeCutout: eyeCutout,
             mood: mood,
             calm: isCalm,
@@ -216,6 +223,8 @@ struct LumiMark: View {
         ))
         .onAppear {
             lastGreet = greet
+            driver.setMounted(true)
+            driver.setInBackground(scenePhase == .background)
             driver.configure(mood: mood, look: currentLook, calm: isCalm, lively: lively)
             if managed {
                 let shows = presence.mount(lineup: .app, depth: effectiveDepth, pages: pages, leaving: leaving)
@@ -227,15 +236,21 @@ struct LumiMark: View {
             driver.stop()
             presence.unmount()
         }
-        .onGeometryChange(for: Bool.self) { proxy in
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            driver.setInBackground(phase == .background)
+        }
+        .onGeometryChange(for: LumiGeoBox.self) { proxy in
             let global = proxy.frame(in: .global)
-            guard !global.isEmpty, global.intersects(screenBounds) else { return false }
+            let inScroll: Bool
             if let scrollBounds = proxy.bounds(of: .scrollView) {
-                return CGRect(origin: .zero, size: proxy.size).intersects(scrollBounds)
+                inScroll = CGRect(origin: .zero, size: proxy.size).intersects(scrollBounds)
+            } else {
+                inScroll = true
             }
-            return true
-        } action: { visible in
+            return LumiGeoBox(global: global, inScroll: inScroll)
+        } action: { box in
             guard managed else { return }
+            let visible = !box.global.isEmpty && box.inScroll && box.global.intersects(LumiWindowBounds.current)
             if let transition = presence.setGeoVisible(visible) {
                 applyTransition(transition)
             }
@@ -552,6 +567,8 @@ final class LumiMarkDriver {
 
     @ObservationIgnored private var mood: LumiMood = .idle
     @ObservationIgnored private var calm = false
+    @ObservationIgnored private var mounted = false
+    @ObservationIgnored private var inBackground = false
     @ObservationIgnored private var here = true
     @ObservationIgnored private var onScreen = true
     @ObservationIgnored private var alpha: Float = 1
@@ -561,6 +578,9 @@ final class LumiMarkDriver {
     @ObservationIgnored private var lastTimestamp: CFTimeInterval = 0
     @ObservationIgnored nonisolated(unsafe) private var sleepTask: Task<Void, Never>?
     @ObservationIgnored private var sleptFrom: CFTimeInterval?
+
+    var isRunning: Bool { displayLink != nil }
+    var hasPendingSleep: Bool { sleepTask != nil }
 
     private struct ConfigKey: Equatable {
         var mood: LumiMood
@@ -616,6 +636,26 @@ final class LumiMarkDriver {
         return created
     }
 
+    func setMounted(_ isMounted: Bool) {
+        mounted = isMounted
+        if !isMounted {
+            here = false
+            onScreen = false
+            stopLoop()
+        } else {
+            updateSchedule()
+        }
+    }
+
+    func setInBackground(_ bg: Bool) {
+        inBackground = bg
+        if bg {
+            stopLoop()
+        } else {
+            updateSchedule()
+        }
+    }
+
     func setVisibility(here: Bool, onScreen: Bool, alpha: Float, starStays: Bool) {
         self.here = here
         self.onScreen = onScreen
@@ -625,14 +665,14 @@ final class LumiMarkDriver {
     }
 
     func wakeForTouch(_ action: (LumiMarkPhysics) -> Void) {
-        guard !calm, let physics else { return }
+        guard shouldStayAwake(waitS: 0), let physics else { return }
         flushSleep()
         action(physics)
         startDisplayLink()
     }
 
     func recordTap() {
-        guard !calm, let physics else { return }
+        guard shouldStayAwake(waitS: 0), let physics else { return }
         flushSleep()
         let hadCombo = physics.comboTimer > 0
         physics.onTap()
@@ -642,7 +682,7 @@ final class LumiMarkDriver {
     }
 
     func recordHoldEnd(wasPetted: Bool) {
-        guard !calm, let physics else { return }
+        guard shouldStayAwake(waitS: 0), let physics else { return }
         flushSleep()
         physics.onHoldEnd(wasPetted: wasPetted)
         if wasPetted { petCount += 1 }
@@ -650,11 +690,14 @@ final class LumiMarkDriver {
     }
 
     func stop() {
+        mounted = false
+        here = false
+        onScreen = false
         stopLoop()
     }
 
     private func shouldStayAwake(waitS: Float) -> Bool {
-        if calm { return false }
+        if calm || !mounted || inBackground { return false }
         if !here && (!onScreen || (alpha <= 0 && (waitS > 0 || !starStays))) { return false }
         return true
     }
@@ -787,6 +830,10 @@ private struct LumiMarkTouchOverlay: UIViewRepresentable {
         }
     }
 
+    static func dismantleUIView(_ uiView: UIView, coordinator: Coordinator) {
+        coordinator.gesture?.cancelForTeardown()
+    }
+
     private func updateCallbacks(_ gesture: LumiMarkGestureRecognizer) {
         gesture.onPress = onPress
         gesture.onRelease = onRelease
@@ -822,13 +869,28 @@ private final class LumiMarkGestureRecognizer: UIGestureRecognizer {
     private var lastPos: CGPoint = .zero
     private var petStarted = false
     private var cancelledByDrag = false
-    private var holdTimer: Timer?
+    nonisolated(unsafe) private var holdTimer: Timer?
 
     override init(target: Any?, action: Selector?) {
         super.init(target: target, action: action)
         cancelsTouchesInView = false
         delaysTouchesBegan = false
         delaysTouchesEnded = false
+    }
+
+    deinit {
+        holdTimer?.invalidate()
+    }
+
+    /** Called from `dismantleUIView`: invalidates any pending hold timer and drops callbacks without waking the driver. */
+    func cancelForTeardown() {
+        onPress = nil
+        onRelease = nil
+        onTap = nil
+        onHoldStart = nil
+        onHoldMove = nil
+        onHoldEnd = nil
+        cleanup()
     }
 
     private func normX(_ x: CGFloat) -> Float {
@@ -926,13 +988,20 @@ private final class LumiMarkGestureRecognizer: UIGestureRecognizer {
     }
 }
 
+private struct LumiGeoBox: Equatable, Sendable {
+    var global: CGRect
+    var inScroll: Bool
+}
+
 @MainActor
 private enum LumiWindowBounds {
     static var current: CGRect {
-        for scene in UIApplication.shared.connectedScenes {
-            if let windowScene = scene as? UIWindowScene {
-                return windowScene.screen.bounds
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        if let active = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first {
+            if let key = active.windows.first(where: { $0.isKeyWindow }) ?? active.windows.first {
+                return key.bounds
             }
+            return active.coordinateSpace.bounds
         }
         return CGRect(x: 0, y: 0, width: 1000, height: 2000)
     }

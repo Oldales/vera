@@ -96,7 +96,22 @@ describe("one video at a time, and nothing of it after it closes", () => {
   test("a player that can't come on screen ends the video", () => {
     const present = body(playerHost, "private static func present(");
     assert.match(present, /guard tries < 40 else \{ return playback\.finish\(ended: false, error: "[^"]+"\) \}/);
-    assert.equal(present.match(/\breturn\b/g).length, 3, "not shown any more, ended, or waiting: no other way out");
+    const [before, after] = present.split("top.present(host, animated: true) {");
+    assert.equal(before.match(/\breturn\b/g).length, 3, "not shown any more, ended, or waiting: no other way out");
+    assert.match(after, /^\s*guard shown === host else \{ return \}/, "gone while it came up: it doesn't turn the app sideways");
+  });
+
+  test("a download keeps its place while it plays, and nothing else happens to it then", () => {
+    inOrder(body(playback, "private func keepPlace("), 'if let id = payload.text("offline")', "Downloads.shared.reached(id", "stremio?.progress(");
+    for (const part of ["private func tick()", "func flushProgress()"]) assert.match(body(playback, part), /keepPlace\(/);
+    assert.doesNotMatch(body(downloads, "func reached("), /applyAutoDelete|watchedAt/);
+    assert.match(app, /if phase == \.background \{ stremio\.playback\?\.flushProgress\(\) \}/);
+  });
+
+  test("a download doesn't start while the profile changes, nor unchecked on a kids profile", () => {
+    const play = body(stremio, "func play(download item");
+    assert.match(play, /func stillValid\(\) -> Bool \{\s*veraSwitchDepth == 0 &&/);
+    assert.match(play, /case \.playOffline: if kidsNow \{ return show\(Self\.adultVerify\) \}/);
   });
 });
 

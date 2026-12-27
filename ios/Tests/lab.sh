@@ -5,16 +5,16 @@
 #   ios/Tests/lab.sh iphone         an iPhone 15 (the owner's), the unit tests too
 #   ios/Tests/lab.sh small|ipad     an iPhone SE, an iPad Pro
 #   ios/Tests/lab.sh iphone full    also in the largest text, and a clip of the motion
-#   ios/Tests/lab.sh iphone units   only the unit tests: no pictures
+#
+# VERA_TESTS="units testGallery motion" runs only those: the unit tests, screen tests by name, the clip (ios.yml: plan.mjs
+# picks what still has to pass, and shares it over the Macs).
 #
 # Leaves ios/build/lab/: <device>/*.png, motion.mp4, and a .log (every step's time) and .xcresult for each part. And
-# units-passed and pictures-passed, each only when that did: one of them failing doesn't make the other run again (ios.yml).
+# units-passed and motion-passed, each only when that did (said.mjs reads them, and what each screen test said).
 set -uo pipefail
 cd "$(dirname "$0")/.."
 name=${1:-iphone}
 full=${2:-}
-units=
-if [ "$full" = units ]; then units=yes; full=; fi
 lab="$PWD/build/lab"
 rm -rf "$lab"
 mkdir -p "$lab/$name"
@@ -77,9 +77,8 @@ if any(marker in text for marker in abort_markers):
 
 reported_executed = 0
 reported_failures = 0
-for target in targets:
-    parts = target.split("/")
-    suite = parts[1] if len(parts) >= 2 else f"{parts[0]}.xctest"
+# (once for each suite: a list of tests is of the same one)
+for suite in dict.fromkeys(t.split("/")[1] if "/" in t else f"{t}.xctest" for t in targets):
     m = re.search(
         rf"^Test Suite '{re.escape(suite)}' (?:passed|failed) at .*\n"
         rf"\s*Executed (\d+) tests?, with (?:\d+ tests? skipped and )?(\d+) failures? \(\d+ unexpected\)",
@@ -92,7 +91,8 @@ for target in targets:
     reported_failures += int(m.group(2))
 
 started, finished, bad = [], set(), []
-case_pat = re.compile(r"^Test Case '([^']+)' (started\.|(?:passed|failed|skipped) \()", re.M)
+# (not only at the start of a line: what the app prints can come right before it)
+case_pat = re.compile(r"Test Case '([^']+)' (started\.|(?:passed|failed|skipped) \()", re.M)
 swift_pat = re.compile(r"^-\[([A-Za-z0-9_]+)\.([A-Za-z0-9_]+) ([A-Za-z0-9_]+)\]$")
 for m in case_pat.finditer(text):
     raw, state = m.group(1), m.group(2)
@@ -152,7 +152,7 @@ import re, sys
 log_path, expected = sys.argv[1], sys.argv[2:]
 text = open(log_path, encoding="utf-8", errors="replace").read()
 passed = set()
-for m in re.finditer(r"^Test Case '-\[([A-Za-z0-9_]+)\.([A-Za-z0-9_]+) ([A-Za-z0-9_]+)\]' passed \(", text, re.M):
+for m in re.finditer(r"Test Case '-\[([A-Za-z0-9_]+)\.([A-Za-z0-9_]+) ([A-Za-z0-9_]+)\]' passed \(", text, re.M):
     passed.add(f"{m.group(1)}/{m.group(2)}/{m.group(3)}")
 for ident in expected:
     print(f"{'PASSED' if ident in passed else 'FAILED'} {ident}")
@@ -203,30 +203,48 @@ run() {
   fi
 }
 
-if [ "$name" = iphone ]; then
-  run units DxbiTests
-  if [ "$failed" -eq 0 ]; then touch "$lab/units-passed"; fi
-  if [ -n "$units" ]; then step finished; exit $failed; fi
+# What to run: all of it, or what VERA_TESTS names
+units= motion= screens=()
+if [ -z "${VERA_TESTS:-}" ]; then
+  if [ "$name" = iphone ]; then units=yes; motion=$full; fi
+  screens=(DxbiUITests/ScreenTests)
+else
+  for test in $VERA_TESTS; do
+    case $test in
+      units) units=yes ;;
+      motion) motion=yes ;;
+      *) screens+=("DxbiUITests/ScreenTests/$test") ;;
+    esac
+  done
 fi
-units_failed=$failed
-failed=0
+
+# (each by itself: one of them failing says nothing of the others)
+any_failed=0
+if [ -n "$units" ]; then
+  run units DxbiTests
+  if [ "$failed" -eq 0 ]; then touch "$lab/units-passed"; else any_failed=1; fi
+fi
 # (a unit test leaves pictures of its own)
 pictures() { find "$lab/$name" -name '*.png' | wc -l; }
 before=$(pictures)
-
-run screens DxbiUITests/ScreenTests
-if [ "$name" = iphone ] && [ -n "$full" ]; then
+if [ "${#screens[@]}" -gt 0 ]; then
+  failed=0
+  run screens "${screens[@]}"
+  if [ "$failed" -ne 0 ]; then any_failed=1; fi
+fi
+if [ -n "$motion" ]; then
+  failed=0
   xcrun simctl io "$device" recordVideo --codec h264 --force "$lab/motion.mp4" &
   camera=$!
   run motion DxbiUITests/MotionTests
   kill -INT "$camera"
   wait "$camera"
+  if [ ! -s "$lab/motion.mp4" ]; then echo "::error::No clip"; failed=1; fi
+  if [ "$failed" -eq 0 ]; then touch "$lab/motion-passed"; else any_failed=1; fi
 fi
 
 step finished
 ls "$lab/$name"
-# (tests can pass and leave nothing to look at)
-if [ "$(pictures)" -le "$before" ]; then echo "::error::No pictures"; failed=1; fi
-if [ "$name" = iphone ] && [ -n "$full" ] && [ ! -s "$lab/motion.mp4" ]; then echo "::error::No clip"; failed=1; fi
-if [ "$failed" -eq 0 ]; then touch "$lab/pictures-passed"; fi
-exit $((failed || units_failed))
+# (tests can pass and leave nothing to look at. A few by themselves may not take any)
+if [ -z "${VERA_TESTS:-}" ] && [ "$(pictures)" -le "$before" ]; then echo "::error::No pictures"; any_failed=1; fi
+exit $any_failed

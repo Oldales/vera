@@ -1,0 +1,19 @@
+{
+  "from": "profiles-manage.json",
+  "dx": {
+    "phone.veraWho": {"show": true, "mustChoose": true, "pinSet": true, "canAdd": false},
+    "phone.veraProfiles": {
+      "show": true, "mustChoose": true, "canManage": false, "pinSet": true, "canAdd": false, "editNeedsPin": true,
+      "list": [
+        {"id": "main", "name": "Sam", "colour": "#3f7a68", "icon": null, "image": null, "kids": 0, "accent": "", "pinToOpen": true, "autoplay": true, "admin": false, "stremioPin": false, "manageAddons": true},
+        {"id": "two", "name": "Alexandria", "colour": "#7a4a3f", "icon": null, "image": null, "kids": 0, "accent": "", "pinToOpen": true, "autoplay": true, "admin": false, "stremioPin": false, "manageAddons": true},
+        {"id": "three", "name": "Robin", "colour": "#41679a", "icon": null, "image": null, "kids": 12, "accent": "", "pinToOpen": false, "autoplay": true, "admin": false, "stremioPin": false, "manageAddons": true}
+      ]
+    },
+    "phone.veraChooseViewer": {
+      "ok": false,
+      "needPin": true,
+      "why": "Opening Alexandria needs the parental PIN."
+    }
+  }
+}

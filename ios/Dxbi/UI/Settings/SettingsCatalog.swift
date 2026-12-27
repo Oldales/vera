@@ -36,9 +36,9 @@ enum SettingsCatalog {
         SettingsSectionSpec(
             name: "Look & sound",
             symbol: "paintpalette",
-            summary: "Accent colour, sounds",
+            summary: "Accent colour, poster titles, Lumi, app logo, sounds",
             groups: [
-                SettingsGroupSpec(name: nil, keys: ["look.accent", "soundVolume"]),
+                SettingsGroupSpec(name: nil, keys: ["look.accent", "look.posterLabels", "look.startScreen", "go.lumiCustomise", "look.appIcon", "soundVolume"]),
             ]
         ),
         SettingsSectionSpec(
@@ -73,9 +73,10 @@ enum SettingsCatalog {
         SettingsSectionSpec(
             name: "Player",
             symbol: "play.circle",
-            summary: "Where videos play",
+            summary: "Where videos play, gestures",
             groups: [
                 SettingsGroupSpec(name: nil, keys: ["playIn", "playerClock"]),
+                SettingsGroupSpec(name: "Gestures", keys: ["gesture.brightness", "gesture.volume", "gesture.doubleTap", "gesture.seek", "gesture.hold", "gesture.pinch", "go.gestureGuide"]),
             ]
         ),
         SettingsSectionSpec(
@@ -129,7 +130,7 @@ enum SettingsCatalog {
             summary: "Your keys, key sync, AI picks and matching",
             groups: [
                 SettingsGroupSpec(name: "Keys", keys: ["tmdbKey", "tvdbKey", "mdblistKey", "veraOpenRouterKey", "go.syncVault"]),
-                SettingsGroupSpec(name: "AI", keys: ["veraAiModel", "veraAiRerank", "veraAiBillboard", "veraAiPosterCheck", "veraAiStreamCheck"]),
+                SettingsGroupSpec(name: "AI", keys: ["veraAiModel", "veraAiRerank", "veraAiBillboard", "veraAiPosterCheck", "veraAiStreamCheck", "look.searchAi"]),
                 SettingsGroupSpec(name: "Similar story & taste", keys: ["veraVectorMoods", "veraVectorMoreLike", "veraVectorForYou"]),
             ]
         ),
@@ -166,6 +167,7 @@ enum SettingsCatalog {
         "veraVectorForYou": "Sends top watched, saved, liked and dropped/disliked IDs to Vera's catalog server",
         "quickPlay": "Play starts the best stream straight away",
         "veraAiStreamCheck": "Checks uncertain stream titles in the background with OpenRouter",
+        "look.searchAi": "Slower: can take 20 seconds or more",
         "veraAdaptiveRate": "Puts lighter files of the same quality first when Wi-Fi, mobile data or VPN is slower",
         "playerClock": "The time, and when the video ends",
         "skipButtons": "Skip Intro and Next Episode buttons",
@@ -449,6 +451,8 @@ enum SettingsCatalog {
     static func route(for key: String) -> Route? {
         switch key {
         case "go.customise": .customiseHome
+        case "go.lumiCustomise": .customiseLumi
+        case "look.appIcon": .appIcon
         case "go.syncServer": .syncServer
         case "go.syncVault": .syncVault
         case "go.deleteData": .deleteData
@@ -538,6 +542,38 @@ enum SettingsCatalog {
                 options: accentChoices.map { ($0.key, $0.label) },
                 val: stremio.profilesLane.accentKey
             )
+        case "look.posterLabels":
+            return make(
+                type: "toggle",
+                label: "Poster titles & years",
+                description: "Show the title and release year under posters across Home, Search, Library, and More Like This.",
+                val: VeraPosterLabels.shared.show
+            )
+        case "look.startScreen":
+            return make(
+                type: "select",
+                label: "Video loading screen",
+                description: "What shows while a stream starts: blurred title backdrop and tungsten beam (Cinema backdrop), classic animated Lumi (Lumi), a star landing above Lumi (Lumi flare), or Lumi hopping and sending her star round a loop and back (Lumi spiral).",
+                options: VeraLumiLook.startScreenStyles.map { ($0.id, $0.label) },
+                val: VeraLumiLook.shared.startScreenStyle
+            )
+        case "go.lumiCustomise":
+            return make(type: "link", label: "Customise Lumi", description: "Choose Lumi's size, colours, face and accessories for launch, Little Lumi and the Lumi loading screens.")
+        case "look.appIcon":
+            return make(
+                type: "select",
+                label: "App logo",
+                description: "Change Vera's Home Screen icon on this device.",
+                options: VeraAppIcon.options.map { ($0.id, $0.label) },
+                val: VeraAppIcon.resolveId(VeraLumiLook.shared.appIcon)
+            )
+        case "look.searchAi":
+            return make(
+                type: "toggle",
+                label: "Addons' AI lists in Search",
+                description: "Also ask AI search lists your addons have (such as AIOMetadata's AI Search). They can take 20 seconds or more.",
+                val: SearchAiLists.shared.on
+            )
         case "playIn":
             let apps: [(Any, String)] = [(NSNull(), "Vera's player")] + OtherApp.all.map { ($0.id, $0.name + ($0.installed ? "" : " (not installed)")) }
             return make(
@@ -580,7 +616,7 @@ enum SettingsCatalog {
             if key.hasPrefix("st.") {
                 return stremioSetting(key) { stremio.stremioSettingValue($0) }
             }
-            return nil
+            return GestureSettings.shared.setting(key)
         }
     }
 
@@ -607,6 +643,9 @@ enum SettingsCatalog {
     @MainActor
     static func statusChip(for key: String, byKey: [String: Setting], stremio: Stremio) -> (label: String, ok: Bool)? {
         switch key {
+        case "go.lumiCustomise":
+            let look = VeraLumiLook.shared.appearance
+            return (look.summaryLabel(), !look.isDefault)
         case "go.server":
             let url = (stremio.stremioSettingValue("streamingServerUrl") as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             guard !url.isEmpty else { return nil }

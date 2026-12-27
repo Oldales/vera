@@ -16,6 +16,7 @@ final class VeraLumiLook {
     static let startScreenStyleKey = "startScreenStyle"
     static let appIconKey = "appIcon"
 
+    /** *Video loading screen* in Settings: what the player shows until the first picture (UI/Lumi/PlayerCurtain.swift) */
     static let startScreenStyles: [(id: String, label: String)] = [
         ("cinema", "Cinema backdrop"),
         ("lumi", "Lumi"),
@@ -48,7 +49,7 @@ final class VeraLumiLook {
         }
     }
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard, systemAppIcon: (@MainActor () -> String)? = nil) {
         self.defaults = defaults
         let saved = defaults.string(forKey: Self.appearanceKey) ?? defaults.string(forKey: Self.legacyAppearanceKey)
         #if DEBUG && targetEnvironment(simulator)
@@ -60,7 +61,8 @@ final class VeraLumiLook {
         #endif
         self.appearance = LumiAppearance.parse(fixtureLook ?? saved)
         self.startScreenStyle = Self.cleanStartScreenStyle(fixtureStyle ?? defaults.string(forKey: Self.startScreenStyleKey))
-        self.appIcon = defaults.string(forKey: Self.appIconKey) ?? "default"
+        let liveIcon = (systemAppIcon ?? VeraAppIcon.currentSystemId)()
+        self.appIcon = VeraAppIcon.resolveId(liveIcon)
     }
 
     static func cleanStartScreenStyle(_ style: String?) -> String {

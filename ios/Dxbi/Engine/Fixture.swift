@@ -14,12 +14,12 @@ import UIKit
  * The file (ios/Tests/Fixtures): `from` (a file next to it that this one changes), `ready` (false: the page never
  * starts), `states` (what the page sends for each watched field, as dxbi-engine.js does), `titles` (meta_details by title
  * id), `dx` (answers by method), `ops` (answers by engine op), `settings`, and `shared`: what the shared engine answers
- * (ios/Dxbi/Shared), by function, then by the title's id or the words asked for, "" for any other. A function that
- * answers as it goes has a list of its answers. A `dx` or `ops` entry can carry `$after` (wait until that `dx` method has
- * been asked for), `$delay` (seconds to wait before answering; past the call's timeout it throws as a silent page),
+ * (ios/Dxbi/Shared), by function, then by the title's id or the words asked for, "" for any other. A search with
+ * the addons' AI lists in it has "ai:" in front of its words. A function that answers as it goes has a list of its
+ * answers. A `dx` or `ops` entry can carry `$after` (wait until that `dx` method has been asked for), `$delay` (seconds to wait before answering; past the call's timeout it throws as a silent page),
  * `$error` (throws that message) and `$value` (explicit value when it isn't an object, or null).
- * A picture is `drawn:poster:Name`, `drawn:wide:Name` or `drawn:logo:Name`: a plain coloured card,
- * with the name on it except for a wide one (the app writes over those).
+ * A picture is `drawn:poster:Name`, `drawn:art:Name` (a poster without its name), `drawn:wide:Name` or
+ * `drawn:logo:Name`: a plain coloured card, with the name on it except for wide and art ones (the app writes over those).
  */
 @MainActor
 final class VeraFixture {
@@ -111,6 +111,7 @@ final class VeraFixture {
             let method = args.string("method")
             noteDx(method)
             guard let raw = dx[method] else {
+                if let synthesized = synthesizedDx(method: method, args: args) { return synthesized }
                 print("[fixture] no answer for \(method)")
                 return nil
             }
@@ -123,7 +124,8 @@ final class VeraFixture {
     /** What `VeraShared` gets for [name]: nothing, its answer, or with [steps] its answers in order */
     func shared(_ name: String, _ args: String, steps: Bool) -> [String] {
         let args = Json.decode(args) as? JSON ?? [:]
-        let keys = ["id", "words", "name", "key", "type"].compactMap { args.text($0) } + [""]
+        let ai: [String] = args.bool("aiLists") ? ["ai:" + args.string("words")] : []
+        let keys = ai + ["id", "words", "name", "key", "type"].compactMap { args.text($0) } + [""]
         let answers = engineAnswers.object(name) ?? [:]
         guard let answer = keys.lazy.compactMap({ answers[$0] }).first else {
             print("[fixture] no shared answer for \(name) \(keys[0])")
@@ -191,6 +193,24 @@ final class VeraFixture {
             return viewers
         }
         return answer
+    }
+
+    /** Library answers derived from states.library when a fixture omits explicit dx entries (matches Android LabPage) */
+    private func synthesizedDx(method: String, args: JSON) -> Any? {
+        guard let library = states.object("library") else { return nil }
+        let viewer = chosen ?? dx.object("phone.viewers")?.text("current") ?? ""
+        switch method {
+        case "phone.veraLibrarySearch":
+            let query = (args["args"] as? [Any])?.first as? String ?? ""
+            let items = library.objects("items").filter {
+                query.isEmpty || $0.string("name").localizedCaseInsensitiveContains(query)
+            }
+            return ["viewer": viewer, "query": query, "items": items] as JSON
+        case "phone.veraLibraryCategories":
+            return ["viewer": viewer, "list": [Any]()] as JSON
+        default:
+            return nil
+        }
     }
 
     private func send(_ field: String) {
@@ -271,7 +291,7 @@ final class VeraFixture {
                 UIColor(hue: hue, saturation: 0.5, brightness: 0.62, alpha: 1).setFill()
                 context.cgContext.fillEllipse(in: CGRect(x: size.width * 0.45, y: size.height * 0.08, width: size.width * 0.7, height: size.width * 0.7))
             }
-            if parts[1] == "wide" { return }
+            if parts[1] == "wide" || parts[1] == "art" { return }
             let centred = NSMutableParagraphStyle()
             centred.alignment = .center
             let text = NSAttributedString(string: parts[2], attributes: [

@@ -1,7 +1,8 @@
 {
   "from": "viewers.json",
   "dx": {
-    "phone.veraWho": {"show": false, "mustChoose": false, "canAdd": true},
+    "phone.veraWho": {"show": false},
+    "phone.veraProfiles": {"show": false},
     "phone.veraChooseViewer": {"ok": true}
   }
 }

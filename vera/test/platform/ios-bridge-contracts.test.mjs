@@ -178,7 +178,8 @@ describe("Wave A1 review regressions: iOS manual Next, live Seek/atZero, and non
     assert.match(mpvSwift, /seek\(to: \(pendingSeekTarget \?\? position\) \+ seconds\)/);
     assert.match(mpvSwift, /case MPV_EVENT_PLAYBACK_RESTART:[\s\S]*?mpv_get_property\(handle, "time-pos"[\s\S]*?abs\(target - settled\) < 1[\s\S]*?onSeekSettled\?\(settled\)/);
     assert.match(mpvSwift, /Date\(\)\.timeIntervalSince\(pendingSeek\.requested\) < 5/);
-    assert.match(playbackSwift, /mpv\.onSeekSettled =[\s\S]*?stremio\?\.progress\(position: position, duration: mpv\.duration, paused: mpv\.paused, seek: true\)/);
+    assert.match(playbackSwift, /mpv\.onSeekSettled =[\s\S]*?keepPlace\(position, duration: mpv\.duration, paused: mpv\.paused, seek: true\)/);
+    assert.match(playbackSwift, /func keepPlace\([\s\S]*?stremio\?\.progress\(position: at, duration: duration, paused: paused, creditsAt: creditsStart \?\? 0, seek: seek\)/);
     assert.match(playbackSwift, /let seekTarget = mpv\.pendingSeekTarget/);
     assert.match(playbackSwift, /let at\s*=\s*\(!ended && error == nil && mpv\.started\)\s*\?\s*\(seekTarget \?\? position\)\s*:\s*position/);
     assert.match(playbackSwift, /let atZero\s*=\s*!ended\s*&&\s*error\s*==\s*nil\s*&&\s*mpv\.started\s*&&\s*at\s*<=\s*0/);

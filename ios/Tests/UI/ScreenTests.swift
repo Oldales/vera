@@ -17,7 +17,9 @@ final class ScreenTests: FixtureCase {
             waitFor("Stremio account")
             shot("profile")
             tab("Library")
-            waitFor("TV Shows")
+            waitFor("Films")
+            waitFor("Series")
+            waitFor("10 titles")
             shot("library")
             // (not at the start: the first start on a new simulator is slow to load the pictures)
             tab("Home")
@@ -62,6 +64,9 @@ final class ScreenTests: FixtureCase {
             }
             shot("gallery-sheet")
             // (over the sheet, not behind it)
+            // (in the largest text the last message lies over the button, and the button is further down)
+            XCTAssertTrue(element("Back in your Library").waitForNonExistence(timeout: 20))
+            scroll(to: app.buttons["Say something here"].firstMatch)
             app.buttons["Say something here"].firstMatch.tap()
             waitFor("Removed from Continue Watching")
             shot("gallery-sheet-toast")
@@ -85,7 +90,7 @@ final class ScreenTests: FixtureCase {
             waitFor("Nothing to show yet")
             shot("home-empty")
             tab("Library")
-            waitFor("Your Library Is Empty")
+            waitFor("Make it yours.")
             shot("library-empty")
         }
     }

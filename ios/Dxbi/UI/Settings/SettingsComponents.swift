@@ -455,7 +455,10 @@ struct KidsPinGateView: View {
                             .veraFont(.small)
                             .foregroundStyle(Dx.secondary)
                             .multilineTextAlignment(.center)
-                        SecureField("PIN", text: $pin)
+                        SecureField("PIN", text: Binding(
+                            get: { pin },
+                            set: { pin = ProfilePolicy.sanitizedPin($0, maxDigits: 8) }
+                        ))
                             .keyboardType(.numberPad)
                             .textContentType(.oneTimeCode)
                             .focused($focused)
@@ -468,7 +471,7 @@ struct KidsPinGateView: View {
                                 .multilineTextAlignment(.center)
                         }
                         VeraButton(label: busy ? "Checking…" : "Unlock", kind: .primary, wide: true) { verify() }
-                            .disabled(busy || pin.trimmingCharacters(in: .whitespaces).isEmpty)
+                            .disabled(busy || !ProfilePolicy.canSubmitPin(pin))
                         VeraButton(label: "Cancel", wide: true) { onCancel() }
                             .disabled(busy)
                     }
@@ -512,20 +515,22 @@ struct KidsPinGateView: View {
         }
         let probe = await stremio.veraUnlock(nil)
         guard !Task.isCancelled, stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
-        if probe?.bool("ok") == true {
+        guard let probe else {
+            state = .unavailable
+            return
+        }
+        if probe.bool("ok") {
             if stremio.profilesLane.unlockKids(for: gen) { onUnlocked() }
             return
         }
-        if probe?.bool("locked") == true {
-            problem = PinWait.text(probe?.double("retryAfterMs") ?? 0)
-        }
+        problem = ProfilePolicy.pinLockoutMessage(from: probe)
         state = .needPin
         focused = true
     }
 
     private func verify() {
-        let typed = pin.trimmingCharacters(in: .whitespaces)
-        guard !typed.isEmpty, !busy else { return }
+        let typed = pin
+        guard ProfilePolicy.canSubmitPin(typed), !busy else { return }
         let gen = stremio.profilesLane.generation
         guard let whoTag = stremio.veraTag(stremio.viewer) else {
             state = .unavailable
@@ -541,10 +546,8 @@ struct KidsPinGateView: View {
             busy = false
             if r?.bool("ok") == true {
                 if stremio.profilesLane.unlockKids(for: gen) { onUnlocked() }
-            } else if r?.bool("locked") == true {
-                problem = PinWait.text(r?.double("retryAfterMs") ?? 0)
             } else {
-                problem = "That isn't the parental PIN."
+                problem = ProfilePolicy.pinProblem(from: r)
             }
         }
     }

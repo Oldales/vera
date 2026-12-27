@@ -787,14 +787,25 @@
   },
   "dx": {
     "phone.viewers": {"list": [{"id": "main", "name": "Sam", "kids": false, "colour": "#3f7a68"}], "current": "main", "accent": "#E5A93C"},
-    "phone.veraWho": {"show": false, "mustChoose": false, "canAdd": true},
+    "phone.veraWho": {"show": false, "mustChoose": false, "pinSet": false, "canAdd": true},
+    "phone.veraProfiles": {
+      "current": "main", "show": false, "mustChoose": false, "instantHomeSafe": true, "backdrop": "",
+      "stremio": false, "canManage": true, "avatars": [], "pinSet": false, "canAdd": true, "editNeedsPin": false,
+      "colours": ["#e5a93c", "#4b8fe6", "#32b874", "#df863a", "#9277f2", "#e36c94", "#d63d32", "#14b8a6", "#0ea5e9", "#84cc16", "#e5b567", "#64748b"],
+      "pictures": ["🦊", "🐼", "🐯", "🦁", "🐸", "🐵", "🐶", "🐱", "🐻", "🐨", "🐰", "🐧", "🐙", "🦄", "🦉", "🐢", "👽", "🤖", "👻", "🎃", "🚀", "⚽", "🎮", "🎸", "🍕", "🌵", "🌙", "⭐", "🔥", "💎", "👑", "🎧"],
+      "accents": [{"key": "amber", "hex": "#e5a93c", "label": "Cinema Amber"}, {"key": "red", "hex": "#d63d32", "label": "Warm Vermilion"}, {"key": "blue", "hex": "#4b8fe6", "label": "Cobalt"}, {"key": "purple", "hex": "#9277f2", "label": "Iris"}, {"key": "green", "hex": "#32b874", "label": "Sage Emerald"}, {"key": "pink", "hex": "#e36c94", "label": "Dusty Rose"}, {"key": "copper", "hex": "#df863a", "label": "Projector Copper"}, {"key": "white", "hex": "#f4f1ea", "label": "Silver Bone"}],
+      "ages": [{"age": 7, "label": "up to 7"}, {"age": 12, "label": "up to 12"}, {"age": 15, "label": "up to 15"}],
+      "list": [
+        {"id": "main", "name": "Sam", "colour": "#3f7a68", "icon": null, "image": null, "kids": 0, "accent": "", "pinToOpen": false, "autoplay": true, "admin": false, "stremioPin": false, "manageAddons": true}
+      ]
+    },
     "phone.layout": {"order": [], "hidden": [], "names": {}},
     "phone.billboard": [
       {
         "id": "tt99999902",
         "type": "movie",
         "name": "The Long Orbit",
-        "poster": "drawn:poster:The Long Orbit",
+        "poster": "drawn:art:The Long Orbit",
         "background": "drawn:wide:The Long Orbit",
         "logo": "drawn:logo:The Long Orbit",
         "year": "2025",
@@ -806,7 +817,7 @@
         "id": "tt99999913",
         "type": "series",
         "name": "The Cartographers",
-        "poster": "drawn:poster:The Cartographers",
+        "poster": "drawn:art:The Cartographers",
         "background": "drawn:wide:The Cartographers",
         "logo": "drawn:logo:The Cartographers",
         "year": "2019-2024",
@@ -818,7 +829,7 @@
         "id": "tt99999901",
         "type": "movie",
         "name": "Harbour Lights",
-        "poster": "drawn:poster:Harbour Lights",
+        "poster": "drawn:art:Harbour Lights",
         "background": "drawn:wide:Harbour Lights",
         "logo": "drawn:logo:Harbour Lights",
         "year": "2024",

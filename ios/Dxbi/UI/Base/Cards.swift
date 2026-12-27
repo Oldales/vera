@@ -1,4 +1,64 @@
+import Observation
 import SwiftUI
+
+/** Device-wide setting for Settings → Look & sound → Poster titles & years (mirrors Android's `VeraLook.posterLabels`). */
+@MainActor
+@Observable
+final class VeraPosterLabels {
+    static let shared = VeraPosterLabels()
+    static let key = "posterLabels"
+
+    private let defaults: UserDefaults
+
+    var show: Bool {
+        didSet {
+            guard show != oldValue else { return }
+            defaults.set(show, forKey: Self.key)
+        }
+    }
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        self.show = defaults.bool(forKey: Self.key)
+    }
+}
+
+/** Optional title + 4-digit year caption under posters (mirrors Android's `VeraPosterCaption`). */
+struct VeraPosterCaption: View {
+    @Environment(\.dynamicTypeSize) private var textSize
+    var name: String
+    var year: String?
+
+    static func fourDigitYear(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let head = String(raw.prefix(4))
+        return head.count == 4 && head.allSatisfy(\.isNumber) ? head : nil
+    }
+
+    private var maxTitleLines: Int {
+        if textSize >= .accessibility3 { return 3 }
+        if textSize.isAccessibilitySize { return 2 }
+        return 1
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: VeraSpace.hair) {
+            Text(name)
+                .veraFont(.label)
+                .foregroundStyle(Dx.text)
+                .lineLimit(maxTitleLines)
+                .multilineTextAlignment(.leading)
+            if let yr = Self.fourDigitYear(year) {
+                Text(yr)
+                    .veraFont(.meta)
+                    .foregroundStyle(Dx.muted)
+                    .lineLimit(1)
+            }
+        }
+        .padding(.horizontal, VeraSpace.hair)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
 
 extension View {
     /** A card's edge: its corners, the hairline (ivory when it's the one picked) and what a hold lifts */
@@ -44,10 +104,14 @@ struct PosterCard: View {
     var fills = false
     var rank: Int?
     var progress: Double?
+    /** nil: follows Settings → Look & sound → Poster titles & years; false when the caller draws its own caption */
+    var showLabels: Bool? = nil
+
+    private var labelsOn: Bool { showLabels ?? VeraPosterLabels.shared.show }
 
     var body: some View {
         let width = fills ? nil : VeraSize.poster(screen)
-        Color.clear
+        let card = Color.clear
             .aspectRatio(2 / 3, contentMode: .fit)
             .frame(width: width, height: width.map { $0 * 1.5 })
             .overlay { Art(url: veraGridPoster(title.art), maxPixelSize: 640, name: title.name).opacity(title.watched ? 0.68 : 1) }
@@ -65,8 +129,20 @@ struct PosterCard: View {
             .overlay(alignment: .bottom) { if let progress, progress > 0 { ProgressLine(value: progress) } }
             .background(Dx.placeholder)
             .veraCard(fills ? VeraRadius.grid : VeraRadius.poster)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel([rank.map { "Number \($0)" }, title.name, title.watched ? "Watched" : nil].compactMap { $0 }.joined(separator: ", "))
+
+        Group {
+            if labelsOn {
+                VStack(alignment: .leading, spacing: VeraSpace.xs) {
+                    card
+                    VeraPosterCaption(name: title.name, year: title.year)
+                }
+                .frame(width: width, alignment: .leading)
+            } else {
+                card
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel([rank.map { "Number \($0)" }, title.name, title.watched ? "Watched" : nil].compactMap { $0 }.joined(separator: ", "))
     }
 }
 
@@ -76,72 +152,6 @@ struct PosterPlaceholder: View {
     var body: some View {
         let width = VeraSize.poster(screen)
         RoundedRectangle(cornerRadius: VeraRadius.poster).fill(Dx.placeholder).frame(width: width, height: width * 1.5)
-    }
-}
-
-/**
- * A wide card: a picture with words at its foot, on a shade. It grows with the words when the text is large. [progress] runs
- * along its bottom edge.
- */
-struct WideCard<Words: View>: View {
-    var art: URL?
-    var width: CGFloat
-    /** How tall, as a share of the width */
-    var ratio: CGFloat = 9 / 16
-    var progress: Double?
-    @ViewBuilder var words: Words
-
-    var body: some View {
-        words
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(VeraSpace.md)
-            .padding(.top, width * ratio * 0.4)
-            .frame(width: width, alignment: .leading)
-            .frame(minHeight: width * ratio, alignment: .bottom)
-            .background { Art(url: art, maxPixelSize: 1024).overlay { BottomShade() } }
-            .overlay(alignment: .bottom) { if let progress, progress > 0 { ProgressLine(value: progress) } }
-            .background(Dx.placeholder)
-            .veraCard()
-            .accessibilityElement(children: .combine)
-    }
-}
-
-/** Continue Watching: wide art with the logo, and how far they got */
-struct ContinueCard: View {
-    var item: Continue
-    var width: CGFloat
-
-    var body: some View {
-        let title = item.title
-        WideCard(art: title.backdrop, width: width, ratio: 0.62, progress: item.progress) {
-            VStack(alignment: .leading, spacing: VeraSpace.sm) {
-                TitleLogo(title: title, maxHeight: width * 0.18, type: .editorial, alignment: .leading)
-                    .frame(maxWidth: width * 0.62, alignment: .leading)
-                Text([episodeLabel(item.videoId), item.newEpisodes > 0 ? "\(item.newEpisodes) new" : nil].compactMap { $0 }.joined(separator: " · ").ifEmpty(typeName(title.type)))
-                    .veraFont(.meta)
-                    .foregroundStyle(Dx.secondary)
-            }
-        }
-    }
-}
-
-/** New episodes this week: the episode's picture, the show and when */
-struct AiringCard: View {
-    var item: Airing
-    var width: CGFloat
-
-    var body: some View {
-        WideCard(art: URL(string: item.still ?? item.background ?? ""), width: width) {
-            VStack(alignment: .leading, spacing: VeraSpace.xs) {
-                Text(item.name).veraFont(.card).foregroundStyle(Dx.text).lineLimit(1)
-                HStack(spacing: VeraSpace.xs) {
-                    Text(item.out ? "New episode" : item.countdown).foregroundStyle(item.out ? Dx.accent : Dx.text)
-                    Text("· S\(item.season), E\(item.episode)\(item.more > 0 ? " +\(item.more)" : "") · \(item.whenText)").foregroundStyle(Dx.secondary)
-                }
-                .veraFont(.meta)
-                .lineLimit(1)
-            }
-        }
     }
 }
 
@@ -190,10 +200,10 @@ extension String {
     func ifEmpty(_ fallback: String) -> String { isEmpty ? fallback : self }
 }
 
-/** "S1, E3" from Stremio's video id (tt0000:1:3) */
+/** "S1 E3" from Stremio's video id (tt0000:1:3) */
 func episodeLabel(_ videoId: String?) -> String? {
     guard let parts = videoId?.split(separator: ":"), parts.count >= 3, let s = Int(parts[parts.count - 2]), let e = Int(parts[parts.count - 1]) else { return nil }
-    return "S\(s), E\(e)"
+    return "S\(s) E\(e)"
 }
 
 func typeName(_ type: String) -> String {

@@ -1,0 +1,6 @@
+{
+  "from": "viewers.json",
+  "dx": {
+    "vera.playLaunchIntro": true
+  }
+}

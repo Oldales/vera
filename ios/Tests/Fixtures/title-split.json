@@ -1,0 +1,17 @@
+{
+  "from": "title-rich.json",
+  "shared": {
+    "split": {
+      "tt99999912": {
+        "state": "split",
+        "parent": "tt99999911",
+        "name": "North Station",
+        "season": 2,
+        "video": "tt99999911:2:1",
+        "map": {
+          "tt99999912:1:3": "tt99999911:2:3"
+        }
+      }
+    }
+  }
+}

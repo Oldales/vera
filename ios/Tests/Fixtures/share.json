@@ -1,0 +1,73 @@
+{
+  "from": "settings.json",
+  "dx": {
+    "phone.veraShareState": {
+      "signedIn": true,
+      "email": "s••••@example.com",
+      "name": "Sam",
+      "now": 1758412800000,
+      "addons": 2,
+      "hasHome": true,
+      "options": {"home": true, "settings": true, "keep": true},
+      "pending": {
+        "code": "K7P4QX9M",
+        "sas": "482 913",
+        "expires": 1758413400000,
+        "member": {"id": "member-3", "email": "r••••@example.com", "name": "Robin", "pub": "made-up-pub-key", "at": 1758412790000}
+      },
+      "pendingClaim": null,
+      "links": [
+        {"id": "link-1", "name": "Alexandria", "email": "a••••@example.com", "keep": true, "allowHome": true, "allowSettings": true, "since": 1739404800000, "rev": 2, "pulled": 1758412800000, "latest": true, "canPushHere": true},
+        {"id": "link-2", "name": "Robin", "email": "r••••@example.com", "keep": false, "allowHome": true, "allowSettings": false, "since": 1749427200000, "rev": 1, "pulled": 0, "latest": false, "canPushHere": true}
+      ],
+      "from": [
+        {"owner": "owner-1", "name": "Jun", "keep": true, "allowHome": true, "allowSettings": true, "since": 1749427200000, "canUpdateHere": true, "addedCount": 2}
+      ]
+    },
+    "phone.veraShareCode": {
+      "code": "K7P4QX9M",
+      "expires": 1758413700000,
+      "now": 1758412800000
+    },
+    "phone.veraShareCodeState": {
+      "state": "waiting",
+      "expires": 1758413700000,
+      "now": 1758412800000
+    },
+    "phone.veraShareCancel": {
+      "ok": true
+    },
+    "phone.veraShareClaim": {
+      "status": "claimed",
+      "name": "Alexandria",
+      "keep": true,
+      "sas": "",
+      "ownerCommit": "0000000000000000000000000000000000000000000000000000000000000000",
+      "expires": 1758413700000,
+      "now": 1758412800000
+    },
+    "phone.veraShareClaimState": {
+      "status": "claimed",
+      "sas": "482 913",
+      "expires": 1758413700000,
+      "now": 1758412800000
+    },
+    "phone.veraSharePeek": {
+      "code": "K7P4QX9M",
+      "email": "s••••@example.com",
+      "ownerCommit": "0000000000000000000000000000000000000000000000000000000000000000",
+      "matchedCodeId": "0000000000000000000000000000000000000000000000000000000000000001",
+      "name": "Alexandria",
+      "keep": true,
+      "home": true,
+      "settings": true,
+      "addons": [
+        {"name": "First Addon", "host": "lab.invalid", "types": ["movie", "series"]},
+        {"name": "Second Addon", "host": "lab.invalid", "types": ["series"]}
+      ],
+      "mine": [
+        {"name": "Subtitles for All", "types": ["movie"]}
+      ]
+    }
+  }
+}

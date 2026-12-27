@@ -1,0 +1,57 @@
+{
+  "from": "home.json",
+  "dx": {
+    "phone.viewers": {
+      "list": [
+        {"id": "main", "name": "Sam", "kids": false, "colour": "#3f7a68"},
+        {"id": "two", "name": "Alexandria", "kids": false, "colour": "#7a4a3f"},
+        {"id": "three", "name": "Robin", "kids": true, "colour": "#41679a"}
+      ],
+      "current": "main",
+      "accent": "#E5A93C",
+      "accentKey": ""
+    },
+    "phone.veraProfiles": {
+      "instantHomeSafe": false,
+      "list": [
+        {"id": "main", "name": "Sam", "colour": "#3f7a68", "icon": null, "image": null, "kids": 0, "accent": "", "pinToOpen": false, "autoplay": true, "admin": false, "stremioPin": false, "manageAddons": true},
+        {"id": "two", "name": "Alexandria", "colour": "#7a4a3f", "icon": null, "image": null, "kids": 0, "accent": "", "pinToOpen": false, "autoplay": true, "admin": false, "stremioPin": false, "manageAddons": true},
+        {"id": "three", "name": "Robin", "colour": "#41679a", "icon": null, "image": null, "kids": 12, "accent": "", "pinToOpen": false, "autoplay": true, "admin": false, "stremioPin": false, "manageAddons": true}
+      ]
+    },
+    "phone.veraAvatarShows": [
+      {"key": "tt99999911", "name": "North Station", "poster": ""},
+      {"key": "tt99999913", "name": "Little Robots", "poster": ""}
+    ],
+    "phone.veraIllustrated": [
+      "drawn:poster:Aria",
+      "drawn:poster:Bear",
+      "drawn:poster:Cleo",
+      "drawn:poster:Dax",
+      "drawn:poster:Echo",
+      "drawn:poster:Finn",
+      "drawn:poster:Gus",
+      "drawn:poster:Hana"
+    ],
+    "phone.veraSaveProfile": {"ok": true},
+    "phone.veraChooseViewer": {"ok": true},
+    "phone.veraAddViewer": {"ok": true, "id": "four"}
+  },
+  "shared": {
+    "avatarShows": {
+      "north": [{"key": "tt99999911", "name": "North Station", "poster": ""}],
+      "": []
+    },
+    "avatarFaces": {
+      "tt99999911": [
+        {"name": "Captain Mireille", "image": "drawn:poster:Mireille"},
+        {"name": "Chief Renn", "image": "drawn:poster:Renn"},
+        {"name": "Dr. Vale", "image": "drawn:poster:Vale"}
+      ],
+      "tt99999913": [
+        {"name": "Bolt", "image": "drawn:poster:Bolt"},
+        {"name": "Sprocket", "image": "drawn:poster:Sprocket"}
+      ]
+    }
+  }
+}

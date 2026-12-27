@@ -97,6 +97,7 @@ final class Stremio {
     @ObservationIgnored var nextTarget = Target.player
     @ObservationIgnored private var extrasTask: Task<Void, Never>?
     @ObservationIgnored private var lastContinue: String?
+    @ObservationIgnored var onVeraPickFailed: ((String) -> Void)?
 
     /** Where the page waits, out of sight: a screen Stremio has nothing on */
     private static let parked = "#/dxbi"
@@ -106,6 +107,10 @@ final class Stremio {
         veraSigningOut = cache.bool(forKey: "signingOut")
         otherApp = cache.string(forKey: "otherApp")
         scrubSaved()
+        // Discard legacy viewer-only offline markers (v2 binds account + viewer)
+        if let old = cache.string(forKey: "x.openViewer"), !old.hasPrefix("v2:") {
+            cache.removeObject(forKey: "x.openViewer")
+        }
         // the last of each, from the launch before (Home caches only when viewer-tagged, REV 90)
         veraCacheViewer = cache.string(forKey: "x.cacheViewer")
         veraBillboardViewer = cache.string(forKey: "x.billboardViewer")
@@ -113,7 +118,7 @@ final class Stremio {
         veraLastAccount = account?.accountKey ?? ""
         veraLastAccountHasId = account?.signedIn == true && !(account?.accountId ?? "").isEmpty
         if veraCacheViewer != nil {
-            apply("board", remembered("board"))
+            apply("board", Self.savedBoard(remembered("board")))
             apply("continue_watching_preview", remembered("continue_watching_preview"))
             if veraBillboardViewer != nil && veraBillboardViewer == veraCacheViewer {
                 billboard = (savedList("x.billboard") ?? []).map(Title.init)
@@ -126,11 +131,16 @@ final class Stremio {
         }
 
         page.onState = { [weak self] field, data in self?.apply(field, data, save: true) }
+        page.onPageEvent = { [weak self] event, args in self?.handlePageEvent(event, args) }
         page.onReady = { [weak self] in self?.started() }
-        page.onGone = { [weak self] in self?.ready = false }
+        page.onGone = { [weak self] in
+            self?.ready = false
+            self?.profilesLane.lockKids()
+        }
         page.onToast = { [weak self] text in self?.show(text) }
         page.onPlay = { [weak self] json in self?.handOver(json) }
         page.onControl = { [weak self] c in self?.playback?.control(c) }
+        page.onNextEnd = { [weak self] token in self?.endTransition(token) }
         Downloads.shared.stremio = self
         for field in ["ctx", "board", "continue_watching_preview", "meta_details", "search", "discover", "library", "installed_addons", "remote_addons", "streaming_server"] {
             page.watch(field)
@@ -149,14 +159,23 @@ final class Stremio {
         }
     }
 
+    /** Permanent page-event dispatch (survives temporary listeners like `signIn` clearing `page.onEvent`). */
+    func handlePageEvent(_ event: String, _ args: JSON?) {
+        if event == "VeraPickFailed", let videoId = args?.text("videoId"), !videoId.isEmpty {
+            onVeraPickFailed?(videoId)
+            veraPickFailed(videoId)
+        }
+    }
+
     // MARK: - State from the page
 
     /**
      * What's kept on the phone of a state (the live one stays whole). An addon's address often has a debrid key in it, so
      * none is kept: not the account's addon list, a row's Discover link, or a Continue Watching item's player link. Rows
-     * have See All again once the page answers.
+     * have See All again once the page answers. A title its addon marks adult isn't kept either: 18+ may be off by the next
+     * start, and it comes back with the addon's answer.
      */
-    private static func forDisk(_ field: String, _ data: JSON) -> JSON {
+    static func forDisk(_ field: String, _ data: JSON) -> JSON {
         var kept = data
         switch field {
         case "ctx":
@@ -165,8 +184,10 @@ final class Stremio {
             kept["catalogs"] = data.objects("catalogs").map { row -> JSON in
                 var row = row
                 row["discover"] = nil
+                if row["items"] != nil { row["items"] = row.objects("items").filter { !HomeTitleFilter.isAdultJSON($0) } }
                 return row
             }
+            kept[boardMarks] = true
         case "continue_watching_preview":
             kept["items"] = data.objects("items").map { item -> JSON in
                 var item = item
@@ -178,11 +199,18 @@ final class Stremio {
         return kept
     }
 
+    /**
+     * Home's rows saved up to 2.38.632 don't say which titles their addon marked adult, so they can't be told from the others:
+     * they aren't shown, and the addons are asked as on a first start (Android's savedBoard, AdultSafetySpec.lean section 13)
+     */
+    private static let boardMarks = "adultMarks"
+    static func savedBoard(_ saved: JSON?) -> JSON? { saved.flatMap { $0.bool(boardMarks) ? $0 : nil } }
+
     /** Copies saved by a version that kept those addresses: cleaned, once */
     private func scrubSaved() {
         guard !cache.bool(forKey: "state.scrubbed") else { return }
         for field in ["ctx", "board", "continue_watching_preview"] where cache.object(forKey: "state.\(field)") != nil {
-            if let old = remembered(field) {
+            if let old = remembered(field), field != "board" || Self.savedBoard(old) != nil {
                 cache.set(Json.encode(Self.forDisk(field, old)), forKey: "state.\(field)")
             } else {
                 cache.removeObject(forKey: "state.\(field)")
@@ -312,6 +340,32 @@ final class Stremio {
     @discardableResult
     func dx(_ method: String, _ args: Any...) async -> Any? {
         await ask("dx", ["method": method, "args": args])
+    }
+
+    /**
+     * Calls `dx` for one viewer: the page does it only while that viewer is on and their profile has settled
+     * (`dx` in `vera/bridge/engine-rpc.js`). Nobody known yet: it isn't asked at all, as Android's `veraCallForViewer`
+     */
+    @discardableResult
+    func dxForViewer(_ viewerId: String?, _ method: String, _ args: Any..., timeout: Double = 20) async -> Any? {
+        await dxForViewerArray(viewerId, method, args, timeout: timeout)
+    }
+
+    /** Array-argument form of `dxForViewer` for callers that build their own argument list */
+    @discardableResult
+    func dxForViewerArray(_ viewerId: String?, _ method: String, _ args: [Any], timeout: Double = 20) async -> Any? {
+        guard let viewerId, !viewerId.isEmpty else { return nil }
+        return await ask("dx", ["method": method, "args": args, "viewer": viewerId], timeout: timeout)
+    }
+
+    /**
+     * For a read that has to say why it failed (Library): throws what went wrong. Asked before anyone is known it goes without
+     * a viewer, and its caller checks who the answer says it's for
+     */
+    func dxForViewerThrowing(_ viewerId: String?, _ method: String, _ args: Any..., timeout: Double = 20) async throws -> Any? {
+        var payload: JSON = ["method": method, "args": args]
+        if let viewerId, !viewerId.isEmpty { payload["viewer"] = viewerId }
+        return try await page.call("dx", payload, timeout: timeout)
     }
 
     /** Pulls fresh library, account, addons, notifications and sync when the app comes back to the foreground */
@@ -462,7 +516,7 @@ final class Stremio {
         discover = nil
         details = nil
         pendingSearch = nil
-        for k in ["state.board", "state.continue_watching_preview", "x.billboard", "x.billboardViewer", "x.cacheViewer", "x.myList", "x.forYou", "x.airing", "x.layout"] {
+        for k in ["state.board", "state.continue_watching_preview", "x.billboard", "x.billboardViewer", "x.cacheViewer", "x.openViewer", "x.myList", "x.forYou", "x.airing", "x.layout"] {
             cache.removeObject(forKey: k)
         }
         if let tag = veraCacheViewer { cache.set(tag, forKey: "x.cacheViewer") }
@@ -483,6 +537,10 @@ final class Stremio {
 
     // Vera (REV 90): clear all account- and viewer-scoped state on sign-out or account change
     func veraClearAccountState(signingOut: Bool) {
+        veraClearAccountState(signingOut: signingOut, shared: .shared)
+    }
+
+    func veraClearAccountState(signingOut: Bool, shared: VeraShared) {
         veraOnViewerSwitch(to: nil)
         viewers = []
         viewer = nil
@@ -491,22 +549,47 @@ final class Stremio {
         profileSettings = [:]
         VeraAccent.shared.set("#E5A93C")
         cache.removeObject(forKey: "partyName")
+        cache.removeObject(forKey: "x.billboardSeconds")
         cache.removeObject(forKey: "recentSearches")
         for k in cache.dictionaryRepresentation().keys where k.hasPrefix("recentSearches.") {
             cache.removeObject(forKey: k)
         }
+        // (the player's sound, speed and subtitles too; its gestures are this phone's and stay)
+        PlayerControlsModel.Prefs.clearViewerPrefs(defaults: cache)
+        LibraryLane.clearCached(defaults: cache)
+        LibraryChoice.clearAll(defaults: cache)
+        TitleLane.clearEpisodePrefs(defaults: cache)
         veraSignOutSeq += 1
         if signingOut {
             veraLastAccount = ""
             veraLastAccountHasId = false
             account = nil
             cache.removeObject(forKey: "state.ctx")
+            // Offline sign-out gets no ctx push from the page: clear the shared Kotlin engine right away
+            shared.account(["signedIn": false])
         }
+    }
+
+    /** Account + viewer marker for `x.openViewer` (`v2:<account>|<viewerTag>`). Legacy bare `id:kids` markers never match. */
+    func veraOfflineOpenMarker(for viewerTag: String?) -> String? {
+        guard let viewerTag, !viewerTag.isEmpty else { return nil }
+        let acct: String
+        if let key = account?.accountKey, !key.isEmpty {
+            acct = "a:\(key)"
+        } else if guest && account?.signedIn != true {
+            acct = "guest"
+        } else {
+            return nil
+        }
+        return "v2:\(acct)|\(viewerTag)"
     }
 
     /** The page can't say who's watching (offline): the last time it could, the viewer whose Home is kept here was free
         to open, with nobody to choose and no PIN */
-    var veraWasOpen: Bool { veraCacheViewer != nil && cache.string(forKey: "x.openViewer") == veraCacheViewer }
+    var veraWasOpen: Bool {
+        guard let expected = veraOfflineOpenMarker(for: veraCacheViewer) else { return false }
+        return cache.string(forKey: "x.openViewer") == expected
+    }
 
     /** Whether a kids profile is in use; before the page has said, the last one that was */
     var kidsNow: Bool { viewer?.kids ?? (veraCacheViewer?.hasSuffix(":1") == true) }

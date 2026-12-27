@@ -1,0 +1,67 @@
+{
+  "from": "home.json",
+  "dx": {
+    "phone.play": "#/player/fixture-controls",
+    "veraLinkVerdict": "allow",
+    "phone.veraFixturePlayer": {
+      "title": "North Station",
+      "subtitle": "S1 E3 · The Signal",
+      "veraTitle": "tt99999911",
+      "metaType": "series",
+      "videoId": "tt99999911:1:3",
+      "accent": "#E5A93C",
+      "clock": true,
+      "quality": "1080p",
+      "provider": "First Addon",
+      "next": {
+        "title": "The Long Way Round",
+        "thumbnail": ""
+      },
+      "upNext": "10",
+      "skips": [
+        { "type": "intro", "start": 45, "end": 135 },
+        { "type": "credits", "start": 2760, "end": 2880 }
+      ],
+      "qualities": [
+        { "link": "#/player/4k", "label": "4K", "detail": "Ready to play · 18.2 GB · First Addon", "current": false, "res": 2160, "mbps": 31.4 },
+        { "link": "#/player/1080", "label": "1080p", "detail": "Ready to play · 4.2 GB · First Addon", "current": true, "res": 1080, "mbps": 8.4 },
+        { "link": "#/player/720", "label": "720p", "detail": "Ready to play · 1.6 GB · Second Addon", "current": false, "res": 720, "mbps": 3.2 }
+      ],
+      "episodes": [
+        { "id": "tt99999911:1:1", "title": "First Light", "season": 1, "episode": 1, "watched": true },
+        { "id": "tt99999911:1:2", "title": "Cold Frequency", "season": 1, "episode": 2, "watched": true },
+        { "id": "tt99999911:1:3", "title": "The Signal", "season": 1, "episode": 3, "watched": false, "progress": 38 },
+        { "id": "tt99999911:1:4", "title": "The Long Way Round", "season": 1, "episode": 4, "watched": false },
+        { "id": "tt99999911:2:1", "title": "Winter Line", "season": 2, "episode": 1, "watched": false }
+      ],
+      "subtitleLanguage": "eng",
+      "subtitleLanguage2": "fra",
+      "_veraPosition": 1101,
+      "_veraDuration": 2880,
+      "_veraControls": true,
+      "_veraSampleSubtitle": "It was. Someone switched the signal.",
+      "_veraTracks": [
+        { "id": 1, "type": "audio", "lang": "eng", "title": "English", "codec": "eac3", "channels": 6, "external": false, "forced": false, "selected": true },
+        { "id": 2, "type": "audio", "lang": "fra", "title": "French", "codec": "aac", "channels": 2, "external": false, "forced": false, "selected": false },
+        { "id": 10, "type": "sub", "lang": "eng", "title": "English Full", "external": false, "forced": false, "selected": true },
+        { "id": 11, "type": "sub", "lang": "eng", "title": "English SDH", "external": true, "file": "sub-eng-stream", "source": "stream", "forced": false, "selected": false },
+        { "id": 12, "type": "sub", "lang": "fra", "title": "French", "external": true, "file": "sub-fra-addon", "source": "addon", "forced": false, "selected": false },
+        { "id": 13, "type": "sub", "lang": "spa", "title": "Spanish", "external": true, "file": "sub-spa-addon", "source": "addon", "forced": false, "selected": false },
+        { "id": 14, "type": "sub", "lang": "jpn", "title": "Japanese", "external": true, "file": "sub-jpn-addon", "source": "addon", "forced": false, "selected": false }
+      ],
+      "_veraStats": {
+        "quality": "1080p",
+        "provider": "First Addon",
+        "width": 1920,
+        "height": 1080,
+        "videoCodec": "HEVC",
+        "fps": 24,
+        "bitrateBps": 8400000,
+        "hdr": "HDR10",
+        "audioCodec": "EAC3",
+        "audioChannels": 6,
+        "bufferedSeconds": 120
+      }
+    }
+  }
+}

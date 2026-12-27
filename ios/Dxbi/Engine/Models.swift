@@ -58,6 +58,8 @@ struct TitleRef: Hashable {
     var name: String = ""
     /** Start playing as soon as it's open (Play on Home) */
     var play = false
+    /** The episode the page opens on, and Play starts (`FoundTitle.openVideoId`: a longer show in place of one season's own listing) */
+    var videoId: String?
 }
 
 enum Load {

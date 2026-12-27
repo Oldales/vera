@@ -1,0 +1,138 @@
+{
+  "from": "search-kids.json",
+  "dx": {
+    "phone.veraSearchConfig": {
+      "tmdb": true,
+      "keyed": true,
+      "genres": [
+        {"id": "16", "name": "Animation"},
+        {"id": "10751", "name": "Family"},
+        {"id": "12", "name": "Adventure"},
+        {"id": "35", "name": "Comedy"}
+      ]
+    },
+    "phone.veraSearchSpotlight": {
+      "items": [
+        {"id": "tt99999961", "type": "movie", "name": "Marble the Otter", "poster": "drawn:poster:Marble the Otter", "background": "drawn:wide:Marble the Otter", "logo": "drawn:logo:Marble the Otter", "year": "2026"},
+        {"id": "tt99999962", "type": "series", "name": "Button Railway", "poster": "drawn:poster:Button Railway", "background": "drawn:wide:Button Railway", "logo": "drawn:logo:Button Railway", "year": "2026-"},
+        {"id": "tt99999963", "type": "movie", "name": "The Kite Bakery", "poster": "drawn:poster:The Kite Bakery", "background": "drawn:wide:The Kite Bakery", "logo": "drawn:logo:The Kite Bakery", "year": "2026"}
+      ],
+      "incomplete": false
+    },
+    "phone.veraMoodsState": {
+      "viewer": "kids",
+      "aiEnabled": false,
+      "favorites": [],
+      "pinnedHome": [],
+      "pinnedConfig": {},
+      "builtins": [],
+      "custom": [],
+      "suggestions": [],
+      "descriptionSearch": {"available": false, "on": false},
+      "adultContent": {"available": false, "on": false}
+    }
+  },
+  "shared": {
+    "spotlights": {
+      "": [
+        {
+          "id": "new",
+          "name": "New releases",
+          "line": "Just out. Find your next watch.",
+          "dark": 4278921770,
+          "light": 4290766556,
+          "grid": {"type": "all", "preset": "New releases", "sort": "popular", "base": {"recentDays": 60, "fresh": true, "sort": "popular"}, "veraSpot": "new"},
+          "filter": {"recentDays": 60, "fresh": true, "sort": "popular", "rating": 0, "genres": {}, "preset": "New releases"}
+        }
+      ]
+    },
+    "moods": {
+      "": [
+        {
+          "id": "together",
+          "name": "Together",
+          "line": "Family adventures and animated favorites",
+          "icon": "together",
+          "light": 4293377895,
+          "ground": 4281345556,
+          "custom": false,
+          "favorite": false,
+          "pinned": false,
+          "grid": {"type": "all", "preset": "Together", "sort": "popular"}
+        },
+        {
+          "id": "cozy",
+          "name": "Cozy",
+          "line": "Gentle comfort, slice-of-life and warm animation",
+          "icon": "cozy",
+          "light": 4291219085,
+          "ground": 4280691738,
+          "custom": false,
+          "favorite": false,
+          "pinned": false,
+          "grid": {"type": "all", "preset": "Cozy", "sort": "popular"}
+        }
+      ]
+    },
+    "brands": {
+      "all": [
+        {"id": "c:2:Lantern", "name": "Lantern", "line": "Animated films from Lantern", "network": false, "logo": "", "whiteLogo": true, "ground": 4279840043, "light": 4288337354, "grid": {"type": "movie", "preset": "Lantern", "base": {"company": 2, "brand": {"kind": "studio", "name": "Lantern"}}}}
+      ],
+      "movie": [
+        {"id": "c:2:Lantern", "name": "Lantern", "line": "Animated films from Lantern", "network": false, "logo": "", "whiteLogo": true, "ground": 4279840043, "light": 4288337354, "grid": {"type": "movie", "preset": "Lantern", "base": {"company": 2, "brand": {"kind": "studio", "name": "Lantern"}}}}
+      ],
+      "series": []
+    },
+    "icon": {
+      "animation": {"fill": [], "line": ["M2.85 21.1 4.2 15.65 16.05 3.8a2.95 2.95 0 0 1 4.15 4.15L8.35 19.8ZM13.45 6.4l4.15 4.15M4.2 15.65l4.15 4.15M17.85 13.75q.65 3.3 3.95 3.95-3.3.65-3.95 3.95-.65-3.3-3.95-3.95 3.3-.65 3.95-3.95Z"], "solid": [], "stroke": 1.9},
+      "family": {"fill": [], "line": ["M2 11.6 10.8 4a1.85 1.85 0 0 1 2.4 0l8.8 7.6M4.65 9.4v9.05q0 2 2 2h10.7q2 0 2-2V9.4M12 16.5c-6.8-4.25-2-7.35 0-4.65 2-2.7 6.8.4 0 4.65Z"], "solid": [], "stroke": 1.9},
+      "adventure": {"fill": [], "line": ["M1.8 20 10 6.95 18.2 20ZM10 7V2.1l5.7 1.8L10 5.75M6.7 12.2l3.25 1.95 3.35-1.95M14.75 14.45l2.8-4.45 4.65 10h-4"], "solid": [], "stroke": 1.9},
+      "comedy": {"fill": [], "line": ["M3.05 6.4q8.5.95 16-3.15l1.05 6.3c1.25 6.65-4.15 10.55-6.3 11.15C11.2 20.75 5.4 18.45 4.25 12ZM7.75 10.85q1-1.55 2.45-.55M13.85 9.65q1-1.55 2.45-.55M9.2 14.35l7.55-1.55c-.15 4.75-5.2 5.85-7.55 1.55Z"], "solid": [], "stroke": 1.8}
+    },
+    "genreIcon": {
+      "Animation": "animation",
+      "Family": "family",
+      "Adventure": "adventure",
+      "Comedy": "comedy",
+      "": "tvmovie"
+    },
+    "browse": {
+      "New releases": [
+        {
+          "grid": {
+            "type": "all",
+            "sort": "popular",
+            "reverse": false,
+            "genres": {},
+            "decades": [],
+            "languages": [],
+            "rating": 0,
+            "length": "any",
+            "hideWatched": true,
+            "unreleased": false,
+            "preset": "New releases"
+          },
+          "atHome": false,
+          "heading": {"title": "New releases", "line": "Just out. Find your next watch.", "dot": 4290766556},
+          "titles": [
+            {"id": "tt99999961", "type": "movie", "name": "Marble the Otter", "poster": "drawn:poster:Marble the Otter", "background": "drawn:wide:Marble the Otter", "logo": "drawn:logo:Marble the Otter", "year": "2026"},
+            {"id": "tt99999962", "type": "series", "name": "Button Railway", "poster": "drawn:poster:Button Railway", "background": "drawn:wide:Button Railway", "logo": "drawn:logo:Button Railway", "year": "2026-"},
+            {"id": "tt99999963", "type": "movie", "name": "The Kite Bakery", "poster": "drawn:poster:The Kite Bakery", "background": "drawn:wide:The Kite Bakery", "logo": "drawn:logo:The Kite Bakery", "year": "2026"}
+          ],
+          "loading": false,
+          "more": false,
+          "count": "3 titles",
+          "hidden": 0,
+          "types": ["all", "movie", "series"],
+          "choices": 0,
+          "genres": [{"id": "16", "name": "Animation"}, {"id": "10751", "name": "Family"}, {"id": "12", "name": "Adventure"}, {"id": "35", "name": "Comedy"}],
+          "oneGenre": false,
+          "keyed": true,
+          "order": {"sort": "popular", "reverse": false},
+          "opened": {"type": "all", "sort": "popular"},
+          "leaveTo": "Browse"
+        }
+      ]
+    }
+  }
+}

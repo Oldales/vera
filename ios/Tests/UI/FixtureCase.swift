@@ -22,16 +22,18 @@ class FixtureCase: XCTestCase {
         if XCUIDevice.shared.orientation != .portrait { XCUIDevice.shared.orientation = .portrait }
     }
 
-    /** [title]: "series/tt99999911", to open on that title's page. [gallery]: a page of UI/Base/Gallery.swift instead of the app */
-    func open(_ fixture: String, title: String? = nil, gallery: String? = nil, text: TextSize = .normal) throws {
+    /** [title]: "series/tt99999911", to open on that title's page. [gallery]: a page of UI/Base/Gallery.swift instead of the app.
+        [still]: false for a test that swipes back, since with iOS's animations off the page doesn't follow the finger at all */
+    func open(_ fixture: String, title: String? = nil, gallery: String? = nil, text: TextSize = .normal, still: Bool? = nil, posterTitles: Bool = false) throws {
         let file = try XCTUnwrap(Bundle(for: FixtureCase.self).url(forResource: fixture, withExtension: "json", subdirectory: "Fixtures"), "no fixture \(fixture)")
         self.text = text
         app.terminate()
         app = XCUIApplication()
         app.launchArguments = ["-VeraFixture", file.path, "-UIPreferredContentSizeCategoryName", text.rawValue]
-        if still { app.launchArguments += ["-VeraFixtureStill", "YES"] }
+        if still ?? self.still { app.launchArguments += ["-VeraFixtureStill", "YES"] }
         if let title { app.launchArguments += ["-VeraFixtureTitle", title] }
         if let gallery { app.launchArguments += ["-VeraGallery", gallery] }
+        if posterTitles { app.launchArguments += ["-posterLabels", "YES"] }
         app.launch()
     }
 
@@ -63,9 +65,62 @@ class FixtureCase: XCTestCase {
         XCTAssertTrue(element.isHittable, message, file: file, line: line)
     }
 
+    /** Scrolls until [element] can be tapped clear of the bars, up again too when it's above. A list's rows are only there near the
+        screen: one that isn't there yet is looked for further down. Near the screen it's dragged exactly as far as it takes: a
+        swipe goes on by itself, on a small iPhone past the place and back past it again */
+    func scroll(to element: XCUIElement, inset: CGFloat = 100, tries: Int = 20) {
+        var before: CGFloat?
+        for _ in 0..<tries {
+            guard element.exists, element.frame.height > 1 else {
+                app.swipeUp(velocity: .slow)
+                continue
+            }
+            let height = app.frame.height
+            let middle = element.frame.midY
+            let clear = middle >= inset && middle <= height - inset
+            if element.isHittable {
+                // (at the end of a page it may not get any further)
+                if clear { return }
+                if let before, abs(before - middle) < 2 { return }
+            }
+            before = middle
+            let way = clear ? -height * 0.2 : height / 2 - middle
+            if way < -height {
+                app.swipeUp()
+            } else if way > height {
+                app.swipeDown()
+            } else {
+                drag(by: max(-height * 0.4, min(height * 0.4, way)))
+            }
+        }
+    }
+
+    /** Moves the page by [way] points, down when it's more than 0, and holds it there: it doesn't go on by itself */
+    private func drag(by way: CGFloat) {
+        let middle = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        middle.withOffset(CGVector(dx: 0, dy: -way / 2))
+            .press(forDuration: 0.05, thenDragTo: middle.withOffset(CGVector(dx: 0, dy: way / 2)), withVelocity: .slow, thenHoldForDuration: 0.1)
+    }
+
+    /** Slides the line [element] is in sideways until all of it is on the screen: at the largest text the last tab isn't, and a tap
+        there lands nowhere */
+    func slide(to element: XCUIElement) {
+        XCTAssertTrue(element.waitForExistence(timeout: 10), "\(element) isn't there")
+        for _ in 0..<6 where element.frame.maxX > app.frame.width {
+            let line = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: app.frame.width * 0.8, dy: element.frame.midY))
+            line.press(forDuration: 0.05, thenDragTo: line.withOffset(CGVector(dx: -app.frame.width * 0.6, dy: 0)))
+        }
+    }
+
     /** Along the bottom on an iPhone, along the top on an iPad */
     func tab(_ name: String) {
         let bar = app.tabBars.buttons[name].firstMatch
+        // (scrolled down, an iPhone's bar is one round button, the tab that's open: a tap brings the others back)
+        let small = app.tabBars.buttons.matching(NSPredicate(format: "value == %@", "Collapsed")).firstMatch
+        if !bar.exists, small.exists {
+            small.tap()
+            _ = bar.waitForExistence(timeout: 5)
+        }
         (bar.exists ? bar : app.buttons[name].firstMatch).tap()
     }
 

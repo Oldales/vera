@@ -5,6 +5,7 @@ import SwiftUI
  * the ⋮ at the right edge ([more], a menu's lines).
  */
 struct RowHeader<More: View>: View {
+    @Environment(\.dynamicTypeSize) private var textSize
     var title: String
     var see: Route?
     @ViewBuilder var more: More
@@ -36,7 +37,12 @@ struct RowHeader<More: View>: View {
 
     private func words(chevron: Bool) -> some View {
         HStack(spacing: VeraSpace.xs) {
-            Text(title).veraFont(.header).foregroundStyle(Dx.text).lineLimit(1).accessibilityAddTraits(.isHeader)
+            Text(title)
+                .veraFont(.header)
+                .foregroundStyle(Dx.text)
+                .lineLimit(textSize.isAccessibilitySize ? 2 : 1)
+                .multilineTextAlignment(.leading)
+                .accessibilityAddTraits(.isHeader)
             if chevron { Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(Dx.muted).accessibilityHidden(true) }
         }
         .frame(minHeight: VeraSize.touch)
@@ -77,12 +83,54 @@ extension Shelf where More == EmptyView {
 
 /** A row that's still on its way: its title, and posters' places */
 struct ShelfPlaceholder: View {
+    @Environment(\.veraWidth) private var screen
     var title: String
     var body: some View {
-        Shelf(title: title) { ForEach(0..<4, id: \.self) { _ in PosterPlaceholder() } }
+        let count = max(VeraSize.columns(screen) + 1, 4)
+        Shelf(title: title) { ForEach(0..<count, id: \.self) { _ in PosterPlaceholder() } }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(title), loading")
     }
+}
+
+/** One item with a collision-free identity for `ForEach` (mirrors Android's `veraUniqueKeys` in `VeraLazyKeys.kt`) */
+struct VeraKeyed<Item>: Identifiable {
+    let id: String
+    let item: Item
+}
+
+/**
+ * Collision-free keys for `items` from `baseKey`: the first item with a non-empty base key keeps it verbatim
+ * (preserving scroll and animation identity), while blank keys or duplicates receive a deterministic `#n` suffix.
+ */
+func veraUniqueKeys<Item>(_ items: [Item], key baseKey: (Item) -> String) -> [VeraKeyed<Item>] {
+    guard !items.isEmpty else { return [] }
+    var used = Set<String>(minimumCapacity: items.count * 2)
+    var counts = Dictionary<String, Int>(minimumCapacity: items.count)
+    var out: [VeraKeyed<Item>] = []
+    out.reserveCapacity(items.count)
+    for (i, item) in items.enumerated() {
+        let raw = baseKey(item)
+        if !raw.isEmpty, used.insert(raw).inserted {
+            counts[raw] = 1
+            out.append(VeraKeyed(id: raw, item: item))
+        } else {
+            var n = counts[raw] ?? (raw.isEmpty ? i : 1)
+            var candidate = "\(raw)\u{0}#\(n)"
+            while !used.insert(candidate).inserted {
+                n += 1
+                candidate = "\(raw)\u{0}#\(n)"
+            }
+            counts[raw] = n + 1
+            out.append(VeraKeyed(id: candidate, item: item))
+        }
+    }
+    return out
+}
+
+/** Collision-free keys for `[Title]`: keys on `type:id` so movies and series sharing an id never collide, nor duplicates. */
+func veraUniqueTitles(_ items: [Title]) -> [VeraKeyed<Title>] {
+    veraUniqueKeys(items) { "\($0.type):\($0.id)" }
 }
 
 /** Posters in a grid: as many across as Vera has on every phone, tablet and window this wide */
@@ -92,14 +140,16 @@ struct PosterGrid: View {
     var onEnd: (() -> Void)?
 
     var body: some View {
+        let keyed = veraUniqueTitles(items)
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: VeraSpace.posterGap), count: VeraSize.columns(screen)), spacing: VeraSpace.gridRowGap) {
-            ForEach(items) { title in
+            ForEach(keyed) { entry in
+                let title = entry.item
                 NavigationLink(value: Route.title(title.ref)) {
                     PosterCard(title: title, fills: true).zoomSource(title.id)
                 }
                 .buttonStyle(VeraPressStyle())
                 .titleMenu(title)
-                .onAppear { if title.id == items.last?.id { onEnd?() } }
+                .onAppear { if entry.id == keyed.last?.id { onEnd?() } }
             }
         }
         .padding(.horizontal, VeraSpace.gutter)

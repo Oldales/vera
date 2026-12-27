@@ -2,13 +2,22 @@ import SwiftUI
 
 // Buttons, chips, badges and the other small parts (DESIGN.md sections 5 to 7). All of them together: Gallery.swift.
 
-/** What a finger does to a card or a button: it gives a little, and nothing dims */
+/** What a finger does to a card or a button: it gives a little, and nothing dims (still under Reduce Motion) */
 struct VeraPressStyle: ButtonStyle {
     var scale: CGFloat = 0.96
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed ? scale : 1)
-            .animation(VeraMotion.out(VeraMotion.press), value: configuration.isPressed)
+        Face(configuration: configuration, scale: scale)
+    }
+
+    private struct Face: View {
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+        var configuration: ButtonStyleConfiguration
+        var scale: CGFloat
+        var body: some View {
+            configuration.label
+                .scaleEffect(!reduceMotion && configuration.isPressed ? scale : 1)
+                .animation(VeraMotion.calm(reduceMotion, VeraMotion.out(VeraMotion.press)), value: configuration.isPressed)
+        }
     }
 }
 
@@ -24,6 +33,7 @@ struct VeraButtonStyle: ButtonStyle {
     private struct Face: View {
         @Environment(\.isEnabled) private var enabled
         @Environment(\.dynamicTypeSize) private var textSize
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
         var configuration: ButtonStyleConfiguration
         var kind: Kind
         var wide: Bool
@@ -55,8 +65,8 @@ struct VeraButtonStyle: ButtonStyle {
                 .overlay { if kind != .primary { shape.strokeBorder(Dx.border) } }
                 .contentShape(shape)
                 .opacity(enabled ? 1 : 0.45)
-                .scaleEffect(configuration.isPressed ? 0.96 : 1)
-                .animation(VeraMotion.out(VeraMotion.press), value: configuration.isPressed)
+                .scaleEffect(!reduceMotion && configuration.isPressed ? 0.96 : 1)
+                .animation(VeraMotion.calm(reduceMotion, VeraMotion.out(VeraMotion.press)), value: configuration.isPressed)
         }
     }
 }
@@ -144,6 +154,7 @@ struct GlassCircle: View {
 /** A chip's face: ivory when it's on. 36 pt to see, 44 to tap */
 struct ChipFace: View {
     enum Tail { case none, menu, clear }
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var text: String
     var on = false
     var tail = Tail.none
@@ -162,7 +173,7 @@ struct ChipFace: View {
         .background(on ? Dx.ivory : Dx.fill, in: .capsule)
         .frame(minHeight: VeraSize.touch)
         .contentShape(.rect)
-        .animation(VeraMotion.standard(VeraMotion.ui), value: on)
+        .animation(VeraMotion.calm(reduceMotion, VeraMotion.standard(VeraMotion.ui)), value: on)
     }
 }
 

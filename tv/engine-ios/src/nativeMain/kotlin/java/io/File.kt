@@ -18,6 +18,7 @@ class File private constructor(private val at: Path) {
 
     val name: String get() = at.name
     val isFile: Boolean get() = about?.isRegularFile == true
+    val isDirectory: Boolean get() = about?.isDirectory == true
     fun exists(): Boolean = about != null
     fun length(): Long = about?.size ?: 0L
     fun lastModified(): Long = about?.lastModifiedAtMillis ?: 0L
@@ -34,6 +35,7 @@ class File private constructor(private val at: Path) {
     fun writeText(text: String, @Suppress("UNUSED_PARAMETER") charset: JCharset = JCharsets.UTF_8) { failing { files.write(at) { writeUtf8(text) } } }
 
     val path: String get() = at.toString()
+    val absolutePath: String get() = path
     val canonicalPath: String get() = path
     override fun toString() = path
 

@@ -37,10 +37,15 @@ final class Page: NSObject {
     var onReady: (() -> Void)?
     var onGone: (() -> Void)?
     var onState: ((String, JSON?) -> Void)?
+    /** Permanent listener for page events (set once by `Stremio`; never cleared by temporary listeners like `signIn`). */
+    var onPageEvent: ((String, JSON?) -> Void)?
+    /** Temporary single-slot event listener (e.g. `signIn`); clearing it leaves `onPageEvent` intact. */
     var onEvent: ((String, JSON?) -> Void)?
     /** dxbi-tv.js handing a stream to the player (the play payload), and the watch party steering it */
     var onPlay: ((String) -> Void)?
     var onControl: ((JSON) -> Void)?
+    /** What was to play behind the player's cover isn't coming: the cover's own number */
+    var onNextEnd: ((Int) -> Void)?
     var onToast: ((String) -> Void)?
     var onServersFound: (() -> Void)?
 
@@ -166,6 +171,7 @@ final class Page: NSObject {
               post({ op: "veraProbeStream", id: String(id || ""), url: String(url || ""), headers, timeoutMs: Number(timeoutMs) || 5500 });
             },
             veraCheckUpdates: () => post({ op: "veraCheckUpdates" }),
+            veraNextEnd: (t, nextToken) => post({ op: "veraNextEnd", nextToken: Number(nextToken) || 0 }),
             // (no torrentUrl: an iPhone can't download torrents itself; a streaming server plays them)
           };
         })();
@@ -211,6 +217,12 @@ final class Page: NSObject {
         send("watch", ["fields": watched])
     }
 
+    /** Delivers a page event to both the permanent listener (`onPageEvent`) and any active temporary listener (`onEvent`). */
+    func dispatchEvent(_ event: String, args: JSON?) {
+        onPageEvent?(event, args)
+        onEvent?(event, args)
+    }
+
     private func engineMessage(_ text: String) {
         // The shared engine's own, read there and not on the main thread (an account's addons can be a long list)
         if text.hasPrefix(#"{"type":"addons""#) || text.hasPrefix(#"{"type":"rules""#) { return VeraShared.shared.pageSaid(text) }
@@ -233,7 +245,7 @@ final class Page: NSObject {
             VeraShared.shared.pageIs(ready: true)
             onReady?()
         case "event":
-            onEvent?(message.string("event"), message.object("args"))
+            dispatchEvent(message.string("event"), args: message.object("args"))
         default:
             break
         }
@@ -303,6 +315,7 @@ final class Page: NSObject {
         case "engine": engineMessage(body.string("json"))
         case "play": onPlay?(body.string("json"))
         case "control": if let c = Json.decode(body.string("json")) as? JSON { onControl?(c) }
+        case "veraNextEnd": onNextEnd?(body.int("nextToken"))
         case "saveSetting": saveSetting(plugin: body.string("plugin"), key: body.string("key"), valueJson: body.string("value"))
         case "openExternal":
             if let url = URL(string: body.string("url").trimmingCharacters(in: .whitespacesAndNewlines)),

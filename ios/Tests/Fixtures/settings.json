@@ -788,6 +788,41 @@
       "value": "10"
     },
     {
+      "key": "veraUpNextCard",
+      "type": "select",
+      "label": "When credit times aren't known",
+      "description": "How long before the end the Up next card shows when an episode's credits aren't known.",
+      "defaultValue": "50",
+      "options": [
+        {
+          "label": "Off",
+          "value": "0"
+        },
+        {
+          "label": "10 s before the end",
+          "value": "10"
+        },
+        {
+          "label": "20 s before the end",
+          "value": "20"
+        },
+        {
+          "label": "35 s before the end",
+          "value": "35"
+        },
+        {
+          "label": "50 s before the end",
+          "value": "50"
+        },
+        {
+          "label": "60 s before the end",
+          "value": "60"
+        }
+      ],
+      "group": "Episodes & skipping",
+      "value": "50"
+    },
+    {
       "key": "fillerGuide",
       "type": "toggle",
       "label": "Anime filler guide",
@@ -900,6 +935,14 @@
       "accent": "#E5A93C",
       "accentKey": ""
     },
+    "phone.veraProfiles": {
+      "instantHomeSafe": false,
+      "list": [
+        {"id": "main", "name": "Sam", "colour": "#3f7a68", "icon": null, "image": null, "kids": 0, "accent": "", "pinToOpen": false, "autoplay": true, "admin": false, "stremioPin": false, "manageAddons": true},
+        {"id": "two", "name": "Alexandria", "colour": "#7a4a3f", "icon": null, "image": null, "kids": 0, "accent": "", "pinToOpen": false, "autoplay": true, "admin": false, "stremioPin": false, "manageAddons": true},
+        {"id": "three", "name": "Robin", "colour": "#41679a", "icon": null, "image": null, "kids": 12, "accent": "", "pinToOpen": false, "autoplay": true, "admin": false, "stremioPin": false, "manageAddons": true}
+      ]
+    },
     "phone.veraLocked": false,
     "phone.veraMoodsState": {
       "adultContent": {
@@ -908,13 +951,22 @@
       }
     },
     "phone.veraSyncServer": {
+      "enabled": true,
       "stored": "",
-      "builtIn": "built-in",
-      "active": "built-in",
+      "builtIn": "sync.invalid",
+      "active": "sync.invalid",
+      "warning": "Vera sends your Stremio session token to your sync server to verify your account. Only enter a server you run yourself or completely trust.",
       "full": ""
     },
     "phone.veraSyncVault": {
-      "key": ""
+      "account": "fixture-account",
+      "key": "",
+      "error": ""
+    },
+    "phone.veraDeleteData": {
+      "account": "fixture-account",
+      "server": "sync.invalid",
+      "text": "This deletes what the sync server keeps for your Stremio account: profiles, settings, saved API keys, moods, watch stats, problem logs and setups you share.\n\nCloud sync turns off on this device. If you use a setup someone shared with you, its addons and API keys come off.\n\nYour Stremio account, its library and what's on this device stay. Turn Cloud sync off on your other devices too, or they can save data there again.\n\nSync server: sync.invalid"
     },
     "phone.veraForgetPlayFails": {
       "skipped": 0

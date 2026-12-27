@@ -1,0 +1,11 @@
+{
+  "from": "settings.json",
+  "states": {
+    "installed_addons": {"items": []}
+  },
+  "dx": {
+    "phone.veraSyncServer": {"$error": "The page didn't answer"},
+    "phone.veraSyncVault": {"$error": "The page didn't answer"},
+    "phone.veraDeleteData": {"$error": "The page didn't answer"}
+  }
+}
