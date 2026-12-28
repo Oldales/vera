@@ -229,6 +229,20 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   closed captions (`DelayedText.needsSeek`). A slot gets other files later, so what's made for a file (`VeraSubtitleLead`) goes by
   that file's own id, never the slot's. The viewer's own picks drop a file still on its way (`host::userSubtitleAction`, phone and
   TV); one Vera picked that can't be had makes way for the next (`onLateSubtitleFailed`).
+- **Picture subtitles (PGS, VobSub, DVB) stay packed until their track is on** (`VeraPictures.kt`, `SubtitleKeptSpec.lean`). By itself
+  Media3 draws every picture of every track as the file loads and keeps it as a PNG (`CueEncoder`, never as a raw bitmap).
+  `VeraExtractors` gives its readers a parser factory that says it doesn't know these kinds, so they hand on what is in the file;
+  `VeraTextTap` keeps that deflated in `VeraTextTracks` and tells Media3 of the track only. Deflated on purpose: a PGS packet as it
+  is takes about twice as much as its PNG. The track that is on is unpacked by one thread, four pictures ahead of the player, never
+  on the player's own thread. The player reads on as long as there is something, so all that has loaded is soon unpacked: it stays so
+  for the track that is on, within a quarter of the packed room (`Track.keep`), and a jump back unpacks nothing twice. Don't hold
+  pictures back by where the video is instead: the subtitle delay has no limit, so the renderer can be far ahead of it. A DVB packet may
+  only say what changes on the page, so after a jump the ones from the last fresh packet on are unpacked again first (`Track.before`),
+  and `passed` keeps those. The screen size and the ancillary page's colours and shapes outlive a fresh packet, but not
+  `parser.reset()`: each line has the last of them from before it (`Line.setup`), and those go in first. `VeraPictures` catches
+  `OutOfMemoryError` itself: on the loader's thread Media3 did. A stopped video hardly draws, so there the player waits for the
+  pictures that have started (`Track.due`), also for the empty one that takes the last away, 200 ms at most for all of them after a
+  turn (`Track.until`); what isn't there by then comes with a later drawing. One that plays never waits.
 - **Signs are drawn by libass** (`VeraSignStage.kt`, `SubtitleStageSpec.lean`), on a thread of its own. A sign's line travels
   behind the words of its cue (`VeraSignLines.kt`), `DelayedText.kt` takes it off, `VeraMkv.kt` hands over the file's
   fonts. `VeraFrameClock` tells of each frame about 50 ms early and `VeraFramePace.kt` guesses the next one; a drawing

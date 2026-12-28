@@ -822,6 +822,10 @@ class PlayerActivity : AppCompatActivity() {
                 keepScreen()
             }
 
+            override fun onEvents(player: Player, events: Player.Events) {
+                ownText.playing = player.playWhenReady && player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
+            }
+
             override fun onPlaybackStateChanged(state: Int) {
                 keepScreen()
                 if (state == Player.STATE_READY) pushValidSkips(exo.duration)
