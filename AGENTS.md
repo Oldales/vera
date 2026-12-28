@@ -173,7 +173,7 @@ Always check a phone change in the running app: some crashes only show up there.
 ## Proofs first (Lean 4)
 
 Ordering, eligibility, parity and state-machine rules are specified in `vera/proofs/*.lean` (`PickerSpec`,
-`AdultSafetySpec`, `SeriesMergeSpec`, `PartySpec`, `ProfileIsolationSpec`, `DeleteDataSpec`, `ViewerSafetySpec`, `SubtitleAutoSpec`, `SubtitleSignSpec`, `SubtitleReadSpec`, `SubtitleStageSpec`, `SubtitleKeptSpec`, `AudioKeptSpec`, `SubtitleSyncSpec`, `BorrowAudioSpec`,
+`AdultSafetySpec`, `SeriesMergeSpec`, `PartySpec`, `ProfileIsolationSpec`, `DeleteDataSpec`, `ViewerSafetySpec`, `SubtitleAutoSpec`, `SubtitleSignSpec`, `SubtitleReadSpec`, `SubtitleStageSpec`, `SubtitleKeptSpec`, `AudioKeptSpec`, `SubtitleSyncSpec`, `BorrowAudioSpec`, `SeekSpec`,
 `RecommendationSpec`, `MoreLikeCacheSpec`, `CalmFadeSpec`, `TvHomeFocusSpec`, `CatalogScoringSpec`, `UpdateSheetSpec`, `UpdateInstallSpec`,
 `WhatsNewSpec`, `ReleaseNotesSpec`, `RefreshReminderSpec`, `SetupWizardSpec`, `TvNavSpec`, `TvHomeSpec`, `TvSearchSpec`, `TvSettingsSpec`, `CastRelaySpec`, `PageHistorySpec`, `NextEpisodePreloadSpec`, `EngineLockSpec`, `EngineHttpSpec`, `SyncPaceSpec`, `SyncQuotaSpec`, `CatalogStaticSpec`, `SyncPruneSpec`, `SyncStoreSpec`, …). Change the proof before the code, and keep each file clean:
 `lean vera/proofs/<File>.lean` with zero `sorry`s, errors or warnings.
@@ -221,6 +221,19 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   sign's halves as two lines. Not followed: rotation, fades, `\clip`, fonts and drawn shapes. Copies of a sign on one spot
   become one (`VeraSubtitleSigns.layers`). Signs near each other can overlap. A moving sign goes by the frame on screen
   (`VeraFrameClock.kt`), not the player's position, which is a few frames off when paused.
+- **Jumps in the player** (`VeraSeekMode.kt`, `SeekSpec.lean`): the viewer's own (±10 s, the bar, a slide, Skip intro, the small
+  window's buttons) go through `veraJump` or `veraStep`, which may land on a keyframe nearby; a plain `exo.seekTo` is exact (watch
+  party, subtitles, reopening, `MediaSession`). With no keyframe that near, `VeraOwnText` makes it exact too, also in HLS and DASH: Media3 alone
+  goes to the edge of what it may, 5 s off and just as slow. Never call `setSeekParameters` anywhere else, and don't use bare
+  `CLOSEST_SYNC` for ±10 s: with keyframes over 20 s apart, forward goes back. The remote player's bar only jumps when the finger lifts (`SeekDrag`).
+- **Before a video loads, nothing may wait** in `PlayerActivity.onCreate`. `PlayerHooks.prepared()` comes right after
+  `exo.prepare()`: what can be late starts from there. The main thread is quiet long before the first picture, so what takes
+  time on it waits for `onRenderedFirstFrame` and the 180 ms the loading screen fades over it, as Google Cast does
+  (`CastWithPicture`).
+- **The link check's connection is the player's** (`VeraHttp.streamClientBuilder`): OkHttp shares a connection only between clients
+  with an equal `Dns`, so never set one on a stream client. The check's guard against this device's own addresses is in `StreamDns` and,
+  for connections the player already has, `localGuard`. A short answer is read to its end, for 150 ms at most:
+  `call.cancel()` closes the connection.
 - **Many subtitle lines at once:** Media3's renderer reads one line each time it draws, too few after a jump into a scene
   with a sign per frame. `DelayedText.kt` reads on until it's in time, 64 lines at most while it plays (`SubtitleReadSpec.lean`).
 - **Tracks that don't play aren't loaded** (`setLoadOnlySelectedTracks` in `VeraPlayback.kt`), so Media3 has nothing of an
@@ -261,7 +274,8 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   behind the words of its cue (`VeraSignLines.kt`), `DelayedText.kt` takes it off, `VeraMkv.kt` hands over the file's
   fonts. `VeraFrameClock` tells of each frame about 50 ms early and `VeraFramePace.kt` guesses the next one; a drawing
   made for a guess only stays when the frame that comes has the same lines. `VeraSubtitleLayer.kt` still works out where signs
-  are, to keep dialogue off them, and draws them itself where libass isn't used (Android 7, or no room left for its font settings). Dialogue never goes to libass: it keeps the
+  are, to keep dialogue off them, and draws them itself where libass isn't used (Android 7, or it can't load or has no room left for its font settings: `broken`). Its library loads there too, for the first sign, so
+  other videos never pay for it. Dialogue never goes to libass: it keeps the
   viewer's look. The emulator is too slow to judge a sign's timing by; the ARM build there also can't see the font settings.
 - **Subtitles that sync themselves** (the phone's player and its casts, `SubtitleSyncSpec.lean`, how it works and its results in
   [tv/README.md](tv/README.md)): `SyncSpeech`, `SyncEar`, `SyncMatch`, `SyncRules` and `SyncDirector` have nothing of Android in
@@ -281,7 +295,8 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   is a hard 2dp whatever the size.
 - **Casting:** Google Cast's first start takes 0.15–0.25 s, so a title page starts it once drawn, mostly in the
   background (`CastStart.kt`, `CastStartSpec.lean`). `Cast.context`, `Cast.connected` and `Cast.watch` wait for that
-  start: use them for Play and the player, and `rememberCasting()` or `Cast.ready` while a screen is drawn.
+  start: use them for Play, and `rememberCasting()` or `Cast.ready` while a screen is drawn. The phone's player never waits:
+  `Cast.whenReady` tells it, and it sends the start 0.25 s after its first picture (2 s without one at most).
   One playback on the TV is a `CastRun` (no SDK in it, so `CastRunTest` plays the TV through `CastTv`); screens read
   `Cast.state` and call `Cast`. Each load carries its playback and number (`customData`), and a status about another one says
   nothing. **A TV can't move a subtitle's lines**, so it gets the file that shows as 57 copies (`CastCopies.kt`), and a new timing is

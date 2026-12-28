@@ -5,7 +5,26 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.util.AttributeSet
+import android.view.MotionEvent
 import android.view.View
+
+/** Vera: a finger on the bar (`SeekSpec.lean`): the bar follows it, and the video goes there once it lifts */
+class SeekDrag {
+    /** Where the finger is (0 to 1); null: the bar shows where the video is */
+    var at: Float? = null
+        private set
+
+    /** Where to jump now; null for nowhere */
+    fun touch(action: Int, part: Float): Float? {
+        val place = part.coerceIn(0f, 1f)
+        when (action) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> at = place
+            MotionEvent.ACTION_UP -> { at = null; return place }
+            MotionEvent.ACTION_CANCEL -> at = null
+        }
+        return null
+    }
+}
 
 /** The player's seek bar: what's played in the accent colour, what's loaded in grey, a knob when selected */
 class SeekLine(context: Context, attrs: AttributeSet?) : View(context, attrs) {

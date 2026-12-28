@@ -1,6 +1,7 @@
 package com.notdxbi.dxbi.tv
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -11,6 +12,7 @@ import com.notdxbi.dxbi.tv.playback.VeraStallVerdict
 import com.notdxbi.dxbi.tv.playback.VeraThroughput
 import com.notdxbi.dxbi.tv.playback.veraDowngradeLabel
 import com.notdxbi.dxbi.tv.playback.veraPickDowngrade
+import com.notdxbi.dxbi.tv.playback.veraLoadControl
 import com.notdxbi.dxbi.tv.playback.veraTvBufferBytes
 import com.notdxbi.dxbi.tv.playback.veraTvDowngradeToast
 
@@ -97,6 +99,29 @@ class VeraThroughputTest {
         // Already on lightest tier -> null
         val none = veraPickDowngrade(listOf(VeraQualityChoice("#/player/720", "720p", 720, 4.0, true)), 4.0, 2.0)
         assertNull("expected null when no lighter tier exists", none)
+    }
+
+    /** A TV's own buffer size, through Media3's own decision */
+    @Test
+    fun aStreamStartsWithOneSecondAndGoesOnAfterAWaitWithThree() {
+        val mib = 1024L * 1024L
+        val player = androidx.media3.exoplayer.analytics.PlayerId.UNSET
+        val timeline = androidx.media3.exoplayer.source.SinglePeriodTimeline(
+            3_600_000_000L, true, false, false, null, androidx.media3.common.MediaItem.Builder().setMediaId("film").build(),
+        )
+        val period = androidx.media3.exoplayer.source.MediaSource.MediaPeriodId(timeline.getUidOfPeriod(0))
+        for (lowRam in listOf(true, false)) {
+            val control = veraLoadControl(veraTvBufferBytes(lowRam, 256L * mib), backMs = 10_000)
+            control.onPrepared(player)
+            fun starts(aheadMs: Long, again: Boolean) = control.shouldStartPlayback(
+                androidx.media3.exoplayer.LoadControl.Parameters(player, timeline, period, 0, aheadMs * 1000, 1f, true, again, androidx.media3.common.C.TIME_UNSET, androidx.media3.common.C.TIME_UNSET),
+            )
+            assertFalse(starts(999, again = false))
+            assertTrue(starts(1_000, again = false))
+            assertFalse(starts(2_999, again = true))
+            assertTrue(starts(3_000, again = true))
+            assertEquals(10_000_000L, control.getBackBufferDurationUs(player))
+        }
     }
 
     @Test
