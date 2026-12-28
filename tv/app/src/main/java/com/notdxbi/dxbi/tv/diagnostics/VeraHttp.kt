@@ -13,6 +13,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import okhttp3.brotli.BrotliInterceptor
 import okio.Buffer
 import org.json.JSONObject
 import java.io.File
@@ -196,6 +197,7 @@ object VeraHttp {
 
     private val fallbackApiClient: OkHttpClient by lazy {
         newBuilder()
+            .addInterceptor(BrotliInterceptor)
             .followRedirects(false)
             .followSslRedirects(false)
             .connectTimeout(12, TimeUnit.SECONDS)
@@ -226,6 +228,7 @@ object VeraHttp {
             val marker = File(dir.parentFile ?: dir, "${dir.name}.private-purged")
             privatePurgeMarker = if (marker.exists()) null else marker
             _apiClient = newBuilder()
+                .addInterceptor(BrotliInterceptor)
                 .cache(cache)
                 .followRedirects(false)
                 .followSslRedirects(false)

@@ -42,6 +42,7 @@ internal object VeraTitlePrefetch {
     private const val LIKELY_MS = 300L
 
     @Volatile private var app: Context? = null
+    @Volatile private var defaultAudienceCheck: () -> Boolean = { false }
     private val titles = HashMap<String, Title>()
     private var settledAddons: List<AddonDescriptor> = emptyList()
     private val pressedMeta = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
@@ -52,6 +53,11 @@ internal object VeraTitlePrefetch {
     /** Settled addon list for the active viewer so likely/pressed prefetches can also warm `fetchMeta`. */
     fun setAddons(addons: List<AddonDescriptor>) {
         synchronized(titles) { settledAddons = addons }
+    }
+
+    /** Registers the live default-audience check from [com.notdxbi.dxbi.tv.phone.Stremio]; fails closed (`false`). */
+    fun setAudienceCheck(check: () -> Boolean) {
+        defaultAudienceCheck = check
     }
 
     /** About is IMDb's titles' (Cinemeta, TMDB and TVDB look them up by IMDb id) */
@@ -124,7 +130,7 @@ internal object VeraTitlePrefetch {
             } else null
             val aboutDeferred = async {
                 VeraAboutCache[t.type, t.id] ?: run {
-                    val o = net.about.about(t.type, t.id)
+                    val o = net.about.about(t.type, t.id, defaultAudience = defaultAudienceCheck())
                     // (an answer made without TMDB, as it was too slow, isn't kept: the page asks again for the full one)
                     VeraAbout.from(o)?.also { if (o?.optBoolean("withoutTmdb") != true) VeraAboutCache[t.type, t.id] = it }
                 }
@@ -150,6 +156,25 @@ internal object VeraTitlePrefetch {
                         )
                         VeraTitleInk.prepare(context, t, logoUrl)
                     } catch (ce: kotlinx.coroutines.CancellationException) { throw ce } catch (_: Exception) {}
+                }
+            }
+            // Warm free static catalog neighbor + franchise shards on press/likely when unmetered and on the
+            // default audience (`CatalogStaticSpec.staticPrefetchAllowed`). Uses static-only entry points so
+            // prefetch never falls back to the dynamic Worker (0 Worker invocations).
+            if ((pressed || likely) && !onMetered && net.catalog.staticEnabled() && defaultAudienceCheck()) {
+                val media = if (t.type == "movie") "movie" else "tv"
+                launch {
+                    try { net.catalog.warmStaticFranchise(t.id) }
+                    catch (ce: kotlinx.coroutines.CancellationException) { throw ce }
+                    catch (_: Exception) {}
+                }
+                val tid = net.catalog.cachedTmdbId(t.id, media)
+                if (tid != null) {
+                    launch {
+                        try { net.catalog.warmStaticNeighbors(media, tid, limit = 18) }
+                        catch (ce: kotlinx.coroutines.CancellationException) { throw ce }
+                        catch (_: Exception) {}
+                    }
                 }
             }
             val card = veraGridPoster(t.art)

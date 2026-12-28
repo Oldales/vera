@@ -587,6 +587,44 @@ export function buildStaticCatalogAssets({
       }
     }
 
+    // 5b. Compact bidirectional non-adult TMDB<->IMDb ID map (`s/v1/ids.json`, ~180 KB brotli for 54k titles).
+    // Strictly omits `is_adult = 1` rows (`CatalogStaticSpec.staticIdMapIncludes`), caps numeric IDs at signed
+    // 32-bit int max (`0x7fffffff`) so JS `Int32Array` and Kotlin `IntArray` stay lossless without overflow,
+    // and sorts each array by ascending `tmdb_id` for O(log N) binary search with zero load-time sorting.
+    const MAX_INT32 = 0x7fffffff;
+    const moviePairs = [];
+    const tvPairs = [];
+    const seenMovieTmdb = new Set();
+    const seenTvTmdb = new Set();
+    for (const r of titleRows) {
+      if (Number(r.is_adult) !== 0) continue;
+      const tid = Number(r.tmdb_id);
+      if (!Number.isInteger(tid) || tid <= 0 || tid > MAX_INT32) continue;
+      const imdb = typeof r.imdb_id === "string" ? r.imdb_id.trim() : "";
+      if (!/^tt\d{7,10}$/.test(imdb)) continue;
+      const digits = imdb.slice(2);
+      const imdbNum = Number(digits);
+      if (!Number.isInteger(imdbNum) || imdbNum <= 0 || imdbNum > MAX_INT32 || String(imdbNum).padStart(7, "0") !== digits) continue;
+      if (r.media === "movie") {
+        if (seenMovieTmdb.has(tid)) continue;
+        seenMovieTmdb.add(tid);
+        moviePairs.push([tid, imdbNum]);
+      } else if (r.media === "tv") {
+        if (seenTvTmdb.has(tid)) continue;
+        seenTvTmdb.add(tid);
+        tvPairs.push([tid, imdbNum]);
+      }
+    }
+    moviePairs.sort((a, b) => a[0] - b[0]);
+    tvPairs.sort((a, b) => a[0] - b[0]);
+    const movieIdPairs = [];
+    for (const [tid, inum] of moviePairs) movieIdPairs.push(tid, inum);
+    const tvIdPairs = [];
+    for (const [tid, inum] of tvPairs) tvIdPairs.push(tid, inum);
+    const idsJson = JSON.stringify({ v: STATIC_VERSION, m: movieIdPairs, t: tvIdPairs });
+    const idsBytes = Buffer.byteLength(idsJson, "utf8");
+    writeFileSync(join(v1Dir, "ids.json"), idsJson);
+
     // 6. Emit shards (omitting any R2-backed group whose source shards were not supplied so clients fail open), meta.json, and `_headers`
     const emptyStats = { shards: 0, nonEmpty: 0, maxBytes: 0, totalBytes: 0 };
     const tStats = writeShardBuckets(v1Dir, "t", titleBuckets, NEIGHBOR_SHARD_BITS);
@@ -625,8 +663,8 @@ export function buildStaticCatalogAssets({
     writeFileSync(join(v1Dir, "meta.json"), JSON.stringify(metaPayload));
     writeFileSync(join(outDir, "_headers"), STATIC_HEADERS);
 
-    const totalFiles = 2 + browseCount + tStats.shards + epStats.shards + nbStats.shards + frStats.shards + frtStats.shards;
-    const totalBytes = browseBytes + tStats.totalBytes + epStats.totalBytes + nbStats.totalBytes + frStats.totalBytes + frtStats.totalBytes;
+    const totalFiles = 3 + browseCount + tStats.shards + epStats.shards + nbStats.shards + frStats.shards + frtStats.shards;
+    const totalBytes = idsBytes + browseBytes + tStats.totalBytes + epStats.totalBytes + nbStats.totalBytes + frStats.totalBytes + frtStats.totalBytes;
 
     return {
       catalogVersion: metaPayload.catalogVersion,
@@ -643,6 +681,7 @@ export function buildStaticCatalogAssets({
         nb: nbStats,
         fr: frStats,
         frt: frtStats,
+        ids: { files: 1, moviePairs: movieIdPairs.length / 2, tvPairs: tvIdPairs.length / 2, totalBytes: idsBytes },
         browse: { files: browseCount, totalBytes: browseBytes },
       },
     };

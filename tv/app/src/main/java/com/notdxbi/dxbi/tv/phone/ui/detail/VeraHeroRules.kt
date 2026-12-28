@@ -27,9 +27,27 @@ internal fun veraHeroBase(portrait: Boolean, t: Title): List<String> =
 
 private val tmdbImageFile = Regex("^https://image\\.tmdb\\.org/t/p/[a-z0-9]+/([A-Za-z0-9_.-]+)$")
 
+/** The TMDB filename portion of [url] (ignoring size like `w342` vs `w780`), or null for non-TMDB URLs. */
+internal fun veraTmdbImageFile(url: String?): String? =
+    url?.let { tmdbImageFile.find(it)?.groupValues?.get(1) }
+
+/** True when [a] and [b] are TMDB image URLs pointing to the exact same file (any size). */
+internal fun veraSameTmdbImage(a: String?, b: String?): Boolean {
+    val fa = veraTmdbImageFile(a) ?: return false
+    val fb = veraTmdbImageFile(b) ?: return false
+    return fa == fb
+}
+
+/**
+ * First hero candidate that isn't already known to be the exact same TMDB file as [card],
+ * so speculative prefetching downloads the candidate likely to win instead of a guaranteed duplicate.
+ */
+internal fun veraFirstDistinctHeroCandidate(card: String?, candidates: List<VeraHeroCandidate>): VeraHeroCandidate? =
+    candidates.firstOrNull { !veraSameTmdbImage(card, it.url) } ?: candidates.firstOrNull()
+
 /** Whether a TMDB poster has words on it (its title, mostly), as About's TMDB images say; null: not known */
 internal fun veraPosterWorded(url: String?, about: VeraAbout?): Boolean? {
-    val file = url?.let { tmdbImageFile.find(it)?.groupValues?.get(1) } ?: return null
+    val file = veraTmdbImageFile(url) ?: return null
     return about?.posterText?.get(file)
 }
 

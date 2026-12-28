@@ -40,7 +40,7 @@ internal object PhoneUiSessionAdapter {
         }
         registry.registerViewerCleanup("VeraAboutCache") { VeraAboutCache.clear() }
         registry.registerViewerCleanup("VeraTitlePrefetch") { VeraTitlePrefetch.clear() }
-        registry.registerViewerCleanup("VeraHeroPick") { VeraHeroPick.clear() }
+        registry.registerViewerCleanup("VeraHeroPick") { VeraHeroPick.clear(app) }
         registry.registerViewerCleanup("VeraBillboard") { VeraBillboard.onViewerSwitch() }
         registry.registerViewerCleanup("VeraSearchFocus") { VeraSearchFocus.clear() }
         registry.registerViewerCleanup("CoilCache") {
@@ -67,7 +67,7 @@ internal object PhoneUiSessionAdapter {
         // API key-change tier (5 UI singletons)
         registry.registerKeyChangeCleanup("VeraAboutCache") { VeraAboutCache.clear() }
         registry.registerKeyChangeCleanup("VeraTitlePrefetch") { VeraTitlePrefetch.clear() }
-        registry.registerKeyChangeCleanup("VeraHeroPick") { VeraHeroPick.clear() }
+        registry.registerKeyChangeCleanup("VeraHeroPick") { VeraHeroPick.clear(app) }
         registry.registerKeyChangeCleanup("VeraBillboard") { VeraBillboard.clearLogoPicks() }
         registry.registerKeyChangeCleanup("VeraTitleInk") { VeraTitleInk.forget() }
         registry.registerAccountCleanup("VeraTitleInk") { VeraTitleInk.forget() }

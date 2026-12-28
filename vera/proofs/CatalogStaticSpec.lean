@@ -229,4 +229,187 @@ theorem static_neighbors_match_worker_default (top24 : List NbRow) (wantMedia : 
       = workerDefaultNeighbors top24 wantMedia limit := by
   rfl
 
+/-- Early speculative prestart of franchise/neighbor lookups before TMDB details resolve is allowed
+    only when both the audience is static-eligible AND static assets are enabled (not in cooldown),
+    guaranteeing zero speculative dynamic Worker traffic. -/
+def prestartStaticAllowed (kind : RouteKind) (a : Audience) (staticEnabled : Bool) : Bool :=
+  staticAllowed kind a && staticEnabled
+
+theorem prestart_never_hits_worker_when_static_down (kind : RouteKind) (a : Audience) :
+    prestartStaticAllowed kind a false = false := by
+  simp [prestartStaticAllowed]
+
+theorem prestart_never_runs_for_restricted_franchise (a : Audience) (staticEnabled : Bool)
+    (h : a.kidsSafe = true ∨ a.maxAge.isSome = true ∨ a.includeAdult = true) :
+    prestartStaticAllowed .franchise a staticEnabled = false := by
+  have hna := restricted_never_static_franchise a h
+  simp [prestartStaticAllowed, hna]
+
+theorem prestart_never_runs_for_restricted_neighbors (a : Audience) (staticEnabled : Bool)
+    (h : a.kidsSafe = true ∨ a.maxAge.isSome = true ∨ a.includeAdult = true) :
+    prestartStaticAllowed .neighbors a staticEnabled = false := by
+  have hna := restricted_never_static_neighbors a h
+  simp [prestartStaticAllowed, hna]
+
+/-- Minimum unique, released, non-adult, same-media candidates (carrying IMDb ID and poster
+    and passing the full-path eligibility filter) required for the C2 static-catalog + TMDB-recs
+    fast path to answer without issuing TMDB keyword-discover, studio, network, or credits fan-out. -/
+def FAST_CATALOG_MIN : Nat := 12
+
+/-- Whether More Like This may use the C2 fast path (static Layer 2 + Layer 3 shards blended with
+    TMDB `recommendations` + `similar` from the parallel detail call, skipping 16x keyword discover,
+    studio, network, and credits fan-out):
+    - default audience only (`staticAllowed .neighbors` and `.franchise`),
+    - static edge assets enabled (not in cooldown),
+    - AI reranking off,
+    - parallel TMDB detail succeeded (`detailOk`, supplying genres, `belongs_to_collection`, and recs/similar),
+    - detail carried at least one genre (`hasGenres`),
+    - static neighbor lookup succeeded (`catOk`) and returned at least one catalog neighbor (`hasCatalogNeighbors`),
+    - franchise lookup completed (`frComplete`),
+    - either the catalog returned a Collection OR the title is a standalone movie whose parallel TMDB
+      detail confirms `belongs_to_collection` is absent (`hasCollectionOrStandaloneMovie`, preserving
+      TMDB/TVDB/AniList and series sibling collection building),
+    - at least `FAST_CATALOG_MIN` eligible candidates remain after collection exclusions.
+    Note on adult filtering: static shards and `ids.json` strictly omit `is_adult = 1`, while TMDB-sourced
+    recommendations/similar pass the same `isAdultMetaRow` / `adult` filtering as the full path
+    (so C2 candidates are a subset of full-path eligibility). -/
+def catalogFastPathAllowed
+    (a : Audience)
+    (staticEnabled : Bool)
+    (wantAi : Bool)
+    (detailOk : Bool)
+    (hasGenres : Bool)
+    (catOk : Bool)
+    (hasCatalogNeighbors : Bool)
+    (frComplete : Bool)
+    (hasCollectionOrStandaloneMovie : Bool)
+    (validCount : Nat) : Bool :=
+  staticAllowed .neighbors a
+    && staticAllowed .franchise a
+    && staticEnabled
+    && !wantAi
+    && detailOk
+    && hasGenres
+    && catOk
+    && hasCatalogNeighbors
+    && frComplete
+    && hasCollectionOrStandaloneMovie
+    && decide (validCount ≥ FAST_CATALOG_MIN)
+
+theorem fast_path_never_for_restricted (a : Audience)
+    (staticEnabled wantAi detailOk hasGenres catOk hasCatNb frComplete hasColOrStandalone : Bool) (n : Nat)
+    (h : a.kidsSafe = true ∨ a.maxAge.isSome = true ∨ a.includeAdult = true) :
+    catalogFastPathAllowed a staticEnabled wantAi detailOk hasGenres catOk hasCatNb frComplete hasColOrStandalone n = false := by
+  have hna := restricted_never_static_neighbors a h
+  simp [catalogFastPathAllowed, hna]
+
+theorem fast_path_never_when_static_down (a : Audience)
+    (wantAi detailOk hasGenres catOk hasCatNb frComplete hasColOrStandalone : Bool) (n : Nat) :
+    catalogFastPathAllowed a false wantAi detailOk hasGenres catOk hasCatNb frComplete hasColOrStandalone n = false := by
+  simp [catalogFastPathAllowed]
+
+theorem fast_path_never_when_ai_rerank_on (a : Audience)
+    (staticEnabled detailOk hasGenres catOk hasCatNb frComplete hasColOrStandalone : Bool) (n : Nat) :
+    catalogFastPathAllowed a staticEnabled true detailOk hasGenres catOk hasCatNb frComplete hasColOrStandalone n = false := by
+  simp [catalogFastPathAllowed]
+
+theorem fast_path_never_when_detail_failed (a : Audience)
+    (staticEnabled wantAi hasGenres catOk hasCatNb frComplete hasColOrStandalone : Bool) (n : Nat) :
+    catalogFastPathAllowed a staticEnabled wantAi false hasGenres catOk hasCatNb frComplete hasColOrStandalone n = false := by
+  simp [catalogFastPathAllowed]
+
+theorem fast_path_never_without_genres (a : Audience)
+    (staticEnabled wantAi detailOk catOk hasCatNb frComplete hasColOrStandalone : Bool) (n : Nat) :
+    catalogFastPathAllowed a staticEnabled wantAi detailOk false catOk hasCatNb frComplete hasColOrStandalone n = false := by
+  simp [catalogFastPathAllowed]
+
+theorem fast_path_never_when_catalog_failed (a : Audience)
+    (staticEnabled wantAi detailOk hasGenres hasCatNb frComplete hasColOrStandalone : Bool) (n : Nat) :
+    catalogFastPathAllowed a staticEnabled wantAi detailOk hasGenres false hasCatNb frComplete hasColOrStandalone n = false := by
+  simp [catalogFastPathAllowed]
+
+theorem fast_path_never_without_catalog_neighbors (a : Audience)
+    (staticEnabled wantAi detailOk hasGenres catOk frComplete hasColOrStandalone : Bool) (n : Nat) :
+    catalogFastPathAllowed a staticEnabled wantAi detailOk hasGenres catOk false frComplete hasColOrStandalone n = false := by
+  simp [catalogFastPathAllowed]
+
+theorem fast_path_never_when_franchise_incomplete (a : Audience)
+    (staticEnabled wantAi detailOk hasGenres catOk hasCatNb hasColOrStandalone : Bool) (n : Nat) :
+    catalogFastPathAllowed a staticEnabled wantAi detailOk hasGenres catOk hasCatNb false hasColOrStandalone n = false := by
+  simp [catalogFastPathAllowed]
+
+theorem fast_path_never_without_collection_or_standalone_movie (a : Audience)
+    (staticEnabled wantAi detailOk hasGenres catOk hasCatNb frComplete : Bool) (n : Nat) :
+    catalogFastPathAllowed a staticEnabled wantAi detailOk hasGenres catOk hasCatNb frComplete false n = false := by
+  simp [catalogFastPathAllowed]
+
+theorem fast_path_never_when_under_min (a : Audience)
+    (staticEnabled wantAi detailOk hasGenres catOk hasCatNb frComplete hasColOrStandalone : Bool) (n : Nat)
+    (h : n < FAST_CATALOG_MIN) :
+    catalogFastPathAllowed a staticEnabled wantAi detailOk hasGenres catOk hasCatNb frComplete hasColOrStandalone n = false := by
+  have hge : ¬ (n ≥ FAST_CATALOG_MIN) := Nat.not_le.mpr h
+  simp [catalogFastPathAllowed, hge]
+
+/-- Static bidirectional TMDB<->IMDb ID map (`/s/v1/ids.json`) emits only non-adult rows with valid
+    positive 32-bit IDs (`<= 2^31 - 1`), is only read/warmed for the default audience when static
+    assets are enabled, and uses an isolated backoff so a 404 or error never trips main static cooldown. -/
+def MAX_STATIC_INT32 : Nat := 2147483647
+
+def staticIdMapIncludes (isAdult : Bool) (tmdbId : Nat) (imdbNum : Nat) : Bool :=
+  !isAdult && decide (tmdbId > 0) && decide (tmdbId ≤ MAX_STATIC_INT32)
+    && decide (imdbNum > 0) && decide (imdbNum ≤ MAX_STATIC_INT32)
+
+theorem static_id_map_never_includes_adult (tmdbId imdbNum : Nat) :
+    staticIdMapIncludes true tmdbId imdbNum = false := by
+  simp [staticIdMapIncludes]
+
+def staticIdMapAllowed (a : Audience) (staticEnabled : Bool) : Bool :=
+  staticAllowed .neighbors a && staticEnabled
+
+theorem static_id_map_never_for_restricted (a : Audience) (staticEnabled : Bool)
+    (h : a.kidsSafe = true ∨ a.maxAge.isSome = true ∨ a.includeAdult = true) :
+    staticIdMapAllowed a staticEnabled = false := by
+  have hna := restricted_never_static_neighbors a h
+  simp [staticIdMapAllowed, hna]
+
+theorem static_id_map_never_when_static_down (a : Audience) :
+    staticIdMapAllowed a false = false := by
+  simp [staticIdMapAllowed]
+
+structure StaticIdMapCooldownState where
+  mainStaticDown : Bool
+  idMapBackoff : Bool
+  deriving DecidableEq, Repr
+
+def onIdMapFailure (s : StaticIdMapCooldownState) : StaticIdMapCooldownState :=
+  { s with idMapBackoff := true }
+
+theorem id_map_failure_preserves_main_static_cooldown (s : StaticIdMapCooldownState) :
+    (onIdMapFailure s).mainStaticDown = s.mainStaticDown := by
+  rfl
+
+/-- Title card hover/press prefetch may warm static catalog shards ONLY for the default audience when
+    static assets are enabled, and MUST use static-only entry points (never falling back to the Worker). -/
+def staticPrefetchAllowed (a : Audience) (staticEnabled : Bool) : Bool :=
+  staticAllowed .franchise a && staticAllowed .neighbors a && staticEnabled
+
+theorem static_prefetch_never_for_restricted (a : Audience) (staticEnabled : Bool)
+    (h : a.kidsSafe = true ∨ a.maxAge.isSome = true ∨ a.includeAdult = true) :
+    staticPrefetchAllowed a staticEnabled = false := by
+  have hfr := restricted_never_static_franchise a h
+  simp [staticPrefetchAllowed, hfr]
+
+theorem static_prefetch_never_when_static_down (a : Audience) :
+    staticPrefetchAllowed a false = false := by
+  simp [staticPrefetchAllowed]
+
+/-- Direct `/s/v1/fr/<shard>.json` lookup from a cached title's `collectionId` skips the `frt` hop
+    only when `isTmdbColAlias = false`; a miss in `fr` still falls back to `frt -> fr`. -/
+def directFranchiseTry (hasCachedCid : Bool) (isTmdbColAlias : Bool) : Bool :=
+  hasCachedCid && !isTmdbColAlias
+
+theorem tmdb_col_alias_never_skips_frt (hasCachedCid : Bool) :
+    directFranchiseTry hasCachedCid true = false := by
+  simp [directFranchiseTry]
+
 end CatalogStaticSpec

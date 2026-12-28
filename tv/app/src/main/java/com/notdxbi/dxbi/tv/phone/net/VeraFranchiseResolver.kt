@@ -3,6 +3,7 @@ package com.notdxbi.dxbi.tv.phone.net
 import com.notdxbi.dxbi.tv.diagnostics.VeraHttp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
@@ -27,6 +28,7 @@ import java.util.concurrent.atomic.AtomicReferenceArray
 
 /** Internal provider port for precomputed catalog franchises (`GET /v1/franchise/:id`). */
 internal interface FranchiseCatalogPort {
+    fun isStaticEnabled(): Boolean = false
     suspend fun fetchFranchise(collectionOrTitleId: String, timeoutMs: Long): VeraCatalogClient.FranchiseResult
     suspend fun fetchFranchise(
         collectionOrTitleId: String,
@@ -116,6 +118,7 @@ class VeraFranchiseResolver internal constructor(
     ) : this(
         catalogPort = catalog?.let { c ->
             object : FranchiseCatalogPort {
+                override fun isStaticEnabled(): Boolean = c.staticEnabled()
                 override suspend fun fetchFranchise(collectionOrTitleId: String, timeoutMs: Long) =
                     c.fetchFranchise(collectionOrTitleId, timeoutMs)
                 override suspend fun fetchFranchise(
@@ -174,6 +177,8 @@ class VeraFranchiseResolver internal constructor(
 
     internal val hasCatalog: Boolean get() = catalogPort != null
 
+    internal val hasStaticCatalog: Boolean get() = catalogPort?.isStaticEnabled() == true
+
     internal fun hasTvdbConfigured(): Boolean = tvdbPort?.isConfigured() == true
 
     /** Resolves a franchise directly from precomputed catalog when no TMDB key is configured. */
@@ -197,6 +202,33 @@ class VeraFranchiseResolver internal constructor(
         includeAdult = includeAdult,
     )
 
+    /**
+     * Pre-fetches a default-audience static catalog franchise for [imdbId] before TMDB `/find` and details finish,
+     * returning `(result, failed)` so the caller only folds failures into `completeFlag` if used.
+     * Callers gate this on default audience + [hasStaticCatalog] (`CatalogStaticSpec.prestartStaticAllowed`).
+     */
+    internal suspend fun prefetchCatalogFranchise(
+        type: String,
+        imdbId: String,
+        today: String,
+        colDeadlineMs: Long,
+        imgBase: String = normalizedImageBase,
+    ): Pair<CollectionResolveResult, Boolean> {
+        val localComplete = AtomicBoolean(true)
+        val res = catalogFranchiseCollection(
+            type = type,
+            imdbId = imdbId,
+            today = today,
+            deadlineMs = colDeadlineMs,
+            completeFlag = localComplete,
+            imgBase = imgBase,
+            kidsSafe = false,
+            maxAge = null,
+            includeAdult = false,
+        )
+        return res to !localComplete.get()
+    }
+
     internal suspend fun resolveCollection(
         tmdbPort: FranchiseTmdbPort,
         type: String,
@@ -213,6 +245,7 @@ class VeraFranchiseResolver internal constructor(
         kidsSafe: Boolean = false,
         maxAge: Int? = null,
         includeAdult: Boolean = false,
+        prestartedCatalog: Deferred<Pair<CollectionResolveResult, Boolean>>? = null,
     ): CollectionResolveResult {
         val imgBase = tmdbPort.imageBase.trimEnd('/')
         val allowAdult = includeAdult && !kidsSafe && maxAge == null
@@ -302,7 +335,11 @@ class VeraFranchiseResolver internal constructor(
         val curPoster = details.optStr("poster_path").takeIf { TMDB_PATH_RE.matches(it) }?.let { "$imgBase/w342$it" }
         val canAskTvdb = tvdbPort != null && tvdbPort.isConfigured() && IMDB_ID_RE.matches(imdbId)
 
-        if (catalogPort != null && IMDB_ID_RE.matches(imdbId)) {
+        if (prestartedCatalog != null) {
+            val (catRes, catFailed) = prestartedCatalog.await()
+            if (catFailed) completeFlag.set(false)
+            if (catRes.collection != null) return catRes
+        } else if (catalogPort != null && IMDB_ID_RE.matches(imdbId)) {
             val catRes = catalogFranchiseCollection(
                 type,
                 imdbId,

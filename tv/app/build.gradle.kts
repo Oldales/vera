@@ -438,6 +438,7 @@ dependencies {
     // Vera: libass draws the signs of anime subtitles (VeraSignStage.kt)
     implementation("io.github.peerless2012:ass-kt:0.5.1")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("com.squareup.okhttp3:okhttp-brotli:4.12.0")
     // Torrents played on the TV itself (no streaming server needed): libtorrent, and a small local
     // web server that hands the downloading file to the player
     implementation("org.libtorrent4j:libtorrent4j:2.1.0-39")
