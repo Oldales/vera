@@ -31,7 +31,6 @@
 
 - **Moods**, for when "I don't know, something cozy" is the whole plan. Or type your own: "90s heist, no horror".
 - **Your phone as the TV's remote.** Pick 4K, 1080p or 720p, fix the subtitles from the couch, and move the film from phone to TV and back without losing your place. *(Android phone)*
-- **Dubs for everything except anime.** Japanese and Korean titles start in their own language, whatever you picked for the rest.
 - **Anime signs** in their own fonts and colours, right where they belong.
 - **Film series in order.** A film's page shows the others, so you know which one comes next.
 - **Shows the catalog chopped into pieces**, put back together. Power Rangers is one show again. *(Android phone)*
