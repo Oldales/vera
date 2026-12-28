@@ -99,16 +99,22 @@ fun ProfileScreen(
     onSettings: () -> Unit,
     onStats: () -> Unit,
     onShare: () -> Unit = {},
+    onSetup: () -> Unit = {},
 ) {
     val account by stremio.account.collectAsState()
     var reporting by rememberSaveable { mutableStateOf(false) }
     // Vera: signing out of the whole account asks first
     var veraSignOut by rememberSaveable { mutableStateOf(false) }
+    val signOutContext = LocalContext.current
     if (veraSignOut) VeraDialog(
         title = "Sign out?",
         onDismiss = { veraSignOut = false },
         confirmLabel = "Sign out",
-        onConfirm = { veraSignOut = false; stremio.signOut() },
+        onConfirm = {
+            veraSignOut = false
+            com.notdxbi.dxbi.tv.phone.ui.settings.VeraSetupStore.clearPending(signOutContext)
+            stremio.signOut()
+        },
         confirmColor = VeraTokens.Destructive,
     ) { Text("This signs the whole Stremio account out of this phone, every profile. Downloads stay.") }
     // Vera: on a kids profile, Addons, Customise Home and the settings need the parental PIN (as Settings
@@ -177,6 +183,7 @@ fun ProfileScreen(
                 val veraContext = LocalContext.current
                 val availableUpdate by VeraUpdatePrompt.availableVersion.collectAsState()
                 com.notdxbi.dxbi.tv.phone.ui.settings.GroupHeading("Help", first = false)
+                Line(VeraUiIcons.Tune, "Setup guide", "Addons, profiles, database keys and Lumi", onClick = { veraGate(onSetup) })
                 Line(
                     VeraUiIcons.Refresh,
                     "Check for updates",
@@ -463,8 +470,11 @@ fun SignInScreen(stremio: Stremio) {
             onClick = {
                 busy = true
                 problem = null
+                com.notdxbi.dxbi.tv.phone.ui.settings.VeraSetupStore.noteEnteredFromSignIn(context)
                 scope.launch {
-                    problem = stremio.signIn(email.trim(), password)
+                    val err = stremio.signIn(email.trim(), password)
+                    if (err != null) com.notdxbi.dxbi.tv.phone.ui.settings.VeraSetupStore.clearJustEntered(context)
+                    problem = err
                     busy = false
                 }
             },
@@ -490,8 +500,11 @@ fun SignInScreen(stremio: Stremio) {
         TextButton(modifier = Modifier.veraPress(0.95f, enabled = !busy), enabled = !busy, onClick = {
             busy = true
             problem = null
+            com.notdxbi.dxbi.tv.phone.ui.settings.VeraSetupStore.noteEnteredFromSignIn(context)
             scope.launch {
-                problem = stremio.continueAsGuest()
+                val err = stremio.continueAsGuest()
+                if (err != null) com.notdxbi.dxbi.tv.phone.ui.settings.VeraSetupStore.clearJustEntered(context)
+                problem = err
                 busy = false
             }
         }) {
