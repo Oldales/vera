@@ -6,6 +6,12 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Calmer Subtitles and Audio menus in the player (Android phone and tablet):** both list languages now, each once, yours first
+  and the rest under *More languages*. A tap plays the language's best version; a tap on the one that plays opens its
+  versions (SDH, 5.1, an addon's). Subtitles go on and off with a switch next to the menu's name instead of an *Off* row, *Size and
+  timing* and *Sound* have a page of their own, and a language from another copy looks like any other, with a small
+  spinner while Vera gets it. *Best match*, *All subtitles* and *Language* are gone. Casts, the TV and the iPhone keep their menus
+  (`VeraLanguageMenu.kt`, `PhoneControls.kt`, `LanguageMenuSpec.lean`).
 - **Videos start sooner and jumps show a picture sooner (Android phone, tablet & TV):**
   - ±10 s, the seek bar, a slide and Skip intro land on a keyframe nearby instead of decoding up to the exact place: at most half
     the way off for jumps under a minute, and 5 s for Skip intro, whose button doesn't come back for the rest of the intro. Watch
