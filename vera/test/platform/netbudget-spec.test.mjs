@@ -140,7 +140,7 @@ describe("NetBudgetSpec.lean: the cap the picker applies", () => {
     assert.match(playback, /\.toIntOrNull\(\) \?: -1\n\s*epoch = throughput\.onOpen/);
     assert.match(playback, /VeraHttp\.noteContext\(activity\)/);
     const http = readFileSync(join(repoRoot, "tv/app/src/main/java/com/notdxbi/dxbi/tv/diagnostics/VeraHttp.kt"), "utf8");
-    assert.match(http, /fun streamClientBuilder\(\): OkHttpClient\.Builder =\s*client\.newBuilder\(\)\.connectionPool\(streamPool\)\.eventListenerFactory \{ VeraStreamStamper\(\) \}/);
+    assert.match(http, /fun streamClientBuilder\(\): OkHttpClient\.Builder =\s*client\.newBuilder\(\)\.connectionPool\(streamPool\)\.dns\(StreamDns\(guarded = false\)\)\.eventListenerFactory \{ VeraStreamStamper\(\) \}/);
     assert.match(http, /object : VeraStreamStamper\(\)/, "a playback's own listener keeps stamping");
     for (const name of ["connEpoch_same_network", "connEpoch_unstamped", "probe_socket_other_network", "stamped_before_change", "stamped_back_and_forth", "smart_le_target", "smart_server_drop_ignored"]) {
       assert.match(lean, new RegExp(`theorem ${name}\\b`));

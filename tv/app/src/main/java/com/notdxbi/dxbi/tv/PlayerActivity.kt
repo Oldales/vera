@@ -63,6 +63,7 @@ import com.notdxbi.dxbi.tv.playback.PARTY_WAIT_MS
 import com.notdxbi.dxbi.tv.playback.VeraMediaType
 import com.notdxbi.dxbi.tv.playback.VeraPlayTiming
 import com.notdxbi.dxbi.tv.playback.VeraQualities
+import com.notdxbi.dxbi.tv.playback.VeraSeekMode
 import com.notdxbi.dxbi.tv.playback.VeraStreamHeaderInterceptor
 import com.notdxbi.dxbi.tv.playback.VeraSubtitleClean
 import com.notdxbi.dxbi.tv.playback.VeraExtractors
@@ -79,7 +80,9 @@ import com.notdxbi.dxbi.tv.playback.VeraLeadOutput
 import com.notdxbi.dxbi.tv.playback.VeraSubtitleFile
 import com.notdxbi.dxbi.tv.playback.VeraSubtitleLead
 import com.notdxbi.dxbi.tv.playback.veraHttpStatus
+import com.notdxbi.dxbi.tv.playback.veraJump
 import com.notdxbi.dxbi.tv.playback.veraKeepScreenOn
+import com.notdxbi.dxbi.tv.playback.veraStep
 
 /**
  * The native player: plays the stream Stremio picked (MKV, HEVC, HDR and surround sound included,
@@ -372,6 +375,8 @@ class PlayerActivity : AppCompatActivity() {
     // bar, start Up next and count the episode watched, and Skip automatically's "all" still skips them
     private var skipCredits = false
     private val autoSkipped = mutableSetOf<Segment>()
+    /** Vera: those skipped, by the button or not: the jump can land a little before their end */
+    private val skippedParts = mutableSetOf<Segment>()
     private var showing: Segment? = null
     private lateinit var skipButton: TextView
     // A torrent played on the TV itself: how it's going, while the picture waits for it
@@ -978,6 +983,7 @@ class PlayerActivity : AppCompatActivity() {
         notifyFirstDraw()
         exo.prepare()
         exo.playWhenReady = !pausedWhileProbing
+        extras?.prepared()
         // (Vera, REV 128: the watch party's sync starts with the player, not with the page's next "party")
         if (party) {
             handler.removeCallbacks(partyTick)
@@ -1072,7 +1078,7 @@ class PlayerActivity : AppCompatActivity() {
         // (the up next card takes over from Skip credits; guests never get an open-ended credits pill)
         val inside = if (upNextShowing) null else valid.firstOrNull {
             now >= (it.start * 1000).toLong() &&
-                now < segmentEnd(it, duration) - 1000 &&
+                !VeraSeekMode.partOver(now, segmentEnd(it, duration), skipped = it in skippedParts) &&
                 !(guestInParty && isOpenEndedCredits(it, duration)) &&
                 !(it.type == "credits" && upNextSeconds > 0 && upNextDismissed)
         }
@@ -1254,13 +1260,14 @@ class PlayerActivity : AppCompatActivity() {
             finishWith(ended = true, next = goNext)
             return
         }
-        exo.seekTo(target)
+        skippedParts += s
+        exo.veraJump(target, VeraSeekMode.PART_MS)
         playerView.requestFocus()
     }
 
     private fun seek(direction: Int) {
         val exo = player ?: return
-        if (direction > 0) exo.seekForward() else exo.seekBack()
+        exo.veraStep(direction)
         seekFlash.text = if (direction > 0) "+10 s   ${clock(exo.currentPosition)}" else "−10 s   ${clock(exo.currentPosition)}"
         seekFlash.visibility = View.VISIBLE
         handler.removeCallbacks(hideFlash)

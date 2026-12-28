@@ -160,6 +160,8 @@ interface PlayerHooks {
     fun dataSource(online: DataSource.Factory): DataSource.Factory = online
     fun controls(exo: ExoPlayer, sound: SoundMode, zoom: PictureZoom, accent: Int, hasNext: Boolean, showClock: Boolean): Controls? = null
     fun started(exo: ExoPlayer, controls: Controls) {}
+    /** Vera: the video loads now: what it needn't wait for can start */
+    fun prepared() {}
     /** Vera: who listens to the video's sound as it loads */
     val listener: VeraSoundListener? get() = null
     /** A subtitle's id: where it came from, for the subtitle menu */
