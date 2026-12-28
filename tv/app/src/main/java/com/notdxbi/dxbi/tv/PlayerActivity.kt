@@ -735,7 +735,7 @@ class PlayerActivity : AppCompatActivity() {
             // (Vera: the remote's controls get the stream for Quality and the remembered choices, VeraPlayerPrefs;
             // a phone's PhoneControls come from extras and keep their own)
             ?: PlayerControls(this, playerView, exo, sound, zoom, ::shiftSubtitles, accent, clock.takeIf { showClock }, next != null, ::seek, { PlaybackBus.listener?.onPartyLeave() }, { go -> finishWith(next = go) },
-                stream = stream, onUserSubtitleAction = { initialAutoTextPending = false; pendingSelectSubId = null }, standbyFormat = host::standbyFormat) { sub ->
+                stream = stream, onUserSubtitleAction = host::userSubtitleAction, standbyFormat = host::standbyFormat) { sub ->
                 attachLateSubtitlesAndSelect(sub, lateSubtitles)
             }
         replacedPlayer = PlaybackBus.player?.takeIf { it !== this && !it.isClosing }
@@ -786,7 +786,8 @@ class PlayerActivity : AppCompatActivity() {
             main = { task -> runOnUiThread { if (!closed && !isFinishing && !isDestroyed) task.run() } },
             // (any message does: Media3 draws after each)
             drawNow = { exo.createMessage { _, _ -> }.send() },
-            failed = { host.flash("Couldn't load subtitles", 2500) },
+            // (one the player picked by itself: another may do)
+            failed = { sub -> if (!controls.lateSubtitleFailed(sub)) host.flash("Couldn't load subtitles", 2500) },
         )
         val subtitles = mutableListOf<MediaItem.SubtitleConfiguration>()
         val files = mutableListOf<LateSubtitle>()
@@ -1708,7 +1709,7 @@ class PlayerActivity : AppCompatActivity() {
         override fun activeExternalSubtitle(): SelectedSubtitle? {
             val (track, on) = subtitleFileOn() ?: return null
             // (the one that shows, when Vera chose another)
-            val led = subtitleLead?.takeIf { it.track == track }?.id
+            val led = subtitleLead?.takeIf { it.isFor(track) }?.id
             val shows = if (led == null) on else subtitleFiles().firstOrNull { it.id == led } ?: on
             return SelectedSubtitle(url = shows.url, lang = shows.lang, label = shows.label)
         }
@@ -1726,7 +1727,9 @@ class PlayerActivity : AppCompatActivity() {
                     (0 until g.length).firstOrNull { g.isTrackSelected(it) }?.let { g.getTrackFormat(it).id }
                 } ?: return null
             lateSubs.subtitleIn(selectedId)?.let { sub ->
-                return selectedId to SubtitleFile(VeraSubtitles.lateId(sub), sub.url, sub.lang.ifEmpty { null }, sub.label.ifEmpty { null })
+                // (by the file's own name: its slot gets other files)
+                val id = VeraSubtitles.lateId(sub)
+                return id to SubtitleFile(id, sub.url, sub.lang.ifEmpty { null }, sub.label.ifEmpty { null })
             }
             val sub = currentSubtitles.firstOrNull { cfg ->
                 val sid = cfg.id

@@ -37,6 +37,9 @@ internal interface VeraTextLines : SampleStream {
     /** How much later than their file says the subtitles showed when this was last put somewhere */
     val delayUs: Long
 
+    /** Which file they're from, for one next to the video: its slot has another one later */
+    val file: String? get() = null
+
     /** Goes on from the lines showing at [toUs], on the subtitles' own clock: the video's place less [delayUs] */
     fun move(toUs: Long, delayUs: Long)
 }
@@ -455,6 +458,8 @@ class VeraOwnText(
 
             override var delayUs = delayUs
                 private set
+
+            override val file get() = format.id
 
             override fun move(toUs: Long, delayUs: Long) {
                 sinceUs = toUs - LATE_PICTURE_US

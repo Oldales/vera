@@ -361,6 +361,10 @@ describe("REV 101 playback TTFF improvements", () => {
     // (a seek for subtitles only where Vera doesn't serve them: HLS and DASH)
     assert.match(playerActivityKt, /if \(textSwitch != null\) \{\s+\/\/[^\n]*\s+\} else if \(text\.isNotEmpty\(\) && text != lastText\) \{\s+if \(skipNextTextSeek\) skipNextTextSeek = false\s+else if \(initialAutoTextPending \|\| !veraRendered\) initialAutoTextPending = false\s+else exo\.seekTo\(exo\.currentPosition\)/);
     assert.match(playerActivityKt, /refreshSubtitles = Runnable \{ if \(texts\.any \{ it\.needsSeek \}\)/);
+    // (a subtitle picked by hand drops the one on its way, on a TV as on the phone)
+    assert.match(playerActivityKt, /override fun userSubtitleAction\(\) \{[^}]*textSwitch\?\.cancel\(\)\s+\}/);
+    assert.match(playerActivityKt, /\?: PlayerControls\([\s\S]{0,400}?onUserSubtitleAction = host::userSubtitleAction,/);
+    assert.match(read("tv/app/src/mobile/java/com/notdxbi/dxbi/tv/PhonePlayer.kt"), /onUserSubtitleAction = host::userSubtitleAction,/);
     assert.match(veraPlaybackKt, /host\.consumeResolvedHint\(url\) != null/);
     assert.match(phoneControlsKt, /override fun lateSubtitlesUpdated\(/);
     const trackControllerKt = read("tv/app/src/main/java/com/notdxbi/dxbi/tv/playback/PlayerTrackController.kt");

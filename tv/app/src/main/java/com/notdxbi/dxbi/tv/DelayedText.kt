@@ -36,6 +36,7 @@ import com.notdxbi.dxbi.tv.playback.VeraTextLines
  *
  * Another [delayUs] shows at once too, when the lines are Vera's ([VeraTextLines]): they're read again from the right place
  * while the picture and the sound go on (`vera/proofs/SubtitleKeptSpec.lean`). Others only follow with a seek ([needsSeek]).
+ * Just turned on they show in the first drawing too, which a stopped video may not follow with another one for a second.
  */
 @OptIn(UnstableApi::class)
 class DelayedText(
@@ -124,7 +125,7 @@ class DelayedText(
         return TimedSigns(stream, formats.firstOrNull(), offsetUs, own).also {
             lines = it
             given = stream
-            track = formats.firstOrNull()?.id
+            track = (stream as? VeraTextLines)?.file ?: formats.firstOrNull()?.id
             startUs = offsetUs
         }
     }
@@ -184,8 +185,8 @@ private class TimedSigns(
     /** When the line read last starts, on the renderer's clock; none since a jump: [C.TIME_UNSET] */
     private var last = C.TIME_UNSET
     private var ended = false
-    /** After another delay every kind catches up at once, not only ASS */
-    private var hurries = false
+    /** Just turned on, or after another delay, Vera's own lines catch up at once whatever their kind, not only ASS */
+    private var hurries = stream is VeraTextLines
     /** How often something came out of the stream */
     var reads = 0
         private set

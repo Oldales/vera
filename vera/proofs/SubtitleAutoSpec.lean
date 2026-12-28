@@ -515,6 +515,55 @@ theorem start_good_shows (shown best own) (h : shown ≠ .good ∨ own = false) 
 theorem after_start (c f o w g) (h : autoStep c ⟨f, true⟩ o w = .apply g) : f.rank < g.rank :=
   applies_strictly_better c ⟨f, true⟩ o w g h
 
+/-! ## A file that can't be had
+
+One the player turned on by itself is read first, and that can fail (`PlayerTrackController.onLateSubtitleFailed`). What showed
+stays, the file isn't tried again by itself, and `autoStep` goes on with the others. -/
+
+structure File where
+  id : Nat
+  fit : Fit
+  deriving DecidableEq, Repr
+
+/-- The files the player may still turn on by itself -/
+def untried (files : List File) (failed : List Nat) : List File := files.filter fun f => decide (f.id ∉ failed)
+
+/-- What those offer to a viewer with a language to aim for -/
+def offerOf (files : List File) : Offer where
+  good := files.any fun f => decide (f.fit = .good)
+  part := files.any fun f => decide (f.fit = .part)
+  second := files.any fun f => decide (f.fit = .second)
+  signs := files.any fun f => decide (f.fit = .signs)
+  remembered := false
+  any := false
+
+/-- 26. When the one to start with can't be had, another in the viewer's language shows. -/
+theorem another_good_shows (c cur w files failed) (f : File) (hc : c.touched = false) (hs : c.saved ≠ .off)
+    (ht : c.hasTarget = true) (hn : cur.fit ≠ .good) (m : f ∈ files) (hf : f.id ∉ failed) (hg : f.fit = .good) :
+    autoStep c cur (offerOf (untried files failed)) w = .apply .good := by
+  refine good_wins _ _ _ _ hc hs ht ?_ hn
+  simp only [offerOf, untried, List.any_eq_true, List.mem_filter, decide_eq_true_eq]
+  exact ⟨f, ⟨m, hf⟩, hg⟩
+
+/-- 27. One that failed isn't tried again, -/
+theorem failed_not_again (files failed) (f : File) (h : f.id ∈ failed) : f ∉ untried files failed := by
+  simp [untried, h]
+
+/-- 28. so each failure leaves fewer to try, and it ends. -/
+theorem fewer_to_try (files : List File) (failed : List Nat) (f : File) (m : f ∈ untried files failed) :
+    (untried files (f.id :: failed)).length < (untried files failed).length := by
+  have e : untried files (f.id :: failed) = (untried files failed).filter fun g => decide (g.id ≠ f.id) := by
+    simp only [untried, List.filter_filter]
+    apply List.filter_congr
+    intro g _
+    simp
+  rw [e]
+  exact List.length_filter_lt_length_iff_exists.2 ⟨f, m, by simp⟩
+
+/-- 29. After the viewer picked one or turned them off, a failure starts nothing. -/
+theorem failure_after_touch (c cur w files failed) (h : c.touched = true) :
+    autoStep c cur (offerOf (untried files failed)) w = .settle := touched_settles _ _ _ _ h
+
 end SubtitleAuto
 
 #print axioms SubtitleAuto.never_applies_unwanted
@@ -547,3 +596,5 @@ end SubtitleAuto
 #print axioms SubtitleAuto.remembered_language_wins
 #print axioms SubtitleAuto.video_switches_bounded
 #print axioms SubtitleAuto.off_and_on
+#print axioms SubtitleAuto.another_good_shows
+#print axioms SubtitleAuto.fewer_to_try

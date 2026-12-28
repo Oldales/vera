@@ -51,6 +51,8 @@ interface Controls {
     fun fit(widthDp: Int, upright: Boolean)
     fun skipsUpdated(list: List<Segment>) {}
     fun lateSubtitlesUpdated(list: List<LateSubtitle>) {}
+    /** This one couldn't be had; true when another was turned on instead */
+    fun lateSubtitleFailed(sub: LateSubtitle): Boolean = false
     /** True when these controls draw Skip intro/outro and Up next themselves (phone Compose UI) */
     val drawsOverlays: Boolean get() = false
     fun skipState(segment: Segment?, runsToEnd: Boolean, onSkip: () -> Unit) {}
@@ -92,6 +94,7 @@ class PlayerControls(
     override fun lateSubtitlesUpdated(list: List<LateSubtitle>) {
         tracks.onLateSubtitlesUpdated(list)
     }
+    override fun lateSubtitleFailed(sub: LateSubtitle) = tracks.onLateSubtitleFailed(sub)
     private val root: View = activity.findViewById(R.id.controls)
     private val panel: View = activity.findViewById(R.id.panel)
     private val panelTitle: TextView = activity.findViewById(R.id.panel_title)
