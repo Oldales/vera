@@ -285,7 +285,12 @@ export function createStreamResolver({
       session.clearActive();
       api.diagnostics.tv2Finding(false);
       pending.endCover();
-      if (!api.diagnostics.openTrailer({ id: stream.ytId, start: 0, title: meta.name || "Trailer", logo: meta.logo, onFail: youtube })) {
+      // The embedded trailer may report failure long after this page has closed.
+      const viewer = api.viewer.current();
+      const onFail = async () => {
+        if (viewer === api.viewer.current() && await mayStart(hash, pending, meta) && viewer === api.viewer.current()) youtube();
+      };
+      if (!api.diagnostics.openTrailer({ id: stream.ytId, start: 0, title: meta.name || "Trailer", logo: meta.logo, onFail })) {
         youtube();
       }
       hist?.back();

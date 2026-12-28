@@ -1,6 +1,8 @@
 package com.notdxbi.dxbi.tv.phone.ui.library
 
 import android.content.Context
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import com.notdxbi.dxbi.tv.Cast
 import com.notdxbi.dxbi.tv.Downloads
 import com.notdxbi.dxbi.tv.PlaybackBus
@@ -29,6 +31,15 @@ import com.notdxbi.dxbi.tv.phone.ui.shared.VeraStarting
  * page records it as it records any stream (Continue Watching, the watched mark).
  */
 object VeraSaved {
+    @Composable
+    fun visibleDownloads(s: Stremio?): List<Downloads.Item> {
+        val viewer = s?.viewer?.collectAsState()?.value
+        val rules = s?.veraRules?.collectAsState()?.value
+        val on = VeraPlayAnswer.adultOn(viewer?.id, rules?.viewerId, rules?.adultContent, rules?.kidsAge, viewer?.kids)
+        val items = Downloads.items.collectAsState().value
+        return if (on) items else items.filter { VeraPlayAnswer.showSaved(on, it.stream) }
+    }
+
     /** The app's Stremio (set by PhoneApp) */
     @Volatile
     var stremio: Stremio? = null
@@ -64,10 +75,11 @@ object VeraSaved {
     fun following(item: Downloads.Item): List<Downloads.Item> {
         val out = mutableListOf<Downloads.Item>()
         var at = item
+        val on = stremio?.let { it.veraAdultOn(it.viewer.value?.id) } == true
         while (out.size < 20) {
             val s = at.season ?: break
             val n = at.number ?: break
-            val all = Downloads.items.value.filter { it.done && it.metaId == at.metaId }
+            val all = Downloads.items.value.filter { it.done && it.metaId == at.metaId && VeraPlayAnswer.showSaved(on, it.stream) }
             val next = all.firstOrNull { it.season == s && it.number == n + 1 } ?: all.firstOrNull { it.season == s + 1 && it.number == 1 } ?: break
             if (next.id == item.id || out.any { it.id == next.id }) break
             out += next

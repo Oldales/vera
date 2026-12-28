@@ -23,6 +23,8 @@ class VeraMoreLikeVideosTest {
     /** Answers from maps, counts requests, and can hold the title's details (the slow part) or slow the id lookups. */
     private class FakeTmdb(
         val foundId: Int? = 603,
+        val markedFind: Boolean = false,
+        val markedDetail: Boolean = false,
         val recommended: Int = 0,
         val lookupMs: Long = 0,
         val details: CompletableDeferred<Unit>? = null,
@@ -46,7 +48,7 @@ class VeraMoreLikeVideosTest {
         override suspend fun findByImdbDetailed(imdbId: String): VeraTmdbClient.TmdbFetchResult {
             note("find")
             if (failFind) return VeraTmdbClient.TmdbFetchResult(null, 503, "down")
-            val hits = JSONArray().apply { foundId?.let { put(JSONObject().put("id", it)) } }
+            val hits = JSONArray().apply { foundId?.let { put(JSONObject().put("id", it).put("adult", markedFind)) } }
             return ok(JSONObject().put("movie_results", hits).put("tv_results", hits))
         }
 
@@ -74,7 +76,7 @@ class VeraMoreLikeVideosTest {
                     )
                 }
                 return ok(
-                    JSONObject().put("id", 603).put("title", "Seed").put("release_date", "1999-01-01")
+                    JSONObject().put("id", 603).put("adult", markedDetail).put("title", "Seed").put("release_date", "1999-01-01")
                         .put("genres", JSONArray().put(JSONObject().put("id", 28)))
                         .put("keywords", JSONObject().put("keywords", JSONArray()))
                         .put("credits", JSONObject().put("crew", JSONArray()))
@@ -123,6 +125,24 @@ class VeraMoreLikeVideosTest {
     )
 
     private fun List<VeraMoreLikeEngine.MoreVideoRaw>?.keys() = this?.map { it.key }
+
+    @Test
+    fun markedParentsCannotReplayTrailersAfterOptOut() = runBlocking {
+        val byFind = FakeTmdb(markedFind = true).apply { videos[603] = listOf("trailer_1") }
+        val first = engine(byFind)
+        assertEquals(listOf("trailer_1"), first.videosRaw("movie", "tt9001", includeAdult = true).keys())
+        assertTrue(first.videosRaw("movie", "tt9001").isNullOrEmpty())
+        assertTrue(first.moreRaw("movie", "tt9001", kidsSafe = true, includeAdult = true).videos.isEmpty())
+
+        val byDetail = FakeTmdb(markedDetail = true).apply { videos[603] = listOf("trailer_2") }
+        val cold = engine(byDetail, catalogId = 603)
+        assertTrue(cold.videosRaw("movie", "tt9002").isNullOrEmpty())
+        assertEquals(0, byDetail.count("movie/603/videos"))
+        val second = engine(byDetail, catalogId = 603)
+        assertTrue(second.moreRaw("movie", "tt9002").videos.isEmpty())
+        assertTrue(second.videosRaw("movie", "tt9002").isNullOrEmpty())
+        assertEquals(listOf("trailer_2"), second.videosRaw("movie", "tt9002", includeAdult = true).keys())
+    }
 
     @Test
     fun videosArriveWhileMoreLikeThisIsStillWorkingAndAreAskedForOnce() = runBlocking {

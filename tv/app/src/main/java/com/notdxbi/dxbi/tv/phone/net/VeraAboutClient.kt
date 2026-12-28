@@ -70,14 +70,15 @@ class VeraAboutClient(
      * Fetches and merges About metadata for `type` (`"movie"` or `"series"`) and IMDb `id` (`tt\d+`),
      * returning `null` for invalid inputs or when Cinemeta yields no `meta`.
      */
-    suspend fun about(type: String, id: String, defaultAudience: Boolean = false): JSONObject? {
+    suspend fun about(type: String, id: String, defaultAudience: Boolean = false, includeAdult: Boolean = false): JSONObject? {
         // A shared fetch cancelled under us by clearMemory() on a key change retries once with fresh keys.
-        return try {
+        val answer = try {
             aboutOnce(type, id, defaultAudience)
         } catch (ce: CancellationException) {
             currentCoroutineContext().ensureActive()
             aboutOnce(type, id, defaultAudience)
         }
+        return answer?.takeIf { includeAdult || !titleMarkedAdult(it) }
     }
 
     private suspend fun aboutOnce(type: String, id: String, defaultAudience: Boolean): JSONObject? {
@@ -91,7 +92,7 @@ class VeraAboutClient(
         val tvdbFp = VeraPluginSettings.fingerprint(tvdbKey)
 
         val cacheKey = buildString {
-            append("veraAbout:v9:").append(type).append(':').append(cleanId)
+            append("veraAbout:v10:").append(type).append(':').append(cleanId)
             if (tmdbToken.isNotEmpty()) append(":t").append(tmdbFp)
             if (tvdbKey.isNotEmpty()) append(":v").append(tvdbFp)
         }
@@ -762,6 +763,10 @@ class VeraAboutClient(
             .put("cast", JSONArray(cast))
             .put("release", movieRelease?.toJson() ?: JSONObject.NULL)
 
+        // Preserve the mark through both shared caches, including when /find was
+        // skipped and only details or Cinemeta knew the restriction.
+        val hit = ahead?.found?.optJSONArray(if (type == "movie") "movie_results" else "tv_results").firstJsonObject()
+        if (listOfNotNull(meta, hit, ahead?.info, catTitle).any(::titleMarkedAdult)) out.put("adult", true)
         if (keep && !shaky.get()) {
             val ttlMs = if (type == "movie" && movieRelease != null &&
                 VeraTitleMetadata.classifyMovieRelease(movieRelease, VeraTitleMetadata.todayIsoUtc(clock())).kind != VeraTitleMetadata.ReleaseKind.ONLINE

@@ -13,6 +13,7 @@ import { getLogger } from "../utils/logger";
 import { isSafeHttpUrl, isSafeLocalPath } from "../utils/Security";
 import { isPrivateHost } from "../utils/WebSecurity";
 import { assertTrustedIpcSender } from "../utils/IpcSender";
+import { veraStreamAdultMarked } from "../utils/StreamSafety";
 
 const logger = getLogger("Downloads");
 
@@ -68,6 +69,9 @@ interface Entry {
     account: string | null;
     /** what Vera's 18+ check said of the title when it was added ("legacy": from before it was kept) */
     veraAdult: AdultMark;
+    /** The title, its aliases and the selected episode's name that can legitimately occur in a release. */
+    veraAdultTitle?: string;
+    veraAdultAllowed?: boolean;
 }
 
 type AdultMark = "clean" | "adult" | "legacy";
@@ -103,6 +107,17 @@ function str(v: unknown, max = 2000): string {
 }
 
 const adultMark = (v: unknown): AdultMark => (v === "clean" || v === "adult" ? v : "legacy");
+
+const blockedMessage = "This file doesn't match the title. Pick a different stream.";
+type DownloadTitle = Pick<Entry, "name" | "episode" | "veraAdult" | "veraAdultTitle" | "veraAdultAllowed">;
+
+function blockedFile(e: DownloadTitle, url: string, filename: string): boolean {
+    const adult = e.veraAdult === "adult" && e.veraAdultAllowed === true;
+    if (e.veraAdult === "adult" && !adult) return true;
+    return veraStreamAdultMarked({ url, behaviorHints: { filename } }, {
+        name: e.veraAdultTitle || [e.name, e.episode].filter(Boolean).join("\n"), adult,
+    });
+}
 
 /** An account id as the page gives it, or null for anything that isn't one */
 const accountId = (v: unknown): string | null => (typeof v === "string" && v.length <= 200 ? v : null);
@@ -205,6 +220,7 @@ async function safeNetFetch(
         publicOnly?: boolean;
         bypassCustomProtocolHandlers?: boolean;
         maxRedirects?: number;
+        video?: Entry;
     } = {},
 ): Promise<{ response: Response; finalUrl: string }> {
     const maxRedirects = options.maxRedirects ?? MAX_DOWNLOAD_REDIRECTS;
@@ -221,6 +237,9 @@ async function safeNetFetch(
     const headers: Record<string, string> = { ...(options.headers || {}) };
 
     for (let hop = 0; hop <= maxRedirects; hop++) {
+        if (options.video && blockedFile(options.video, currentUrl.toString(), options.video.filename)) {
+            throw Object.assign(new Error(blockedMessage), { fatal: true });
+        }
         if (options.publicOnly) await refusePrivateHost(currentUrl);
         const res = await net.fetch(currentUrl.toString(), {
             method,
@@ -499,6 +518,11 @@ class DownloadsImpl {
         if (!metaId || (!isSafeHttpUrl(url) && !(t && /^[a-f0-9]{40}$/i.test(str(t.infoHash))))) {
             return { ok: false, error: "That stream can't be downloaded." };
         }
+        const title: DownloadTitle = {
+            name: str(s.name, 300) || "Untitled", episode: str(s.episode, 300), veraAdult: adultMark(s.veraAdult),
+            veraAdultTitle: str(s.veraAdultTitle, 4000), veraAdultAllowed: s.veraAdultAllowed === true && s.veraAdult === "adult",
+        };
+        if (blockedFile(title, url, str(s.filename, 400))) return { ok: false, error: blockedMessage };
         const account = s.account === undefined ? this.account : accountId(s.account);
         // (signed out since the first start, the page names its account here first)
         if (this.account === null && account !== null) void this.setAccount(account);
@@ -518,7 +542,7 @@ class DownloadsImpl {
         }
         const entry: Entry = {
             id, type: str(s.type, 40) || "movie", metaId, videoId,
-            name: str(s.name, 300) || "Untitled", episode: str(s.episode, 300),
+            ...title,
             season: Number.isFinite(s.season) ? s.season : null, number: Number.isFinite(s.number) ? s.number : null,
             year: str(s.year, 20), poster: isSafeHttpUrl(str(s.poster)) ? str(s.poster) : "", background: isSafeHttpUrl(str(s.background)) ? str(s.background) : "",
             quality: str(s.quality, 200), provider: str(s.provider, 200), filename: str(s.filename, 400),
@@ -533,7 +557,7 @@ class DownloadsImpl {
             file: "", size: Number(s.size) > 0 ? Number(s.size) : 0, received: 0, state: "queued", error: "",
             subtitles: (Array.isArray(s.subtitles) ? s.subtitles : []).filter((x: any) => x && isSafeHttpUrl(str(x.url))).slice(0, 4).map((x: any) => ({ lang: str(x.lang, 20) || "und", url: str(x.url) })),
             art: {}, addedAt: Date.now(), doneAt: 0, watchedAt: 0,
-            account, veraAdult: adultMark(s.veraAdult),
+            account,
         };
         this.entries.push(entry);
         this.changed();
@@ -710,6 +734,7 @@ class DownloadsImpl {
     /** One go at the file, from where it got to. Throws to retry, or an error marked fatal to stop. */
     private async fetchOnce(e: Entry, control: AbortController): Promise<void> {
         const fatal = (message: string) => Object.assign(new Error(message), { fatal: true });
+        if (blockedFile(e, e.url, e.filename)) throw fatal(blockedMessage);
         let url = e.url;
         if (e.torrent) url = await this.torrentUrl(e, control.signal);
         if (e.file && existsSync(e.file)) e.received = (await fsp.stat(e.file)).size;
@@ -729,11 +754,17 @@ class DownloadsImpl {
         kick();
         try {
             const { response: res, finalUrl } = await safeNetFetch(url, {
+                video: e,
                 headers,
                 signal: local.signal,
                 loopbackOnly: Boolean(e.torrent),
                 bypassCustomProtocolHandlers: true,
             });
+            // A server can name a different file in its response even when every URL was opaque.
+            if (blockedFile(e, finalUrl, res.headers.get("content-disposition") || "")) {
+                await res.body?.cancel();
+                throw fatal(blockedMessage);
+            }
             if (res.status === 416 && e.received > 0 && e.size > 0 && e.received >= e.size) return; // already whole
             if (!res.ok) {
                 const message = res.status === 401 || res.status === 403 || res.status === 404 || res.status === 410
@@ -823,8 +854,12 @@ class DownloadsImpl {
             let best = 0;
             info.files.forEach((f: any, i: number) => { if ((f.length || 0) > (info.files[best].length || 0)) best = i; });
             t.fileIdx = best;
-            if (!e.filename && info.files[best].name) e.filename = String(info.files[best].name);
         }
+        const selected = info?.files?.[t.fileIdx ?? 0];
+        if (selected && blockedFile(e, "", [selected.path, selected.name].flat().join("/"))) {
+            throw Object.assign(new Error(blockedMessage), { fatal: true });
+        }
+        if (!e.filename && selected?.name) e.filename = String(selected.name);
         return `${serverOrigin}/${t.infoHash}/${t.fileIdx ?? 0}`;
     }
 

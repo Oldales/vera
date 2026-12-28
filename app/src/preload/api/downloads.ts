@@ -16,7 +16,8 @@ export const downloadsAPI = {
         list: (): Promise<unknown[]> => ipcRenderer.invoke(IPC_CHANNELS.DL_LIST),
         /** { type, metaId, videoId, name, episode, season, number, year, poster, background, quality, provider,
          *  filename, url, headers, torrent: { infoHash, fileIdx, sources, server }, subtitles: [{ lang, url }],
-         *  link: { streamTransportUrl, metaTransportUrl }, size, account, veraAdult: "clean" | "adult" } → { ok, id, error }
+         *  link: { streamTransportUrl, metaTransportUrl }, size, account, veraAdult: "clean" | "adult",
+         *  veraAdultTitle, veraAdultAllowed } → { ok, id, error }
          *  (account: the signed-in account's id, "" signed out; refused when it isn't setAccount()'s) */
         add: (spec: unknown): Promise<{ ok: boolean; id?: string; error?: string }> => ipcRenderer.invoke(IPC_CHANNELS.DL_ADD, spec),
         /** pause, resume, retry, remove, finished, unwatched, openFolder, removeWatched, markAdult, markClean */

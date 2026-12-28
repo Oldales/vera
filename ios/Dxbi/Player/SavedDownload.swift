@@ -10,7 +10,7 @@ enum SavedDownload {
     private static let keys: Set<String> = [
         "title", "subtitle", "background", "poster", "accent", "metaType", "veraTitle", "videoId", "veraAdult", "autoSkip",
         "upNext", "subtitleStyle", "audioLanguage", "subtitleLanguage", "filename", "subtitles",
-        "season", "number", "quality", "provider", "size",
+        "season", "number", "quality", "provider", "size", "veraAdultTitle", "veraAdultAllowed",
     ]
     private static let subtitleKeys: Set<String> = ["file", "label", "lang", "source", "start"]
     private static let mediaEndings: Set<String> = ["mkv", "mp4", "m4v", "avi", "mov", "webm", "ts", "m2ts", "mpg", "mpeg", "wmv", "flv", "ogv", "3gp"]

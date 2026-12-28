@@ -196,7 +196,9 @@
         // viewer's setting now. The title from the open page when it's this one, else looked up)
         const savedStream = (d) => ({ url: d.url, name: "Vera", behaviorHints: { filename: d.filename || undefined } });
         let titleMeta = openPath && openPath.id === saved.metaId && openMeta ? veraReadyMeta({ metaItem: openMeta }) : null;
-        const verdictOf = (d) => veraStreamAdultVerdict(savedStream(d), titleMeta, { videoId: d.videoId });
+        // An addon's current answer can lose the flag this file was saved with.
+        const verdictOf = (d) => d.veraAdult === "adult" && !veraAdultOptIn() ? "deny"
+          : veraStreamAdultVerdict(savedStream(d), titleMeta, { videoId: d.videoId });
         // (looked up too for a download with no class yet, so a legacy one is classified while connected, and before a
         // refusal: the marker may be the title's own word, unless it was saved as adult. AdultSafetySpec lookedUp)
         const legacy = saved.veraAdult !== "clean" && saved.veraAdult !== "adult";
@@ -204,6 +206,7 @@
         // (its title can't be looked up: what it was saved as decides. AdultSafetySpec savedOnline)
         const firstVerdict = saved.veraAdult === "clean" && verdictOf(saved) === "deny" && veraAdultTitleClass(titleMeta) === "unknown" ? "unavailable" : verdictOf(saved);
         const found = veraAdultFound(veraAdultTitleClass(titleMeta), veraStreamAdultMarked(savedStream(saved), titleMeta, { videoId: saved.videoId }));
+        const storedAdult = (d) => d.veraAdult === "adult" || (d === saved && found === "adult") || veraAdultTitleClass(titleMeta) === "adult";
         const withClass = (answer) => (!found ? answer : typeof answer === "string" ? { link: answer, veraAdult: found } : { ...(answer || {}), veraAdult: found });
         if (firstVerdict !== "allow") {
           quickPlay.spares = []; veraLast.pending = null;
@@ -226,7 +229,7 @@
             const prefixes = isFull ? r.idPrefixes : m.idPrefixes;
             return !Array.isArray(prefixes) || !prefixes.length || prefixes.some((p) => typeof p === "string" && String(saved.metaId).startsWith(p));
           };
-          const addon = addons.find((a) => a && a.manifest && a.transportUrl && serves(a));
+          const addon = addons.find((a) => a && a.manifest && a.transportUrl && !veraAdultTitleMarked(a.manifest) && serves(a));
           metaBase = addon ? addon.transportUrl : null;
         }
         if (!metaBase) return withClass(null);
@@ -236,7 +239,8 @@
             name: "Vera",
             title: "Downloaded" + (d.quality ? " · " + d.quality : ""),
             subtitles: (Array.isArray(d.subtitles) ? d.subtitles : []).filter((s) => s && s.url).map((s, i) => ({ id: "vera-saved-" + i, url: s.url, lang: s.lang || "und" })),
-            behaviorHints: { filename: d.filename || undefined, bingeGroup: "vera-saved-" + d.metaId },
+            behaviorHints: { filename: d.filename || undefined, bingeGroup: "vera-saved-" + d.metaId,
+              ...(storedAdult(d) ? { veraStoredAdult: true } : {}) },
           };
           const parts = [await downloads.encode(stream), metaBase, metaBase, d.type, d.metaId, d.videoId || d.metaId];
           return "#/player/" + parts.map((p) => encodeURIComponent(p)).join("/");
@@ -265,13 +269,15 @@
           quickPlay.spares = []; veraLast.pending = null;
           return withClass(veraAdultDenial(verdictNow));
         }
+        const stopped = chain.findIndex((d) => verdictOf(d) !== "allow");
+        if (stopped > 0) links.length = stopped;
         veraAdultPass(links[0], verdictNow);
         const after = {};
         links.forEach((l, i) => {
           after[l] = links[i + 1] ? {
             link: links[i + 1], title: chain[i + 1].subtitle || "Next episode",
             // (what the app saved about it, for Play Next when its title can't be looked up: AdultSafetySpec savedOutcome)
-            ...(chain[i + 1].veraAdult === "clean" || chain[i + 1].veraAdult === "adult" ? { veraAdult: chain[i + 1].veraAdult } : {}),
+            ...(storedAdult(chain[i + 1]) ? { veraAdult: "adult" } : chain[i + 1].veraAdult === "clean" ? { veraAdult: "clean" } : {}),
           } : {};
         });
         window.__veraSaved = after;

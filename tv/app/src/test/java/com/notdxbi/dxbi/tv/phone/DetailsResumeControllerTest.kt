@@ -86,6 +86,29 @@ class DetailsResumeControllerTest {
     }
 
     @Test
+    fun markedDetailsDisappearOnOptOutIncludingAnAlreadyLoadedPage() {
+        val meta = JSONObject().put("id", "x1").put("type", "movie").put("name", "Fixture").put("adult", true)
+        val native = NativeMetaState("movie", "x1", VeraAddonClient.NativeMetaResult(Load.Ready, meta, "fixture"))
+        val core = JSONObject().put("state", "Ready").put("meta", meta).put("selected",
+            JSONObject().put("metaPath", JSONObject().put("type", "movie").put("id", "x1")))
+        fun read(r: RulesSnapshot?, fromCore: Boolean) = mergeDetails(
+            coreJson = if (fromCore) core else null, nativeMeta = if (fromCore) null else native,
+            rules = r, target = OpenTarget("movie", "x1", null), activeViewerId = "adult-1",
+            continueList = emptyList(), libraryIds = null, knownAge = { _, _ -> AgeState.Unknown }, knownGenres = { _, _ -> null },
+        )
+        val on = adultRules().copy(adultContent = true)
+        for (fromCore in listOf(true, false)) {
+            assertEquals("x1", read(on, fromCore)?.title?.id)
+            for (r in listOf(null, adultRules(), on.copy(kidsAge = 12), on.copy(viewerId = "other"))) {
+                val hidden = requireNotNull(read(r, fromCore))
+                assertEquals(Load.Err, hidden.state)
+                assertNull(hidden.title)
+                assertTrue(hidden.streams.isEmpty())
+            }
+        }
+    }
+
+    @Test
     fun mergeDetailsNativeFastPathUsesLibraryCacheContinueAndFailClosedBlock() {
         val nativeMetaJson = JSONObject()
             .put("id", "tt100")

@@ -257,6 +257,8 @@ const PLUGIN_PLAYBACK_API = Object.freeze({
     "streamHints",
     "findStream",
     "veraAdultMarkedOf",
+    "veraAdultStoredOf",
+    "veraAdultTitleOf",
   ]),
   nextUp: Object.freeze([
     "veraUpNext",
@@ -1805,9 +1807,9 @@ function createPlaybackSession({ now = () => Date.now(), spareZeroTtlMs = VERA_S
 //                                            for "allow".
 //   veraAdultPass(link, verdict)          -> keeps a yes given with 18+ off for 10 s; any other verdict ends it.
 //                                            veraAdultPassHolds(link): the link may start without another check.
-//   veraAdultStartVerdict(dx, link, { meta, ms })
-//                                         -> async: asked right before a video starts (dx: window.__dxbi). "allow" without
-//                                            a check with 18+ on, or while the pass holds; no answer in time is "unavailable".
+//   veraAdultStartVerdict(dx, link, { meta, destinations, ms })
+//                                         -> checks the link and any new destinations together. Only unchanged links
+//                                            may reuse a pass. No answer in time is "unavailable".
 //   veraAdultStored(title, marked)        -> "adult" | "clean" | "legacy": what a new download stores (Downloads.kt
 //                                            "veraAdult"); offline with 18+ off only "clean" plays.
 //   veraAdultFound(title, marked)         -> "adult" | "clean" | null: what phone.veraSavedLink reports online as a
@@ -1829,7 +1831,7 @@ const VERA_ADULT_VERIFY_MESSAGE = "Connect once to verify this download";
 const VERA_ADULT_DENIED_MESSAGE = "That isn't available on this profile.";
 const VERA_ADULT_UNAVAILABLE_MESSAGE = "Couldn't check that title. Try again.";
 
-const _VERA_ADULT_GENRE_RE = /^(?:adult|hentai|porn|xxx)$/i;
+const _VERA_ADULT_GENRE_RE = /^(?:adult|hentai|porn|porno|pornography|pornographic|xxx|nsfw)$/i;
 const _VERA_ADULT_CERT_RE = /^(?:xxx|rx)$/i;
 
 function veraAdultOptIn() {
@@ -1844,10 +1846,12 @@ function veraAdultOptIn() {
 const _veraAdultPasses = new Map();
 const _veraAdultLinkKey = (link) => String(link || "").replace(/^#/, "");
 
-function veraAdultPass(link, verdict) {
+function veraAdultPass(link, verdict, sourceChecked = false) {
   const key = _veraAdultLinkKey(link);
   _veraAdultPasses.delete(key);
   if (verdict !== "allow" || veraAdultOptIn()) return;
+  // Only an actual provider lookup can grant an addon URL a shortcut at handoff.
+  if (!sourceChecked && typeof core === "function" && /^player\/[^/]+\/https?(?:%3a|:)/i.test(key)) return;
   _veraAdultPasses.set(key, Date.now() + 10000);
   if (_veraAdultPasses.size > 8) _veraAdultPasses.delete(_veraAdultPasses.keys().next().value);
 }
@@ -1857,17 +1861,19 @@ function veraAdultPassHolds(link) {
 }
 
 // (AdultSafetySpec Section 12) (the app gives up on its Play after 20 s)
-async function veraAdultStartVerdict(dx, link, { meta, ms = 17000 } = {}) {
-  if (dx?.veraAdultOn?.() === true) return "allow";
+async function veraAdultStartVerdict(dx, link, { meta, destinations = [], ms = 17000 } = {}) {
+  const on = dx?.veraAdultOn?.() === true;
   // (the player's own details can say what an earlier look didn't: they come before a pass)
-  if (veraAdultTitleMarked(meta)) return "deny";
-  if (typeof dx?.veraLinkVerdict !== "function" || dx.veraLinkHolds?.(link) === true) return "allow";
+  if (!on && veraAdultTitleMarked(meta)) return "deny";
+  if (typeof dx?.veraLinkVerdict !== "function") return "unavailable";
+  if (!destinations.length && dx.veraLinkHolds?.(link) === true) return "allow";
   let timer;
   try {
     const verdict = await Promise.race([
-      dx.veraLinkVerdict(link, { meta }),
+      dx.veraLinkVerdict(link, { meta, destinations }),
       new Promise((resolve) => { timer = setTimeout(resolve, ms); }),
     ]);
+    if (on && dx.veraAdultOn?.() !== true && verdict === "allow") return "deny";
     return verdict === "allow" || verdict === "deny" ? verdict : "unavailable";
   } catch (_) {
     return "unavailable";
@@ -1881,7 +1887,7 @@ async function veraAdultStartVerdict(dx, link, { meta, ms = 17000 } = {}) {
 // addons say `genre`.
 function veraAdultGenres(meta) {
   if (!meta || typeof meta !== "object") return [];
-  const genres = ["genres", "genre"].flatMap((k) => (Array.isArray(meta[k]) ? meta[k] : []));
+  const genres = ["genres", "genre"].flatMap((k) => (Array.isArray(meta[k]) ? meta[k] : [meta[k]]));
   const links = Array.isArray(meta.links) ? meta.links.filter((l) => l && l.category === "Genres") : [];
   return genres.concat(links).map((g) => String((g && typeof g === "object" ? g.name : g) || "").trim()).filter(Boolean);
 }
@@ -2066,6 +2072,7 @@ function createPluginAdapter({ win: window = globalThis } = {}) {
     hasFindStream: () => typeof window.__dxbi?.findStream === "function",
     findStream: (media, stillWanted, opts) => window.__dxbi?.findStream?.(media, stillWanted, opts),
     // (the last check as a video starts: AdultSafetySpec Section 12)
+    adultTitle: (meta, videoId) => window.__dxbi?.veraAdultTitleOf?.(meta, videoId) ?? meta?.name ?? "",
     startVerdict: (link, opts) => veraAdultStartVerdict(window.__dxbi, link, opts),
     // (the viewer's 18+ setting now)
     adultOn: () => window.__dxbi?.veraAdultOn?.() === true,
@@ -2864,7 +2871,12 @@ function createStreamResolver({
       session.clearActive();
       api.diagnostics.tv2Finding(false);
       pending.endCover();
-      if (!api.diagnostics.openTrailer({ id: stream.ytId, start: 0, title: meta.name || "Trailer", logo: meta.logo, onFail: youtube })) {
+      // The embedded trailer may report failure long after this page has closed.
+      const viewer = api.viewer.current();
+      const onFail = async () => {
+        if (viewer === api.viewer.current() && await mayStart(hash, pending, meta) && viewer === api.viewer.current()) youtube();
+      };
+      if (!api.diagnostics.openTrailer({ id: stream.ytId, start: 0, title: meta.name || "Trailer", logo: meta.logo, onFail })) {
         youtube();
       }
       hist?.back();
@@ -3278,6 +3290,8 @@ function createPayloadHelper({
       background: meta.background || meta.poster || "",
       poster: meta.poster || "",
       veraAdult,
+      veraAdultTitle: api.streams.adultTitle(titleMeta, videoId),
+      veraAdultAllowed: veraAdultTitleMarked(titleMeta) && api.streams.adultOn(),
     };
     if (!playback.veraNext.length) playback.veraNext = playback.qualities.map((item) => item.link);
     if (pending.resume) playback.veraResume = veraCarryResume(pending.resume);
@@ -4232,7 +4246,8 @@ function createRetryCloseController({
       const verdict = await api.streams.linkVerdict(link).catch(() => "unavailable");
       const savedClean = !!veraSavedTo && veraSavedTo.link === link && veraSavedTo.veraAdult === "clean";
       const castOk = !castOnly || await linkCastable(link);
-      if (!castOk || (verdict !== "allow" && !(verdict === "unavailable" && savedClean))) {
+      const barred = veraSavedTo?.link === link && veraSavedTo.veraAdult === "adult" && !api.streams.adultOn();
+      if (barred || !castOk || (verdict !== "allow" && !(verdict === "unavailable" && savedClean))) {
         if (veraNextCandidate) veraNextCandidate = null;
         link = null;
       }
@@ -4460,6 +4475,7 @@ function createRetryCloseController({
       session.clearActive();
       stopPartyPoll();
       if (veraNextCandidate) link = api.nextUp.commit(PHONE, veraNextCandidate);
+      if (link && veraSavedTo?.link === link && veraSavedTo.veraAdult === "adult" && !api.streams.adultOn()) link = null;
       if (next && PHONE && !(link && /^#\/player\//.test(link))) endTransition();
       if (!link && allowNext && !nextCancelled && (PHONE || nextTarget) && typeof toast === "function") toast("Couldn't find a stream for the next episode.", 5000);
       if (link) {
@@ -4590,9 +4606,9 @@ function createPlaybackHandoff({
 
   // 18+ as a video starts, asked after everything else was waited for (AdultSafetySpec.lean, handoffAllowed). A refusal is
   // told as the cover goes (endCover).
-  async function mayStart(hash, pending, meta) {
-    const verdict = await api.streams.startVerdict(hash, { meta, ms: adultCheckMs });
-    if (verdict === "allow" || (verdict === "unavailable" && pending.switched?.savedClean)) return true;
+  async function mayStart(hash, pending, meta, destinations = []) {
+    const verdict = await api.streams.startVerdict(hash, { meta, destinations, ms: adultCheckMs });
+    if (verdict === "allow" || (!destinations.length && verdict === "unavailable" && pending.switched?.savedClean)) return true;
     pending.transient = true;
     pending.refused = verdict;
     return false;
@@ -5103,7 +5119,13 @@ function createPlaybackHandoff({
       veraSubtitleMenuLanguage, veraSubtitlesStartOff, veraSubtitlesForeign, veraOriginalSoon,
       subtitles, skips, accentSoon, veraAudioSoon, metaPath, skipType,
     });
-    if (!current() || !(await mayStart(hash, pending, meta)) || !current()) return;
+    const destinations = [playback.url, playback.resolvedUrl].filter((target) => target && target !== stream.url);
+    if (!current() || !(await mayStart(hash, pending, meta, destinations)) || !current()) return;
+    if (playback.veraAdultAllowed && !api.streams.adultOn()) {
+      pending.transient = true;
+      pending.refused = "deny";
+      return;
+    }
     if (ahead && !nextPrepared.stillUsable(ahead, pending)) {
       // (Stremio's core or 18+ switched while it was put together: found and checked again the usual way)
       pending.playNext = { ...pending.playNext, prepared: null };

@@ -96,8 +96,7 @@
         // (and the best one in each quality Play offers there: castQualityPick in PickerSpec.lean)
         const veraCastQualities = [];
         if (veraCasting) {
-          const hasRightFilm = items.some((x) => !(x.d && x.d.offTitle) && isUsableStream(x, baseOptions.torrents) && (typeof veraPick.decodes !== "function" || veraPick.decodes(x.d)));
-          const castableItems = items.filter((x) => veraCastable(x) && (!hasRightFilm || !(x.d && x.d.offTitle)));
+          const castableItems = items.filter((x) => veraCastable(x) && !x.d?.offTitle);
           if (castableItems.length === items.length && items.length > 0) {
             veraCastSel = sel;
           } else if (castableItems.length > 0) {

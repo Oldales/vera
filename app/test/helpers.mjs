@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import vm from "node:vm";
 import * as esbuild from "esbuild";
+import { veraStreamAdultMarked } from "../../vera/picker/normalize.js";
 
 export const appRoot = resolve(import.meta.dirname, "..");
 
@@ -50,6 +51,7 @@ export function loadTsModule(relPath, mocks = {}, globals = {}) {
             return m;
         }
         if (spec === "path" || spec === "node:path") return pathMod;
+        if (spec === "../utils/StreamSafety") return { veraStreamAdultMarked };
         if (spec === "fs" || spec === "node:fs") return fsMod;
         if (spec === "os" || spec === "node:os") return { homedir: () => tmpdir(), tmpdir: () => tmpdir() };
         if (spec === "crypto" || spec === "node:crypto") return { createHash, timingSafeEqual, randomBytes: (n) => Buffer.alloc(n, 1) };

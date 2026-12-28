@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import vm from "node:vm";
 import { describe, test } from "node:test";
+import { adultGlobals } from "../adult-globals.mjs";
 import { repoRoot, withAccountGlobals } from "../repo.mjs";
 import { moduleScript } from "../../module-script.mjs";
 
@@ -613,6 +614,7 @@ describe("Wave A2: P4-2 Core-parity addonServes & vera/tags.js", () => {
     ];
     const fetched = [];
     const tags = vm.runInNewContext(`${tagsSource}\nveraTags`, {
+      ...adultGlobals,
       URL, encodeURIComponent, Date, Set, Map, Array, Object, String, Number, Promise, JSON,
       AbortSignal: { timeout: () => undefined },
       AbortController,
@@ -719,14 +721,54 @@ describe("Wave A2: P4-3 metadataSource.url, contentSettings & embedded meta_stre
     return { veraNext: api.veraNext, fetchedUrls, prefetched, warmed, ctx };
   }
 
+  test("Play Next ignores restricted providers on ordinary shows, even with 18+ on", async () => {
+    const addons = [{ transportUrl: "https://meta.test/manifest.json", manifest: {
+      name: "Fixture", resources: ["stream"], types: ["series"], behaviorHints: { adult: true },
+    } }];
+    const metaItem = { type: "Ready", content: { id: "tt1", type: "series", name: "Fixture" } };
+    for (const embedded of [false, true]) {
+      const nextVideo = { id: "tt1:1:2" };
+      if (embedded) nextVideo.streams = [{ url: "https://cdn.test/next.mkv", name: "1080p" }];
+      const run = runVeraNext({ addons, target: "desktop", metaItem, nextVideo, instant: true });
+      run.ctx.veraSearch = { allowAdult: () => true };
+      assert.equal(await run.veraNext.prepare("#/player/cur"), true);
+      assert.equal(run.veraNext.ready, null);
+      assert.deepEqual(run.fetchedUrls, []);
+      assert.deepEqual(run.warmed, []);
+    }
+  });
+
+  test("Play Next rechecks opt-in after the torrent server finds peers", async () => {
+    const addons = [{ transportUrl: "https://a.test/manifest.json", manifest: { name: "A", resources: ["stream"], types: ["series"] } }];
+    const server = { settings: { type: "Ready" } };
+    const metaItem = { type: "Ready", content: { type: "series", name: "Fixture", id: "tt1", adult: true } };
+    const streams = [{ name: "1080p", infoHash: "a".repeat(40), fileIdx: 2 }];
+    for (const keep of [true, false]) {
+      const run = runVeraNext({ addons, server, metaItem, streams });
+      let optedIn = true, asked = false;
+      run.ctx.veraSearch = { allowAdult: () => optedIn };
+      const fetch = run.ctx.fetch;
+      run.ctx.fetch = async (url) => {
+        if (url.endsWith("/create")) { asked = true; optedIn = keep; }
+        return fetch(url);
+      };
+      await run.veraNext.prepare("#/player/cur");
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.ok(asked);
+      assert.equal(run.warmed.length, keep ? 1 : 0);
+    }
+  });
+
   test("the picked episode's first megabyte is fetched only where the page itself plays it", async () => {
     const addons = [{ transportUrl: "https://a.test/manifest.json", manifest: { name: "A", resources: ["stream"], types: ["series"] } }];
-    const warmedOn = async (target, inTv) => {
-      const run = runVeraNext({ addons, target, inTv, instant: true });
+    const known = { type: "Ready", content: { id: "tt1", type: "series", name: "Fixture" } };
+    const warmedOn = async (target, inTv, metaItem = known) => {
+      const run = runVeraNext({ addons, target, inTv, instant: true, metaItem });
       assert.equal(await run.veraNext.prepare("#/player/cur"), true);
       assert.ok(run.veraNext.ready, `${target} picked it`);
       return run.warmed.map(([url, bytes]) => [url, bytes]);
     };
+    assert.deepEqual(await warmedOn("desktop", false, null), [], "an unchecked title never warms a stream");
     assert.deepEqual(await warmedOn("mobile", true), [], "phone: ExoPlayer has no use for the page's cache");
     assert.deepEqual(await warmedOn("tv", true), [], "TV");
     assert.deepEqual(await warmedOn("desktop", false), [["https://a.test/stream/series/tt1%3A1%3A2.json#stream", 1 << 20]]);
@@ -782,12 +824,15 @@ describe("Wave A2: P4-3 metadataSource.url, contentSettings & embedded meta_stre
   test("a torrent is warmed on the streaming server only by a real info hash, never by a path an addon sends as one", async () => {
     const addons = [{ transportUrl: "https://a.test/manifest.json", manifest: { name: "A", resources: ["stream"], types: ["series"] } }];
     const server = { settings: { type: "Ready" } };
-    const warmed = async (infoHash) => {
-      const { veraNext, fetchedUrls } = runVeraNext({ addons, server, streams: [{ name: "1080p", infoHash }] });
+    const show = { type: "Ready", content: { type: "series", name: "Show", id: "tt1" } };
+    const warmed = async (infoHash, metaItem = show) => {
+      const { veraNext, fetchedUrls } = runVeraNext({ addons, server, metaItem, streams: [{ name: "1080p", infoHash }] });
       await veraNext.prepare("#/player/cur");
       return fetchedUrls.filter((u) => String(u).startsWith("http://127.0.0.1:11470"));
     };
     const hash = "ABCDEF0123456789abcdef0123456789abcdef01";
+    assert.deepEqual(await warmed(hash, null), [], "an unknown title cannot authorize preload");
+    assert.deepEqual(await warmed(hash, { type: "Ready", content: { ...show.content, adult: true } }), []);
     assert.deepEqual(await warmed(hash), [`http://127.0.0.1:11470/${hash.toLowerCase()}/create`]);
     for (const bad of ["../settings?", "abc", `${hash}/../settings`]) assert.deepEqual(await warmed(bad), [], bad);
   });
@@ -809,6 +854,7 @@ describe("Wave A2: P4-3 metadataSource.url, contentSettings & embedded meta_stre
       metaItem: { type: "Ready", content: { videos: [{ id: "tt1:1:2", streams: [{ name: "Embedded", url: "https://emb.test/2.mp4" }] }] } },
     };
     const prefetch = vm.runInNewContext(`${prefetchSrc}\nprefetch`, {
+      ...adultGlobals,
       __VERA_TARGET__: "desktop",
       settings: { preloadNext: true },
       upNext: {}, veraNext: { on: () => false },

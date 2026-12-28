@@ -100,9 +100,9 @@ export function createPlaybackHandoff({
 
   // 18+ as a video starts, asked after everything else was waited for (AdultSafetySpec.lean, handoffAllowed). A refusal is
   // told as the cover goes (endCover).
-  async function mayStart(hash, pending, meta) {
-    const verdict = await api.streams.startVerdict(hash, { meta, ms: adultCheckMs });
-    if (verdict === "allow" || (verdict === "unavailable" && pending.switched?.savedClean)) return true;
+  async function mayStart(hash, pending, meta, destinations = []) {
+    const verdict = await api.streams.startVerdict(hash, { meta, destinations, ms: adultCheckMs });
+    if (verdict === "allow" || (!destinations.length && verdict === "unavailable" && pending.switched?.savedClean)) return true;
     pending.transient = true;
     pending.refused = verdict;
     return false;
@@ -613,7 +613,13 @@ export function createPlaybackHandoff({
       veraSubtitleMenuLanguage, veraSubtitlesStartOff, veraSubtitlesForeign, veraOriginalSoon,
       subtitles, skips, accentSoon, veraAudioSoon, metaPath, skipType,
     });
-    if (!current() || !(await mayStart(hash, pending, meta)) || !current()) return;
+    const destinations = [playback.url, playback.resolvedUrl].filter((target) => target && target !== stream.url);
+    if (!current() || !(await mayStart(hash, pending, meta, destinations)) || !current()) return;
+    if (playback.veraAdultAllowed && !api.streams.adultOn()) {
+      pending.transient = true;
+      pending.refused = "deny";
+      return;
+    }
     if (ahead && !nextPrepared.stillUsable(ahead, pending)) {
       // (Stremio's core or 18+ switched while it was put together: found and checked again the usual way)
       pending.playNext = { ...pending.playNext, prepared: null };

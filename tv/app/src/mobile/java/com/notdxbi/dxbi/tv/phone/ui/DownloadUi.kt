@@ -320,7 +320,7 @@ fun DownloadsScreen(
             }
         }
     }
-    val items by Downloads.items.collectAsState()
+    val items = VeraSaved.visibleDownloads(if (offline) null else stremio)
     val waiting by Downloads.waiting.collectAsState()
     var tab by remember { mutableStateOf(0) }
     var removing by remember { mutableStateOf<Downloads.Item?>(null) }
@@ -439,7 +439,7 @@ fun DownloadsScreen(
                         title = "Delete $watched watched ${if (watched == 1) "download" else "downloads"}?",
                         onDismiss = { veraAsk = false },
                         confirmLabel = "Delete",
-                        onConfirm = { veraAsk = false; Downloads.removeWatched(context) },
+                        onConfirm = { veraAsk = false; Downloads.removeWatched(context, items) },
                     ) { Text("They can be downloaded again later.") }
                 }
                 val groups = items.groupBy { it.metaId.ifEmpty { it.title } }
@@ -481,7 +481,8 @@ fun DownloadsScreen(
             }
         }
     }
-    removing?.let { d ->
+    LaunchedEffect(items) { if (items.none { it.id == removing?.id }) removing = null }
+    removing?.takeIf { d -> items.any { it.id == d.id } }?.let { d ->
         VeraDialog(
             title = if (d.done) "Delete this download?" else "Stop this download?",
             onDismiss = { removing = null },

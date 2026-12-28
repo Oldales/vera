@@ -70,7 +70,8 @@ sealed interface AgeState {
 val KID_GENRES = Regex("^(family|kids|children)$", RegexOption.IGNORE_CASE)
 val GROWN_GENRES = Regex("^(horror|thriller|crime|war|mystery|reality(-tv)?|talk(-show)?|news|erotic|adult|film-noir)$", RegexOption.IGNORE_CASE)
 
-private val ADULT_GENRE = Regex("^(adult|hentai|porn|xxx)$", RegexOption.IGNORE_CASE)
+private val ADULT_GENRE = Regex("^(adult|hentai|porn|porno|pornography|pornographic|xxx|nsfw)$", RegexOption.IGNORE_CASE)
+internal fun adultGenre(name: String): Boolean = ADULT_GENRE.matches(name.trim())
 private val ADULT_CERT = Regex("^(xxx|rx)$", RegexOption.IGNORE_CASE)
 
 /**
@@ -81,12 +82,17 @@ fun titleMarkedAdult(m: JSONObject): Boolean {
     if (m.opt("adult") == true || m.opt("isAdult") == true || m.optJSONObject("behaviorHints")?.opt("adult") == true) return true
     // (Stremio's core hands genres on as links; an addon gives text or { id, name })
     for (key in listOf("genres", "genre", "links")) {
+        if (key != "links") {
+            val scalar = m.opt(key)
+            val name = if (scalar is JSONObject) scalar.opt("name") else scalar
+            if (name is String && adultGenre(name)) return true
+        }
         val list = m.optJSONArray(key) ?: continue
         for (i in 0 until list.length()) {
             val g = list.opt(i)
             if (key == "links" && (g as? JSONObject)?.opt("category") != "Genres") continue
             val name = (if (g is JSONObject) g.opt("name") else g) as? String ?: continue
-            if (ADULT_GENRE.matches(name.trim())) return true
+            if (adultGenre(name)) return true
         }
     }
     return listOf("certification", "rated").any { k -> (m.opt(k) as? String)?.let { ADULT_CERT.matches(it.trim()) } == true }

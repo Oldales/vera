@@ -261,6 +261,7 @@ struct StreamChoices {
 }
 
 struct Details {
+    let adultMarked: Bool
     var state: Load
     var metaId: String?
     var videoId: String?
@@ -285,6 +286,7 @@ struct Details {
         veraBlock = vera.map { $0.text("block") ?? "pending" }.flatMap { $0 == "no" ? nil : $0 }
         veraViewer = vera?.text("viewer") ?? ""
         let meta = o.object("meta")
+        adultMarked = meta.map(HomeTitleFilter.isAdultJSON) ?? false
         let selected = o.object("selected")
         let resume = o.object("resume")
         state = Load(o)

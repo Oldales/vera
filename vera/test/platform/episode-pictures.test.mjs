@@ -7,6 +7,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { describe, test } from "node:test";
 import vm from "node:vm";
+import { veraAdultTitleMarked } from "../../core/adult-safety.js";
 import { repoRoot as _veraRepoRoot } from "../repo.mjs";
 
 const root = (process.env.VERA_BUILD || _veraRepoRoot) ? resolve((process.env.VERA_BUILD || _veraRepoRoot)) : null;
@@ -54,6 +55,7 @@ function plugin({ addons = [CINEMETA, STREAMS, AIOM], answers = { "https://aiome
     return new Response(JSON.stringify({ meta: { id: JJK, videos: videosOf(JJK, seasons, pic) } }), { status: 200 });
   };
   const ctx = {
+    veraAdultTitleMarked,
     fetch, Response, URL, AbortSignal, clearTimeout, JSON, Object, Array, Map, Set, Promise, String, encodeURIComponent, Image,
     setTimeout: (f, ms) => setTimeout(f, ms === 10000 ? 40 : ms), // (the 10 s picture check, shortened)
     log() {}, core: () => ({ getState: async (m) => (m === "ctx" ? { profile: { addons } } : null) }),

@@ -23,8 +23,18 @@ internal class VeraMoreAnswer(
     private val pageReady: () -> Boolean,
     private val page: suspend (viewerId: String, method: String, args: Array<out Any?>) -> Any?,
 ) {
-    suspend fun more(who: String?, type: String, id: String): JSONObject? {
+    suspend fun more(who: String?, type: String, id: String, refiltersAges: Boolean = false): JSONObject? {
         if (who.isNullOrEmpty() || viewerId() != who) return null
+        val before = rules()
+        val kids = viewerKids()
+        val result = readMore(who, type, id)
+        val after = rules()
+        return if (viewerId() == who && viewerKids() == kids && before?.viewerId == after?.viewerId &&
+            before?.adultContent == after?.adultContent && (before?.kidsAge == after?.kidsAge ||
+                (refiltersAges && (before?.kidsAge ?: 0) > 0 && (after?.kidsAge ?: 0) > 0))) result else null
+    }
+
+    private suspend fun readMore(who: String, type: String, id: String): JSONObject? {
         val s = settings()
         if (s.veraOpenRouterKey.isNotEmpty() && s.veraAiRerank) {
             repeat(2) { attempt ->
@@ -42,7 +52,7 @@ internal class VeraMoreAnswer(
             if (viewerId() != who) return null
             if (ans is JSONObject) {
                 val hasContent = (ans.optJSONArray("like")?.length() ?: 0) > 0 || (ans.optJSONArray("videos")?.length() ?: 0) > 0 || ans.optJSONObject("collection") != null
-                if (hasContent || !ans.optBoolean("tmdb", true)) return ans
+                if (hasContent || ans.optBoolean("adult", false) || !ans.optBoolean("tmdb", true)) return ans
             }
         }
         return ownMore(who, type.trim(), id.trim())
@@ -55,7 +65,7 @@ internal class VeraMoreAnswer(
         val startRules = rules()
         val startKids = viewerKids() || (startRules?.kidsAge ?: 0) > 0
         val startMaxAge = startRules?.kidsAge?.takeIf { it > 0 }
-        val startAllowAdult = !startKids && startMaxAge == null && startRules?.adultContent == true
+        val startAllowAdult = startRules?.viewerId == who && !startKids && startMaxAge == null && startRules?.adultContent == true
         val raw = moreLike.moreRaw(
             type,
             id,

@@ -98,6 +98,8 @@ function show({ stream = streamOf(2), phone = true, party = null, ios = false, d
   world.next = async (a, { held = true, ...fields } = {}) => {
     if (held) world.core = EP1;
     await h.close(a, { timeMs: HOUR, ended: true, next: true, nextToken: 5, ...fields });
+    // Closing the old player can finish before the new handoff. Wait for play, refusal or cancellation.
+    for (let i = 0; i < 100 && !h.native.played[1] && !h.refused.length && !h.native.ended.length; i++) await wait(5);
     return h.native.played[1] || null;
   };
   /** The core has the page's episode again (looked for every 250 ms) */

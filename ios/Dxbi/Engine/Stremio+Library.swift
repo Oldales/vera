@@ -206,7 +206,7 @@ final class LibraryLane: LaneState {
 extension Stremio {
     var libraryAccountKey: String { account?.accountKey ?? "" }
 
-    private var libraryCachedAllowAdult: Bool {
+    var libraryCachedAllowAdult: Bool {
         !kidsNow && profilesLane.adultOn == true
     }
 
@@ -920,6 +920,18 @@ extension Stremio {
             // download takes it, and a stored clean one upgrades to adult if found adult. AdultSafetySpec foundStored, reclassify)
             let stored = Downloads.shared.reclassify(item, found: PlayAnswer.foundOf(answer))
             let saidNow = PlayAnswer.read(answer)
+            // (the subtitle setting as it is now, not as the download was saved with; the page not answering keeps that)
+            var subtitles = payload.objects("subtitles")
+            let languages = subtitles.map { $0.string("lang") }
+            var subArgs: JSON = ["method": "phone.veraSubtitleStart", "args": [languages]]
+            if let who, !who.isEmpty { subArgs["viewer"] = who }
+            if let now = await ask("dx", subArgs, timeout: 2) as? JSON {
+                guard stillValid() else { return }
+                for (key, value) in now where key != "start" { payload[key] = value }
+                let start = Int(now.double("start", -1))
+                for i in subtitles.indices { subtitles[i]["start"] = i == start }
+                payload["subtitles"] = subtitles
+            }
             var outcome = PlayAnswer.savedOutcome(adultOn: false, stored: stored, answer: saidNow)
             // (18+ only matters for what wouldn't play without it: asking can take a while with no connection)
             if outcome != PlayAnswer.savedOutcome(adultOn: true, stored: stored, answer: saidNow) {
@@ -933,18 +945,6 @@ extension Stremio {
             case .playOffline: if kidsNow { return show(Self.adultVerify) }
             case .block(let message): return show(message)
             case .verify: return show(Self.adultVerify)
-            }
-            // (the subtitle setting as it is now, not as the download was saved with; the page not answering keeps that)
-            var subtitles = payload.objects("subtitles")
-            let languages = subtitles.map { $0.string("lang") }
-            var subArgs: JSON = ["method": "phone.veraSubtitleStart", "args": [languages]]
-            if let who, !who.isEmpty { subArgs["viewer"] = who }
-            if let now = await ask("dx", subArgs, timeout: 2) as? JSON {
-                guard stillValid() else { return }
-                for (key, value) in now where key != "start" { payload[key] = value }
-                let start = Int(now.double("start", -1))
-                for i in subtitles.indices { subtitles[i]["start"] = i == start }
-                payload["subtitles"] = subtitles
             }
             // (someone else's turn since it was asked: the checks above were for the viewer before)
             guard stillValid(), Downloads.shared.owns(item) else { return }

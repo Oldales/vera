@@ -111,6 +111,10 @@ final class WatchProgressTests: XCTestCase {
               veraViewer: function(){ return _viewer; },
               veraResumeGeneration: function(){ return 1; },
               veraPlayed: function(){ return null; },
+              // Only the synthetic episodes in this harness have a clean verdict.
+              veraLinkVerdict: function(link){
+                return Promise.resolve(["#/player/ep1", "#/player/epA", "#/player/epB"].indexOf(link) >= 0 ? "allow" : "deny");
+              },
               phone: { viewers: function(){ return { accent: "#E5A93C" }; } }
             };
             window.core = {

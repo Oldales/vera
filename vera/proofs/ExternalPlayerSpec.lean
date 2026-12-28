@@ -100,4 +100,11 @@ theorem never_an_older_one (k mine : Nat) : k ≤ keep (some k) mine ∧ mine �
   simp only [keep]
   split <;> omega
 
+def launch (settledViewer checkedLink checkedDestination wasOn stillOn : Bool) : Bool :=
+  settledViewer && checkedLink && checkedDestination && wasOn == stillOn
+
+theorem opt_out_stops_launch (s l d : Bool) : launch s l d true false = false := by simp [launch]
+
+theorem denied_destination_stops_launch (s l a b : Bool) : launch s l false a b = false := by simp [launch]
+
 end Vera.ExternalPlayer
