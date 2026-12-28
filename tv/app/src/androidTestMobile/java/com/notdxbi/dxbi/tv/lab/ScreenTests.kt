@@ -4,6 +4,8 @@ import android.content.ComponentName
 import android.content.Intent
 import android.graphics.Color
 import android.os.SystemClock
+import androidx.test.uiautomator.By
+import com.notdxbi.dxbi.tv.NotesDevice
 import com.notdxbi.dxbi.tv.PlayerActivity
 import com.notdxbi.dxbi.tv.Updates
 import com.notdxbi.dxbi.tv.castlab.CastLabActivity
@@ -13,6 +15,7 @@ import com.notdxbi.dxbi.tv.phone.ui.settings.SECTIONS
 import com.notdxbi.dxbi.tv.phone.ui.settings.VeraWelcome
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraUpdatePrompt
 import com.notdxbi.dxbi.tv.playback.VeraGestures
+import com.notdxbi.dxbi.tv.releaseNotesFor
 import org.json.JSONObject
 import org.junit.Test
 
@@ -532,9 +535,10 @@ class ScreenTests : ScreenCase() {
         open()
         waitForHome()
         instrumentation.runOnMainSync {
-            VeraUpdatePrompt.show("2.38.600", "2.39.0", 48_000_000, NOTES)
+            VeraUpdatePrompt.show("2.38.600", "2.39.0", 48_000_000, notes())
         }
         waitFor("2.39.0")
+        groupedNotes()
         shot("update")
         instrumentation.runOnMainSync { VeraUpdatePrompt.updatePhase(Updates.Phase.Available) }
     }
@@ -543,9 +547,21 @@ class ScreenTests : ScreenCase() {
     fun whatsNew() {
         open()
         waitForHome()
-        instrumentation.runOnMainSync { VeraUpdatePrompt.showWhatsNew(VeraUpdatePrompt.WhatsNew("2.39.0", NOTES) {}) }
+        instrumentation.runOnMainSync { VeraUpdatePrompt.showWhatsNew(VeraUpdatePrompt.WhatsNew("2.39.0", notes()) {}) }
         waitFor("What's new in Vera")
+        groupedNotes()
         shot("whats-new")
+    }
+
+    /** What the app keeps of a release's notes for a phone, as it hands them to the sheets */
+    private fun notes() = checkNotNull(releaseNotesFor(NOTES, NotesDevice.PHONE))
+
+    private fun groupedNotes() {
+        // (word for word: waitFor would take "What's new" for New)
+        for (heading in listOf("New", "Improved", "Fixed")) {
+            if (!until { device.hasObject(By.text(heading)) }) throw AssertionError("no heading \"$heading\". On screen: ${words()}")
+        }
+        for (other in listOf("All devices", "Not for this device")) gone(other)
     }
 
     /** Upright and sideways, on a drawn video (src/lab/assets/video.mp4) */
@@ -742,6 +758,21 @@ class ScreenTests : ScreenCase() {
     }
 
     private companion object {
-        const val NOTES = "## What's new\n### All devices\n- **Watch together**: start a party from any title.\n- **Quieter loading**: Lumi waits with you."
+        val NOTES = """
+            ## What's new
+            ### All devices
+            #### New
+            - **Watch together:** Start a party from any title.
+            #### Fixed
+            - **Loading:** Lumi waits with you while a stream is found.
+            ### Android phone and tablet
+            #### Improved
+            - **A new look:** Every screen has Vera's own colours, type and buttons.
+            #### Fixed
+            - **Subtitles:** They stay in time after you skip ahead.
+            ### TV
+            #### New
+            - **Not for this device:** This line never shows on a phone.
+        """.trimIndent()
     }
 }
