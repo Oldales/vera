@@ -1,0 +1,404 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#09090b">
+  <title>Set up Vera</title>
+  <script src="device.js"></script>
+  <link rel="stylesheet" href="setup.css">
+  <script defer src="setup.js"></script>
+  <script defer src="reminder.js"></script>
+</head>
+<body>
+  <svg width="0" height="0" class="symbols" aria-hidden="true">
+    <symbol id="i-computer" viewBox="0 0 24 24"><path d="M5 5h14v10H5zM2.5 19h19"/></symbol>
+    <symbol id="i-device" viewBox="0 0 24 24"><rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18.5h2"/></symbol>
+    <symbol id="i-calendar" viewBox="0 0 24 24"><path d="M4 6h16v14H4zM4 10.5h16M8 3.5V7m8-3.5V7"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v3q0 2 2 2h12q2 0 2-2v-3"/></symbol>
+    <symbol id="i-open" viewBox="0 0 24 24"><path d="M8 16 19 5m-8 0h8v8"/></symbol>
+    <symbol id="i-send" viewBox="0 0 24 24"><path d="M12 15V3m-4 4 4-4 4 4M6 11H5v10h14V11h-1"/></symbol>
+  </svg>
+  <header>
+    <a href="./" aria-label="Vera install page">Vera<span>.</span></a>
+  </header>
+  <main>
+    <p id="too-old" class="keeps" hidden>Vera needs iOS 18 or later, and this <span class="it">iPhone or iPad</span> has iOS <span id="has"></span>. Update it first: open Settings, General, then Software Update.</p>
+    <section id="start">
+      <div id="welcome-back" hidden>
+        <h1>Welcome back</h1>
+        <p>You can go on where you left off.</p>
+        <a class="big" id="resume" href="#start">Continue</a>
+      </div>
+      <div id="begin">
+        <div class="on-computer">
+          <h1>Let’s put Vera on your iPhone or iPad</h1>
+          <p>Vera is installed by a free app called SideStore. You set that up once, with this computer. We’ll go one small step at a time.</p>
+          <h2>Have these ready</h2>
+          <ul>
+            <li>Your iPhone or iPad, on iOS 18 or later and with a passcode</li>
+            <li>Its charging cable, to plug into this computer</li>
+            <li>Wi-Fi</li>
+            <li>An Apple Account you know the password of</li>
+          </ul>
+          <nav class="pick">
+            <a class="action" href="#windows" data-computer="windows">Start on Windows</a>
+            <a class="action" href="#mac" data-computer="mac">Start on a Mac</a>
+          </nav>
+          <p class="aside" id="other-computer" hidden>On Linux or a Chromebook? Install iloader with <a href="https://docs.sidestore.io/docs/installation/prerequisites">SideStore’s instructions</a>, then <a href="#connect">go on here</a>.</p>
+        </div>
+        <div class="on-device">
+          <h1>First, you’ll need a computer</h1>
+          <p>Vera is installed by a free app called SideStore. Putting that on your <span class="it">iPhone or iPad</span> takes a Windows PC or a Mac, just this once.</p>
+          <p>Open this page on the computer:</p>
+          <p class="address">trial.vera-install.pages.dev/setup</p>
+          <button class="big" type="button" id="send" hidden><svg><use href="#i-send"/></svg>Send it to my computer</button>
+          <p class="aside"><a href="#trust">I’ve done the computer part</a></p>
+        </div>
+        <p class="aside">Already have SideStore? <a href="./">Install Vera</a></p>
+      </div>
+    </section>
+
+    <section id="windows" data-part="computer" data-only="windows">
+      <h1>Install iTunes</h1>
+      <p>It lets this computer see your iPhone or iPad. If you already have iTunes, go to the next step.</p>
+      <a class="big" href="https://www.apple.com/itunes/download/win64"><svg><use href="#i-download"/></svg>Download iTunes</a>
+      <p>Then open the file you downloaded and follow the installer.</p>
+      <details>
+        <summary>iTunes won’t install</summary>
+        <p>Try Apple’s <a href="https://apps.microsoft.com/detail/9np83lwlpz9k">Apple Devices</a> app instead. Windows 10 on Arm and 32-bit Windows don’t work with SideStore, so use another computer for those.</p>
+      </details>
+      <nav><a href="#start">Back</a><a class="action" href="#windows-iloader">iTunes is installed</a></nav>
+    </section>
+    <section id="windows-iloader" data-part="computer" data-only="windows">
+      <h1>Install iloader</h1>
+      <p>This free app puts SideStore on your iPhone or iPad.</p>
+      <a class="big" href="https://github.com/nab138/iloader/releases/latest/download/iloader-windows-x64.msi"><svg><use href="#i-download"/></svg>Download iloader</a>
+      <p>Then open the file you downloaded and follow the installer.</p>
+      <nav><a href="#windows">Back</a><a class="action" href="#connect">iloader is installed</a></nav>
+    </section>
+    <section id="mac" data-part="computer" data-only="mac">
+      <h1>Install iloader</h1>
+      <p>This free app puts SideStore on your iPhone or iPad.</p>
+      <a class="big" href="https://github.com/nab138/iloader/releases/latest/download/iloader-darwin-universal.dmg"><svg><use href="#i-download"/></svg>Download iloader</a>
+      <p>Then open the file you downloaded and install iloader.</p>
+      <details>
+        <summary>It won’t open</summary>
+        <p>Your Mac needs macOS High Sierra or later. See <a href="https://docs.sidestore.io/docs/installation/prerequisites">SideStore’s Mac requirements</a>.</p>
+      </details>
+      <nav><a href="#start">Back</a><a class="action" href="#connect">iloader is installed</a></nav>
+    </section>
+    <section id="connect" data-part="computer">
+      <h1>Plug in your iPhone or iPad</h1>
+      <p>Use the cable, then unlock the screen. If it asks about this computer, tap <strong>Trust</strong> and enter your passcode.</p>
+      <figure class="example">
+        <a href="screens/trust.png" target="_blank" rel="noopener" style="--source:700;--x:116;--y:526;--w:468;--h:290;--max:20rem">
+          <img src="screens/trust.png" alt="Open full screenshot of Trust This Computer with Trust on the left">
+          <span style="--left:160;--top:723;--width:184;--height:56"></span>
+        </a>
+        <figcaption>Picture from <a href="https://support.apple.com/en-us/109054">Apple</a></figcaption>
+      </figure>
+      <details>
+        <summary>It didn’t ask me</summary>
+        <p>That’s fine if you’ve trusted this computer before. If the next steps can’t find your device, try another cable. Some only charge.</p>
+      </details>
+      <nav><a href="#start">Back</a><a class="action" href="#iloader">It’s plugged in</a></nav>
+    </section>
+    <section id="iloader" data-part="computer">
+      <h1>Open iloader and sign in</h1>
+      <p>Use an Apple Account. Remember which one, because you’ll need it again on your iPhone or iPad.</p>
+      <p>Apple may send a code to one of your devices. Type it into iloader.</p>
+      <p class="aside">You type your password into iloader, never into this website.</p>
+      <details>
+        <summary>I’d rather not use my own account</summary>
+        <p>Any Apple Account works. It doesn’t have to be the one on your iPhone or iPad.</p>
+      </details>
+      <details>
+        <summary>Signing in doesn’t work</summary>
+        <p>Type the email with the same capital letters as when you made the account. Also check that you have <a href="https://github.com/nab138/iloader/releases/latest">the newest iloader</a>.</p>
+      </details>
+      <nav><a href="#connect">Back</a><a class="action" href="#choose">I’m signed in</a></nav>
+    </section>
+    <section id="choose" data-part="computer">
+      <h1>Click your iPhone or iPad</h1>
+      <p>It’s listed under <strong>iDevice</strong>.</p>
+      <figure class="example">
+        <a class="more" href="screens/iloader.png" target="_blank" rel="noopener" style="--source:1918;--x:366;--y:204;--w:500;--h:172;--max:22rem">
+          <img src="screens/iloader.png" alt="Open full iloader screenshot showing a connected iPhone under iDevice">
+          <span style="--left:398;--top:277;--width:300;--height:86"></span>
+        </a>
+        <figcaption>Picture from <a href="https://github.com/nab138/iloader">iloader</a></figcaption>
+      </figure>
+      <details>
+        <summary>It isn’t listed</summary>
+        <p>Unlock it, unplug the cable and plug it back in. Tap <strong>Trust</strong> if it asks. Still nothing? Try another cable or USB port. On Windows, check that iTunes is installed.</p>
+      </details>
+      <nav><a href="#iloader">Back</a><a class="action" href="#sidestore">Next</a></nav>
+    </section>
+    <section id="sidestore" data-part="computer">
+      <h1>Click SideStore (Stable)</h1>
+      <p>It’s under <strong>Installers</strong>. Keep the cable in until iloader says it’s done and SideStore is on your Home Screen.</p>
+      <figure class="example">
+        <a class="more" href="screens/iloader.png" target="_blank" rel="noopener" style="--source:1918;--x:366;--y:458;--w:500;--h:172;--max:22rem">
+          <img src="screens/iloader.png" alt="Open full iloader screenshot showing SideStore (Stable) under Installers">
+          <span style="--left:398;--top:518;--width:294;--height:84"></span>
+        </a>
+        <figcaption>Picture from <a href="https://github.com/nab138/iloader">iloader</a></figcaption>
+      </figure>
+      <p class="aside">Don’t open SideStore yet. It needs a few settings first.</p>
+      <details>
+        <summary>iloader shows an error</summary>
+        <p>Keep your iPhone or iPad unlocked and try once more. iloader often suggests a fix with the error. A free Apple Account can have three apps installed this way, so you may need to remove one.</p>
+      </details>
+      <nav><a href="#choose">Back</a><a class="action" href="#handoff">SideStore is there</a></nav>
+    </section>
+    <section id="handoff" data-part="computer">
+      <h1>Now pick up your iPhone or iPad</h1>
+      <p>You’re done with the computer and can unplug the cable. Point the camera at this code to go on.</p>
+      <img class="code" src="qr-trust.png" width="196" height="196" alt="QR code that opens the next step on your iPhone or iPad">
+      <p class="aside">No camera? Open <strong>trial.vera-install.pages.dev/setup</strong> in Safari and tap “I’ve done the computer part”.</p>
+      <nav><a href="#sidestore">Back</a><a href="#trust">Read the steps here instead</a></nav>
+    </section>
+
+    <section id="trust" data-part="device">
+      <h1>Find your account in Settings</h1>
+      <p>Tap these one after another.</p>
+      <ol class="path">
+        <li>Settings</li>
+        <li>General</li>
+        <li>VPN &amp; Device Management</li>
+        <li>Your Apple Account <small>under Developer App</small></li>
+      </ol>
+      <details>
+        <summary>My account isn’t there</summary>
+        <p>It only appears once SideStore is installed. Check that SideStore is on your Home Screen. If it isn’t, go back to <a href="#sidestore">the last step on the computer</a>.</p>
+      </details>
+      <nav><a href="#start">Back</a><a class="action" href="#allow">I see my account</a></nav>
+    </section>
+    <section id="allow" data-part="device">
+      <h1>Tap Trust</h1>
+      <p>It’s the blue line with your email in it.</p>
+      <figure class="example">
+        <a href="screens/account.jpeg" target="_blank" rel="noopener" style="--source:800;--x:580;--y:74;--w:210;--h:126;--max:20rem">
+          <img src="screens/account.jpeg" alt="Open full screenshot of the Trust button for a developer account">
+          <span style="--left:583;--top:158;--width:204;--height:31"></span>
+        </a>
+        <figcaption>Picture from <a href="https://faq.altstore.io/altstore-classic/how-to-install-altstore-windows">AltStore</a>, older iOS</figcaption>
+      </figure>
+      <details>
+        <summary>There’s no Trust button</summary>
+        <p>Then it’s already trusted. Leave it as it is and <a href="#developer">skip to Developer Mode</a>.</p>
+      </details>
+      <nav><a href="#trust">Back</a><a class="action" href="#restart">I tapped it</a></nav>
+    </section>
+    <section id="restart" data-part="device">
+      <h1>Tap Allow &amp; Restart</h1>
+      <p>Then enter your passcode. Your <span class="it">iPhone or iPad</span> restarts.</p>
+      <figure class="drawing">
+        <div class="alert" role="img" aria-label="Drawing of the trust prompt with Allow &amp; Restart highlighted">
+          <i></i><i></i><i></i>
+          <b>Allow &amp; Restart</b>
+          <s><i></i></s>
+        </div>
+        <figcaption>A drawing. Yours will have more words.</figcaption>
+      </figure>
+      <p class="aside keeps">After the restart, open this page again. It remembers where you are.</p>
+      <nav><a href="#allow">Back</a><a class="action" href="#developer">It restarted</a></nav>
+    </section>
+    <section id="developer" data-part="device">
+      <h1>Turn on Developer Mode</h1>
+      <p>Your <span class="it">iPhone or iPad</span> only opens SideStore and Vera with this on.</p>
+      <ol class="path">
+        <li>Settings</li>
+        <li>Privacy &amp; Security</li>
+        <li>Developer Mode <small>at the very bottom</small></li>
+      </ol>
+      <figure class="example">
+        <a href="screens/developer.webp" target="_blank" rel="noopener" style="--source:960;--x:24;--y:62;--w:426;--h:250;--max:20rem">
+          <img src="screens/developer.webp" alt="Open full screenshot of the Developer Mode switch">
+          <span style="--left:344;--top:149;--width:82;--height:58"></span>
+        </a>
+        <figcaption>Picture from <a href="https://docs.expo.dev/guides/ios-developer-mode/">Expo</a>, iOS 16</figcaption>
+      </figure>
+      <details>
+        <summary>I can’t find Developer Mode</summary>
+        <p>It only appears once SideStore is installed. Close Settings, open it again and scroll to the bottom of Privacy &amp; Security. Already on? <a href="#vpn">Skip to Get WireGuard</a>.</p>
+      </details>
+      <nav><a href="#restart">Back</a><a class="action" href="#developer-restart">I switched it on</a></nav>
+    </section>
+    <section id="developer-restart" data-part="device">
+      <h1>Restart one more time</h1>
+      <p>Tap <strong>Restart</strong>. When it’s back on, unlock it and tap <strong>Turn On</strong> if it asks.</p>
+      <figure class="example">
+        <a href="screens/developer.webp" target="_blank" rel="noopener" style="--source:960;--x:510;--y:662;--w:425;--h:242;--max:20rem">
+          <img src="screens/developer.webp" alt="Open full screenshot of the Restart prompt">
+          <span style="--left:526;--top:771;--width:393;--height:57"></span>
+        </a>
+        <figcaption>Picture from <a href="https://docs.expo.dev/guides/ios-developer-mode/">Expo</a>, iOS 16</figcaption>
+      </figure>
+      <p class="aside keeps">After the restart, open this page again. It remembers where you are.</p>
+      <nav><a href="#developer">Back</a><a class="action" href="#vpn">It’s back on</a></nav>
+    </section>
+    <section id="vpn" data-part="device">
+      <h1>Get WireGuard</h1>
+      <p>SideStore needs this free VPN app to install things. It only connects your <span class="it">iPhone or iPad</span> to itself, so nothing goes through another server.</p>
+      <a class="big" href="https://apps.apple.com/app/wireguard/id1441195209"><svg><use href="#i-open"/></svg>Get it in the App Store</a>
+      <details>
+        <summary>I already use LocalDevVPN or StosVPN</summary>
+        <p>You can keep using it. Turn it on, then <a href="#network" data-vpn="other">skip the WireGuard steps</a>.</p>
+      </details>
+      <nav><a href="#developer-restart">Back</a><a class="action" href="#vpn-file" data-vpn="wireguard">I have WireGuard</a></nav>
+    </section>
+    <section id="vpn-file" data-part="device" data-only="wireguard">
+      <h1>Download the VPN file</h1>
+      <p>It’s small, and it tells WireGuard what to do. If Safari asks, tap <strong>Download</strong>.</p>
+      <a class="big" href="https://github.com/SideStore/SideStore/releases/download/0.3.1/SideStore.conf"><svg><use href="#i-download"/></svg>Download SideStore.conf</a>
+      <nav><a href="#vpn">Back</a><a class="action" href="#vpn-add">I downloaded it</a></nav>
+    </section>
+    <section id="vpn-add" data-part="device" data-only="wireguard">
+      <h1>Add the file to WireGuard</h1>
+      <p>Open WireGuard, tap <strong>+</strong>, then <strong>Create from file or archive</strong>.</p>
+      <figure class="example">
+        <a href="screens/wireguard.jpeg" target="_blank" rel="noopener" style="--source:400;--x:0;--y:85;--w:400;--h:262;--max:20rem">
+          <img src="screens/wireguard.jpeg" alt="Open full screenshot of WireGuard’s Add a Tunnel menu">
+          <span style="--left:15;--top:167;--width:370;--height:54"></span>
+        </a>
+        <figcaption>Picture from <a href="https://protonvpn.com/support/wireguard-manual-ios">Proton VPN</a></figcaption>
+      </figure>
+      <p class="then">Choose <strong>SideStore</strong>. If it asks to add VPN configurations, tap <strong>Allow</strong> and enter your passcode.</p>
+      <details>
+        <summary>I can’t find the file</summary>
+        <p>Tap <strong>Browse</strong>, then <strong>Downloads</strong>. It’s in Downloads on iCloud Drive or on your <span class="it">iPhone or iPad</span>.</p>
+      </details>
+      <nav><a href="#vpn-file">Back</a><a class="action" href="#vpn-on">I added it</a></nav>
+    </section>
+    <section id="vpn-on" data-part="device" data-only="wireguard">
+      <h1>Switch the VPN on</h1>
+      <p>In WireGuard, tap the switch beside <strong>SideStore</strong>.</p>
+      <figure class="drawing">
+        <div class="rows" role="img" aria-label="Drawing of WireGuard’s list with the SideStore tunnel switched on">
+          <b>SideStore <em></em></b>
+        </div>
+        <figcaption>A drawing. The switch is beside the name.</figcaption>
+      </figure>
+      <nav><a href="#vpn-add">Back</a><a class="action" href="#network">The VPN is on</a></nav>
+    </section>
+    <section id="network" data-part="device">
+      <h1>Open SideStore</h1>
+      <p>Check that Wi-Fi and the VPN are both on. If SideStore asks to find devices on your local network, tap <strong>Allow</strong>.</p>
+      <a class="big on-device" href="sidestore://"><svg><use href="#i-open"/></svg>Open SideStore</a>
+      <details>
+        <summary>It won’t open</summary>
+        <p>If it says the developer isn’t trusted, go back to <a href="#trust">Find your account in Settings</a>. If it asks for Developer Mode, go back to <a href="#developer">Turn on Developer Mode</a>.</p>
+      </details>
+      <nav><a href="#vpn-on">Back</a><a class="action" href="#emproxy">SideStore is open</a></nav>
+    </section>
+    <section id="emproxy" data-part="device" data-only="wireguard">
+      <h1>Let SideStore use WireGuard</h1>
+      <p>In SideStore, tap these one after another.</p>
+      <ol class="path">
+        <li>Settings <small>at the bottom right</small></li>
+        <li>User Customizations</li>
+        <li>EMProxy (WireGuard) Server</li>
+      </ol>
+      <figure class="drawing">
+        <div class="rows" role="img" aria-label="Drawing of User Customizations with EMProxy (WireGuard) Server switched on">
+          <s><i></i></s>
+          <b>EMProxy (WireGuard) Server <em></em></b>
+          <s><i></i></s>
+        </div>
+        <figcaption>A drawing. Look for the same name.</figcaption>
+      </figure>
+      <p class="then">Then tap <strong>Restart Now</strong> and open SideStore again.</p>
+      <nav><a href="#network">Back</a><a class="action" href="#signin">It’s switched on</a></nav>
+    </section>
+    <section id="signin" data-part="device">
+      <h1>Sign in to SideStore</h1>
+      <p>Use the same Apple Account as in iloader. If Apple sends a code, type it in.</p>
+      <ol class="path">
+        <li>Settings <small>in SideStore, at the bottom right</small></li>
+        <li>Sign in with Apple ID</li>
+      </ol>
+      <details>
+        <summary>Signing in doesn’t work</summary>
+        <p>Wait a few minutes and try again. The service SideStore signs in through is sometimes down. Check Wi-Fi too. Still stuck? See the <a href="https://docs.sidestore.io/docs/faq">SideStore FAQ</a>.</p>
+      </details>
+      <nav><a href="#emproxy">Back</a><a class="action" href="#refresh">I’m signed in</a></nav>
+    </section>
+    <section id="refresh" data-part="device">
+      <h1>Refresh SideStore</h1>
+      <p>In SideStore, open <strong>My Apps</strong> and tap the number of days beside SideStore. If it asks about a certificate, tap <strong>Yes</strong> or <strong>Refresh Now</strong>.</p>
+      <figure class="example">
+        <a href="screens/sidestore.jpeg" target="_blank" rel="noopener" style="--source:378;--x:0;--y:258;--w:378;--h:147;--max:22rem">
+          <img src="screens/sidestore.jpeg" alt="Open full screenshot of the days remaining beside SideStore">
+          <span style="--left:267;--top:319;--width:93;--height:63"></span>
+        </a>
+        <figcaption>Picture from <a href="https://libshortcut.com/blog/install-ipa-with-sidestore/">LibShortcut</a>, SideStore beta</figcaption>
+      </figure>
+      <p class="aside">SideStore may close by itself. That means it’s working. Wait a few seconds and open it again.</p>
+      <details>
+        <summary>I have other apps installed this way</summary>
+        <p>A new certificate can stop apps you signed with the old one. Tap <strong>Refresh All</strong> afterwards.</p>
+      </details>
+      <details>
+        <summary>It shows an error</summary>
+        <p>Check that Wi-Fi and the VPN are both on, then tap the days again. Still stuck? See the <a href="https://docs.sidestore.io/docs/faq">SideStore FAQ</a>.</p>
+      </details>
+      <nav><a href="#signin">Back</a><a class="action" href="#install">It’s refreshed</a></nav>
+    </section>
+    <section id="install" data-part="device">
+      <h1>Install Vera</h1>
+      <p>This opens SideStore. If it asks, confirm that you want to install Vera. Keep Wi-Fi and the VPN on.</p>
+      <a class="big on-device" href="sidestore://install?url=https%3A%2F%2Fgithub.com%2FOldales%2Fvera%2Freleases%2Flatest%2Fdownload%2FVera-iOS.ipa"><svg><use href="#i-download"/></svg>Install Vera</a>
+      <figure class="scan on-computer">
+        <img src="install-qr.png" width="132" height="132" alt="QR code for the Vera install page">
+        <figcaption><strong>Do this on your iPhone or iPad</strong> Scan the code, then tap Install Vera.</figcaption>
+      </figure>
+      <details>
+        <summary>Nothing happens</summary>
+        <p>Open this page in Safari and try again. Or <a href="https://github.com/Oldales/vera/releases/latest/download/Vera-iOS.ipa">download Vera yourself</a>, then in SideStore open My Apps, tap <strong>+</strong> at the top left and choose the file.</p>
+      </details>
+      <details>
+        <summary>The install stopped</summary>
+        <p>Check Wi-Fi, the VPN and free space, then tap Install Vera again. A free Apple Account can have three apps installed this way, SideStore included.</p>
+      </details>
+      <nav><a href="#refresh">Back</a><a class="action" href="#done">Vera is on my Home Screen</a></nav>
+    </section>
+    <section id="done" data-part="device">
+      <img class="lumi" src="lumi-banner-mark.png" alt="">
+      <h1>You’re all set</h1>
+      <p>Open Vera, sign in and enjoy.</p>
+      <h2>Once a week, refresh both apps</h2>
+      <p>With a free Apple Account, Vera and SideStore stop opening after 7 days unless you refresh them. Turn on Wi-Fi and the VPN, open <strong>My Apps</strong> in SideStore and tap <strong>Refresh All</strong>.</p>
+      <p class="aside keeps">Don’t skip SideStore. If it runs out too, you need the computer again.</p>
+      <button class="big" type="button" hidden id="reminder"><svg><use href="#i-calendar"/></svg>Add a reminder to my calendar</button>
+      <nav><a href="#install">Back</a></nav>
+    </section>
+
+    <section id="help">
+      <h1>Help</h1>
+      <h2>Vera or SideStore won’t open any more</h2>
+      <p>The 7 days have probably run out. If SideStore still opens, turn on Wi-Fi and the VPN, open <strong>My Apps</strong> and tap <strong>Refresh All</strong>. If neither opens, <a href="#connect">put SideStore back with the computer</a>, using the same Apple Account. Don’t delete Vera, so your downloads and settings stay.</p>
+      <h2>Refreshing doesn’t work</h2>
+      <p>Check that Wi-Fi and the VPN are both on and try again. After an iOS update, SideStore may need <a href="https://docs.sidestore.io/docs/advanced/pairing-file">a new pairing file</a>.</p>
+      <h2>Install Vera does nothing</h2>
+      <p>Check that SideStore opens, then try <a href="./">Install Vera</a> in Safari. Or <a href="https://github.com/Oldales/vera/releases/latest/download/Vera-iOS.ipa">download Vera yourself</a>, open My Apps in SideStore, tap <strong>+</strong> and choose the file.</p>
+      <figure class="example">
+        <a href="screens/sidestore.jpeg" target="_blank" rel="noopener" style="--source:378;--x:0;--y:0;--w:378;--h:105;--max:22rem">
+          <img src="screens/sidestore.jpeg" alt="Open full screenshot of the plus at the top left of My Apps">
+          <span style="--left:6;--top:11;--width:42;--height:42"></span>
+        </a>
+        <figcaption>Picture from <a href="https://libshortcut.com/blog/install-ipa-with-sidestore/">LibShortcut</a>, an earlier SideStore</figcaption>
+      </figure>
+      <h2>Something else</h2>
+      <p>SideStore has its own <a href="https://docs.sidestore.io/docs/faq">questions and answers</a>.</p>
+      <nav><a class="action" id="help-back" href="#start">Back to setup</a></nav>
+    </section>
+  </main>
+  <footer>
+    <p id="unsaved" hidden>Your browser doesn’t let this page save your place. Bookmark each step before you restart.</p>
+    <p><a href="#help">Help</a> <a class="start-over" href="#start">Start over</a> <a href="https://docs.sidestore.io/docs/installation/install" target="_blank" rel="noopener">SideStore’s official instructions</a></p>
+  </footer>
+</body>
+</html>

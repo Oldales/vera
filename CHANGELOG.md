@@ -6,6 +6,9 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Install guide for iPhone and iPad (a website, on trial; nothing changes in the apps):** an install page and a setup wizard for
+  SideStore, with one step per screen, first on the computer and then on the device. Not linked from anywhere yet: nobody has been
+  through it on a real iPhone or iPad (`ios/install`, `ios/INSTALL-PLAN.md`, `ios/README.md`).
 - **Faster title-page posters, About, and More Like This (all platforms):** Title-page More Like This now blends static
   catalog neighbors (Layer 2 + Layer 3) directly with TMDB `recommendations` + `similar` from the parallel detail call
   when catalog neighbors are available (default audience only; requires TMDB detail), skipping the 16× keyword discover,
