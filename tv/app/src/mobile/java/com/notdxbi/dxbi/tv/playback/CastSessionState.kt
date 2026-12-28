@@ -1,6 +1,8 @@
 package com.notdxbi.dxbi.tv.playback
 
 import androidx.compose.runtime.Immutable
+import java.util.Locale
+import org.json.JSONObject
 
 /** What the TV plays, as it's shown */
 @Immutable
@@ -51,6 +53,21 @@ data class CastChoice(val subtitle: String? = null, val offsetMs: Long = 0L, val
 @Immutable
 data class CastSubtitleLook(val size: Float = 1f, val color: Int? = null, val background: Int? = null)
 
+/** The viewer's languages by their settings, most wanted first: what the menus begin with, as in the phone's player
+ *  (`PlayerTrackController.subtitleMenuLanguages`, `audioMenuLanguages`), never what was picked last */
+@Immutable
+data class CastLanguages(val subtitles: List<String> = emptyList(), val audio: List<String> = emptyList()) {
+    companion object {
+        fun of(stream: JSONObject, device: String = Locale.getDefault().language): CastLanguages {
+            fun said(name: String) = stream.optString(name)
+            return CastLanguages(
+                VeraSubtitles.preferredLanguages(said("subtitleLanguage"), said("subtitleMenuLanguage"), said("subtitleLanguage2"), said("audioLanguage"), device),
+                VeraSubtitles.preferredLanguages(said("audioLanguage"), said("originalLanguage"), device),
+            )
+        }
+    }
+}
+
 /** What the cast screen and the bar over the tabs draw */
 @Immutable
 data class CastUiState(
@@ -78,6 +95,7 @@ data class CastUiState(
     val subtitles: List<CastSubtitle> = emptyList(),
     /** The address of the one that fits this video best, marked in the list; null: none is known to */
     val bestSubtitle: String? = null,
+    val languages: CastLanguages = CastLanguages(),
     val choice: CastChoice = CastChoice(),
     val sync: CastAutoSync? = null,
     val subtitleLook: CastSubtitleLook = CastSubtitleLook(),
@@ -134,6 +152,7 @@ data class CastSessionState(
     val subtitles: List<CastSubtitle> = emptyList(),
     /** The address of the one that fits best ([CastUiState.bestSubtitle]) */
     val best: String? = null,
+    val languages: CastLanguages = CastLanguages(),
     /** What the viewer chose last, which the newest load can still be without */
     val choice: CastChoice = CastChoice(),
     /** The viewer picked that very subtitle, or had it on the phone: it's never swapped for another */
@@ -214,7 +233,7 @@ data class CastSessionState(
         deviceName = deviceName, playback = playback, title = title, throughPhone = throughPhone, checking = checking,
         changingSubtitles = changing && !sound, changingAudio = soundAsked || changing && sound, standsStill = changing,
         positionMs = placeMs, positionAtMs = placeAtMs, durationMs = durationMs,
-        subtitles = subtitles, bestSubtitle = best, choice = choice, sync = sync, subtitlesFailed = subtitlesFailed, subtitleLook = look,
+        subtitles = subtitles, bestSubtitle = best, languages = languages, choice = choice, sync = sync, subtitlesFailed = subtitlesFailed, subtitleLook = look,
         speed = speed, speedSupported = speedSupported && !party,
         skips = extras.skips(durationMs), creditsAtMs = creditsAtSec.takeIf { it > 0 }?.let { (it * 1000).toLong() },
         next = extras.next.takeIf { !guest }, streams = extras.streams.map { if (it.current) it.copy(note = howItPlays) else it }, audio = extras.audio,

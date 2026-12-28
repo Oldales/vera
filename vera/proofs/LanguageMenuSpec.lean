@@ -1,8 +1,8 @@
 /-!
 # The player's Subtitles and Audio menus: one row a language
 
-The phone player lists languages, not files. A tap on a language plays its best version; a tap on the one that
-plays opens its versions. `VeraLanguageMenu` (`mobile/.../playback/VeraLanguageMenu.kt`) mirrors this file and
+The players and the cast sheet list languages, not files. A tap on a language plays its best version; a tap on the one that
+plays opens its versions. `VeraLanguageMenu` (`main/.../playback/VeraLanguageMenu.kt`) mirrors this file and
 `VeraLanguageMenuTest` checks the same cases.
 
 * `all`: the languages there are now, each once, in the order the long list has them (by name). More can come while the
