@@ -12,6 +12,12 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   `AudioKeptSpec.lean`) instead of cancelling the HTTP connection and flushing the 50–90 s video buffer. Pre-registered
   standby track slots (`VeraStandbySlots` + `VeraTrackSelector`) also activate borrowed audio (`BorrowSource`, `BorrowedAudio`)
   and late addon subtitles (`VeraLateSubs`) in place without rebuilding the player's `MediaItem` or pausing video.
+- **Subtitles change and move without a stop (Android phone, tablet & TV):** all of an addon's subtitles now go through the
+  standby slots, also those there when the video starts, so changing between them no longer makes the player seek. − and +
+  move only the subtitle's lines: the right one shows at once and the picture and the sound go on, where the player used to jump
+  to its own place 0.6 s after the last press. Signs in an addon's ASS file that came late are drawn as signs again. Videos in parts (HLS, DASH)
+  and closed captions still work the old way (`VeraTextSwitch.kt`, `VeraOwnText.kt`, `DelayedText.kt`,
+  `PlayerTrackController.kt`, `SubtitleKeptSpec.lean`, `SubtitleAutoSpec.lean`).
 - **Install guide for iPhone and iPad (a website, on trial; nothing changes in the apps):** an install page and a setup wizard for
   SideStore, with one step per screen, first on the computer and then on the device. Not linked from anywhere yet: nobody has been
   through it on a real iPhone or iPad (`ios/install`, `ios/INSTALL-PLAN.md`, `ios/README.md`).

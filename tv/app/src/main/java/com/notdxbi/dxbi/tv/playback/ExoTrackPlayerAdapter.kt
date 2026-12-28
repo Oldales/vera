@@ -80,6 +80,7 @@ class ExoTrackPlayerAdapter(
                             isSelected = on && g.isTrackSelected(i),
                             source = VeraSubtitles.sourceOf(f.id),
                             late = null,
+                            isDefault = f.selectionFlags and C.SELECTION_FLAG_DEFAULT != 0,
                         )
                     }
                 }
@@ -238,5 +239,6 @@ internal fun subtitleFromTv(stream: JSONObject): SubtitleFromTv? {
     val url = stream.optString("veraHandoffSubtitleUrl").ifEmpty { return null }
     val list = stream.optJSONArray("subtitles") ?: return null
     val at = (0 until list.length()).firstOrNull { list.optJSONObject(it)?.optString("url")?.trim() == url } ?: return null
-    return SubtitleFromTv("${list.getJSONObject(at).optString("source", "addon")}:$at")
+    val source = list.getJSONObject(at).optString("source", "addon")
+    return SubtitleFromTv("$source:$at", VeraSubtitles.lateId(LateSubtitle(url, "", "", source)))
 }

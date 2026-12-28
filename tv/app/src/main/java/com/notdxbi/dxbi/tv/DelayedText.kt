@@ -22,6 +22,7 @@ import com.notdxbi.dxbi.tv.playback.VeraSubtitleClean
 import com.notdxbi.dxbi.tv.playback.VeraSubtitleFile
 import com.notdxbi.dxbi.tv.playback.VeraSubtitleLead
 import com.notdxbi.dxbi.tv.playback.VeraSubtitleSigns
+import com.notdxbi.dxbi.tv.playback.VeraTextLines
 
 /**
  * The subtitle renderer, told the position [delayUs] earlier: subtitle sync (positive = later). What it reads goes through
@@ -32,6 +33,9 @@ import com.notdxbi.dxbi.tv.playback.VeraSubtitleSigns
  *
  * With a [VeraSubtitleLead] the renderer goes on as ever, but what shows comes from that one's file, at its own timing: so the
  * timing can change, or the file, and the video never stops for it.
+ *
+ * Another [delayUs] shows at once too, when the lines are Vera's ([VeraTextLines]): they're read again from the right place
+ * while the picture and the sound go on (`vera/proofs/SubtitleKeptSpec.lean`). Others only follow with a seek ([needsSeek]).
  */
 @OptIn(UnstableApi::class)
 class DelayedText(
@@ -39,6 +43,10 @@ class DelayedText(
     private val output: VeraLeadOutput? = null, private val delayUs: () -> Long,
 ) : Renderer by renderer {
     private var lines: TimedSigns? = null
+    @Volatile private var given: SampleStream? = null
+
+    /** The subtitle that is on comes from Media3's own buffer: lines that are over for it only come back with a seek */
+    val needsSeek: Boolean get() = given.let { it != null && it !is VeraTextLines }
 
     /** The subtitle the player reads, and where the video begins on its clock */
     private var track: String? = null
@@ -57,7 +65,8 @@ class DelayedText(
     }
 
     override fun render(positionUs: Long, elapsedRealtimeUs: Long) {
-        val now = positionUs - delayUs()
+        val delay = delayUs()
+        val now = positionUs - delay
         val lead = output?.lead(track)
         if (lead != null) {
             show(lead, positionUs)
@@ -65,6 +74,13 @@ class DelayedText(
             return
         }
         led = null
+        // (not while another file shows: its turn is once that is over)
+        val ours = given as? VeraTextLines
+        if (ours != null && ours.delayUs != delay) {
+            ours.move(now - startUs, delay)
+            lines?.moved()
+            renderer.resetPosition(now, true)
+        }
         val soon = now + AHEAD
         lines?.let { lines ->
             var left = AT_ONCE
@@ -107,6 +123,7 @@ class DelayedText(
         shown = null
         return TimedSigns(stream, formats.firstOrNull(), offsetUs, own).also {
             lines = it
+            given = stream
             track = formats.firstOrNull()?.id
             startUs = offsetUs
         }
@@ -128,6 +145,7 @@ class DelayedText(
         output?.over()
         renderer.disable()
         lines = null
+        given = null
         track = null
         led = null
         shown = null
@@ -166,17 +184,27 @@ private class TimedSigns(
     /** When the line read last starts, on the renderer's clock; none since a jump: [C.TIME_UNSET] */
     private var last = C.TIME_UNSET
     private var ended = false
+    /** After another delay every kind catches up at once, not only ASS */
+    private var hurries = false
     /** How often something came out of the stream */
     var reads = 0
         private set
 
     /** Whether there are more lines here, and some may have started by [now]. Only ASS files have that many. */
-    fun late(now: Long) = isAss() && !ended && stream.isReady && (last == C.TIME_UNSET || last <= now)
+    fun late(now: Long): Boolean {
+        if (!hurries && !isAss()) return false
+        return (!ended && stream.isReady && (last == C.TIME_UNSET || last <= now)).also { if (!it) hurries = false }
+    }
 
     fun jumped() {
         last = C.TIME_UNSET
         ended = false
         signs?.jumped()
+    }
+
+    fun moved() {
+        jumped()
+        hurries = true
     }
 
     init {
@@ -199,9 +227,9 @@ private class TimedSigns(
         val unread = readFlags and (SampleStream.FLAG_PEEK or SampleStream.FLAG_OMIT_SAMPLE_DATA) != 0
         if (result == C.RESULT_BUFFER_READ && !unread) {
             if (buffer.isEndOfStream) ended = true
-            else if (isAss()) {
+            else {
                 last = buffer.timeUs + offsetUs
-                fill(buffer)
+                if (isAss()) fill(buffer)
             }
         }
         return result

@@ -37,6 +37,8 @@ data class SubtitleChoice(
     val isSelected: Boolean = false,
     override val source: Int = VeraSubtitles.IN_FILE,
     val late: LateSubtitle? = null,
+    /** The file marks it as the one to start with */
+    val isDefault: Boolean = false,
 ) : VeraSubtitleInfo {
     override val forced: Boolean get() = isForced
 }
@@ -96,8 +98,9 @@ data class SavedSubtitles(val off: Boolean, val lang: String = "", val source: I
     }
 }
 
-/** Vera: the subtitle a TV showed, when the video comes back from there: the track's [id], or null when they were off */
-data class SubtitleFromTv(val id: String?)
+/** Vera: the subtitle a TV showed, when the video comes back from there: the track's [id], or null when they were off.
+ *  [late]: its id when the player doesn't have the file as a track of its own ([VeraSubtitles.lateId]) */
+data class SubtitleFromTv(val id: String?, val late: String? = null)
 
 /** How well a subtitle fits what the viewer wants (vera/proofs/SubtitleAutoSpec.lean's `Fit`): the player
  *  only ever moves up this order on its own. SIGNS is a signs-only track in the wanted language when the
@@ -185,10 +188,12 @@ class PlayerTrackController(
     private var audioRestored = false
     private var subsTouched = false
     private var restoreStartMs: Long? = null
-    /** Id of a late subtitle the player is adding (it rebuilds the video): no step until it shows. */
+    /** Id of a late subtitle the player is still getting: no step until it shows. */
     private var pendingLate: String? = null
     private var pendingLateSeen = false
     private var noted = false
+    /** The page's own pick to start with had its turn */
+    private var startTried = false
     /** The audio the last step was for (with [subtitlesForeign]) */
     private var spokenAudio: SpokenAudio? = null
     /** Audio just asked for, until the player's next tracks show it */
@@ -432,7 +437,9 @@ class PlayerTrackController(
         }
         // (once: other audio chosen later works them out anew)
         val showed = fromTv.also { fromTv = null }
-        val same = showed?.id?.let { id -> initialSnap.subtitles.firstOrNull { it.id == id || it.id?.endsWith(":$id") == true } }
+        val same = showed?.id?.let { id ->
+            subtitleChoices(initialSnap).firstOrNull { it.id == id || it.id?.endsWith(":$id") == true || showed.late != null && it.id == showed.late }
+        }
         if (same != null) {
             markRestored()
             if (!same.isSelected) autoApply(same)
@@ -475,6 +482,13 @@ class PlayerTrackController(
         val part = offered(SubtitleFit.PART)
         val second = offered(SubtitleFit.SECOND)
         val signs = offered(SubtitleFit.SIGNS)
+        val start = if (startTried) null else options.firstOrNull { it.first.late?.start == true }
+        startTried = true
+        if (start != null && startsWith(start.second, shown, options.first().second, initialSnap.subtitles.any { it.isSelected && it.isDefault })) {
+            if (start.second == SubtitleFit.GOOD) markRestored()
+            autoApply(start.first)
+            return
+        }
         when {
             good != null -> {
                 // Set restored BEFORE applying: attaching a late track synchronously invokes onLateSubtitlesUpdated(emptyList()).
@@ -497,6 +511,16 @@ class PlayerTrackController(
         }
         // Not settled unless the wanted subtitle shows: a better one arriving later still switches in.
     }
+
+    /** Whether the video starts with the file the page picked for that (SubtitleAutoSpec's `startsWith`), of this [fit], as
+     *  Media3 did when it had the file as a track: unless there's a [best] one that fits better, the one [shown] fits as well
+     *  and is what the video's file starts with ([own]), or it's in the second language and signs in the first show. */
+    private fun startsWith(fit: SubtitleFit, shown: SubtitleFit, best: SubtitleFit, own: Boolean): Boolean =
+        fit != SubtitleFit.NONE && best.rank <= fit.rank && when {
+            shown == fit -> !own
+            fit == SubtitleFit.SECOND -> shown == SubtitleFit.NONE
+            else -> shown.rank < fit.rank
+        }
 
     /** Start-off and the show remembers subtitles on without a language (SubtitleAutoSpec's `idleStep`): a
      *  subtitle the player shows stays; else an untagged one from where the viewer picked it is turned on at
@@ -566,7 +590,7 @@ class PlayerTrackController(
     }
 
     /** Every subtitle with its fit, best first; within a fit: the remembered kind (full or signs-only, then
-     *  where it came from), one the video has already (a late one rebuilds the video), the file's own first. */
+     *  where it came from), one the video has already (a late one has to be read first), the file's own first. */
     private fun ranked(snap: TrackSnapshot, saved: SavedSubtitles?, target: String): List<Pair<SubtitleChoice, SubtitleFit>> {
         val signs = saved?.signs == true
         return subtitleChoices(snap).map { it to fitOf(it, saved, target) }.sortedWith(compareBy(

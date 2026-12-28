@@ -109,3 +109,116 @@ theorem reload (ls : List Line) (t : Track) (since : Int) (h : Whole since t) :
         | cons k ks ih => intro u h; exact ih _ (unread_stays _ _ _ h)
       exact this ks _ there
     · exact ih (t.add k) (whole_add t k since h) l m s e a
+
+/-! ## The viewer's timing (− and +), without a seek
+
+`DelayedText.kt` and `VeraOwnText.kt`. Subtitles have a clock of their own: the video's, less the viewer's delay. When the
+delay changes, only the lines are read again, from where that clock is now. -/
+
+/-- The subtitles' clock -/
+def clock (video delay : Int) : Int := video - delay
+
+/-- **After − or + the line that belongs there shows**, also one the player had passed long ago (`picture`: how much older the
+picture on screen can be). -/
+theorem shift_shows (video delay picture : Int) (kept : List Line) (l : Line) (m : l ∈ kept) (p : 0 ≤ picture)
+    (s : l.shows (clock video delay))
+    (last : l.stop = none → ∀ k ∈ kept, k.start ≤ clock video delay → k.start ≤ l.start) :
+    l ∈ hand (clock video delay - picture) kept :=
+  all_there _ _ kept l m (by omega) s last
+
+/-- What is over by the new timing isn't read again. -/
+theorem shift_drops_over (since : Int) (kept : List Line) (l : Line) (t : Int) (e : l.stop = some t) (h : t ≤ since) :
+    l ∉ hand since kept := by
+  simp only [hand, List.mem_filter, e, decide_eq_true_eq, not_and]
+  omega
+
+/-- Reading from the video's own place instead would miss it: at 21 s and 8 s later, the line of 10 to 14 s is the one. -/
+example : let l : Line := ⟨10, some 14, "a"⟩
+    l.shows (clock 21 8) ∧ l ∉ hand 21 [l] ∧ l ∈ hand (clock 21 8) [l] := by
+  refine ⟨⟨by decide, ?_⟩, by decide, by decide⟩
+  intro s h
+  cases h
+  decide
+
+/-- Lines go once they're behind both the video and the subtitles' clock (`passed`), so a later timing finds its own. -/
+def dropBefore (video delay behind : Int) : Int := min video (clock video delay) - behind
+
+theorem later_still_kept (video delay behind : Int) (l : Line) (s : l.shows (clock video delay)) (b : 0 ≤ behind) :
+    ∀ t, l.stop = some t → dropBefore video delay behind < t := by
+  intro t e
+  have := s.2 t e
+  unfold dropBefore
+  omega
+
+/-- Where the lines the player reads come from -/
+inductive From | vera | media3
+  deriving DecidableEq, Repr
+
+/-- The player: where the video is, how often it had to jump or load again, and the subtitle that is on -/
+structure Player where
+  video : Int
+  delay : Int
+  seeks : Nat
+  /-- a file made to follow the sound shows instead (`VeraSubtitleLead`) -/
+  led : Bool
+  text : Option From
+  /-- the delay the lines were last read by -/
+  readBy : Int
+  deriving DecidableEq, Repr
+
+/-- The next draw: lines of Vera's own are read again when they were read by another delay, but not under a led file -/
+def Player.draw (p : Player) : Player :=
+  if p.text = some From.vera ∧ p.led = false then { p with readBy := p.delay } else p
+
+/-- − or +. Only Media3's own lines need a seek. -/
+def Player.shift (p : Player) (delay : Int) : Player :=
+  { p with delay, seeks := if p.text = some From.media3 ∧ p.led = false then p.seeks + 1 else p.seeks }.draw
+
+/-- **Vera's own lines move without a seek**, however often it's pressed. -/
+theorem shift_never_seeks (ds : List Int) (p : Player) (h : p.text = some From.vera) :
+    (ds.foldl Player.shift p).seeks = p.seeks ∧ (ds.foldl Player.shift p).video = p.video := by
+  induction ds generalizing p with
+  | nil => exact ⟨rfl, rfl⟩
+  | cons d ds ih =>
+    have t : (p.shift d).text = some From.vera := by simp only [Player.shift, Player.draw, h]; split <;> rfl
+    have s : (p.shift d).seeks = p.seeks ∧ (p.shift d).video = p.video := by
+      simp only [Player.shift, Player.draw, h]; split <;> simp
+    have := ih (p.shift d) t
+    exact ⟨this.1.trans s.1, this.2.trans s.2⟩
+
+/-- and are read by the new timing at the next draw. -/
+theorem shift_read (p : Player) (d : Int) (h : p.text = some From.vera) (l : p.led = false) : (p.shift d).readBy = d := by
+  simp [Player.shift, Player.draw, h, l]
+
+/-- A timing changed under a led file has its turn when that is over. -/
+theorem read_after_lead (p : Player) (d : Int) (h : p.text = some From.vera) :
+    ({ p.shift d with led := false }.draw).readBy = d := by
+  cases l : p.led <;> simp [Player.shift, Player.draw, h, l]
+
+/-- With subtitles off nothing seeks either. -/
+theorem off_never_seeks (p : Player) (d : Int) (h : p.text = none) : (p.shift d).seeks = p.seeks := by
+  simp [Player.shift, Player.draw, h]
+
+/-! ## The subtitle files next to a video (`VeraTextSwitch.kt`)
+
+All of them, from the start or come later, are read when they're picked and turned on through a slot. -/
+
+/-- What was asked for last (`turn`), and which subtitle the player was told to show (`chosen`; 0: none) -/
+structure Asked where
+  turn : Nat
+  chosen : Nat
+  deriving DecidableEq, Repr
+
+/-- A file that was asked for at `was` arrives -/
+def Asked.arrives (now was : Asked) (file : Nat) : Asked :=
+  if now.turn = was.turn ∧ now.chosen = was.chosen then { now with chosen := file } else now
+
+/-- **A file that comes too late changes nothing**: another was asked for, or the player shows something else by now. -/
+theorem late_changes_nothing (now was : Asked) (file : Nat) (h : now ≠ was) : now.arrives was file = now := by
+  unfold Asked.arrives
+  split
+  · next e => exact absurd (by cases now; cases was; simp_all) h
+  · rfl
+
+theorem in_time_shows (was : Asked) (file : Nat) : (was.arrives was file).chosen = file := by
+  simp [Asked.arrives]
