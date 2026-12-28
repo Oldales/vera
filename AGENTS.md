@@ -4,7 +4,10 @@ Notes for contributors and coding agents. Vera is a direct fork of dx.bi (a Stre
 tablet, Android TV / Fire TV, Windows and iPhone / iPad. All source lives in this repo; nothing is patched in at build
 time. Use the terms in [CONTEXT.md](CONTEXT.md) (`Viewer`, `Franchise` vs `Collection`, `Catalog Layer 1–3`, …) and
 the visual rules in [DESIGN.md](DESIGN.md). When a feature ships, update [README.md](README.md) and
-[CHANGELOG.md](CHANGELOG.md) with it.
+[CHANGELOG.md](CHANGELOG.md) with it. The README is for someone deciding whether to install: a feature gets in only
+if it fixes something that bothers people (one or two plain sentences), or as one line under *Also in there*, and it never
+compares prices or takes digs at other apps. How it works goes in the changelog. Keep the heading *Profiles on your phone*:
+the TV app links to it. The moving Lumi is drawn by the character reference itself, so don't edit `lumi.svg` by hand.
 
 ## Codebase map
 
