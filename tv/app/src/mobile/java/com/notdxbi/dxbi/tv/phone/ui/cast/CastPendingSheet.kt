@@ -60,7 +60,7 @@ internal fun CastPendingSheet(pending: CastPending?, actions: CastActions) {
                     CastSubHead(CastPage.ALL_SUBTITLES.title) { all = false }
                     CastAllSubtitles(p.subtitles, p.best, picked) { pick(it); all = false }
                 }
-                else CastPendingPage(p, tv, rows, pick, { all = true }) { actions.startPending(picked) }
+                else CastPendingPage(p, tv, rows, pick, { all = true }) { actions.startPending(picked, own?.ask == p.ask) }
             }
         }
     }

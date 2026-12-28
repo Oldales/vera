@@ -46,8 +46,8 @@ data class CastExtras(
         veraStreamNow(stream, emptyList(), stream.optJSONObject("next"), segments.filter { it.type !in gapTypes })
             .put("startMs", placeMs).put("veraCastLoad", load)
             .put("veraHandoffSubtitlesOff", choice.subtitle == null)
-            .put("veraHandoffSubtitleUrl", choice.subtitle.orEmpty())
-            .put("veraHandoffSubtitleDelayMs", choice.offsetMs)
+            .put("veraHandoffSubtitleUrl", choice.file.orEmpty())
+            .put("veraHandoffSubtitleDelayMs", choice.timing.lateAt(placeMs))
             .apply { listOf("veraTarget", "veraCastAuto").forEach(::remove) }
 
     /** The TV plays [sound] of them, or is about to */

@@ -14,12 +14,11 @@ interface CastSubtitleSource {
     /** The TV gets them from this phone, which hears it ask for them */
     val fromPhone: Boolean
 
-    /**
-     * What a load lists. [active]: the address of the chosen subtitle as the addon gave it, null when they're off;
-     * [offsetMs]: how much later they show; [linePercent]: how far down the picture, null where the file says. None of
-     * them active although one was chosen: that one can't be shown on a TV.
-     */
-    fun tracks(active: String?, offsetMs: Long, linePercent: Int?): List<CastTrack>
+    /** What a load lists when it's [made] for this. None of them active although it has a file: that one can't be shown on a TV. */
+    fun tracks(made: CastMade): List<CastTrack>
+
+    /** What the subtitle at this address says, for this phone to compare with the voices. Null when it can't be had. Blocks. */
+    fun read(file: String): List<CastCue>? = null
 
     /** An addon brought these later: they can be chosen from now on */
     fun add(more: List<CastSubtitleEntry>)
@@ -31,8 +30,15 @@ interface CastSubtitleSource {
     fun stop()
 }
 
-/** A subtitle as the TV gets it. [id] stays the same for a subtitle as long as the playback lasts. */
-data class CastTrack(val id: Long, val url: String, val name: String, val language: String?, val active: Boolean)
+/**
+ * A subtitle as the TV gets it. [id] is its own among all of a load. [file]: which subtitle of this phone's server it is a copy of
+ * ([CastCopies]), the same as long as the playback lasts; [from]: that one's address as the addon gave it. [timing]: where its
+ * lines are; null: where the file says, and nothing changes that.
+ */
+data class CastTrack(
+    val id: Long, val url: String, val name: String, val language: String?, val active: Boolean,
+    val file: Long = id, val from: String = url, val timing: CastTiming? = null,
+)
 
 /** The addons' own links, sent straight to the TV: WebVTT files only, shown when and where the file says */
 class CastSubtitleLinks(private val stream: JSONObject) : CastSubtitleSource {
@@ -40,10 +46,10 @@ class CastSubtitleLinks(private val stream: JSONObject) : CastSubtitleSource {
     override var directLink = true
     override val fromPhone get() = false
 
-    override fun tracks(active: String?, offsetMs: Long, linePercent: Int?): List<CastTrack> {
-        if (active == null) return emptyList()
+    override fun tracks(made: CastMade): List<CastTrack> {
+        val active = made.file ?: return emptyList()
         val spec = CastMediaSpec.build(stream, selectedSubtitle = SelectedSubtitle(active, null, null), hasExplicitSubtitleSelection = true)
-        return spec.tracks.map { CastTrack(it.id, it.url, it.name, it.language, active = it.id in spec.activeTrackIds) }
+        return spec.tracks.map { CastTrack(it.id, it.url, it.name, it.language, active = it.id in spec.activeTrackIds, from = if (it.id in spec.activeTrackIds) active else it.url) }
     }
 
     // (they're in [stream] by then)

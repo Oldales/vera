@@ -165,9 +165,7 @@ class CastRelay private constructor(
         private val url: String, private val playing: String?, private val languages: List<String>, private val tv: Inet4Address?, agent: String,
         private val serve: Serve = Serve.IF_NEEDED,
     ) {
-        private val file = CastRelayFile(
-            VeraHttp.streamClientBuilder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).build(), url, agent,
-        )
+        private val file = fileOf(url, agent)
 
         /** Found, or given up: whichever is first */
         private val settled = AtomicBoolean()
@@ -182,13 +180,7 @@ class CastRelay private constructor(
             try {
                 if (!file.open()) return Found(null, sound, container, servable = false, late = settled.get()).also { file.close(); file.release() }
                 container = file.container
-                val tracks = file.sounds.map { t ->
-                    val f = t.format!!
-                    t to CastRelayPlan.Companion.Track(
-                        f.id ?: "#${t.id}", f.language, f.label, f.selectionFlags and C.SELECTION_FLAG_DEFAULT != 0,
-                        CastSound.ofTrack(f.sampleMimeType, f.channelCount), PlayerTrackController.audioDetail(f.channelCount, f.sampleMimeType),
-                    )
-                }
+                val tracks = soundsOf(file)
                 all = tracks.map { it.second }
                 val heard = CastRelayPlan.heard(tracks.map { it.second }, playing, languages)
                 val tvs = CastRelayPlan.tvs(tracks.map { it.second }, container)
@@ -233,10 +225,23 @@ class CastRelay private constructor(
         }
     }
 
-    private companion object {
-        const val TAG = "VeraCast"
-        const val MP4 = "video/mp4"
+    companion object {
+        private const val TAG = "VeraCast"
+        private const val MP4 = "video/mp4"
         /** Sent at once, so the TV sees its answer has begun while the phone gets the rest */
-        val START: ByteArray = CastFmp4.start()
+        private val START: ByteArray = CastFmp4.start()
+
+        fun fileOf(url: String, agent: String) = CastRelayFile(
+            VeraHttp.streamClientBuilder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).build(), url, agent,
+        )
+
+        /** The sounds of a [file] that was opened, as Vera names them */
+        fun soundsOf(file: CastRelayFile): List<Pair<CastRelayFile.Track, CastRelayPlan.Companion.Track>> = file.sounds.map { t ->
+            val f = t.format!!
+            t to CastRelayPlan.Companion.Track(
+                f.id ?: "#${t.id}", f.language, f.label, f.selectionFlags and C.SELECTION_FLAG_DEFAULT != 0,
+                CastSound.ofTrack(f.sampleMimeType, f.channelCount), PlayerTrackController.audioDetail(f.channelCount, f.sampleMimeType),
+            )
+        }
     }
 }

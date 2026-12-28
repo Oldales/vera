@@ -209,6 +209,7 @@ class CastSubtitleRegistry(
             name = cleanName,
             language = cleanLang,
             active = isActive,
+            from = item.entry.url,
         )
     }
 
