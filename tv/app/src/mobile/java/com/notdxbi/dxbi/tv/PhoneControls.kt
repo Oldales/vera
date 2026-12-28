@@ -42,6 +42,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -1302,7 +1303,7 @@ class PhoneControls(
                 if (p == Page.Audio && borrowed.looking) VeraCinemaArc(Modifier.padding(end = 18.dp).semantics { contentDescription = "Looking for more languages" }, size = 16.dp, color = VeraTokens.TextSecondary)
             }
             if (p == Page.Audio && borrowed.possible) LaunchedEffect(Unit) { borrowed.look() }
-            LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false)) {
+            LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false), contentPadding = PaddingValues(bottom = if (p == Page.Subtitles || p == Page.Audio) 4.dp else 0.dp)) {
                 // (a pick, or the player taking it, asks for the rows again: the tick moves to the new choice)
                 @Suppress("UNUSED_EXPRESSION") changes
                 when (p) {
@@ -1456,7 +1457,7 @@ class PhoneControls(
             val can = enabled(best)
             LanguageRow(
                 language, on, open = openLanguage == language.key, enabled = can,
-                status = VersionStatus.GETTING.takeIf { language.versions.any { status(it.of) == VersionStatus.GETTING } } ?: status(best).takeIf { !on },
+                status = language.versions.mapNotNull { status(it.of) }.let { said -> VersionStatus.GETTING.takeIf { it in said } ?: VersionStatus.FAILED.takeIf { it in said && !on } },
                 plays = plays, versionEnabled = enabled, versionStatus = status,
                 onVersion = { v -> if (!plays(v) || getting) pick(v) },
             ) {
@@ -1582,7 +1583,7 @@ class PhoneControls(
     /** What isn't a language, on a row of its own that stays at the sheet's end while the languages scroll */
     @Composable
     private fun Foot(label: String, value: String, to: Page) {
-        Box(Modifier.fillMaxWidth().padding(top = 4.dp).height(1.dp).background(VeraTokens.Divider))
+        Box(Modifier.fillMaxWidth().height(1.dp).background(VeraTokens.Divider))
         Row(Modifier.fillMaxWidth().heightIn(min = 46.dp).veraPress(0.982f).clickable { page = to }.padding(start = 18.dp, end = 14.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(label, color = VeraTokens.TextPrimary, fontSize = 14.sp, modifier = Modifier.weight(1f))
             Text(value, color = VeraTokens.TextSecondary, fontSize = 13.sp)

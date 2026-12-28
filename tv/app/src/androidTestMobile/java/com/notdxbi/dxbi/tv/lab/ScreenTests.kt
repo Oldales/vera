@@ -641,7 +641,7 @@ class ScreenTests : ScreenCase() {
         waitFor("Japanese")
         shot("player-audio-more")
         // (nothing here has it: the row says so, and what plays goes on)
-        tap("Japanese")
+        tap("Spanish")
         waitFor("Couldn't get it")
         shot("player-audio-failed")
         back()
