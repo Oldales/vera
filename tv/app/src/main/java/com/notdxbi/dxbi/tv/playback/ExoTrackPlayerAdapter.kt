@@ -6,6 +6,7 @@ import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.Format
+import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
@@ -19,7 +20,7 @@ import com.notdxbi.dxbi.tv.LateSubtitle
  */
 @OptIn(UnstableApi::class)
 class ExoTrackPlayerAdapter(
-    private val exo: ExoPlayer,
+    private val exo: Player,
     private val onAttachLateSubtitle: (LateSubtitle, List<LateSubtitle>) -> Unit,
     private val onUserSubtitleActionCallback: () -> Unit = {},
     private val onStateChangedCallback: () -> Unit = {},
@@ -80,6 +81,7 @@ class ExoTrackPlayerAdapter(
                             isSelected = on && g.isTrackSelected(i),
                             source = VeraSubtitles.sourceOf(f.id),
                             late = null,
+                            isDefault = f.selectionFlags and C.SELECTION_FLAG_DEFAULT != 0,
                         )
                     }
                 }
@@ -135,7 +137,8 @@ class ExoTrackPlayerAdapter(
     private fun selectByPositionOrId(trackType: Int, groupIndex: Int, trackIndex: Int, id: String?) {
         val groups = exo.currentTracks.groups
         val direct = groups.getOrNull(groupIndex)?.takeIf { it.type == trackType && trackIndex in 0 until it.length }
-        if (direct != null && (id == null || resolveFormat(direct.getTrackFormat(trackIndex))?.id == id)) {
+        val there = direct?.getTrackFormat(trackIndex)?.let(::resolveFormat)
+        if (direct != null && there != null && (id == null || there.id == id)) {
             selectTrack(direct, trackIndex)
             return
         }
@@ -150,7 +153,8 @@ class ExoTrackPlayerAdapter(
                 }
             }
         }
-        if (direct != null) selectTrack(direct, trackIndex)
+        // (never a slot by its place alone: it's empty, or has something else by now)
+        if (direct != null && !VeraStandbySlots.isStandbyId(direct.getTrackFormat(trackIndex).id)) selectTrack(direct, trackIndex)
     }
 
     private fun selectTrack(group: Tracks.Group, index: Int) {
@@ -238,5 +242,6 @@ internal fun subtitleFromTv(stream: JSONObject): SubtitleFromTv? {
     val url = stream.optString("veraHandoffSubtitleUrl").ifEmpty { return null }
     val list = stream.optJSONArray("subtitles") ?: return null
     val at = (0 until list.length()).firstOrNull { list.optJSONObject(it)?.optString("url")?.trim() == url } ?: return null
-    return SubtitleFromTv("${list.getJSONObject(at).optString("source", "addon")}:$at")
+    val source = list.getJSONObject(at).optString("source", "addon")
+    return SubtitleFromTv("$source:$at", VeraSubtitles.lateId(LateSubtitle(url, "", "", source)))
 }

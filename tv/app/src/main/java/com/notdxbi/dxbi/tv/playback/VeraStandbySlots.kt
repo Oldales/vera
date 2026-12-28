@@ -14,7 +14,7 @@ import androidx.media3.exoplayer.trackselection.ExoTrackSelection
 
 /**
  * Vera: pre-registered standby track slots for reload-free borrowed audio (`BorrowSource`) and
- * reload-free late external subtitles (`VeraOwnText`), plus [VeraTrackSelector] which guarantees
+ * the subtitle files next to a video (`VeraLateSubs`), plus [VeraTrackSelector] which guarantees
  * automatic selection never picks a standby slot (only explicit `TrackSelectionOverride` does;
  * proved in `vera/proofs/AudioKeptSpec.lean`).
  */

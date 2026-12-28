@@ -109,3 +109,184 @@ theorem reload (ls : List Line) (t : Track) (since : Int) (h : Whole since t) :
         | cons k ks ih => intro u h; exact ih _ (unread_stays _ _ _ h)
       exact this ks _ there
     · exact ih (t.add k) (whole_add t k since h) l m s e a
+
+/-! ## The viewer's timing (− and +), without a seek
+
+`DelayedText.kt` and `VeraOwnText.kt`. Subtitles have a clock of their own: the video's, less the viewer's delay. When the
+delay changes, only the lines are read again, from where that clock is now. -/
+
+/-- The subtitles' clock -/
+def clock (video delay : Int) : Int := video - delay
+
+/-- **After − or + the line that belongs there shows**, also one the player had passed long ago (`picture`: how much older the
+picture on screen can be). -/
+theorem shift_shows (video delay picture : Int) (kept : List Line) (l : Line) (m : l ∈ kept) (p : 0 ≤ picture)
+    (s : l.shows (clock video delay))
+    (last : l.stop = none → ∀ k ∈ kept, k.start ≤ clock video delay → k.start ≤ l.start) :
+    l ∈ hand (clock video delay - picture) kept :=
+  all_there _ _ kept l m (by omega) s last
+
+/-- What is over by the new timing isn't read again. -/
+theorem shift_drops_over (since : Int) (kept : List Line) (l : Line) (t : Int) (e : l.stop = some t) (h : t ≤ since) :
+    l ∉ hand since kept := by
+  simp only [hand, List.mem_filter, e, decide_eq_true_eq, not_and]
+  omega
+
+/-- Reading from the video's own place instead would miss it: at 21 s and 8 s later, the line of 10 to 14 s is the one. -/
+example : let l : Line := ⟨10, some 14, "a"⟩
+    l.shows (clock 21 8) ∧ l ∉ hand 21 [l] ∧ l ∈ hand (clock 21 8) [l] := by
+  refine ⟨⟨by decide, ?_⟩, by decide, by decide⟩
+  intro s h
+  cases h
+  decide
+
+/-- Lines go once they're behind both the video and the subtitles' clock (`passed`), so a later timing finds its own. -/
+def dropBefore (video delay behind : Int) : Int := min video (clock video delay) - behind
+
+theorem later_still_kept (video delay behind : Int) (l : Line) (s : l.shows (clock video delay)) (b : 0 ≤ behind) :
+    ∀ t, l.stop = some t → dropBefore video delay behind < t := by
+  intro t e
+  have := s.2 t e
+  unfold dropBefore
+  omega
+
+/-- Where the lines the player reads come from -/
+inductive From | vera | media3
+  deriving DecidableEq, Repr
+
+/-- The player: where the video is, how often it had to jump or load again, and the subtitle that is on -/
+structure Player where
+  video : Int
+  delay : Int
+  seeks : Nat
+  /-- a file made to follow the sound shows instead (`VeraSubtitleLead`) -/
+  led : Bool
+  text : Option From
+  /-- the delay the lines were last read by -/
+  readBy : Int
+  deriving DecidableEq, Repr
+
+/-- The next draw: lines of Vera's own are read again when they were read by another delay, but not under a led file -/
+def Player.draw (p : Player) : Player :=
+  if p.text = some From.vera ∧ p.led = false then { p with readBy := p.delay } else p
+
+/-- − or +. Only Media3's own lines need a seek. -/
+def Player.shift (p : Player) (delay : Int) : Player :=
+  { p with delay, seeks := if p.text = some From.media3 ∧ p.led = false then p.seeks + 1 else p.seeks }.draw
+
+/-- **Vera's own lines move without a seek**, however often it's pressed. -/
+theorem shift_never_seeks (ds : List Int) (p : Player) (h : p.text = some From.vera) :
+    (ds.foldl Player.shift p).seeks = p.seeks ∧ (ds.foldl Player.shift p).video = p.video := by
+  induction ds generalizing p with
+  | nil => exact ⟨rfl, rfl⟩
+  | cons d ds ih =>
+    have t : (p.shift d).text = some From.vera := by simp only [Player.shift, Player.draw, h]; split <;> rfl
+    have s : (p.shift d).seeks = p.seeks ∧ (p.shift d).video = p.video := by
+      simp only [Player.shift, Player.draw, h]; split <;> simp
+    have := ih (p.shift d) t
+    exact ⟨this.1.trans s.1, this.2.trans s.2⟩
+
+/-- and are read by the new timing at the next draw. -/
+theorem shift_read (p : Player) (d : Int) (h : p.text = some From.vera) (l : p.led = false) : (p.shift d).readBy = d := by
+  simp [Player.shift, Player.draw, h, l]
+
+/-- A timing changed under a led file has its turn when that is over. -/
+theorem read_after_lead (p : Player) (d : Int) (h : p.text = some From.vera) :
+    ({ p.shift d with led := false }.draw).readBy = d := by
+  cases l : p.led <;> simp [Player.shift, Player.draw, h, l]
+
+/-- With subtitles off nothing seeks either. -/
+theorem off_never_seeks (p : Player) (d : Int) (h : p.text = none) : (p.shift d).seeks = p.seeks := by
+  simp [Player.shift, Player.draw, h]
+
+/-! ## The subtitle files next to a video (`VeraTextSwitch.kt`)
+
+All of them, from the start or come later, are read when they're picked and turned on through a slot. -/
+
+/-- What was asked for last (`turn`), and which subtitle the player was told to show (`chosen`; 0: none) -/
+structure Asked where
+  turn : Nat
+  chosen : Nat
+  deriving DecidableEq, Repr
+
+/-- A file that was asked for at `was` arrives -/
+def Asked.arrives (now was : Asked) (file : Nat) : Asked :=
+  if now.turn = was.turn ∧ now.chosen = was.chosen then { now with chosen := file } else now
+
+/-- **A file that comes too late changes nothing**: another was asked for, or the player shows something else by now. -/
+theorem late_changes_nothing (now was : Asked) (file : Nat) (h : now ≠ was) : now.arrives was file = now := by
+  unfold Asked.arrives
+  split
+  · next e => exact absurd (by cases now; cases was; simp_all) h
+  · rfl
+
+theorem in_time_shows (was : Asked) (file : Nat) : (was.arrives was file).chosen = file := by
+  simp [Asked.arrives]
+
+/-- What the viewer does with the subtitles, on the phone and on a TV alike (`PlayerHost.userSubtitleAction`): whatever was on
+its way isn't wanted any more, also when the player goes on showing what it did -/
+def Asked.acts (a : Asked) (chosen : Nat) : Asked := ⟨a.turn + 1, chosen⟩
+
+/-- **Picking what already shows, or Off once more, drops the file on its way** (by `chosen` alone it would still come). -/
+theorem act_drops_late (was : Asked) (chosen file : Nat) : (was.acts chosen).arrives was file = was.acts chosen := by
+  apply late_changes_nothing
+  intro h
+  have := congrArg Asked.turn h
+  simp only [Asked.acts] at this
+  omega
+
+/-! ## A slot's next file, and what was made for the one before
+
+There are two slots, so a third file is in the first one's again. A lead (`VeraSubtitleLead`) therefore says which file it's
+for, not which slot. -/
+
+/-- What a slot has -/
+structure Slot where
+  slot : Nat
+  file : Nat
+  deriving DecidableEq, Repr
+
+/-- Whether the lead made for the file `made` shows instead of what this slot has -/
+def leads (made : Nat) (now : Slot) : Bool := decide (made = now.file)
+
+/-- **A lead never shows over another file**, whichever slot that is in. -/
+theorem lead_only_its_file (made : Nat) (now : Slot) (h : now.file ≠ made) : leads made now = false := by
+  simp [leads, Ne.symm h]
+
+/-- In the other slot the same file is still its file. -/
+theorem lead_follows_its_file (made slot : Nat) : leads made ⟨slot, made⟩ = true := by simp [leads]
+
+/-- The slot alone can't tell: file 1 in slot 0, file 2 in slot 1, file 3 in slot 0. -/
+example : let first : Slot := ⟨0, 1⟩
+    let third : Slot := ⟨0, 3⟩
+    first.slot = third.slot ∧ leads first.file third = false := by decide
+
+/-! ## Turned on while the video is stopped
+
+Media3's renderer reads once each time it draws, and what comes out first is only what kind of lines they are. A stopped video
+hardly draws, so the first drawing reads on by itself (`TimedSigns.late` in `DelayedText.kt`). -/
+
+/-- What one read brings -/
+inductive Read | kind | line (l : Line)
+  deriving DecidableEq, Repr
+
+/-- The lines read in one drawing: on past the kind, and until one starts after `soon` -/
+def readOn (soon : Int) : List Read → List Line
+  | [] => []
+  | .kind :: rest => readOn soon rest
+  | .line l :: rest => if l.start ≤ soon then l :: readOn soon rest else [l]
+
+/-- **Every line that has started is read in the first drawing** (they come in the order they start). -/
+theorem first_drawing_has_it (soon : Int) (ls : List Line) (o : ls.Pairwise fun a b => a.start ≤ b.start) (l : Line)
+    (m : l ∈ ls) (h : l.start ≤ soon) : l ∈ readOn soon (.kind :: ls.map .line) := by
+  simp only [readOn]
+  induction ls with
+  | nil => simp at m
+  | cons k ks ih =>
+    rw [List.pairwise_cons] at o
+    simp only [List.map_cons, readOn]
+    rcases List.mem_cons.1 m with rfl | m
+    · simp [h]
+    · have := o.1 l m
+      rw [ite_eq_left (by omega)]
+      exact List.mem_cons_of_mem _ (ih o.2 m)

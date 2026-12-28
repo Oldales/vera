@@ -222,8 +222,17 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   (single-audio TV files pass through to Media3 directly). Only when a track was evicted over its cap (or an in-buffer seek lands
   outside retained audio) does the video reload (`onReload()`). Reload-free standby track slots (`VeraStandbySlots.kt` +
   `VeraTrackSelector`) also let `BorrowSource` (2 FFmpeg + 2 MediaCodec slots) and `VeraLateSubs` (2 text slots) activate borrowed
-  audio and late addon subtitles via `TrackSelectionOverride` without `exo.setMediaItem` reloads; the emulator's own H.264 decoder
+  audio and addons' subtitles via `TrackSelectionOverride` without `exo.setMediaItem` reloads; the emulator's own H.264 decoder
   can still hang on a reload right at a start: use the software one.
+- **Subtitles change and move without a seek** (`VeraTextSwitch.kt`, `SubtitleKeptSpec.lean`): next to a progressive video every
+  addon subtitle, there from the start or come later, is a `LateSubtitle` in a `VeraLateSubs` slot, never in the `MediaItem`;
+  `PlayerTrackController` turns on the one the page marked `start` once it knows the video's own (`startsWith`,
+  `SubtitleAutoSpec.lean`). With − and + `DelayedText` moves only the lines (`VeraTextLines`) and has the renderer start over, on
+  the playback thread; every place those lines are read from is the video's less the delay. HLS and DASH (`VeraOwnText.hosts`
+  says no, `textSwitch` is null) keep their files in the `MediaItem` and the seek, and so do lines Media3 serves itself, like
+  closed captions (`DelayedText.needsSeek`). A slot gets other files later, so what's made for a file (`VeraSubtitleLead`) goes by
+  that file's own id, never the slot's. The viewer's own picks drop a file still on its way (`host::userSubtitleAction`, phone and
+  TV); one Vera picked that can't be had makes way for the next (`onLateSubtitleFailed`).
 - **Signs are drawn by libass** (`VeraSignStage.kt`, `SubtitleStageSpec.lean`), on a thread of its own. A sign's line travels
   behind the words of its cue (`VeraSignLines.kt`), `DelayedText.kt` takes it off, `VeraMkv.kt` hands over the file's
   fonts. `VeraFrameClock` tells of each frame about 50 ms early and `VeraFramePace.kt` guesses the next one; a drawing

@@ -228,6 +228,140 @@ class PlayerTrackControllerTest {
         assertEquals(1, played(SubtitleFromTv(null)).disableSubtitlesCount)
         val gone = played(SubtitleFromTv("addon:7"))
         assertEquals("as without the TV", listOf(0, 0), listOf(gone.selectedSubtitles.size, gone.disableSubtitlesCount))
+        // (files the player has no tracks for)
+        val files = listOf(LateSubtitle("https://subs/1.srt", "en", "English", start = true), LateSubtitle("https://subs/2.srt", "en", "English 2"))
+        val player = FakePlayer()
+        val c = controller(player, FakePrefs(subtitles = "on:en|addon"), subtitleLanguage = "eng", fromTv = SubtitleFromTv("addon:1", VeraSubtitles.lateId(files[1])))
+        c.onLateSubtitlesUpdated(files)
+        player.currentSnapshot = TrackSnapshot(emptyList(), emptyList(), subtitlesOn = false, hasAnyTracks = true)
+        c.onTracksChanged()
+        assertEquals(listOf(files[1]), player.attachedLate.map { it.first.late })
+    }
+
+    // -----------------------------------------------------------------------------------------------
+    // The file the page picked to start with, which the player has no track for (SubtitleAutoSpec's `startsWith`)
+
+    private val pageEn = LateSubtitle("https://subs/en.srt", "eng", "English", start = true)
+    private val pageEn2 = LateSubtitle("https://subs/en2.srt", "eng", "English 2")
+
+    /** Which of the files is turned on once the video's own tracks are known */
+    private fun startsWith(own: List<SubtitleChoice>, files: List<LateSubtitle>, saved: String? = null, second: String = ""): List<LateSubtitle?> {
+        val player = FakePlayer()
+        val c = controller(player, FakePrefs(subtitles = saved), subtitleLanguage = "eng", subtitleLanguage2 = second)
+        c.onLateSubtitlesUpdated(files)
+        assertEquals("not before the video is there", 0, player.attachedLate.size)
+        player.currentSnapshot = TrackSnapshot(emptyList(), own, subtitlesOn = own.any { it.isSelected }, hasAnyTracks = true)
+        c.onTracksChanged()
+        c.onTracksChanged()
+        return player.attachedLate.map { it.first.late }
+    }
+
+    @Test
+    fun theFileToStartWithIsTurnedOnOnceTheVideoIsThere() {
+        assertEquals("not just any in that language", listOf(pageEn), startsWith(emptyList(), listOf(pageEn2, pageEn)))
+        val german = attachedSub(0, "ger", "German", isSelected = true)
+        assertEquals(listOf(pageEn), startsWith(listOf(german), listOf(pageEn)))
+        val signs = attachedSub(0, "eng", "Signs & Songs", isSelected = true)
+        assertEquals(listOf(pageEn), startsWith(listOf(signs), listOf(pageEn)))
+        // the video's own in that language: Media3 took the marked file, unless the video marks its own as well
+        val own = attachedSub(0, "eng", "English", isSelected = true)
+        assertEquals(listOf(pageEn), startsWith(listOf(own), listOf(pageEn)))
+        assertEquals(emptyList<LateSubtitle>(), startsWith(listOf(own.copy(isDefault = true)), listOf(pageEn)))
+    }
+
+    @Test
+    fun theFileToStartWithGivesWayToWhatTheTitleRemembers() {
+        assertEquals("off stays off", emptyList<LateSubtitle>(), startsWith(emptyList(), listOf(pageEn), saved = "off"))
+        val french = LateSubtitle("https://subs/fr.srt", "fre", "French")
+        assertEquals(listOf(french), startsWith(emptyList(), listOf(pageEn, french), saved = "on:fre|addon"))
+        val own = attachedSub(0, "eng", "English", isSelected = true)
+        assertEquals("the viewer's was the video's own", emptyList<LateSubtitle>(), startsWith(listOf(own), listOf(pageEn), saved = "on:eng|file"))
+    }
+
+    @Test
+    fun aFileToStartWithInTheSecondLanguageShowsAtOnceUntilTheFirstComes() {
+        val french = LateSubtitle("https://subs/fr.srt", "fre", "French", start = true)
+        assertEquals(listOf(french), startsWith(emptyList(), listOf(french), second = "fre"))
+        val signs = attachedSub(0, "eng", "Signs & Songs", isSelected = true)
+        assertEquals("signs in the first are there: it waits", emptyList<LateSubtitle>(), startsWith(listOf(signs), listOf(french), second = "fre"))
+
+        val player = FakePlayer()
+        val c = controller(player, subtitleLanguage = "eng", subtitleLanguage2 = "fre")
+        c.onLateSubtitlesUpdated(listOf(french))
+        player.currentSnapshot = TrackSnapshot(emptyList(), emptyList(), subtitlesOn = false, hasAnyTracks = true)
+        c.onTracksChanged()
+        player.currentSnapshot = TrackSnapshot(emptyList(), listOf(lateChoiceAttached(french, 0, isSelected = true)), subtitlesOn = true)
+        c.onTracksChanged()
+        c.onLateSubtitlesUpdated(listOf(french, pageEn2))
+        assertEquals(listOf(french, pageEn2), player.attachedLate.map { it.first.late })
+    }
+
+    @Test
+    fun whenTheFileToStartWithCantBeHadAnotherInThatLanguageShows() {
+        val player = FakePlayer()
+        val clock = FakeClock()
+        val timer = FakeScheduler()
+        val c = controller(player, clock = clock, scheduler = timer, subtitleLanguage = "eng")
+        c.onLateSubtitlesUpdated(listOf(pageEn, pageEn2))
+        player.currentSnapshot = TrackSnapshot(emptyList(), emptyList(), subtitlesOn = false, hasAnyTracks = true)
+        c.onTracksChanged()
+        assertEquals(listOf(pageEn), player.attachedLate.map { it.first.late })
+        assertTrue("another is on its way", c.onLateSubtitleFailed(pageEn))
+        assertEquals(listOf(pageEn, pageEn2), player.attachedLate.map { it.first.late })
+        assertFalse("none left", c.onLateSubtitleFailed(pageEn2))
+        c.onTracksChanged()
+        assertEquals("neither is tried again", 2, player.attachedLate.size)
+        assertEquals("the viewer still can", 2, c.subtitleChoices().size)
+        // the wait goes on: one that comes now still shows, and that fails too
+        val pageEn3 = LateSubtitle("https://subs/en3.srt", "eng", "English 3")
+        c.onLateSubtitlesUpdated(listOf(pageEn, pageEn2, pageEn3))
+        assertEquals(pageEn3, player.attachedLate.last().first.late)
+        assertFalse(c.onLateSubtitleFailed(pageEn3))
+        clock.nowMs = PlayerTrackController.SUBTITLE_WAIT_MS + PlayerTrackController.SUBTITLE_WAIT_GRACE_MS
+        timer.fire()
+        assertEquals("the viewer hears of it once", listOf("eng"), player.noSubtitlesNotes)
+        assertEquals(3, player.attachedLate.size)
+        assertEquals("and by hand it's asked for again", PlayerTrackController.ToggleSubtitleResult.TURNED_ON, c.toggleSubtitles())
+        assertEquals(4, player.attachedLate.size)
+    }
+
+    @Test
+    fun aFileOfAnotherKindThatCantBeHadIsntAskedForAgainAndAgain() {
+        val player = FakePlayer()
+        val clock = FakeClock()
+        val timer = FakeScheduler()
+        // (the title remembers one in the file, so an addon's isn't quite it)
+        val c = controller(player, FakePrefs(subtitles = "on:eng|file"), clock = clock, scheduler = timer, subtitleLanguage = "eng")
+        c.onLateSubtitlesUpdated(listOf(pageEn2))
+        player.currentSnapshot = TrackSnapshot(emptyList(), emptyList(), subtitlesOn = false, hasAnyTracks = true)
+        c.onTracksChanged()
+        assertEquals(1, player.attachedLate.size)
+        assertFalse(c.onLateSubtitleFailed(pageEn2))
+        repeat(3) {
+            clock.nowMs += PlayerTrackController.SUBTITLE_WAIT_MS + PlayerTrackController.SUBTITLE_WAIT_GRACE_MS
+            timer.fire()
+            c.onTracksChanged()
+        }
+        assertEquals(1, player.attachedLate.size)
+    }
+
+    @Test
+    fun aFileTheViewerPickedThatCantBeHadStartsNothingElse() {
+        val player = FakePlayer(TrackSnapshot(emptyList(), emptyList(), subtitlesOn = false, hasAnyTracks = true))
+        val c = controller(player, subtitleLanguage = "eng")
+        c.onLateSubtitlesUpdated(listOf(pageEn, pageEn2))
+        c.pickSubtitle(c.subtitleChoices().single { it.late == pageEn2 })
+        val asked = player.attachedLate.size
+        assertFalse(c.onLateSubtitleFailed(pageEn2))
+        assertEquals(asked, player.attachedLate.size)
+    }
+
+    @Test
+    fun everyFileIsInTheMenuOnceWithTheOneThatShowsMarked() {
+        val player = FakePlayer(TrackSnapshot(emptyList(), listOf(lateChoiceAttached(pageEn, 0, isSelected = true)), subtitlesOn = true))
+        val c = controller(player, subtitleLanguage = "eng")
+        c.onLateSubtitlesUpdated(listOf(pageEn, pageEn2))
+        assertEquals(listOf("English" to true, "English 2" to false), c.subtitleChoices().map { it.label to it.isSelected })
     }
 
     // -----------------------------------------------------------------------------------------------
