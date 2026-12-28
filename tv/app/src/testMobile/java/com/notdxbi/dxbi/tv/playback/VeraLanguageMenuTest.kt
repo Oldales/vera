@@ -23,31 +23,76 @@ class VeraLanguageMenuTest {
     private fun names(rows: List<MenuLanguage<*>>) = rows.map { it.name }
     private fun titles(row: MenuLanguage<*>) = row.versions.map { listOf(it.title, it.detail).filter(String::isNotEmpty).joinToString(" | ") }
 
+    private fun <T> main(rows: MenuRows, all: List<MenuLanguage<T>>) = names(VeraLanguageMenu.of(rows.main, all))
+    private fun <T> more(rows: MenuRows, all: List<MenuLanguage<T>>) = names(VeraLanguageMenu.of(rows.more, all))
+    private fun opened(all: List<MenuLanguage<*>>, wanted: List<String>, plays: String? = null) = VeraLanguageMenu.look(MenuRows(), all, wanted, plays)
+
     @Test
     fun `a few languages are all on the menu, the viewer's first`() {
-        val pages = VeraLanguageMenu.pages(rows("de", "en", "fr"), listOf("fre", "ja"), emptySet())
-        assertEquals(listOf("French", "English", "German"), names(pages.main))
-        assertTrue(pages.more.isEmpty())
+        val all = rows("de", "en", "fr")
+        val menu = opened(all, listOf("fre", "ja"))
+        assertEquals(listOf("French", "English", "German"), main(menu, all))
+        assertTrue(menu.more.isEmpty())
     }
 
     @Test
     fun `with many the menu has the viewer's and what plays, and More languages the rest`() {
         val all = rows("ar", "da", "nl", "en", "fr", "de", "it")
-        val pages = VeraLanguageMenu.pages(all, listOf("en", "ja", "fr"), setOf("deu"))
-        assertEquals(listOf("English", "French", "German"), names(pages.main))
-        assertEquals(listOf("Arabic", "Danish", "Dutch", "German", "Italian"), names(pages.more))
+        val menu = opened(all, listOf("en", "ja", "fr"), "deu")
+        assertEquals(listOf("English", "French", "German"), main(menu, all))
+        assertEquals(listOf("Arabic", "Danish", "Dutch", "German", "Italian"), more(menu, all))
         // (none of the viewer's: the first there are)
-        assertEquals(listOf("Arabic", "Danish", "Dutch", "Italian"), names(VeraLanguageMenu.pages(all, emptyList(), setOf("ita")).main))
+        assertEquals(listOf("Arabic", "Danish", "Dutch", "Italian"), main(opened(all, emptyList(), "ita"), all))
     }
 
     @Test
-    fun `a pick moves no row`() {
+    fun `picks and subtitles going off move no row`() {
         val all = rows("ar", "da", "nl", "en", "fr", "de", "it")
         val wanted = listOf("en", "fr")
-        val was = names(VeraLanguageMenu.pages(all, wanted, setOf("eng")).main)
-        for (picked in all) {
-            assertEquals(was, names(VeraLanguageMenu.pages(all, wanted, setOf("eng", picked.key)).main).take(was.size))
+        var menu = opened(all, wanted, "deu")
+        for (plays in listOf(null, "dan", null, "ara", "eng", "deu", "ita")) {
+            val next = VeraLanguageMenu.look(menu, all, wanted, plays)
+            assertEquals(menu.main, next.main.take(menu.main.size))
+            assertEquals(menu.more, next.more)
+            assertEquals("a redraw changes nothing", next, VeraLanguageMenu.look(next, all, wanted, plays))
+            menu = next
         }
+        assertEquals(listOf("English", "French", "German", "Danish", "Arabic", "Italian"), main(menu, all))
+    }
+
+    @Test
+    fun `languages that come in late move no row`() {
+        val own = rows("en", "fr", "de", "it", "es")
+        val all = rows("en", "fr", "de", "it", "es", "ja", "ar")
+        val menu = VeraLanguageMenu.look(opened(own, listOf("en", "ja"), "eng"), all, listOf("en", "ja"), "eng")
+        // (Japanese is one of the viewer's, so it's on the menu itself)
+        assertEquals(listOf("English", "French", "German", "Italian", "Spanish", "Japanese"), main(menu, all))
+        assertEquals(listOf("Arabic"), more(menu, all))
+        // Room for one more
+        val few = rows("en", "it")
+        val three = rows("en", "it", "fr")
+        assertEquals(listOf("Italian", "English", "French"), main(VeraLanguageMenu.look(opened(few, listOf("it")), three, listOf("it"), null), three))
+        // More languages is by name again the next time it opens
+        val many = rows("en", "de", "it", "nl", "pt", "sv")
+        val late = rows("en", "de", "it", "nl", "pt", "sv", "ar")
+        val grown = VeraLanguageMenu.look(opened(many, listOf("en")), late, listOf("en"), null)
+        assertEquals(listOf("Dutch", "German", "Italian", "Portuguese", "Swedish", "Arabic"), more(grown, late))
+        assertEquals(listOf("Arabic", "Dutch", "German", "Italian", "Portuguese", "Swedish"), more(VeraLanguageMenu.sorted(grown, late), late))
+    }
+
+    @Test
+    fun `one that couldn't be had makes way for the next`() {
+        val versions = listOf("a", "b").map { MenuVersion(it, it, "") }
+        assertEquals("a", VeraLanguageMenu.best(versions) { false })
+        assertEquals("b", VeraLanguageMenu.best(versions) { it == "a" })
+        assertEquals("a", VeraLanguageMenu.best(versions) { true })
+    }
+
+    @Test
+    fun `sound without a language goes with the one it names`() {
+        val all = VeraLanguageMenu.audio(listOf(track("1", "en"), track("2", null, "English Stereo", 2, null), track("3", null, "Main")), "b", emptyList(), emptyList())
+        assertEquals(listOf("English", "Main"), names(all))
+        assertEquals(listOf("5.1 | Dolby Digital+", "Stereo"), titles(all[0]))
     }
 
     @Test
@@ -89,7 +134,7 @@ class VeraLanguageMenuTest {
         assertEquals(listOf("French", "Other"), names(several))
         assertEquals(listOf("Notes | In the file", "In the file"), titles(several[1]))
         // (and "" is never one of the viewer's)
-        assertEquals(listOf("French", "Other"), names(VeraLanguageMenu.pages(several, listOf("", "und"), emptySet()).main))
+        assertEquals(listOf("French", "Other"), main(opened(several, listOf("", "und")), several))
     }
 
     private fun track(id: String, lang: String?, label: String? = null, channels: Int = 6, mime: String? = "audio/eac3", commentary: Boolean = false, plays: Boolean = true) =
@@ -104,6 +149,7 @@ class VeraLanguageMenuTest {
             ),
             borrowed = "b",
             others = listOf(BorrowLanguage("Spanish (Latino)", "spa", "latin"), BorrowLanguage("Spanish", "spa"), BorrowLanguage("Japanese", "jpn")),
+            wanted = emptyList(),
         )
         assertEquals(listOf("English", "German", "Japanese", "Spanish"), names(all))
         assertEquals(
@@ -118,7 +164,7 @@ class VeraLanguageMenuTest {
     @Test
     fun `the video's own sound goes before another copy's, and sound for the blind after it`() {
         val spanish = VeraLanguageMenu.audio(
-            listOf(track("a", "es", "Audio description"), track("1", "es-ES")), "b", listOf(BorrowLanguage("Spanish (Latino)", "spa", "latin")),
+            listOf(track("a", "es", "Audio description"), track("1", "es-ES")), "b", listOf(BorrowLanguage("Spanish (Latino)", "spa", "latin")), emptyList(),
         ).single()
         assertEquals(listOf("Spain | 5.1 · Dolby Digital+", "Latin America | From another copy", "Audio description | 5.1 · Dolby Digital+"), titles(spanish))
     }

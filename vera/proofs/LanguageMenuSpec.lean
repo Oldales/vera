@@ -5,11 +5,13 @@ The phone player lists languages, not files. A tap on a language plays its best 
 plays opens its versions. `VeraLanguageMenu` (`mobile/.../playback/VeraLanguageMenu.kt`) mirrors this file and
 `VeraLanguageMenuTest` checks the same cases.
 
-* `all`: the languages there are, each once, in the order the long list has them (by name).
+* `all`: the languages there are now, each once, in the order the long list has them (by name). More can come while the
+  menu is open: other copies are asked as Audio opens, and addons answer late.
 * `wanted`: the viewer's own languages, most wanted first.
-* `stay`: the language that plays, and those picked since the menu opened.
-* Up to `onePage` languages are all on the menu itself. With more, the menu has the `firstRows` first wanted ones
-  and whatever is in `stay`, and *More languages* has the rest.
+* `keep`: the language that plays and the one just picked.
+* A language gets its place when it is first seen since the menu opened, and keeps it: on the menu itself (`base`) or under
+  *More languages* (`more`). Up to `onePage` languages are all on the menu itself. With more, it has the `firstRows` first
+  wanted ones. `main` is what the menu shows: `base`, and those of `more` that were in `keep` at some moment.
 -/
 
 namespace LanguageMenu
@@ -17,94 +19,156 @@ namespace LanguageMenu
 def onePage : Nat := 5
 def firstRows : Nat := 3
 
+structure Rows where
+  main : List Nat
+  base : List Nat
+  more : List Nat
+deriving Repr, DecidableEq
+
+def Rows.opened : Rows := ⟨[], [], []⟩
+
 /-- The viewer's languages there are. -/
 def first (all wanted : List Nat) : List Nat := wanted.eraseDups.filter (· ∈ all)
 
-/-- The first rows of a menu that doesn't have them all; the first there are when none is the viewer's. -/
-def top (all wanted : List Nat) : List Nat :=
-  (if first all wanted = [] then all else first all wanted).take firstRows
+/-- Whether they all go on the menu itself. -/
+def fits (r : Rows) (all : List Nat) : Bool := r.more.isEmpty && decide (all.length ≤ onePage)
 
-def main (all wanted stay : List Nat) : List Nat :=
-  if all.length ≤ onePage then first all wanted ++ all.filter (· ∉ first all wanted)
-  else top all wanted ++ all.filter (fun l => l ∈ stay ∧ l ∉ top all wanted)
+/-- The languages that belong on the menu itself; the first there are when it opens and none is the viewer's. -/
+def belong (r : Rows) (all wanted : List Nat) : List Nat :=
+  if fits r all then first all wanted ++ all.filter (· ∉ first all wanted)
+  else (if first all wanted = [] ∧ r.base = [] then all else first all wanted).take firstRows
 
-def more (all wanted : List Nat) : List Nat :=
-  if all.length ≤ onePage then [] else all.filter (· ∉ top all wanted)
+/-- `l` with those of `new` it doesn't have at its end, each once. -/
+def add (l : List Nat) : List Nat → List Nat
+  | [] => l
+  | x :: new => if x ∈ l then add l new else add (l ++ [x]) new
 
-theorem first_there {all wanted : List Nat} {l : Nat} (h : l ∈ first all wanted) : l ∈ all := by
-  simp [first] at h; exact h.2
+/-- (one that is under More languages already stays there) -/
+def base' (r : Rows) (all wanted : List Nat) : List Nat := add r.base ((belong r all wanted).filter (· ∉ r.more))
+def more' (r : Rows) (all wanted : List Nat) : List Nat := add r.more (all.filter (· ∉ base' r all wanted))
 
-theorem top_there {all wanted : List Nat} {l : Nat} (h : l ∈ top all wanted) : l ∈ all := by
-  unfold top at h
-  have h' := List.mem_of_mem_take h
-  split at h'
-  · exact h'
-  · exact first_there h'
+/-- The rows after a look at the languages there are now. -/
+def look (r : Rows) (all wanted keep : List Nat) : Rows :=
+  { main := add (add r.main (base' r all wanted)) (keep.filter (· ∈ all))
+    base := base' r all wanted
+    more := more' r all wanted }
+
+theorem add_keeps (l new : List Nat) : l <+: add l new := by
+  induction new generalizing l with
+  | nil => exact List.prefix_refl l
+  | cons x new ih =>
+    unfold add
+    split
+    · exact ih l
+    · exact (List.prefix_append l [x]).trans (ih _)
+
+theorem mem_add {l new : List Nat} {x : Nat} : x ∈ add l new ↔ x ∈ l ∨ x ∈ new := by
+  induction new generalizing l with
+  | nil => simp [add]
+  | cons y new ih =>
+    unfold add
+    split
+    · rename_i h
+      rw [ih, List.mem_cons]
+      constructor
+      · rintro (h' | h') <;> simp [h']
+      · rintro (h' | rfl | h')
+        · exact .inl h'
+        · exact .inl h
+        · exact .inr h'
+    · rw [ih]; simp [or_assoc]
+
+theorem add_once {l : List Nat} (new : List Nat) (h : l.Nodup) : (add l new).Nodup := by
+  induction new generalizing l with
+  | nil => exact h
+  | cons x new ih =>
+    unfold add
+    split
+    · exact ih h
+    · rename_i hx
+      refine ih ?_
+      rw [List.nodup_append]
+      refine ⟨h, by simp, ?_⟩
+      intro a ha b hb
+      simp at hb
+      subst hb
+      intro he
+      exact hx (he ▸ ha)
+
+theorem add_nothing (l new : List Nat) (h : ∀ x ∈ new, x ∈ l) : add l new = l := by
+  induction new with
+  | nil => rfl
+  | cons x new ih =>
+    unfold add
+    simp only [h x (by simp), ite_true]
+    exact ih (fun y hy => h y (by simp [hy]))
+
+/-- No row moves or goes, whatever is picked, turned off, or comes in late: new ones only come after those there were. -/
+theorem no_row_moves (r : Rows) (all wanted keep : List Nat) : r.main <+: (look r all wanted keep).main :=
+  (add_keeps _ _).trans (add_keeps _ _)
+
+/-- Nor under More languages. -/
+theorem no_row_moves_in_more (r : Rows) (all wanted keep : List Nat) : r.more <+: (look r all wanted keep).more :=
+  add_keeps _ _
+
+/-- No row is there twice (two with one key close the app). -/
+theorem each_once (r : Rows) (all wanted keep : List Nat) (hm : r.main.Nodup) (ho : r.more.Nodup) :
+    (look r all wanted keep).main.Nodup ∧ (look r all wanted keep).more.Nodup :=
+  ⟨add_once _ (add_once _ hm), add_once _ ho⟩
 
 /-- No language is lost: each one is on the menu or under More languages. -/
-theorem every_language_listed (all wanted stay : List Nat) (l : Nat) (h : l ∈ all) :
-    l ∈ main all wanted stay ∨ l ∈ more all wanted := by
-  unfold main more
-  split
-  · left
-    by_cases hf : l ∈ first all wanted <;> simp [hf, h]
-  · by_cases ht : l ∈ top all wanted <;> simp [ht, h]
-
-/-- Neither page has a language there isn't. -/
-theorem nothing_made_up (all wanted stay : List Nat) (l : Nat)
-    (h : l ∈ main all wanted stay ∨ l ∈ more all wanted) : l ∈ all := by
-  unfold main more at h
-  split at h
-  · rcases h with h | h
-    · rcases List.mem_append.1 h with h | h
-      · exact first_there h
-      · exact (List.mem_filter.1 h).1
-    · simp at h
-  · rcases h with h | h
-    · rcases List.mem_append.1 h with h | h
-      · exact top_there h
-      · exact (List.mem_filter.1 h).1
-    · exact (List.mem_filter.1 h).1
+theorem every_language_listed (r : Rows) (all wanted keep : List Nat) (l : Nat) (h : l ∈ all) :
+    l ∈ (look r all wanted keep).main ∨ l ∈ (look r all wanted keep).more := by
+  by_cases hb : l ∈ base' r all wanted
+  · left; simp [look, mem_add, hb]
+  · right; simp [look, more', mem_add, h, hb]
 
 /-- The language that plays is always on the menu itself, with its tick. -/
-theorem playing_on_the_menu (all wanted stay : List Nat) (l : Nat) (there : l ∈ all) (plays : l ∈ stay) :
-    l ∈ main all wanted stay := by
-  unfold main
-  split
-  · by_cases hf : l ∈ first all wanted <;> simp [hf, there]
-  · by_cases ht : l ∈ top all wanted <;> simp [ht, there, plays]
+theorem playing_on_the_menu (r : Rows) (all wanted keep : List Nat) (l : Nat) (there : l ∈ all) (plays : l ∈ keep) :
+    l ∈ (look r all wanted keep).main := by
+  simp [look, mem_add, there, plays]
 
-/-- A pick moves no row that was there: the rows before it stay as they were (`stay` only adds at the end). -/
-theorem pick_keeps_first_rows (all wanted stay : List Nat) (picked : Nat) (h : ¬ all.length ≤ onePage) :
-    (top all wanted) <+: main all wanted (picked :: stay) := by
-  unfold main
-  simp [h]
+theorem belong_there (r : Rows) (all wanted : List Nat) (x : Nat) (hx : x ∈ belong r all wanted) : x ∈ all := by
+  unfold belong at hx
+  split at hx
+  · rcases List.mem_append.1 hx with h | h
+    · simp [first] at h; exact h.2
+    · exact (List.mem_filter.1 h).1
+  · have h := List.mem_of_mem_take hx
+    split at h
+    · exact h
+    · simp [first] at h; exact h.2
 
-theorem pick_changes_nothing_on_one_page (all wanted stay : List Nat) (picked : Nat) (h : all.length ≤ onePage) :
-    main all wanted (picked :: stay) = main all wanted stay := by
-  unfold main
-  simp [h]
-
-/-- The menu is never empty while there is a language. -/
-theorem menu_has_a_row (all wanted stay : List Nat) (h : all ≠ []) : main all wanted stay ≠ [] := by
-  obtain ⟨a, rest, rfl⟩ := List.exists_cons_of_ne_nil h
-  unfold main
-  split
-  · intro hn
-    have hm : a ∈ first (a :: rest) wanted ++ (a :: rest).filter (· ∉ first (a :: rest) wanted) := by
-      by_cases hf : a ∈ first (a :: rest) wanted <;> simp [hf]
-    rw [hn] at hm
-    simp at hm
-  · intro hn
-    have ht : top (a :: rest) wanted = [] := (List.append_eq_nil_iff.1 hn).1
-    unfold top firstRows at ht
-    split at ht
-    · simp at ht
-    · rename_i hf
-      rw [List.take_eq_nil_iff] at ht
-      rcases ht with ht | ht
-      · simp at ht
-      · exact hf ht
+/-- Looking again at the same languages changes nothing, so it doesn't matter how often the menu is drawn. -/
+theorem looking_twice (r : Rows) (all wanted keep : List Nat) :
+    look (look r all wanted keep) all wanted keep = look r all wanted keep := by
+  have hb : base' (look r all wanted keep) all wanted = base' r all wanted := by
+    show add (base' r all wanted) _ = _
+    apply add_nothing
+    intro x hx
+    have hx := List.mem_filter.1 hx
+    have hn : x ∉ more' r all wanted := of_decide_eq_true hx.2
+    by_cases h : x ∈ base' r all wanted
+    · exact h
+    · exact absurd (by simp [more', mem_add, belong_there _ _ _ _ hx.1, h]) hn
+  have hm : more' (look r all wanted keep) all wanted = more' r all wanted := by
+    unfold more'
+    rw [hb]
+    show add (more' r all wanted) _ = _
+    apply add_nothing
+    intro x hx
+    unfold more'
+    exact mem_add.2 (.inr hx)
+  have hmain : (look (look r all wanted keep) all wanted keep).main = (look r all wanted keep).main := by
+    show add (add (look r all wanted keep).main (base' (look r all wanted keep) all wanted)) _ = _
+    rw [hb, add_nothing (look r all wanted keep).main (base' r all wanted) (by intro x hx; simp [look, mem_add, hx])]
+    apply add_nothing
+    intro x hx
+    exact mem_add.2 (.inr hx)
+  calc look (look r all wanted keep) all wanted keep
+      = ⟨(look (look r all wanted keep) all wanted keep).main, base' (look r all wanted keep) all wanted,
+          more' (look r all wanted keep) all wanted⟩ := rfl
+    _ = _ := by rw [hmain, hb, hm]; rfl
 
 /-! ## The version a tap on a language plays -/
 
@@ -191,6 +255,27 @@ theorem tap_plays_a_whole_one : ∀ (l : List Version), (∃ v ∈ l, whole v = 
         have := (whole_wins v c hv hcw).2
         simp [this, hv]
 
+/-- One that couldn't be had makes way for the next; when none is left, the best one is tried again. -/
+def choice (l : List (Version × Bool)) : Option Version :=
+  match best ((l.filter (fun v => !v.2)).map (·.1)) with
+  | some b => some b
+  | none => best (l.map (·.1))
+
+/-- A failure doesn't make a tap play signs or a commentary while there is another whole one to try. -/
+theorem choice_plays_a_whole_one (l : List (Version × Bool)) (h : ∃ v ∈ l, whole v.1 = true ∧ v.2 = false) :
+    ∃ b, choice l = some b ∧ whole b = true := by
+  obtain ⟨v, hv, hw, hf⟩ := h
+  obtain ⟨b, hb, hbw⟩ := tap_plays_a_whole_one ((l.filter (fun v => !v.2)).map (·.1))
+    ⟨v.1, List.mem_map.2 ⟨v, List.mem_filter.2 ⟨hv, by simp [hf]⟩, rfl⟩, hw⟩
+  exact ⟨b, by simp [choice, hb], hbw⟩
+
+/-- A tap always has something to play. -/
+theorem choice_there (l : List (Version × Bool)) (h : l ≠ []) : ∃ b, choice l = some b := by
+  unfold choice
+  split
+  · exact ⟨_, rfl⟩
+  · exact best_of_some _ (by simpa using h)
+
 /-! ## What a tap on a language does -/
 
 inductive Tap where
@@ -218,10 +303,20 @@ theorem single_opens_nothing (plays getting : Bool) : tap plays getting 1 ≠ .v
 
 /-! ## Cases the Kotlin test has too -/
 
-example : main [1, 2] [2] [] = [2, 1] := by decide
-example : main [1, 2, 3, 4, 5, 6] [4, 9, 2] [6] = [4, 2, 6] := by decide
-example : more [1, 2, 3, 4, 5, 6] [4, 9, 2] = [1, 3, 5, 6] := by decide
-example : main [1, 2, 3, 4, 5, 6] [] [5] = [1, 2, 3, 5] := by decide
-example : more [1, 2, 3, 4, 5] [4] = [] := by decide
+def opening (all wanted keep : List Nat) : Rows := look .opened all wanted keep
+
+example : (opening [1, 2] [2] []).main = [2, 1] := by decide
+example : (opening [1, 2, 3, 4, 5, 6] [4, 9, 2] [6]).main = [4, 2, 6] := by decide
+example : (opening [1, 2, 3, 4, 5, 6] [4, 9, 2] [6]).more = [1, 3, 5, 6] := by decide
+example : (opening [1, 2, 3, 4, 5, 6] [] [5]).main = [1, 2, 3, 5] := by decide
+example : (opening [1, 2, 3, 4, 5] [4] []).more = [] := by decide
+/-- Two more come in from other copies: the five there were stay, and the two go under More languages. -/
+example : look (opening [1, 3, 5, 6, 7] [3] [3]) [1, 2, 3, 4, 5, 6, 7] [3] [3] = ⟨[3, 1, 5, 6, 7], [3, 1, 5, 6, 7], [2, 4]⟩ := by decide
+/-- One more, and there's room. -/
+example : (look (opening [1, 5] [5] [5]) [1, 3, 5] [5] [5]).main = [5, 1, 3] := by decide
+/-- One of the viewer's own comes in late: a row at the end, not in between. -/
+example : (look (opening [1, 2, 3, 4, 5, 6] [4, 9, 2] [6]) [1, 2, 3, 4, 5, 6, 9] [4, 9, 2] [6]).main = [4, 2, 6, 9] := by decide
+/-- The language that plays is turned off: it keeps its row, and a later pick comes after it. -/
+example : (look (look (opening [1, 2, 3, 4, 5, 6] [4] [6]) [1, 2, 3, 4, 5, 6] [4] []) [1, 2, 3, 4, 5, 6] [4] [5]).main = [4, 6, 5] := by decide
 
 end LanguageMenu

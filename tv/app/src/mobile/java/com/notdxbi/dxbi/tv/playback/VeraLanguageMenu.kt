@@ -8,8 +8,9 @@ data class MenuLanguage<T>(val key: String, val name: String, val versions: List
 /** [title]: what sets it apart ("SDH", "5.1"). [detail]: the rest, such as where it's from */
 data class MenuVersion<T>(val of: T, val title: String, val detail: String)
 
-/** What the menu itself has, and what is under More languages */
-data class MenuPages<T>(val main: List<MenuLanguage<T>>, val more: List<MenuLanguage<T>>)
+/** Which languages (keys) have a row on the menu itself, in order, and which under More languages. [base]: those of [main]
+ *  that aren't under More languages too */
+data class MenuRows(val main: List<String> = emptyList(), val base: List<String> = emptyList(), val more: List<String> = emptyList())
 
 /** A version of a language in the Audio menu */
 sealed interface AudioVersion {
@@ -42,25 +43,37 @@ object VeraLanguageMenu {
         else -> Tap.NOTHING
     }
 
-    /** [wanted]: the viewer's languages (tags), most wanted first. [stay]: the keys of the one that plays and those picked
-     *  since the menu opened: a pick adds its row at the end and moves none */
-    fun <T> pages(all: List<MenuLanguage<T>>, wanted: List<String>, stay: Set<String>): MenuPages<T> {
-        val first = wanted.map(VeraSubtitleStart::spoken).filter { it.isNotEmpty() }.distinct().mapNotNull { key -> all.firstOrNull { it.key == key } }
-        fun without(some: List<MenuLanguage<T>>) = some.map { it.key }.let { keys -> all.filter { it.key !in keys } }
-        if (all.size <= ONE_PAGE) return MenuPages(first + without(first), emptyList())
-        val top = first.ifEmpty { all }.take(FIRST_ROWS)
-        val rest = without(top)
-        return MenuPages(top + rest.filter { it.key in stay }, rest)
+    /** The rows for the languages there are now, from [rows] as they were ([MenuRows] of nothing as the menu opens). A
+     *  language keeps the place it got when it was first seen: what comes in late, a pick or subtitles going off move no
+     *  row, they only add some at the end. [wanted]: the viewer's languages (tags), most wanted first. [keep]: the one that
+     *  plays, or was just picked, which has a row on the menu itself. */
+    fun look(rows: MenuRows, all: List<MenuLanguage<*>>, wanted: List<String>, keep: String?): MenuRows {
+        val there = all.map { it.key }
+        val first = wanted.map(VeraSubtitleStart::spoken).filter { it.isNotEmpty() && it in there }.distinct()
+        val belong = when {
+            rows.more.isEmpty() && there.size <= ONE_PAGE -> first + there
+            first.isEmpty() && rows.base.isEmpty() -> there.take(FIRST_ROWS)
+            else -> first.take(FIRST_ROWS)
+        }
+        val base = (rows.base + belong.filter { it !in rows.more }).distinct()
+        return MenuRows((rows.main + base + listOfNotNull(keep).filter { it in there }).distinct(), base, (rows.more + there.filter { it !in base }).distinct())
     }
+
+    /** More languages as it opens: by name again, also those that came in late */
+    fun sorted(rows: MenuRows, all: List<MenuLanguage<*>>): MenuRows =
+        all.map { it.key }.let { there -> rows.copy(more = rows.more.sortedBy { key -> there.indexOf(key).let { if (it < 0) there.size else it } }) }
+
+    fun <T> of(keys: List<String>, all: List<MenuLanguage<T>>): List<MenuLanguage<T>> = keys.mapNotNull { key -> all.firstOrNull { it.key == key } }
+
+    /** The version a tap plays: one that couldn't be had makes way for the next, until none is left */
+    fun <T> best(versions: List<MenuVersion<T>>, failed: (T) -> Boolean): T = (versions.firstOrNull { !failed(it.of) } ?: versions.first()).of
 
     // ---- Subtitles
 
     /** A whole one before signs only, then the file's own, the stream's and the addons' */
     fun <T : VeraSubtitleInfo> subtitles(all: List<T>, wanted: List<String>): List<MenuLanguage<T>> {
-        val tags = (wanted + all.mapNotNull { it.lang }).filter { VeraSubtitleStart.spoken(it).isNotEmpty() }.distinctBy(VeraSubtitleStart::spoken)
-        // (files often leave their one subtitle track untagged and name it "English")
-        fun key(c: T) = VeraSubtitleStart.spoken(c.lang).ifEmpty { VeraSubtitleStart.spoken(tags.firstOrNull { VeraSubtitles.inLanguage(Untagged(c), it) }) }
-        return languages(all.groupBy(::key), { it.lang }, { it.label }) { key, c ->
+        val key = keys(wanted + all.mapNotNull { it.lang })
+        return languages(all.groupBy { key(it.lang, it.label) }, { it.lang }, { it.label }) { key, c ->
             val signs = VeraSubtitles.isSigns(c)
             val source = VeraSubtitles.SOURCE_NAMES.getOrElse(c.source) { VeraSubtitles.SOURCE_NAMES[VeraSubtitles.IN_FILE] }
             val title = extra(key, c.lang, c.label) ?: if (signs) "Signs only" else region(c.lang)
@@ -68,17 +81,28 @@ object VeraLanguageMenu {
         }
     }
 
-    private class Untagged(c: VeraSubtitleInfo) : VeraSubtitleInfo by c {
+    /** What a track is grouped by. Files often leave a track untagged and name it "English": it goes with those of the
+     *  language among [tags] that it names; "" when it says none */
+    private fun keys(tags: List<String>): (String?, String?) -> String {
+        val known = tags.filter { VeraSubtitleStart.spoken(it).isNotEmpty() }.distinctBy(VeraSubtitleStart::spoken)
+        return { lang, label -> VeraSubtitleStart.spoken(lang).ifEmpty { VeraSubtitleStart.spoken(known.firstOrNull { VeraSubtitles.inLanguage(Named(label), it) }) } }
+    }
+
+    private class Named(override val label: String?) : VeraSubtitleInfo {
         override val lang: String? = null
+        override val source = VeraSubtitles.IN_FILE
+        override val forced = false
     }
 
     // ---- Audio
 
     /** One this phone can play before one it can't, then the dialogue before a commentary, then the video's own before
      *  another copy's. [borrowed]: the id of the player's track that is another copy's */
-    fun audio(own: List<AudioTrackOption>, borrowed: String, others: List<BorrowLanguage>): List<MenuLanguage<AudioVersion>> {
+    fun audio(own: List<AudioTrackOption>, borrowed: String, others: List<BorrowLanguage>, wanted: List<String>): List<MenuLanguage<AudioVersion>> {
         val all = own.map { AudioVersion.Track(it, borrowed = it.id == borrowed) } + others.map { AudioVersion.Elsewhere(it) }
-        return languages(all.groupBy { VeraSubtitleStart.spoken(lang(it)) }, ::lang, { (it as? AudioVersion.Track)?.option?.label }) { key, v ->
+        fun label(v: AudioVersion) = (v as? AudioVersion.Track)?.option?.label
+        val key = keys(wanted + all.mapNotNull(::lang))
+        return languages(all.groupBy { key(lang(it), label(it)) }, ::lang, ::label) { key, v ->
             when (v) {
                 is AudioVersion.Track -> {
                     val o = v.option

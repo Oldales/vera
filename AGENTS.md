@@ -289,8 +289,8 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
 - **The phone player's Subtitles and Audio menus** list languages, not files (`VeraLanguageMenu.kt`, pure, `LanguageMenuSpec.lean`,
   `VeraLanguageMenuTest`): what is grouped, its order, its names and which version a tap plays belong there, not in
   `PhoneControls.kt`. The order is by the viewer's settings (`subtitleMenuLanguages`, `audioMenuLanguages`), never by the last
-  pick, so no row moves under a finger. A part of the sheet that reads the player and is given nothing that changes has to
-  read `changes` itself, or Compose leaves it as it was (the subtitle switch stayed off).
+  pick, and a language keeps the row it got when it was first seen (`MenuRows`): what comes in late only adds rows.
+  A part of the sheet that reads the player and is given nothing that changes has to read `changes` itself, or Compose leaves it as it was (the subtitle switch stayed off).
 - **Audio from another copy** (phone only, `BorrowAudioSpec.lean`, how it works in [tv/README.md](tv/README.md)):
   `BorrowedAudio.kt` decides, `BorrowRules.kt` has the pure rules, `BorrowTrack.kt` loads. Every request goes through
   `BorrowPace`: TorBox locks the address out at about 300 a minute, so try changes on a local server, not on real links.
