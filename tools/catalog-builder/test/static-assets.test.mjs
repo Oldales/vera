@@ -182,9 +182,15 @@ test("buildStaticCatalogAssets matches dynamic Worker handlers 1:1 and never lea
     assert.equal(summary.titleCount, 6);
     assert.equal(summary.hasSemantic, true);
     assert.equal(summary.semanticGeneration, semGen);
-    // 1 _headers + 1 meta + 48 browse + 4096 t + 1024 ep + 4096 nb + 1024 fr + 1024 frt = 11314
-    assert.equal(summary.totalFiles, 11314);
+    // 1 _headers + 1 meta + 1 ids + 48 browse + 4096 t + 1024 ep + 4096 nb + 1024 fr + 1024 frt = 11315
+    assert.equal(summary.totalFiles, 11315);
     assert.ok(summary.totalFiles < 20000, "stays under Workers Free 20k asset cap");
+
+    // Verify compact static ids.json omits adult movie:6666 and round-trips all non-adult IDs losslessly
+    const idsMap = JSON.parse(readFileSync(join(outDir, "s", "v1", "ids.json"), "utf8"));
+    assert.equal(idsMap.v, 1);
+    assert.deepEqual(idsMap.m, [155, 468569, 9991, 9991000, 49026, 1345836], "non-adult movies only (no 6666)");
+    assert.deepEqual(idsMap.t, [1399, 944947, 31911, 1355642], "non-adult series only");
 
     // Verify _headers has CORS + Cache-Control + nosniff
     const hdrs = readFileSync(join(outDir, "_headers"), "utf8");

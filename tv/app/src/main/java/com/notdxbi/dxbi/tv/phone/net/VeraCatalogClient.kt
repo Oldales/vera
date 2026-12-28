@@ -118,6 +118,40 @@ class VeraCatalogClient(
         clock = clock,
     )
 
+    /** Compact sorted primitive IntArray bidirectional table (~864 KB for 54k titles, zero boxed Integers). */
+    private class StaticIdTable(
+        val t2iKeys: IntArray,
+        val t2iVals: IntArray,
+        val i2tKeys: IntArray,
+        val i2tVals: IntArray,
+    )
+
+    private class StaticIdMap(
+        val loadedAtMs: Long,
+        val movie: StaticIdTable,
+        val tv: StaticIdTable,
+    )
+
+    private val idMapCache = CoalescedCache<String, StaticIdMap>(
+        maxSize = 1,
+        defaultTtlMs = ID_MAP_TTL_MS,
+        mode = CoalescingMode.DETACHED_SHARED,
+        clock = clock,
+    )
+
+    private val idMapDiskCache = CoalescedCache<String, StaticIdMap>(
+        maxSize = 1,
+        defaultTtlMs = ID_MAP_TTL_MS,
+        mode = CoalescingMode.DETACHED_SHARED,
+        clock = clock,
+    )
+
+    @Volatile
+    private var idMapSnap: StaticIdMap? = null
+
+    @Volatile
+    private var idMapBackoffUntilMs: Long = 0L
+
     @Volatile
     private var cooldownUntilMs: Long = 0L
 
@@ -131,14 +165,19 @@ class VeraCatalogClient(
     fun resetCooldown() {
         cooldownUntilMs = 0L
         staticCooldownUntilMs = 0L
+        idMapBackoffUntilMs = 0L
     }
 
     /** Clears in-memory title and static shard caches, cancels pending coalesced requests, and resets cooldowns. */
     fun clearMemory() {
         cooldownUntilMs = 0L
         staticCooldownUntilMs = 0L
+        idMapBackoffUntilMs = 0L
+        idMapSnap = null
         titleCache.clear(cancelInFlight = true)
         shardCache.clear(cancelInFlight = true)
+        idMapCache.clear(cancelInFlight = true)
+        idMapDiskCache.clear(cancelInFlight = true)
     }
 
     /** Non-blocking RAM lookup for a title's cached `/v1/title/:id` payload (returns null on miss/expiry). */
@@ -177,6 +216,168 @@ class VeraCatalogClient(
             ?.takeIf { it.optStr("media") == media }
             ?.optInt("tmdbId", 0)
             ?.takeIf { it > 0 }
+
+    /** Non-blocking RAM lookup in the loaded static ID map (`tmdbId -> imdbId`). */
+    fun lookupStaticImdbId(media: String, tmdbId: Int): String? {
+        if (tmdbId <= 0) return null
+        val snap = idMapSnap ?: return null
+        if (clock() - snap.loadedAtMs >= ID_MAP_TTL_MS) return null
+        val tbl = if (media == "tv" || media == "series") snap.tv else snap.movie
+        val idx = binarySearchInt(tbl.t2iKeys, tmdbId)
+        if (idx < 0) return null
+        return formatImdbNum(tbl.t2iVals[idx])
+    }
+
+    /** Non-blocking RAM lookup in the loaded static ID map (`imdbId -> tmdbId`). */
+    fun lookupStaticTmdbId(media: String, imdbId: String): Int? {
+        val snap = idMapSnap ?: return null
+        if (clock() - snap.loadedAtMs >= ID_MAP_TTL_MS) return null
+        val num = parseImdbNum(imdbId) ?: return null
+        val tbl = if (media == "tv" || media == "series") snap.tv else snap.movie
+        val idx = binarySearchInt(tbl.i2tKeys, num)
+        if (idx < 0) return null
+        return tbl.i2tVals[idx]
+    }
+
+    /**
+     * Loads the static ID map from RAM or 24h disk cache only (no network), coalesced via `DETACHED_SHARED`
+     * so concurrent callers on cold restart share one disk read + parse and cancellation never discards it.
+     */
+    internal suspend fun loadCachedStaticIdMap(): Boolean {
+        val cur = idMapSnap
+        if (cur != null && clock() - cur.loadedAtMs < ID_MAP_TTL_MS) return true
+        if (diskCache == null) return false
+        idMapDiskCache.get("ids-disk")?.let {
+            if (clock() - it.loadedAtMs >= ID_MAP_TTL_MS) idMapDiskCache.remove("ids-disk")
+        }
+        val startGen = idMapDiskCache.generation()
+        val netGen = idMapCache.generation()
+        val got = try {
+            idMapDiskCache.getOrFetchMapped(
+                key = "ids-disk",
+                fromCached = { it },
+                extractCacheValue = { null },
+                onFlightCancelled = { null },
+            ) {
+                val raw = withContext(Dispatchers.IO) { diskCache.getString(ID_MAP_DISK_KEY) } ?: return@getOrFetchMapped null
+                val nl = raw.indexOf('\n')
+                if (nl <= 0) return@getOrFetchMapped null
+                val fetchedAt = raw.substring(0, nl).toLongOrNull() ?: return@getOrFetchMapped null
+                val remaining = fetchedAt + ID_MAP_TTL_MS - clock()
+                if (remaining <= 0L) return@getOrFetchMapped null
+                val body = raw.substring(nl + 1)
+                val parsed = withContext(Dispatchers.Default) { parseStaticIdMap(body, fetchedAt) } ?: return@getOrFetchMapped null
+                val remAfter = fetchedAt + ID_MAP_TTL_MS - clock()
+                if (remAfter <= 0L) return@getOrFetchMapped null
+                if (idMapDiskCache.generation() == startGen) {
+                    idMapSnap = parsed
+                    idMapDiskCache.put("ids-disk", parsed, ttlMs = remAfter, expectedGen = startGen)
+                    idMapCache.put("ids", parsed, ttlMs = remAfter, expectedGen = netGen)
+                }
+                parsed
+            }
+        } catch (ce: CancellationException) {
+            currentCoroutineContext().ensureActive()
+            null
+        } catch (_: Throwable) {
+            null
+        }
+        return got != null && clock() - got.loadedAtMs < ID_MAP_TTL_MS
+    }
+
+    /**
+     * Loads and caches the compact non-adult static TMDB<->IMDb ID map (`/s/v1/ids.json`, 24h TTL).
+     * Uses an isolated backoff (`idMapBackoffUntilMs`) so a 404 before deploy never trips `staticCooldownUntilMs`
+     * or hits the dynamic Worker (`CatalogStaticSpec.staticIdMapIncludes`).
+     */
+    internal suspend fun ensureStaticIdMap(timeoutMs: Long = ID_MAP_TIMEOUT_MS): Boolean {
+        val cur = idMapSnap
+        if (cur != null && clock() - cur.loadedAtMs < ID_MAP_TTL_MS) return true
+        if (!staticEnabled() || clock() < idMapBackoffUntilMs) return false
+        if (loadCachedStaticIdMap()) return true
+        idMapCache.get("ids")?.let {
+            if (clock() - it.loadedAtMs >= ID_MAP_TTL_MS) idMapCache.remove("ids")
+        }
+        val startGen = idMapCache.generation()
+        val diskGen = idMapDiskCache.generation()
+        val got = try {
+            idMapCache.getOrFetchMapped(
+                key = "ids",
+                fromCached = { it },
+                extractCacheValue = { null },
+                onFlightCancelled = { null },
+            ) {
+                val url = "$normalizedStaticBase/s/v1/ids.json"
+                var failureCause: String? = null
+                val resp = withContext(Dispatchers.IO) {
+                    try {
+                        VeraHttp.getCached(
+                            url = url,
+                            policy = VeraHttp.VeraCachePolicy(maxAgeSeconds = STATIC_HTTP_MAX_AGE_SEC, staleOnErrorSeconds = 0),
+                            headers = mapOf("Accept" to "application/json"),
+                            forceNetwork = false,
+                            timeoutMs = timeoutMs.toInt().coerceAtLeast(300),
+                            clientOverride = clientOverride,
+                            onFailureCause = { failureCause = it },
+                        )
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (e: IOException) {
+                        idMapBackoffUntilMs = clock() + if (isTimeoutException(e)) ID_MAP_TIMEOUT_BACKOFF_MS else ID_MAP_BACKOFF_MS
+                        null
+                    }
+                }
+                if (resp == null) {
+                    idMapBackoffUntilMs = clock() + if (failureCause == "timed out") ID_MAP_TIMEOUT_BACKOFF_MS else ID_MAP_BACKOFF_MS
+                    return@getOrFetchMapped null
+                }
+                if (resp.code != 200) {
+                    idMapBackoffUntilMs = clock() + ID_MAP_BACKOFF_MS
+                    return@getOrFetchMapped null
+                }
+                val fetchedAt = clock()
+                val parsed = withContext(Dispatchers.Default) { parseStaticIdMap(resp.body, fetchedAt) }
+                if (parsed == null) {
+                    idMapBackoffUntilMs = clock() + ID_MAP_BACKOFF_MS
+                    return@getOrFetchMapped null
+                }
+                if (idMapCache.generation() == startGen) {
+                    val remaining = (fetchedAt + ID_MAP_TTL_MS - clock()).coerceAtLeast(1L)
+                    idMapSnap = parsed
+                    idMapCache.put("ids", parsed, ttlMs = remaining, expectedGen = startGen)
+                    idMapDiskCache.put("ids-disk", parsed, ttlMs = remaining, expectedGen = diskGen)
+                    withContext(Dispatchers.IO) {
+                        diskCache?.put(ID_MAP_DISK_KEY, "$fetchedAt\n${resp.body}", ID_MAP_TTL_MS)
+                    }
+                }
+                parsed
+            }
+        } catch (ce: CancellationException) {
+            currentCoroutineContext().ensureActive()
+            null
+        } catch (_: Throwable) {
+            null
+        }
+        return got != null && clock() - got.loadedAtMs < ID_MAP_TTL_MS
+    }
+
+    internal suspend fun resolveStaticImdbId(media: String, tmdbId: Int, timeoutMs: Long = ID_MAP_TIMEOUT_MS): String? {
+        lookupStaticImdbId(media, tmdbId)?.let { return it }
+        if (!ensureStaticIdMap(timeoutMs)) return null
+        return lookupStaticImdbId(media, tmdbId)
+    }
+
+    internal suspend fun resolveStaticTmdbId(media: String, imdbId: String, timeoutMs: Long = ID_MAP_TIMEOUT_MS): Int? {
+        lookupStaticTmdbId(media, imdbId)?.let { return it }
+        if (!ensureStaticIdMap(timeoutMs)) return null
+        return lookupStaticTmdbId(media, imdbId)
+    }
+
+    internal suspend fun resolveCachedOrDiskStaticTmdbId(media: String, imdbId: String): Int? {
+        lookupStaticTmdbId(media, imdbId)?.let { return it }
+        if (!loadCachedStaticIdMap()) return null
+        return lookupStaticTmdbId(media, imdbId)
+    }
 
     /**
      * Static-only title intelligence lookup (RAM -> disk -> static `/s/v1/t/` shard) that NEVER falls back
@@ -839,10 +1040,171 @@ class VeraCatalogClient(
         private const val TITLE_DISK_TTL_MS = 6L * 3600L * 1000L
         private const val SHARD_RAM_MAX_ENTRIES = 16
         private const val SHARD_RAM_TTL_MS = 6L * 3600L * 1000L
+        private const val ID_MAP_TTL_MS = 24L * 3600L * 1000L
+        private const val ID_MAP_BACKOFF_MS = 10L * 60L * 1000L
+        private const val ID_MAP_TIMEOUT_BACKOFF_MS = 60_000L
+        private const val ID_MAP_TIMEOUT_MS = 2_500L
+        private const val ID_MAP_DISK_KEY = "veraCatalogIds:v2"
         private const val STATIC_HTTP_MAX_AGE_SEC = 6 * 3600
         private const val TITLE_DISK_PREFIX = "veraCatalogTitle:v1:"
 
         private val VALID_TITLE_ID_RE = Regex("^(?:tt\\d{5,12}|(?:movie|tv):\\d+)$")
+        private val STATIC_IMDB_NUM_RE = Regex("^tt\\d{7,10}$")
+
+        private fun formatImdbNum(num: Int): String = "tt" + num.toString().padStart(7, '0')
+
+        private fun parseImdbNum(imdbId: String): Int? {
+            val s = imdbId.trim()
+            if (!STATIC_IMDB_NUM_RE.matches(s)) return null
+            val digits = s.substring(2)
+            val num = digits.toLongOrNull() ?: return null
+            if (num <= 0L || num > Int.MAX_VALUE.toLong()) return null
+            val asInt = num.toInt()
+            return if (asInt.toString().padStart(7, '0') == digits) asInt else null
+        }
+
+        private fun binarySearchInt(keys: IntArray, target: Int): Int {
+            var lo = 0
+            var hi = keys.size - 1
+            while (lo <= hi) {
+                val mid = (lo + hi) ushr 1
+                val v = keys[mid]
+                if (v == target) return mid
+                if (v < target) lo = mid + 1 else hi = mid - 1
+            }
+            return -1
+        }
+
+        /**
+         * Streaming flat JSON integer-pair array parser (`[tid, inum, ...]`), avoiding `JSONObject`/`JSONArray`
+         * and 100k+ boxed `Integer` allocations. Returns null on syntax errors; skips out-of-range Int32 values.
+         */
+        private fun parseFlatIntPairTable(arrRaw: String): StaticIdTable? {
+            val n = arrRaw.length
+            var i = 0
+            while (i < n && arrRaw[i] <= ' ') i++
+            if (i >= n || arrRaw[i] != '[') return null
+            i++
+            while (i < n && arrRaw[i] <= ' ') i++
+            if (i < n && arrRaw[i] == ']') {
+                i++
+                while (i < n && arrRaw[i] <= ' ') i++
+                if (i != n) return null
+                val empty = IntArray(0)
+                return StaticIdTable(empty, empty, empty, empty)
+            }
+            // Estimate pair count from string length (~13 chars/pair) to minimize IntArray growth.
+            var cap = maxOf(16, n / 13)
+            var rawT = IntArray(cap)
+            var rawI = IntArray(cap)
+            var count = 0
+            var sortedByT = true
+            var prevT = 0
+            var expectingFirst = true
+            var pendingTid = -1L
+            while (true) {
+                while (i < n && arrRaw[i] <= ' ') i++
+                if (i >= n) return null
+                var neg = false
+                if (arrRaw[i] == '-') {
+                    neg = true
+                    i++
+                }
+                val start = i
+                var acc = 0L
+                var overflow = false
+                while (i < n) {
+                    val ch = arrRaw[i]
+                    if (ch in '0'..'9') {
+                        if (!overflow) {
+                            acc = acc * 10L + (ch.code - '0'.code)
+                            if (acc > Int.MAX_VALUE.toLong()) overflow = true
+                        }
+                        i++
+                    } else break
+                }
+                if (i == start) return null
+                val num = if (neg || overflow) -1L else acc
+                if (expectingFirst) {
+                    pendingTid = num
+                    expectingFirst = false
+                } else {
+                    if (pendingTid in 1L..Int.MAX_VALUE.toLong() && num in 1L..Int.MAX_VALUE.toLong()) {
+                        val tid = pendingTid.toInt()
+                        val inum = num.toInt()
+                        if (count == cap) {
+                            cap *= 2
+                            rawT = rawT.copyOf(cap)
+                            rawI = rawI.copyOf(cap)
+                        }
+                        if (tid < prevT) sortedByT = false
+                        prevT = tid
+                        rawT[count] = tid
+                        rawI[count] = inum
+                        count++
+                    }
+                    expectingFirst = true
+                }
+                while (i < n && arrRaw[i] <= ' ') i++
+                if (i >= n) return null
+                when (arrRaw[i]) {
+                    ',' -> i++
+                    ']' -> {
+                        i++
+                        while (i < n && arrRaw[i] <= ' ') i++
+                        if (i != n) return null
+                        break
+                    }
+                    else -> return null
+                }
+            }
+            if (!expectingFirst) return null
+            val t2iKeys: IntArray
+            val t2iVals: IntArray
+            if (sortedByT) {
+                t2iKeys = if (count == rawT.size) rawT else rawT.copyOf(count)
+                t2iVals = if (count == rawI.size) rawI else rawI.copyOf(count)
+            } else {
+                val packed = LongArray(count) { idx -> (rawT[idx].toLong() shl 32) or (rawI[idx].toLong() and 0xffffffffL) }
+                packed.sort()
+                t2iKeys = IntArray(count)
+                t2iVals = IntArray(count)
+                for (k in 0 until count) {
+                    t2iKeys[k] = (packed[k] ushr 32).toInt()
+                    t2iVals[k] = packed[k].toInt()
+                }
+            }
+            val revPacked = LongArray(count) { idx -> (rawI[idx].toLong() shl 32) or (rawT[idx].toLong() and 0xffffffffL) }
+            revPacked.sort()
+            val i2tKeys = IntArray(count)
+            val i2tVals = IntArray(count)
+            var unique = 0
+            var prevI = -1
+            for (k in 0 until count) {
+                val inum = (revPacked[k] ushr 32).toInt()
+                if (inum == prevI) continue
+                prevI = inum
+                i2tKeys[unique] = inum
+                i2tVals[unique] = revPacked[k].toInt()
+                unique++
+            }
+            return StaticIdTable(
+                t2iKeys = t2iKeys,
+                t2iVals = t2iVals,
+                i2tKeys = if (unique == count) i2tKeys else i2tKeys.copyOf(unique),
+                i2tVals = if (unique == count) i2tVals else i2tVals.copyOf(unique),
+            )
+        }
+
+        internal fun parseStaticIdMapForTest(raw: String, nowMs: Long): Boolean = parseStaticIdMap(raw, nowMs) != null
+
+        private fun parseStaticIdMap(raw: String, nowMs: Long): StaticIdMap? {
+            val mField = extractTopLevelJsonValue(raw, "m") as? ShardField.Present ?: return null
+            val tField = extractTopLevelJsonValue(raw, "t") as? ShardField.Present ?: return null
+            val mTable = parseFlatIntPairTable(mField.raw) ?: return null
+            val tTable = parseFlatIntPairTable(tField.raw) ?: return null
+            return StaticIdMap(nowMs, mTable, tTable)
+        }
 
         internal fun normalizeTitleId(raw: String?): String? {
             val s = raw?.trim() ?: return null

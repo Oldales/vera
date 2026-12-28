@@ -50,6 +50,9 @@ internal interface MoreLikeCatalogPort {
     suspend fun resolveCachedTmdbId(id: String, media: String): Int? = cachedTmdbId(id, media)
     suspend fun resolveCachedTitleIntel(id: String): JSONObject? = null
     suspend fun fetchTitleIntelStatic(id: String): JSONObject? = resolveCachedTitleIntel(id)
+    suspend fun ensureStaticIdMap(): Boolean = false
+    fun lookupStaticImdbId(media: String, tmdbId: Int): String? = null
+    suspend fun resolveCachedOrDiskStaticTmdbId(media: String, imdbId: String): Int? = null
     suspend fun fetchNeighbors(media: String, tmdbId: Int, limit: Int): VeraCatalogClient.NeighborResult
     suspend fun fetchNeighbors(
         media: String,
@@ -107,6 +110,10 @@ class VeraMoreLikeEngine internal constructor(
                 override suspend fun resolveCachedTmdbId(id: String, media: String): Int? = c.resolveCachedTmdbId(id, media)
                 override suspend fun resolveCachedTitleIntel(id: String): JSONObject? = c.resolveCachedTitleIntel(id)
                 override suspend fun fetchTitleIntelStatic(id: String): JSONObject? = c.fetchTitleIntelStatic(id)
+                override suspend fun ensureStaticIdMap(): Boolean = c.ensureStaticIdMap()
+                override fun lookupStaticImdbId(media: String, tmdbId: Int): String? = c.lookupStaticImdbId(media, tmdbId)
+                override suspend fun resolveCachedOrDiskStaticTmdbId(media: String, imdbId: String): Int? =
+                    c.resolveCachedOrDiskStaticTmdbId(media, imdbId)
                 override suspend fun fetchNeighbors(media: String, tmdbId: Int, limit: Int) =
                     c.fetchNeighbors(media, tmdbId, limit)
                 override suspend fun fetchNeighbors(
@@ -329,12 +336,11 @@ class VeraMoreLikeEngine internal constructor(
     ): MoreRaw = coroutineScope {
         val media = if (type == "movie") "movie" else "tv"
         val today = VeraCollectionRules.localTodayIso()
-        // Resolve disk-cached title intel first (<1 ms) so `fetchFranchiseStatic` sees canonical `collectionId`
-        // in RAM and skips the `/s/v1/frt/` round-trip on revisits after app restart.
-        val cachedCatId = catalogPort?.resolveCachedTmdbId(clean, media) ?: tmdbPort.cachedTmdbIdForImdb(clean, media)
-        // Only pre-fetch static-hosted default-audience franchises before TMDB resolves so restricted/18+
-        // or static-cooldown Worker traffic is never spent on failed opens (`CatalogStaticSpec.prestartStaticAllowed`).
+        // Only pre-fetch static-hosted default-audience assets before TMDB resolves so restricted/18+
+        // or static-cooldown traffic is never spent on failed opens (`CatalogStaticSpec.prestartStaticAllowed`).
         val defaultAudience = !kidsSafe && maxAge == null && !includeAdult
+        val canPrestartStatic = defaultAudience && catalogPort?.isStaticEnabled() == true
+        // Start static franchise + ID map immediately BEFORE disk lookups so network I/O never waits on disk.
         val prestartedFranchise = if (defaultAudience && franchises.hasStaticCatalog && IMDB_ID_RE.matches(clean)) {
             val availableMs = deadlineMs - System.currentTimeMillis() - POST_COLLECTION_RESERVE_MS
             if (availableMs >= 400L) {
@@ -354,10 +360,14 @@ class VeraMoreLikeEngine internal constructor(
                 }
             } else null
         } else null
-        val prestartedTitle = if (defaultAudience && catalogPort?.isStaticEnabled() == true && IMDB_ID_RE.matches(clean)) {
-            async { catalogPort.fetchTitleIntelStatic(clean) }
+        val prestartedIdMap = if (canPrestartStatic) {
+            async { catalogPort?.ensureStaticIdMap() == true }
         } else null
         try {
+            // Resolve disk-cached title intel or coalesced 24h static ID map to skip TMDB `/find` on cold opens.
+            val cachedCatId = catalogPort?.resolveCachedTmdbId(clean, media)
+                ?: (if (canPrestartStatic) catalogPort?.resolveCachedOrDiskStaticTmdbId(media, clean) else null)
+                ?: tmdbPort.cachedTmdbIdForImdb(clean, media)
             suspend fun runForId(tmdbId: Int): MoreRaw = coroutineScope {
                 val likeDef = async {
                     moreLike(
@@ -371,7 +381,7 @@ class VeraMoreLikeEngine internal constructor(
                         maxAge = maxAge,
                         includeAdult = includeAdult,
                         prestartedFranchise = prestartedFranchise,
-                        prestartedTitle = prestartedTitle,
+                        prestartedIdMap = prestartedIdMap,
                     )
                 }
                 val videosDef = async { videosFor(auth, media, tmdbId) }
@@ -400,7 +410,7 @@ class VeraMoreLikeEngine internal constructor(
             runForId(tmdbId)
         } finally {
             prestartedFranchise?.cancel()
-            prestartedTitle?.cancel()
+            prestartedIdMap?.cancel()
         }
     }
 
@@ -435,15 +445,14 @@ class VeraMoreLikeEngine internal constructor(
         maxAge: Int? = null,
         includeAdult: Boolean = false,
         prestartedFranchise: Deferred<Pair<VeraFranchiseResolver.CollectionResolveResult, Boolean>>? = null,
-        prestartedTitle: Deferred<JSONObject?>? = null,
+        prestartedIdMap: Deferred<Boolean>? = null,
     ): MoreLikeOutcome? = coroutineScope {
         val allowAdult = includeAdult && !kidsSafe && maxAge == null
         val defaultAudience = !kidsSafe && maxAge == null && !allowAdult
         val wantSemantic = settings().veraVectorMoreLike
         val imgBase = tmdbPort.imageBase.trimEnd('/')
         val today = VeraCollectionRules.localTodayIso()
-        // Start TMDB `$media/$tmdbId` detail immediately at t=0 in parallel with static shards so a fast-path
-        // miss pays zero extra wait before TMDB starts, and standalone movies can verify `belongs_to_collection`.
+        // Start TMDB `$media/$tmdbId` detail immediately at t=0 in parallel with static `nb` + ID map.
         val detailDef = async {
             tmdbPort.fetchJson(
                 auth = auth,
@@ -451,8 +460,8 @@ class VeraMoreLikeEngine internal constructor(
                 params = mapOf("append_to_response" to "keywords,credits,recommendations,similar"),
             )
         }
-        // Start static-hosted default-audience neighbor fetch in parallel so the static `nb` shard
-        // never waits on TMDB details (`CatalogStaticSpec.prestartStaticAllowed`).
+        // Start static-hosted default-audience neighbor fetch + ID map in parallel so static assets
+        // never wait on TMDB details (`CatalogStaticSpec.prestartStaticAllowed`).
         val canUseStaticFast = defaultAudience && catalogPort?.isStaticEnabled() == true
         val catNeighborsDef = if (canUseStaticFast) {
             catalogPort?.let { c ->
@@ -468,103 +477,104 @@ class VeraMoreLikeEngine internal constructor(
                 }
             }
         } else null
-
-        // Zero-TMDB-fanout Catalog Fast Path (`CatalogStaticSpec.catalogFastPathAllowed`):
-        // Await static `nb` + static `t` intel first (never blocking on franchise if the pool or title metadata
-        // already cannot qualify). Only when >= FAST_CATALOG_MIN eligible candidates exist with media-matched
-        // cached genres AND (movie OR catalog-known series collectionId) do we await franchise and return
-        // without TMDB keyword-discover / studio / network / credits / external_ids fan-out.
-        val titleIntelDef = if (canUseStaticFast) {
-            prestartedTitle ?: catalogPort?.let { c -> async { c.fetchTitleIntelStatic(imdbId) } }
+        val localIdMapDef = if (canUseStaticFast && prestartedIdMap == null) {
+            catalogPort?.let { c -> async { c.ensureStaticIdMap() } }
         } else null
-        var preAwaitedNb: VeraCatalogClient.NeighborResult? = null
-        var preAwaitedFr: Pair<VeraFranchiseResolver.CollectionResolveResult, Boolean>? = null
-        if (canUseStaticFast && catNeighborsDef != null) {
-            val nbRes = catNeighborsDef.await()
-            val cachedTitle = titleIntelDef?.await()?.takeIf { it.optStr("media") == media }
-            preAwaitedNb = nbRes
-            val cachedGenres = extractGenreIds(cachedTitle)
-            val cachedCid = cachedTitle?.optNonBlank("collectionId")
-            val canCheckFranchise = !nbRes.failed &&
-                cachedGenres.isNotEmpty() &&
-                (type == "movie" || cachedCid != null)
-            if (canCheckFranchise &&
-                preCountFastEligible(type, tmdbId, imdbId, today, wantSemantic, nbRes, cachedTitle, cachedGenres) >= FAST_CATALOG_MIN
-            ) {
-                val frPair = prestartedFranchise?.await() ?: if (franchises.hasStaticCatalog && IMDB_ID_RE.matches(imdbId)) {
-                    val availableMs = deadlineMs - System.currentTimeMillis() - POST_COLLECTION_RESERVE_MS
-                    if (availableMs >= 400L) {
-                        val colBudgetMs = minOf(
-                            VeraFranchiseResolver.COLLECTION_DEADLINE_MS + VeraFranchiseResolver.COLLECTION_ENRICH_DEADLINE_MS,
-                            availableMs,
-                        )
-                        franchises.prefetchCatalogFranchise(type, imdbId, today, System.currentTimeMillis() + colBudgetMs, imgBase)
-                    } else VeraFranchiseResolver.CollectionResolveResult(null, emptySet()) to true
-                } else VeraFranchiseResolver.CollectionResolveResult(null, emptySet()) to false
-                preAwaitedFr = frPair
-                val builtCollection = frPair.first.collection
-                // Preserve TMDB/TVDB and series sibling Collection building: take the fast path when
-                // catalog built a Collection, OR for a movie with no catalog `collectionId` only after the
-                // parallel TMDB detail confirms `belongs_to_collection` is absent.
-                val collectionSafe = when {
-                    builtCollection != null -> true
-                    type == "movie" && cachedCid == null -> {
-                        val checkDetail = detailDef.await()
-                        checkDetail.ok && checkDetail.json != null &&
-                            (checkDetail.json.optJSONObject("belongs_to_collection")?.optInt("id", 0) ?: 0) <= 0
-                    }
-                    else -> false
-                }
-                if (!frPair.second && collectionSafe) {
-                    val fastOutcome = tryFastCatalogMoreLike(
-                        type = type,
-                        tmdbId = tmdbId,
-                        imdbId = imdbId,
-                        today = today,
-                        imgBase = imgBase,
-                        wantSemantic = wantSemantic,
-                        nbRes = nbRes,
-                        colOutcome = frPair.first,
-                        cachedTitle = cachedTitle,
-                        genres = cachedGenres,
-                    )
-                    if (fastOutcome != null) {
-                        detailDef.cancel()
-                        return@coroutineScope fastOutcome
-                    }
-                }
+        val idMapDef = prestartedIdMap ?: localIdMapDef
+
+        try {
+            val dRes = detailDef.await()
+            val d = if (dRes.ok) dRes.json else null
+            if (d == null) {
+                catNeighborsDef?.cancel()
+                return@coroutineScope null
             }
-        }
 
-        val dRes = detailDef.await()
-        val d = if (dRes.ok) dRes.json else null
-        if (d == null) {
-            catNeighborsDef?.cancel()
-            return@coroutineScope null
-        }
+            val recObj = d.optJSONObject("recommendations")
+            val simObj = d.optJSONObject("similar")
+            val creditsObj = d.optJSONObject("credits")
+            val keywordsObj = d.optJSONObject("keywords")
+            val kwKey = if (type == "movie") "keywords" else "results"
 
-        val recObj = d.optJSONObject("recommendations")
-        val simObj = d.optJSONObject("similar")
-        val creditsObj = d.optJSONObject("credits")
-        val keywordsObj = d.optJSONObject("keywords")
-        val kwKey = if (type == "movie") "keywords" else "results"
-
-        val completeFlag = AtomicBoolean(
-            d.optBoolean("success", true) &&
+            val detailRecsOk = d.optBoolean("success", true) &&
                 recObj != null && recObj.optBoolean("success", true) && recObj.optJSONArray("results") != null &&
-                simObj != null && simObj.optBoolean("success", true) && simObj.optJSONArray("results") != null &&
-                creditsObj != null && creditsObj.optBoolean("success", true) && creditsObj.optJSONArray("crew") != null &&
-                keywordsObj != null && keywordsObj.optBoolean("success", true) && keywordsObj.optJSONArray(kwKey) != null,
-        )
+                simObj != null && simObj.optBoolean("success", true) && simObj.optJSONArray("results") != null
 
-        val genres = ArrayList<Int>()
-        d.optJSONArray("genres")?.let { arr ->
-            for (i in 0 until arr.length()) {
-                val gid = arr.optJSONObject(i)?.optInt("id", 0) ?: 0
-                if (gid > 0) genres.add(gid)
+            val genres = ArrayList<Int>()
+            d.optJSONArray("genres")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val gid = arr.optJSONObject(i)?.optInt("id", 0) ?: 0
+                    if (gid > 0) genres.add(gid)
+                }
             }
-        }
-        val genreSet = genres.toHashSet()
+            val genreSet = genres.toHashSet()
+            val belongsCol = if (type == "movie") d.optJSONObject("belongs_to_collection") else null
+            val collectionId = belongsCol?.optInt("id", 0)?.takeIf { it > 0 }
+            val isAnime = d.optStr("original_language") == "ja" && 16 in genreSet
+
+            // C2 Fast Path (`CatalogStaticSpec.catalogFastPathAllowed`):
+            // Blend static Layer 2 + Layer 3 catalog neighbors with TMDB `recommendations` + `similar`
+            // already returned in `d`, skipping the 16x keyword discover, studio, network, and credits
+            // fan-out. Resolves TMDB-only recs via `/s/v1/ids.json` in ~0.01 ms with a single parallel
+            // `/external_ids` fallback only for missing titles.
+            var preAwaitedNb: VeraCatalogClient.NeighborResult? = null
+            var preAwaitedFr: Pair<VeraFranchiseResolver.CollectionResolveResult, Boolean>? = null
+            if (canUseStaticFast && catNeighborsDef != null && detailRecsOk && genres.isNotEmpty()) {
+                val nbRes = catNeighborsDef.await()
+                preAwaitedNb = nbRes
+                val hasCatalogNeighbors = nbRes.items.isNotEmpty() || (wantSemantic && nbRes.semantic.isNotEmpty())
+                val hasCatalogFranchise = franchises.hasStaticCatalog && IMDB_ID_RE.matches(imdbId)
+                val standaloneMovieSafe = type == "movie" && collectionId == null && !franchises.hasTvdbConfigured() && !isAnime
+                if (!nbRes.failed && hasCatalogNeighbors && (hasCatalogFranchise || standaloneMovieSafe)) {
+                    val targetTitle = d.optStr("title").ifEmpty { d.optStr("name") }
+                    if (preCountFastEligible(type, tmdbId, imdbId, today, wantSemantic, nbRes, recObj, simObj, targetTitle, genres) >= FAST_CATALOG_MIN) {
+                        val frPair = prestartedFranchise?.await() ?: if (hasCatalogFranchise) {
+                            val availableMs = deadlineMs - System.currentTimeMillis() - POST_COLLECTION_RESERVE_MS
+                            if (availableMs >= 400L) {
+                                val colBudgetMs = minOf(
+                                    VeraFranchiseResolver.COLLECTION_DEADLINE_MS + VeraFranchiseResolver.COLLECTION_ENRICH_DEADLINE_MS,
+                                    availableMs,
+                                )
+                                franchises.prefetchCatalogFranchise(type, imdbId, today, System.currentTimeMillis() + colBudgetMs, imgBase)
+                            } else VeraFranchiseResolver.CollectionResolveResult(null, emptySet()) to true
+                        } else VeraFranchiseResolver.CollectionResolveResult(null, emptySet()) to false
+                        preAwaitedFr = frPair
+                        val builtCollection = frPair.first.collection
+                        // Preserve TMDB/TVDB/AniList and series sibling Collection building: take C2 when
+                        // catalog built a Collection, OR for a standalone movie with no TMDB collection, TVDB, or anime.
+                        val collectionSafe = builtCollection != null || standaloneMovieSafe
+                        if (!frPair.second && collectionSafe) {
+                            val fastOutcome = tryFastCatalogMoreLike(
+                                auth = auth,
+                                type = type,
+                                media = media,
+                                tmdbId = tmdbId,
+                                imdbId = imdbId,
+                                today = today,
+                                imgBase = imgBase,
+                                deadlineMs = deadlineMs,
+                                wantSemantic = wantSemantic,
+                                nbRes = nbRes,
+                                recObj = recObj,
+                                simObj = simObj,
+                                colOutcome = frPair.first,
+                                targetTitle = targetTitle,
+                                genres = genres,
+                                idMapDef = idMapDef,
+                            )
+                            if (fastOutcome != null) {
+                                return@coroutineScope fastOutcome
+                            }
+                        }
+                    }
+                }
+            }
+
+            val completeFlag = AtomicBoolean(
+                detailRecsOk &&
+                    creditsObj != null && creditsObj.optBoolean("success", true) && creditsObj.optJSONArray("crew") != null &&
+                    keywordsObj != null && keywordsObj.optBoolean("success", true) && keywordsObj.optJSONArray(kwKey) != null,
+            )
 
         val words = ArrayList<Int>()
         keywordsObj?.optJSONArray(kwKey)?.let { arr ->
@@ -625,10 +635,6 @@ class VeraMoreLikeEngine internal constructor(
                 }
             }
         }
-
-        val belongsCol = if (type == "movie") d.optJSONObject("belongs_to_collection") else null
-        val collectionId = belongsCol?.optInt("id", 0)?.takeIf { it > 0 }
-        val isAnime = d.optStr("original_language") == "ja" && 16 in genreSet
 
         // `VeraHttp.client` sets `dispatcher.maxRequestsPerHost = 12`; 10 cuts 16-keyword discover from 4 waves to 2.
         val subSem = Semaphore(10)
@@ -977,6 +983,7 @@ class VeraMoreLikeEngine internal constructor(
         for (i in ranked.indices) {
             val pickId = ranked[i].x.optInt("id", 0)
             val known = knownImdbByTmdb[pickId]
+                ?: (if (canUseStaticFast) catalogPort?.lookupStaticImdbId(media, pickId) else null)
             if (known != null) {
                 resolvedIds.set(i, known)
             } else {
@@ -1030,16 +1037,9 @@ class VeraMoreLikeEngine internal constructor(
             if (out.size >= MORE_KEPT) break
         }
         return@coroutineScope MoreLikeOutcome(candidates = out, collection = builtCollection, complete = completeFlag.get())
-    }
-
-    private fun extractGenreIds(cachedTitle: JSONObject?): List<Int> {
-        val arr = cachedTitle?.optJSONArray("genreIds") ?: return emptyList()
-        val out = ArrayList<Int>(arr.length())
-        for (i in 0 until arr.length()) {
-            val g = arr.optInt(i, 0)
-            if (g > 0) out.add(g)
+        } finally {
+            localIdMapDef?.cancel()
         }
-        return out
     }
 
     private fun buildFastPool(
@@ -1047,11 +1047,27 @@ class VeraMoreLikeEngine internal constructor(
         today: String,
         wantSemantic: Boolean,
         nbRes: VeraCatalogClient.NeighborResult,
+        recObj: JSONObject?,
+        simObj: JSONObject?,
         excludedTmdbIds: Set<Int>,
         excludedImdbIds: Set<String>,
     ): Pair<LinkedHashMap<Int, PoolEntry>, HashMap<Int, String>> {
         val pool = LinkedHashMap<Int, PoolEntry>()
         val imdbByTmdb = HashMap<Int, String>()
+        fun addTmdbList(arr: JSONArray?, whyKey: String) {
+            if (arr == null) return
+            for (i in 0 until arr.length()) {
+                val x = arr.optJSONObject(i) ?: continue
+                val xId = x.optInt("id", 0)
+                val date = x.optStr("release_date").ifEmpty { x.optStr("first_air_date") }
+                val posterPath = x.optStr("poster_path")
+                if (xId <= 0 || xId == tmdbId || xId in excludedTmdbIds || !TMDB_PATH_RE.matches(posterPath) ||
+                    x.optBoolean("adult", false) || date.isEmpty() || date > today
+                ) continue
+                val entry = pool.getOrPut(xId) { PoolEntry(x) }
+                entry.why[whyKey] = maxOf(entry.why[whyKey] ?: 0.0, 1.0 - i / 40.0)
+            }
+        }
         fun addCatalogList(
             list: List<VeraCatalogClient.CatalogNeighbor>,
             whyKey: String,
@@ -1078,6 +1094,8 @@ class VeraMoreLikeEngine internal constructor(
                 }
             }
         }
+        addTmdbList(recObj?.optJSONArray("results"), "recs")
+        addTmdbList(simObj?.optJSONArray("results"), "similar")
         addCatalogList(nbRes.items, "catalog") { nb ->
             maxOf(0.2, minOf(1.0, (if (nb.sim > 0) nb.sim else 500) / 1000.0))
         }
@@ -1110,6 +1128,8 @@ class VeraMoreLikeEngine internal constructor(
         c.x.optJSONArray("genre_ids")?.let { arr ->
             for (i in 0 until arr.length()) if (arr.optInt(i, 0) in genreSet) shared++
         }
+        val recsScore = c.why["recs"] ?: 0.0
+        val simScore = c.why["similar"] ?: 0.0
         val promoted = promoteMoreSignals(
             isSeries = type == "series",
             hasCollection = false,
@@ -1121,7 +1141,7 @@ class VeraMoreLikeEngine internal constructor(
             sameExactTitle = targetExact.length >= 5 && candExact == targetExact,
             catalogSim = c.catSim,
             semanticSim = c.semSim,
-            hasTmdbRecOrSim = false,
+            hasTmdbRecOrSim = recsScore > 0.0 || (simScore > 0.0 && shared > 0),
         )
         val ownMatch = promoted.collection || promoted.maker || promoted.remake
         val strongCatalog = (c.why["catalog"] ?: 0.0) >= 0.45
@@ -1138,14 +1158,15 @@ class VeraMoreLikeEngine internal constructor(
         today: String,
         wantSemantic: Boolean,
         nbRes: VeraCatalogClient.NeighborResult,
-        cachedTitle: JSONObject?,
+        recObj: JSONObject?,
+        simObj: JSONObject?,
+        targetTitle: String,
         genres: List<Int>,
     ): Int {
         val seedImdb = if (IMDB_ID_RE.matches(imdbId)) setOf(imdbId) else emptySet()
-        val (pool, _) = buildFastPool(tmdbId, today, wantSemantic, nbRes, emptySet(), seedImdb)
+        val (pool, _) = buildFastPool(tmdbId, today, wantSemantic, nbRes, recObj, simObj, emptySet(), seedImdb)
         if (pool.size < FAST_CATALOG_MIN) return 0
         val genreSet = genres.toHashSet()
-        val targetTitle = cachedTitle?.optStr("title").orEmpty()
         val targetExact = normalizeMoreTitle(targetTitle)
         val targetStem = franchiseStem(targetTitle)
         val m = if (type == "movie") MORE_VOTES_MOVIE else MORE_VOTES_SERIES
@@ -1157,20 +1178,27 @@ class VeraMoreLikeEngine internal constructor(
     }
 
     /**
-     * Scores and returns More Like This directly from precomputed static Layer 2 + Layer 3 catalog shards
-     * when >= [FAST_CATALOG_MIN] valid, released, same-media eligible candidates with IMDb IDs & posters exist.
+     * Scores and returns More Like This by blending static Layer 2 + Layer 3 catalog shards with
+     * TMDB `recommendations` + `similar` (C2), resolving TMDB-only IMDb IDs from `/s/v1/ids.json`
+     * with a bounded parallel `/external_ids` fallback only for missing titles.
      */
-    private fun tryFastCatalogMoreLike(
+    private suspend fun tryFastCatalogMoreLike(
+        auth: VeraTmdbClient.AuthSnapshot,
         type: String,
+        media: String,
         tmdbId: Int,
         imdbId: String,
         today: String,
         imgBase: String,
+        deadlineMs: Long,
         wantSemantic: Boolean,
         nbRes: VeraCatalogClient.NeighborResult,
+        recObj: JSONObject?,
+        simObj: JSONObject?,
         colOutcome: VeraFranchiseResolver.CollectionResolveResult,
-        cachedTitle: JSONObject?,
+        targetTitle: String,
         genres: List<Int>,
+        idMapDef: Deferred<Boolean>?,
     ): MoreLikeOutcome? {
         if (genres.isEmpty()) return null
         val builtCollection = colOutcome.collection
@@ -1179,11 +1207,10 @@ class VeraMoreLikeEngine internal constructor(
             if (IMDB_ID_RE.matches(imdbId)) add(imdbId)
             VeraCollectionRules.previewCollectionWindow(builtCollection).forEach { add(it.id) }
         }
-        val (pool, imdbByTmdb) = buildFastPool(tmdbId, today, wantSemantic, nbRes, excludedTmdbIds, excludedImdbIds)
+        val (pool, imdbByTmdb) = buildFastPool(tmdbId, today, wantSemantic, nbRes, recObj, simObj, excludedTmdbIds, excludedImdbIds)
         if (pool.size < FAST_CATALOG_MIN) return null
 
         val genreSet = genres.toHashSet()
-        val targetTitle = cachedTitle?.optStr("title").orEmpty()
         val targetExact = normalizeMoreTitle(targetTitle)
         val targetStem = franchiseStem(targetTitle)
         val m = if (type == "movie") MORE_VOTES_MOVIE else MORE_VOTES_SERIES
@@ -1206,6 +1233,8 @@ class VeraMoreLikeEngine internal constructor(
             val remakeScore = c.why["remake"] ?: 0.0
             val catalogScore = c.why["catalog"] ?: 0.0
             val semanticScore = c.why["semantic"] ?: 0.0
+            val recsScore = c.why["recs"] ?: 0.0
+            val similarScore = c.why["similar"] ?: 0.0
             val weighted = (sig.votes / (sig.votes + m)) * voteAvg + (m / (sig.votes + m)) * mean
             val genreScore = sig.shared.toDouble() / genres.size
             val qualityScore = 1.5 * minOf(1.0, maxOf(0.0, (weighted - 5.5) / 2.5))
@@ -1214,6 +1243,8 @@ class VeraMoreLikeEngine internal constructor(
                 3.0 * remakeScore +
                 1.6 * catalogScore +
                 semanticScore +
+                1.5 * recsScore +
+                0.8 * similarScore +
                 genreScore +
                 qualityScore
             val own = buildList {
@@ -1224,33 +1255,109 @@ class VeraMoreLikeEngine internal constructor(
         }
         scored.sortByDescending { it.score }
 
+        val targetKept = MORE_KEPT + 6
         val groupCounts = HashMap<String, Int>()
-        val seenTt = HashSet<String>()
-        val out = ArrayList<MoreLikeCandidate>(MORE_KEPT)
+        val chosen = ArrayList<ScoredCandidate>(targetKept)
         for (c in scored) {
             if (c.own.any { (groupCounts[it] ?: 0) >= MORE_SAME * 2 }) continue
-            val pickId = c.x.optInt("id", 0)
-            val tt = imdbByTmdb[pickId] ?: continue
-            if (!seenTt.add(tt)) continue
             for (g in c.own) groupCounts[g] = (groupCounts[g] ?: 0) + 1
-            val date = c.x.optStr("release_date").ifEmpty { c.x.optStr("first_air_date") }
-            val name = c.x.optStr("title").ifEmpty { c.x.optStr("name") }
+            chosen.add(c)
+            if (chosen.size >= targetKept) break
+        }
+        if (chosen.size < FAST_CATALOG_MIN) return null
+
+        // Reserve budget for the full path in case C2 resolves < FAST_CATALOG_MIN IDs.
+        val softMarginMs = minOf(500L, moreDeadlineMs / 10L)
+        val imdbDeadlineMs = maxOf(
+            System.currentTimeMillis() + 300L,
+            minOf(deadlineMs - softMarginMs, deadlineMs - POST_COLLECTION_RESERVE_MS),
+        )
+        val needsMap = chosen.any { imdbByTmdb[it.x.optInt("id", 0)] == null }
+        if (needsMap && idMapDef != null) {
+            val mapWaitMs = minOf(400L, (imdbDeadlineMs - System.currentTimeMillis()).coerceAtLeast(0L))
+            if (mapWaitMs > 0L) {
+                withTimeoutOrNull(mapWaitMs) { idMapDef.await() }
+            }
+        }
+
+        var timedOut = false
+        val resolvedIds = AtomicReferenceArray<String?>(chosen.size)
+        val failedAt = AtomicReferenceArray<Boolean?>(chosen.size)
+        val toResolve = ArrayList<Pair<Int, Int>>()
+        for (i in chosen.indices) {
+            val pickId = chosen[i].x.optInt("id", 0)
+            val known = imdbByTmdb[pickId] ?: catalogPort?.lookupStaticImdbId(media, pickId)
+            if (known != null && IMDB_ID_RE.matches(known)) {
+                resolvedIds.set(i, known)
+            } else if (pickId > 0) {
+                toResolve.add(i to pickId)
+            }
+        }
+        if (toResolve.isNotEmpty()) {
+            val imdbWaitMs = (imdbDeadlineMs - System.currentTimeMillis()).coerceAtLeast(0L)
+            if (imdbWaitMs == 0L) {
+                timedOut = true
+            } else {
+                val imdbSem = Semaphore(TMDB_ID_LOOKUPS)
+                val allResolved = withTimeoutOrNull(imdbWaitMs) {
+                    coroutineScope {
+                        for ((idx, pickId) in toResolve) {
+                            launch(Dispatchers.IO) {
+                                imdbSem.withPermit {
+                                    currentCoroutineContext().ensureActive()
+                                    val (tt, ok) = tmdbPort.resolveImdbExternalId(auth, media, pickId, imdbDeadlineMs)
+                                    if (!ok) failedAt.set(idx, true)
+                                    resolvedIds.set(idx, tt)
+                                }
+                            }
+                        }
+                    }
+                    true
+                }
+                if (allResolved == null) timedOut = true
+            }
+        }
+
+        val seenTt = HashSet<String>()
+        val out = ArrayList<MoreLikeCandidate>(MORE_KEPT)
+        var anyIncludedFailed = false
+        for (i in chosen.indices) {
+            if (out.size >= MORE_KEPT) break
+            if (failedAt.get(i) == true) {
+                anyIncludedFailed = true
+                continue
+            }
+            val tt = resolvedIds.get(i)
+            if (tt == null) {
+                if (timedOut) anyIncludedFailed = true
+                continue
+            }
+            if (!IMDB_ID_RE.matches(tt) || tt in excludedImdbIds || !seenTt.add(tt)) continue
+            val x = chosen[i].x
+            val date = x.optStr("release_date").ifEmpty { x.optStr("first_air_date") }
+            val name = x.optStr("title").ifEmpty { x.optStr("name") }
             out.add(
                 MoreLikeCandidate(
                     id = tt,
                     type = type,
                     name = name,
                     year = date.take(4).ifEmpty { null },
-                    poster = "$imgBase/w342${c.x.optStr("poster_path")}",
-                    own = c.own,
+                    poster = "$imgBase/w342${x.optStr("poster_path")}",
+                    own = chosen[i].own,
                 ),
             )
-            if (out.size >= MORE_KEPT) break
         }
-        return if (out.size >= FAST_CATALOG_MIN) {
-            val complete = settings().veraVectorMoreLike == wantSemantic
-            MoreLikeOutcome(candidates = out, collection = builtCollection, complete = complete)
-        } else null
+        val ok = !anyIncludedFailed && (out.size >= MORE_KEPT || !timedOut)
+        return when {
+            out.size >= FAST_CATALOG_MIN -> {
+                val complete = ok && (settings().veraVectorMoreLike == wantSemantic)
+                MoreLikeOutcome(candidates = out, collection = builtCollection, complete = complete)
+            }
+            out.isNotEmpty() && deadlineMs - System.currentTimeMillis() < 1_500L -> {
+                MoreLikeOutcome(candidates = out, collection = builtCollection, complete = false)
+            }
+            else -> null
+        }
     }
 
     private suspend fun moreVideos(

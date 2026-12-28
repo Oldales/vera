@@ -664,11 +664,7 @@ class Stremio(
                 veraSavedHome.complete(rowsWho)
             }
         }
-        com.notdxbi.dxbi.tv.phone.ui.detail.VeraTitlePrefetch.setAudienceCheck {
-            val v = viewer.value
-            val r = rulesSnapshot.value
-            v != null && r != null && r.viewerId == v.id && !v.kids && r.kidsAge <= 0 && !r.adultContent
-        }
+        com.notdxbi.dxbi.tv.phone.ui.detail.VeraTitlePrefetch.setAudienceCheck { isDefaultAudience() }
         // Vera: a profile made a kids one, or 18+ switched: For you, New for you and the moods are asked for again
         scope.launch {
             kotlinx.coroutines.flow.combine(rulesSnapshot, viewer) { _, v -> v }.collect { v ->
@@ -2798,8 +2794,14 @@ class Stremio(
     /** Vera: a series' episodes from TVDB, for names and pictures its addon left out (VeraEpisodeFill.kt) */
     suspend fun veraTvdbEpisodes(id: String): JSONObject? = net.tvdb.tvdbEpisodes(id)
 
+    private fun isDefaultAudience(): Boolean {
+        val v = viewer.value
+        val r = rulesSnapshot.value
+        return v != null && r != null && r.viewerId == v.id && !v.kids && r.kidsAge <= 0 && !r.adultContent
+    }
+
     /** Vera: a film's About and cast (writers, release date, country, awards; with a TMDB/TVDB key, characters, photos, season posters & networks) */
-    suspend fun veraAbout(type: String, id: String): JSONObject? = net.about.about(type, id)
+    suspend fun veraAbout(type: String, id: String): JSONObject? = net.about.about(type, id, defaultAudience = isDefaultAudience())
 
     /** Vera: TMDB person bio + portrait for Cast & Crew scoped Search */
     suspend fun veraPersonInfo(id: Int?, name: String): JSONObject? = net.tmdb.personInfo(id, name)

@@ -39,7 +39,11 @@ import org.json.JSONObject
 // The title page (ios/Dxbi/Shared/SharedTitle.swift)
 
 internal fun Front.titleAsks(): Map<String, suspend (JSONObject) -> Any?> = mapOf(
-    "about" to { o -> net.about.about(o.optString("type"), o.optString("id"))?.let(VeraAbout::from)?.let { aboutJson(it, o.optString("type")) } },
+    "about" to { o ->
+        val r = rules.value
+        val defaultAud = r != null && r.kidsAge <= 0 && !r.adultContent
+        net.about.about(o.optString("type"), o.optString("id"), defaultAudience = defaultAud)?.let(VeraAbout::from)?.let { aboutJson(it, o.optString("type")) }
+    },
     "more" to { o ->
         val who = viewer()
         val before = limits(rules.value)

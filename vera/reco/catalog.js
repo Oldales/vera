@@ -36,6 +36,9 @@ export function createCatalog(deps = {}) {
   const MAX_CATALOG_PAGE = 50;
   const STATIC_SHARD_TTL_MS = 6 * 3600 * 1000;
   const STATIC_SHARD_KEEP = 24;
+  const STATIC_ID_MAP_TTL_MS = 24 * 3600 * 1000;
+  const STATIC_ID_MAP_BACKOFF_MS = 10 * 60 * 1000;
+  const STATIC_ID_MAP_TIMEOUT_BACKOFF_MS = 60 * 1000;
   const STATIC_TV_NOISE = "10767,10763,10766";
   const STATIC_BROWSE_SORTS = new Set(["score", "popular", "newest", "gem"]);
   const STATIC_BROWSE_BASE_KEYS = new Set(["media", "sort", "dir", "page", "limit", "hasImdb", "releasedBefore", "isAnime", "excludeTvGenres"]);
@@ -43,9 +46,103 @@ export function createCatalog(deps = {}) {
   let cooldownUntil = 0;
   // Independent cooldown for static asset host (`CatalogStaticSpec.lean` static_cooldown_preserves_worker).
   let staticCooldownUntil = 0;
+  // Isolated backoff for optional `/s/v1/ids.json` so a 404 before deploy NEVER trips `staticCooldownUntil`.
+  let idMapBackoffUntil = 0;
+  let idMapSnap = null;
+  let idMapInFlight = null;
+  let idMapGen = 0;
   const staticShardCache = new Map();
   const staticShardInFlight = new Map();
   let staticShardGen = 0;
+
+  const MAX_INT32 = 0x7fffffff;
+
+  const bsearchInt32 = (keys, vals, target) => {
+    let lo = 0;
+    let hi = keys.length - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >>> 1;
+      const k = keys[mid];
+      if (k === target) return vals[mid];
+      if (k < target) lo = mid + 1; else hi = mid - 1;
+    }
+    return 0;
+  };
+
+  // Compact sorted Int32Array bidirectional table (~864 KB for 54k titles vs ~7 MB of Maps).
+  const buildIdTable = (arr) => {
+    const cap = arr.length >>> 1;
+    const rawT = new Int32Array(cap);
+    const rawI = new Int32Array(cap);
+    let n = 0;
+    let sortedByT = true;
+    let prevT = 0;
+    for (let i = 0; i + 1 < arr.length; i += 2) {
+      const tid = Number(arr[i]);
+      const inum = Number(arr[i + 1]);
+      if (Number.isInteger(tid) && tid > 0 && tid <= MAX_INT32
+        && Number.isInteger(inum) && inum > 0 && inum <= MAX_INT32) {
+        if (tid < prevT) sortedByT = false;
+        prevT = tid;
+        rawT[n] = tid;
+        rawI[n] = inum;
+        n++;
+      }
+    }
+    let t2iKeys, t2iVals;
+    if (sortedByT) {
+      t2iKeys = n === cap ? rawT : rawT.subarray(0, n);
+      t2iVals = n === cap ? rawI : rawI.subarray(0, n);
+    } else {
+      const ord = new Int32Array(n);
+      for (let i = 0; i < n; i++) ord[i] = i;
+      ord.sort((a, b) => rawT[a] - rawT[b]);
+      t2iKeys = new Int32Array(n);
+      t2iVals = new Int32Array(n);
+      for (let i = 0; i < n; i++) {
+        t2iKeys[i] = rawT[ord[i]];
+        t2iVals[i] = rawI[ord[i]];
+      }
+    }
+    const ordI = new Int32Array(n);
+    for (let i = 0; i < n; i++) ordI[i] = i;
+    ordI.sort((a, b) => (rawI[a] - rawI[b]) || (a - b));
+    const i2tKeys = new Int32Array(n);
+    const i2tVals = new Int32Array(n);
+    let m = 0;
+    let prevI = -1;
+    for (let i = 0; i < n; i++) {
+      const idx = ordI[i];
+      const inum = rawI[idx];
+      if (inum === prevI) continue;
+      prevI = inum;
+      i2tKeys[m] = inum;
+      i2tVals[m] = rawT[idx];
+      m++;
+    }
+    return {
+      t2iKeys,
+      t2iVals,
+      i2tKeys: m === n ? i2tKeys : i2tKeys.subarray(0, m),
+      i2tVals: m === n ? i2tVals : i2tVals.subarray(0, m),
+    };
+  };
+
+  const parseStaticIdMap = (raw) => {
+    if (!raw || typeof raw !== "object") return null;
+    const mArr = Array.isArray(raw.m) ? raw.m : null;
+    const tArr = Array.isArray(raw.t) ? raw.t : null;
+    if (!mArr || !tArr) return null;
+    return { at: Date.now(), m: buildIdTable(mArr), t: buildIdTable(tArr) };
+  };
+
+  const formatImdbNum = (n) => (n > 0 ? `tt${String(n).padStart(7, "0")}` : null);
+  const parseImdbNum = (imdbId) => {
+    const s = String(imdbId || "").trim();
+    if (!/^tt\d{7,10}$/.test(s)) return 0;
+    const n = Number(s.slice(2));
+    return Number.isInteger(n) && n > 0 && n <= MAX_INT32 && String(n).padStart(7, "0") === s.slice(2) ? n : 0;
+  };
 
   // Deterministic 3-hex-char shard hash (FNV-1a + Murmur3 finalizer), 1:1 with `tools/catalog-shared/taxonomy.mjs`.
   const shardOf = (key, bits = 10) => {
@@ -261,6 +358,7 @@ export function createCatalog(deps = {}) {
     resetCooldown() {
       cooldownUntil = 0;
       staticCooldownUntil = 0;
+      idMapBackoffUntil = 0;
       forYouQuietUntil = 0;
       forYouDisabledUntil = 0;
       titleIntelGen += 1;
@@ -269,6 +367,84 @@ export function createCatalog(deps = {}) {
       staticShardGen += 1;
       staticShardCache.clear();
       staticShardInFlight.clear();
+      idMapGen += 1;
+      idMapSnap = null;
+      idMapInFlight = null;
+    },
+
+    /**
+     * Loads and caches the compact non-adult static TMDB<->IMDb ID map (`/s/v1/ids.json`, 24h TTL).
+     * Uses an isolated backoff on 404/error so a missing file before deploy never trips `staticCooldownUntil`
+     * or hits the dynamic Worker (`CatalogStaticSpec.staticIdMapIncludes`).
+     */
+    async ensureStaticIdMap({ timeoutMs = 2500 } = {}) {
+      if (idMapSnap && Date.now() - idMapSnap.at < STATIC_ID_MAP_TTL_MS) return idMapSnap;
+      const base = getStaticEndpoint();
+      const fn = getFetch();
+      if (!base || !fn || !this.staticEnabled() || Date.now() < idMapBackoffUntil) return null;
+      if (idMapInFlight) return idMapInFlight;
+      const gen = idMapGen;
+      const p = (async () => {
+        try {
+          const safeTimeout = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 2500;
+          const res = await fn(`${base}/s/v1/ids.json`, {
+            method: "GET",
+            headers: { Accept: "application/json" },
+            signal: makeSignal(safeTimeout),
+          });
+          if (!res || res.status !== 200) {
+            idMapBackoffUntil = Date.now() + STATIC_ID_MAP_BACKOFF_MS;
+            return null;
+          }
+          const parsed = parseStaticIdMap(await res.json());
+          if (!parsed) {
+            idMapBackoffUntil = Date.now() + STATIC_ID_MAP_BACKOFF_MS;
+            return null;
+          }
+          if (idMapGen === gen) idMapSnap = parsed;
+          return parsed;
+        } catch (err) {
+          idMapBackoffUntil = Date.now() + (isAbortOrTimeout(err) ? STATIC_ID_MAP_TIMEOUT_BACKOFF_MS : STATIC_ID_MAP_BACKOFF_MS);
+          return null;
+        }
+      })();
+      idMapInFlight = p;
+      p.finally(() => { if (idMapInFlight === p) idMapInFlight = null; });
+      return p;
+    },
+
+    lookupStaticImdbId(media, tmdbId) {
+      const snap = idMapSnap;
+      if (!snap || Date.now() - snap.at >= STATIC_ID_MAP_TTL_MS) return null;
+      const tid = Number(tmdbId);
+      if (!Number.isInteger(tid) || tid <= 0 || tid > MAX_INT32) return null;
+      const tbl = (media === "tv" || media === "series") ? snap.t : snap.m;
+      return formatImdbNum(bsearchInt32(tbl.t2iKeys, tbl.t2iVals, tid));
+    },
+
+    lookupStaticTmdbId(media, imdbId) {
+      const snap = idMapSnap;
+      if (!snap || Date.now() - snap.at >= STATIC_ID_MAP_TTL_MS) return 0;
+      const inum = parseImdbNum(imdbId);
+      if (!inum) return 0;
+      const tbl = (media === "tv" || media === "series") ? snap.t : snap.m;
+      return bsearchInt32(tbl.i2tKeys, tbl.i2tVals, inum);
+    },
+
+    async resolveStaticImdbId(media, tmdbId, opts = {}) {
+      const hit = this.lookupStaticImdbId(media, tmdbId);
+      if (hit) return hit;
+      const snap = await this.ensureStaticIdMap(opts);
+      if (!snap) return null;
+      return this.lookupStaticImdbId(media, tmdbId);
+    },
+
+    async resolveStaticTmdbId(media, imdbId, opts = {}) {
+      const hit = this.lookupStaticTmdbId(media, imdbId);
+      if (hit > 0) return hit;
+      const snap = await this.ensureStaticIdMap(opts);
+      if (!snap) return 0;
+      return this.lookupStaticTmdbId(media, imdbId);
     },
 
     async getJsonStatus(path, params = {}, { timeoutMs = QUERY_TIMEOUT_MS, force = false } = {}) {

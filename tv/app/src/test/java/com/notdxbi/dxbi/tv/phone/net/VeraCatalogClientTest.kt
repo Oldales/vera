@@ -23,6 +23,7 @@ import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 class VeraCatalogClientTest {
 
@@ -1225,6 +1226,176 @@ class VeraCatalogClientTest {
                 catalog.warmStaticNeighbors("movie", 999999)
                 assertEquals("static-only prefetch must never hit Worker", workerBefore, w.recorded.size)
             }
+        }
+    }
+
+    @Test
+    fun `C2 fast path blends TMDB recs via static ids map with zero external_ids and isolates ids 404`() = runBlocking {
+        val nbShard = VeraCatalogClient.shardOf("movie:603", 12)
+        val frtShard = VeraCatalogClient.shardOf("tt0133093", 10)
+        val frShard = VeraCatalogClient.shardOf("tvdb:3", 10)
+        val nbItems = (0 until 12).joinToString(",") { i ->
+            """{"id":"movie:${1000 + i}","media":"movie","tmdbId":${1000 + i},"imdbId":"tt00100${i.toString().padStart(2, '0')}","title":"Neighbor $i","releaseDate":"2005-01-01","posterPath":"/n$i.jpg","genreIds":[28,878],"score":${820 - i * 5},"sim":${860 - i * 15},"why":["Cyberpunk"],"isAdult":false,"scores":{"tmdb":{"r":7.9,"v":2000}}}"""
+        }
+        val frBody = """{"tvdb:3":{"schemaVersion":1,"collectionId":"tvdb:3","name":"The Matrix Collection","items":[{"imdbId":"tt0133093","media":"movie","tmdbId":603,"title":"The Matrix","releaseDate":"1999-03-31","posterPath":"/m1.jpg"},{"imdbId":"tt0234215","media":"movie","tmdbId":604,"title":"Reloaded","releaseDate":"2003-05-15","posterPath":"/m2.jpg"}]}}"""
+        val tmdbRecsJson = """[{"id":76341,"title":"Mad Max: Fury Road","release_date":"2015-05-15","poster_path":"/mm.jpg","genre_ids":[28,878],"vote_average":7.6,"vote_count":22000},{"id":88888,"title":"Brand New Rec","release_date":"2026-01-10","poster_path":"/bn.jpg","genre_ids":[28,878],"vote_average":8.1,"vote_count":4000},{"id":99991,"title":"Adult Rec","adult":true,"release_date":"2020-01-01","poster_path":"/ad.jpg","genre_ids":[28,878],"vote_average":9.0,"vote_count":9000}]"""
+        val detailJson = """{"id":603,"title":"The Matrix","original_language":"en","genres":[{"id":28},{"id":878}],"keywords":{"keywords":[{"id":1,"name":"simulation"}]},"credits":{"crew":[{"id":9001,"job":"Director"}]},"recommendations":{"results":$tmdbRecsJson},"similar":{"results":[]}}"""
+
+        // 1. Both TMDB recs in /s/v1/ids.json -> 0 external_ids, 0 discover, 0 Worker, adult rec excluded, and disk-cached ids.json skips /find after restart!
+        val idsStatus = AtomicInteger(200)
+        // Include an out-of-range Int32 (>2147483647) pair to confirm zero overflow crash
+        val idsBody = AtomicReference("""{"v":1,"m":[603,133093,76341,1392190,88888,9988888,99990,3000000000],"t":[]}""")
+        val staticSrv = LocalHttpServer { _, path, _, _ ->
+            when (path) {
+                "/s/v1/ids.json" -> jsonResp(idsBody.get(), idsStatus.get())
+                "/s/v1/nb/$nbShard.json" -> jsonResp("""{"movie:603":{"id":"tt0133093","catalogId":"movie:603","neighbors":[$nbItems],"semantic":[]}}""")
+                "/s/v1/frt/$frtShard.json" -> jsonResp("""{"tt0133093":"tvdb:3"}""")
+                "/s/v1/fr/$frShard.json" -> jsonResp(frBody)
+                else -> jsonResp("{}", 404)
+            }
+        }
+        val workerAndTmdbSrv = LocalHttpServer { _, path, _, _ ->
+            when {
+                path.startsWith("/tmdb/find/tt0133093") -> jsonResp("""{"movie_results":[{"id":603}]}""")
+                path.startsWith("/tmdb/movie/603/videos") -> jsonResp("""{"results":[]}""")
+                path.startsWith("/tmdb/movie/603?") -> jsonResp(detailJson)
+                path.startsWith("/tmdb/movie/88888/external_ids") -> jsonResp("""{"imdb_id":"tt9988888"}""")
+                path.startsWith("/tmdb/movie/76341/external_ids") -> jsonResp("""{"imdb_id":"tt1392190"}""")
+                path.startsWith("/v1/neighbors/") -> jsonResp("""{"neighbors":[],"semantic":[]}""")
+                path.startsWith("/v1/franchise/") -> jsonResp("""{"collectionId":null,"items":[]}""")
+                path.startsWith("/tmdb/discover/") || path.startsWith("/tmdb/person/") -> jsonResp("""{"total_results":0,"results":[],"crew":[]}""")
+                path.startsWith("/cinemeta/meta/movie/tt0133093.json") -> jsonResp("""{"meta":{"id":"tt0133093","type":"movie","name":"The Matrix"}}""")
+                else -> jsonResp("""{"error":"unexpected $path"}""", 500)
+            }
+        }
+        staticSrv.use { s ->
+            workerAndTmdbSrv.use { w ->
+                val disk = VeraDiskCache(tmp.newFolder("c2-ids-disk"))
+                val settings = { PluginSettings(tmdbKey = "test-key", veraVectorMoreLike = false) }
+                val catalog = VeraCatalogClient(
+                    diskCache = disk,
+                    baseUrl = "http://127.0.0.1:${w.port}",
+                    staticBaseUrl = "http://127.0.0.1:${s.port}",
+                    clientOverride = OkHttpClient(),
+                )
+                val tmdb = VeraTmdbClient(
+                    settings = settings,
+                    diskCache = disk,
+                    baseUrl = "http://127.0.0.1:${w.port}/tmdb",
+                    clientOverride = OkHttpClient(),
+                )
+                val moreLike = VeraMoreLikeEngine(
+                    settings = settings,
+                    tmdb = tmdb,
+                    franchises = VeraFranchiseResolver(catalog = catalog),
+                    catalog = catalog,
+                )
+
+                val first = moreLike.moreRaw("movie", "tt0133093")
+                assertTrue(first.complete)
+                assertTrue("Mad Max merged via ids.json", first.candidates.any { it.id == "tt1392190" })
+                assertTrue("Brand New merged via ids.json", first.candidates.any { it.id == "tt9988888" })
+                assertTrue("adult:true TMDB rec excluded from C2", first.candidates.none { it.name == "Adult Rec" })
+                assertNull("out-of-range >Int.MAX_VALUE skipped cleanly", catalog.lookupStaticImdbId("movie", 99990))
+                assertEquals("0 /external_ids calls when mapped in ids.json", 0, w.recorded.count { it.path.contains("/external_ids") })
+                assertEquals("0 /discover calls in C2", 0, w.recorded.count { it.path.contains("/discover/") })
+                assertEquals("0 Worker calls", 0, w.recorded.count { it.path.startsWith("/v1/") })
+
+                // Simulate app restart (RAM cleared, disk keeps veraCatalogIds:v1) -> skips TMDB /find!
+                catalog.clearMemory()
+                tmdb.clearMemory()
+                moreLike.clearMemory()
+                val findsBefore = w.recorded.count { it.path.startsWith("/tmdb/find/") }
+                val second = moreLike.moreRaw("movie", "tt0133093")
+                assertTrue(second.complete)
+                assertEquals("disk-cached ids.json skips /find after restart", findsBefore, w.recorded.count { it.path.startsWith("/tmdb/find/") })
+
+                // 2. Partial miss in ids.json -> only unmapped ID (88888) hits /external_ids
+                disk.clear(); catalog.clearMemory(); tmdb.clearMemory(); moreLike.clearMemory()
+                idsBody.set("""{"v":1,"m":[603,133093,76341,1392190],"t":[]}""")
+                val extBefore = w.recorded.size
+                val partial = moreLike.moreRaw("movie", "tt0133093")
+                assertTrue(partial.complete)
+                val newExt = w.recorded.drop(extBefore).filter { it.path.contains("/external_ids") }.map { it.path }
+                assertTrue("only 88888 falls back to external_ids", newExt.size == 1 && newExt[0].contains("/88888/"))
+
+                // 3. 404 on /s/v1/ids.json -> staticEnabled() stays true, 0 Worker calls, backoff blocks immediate refetch
+                disk.clear(); catalog.clearMemory(); tmdb.clearMemory(); moreLike.clearMemory()
+                idsStatus.set(404)
+                idsBody.set("""{"error":"not found"}""")
+                val workerBefore = w.recorded.count { it.path.startsWith("/v1/") }
+                val idsHitsBefore404 = s.recorded.count { it.path == "/s/v1/ids.json" }
+                val fallback = moreLike.moreRaw("movie", "tt0133093")
+                assertTrue(fallback.complete)
+                assertTrue("404 on ids.json must not trip static cooldown", catalog.staticEnabled())
+                assertEquals("404 on ids.json makes 0 Worker calls", workerBefore, w.recorded.count { it.path.startsWith("/v1/") })
+                assertTrue(fallback.candidates.any { it.id == "tt1392190" })
+                val idsHitsAfter404 = s.recorded.count { it.path == "/s/v1/ids.json" }
+                assertEquals("ids.json fetched once on 404", idsHitsBefore404 + 1, idsHitsAfter404)
+                assertFalse("10-min backoff blocks immediate refetch", catalog.ensureStaticIdMap())
+                assertEquals("no refetch during backoff", idsHitsAfter404, s.recorded.count { it.path == "/s/v1/ids.json" })
+
+                // 4. Restricted audiences (kidsSafe / maxAge / includeAdult) & About(defaultAudience=false) NEVER fetch /s/v1/ids.json
+                disk.clear(); catalog.clearMemory(); tmdb.clearMemory(); moreLike.clearMemory()
+                idsStatus.set(200)
+                idsBody.set("""{"v":1,"m":[603,133093,76341,1392190],"t":[]}""")
+                val idsBeforeRestricted = s.recorded.count { it.path == "/s/v1/ids.json" }
+                moreLike.moreRaw("movie", "tt0133093", kidsSafe = true)
+                moreLike.moreRaw("movie", "tt0133093", maxAge = 13)
+                moreLike.moreRaw("movie", "tt0133093", includeAdult = true)
+                val aboutClient = VeraAboutClient(
+                    settings = settings,
+                    tmdb = tmdb,
+                    tvdb = VeraTvdbClient(settings = settings, diskCache = disk, clientOverride = OkHttpClient()),
+                    diskCache = disk,
+                    cinemetaBase = "http://127.0.0.1:${w.port}/cinemeta",
+                    clientOverride = OkHttpClient(),
+                    catalog = catalog,
+                )
+                aboutClient.about("movie", "tt0133093", defaultAudience = false)
+                assertEquals("restricted audiences and About(defaultAudience=false) must never fetch ids.json", idsBeforeRestricted, s.recorded.count { it.path == "/s/v1/ids.json" })
+            }
+        }
+    }
+
+    @Test
+    fun `static ids map respects remaining TTL across restart and refetches cleanly after 24h`() = runBlocking {
+        val now = AtomicLong(1_700_000_000_000L)
+        val version = AtomicInteger(1)
+        val staticSrv = LocalHttpServer { _, path, _, _ ->
+            if (path == "/s/v1/ids.json") {
+                val imdbNum = if (version.get() == 1) 133093 else 234215
+                jsonResp("""{"v":1,"m":[603,$imdbNum],"t":[]}""")
+            } else jsonResp("{}", 404)
+        }
+        staticSrv.use { s ->
+            val disk = VeraDiskCache(tmp.newFolder("ids-ttl-disk"), clock = { now.get() })
+            val catalog = VeraCatalogClient(
+                diskCache = disk,
+                baseUrl = "http://127.0.0.1:${s.port}",
+                staticBaseUrl = "http://127.0.0.1:${s.port}",
+                clientOverride = OkHttpClient(),
+                clock = { now.get() },
+            )
+            // T0: fetch v1 from network
+            assertTrue(catalog.ensureStaticIdMap())
+            assertEquals("tt0133093", catalog.lookupStaticImdbId("movie", 603))
+            assertEquals(1, s.recorded.count { it.path == "/s/v1/ids.json" })
+
+            // T0 + 20h: simulate restart -> loads from disk with 4h remaining TTL (0 network calls)
+            now.addAndGet(20L * 3600L * 1000L)
+            catalog.clearMemory()
+            assertTrue(catalog.ensureStaticIdMap())
+            assertEquals("tt0133093", catalog.lookupStaticImdbId("movie", 603))
+            assertEquals("restart at +20h uses disk cache", 1, s.recorded.count { it.path == "/s/v1/ids.json" })
+
+            // T0 + 24h + 1min: past original 24h TTL -> must NOT stay stuck on stale cache; refetches v2!
+            version.set(2)
+            now.addAndGet(4L * 3600L * 1000L + 60_000L)
+            assertNull("expired snapshot returns null before refresh", catalog.lookupStaticImdbId("movie", 603))
+            assertTrue("ensureStaticIdMap refetches after 24h from original fetch", catalog.ensureStaticIdMap())
+            assertEquals("tt0234215", catalog.lookupStaticImdbId("movie", 603))
+            assertEquals(2, s.recorded.count { it.path == "/s/v1/ids.json" })
         }
     }
 }

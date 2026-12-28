@@ -270,28 +270,30 @@ export function createMoreLike(deps = {}) {
       const media = type === "movie" ? "movie" : "tv";
       const allowAdult = opts && typeof opts.allowAdult === "boolean" ? opts.allowAdult : !!(host.viewer.allowAdult && host.viewer.allowAdult());
       const today = localTodayIso();
-      // Start static-hosted catalog franchise lookup at t=0 in parallel with TMDB /find + details so `frt -> fr`
-      // never sits on the critical path (static uses its own cooldown, so it can never block Worker neighbor calls).
-      let catFranchiseP = null;
-      let catTitleP = null;
-      if (veraCatalog && typeof veraCatalog.fetchFranchise === "function"
+      // Start static-hosted default-audience franchise lookup + compact ID map at t=0 in parallel with
+      // TMDB /find + details so `frt -> fr` and `/s/v1/ids.json` never sit on the critical path.
+      const canPrestartStatic = !!(veraCatalog
         && typeof veraCatalog.staticEnabled === "function" && veraCatalog.staticEnabled()
         && !allowAdult
         && !(host.viewer.isKids && host.viewer.isKids())
-        && !(host.viewer.kidsAge && Number(host.viewer.kidsAge()) > 0)
-        && /^tt\d+$/.test(id || "")) {
-        const reserveMs = Math.min(5000, Math.floor(this.MORE_DEADLINE * 0.42));
-        const avail = until - Date.now() - reserveMs;
-        if (avail >= 400) {
-          const colBudget = Math.min(this.COLLECTION_DEADLINE + this.COLLECTION_ENRICH_DEADLINE, avail);
-          const colUntil = Date.now() + colBudget;
-          const colValid = () => valid() && Date.now() < colUntil;
-          catFranchiseP = this.catalogFranchiseCollection(type, id, today, colValid, colUntil, { includeAdult: allowAdult })
-            .catch(() => ({ collection: null, tmdbIds: new Set(), tmdbByImdb: new Map(), complete: false }));
+        && !(host.viewer.kidsAge && Number(host.viewer.kidsAge()) > 0));
+      let catFranchiseP = null;
+      let idMapP = null;
+      if (canPrestartStatic) {
+        if (typeof veraCatalog.fetchFranchise === "function" && /^tt\d+$/.test(id || "")) {
+          const reserveMs = Math.min(5000, Math.floor(this.MORE_DEADLINE * 0.42));
+          const avail = until - Date.now() - reserveMs;
+          if (avail >= 400) {
+            const colBudget = Math.min(this.COLLECTION_DEADLINE + this.COLLECTION_ENRICH_DEADLINE, avail);
+            const colUntil = Date.now() + colBudget;
+            const colValid = () => valid() && Date.now() < colUntil;
+            catFranchiseP = this.catalogFranchiseCollection(type, id, today, colValid, colUntil, { includeAdult: allowAdult })
+              .catch(() => ({ collection: null, tmdbIds: new Set(), tmdbByImdb: new Map(), complete: false }));
+          }
         }
-        if (!(opts && opts.wantAi) && typeof veraCatalog.fetchTitleIntelStatic === "function") {
-          catTitleP = veraCatalog.fetchTitleIntelStatic(media, id, {
-            timeoutMs: Math.max(500, Math.min(2000, until - Date.now())),
+        if (typeof veraCatalog.ensureStaticIdMap === "function") {
+          idMapP = veraCatalog.ensureStaticIdMap({
+            timeoutMs: Math.max(500, Math.min(2500, until - Date.now())),
           }).catch(() => null);
         }
       }
@@ -301,7 +303,7 @@ export function createMoreLike(deps = {}) {
             ...(opts || {}),
             imdbId: id,
             ...(catFranchiseP ? { catFranchiseP } : {}),
-            ...(catTitleP ? { catTitleP } : {}),
+            ...(idMapP ? { idMapP } : {}),
           }).catch(() => null),
           this.moreVideos(media, tmdbId).catch(() => null),
         ]);
@@ -316,13 +318,18 @@ export function createMoreLike(deps = {}) {
         if (like && like.refine) res.refine = like.refine;
         return res;
       };
-      // Skip TMDB `/find` when `veraCatalog` already has this title's TMDB ID cached in RAM, falling back once on stale IDs.
+      // Skip TMDB `/find` when `veraCatalog` already has this title's TMDB ID in cached title intel
+      // or the default-audience static ID map, falling back once on stale IDs.
       const cachedIntel = veraCatalog && typeof veraCatalog.cachedTitleIntel === "function"
         ? veraCatalog.cachedTitleIntel(media, id)
         : null;
-      const cachedTmdbId = cachedIntel && cachedIntel.media === media && Number(cachedIntel.tmdbId) > 0
+      const intelTmdbId = cachedIntel && cachedIntel.media === media && Number(cachedIntel.tmdbId) > 0
         ? Number(cachedIntel.tmdbId)
         : 0;
+      const staticMapTmdbId = !intelTmdbId && canPrestartStatic && typeof veraCatalog.lookupStaticTmdbId === "function"
+        ? (Number(veraCatalog.lookupStaticTmdbId(media, id)) || 0)
+        : 0;
+      const cachedTmdbId = intelTmdbId || staticMapTmdbId;
       let fromCat = null;
       if (cachedTmdbId > 0) {
         fromCat = await runForId(cachedTmdbId);
@@ -401,17 +408,14 @@ export function createMoreLike(deps = {}) {
         return s.length >= 4 ? s : null;
       };
 
-      // Start TMDB `$media/$tmdbId` detail immediately at t=0 in parallel with static shards so a fast-path
-      // miss pays zero extra wait before TMDB starts, and standalone movies can verify `belongs_to_collection`.
+      // Start TMDB `$media/$tmdbId` detail + static ID map immediately at t=0 in parallel with static `nb`.
       const dP = veraSearch.get(media + "/" + tmdbId, { append_to_response: "keywords,credits,recommendations,similar" });
-      // Prevent unhandled rejection if the fast path returns before `dP` settles.
-      dP.catch(() => {});
-
-      // Zero-TMDB-fanout Catalog Fast Path (`CatalogStaticSpec.catalogFastPathAllowed`):
-      // Await static `nb` + static `t` intel first (never blocking on franchise if the pool or title metadata
-      // already cannot qualify). Only when >= FAST_CATALOG_MIN eligible candidates exist with media-matched
-      // cached genres AND (movie OR catalog-known series collectionId) do we await franchise and return
-      // without TMDB keyword-discover / studio / network / credits / external_ids fan-out.
+      const idMapP = canPrestartStaticNb && veraCatalog
+        ? ((opts && opts.idMapP)
+          || (typeof veraCatalog.ensureStaticIdMap === "function"
+            ? veraCatalog.ensureStaticIdMap({ timeoutMs: Math.max(500, Math.min(2500, until - Date.now())) }).catch(() => null)
+            : null))
+        : null;
       const settingsHeld = () => aiRerankOn() === wantAi && semanticOn() === wantSemantic && audienceOf().allowAdult === allowAdult;
       const emptyFr = (complete) => ({ collection: null, tmdbIds: new Set(), tmdbByImdb: new Map(), complete });
       const EXPLICIT_RELS = new Set(["collection", "prequel", "sequel", "spin_off", "side_story"]);
@@ -424,57 +428,63 @@ export function createMoreLike(deps = {}) {
             const corroborated = Number(input.catalogSim) >= 300 || Number(input.semanticSim) >= 850 || !!input.hasTmdbRecOrSim;
             return { collection, maker, remake: !collection && !!input.sameExactTitle && corroborated };
           })());
-      const fastTitleP = canPrestartStaticNb && !wantAi && veraCatalog
-        ? ((opts && opts.catTitleP)
-          || (typeof veraCatalog.fetchTitleIntelStatic === "function"
-            ? veraCatalog.fetchTitleIntelStatic(media, imdbId || tmdbId, {
-                timeoutMs: Math.max(500, Math.min(2000, until - Date.now())),
-              }).catch(() => null)
-            : Promise.resolve(typeof veraCatalog.cachedTitleIntel === "function"
-              ? veraCatalog.cachedTitleIntel(media, imdbId || tmdbId)
-              : null)))
-        : null;
+
+      const d = await dP;
+      if (!valid()) return { list: [], collection: null, complete: false };
+      const genres = (d.genres || []).map((g) => g && g.id).filter(Boolean);
+      const m = this.MORE_VOTES[type];
+      const hasTmdbCol = type === "movie" && d.belongs_to_collection && d.belongs_to_collection.id;
+      const hasTvdb = !!(veraTags && typeof veraTags.tvdbKey === "function" && veraTags.tvdbKey());
+      const hasCatalogFranchise = !!(veraCatalog && typeof veraCatalog.fetchFranchise === "function" && /^tt\d+$/.test(imdbId || ""));
+      const isAnime = d.original_language === "ja" && genres.includes(16);
+      const detailRecsOk = !!d && d.success !== false &&
+        [d.recommendations, d.similar].every((s) => s && s.success !== false && Array.isArray(s.results));
+
+      // C2 Fast Path (`CatalogStaticSpec.catalogFastPathAllowed`):
+      // Blend static Layer 2 + Layer 3 catalog neighbors with TMDB `recommendations` + `similar` already
+      // returned in `d`, skipping the 16x keyword discover, studio, network, and credits fan-out.
+      // Resolves TMDB-only recs via `/s/v1/ids.json` in ~0.01 ms with a single parallel `/external_ids`
+      // fallback only for missing titles.
       let preAwaitedNb = null;
       let preAwaitedFr = null;
-      if (canPrestartStaticNb && !wantAi) {
-        const [nbRes, rawCachedTitle] = await Promise.all([catNeighborsP, fastTitleP]);
+      if (canPrestartStaticNb && !wantAi && detailRecsOk && genres.length > 0) {
+        const nbRes = await catNeighborsP;
         if (!valid()) return { list: [], collection: null, complete: false };
         preAwaitedNb = nbRes;
-        const cachedTitle = rawCachedTitle && rawCachedTitle.media === media ? rawCachedTitle : null;
-        const fastGenres = Array.isArray(cachedTitle && cachedTitle.genreIds)
-          ? cachedTitle.genreIds.map(Number).filter((g) => g > 0)
-          : [];
-        const cachedCid = cachedTitle && typeof cachedTitle.collectionId === "string" ? cachedTitle.collectionId.trim() : "";
-        const canCheckFranchise = !catalogFailed
-          && fastGenres.length > 0
-          && (type === "movie" || !!cachedCid);
-        if (canCheckFranchise) {
-          const targetTitle = String((cachedTitle && cachedTitle.title) || "");
+        const fastNb = (nbRes && nbRes.neighbors) || [];
+        const fastSem = wantSemantic ? ((nbRes && nbRes.semantic) || []) : [];
+        const hasCatalogNeighbors = fastNb.length > 0 || fastSem.length > 0;
+        const standaloneMovieSafe = type === "movie" && !hasTmdbCol && !hasTvdb && !isAnime;
+        if (!catalogFailed && hasCatalogNeighbors && (hasCatalogFranchise || standaloneMovieSafe)) {
+          const targetTitle = String((d && (d.title || d.name)) || "");
           const targetExact = normTitle(targetTitle);
           const targetStem = stemOf(targetTitle);
-          const m = this.MORE_VOTES[type];
           const buildFastPool = (excludedTmdbIds, excludedImdbIds) => {
             const fp = new Map();
-            const addFast = (list, why, valueFn) => {
+            const addFast = (list, why, valueFn, isCatalog) => {
               (list || []).forEach((x, i) => {
                 const date = String((x && (x.release_date || x.first_air_date)) || "");
+                const catImdb = isCatalog && typeof x._imdbId === "string" && /^tt\d+$/.test(x._imdbId) ? x._imdbId : null;
                 if (!x || !x.id || x.id === tmdbId || excludedTmdbIds.has(x.id)
-                  || typeof x._imdbId !== "string" || !/^tt\d+$/.test(x._imdbId) || excludedImdbIds.has(x._imdbId)
+                  || (catImdb && excludedImdbIds.has(catImdb))
                   || !x.poster_path || isAdultMetaRow(x) || !date || date > today) return;
-                const c = fp.get(x.id) || { x, why: {} };
-                if (Array.isArray(x._catalogWhy) && x._catalogWhy.length && !c.catWhy) c.catWhy = x._catalogWhy;
-                if (typeof x._catalogRel === "string" && x._catalogRel && !c.catRel) c.catRel = x._catalogRel;
-                if (Number(x._catalogSim) > 0) c.catSim = Math.max(c.catSim || 0, Number(x._catalogSim));
-                if (Number(x._semanticSim) > 0) c.semSim = Math.max(c.semSim || 0, Number(x._semanticSim));
+                const c = fp.get(x.id) || { x, why: {}, imdbId: null };
+                if (catImdb && !c.imdbId) c.imdbId = catImdb;
+                if (isCatalog) {
+                  if (Array.isArray(x._catalogWhy) && x._catalogWhy.length && !c.catWhy) c.catWhy = x._catalogWhy;
+                  if (typeof x._catalogRel === "string" && x._catalogRel && !c.catRel) c.catRel = x._catalogRel;
+                  if (Number(x._catalogSim) > 0) c.catSim = Math.max(c.catSim || 0, Number(x._catalogSim));
+                  if (Number(x._semanticSim) > 0) c.semSim = Math.max(c.semSim || 0, Number(x._semanticSim));
+                }
                 c.why[why] = Math.max(c.why[why] || 0, valueFn(i));
                 fp.set(x.id, c);
               });
             };
-            const fastNb = (nbRes && nbRes.neighbors) || [];
-            const fastSem = wantSemantic ? ((nbRes && nbRes.semantic) || []) : [];
-            addFast(fastNb, "catalog", (i) => Math.max(0.2, Math.min(1, (Number(fastNb[i] && fastNb[i]._catalogSim) || 500) / 1000)));
+            addFast(d.recommendations && d.recommendations.results, "recs", (i) => 1 - i / 40, false);
+            addFast(d.similar && d.similar.results, "similar", (i) => 1 - i / 40, false);
+            addFast(fastNb, "catalog", (i) => Math.max(0.2, Math.min(1, (Number(fastNb[i] && fastNb[i]._catalogSim) || 500) / 1000)), true);
             if (wantSemantic && veraVectors && typeof veraVectors.semanticWeight === "function") {
-              addFast(fastSem, "semantic", (i) => veraVectors.semanticWeight(fastSem[i]._semanticSim));
+              addFast(fastSem, "semantic", (i) => veraVectors.semanticWeight(fastSem[i]._semanticSim), true);
             }
             return fp;
           };
@@ -483,7 +493,7 @@ export function createMoreLike(deps = {}) {
             const candExact = normTitle(candTitle);
             const candStem = stemOf(candTitle);
             const v = Number(c.x.vote_count) || 0;
-            const shared = (c.x.genre_ids || []).filter((g) => fastGenres.includes(g)).length;
+            const shared = (c.x.genre_ids || []).filter((g) => genres.includes(g)).length;
             const promoted = promote({
               isSeries: type === "series",
               hasCollection: false,
@@ -495,7 +505,7 @@ export function createMoreLike(deps = {}) {
               sameExactTitle: targetExact.length >= 5 && candExact === targetExact,
               catalogSim: Number(c.catSim) || 0,
               semanticSim: Number(c.semSim) || 0,
-              hasTmdbRecOrSim: false,
+              hasTmdbRecOrSim: (c.why.recs || 0) > 0 || ((c.why.similar || 0) > 0 && shared > 0),
             });
             const own = promoted.collection || promoted.maker || promoted.remake;
             const strongCatalog = (c.why.catalog || 0) >= 0.45;
@@ -511,7 +521,7 @@ export function createMoreLike(deps = {}) {
           if (preEligible >= this.FAST_CATALOG_MIN) {
             const availMs = until - Date.now() - 5000;
             const frP = (opts && opts.catFranchiseP)
-              || (veraCatalog && typeof veraCatalog.fetchFranchise === "function" && /^tt\d+$/.test(imdbId || "")
+              || (hasCatalogFranchise
                 ? (availMs >= 400
                   ? this.catalogFranchiseCollection(type, imdbId, today, valid, Date.now() + Math.min(2000, availMs), { includeAdult: false })
                     .catch(() => emptyFr(false))
@@ -521,15 +531,9 @@ export function createMoreLike(deps = {}) {
             if (!valid()) return { list: [], collection: null, complete: false };
             preAwaitedFr = frRes;
             const builtCollection = (frRes && frRes.collection) || null;
-            // Preserve TMDB/TVDB and series sibling Collection building: take the fast path when
-            // catalog built a Collection, OR for a movie with no catalog `collectionId` only after the
-            // parallel TMDB detail confirms `belongs_to_collection` is absent.
-            let collectionSafe = !!builtCollection;
-            if (!collectionSafe && type === "movie" && !cachedCid) {
-              const checkD = await dP.catch(() => null);
-              if (!valid()) return { list: [], collection: null, complete: false };
-              collectionSafe = !!(checkD && !(checkD.belongs_to_collection && checkD.belongs_to_collection.id));
-            }
+            // Preserve TMDB/TVDB/AniList and series sibling Collection building: take C2 when
+            // catalog built a Collection, OR for a standalone movie with no TMDB collection, TVDB, or anime.
+            const collectionSafe = !!builtCollection || standaloneMovieSafe;
             if (frRes && frRes.complete && collectionSafe) {
               const excludedTmdbIds = new Set(frRes.tmdbIds || []);
               const excludedImdbIds = new Set(seedExclImdb);
@@ -552,37 +556,113 @@ export function createMoreLike(deps = {}) {
                   const weighted = (sig.v / (sig.v + m)) * (Number(c.x.vote_average) || 0) + (m / (sig.v + m)) * mean;
                   const score = 3 * (c.why.collection || 0) + 2.5 * (c.why.maker || 0) + remakeWeight * (c.why.remake || 0)
                     + catalogWeight * (c.why.catalog || 0) + (c.why.semantic || 0)
-                    + (sig.shared / fastGenres.length)
+                    + 1.5 * (c.why.recs || 0) + 0.8 * (c.why.similar || 0)
+                    + (sig.shared / genres.length)
                     + 1.5 * Math.min(1, Math.max(0, (weighted - 5.5) / 2.5));
-                  return { x: c.x, score, why: c.why, catWhy: c.catWhy || null, own: [(c.why.collection || c.why.remake) && "collection", c.why.maker && "maker"].filter(Boolean) };
+                  return { x: c.x, imdbId: c.imdbId, score, why: c.why, catWhy: c.catWhy || null, own: [(c.why.collection || c.why.remake) && "collection", c.why.maker && "maker"].filter(Boolean) };
                 }).filter(Boolean).sort((a, b) => b.score - a.score);
                 const count = {};
-                const seenTt = new Set();
-                const picked = [];
+                const chosen = [];
+                const extraBuffer = 6;
                 for (const c of scored) {
                   if (c.own.some((g) => (count[g] || 0) >= this.MORE_SAME * 2)) continue;
-                  const tt = c.x._imdbId;
-                  if (seenTt.has(tt)) continue;
-                  seenTt.add(tt);
                   c.own.forEach((g) => { count[g] = (count[g] || 0) + 1; });
-                  picked.push(c);
-                  if (picked.length >= this.MORE_KEPT) break;
+                  chosen.push(c);
+                  if (chosen.length >= this.MORE_KEPT + extraBuffer) break;
                 }
-                if (picked.length >= this.FAST_CATALOG_MIN) {
-                  const list = picked.map((c, i) => {
+                if (chosen.length >= this.FAST_CATALOG_MIN) {
+                  // Reserve budget for the full path in case C2 fails to resolve >= FAST_CATALOG_MIN IDs.
+                  const reserveMs = Math.min(5000, Math.floor(this.MORE_DEADLINE * 0.42));
+                  const softMargin = Math.min(500, Math.floor(this.MORE_DEADLINE * 0.1));
+                  const imdbDeadline = Math.max(Date.now() + 300, Math.min(until - softMargin, until - reserveMs));
+                  const needsMap = chosen.some((c) => !c.imdbId);
+                  if (needsMap && idMapP) {
+                    const mapWait = Math.max(0, Math.min(400, imdbDeadline - Date.now()));
+                    if (mapWait > 0) {
+                      let mapTimer;
+                      await Promise.race([
+                        idMapP,
+                        new Promise((resolve) => {
+                          mapTimer = setTimeout(resolve, mapWait);
+                          if (mapTimer && typeof mapTimer.unref === "function") mapTimer.unref();
+                        }),
+                      ]).finally(() => { clearTimeout(mapTimer); });
+                    }
+                    if (!valid()) return { list: [], collection: null, complete: false };
+                  }
+                  let timedOut = false;
+                  let imdbExpired = false, imdbDone = false, imdbDropped = false, imdbTimer;
+                  const imdbValid = () => {
+                    if (valid() && !imdbExpired && Date.now() < imdbDeadline) return true;
+                    if (!imdbDone) imdbDropped = true;
+                    return false;
+                  };
+                  const resolved = new Array(chosen.length).fill(null);
+                  const failedAt = new Array(chosen.length).fill(false);
+                  const pending = [];
+                  chosen.forEach((c, i) => {
+                    if (c.imdbId) {
+                      resolved[i] = c.imdbId;
+                      return;
+                    }
+                    const fromMap = veraCatalog && typeof veraCatalog.lookupStaticImdbId === "function"
+                      ? veraCatalog.lookupStaticImdbId(media, c.x.id)
+                      : null;
+                    if (fromMap && /^tt\d+$/.test(fromMap)) {
+                      resolved[i] = fromMap;
+                    } else if (imdbValid()) {
+                      pending.push(
+                        veraSearch.imdb(media, c.x.id, imdbValid)
+                          .then((tt) => { resolved[i] = tt; })
+                          .catch(() => { failedAt[i] = true; }),
+                      );
+                    } else {
+                      failedAt[i] = true;
+                    }
+                  });
+                  if (pending.length) {
+                    const waitMs = Math.max(0, imdbDeadline - Date.now());
+                    await Promise.race([
+                      Promise.all(pending),
+                      new Promise((resolve) => {
+                        imdbTimer = setTimeout(() => {
+                          imdbExpired = true;
+                          timedOut = true;
+                          resolve();
+                        }, waitMs);
+                        if (imdbTimer && typeof imdbTimer.unref === "function") imdbTimer.unref();
+                      }),
+                    ]).finally(() => { clearTimeout(imdbTimer); imdbExpired = true; });
+                    imdbDone = true;
+                    if (imdbDropped || Date.now() >= imdbDeadline) timedOut = true;
+                  }
+                  if (!valid()) return { list: [], collection: null, complete: false };
+                  const seenTt = new Set();
+                  const list = [];
+                  let anyIncludedFailed = false;
+                  for (let i = 0; i < chosen.length && list.length < this.MORE_KEPT; i++) {
+                    if (failedAt[i]) { anyIncludedFailed = true; continue; }
+                    const tt = resolved[i];
+                    if (!/^tt\d+$/.test(tt || "")) {
+                      if (timedOut) anyIncludedFailed = true;
+                      continue;
+                    }
+                    if (excludedImdbIds.has(tt) || seenTt.has(tt)) continue;
+                    seenTt.add(tt);
+                    const c = chosen[i];
                     const x = c.x;
                     const reason = (c.why.collection || c.why.remake) ? "Same universe"
                       : (Array.isArray(c.catWhy) && c.catWhy.length) ? String(c.catWhy.slice(0, 2).join(" · ")).slice(0, 38)
                       : c.why.semantic ? "Similar story and mood" : "";
-                    return {
-                      id: x._imdbId,
+                    list.push({
+                      id: tt,
                       type,
                       name: String(x.title || x.name || ""),
                       year: String(x.release_date || x.first_air_date || "").slice(0, 4) || null,
                       poster: tmdbImageUrl(x.poster_path, "w342"),
                       own: c.own,
                       _m: {
-                        s: 1 - 0.5 * (i / Math.max(1, picked.length - 1)),
+                        s: 1 - 0.5 * (list.length / Math.max(1, Math.min(this.MORE_KEPT, chosen.length) - 1)),
                         g: Array.isArray(x.genre_ids) ? x.genre_ids.slice(0, 6) : [],
                         l: x.original_language || "",
                         v: Number(x.vote_average) || 0,
@@ -590,9 +670,16 @@ export function createMoreLike(deps = {}) {
                         p: Number(x.popularity) || 0,
                       },
                       ...(reason ? { reason } : {}),
-                    };
-                  });
-                  return { list, collection: builtCollection, complete: settingsHeld(), aiFailed: false };
+                    });
+                  }
+                  const ok = !anyIncludedFailed && (list.length >= this.MORE_KEPT || !timedOut);
+                  if (list.length >= this.FAST_CATALOG_MIN) {
+                    return { list, collection: builtCollection, complete: ok && settingsHeld(), aiFailed: false };
+                  }
+                  // If too little budget remains for the full path, return partial C2 results marked incomplete.
+                  if (list.length > 0 && until - Date.now() < 1500) {
+                    return { list, collection: builtCollection, complete: false, aiFailed: false };
+                  }
                 }
               }
             }
@@ -600,25 +687,16 @@ export function createMoreLike(deps = {}) {
         }
       }
 
-      const d = await dP;
-      if (!valid()) return { list: [], collection: null, complete: false };
-      const genres = (d.genres || []).map((g) => g && g.id).filter(Boolean);
       const words = ((d.keywords && (d.keywords.keywords || d.keywords.results)) || []).filter((k) => k && k.id).slice(0, this.MORE_KEYWORDS);
       const makers = type === "movie"
         ? [((d.credits && d.credits.crew) || []).find((c) => c && c.job === "Director")].filter((c) => c && c.id)
         : (d.created_by || []).filter((c) => c && c.id).slice(0, 2);
       const studio = (d.production_companies || []).find((c) => c && c.id);
       const network = type === "series" ? (d.networks || []).find((c) => c && c.id) : null;
-      const m = this.MORE_VOTES[type];
-      let complete = !!d && d.success !== false &&
-        [d.recommendations, d.similar].every((s) => s && s.success !== false && Array.isArray(s.results)) &&
+      let complete = detailRecsOk &&
         !!d.credits && d.credits.success !== false && Array.isArray(d.credits.crew) &&
         !!d.keywords && d.keywords.success !== false && Array.isArray(type === "movie" ? d.keywords.keywords : d.keywords.results);
       const soft = (p) => p.catch(() => ((complete = false), null));
-      const hasTmdbCol = type === "movie" && d.belongs_to_collection && d.belongs_to_collection.id;
-      const hasTvdb = !!(veraTags && typeof veraTags.tvdbKey === "function" && veraTags.tvdbKey());
-      const hasCatalogFranchise = !!(veraCatalog && typeof veraCatalog.fetchFranchise === "function" && /^tt\d+$/.test(imdbId || ""));
-      const isAnime = d.original_language === "ja" && genres.includes(16);
 
       const resolveCollectionInner = async (colValid, colUntil, onTmdbReady = null) => {
         let catFranchiseComplete = true;
@@ -1315,14 +1393,21 @@ export function createMoreLike(deps = {}) {
         picks.forEach((x, i) => {
           if (x && typeof x._imdbId === "string" && /^tt\d+$/.test(x._imdbId)) {
             imdb[i] = x._imdbId;
-          } else if (imdbValid()) {
-            pending.push(
-              veraSearch.imdb(media, x.id, imdbValid)
-                .then((tt) => { imdb[i] = tt; })
-                .catch(() => { ok = false; }),
-            );
           } else {
-            ok = false;
+            const fromMap = canPrestartStaticNb && veraCatalog && typeof veraCatalog.lookupStaticImdbId === "function"
+              ? veraCatalog.lookupStaticImdbId(media, x && x.id)
+              : null;
+            if (fromMap && /^tt\d+$/.test(fromMap)) {
+              imdb[i] = fromMap;
+            } else if (imdbValid()) {
+              pending.push(
+                veraSearch.imdb(media, x.id, imdbValid)
+                  .then((tt) => { imdb[i] = tt; })
+                  .catch(() => { ok = false; }),
+              );
+            } else {
+              ok = false;
+            }
           }
         });
         if (pending.length) {

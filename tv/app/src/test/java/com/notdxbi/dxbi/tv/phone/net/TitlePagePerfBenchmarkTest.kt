@@ -35,6 +35,8 @@ class TitlePagePerfBenchmarkTest {
         val workerHits = AtomicInteger(0)
         val staticHits = AtomicInteger(0)
         val findHits = AtomicInteger(0)
+        val discoverHits = AtomicInteger(0)
+        val extIdHits = AtomicInteger(0)
         private val thread = Thread({
             while (!socket.isClosed) {
                 val client = try { socket.accept() } catch (_: Throwable) { break }
@@ -65,6 +67,8 @@ class TitlePagePerfBenchmarkTest {
                         if (path.startsWith("/s/v1/")) staticHits.incrementAndGet()
                         if (path.startsWith("/v1/")) workerHits.incrementAndGet()
                         if (path.startsWith("/tmdb/find/")) findHits.incrementAndGet()
+                        if (path.startsWith("/tmdb/discover/")) discoverHits.incrementAndGet()
+                        if (path.contains("/external_ids")) extIdHits.incrementAndGet()
                         val (code, body) = handler(path)
                         val bytes = body.toByteArray(Charsets.UTF_8)
                         val out = client.getOutputStream()
@@ -133,6 +137,57 @@ class TitlePagePerfBenchmarkTest {
             println(String.format(Locale.US, "PERF shard_t_100x=%.1fms (%.2fms/call) shard_nb_100x=%.1fms (%.2fms/call) workerHits=%d", tMs, tMs / 100.0, nbMs, nbMs / 100.0, srv.workerHits.get()))
         }
 
+        // 1b. Realistic 54,000-title /s/v1/ids.json parse & binary-search benchmark (~750 KB JSON, 36k movies + 18k TV)
+        val bigIdsJson = buildString(800_000) {
+            append("""{"v":1,"m":[603,133093""")
+            for (i in 1 until 36_000) {
+                val tid = 1000 + i * 3
+                val inum = 100_000 + ((i * 7919) % 35_000_000)
+                append(',').append(tid).append(',').append(inum)
+            }
+            append("""],"t":[1396,903747""")
+            for (i in 1 until 18_000) {
+                val tid = 2000 + i * 3
+                val inum = 200_000 + ((i * 6271) % 35_000_000)
+                append(',').append(tid).append(',').append(inum)
+            }
+            append("]}")
+        }
+        TimedServer { path ->
+            if (path == "/s/v1/ids.json") 200 to bigIdsJson else 404 to "{}"
+        }.use { srv ->
+            val cat = VeraCatalogClient(
+                diskCache = null,
+                baseUrl = "http://127.0.0.1:${srv.port}",
+                staticBaseUrl = "http://127.0.0.1:${srv.port}",
+                clientOverride = OkHttpClient(),
+            )
+            repeat(3) {
+                cat.clearMemory()
+                assertTrue(cat.ensureStaticIdMap())
+            }
+            val p0 = System.nanoTime()
+            repeat(10) {
+                cat.clearMemory()
+                assertTrue(cat.ensureStaticIdMap())
+            }
+            val parseMs = (System.nanoTime() - p0) / 1_000_000.0 / 10.0
+            val l0 = System.nanoTime()
+            var hits = 0
+            repeat(10_000) { idx ->
+                val tid = 1000 + ((idx % 35_000) + 1) * 3
+                if (cat.lookupStaticImdbId("movie", tid) != null) hits++
+            }
+            val lookupMs = (System.nanoTime() - l0) / 1_000_000.0
+            assertEquals(10_000, hits)
+            assertEquals("tt0133093", cat.lookupStaticImdbId("movie", 603))
+            assertEquals(603, cat.lookupStaticTmdbId("movie", "tt0133093"))
+            assertEquals("tt0903747", cat.lookupStaticImdbId("tv", 1396))
+            assertEquals(1396, cat.lookupStaticTmdbId("tv", "tt0903747"))
+            assertEquals("54k ids.json benchmark must never hit dynamic Worker", 0, srv.workerHits.get())
+            println(String.format(Locale.US, "PERF ids_54k_bytes=%d parse_avg=%.2fms lookup_10k=%.2fms workerHits=%d", bigIdsJson.length, parseMs, lookupMs, srv.workerHits.get()))
+        }
+
         // 2. End-to-end About & MoreLike latency with realistic network RTTs
         val tShardPath = "/s/v1/t/${VeraCatalogClient.shardOf("tt0133093", 12)}.json"
         val nbShardPath = "/s/v1/nb/${VeraCatalogClient.shardOf("movie:603", 12)}.json"
@@ -142,9 +197,16 @@ class TitlePagePerfBenchmarkTest {
         val staticTDelay = AtomicInteger(650)
         val staticNbDelay = AtomicInteger(283)
         val staticFrDelay = AtomicInteger(197)
+        val staticIdsDelay = AtomicInteger(180)
+        val idsPairs = buildString {
+            append("603,133093")
+            for (i in 0 until 12) append(",${3000 + i},${9003000 + i}")
+        }
+        val idsJson = """{"v":1,"m":[$idsPairs],"t":[]}"""
 
         TimedServer { path ->
             when {
+                path == "/s/v1/ids.json" -> { Thread.sleep(staticIdsDelay.get().toLong()); 200 to idsJson }
                 path == tShardPath -> { Thread.sleep(staticTDelay.get().toLong()); 200 to realTShard }
                 path == nbShardPath -> { Thread.sleep(staticNbDelay.get().toLong()); 200 to realNbShard }
                 path == frtShardPath -> { Thread.sleep(175); 200 to """{"tt0133093":"tvdb:3"}""" }
@@ -210,7 +272,7 @@ class TitlePagePerfBenchmarkTest {
 
             // Cold About (with slow static t shard = 650ms while TMDB takes 440ms)
             val a0 = System.nanoTime()
-            val ab1 = about.about("movie", "tt0133093")
+            val ab1 = about.about("movie", "tt0133093", defaultAudience = true)
             val abColdMs = (System.nanoTime() - a0) / 1_000_000
             assertNotNull(ab1)
 
@@ -238,10 +300,10 @@ class TitlePagePerfBenchmarkTest {
             assertNotNull(catalog.fetchTitleIntel("tt0133093"))
             catalog.clearMemory(); tmdb.clearMemory(); moreLike.clearMemory(); about.clearMemory()
             // Remove veraAbout disk cache so About runs fresh with disk-cached title/tmdbId
-            disk.remove("veraAbout:v9:movie:tt0133093:t${VeraPluginSettings.fingerprint("bench-key")}")
+            disk.remove("veraAbout:v10:movie:tt0133093:t${VeraPluginSettings.fingerprint("bench-key")}")
             srv.findHits.set(0)
             val a1 = System.nanoTime()
-            assertNotNull(about.about("movie", "tt0133093"))
+            assertNotNull(about.about("movie", "tt0133093", defaultAudience = true))
             val abRestartMs = (System.nanoTime() - a1) / 1_000_000
             val abRestartFinds = srv.findHits.get()
 
@@ -268,7 +330,9 @@ class TitlePagePerfBenchmarkTest {
             val mlPrefetchedMs = (System.nanoTime() - m4) / 1_000_000
 
             assertEquals("default-audience title-page pipeline must make 0 dynamic Worker calls", 0, srv.workerHits.get())
-            println("PERF about_cold=${abColdMs}ms about_restart=${abRestartMs}ms(finds=$abRestartFinds) moreLike16_cold=${ml16ColdMs}ms(finds=$ml16Finds) moreLike2_cold=${ml2ColdMs}ms moreLike2_restart=${mlRestartMs}ms(finds=$mlRestartFinds) moreLike_edgeHit=${mlEdgeHitMs}ms moreLike_prefetched=${mlPrefetchedMs}ms workerHits=${srv.workerHits.get()}")
+            assertEquals("C2 fast path must make 0 TMDB discover fan-out calls", 0, srv.discoverHits.get())
+            assertEquals("C2 with ids.json must make 0 TMDB external_ids calls", 0, srv.extIdHits.get())
+            println("PERF about_cold=${abColdMs}ms about_restart=${abRestartMs}ms(finds=$abRestartFinds) moreLike16_cold=${ml16ColdMs}ms(finds=$ml16Finds) moreLike2_cold=${ml2ColdMs}ms moreLike2_restart=${mlRestartMs}ms(finds=$mlRestartFinds) moreLike_edgeHit=${mlEdgeHitMs}ms moreLike_prefetched=${mlPrefetchedMs}ms workerHits=${srv.workerHits.get()} discoverHits=${srv.discoverHits.get()} extIdHits=${srv.extIdHits.get()}")
         }
     }
 }

@@ -70,17 +70,17 @@ class VeraAboutClient(
      * Fetches and merges About metadata for `type` (`"movie"` or `"series"`) and IMDb `id` (`tt\d+`),
      * returning `null` for invalid inputs or when Cinemeta yields no `meta`.
      */
-    suspend fun about(type: String, id: String): JSONObject? {
+    suspend fun about(type: String, id: String, defaultAudience: Boolean = false): JSONObject? {
         // A shared fetch cancelled under us by clearMemory() on a key change retries once with fresh keys.
         return try {
-            aboutOnce(type, id)
+            aboutOnce(type, id, defaultAudience)
         } catch (ce: CancellationException) {
             currentCoroutineContext().ensureActive()
-            aboutOnce(type, id)
+            aboutOnce(type, id, defaultAudience)
         }
     }
 
-    private suspend fun aboutOnce(type: String, id: String): JSONObject? {
+    private suspend fun aboutOnce(type: String, id: String, defaultAudience: Boolean): JSONObject? {
         val cleanId = id.trim()
         if (!IMDB_ID_RE.matches(cleanId) || (type != "movie" && type != "series")) return null
 
@@ -101,7 +101,7 @@ class VeraAboutClient(
             fromCached = { AboutOutcome(it, cacheInRecent = true) },
             extractCacheValue = { outcome -> if (outcome.cacheInRecent) outcome.json else null },
         ) {
-            fetch(type, cleanId, tmdbToken, tvdbKey, cacheKey)
+            fetch(type, cleanId, tmdbToken, tvdbKey, cacheKey, defaultAudience)
         }.json
     }
 
@@ -111,6 +111,7 @@ class VeraAboutClient(
         tmdbToken: String,
         tvdbKey: String,
         cacheKey: String,
+        defaultAudience: Boolean,
     ): AboutOutcome = coroutineScope {
         val shaky = AtomicBoolean(false)
         val started = clock()
@@ -122,7 +123,7 @@ class VeraAboutClient(
                 VeraCatalogClient.TitleIntelResult(matched, res.failed)
             }
         }
-        val tmdbAhead = if (tmdbToken.isNotEmpty()) workScope.async { tmdbLookup(type, cleanId, catalogAhead) } else null
+        val tmdbAhead = if (tmdbToken.isNotEmpty()) workScope.async { tmdbLookup(type, cleanId, catalogAhead, defaultAudience) } else null
         val tvdbAhead = if (tvdbKey.isNotEmpty()) {
             workScope.async(start = CoroutineStart.LAZY) {
                 tvdb.tvdbLookup(type, cleanId, shaky) {
@@ -159,45 +160,56 @@ class VeraAboutClient(
         type: String,
         cleanId: String,
         catalogAhead: Deferred<VeraCatalogClient.TitleIntelResult>? = null,
+        defaultAudience: Boolean = false,
     ): TmdbLookup = coroutineScope {
         val kind = if (type == "movie") "movie" else "tv"
-        val cachedId = catalog?.resolveCachedTmdbId(cleanId, kind) ?: tmdb.cachedTmdbIdForImdb(cleanId, kind)
+        val cachedId = catalog?.resolveCachedTmdbId(cleanId, kind)
+            ?: (if (defaultAudience && catalog?.staticEnabled() == true) catalog.resolveCachedOrDiskStaticTmdbId(kind, cleanId) else null)
+            ?: tmdb.cachedTmdbIdForImdb(cleanId, kind)
         if (cachedId != null) {
             val info = tmdb.detailForAbout(kind, cachedId, timeoutMs = 5000)
             if (info != null) return@coroutineScope TmdbLookup(JSONObject(), cachedId, info)
             // Cached ID may be stale or deleted on TMDB: fall back once to `/find`.
         }
-        val findDef = async { withTimeoutOrNull(FIND_TIMEOUT_MS) { tmdb.findByImdb(cleanId) } }
-        var triedCatId: Int? = cachedId
-        if (catalogAhead != null) {
-            // Race static/catalog title intel against TMDB `/find`: whichever yields a valid TMDB ID first
-            // immediately fires `detailForAbout`, cutting cold latency whenever Cloudflare edge beats `/find`.
-            val first = select<Pair<String, Any?>> {
-                findDef.onAwait { "find" to it }
-                catalogAhead.onAwait { "cat" to it }
-            }
-            if (first.first == "cat") {
-                val catId = (first.second as? VeraCatalogClient.TitleIntelResult)?.title
-                    ?.takeIf { it.optStr("media") == kind }
-                    ?.optInt("tmdbId", 0)
-                    ?.takeIf { it > 0 && it != triedCatId }
-                if (catId != null) {
-                    triedCatId = catId
-                    val info = tmdb.detailForAbout(kind, catId, timeoutMs = 5000)
-                    if (info != null) {
-                        findDef.cancel()
-                        return@coroutineScope TmdbLookup(JSONObject(), catId, info)
+        // Warm `/s/v1/ids.json` lazily once per 24h for default audience only (`CatalogStaticSpec.staticIdMapAllowed`).
+        val idMapWarmJob = if (defaultAudience && cachedId == null && catalog?.staticEnabled() == true) {
+            launch { catalog.ensureStaticIdMap() }
+        } else null
+        try {
+            val findDef = async { withTimeoutOrNull(FIND_TIMEOUT_MS) { tmdb.findByImdb(cleanId) } }
+            var triedCatId: Int? = cachedId
+            if (catalogAhead != null) {
+                // Race static/catalog title intel against TMDB `/find`: whichever yields a valid TMDB ID first
+                // immediately fires `detailForAbout`, cutting cold latency whenever Cloudflare edge beats `/find`.
+                val first = select<Pair<String, Any?>> {
+                    findDef.onAwait { "find" to it }
+                    catalogAhead.onAwait { "cat" to it }
+                }
+                if (first.first == "cat") {
+                    val catId = (first.second as? VeraCatalogClient.TitleIntelResult)?.title
+                        ?.takeIf { it.optStr("media") == kind }
+                        ?.optInt("tmdbId", 0)
+                        ?.takeIf { it > 0 && it != triedCatId }
+                    if (catId != null) {
+                        triedCatId = catId
+                        val info = tmdb.detailForAbout(kind, catId, timeoutMs = 5000)
+                        if (info != null) {
+                            findDef.cancel()
+                            return@coroutineScope TmdbLookup(JSONObject(), catId, info)
+                        }
                     }
                 }
             }
+            val found = findDef.await()
+            val hit = found
+                ?.optJSONArray(if (kind == "movie") "movie_results" else "tv_results")
+                .firstJsonObject()
+            val hitId = hit?.optInt("id", 0)?.takeIf { it > 0 }
+            val info = if (hitId != null && hitId != triedCatId) tmdb.detailForAbout(kind, hitId, timeoutMs = 5000) else null
+            TmdbLookup(found, hitId, info)
+        } finally {
+            idMapWarmJob?.cancel()
         }
-        val found = findDef.await()
-        val hit = found
-            ?.optJSONArray(if (kind == "movie") "movie_results" else "tv_results")
-            .firstJsonObject()
-        val hitId = hit?.optInt("id", 0)?.takeIf { it > 0 }
-        val info = if (hitId != null && hitId != triedCatId) tmdb.detailForAbout(kind, hitId, timeoutMs = 5000) else null
-        TmdbLookup(found, hitId, info)
     }
 
     private suspend fun build(

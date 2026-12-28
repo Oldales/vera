@@ -130,7 +130,7 @@ internal object VeraTitlePrefetch {
             } else null
             val aboutDeferred = async {
                 VeraAboutCache[t.type, t.id] ?: run {
-                    val o = net.about.about(t.type, t.id)
+                    val o = net.about.about(t.type, t.id, defaultAudience = defaultAudienceCheck())
                     // (an answer made without TMDB, as it was too slow, isn't kept: the page asks again for the full one)
                     VeraAbout.from(o)?.also { if (o?.optBoolean("withoutTmdb") != true) VeraAboutCache[t.type, t.id] = it }
                 }
