@@ -1,7 +1,7 @@
 /- Starting Google Cast (CastStart.kt). It takes too long for a screen to wait on, so a title page asks for it once it
    is drawn, and shows the cast button when the answer comes. Play and the player still wait for it when they need it
    first, so Cast can also be found by them while the start is on its way.
-   An open player doesn't wait for it any more: it asks to be told (`Waits`) and sends the start with its first picture (`Hold`). -/
+   An open player doesn't wait for it any more: it asks to be told (`Waits`) and sends the start once its first picture shows (`Hold`). -/
 namespace CastStart
 
 inductive State | idle | starting | ready | missing
@@ -96,45 +96,85 @@ theorem called_off_is_not_told (w : Waits) (n : Nat) (h : n ∉ w.told) :
     n ∉ (ask (ask w (.callOff n)) (.cast .found)).told := by
   simp [ask, step, h]
 
-/-- Asking to be told sends no start: that waits for the first picture. -/
+/-- Asking to be told sends no start: that waits until the first picture shows. -/
 theorem asking_sends_nothing (w : Waits) (n : Nat) : (ask w (.whenReady n)).state = w.state := by
   simp only [ask]; split <;> rfl
 
 /-! ## When a player sends the start
 
-  Google does part of it on the main thread, which would hold up the first picture. So it goes with that picture, or after a
-  while without one (only sound, or a slow link). -/
+  Google does part of it on the main thread, which would hold up the first picture, or the loading screen's fade over it. So
+  it goes a moment after that picture (`shownMs`), or after a while without one (only sound, or a slow link). -/
+
+/-- How long the loading screen fades over the first picture, and how long after that picture the start is sent -/
+def fadeMs : Nat := 180
+def shownMs : Nat := 250
+
+theorem after_the_fade : fadeMs < shownMs := by decide
 
 inductive Moment
   | picture
-  | late     -- the while is over
+  | shown    -- `shownMs` after the first picture
+  | late     -- the while without a picture is over
   | closed
   deriving DecidableEq
 
-/-- `holds`: the start is still to be sent. `sent`: how many were. -/
+inductive Phase | waiting | showing | over
+  deriving DecidableEq
+
+/-- `sent`: how many starts were. -/
 structure Hold where
-  holds : Bool := true
+  phase : Phase := .waiting
   sent : Nat := 0
   deriving DecidableEq
 
 def moment (h : Hold) : Moment → Hold
-  | .closed => { h with holds := false }
-  | _ => if h.holds then { holds := false, sent := h.sent + 1 } else h
+  | .picture => if h.phase = .waiting then { h with phase := .showing } else h
+  | .shown => if h.phase = .showing then { phase := .over, sent := h.sent + 1 } else h
+  | .late => if h.phase = .waiting then { phase := .over, sent := h.sent + 1 } else h
+  | .closed => { h with phase := .over }
 
-theorem nothing_after (l : List Moment) (h : Hold) (hh : h.holds = false) : l.foldl moment h = h := by
+theorem nothing_after (l : List Moment) (h : Hold) (hh : h.phase = .over) : l.foldl moment h = h := by
   induction l with
   | nil => rfl
   | cons m l ih =>
     have : moment h m = h := by cases h; cases m <;> simp_all [moment]
     rw [List.foldl_cons, this, ih]
 
-/-- Whichever comes first sends it, and nothing later sends another. -/
-theorem first_one_sends (m : Moment) (l : List Moment) (h : m ≠ .closed) : ((m :: l).foldl moment {}).sent = 1 := by
-  rw [List.foldl_cons, nothing_after l _ (by cases m <;> simp_all [moment])]
+/-- The picture itself never sends it: nothing holds that up. -/
+theorem picture_sends_nothing (h : Hold) : (moment h .picture).sent = h.sent := by
+  simp only [moment]; split <;> rfl
+
+/-- Once there is a picture, only the moment after it sends: not the while without one, even if it ends in between, nor
+    another picture. -/
+theorem only_shown_sends (h : Hold) (m : Moment) (hh : h.phase = .showing) (hs : (moment h m).sent ≠ h.sent) : m = .shown := by
   cases m <;> simp_all [moment]
 
-/-- A player that closed before either sends none. -/
-theorem closed_sends_none (l : List Moment) : ((.closed :: l).foldl moment {}).sent = 0 := by
+/-- It is sent a moment after the picture, once, whatever comes later. -/
+theorem picture_then_one (l : List Moment) : ((.picture :: .shown :: l).foldl moment {}).sent = 1 := by
+  rw [List.foldl_cons, List.foldl_cons, nothing_after l _ rfl]; rfl
+
+/-- Without a picture it is sent after the while, once. -/
+theorem late_then_one (l : List Moment) : ((.late :: l).foldl moment {}).sent = 1 := by
   rw [List.foldl_cons, nothing_after l _ rfl]; rfl
+
+/-- Never two, in whatever order things come. -/
+theorem never_two (l : List Moment) : (l.foldl moment {}).sent ≤ 1 := by
+  have key : ∀ (l : List Moment) (h : Hold), h.sent ≤ 1 → (h.phase ≠ .over → h.sent = 0) → (l.foldl moment h).sent ≤ 1 := by
+    intro l
+    induction l with
+    | nil => exact fun _ h _ => h
+    | cons m l ih =>
+      intro h h1 h2
+      obtain ⟨p, n⟩ := h
+      apply ih <;> cases m <;> cases p <;> simp_all [moment]
+  exact key l {} (by decide) (fun _ => rfl)
+
+/-- A player that closed sends none from then on. -/
+theorem closed_sends_none (h : Hold) (l : List Moment) : ((.closed :: l).foldl moment h).sent = h.sent := by
+  rw [List.foldl_cons, nothing_after l _ rfl]; rfl
+
+/-- Also one that closed right after its first picture. -/
+theorem closed_before_it_shows (l : List Moment) : ((.picture :: .closed :: l).foldl moment {}).sent = 0 := by
+  rw [List.foldl_cons, closed_sends_none]; rfl
 
 end CastStart

@@ -51,13 +51,18 @@ class CastStartTest {
     }
 
     @Test
-    fun aPlayerSendsTheStartWithItsFirstPicture() {
+    fun aPlayerSendsTheStartOnceItsFirstPictureShows() {
         val later = Later()
         var sent = 0
         val cast = CastWithPicture({ what, ms -> later.waiting += what to ms }, { what -> later.waiting.removeAll { it.first === what } }) { sent++ }
         assertEquals("not while it loads", 0, sent)
         assertEquals(listOf(CastWithPicture.LATE_MS), later.waiting.map { it.second })
         cast.picture()
+        assertEquals("not while the loading screen fades over it", 0, sent)
+        assertEquals("only that is waited for", listOf(CastWithPicture.SHOWN_MS), later.waiting.map { it.second })
+        cast.picture()
+        assertEquals("once", 1, later.waiting.size)
+        later.over()
         assertEquals(1, sent)
         assertTrue("nothing waits any more", later.waiting.isEmpty())
         cast.picture() // (another one comes after each jump)
@@ -73,6 +78,33 @@ class CastStartTest {
         assertEquals(1, sent)
         cast.picture()
         assertEquals("the picture came late", 1, sent)
+        assertTrue(later.waiting.isEmpty())
+    }
+
+    @Test
+    fun theWhileEndingRightAfterThePictureDoesNotSendItEarly() {
+        val later = Later()
+        var sent = 0
+        val cast = CastWithPicture({ what, ms -> later.waiting += what to ms }, { what -> later.waiting.removeAll { it.first === what } }) { sent++ }
+        val late = later.waiting.single().first
+        cast.picture()
+        late.run() // (it was already on its way)
+        assertEquals(0, sent)
+        later.over()
+        assertEquals(1, sent)
+    }
+
+    @Test
+    fun aPlayerThatClosedRightAfterItsFirstPictureSendsNone() {
+        val later = Later()
+        var sent = 0
+        val cast = CastWithPicture({ what, ms -> later.waiting += what to ms }, { what -> later.waiting.removeAll { it.first === what } }) { sent++ }
+        cast.picture()
+        val shown = later.waiting.single().first
+        cast.close()
+        assertTrue(later.waiting.isEmpty())
+        shown.run() // (it was already on its way)
+        assertEquals(0, sent)
     }
 
     @Test
@@ -88,7 +120,7 @@ class CastStartTest {
         assertEquals(0, sent)
     }
 
-    /** A player asks to be told, and only sends the start with its first picture */
+    /** A player asks to be told, and only sends the start once its first picture shows */
     @Test
     fun whoeverWaitsIsToldOnceInTurn() {
         val start = CastStart()

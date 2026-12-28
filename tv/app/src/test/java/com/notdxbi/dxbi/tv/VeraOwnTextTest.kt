@@ -2,12 +2,17 @@ package com.notdxbi.dxbi.tv
 
 import androidx.media3.common.C
 import androidx.media3.common.Format
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.decoder.DecoderInputBuffer
 import androidx.media3.exoplayer.FormatHolder
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.source.MediaPeriod
+import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.SampleStream
 import androidx.media3.exoplayer.trackselection.ExoTrackSelection
+import androidx.media3.exoplayer.upstream.Allocator
+import com.notdxbi.dxbi.tv.playback.VeraExtractors
 import com.notdxbi.dxbi.tv.playback.VeraOwnText
 import com.notdxbi.dxbi.tv.playback.VeraTextTracks
 import org.junit.Assert.assertArrayEquals
@@ -223,6 +228,76 @@ class VeraOwnTextTest {
         keyframes = emptyList()
         assertEquals("a file that can't be jumped in", 0L, p.getAdjustedSeekPositionUs(85 * S, near))
         assertEquals(0L, p.getAdjustedSeekPositionUs(5 * S, near))
+    }
+
+    /** A video of this kind. Its address is left out: that is Android's, and with a kind nobody asks for it. */
+    private fun item(mime: String): MediaItem {
+        val unsafe = Class.forName("sun.misc.Unsafe").getDeclaredField("theUnsafe").apply { isAccessible = true }.get(null)
+        val where = unsafe.javaClass.getMethod("allocateInstance", Class::class.java).invoke(unsafe, MediaItem.LocalConfiguration::class.java)
+        fun set(on: Any, name: String, to: Any) = on.javaClass.getField(name).apply { isAccessible = true }.set(on, to)
+        set(where, "mimeType", mime)
+        return MediaItem.Builder().setMediaId("film").build().also { set(it, "localConfiguration", where) }
+    }
+
+    @Test
+    fun `a video in parts lands by the same rule, and is Media3's own otherwise`() {
+        val near = SeekParameters(5 * S, 5 * S)
+        for (mime in listOf(MimeTypes.APPLICATION_M3U8, MimeTypes.APPLICATION_MPD)) {
+            var part = 72 * S
+            var told: MediaPeriod.Callback? = null
+            val asked = ArrayList<String>()
+            val parts = fake<MediaPeriod> { name, args ->
+                asked += name
+                when (name) {
+                    // (as HlsChunkSource without EXT-X-INDEPENDENT-SEGMENTS: the start of the part, twice)
+                    "getAdjustedSeekPositionUs" -> (args[1] as SeekParameters).resolveSeekPositionUs(args[0] as Long, part, part)
+                    "prepare" -> told = args[0] as MediaPeriod.Callback
+                    "getBufferedPositionUs" -> 90 * S
+                    "seekToUs" -> args[0]
+                    "getStreamKeys" -> emptyList<Any>()
+                    else -> error(name)
+                }
+            }
+            var released: Any? = null
+            val media3s = fake<MediaSource> { name, args ->
+                when (name) {
+                    "createPeriod" -> parts
+                    "releasePeriod" -> released = args[0]
+                    else -> error(name)
+                }
+            }
+            val item = item(mime)
+            assertFalse(VeraOwnText.hosts(item))
+            val sources = fake<MediaSource.Factory> { name, _ -> if (name == "createMediaSource") media3s else error(name) }
+            val source = VeraOwnText(sources, VeraExtractors(null)) {}.createMediaSource(item)
+            val period = source.createPeriod(MediaSource.MediaPeriodId("film"), fake<Allocator> { name, _ -> error(name) }, 0)
+
+            assertEquals("Media3's own", 80 * S, parts.getAdjustedSeekPositionUs(85 * S, near))
+            assertEquals(mime, 85 * S, period.getAdjustedSeekPositionUs(85 * S, near))
+            assertEquals(72 * S, period.getAdjustedSeekPositionUs(85 * S, SeekParameters.CLOSEST_SYNC))
+            assertEquals(85 * S, period.getAdjustedSeekPositionUs(85 * S, SeekParameters.EXACT))
+            part = 80 * S
+            assertEquals("a part that starts there", 80 * S, period.getAdjustedSeekPositionUs(85 * S, near))
+
+            // (the player only knows the period it was given)
+            val heard = ArrayList<Any?>()
+            period.prepare(object : MediaPeriod.Callback {
+                override fun onPrepared(mediaPeriod: MediaPeriod) { heard += mediaPeriod }
+                override fun onContinueLoadingRequested(source: MediaPeriod) { heard += source }
+            }, 0)
+            told!!.onPrepared(parts)
+            told!!.onContinueLoadingRequested(parts)
+            assertEquals(2, heard.size)
+            heard.forEach { assertSame(period, it) }
+
+            asked.clear()
+            assertEquals(90 * S, period.bufferedPositionUs)
+            assertEquals(6 * S, period.seekToUs(6 * S))
+            period.getStreamKeys(emptyList())
+            assertEquals(listOf("getBufferedPositionUs", "seekToUs", "getStreamKeys"), asked)
+            source.releasePeriod(period)
+            assertSame("Media3 gets its own back", parts, released)
+        }
     }
 
     private companion object {

@@ -42,29 +42,41 @@ class CastStart {
 }
 
 /**
- * Sends Cast's start with a player's first picture, as part of it is on the main thread and would hold that up, or after
- * [LATE_MS] without one (only sound, a slow link). Once, and not any more after [close]. [later] and [forget]: a Handler's.
+ * Sends Cast's start once a player's first picture shows, as part of it is on the main thread: [SHOWN_MS] after that picture, when the
+ * loading screen has faded, or after [LATE_MS] without one (only sound, a slow link). Once, and not any more after [close].
+ * [later] and [forget]: a Handler's.
  */
-internal class CastWithPicture(later: (Runnable, Long) -> Unit, private val forget: (Runnable) -> Unit, private val start: () -> Unit) {
-    private var holds = true
-    private val late = Runnable(::picture)
+internal class CastWithPicture(private val later: (Runnable, Long) -> Unit, private val forget: (Runnable) -> Unit, private val start: () -> Unit) {
+    private enum class State { WAITING, SHOWING, OVER }
+    private var state = State.WAITING
+    private val late = Runnable { if (state == State.WAITING) send() }
+    private val shown = Runnable { if (state == State.SHOWING) send() }
 
     init {
         later(late, LATE_MS)
     }
 
     fun picture() {
-        if (!holds) return
+        if (state != State.WAITING) return
+        state = State.SHOWING
+        forget(late)
+        later(shown, SHOWN_MS)
+    }
+
+    fun close() {
+        state = State.OVER
+        forget(late)
+        forget(shown)
+    }
+
+    private fun send() {
         close()
         start()
     }
 
-    fun close() {
-        holds = false
-        forget(late)
-    }
-
     companion object {
         const val LATE_MS = 2_000L
+        /** Past the loading screen's fade over the first picture (180 ms) */
+        const val SHOWN_MS = 250L
     }
 }

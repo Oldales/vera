@@ -138,7 +138,7 @@ class VeraOwnText(
 
     override fun createMediaSource(item: MediaItem): MediaSource {
         val source = sources.createMediaSource(item)
-        if (!hosts(item)) return source
+        if (!hosts(item)) return PartsSource(source)
         return Source(source, files = item.localConfiguration!!.subtitleConfigurations.isNotEmpty())
     }
 
@@ -161,6 +161,29 @@ class VeraOwnText(
         }
 
         override fun releasePeriod(mediaPeriod: MediaPeriod) = super.releasePeriod((mediaPeriod as Period).inner)
+    }
+
+    /** A video in parts (HLS, DASH): its tracks are Media3's own, and only where a jump lands is Vera's */
+    private class PartsSource(source: MediaSource) : WrappingMediaSource(source) {
+        override fun createPeriod(id: MediaSource.MediaPeriodId, allocator: Allocator, startPositionUs: Long): MediaPeriod =
+            PartsPeriod(super.createPeriod(id, allocator, startPositionUs))
+
+        override fun releasePeriod(mediaPeriod: MediaPeriod) = super.releasePeriod((mediaPeriod as PartsPeriod).inner)
+    }
+
+    /** Media3 knows only where a part starts, and of an HLS list that doesn't promise a keyframe there, only the one before */
+    private class PartsPeriod(val inner: MediaPeriod) : MediaPeriod by inner {
+        // (the player knows this period, not the one inside)
+        override fun prepare(callback: MediaPeriod.Callback, positionUs: Long) = inner.prepare(object : MediaPeriod.Callback {
+            override fun onPrepared(mediaPeriod: MediaPeriod) = callback.onPrepared(this@PartsPeriod)
+            override fun onContinueLoadingRequested(source: MediaPeriod) = callback.onContinueLoadingRequested(this@PartsPeriod)
+        }, positionUs)
+
+        // (`by` leaves out what has a default in Java)
+        override fun getStreamKeys(trackSelections: List<ExoTrackSelection>) = inner.getStreamKeys(trackSelections)
+
+        override fun getAdjustedSeekPositionUs(positionUs: Long, seekParameters: SeekParameters): Long =
+            VeraSeekMode.landing(positionUs, seekParameters) { inner.getAdjustedSeekPositionUs(positionUs, it) }
     }
 
     /** [files]: the video has subtitle files next to it, and then Media3 starts the ids of the video's own tracks with "0:" */

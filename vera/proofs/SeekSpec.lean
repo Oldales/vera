@@ -1,7 +1,7 @@
 /- Where a jump in the video lands (VeraSeekMode.kt; the bar's finger: SeekLine.kt). A jump to an exact place has to decode
    everything since the keyframe before it, a second or more in a 4K file. One that may land on a keyframe near there shows a
    picture at once. So the viewer's own jumps may (±10 s, the bar, a slide, Skip intro), but never so far off that a press
-   forward goes back. With no keyframe that near they are exact too (`VeraOwnText.Period`).
+   forward goes back. With no keyframe that near they are exact too (`VeraOwnText`).
    A watch party, the place a video starts at and seeks for subtitles stay exact.
    Times in milliseconds. A keyframe's place is `k`. -/
 namespace Seek
@@ -87,7 +87,8 @@ theorem part_stays_near (from_ to length : Nat) : ∃ m, slack from_ to length (
 def off (a b : Int) : Int := if a ≤ b then b - a else a - b
 
 /-- Media3's own choice. `a`, `b`: the keyframes before and after the place (the same one twice when it is on one, or past
-    the last). -/
+    the last). For a video in parts (HLS, DASH) they are the starts of parts, and an HLS list without
+    `EXT-X-INDEPENDENT-SEGMENTS` only has the one before, twice. -/
 def media3 (to before after a b : Int) : Int :=
   if to - before ≤ a ∧ a ≤ to + after then
     if to - before ≤ b ∧ b ≤ to + after then
@@ -123,6 +124,14 @@ theorem none_near_is_exact (to before after a b : Int) (h : 0 < before) (h' : be
     adjusted to before after a b = to := by
   unfold adjusted previous media3
   unfold farthest at *
+  repeat' split
+  all_goals omega
+
+/-- An HLS list that only tells of the part's start, further back than the slack: exactly there, where Media3 goes to the edge. -/
+theorem only_one_before_is_exact (to before after a : Int) (h : 0 < before) (h' : before < farthest) (hs : 0 ≤ after)
+    (ha : a < to - before) : media3 to before after a a = to - before ∧ adjusted to before after a a = to := by
+  refine ⟨?_, none_near_is_exact to before after a a h h' hs (by omega) (by omega)⟩
+  unfold media3
   repeat' split
   all_goals omega
 

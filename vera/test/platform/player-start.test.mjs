@@ -7,7 +7,7 @@ const source = (set, file) => readFileSync(new URL(`../../../tv/app/src/${set}/j
 const player = source("main", "PlayerActivity.kt");
 const phone = source("mobile", "PhonePlayer.kt");
 
-test("Google Cast starts with the first picture, and the player never waits for it", () => {
+test("Google Cast starts once the first picture shows, and the player never waits for it", () => {
   // (Cast.context, connected and watch all wait for the first start)
   assert.doesNotMatch(phone, /Cast\.(context|connected|watch)\(/);
   assert.match(phone, /can && Cast\.ready/);

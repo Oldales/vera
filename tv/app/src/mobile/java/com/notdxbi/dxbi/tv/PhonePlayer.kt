@@ -62,7 +62,7 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
     /** Cast isn't there yet: calls off hearing about it */
     private var stopCastWait: (() -> Unit)? = null
     private var stopCastListener: (() -> Unit)? = null
-    /** Cast's start waits for the first picture: calls it off */
+    /** Cast's start waits until the first picture shows: calls it off */
     private var stopCastStart: (() -> Unit)? = null
 
     private fun handOff() {
@@ -161,7 +161,7 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
         session = MediaSession.Builder(activity, exo).setId("dxbi-player-${System.identityHashCode(this)}").build()
         // Vera: a Chromecast chosen with the player's Cast button: the stream carries on there from this
         // second, and this player closes without reporting (the cast reports from then on)
-        // (Cast's first start takes 0.15 to 0.25 s: [prepared] has it sent with the first picture, and the video doesn't wait)
+        // (Cast's first start takes 0.15 to 0.25 s: [prepared] has it sent once the first picture shows, and the video doesn't wait)
         if (!isLocal) stopCastWait = Cast.whenReady(activity) { cast ->
             val manager = cast.sessionManager
             val listener = object : com.google.android.gms.cast.framework.SessionManagerListener<com.google.android.gms.cast.framework.CastSession> {

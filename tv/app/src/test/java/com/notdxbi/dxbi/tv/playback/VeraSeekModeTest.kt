@@ -60,6 +60,17 @@ class VeraSeekModeTest {
         }
     }
 
+    /** HLS without `EXT-X-INDEPENDENT-SEGMENTS`: Media3 only has the start of the part the place is in, for both keyframes */
+    @Test
+    fun anHlsPartThatStartsTooFarBackIsNotGoneTo() {
+        val near = SeekParameters(5_000_000, 5_000_000)
+        val part = 72_000_000L
+        assertEquals("Media3's own", 80_000_000L, near.resolveSeekPositionUs(85_000_000, part, part))
+        assertEquals(85_000_000L, VeraSeekMode.landing(85_000_000, near) { it.resolveSeekPositionUs(85_000_000, part, part) })
+        assertEquals("one near enough", part, VeraSeekMode.landing(76_000_000, near) { it.resolveSeekPositionUs(76_000_000, part, part) })
+        assertEquals("right at the edge", part, VeraSeekMode.landing(77_000_000, near) { it.resolveSeekPositionUs(77_000_000, part, part) })
+    }
+
     /** The earliest place it may go to can be a keyframe: that one shows at once */
     @Test
     fun aKeyframeRightAtTheEdgeIsTaken() {
