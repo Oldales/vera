@@ -17,6 +17,8 @@
 
 **Subtitles that are two seconds late.** Vera listens to the voices and moves the subtitles to match. We tried it on seven episodes: 15% of the lines were on time before, 88% after. [Here's the test.](tv/README.md#subtitles-that-sync-themselves-phone-player-and-casts) *(Android phone)*
 
+**You change the subtitles and the film starts loading again.** Pick another one and it just shows up, while the film plays on. *(Android phone and TV)*
+
 **You cast it, and the TV plays a silent film.** That's usually Dolby or DTS sound the TV can't handle. Vera converts it on your phone as it plays. *(Android phone)*
 
 **It gets to the good part and starts buffering.** When your connection can't keep up, Vera finds a lighter copy and puts a button on the screen. One tap and you're back where you were. *(Android phone)*
@@ -25,10 +27,13 @@
 
 **Your Continue Watching is full of someone else's cartoons.** Up to eight profiles, each with their own history and Home. Kids profiles get an age limit, and you get a PIN.
 
+**New phone, new TV, set it all up again.** Sign in and it's there: your addons, your profiles, your Home, and the minute you stopped at.
+
 <img src="./.github/readme-images/player.webp" alt="Vera's player with The General from 1926: Buster Keaton sits on the front of a moving train with a plank in his arms, and the subtitle reads: piano, faster" width="100%" />
 
 ## Also in there
 
+- **A Home you arrange yourself.** Put the rows in your order, hide the ones you never open, and add one for a mood. Every profile gets its own.
 - **Moods**, for when "I don't know, something cozy" is the whole plan. Or type your own: "90s heist, no horror".
 - **Your phone as the TV's remote.** Pick 4K, 1080p or 720p, fix the subtitles from the couch, and move the film from phone to TV and back without losing your place. *(Android phone)*
 - **Anime signs** in their own fonts and colours, right where they belong.
@@ -39,7 +44,7 @@
 - **Share your setup:** give a friend your addons with an 8-character code. Nothing leaves until you say yes.
 - **Lumi**, up there, who keeps you company while things load and owns several hats.
 
-And what you'd hope for: downloads by the episode or the season, skip intro and credits, a Home you arrange yourself, watch parties, and watch stats you may not want to see.
+And what you'd hope for: downloads by the episode or the season, skip intro and credits, watch parties, and watch stats you may not want to see.
 
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="./.github/readme-images/in-motion-still.webp" />
