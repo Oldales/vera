@@ -71,7 +71,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
             return true;
           });
         }
-        return list;
+        return list.filter((x) => !x || x.adult !== true || veraAdultOptIn());
       }
 
       function hasUndecidedKidsVerdict(items) {

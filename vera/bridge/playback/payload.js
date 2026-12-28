@@ -1,5 +1,6 @@
 // Playback payload construction, audio/accent enrichment, resume carry/restore, late skips/subtitles, and late next checks.
 import { veraMadeIn } from "../../playback/subtitle-start.js";
+import { veraAdultTitleMarked } from "../../core/adult-safety.js";
 
 // Stream summary for problem logs: never includes host/URL.
 export function describeStream(stream, url, torrent, headers) {
@@ -244,6 +245,8 @@ export function createPayloadHelper({
       background: meta.background || meta.poster || "",
       poster: meta.poster || "",
       veraAdult,
+      veraAdultTitle: api.streams.adultTitle(titleMeta, videoId),
+      veraAdultAllowed: veraAdultTitleMarked(titleMeta) && api.streams.adultOn(),
     };
     if (!playback.veraNext.length) playback.veraNext = playback.qualities.map((item) => item.link);
     if (pending.resume) playback.veraResume = veraCarryResume(pending.resume);

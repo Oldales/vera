@@ -357,7 +357,11 @@ class VeraAddonClient(
         supportsSkip: Boolean,
         forceNetwork: Boolean = false,
     ): DiscoverResult {
-        if (skip > 0 && !supportsSkip) return DiscoverResult(Load.Ready, emptyList(), nextPage = false, emptyList(), rawCount = 0)
+        val markedPage = extra.any { it.first == "genre" && adultGenre(it.second) }
+        val allowAdult = rules != null && rules.viewerId == expectedViewer && rules.kidsAge <= 0 && rules.adultContent
+        if ((skip > 0 && !supportsSkip) || (markedPage && !allowAdult)) {
+            return DiscoverResult(Load.Ready, emptyList(), nextPage = false, emptyList(), rawCount = 0)
+        }
         val fullExtra = if (skip > 0) {
             extra.filterNot { it.first == "skip" } + ("skip" to skip.toString())
         } else {
@@ -374,11 +378,13 @@ class VeraAddonClient(
         if (parsed.state != Load.Ready) {
             return DiscoverResult(Load.Err, emptyList(), nextPage = false, emptyList())
         }
-        val rawCount = parsed.items.size
+        // A required genre can mark the entire answer even when its previews have no genres.
+        val rows = if (markedPage) parsed.items.map { JSONObject(it.toString()).put("adult", true) } else parsed.items
+        val rawCount = rows.size
         val filtered = filterItems(
             rules = rules,
             expectedViewer = expectedViewer,
-            items = parsed.items,
+            items = rows,
             ageLookup = { t, id -> ageLookup.known(t, id) },
             genreLookup = { item -> resolveItemGenres(item) },
         )
@@ -388,7 +394,7 @@ class VeraAddonClient(
             nextPage = supportsSkip && rawCount > 0,
             pendingRestrict = filtered.pending,
             rawCount = rawCount,
-            rawItems = parsed.items,
+            rawItems = rows,
         )
     }
 
@@ -669,6 +675,7 @@ class VeraAddonClient(
         type: String,
         id: String,
         failedUrls: Set<String>,
+        includeAdult: Boolean = false,
     ): String? {
         if (!IMDB_ID_RE.matches(id)) return null
         val kind = if (type == "movie") "movie" else "series"
@@ -684,6 +691,7 @@ class VeraAddonClient(
             if (resp.code != 200) continue
             val poster = runCatching {
                 val meta = JSONObject(resp.body).optJSONObject("meta") ?: return@runCatching ""
+                if (!includeAdult && titleMarkedAdult(meta)) return null
                 if (meta.isNull("poster")) "" else meta.optString("poster", "")
             }.getOrNull().orEmpty()
             if (poster.startsWith("https://") &&

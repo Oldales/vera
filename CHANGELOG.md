@@ -6,6 +6,9 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Stream and profile safety (all devices)** — Vera checks filenames, URL folders and visible redirects before handing off a video. Unrelated releases need manual selection, even when the optional AI check is unavailable. These checks also cover alternate audio and Cast subtitle timing. Vera skips adult catalog options with 18+ off. A saved adult classification survives a metadata refresh. Search, previews, cached extras and marked downloads respect the current Viewer’s 18+ setting.
+
+
 - **Faster title-page posters, About, and More Like This (all platforms):** Title-page More Like This now blends static
   catalog neighbors (Layer 2 + Layer 3) directly with TMDB `recommendations` + `similar` from the parallel detail call
   when catalog neighbors are available and AI reranking is off (default audience only; requires TMDB detail), skipping the

@@ -395,7 +395,6 @@
         torrents: serverUp || (IN_TV && settings.tvTorrents),
         desiredLangs: typeof veraDesiredLangs === "function" ? veraDesiredLangs(ctx && ctx.profile, veraMetaObj) : undefined,
       };
-      const baseTorrents = options.torrents;
       if (castOnly) options.torrents = false;
       const now = sel.stream || null;
       const h = watchParty.streamHints(now);
@@ -512,8 +511,7 @@
       }
       if (!stillLive()) return true;
       const items = normalize(fetched, true);
-      const hasRight = castOnly && items.some((x) => !(x.d && x.d.offTitle) && isUsableStream(x, baseTorrents));
-      const eligible = items.filter((x) => isEligible(x) && (!hasRight || !(x.d && x.d.offTitle)));
+      const eligible = items.filter((x) => isEligible(x) && !x.d?.offTitle);
       if (hasEmbedded && !eligible.length) return true;
       // the stream playing now is the viewer's last choice (its file name is this episode's own, so it
       // isn't compared as a name: vera/picker/core.js compares its release group, given as "release")
@@ -542,7 +540,7 @@
       if (veraAsked && castOnly && dn && veraAsked.metaId === cur.metaId && veraAsked.res === dn.res) Object.assign(options, { limit: veraAsked.res, _target: veraAsked.res });
       else if (veraAsked) quickPlay.veraCastQuality = null;
       const forTarget = (fn) => (castOnly && typeof veraPick.withCasting === "function" ? veraPick.withCasting(true, fn) : fn());
-      const pickPool = castOnly ? items.filter((x) => isCastableStream(x) && (!hasRight || !(x.d && x.d.offTitle))) : items;
+      const pickPool = castOnly ? items.filter((x) => isCastableStream(x) && !x.d?.offTitle) : items;
       const choice = eligible.length ? forTarget(() => veraPick.choose(pickPool, memory, { ...options, fallback: "best" })) : null;
       if (!choice) {
         // nothing Vera would start by itself: Stremio's own choice, warmed once (never repeated on retry or embedded shadowing)
@@ -634,10 +632,15 @@
         this.ready = readyObj;
       }
       log("next episode picked:", quickPlay.label(item.d));
+      // The viewer may have opted out while the links were being prepared or while the server found peers.
+      const mayWarm = () => stillLive() && settings.preloadNext &&
+        veraStreamAdultVerdict(item.st, veraMetaObj, { videoId: next.id }) === "allow" &&
+        (!resolvedUrl || veraStreamAdultVerdict({ url: resolvedUrl }, veraMetaObj, { videoId: next.id }) === "allow");
+      if (!mayWarm()) return true;
       // warm it (a cached debrid link only, so nothing new is added to the account)
-      if (settings.preloadNext && item.d.instant && !item.torrent && /^https?:/.test(String(item.st.url))) {
+      if (item.d.instant && !item.torrent && /^https?:/.test(String(item.st.url))) {
         prefetch.warm(item.st.url, 1 << 20).catch(() => { /* it plays all the same */ });
-      } else if (settings.preloadNext && item.torrent && serverUp && /^[0-9a-f]{40}$/i.test(item.st.infoHash)) {
+      } else if (item.torrent && serverUp && /^[0-9a-f]{40}$/i.test(item.st.infoHash)) {
         // a torrent: the streaming server finds peers and fetches the start of the file
         const serverUrl = streamingServerUrl();
         const ih = String(item.st.infoHash).toLowerCase();
@@ -647,7 +650,7 @@
           headers: { "content-type": "application/json" },
           body: JSON.stringify({ torrent: { infoHash: ih }, peerSearch: { sources, min: 40, max: 150 } }),
           signal: AbortSignal.timeout(120000),
-        }).then((r) => (r.ok && Number.isInteger(item.st.fileIdx) ? prefetch.warm(`${serverUrl}/${ih}/${item.st.fileIdx}`, 8 << 20) : null)).catch(() => { /* it plays all the same */ });
+        }).then((r) => (r.ok && Number.isInteger(item.st.fileIdx) && mayWarm() ? prefetch.warm(`${serverUrl}/${ih}/${item.st.fileIdx}`, 8 << 20) : null)).catch(() => { /* it plays all the same */ });
       }
       return true;
     },

@@ -386,7 +386,8 @@ export function createRetryCloseController({
       const verdict = await api.streams.linkVerdict(link).catch(() => "unavailable");
       const savedClean = !!veraSavedTo && veraSavedTo.link === link && veraSavedTo.veraAdult === "clean";
       const castOk = !castOnly || await linkCastable(link);
-      if (!castOk || (verdict !== "allow" && !(verdict === "unavailable" && savedClean))) {
+      const barred = veraSavedTo?.link === link && veraSavedTo.veraAdult === "adult" && !api.streams.adultOn();
+      if (barred || !castOk || (verdict !== "allow" && !(verdict === "unavailable" && savedClean))) {
         if (veraNextCandidate) veraNextCandidate = null;
         link = null;
       }
@@ -601,6 +602,7 @@ export function createRetryCloseController({
       session.clearActive();
       stopPartyPoll();
       if (veraNextCandidate) link = api.nextUp.commit(PHONE, veraNextCandidate);
+      if (link && veraSavedTo?.link === link && veraSavedTo.veraAdult === "adult" && !api.streams.adultOn()) link = null;
       if (next && PHONE && !(link && /^#\/player\//.test(link))) endTransition();
       if (!link && allowNext && !nextCancelled && (PHONE || nextTarget) && typeof toast === "function") toast("Couldn't find a stream for the next episode.", 5000);
       if (link) {

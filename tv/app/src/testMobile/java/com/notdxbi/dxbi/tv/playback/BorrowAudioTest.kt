@@ -20,6 +20,7 @@ import java.net.ServerSocket
 import kotlin.concurrent.thread
 import java.util.concurrent.CopyOnWriteArrayList
 import okhttp3.OkHttpClient
+import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -321,7 +322,40 @@ class BorrowAudioTest {
         server.use { use("http://127.0.0.1:${server.localPort}/v", asked) }
     }
 
-    private fun link(url: String, pace: BorrowPace = BorrowPace { System.nanoTime() / 1_000_000 }) = BorrowLink(OkHttpClient(), url, "test", { pace })
+    private fun link(url: String, pace: BorrowPace = BorrowPace { System.nanoTime() / 1_000_000 }, onBlocked: () -> Unit = {}) =
+        BorrowLink(OkHttpClient.Builder(), url, "test", VeraMediaGuard(JSONObject()), onBlocked, { pace })
+
+    @Test fun castSubtitleTimingChecksItsOwnConnectionBeforeReadingSound() {
+        server(ByteArray(1000), { _, _ -> Answer(302, mapOf("Location" to "/XXX/clip.mkv")) }) { url, asked ->
+            val file = com.notdxbi.dxbi.tv.CastRelay.fileOf(url, "test", VeraMediaGuard(JSONObject()))
+            try {
+                assertThrows(VeraMediaGuard.Blocked::class.java) { file.open() }
+                assertEquals(listOf("/v"), asked.toList())
+            } finally {
+                file.close()
+                file.release()
+            }
+        }
+    }
+
+    @Test fun blockedSoundIsNeverRetriedOrOfferedForSwitching() {
+        for (redirect in listOf(true, false)) {
+            server(ByteArray(1000), { _, range ->
+                when {
+                    range == "bytes=0-9" -> null
+                    redirect -> Answer(302, mapOf("Location" to "/XXX/clip.mkv"))
+                    else -> Answer(206, mapOf("Content-Disposition" to "attachment; filename=XXX.mkv"))
+                }
+            }) { url, asked ->
+                var blocked = 0
+                val link = link(url, onBlocked = { blocked++ })
+                assertEquals(10, link.read(0, 10).size)
+                assertThrows(BorrowRefused::class.java) { link.read(10, 10) }
+                assertEquals(1, blocked)
+                assertEquals(listOf("/v", "/v"), asked.toList())
+            }
+        }
+    }
 
     @Test fun overALinkTooInFewRequests() {
         val all = file("two.mkv")

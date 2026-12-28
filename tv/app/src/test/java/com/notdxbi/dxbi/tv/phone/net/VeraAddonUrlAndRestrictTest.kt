@@ -673,13 +673,16 @@ class VeraAddonUrlAndRestrictTest {
         """{"id":"one","type":"movie","name":"A","genre":["hentai"]}""",
         """{"id":"object","type":"movie","name":"A","genres":[{"id":1,"name":"Porn"}]}""",
         """{"id":"link","type":"movie","name":"A","links":[{"category":"Genres","name":"Adult"}]}""",
+        """{"id":"scalar","type":"movie","name":"A","genre":"Adult"}""",
+        """{"id":"text","type":"movie","name":"A","genres":"Pornography"}""",
+        """{"id":"scalarObject","type":"movie","name":"A","genre":{"name":"NSFW"}}""",
         """{"id":"beside","type":"movie","name":"A","genres":["Adult"],"links":[{"category":"Genres","name":"Drama"}]}""",
     ).map(::JSONObject)
 
     private val clean = listOf(
         """{"id":"plain","type":"movie","name":"Adult Beginners"}""",
         """{"id":"false","type":"movie","name":"B","adult":false,"behaviorHints":{"adult":false}}""",
-        """{"id":"word","type":"movie","name":"B","genres":["Adult Animation","Young Adult"],"certification":"R"}""",
+        """{"id":"word","type":"movie","name":"B","genres":["Adult Animation","Young Adult","Adult Swim"],"certification":"R"}""",
         """{"id":"cast","type":"movie","name":"B","links":[{"category":"Cast","name":"Adult"}]}""",
         """{"id":"null","type":"movie","name":"B","genres":null,"rated":null,"links":[null]}""",
     ).map(::JSONObject)

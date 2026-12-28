@@ -64,6 +64,8 @@ import com.notdxbi.dxbi.tv.playback.VeraMediaType
 import com.notdxbi.dxbi.tv.playback.VeraPlayTiming
 import com.notdxbi.dxbi.tv.playback.VeraQualities
 import com.notdxbi.dxbi.tv.playback.VeraStreamHeaderInterceptor
+import com.notdxbi.dxbi.tv.playback.VeraMediaGuard
+import com.notdxbi.dxbi.tv.phone.VeraPlayAnswer
 import com.notdxbi.dxbi.tv.playback.VeraSubtitleClean
 import com.notdxbi.dxbi.tv.playback.VeraExtractors
 import com.notdxbi.dxbi.tv.playback.VeraOwnText
@@ -522,6 +524,11 @@ class PlayerActivity : AppCompatActivity() {
             return
         }
         canonicalUrl = url
+        val guard = VeraMediaGuard(stream)
+        if (!guard.permits(stream)) {
+            finishWith(error = VeraPlayAnswer.DENIED_MESSAGE)
+            return
+        }
 
         // Addons can ask for headers on their links (Stremio's proxyHeaders)
         val headers = mutableMapOf<String, String>()
@@ -582,6 +589,10 @@ class PlayerActivity : AppCompatActivity() {
                         return@runOnUiThread
                     }
                     val probedResolved = res.resolvedUrl?.takeIf { it.isNotEmpty() }
+                    if (!guard.permits(probedResolved)) {
+                        finishWith(error = VeraPlayAnswer.DENIED_MESSAGE)
+                        return@runOnUiThread
+                    }
                     if (probedResolved != null && resolvedHintUrl == null) {
                         val u0 = url.toHttpUrlOrNull()
                         val u1 = probedResolved.toHttpUrlOrNull()
@@ -639,6 +650,7 @@ class PlayerActivity : AppCompatActivity() {
             // a torrent's first bytes wait for its details and first pieces to come from peers
             .readTimeout(if (torrent) 150L else 30L, TimeUnit.SECONDS)
             .followRedirects(true)
+            .addNetworkInterceptor(VeraMediaGuard(stream))
             .addNetworkInterceptor(streamHeaderInterceptor)
             // Vera (REV 88, phone): shorter waits and fresh connections for a stream (VeraPlayback.kt)
             .let { extras?.http(it) ?: it.build() }

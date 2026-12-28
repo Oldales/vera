@@ -750,12 +750,15 @@ describe("Wave A2: P4-3 metadataSource.url, contentSettings & embedded meta_stre
   test("a torrent is warmed on the streaming server only by a real info hash, never by a path an addon sends as one", async () => {
     const addons = [{ transportUrl: "https://a.test/manifest.json", manifest: { name: "A", resources: ["stream"], types: ["series"] } }];
     const server = { settings: { type: "Ready" } };
-    const warmed = async (infoHash) => {
-      const { veraNext, fetchedUrls } = runVeraNext({ addons, server, streams: [{ name: "1080p", infoHash }] });
+    const show = { type: "Ready", content: { type: "series", name: "Show", id: "tt1" } };
+    const warmed = async (infoHash, metaItem = show) => {
+      const { veraNext, fetchedUrls } = runVeraNext({ addons, server, metaItem, streams: [{ name: "1080p", infoHash }] });
       await veraNext.prepare("#/player/cur");
       return fetchedUrls.filter((u) => String(u).startsWith("http://127.0.0.1:11470"));
     };
     const hash = "ABCDEF0123456789abcdef0123456789abcdef01";
+    assert.deepEqual(await warmed(hash, null), [], "an unknown title cannot authorize preload");
+    assert.deepEqual(await warmed(hash, { type: "Ready", content: { ...show.content, adult: true } }), []);
     assert.deepEqual(await warmed(hash), [`http://127.0.0.1:11470/${hash.toLowerCase()}/create`]);
     for (const bad of ["../settings?", "abc", `${hash}/../settings`]) assert.deepEqual(await warmed(bad), [], bad);
   });

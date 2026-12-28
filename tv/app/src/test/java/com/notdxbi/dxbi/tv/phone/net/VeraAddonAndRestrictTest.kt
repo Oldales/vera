@@ -830,6 +830,14 @@ class VeraAddonAndRestrictTest {
             val rules = RulesSnapshot("me", "Me", "s1", kidsAge = 0, unlocked = false, canAllow = false, hidden = emptySet(), allowed = emptySet())
             val transport = "$base/cat/manifest.json"
 
+            val explicit = listOf("genre" to "Adult")
+            val on = rules.copy(adultContent = true)
+            for (audience in listOf(rules, on.copy(kidsAge = 12), on.copy(viewerId = "other"))) {
+                val blocked = client.loadDiscover(transport, "movie", "plain", explicit, 0, audience, "me", false)
+                assertTrue(blocked.rawItems.isEmpty())
+            }
+            assertTrue(paths.isEmpty())
+
             // A catalog without `skip`: one page, no skip in the URL, never another.
             val plain = AddonCatalog("plain", "movie", "Plain", listOf(CatalogExtra("genre", isRequired = false, options = listOf("Action"))))
             assertFalse(catalogSupportsSkip(plain))
@@ -856,6 +864,10 @@ class VeraAddonAndRestrictTest {
             val merged = mergeDiscoverPages(pages + (2 to p2.rawItems))
             assertEquals(listOf("movie:tt1", "movie:tt2"), merged.map(::discoverItemKey))
             assertEquals(merged.size, merged.map(::discoverItemKey).toSet().size)
+
+            val marked = client.loadDiscover(transport, "movie", "plain", explicit, 0, on, "me", false)
+            assertEquals(2, marked.rawItems.size)
+            assertTrue(marked.rawItems.all(::titleMarkedAdult))
         }
     }
 
@@ -868,6 +880,14 @@ class VeraAddonAndRestrictTest {
         assertEquals(listOf("genre" to "Drama"), discoverStartExtra(required, listOf("genre" to "")))
         assertTrue(discoverStartExtra(optional, emptyList()).isEmpty())
         assertTrue(discoverStartExtra(null, emptyList()).isEmpty())
+        val mixed = required.copy(extra = listOf(CatalogExtra("genre", true, listOf("Adult", "Family"))))
+        val marked = required.copy(extra = listOf(CatalogExtra("genre", true, listOf("Pornography"))))
+        val addon = AddonDescriptor("https://fixture.invalid/manifest.json", "a", "A", listOf("movie"),
+            null, emptyList(), listOf(mixed, marked))
+        assertEquals(listOf("genre" to "Family"), discoverStartExtra(mixed, emptyList()))
+        assertEquals(listOf("genre" to "Adult"), discoverStartExtra(mixed, emptyList(), allowAdult = true))
+        assertEquals(listOf("Family"), discoverCatalogs(listOf(addon)).single().catalog.extra.single().options)
+        assertEquals(2, discoverCatalogs(listOf(addon), allowAdult = true).size)
     }
 
     // -------------------------------------------------------------------------

@@ -89,6 +89,7 @@ export function pagePlayback({
     addEventListener: (name, fn) => { (listeners[name] ||= []).push(fn); },
     dispatchEvent: () => true,
     __dxbi: {
+      veraLinkVerdict: async () => "allow",
       settings: {},
       veraViewer: () => page.viewer,
       veraViewerProfile: () => profiles[page.viewer] || "",

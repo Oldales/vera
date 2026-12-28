@@ -3,6 +3,44 @@ import XCTest
 
 /** The app's rules that need no screen and no page */
 final class RulesTests: XCTestCase {
+    func testMediaRetryStillChecksTheDestination() async throws {
+        let source = try XCTUnwrap(URL(string: "https://cdn.example/open"))
+        let policy = MediaDestination(["veraAdultTitle": "Arrival"])
+        let clean = try await NetGuard.follow(source, headers: [:], permits: { policy.permits($0) }) { request, _ in
+            if request.value(forHTTPHeaderField: "Range") != nil { throw URLError(.networkConnectionLost) }
+            return nil
+        }
+        XCTAssertEqual(clean.url, source)
+        do {
+            _ = try await NetGuard.follow(source, headers: [:], permits: { policy.permits($0) }) { request, _ in
+                if request.value(forHTTPHeaderField: "Range") != nil { throw URLError(.timedOut) }
+                return URL(string: "https://cdn.example/XXX/movie.mkv")
+            }
+            XCTFail("The second request cannot bypass the marker check")
+        } catch let reason as NetGuard.Stop {
+            XCTAssertEqual(reason, .blockedMedia)
+        }
+    }
+
+    func testMediaRedirectIsCheckedBeforeTheNextRequest() async throws {
+        let source = try XCTUnwrap(URL(string: "https://cdn.example/open?key=xxx"))
+        let marked = try XCTUnwrap(URL(string: "https://cdn.example/%2558%2558%2558/movie.mkv"))
+        let policy = MediaDestination(["veraAdultTitle": "Arrival"])
+        XCTAssertTrue(policy.permits(source))
+        XCTAssertFalse(policy.permitsName("attachment; filename=Other.XXX2160p.mkv"))
+        XCTAssertFalse(policy.permits(marked))
+        XCTAssertTrue(MediaDestination(["veraAdultTitle": "xXx"]).permits(marked))
+        do {
+            _ = try await NetGuard.follow(source, headers: [:], permits: { policy.permits($0) }) { request, _ in
+                XCTAssertEqual(request.url, source)
+                return marked
+            }
+            XCTFail("The redirect should have been refused")
+        } catch let reason as NetGuard.Stop {
+            XCTAssertEqual(reason, .blockedMedia)
+        }
+    }
+
     private func link(_ text: String) -> StremioLink? { URL(string: text).flatMap(StremioLink.read) }
 
     func testStremioLinks() {

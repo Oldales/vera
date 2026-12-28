@@ -20,6 +20,8 @@ import androidx.media3.datasource.cache.NoOpCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.offline.Download
+import androidx.media3.exoplayer.offline.DefaultDownloadIndex
+import androidx.media3.exoplayer.offline.DefaultDownloaderFactory
 import androidx.media3.exoplayer.offline.DownloadManager
 import androidx.media3.exoplayer.offline.DownloadNotificationHelper
 import androidx.media3.exoplayer.offline.DownloadRequest
@@ -46,6 +48,7 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.thread
 import com.notdxbi.dxbi.tv.diagnostics.VeraHttp
 import com.notdxbi.dxbi.tv.playback.VeraStreamHeaderInterceptor
+import com.notdxbi.dxbi.tv.playback.VeraMediaGuard
 
 internal const val MAX_DOWNLOAD_SUBTITLE_BYTES = 5L * 1024 * 1024
 
@@ -236,15 +239,18 @@ object Downloads {
     private fun defaultUserAgent(): String =
         appContext?.let { runCatching { "dxbi-tv/${BuildConfigVersion.name(it)}" }.getOrNull() } ?: "dxbi-tv"
 
-    private fun streamCallFactory(): okhttp3.Call.Factory = okhttp3.Call.Factory { request ->
-        val streamUrl = request.url.toString()
-        val saved = savedHeadersFor(streamUrl)
-        val client = if (saved.isNullOrEmpty()) {
-            http
-        } else {
-            buildDownloadStreamClient(streamUrl, saved, http, defaultUserAgent())
+    private fun streamCallFactory(stream: JSONObject): okhttp3.Call.Factory {
+        val guarded = http.newBuilder().addNetworkInterceptor(VeraMediaGuard(stream)).build()
+        return okhttp3.Call.Factory { request ->
+            val streamUrl = request.url.toString()
+            val saved = savedHeadersFor(streamUrl)
+            val client = if (saved.isNullOrEmpty()) {
+                guarded
+            } else {
+                buildDownloadStreamClient(streamUrl, saved, guarded, defaultUserAgent())
+            }
+            client.newCall(request)
         }
-        client.newCall(request)
     }
 
     @Synchronized
@@ -319,7 +325,15 @@ object Downloads {
             return manager!!
         }
         manager?.let { return it }
-        val m = DownloadManager(app, dbProvider!!, cacheRef!!, withHeaders(), Executors.newFixedThreadPool(2))
+        // The same URL can serve different titles. Carry the request's policy through redirects, retries,
+        // segment loads and restarts without a global permission keyed by URL.
+        val executor = Executors.newFixedThreadPool(2)
+        val cache = cacheRef!!
+        val m = DownloadManager(app, DefaultDownloadIndex(dbProvider!!)) { request ->
+            val stream = runCatching { JSONObject(request.data.decodeToString()) }.getOrNull() ?: JSONObject()
+            val source = CacheDataSource.Factory().setCache(cache).setUpstreamDataSourceFactory(withHeaders(stream))
+            DefaultDownloaderFactory(source, executor).createDownloader(request)
+        }
         m.maxParallelDownloads = 2
         m.requirements = requirements()
         // (the chosen memory card isn't there: nothing is saved to the phone's storage in its place)
@@ -373,8 +387,8 @@ object Downloads {
     private fun torrentDir(context: Context): File = File(context.noBackupFilesDir, "torrent-parts")
 
     /** Addons can ask for headers on their links: kept per link and scoped per download via [VeraStreamHeaderInterceptor] */
-    private fun withHeaders(): DataSource.Factory = ResolvingDataSource.Factory(
-        OkHttpDataSource.Factory(streamCallFactory()).setUserAgent(defaultUserAgent()),
+    private fun withHeaders(stream: JSONObject): DataSource.Factory = ResolvingDataSource.Factory(
+        OkHttpDataSource.Factory(streamCallFactory(stream)).setUserAgent(defaultUserAgent()),
     ) { spec ->
         val app = appContext
         if (spec.uri.scheme == TorrentEngine.SCHEME) {
@@ -389,9 +403,9 @@ object Downloads {
      * Its subtitles were saved as files (file://), which only DefaultDataSource opens: through the
      * cache alone (web addresses only) they failed, and downloads had no subtitles to choose.
      */
-    fun playback(context: Context): DataSource.Factory {
+    fun playback(context: Context, stream: JSONObject): DataSource.Factory {
         manager(context)
-        val saved = CacheDataSource.Factory().setCache(cacheRef!!).setUpstreamDataSourceFactory(withHeaders()).setCacheWriteDataSinkFactory(null)
+        val saved = CacheDataSource.Factory().setCache(cacheRef!!).setUpstreamDataSourceFactory(withHeaders(stream)).setCacheWriteDataSinkFactory(null)
         return DefaultDataSource.Factory(context.applicationContext, saved)
     }
 
@@ -427,6 +441,10 @@ object Downloads {
         val app = context.applicationContext
         manager(app)
         val stream = JSONObject(json)
+        if (!VeraMediaGuard(stream).permits(stream)) {
+            if (!quiet) toast(app, VeraPlayAnswer.DENIED_MESSAGE, long = true)
+            return false
+        }
         // a torrent: { infoHash, fileIdx, trackers[], name } (plugin api.phone.download / downloadOption)
         stream.optJSONObject("magnet")?.takeIf { it.optString("infoHash").matches(Regex("(?i)[0-9a-f]{40}")) }?.let { m ->
             val trackers = m.optJSONArray("trackers")?.let { a -> (0 until a.length()).map { a.optString(it) }.filter { it.isNotEmpty() } } ?: emptyList()
@@ -576,7 +594,7 @@ object Downloads {
     }
 
     /** Deletes every download that's been watched */
-    fun removeWatched(context: Context) = _items.value.filter { it.watched && it.done }.forEach { remove(context, it) }
+    fun removeWatched(context: Context, visible: List<Item>) = visible.filter { it.watched && it.done }.forEach { remove(context, it) }
 
     /** Plays a download in dx.bi's player, from the phone, where it was left */
     /** [subtitleStart]: how subtitles start now (Stremio.veraSubtitleStart); null keeps what it was saved with */

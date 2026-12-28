@@ -76,6 +76,20 @@ const esbuild = (() => {
 })();
 
 const templates = collectTemplates(srcDir);
+// The main process follows download redirects itself. Give it the picker's marker check without
+// loading the page, its settings or any of the plugin's other entry points.
+esbuild.buildSync({
+    stdin: {
+        contents: 'export { veraStreamAdultMarked } from "./vera/picker/normalize.js";',
+        resolveDir: path.join(__dirname, '..'),
+    },
+    outfile: path.join(__dirname, 'dist', 'utils', 'StreamSafety.js'),
+    bundle: true,
+    platform: 'node',
+    format: 'cjs',
+    target: 'node20',
+});
+
 esbuild.buildSync({
     entryPoints: [path.join(__dirname, 'src', 'preload', 'index.ts')],
     outfile: path.join(__dirname, 'dist', 'preload', 'index.js'),

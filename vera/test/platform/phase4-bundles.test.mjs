@@ -533,7 +533,7 @@ describe("Phase 4: build-time esbuild target bundles", {
                             },
                         },
                         nextVideo: { id: "tt1:1:2", season: 1, episode: 2 },
-                        metaItem: { type: "Ready", content: { id: "tt1", type: "series", videos: [] } },
+                        metaItem: { type: "Ready", content: { id: "tt1", type: "series", name: "Video", videos: [] } },
                     };
                 }
                 return null;

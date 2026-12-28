@@ -27,6 +27,23 @@ theorem lends_allowed (c : Copy) (h : lends c = true) : c.verdict = .allow := by
 
 theorem never_starts_a_download (c : Copy) (h : c.ready = false) : lends c = false := by simp [lends, h]
 
+/-- Each hop of a range request has to pass both the destination and the response filename check.
+    Once blocked, a copy joins the exclusions for a whole-video switch as well as losing its sound. -/
+def permitted (hops : List (Bool × Bool)) : Bool := hops.all fun h => h.1 && h.2
+
+def mayUse (eligible : Bool) (hops : List (Bool × Bool)) : Bool := eligible && permitted hops
+
+theorem blocked_hop_excluded (eligible : Bool) (before after : List (Bool × Bool)) (path file : Bool)
+    (blocked : path = false ∨ file = false) :
+    mayUse eligible (before ++ (path, file) :: after) = false := by
+  rcases blocked with h | h <;> simp [mayUse, permitted, h]
+
+theorem blocked_title_not_restored (hops : List (Bool × Bool)) : mayUse false hops = false := rfl
+
+/-- A Viewer may turn 18+ off while a borrowed track is being loaded. -/
+def stillAllowed (marked enabled : Bool) := !marked || enabled
+theorem revoked_while_loading : stillAllowed true false = false := rfl
+
 /-! ## 2. What opening one found -/
 
 /-- Milliseconds. 23 of 23 web releases whose lengths were this close lined up as they are; of those further apart, half

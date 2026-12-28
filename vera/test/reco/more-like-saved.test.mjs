@@ -20,7 +20,7 @@ function memoryLocal() {
 }
 
 // One phone: `local` survives a restart, everything else is made again by app(). `whole`: with all of createDiscovery.
-function app({ local = memoryLocal(), ai = null, adult = { on: false }, keys = { tmdbKey: "k" }, down = { on: false }, whole = false } = {}) {
+function app({ marked = "", local = memoryLocal(), ai = null, adult = { on: false }, keys = { tmdbKey: "k" }, down = { on: false }, whole = false } = {}) {
   const host = {
     local,
     settings: () => ({}),
@@ -35,13 +35,13 @@ function app({ local = memoryLocal(), ai = null, adult = { on: false }, keys = {
     tmdbFind: async () => {
       calls.get++;
       if (down.on) throw new Error("offline");
-      return { movie_results: [{ id: 5 }] };
+      return { movie_results: [{ id: 5, adult: marked === "find" }] };
     },
     get: async (path) => {
       if (path === "movie/5/videos") return { results: [{ key: "abcdefghijk", site: "YouTube", type: "Trailer", name: "Trailer", official: true, published_at: "2020-01-01" }] };
       if (path === "movie/5") {
         return {
-          id: 5, title: "Seed", release_date: "2020-01-01", genres: [{ id: 18, name: "Drama" }],
+          id: 5, adult: marked === "details", title: "Seed", release_date: "2020-01-01", genres: [{ id: 18, name: "Drama" }],
           credits: { crew: [], cast: [] }, keywords: { keywords: [] }, similar: { results: [] },
           recommendations: { results: [film(901), film(902), film(903)] },
         };
@@ -56,6 +56,28 @@ function app({ local = memoryLocal(), ai = null, adult = { on: false }, keys = {
   const more = whole ? discovery.moreLike : createMoreLike({ host, search, recs, ...(ai ? { ai } : {}) });
   return { more, discovery, local, calls, host, open: async () => (await more.more("movie", "tt5")).like.map((x) => x.id) };
 }
+
+test("marked parents suppress trailers on fresh, late and saved reads", async () => {
+  for (const marked of ["find", "details"]) {
+    const a = app({ marked });
+    assert.equal((await a.more.more("movie", "tt5")).videos.length, 0);
+    assert.equal((await app({ local: a.local, down: { on: true } }).more.more("movie", "tt5")).videos.length, 0);
+    const adult = { on: true };
+    const allowed = app({ marked, adult });
+    assert.equal((await allowed.more.more("movie", "tt5")).videos.length, 1);
+    const late = allowed.more.more("movie", "tt5");
+    adult.on = false;
+    assert.equal((await late).videos.length, 0);
+    assert.equal((await app({ local: allowed.local, down: { on: true } }).more.more("movie", "tt5")).videos.length, 0);
+  }
+  const old = app();
+  await old.open();
+  const key = [...old.local.data.keys()].find((k) => k.startsWith("vera.more:"));
+  const item = JSON.parse(old.local.getItem(key));
+  old.local.setItem(key, JSON.stringify({ ...item, v: 1 }));
+  const offline = app({ local: old.local, down: { on: true } });
+  assert.equal((await offline.more.more("movie", "tt5")).videos.length, 0);
+});
 
 const plainOrder = ["tt901", "tt902", "tt903"];
 const aiOrder = ["tt903", "tt902", "tt901"];

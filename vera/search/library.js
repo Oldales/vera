@@ -202,7 +202,13 @@ export const veraSearchLibrary = {
     if (state.end && page > state.end) return { items: [], more: false };
     const skip = state.at[page] ?? (page - 1) * 100;
     const extras = cat.paging ? ["skip=" + skip] : [];
-    const genre = Object.keys(f.genres).find((k) => f.genres[k] === 1) || (cat.needsGenre && cat.genres.length ? cat.genres[0] : null);
+    // Saved filters and cached catalog options can predate the current Viewer's opt-out.
+    const startedOn = typeof this.allowAdult === "function" && this.allowAdult() === true;
+    const markedGenre = (g) => this.isAdultItem({ genres: [g] });
+    const genre = Object.keys(f.genres).find((k) => f.genres[k] === 1)
+      || (cat.needsGenre ? cat.genres.find((g) => startedOn || !markedGenre(g)) : null);
+    const markedPage = !!genre && markedGenre(genre);
+    if ((!genre && cat.needsGenre) || (markedPage && !startedOn)) return { items: [], more: false };
     if (genre) extras.push("genre=" + encodeURIComponent(genre));
     u.pathname += (extras.length ? "/" + extras.join("&") : "") + ".json";
     let r;
@@ -214,7 +220,9 @@ export const veraSearchLibrary = {
     if (!r.ok) throw new Error("Catalog request failed");
     let items = (await r.json()).metas || [];
     if (typeof this.audienceTag === "function" && this.audienceTag() !== policy) return { items: [], more: false };
-    const allowAdult = typeof this.allowAdult === "function" && this.allowAdult() === true;
+    const allowAdult = startedOn && this.allowAdult() === true;
+    if (markedPage && !allowAdult) return { items: [], more: false };
+    if (markedPage) items = items.map((t) => ({ ...t, adult: true }));
     const earlier = new Set(Object.entries(state.pages).filter(([p]) => Number(p) < page).flatMap(([, ids]) => [...ids]));
     const count = items.length;
     const mine = new Set();

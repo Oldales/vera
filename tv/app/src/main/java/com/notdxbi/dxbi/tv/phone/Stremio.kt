@@ -2800,11 +2800,21 @@ class Stremio(
         return v != null && r != null && r.viewerId == v.id && !v.kids && r.kidsAge <= 0 && !r.adultContent
     }
 
+    // A late answer belongs to the same Viewer and the same 18+ setting.
+    private suspend fun <T> discoveryForViewer(read: suspend (Boolean) -> T?): T? {
+        val who = viewer.value?.id
+        val allowAdult = veraAdultOn(who)
+        val answer = read(allowAdult)
+        return if (viewer.value?.id == who && veraAdultOn(who) == allowAdult) answer else null
+    }
+
     /** Vera: a film's About and cast (writers, release date, country, awards; with a TMDB/TVDB key, characters, photos, season posters & networks) */
-    suspend fun veraAbout(type: String, id: String): JSONObject? = net.about.about(type, id, defaultAudience = isDefaultAudience())
+    suspend fun veraAbout(type: String, id: String): JSONObject? = discoveryForViewer {
+        net.about.about(type, id, defaultAudience = isDefaultAudience(), includeAdult = it)
+    }
 
     /** Vera: TMDB person bio + portrait for Cast & Crew scoped Search */
-    suspend fun veraPersonInfo(id: Int?, name: String): JSONObject? = net.tmdb.personInfo(id, name)
+    suspend fun veraPersonInfo(id: Int?, name: String): JSONObject? = discoveryForViewer { net.tmdb.personInfo(id, name, it) }
 
     /** Vera: TMDB network or production studio info for scoped Search */
     suspend fun veraBrandInfo(kind: String, id: Int?, name: String): JSONObject? = net.tmdb.brandInfo(kind, id, name)
@@ -2817,15 +2827,17 @@ class Stremio(
     ): VeraTmdbClient.EnrichSummary = net.tmdb.enrichSearch(items, onBatch)
 
     suspend fun veraSearchPoster(type: String, id: String, failedUrls: Set<String>): String? {
-        net.tmdb.posterUrl(type, id)?.takeUnless { it in failedUrls }?.let { return it }
-        return net.addons.findPosterFromAddons(addonBundle.value?.addons.orEmpty(), type, id, failedUrls)
+        return discoveryForViewer { allowAdult ->
+            net.tmdb.posterUrl(type, id, allowAdult, failedUrls) {
+                net.addons.findPosterFromAddons(addonBundle.value?.addons.orEmpty(), type, id, failedUrls, allowAdult)
+            }
+        }
     }
 
     /** Vera: a title's trailers and extras on their own, ready well before [veraMore]'s recommendations */
     suspend fun veraVideos(viewerId: String?, type: String, id: String): List<VeraMoreLikeEngine.MoreVideoRaw>? {
         if (viewerId.isNullOrEmpty() || viewer.value?.id != viewerId) return null
-        val videos = net.moreLike.videosRaw(type.trim(), id.trim())
-        return if (viewer.value?.id == viewerId) videos else null
+        return discoveryForViewer { net.moreLike.videosRaw(type.trim(), id.trim(), it) }
     }
 
     /** More Like This, the title's collection and its videos (VeraMoreAnswer.kt, shared with the iPhone app) */

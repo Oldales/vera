@@ -170,10 +170,8 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
 - Every last playback decision goes through `vera/core/adult-safety.js` (`veraAdultVerdict`: allow / deny /
   unavailable, proved in `AdultSafetySpec.lean`). A failed lookup never plays with 18+ off, and the native apps keep a
   denial apart from a failed check (`VeraPlayAnswer.kt`). The 18+ opt-in applies only to titles marked adult.
-- 18+ can be switched off while a check waits: read it after the last `await`. With 18+ off each start is checked once more,
-  with a deadline, as the last thing before the player, YouTube or another app opens (`veraAdultStartVerdict`); a link
-  allowed in the last 10 seconds needs no second check, and with 18+ on none is made (`AdultSafetySpec.lean` sections 11
-  and 12).
+- Read 18+ after the last wait, including for YouTube and other apps. A pass lasts ten seconds and applies only to the same link. Check every changed destination and keep the original verdict too (AdultSafetySpec.lean sections 11 and 12).
+- Off-title releases require manual selection, even when no other copy is available. Keep the native redirect checks in sync with the picker and run the native-destination and stream-safety tests when changing markers.
 - A list of cards goes by the mark of the addon's whole answer: whatever cuts a title down to a card (`previewJson`,
   `preview` in `views.js`, `normalizeMetaItem`) keeps `adult: true` on it (`titleMarkedAdult`, `veraAdultTitleMarked`;
   `AdultSafetySpec.lean` section 13). On Windows and the web TV app Stremio draws the cards itself: `coreMeta` keeps the
@@ -181,6 +179,12 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   page's model read once more (`coreMeta.late`), since `refresh()` waits 4 seconds.
 - Stremio's core turns an addon's `genres` into `links` of the category "Genres" and drops most of its own flags: read
   genres through `veraAdultGenres(meta)`, never `meta.genres` alone.
+- Check the actual genre sent to a catalog, including the default chosen from required options. Keep scalar and
+  list genres in sync across the plugin and shared engine. Alternate audio and Cast subtitle timing open their
+  own HTTP connections and need the same destination guard as playback.
+- Downloads keep their account ownership across Viewer changes. Filter marked records again for display and
+  bulk cleanup, including storage sheets. Keep redirect and release marker tests in
+  `vera/test/picker/native-destination.test.mjs` in sync with the shared engine.
 - Test with `node --test vera/test/picker/adult-safety-flows.test.mjs vera/test/picker/adult-safety-p0.test.mjs
   vera/test/picker/adult-off-title.test.mjs` and `lean vera/proofs/PickerSpec.lean`. Use fixtures for **Wrong video**,
   since the phone saves a synced `file=` rule.

@@ -85,7 +85,7 @@ export function createMoreLike(deps = {}) {
       const rawTvdbKey = hasTmdbKey && tvdb ? String(tvdb.key() || "").trim() : "";
       const hasTvdb = !!rawTvdbKey;
       const tvdbFp = keyFingerprint(rawTvdbKey);
-      const allowAdult = !!(host.viewer.allowAdult && host.viewer.allowAdult());
+      const allowAdult = audienceOf().allowAdult;
       const adTag = allowAdult ? ":ad" : "";
       const key = hasTmdbKey
         ? type + ":" + id + (aiTag ? ":" + aiTag : "") + (wantSemantic ? ":s" : "") + (hasTvdb ? ":tvdb" : "") + adTag
@@ -162,10 +162,7 @@ export function createMoreLike(deps = {}) {
         : () => true;
       const active = () => searchActive() && audienceOf().key === startAudience.key;
       return this.moreCache.get(key).p.then(async ({ complete, aiFailed, refine, ...answer }) => {
-        if (!active()) {
-          const { collection: _drop, ...clean } = answer;
-          return { ...clean, like: [] };
-        }
+        if (!active()) return { tmdb: answer.tmdb, like: [], videos: [] };
         const allowAdultNow = audienceOf().allowAdult;
         const safeLike = Array.isArray(answer.like)
           ? answer.like.filter((x) => allowAdultNow || !isAdultMetaRow(x))
@@ -192,17 +189,11 @@ export function createMoreLike(deps = {}) {
           hasLike ? keepWithDeadline(safeLike, type) : Promise.resolve([]),
           hasCol ? keepWithDeadline(safeColItems) : Promise.resolve([]),
         ]);
-        if (!active()) {
-          const { collection: _drop, ...clean } = answer;
-          return { ...clean, like: [] };
-        }
+        if (!active()) return { tmdb: answer.tmdb, like: [], videos: [] };
         const visibleCollection = hasCol ? this.filterCollectionForViewer(answer.collection, keptColItems) : null;
         const kept = this.excludeFromMoreLike(visibleCollection, id, keptLike);
         const known = kept.length ? await veraSearch.libraryFlags().catch(() => new Map()) : new Map();
-        if (!active()) {
-          const { collection: _drop, ...clean } = answer;
-          return { ...clean, like: [] };
-        }
+        if (!active()) return { tmdb: answer.tmdb, like: [], videos: [] };
         // RecSys v3: per-viewer personalization overlay runs AFTER the shared cache lookup so
         // profile A's hidden/disliked titles or taste never leak into profile B's cached results.
         const nowAudience = audienceOf();
@@ -253,10 +244,7 @@ export function createMoreLike(deps = {}) {
             first.push(x);
           }
         }
-        if (!active()) {
-          const { collection: _drop, ...clean } = answer;
-          return { ...clean, like: [] };
-        }
+        if (!active()) return { tmdb: answer.tmdb, like: [], videos: [] };
         const finalAllowAdult = audienceOf().allowAdult;
         const like = [...first, ...later, ...viewerKept.filter(seen)]
           .filter((x) => finalAllowAdult || !isAdultMetaRow(x))
@@ -297,6 +285,7 @@ export function createMoreLike(deps = {}) {
           }).catch(() => null);
         }
       }
+      const restricted = () => ({ tmdb: true, like: [], videos: [], complete: false, adult: true });
       const runForId = async (tmdbId) => {
         const [like, videos] = await Promise.all([
           this.moreLike(type, media, tmdbId, valid, until, {
@@ -305,8 +294,9 @@ export function createMoreLike(deps = {}) {
             ...(catFranchiseP ? { catFranchiseP } : {}),
             ...(idMapP ? { idMapP } : {}),
           }).catch(() => null),
-          this.moreVideos(media, tmdbId).catch(() => null),
+          this.moreVideos(media, tmdbId, allowAdult).catch(() => null),
         ]);
+        if (like && like.restricted) return restricted();
         const res = {
           tmdb: true,
           like: like ? like.list : [],
@@ -333,7 +323,7 @@ export function createMoreLike(deps = {}) {
       let fromCat = null;
       if (cachedTmdbId > 0) {
         fromCat = await runForId(cachedTmdbId);
-        if (!valid() || fromCat.complete || fromCat.like.length || fromCat.videos.length || fromCat.collection) return fromCat;
+        if (!valid() || fromCat.adult || fromCat.complete || fromCat.like.length || fromCat.videos.length || fromCat.collection) return fromCat;
       }
       let found;
       try {
@@ -343,6 +333,7 @@ export function createMoreLike(deps = {}) {
       }
       if (!valid()) return { tmdb: true, like: [], videos: [], complete: false };
       const hit = ((type === "movie" ? found && found.movie_results : found && found.tv_results) || [])[0];
+      if (!allowAdult && isAdultMetaRow(hit)) return restricted();
       if (!hit || !hit.id) return { tmdb: true, like: [], videos: [], complete: true };
       if (cachedTmdbId > 0 && Number(hit.id) === cachedTmdbId) return fromCat;
       return runForId(hit.id);
@@ -430,6 +421,7 @@ export function createMoreLike(deps = {}) {
           })());
 
       const d = await dP;
+      if (!allowAdult && isAdultMetaRow(d)) return { list: [], complete: false, restricted: true };
       if (!valid()) return { list: [], collection: null, complete: false };
       const genres = (d.genres || []).map((g) => g && g.id).filter(Boolean);
       const m = this.MORE_VOTES[type];
@@ -1469,15 +1461,17 @@ export function createMoreLike(deps = {}) {
       });
       return { list: row.list, collection: builtCollection, complete, aiFailed: false, ...(refine ? { refine } : {}) };
     },
-    async moreVideos(media, tmdbId) {
+    async moreVideos(media, tmdbId, allowAdult = audienceOf().allowAdult) {
       const r = await veraSearch.get(media + "/" + tmdbId + "/videos", { include_video_language: "en,null" });
+      const showAdult = allowAdult && audienceOf().allowAdult;
+      if (!showAdult && isAdultMetaRow(r)) return [];
       const rank = (t) => {
         const i = this.VIDEO_ORDER.indexOf(t);
         return i < 0 ? this.VIDEO_ORDER.length : i;
       };
       const seen = new Set();
       return ((r && r.results) || [])
-        .filter((v) => v && v.site === "YouTube" && /^[\w-]{6,20}$/.test(String(v.key || "")))
+        .filter((v) => v && (showAdult || !isAdultMetaRow(v)) && v.site === "YouTube" && /^[\w-]{6,20}$/.test(String(v.key || "")))
         .sort((a, b) => rank(a.type) - rank(b.type) || (b.official === true) - (a.official === true) || String(b.published_at || "").localeCompare(String(a.published_at || "")))
         .filter((v) => !seen.has(v.key) && seen.add(v.key)) // (one video listed twice: once)
         .slice(0, 20)

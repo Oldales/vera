@@ -54,7 +54,7 @@
       if (!row || typeof row !== "object") return false;
       if (row.adult === true || row.isAdult === true) return true;
       if (row.behaviorHints && typeof row.behaviorHints === "object" && row.behaviorHints.adult === true) return true;
-      if (Array.isArray(row.genres) && row.genres.some((g) => /^(?:adult|hentai|porn|xxx)$/i.test(String(g || "").trim()))) return true;
+      if ([row.genres, row.genre].flat().some((g) => /^(?:adult|hentai|porn|porno|pornography|pornographic|xxx|nsfw)$/i.test(String(g?.name || g || "").trim()))) return true;
       return /^(?:xxx|rx)$/i.test(String(row.certification || row.rated || "").trim());
     },
     audienceTag() {
@@ -147,6 +147,7 @@
     async config(type = "movie", includeGenres = true) {
       const ctx = await core().getState("ctx");
       const catalogs = [];
+      const startedOn = this.allowAdult();
       for (const a of ctx?.profile?.addons || [])
         for (const c of a.manifest?.catalogs || []) {
           // (Anime is in Series, as Search has it; "*": every catalog, for a Home row's own, whatever its type)
@@ -175,13 +176,16 @@
         : null;
       if (includeGenres && apiKey("tmdbKey")) this.tmdbFailedAt = tmdbGenres ? 0 : Date.now();
       const tmdb = !!apiKey("tmdbKey") && (!includeGenres || !!tmdbGenres);
-      const genres = tmdbGenres || [
+      const allowAdult = startedOn && this.allowAdult();
+      const keepGenre = (g) => allowAdult || !this.isAdultItem({ genres: [g] });
+      for (const c of catalogs) c.genres = Array.isArray(c.genres) ? c.genres.filter(keepGenre) : [];
+      const genres = tmdbGenres?.filter(keepGenre) || [
             ...new Set(
               catalogs.filter((c) => c.official).flatMap((c) => c.genres),
             ),
           ].map((name) => ({ id: name, name }));
       // (keyed: whether a TMDB key is set at all, so a phone can tell a missing key from TMDB failing a moment)
-      return { tmdb, keyed: !!apiKey("tmdbKey"), genres, catalogs, prefs: this.prefs() };
+      return { tmdb, keyed: !!apiKey("tmdbKey"), genres, catalogs: catalogs.filter((c) => !c.needsGenre || c.genres.length), prefs: this.prefs() };
     },
     // Talk (10767), News (10763) and Soap (10766) fill TMDB's series lists; hidden by default (REV 174).
     TV_NOISE_GENRES: ["10767", "10763", "10766"],

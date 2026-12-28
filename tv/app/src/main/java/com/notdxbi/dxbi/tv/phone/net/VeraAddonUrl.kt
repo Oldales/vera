@@ -245,9 +245,12 @@ fun searchCatalogs(addons: List<AddonDescriptor>, limit: Int = 20, ai: Boolean =
  * Returns catalogs reachable in Discover (no required extras other than "genre", and a required genre has options
  * to start from: [discoverStartExtra]).
  */
-fun discoverCatalogs(addons: List<AddonDescriptor>): List<AddonCatalogRef> =
+fun discoverCatalogs(addons: List<AddonDescriptor>, allowAdult: Boolean = false): List<AddonCatalogRef> =
     addons.flatMap { addon ->
         addon.catalogs
+            .map { c -> if (allowAdult) c else c.copy(extra = c.extra.map { e ->
+                if (e.name == "genre") e.copy(options = e.options.filterNot(::adultGenre)) else e
+            }) }
             .filter { catalog ->
                 catalog.extra.none { it.isRequired && (it.name != "genre" || it.options.isEmpty()) }
             }
@@ -261,9 +264,9 @@ fun catalogSupportsSkip(catalog: AddonCatalog?): Boolean = catalog?.extra?.any {
  * [extra] for opening [catalog] in Discover: a required genre that wasn't chosen defaults to its first option,
  * as Stremio's core does (a catalog that requires one answers nothing, or an error, without it).
  */
-fun discoverStartExtra(catalog: AddonCatalog?, extra: List<Pair<String, String>>): List<Pair<String, String>> {
+fun discoverStartExtra(catalog: AddonCatalog?, extra: List<Pair<String, String>>, allowAdult: Boolean = false): List<Pair<String, String>> {
     val genre = catalog?.extra?.firstOrNull { it.name == "genre" && it.isRequired } ?: return extra
-    val first = genre.options.firstOrNull() ?: return extra
+    val first = genre.options.firstOrNull { allowAdult || !adultGenre(it) } ?: return extra
     if (extra.any { it.first == "genre" && it.second.isNotEmpty() }) return extra
     return extra.filterNot { it.first == "genre" } + ("genre" to first)
 }

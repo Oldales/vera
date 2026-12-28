@@ -92,6 +92,30 @@ function bootTv2Modules(files, extras = {}) {
   };
 }
 
+test("TV Search rechecks projected add-on flags after waiting for Viewer rules", async () => {
+  const metas = [{}, { adult: true }, { isAdult: true }, { behaviorHints: { adult: true } },
+    { certification: "XXX" }, { links: [{ category: "Genres", name: "Adult" }] },
+  ].map((m, i) => ({ ...m, id: "tt9999990" + i, type: "movie", name: "Testfilm " + i }));
+  for (const mode of ["off", "kids", "on", "late"]) {
+    let enabled = mode === "on" || mode === "late";
+    const { sandbox } = bootTv2Modules(["vera/tv2/search.js"], { hash: "#/search", globals: {
+      veraSearch: { allowAdult: () => enabled },
+      restrict: { kidsAge: () => mode === "kids" ? 12 : 0, verdict: () => true },
+      api: { phone: { veraKeep: async (items) => { if (mode === "late") enabled = false; return items; } } },
+      core: () => ({ getState: async () => ({ profile: { addons: [{ transportUrl: "https://test.invalid/manifest.json",
+        manifest: { id: "fake", name: "Fake", catalogs: [{ id: "m", type: "movie", name: "M", extra: [{ name: "search" }] }] } }] } }) }),
+      fetch: async () => ({ ok: true, json: async () => ({ metas }) }),
+    } });
+    const s = sandbox.VERA_TV2.get("search");
+    sandbox.VERA_TV2.ensure();
+    s.state.q = "testfilm";
+    await s._test.runSearch("testfilm");
+    assert.equal(s.state.results.length, mode === "on" ? metas.length : 1, mode);
+    assert.equal(s.state.root.querySelector(".vera-tv2-sr-right").innerHTML.includes("Testfilm 1"), mode === "on", mode);
+    s.teardown();
+  }
+});
+
 test("TV2 Core: holdBind prevents default on Enter keydown and teardown clears toast/rowMemory", () => {
   const { sandbox, makeEl } = bootTv2Modules([]);
   const tv2 = sandbox.VERA_TV2;

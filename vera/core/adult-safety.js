@@ -19,9 +19,9 @@
 //                                            for "allow".
 //   veraAdultPass(link, verdict)          -> keeps a yes given with 18+ off for 10 s; any other verdict ends it.
 //                                            veraAdultPassHolds(link): the link may start without another check.
-//   veraAdultStartVerdict(dx, link, { meta, ms })
-//                                         -> async: asked right before a video starts (dx: window.__dxbi). "allow" without
-//                                            a check with 18+ on, or while the pass holds; no answer in time is "unavailable".
+//   veraAdultStartVerdict(dx, link, { meta, destinations, ms })
+//                                         -> checks the link and any new destinations together. Only unchanged links
+//                                            may reuse a pass. No answer in time is "unavailable".
 //   veraAdultStored(title, marked)        -> "adult" | "clean" | "legacy": what a new download stores (Downloads.kt
 //                                            "veraAdult"); offline with 18+ off only "clean" plays.
 //   veraAdultFound(title, marked)         -> "adult" | "clean" | null: what phone.veraSavedLink reports online as a
@@ -43,7 +43,7 @@ export const VERA_ADULT_VERIFY_MESSAGE = "Connect once to verify this download";
 export const VERA_ADULT_DENIED_MESSAGE = "That isn't available on this profile.";
 export const VERA_ADULT_UNAVAILABLE_MESSAGE = "Couldn't check that title. Try again.";
 
-const _VERA_ADULT_GENRE_RE = /^(?:adult|hentai|porn|xxx)$/i;
+const _VERA_ADULT_GENRE_RE = /^(?:adult|hentai|porn|porno|pornography|pornographic|xxx|nsfw)$/i;
 const _VERA_ADULT_CERT_RE = /^(?:xxx|rx)$/i;
 
 export function veraAdultOptIn() {
@@ -71,17 +71,19 @@ export function veraAdultPassHolds(link) {
 }
 
 // (AdultSafetySpec Section 12) (the app gives up on its Play after 20 s)
-export async function veraAdultStartVerdict(dx, link, { meta, ms = 17000 } = {}) {
-  if (dx?.veraAdultOn?.() === true) return "allow";
+export async function veraAdultStartVerdict(dx, link, { meta, destinations = [], ms = 17000 } = {}) {
+  const on = dx?.veraAdultOn?.() === true;
   // (the player's own details can say what an earlier look didn't: they come before a pass)
-  if (veraAdultTitleMarked(meta)) return "deny";
-  if (typeof dx?.veraLinkVerdict !== "function" || dx.veraLinkHolds?.(link) === true) return "allow";
+  if (!on && veraAdultTitleMarked(meta)) return "deny";
+  if (typeof dx?.veraLinkVerdict !== "function") return "unavailable";
+  if (!destinations.length && dx.veraLinkHolds?.(link) === true) return "allow";
   let timer;
   try {
     const verdict = await Promise.race([
-      dx.veraLinkVerdict(link, { meta }),
+      dx.veraLinkVerdict(link, { meta, destinations }),
       new Promise((resolve) => { timer = setTimeout(resolve, ms); }),
     ]);
+    if (on && dx.veraAdultOn?.() !== true && verdict === "allow") return "deny";
     return verdict === "allow" || verdict === "deny" ? verdict : "unavailable";
   } catch (_) {
     return "unavailable";
@@ -95,7 +97,7 @@ export async function veraAdultStartVerdict(dx, link, { meta, ms = 17000 } = {})
 // addons say `genre`.
 export function veraAdultGenres(meta) {
   if (!meta || typeof meta !== "object") return [];
-  const genres = ["genres", "genre"].flatMap((k) => (Array.isArray(meta[k]) ? meta[k] : []));
+  const genres = ["genres", "genre"].flatMap((k) => (Array.isArray(meta[k]) ? meta[k] : [meta[k]]));
   const links = Array.isArray(meta.links) ? meta.links.filter((l) => l && l.category === "Genres") : [];
   return genres.concat(links).map((g) => String((g && typeof g === "object" ? g.name : g) || "").trim()).filter(Boolean);
 }

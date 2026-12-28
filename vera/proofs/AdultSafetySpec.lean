@@ -317,7 +317,7 @@ inductive Outcome where
 
 /-- `VeraSaved.kt` after `phone.veraSavedLink` answered (or the phone is offline). -/
 def savedOutcome (allow : Bool) (s : Stored) : Online → Outcome
-  | .allow => .playOnline
+  | .allow => if !allow && s == .adult then .block else .playOnline
   | .deny => .block
   | .unavailable | .offline =>
     match s with
@@ -330,6 +330,10 @@ theorem stored_clean_was_clean (t : TitleClass) (m : Bool) (h : storedAtSave t m
   cases t <;> cases m <;> simp [storedAtSave] at h ⊢
 
 theorem saved_denied_blocks (a : Bool) (s : Stored) : savedOutcome a s .deny = .block := rfl
+
+/-- A fresh title may have lost its adult flag. Even a link from an older page cannot override the saved class. -/
+theorem stored_adult_off_blocks (o : Online) : savedOutcome false .adult o = .block := by
+  cases o <;> rfl
 
 /-- With 18+ off, offline playback happens only for a download stored as clean. -/
 theorem off_offline_only_clean (s : Stored) (o : Online) (h : savedOutcome false s o = .playOffline) :
@@ -806,10 +810,15 @@ example : lookedUp false true (some (.adult, false)) = .deny := by decide
 
 /-- A saved file whose title can't be looked up counts as `unavailable`, marked or not: what it was saved as decides. -/
 def savedOnline (allow marked0 : Bool) (s : Stored) (found : Option (TitleClass × Bool)) : Online :=
+  if !allow && s == .adult then .deny else
   match lookedUp allow marked0 found with
   | .allow => .allow
   | .unavailable => .unavailable
   | .deny => if found.isNone && s == .clean then .unavailable else .deny
+
+/-- The queue checks the stored class for each episode even when the series metadata looks clean. -/
+theorem saved_queue_stops_at_adult (marked0 : Bool) (found : Option (TitleClass × Bool)) :
+    savedOnline false marked0 .adult found = .deny := rfl
 
 /-- With 18+ off a saved file plays only when it was saved as clean, or a found clean title has every marker in it. -/
 theorem saved_off_needs_clean (marked0 : Bool) (s : Stored) (found : Option (TitleClass × Bool))
@@ -832,10 +841,8 @@ Reading the link and looking the title up take time, in which 18+ can be switche
 theorem setting_at_the_start_leaks : verdict true .adult false = .allow ∧ verdict false .adult false = .deny := by decide
 
 /-! ## Section 12: as a video starts (`veraAdultStartVerdict`, `mayStart` in `playback.js`, `play` in `engine-rpc.js`)
-Asked after everything else a start waits for, and before YouTube or another app is opened too. With 18+ on it starts
-without a check. With 18+ off, a title whose own details (as the player has them) mark it adult never starts, whatever an
-earlier look said; a link allowed a moment ago leaves a pass; any other link is checked, and no answer in time is
-"unavailable". -/
+The last check covers every destination. Only an unchanged link can reuse its pass. An opt-in
+allows adult titles and still requires a verdict for an ordinary title. -/
 
 /-- `veraAdultPass`: given for ten seconds, only for a yes with 18+ off; any other answer ends it. -/
 def pass (allow : Bool) (answer : Verdict) (now : Nat) : Option Nat :=
@@ -858,10 +865,21 @@ theorem pass_ends (now : Nat) : holds (pass false .allow now) (now + 10000) = fa
 /-- [adult]: the details the player has mark the title adult. [answer]: the check's, `none` when the deadline comes
 first. -/
 def startVerdict (allow adult held : Bool) (answer : Option Verdict) : Verdict :=
-  if allow then .allow else if adult then .deny else if held then .allow else answer.getD .unavailable
+  if !allow && adult then .deny else if held then .allow else answer.getD .unavailable
 
-theorem adult_on_needs_no_check (adult held : Bool) (answer : Option Verdict) :
-    startVerdict true adult held answer = .allow := rfl
+def usablePass (checked held changed : Bool) : Bool := checked && held && !changed
+
+theorem changed_destination_needs_check (allow adult checked held : Bool) :
+    startVerdict allow adult (usablePass checked held true) none ≠ .allow := by
+  cases allow <;> cases adult <;> simp [startVerdict, usablePass]
+
+theorem missing_checker_never_starts (allow adult held changed : Bool) :
+    startVerdict allow adult (usablePass false held changed) none ≠ .allow := by
+  cases allow <;> cases adult <;> simp [startVerdict, usablePass]
+
+theorem opted_in_marker_on_clean_title_denied (held : Bool) :
+    startVerdict true false (usablePass true held true) (some (verdict true .clean true)) = .deny := by
+  cases held <;> decide
 
 theorem known_adult_never_starts (held : Bool) (answer : Option Verdict) :
     startVerdict false true held answer = .deny := rfl
@@ -992,5 +1010,20 @@ links: such a card, saved with Home from last time, can't be told from a clean o
 example : drawnGenre { flag := true, cert := false, hasLinks := true, linkGenre := false, ownGenre := false } = false ∧
     drawnGenre { flag := false, cert := true, hasLinks := false, linkGenre := false, ownGenre := false } = false ∧
     drawnGenre { flag := false, cert := false, hasLinks := true, linkGenre := false, ownGenre := true } = false := by decide
+
+-- Desktop Downloads rechecks the viewer and opt-in after preparing an address.
+def desktopLaunch (sameViewer before after : Bool) (answer : Verdict) : Bool :=
+  sameViewer && before == after && answer == .allow
+
+theorem desktop_opt_out_stops_launch (same : Bool) (answer : Verdict) :
+    desktopLaunch same true false answer = false := by simp [desktopLaunch]
+
+theorem desktop_ordinary_mismatch_never_plays (same on : Bool) :
+    desktopLaunch same on on (verdict on .clean true) = false := by cases on <;> simp [desktopLaunch, verdict]
+
+-- A stored adult classification hides a download even when the current Viewer is unknown.
+def showSaved (optedIn : Bool) (s : Stored) : Bool := optedIn || s != .adult
+theorem hide_marked_download : showSaved false .adult = false := by decide
+theorem keep_clean_download (on : Bool) : showSaved on .clean = true := by cases on <;> decide
 
 end AdultSafety

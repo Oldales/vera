@@ -1,16 +1,20 @@
 // Vera: TMDB lookup, enrichment, poster/logo/spotlight, person/brand & credits helpers for veraSearch.
 // Bound onto veraSearch via `.call(this, ...)` so caches and test overrides on veraSearch stay 100% compatible.
+import { isAdultMetaRow } from "../reco/host.js";
 import { tmdbImageUrl } from "../reco/providers/tmdb-img.js";
 
 const searchTmdbImg = (path, size, opts) => (typeof tmdbImageUrl === "function"
   ? tmdbImageUrl(path, size, opts)
   : (path ? "https://image.tmdb.org/t/p/" + size + path : (opts && "empty" in opts ? opts.empty : null)));
 
+const searchMarked = (s, row) => typeof s.isAdultItem === "function" ? s.isAdultItem(row) : isAdultMetaRow(row);
+
 export const veraSearchTmdb = {
   async poster(type, id, failed) {
     const kind = type === "movie" ? "movie" : "series";
     if (!/^tt\d+$/.test(id || "")) return { poster: null };
     const skip = new Set(Array.isArray(failed) ? failed : []);
+    const allowAdult = this.allowAdult();
     const key = kind + ":" + id;
     let s = this.posters.get(key);
     if (!s) {
@@ -19,6 +23,7 @@ export const veraSearchTmdb = {
     }
     const round = s.round, started = Date.now();
     for (;;) {
+      if (s.adult && !(allowAdult && this.allowAdult())) return { poster: null };
       const hit = s.list.find((u) => !skip.has(u));
       if (hit) return { poster: hit };
       if (s.done) return { poster: null };
@@ -34,7 +39,9 @@ export const veraSearchTmdb = {
       s.step = 1;
       if (!apiKey("tmdbKey")) return;
       try {
-        const hit = this.found(await this.tmdbFind(id), kind).find((x) => x.poster_path);
+        const matches = this.found(await this.tmdbFind(id), kind);
+        if (matches.some((x) => searchMarked(this, x))) s.adult = true;
+        const hit = matches.find((x) => x.poster_path);
         if (hit) s.list.push(searchTmdbImg(hit.poster_path, "w342"));
       } catch (err) {
         s.misses++;
@@ -79,6 +86,7 @@ export const veraSearchTmdb = {
     const r = await fetch(url, { signal: AbortSignal.timeout(10000) }).catch(() => null);
     const j = r && r.ok ? await r.json().catch(() => null) : null;
     if (!j) { s.misses++; return; }
+    if (searchMarked(this, j.meta)) s.adult = true;
     const p = j.meta && j.meta.poster;
     if (typeof p === "string" && /^https:\/\//.test(p) && !/metahub\.space/.test(p) && !this.PLACEHOLDER.test(p) && !s.list.includes(p)) s.list.push(p);
   },
@@ -184,14 +192,16 @@ export const veraSearchTmdb = {
 
   async logos(type, id) {
     if (!apiKey("tmdbKey") || !/^tt\d+$/.test(String(id || ""))) return { logos: [] };
-    const key = type + ":" + id;
+    const allowAdult = this.allowAdult();
+    const key = type + ":" + id + (allowAdult ? ":ad" : "");
     if (this.logosKept.has(key)) return { logos: this.logosKept.get(key) };
     try {
       const found = await this.get("find/" + id, { external_source: "imdb_id" });
       const tv = (found && found.tv_results) || [], movie = (found && found.movie_results) || [];
       const [kind, hit] = type === "series" ? (tv[0] ? ["tv", tv[0]] : ["movie", movie[0]]) : (movie[0] ? ["movie", movie[0]] : ["tv", tv[0]]);
-      if (!hit) return { logos: [] };
+      if (!hit || (searchMarked(this, hit) && !(allowAdult && this.allowAdult()))) return { logos: [] };
       const img = await this.get(kind + "/" + hit.id + "/images", { include_image_language: "en,null" });
+      if ((searchMarked(this, hit) || searchMarked(this, img)) && !(allowAdult && this.allowAdult())) return { logos: [] };
       const logos = ((img && img.logos) || [])
         .filter((l) => l && /\.png$/i.test(l.file_path || ""))
         .sort((a, b) => (a.iso_639_1 === "en" ? 0 : 1) - (b.iso_639_1 === "en" ? 0 : 1) || (b.vote_average || 0) - (a.vote_average || 0))
@@ -345,12 +355,18 @@ export const veraSearchTmdb = {
 
   async personInfo(id, name) {
     if (!apiKey("tmdbKey")) return null;
+    const allowAdult = this.allowAdult();
     const pid = await this.resolvePersonId(id, name);
     if (!pid) return null;
-    if (this.personCache.has(pid)) return this.personCache.get(pid);
+    const visible = (p) => !searchMarked(this, p) || (allowAdult && this.allowAdult());
+    if (this.personCache.has(pid)) {
+      const person = this.personCache.get(pid);
+      return visible(person) ? person : null;
+    }
     const d = await this.get("person/" + pid).catch(() => null);
-    if (!d || !d.id) return null;
+    if (!d || !d.id || !visible(d)) return null;
     const out = {
+      ...(searchMarked(this, d) ? { adult: true } : {}),
       id: d.id,
       name: String(d.name || name || ""),
       department: String(d.known_for_department || ""),

@@ -804,14 +804,19 @@ final class Playback: Identifiable, PlayLaneActive {
         let address = resolved == nil ? payload.string("url") : payload.string("resolvedUrl")
         let from = resolved ?? url
         let headers = NetGuard.headers(NetGuard.sanitize(payload.object("headers")), from: url, to: from)
-        guard !headers.isEmpty else { return load(address) }
+        let policy = MediaDestination(payload)
+        guard policy.permits(url), policy.permits(from) else { return cantOpen() }
         opening = Task { [weak self] in
-            var target = NetGuard.Target(url: from, headers: [:])
+            let target: NetGuard.Target
             do {
-                target = try await NetGuard.follow(from, headers: headers)
+                // mpv follows redirects itself even when there are no custom headers.
+                target = try await NetGuard.follow(from, headers: headers, permits: { policy.permits($0) },
+                    ask: NetGuard.mediaAsk { policy.permitsName($0) })
             } catch {
-                // (mpv may still play it, but with nothing to give away)
-                print("[dx.bi] the stream opens without its headers: \(error.localizedDescription)")
+                guard let self, !self.closing, !Task.isCancelled else { return }
+                self.finish(ended: false, error: error as? NetGuard.Stop == .blockedMedia
+                    ? PlayAnswer.deniedMessage : "its address can't be checked")
+                return
             }
             guard let self, !self.closing, !Task.isCancelled else { return }
             self.load(target.url == from ? address : target.url.absoluteString, headers: target.headers)

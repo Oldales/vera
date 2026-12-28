@@ -31,14 +31,21 @@ const _VERA_GENERIC_FILE = /^(?:video|stream|movie|film|file|episode|index|playl
 const _VERA_VIDEO_EXT = /\.(?:mkv|mp4|avi|m4v|mov|ts|m2ts|webm|wmv|flv|mpg|mpeg)\b/i;
 const _VERA_STATS_LINE = /^[\s\p{Emoji_Presentation}\p{Extended_Pictographic}•·|[\]()\-–—:0-9.,/]+$|^(?:🎞|🎵|📦|🗃|🛠|🔊|👤|💾|⚙|🔥|⚡|🕒|🌐|💬|⭐)/u;
 const _VERA_JUNK_RE = /\b(?:samples?|(?:trailers?|teasers?|tlr|tsr)\d*|featurettes?|behind the scenes|deleted scenes?|making of|gag reel|bloopers?|blooper reel|ncop\d*|nced\d*|creditless (?:opening|ending)|bonus features?|promos?|sneak peeks?|tv spots?)\b/gi;
-const _VERA_ADULT_STREAM_RE = /\b(?:xxx|porn|porno|pornography|pornographic|pornographie|pornografia|pornstar|pornstars|pornhub|xvideos|xhamster|xnxx|redtube|youporn|spankbang|onlyfans|chaturbate|camgirl|brazzers|bangbros|naughtyamerica|realitykings|evilangel|blackedraw|vrinasia|wankzvr|badoinkvr|czechvr|sexlikereal|vrporn|vrbangers|realjamvr|povr|javhd|caribbeancom|1pondo|hentai|nsfw|gets banged|getting banged|banged by|banged on|fucked|blowjob|handjob|footjob|creampie|cumshot|gangbang|bukkake|deepthroat|milf|stepmom|stepsis|stepsister|threesome|foursome|cuckold|pawg|dildo|pussy|cunt)\b/gi;
+// Release tags often touch a quality or year on either side. Keep one vocabulary for all of these boundaries.
+const _VERA_ADULT_WORDS = "xxx|porn|porno|pornography|pornographic|pornographie|pornografia|pornstar|pornstars|pornhub|xvideos|xhamster|xnxx|redtube|youporn|spankbang|onlyfans|chaturbate|camgirl|brazzers|bangbros|naughtyamerica|realitykings|evilangel|blackedraw|vrinasia|wankzvr|badoinkvr|czechvr|sexlikereal|vrporn|pornvr|vrxxx|xxxvr|vrbangers|realjamvr|povr|javhd|caribbeancom|1pondo|hentai|nsfw|gets banged|getting banged|banged by|banged on|fucked|blowjob|handjob|footjob|creampie|cumshot|gangbang|bukkake|deepthroat|milf|stepmom|stepsis|stepsister|threesome|foursome|cuckold|pawg|dildo|pussy|cunt";
+const _VERA_RELEASE_TAG = "[48]k|uhd|fhd|hdtv|hdr10|hdr|hd|webdl|webrip|web|bluray|bdrip|dvdrip|remux|x26[45]|hevc|(?:8|10|12)bit";
+const _VERA_RELEASE_RE = new RegExp("(?:" + _VERA_RELEASE_TAG + "|[0-9]{4}|[0-9]{3}[pi])", "i");
+const _VERA_MIXED_FOLDER_RE = /^[a-z0-9]+$/i;
+const _VERA_TOKEN_RE = new RegExp("([0-9])(?:" + _VERA_ADULT_WORDS + ")(?=[0-9])", "gi");
+const _VERA_ADULT_STREAM_RE = new RegExp("(?:\\b|(?<=\\d)|(?<=\\d[pi])|(?<=" + _VERA_RELEASE_TAG + "))(?:" +
+  _VERA_ADULT_WORDS + ")(?=\\b|\\d|" + _VERA_RELEASE_TAG + ")", "gi");
 // (P0-A #1: "LR 180" with a space too; "ou" only joined, since "ou 180" is ordinary French)
-const _VERA_VR_STREAM_RE = /(?:^|[\s._\-\[(])(?:(?:lr|rl|tb|sbs|dh)[ _-]?180|ou[_-]?180|180[ _-]?(?:lr|rl|tb|sbs|dh)|180[_-]?ou|fisheye(?:190|200)|mkx200|vr180)(?=$|[\s._\-\])])/i;
-// (P0-A #1) A marker glued to the quality or a number ("XXX2160p", "porn1080p"): the marker word is group 1
-const _VERA_ADULT_GLUED_RE = /\b(xxx|porno?)(?=\d)/gi;
+const _VERA_VR_STREAM_RE = /(?:^|[\s._\-\[(])(?:(?:lr|rl|tb|sbs|dh)[ ._-]?180°?|ou[._-]?180°?|180°?[ ._-]?(?:lr|rl|tb|sbs|dh)|180°?[._-]?ou|fisheye(?:190|200)|mkx200|vr[ ._-]?(?:180|360)°?)(?=$|[\s._\-\])]|(?:\d{3,4}[pi]|[48]k)\b)/i;
 // Site names glued to a release name ("www.1TamilMV.mx - Arrival (2016)"): not words before the film's title.
 const _VERA_SITE_TOKEN = /^(?:www\.)?[a-z0-9-]+\.(?:com|net|org|to|mx|cc|xyz|me|io|tv|in|ws|cafe|lol|re|se|nu|info|biz|club|site|pro|li|ms|ag|vip|onl|link|ru|st)(?=\s|$)/i;
-const _VERA_VR_TITLE_RE = /(?:^|[\s._\-\[(])(?:vr180|vr360|virtual reality)(?=$|[\s._\-\])])/i;
+const _VERA_VR_TITLE_RE = /(?:^|[\s._\-\[(])(?:vr[ ._-]?(?:180|360)°?|virtual reality)(?=$|[\s._\-\])])/i;
+const _VERA_SPLIT_MARKER_RE = /\b(?:only fans|sex like real|vr in asia|x x x|p o r n|x videos|x hamster)(?=[^a-z]|$)/g;
+const _VERA_INVISIBLE_RE = /[\u200B-\u200D\u2060\uFEFF]/g;
 const _VERA_TITLE_CUT = /(?:^|[\s._\-[\]()])(?:s\d{1,2}[ ._-]?e\d{1,3}|\d{1,2}x\d{2,3}|season[ ._-]?\d{1,2}|(?:19|20)\d\d|2160p|1440p|1080[pi]|720p|576p|480p|360p|4k|uhd|blu-?ray|bd-?rip|br-?rip|web-?dl|web-?rip|web|hd-?tv|hd-?rip|dvd-?rip|remux|x26[45]|h\.?26[45]|hevc)(?=$|[\s._\-[\]()])|\[|\(/i;
 const _VERA_MOVIE_EP_TAG = /(?:^|[^a-z0-9])(?:[st]\d{1,2}[ ._-]?e(?:p(?:isode)?[ ._-]*)?\d{1,4}|\d{1,2}x\d{2,3}|season[ ._-]?\d{1,2}[ ._-]+(?:episode|ep)[ ._-]?\d{1,3})(?![a-z0-9])/i;
 const _VERA_FILM_TAG = /^(?:(?:19|20)\d\d|\d{3,4}[pi]|4k|uhd|fhd|hd|sd|\d{3,4}x\d{3,4}|blu ?ray|bluray|bd ?rip|br ?rip|bdremux|web|webdl|webrip|dl|rip|hdtv|hdrip|dvdrip|dvd|remux|amzn|nf|dsnp|atvp|hmax|ma|max|x26[45]|h26[45]|h|26[45]|hevc|avc|av1|xvid|divx|10bit|8bit|aac|ac3|eac3|ddp?\d*|dts|hd|truehd|atmos|flac|opus|hdr\d*|dv|dovi|sdr|imax|hybrid|multi|dual|dubbed|subs?|extended|uncut|unrated|remastered|restored|directors|director s|theatrical|final|cut|edition|version|open|matte|criterion|anniversary|special|collectors|proper|repack|internal|limited|complete|eng|english|ita|fre|french|ger|german|spa|spanish|rus|pol|hin|jpn|kor|chi|cz|sk|hun|ukr|lat|latino)$/;
@@ -575,8 +582,12 @@ export function veraMovieHasYearMismatch(entries, meta, state = null, video = nu
 // The localized names a title's streams may use: the caller's copy, else (for an episode) the search module's saved ones
 function _veraAliasesOf(meta, videoId, { given = null, isMovie = false, aliasAdapter = null } = {}) {
   const own = given || (meta.veraAliases && typeof meta.veraAliases === "object" ? meta.veraAliases : null);
+  if (isMovie) {
+    const shows = [own?.shows, meta.originalTitle, meta.original_title, meta.origTitle, meta.alternativeTitles].flatMap(_veraStrs);
+    return { ...own, shows: [...new Set(shows)] };
+  }
   if (own) return own;
-  if (isMovie || !meta.id || !videoId || !aliasAdapter || typeof aliasAdapter.cachedEpisodeAliases !== "function") return {};
+  if (!meta.id || !videoId || !aliasAdapter || typeof aliasAdapter.cachedEpisodeAliases !== "function") return {};
   const ep = Array.isArray(meta.videos) ? meta.videos.find((v) => v && v.id === videoId) : null;
   return (ep && ep.season > 0 && aliasAdapter.cachedEpisodeAliases(meta.id, ep.season, meta.videos)) || {};
 }
@@ -586,7 +597,7 @@ const _veraStrs = (a) => (Array.isArray(a) ? a : typeof a === "string" ? [a] : [
 // (AdultSafetySpec.lean Section 9, forEpisode) The title's own words, which are no marker in a file name: its names,
 // and the wanted episode's own title, for that episode only and only on a title known to be clean ("MILF Island").
 // One rule for the stream list and for the last check before Play.
-function _veraTitleOwnNorm(meta, { videoId = "", names = [], aliases = null, aliasAdapter = null } = {}) {
+function _veraTitleOwnNames(meta, { videoId = "", names = [], aliases = null, aliasAdapter = null } = {}) {
   const isMovie = meta.type === "movie";
   const known = _veraAliasesOf(meta, videoId, { given: aliases, isMovie, aliasAdapter: aliasAdapter || _defaultAliasAdapter() });
   const own = [meta.name, ...names, ..._veraStrs(known.shows)];
@@ -596,7 +607,21 @@ function _veraTitleOwnNorm(meta, { videoId = "", names = [], aliases = null, ali
     const eps = known.episodes && typeof known.episodes === "object" ? known.episodes : {};
     if (ep && known.aligned !== false && Object.prototype.hasOwnProperty.call(eps, videoId)) own.push(..._veraStrs(eps[videoId]));
   }
-  return own.filter((t) => typeof t === "string" && t.trim()).map(_veraNormText).join("");
+  return own.filter((t) => typeof t === "string" && t.trim());
+}
+
+// Fold known split spellings in both the release and its title, so X.X.X still matches xXx.
+function _veraMarkerWords(text) {
+  return _veraNormText(text.replace(_VERA_INVISIBLE_RE, "")).replace(_VERA_SPLIT_MARKER_RE, (word) => word.replace(/ /g, ""));
+}
+
+function _veraTitleOwnNorm(meta, opts) {
+  return _veraTitleOwnNames(meta, opts).map(_veraMarkerWords).join("");
+}
+
+// A redirect discovered by the native player gets the same title and episode exceptions as the picker.
+export function veraAdultTitleOf(meta, videoId) {
+  return meta ? _veraTitleOwnNames(meta, { videoId }).join("\n") : "";
 }
 
 // Drop streams whose name clearly contradicts the requested episode or movie from both picking and display,
@@ -758,7 +783,8 @@ export function veraOnlyThisEpisode(items, state, video, opts) {
       const { at, len } = filmPlace(f);
       const st = (x && x.st) || {};
       const fn = String((st.behaviorHints && st.behaviorHints.filename) || "").trim().split(/[\\/]/).pop();
-      const releaseName = (!!fn && !_VERA_GENERIC_FILE.test(fn)) || videoExt.test(file);
+      const releaseName = (!!fn && !_VERA_GENERIC_FILE.test(fn)) || videoExt.test(file) ||
+        (hasMatchingYear && /\b(?:\d{3,4}[pi]|[48]k|uhd|blu ?ray|webrip|web dl|x26[45]|hevc)\b/i.test(f));
       if (at < 0) {
         const lead = untilTag(f.trim().split(" ").filter(Boolean)).slice(0, 14);
         return { offTitle: !nameless, head: lead, tail: [] };
@@ -795,17 +821,20 @@ export function veraOnlyThisEpisode(items, state, video, opts) {
       if (frag && filmVerdict && filmId) {
         try { aiBad = filmVerdict({ filmId, fragment: frag }) === "bad"; } catch (_) { aiBad = false; }
       }
+      const offTitle = place ? place.offTitle : !nameless;
       if (x && x.d && typeof x.d === "object") {
         x.d.veraFilmFrag = frag;
-        if (place ? place.offTitle : !nameless) x.d.offTitle = true;
+        if (offTitle) x.d.offTitle = true;
+        else delete x.d.offTitle;
         const yearConfirmed = veraYearConfirmsIdentity(acceptedYears, namesakeYears, fileYears);
         x.d.hasNamesake = hasNamesake;
         x.d.idConfirmed = hasNamesake && yearConfirmed;
       }
-      return [x, aiBad];
+      return [x, aiBad, offTitle];
     });
     const notBad = judgedFilms.filter(([, bad]) => !bad).map(([x]) => x);
-    const keep = notBad.length || allowAiEmpty ? notBad : kept;
+    // Even the last-resort fallback may never restore an unrelated release the checker rejected.
+    const keep = notBad.length || allowAiEmpty ? notBad : judgedFilms.filter(([, , off]) => !off).map(([x]) => x);
     veraFilterTrace({ id: String((video && video.videoId) || meta.id || "").slice(0, 60), total, kept: keep.length,
       dropped: { film: items.length - kept.length, adult: adultDropped, aiBad: kept.length - keep.length },
       offTitle: judgedFilms.filter(([x]) => x && x.d && x.d.offTitle).length, unplaced: judgedFilms.filter(([x]) => x && x.d && x.d.veraFilmFrag).length }, logFn);
@@ -1174,29 +1203,39 @@ export function veraOnlyThisEpisode(items, state, video, opts) {
   if (keep.length < items.length) items.splice(0, items.length, ...keep);
 }
 
-// (P0-A #1) The text a stream's adult and VR-180 markers are read from: its file name with folders, name, title,
-// description and the file name at the end of its link (decoded; never the host, query or anything else of it).
+// (P0-A #1, #14) Check folders too, including external player destinations. Strip the authority, query and
+// fragment before decoding. Paths can also contain private data: never log this text or send it to AI.
 export function veraAdultStreamText(st) {
   if (!st || typeof st !== "object") return "";
-  // (P0-A #14: an external link's file name too)
-  const urlName = (u) => {
+  const urlPath = (u) => {
     if (typeof u !== "string" || !u) return "";
-    const path = u.split(/[?#]/)[0].replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]*/i, "");
-    return path.split("/").filter(Boolean).pop() || "";
+    return u.trim().split(/[?#]/, 1)[0].replace(/\\/g, "/").replace(/^(?:[a-z][a-z0-9+.-]*:)?\/\/[^/]*/i, "");
   };
-  return [st.behaviorHints && st.behaviorHints.filename, st.name, st.title, st.description, urlName(st.url), urlName(st.externalUrl)]
-    .filter((s) => typeof s === "string" && s.trim()).map(veraPercentDecoded).join("\n").normalize("NFKC");
+  const ext = st.deepLinks?.externalPlayer;
+  const paths = [st.url, st.externalUrl, ext?.web, ext?.href, ext?.download, ext?.streaming, ext?.playlist,
+    st.rarUrls, st.zipUrls, st["7zipUrls"], st.tgzUrls, st.tarUrls, st.nzbUrls, st.nzbUrl].flat().map(urlPath);
+  const decode = (s) => veraPercentDecoded(veraPercentDecoded(s).normalize("NFKC")).normalize("NFKC");
+  // A compact mixed ID in an intermediate folder can contain accidental digit-bounded words.
+  // Never discard the file itself, a literal marker folder, a resolution or a year.
+  const folder = (s, i, parts) => i < parts.length - 1 && _VERA_MIXED_FOLDER_RE.test(s) && !_VERA_RELEASE_RE.test(s)
+    ? s.replace(_VERA_TOKEN_RE, (match, digit, at) => /[a-z]/i.test(s.slice(0, at)) ? digit + " " : match) : s;
+  const names = paths.map((s) => decode(s).replace(/\\/g, "/").split("/").filter(Boolean).map(folder).join("/"));
+  // A subtitle credit naming the band is not a description of the video. Keep checking every other line.
+  const description = typeof st.description === "string"
+    ? decode(st.description).replace(/^[ \t]*pussy[ ._-]+riot[ ._-]+(?:fan[ ._-]*)?sub(?:title)?s?(?:[ ._-]+(?:group|team))?[ \t]*$/gim, "") : "";
+  return [st.behaviorHints?.filename, st.name, st.title, ext?.fileName, st.fileMustInclude, st.behaviorHints?.fileMustInclude].flat()
+    .filter((s) => typeof s === "string" && s.trim()).map(decode).concat(names, description).join("\n").trim();
 }
 
 function _veraAdultMarkerIn(st, { allowedNorm = "", titleIsAdult = false, titleIsVr = false } = {}) {
-  const text = veraAdultStreamText(st);
+  if (!titleIsAdult && veraAdultTitleMarked(st)) return true;
+  const text = veraAdultStreamText(st).replace(_VERA_INVISIBLE_RE, "");
   if (!text) return false;
   if (!titleIsVr && text.split(/\r?\n|[\\/]/).some((l) => _VERA_VR_STREAM_RE.test(l.replace(_VERA_VIDEO_EXT, " ")))) return true;
   if (titleIsAdult) return false;
-  const f = _veraNormText(text.replace(_VERA_VIDEO_EXT, " "));
+  const f = _veraMarkerWords(text.replace(_VERA_VIDEO_EXT, " "));
   const own = (word) => allowedNorm.includes(" " + String(word).toLowerCase() + " ");
-  if ([...f.matchAll(_VERA_ADULT_STREAM_RE)].some((m) => !own(m[0]))) return true;
-  return [...f.matchAll(_VERA_ADULT_GLUED_RE)].some((m) => !own(m[1]));
+  return [...f.matchAll(_VERA_ADULT_STREAM_RE)].some((m) => !own(m[0]));
 }
 
 // (P0-A) Whether a stream carries a porn or VR-180 marker that isn't its title's own (the title's name and aliases
@@ -1224,11 +1263,9 @@ export function veraReadyMeta(state) {
   return c && c.type === "Ready" && c.content && typeof c.content === "object" && !Array.isArray(c.content) ? c.content : null;
 }
 
-// (P0-A #12, PickerSpec §9 as core.js filmPool) The copies an automatic retry or stand-in may use: when a playable copy
-// that names the title is listed, copies that don't (offTitle) are left for manual choice only
-export function veraNamedPool(list, playable = null) {
-  const named = list.filter((x) => !(x && x.d && x.d.offTitle));
-  return named.length < list.length && named.some((x) => !playable || playable(x.d)) ? named : list;
+// Keep off-title streams out of automatic retries and stand-ins.
+export function veraNamedPool(list) {
+  return list.filter((x) => !x?.d?.offTitle);
 }
 
 // (P0-A #8, #12) A listed item as it would play now: the shared verdict under the viewer's setting now, not the
@@ -1283,18 +1320,29 @@ export async function veraAdultTitleLookup(type, metaId) {
 // meta: the caller's copy of the title (used only when it's the link's title); else, when the verdict needs it, the
 // title is looked up. An unreadable link is "unavailable". { verdict, st, meta }
 // The viewer's 18+ setting is read as each verdict is given, after what was waited for (AdultSafetySpec Section 11).
-export async function veraPlayerLinkVerdict(link, { meta = null, lookup = veraAdultTitleLookup, allowAdult } = {}) {
+export async function veraPlayerLinkVerdict(link, { meta = null, lookup = veraAdultTitleLookup, allowAdult, destinations = [] } = {}) {
   const allow = () => allowAdult !== false && veraAdultOptIn(); // (false: as with 18+ off)
   const route = veraPlayerLinkRoute(link);
   const st = route ? await veraPlayerLinkStream(link) : null;
   if (!st) return { verdict: "unavailable", st: null, meta: null };
   let m = meta && typeof meta === "object" && (!route.metaId || !meta.id || meta.id === route.metaId) ? meta : null;
   const videoId = route.videoId;
-  let verdict = veraStreamAdultVerdict(st, m, { allowAdult: allow(), videoId });
+  const check = () => {
+    const opts = { allowAdult: allow(), videoId };
+    if (!opts.allowAdult && st.behaviorHints?.veraStoredAdult === true) return "deny";
+    const original = veraStreamAdultVerdict(st, m, opts);
+    if (original !== "allow") return original;
+    for (const url of destinations) {
+      const target = veraStreamAdultVerdict({ url }, m, opts);
+      if (target !== "allow") return target;
+    }
+    return "allow";
+  };
+  let verdict = check();
   // (a marker may be the title's own word: looked up before a refusal too. AdultSafetySpec lookedUp)
   if (verdict !== "allow" && !m && typeof lookup === "function") {
     m = await Promise.resolve().then(() => lookup(route.type, route.metaId)).catch(() => null);
-    verdict = veraStreamAdultVerdict(st, m, { allowAdult: allow(), videoId });
+    verdict = check();
   }
   veraAdultPass(link, verdict);
   return { verdict, st, meta: m };
@@ -1336,6 +1384,7 @@ function _veraRowLinks(st) {
 // neither isn't checked yet (its title's details not loaded, or it arrived after this check): never Best match,
 // never offered. External rows are checked like the rest, by their labels and destinations.
 export function veraStreamRowCheck(state, opts = null) {
+  const adult = veraAdultOptIn();
   const selected = state?.selected;
   const videoId = selected?.streamPath?.id;
   const type = selected?.metaPath?.type;
@@ -1348,10 +1397,14 @@ export function veraStreamRowCheck(state, opts = null) {
   const meta = veraReadyMeta(state);
   const safe = new Set(kept.flatMap(({ st }) => _veraRowLinks(st)));
   const wrong = new Set(items.flatMap(({ st }) => _veraRowLinks(st)).filter((href) => !safe.has(href)));
-  const notAllowed = new Set();
-  const allowed = new Set();
-  for (const { st } of kept) for (const href of _veraRowLinks(st)) (veraStreamAdultVerdict(st, meta, { videoId }) === "allow" ? allowed : notAllowed).add(href);
-  return { wrong, ok: new Set([...allowed].filter((href) => !notAllowed.has(href))) };
+  // A desktop anchor identifies only the destination. A flagged listing must veto it even when another
+  // listing of the same link has a clean label. Include the rows already dropped by the episode filter.
+  for (const { st } of items) {
+    if (veraStreamAdultVerdict(st, meta, { videoId }) !== "allow") {
+      for (const href of _veraRowLinks(st)) wrong.add(href);
+    }
+  }
+  return { wrong, ok: new Set([...safe].filter((href) => !wrong.has(href))), current: () => adult === veraAdultOptIn() };
 }
 
 export function veraWrongStreamLinks(state, opts = null) {

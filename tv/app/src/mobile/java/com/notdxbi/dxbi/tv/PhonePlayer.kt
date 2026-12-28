@@ -109,7 +109,7 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
     override val isLocal: Boolean get() = offlineId != null || veraSavedId != null
 
     override fun dataSource(online: DataSource.Factory): DataSource.Factory =
-        if (offlineId != null || veraSavedId != null) Downloads.playback(activity) else veraPlayback.dataSource(online)
+        if (offlineId != null || veraSavedId != null) Downloads.playback(activity, stream) else veraPlayback.dataSource(online)
 
     override fun controls(exo: ExoPlayer, sound: SoundMode, zoom: PictureZoom, accent: Int, hasNext: Boolean, showClock: Boolean): Controls =
         PhoneControls(

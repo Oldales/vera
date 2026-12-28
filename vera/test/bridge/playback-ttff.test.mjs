@@ -69,6 +69,7 @@ describe("REV 101 playback TTFF improvements", () => {
       addEventListener() {},
       __veraOnCoreEvent: transport.onCoreEvent,
       __dxbi: {
+        veraLinkVerdict: async () => "allow",
         settings: { autoSkip: "off", tmdbKey: "k", upNext: "10" },
         phone: { viewers: () => ({ current: "v1", accent: "#E50914" }) },
         veraViewer: () => "v1",
@@ -201,6 +202,7 @@ describe("REV 101 playback TTFF improvements", () => {
       addEventListener() {},
       __veraOnCoreEvent: transport.onCoreEvent,
       __dxbi: {
+        veraLinkVerdict: async () => "allow",
         settings: { autoSkip: "off", tmdbKey: "", upNext: "10" },
         phone: { viewers: () => ({ current: "v1", accent: "#E50914" }) },
         veraViewer: () => "v1",

@@ -659,6 +659,27 @@ test("an unarmed web TV route needs a verdict before native playback", async () 
   assert.deepEqual(h.native.played, []);
 });
 
+test("opt-out while the last check allows a marked payload ends its cover with a denial", async () => {
+  let on = true;
+  const h = pagePlayback({ dx: {
+    veraAdultOn: () => on,
+    // The short-lived approval succeeds, then 18+ goes off before the handoff resumes.
+    veraLinkHolds: () => { queueMicrotask(() => { on = false; }); return true; },
+  } });
+  const read = h.win.core.getState;
+  h.win.core.getState = async (model) => {
+    const state = await read(model);
+    if (model === "player" && state?.metaItem?.content) state.metaItem.content.adult = true;
+    return state;
+  };
+  h.native.veraNextRefused = (token, verdict) => { h.native.refusal = { token, verdict }; return true; };
+  h.tv.playRoute("#/player/a", 27);
+  await h.settle(150);
+  assert.equal(on, false);
+  assert.deepEqual(h.native.played, []);
+  assert.deepEqual(h.native.refusal, { token: 27, verdict: "deny" });
+});
+
 test("a late handoff refusal reaches the Android cover as a refusal", async () => {
   let on = true;
   const h = pagePlayback({ dx: { veraAdultOn: () => on, veraLinkVerdict: async () => "deny" } });
@@ -721,6 +742,8 @@ test("18+ is checked before YouTube or another app is opened too", async () => {
     return h;
   };
   for (const stream of [{ ytId: "made-up-id" }, { externalUrl: "https://films.test/watch" }]) {
+    const absent = await opens(stream, { veraLinkVerdict: undefined });
+    assert.deepEqual(absent.native.external, []);
     for (const verdict of ["deny", "unavailable"]) {
       const h = await opens(stream, { veraAdultOn: () => false, veraLinkVerdict: async () => verdict });
       assert.deepEqual(h.native.external, [], JSON.stringify({ stream, verdict }));
@@ -731,8 +754,17 @@ test("18+ is checked before YouTube or another app is opened too", async () => {
     assert.equal(clean.native.external.length, 1);
     let looked = 0;
     const on = await opens(stream, { veraAdultOn: () => true, veraLinkVerdict: async () => { looked++; return "deny"; } });
-    assert.deepEqual([on.native.external.length, looked], [1, 0], "with 18+ on it opens without a check");
+    assert.deepEqual([on.native.external.length, looked], [0, 1], "18+ cannot bypass a refused stream");
   }
+  let on = true, fail;
+  const delayed = await opens({ ytId: "made-up-id" }, {
+    veraAdultOn: () => on,
+    veraLinkVerdict: async () => on ? "allow" : "deny",
+    openTrailer: ({ onFail }) => { fail = onFail; },
+  });
+  on = false;
+  await fail();
+  assert.deepEqual(delayed.native.external, []);
 });
 
 test("a last check that never answers ends the start: the cover goes, and the viewer is told", async () => {
