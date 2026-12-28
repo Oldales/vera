@@ -5,14 +5,17 @@ import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.TrackGroup
 import androidx.media3.common.util.ParsableByteArray
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
 import androidx.media3.decoder.DecoderInputBuffer
 import androidx.media3.exoplayer.FormatHolder
+import androidx.media3.exoplayer.LoadingInfo
 import androidx.media3.exoplayer.source.MediaPeriod
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.SampleStream
+import androidx.media3.exoplayer.source.TrackGroupArray
 import androidx.media3.exoplayer.source.WrappingMediaSource
 import androidx.media3.exoplayer.trackselection.ExoTrackSelection
 import androidx.media3.exoplayer.upstream.Allocator
@@ -23,16 +26,83 @@ import androidx.media3.extractor.ForwardingExtractorOutput
 import androidx.media3.extractor.ForwardingTrackOutput
 import androidx.media3.extractor.TrackOutput
 import androidx.media3.extractor.text.CueDecoder
+import com.notdxbi.dxbi.tv.LateSubtitle
 
 /**
- * Vera: the subtitles inside a video file come from [VeraTextTracks] and not from the player's own buffer. Turning them on,
- * or changing the language, then shows the line being said at once, and the picture and sound go on. By itself Media3
- * has nothing of a track that was off for the part that is loaded (up to 90 seconds), and only shows a line that starts
- * later.
+ * Vera: holder for reload-free late external subtitles served through two alternating standby text slots
+ * (`VeraStandbySlots.TEXT_IDS`). Picking a late addon subtitle fetches it on IO and activates the next
+ * standby slot via `TrackSelectionOverride` without rebuilding the player's `MediaItem`.
+ */
+@OptIn(UnstableApi::class)
+class VeraLateSubs {
+    val groups: List<TrackGroup> = VeraStandbySlots.textSlotGroups()
+    private val groupById: Map<String, TrackGroup> = groups.associateBy { it.id }
+
+    private class Entry(val sub: LateSubtitle, val cues: List<VeraSubtitleFile.EncodedCue>)
+
+    private val slots = HashMap<String, Entry>(2)
+
+    @Volatile
+    var activeSlotId: String? = null
+        private set
+
+    @Volatile
+    var activeSub: LateSubtitle? = null
+        private set
+
+    @Synchronized
+    internal fun activate(sub: LateSubtitle, cues: List<VeraSubtitleFile.EncodedCue>): TrackGroup {
+        val nextId = VeraStandbySlots.nextSlot(activeSlotId, VeraStandbySlots.TEXT_IDS)
+        slots[nextId] = Entry(sub, cues)
+        activeSlotId = nextId
+        activeSub = sub
+        return groupById.getValue(nextId)
+    }
+
+    @Synchronized
+    fun activeSubtitleFor(slotId: String?): LateSubtitle? =
+        if (slotId != null && slotId == activeSlotId) activeSub else null
+
+    /** Real display format for the active standby text slot; null for inactive standby slots (hiding them from menus). */
+    @Synchronized
+    fun formatFor(slotId: String): Format? {
+        if (slotId != activeSlotId) return null
+        val sub = activeSub ?: return null
+        return Format.Builder()
+            .setId(VeraSubtitles.lateId(sub))
+            .setSampleMimeType(MimeTypes.APPLICATION_MEDIA3_CUES)
+            .setLanguage(sub.lang.ifEmpty { null })
+            .setLabel(sub.label.ifEmpty { sub.lang.ifEmpty { null } })
+            .build()
+    }
+
+    @Synchronized
+    internal fun cuesFor(slotId: String): List<VeraSubtitleFile.EncodedCue> = slots[slotId]?.cues.orEmpty()
+
+    @Synchronized
+    internal fun clear() {
+        slots.clear()
+        activeSlotId = null
+        activeSub = null
+    }
+}
+
+/**
+ * Vera: the subtitles and audio tracks inside a progressive video file come from [VeraTextTracks] and
+ * [VeraAudioTracks] rather than Media3's unselected-discarding buffer. Turning subtitles on or switching
+ * between the file's own audio tracks (or back from borrowed audio) then happens at once without
+ * cancelling the HTTP connection or flushing buffered video (`SubtitleKeptSpec.lean`, `AudioKeptSpec.lean`).
+ * Also hosts reload-free standby slots for late addon subtitles ([VeraLateSubs]).
  */
 @OptIn(UnstableApi::class)
 class VeraOwnText(
-    private val sources: MediaSource.Factory, private val extractors: VeraExtractors, private val onReload: () -> Unit,
+    private val sources: MediaSource.Factory,
+    private val extractors: VeraExtractors,
+    private val audioBudgetBytes: Int = defaultAudioBudget(),
+    private val activeAudioBudgetBytes: Int = defaultActiveAudioBudget(),
+    private val requireMultipleAudio: Boolean = false,
+    private val lateSubs: VeraLateSubs? = null,
+    private val onReload: () -> Unit,
 ) : MediaSource.Factory by sources {
     @Volatile
     private var ready = false
@@ -43,7 +113,7 @@ class VeraOwnText(
     override fun createMediaSource(item: MediaItem): MediaSource {
         val source = sources.createMediaSource(item)
         val local = item.localConfiguration ?: return source
-        // (HLS and DASH have their subtitles in parts of their own)
+        // (HLS and DASH have their tracks in parts of their own)
         if (Util.inferContentTypeForUriAndMimeType(local.uri, local.mimeType) != C.CONTENT_TYPE_OTHER) return source
         return Source(source, files = local.subtitleConfigurations.isNotEmpty())
     }
@@ -51,8 +121,19 @@ class VeraOwnText(
     private inner class Source(source: MediaSource, private val files: Boolean) : WrappingMediaSource(source) {
         override fun createPeriod(id: MediaSource.MediaPeriodId, allocator: Allocator, startPositionUs: Long): MediaPeriod {
             val tracks = VeraTextTracks(minOf(MOST.toLong(), Runtime.getRuntime().maxMemory() / 12).toInt())
+            val audio = if (audioBudgetBytes > 0) VeraAudioTracks(audioBudgetBytes, activeAudioBudgetBytes) else null
             extractors.tracks = tracks
-            return Period(super.createPeriod(id, allocator, startPositionUs), tracks, files, { ready = it }, onReload)
+            extractors.audio = audio
+            return Period(
+                inner = super.createPeriod(id, allocator, startPositionUs),
+                tracks = tracks,
+                files = files,
+                onReady = { ready = it },
+                onReload = onReload,
+                audio = audio,
+                requireMultipleAudio = requireMultipleAudio,
+                lateSubs = lateSubs,
+            )
         }
 
         override fun releasePeriod(mediaPeriod: MediaPeriod) = super.releasePeriod((mediaPeriod as Period).inner)
@@ -65,16 +146,41 @@ class VeraOwnText(
         private val files: Boolean,
         private val onReady: (Boolean) -> Unit,
         private val onReload: () -> Unit,
+        private val audio: VeraAudioTracks? = null,
+        private val requireMultipleAudio: Boolean = false,
+        private val lateSubs: VeraLateSubs? = null,
+        private val isAudio: (ExoTrackSelection) -> Boolean = { it.trackGroup.type == C.TRACK_TYPE_AUDIO },
         private val isText: (ExoTrackSelection) -> Boolean = { it.trackGroup.type == C.TRACK_TYPE_TEXT },
     ) : MediaPeriod by inner {
         private var first = true
         /** One of the player's own, which knows when loading has failed */
         private var other: SampleStream? = null
+        /** Currently active own-audio track id served by [AudioStream], or null when Media3/BorrowSource owns audio */
+        private var activeAudioId: String? = null
+        private val activeLate = ArrayList<LateStream>(1)
+        private var periodCallback: MediaPeriod.Callback? = null
+        private var loadPaused = false
 
-        override fun prepare(callback: MediaPeriod.Callback, positionUs: Long) = inner.prepare(object : MediaPeriod.Callback {
-            override fun onPrepared(mediaPeriod: MediaPeriod) = callback.onPrepared(this@Period)
-            override fun onContinueLoadingRequested(source: MediaPeriod) = callback.onContinueLoadingRequested(this@Period)
-        }, positionUs)
+        private val groupsWithLate by lazy {
+            val own = inner.trackGroups
+            val extra = lateSubs?.groups.orEmpty()
+            if (extra.isEmpty()) own
+            else TrackGroupArray(*Array(own.length) { own[it] }, *extra.toTypedArray())
+        }
+
+        override fun getTrackGroups(): TrackGroupArray =
+            if (lateSubs == null) inner.trackGroups else groupsWithLate
+
+        override fun prepare(callback: MediaPeriod.Callback, positionUs: Long) {
+            periodCallback = callback
+            inner.prepare(object : MediaPeriod.Callback {
+                override fun onPrepared(mediaPeriod: MediaPeriod) = callback.onPrepared(this@Period)
+                override fun onContinueLoadingRequested(source: MediaPeriod) = callback.onContinueLoadingRequested(this@Period)
+            }, positionUs)
+        }
+
+        private fun isOurs(stream: SampleStream?): Boolean =
+            stream is Lines || stream is AudioStream || stream is LateStream
 
         override fun selectTracks(
             selections: Array<out ExoTrackSelection?>,
@@ -84,32 +190,74 @@ class VeraOwnText(
             positionUs: Long,
         ): Long {
             // (as they were: one of the inner period's that makes way for one from here has to be turned off there)
-            val theirs = Array(streams.size) { i -> streams[i].takeIf { it !is Lines } }
+            val theirs = Array(streams.size) { i -> streams[i].takeIf { !isOurs(it) } }
+            val hasVideo = audio != null && selections.any { it != null && !isText(it) && !isAudio(it) }
+            if (requireMultipleAudio && audio != null && audio.trackCount() <= 1) audio.disable()
+            val useOwnAudio = audio != null && hasVideo && (!requireMultipleAudio || audio.trackCount() > 1)
             var reload = false
             for (i in selections.indices) {
                 val picked = selections[i]
                 if (picked != null && streams[i] != null && mayRetainStreamFlags[i]) continue
-                (streams[i] as? Lines)?.let {
-                    tracks.close(it.id)
-                    streams[i] = null
+                when (val old = streams[i]) {
+                    is Lines -> {
+                        tracks.close(old.id)
+                        streams[i] = null
+                    }
+                    is AudioStream -> {
+                        audio?.close(old.id)
+                        if (activeAudioId == old.id) activeAudioId = null
+                        streams[i] = null
+                    }
+                    is LateStream -> {
+                        activeLate.remove(old)
+                        streams[i] = null
+                    }
                 }
-                if (picked == null || !isText(picked)) continue
+                if (picked == null) continue
                 val format = picked.selectedFormat
-                val id = format.id.orEmpty().let { if (!files) it else if (it.startsWith(OWN)) it.removePrefix(OWN) else null }
-                if (!first) onReady(id != null)
-                if (id == null) continue
-                val whole = tracks.open(id, positionUs)
-                if (whole != null) {
-                    streams[i] = Lines(id, format)
-                    streamResetFlags[i] = true
+                if (isText(picked)) {
+                    val rawId = format.id.orEmpty()
+                    if (lateSubs != null && VeraStandbySlots.isTextSlot(rawId)) {
+                        if (!first) onReady(true)
+                        val ls = LateStream(rawId, lateSubs.formatFor(rawId) ?: format, lateSubs.cuesFor(rawId), positionUs)
+                        activeLate += ls
+                        streams[i] = ls
+                        streamResetFlags[i] = true
+                        continue
+                    }
+                    val id = rawId.let { if (!files) it else if (it.startsWith(OWN)) it.removePrefix(OWN) else null }
+                    if (!first) onReady(id != null)
+                    if (id == null) continue
+                    val whole = tracks.open(id, positionUs)
+                    if (whole != null) {
+                        streams[i] = Lines(id, format)
+                        streamResetFlags[i] = true
+                    }
+                    // (a kind whose lines don't come here is Media3's to show, and that has none for what is loaded)
+                    if (!first && whole != true) reload = true
+                } else if (useOwnAudio && isAudio(picked)) {
+                    val rawId = format.id.orEmpty()
+                    if (VeraStandbySlots.isStandbyId(rawId)) continue
+                    val id = rawId.let { if (!files) it else if (it.startsWith(OWN)) it.removePrefix(OWN) else null }
+                    if (id.isNullOrEmpty()) continue
+                    val covered = audio.open(id, positionUs, expectSeek = !first || positionUs > 0L)
+                    if (covered != null) {
+                        activeAudioId = id
+                        streams[i] = AudioStream(id, audio.formatOf(id) ?: format)
+                        streamResetFlags[i] = true
+                        if (!first && !covered) reload = true
+                    }
                 }
-                // (a kind whose lines don't come here is Media3's to show, and that has none for what is loaded)
-                if (!first && whole != true) reload = true
             }
+            val wasFirst = first
             first = false
 
             var at = inner.selectTracks(
-                Array(selections.size) { i -> selections[i].takeIf { streams[i] !is Lines } }, mayRetainStreamFlags, theirs, streamResetFlags, positionUs,
+                Array(selections.size) { i -> selections[i].takeIf { !isOurs(streams[i]) } },
+                mayRetainStreamFlags,
+                theirs,
+                streamResetFlags,
+                positionUs,
             )
             if (reload) {
                 onReload()
@@ -118,23 +266,78 @@ class VeraOwnText(
                 at = inner.seekToUs(at)
                 for (i in theirs.indices) if (theirs[i] != null) streamResetFlags[i] = true
             }
-            for (i in streams.indices) if (streams[i] !is Lines) streams[i] = theirs[i]
+            for (i in streams.indices) if (!isOurs(streams[i])) streams[i] = theirs[i]
             other = theirs.firstOrNull { it != null }
-            if (at != positionUs) tracks.jump(at)
+            if (at != positionUs) {
+                tracks.jump(at)
+                audio?.jump(at)
+                activeLate.forEach { it.jump(at) }
+            } else if (wasFirst && positionUs > 0L) {
+                // Initial resume seek lands at positionUs; ensure active audio cursor drops pre-seek prepare frames.
+                audio?.jump(at)
+            }
+            maybeResumeLoading(at)
             return at
         }
 
-        override fun seekToUs(positionUs: Long): Long = inner.seekToUs(positionUs).also(tracks::jump)
+        private fun maybeResumeLoading(positionUs: Long) {
+            if (loadPaused && audio?.activeFull(activeAudioId, positionUs) != true) {
+                loadPaused = false
+                periodCallback?.onContinueLoadingRequested(this)
+            }
+        }
+
+        override fun continueLoading(loadingInfo: LoadingInfo): Boolean {
+            if (audio?.activeFull(activeAudioId, loadingInfo.playbackPositionUs) == true) {
+                loadPaused = true
+                return false
+            }
+            loadPaused = false
+            return inner.continueLoading(loadingInfo)
+        }
+
+        override fun getBufferedPositionUs(): Long {
+            val base = inner.bufferedPositionUs
+            val audioId = activeAudioId
+            if (audio == null || audioId == null || base == C.TIME_END_OF_SOURCE) return base
+            val audioPos = audio.bufferedUs(audioId)
+            return if (audioPos == C.TIME_UNSET) base else minOf(base, audioPos)
+        }
+
+        override fun seekToUs(positionUs: Long): Long {
+            var at = inner.seekToUs(positionUs)
+            tracks.jump(at)
+            // If inner already initiated an extractor seek (`pendingResetPositionUs == at`), avoid a redundant NOWHERE reload;
+            // `audio.jump(at)` already cleared `unread` and armed `expectFromUs` so stale samples cannot play.
+            if (audio != null && !audio.jump(at) && inner.bufferedPositionUs != at) {
+                onReload()
+                inner.seekToUs(NOWHERE)
+                at = inner.seekToUs(at)
+                audio.jump(at)
+            }
+            activeLate.forEach { it.jump(at) }
+            maybeResumeLoading(at)
+            return at
+        }
 
         /** The video starts over when a server lost it and can't go on from there: a jump the player doesn't ask for */
-        override fun readDiscontinuity(): Long = inner.readDiscontinuity().also { if (it != C.TIME_UNSET) tracks.jump(it) }
+        override fun readDiscontinuity(): Long = inner.readDiscontinuity().also {
+            if (it != C.TIME_UNSET) {
+                tracks.jump(it)
+                audio?.jump(it)
+                activeLate.forEach { ls -> ls.jump(it) }
+                maybeResumeLoading(it)
+            }
+        }
 
         override fun discardBuffer(positionUs: Long, toKeyframe: Boolean) {
             inner.discardBuffer(positionUs, toKeyframe)
             tracks.passed(positionUs)
+            audio?.passed(positionUs)
+            maybeResumeLoading(positionUs)
         }
 
-        /** What the player reads a subtitle from */
+        /** What the player reads an embedded subtitle from */
         internal inner class Lines(val id: String, private val format: Format) : SampleStream {
             private var told = false
 
@@ -171,12 +374,124 @@ class VeraOwnText(
 
             override fun skipData(positionUs: Long): Int = 0
         }
+
+        /** What the player reads a file's own audio track from without resetting video or HTTP */
+        internal inner class AudioStream(val id: String, private val format: Format) : SampleStream {
+            private var told = false
+
+            private fun allLoaded() = inner.bufferedPositionUs == C.TIME_END_OF_SOURCE
+
+            override fun isReady(): Boolean = allLoaded() || audio?.next(id, keep = true) != null
+
+            override fun maybeThrowError() {
+                other?.maybeThrowError()
+            }
+
+            override fun readData(formatHolder: FormatHolder, buffer: DecoderInputBuffer, readFlags: Int): Int {
+                if (!told || readFlags and SampleStream.FLAG_REQUIRE_FORMAT != 0) {
+                    formatHolder.format = format
+                    told = true
+                    return C.RESULT_FORMAT_READ
+                }
+                val all = allLoaded()
+                val sample = audio?.next(id, keep = readFlags and SampleStream.FLAG_PEEK != 0)
+                if (sample == null) {
+                    if (!all) return C.RESULT_NOTHING_READ
+                    buffer.setFlags(C.BUFFER_FLAG_END_OF_STREAM)
+                    return C.RESULT_BUFFER_READ
+                }
+                buffer.setFlags(sample.flags)
+                buffer.timeUs = sample.timeUs
+                if (readFlags and SampleStream.FLAG_OMIT_SAMPLE_DATA == 0) {
+                    buffer.ensureSpaceForWrite(sample.data.size)
+                    buffer.data!!.put(sample.data)
+                }
+                return C.RESULT_BUFFER_READ
+            }
+
+            override fun skipData(positionUs: Long): Int = 0
+        }
+
+        /** What the player reads a reload-free late external subtitle from */
+        internal class LateStream(
+            val id: String,
+            private val format: Format,
+            private val cues: List<VeraSubtitleFile.EncodedCue>,
+            startPositionUs: Long,
+        ) : SampleStream {
+            private var told = false
+            private var index = seekIndex(startPositionUs)
+
+            fun jump(positionUs: Long) {
+                index = seekIndex(positionUs)
+            }
+
+            private fun seekIndex(positionUs: Long): Int {
+                val now = positionUs - LATE_PICTURE_US
+                var i = 0
+                while (i < cues.size && cues[i].endUs <= now) i++
+                return i
+            }
+
+            override fun isReady(): Boolean = true
+
+            override fun maybeThrowError() = Unit
+
+            override fun readData(formatHolder: FormatHolder, buffer: DecoderInputBuffer, readFlags: Int): Int {
+                if (!told || readFlags and SampleStream.FLAG_REQUIRE_FORMAT != 0) {
+                    formatHolder.format = format
+                    told = true
+                    return C.RESULT_FORMAT_READ
+                }
+                if (index >= cues.size) {
+                    buffer.setFlags(C.BUFFER_FLAG_END_OF_STREAM)
+                    return C.RESULT_BUFFER_READ
+                }
+                val cue = cues[index]
+                if (readFlags and SampleStream.FLAG_PEEK == 0) index++
+                buffer.setFlags(C.BUFFER_FLAG_KEY_FRAME)
+                buffer.timeUs = cue.startUs
+                if (readFlags and SampleStream.FLAG_OMIT_SAMPLE_DATA == 0) {
+                    buffer.ensureSpaceForWrite(cue.data.size)
+                    buffer.data!!.put(cue.data)
+                }
+                return C.RESULT_BUFFER_READ
+            }
+
+            override fun skipData(positionUs: Long): Int {
+                val target = seekIndex(positionUs)
+                val skipped = (target - index).coerceAtLeast(0)
+                if (target > index) index = target
+                return skipped
+            }
+        }
     }
 
-    private companion object {
-        const val OWN = "0:"
-        const val NOWHERE = -86_400_000_000L // (a day before the video)
-        const val MOST = 24 shl 20
+    companion object {
+        private const val OWN = "0:"
+        private const val NOWHERE = -86_400_000_000L // (a day before the video)
+        private const val MOST = 24 shl 20
+        private const val AUDIO_PHONE_MOST = 32 shl 20
+        private const val AUDIO_ACTIVE_PHONE_MOST = 24 shl 20
+        private const val AUDIO_ACTIVE_TV_MOST = 16 shl 20
+        private const val AUDIO_TV_MOST = 12 shl 20
+        private const val LATE_PICTURE_US = 250_000L
+
+        /** Byte cap for inactive tracks in [VeraAudioTracks]: 32 MiB on phone (bounded by heap/12), 12 MiB on non-low-RAM TV, 0 on low-RAM TV. */
+        fun defaultAudioBudget(tv: Boolean = false, lowRam: Boolean = false, maxHeapBytes: Long = Runtime.getRuntime().maxMemory()): Int = when {
+            tv && lowRam -> 0
+            tv -> minOf(AUDIO_TV_MOST.toLong(), maxHeapBytes / 16).toInt()
+            lowRam -> minOf(AUDIO_TV_MOST.toLong(), maxHeapBytes / 16).toInt()
+            else -> minOf(AUDIO_PHONE_MOST.toLong(), maxHeapBytes / 12).toInt()
+        }
+
+        /** Ahead-only byte cap for the active audio track in [VeraAudioTracks] (enforced via `continueLoading` backpressure): 24 MiB on phone, 16 MiB on non-low-RAM TV, 0 on low-RAM TV. */
+        fun defaultActiveAudioBudget(tv: Boolean = false, lowRam: Boolean = false, maxHeapBytes: Long = Runtime.getRuntime().maxMemory()): Int = when {
+            tv && lowRam -> 0
+            tv -> minOf(AUDIO_ACTIVE_TV_MOST.toLong(), maxHeapBytes / 12).toInt()
+            lowRam -> minOf(AUDIO_TV_MOST.toLong(), maxHeapBytes / 16).toInt()
+            else -> minOf(AUDIO_ACTIVE_PHONE_MOST.toLong(), maxHeapBytes / 16).toInt()
+        }
     }
 }
 

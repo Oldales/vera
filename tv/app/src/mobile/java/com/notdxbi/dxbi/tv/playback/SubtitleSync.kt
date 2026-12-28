@@ -147,7 +147,10 @@ class SubtitleSync(
     private fun look() {
         val exo = exo ?: return
         playing = exo.currentTracks.groups.firstOrNull { it.type == C.TRACK_TYPE_AUDIO && it.isSelected }?.let { group ->
-            (0 until group.length).firstOrNull(group::isTrackSelected)?.let { group.getTrackFormat(it).id.orEmpty().removePrefix(OWN) }
+            (0 until group.length).firstOrNull(group::isTrackSelected)?.let {
+                val raw = group.getTrackFormat(it).id.orEmpty().removePrefix(OWN)
+                if (VeraStandbySlots.isBorrowSlot(raw)) BorrowTrack.ID else raw
+            }
         }
         val turnedOn = host.subtitleFileOn()
         possible = turnedOn != null
