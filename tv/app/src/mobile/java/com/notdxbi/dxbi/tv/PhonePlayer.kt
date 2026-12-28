@@ -27,6 +27,7 @@ import com.notdxbi.dxbi.tv.playback.SubtitleSync
 import com.notdxbi.dxbi.tv.playback.VeraPlayback
 import com.notdxbi.dxbi.tv.playback.VeraPlayerPrefs
 import com.notdxbi.dxbi.tv.playback.VeraSkipTimes
+import com.notdxbi.dxbi.tv.playback.VeraStandbySlots
 
 /**
  * The phone app's part of [PlayerActivity]: controls laid out like a streaming app's and worked by
@@ -61,7 +62,11 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
         // (the sound it plays now, surer than what the file's name says; with several in the file, the TV may start another)
         // (the TV plays the video's own, not one borrowed from another copy)
         val heard = borrowed.ownFormat(exo.audioFormat)
-        val several = exo.currentTracks.groups.count { it.type == androidx.media3.common.C.TRACK_TYPE_AUDIO && it.mediaTrackGroup.id != BorrowTrack.ID } > 1
+        val several = exo.currentTracks.groups.count {
+            it.type == androidx.media3.common.C.TRACK_TYPE_AUDIO &&
+                it.mediaTrackGroup.id != BorrowTrack.ID &&
+                !VeraStandbySlots.isBorrowSlot(it.mediaTrackGroup.id)
+        } > 1
         val sound = com.notdxbi.dxbi.tv.playback.CastSound.ofTrack(heard?.sampleMimeType, heard?.channelCount ?: 0).takeIf { !several || com.notdxbi.dxbi.tv.playback.CastSound.risky(it) }.orEmpty()
         Cast.takeOver(
             activity,
@@ -129,6 +134,7 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
             onPlay = { callFocus?.play() },
             onAttachLateSubtitle = { picked, all -> host.attachLateSubtitlesAndSelect(picked.lang, picked.label, picked.url, all) },
             onUserSubtitleAction = host::userSubtitleAction,
+            standbyFormat = host::standbyFormat,
         )
 
     override fun started(exo: ExoPlayer, controls: Controls) {
@@ -181,6 +187,7 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
     override fun http(builder: okhttp3.OkHttpClient.Builder) = veraPlayback.http(builder)
     override fun player(builder: ExoPlayer.Builder, sources: androidx.media3.exoplayer.source.DefaultMediaSourceFactory) = veraPlayback.player(builder, sources)
     override fun sources(own: androidx.media3.exoplayer.source.MediaSource.Factory) = borrowed.sources(own)
+    override fun standbyFormat(id: String) = borrowed.slotFormat(id)
     override fun failed(error: androidx.media3.common.PlaybackException, close: (androidx.media3.common.PlaybackException) -> Unit): Boolean {
         val waits = veraPlayback.failed(error, close)
         // (a link that no longer plays may come from a kept answer: the next look at the streams asks again)

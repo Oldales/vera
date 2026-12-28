@@ -5,6 +5,7 @@ import android.os.Looper
 import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
@@ -23,7 +24,11 @@ class ExoTrackPlayerAdapter(
     private val onUserSubtitleActionCallback: () -> Unit = {},
     private val onStateChangedCallback: () -> Unit = {},
     private val onNoSubtitlesCallback: (String) -> Unit = {},
+    private val standbyFormat: (String) -> Format? = { null },
 ) : TrackPlayerPort {
+
+    private fun resolveFormat(raw: Format): Format? =
+        if (VeraStandbySlots.isStandbyId(raw.id)) standbyFormat(raw.id!!) else raw
 
     private fun subtitlesOn(): Boolean =
         exo.currentTracks.groups.any { it.type == C.TRACK_TYPE_TEXT && it.isSelected } &&
@@ -39,7 +44,7 @@ class ExoTrackPlayerAdapter(
             when (g.type) {
                 C.TRACK_TYPE_AUDIO -> {
                     for (i in 0 until g.length) {
-                        val f = g.getTrackFormat(i)
+                        val f = resolveFormat(g.getTrackFormat(i)) ?: continue
                         val supported = g.isTrackSupported(i)
                         val commentary = PlayerTrackController.isCommentaryLabel(f.label) ||
                             (f.roleFlags and C.ROLE_FLAG_COMMENTARY != 0)
@@ -62,7 +67,7 @@ class ExoTrackPlayerAdapter(
                 C.TRACK_TYPE_TEXT -> {
                     for (i in 0 until g.length) {
                         if (!g.isTrackSupported(i)) continue
-                        val f = g.getTrackFormat(i)
+                        val f = resolveFormat(g.getTrackFormat(i)) ?: continue
                         subtitles += SubtitleChoice(
                             id = f.id,
                             groupIndex = gIndex,
@@ -130,7 +135,7 @@ class ExoTrackPlayerAdapter(
     private fun selectByPositionOrId(trackType: Int, groupIndex: Int, trackIndex: Int, id: String?) {
         val groups = exo.currentTracks.groups
         val direct = groups.getOrNull(groupIndex)?.takeIf { it.type == trackType && trackIndex in 0 until it.length }
-        if (direct != null && (id == null || direct.getTrackFormat(trackIndex).id == id)) {
+        if (direct != null && (id == null || resolveFormat(direct.getTrackFormat(trackIndex))?.id == id)) {
             selectTrack(direct, trackIndex)
             return
         }
@@ -138,7 +143,7 @@ class ExoTrackPlayerAdapter(
             for (g in groups) {
                 if (g.type != trackType) continue
                 for (i in 0 until g.length) {
-                    if (g.getTrackFormat(i).id == id) {
+                    if (resolveFormat(g.getTrackFormat(i))?.id == id) {
                         selectTrack(g, i)
                         return
                     }
@@ -204,6 +209,7 @@ fun createExoTrackController(
     onUserSubtitleAction: () -> Unit = {},
     onStateChanged: () -> Unit = {},
     onNoSubtitles: (String) -> Unit = {},
+    standbyFormat: (String) -> Format? = { null },
 ): PlayerTrackController = PlayerTrackController(
     player = ExoTrackPlayerAdapter(
         exo = exo,
@@ -211,6 +217,7 @@ fun createExoTrackController(
         onUserSubtitleActionCallback = onUserSubtitleAction,
         onStateChangedCallback = onStateChanged,
         onNoSubtitlesCallback = onNoSubtitles,
+        standbyFormat = standbyFormat,
     ),
     prefs = VeraTrackPrefsAdapter(prefs),
     clock = MonotonicTrackClock,

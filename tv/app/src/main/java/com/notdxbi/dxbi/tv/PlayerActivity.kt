@@ -68,7 +68,10 @@ import com.notdxbi.dxbi.tv.playback.VeraMediaGuard
 import com.notdxbi.dxbi.tv.phone.VeraPlayAnswer
 import com.notdxbi.dxbi.tv.playback.VeraSubtitleClean
 import com.notdxbi.dxbi.tv.playback.VeraExtractors
+import com.notdxbi.dxbi.tv.playback.VeraLateSubs
 import com.notdxbi.dxbi.tv.playback.VeraOwnText
+import com.notdxbi.dxbi.tv.playback.VeraStandbySlots
+import com.notdxbi.dxbi.tv.playback.VeraTrackSelector
 import com.notdxbi.dxbi.tv.playback.VeraFrameClock
 import com.notdxbi.dxbi.tv.playback.VeraSignLines
 import com.notdxbi.dxbi.tv.playback.VeraSignStage
@@ -337,6 +340,8 @@ class PlayerActivity : AppCompatActivity() {
     private var pausedWhileProbing = false
     private var currentSubtitles: List<MediaItem.SubtitleConfiguration> = emptyList()
     private var lateSubtitles: List<LateSubtitle> = emptyList()
+    private val lateSubs = VeraLateSubs()
+    private var lateSubLoadGen = 0
     private val externalSubtitleUrls: MutableSet<String> =
         java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap())
 
@@ -691,8 +696,20 @@ class PlayerActivity : AppCompatActivity() {
                 }
             })
         }
-        val ownText = VeraOwnText(veraSources, veraExtractors) { runOnUiThread { extras?.reloading() } }
+        val am = getSystemService(android.app.ActivityManager::class.java)
+        val lowRam = am?.isLowRamDevice == true
+        val audioBudget = VeraOwnText.defaultAudioBudget(tv = !phone, lowRam = lowRam)
+        val activeAudioBudget = VeraOwnText.defaultActiveAudioBudget(tv = !phone, lowRam = lowRam)
+        val ownText = VeraOwnText(
+            veraSources,
+            veraExtractors,
+            audioBudgetBytes = audioBudget,
+            activeAudioBudgetBytes = activeAudioBudget,
+            requireMultipleAudio = !phone,
+            lateSubs = lateSubs,
+        ) { runOnUiThread { extras?.reloading() } }
         val exo = ExoPlayer.Builder(this, renderers)
+            .setTrackSelector(VeraTrackSelector(this))
             .setMediaSourceFactory(extras?.sources(ownText) ?: ownText)
             // Vera (REV 88, phone): a stream's buffers, and its retries for its own link (VeraPlayback.kt)
             .also { extras?.player(it, veraSources) }
@@ -724,7 +741,7 @@ class PlayerActivity : AppCompatActivity() {
             // (Vera: the remote's controls get the stream for Quality and the remembered choices, VeraPlayerPrefs;
             // a phone's PhoneControls come from extras and keep their own)
             ?: PlayerControls(this, playerView, exo, sound, zoom, ::shiftSubtitles, accent, clock.takeIf { showClock }, next != null, ::seek, { PlaybackBus.listener?.onPartyLeave() }, { go -> finishWith(next = go) },
-                stream = stream, onUserSubtitleAction = { initialAutoTextPending = false; pendingSelectSubId = null }) { sub ->
+                stream = stream, onUserSubtitleAction = { initialAutoTextPending = false; pendingSelectSubId = null }, standbyFormat = host::standbyFormat) { sub ->
                 attachLateSubtitlesAndSelect(sub, lateSubtitles)
             }
         replacedPlayer = PlaybackBus.player?.takeIf { it !== this && !it.isClosing }
@@ -1695,6 +1712,9 @@ class PlayerActivity : AppCompatActivity() {
                 .firstNotNullOfOrNull { g ->
                     (0 until g.length).firstOrNull { g.isTrackSelected(it) }?.let { g.getTrackFormat(it).id }
                 } ?: return null
+            lateSubs.activeSubtitleFor(selectedId)?.let { sub ->
+                return selectedId to SubtitleFile(VeraSubtitles.lateId(sub), sub.url, sub.lang.ifEmpty { null }, sub.label.ifEmpty { null })
+            }
             val sub = currentSubtitles.firstOrNull { cfg ->
                 val sid = cfg.id
                 sid != null && (selectedId == sid || selectedId.endsWith(":$sid"))
@@ -1750,22 +1770,68 @@ class PlayerActivity : AppCompatActivity() {
             this@PlayerActivity.reload(currentSubtitles, choose)
         }
 
+        override fun standbyFormat(id: String): androidx.media3.common.Format? =
+            lateSubs.formatFor(id) ?: extras?.standbyFormat(id)
+
         override fun userSubtitleAction() {
             initialAutoTextPending = false
             pendingSelectSubId = null
+            lateSubLoadGen++
         }
     }
 
     private fun attachLateSubtitlesAndSelect(chosen: LateSubtitle, all: List<LateSubtitle>) {
-        if (player == null) return
+        val exo = player ?: return
         val list = if (all.isNotEmpty()) all else lateSubtitles
+        val candidates = (list + chosen).distinctBy { it.url }
+        for (s in candidates) VeraStreamHeaderInterceptor.recordSubtitleUrl(externalSubtitleUrls, s.url)
+        val hasStandbyText = exo.currentTracks.groups.any {
+            it.type == C.TRACK_TYPE_TEXT && VeraStandbySlots.isTextSlot(it.mediaTrackGroup.id)
+        }
+        if (hasStandbyText) {
+            // Keep all late choices available so switching between late addon subtitles never reloads the video either.
+            if (lateSubtitles.none { it.url == chosen.url }) lateSubtitles = candidates
+            val gen = ++lateSubLoadGen
+            val sid = VeraSubtitles.lateId(chosen)
+            val fileReq = SubtitleFile(sid, chosen.url, chosen.lang.ifEmpty { null }, chosen.label.ifEmpty { null })
+            lateSubExecutor.execute {
+                val parsed = host.readSubtitles(fileReq, toShow = true)
+                val cues = parsed?.encodedCues()
+                runOnUiThread {
+                    if (closed || isFinishing || isDestroyed || gen != lateSubLoadGen || player !== exo) return@runOnUiThread
+                    if (cues == null) {
+                        host.flash("Couldn't load subtitles", 2500)
+                        return@runOnUiThread
+                    }
+                    val slotGroup = lateSubs.activate(chosen, cues)
+                    val liveGroup = exo.currentTracks.groups
+                        .firstOrNull { it.type == C.TRACK_TYPE_TEXT && it.mediaTrackGroup.id == slotGroup.id }
+                        ?.mediaTrackGroup
+                    if (liveGroup == null) {
+                        attachLateSubtitlesByReload(chosen, candidates)
+                        return@runOnUiThread
+                    }
+                    initialAutoTextPending = false
+                    pendingSelectSubId = null
+                    skipNextTextSeek = true
+                    exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
+                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                        .setOverrideForType(TrackSelectionOverride(liveGroup, 0))
+                        .build()
+                }
+            }
+            return
+        }
+        attachLateSubtitlesByReload(chosen, candidates)
+    }
+
+    private fun attachLateSubtitlesByReload(chosen: LateSubtitle, candidates: List<LateSubtitle>) {
+        if (player == null) return
         val merged = ArrayList(currentSubtitles)
         val existingUrls = merged.map { it.uri.toString() }.toMutableSet()
         var chosenId: String? = null
         fun idFor(s: LateSubtitle) = "${s.source}:late:${s.url.hashCode()}"
-        val candidates = (list + chosen).distinctBy { it.url }
         for (s in candidates) {
-            VeraStreamHeaderInterceptor.recordSubtitleUrl(externalSubtitleUrls, s.url)
             val sid = idFor(s)
             if (s.url == chosen.url) chosenId = sid
             if (!existingUrls.add(s.url)) continue
@@ -1799,6 +1865,7 @@ class PlayerActivity : AppCompatActivity() {
             .setSubtitleConfigurations(subtitles)
             .build()
         extras?.reloading() // (Vera: the wait that follows isn't a stall, nor a sign of a slow connection)
+        lateSubLoadGen++
         exo.setMediaItem(item, pos)
         choose(exo)
         exo.prepare()
@@ -1937,6 +2004,7 @@ class PlayerActivity : AppCompatActivity() {
         if (::controls.isInitialized) controls.release()
         if (::zoom.isInitialized) zoom.release()
         extras?.release()
+        lateSubs.clear()
         player?.release()
         player = null
         signStage?.release()
@@ -2073,5 +2141,8 @@ class PlayerActivity : AppCompatActivity() {
         )
         private const val PROGRESS_INTERVAL_MS = 5000L
         private const val SEEK_STEP_MS = 10_000L
+        private val lateSubExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { task ->
+            Thread(task, "vera-late-sub").apply { isDaemon = true }
+        }
     }
 }

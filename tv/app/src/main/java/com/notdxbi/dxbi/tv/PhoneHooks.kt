@@ -145,6 +145,8 @@ interface PlayerHost {
     fun attachLateSubtitlesAndSelect(lang: String?, label: String?, url: String?, all: List<LateSubtitle> = emptyList()) {}
     /** The same video at the same place, made anew by the player's sources; [choose] picks its tracks */
     fun reload(choose: (ExoPlayer) -> Unit) {}
+    /** Real format for an active reload-free standby slot (late subtitle or borrowed audio); null hides inactive slots. */
+    fun standbyFormat(id: String): androidx.media3.common.Format? = null
     fun userSubtitleAction() {}
 }
 
@@ -180,6 +182,8 @@ interface PlayerHooks {
     fun player(builder: ExoPlayer.Builder, sources: androidx.media3.exoplayer.source.DefaultMediaSourceFactory) {}
     /** Vera: the player's videos, with a sound track that isn't in the file (BorrowSource) */
     fun sources(own: androidx.media3.exoplayer.source.MediaSource.Factory): androidx.media3.exoplayer.source.MediaSource.Factory = own
+    /** Real display format for an active borrowed-audio standby slot; null for inactive slots. */
+    fun standbyFormat(id: String): androidx.media3.common.Format? = null
     /** True when the hook deals with [error] itself; [close] closes as the player would have */
     fun failed(error: androidx.media3.common.PlaybackException, close: (androidx.media3.common.PlaybackException) -> Unit): Boolean = false
     fun failureStats(): Map<String, Any>? = null
