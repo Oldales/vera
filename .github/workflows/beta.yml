@@ -33,6 +33,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          fetch-depth: 100
+          fetch-tags: true
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
@@ -45,6 +47,25 @@ jobs:
           beta_number=$((GITHUB_RUN_NUMBER + VERA_BETA_RUN_OFFSET))
           echo "Vera Beta $version.$beta_number (revision $rev) from $GITHUB_REF_NAME"
           { echo "version=$version"; echo "beta_number=$beta_number"; } >> "$GITHUB_OUTPUT"
+      - name: Generate beta release notes
+        shell: bash
+        env:
+          VERSION: ${{ steps.v.outputs.version }}.${{ steps.v.outputs.beta_number }}
+        run: |
+          node vera/beta-notes.mjs \
+            --version "$VERSION" \
+            --branch "$GITHUB_REF_NAME" \
+            --sha "$GITHUB_SHA" \
+            --out-whats-new beta-notes/beta-whats-new.md \
+            --out-release beta-notes/beta-release-notes.md \
+            --out-ios-summary beta-notes/beta-ios-summary.txt
+          cat beta-notes/beta-whats-new.md
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: vera-beta-notes
+          path: beta-notes
+          if-no-files-found: error
+          retention-days: 3
 
   js-tests:
     needs: [check]
@@ -110,11 +131,16 @@ jobs:
       - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         with:
           cache-read-only: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: vera-beta-notes
+          path: beta-notes
       # Built unsigned: the signing key is only used in "publish". Vital lint stays on build.yml.
       - name: Build mobile beta
         working-directory: tv
         env:
           VERA_SYNC_ENDPOINT: ${{ vars.VERA_SYNC_ENDPOINT }}
+          VERA_WHATS_NEW_FILE: ${{ github.workspace }}/beta-notes/beta-whats-new.md
           BETA_NUMBER: ${{ needs.check.outputs.beta_number }}
         run: |
           ./gradlew assembleMobileRelease -Dorg.gradle.jvmargs="$CI_GRADLE_JVMARGS" -x lintVitalMobileRelease -x lintVitalAnalyzeMobileRelease -x lintVitalReportMobileRelease --build-cache --no-daemon -PveraBetaBuild="$BETA_NUMBER"
@@ -152,11 +178,16 @@ jobs:
       - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         with:
           cache-read-only: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: vera-beta-notes
+          path: beta-notes
       # Built unsigned: the signing key is only used in "publish". Vital lint stays on build.yml.
       - name: Build TV beta
         working-directory: tv
         env:
           VERA_SYNC_ENDPOINT: ${{ vars.VERA_SYNC_ENDPOINT }}
+          VERA_WHATS_NEW_FILE: ${{ github.workspace }}/beta-notes/beta-whats-new.md
           BETA_NUMBER: ${{ needs.check.outputs.beta_number }}
         run: |
           ./gradlew assembleTvRelease -Dorg.gradle.jvmargs="$CI_GRADLE_JVMARGS" -x lintVitalTvRelease -x lintVitalAnalyzeTvRelease -x lintVitalReportTvRelease --build-cache --no-daemon -PveraBetaBuild="$BETA_NUMBER"
@@ -225,9 +256,15 @@ jobs:
           key: konan-mac-${{ hashFiles('tv/engine-ios/**/build.gradle.kts') }}
           restore-keys: konan-mac-
 
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: vera-beta-notes
+          path: beta-notes
+
       - name: Build mobile JS bundles
         env:
           VERA_SYNC_ENDPOINT: ${{ vars.VERA_SYNC_ENDPOINT }}
+          VERA_WHATS_NEW_FILE: ${{ github.workspace }}/beta-notes/beta-whats-new.md
         run: |
           npm ci
           node vera/build-bundles.mjs --target mobile --out vera/dist/mobile
@@ -279,6 +316,10 @@ jobs:
         with:
           name: vera-beta-tv
           path: out
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: vera-beta-notes
+          path: beta-notes
       # Signed with Vera Beta's dedicated key here, isolated from the build jobs and production release secrets
       - name: Sign the Android beta apps
         shell: bash
@@ -312,14 +353,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: beta-${{ needs.check.outputs.version }}.${{ needs.check.outputs.beta_number }}
         run: |
+          cp beta-notes/beta-release-notes.md out/notes.md
           cd out
-          {
-            echo "Vera Beta ${TAG#beta-}: the Android phone and TV test apps, from branch \`$GITHUB_REF_NAME\` ($GITHUB_SHA)."
-            echo
-            echo "Phone: Vera-Beta.apk (or its arm64-v8a / armeabi-v7a copy). Fire TV, Android TV, Google TV: Vera-TV-Beta.apk (or its arm64-v8a / armeabi-v7a copy)."
-            echo
-            echo "Each installs beside Vera (as **Vera Beta** / **Vera TV Beta**) and updates itself from the newest beta. Not for everyone: the released apps never see it."
-          } > notes.md
           gh release create "$TAG" Vera-Beta.apk Vera-Beta-arm64-v8a.apk Vera-Beta-armeabi-v7a.apk Vera-TV-Beta.apk Vera-TV-Beta-arm64-v8a.apk Vera-TV-Beta-armeabi-v7a.apk -R "$GITHUB_REPOSITORY" --prerelease --target "$GITHUB_SHA" \
             --title "Vera Beta ${TAG#beta-}" --notes-file notes.md
           # (the highest 5 builds are kept, even when runs finish out of order)
@@ -353,6 +388,10 @@ jobs:
         with:
           name: vera-beta-ios
           path: out
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: vera-beta-notes
+          path: beta-notes
       - name: Publish the iPhone beta and the file SideStore reads
         shell: bash
         env:
@@ -369,5 +408,5 @@ jobs:
               --notes "Add https://github.com/$GITHUB_REPOSITORY/releases/download/$SOURCE_TAG/vera-beta.json as a source in SideStore or AltStore to get Vera's iPhone test builds."
             echo '{}' > was.json
           fi
-          node ios/source.mjs --version "$VERSION" --repo "$GITHUB_REPOSITORY" --ipa out/Vera-iOS-Beta.ipa --was was.json --out vera-beta.json
+          node ios/source.mjs --version "$VERSION" --repo "$GITHUB_REPOSITORY" --ipa out/Vera-iOS-Beta.ipa --was was.json --notes-file beta-notes/beta-ios-summary.txt --out vera-beta.json
           gh release upload "$SOURCE_TAG" vera-beta.json -R "$GITHUB_REPOSITORY" --clobber

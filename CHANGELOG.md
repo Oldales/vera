@@ -6,6 +6,18 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Categorized release notes & real per-build beta notes (all platforms):** Release notes now support `#### New`,
+  `#### Improved`, and `#### Fixed` category groupings under each device section (merged across `All devices` and the
+  current device in `New → Improved → Fixed` order, proved in `ReleaseNotesSpec.lean`) alongside compact inline
+  `- **Area:** description` bullets while keeping backward compatibility with legacy `- **Title** — description` and
+  plain bullets inside Vera's existing bottom sheet and update dialogs (`vera/release-notes.mjs`, `ReleaseNotes.kt`,
+  `VeraUpdateSheet.kt`, `Updates.kt`, `Updates.swift`, `WhatsNew.swift`, `NoticeSheet.swift`, `UpdateOffer.swift`,
+  `Updater.ts`, `updateModal.ts`, `update-modal.html`, `vera/desktop/whats-new.js`). Relaxed per-device caps in
+  `vera/release-notes.mjs` (15 bullets / 1800 chars / 220 body chars). Vera Beta builds now generate per-build notes
+  from commits since the previous beta or release tag, leaving out those that touch only docs, tests or the iPhone
+  install website (`vera/beta-notes.mjs`, `.github/workflows/beta.yml`,
+  `vera/build-bundles.mjs`, `ios/source.mjs`), bundle them into `whats-new.md`, and advance What's new per beta build
+  on Android and iOS so beta updates show what changed every build.
 - **Install guide for iPhone and iPad (a website, on trial; nothing changes in the apps):** an install page and a setup wizard for
   SideStore, with one step per screen, first on the computer and then on the device. Not linked from anywhere yet: nobody has been
   through it on a real iPhone or iPad (`ios/install`, `ios/INSTALL-PLAN.md`, `ios/README.md`).
