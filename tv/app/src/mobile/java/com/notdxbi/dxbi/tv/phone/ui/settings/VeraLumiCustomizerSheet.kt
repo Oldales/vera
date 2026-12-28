@@ -106,6 +106,31 @@ internal fun LumiCustomizerSheet(
     onChange: (LumiAppearance) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    SettingSheet(onDismiss = onDismiss) {
+        LumiCustomizerContent(
+            appearance = appearance,
+            onChange = onChange,
+            showHeader = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState()),
+        )
+    }
+}
+
+/**
+ * Reusable interactive Lumi customizer body shared between the Settings bottom sheet and the
+ * first-time Setup Wizard's Lumi step.
+ */
+@Composable
+internal fun LumiCustomizerContent(
+    appearance: LumiAppearance,
+    onChange: (LumiAppearance) -> Unit,
+    showHeader: Boolean = true,
+    stageHeight: androidx.compose.ui.unit.Dp = 256.dp,
+    modifier: Modifier = Modifier,
+) {
     val view = LocalView.current
     val calm = VeraCalm.current()
     val startScreenStyle by VeraLook.startScreenStyle
@@ -127,13 +152,8 @@ internal fun LumiCustomizerSheet(
         }
     }
 
-    SettingSheet(onDismiss = onDismiss) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .verticalScroll(rememberScrollState()),
-        ) {
+    Column(modifier) {
+        if (showHeader) {
             // Reserve the Reset target before the first choice so the sheet stays put.
             Row(
                 Modifier
@@ -177,17 +197,18 @@ internal fun LumiCustomizerSheet(
             }
 
             Spacer(Modifier.height(VeraSpace.md))
+        }
 
-            // Live 120fps interactive preview stage
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = Gutter)
-                    .height(256.dp)
-                    .clip(RoundedCornerShape(VeraRadius.Hero))
-                    .background(VeraTokens.ObsidianGround)
-                    .border(1.dp, VeraTokens.Hairline, RoundedCornerShape(VeraRadius.Hero)),
-            ) {
+        // Live 120fps interactive preview stage
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = Gutter)
+                .height(stageHeight)
+                .clip(RoundedCornerShape(VeraRadius.Hero))
+                .background(VeraTokens.ObsidianGround)
+                .border(1.dp, VeraTokens.Hairline, RoundedCornerShape(VeraRadius.Hero)),
+        ) {
                 if (previewClassic) {
                     VeraLumiStage(
                         physics = previewPhysics,
@@ -396,7 +417,6 @@ internal fun LumiCustomizerSheet(
             }
 
             Spacer(Modifier.height(VeraSpace.md))
-        }
     }
 }
 

@@ -457,6 +457,26 @@ class ScreenTests : ScreenCase() {
     }
 
     @Test
+    fun setupWizard() {
+        openTab("Profile, Sam", "Your stats")
+        scrollTo("Setup guide")
+        tap("Setup guide")
+        waitFor("Your addons")
+        shot("setup-addons")
+        tap("Continue")
+        waitFor("Who's watching?")
+        shot("setup-profile")
+        tap("Continue")
+        waitFor("Database API keys")
+        shot("setup-keys")
+        tap("Skip for now")
+        waitFor("Make Lumi yours")
+        shot("setup-lumi")
+        tap("Finish setup")
+        waitFor("Your stats")
+    }
+
+    @Test
     fun starting() {
         open("android-starting")
         waitFor("Watch your downloads")

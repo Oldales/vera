@@ -87,8 +87,9 @@ Each release also includes `SHA256SUMS.txt` and GitHub SLSA build provenance att
 <details>
 <summary>Sign in & pick a profile</summary>
 
-1. **Sign in** with your Stremio account. Your addons, library, and Continue Watching come along as they are. **Playback needs your own installed Stremio addons** — Vera adds no stream sources of its own.
-2. **Pick a profile** to choose who's watching. Each profile keeps its own Home, Continue Watching, moods, and recommendations. Mark a profile as **Kids** (with an age limit) when sharing an account, and lock profiles with a PIN if you like.
+1. **Sign in** with your Stremio account (or continue without one). Your addons, library, and Continue Watching come along as they are. **Playback needs your own installed Stremio addons** — Vera adds no stream sources of its own.
+2. **First-time setup guide (Android phone and tablet):** after signing in for the first time, Vera walks you through checking your stream addons (or using a friend's Share setup code), setting up your profiles, Kids age limit and optional PIN, adding optional free database API keys (TMDB, TVDB, MDBList), and customising Lumi. Signing in to an existing Vera account on a new device shows a one-step *Welcome back* summary instead. You can reopen it anytime under *Profile → Setup guide*.
+3. **Pick a profile** to choose who's watching. Each profile keeps its own Home, Continue Watching, moods, and recommendations. Mark a profile as **Kids** (with an age limit) when sharing an account, and lock profiles with a PIN if you like.
 
 </details>
 

@@ -187,7 +187,11 @@ fun PhoneApp(engine: Engine) {
                             offline = true
                         }
                     },
-                ) { Screens(stremio, onSnackbarBarInset = { snackbarBarInset = it }) }
+                ) {
+                    com.notdxbi.dxbi.tv.phone.ui.settings.VeraSetupGate(stremio) {
+                        Screens(stremio, onSnackbarBarInset = { snackbarBarInset = it })
+                    }
+                }
             } }
             com.notdxbi.dxbi.tv.phone.ui.shared.VeraStartingScreen()
             // Vera: what the TV plays, over all of the app (phone/ui/cast)
@@ -546,6 +550,14 @@ private fun ScreensNav(
                         onSettings = { nav.push("settings") },
                         onStats = { nav.push("stats") },
                         onShare = { nav.push("share") },
+                        onSetup = { nav.push("setup") },
+                    )
+                }
+                composable("setup") {
+                    com.notdxbi.dxbi.tv.phone.ui.settings.VeraSetupWizardScreen(
+                        stremio = stremio,
+                        explicitReopen = true,
+                        onDone = { nav.popBackStack() },
                     )
                 }
                 // Vera (REV 123 / Share v2): Share your setup
