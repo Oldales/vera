@@ -270,7 +270,7 @@ final class Playback: Identifiable, PlayLaneActive {
         switch payload.string("_veraSheet") {
         case "main": fixtureInitialSheet = .main
         case "subtitles": fixtureInitialSheet = .subtitles
-        case "subtitlesAll": fixtureInitialSheet = .subtitlesAll
+        case "subtitlesMore": fixtureInitialSheet = .subtitlesMore
         case "audio": fixtureInitialSheet = .audio
         case "speed": fixtureInitialSheet = .speed
         case "quality": fixtureInitialSheet = .quality
@@ -1425,14 +1425,7 @@ final class Playback: Identifiable, PlayLaneActive {
             show("Subtitles off")
             return
         }
-        let all = rankedSubtitles
-        let same = lastTurnedOffSubtitleId.flatMap { id in all.first { $0.trackId == id } }
-        guard let pick = same ?? PlayerControlsModel.ccPick(
-            all,
-            saved: PlayerControlsModel.SavedSubtitles.parse(prefs.subtitleChoice),
-            settingsLanguage: payload.text("subtitleLanguage") ?? payload.string("subtitleMenuLanguage"),
-            langs: preferredSubtitleLanguages
-        ) else {
+        guard let pick = subtitleToTurnOn else {
             show("No subtitles found")
             return
         }
@@ -1440,19 +1433,51 @@ final class Playback: Identifiable, PlayLaneActive {
         show("Subtitles on")
     }
 
+    /** The switch in the Subtitles menu, which shows by itself that they're on or off. [first]: the one to show when none is in the
+     *  viewer's languages */
+    func switchSubtitles(_ on: Bool, first: Int?) {
+        if !on {
+            pickSubtitle(nil)
+        } else if let id = subtitleToTurnOn?.trackId ?? first {
+            pickSubtitle(id, isAuto: autoSubtitles)
+        }
+    }
+
+    /** What was on before, else what fits the viewer best */
+    private var subtitleToTurnOn: PlayerControlsModel.RankedSubtitle? {
+        let all = rankedSubtitles
+        return lastTurnedOffSubtitleId.flatMap { id in all.first { $0.trackId == id } } ?? PlayerControlsModel.ccPick(
+            all,
+            saved: PlayerControlsModel.SavedSubtitles.parse(prefs.subtitleChoice),
+            settingsLanguage: payload.text("subtitleLanguage") ?? payload.string("subtitleMenuLanguage"),
+            langs: preferredSubtitleLanguages
+        )
+    }
+
     var audioTracks: [MPV.Track] { tracks.filter { $0.type == "audio" } }
     var subtitleTracks: [MPV.Track] { tracks.filter { $0.type == "sub" } }
     var subtitlesOn: Bool { subtitleTracks.contains(where: \.selected) }
 
-    var preferredSubtitleLanguages: [String] {
+    private var preferredSubtitleLanguages: [String] {
+        PlayerControlsModel.preferredLanguages([PlayerControlsModel.SavedSubtitles.parse(prefs.subtitleChoice)?.lang] + subtitleMenuLanguages)
+    }
+
+    /** The viewer's languages for the Subtitles menu: by their settings, never by the last pick, or its rows would move */
+    var subtitleMenuLanguages: [String] {
         PlayerControlsModel.preferredLanguages([
-            PlayerControlsModel.SavedSubtitles.parse(prefs.subtitleChoice)?.lang,
             payload.text("subtitleLanguage"),
             payload.text("subtitleMenuLanguage"),
             payload.text("subtitleLanguage2"),
             payload.text("audioLanguage"),
             Locale.current.language.languageCode?.identifier,
         ])
+    }
+
+    /** The same for audio: the audio language, the one the title was made in, the phone's, then those the video has */
+    var audioMenuLanguages: [String] {
+        PlayerControlsModel.preferredLanguages(
+            [payload.text("audioLanguage"), payload.text("originalLanguage"), Locale.current.language.languageCode?.identifier] + audioTracks.map(\.lang)
+        )
     }
 
     var rankedSubtitles: [PlayerControlsModel.RankedSubtitle] { ranked(tracks) }
