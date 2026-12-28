@@ -290,3 +290,167 @@ theorem first_drawing_has_it (soon : Int) (ls : List Line) (o : ls.Pairwise fun 
     · have := o.1 l m
       rw [ite_eq_left (by omega)]
       exact List.mem_cons_of_mem _ (ih o.2 m)
+
+/-!
+## Pictures (`VeraPictures.kt`)
+
+PGS, VobSub and DVB lines are kept packed, and only those of the track that is on are unpacked, a few ahead
+of the player. A DVB packet can say only what changes on the page, so unpacking is a fold over what came before. A `fresh` one
+starts anew; every PGS and VobSub packet does.
+-/
+
+structure Packet where
+  fresh : Bool
+  data : String
+  deriving DecidableEq, Repr
+
+/-- What is unpacked again after a jump: from the last fresh one on (all there is, when none is) -/
+def fromFresh : List Packet → List Packet
+  | [] => []
+  | p :: ps => if ps.any (·.fresh) then fromFresh ps else p :: ps
+
+/-- `step` is the unpacker, `S` what it remembers: after a fresh packet nothing of what came before is left -/
+def Forgets {S : Type} (step : S → Packet → S) : Prop := ∀ p : Packet, p.fresh = true → ∀ s t, step s p = step t p
+
+/-- **A picture unpacked after a jump is the one that would show had the whole file been unpacked**, whatever the unpacker
+did before. -/
+theorem jump_same {S : Type} (step : S → Packet → S) (f : Forgets step) (ps : List Packet) (h : ps.any (·.fresh) = true)
+    (s t : S) : (fromFresh ps).foldl step s = ps.foldl step t := by
+  induction ps generalizing s t with
+  | nil => simp at h
+  | cons p ps ih =>
+    unfold fromFresh
+    split
+    · next a => exact ih a s (step t p)
+    · next a =>
+      have : p.fresh = true := by simpa [a] using h
+      simp only [List.foldl_cons, f p this s t]
+
+/-- **A fresh one needs none before it**, so for PGS and VobSub a jump unpacks one picture. -/
+theorem fresh_alone (ps : List Packet) (p : Packet) (h : p.fresh = true) : fromFresh (ps ++ [p]) = [p] := by
+  induction ps with
+  | nil => simp [fromFresh]
+  | cons q qs ih => simp [fromFresh, h, ih]
+
+theorem fromFresh_append (a b : List Packet) (h : a.any (·.fresh) = true) :
+    fromFresh (a ++ b) = if b.any (·.fresh) then fromFresh b else fromFresh a ++ b := by
+  induction a with
+  | nil => simp at h
+  | cons p a ih =>
+    by_cases q : a.any (·.fresh) = true
+    · have : (a ++ b).any (·.fresh) = true := by simp only [List.any_append, q, Bool.true_or]
+      simp only [List.cons_append, fromFresh, this, q, ite_true]
+      exact ih q
+    · have q : a.any (·.fresh) = false := by simpa using q
+      by_cases r : b.any (·.fresh) = true
+      · simp only [List.cons_append, fromFresh, List.any_append, r, Bool.or_true, ite_true]
+        clear ih h
+        induction a with
+        | nil => rfl
+        | cons k a ih =>
+          simp only [List.any_cons, Bool.or_eq_false_iff] at q
+          simp only [List.cons_append, fromFresh, List.any_append, r, Bool.or_true, ite_true]
+          exact ih (by simp [q.2]) q.2
+      · have r : b.any (·.fresh) = false := by simpa using r
+        simp [fromFresh, List.any_append, q, r]
+
+theorem fromFresh_fresh (a : List Packet) (h : a.any (·.fresh) = true) : (fromFresh a).any (·.fresh) = true := by
+  induction a with
+  | nil => simp at h
+  | cons p a ih =>
+    unfold fromFresh
+    split
+    · next q => exact ih q
+    · exact h
+
+/-- **What is long over can go**: of `a`, what the video has passed, only what starts at its last fresh one stays, and every
+later picture still unpacks the same. -/
+theorem trim_same (a b : List Packet) (h : a.any (·.fresh) = true) : fromFresh (fromFresh a ++ b) = fromFresh (a ++ b) := by
+  rw [fromFresh_append a b h, fromFresh_append _ b (fromFresh_fresh a h)]
+  have : fromFresh (fromFresh a) = fromFresh a := by
+    clear b
+    induction a with
+    | nil => rfl
+    | cons p a ih =>
+      by_cases q : a.any (·.fresh) = true
+      · simp only [fromFresh, q, ite_true]; exact ih q
+      · simp [fromFresh, q]
+  rw [this]
+
+/-- The pictures of one turn: read by the player, waiting for it, being unpacked, and not yet unpacked -/
+structure Reader where
+  turn : Nat
+  read : List Packet
+  ready : List Packet
+  /-- with the turn it was taken in -/
+  busy : Option (Nat × Packet)
+  unread : List Packet
+
+/-- The one being unpacked, if it is still wanted -/
+def Reader.wanted (r : Reader) : List Packet :=
+  match r.busy with
+  | some (t, p) => if t = r.turn then [p] else []
+  | none => []
+
+def Reader.all (r : Reader) : List Packet := r.read ++ r.ready ++ r.wanted ++ r.unread
+
+def Reader.take (r : Reader) : Reader :=
+  match r.busy, r.unread with
+  | none, p :: ps => { r with busy := some (r.turn, p), unread := ps }
+  | _, _ => r
+
+def Reader.done (r : Reader) : Reader := { r with ready := r.ready ++ r.wanted, busy := none }
+
+def Reader.give (r : Reader) : Reader :=
+  match r.ready with
+  | p :: ps => { r with read := r.read ++ [p], ready := ps }
+  | [] => r
+
+/-- A jump, or the track turned off and on: `ps` is what the player reads now -/
+def Reader.turned (r : Reader) (ps : List Packet) : Reader := { r with turn := r.turn + 1, read := [], ready := [], unread := ps }
+
+/-- **Nothing is lost, doubled or out of order** on its way through the other thread. -/
+theorem take_all (r : Reader) : r.take.all = r.all := by
+  unfold Reader.take
+  split
+  · next b u => simp [Reader.all, Reader.wanted, b, u]
+  · rfl
+
+theorem done_all (r : Reader) : r.done.all = r.all := by simp [Reader.done, Reader.all, Reader.wanted]
+
+theorem give_all (r : Reader) : r.give.all = r.all := by
+  unfold Reader.give
+  split
+  · next e => simp [Reader.all, Reader.wanted, e]
+  · rfl
+
+/-- **After a jump only what belongs there comes**: a picture that was being unpacked for the time before it doesn't. -/
+theorem turned_all (r : Reader) (ps : List Packet) (h : ∀ t p, r.busy = some (t, p) → t ≤ r.turn) : (r.turned ps).all = ps := by
+  unfold Reader.all Reader.turned Reader.wanted
+  cases b : r.busy with
+  | none => simp
+  | some x =>
+    have := h x.1 x.2 b
+    have : ¬ x.1 = r.turn + 1 := by omega
+    simp [this]
+
+/-- What the player asks before it takes the subtitles for finished -/
+def Reader.over (r : Reader) : Prop := r.unread = [] ∧ r.ready = [] ∧ r.busy = none
+
+/-- **It doesn't end with a picture still on its way.** -/
+theorem over_all (r : Reader) (h : r.over) : r.read = r.all := by
+  obtain ⟨u, y, b⟩ := h
+  simp [Reader.all, Reader.wanted, u, y, b]
+
+/-- What the tracks take, and whether each is on -/
+def total (ts : List (Nat × Bool)) : Nat := (ts.map (·.1)).sum
+
+/-- One track that is off goes as long as they take more than `most` -/
+def evict (most : Nat) (pick : List (Nat × Bool) → Nat) : Nat → List (Nat × Bool) → List (Nat × Bool)
+  | 0, ts => ts
+  | n + 1, ts => if total ts ≤ most then ts else evict most pick n (ts.eraseIdx (pick ts))
+
+/-- **Within the room there is, every track stays whole**, so turning one on loads nothing again. -/
+theorem roomy (most n : Nat) (pick : List (Nat × Bool) → Nat) (ts : List (Nat × Bool)) (h : total ts ≤ most) :
+    evict most pick n ts = ts := by
+  cases n <;> simp [evict, h]

@@ -229,6 +229,13 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   closed captions (`DelayedText.needsSeek`). A slot gets other files later, so what's made for a file (`VeraSubtitleLead`) goes by
   that file's own id, never the slot's. The viewer's own picks drop a file still on its way (`host::userSubtitleAction`, phone and
   TV); one Vera picked that can't be had makes way for the next (`onLateSubtitleFailed`).
+- **Picture subtitles (PGS, VobSub, DVB) stay packed until their track is on** (`VeraPictures.kt`, `SubtitleKeptSpec.lean`). By itself
+  Media3 draws every picture of every track as the file loads and keeps it as a PNG (`CueEncoder`, never as a raw bitmap).
+  `VeraExtractors` gives its readers a parser factory that says it doesn't know these kinds, so they hand on what is in the file;
+  `VeraTextTap` keeps that deflated in `VeraTextTracks` and tells Media3 of the track only. Deflated on purpose: a PGS packet as it
+  is takes about twice as much as its PNG. The track that is on is unpacked by one thread, four pictures ahead of the player, never
+  on the player's own thread. A DVB packet may only say what changes on the page, so after a jump the ones from the last fresh packet on
+  are unpacked again first (`Track.before`), and `passed` keeps those.
 - **Signs are drawn by libass** (`VeraSignStage.kt`, `SubtitleStageSpec.lean`), on a thread of its own. A sign's line travels
   behind the words of its cue (`VeraSignLines.kt`), `DelayedText.kt` takes it off, `VeraMkv.kt` hands over the file's
   fonts. `VeraFrameClock` tells of each frame about 50 ms early and `VeraFramePace.kt` guesses the next one; a drawing

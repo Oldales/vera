@@ -2,6 +2,7 @@ package com.notdxbi.dxbi.tv.playback
 
 import androidx.annotation.OptIn
 import androidx.media3.common.C
+import androidx.media3.common.DataReader
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
@@ -26,6 +27,7 @@ import androidx.media3.extractor.ForwardingExtractorOutput
 import androidx.media3.extractor.ForwardingTrackOutput
 import androidx.media3.extractor.TrackOutput
 import androidx.media3.extractor.text.CueDecoder
+import androidx.media3.extractor.text.SubtitleParser
 import com.notdxbi.dxbi.tv.LateSubtitle
 
 /**
@@ -376,7 +378,7 @@ class VeraOwnText(
             // (asked before the lines are: the last ones are here by then)
             private fun allLoaded() = inner.bufferedPositionUs == C.TIME_END_OF_SOURCE
 
-            override fun isReady(): Boolean = allLoaded() || tracks.next(id, keep = true) != null
+            override fun isReady(): Boolean = allLoaded() && tracks.over(id) || tracks.next(id, keep = true) != null
 
             override fun maybeThrowError() {
                 other?.maybeThrowError()
@@ -391,7 +393,7 @@ class VeraOwnText(
                 val all = allLoaded()
                 val line = tracks.next(id, keep = readFlags and SampleStream.FLAG_PEEK != 0)
                 if (line == null) {
-                    if (!all) return C.RESULT_NOTHING_READ
+                    if (!all || !tracks.over(id)) return C.RESULT_NOTHING_READ
                     buffer.setFlags(C.BUFFER_FLAG_END_OF_STREAM)
                     return C.RESULT_BUFFER_READ
                 }
@@ -533,11 +535,15 @@ class VeraOwnText(
     }
 }
 
-/** Vera: a file's reader that also hands every subtitle line to [tracks] */
+/** Vera: a file's reader that also hands every subtitle line to [tracks]. Pictures come out of [reader] as they are in the file
+ *  ([VeraPictures.packed]) and only go there, packed: Media3 is told of their track, but gets none of them. */
 @OptIn(UnstableApi::class)
-internal class VeraTextTap(reader: Extractor, private val tracks: VeraTextTracks) : ForwardingExtractor(reader) {
+internal class VeraTextTap(
+    reader: Extractor, private val tracks: VeraTextTracks, private val parsers: SubtitleParser.Factory?,
+) : ForwardingExtractor(reader) {
     override fun init(output: ExtractorOutput) = super.init(object : ForwardingExtractorOutput(output) {
-        override fun track(id: Int, type: Int): TrackOutput = super.track(id, type).let { if (type == C.TRACK_TYPE_TEXT) Tap(it, tracks) else it }
+        override fun track(id: Int, type: Int): TrackOutput =
+            super.track(id, type).let { if (type == C.TRACK_TYPE_TEXT) Tap(it, tracks, parsers, id) else it }
     })
 
     override fun seek(position: Long, timeUs: Long) {
@@ -545,40 +551,58 @@ internal class VeraTextTap(reader: Extractor, private val tracks: VeraTextTracks
         super.seek(position, timeUs)
     }
 
-    private class Tap(output: TrackOutput, private val tracks: VeraTextTracks) : ForwardingTrackOutput(output) {
+    private class Tap(
+        output: TrackOutput, private val tracks: VeraTextTracks, private val parsers: SubtitleParser.Factory?, private val number: Int,
+    ) : ForwardingTrackOutput(output) {
         private val decoder = CueDecoder()
         private var id: String? = null
-        private var pictures = false
         private var data = ByteArray(0)
+        /** For a picture track, and what has come of it; null for a track of words */
+        private var pictures: VeraMediaPictures? = null
+        private val packed = VeraPacked()
 
         override fun format(format: Format) {
-            id = format.id?.takeIf { format.sampleMimeType == MimeTypes.APPLICATION_MEDIA3_CUES }?.also(tracks::has)
-            // (these mostly have no end, and reading one unpacks the picture)
-            pictures = format.codecs in PICTURES
+            if (parsers != null && VeraPictures.takes(format, parsers)) {
+                val name = format.id ?: "pictures-$number"
+                pictures = VeraMediaPictures(parsers, format).also { tracks.has(name, it) }
+                id = name
+                return super.format(VeraPictures.unpackedFormat(format, parsers).buildUpon().setId(name).build())
+            }
+            pictures = null
+            id = format.id?.takeIf { format.sampleMimeType == MimeTypes.APPLICATION_MEDIA3_CUES }?.also { tracks.has(it) }
             super.format(format)
         }
+
+        override fun sampleData(input: DataReader, length: Int, allowEndOfInput: Boolean): Int =
+            sampleData(input, length, allowEndOfInput, TrackOutput.SAMPLE_DATA_PART_MAIN)
+
+        override fun sampleData(input: DataReader, length: Int, allowEndOfInput: Boolean, sampleDataPart: Int): Int =
+            if (pictures != null) packed.add(input, length, allowEndOfInput) else super.sampleData(input, length, allowEndOfInput, sampleDataPart)
 
         // (Media3 hands over a line it has read in one piece)
         override fun sampleData(data: ParsableByteArray, length: Int) = sampleData(data, length, TrackOutput.SAMPLE_DATA_PART_MAIN)
 
         override fun sampleData(data: ParsableByteArray, length: Int, sampleDataPart: Int) {
+            if (pictures != null) return packed.add(data, length)
             if (id != null) this.data = data.data.copyOfRange(data.position, data.position + length)
             super.sampleData(data, length, sampleDataPart)
         }
 
         override fun sampleMetadata(timeUs: Long, flags: Int, size: Int, offset: Int, cryptoData: TrackOutput.CryptoData?) {
-            id?.let { tracks.add(it, timeUs, end(timeUs), data) }
+            val id = id
+            val pictures = pictures
+            if (pictures != null && id != null) {
+                val data = packed.take(size, offset)
+                // (these mostly have no end, and only unpacking one would tell)
+                return tracks.add(id, timeUs, C.TIME_UNSET, VeraPictures.pack(data), pictures.fresh(data))
+            }
+            if (id != null) tracks.add(id, timeUs, end(timeUs), data)
             super.sampleMetadata(timeUs, flags, size, offset, cryptoData)
         }
 
         private fun end(start: Long): Long {
-            if (pictures) return C.TIME_UNSET
             val lasts = decoder.decode(start, data, 0, data.size).durationUs
             return if (lasts == C.TIME_UNSET) C.TIME_UNSET else start + lasts
         }
-    }
-
-    private companion object {
-        val PICTURES = setOf(MimeTypes.APPLICATION_PGS, MimeTypes.APPLICATION_VOBSUB, MimeTypes.APPLICATION_DVBSUBS)
     }
 }
