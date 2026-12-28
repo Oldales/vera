@@ -231,6 +231,18 @@ The screens open on a made-up account: `Engine/Fixture.swift` answers in place o
 `Tests/Fixtures`. A fixture's `dx` can also hold a new version (`vera.release`, as GitHub tells of one) and notes to show
 (`vera.whatsNew`). It's only in a debug build for the simulator, and starting with one wipes the app's settings there.
 
+## The install guide
+
+`install/` is a small website that helps someone put Vera on an iPhone or iPad with SideStore: `index.html` is the install page,
+`setup.html` the step-by-step setup (`setup.js` works out the steps for their computer and VPN). It's plain files with no build
+step, isn't part of the app, and starts no Mac runs. [INSTALL-PLAN.md](INSTALL-PLAN.md) has how it works, where the pictures come from and
+what still has to be tried on a real device. It's on trial only, at https://trial.vera-install.pages.dev/. Merging changes nothing there;
+to put it online, from the repo root:
+
+```bash
+npx wrangler@4.177.0 pages deploy ios/install --project-name vera-install --branch trial
+```
+
 ## Releases
 
 CI (`.github/workflows/build.yml`) builds an unsigned `Vera-iOS.ipa` with `MARKETING_VERSION` computed from `vera/UPSTREAM` + `vera/REV` (`ios/project.yml` intentionally keeps a static version so CI's SPM cache stays warm). Sideload via SideStore, AltStore, or Sideloadly.
