@@ -36,12 +36,13 @@ theorem denied_prepares_nothing (d a : Bool) : mayPrepare .deny d a = false := r
 
 theorem unchecked_prepares_nothing (d a : Bool) : mayPrepare .unavailable d a = false := rfl
 
-/-! ## Section 2: whether it still counts (`preparedUsable`) -/
+/-! ## Section 2: whether it still counts (`preparedUsable`, and `stillUsable` for the start it was taken for) -/
 
 def ttl : Nat := 45 * 60000
 
 /-- How things are as the next episode is to start. [own]: Stremio's core isn't known to be on another profile
-(`mayWrite`, PlaybackProgressSpec section 8). -/
+(`mayWrite`, PlaybackProgressSpec section 8). [switched]: it takes another start's place (a restart, a saved file, another
+stream). [cast]: it goes to a TV. [party]: a watch party is on. -/
 structure Now where
   playbackId : Nat
   link : Nat
@@ -49,15 +50,18 @@ structure Now where
   adultOn : Bool
   own : Bool
   clock : Nat
+  switched : Bool := false
+  cast : Bool := false
+  party : Bool := false
   deriving DecidableEq, Repr
 
 def usable (p : Prepared) (n : Now) : Bool :=
   p.playbackId == n.playbackId && p.link == n.link && p.viewer == n.viewer && p.adultOn == n.adultOn && n.own &&
-    decide (n.clock < p.at_ + ttl)
+    decide (n.clock < p.at_ + ttl) && !n.switched && !n.cast && !n.party
 
 theorem usable_iff (p : Prepared) (n : Now) : usable p n = true ↔
     p.playbackId = n.playbackId ∧ p.link = n.link ∧ p.viewer = n.viewer ∧ p.adultOn = n.adultOn ∧ n.own = true ∧
-      n.clock < p.at_ + ttl := by
+      n.clock < p.at_ + ttl ∧ n.switched = false ∧ n.cast = false ∧ n.party = false := by
   simp [usable, and_assoc]
 
 theorem other_playback_never_counts (p : Prepared) (n : Now) (h : p.playbackId ≠ n.playbackId) : usable p n = false := by
@@ -77,6 +81,15 @@ theorem core_on_another_profile_never_counts (p : Prepared) (n : Now) (h : n.own
 
 theorem too_old_never_counts (p : Prepared) (n : Now) (h : p.at_ + ttl ≤ n.clock) : usable p n = false := by
   simp [usable, Nat.not_lt.mpr h]
+
+theorem in_another_starts_place_never_counts (p : Prepared) (n : Now) (h : n.switched = true) : usable p n = false := by
+  simp [usable, h]
+
+theorem on_a_tv_never_counts (p : Prepared) (n : Now) (h : n.cast = true) : usable p n = false := by
+  simp [usable, h]
+
+theorem in_a_party_never_counts (p : Prepared) (n : Now) (h : n.party = true) : usable p n = false := by
+  simp [usable, h]
 
 /-! ## Section 3: the start itself (`closeHandoff`, then `prepareHandoff`) -/
 
@@ -132,6 +145,9 @@ structure Page where
   adultOn : Bool
   own : Bool := true
   clock : Nat := 0
+  switched : Bool := false
+  cast : Bool := false
+  party : Bool := false
   kept : Option Prepared := none
   deriving DecidableEq, Repr
 
@@ -149,10 +165,12 @@ inductive Event where
   | viewer (v : Nat)
   | adult (on : Bool)
   | core (own : Bool)
+  | goes (switched cast party : Bool)                           -- how a start now would go
   | wait (ms : Nat)
   | close (next : Bool) (approved : Option Nat) (fresh : Verdict)
 
-def nowOf (s : Page) (playbackId link : Nat) : Now := ⟨playbackId, link, s.viewer, s.adultOn, s.own, s.clock⟩
+def nowOf (s : Page) (playbackId link : Nat) : Now :=
+  ⟨playbackId, link, s.viewer, s.adultOn, s.own, s.clock, s.switched, s.cast, s.party⟩
 
 def step (s : Page) : Event → Page × Option Started
   | .plays id => ({ s with playing := some id, kept := none }, none)
@@ -162,6 +180,7 @@ def step (s : Page) : Event → Page × Option Started
   | .viewer v => ({ s with viewer := v }, none)
   | .adult on => ({ s with adultOn := on }, none)
   | .core own => ({ s with own := own }, none)
+  | .goes switched cast party => ({ s with switched := switched, cast := cast, party := party }, none)
   | .wait ms => ({ s with clock := s.clock + ms }, none)
   | .close next approved fresh => match s.playing with
     | some id => ({ s with playing := none, kept := none },
@@ -217,7 +236,7 @@ theorem step_safe (s : Page) (e : Event) (x : Started) (h : (step s e).2 = some 
   | _ => simp [step] at h
 
 /-- Whatever happened before, each start had a yes of its own, and used a preparation only while it was this playback's,
-this episode's, this viewer's and made under this 18+ setting. -/
+this episode's, this viewer's and made under this 18+ setting, with no TV, watch party or other start's place in it. -/
 theorem every_start_is_safe (es : List Event) (s : Page) (x : Started) (h : x ∈ run s es) : Safe x := by
   induction es generalizing s with
   | nil => cases h
@@ -258,11 +277,23 @@ theorem place_lands_on_its_own_episode (has : Option Nat) (video : Nat) (h : may
 
 theorem usual_way_unchanged (has : Option Nat) (video : Nat) : mayTell false has video = true := rfl
 
+/-- A close waits up to 4 s for the core and asks then, before each thing it tells (where it stopped, that it is paused,
+that it ended). [here]: the page is still that playback's. What isn't the core's (the log, whether the stream played) is
+kept as it closes, whatever comes after. -/
+def mayTellAtClose (here late : Bool) (has : Option Nat) (video : Nat) : Bool := here && mayTell late has video
+
+theorem close_tells_no_other_episode (here : Bool) (has : Option Nat) (video : Nat) (h : has ≠ some video) :
+    mayTellAtClose here true has video = false := by simp [mayTellAtClose, mayTell, h]
+
+theorem another_video_took_the_page_tells_nothing (late : Bool) (has : Option Nat) (video : Nat) :
+    mayTellAtClose false late has video = false := rfl
+
 -- Prepared, then 18+ is switched off, or someone else watches: the usual way. Unchanged: at once.
 private def page : Page := { viewer := 1, adultOn := true }
 example : (run page [.plays 7, .look 70 .allow true true, .adult false, .close true (some 70) .allow]).map (·.from_) = [none] := by decide
 example : (run page [.plays 7, .look 70 .allow true true, .viewer 2, .close true (some 70) .allow]).map (·.from_) = [none] := by decide
 example : (run page [.plays 7, .look 70 .allow true true, .wait 90000, .close true (some 70) .allow]).map (·.from_.isSome) = [true] := by decide
+example : (run page [.plays 7, .look 70 .allow true true, .goes false false true, .close true (some 70) .allow]).map (·.from_) = [none] := by decide
 example : run page [.plays 7, .look 70 .allow true true, .close true (some 70) .deny] = [] := by decide
 example : run page [.plays 7, .look 70 .allow true true, .close false (some 70) .allow] = [] := by decide
 

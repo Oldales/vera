@@ -78,6 +78,7 @@ export function createRetryCloseController({
   mayWrite = (playback) => playback.viewer === api.viewer.current(),
   handOverRefused = () => {},
   takePrepared = () => null,
+  coreArrived = async () => {},
   loc,
   hist,
   nav,
@@ -519,7 +520,15 @@ export function createRetryCloseController({
       tv.partyVideo = null;
 
       const veraSavedTo = api.nextUp.savedNext(closing.hash);
-      if (!error && durationMs > 0 && timeMs === 0 && closing.veraAtZero === true) {
+      // (started ahead of Stremio's core, and closed before that had the episode: what the close itself keeps is kept by
+      // now, and what the core is told waits for it, while the page is still this one's: NextEpisodePreloadSpec.lean,
+      // mayTellAtClose)
+      if (closing.coreLate && !error) {
+        await coreArrived(closing);
+        if (closing.coreLate || !current()) note(`closed before the page had this episode: its place at ${Math.round(timeMs / 1000)} s isn't saved`);
+        if (!current()) return;
+      }
+      if (!error && durationMs > 0 && timeMs === 0 && closing.veraAtZero === true && !closing.coreLate) {
         dispatch({ action: "Player", args: { action: "Seek", args: { time: 0, duration: Math.round(durationMs), device: "dxbi-tv" } } });
         dispatch({ action: "Player", args: { action: "PausedChanged", args: { paused: true } } });
       }
@@ -560,7 +569,7 @@ export function createRetryCloseController({
 
       veraContinueCheck(closing, timeMs, durationMs, ended, error, next);
       if (veraSwitch && !error && !ended && !cancelled()) toast("That quality's streams aren't answering right now. Your place was saved.", 6000);
-      if (ended) dispatch({ action: "Player", args: { action: "Ended" } });
+      if (ended && !closing.coreLate) dispatch({ action: "Player", args: { action: "Ended" } });
 
       const finished = !veraSwitch && veraFinished(timeMs, durationMs, ended, error, [closing.creditsAt, closing.veraPlayerCreditsAt]);
       const phone = api.engine.present();
@@ -574,7 +583,10 @@ export function createRetryCloseController({
           if (waited.aborted) return;
           finishedState = waited.state;
         }
-        await markFinished(videoId, current, finishedState);
+        // (a core that never got this episode has nothing of it to mark)
+        if (!closing.coreLate || finishedState?.selected?.streamRequest?.path?.id === videoId) {
+          await markFinished(videoId, current, finishedState);
+        }
         if (!current()) return;
       }
 

@@ -24,17 +24,26 @@ const linkOf = (n, stream = streamOf(n)) => "#/player/" + [
 ].map(encodeURIComponent).join("/");
 
 const EP1 = linkOf(1);
+const EP3 = linkOf(3);
+
+/** The clock the page reads, moved on by [ms] each time it's called: a wait of its own then ends at its next look */
+function clock(t) {
+  const real = Date.now;
+  let ahead = 0;
+  t.mock.method(Date, "now", () => real() + ahead);
+  return (ms) => { ahead += ms; };
+}
 
 /** A show's first part on screen and its second picked by Vera. [stream]: the second's own */
 function show({ stream = streamOf(2), phone = true, party = null, ios = false, dx = {}, viewer } = {}) {
   const EP2 = linkOf(2, stream);
   const pick = { hash: EP2, videoId: videoIdOf(2), metaId: SHOW, type: "series", fromVideoId: videoIdOf(1), meta };
   const world = {
-    EP2, pick, verdict: "allow", start: null, adultOn: false, checks: [], committed: 0,
+    EP2, pick, verdict: "allow", start: null, adultOn: false, checks: [], committed: 0, notes: [], outcomes: [],
     // (the episode Stremio's core has: the page's, unless a test holds it back)
     core: null,
   };
-  const states = { [EP1]: [1, streamOf(1)], [EP2]: [2, stream] };
+  const states = { [EP1]: [1, streamOf(1)], [EP2]: [2, stream], [EP3]: [3, streamOf(3)] };
   const nextApi = {
     veraNextTick() {},
     veraNextPeek: () => (world.pick && h.location.hash === EP1 ? world.pick : null),
@@ -62,6 +71,8 @@ function show({ stream = streamOf(2), phone = true, party = null, ios = false, d
       phone: nextApi,
       partyInfo: () => party,
       veraAdultOn: () => world.adultOn,
+      note: (text) => { world.notes.push(text); },
+      veraPlayed: (played10, failed) => { world.outcomes.push([h.session.getActive()?.videoId, played10, failed]); return null; },
       // (the page's link check. [start]: what the start's own answers, when that is another one)
       veraLinkVerdict: async (link, opts) => {
         world.checks.push({ link, asStart: !!opts?.meta, at: h.location.hash });
@@ -169,6 +180,89 @@ describe("while Stremio's core catches up", () => {
     await w.arrive();
     assert.ok(written(w.h, from).some(([name, time]) => name === "Seek" && time === 42000), JSON.stringify(written(w.h, from)));
     assert.equal(w.h.session.getActive(), null, "and the page let go of it");
+  });
+
+  const stillLate = async (t, fields) => {
+    const later = clock(t);
+    const w = show();
+    const b = await w.next(await w.begin());
+    const from = w.h.core.writes.length;
+    await w.h.close(b, fields);
+    // (the wait for the core, then the one for a finished video's details)
+    for (const ms of [16000, 5000]) {
+      later(ms);
+      await w.h.settle(320);
+    }
+    assert.deepEqual(written(w.h, from), [], "each would have landed on part 1");
+    assert.equal(w.h.session.getActive(), null, "the page let go of it all the same");
+    assert.notEqual(w.h.location.hash, w.EP2);
+    assert.equal(w.notes.filter((n) => /closed before the page had this episode/.test(n)).length, 1, w.notes.join(" | "));
+  };
+  test("closed at 0:00 and the core never gets it: no Seek and no pause are told", (t) => stillLate(t, { timeMs: 0, veraAtZero: true }));
+  test("played to its end and the core never gets it: no end is told, and nothing marked watched", (t) => stillLate(t, { timeMs: HOUR, ended: true }));
+
+  test("a close waits 4 s for the core, no longer", async () => {
+    const w = show();
+    const b = await w.next(await w.begin());
+    const from = w.h.core.writes.length;
+    await w.h.close(b, { timeMs: 0, veraAtZero: true });
+    assert.equal(w.h.session.getActive()?.playbackId, b.playbackId, "still waited for");
+    await wait(4100);
+    assert.equal(w.h.session.getActive(), null);
+    assert.deepEqual(written(w.h, from), []);
+  });
+
+  for (const arrives of [true, false]) {
+    test(`closed, and another video opened at once: the close is kept, and nothing of it lands on that one (the core ${arrives ? "goes on to it" : "is still late"})`, async () => {
+      const w = show();
+      const b = await w.next(await w.begin());
+      w.outcomes.length = 0;
+      const from = w.h.core.writes.length;
+      w.h.tv.onProgress(30000, HOUR, false, b.playbackId);
+      await w.h.close(b, { timeMs: 42000, veraRendered: true, nextToken: 9 });
+      assert.deepEqual(w.outcomes, [[videoIdOf(2), false, false]], "how it went is kept as it closes");
+      assert.ok(w.notes.some((n) => /player closed at 42\/3600 s/.test(n)), w.notes.join(" | "));
+      if (arrives) w.core = null;
+      const opened = w.h.play(EP3);
+      if (!arrives) {
+        await w.h.settle(400);
+        assert.deepEqual(written(w.h, from), []);
+        w.core = null;
+      }
+      const c = await opened;
+      assert.equal(c?.url, "https://files.test/part3.mkv");
+      await w.h.settle(320);
+      assert.deepEqual(written(w.h, from), [], "42 s belongs to part 2, which the core never had");
+      assert.equal(w.outcomes.length, 1, "told once");
+      assert.deepEqual([w.h.session.getActive()?.playbackId, w.h.location.hash], [c.playbackId, EP3], "the other one plays on");
+      assert.deepEqual(w.h.native.ended.filter((token) => token === 9), [9]);
+      w.h.tv.onProgress(7000, HOUR, false, c.playbackId);
+      assert.deepEqual(written(w.h, from), [["TimeChanged", 0], ["Seek", 7000], ["PausedChanged", undefined]]);
+    });
+  }
+
+  test("a core that doesn't get it is said, at first and once a minute, and so is one that does after all", async (t) => {
+    const warned = t.mock.method(console, "warn", () => {});
+    const later = clock(t);
+    const w = show();
+    const b = await w.next(await w.begin());
+    const from = w.h.core.writes.length;
+    const said = () => w.notes.filter((n) => /place isn't being saved/.test(n));
+    for (let look = 1; look <= 5; look++) {
+      w.h.tv.onProgress(look * 15000, HOUR, false, b.playbackId);
+      await w.h.settle(20);
+      later(16000);
+      await w.h.settle(300);
+      assert.equal(said().length, look < 5 ? 1 : 2, `look ${look}: ${said().join(" | ")}`);
+    }
+    assert.match(said()[0], /still has another episode after 1 look /);
+    assert.equal(warned.mock.calls.filter((c) => /place isn't being saved/.test(c.arguments[0])).length, 2);
+    assert.deepEqual(written(w.h, from), []);
+    w.h.tv.onProgress(90000, HOUR, false, b.playbackId);
+    await w.arrive();
+    assert.ok(w.notes.some((n) => /has the episode now/.test(n)));
+    w.h.tv.onProgress(95000, HOUR, false, b.playbackId);
+    assert.ok(written(w.h, from).some(([name, time]) => name === "Seek" && time === 95000));
   });
 
   test("the episode before's subtitles don't come along", async () => {
@@ -318,15 +412,15 @@ describe("the rules (NextEpisodePreloadSpec.lean)", () => {
   });
 
   function preparer() {
-    const at = { clock: 1000, viewer: "v1", own: true, verdict: "allow", asked: 0 };
+    const at = { clock: 1000, viewer: "v1", own: true, party: null, verdict: "allow", asked: 0, onAsk() {} };
     const session = createPlaybackSession();
     const playing = { playbackId: "a1", hash: EP1, viewer: "v1", started: 1 };
     session.promotePlaying(playing);
     const next = createNextPreparer({
       api: {
         viewer: { current: () => at.viewer },
-        streams: { adultOn: () => false, startVerdict: async () => { at.asked++; return at.verdict; } },
-        party: { info: () => null },
+        streams: { adultOn: () => false, startVerdict: async () => { at.asked++; at.onAsk(); return at.verdict; } },
+        party: { info: () => at.party },
         nextUp: { hasPeek: () => true, peek: () => ({ hash: linkOf(2), meta }), savedNext: () => null },
       },
       session, playHash: (link) => link, mayWrite: () => at.own, isPhone: true, win: {}, now: () => at.clock,
@@ -347,6 +441,25 @@ describe("the rules (NextEpisodePreloadSpec.lean)", () => {
     assert.equal(at.asked, 2);
     assert.ok(next.take(playing, linkOf(2)));
   });
+
+  for (const [what, begins, ends] of [
+    ["a watch party", (at) => { at.party = { host: true }; }, (at) => { at.party = null; }],
+    ["the core on another profile", (at) => { at.own = false; }, (at) => { at.own = true; }],
+  ]) {
+    test(`${what} while it was being prepared: prepared at the first look after that ends`, async () => {
+      const { at, playing, next } = preparer();
+      at.onAsk = () => begins(at);
+      await next.look(playing);
+      assert.equal(at.asked, 1);
+      assert.equal(next.look(playing), null, "not while it lasts");
+      ends(at);
+      at.onAsk = () => {};
+      await next.look(playing);
+      await next.look(playing);
+      assert.equal(at.asked, 2, "asked again, once");
+      assert.ok(next.take(playing, linkOf(2)));
+    });
+  }
 
   test("a refusal isn't asked again for the same viewer and setting", async () => {
     const { at, playing, next } = preparer();

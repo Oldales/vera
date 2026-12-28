@@ -84,7 +84,8 @@ Phone networking is an acyclic `VeraNet` graph over `CoalescedCache`; viewer cle
   title's details. Viewer, 18+, settings, qualities and `mayStart` are asked again in `prepareHandoff`, the same code as any
   start; a preparation that no longer counts falls back to the usual way, a refusal is told as always. Never start from it
   without that check, and add anything new it depends on to `preparedUsable` and the proof. It plays before Stremio's core has
-  the episode (`coreLate`): until then no place is told there, and a close waits up to 4 s for it. Addon subtitles come after
+  the episode (`coreLate`): until then nothing is told there. A close keeps what is its own at once, then waits up to 4 s before it tells the core:
+  every write to the core in `closeHandoff` asks `!closing.coreLate` and `current()` first. Addon subtitles come after
   the start, through the standby slots. `adb logcat -s VeraTiming` shows each next episode from the close to the first picture:
   `from=next-prepared` or `from=next`, with `page payload open ttfb frame total` in ms (`VeraPlayTiming.kt`).
 - Title page extras (`vera/reco/more-like.js`): the page gets the plain More Like This row at once, and the AI order only

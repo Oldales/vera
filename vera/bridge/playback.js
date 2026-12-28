@@ -283,7 +283,21 @@ export function createPlaybackHandoff({
     look = (async () => {
       const linked = await linkedStream(playing.hash);
       const { state } = await waitForPlayerReady(playing.hash, linked, linkedTitleOf(playing.hash), () => session.isActive(playing), {}) || {};
-      if (state?.selected?.streamRequest?.path?.id === playing.videoId && selectsLinkedStream(state.selected.stream, linked)) playing.coreLate = false;
+      const selected = state?.selected;
+      const itsEpisode = selected?.streamRequest?.path?.id === playing.videoId;
+      if (itsEpisode && selectsLinkedStream(selected.stream, linked)) {
+        playing.coreLate = false;
+        if (playing.coreMisses) note("the page has the episode now: its place is saved again");
+      } else if (session.isActive(playing) && location.hash === playing.hash) {
+        // (15 s without it. Each place told looks again, so it's said at first and about once a minute after that)
+        const misses = playing.coreMisses = (playing.coreMisses || 0) + 1;
+        if (misses % 4 === 1) {
+          const has = !selected ? "nothing" : itsEpisode ? "another stream" : "another episode";
+          const text = `the page still has ${has} after ${misses} ${misses === 1 ? "look" : "looks"} of up to 15 s: this episode's place isn't being saved`;
+          console.warn(`[Vera] ${text}`);
+          note(text);
+        }
+      }
     })().catch((err) => console.warn("[Vera] waiting for the page to catch up", err)).finally(() => arriving.delete(playing));
     arriving.set(playing, look);
     return look;
@@ -313,6 +327,7 @@ export function createPlaybackHandoff({
     mayWrite,
     handOverRefused,
     takePrepared: nextPrepared.take,
+    coreArrived,
     loc: location,
     hist: { back: goBack, arrived: () => { leaving = null; } },
     nav: navigator,
@@ -706,12 +721,7 @@ export function createPlaybackHandoff({
       const veraResumed = active?.playbackId === c.playbackId
         ? active.veraResume || session.takePendingResume(c.hash) || veraRestoreResume(active, c)
         : null;
-      const close = () => closeHandoff(c.timeMs, c.durationMs, c.ended, c.error, c.next, c.veraSwitch, veraResumed, c.hash, c.playbackId, c.veraFailed, c.veraRendered, c.veraLogCode, c.nextToken || 0, c.veraTarget);
-      if (active?.coreLate && active.playbackId === c.playbackId && !c.error) {
-        // (started ahead of Stremio's core, and closed before that had the episode: its place is told once it does)
-        session.beginClosing(active, { saving: !c.veraSwitch, nextToken: Number(c.nextToken) || 0 });
-        coreArrived(active).then(close);
-      } else close();
+      closeHandoff(c.timeMs, c.durationMs, c.ended, c.error, c.next, c.veraSwitch, veraResumed, c.hash, c.playbackId, c.veraFailed, c.veraRendered, c.veraLogCode, c.nextToken || 0, c.veraTarget);
     } catch (err) {
       console.warn("[dx.bi TV] couldn't read how the player closed", err);
     }

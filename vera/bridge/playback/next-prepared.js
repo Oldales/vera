@@ -72,7 +72,10 @@ export function createNextPreparer({
 
   async function prepare(playback, pick, hash) {
     const { playbackId, viewer, adultOn, clock } = nowFor(playback, hash);
+    // (not asked again while it's being asked, nor after an answer that stays: [state], a refusal or a stream of another kind)
     const entry = { playbackId, hash, viewer, adultOn, at: clock, askAgainAt: Infinity, state: null };
+    // (a watch party, a cast or the core's profile can be over by the next look)
+    const askAtNextLook = () => { entry.askAgainAt = 0; };
     kept.set(playback, entry);
     const stands = () => kept.get(playback) === entry && session.isActive(playback) && !playback.veraClosed &&
       preparedUsable(entry, nowFor(playback, hash));
@@ -80,12 +83,15 @@ export function createNextPreparer({
       const stream = await linkedStream(hash);
       const state = stateOf(hash, stream, pick.meta);
       const direct = !!state && playsDirectly(stream);
-      if (!direct || !stands()) return;
+      if (!direct) return;
+      if (!stands()) return askAtNextLook();
       const verdict = await api.streams.startVerdict(hash, { meta: pick.meta, ms: adultCheckMs });
       if (verdict === "unavailable") entry.askAgainAt = now() + ASK_AGAIN_MS;
-      if (!mayPrepareNext({ verdict, direct, alone: alone(playback) }) || !stands()) return;
+      if (verdict !== "allow") return;
+      if (!mayPrepareNext({ verdict, direct, alone: alone(playback) }) || !stands()) return askAtNextLook();
       await warm(pick.meta, state);
-      if (stands()) entry.state = state;
+      if (!stands()) return askAtNextLook();
+      entry.state = state;
     } catch (err) {
       entry.askAgainAt = now() + ASK_AGAIN_MS;
       console.warn("[Vera] couldn't prepare the next episode", err);

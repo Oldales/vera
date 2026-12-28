@@ -650,7 +650,7 @@ describe("Wave A2: P4-3 metadataSource.url, contentSettings & embedded meta_stre
     assert.equal(ms.url({ transportUrl: "https://addon.test/STREMIO/V1/manifest.json" }, "stream", "series", "tt1:1:2"), "https://addon.test/STREMIO/V1/stream/series/tt1%3A1%3A2.json");
   });
 
-  function runVeraNext({ addons, contentSettings = null, nextVideo = { id: "tt1:1:2" }, metaItem = null, server = null, streams = null, target = "mobile", inTv = false, instant = false }) {
+  function runVeraNext({ addons, contentSettings = null, nextVideo = { id: "tt1:1:2" }, metaItem = null, server = null, streams = null, target = "mobile", inTv = false, instant = false, pickable = true, answers = true }) {
     const fetchedUrls = [];
     const warmed = [];
     const prefetched = [];
@@ -681,7 +681,7 @@ describe("Wave A2: P4-3 metadataSource.url, contentSettings & embedded meta_stre
       watchParty: { streamHints: (st) => ({ filename: st?.behaviorHints?.filename, infoHash: st?.infoHash, bingeGroup: st?.behaviorHints?.bingeGroup }) },
       describeStream: (name) => ({ res: 1080, rate: 8, source: "WEB", pending: false, veraTraits: [], name, ...(instant ? { instant: true } : {}) }),
       veraStreamRules: { hidden: () => false, keep: (l) => l },
-      veraPick: { limit: Number, choose: (items) => (items[0] ? { item: items[0] } : null), spares: () => [], order: (items) => items, dedupeKey: () => null },
+      veraPick: { limit: Number, choose: (items) => (pickable && items[0] ? { item: items[0] } : null), spares: () => [], order: (items) => items, dedupeKey: () => null },
       veraSameFile: () => false,
       veraRuntimeSec: () => ({ runtimeSec: 0, runtimeKnown: false }),
       isUsableStream: () => true,
@@ -711,7 +711,7 @@ describe("Wave A2: P4-3 metadataSource.url, contentSettings & embedded meta_stre
       sliceBetween(pluginSource, "/* VERA:BEGIN vera/picker/route-health.js */", "/* VERA:END vera/picker/route-health.js */"),
       "const veraLast = createRouteHealth({ isUsable: isUsableStream });",
       "const veraLink = createLinkProber({});",
-      "const veraStreamPicker = { prepareStreams: (opts) => veraNormalizeStreams(opts.rawEntries || [], opts), buildProbeCandidates: (items, pickedItem, opts) => [pickedItem, ...veraPick.spares(items, pickedItem, opts)], probeFirst: async (list) => list[0] || null, probeAhead() {} };",
+      `const veraStreamPicker = { prepareStreams: (opts) => veraNormalizeStreams(opts.rawEntries || [], opts), buildProbeCandidates: (items, pickedItem, opts) => [pickedItem, ...veraPick.spares(items, pickedItem, opts)], probeFirst: async (list) => ${answers ? "list[0] || null" : "null"}, probeAhead() {} };`,
       sliceBetween(pluginSource, "  const veraTvList =", '  if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "desktop") veraNext.install();'),
       "({ veraNext })",
     ].join("\n"), ctx);
@@ -730,6 +730,24 @@ describe("Wave A2: P4-3 metadataSource.url, contentSettings & embedded meta_stre
     assert.deepEqual(await warmedOn("mobile", true), [], "phone: ExoPlayer has no use for the page's cache");
     assert.deepEqual(await warmedOn("tv", true), [], "TV");
     assert.deepEqual(await warmedOn("desktop", false), [["https://a.test/stream/series/tt1%3A1%3A2.json#stream", 1 << 20]]);
+  });
+
+  test("nor is Stremio's own choice, when Vera has no pick or no link of its picks answers", async () => {
+    const addons = [{ transportUrl: "https://a.test/manifest.json", manifest: { name: "A", resources: ["stream"], types: ["series"] } }];
+    for (const without of [{ pickable: false }, { answers: false }]) {
+      const fetchedOn = async (target, inTv) => {
+        const run = runVeraNext({ addons, target, inTv, instant: true, ...without });
+        assert.equal(await run.veraNext.prepare("#/player/cur"), true);
+        assert.equal(run.veraNext.ready, null, `${target} picked nothing`);
+        assert.equal(run.warmed.length, 0);
+        return run.prefetched.map(([, next]) => next.id);
+      };
+      const what = JSON.stringify(without);
+      assert.deepEqual(await fetchedOn("mobile", false), [], `phone, ${what}`);
+      assert.deepEqual(await fetchedOn("mobile", true), [], `native TV, ${what}`);
+      assert.deepEqual(await fetchedOn("tv", true), [], `TV, ${what}`);
+      assert.deepEqual(await fetchedOn("desktop", false), ["tt1:1:2"], `Windows, ${what}`);
+    }
   });
 
   test("filters hidden stream addons, preserves contentSettings position order even when lower-priority responds first, and skips /stremio/v1", async () => {
