@@ -32,7 +32,9 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.lang.reflect.Proxy
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
+import java.util.concurrent.TimeUnit
 import kotlin.random.Random
 
 /** Picture subtitles stay as they are in the file until their track is on (vera/proofs/SubtitleKeptSpec.lean) */
@@ -412,6 +414,62 @@ class VeraPicturesTest {
         assertTrue("paused before it was there: $paused ms", paused >= 90)
         waiting.removeFirst().run()
         assertEquals("!a", String(live.next("5")!!.data))
+    }
+
+    @Test
+    fun `however many have started, a paused player waits for all of them together only so long`() {
+        val slow = object : VeraPictures by pages {
+            override fun unpack(data: ByteArray, start: Long, show: Boolean) = pages.unpack(data, start, show).also { Thread.sleep(20) }
+        }
+        val real = VeraTextTracks(MOST).apply { has("5", slow) }
+        val count = 70
+        real.open("5", 0)
+        // (a jump to where nothing has loaded: all that comes from a little before it on is still to be read)
+        repeat(2) { turn ->
+            val at = (turn + 1) * 1_000 * S
+            real.jump(at)
+            real.begin(at)
+            val all = (0 until count).map { "!$turn-$it" }
+            for ((i, words) in all.withIndex()) real.add("5", at - (count - i) * 1_000L, C.TIME_UNSET, words.toByteArray())
+            val from = System.nanoTime()
+            // (asked on and on, as by one drawing after another)
+            val out = ArrayList<String>()
+            repeat(count) { real.next("5")?.let { out += String(it.data) } }
+            val took = (System.nanoTime() - from) / 1_000_000
+            assertTrue("it waits for more than one: $out", out.size > 1)
+            assertTrue("each turn has its own time: $took ms", took >= 190)
+            assertTrue("$took ms for $count", took < 450)
+            val until = System.nanoTime() + 10_000_000_000
+            while (!real.over("5") && System.nanoTime() < until) real.next("5")?.let { out += String(it.data) } ?: Thread.sleep(1)
+            // (the one on screen until the jump stays until the first of these)
+            assertEquals("the rest comes later", (if (turn == 0) emptyList() else listOf("!0-${count - 1}")) + all, out)
+        }
+    }
+
+    @Test
+    fun `a paused player doesn't go on waiting for a picture there is no memory for`() {
+        val later = CountDownLatch(1)
+        val tight = object : VeraPictures by pages {
+            override fun unpack(data: ByteArray, start: Long, show: Boolean): List<VeraTextTracks.Line> {
+                if (String(data) == "4K") {
+                    Thread.sleep(30)
+                    throw OutOfMemoryError("made up")
+                }
+                // (so nothing else wakes the player)
+                later.await(5, TimeUnit.SECONDS)
+                return pages.unpack(data, start, show)
+            }
+        }
+        val real = VeraTextTracks(MOST).apply { has("5", tight) }
+        real.add("5", 0, C.TIME_UNSET, "4K".toByteArray())
+        real.add("5", 9 * S, C.TIME_UNSET, "!b".toByteArray())
+        real.open("5", 0)
+        val from = System.nanoTime()
+        assertNull(real.next("5"))
+        val took = (System.nanoTime() - from) / 1_000_000
+        later.countDown()
+        assertTrue("it did wait: $took ms", took >= 20)
+        assertTrue("woken at once: $took ms", took < 150)
     }
 
     @Test

@@ -586,18 +586,33 @@ theorem turned_few (ahead : Nat) (r : Reader) (ps : List Packet) (h : ∀ t p, r
 ### With the video stopped
 
 `first_drawing_has_it` counts on a line being there when it's asked for, and a picture may still be packed. So a stopped player
-waits for each one that has started (`Track.due` in `VeraTextTracks.kt`).
+waits for those that have started (`Track.due` in `VeraTextTracks.kt`), but on its own thread, so not for long: after a turn there is
+one deadline for all of them together (`Track.until`). Only what is unpacked by then is sure to be in the first drawing. The rest
+isn't lost: it comes with a later one.
 -/
 
-/-- What the player gets, one ask after another, until one isn't `there` and it doesn't wait for it -/
-def asks (waits there : Line → Bool) : List Line → List Line
-  | [] => []
-  | l :: ls => if there l || waits l then l :: asks waits there ls else []
+/-- What the player gets, one ask after another, and the time it is then. `done` is when a picture is unpacked, `t` is now. For one
+that isn't there it stays only if it `waits` for that one, and never past `deadline`. (Only the waiting takes time here.) -/
+def asks (waits : Line → Bool) (done : Line → Nat) (deadline : Nat) : Nat → List Line → List Line × Nat
+  | t, [] => ([], t)
+  | t, l :: ls =>
+    if done l ≤ t then
+      let r := asks waits done deadline t ls
+      (l :: r.1, r.2)
+    else if waits l then
+      if done l ≤ deadline then
+        let r := asks waits done deadline (done l) ls
+        (l :: r.1, r.2)
+      else ([], max t deadline)
+    else ([], t)
 
-/-- **Every picture that has started by `now` is read**, however far the other thread is. -/
-theorem started_all_read (now : Int) (there : Line → Bool) (ls : List Line) (o : ls.Pairwise fun a b => a.start ≤ b.start)
-    (l : Line) (m : l ∈ ls) (h : l.start ≤ now) : l ∈ asks (fun k => decide (k.start ≤ now)) there ls := by
-  induction ls with
+/-- **Every picture that has started by `now` is read, as long as those that have started are unpacked before the deadline.**
+Past it nothing is promised about the first drawing. -/
+theorem started_all_read (now : Int) (done : Line → Nat) (deadline : Nat) (ls : List Line)
+    (o : ls.Pairwise fun a b => a.start ≤ b.start) (inTime : ∀ k ∈ ls, k.start ≤ now → done k ≤ deadline)
+    (l : Line) (m : l ∈ ls) (h : l.start ≤ now) (t : Nat) :
+    l ∈ (asks (fun k => decide (k.start ≤ now)) done deadline t ls).1 := by
+  induction ls generalizing t with
   | nil => simp at m
   | cons k ks ih =>
     rw [List.pairwise_cons] at o
@@ -606,15 +621,42 @@ theorem started_all_read (now : Int) (there : Line → Bool) (ls : List Line) (o
       · exact h
       · have := o.1 l m
         omega
-    simp only [asks, started, decide_true, Bool.or_true, ite_true]
-    rcases List.mem_cons.1 m with rfl | m
+    have soon := inTime k List.mem_cons_self started
+    have rest := ih o.2 fun j i => inTime j (List.mem_cons_of_mem _ i)
+    simp only [asks, started, decide_true, soon, ite_true]
+    split <;> rcases List.mem_cons.1 m with rfl | m
     · exact List.mem_cons_self
-    · exact List.mem_cons_of_mem _ (ih o.2 m)
+    · exact List.mem_cons_of_mem _ (rest m _)
+    · exact List.mem_cons_self
+    · exact List.mem_cons_of_mem _ (rest m _)
+
+/-- **The player never waits past the deadline**, however many pictures have started and however slow they are. -/
+theorem waits_bounded (waits : Line → Bool) (done : Line → Nat) (deadline : Nat) (ls : List Line) (t : Nat) :
+    (asks waits done deadline t ls).2 ≤ max t deadline := by
+  induction ls generalizing t with
+  | nil => simp only [asks]; omega
+  | cons k ks ih =>
+    simp only [asks]
+    split
+    · exact ih t
+    · split
+      · split
+        · have := ih (done k)
+          simp only
+          omega
+        · exact Nat.le_refl _
+      · simp only
+        omega
 
 /-- Waiting for the first one alone misses the empty one that takes it away again. -/
 example : let a : Line := ⟨1, none, "a"⟩
     let gone : Line := ⟨6, none, ""⟩
-    asks (fun k => decide (k = a)) (fun _ => false) [a, gone] = [a] := by decide
+    (asks (fun k => decide (k = a)) (fun k => if k = a then 20 else 40) 200 0 [a, gone]).1 = [a] := by decide
+
+/-- One that takes too long isn't in the first drawing, and the player goes on at the deadline. -/
+example : let a : Line := ⟨1, none, "a"⟩
+    let slow : Line := ⟨6, none, "slow"⟩
+    asks (fun _ => true) (fun k => if k = a then 20 else 900) 200 0 [a, slow] = ([a], 200) := by decide
 
 /-!
 ### Back ten seconds

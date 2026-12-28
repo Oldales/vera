@@ -240,8 +240,9 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   only say what changes on the page, so after a jump the ones from the last fresh packet on are unpacked again first (`Track.before`),
   and `passed` keeps those. The screen size and the ancillary page's colours and shapes outlive a fresh packet, but not
   `parser.reset()`: each line has the last of them from before it (`Line.setup`), and those go in first. `VeraPictures` catches
-  `OutOfMemoryError` itself: on the loader's thread Media3 did. A stopped video hardly draws, so there the player waits for each
-  picture that has started (`Track.due`), also for the empty one that takes the last away; one that plays never waits.
+  `OutOfMemoryError` itself: on the loader's thread Media3 did. A stopped video hardly draws, so there the player waits for the
+  pictures that have started (`Track.due`), also for the empty one that takes the last away, 200 ms at most for all of them after a
+  turn (`Track.until`); what isn't there by then comes with a later drawing. One that plays never waits.
 - **Signs are drawn by libass** (`VeraSignStage.kt`, `SubtitleStageSpec.lean`), on a thread of its own. A sign's line travels
   behind the words of its cue (`VeraSignLines.kt`), `DelayedText.kt` takes it off, `VeraMkv.kt` hands over the file's
   fonts. `VeraFrameClock` tells of each frame about 50 ms early and `VeraFramePace.kt` guesses the next one; a drawing

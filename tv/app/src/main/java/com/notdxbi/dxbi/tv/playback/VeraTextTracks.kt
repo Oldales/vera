@@ -55,6 +55,8 @@ internal class VeraTextTracks(
         var coming: Line? = null
         /** The player hasn't had all that had started at the last turn */
         var first = false
+        /** Until when it waits for those, all together ([System.nanoTime]); null until it first has to */
+        var until: Long? = null
         /** What was unpacked last */
         var last: Line? = null
         /** What the file has said so far that lasts, in the order it was said */
@@ -159,9 +161,10 @@ internal class VeraTextTracks(
         unpack(track)
         if (track.first && !playing()) {
             // (a paused player only draws once a second, and what shows now should be there the first time: the picture, and the
-            // empty one that has just taken it away. One that plays asks again in a moment, and its sound and picture would wait)
-            val until = System.nanoTime() + FIRST_NS
+            // empty one that has just taken it away. One that plays asks again in a moment, and its sound and picture would wait.
+            // There can be many, and this is the player's own thread: one deadline for all of them)
             while (track.busy && track.ready.isEmpty() && track.due()) {
+                val until = track.until ?: (System.nanoTime() + FIRST_NS).also { track.until = it }
                 val left = (until - System.nanoTime()) / 1_000_000
                 if (left <= 0) {
                     track.first = false
@@ -192,6 +195,7 @@ internal class VeraTextTracks(
         ready.clear()
         coming = null
         first = true
+        until = null
     }
 
     private fun Track.wants() = !unread.isNullOrEmpty() && ready.size < AHEAD
@@ -215,10 +219,11 @@ internal class VeraTextTracks(
                 val more = try {
                     unpackOne(track, pictures)
                 } catch (e: OutOfMemoryError) {
-                    // (that picture is left out. The one after it can't count on it)
+                    // (that picture is left out. The one after it can't count on it, and a player that waits for it needn't)
                     synchronized(this) {
                         track.last = null
                         track.coming = null
+                        lock.notifyAll()
                     }
                     true
                 }
@@ -354,7 +359,8 @@ internal class VeraTextTracks(
         const val LASTING = 256 shl 10
         /** How many pictures wait unpacked */
         const val AHEAD = 4
-        /** The longest a paused player waits for one */
-        const val FIRST_NS = 100_000_000L
+        /** The longest a paused player waits after a turn, for all that has started together. ExoPlayer gives up on a release after
+         *  500 ms, and that needs the same thread. */
+        const val FIRST_NS = 200_000_000L
     }
 }
