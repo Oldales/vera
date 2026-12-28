@@ -50,6 +50,14 @@ final class Playback: Identifiable, PlayLaneActive {
             }
         }
         var gravity: AVLayerVideoGravity { self == .fit ? .resizeAspect : self == .fill ? .resizeAspectFill : .resize }
+
+        /** How large a video of this shape is on [screen], what's past its edges too */
+        func shown(aspect: Double, on screen: CGSize) -> CGSize {
+            guard self != .stretch, aspect > 0 else { return screen }
+            let wide = CGSize(width: screen.width, height: screen.width / CGFloat(aspect))
+            let tall = CGSize(width: screen.height * CGFloat(aspect), height: screen.height)
+            return (wide.height <= screen.height) == (self == .fit) ? wide : tall
+        }
     }
 
     /** Offer shown when this player can't decode/parse the stream and no untried spares remain. */
@@ -118,8 +126,18 @@ final class Playback: Identifiable, PlayLaneActive {
         }
     }
     var zoom: PlayerControlsModel.PictureZoom = .off {
-        didSet { prefs.zoom = zoom }
+        didSet {
+            prefs.zoom = zoom
+            mpv.measureBars(zoom == .auto)
+            blackBars = PlayerControlsModel.BlackBars()
+            heardBars = nil
+            hearBars()
+        }
     }
+    var zoomChoices: [PlayerControlsModel.PictureZoom] { PlayerControlsModel.PictureZoom.choices(canMeasure: mpv.canMeasureBars) }
+    /** Remove black bars: what is off the screen now */
+    private(set) var blackBars = PlayerControlsModel.BlackBars()
+    @ObservationIgnored private var heardBars: PlayerControlsModel.MeasuredBars?
     var soundMode: PlayerControlsModel.SoundMode = .normal {
         didSet {
             prefs.soundMode = soundMode
@@ -1035,13 +1053,27 @@ final class Playback: Identifiable, PlayLaneActive {
         if startedWith != mpv.tracks { startSubtitles() }
         // (once for each change: a wait started anew at every frame would never be over while it plays)
         if !mpv.tracks.isEmpty, tracks != mpv.tracks, settling != mpv.tracks || tracks.isEmpty { settleTracks() }
+        hearBars()
         pip.refresh()
         autoSkipIfDue()
         if !closing { lookAtUpNext() }
     }
 
+    private func hearBars() {
+        guard zoom == .auto, let bars = mpv.bars, bars != heardBars else { return }
+        heardBars = bars
+        blackBars.hear(bars, now: Date().timeIntervalSinceReferenceDate)
+    }
+
+    /** How much larger than its fit the video is drawn on a screen of [size] */
+    func pictureScale(on size: CGSize) -> Double {
+        guard zoom == .auto else { return zoom.scale }
+        return blackBars.scale(shown: fit.shown(aspect: blackBars.aspect, on: size), on: size)
+    }
+
     private func tick() {
         guard !closing, stremio?.ownsActive(self) == true else { return }
+        if blackBars.upright.waiting != nil || blackBars.sideways.waiting != nil { blackBars.settle(now: Date().timeIntervalSinceReferenceDate) }
         if !paused { claimSound() }
         let sleepOutcome = PlayerControlsModel.tickSleepTimer(sleepTimer, playing: !paused && !buffering, elapsedSeconds: 1)
         if sleepOutcome.next != sleepTimer { sleepTimer = sleepOutcome.next }

@@ -509,7 +509,7 @@ struct PlayerSettingsSheet: View {
             }
         }
         sectionHeading("Zoom")
-        ForEach(PlayerControlsModel.PictureZoom.allCases) { z in
+        ForEach(playback.zoomChoices) { z in
             pickRow(
                 tag: nil,
                 label: z.label,

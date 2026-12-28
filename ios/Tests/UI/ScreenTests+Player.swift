@@ -147,7 +147,7 @@ extension ScreenTests {
             waitFor("Best match")
             backToMain()
 
-            openPage("Audio", shows: "Dialogue boost")
+            openPage("Audio", shows: "Night mode")
             shot("player-audio")
             backToMain()
 
@@ -159,7 +159,7 @@ extension ScreenTests {
             shot("player-quality")
             backToMain()
 
-            openPage("Picture", shows: "Stretch")
+            openPage("Picture", shows: "Remove black bars")
             shot("player-picture")
             backToMain()
 

@@ -1,3 +1,4 @@
+import CoreMedia
 import Network
 import XCTest
 @testable import Dxbi
@@ -161,6 +162,27 @@ final class MPVTests: XCTestCase {
         assertTLSFailure(badSeg, label: "HTTPS HLS segments")
     }
 
+    // MARK: - The layer's clock and the black bars
+
+    /** mpv stamps its frames with the layer's clock: it runs from the start, whatever plays */
+    func testTheLayersClockRuns() throws {
+        let player = MPV()
+        defer { player.quit() }
+        let timebase = try XCTUnwrap(player.layer.controlTimebase)
+        XCTAssertEqual(CMTimebaseGetRate(timebase), 1)
+        let before = player.clock
+        XCTAssertGreaterThanOrEqual(before, PiPClock.start)
+        Thread.sleep(forTimeInterval: 0.2)
+        XCTAssertGreaterThan(player.clock - before, 0.15)
+    }
+
+    func testThisBuildOfMpvMeasuresBlackBars() {
+        let player = MPV()
+        defer { player.quit() }
+        XCTAssertTrue(player.canMeasureBars, "Remove black bars needs Vera's build of MPVKit (avfoundation-measure-bars)")
+        XCTAssertEqual(player.optionValue("avfoundation-measure-bars"), "no")
+    }
+
     // MARK: - Sound modes
 
     /** A second of a quiet tone, as a WAV file */
@@ -199,6 +221,6 @@ final class MPVTests: XCTestCase {
             XCTAssertEqual(complaints(mode.mpvAudioFilter), [], mode.label)
         }
         // (and it would say so: this one isn't in the build)
-        XCTAssertNotEqual(complaints("lavfi=[acompressor=ratio=3]"), [], "acompressor is here now: Night mode can be too")
+        XCTAssertNotEqual(complaints("lavfi=[dynaudnorm]"), [], "dynaudnorm is here now: this needs another that isn't")
     }
 }
