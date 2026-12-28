@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 
 import { createCatalog } from "../../reco/catalog.js";
 import { createMoreLike } from "../../reco/more-like.js";
+import { createMoreLikeAi } from "../../ai/more-like.js";
 import { createTestHost } from "../../reco/host.js";
 import { veraVectors } from "../../reco/vector-search.js";
 import { NEIGHBOR_SHARD_BITS, SHARD_BITS, shardOf } from "../../../tools/catalog-shared/taxonomy.mjs";
@@ -440,7 +441,7 @@ test("Catalog Fast Path falls back on restricted audience, AI on, <12 eligible, 
     assert.equal(calls.filter((c) => c.url.startsWith("https://static.test/")).length, 0, "18+ profile never reads static shards");
   }
 
-  // 1b. AI rerank on must skip Catalog Fast Path and run full TMDB detail
+  // 1b. AI rerank on takes C2 fast path (runs TMDB detail + AI rerank, skips discover/credits fan-out)
   {
     const { catalog, host } = makeHarness({
       [`https://static.test/s/v1/t/${tShard}.json`]: {
@@ -450,15 +451,23 @@ test("Catalog Fast Path falls back on restricted audience, AI on, <12 eligible, 
         "movie:603": { id: "tt0133093", catalogId: "movie:603", neighbors: strongNeighbors, semantic: [] },
       },
       [`https://static.test/s/v1/fr/${frShard}.json`]: {
-        "tvdb:3": { schemaVersion: 1, collectionId: "tvdb:3", name: "The Matrix", items: [{ imdbId: "tt0133093", media: "movie", tmdbId: 603, title: "The Matrix" }] },
+        "tvdb:3": { schemaVersion: 1, collectionId: "tvdb:3", name: "The Matrix", items: [
+          { id: "tt0133093", imdbId: "tt0133093", media: "movie", tmdbId: 603, title: "The Matrix", releaseDate: "1999-03-31", posterPath: "/m1.jpg" },
+          { id: "tt0234215", imdbId: "tt0234215", media: "movie", tmdbId: 604, title: "Reloaded", releaseDate: "2003-05-15", posterPath: "/m2.jpg" },
+        ] },
       },
+      [`https://static.test/s/v1/frt/${shardOf("tt0133093", SHARD_BITS)}.json`]: { "tt0133093": "tvdb:3" },
     }, { hostOpts: { apiKeys: { tmdbKey: "k", openrouterKey: "or-key" }, settings: { veraVectorMoreLike: true, veraAiRerank: true } } });
     let detailCalled = 0;
+    let discoverCalled = 0;
+    let aiRefineDone;
+    const aiRefineP = new Promise((r) => { aiRefineDone = r; });
     const search = {
       async tmdbFind() { return { movie_results: [{ id: 603 }] }; },
       async get(path) {
         if (path === "movie/603") { detailCalled++; return fullDetail(603); }
         if (path === "movie/603/videos") return { results: [] };
+        if (path.startsWith("discover/") || path.startsWith("person/")) { discoverCalled++; return { total_results: 0, results: [], crew: [] }; }
         return {};
       },
       async imdb() { return null; },
@@ -467,13 +476,22 @@ test("Catalog Fast Path falls back on restricted audience, AI on, <12 eligible, 
     };
     const fakeAi = {
       key: () => "or-key",
+      enabled: () => true,
+      rerankEnabled: () => true,
       cacheTag: () => "ai1",
       cachedMoreLike: () => null,
-      rerankMoreLike: async () => null,
+      rerankMoreLike: async (target, cands) => {
+        aiRefineDone({ target, count: cands.length });
+        return { list: [...cands].reverse(), applied: true, aiFailed: false };
+      },
     };
     const ml = createMoreLike({ host, search, catalog, vectors: veraVectors, ai: fakeAi });
-    await ml.more("movie", "tt0133093");
-    assert.equal(detailCalled, 1, "AI rerank on must skip Catalog Fast Path and run full TMDB detail");
+    const res = await ml.more("movie", "tt0133093");
+    const aiCall = await aiRefineP;
+    assert.equal(detailCalled, 1, "C2 + AI must fetch parallel TMDB detail");
+    assert.equal(discoverCalled, 0, "C2 + AI must skip TMDB discover/credits fan-out");
+    assert.ok(res.like.length >= 12, "C2 + AI returns fast list immediately");
+    assert.ok(aiCall.count >= 12, "background AI reranker receives C2 candidate pool");
   }
 
   // 2. Weak neighbors (<0.45 sim, no shared genre, low votes) fail eligibility filter (<12) -> falls back to TMDB detail
@@ -698,9 +716,11 @@ test("C2 fast path blends TMDB recs/similar via /s/v1/ids.json with 0 external_i
       async libraryFlags() { return new Map(); },
       viewerStillActive() { return () => true; },
     };
-    const ml = createMoreLike({ host, search, catalog, vectors: veraVectors });
+    let warmCalls = 0;
+    const ml = createMoreLike({ host, search, catalog, vectors: veraVectors, tags: { warm() { warmCalls++; } } });
     const res = await ml.more("movie", "tt0133093");
     assert.equal(extCalls, 0, "0 /external_ids calls when recs are in ids.json");
+    assert.equal(warmCalls, 0, "AI-off C2 must NOT call veraTags.warm (keeps 0 Worker calls)");
     assert.ok(res.like.some((x) => x.id === "tt1392190"), "TMDB rec Mad Max merged via ids.json");
     assert.ok(res.like.some((x) => x.id === "tt9988888"), "TMDB rec Brand New merged via ids.json");
     assert.ok(!res.like.some((x) => x.name === "Adult Rec"), "adult:true TMDB rec must never appear in C2");
@@ -852,5 +872,408 @@ test("C2 fast path blends TMDB recs/similar via /s/v1/ids.json with 0 external_i
     const ml = createMoreLike({ host, search, catalog, vectors: veraVectors });
     await ml.more("movie", "tt0133093");
     assert.ok(discoverCalls >= 1, "unindexed title with empty catalog neighbors must fall through to full TMDB discover");
+  }
+});
+
+test("C2 fast path layers AI reranking (cached hit, background refine, full pool, incomplete guard, settings change, restricted negative control)", async () => {
+  const nbShard = shardOf("movie:603", NEIGHBOR_SHARD_BITS);
+  const frtShard = shardOf("tt0133093", SHARD_BITS);
+  const frShard = shardOf("tvdb:3", SHARD_BITS);
+  const neighbors = Array.from({ length: 18 }, (_, i) => ({
+    id: `movie:${1000 + i}`, catalogId: `movie:${1000 + i}`, media: "movie",
+    tmdbId: 1000 + i, imdbId: `tt00100${String(i).padStart(2, "0")}`,
+    title: `Neighbor ${i}`, releaseDate: "2005-01-01", posterPath: `/n${i}.jpg`,
+    genreIds: [28, 878], score: 860 - i * 5, sim: 880 - i * 10, why: ["Cyberpunk"], isAdult: false,
+    scores: { tmdb: { r: 8.0, v: 3000 } },
+  }));
+  // 22 TMDB recs so total fastRanked pool is 40 (> MORE_KEPT + 6 = 36), testing deep candidate promotion
+  const tmdbRecs = Array.from({ length: 22 }, (_, i) => ({
+    id: 95000 + i,
+    title: i === 21 ? "Deep Soulmate" : `TMDB Rec ${i}`,
+    release_date: "2016-05-01",
+    poster_path: `/r${i}.jpg`,
+    genre_ids: [28, 878],
+    vote_average: i === 21 ? 6.1 : 7.5 - i * 0.05,
+    vote_count: i === 21 ? 500 : 5000 - i * 100,
+    overview: `Overview for rec ${i}`,
+  }));
+  const idsPayload = {
+    v: 1,
+    m: [603, 133093, ...tmdbRecs.flatMap((r) => [r.id, r.id * 100])],
+    t: [],
+  };
+  const matrixDetail = {
+    id: 603,
+    title: "The Matrix",
+    release_date: "1999-03-31",
+    original_language: "en",
+    tagline: "Welcome to the Real World.",
+    overview: "A computer hacker learns the true nature of reality.",
+    genres: [{ id: 28, name: "Action" }, { id: 878, name: "Science Fiction" }],
+    production_companies: [{ id: 174, name: "Warner Bros." }],
+    keywords: { keywords: [{ id: 1, name: "simulation" }, { id: 2, name: "cyberpunk" }] },
+    credits: {
+      crew: [{ id: 9001, job: "Director", name: "Lana Wachowski" }],
+      cast: [{ id: 6384, name: "Keanu Reeves" }, { id: 2975, name: "Laurence Fishburne" }],
+    },
+    recommendations: { results: tmdbRecs },
+    similar: { results: [] },
+  };
+  const frBody = {
+    "tvdb:3": {
+      schemaVersion: 1, collectionId: "tvdb:3", name: "The Matrix Collection",
+      items: [
+        { id: "tt0133093", imdbId: "tt0133093", media: "movie", tmdbId: 603, title: "The Matrix", releaseDate: "1999-03-31", posterPath: "/m1.jpg" },
+        { id: "tt0234215", imdbId: "tt0234215", media: "movie", tmdbId: 604, title: "Reloaded", releaseDate: "2003-05-15", posterPath: "/m2.jpg" },
+      ],
+    },
+  };
+  const baseRoutes = {
+    "https://static.test/s/v1/ids.json": idsPayload,
+    [`https://static.test/s/v1/nb/${nbShard}.json`]: { "movie:603": { id: "tt0133093", catalogId: "movie:603", neighbors, semantic: [] } },
+    [`https://static.test/s/v1/frt/${frtShard}.json`]: { "tt0133093": "tvdb:3" },
+    [`https://static.test/s/v1/fr/${frShard}.json`]: frBody,
+  };
+
+  // 1. Uncached AI: returns fast C2 immediately (0 discover, 0 external_ids, 0 Worker), refines in background with full pool + rich target, next open gets AI order
+  {
+    const { catalog, host, calls } = makeHarness(baseRoutes, {
+      hostOpts: { apiKeys: { tmdbKey: "k", openrouterKey: "or-key" }, settings: { veraVectorMoreLike: true, veraAiRerank: true } },
+    });
+    let releaseAi;
+    let aiTargetSeen = null;
+    let aiPoolLen = 0;
+    let aiFinished = false;
+    let extCalls = 0;
+    const tmdbPaths = [];
+    const search = {
+      async tmdbFind() { return { movie_results: [{ id: 603 }] }; },
+      async get(path) {
+        tmdbPaths.push(path);
+        if (path === "movie/603") return matrixDetail;
+        if (path === "movie/603/videos") return { results: [] };
+        throw new Error("C2 + AI must not call TMDB fan-out " + path);
+      },
+      async imdb() { extCalls++; throw new Error("C2 + AI should resolve mapped recs via ids.json"); },
+      async libraryFlags() { return new Map(); },
+      viewerStillActive() { return () => true; },
+    };
+    const fakeAi = {
+      enabled: () => true,
+      rerankEnabled: () => true,
+      cacheTag: () => "ai-jev",
+      cachedMoreLike: () => null,
+      async rerankMoreLike(target, candidates) {
+        aiTargetSeen = target;
+        aiPoolLen = candidates.length;
+        await new Promise((r) => { releaseAi = r; });
+        aiFinished = true;
+        // Promote deep candidate #40 (id=95021 -> tt9502100, outside initial top 36) to #1
+        const deep = candidates.find((c) => c.x.id === 95021);
+        assert.ok(deep, "deep candidate beyond MORE_KEPT+6 must be present in C2 AI pool");
+        return { list: [deep, ...candidates.filter((c) => c.x.id !== 95021)], applied: true, aiFailed: false };
+      },
+    };
+    let warmCalls = 0;
+    const fakeTags = { warm() { warmCalls++; } };
+    const ml = createMoreLike({ host, search, catalog, vectors: veraVectors, ai: fakeAi, tags: fakeTags });
+    const first = await ml.more("movie", "tt0133093");
+    assert.equal(aiFinished, false, "page must receive C2 list immediately without waiting for OpenRouter");
+    assert.ok(first.like.length >= 12, "first open returns fast C2 list");
+    assert.notEqual(first.like[0].id, "tt9502100", "deep candidate is not #1 before AI refine");
+    assert.equal(extCalls, 0, "0 /external_ids calls on first open");
+    assert.equal(warmCalls, 0, "C2 must NOT trigger background veraTags.warm (which calls /v1/titles on Worker for >3 titles)");
+    assert.ok(tmdbPaths.every((p) => p === "movie/603" || p === "movie/603/videos"), "0 discover/person fan-out");
+    assert.ok(calls.every((c) => c.url.startsWith("https://static.test/")), "0 Worker calls");
+
+    // Let background refine() finish and settle into moreCache + savedAnswers
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(typeof releaseAi, "function", "background refine() must invoke rerankMoreLike");
+    assert.equal(aiPoolLen, 40, "AI reranker receives full C2 candidate pool (not truncated to MORE_KEPT+6)");
+    assert.deepEqual(aiTargetSeen.makers, ["Lana Wachowski"]);
+    assert.deepEqual(aiTargetSeen.cast, ["Keanu Reeves", "Laurence Fishburne"]);
+    assert.equal(aiTargetSeen.studio, "Warner Bros.");
+    assert.deepEqual(aiTargetSeen.keywords, ["simulation", "cyberpunk"]);
+    assert.equal(aiTargetSeen.tagline, "Welcome to the Real World.");
+    releaseAi();
+    await new Promise((r) => setTimeout(r, 25));
+
+    const second = await ml.more("movie", "tt0133093");
+    assert.equal(second.like[0].id, "tt9502100", "next open gets AI-reranked order from moreCache");
+    assert.equal(extCalls, 0, "refine() also resolves deep candidate via ids.json with 0 /external_ids calls");
+
+    // Fresh instance (simulating app restart) reads refined AI order from savedAnswers without hitting TMDB
+    const mlRestart = createMoreLike({ host, search, catalog, vectors: veraVectors, ai: fakeAi });
+    const third = await mlRestart.more("movie", "tt0133093");
+    assert.equal(third.like[0].id, "tt9502100", "savedAnswers persists refined C2 AI order across restarts");
+  }
+
+  // 2. Warm 14-day vera.moreLikeAi cache hit applies synchronously on C2 with 0 rerankMoreLike calls
+  {
+    const { catalog, host, calls } = makeHarness(baseRoutes, {
+      hostOpts: { apiKeys: { tmdbKey: "k", openrouterKey: "or-key" }, settings: { veraVectorMoreLike: true, veraAiRerank: true } },
+    });
+    let aiLiveCalls = 0;
+    const search = {
+      async tmdbFind() { return { movie_results: [{ id: 603 }] }; },
+      async get(path) {
+        if (path === "movie/603") return matrixDetail;
+        if (path === "movie/603/videos") return { results: [] };
+        throw new Error("C2 + cached AI must not call " + path);
+      },
+      async imdb() { throw new Error("should use ids.json"); },
+      async libraryFlags() { return new Map(); },
+      viewerStillActive() { return () => true; },
+    };
+    const fakeAi = {
+      enabled: () => true,
+      rerankEnabled: () => true,
+      cacheTag: () => "ai-jev",
+      cachedMoreLike(_target, candidates) {
+        const deep = candidates.find((c) => c.x.id === 95021);
+        return { list: [deep, ...candidates.filter((c) => c.x.id !== 95021)], applied: true, cached: true };
+      },
+      async rerankMoreLike() { aiLiveCalls++; return null; },
+    };
+    const ml = createMoreLike({ host, search, catalog, vectors: veraVectors, ai: fakeAi });
+    const res = await ml.more("movie", "tt0133093");
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(res.like[0].id, "tt9502100", "cached AI order applied synchronously on first open before slicing");
+    assert.equal(aiLiveCalls, 0, "cached AI hit must NOT schedule redundant background OpenRouter call");
+    assert.ok(calls.every((c) => c.url.startsWith("https://static.test/")), "0 Worker calls");
+  }
+
+  // 3. Incomplete TMDB detail (missing credits/keywords) must NOT schedule AI refine or poison cache
+  {
+    const { catalog, host } = makeHarness(baseRoutes, {
+      hostOpts: { apiKeys: { tmdbKey: "k", openrouterKey: "or-key" }, settings: { veraVectorMoreLike: true, veraAiRerank: true } },
+    });
+    let aiLiveCalls = 0;
+    const search = {
+      async tmdbFind() { return { movie_results: [{ id: 603 }] }; },
+      async get(path) {
+        if (path === "movie/603") return { ...matrixDetail, credits: { success: false } };
+        if (path === "movie/603/videos") return { results: [] };
+        throw new Error("C2 must not call " + path);
+      },
+      async imdb() { return null; },
+      async libraryFlags() { return new Map(); },
+      viewerStillActive() { return () => true; },
+    };
+    const fakeAi = {
+      enabled: () => true,
+      rerankEnabled: () => true,
+      cacheTag: () => "ai-jev",
+      cachedMoreLike: () => null,
+      async rerankMoreLike() { aiLiveCalls++; return null; },
+    };
+    const ml = createMoreLike({ host, search, catalog, vectors: veraVectors, ai: fakeAi });
+    const res = await ml.more("movie", "tt0133093");
+    await new Promise((r) => setTimeout(r, 20));
+    assert.ok(res.like.length >= 12, "still returns fast C2 list when credits failed");
+    assert.equal(aiLiveCalls, 0, "incomplete TMDB credits/keywords must NEVER invoke AI reranker");
+    assert.equal(ml.moreCache.size, 0, "incomplete answer is not kept in moreCache");
+  }
+
+  // 4. Toggling veraAiRerank OFF mid-flight aborts background refine() before writing cache
+  {
+    let rerankOn = true;
+    const { catalog, host } = makeHarness(baseRoutes, {
+      hostOpts: { apiKeys: { tmdbKey: "k", openrouterKey: "or-key" }, settings: { veraVectorMoreLike: true, veraAiRerank: true } },
+    });
+    let releaseAi;
+    const search = {
+      async tmdbFind() { return { movie_results: [{ id: 603 }] }; },
+      async get(path) {
+        if (path === "movie/603") return matrixDetail;
+        if (path === "movie/603/videos") return { results: [] };
+        throw new Error("C2 must not call " + path);
+      },
+      async imdb() { return null; },
+      async libraryFlags() { return new Map(); },
+      viewerStillActive() { return () => true; },
+    };
+    const fakeAi = {
+      enabled: () => true,
+      rerankEnabled: () => rerankOn,
+      cacheTag: () => "ai-jev",
+      cachedMoreLike: () => null,
+      async rerankMoreLike(_t, candidates) {
+        await new Promise((r) => { releaseAi = r; });
+        const deep = candidates.find((c) => c.x.id === 95021);
+        return { list: [deep, ...candidates.filter((c) => c.x.id !== 95021)], applied: true, aiFailed: false };
+      },
+    };
+    const ml = createMoreLike({ host, search, catalog, vectors: veraVectors, ai: fakeAi });
+    const first = await ml.more("movie", "tt0133093");
+    await new Promise((r) => setTimeout(r, 15));
+    rerankOn = false; // User turns AI reranking off while refine() is in flight
+    releaseAi();
+    await new Promise((r) => setTimeout(r, 25));
+    // Re-check original cache slot: refine() must NOT have overwritten it with tt9502100
+    const slot = [...ml.moreCache.values()][0];
+    const cached = await slot.p;
+    assert.notEqual(cached.like[0].id, "tt9502100", "toggling AI off mid-flight must discard refine() result");
+    assert.equal(cached.like[0].id, first.like[0].id);
+  }
+
+  // 4b. AI failure inside refine() keeps plain C2 answer on screen and marks slot for retry
+  {
+    const { catalog, host } = makeHarness(baseRoutes, {
+      hostOpts: { apiKeys: { tmdbKey: "k", openrouterKey: "or-key" }, settings: { veraVectorMoreLike: true, veraAiRerank: true } },
+    });
+    const search = {
+      async tmdbFind() { return { movie_results: [{ id: 603 }] }; },
+      async get(path) {
+        if (path === "movie/603") return matrixDetail;
+        if (path === "movie/603/videos") return { results: [] };
+        throw new Error("C2 must not call " + path);
+      },
+      async imdb() { return null; },
+      async libraryFlags() { return new Map(); },
+      viewerStillActive() { return () => true; },
+    };
+    const fakeAi = {
+      enabled: () => true,
+      rerankEnabled: () => true,
+      cacheTag: () => "ai-jev",
+      cachedMoreLike: () => null,
+      async rerankMoreLike(_t, candidates) {
+        return { list: candidates, applied: false, aiFailed: true };
+      },
+    };
+    const ml = createMoreLike({ host, search, catalog, vectors: veraVectors, ai: fakeAi });
+    const first = await ml.more("movie", "tt0133093");
+    await new Promise((r) => setTimeout(r, 25));
+    assert.ok(first.like.length >= 12, "plain C2 answer still served on AI failure");
+    const slot = [...ml.moreCache.values()][0];
+    assert.ok(slot && slot.expiresAt > Date.now(), "failed refine() marks slot with retry expiry");
+  }
+
+  // 4c. Real createMoreLikeAi isolates C2 (`poolTag: "c2"`) from full-path `vera.moreLikeAi` cache entries in both directions
+  {
+    const store = { items: {} };
+    const fakeClient = {
+      rerankEnabled: () => true,
+      enabled: () => true,
+      key: () => "or-key",
+      model: () => "typesafe/jev-1.14",
+      cacheTag: () => "jev",
+      finiteNum: (n) => typeof n === "number" && Number.isFinite(n),
+      cleanText: (s) => String(s || ""),
+      readStore: () => store,
+      writeStore: (_k, v) => { store.items = v.items; },
+      saveStatus: () => {},
+      isDecisionModel: async () => true,
+      decide: async () => ({ ok: true, answers: {} }),
+    };
+    const realAi = createMoreLikeAi({ client: fakeClient });
+    const target = { type: "movie", tmdbId: 603, name: "The Matrix" };
+    const cands = [
+      { x: { id: 1000, title: "A" }, why: {} },
+      { x: { id: 1001, title: "B" }, why: {} },
+    ];
+    // Seed a full-path 14-day AI cache entry (no poolTag)
+    const fullKey = realAi.moreCacheKey(target, { semanticOn: true, allowAdult: false });
+    const c2Key = realAi.moreCacheKey(target, { semanticOn: true, allowAdult: false, poolTag: "c2" });
+    assert.notEqual(c2Key, fullKey, "C2 and full-path AI cache keys must be distinct");
+    store.items[fullKey] = { at: Date.now(), scores: [[1001, 3.0, 0, 0.9], [1000, 1.0, 0, 0.9]] };
+    assert.ok(realAi.cachedMoreLike(target, cands, { semanticOn: true, allowAdult: false }), "full-path reads its own cache entry");
+    assert.equal(realAi.cachedMoreLike(target, cands, { semanticOn: true, allowAdult: false, poolTag: "c2" }), null, "full-path cache entry must NOT match or block C2");
+
+    // Reverse direction: C2 cache entry must NOT match or block full-path
+    delete store.items[fullKey];
+    store.items[c2Key] = { at: Date.now(), scores: [[1001, 3.0, 0, 0.9], [1000, 1.0, 0, 0.9]] };
+    assert.ok(realAi.cachedMoreLike(target, cands, { semanticOn: true, allowAdult: false, poolTag: "c2" }), "C2 reads its own cache entry");
+    assert.equal(realAi.cachedMoreLike(target, cands, { semanticOn: true, allowAdult: false }), null, "C2 cache entry must NOT match or block full-path");
+  }
+
+  // 4d. C2 fallback to full path when AI is ON (C2 fails to resolve >=12 IDs -> falls through to full path with empty poolTag, reusing preAwaited catalog)
+  {
+    const unmappedNeighbors = Array.from({ length: 12 }, (_, i) => ({
+      id: `movie:${4000 + i}`, catalogId: `movie:${4000 + i}`, media: "movie",
+      tmdbId: 4000 + i, imdbId: "", // missing imdbId so C2 must resolve via external_ids
+      title: `Unmapped ${i}`, releaseDate: "2005-01-01", posterPath: `/u${i}.jpg`,
+      genreIds: [28, 878], score: 820 - i * 5, sim: 850 - i * 10, why: ["Cyberpunk"], isAdult: false,
+      scores: { tmdb: { r: 7.9, v: 2000 } },
+    }));
+    const fullDiscoverRecs = Array.from({ length: 14 }, (_, i) => ({
+      id: 7000 + i, title: `Discover ${i}`, release_date: "2018-01-01", poster_path: `/d${i}.jpg`,
+      genre_ids: [28, 878], vote_average: 7.8, vote_count: 3000,
+    }));
+    const { catalog, host, calls } = makeHarness({
+      [`https://static.test/s/v1/nb/${nbShard}.json`]: { "movie:603": { id: "tt0133093", catalogId: "movie:603", neighbors: unmappedNeighbors, semantic: [] } },
+      [`https://static.test/s/v1/frt/${frtShard}.json`]: { "tt0133093": "tvdb:3" },
+      [`https://static.test/s/v1/fr/${frShard}.json`]: frBody,
+    }, { hostOpts: { apiKeys: { tmdbKey: "k", openrouterKey: "or-key" }, settings: { veraVectorMoreLike: false, veraAiRerank: true } } });
+    let discoverCalls = 0;
+    const seenPoolTags = [];
+    const search = {
+      async tmdbFind() { return { movie_results: [{ id: 603 }] }; },
+      async get(path) {
+        if (path === "movie/603") return { ...matrixDetail, recommendations: { results: [] }, similar: { results: [] } };
+        if (path === "movie/603/videos") return { results: [] };
+        if (path === "discover/movie") { discoverCalls++; return { total_results: 40, results: fullDiscoverRecs }; }
+        return { crew: [] };
+      },
+      async imdb(_media, tid) { return tid >= 7000 ? `tt00${tid}` : null; },
+      async libraryFlags() { return new Map(); },
+      viewerStillActive() { return () => true; },
+    };
+    let fullRefineDone;
+    const fullRefineP = new Promise((r) => { fullRefineDone = r; });
+    const fakeAi = {
+      enabled: () => true,
+      rerankEnabled: () => true,
+      cacheTag: () => "ai-jev",
+      cachedMoreLike(_t, _c, opts) { seenPoolTags.push(opts && opts.poolTag ? opts.poolTag : ""); return null; },
+      async rerankMoreLike(_t, cands, opts) {
+        fullRefineDone(opts && opts.poolTag ? opts.poolTag : "");
+        return { list: [...cands].reverse(), applied: true, aiFailed: false };
+      },
+    };
+    const ml = createMoreLike({ host, search, catalog, vectors: veraVectors, ai: fakeAi, recs: { viewerTaste: () => ({}) } });
+    const res = await ml.more("movie", "tt0133093");
+    const refinePoolTag = await fullRefineP;
+    assert.ok(discoverCalls >= 1, "C2 resolving <12 IDs with AI ON must fall through to full path");
+    assert.ok(res.like.length >= 12, "full path fallback returns valid picks");
+    assert.deepEqual(seenPoolTags, ["c2", ""], "C2 checks poolTag 'c2' while full-path fallback checks empty poolTag");
+    assert.equal(refinePoolTag, "", "full-path fallback refine() writes under empty poolTag (never 'c2')");
+    assert.equal(calls.filter((c) => c.url.includes(`/s/v1/nb/${nbShard}.json`)).length, 1, "fallback reuses preAwaited nb shard");
+  }
+
+  // 5. Negative control: restricted audiences (kids, maxAge, 18+) with AI ON still never use C2 or /s/v1/ids.json
+  for (const [label, extraHostOpts, setAdult] of [
+    ["kids", { viewer: { id: "k1", kids: true } }, false],
+    ["maxAge", { viewer: { id: "t1", kids: false }, kidsAge: 13 }, false],
+    ["18+", { viewer: { id: "a1", kids: false } }, true],
+  ]) {
+    const { catalog, host, calls } = makeHarness({
+      ...baseRoutes,
+      [`https://worker.test/v1/neighbors/movie:603?limit=18&media=movie&${label === "kids" ? "kidsSafe=1" : label === "maxAge" ? "maxAge=13" : "includeAdult=1"}&semantic=1`]: { neighbors: [], semantic: [] },
+      [`https://worker.test/v1/franchise/tt0133093?${label === "kids" ? "kidsSafe=1" : label === "maxAge" ? "maxAge=13" : "includeAdult=1"}`]: { collectionId: null, items: [] },
+    }, { hostOpts: { apiKeys: { tmdbKey: "k", openrouterKey: "or-key" }, settings: { veraVectorMoreLike: true, veraAiRerank: true }, ...extraHostOpts } });
+    if (setAdult) host.viewer.setAllowAdult(true);
+    let discoverCalls = 0;
+    const search = {
+      async tmdbFind() { return { movie_results: [{ id: 603 }] }; },
+      async get(path) {
+        if (path === "movie/603") return matrixDetail;
+        if (path === "movie/603/videos") return { results: [] };
+        if (path === "discover/movie") { discoverCalls++; return { total_results: 0, results: [] }; }
+        return { crew: [] };
+      },
+      async imdb() { return null; },
+      async libraryFlags() { return new Map(); },
+      viewerStillActive() { return () => true; },
+    };
+    const fakeAi = { enabled: () => true, rerankEnabled: () => true, cacheTag: () => "ai-jev", cachedMoreLike: () => null, rerankMoreLike: async () => null };
+    const ml = createMoreLike({ host, search, catalog, vectors: veraVectors, ai: fakeAi });
+    await ml.more("movie", "tt0133093");
+    assert.ok(discoverCalls >= 1, `${label} with AI ON must stay on full path`);
+    assert.equal(calls.filter((c) => c.url.endsWith("/s/v1/ids.json")).length, 0, `${label} with AI ON must NEVER fetch /s/v1/ids.json`);
+    if (setAdult) {
+      assert.equal(calls.filter((c) => c.url.startsWith("https://static.test/")).length, 0, "18+ with AI ON must NEVER touch static host");
+    }
   }
 });
