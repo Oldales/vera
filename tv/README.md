@@ -45,7 +45,7 @@ cd tv
 ## Subtitles That Sync Themselves (phone player and casts)
 
 The phone player moves an addon's subtitles to where the voices are, and may show another file in the same language that fits
-better. It is the switch *Auto-sync* in the player's Subtitles menu, on by default and kept per profile. Everything happens on
+better. It is the switch *Auto-sync* in the player's *Subtitles → Size and timing*, on by default and kept per profile. Everything happens on
 the phone: no sound or text leaves it.
 
 1. `VeraSoundTap` hands over the sound track that plays as the file loads, 50–90 seconds ahead of the picture.
@@ -103,7 +103,7 @@ kept awake for it while the video plays.
 
 ## Audio From Another Copy (phone player)
 
-*Audio → More languages* lists the languages the video doesn't have and other streams of the same title say they do. The picture
+The player's *Audio* menu also lists the languages the video doesn't have and other streams of the same title say they do. The picture
 stays and only the sound comes from the other file when the two fit; otherwise the player switches files.
 
 1. The page names the languages and up to four copies to try (`vera/playback/borrow-audio.js`), from the streams it has
