@@ -508,7 +508,7 @@ describe("Phase 4: build-time esbuild target bundles", {
             );
         }
 
-        // Exercise mobile veraNextTick -> veraNext.prepare() -> prefetch.warm() end-to-end
+        // Exercise mobile veraNextTick -> veraNext.prepare() end-to-end: picked, and nothing fetched into the page's cache
         const mobilePlayer = await bootBundle("mobile", {
             coreState: async (model) => {
                 if (model === "ctx") {
@@ -542,16 +542,18 @@ describe("Phase 4: build-time esbuild target bundles", {
         mobilePlayer.window.location.hash = "#/player/abc/Addon/Meta/series/tt1/tt1%3A1%3A1";
         mobilePlayer.window.__dxbi.phone.veraNextTick(1300e3, 1500e3);
         const hasWarmCall = () => mobilePlayer.fetchCalls.find((c) => c.url.includes("video-s01e02.mkv") && c.headers.Range === "bytes=0-1048575");
-        for (let i = 0; i < 40 && !hasWarmCall(); i++) {
+        const picked = () => mobilePlayer.window.__dxbi.phone.veraNextPeek();
+        for (let i = 0; i < 200 && !picked(); i++) {
             await new Promise((r) => setTimeout(r, 10));
         }
+        await new Promise((r) => setTimeout(r, 50));
         assert.equal(
             mobilePlayer.logs.some((l) => l.includes("next episode pick failed")),
             false,
             `mobile veraNextTick failed: ${mobilePlayer.logs.join(" | ")}`,
         );
-        const warmCall = hasWarmCall();
-        assert.ok(warmCall, `mobile veraNextTick must call prefetch.warm() on cached next-episode stream (saw: ${JSON.stringify(mobilePlayer.fetchCalls)})`);
+        assert.ok(picked(), `mobile veraNextTick must pick the next episode (saw: ${JSON.stringify(mobilePlayer.fetchCalls)})`);
+        assert.equal(hasWarmCall(), undefined, "ExoPlayer never reads the page's cache, so the page must not fetch the video's first megabyte");
         assert.ok(mobilePlayer.window.__dxbi.phone.veraNextLink(), "mobile veraNextLink() should return pre-picked link");
         mobilePlayer.window.__dxbi.destroy();
     });

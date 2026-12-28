@@ -11,6 +11,7 @@ export function playbackBindings(win, { session = sessionMod.createPlaybackSessi
     api,
     veraViewerAt: () => api.viewer.current(),
     veraSavedNext: (hash) => api.nextUp.savedNext(hash),
+    nextPrepared: { look() {}, take: () => null, stillUsable: () => false },
     createCoreWaiter(modelName) {
       const subscribe = typeof targetWin.__veraOnCoreEvent === "function" ? targetWin.__veraOnCoreEvent : null;
       let wake = null;

@@ -1553,7 +1553,9 @@ class PlayerActivity : AppCompatActivity() {
             transitionLabel != null -> PlaybackBus.beginFallbackCover(transitionLabel) ?: 0
             else -> 0
         }
+        if (goingNext) VeraPlayTiming.nextClosed() // (the next episode's wait starts here)
         val dispatched = finishClosed(position, duration, ended, error, goNext, veraFailed, creditsAt, nextToken, atZero)
+        if (goingNext && !dispatched) VeraPlayTiming.untimed()
         if (canHoldInPlayer && dispatched) {
             if (BuildConfig.PHONE_UI) playerView.setKeepContentOnPlayerReset(true)
             if (torrent) TorrentEngine.close()

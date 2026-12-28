@@ -650,8 +650,9 @@ describe("Wave A2: P4-3 metadataSource.url, contentSettings & embedded meta_stre
     assert.equal(ms.url({ transportUrl: "https://addon.test/STREMIO/V1/manifest.json" }, "stream", "series", "tt1:1:2"), "https://addon.test/STREMIO/V1/stream/series/tt1%3A1%3A2.json");
   });
 
-  function runVeraNext({ addons, contentSettings = null, nextVideo = { id: "tt1:1:2" }, metaItem = null, server = null, streams = null }) {
+  function runVeraNext({ addons, contentSettings = null, nextVideo = { id: "tt1:1:2" }, metaItem = null, server = null, streams = null, target = "mobile", inTv = false, instant = false }) {
     const fetchedUrls = [];
+    const warmed = [];
     const prefetched = [];
     const addonServes = vm.runInNewContext(
       `${sliceBetween(pluginSource, "  function addonServes(", "\n  const addonBase =")}\naddonServes`,
@@ -671,14 +672,14 @@ describe("Wave A2: P4-3 metadataSource.url, contentSettings & embedded meta_stre
       metaItem,
     };
     const ctx = {
-      __VERA_TARGET__: "mobile", IN_TV: false, phoneStreams: null,
+      __VERA_TARGET__: target, IN_TV: inTv, phoneStreams: null,
       location: { hash: "#/player/cur" },
       settings: { quickPlay: true, quickPlayQuality: 2160, quickPlayFallback: "best", preloadNext: true, skipButtons: false },
       quickPlay: { label: () => "1080p", memory: () => null, spares: [] },
       log() {},
       currentRoute: () => "player",
       watchParty: { streamHints: (st) => ({ filename: st?.behaviorHints?.filename, infoHash: st?.infoHash, bingeGroup: st?.behaviorHints?.bingeGroup }) },
-      describeStream: (name) => ({ res: 1080, rate: 8, source: "WEB", pending: false, veraTraits: [], name }),
+      describeStream: (name) => ({ res: 1080, rate: 8, source: "WEB", pending: false, veraTraits: [], name, ...(instant ? { instant: true } : {}) }),
       veraStreamRules: { hidden: () => false, keep: (l) => l },
       veraPick: { limit: Number, choose: (items) => (items[0] ? { item: items[0] } : null), spares: () => [], order: (items) => items, dedupeKey: () => null },
       veraSameFile: () => false,
@@ -686,7 +687,7 @@ describe("Wave A2: P4-3 metadataSource.url, contentSettings & embedded meta_stre
       isUsableStream: () => true,
       store: { get: () => ({}), set() {} },
       viewers: { key: (k) => k, current: () => ({ id: "v1" }) },
-      prefetch: { run: async (...a) => { prefetched.push(a); } },
+      prefetch: { run: async (...a) => { prefetched.push(a); }, warm: async (...a) => { warmed.push(a); } },
       addonServes, metadataSource,
       addonBase: () => { throw new Error("must not fall back to query-stripping addonBase"); },
       core: () => ({
@@ -715,8 +716,21 @@ describe("Wave A2: P4-3 metadataSource.url, contentSettings & embedded meta_stre
       "({ veraNext })",
     ].join("\n"), ctx);
     api.veraNext.key = "#/player/cur";
-    return { veraNext: api.veraNext, fetchedUrls, prefetched, ctx };
+    return { veraNext: api.veraNext, fetchedUrls, prefetched, warmed, ctx };
   }
+
+  test("the picked episode's first megabyte is fetched only where the page itself plays it", async () => {
+    const addons = [{ transportUrl: "https://a.test/manifest.json", manifest: { name: "A", resources: ["stream"], types: ["series"] } }];
+    const warmedOn = async (target, inTv) => {
+      const run = runVeraNext({ addons, target, inTv, instant: true });
+      assert.equal(await run.veraNext.prepare("#/player/cur"), true);
+      assert.ok(run.veraNext.ready, `${target} picked it`);
+      return run.warmed.map(([url, bytes]) => [url, bytes]);
+    };
+    assert.deepEqual(await warmedOn("mobile", true), [], "phone: ExoPlayer has no use for the page's cache");
+    assert.deepEqual(await warmedOn("tv", true), [], "TV");
+    assert.deepEqual(await warmedOn("desktop", false), [["https://a.test/stream/series/tt1%3A1%3A2.json#stream", 1 << 20]]);
+  });
 
   test("filters hidden stream addons, preserves contentSettings position order even when lower-priority responds first, and skips /stremio/v1", async () => {
     const addons = [

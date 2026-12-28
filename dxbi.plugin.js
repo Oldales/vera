@@ -51440,8 +51440,10 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         this.ready = readyObj;
       }
       log("next episode picked:", quickPlay.label(item.d));
-      // warm it (a cached debrid link only, so nothing new is added to the account)
-      if (settings.preloadNext && item.d.instant && !item.torrent && /^https?:/.test(String(item.st.url))) {
+      // warm it (a cached debrid link only, so nothing new is added to the account), where the page itself plays it: an
+      // app's own player never reads the page's cache, so there it was a megabyte for nothing
+      const pagePlays = !IN_TV && (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "desktop");
+      if (pagePlays && settings.preloadNext && item.d.instant && !item.torrent && /^https?:/.test(String(item.st.url))) {
         prefetch.warm(item.st.url, 1 << 20).catch(() => { /* it plays all the same */ });
       } else if (settings.preloadNext && item.torrent && serverUp && /^[0-9a-f]{40}$/i.test(item.st.infoHash)) {
         // a torrent: the streaming server finds peers and fetches the start of the file
