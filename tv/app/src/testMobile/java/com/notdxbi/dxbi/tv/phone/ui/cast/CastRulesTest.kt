@@ -4,7 +4,9 @@ import com.notdxbi.dxbi.tv.playback.CastChoice
 import com.notdxbi.dxbi.tv.playback.CastNext
 import com.notdxbi.dxbi.tv.playback.CastPending
 import com.notdxbi.dxbi.tv.playback.CastSkip
+import com.notdxbi.dxbi.tv.playback.CastAudio
 import com.notdxbi.dxbi.tv.playback.CastSubtitle
+import com.notdxbi.dxbi.tv.playback.MenuLanguage
 import com.notdxbi.dxbi.tv.playback.CastTitle
 import com.notdxbi.dxbi.tv.playback.CastTransition
 import com.notdxbi.dxbi.tv.playback.CastUiState
@@ -257,50 +259,46 @@ class CastRulesTest {
         sub("es", "Spanish", "spa"), sub("en2", "English", "eng"), sub("fr", "French", "fre"), sub("en", "English", "eng"), sub("sdh", "English (SDH)", "eng"),
     )
 
-    @Test fun `the best one first, one more in its language, then off`() {
-        val rows = CastRules.top(subs, best = "en", chosen = "en")
-        assertEquals(listOf("en", "en2", null), rows.map { it.url })
-        assertEquals(listOf("English #2", "English", "Off"), rows.map { it.name })
-        assertEquals(listOf(true, false, false), rows.map { it.picked })
-        assertTrue(rows[0].best)
+    private fun menu(subtitles: List<CastSubtitle>, best: String?) = CastRules.subtitleMenu(subtitles, best, CastRules.subtitleLanguages(subtitles, best))
+    private fun versions(row: MenuLanguage<*>) = row.versions.map { listOf(it.title, it.detail).filter(String::isNotEmpty).joinToString(" | ") }
+
+    @Test fun `subtitles by language, the best one first in its own`() {
+        val all = menu(subs, "en")
+        assertEquals(listOf("English", "French", "Spanish"), all.map { it.name })
+        assertEquals(listOf("en", "en2", "sdh"), all[0].versions.map { it.of.url })
+        assertEquals(listOf("x", "x 2", "SDH | x"), versions(all[0]))
+        assertEquals("nothing is lost", subs.size, all.sumOf { it.versions.size })
+        assertEquals("the best one's language, then the first there is", listOf("eng", "spa"), CastRules.subtitleLanguages(subs, "en"))
+        assertEquals(listOf("spa"), CastRules.subtitleLanguages(subs, null))
     }
 
-    @Test fun `the chosen one is always there, and off is chosen when nothing is`() {
-        assertEquals(listOf("en", "fr", null), CastRules.top(subs, "en", "fr").map { it.url })
-        assertTrue(CastRules.top(subs, "en", null).last().picked)
-        assertEquals(listOf(null), CastRules.top(emptyList(), null, null).map { it.url })
+    @Test fun `without a detail of its own a subtitle says where it's from`() {
+        val row = menu(listOf(sub("a", "12345", "eng", detail = "")), null).single()
+        assertEquals("English", row.name)
+        assertEquals(listOf("From a subtitle addon"), versions(row))
     }
 
-    /** Seen on the owner's phone: nothing fits best (the film is in their language), and each tap swapped the rows */
-    @Test fun `a tap doesn't move the rows`() {
-        var rows = CastRules.top(subs, null, null)
-        val start = rows.map { it.url to it.name }
-        assertEquals(3, rows.size)
-        for (tap in listOf(start[1].first, start[0].first, null, start[1].first)) {
-            rows = CastRules.top(subs, null, tap, rows.dropLast(1))
-            assertEquals(start, rows.map { it.url to it.name })
-            assertEquals(tap, rows.single { it.picked }.url)
-        }
+    @Test fun `the switch brings back what was on, else the best one, else the first`() {
+        val wanted = CastRules.subtitleLanguages(subs, "en")
+        fun open(best: String?, last: Array<String?> = arrayOf(null)) =
+            CastSubtitleMenu(CastLanguageMenu(wanted).apply { rows.look(menu(subs, best), null) }, menu(subs, best), best, last)
+        val menu = open("en")
+        assertNull(menu.flip(false, "fr"))
+        assertEquals("fr", menu.flip(true, null))
+        assertEquals("en", open("en").flip(true, null))
+        assertEquals("the video before had it", "en", open("en", arrayOf("gone")).flip(true, null))
+        assertEquals("en2", open(null).flip(true, null))
     }
 
-    @Test fun `subtitles that come in later move nothing`() {
-        var rows = CastRules.top(subs.take(2), "en2", "en2")
-        assertEquals(listOf("en2", "es", null), rows.map { it.url })
-        // a better one, picked by itself, takes the place of the row that isn't needed any more
-        rows = CastRules.top(subs, "en", "en", rows.dropLast(1))
-        assertEquals(listOf("en2", "en", null), rows.map { it.url })
-        assertEquals("nobody's name changes", listOf("English", "English #2", "Off"), rows.map { it.name })
-        // one from the whole list
-        rows = CastRules.top(subs, "en", "fr", rows.dropLast(1))
-        assertEquals(listOf("fr", "en", null), rows.map { it.url })
-        rows = CastRules.top(subs, "en", "en", rows.dropLast(1))
-        assertEquals(listOf("fr", "en", null), rows.map { it.url })
-        assertEquals("the list was another video's", listOf("en", "en2", null), CastRules.top(subs, "en", "en", listOf(rows[0].copy(url = "gone"))).map { it.url })
-    }
-
-    @Test fun `a tap in the whole list doesn't move its languages`() {
-        fun languages(chosen: String?) = CastRules.byLanguage(subs, null, chosen, first = null).map { it.first }
-        assertEquals(languages(null), languages("fr"))
+    @Test fun `sound by language, what talks about the picture last`() {
+        val all = CastRules.audioMenu(
+            listOf(
+                CastAudio("1", "English · Commentary by the director", "Stereo", "eng", false), CastAudio("2", "English", "5.1 · Dolby Digital", "eng", true),
+                CastAudio("3", "French", "Stereo", "fre", false), CastAudio("4", "Track 4", "", null, false),
+            ), listOf("eng"),
+        )
+        assertEquals(listOf("English", "French", "Track 4"), all.map { it.name })
+        assertEquals(listOf("5.1 | Dolby Digital", "Commentary by the director | Stereo"), versions(all[0]))
     }
 
     @Test fun `what was picked for one cast isn't picked for the next`() {
@@ -310,19 +308,6 @@ class CastRulesTest {
         assertNull(CastRules.picked(film, off))
         assertNull("a better one that comes later doesn't take its place", CastRules.picked(film.copy(best = "en2"), off))
         assertEquals("the same film cast again", "en", CastRules.picked(film.copy(ask = 2), off))
-    }
-
-    @Test fun `every subtitle by language, the wanted ones first`() {
-        val all = CastRules.byLanguage(subs, "en", "fr")
-        assertEquals(listOf("English", "French", "Spanish"), all.map { it.first })
-        assertEquals("the best one first, and each keeps the name it came with", listOf("English #2", "English", "English (SDH)"), all[0].second.map { it.name })
-        assertEquals(subs.size, all.sumOf { it.second.size })
-    }
-
-    @Test fun `without a detail of its own a subtitle says where it's from`() {
-        val row = CastRules.top(listOf(sub("a", "12345", "eng", detail = "")), null, null).first()
-        assertEquals("English", row.name)
-        assertEquals("From a subtitle addon", row.detail)
     }
 
     @Test fun `timing and speed as the design writes them`() {

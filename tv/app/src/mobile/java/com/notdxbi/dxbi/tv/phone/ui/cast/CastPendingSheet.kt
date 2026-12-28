@@ -8,7 +8,6 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
@@ -44,7 +43,7 @@ internal fun CastPendingSheet(pending: CastPending?, actions: CastActions) {
     val picked = CastRules.picked(p, own)
     var all by remember(p.ask) { mutableStateOf(false) }
     val pick: (String?) -> Unit = { own = CastPicked(p.ask, it) }
-    val rows = rememberCastTop(p.subtitles, p.best, picked, p.ask)
+    val subtitles = rememberCastSubtitles(p.subtitles, p.best, p.ask)
     val tv = CastRules.tv(p.deviceName)
     CastSheetFrame(pending != null, "Subtitles for $tv", actions::cancelPending) {
         BackHandler(all) { all = false }
@@ -57,17 +56,17 @@ internal fun CastPendingSheet(pending: CastPending?, actions: CastActions) {
         ) { every ->
             Column {
                 if (every) {
-                    CastSubHead(CastPage.ALL_SUBTITLES.title) { all = false }
-                    CastAllSubtitles(p.subtitles, p.best, picked) { pick(it); all = false }
+                    CastSubHead(CastPage.MORE_SUBTITLES.title) { all = false }
+                    CastList { CastLanguageRows(subtitles.all, subtitles.menu, more = true, plays = { it.url == picked }) { pick(it.url); all = false } }
                 }
-                else CastPendingPage(p, tv, rows, pick, { all = true }) { actions.startPending(picked, own?.ask == p.ask) }
+                else CastPendingPage(p, tv, subtitles, picked, pick, { all = true }) { actions.startPending(picked, own?.ask == p.ask) }
             }
         }
     }
 }
 
 @Composable
-private fun CastPendingPage(p: CastPending, tv: String, rows: List<CastSubtitleRow>, onPick: (String?) -> Unit, onAll: () -> Unit, onPlay: () -> Unit) {
+private fun CastPendingPage(p: CastPending, tv: String, subtitles: CastSubtitleMenu, picked: String?, onPick: (String?) -> Unit, onAll: () -> Unit, onPlay: () -> Unit) {
     Column(
         Modifier.fillMaxWidth().drawBehind {
             val line = 1.dp.toPx()
@@ -79,12 +78,10 @@ private fun CastPendingPage(p: CastPending, tv: String, rows: List<CastSubtitleR
         if (p.stream.isNotEmpty()) Text(p.stream, Modifier.padding(top = 2.dp), color = VeraTokens.TextTertiary, style = castStyle(12f), maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
     CastList {
-        Column(Modifier.selectableGroup()) {
-            rows.forEach { row -> CastPickRow(row.name, row.picked, row.detail, best = row.best) { onPick(row.url) } }
-        }
-        if (p.subtitles.isNotEmpty()) {
-            CastDivider()
-            CastNavRow(VeraUiIcons.Subtitles, "All subtitles", "${p.subtitles.size}", onward = true, onClick = onAll)
+        if (p.subtitles.isEmpty()) CastFootnote("No subtitles were found for this video.")
+        else {
+            CastSubtitleSwitch(picked != null) { on -> onPick(subtitles.flip(on, picked)) }
+            CastLanguageRows(subtitles.all, subtitles.menu, more = false, plays = { it.url == picked }, onMore = onAll) { onPick(it.url) }
         }
         CastPrimaryPill("Play on $tv", VeraUiIcons.Play, Modifier.padding(start = VeraSpace.gutter, end = VeraSpace.gutter, top = VeraSpace.lg, bottom = VeraSpace.sm), onClick = onPlay)
     }

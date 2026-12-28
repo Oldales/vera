@@ -15,13 +15,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -67,7 +64,6 @@ import com.notdxbi.dxbi.tv.phone.ui.shared.veraStepIn
 import com.notdxbi.dxbi.tv.phone.ui.shared.veraStepOut
 import com.notdxbi.dxbi.tv.playback.CastActions
 import com.notdxbi.dxbi.tv.playback.CastAutoSync
-import com.notdxbi.dxbi.tv.playback.CastSubtitle
 import com.notdxbi.dxbi.tv.playback.CastUiState
 import com.notdxbi.dxbi.tv.playback.SyncSays
 import kotlin.math.abs
@@ -75,7 +71,7 @@ import kotlin.math.abs
 /** The pages of the cast screen's sheet. The four without a [from] are its tabs; [DEVICE] is a sheet of its own. */
 internal enum class CastPage(val title: String, val from: CastPage? = null) {
     SUBTITLES("Subtitles"), AUDIO("Audio"), STREAMS("Streams"), MORE("More"),
-    ALL_SUBTITLES("All subtitles", SUBTITLES), SPEED("Speed", MORE), HEIGHT("Subtitle height", MORE), NEXT("Next episode", MORE),
+    MORE_SUBTITLES("More languages", SUBTITLES), STYLE("Size and timing", SUBTITLES), MORE_AUDIO("More languages", AUDIO), SPEED("Speed", MORE), HEIGHT("Subtitle height", MORE), NEXT("Next episode", MORE),
     DEVICE("Cast options");
 
     companion object { val TABS = listOf(SUBTITLES, AUDIO, STREAMS, MORE) }
@@ -91,8 +87,8 @@ internal fun CastSheet(page: CastPage?, s: CastUiState, actions: CastActions, on
     // (put in order as it opens, and not again as it slides away)
     val times = remember { intArrayOf(0) }
     val opening = remember(page != null) { if (page != null) ++times[0] else times[0] }
-    // (the one marked is the one that shows, also when Vera found another that fits better)
-    val subtitles = rememberCastTop(s.subtitles, s.bestSubtitle, s.choice.file, opening)
+    val subtitles = rememberCastSubtitles(s.subtitles, s.bestSubtitle, opening)
+    val audio = remember(opening, s.audio.isEmpty()) { CastLanguageMenu(s.audio.mapNotNull { it.language }) }
     CastSheetFrame(page != null, shown.title, { onPage(null) }) {
         // (the frame's own Back closes it: this one, asked first, goes back a page)
         BackHandler(page?.from != null) { onPage(page?.from) }
@@ -108,12 +104,12 @@ internal fun CastSheet(page: CastPage?, s: CastUiState, actions: CastActions, on
             Column {
                 when (now) {
                     CastPage.DEVICE -> CastDevicePage(s, actions) { onPage(null) }
-                    CastPage.ALL_SUBTITLES, CastPage.SPEED, CastPage.HEIGHT, CastPage.NEXT -> {
+                    CastPage.MORE_SUBTITLES, CastPage.STYLE, CastPage.MORE_AUDIO, CastPage.SPEED, CastPage.HEIGHT, CastPage.NEXT -> {
                         CastSubHead(now.title) { onPage(now.from) }
-                        CastFurtherPage(now, s, actions, onPage)
+                        CastFurtherPage(now, s, subtitles, audio, actions, onPage)
                     }
                     // (read from outside: inside, the page is the one it opened with)
-                    else -> CastTabbed(if (shown in CastPage.TABS) shown else now, s, subtitles, actions, onPage)
+                    else -> CastTabbed(if (shown in CastPage.TABS) shown else now, s, subtitles, audio, actions, onPage)
                 }
             }
         }
@@ -121,7 +117,7 @@ internal fun CastSheet(page: CastPage?, s: CastUiState, actions: CastActions, on
 }
 
 @Composable
-private fun CastTabbed(page: CastPage, s: CastUiState, subtitles: List<CastSubtitleRow>, actions: CastActions, onPage: (CastPage?) -> Unit) {
+private fun CastTabbed(page: CastPage, s: CastUiState, subtitles: CastSubtitleMenu, audio: CastLanguageMenu, actions: CastActions, onPage: (CastPage?) -> Unit) {
     // (after a failure there are only the streams)
     CastTabs(page, { it == page || CastRules.stage(s) != CastStage.FAILED }) { onPage(it) }
     AnimatedContent(
@@ -135,10 +131,10 @@ private fun CastTabbed(page: CastPage, s: CastUiState, subtitles: List<CastSubti
     ) { now ->
         CastList {
             when (now) {
-                CastPage.AUDIO -> CastAudioPage(s, actions)
+                CastPage.AUDIO -> CastAudioPage(s, audio, actions, onPage)
                 CastPage.STREAMS -> CastStreamsPage(s, actions) { onPage(null) }
                 CastPage.MORE -> CastMorePage(s, actions, onPage)
-                else -> CastSubtitlesPage(s, subtitles, actions) { onPage(CastPage.ALL_SUBTITLES) }
+                else -> CastSubtitlesPage(s, subtitles, actions, onPage)
             }
         }
     }
@@ -188,39 +184,37 @@ private fun CastTabs(page: CastPage, can: (CastPage) -> Boolean, onPick: (CastPa
     }
 }
 
-/** [CastRules.top], whose rows keep their places until [of] is another one */
+/** The switch, a row a language, and how they look at the end: as in the phone's player */
 @Composable
-internal fun rememberCastTop(all: List<CastSubtitle>, best: String?, chosen: String?, of: Any): List<CastSubtitleRow> {
-    val shown = remember(of) { arrayOf(emptyList<CastSubtitleRow>()) }
-    val rows = remember(of, all, best, chosen) { CastRules.top(all, best, chosen, shown[0].filter { it.url != null }) }
-    SideEffect { shown[0] = rows }
-    return rows
+private fun CastSubtitlesPage(s: CastUiState, subtitles: CastSubtitleMenu, actions: CastActions, onPage: (CastPage?) -> Unit) {
+    if (s.subtitles.isEmpty()) return CastFootnote("No subtitles were found for this video.")
+    CastSubtitleSwitch(s.choice.subtitle != null) { on -> actions.chooseSubtitle(subtitles.flip(on, s.choice.subtitle)) }
+    CastSubtitleRows(s, subtitles, more = false, actions) { onPage(CastPage.MORE_SUBTITLES) }
+    CastDivider()
+    CastOnwardRow(CastPage.STYLE.title, CastRules.size(s.subtitleLook.size)) { onPage(CastPage.STYLE) }
 }
 
 @Composable
-private fun CastSubtitlesPage(s: CastUiState, rows: List<CastSubtitleRow>, actions: CastActions, onAll: () -> Unit) {
-    Column(Modifier.selectableGroup()) {
-        rows.forEach { row -> CastPickRow(row.name, row.picked, row.detail, best = row.best) { actions.chooseSubtitle(row.url) } }
-    }
-    if (s.choice.subtitle != null) {
-        CastDivider()
-        CastSettingRow("Size", over = VeraSpace.hair) {
-            CastChoiceTrack(CastRules.SIZES, CastRules.SIZES.minBy { abs(it.first - s.subtitleLook.size) }.first, { "Size $it" }) {
-                actions.setSubtitleStyle(s.subtitleLook.copy(size = it), s.choice.linePercent)
-            }
-        }
-        s.sync?.let { CastSyncRow(it, actions::setAutoSync) }
-        CastTimingRow {
-            // (all of it, Vera's part too, as in the phone's player)
-            val can = if (s.sync?.on == true) s.sync.says == SyncSays.HELD else s.choice.offsetMs != 0L
-            CastTiming(s.choice.timing.lateAt(s.positionMs), can, actions::shiftSubtitles, actions::resetTiming)
+private fun CastSubtitleRows(s: CastUiState, subtitles: CastSubtitleMenu, more: Boolean, actions: CastActions, onMore: () -> Unit = {}) {
+    // (the one marked is the one that shows, also when Vera found another that fits better)
+    val file = s.choice.file
+    CastLanguageRows(subtitles.all, subtitles.menu, more, plays = { it.url == file }, onMore = onMore) { actions.chooseSubtitle(it.url) }
+}
+
+@Composable
+private fun CastStylePage(s: CastUiState, actions: CastActions) {
+    CastSettingRow("Size", over = VeraSpace.hair) {
+        CastChoiceTrack(CastRules.SIZES, CastRules.SIZES.minBy { abs(it.first - s.subtitleLook.size) }.first, { "Size $it" }) {
+            actions.setSubtitleStyle(s.subtitleLook.copy(size = it), s.choice.linePercent)
         }
     }
-    if (s.subtitles.isNotEmpty()) {
-        CastDivider()
-        CastNavRow(VeraUiIcons.Subtitles, "All subtitles", "${s.subtitles.size}", onward = true, onClick = onAll)
+    if (s.choice.subtitle == null) return
+    s.sync?.let { CastSyncRow(it, actions::setAutoSync) }
+    CastTimingRow {
+        // (all of it, Vera's part too, as in the phone's player)
+        val can = if (s.sync?.on == true) s.sync.says == SyncSays.HELD else s.choice.offsetMs != 0L
+        CastTiming(s.choice.timing.lateAt(s.positionMs), can, actions::shiftSubtitles, actions::resetTiming)
     }
-    else CastFootnote("No subtitles were found for this video.")
 }
 
 /** Whether subtitles sync themselves, and how that goes: as in the phone's player */
@@ -290,12 +284,16 @@ private fun CastStep(sign: String, label: String, onClick: () -> Unit) {
 }
 
 @Composable
-private fun CastAudioPage(s: CastUiState, actions: CastActions) {
+private fun CastAudioPage(s: CastUiState, menu: CastLanguageMenu, actions: CastActions, onPage: (CastPage?) -> Unit) {
     if (s.audio.isEmpty()) return CastNote(if (s.throughPhone) "The sound of this video plays in stereo through your phone." else "The TV plays this video's own sound. There is no other to choose.")
-    CastNote("Dolby, DTS, and switched audio tracks play in stereo through your phone. Keep your phone on the Wi-Fi.")
-    Column(Modifier.selectableGroup()) {
-        s.audio.forEach { CastPickRow(it.name, it.chosen, it.detail) { if (!it.chosen) actions.chooseAudio(it.id) } }
-    }
+    CastAudioRows(s, menu, more = false, actions) { onPage(CastPage.MORE_AUDIO) }
+    CastFootnote("Dolby, DTS, and switched audio tracks play in stereo through your phone. Keep your phone on the Wi-Fi.")
+}
+
+@Composable
+private fun CastAudioRows(s: CastUiState, menu: CastLanguageMenu, more: Boolean, actions: CastActions, onMore: () -> Unit = {}) {
+    val all = remember(s.audio, menu) { CastRules.audioMenu(s.audio, menu.rows.wanted) }
+    CastLanguageRows(all, menu, more, plays = { it.chosen }, getting = s.changingAudio, onMore = onMore) { actions.chooseAudio(it.id) }
 }
 
 @Composable
@@ -327,9 +325,11 @@ private fun CastMorePage(s: CastUiState, actions: CastActions, onPage: (CastPage
 }
 
 @Composable
-private fun ColumnScope.CastFurtherPage(page: CastPage, s: CastUiState, actions: CastActions, onPage: (CastPage?) -> Unit) {
+private fun ColumnScope.CastFurtherPage(page: CastPage, s: CastUiState, subtitles: CastSubtitleMenu, audio: CastLanguageMenu, actions: CastActions, onPage: (CastPage?) -> Unit) {
     when (page) {
-        CastPage.ALL_SUBTITLES -> CastAllSubtitles(s.subtitles, s.bestSubtitle, s.choice.file) { actions.chooseSubtitle(it) }
+        CastPage.MORE_SUBTITLES -> CastList { CastSubtitleRows(s, subtitles, more = true, actions) }
+        CastPage.MORE_AUDIO -> CastList { CastAudioRows(s, audio, more = true, actions) }
+        CastPage.STYLE -> CastList { CastStylePage(s, actions) }
         CastPage.SPEED -> CastList {
             Column(Modifier.selectableGroup()) {
                 CastRules.SPEEDS.forEach { CastPickRow(CastRules.speed(it), abs(it - s.speed) < .01) { actions.setSpeed(it) } }
@@ -342,19 +342,6 @@ private fun ColumnScope.CastFurtherPage(page: CastPage, s: CastUiState, actions:
             }
         }
         else -> CastNextPage(s, actions) { onPage(null) }
-    }
-}
-
-/** Every subtitle under its language. There can be hundreds: only those on screen are drawn. */
-@Composable
-internal fun CastAllSubtitles(all: List<CastSubtitle>, best: String?, chosen: String?, onPick: (String?) -> Unit) {
-    val first = remember { chosen }
-    val groups = remember(all, best, chosen) { CastRules.byLanguage(all, best, chosen, first) }
-    LazyColumn(Modifier.fillMaxWidth().padding(top = 6.dp), contentPadding = PaddingValues(bottom = VeraSpace.xs)) {
-        groups.forEach { (language, rows) ->
-            item(key = "head $language") { CastListHeading(language) }
-            items(rows, key = { "$language ${it.url}" }) { row -> CastPickRow(row.name, row.picked, row.detail) { onPick(row.url) } }
-        }
     }
 }
 
