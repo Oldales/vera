@@ -583,6 +583,40 @@ theorem turned_few (ahead : Nat) (r : Reader) (ps : List Packet) (h : ∀ t p, r
     simp [this]
 
 /-!
+### With the video stopped
+
+`first_drawing_has_it` counts on a line being there when it's asked for, and a picture may still be packed. So a stopped player
+waits for each one that has started (`Track.due` in `VeraTextTracks.kt`).
+-/
+
+/-- What the player gets, one ask after another, until one isn't `there` and it doesn't wait for it -/
+def asks (waits there : Line → Bool) : List Line → List Line
+  | [] => []
+  | l :: ls => if there l || waits l then l :: asks waits there ls else []
+
+/-- **Every picture that has started by `now` is read**, however far the other thread is. -/
+theorem started_all_read (now : Int) (there : Line → Bool) (ls : List Line) (o : ls.Pairwise fun a b => a.start ≤ b.start)
+    (l : Line) (m : l ∈ ls) (h : l.start ≤ now) : l ∈ asks (fun k => decide (k.start ≤ now)) there ls := by
+  induction ls with
+  | nil => simp at m
+  | cons k ks ih =>
+    rw [List.pairwise_cons] at o
+    have started : k.start ≤ now := by
+      rcases List.mem_cons.1 m with rfl | m
+      · exact h
+      · have := o.1 l m
+        omega
+    simp only [asks, started, decide_true, Bool.or_true, ite_true]
+    rcases List.mem_cons.1 m with rfl | m
+    · exact List.mem_cons_self
+    · exact List.mem_cons_of_mem _ (ih o.2 m)
+
+/-- Waiting for the first one alone misses the empty one that takes it away again. -/
+example : let a : Line := ⟨1, none, "a"⟩
+    let gone : Line := ⟨6, none, ""⟩
+    asks (fun k => decide (k = a)) (fun _ => false) [a, gone] = [a] := by decide
+
+/-!
 ### Back ten seconds
 
 The player reads on for as long as there is something, so soon all that has loaded is unpacked, and a small jump back asks for

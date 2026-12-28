@@ -51,7 +51,9 @@ internal class VeraTextTracks(
         var turn = 0
         /** [worker] is on it */
         var busy = false
-        /** The player hasn't asked for one since the last turn */
+        /** What it is on, unless that is no longer wanted */
+        var coming: Line? = null
+        /** The player hasn't had all that had started at the last turn */
         var first = false
         /** What was unpacked last */
         var last: Line? = null
@@ -66,6 +68,8 @@ internal class VeraTextTracks(
     private var load = 0
     /** The video is here, or a little later */
     private var video = 0L
+    /** Where the player reads from since the last turn */
+    private var from = 0L
 
     /** The file has a track [id] whose lines come here; [pictures] unpacks them when they come packed */
     @Synchronized
@@ -126,6 +130,7 @@ internal class VeraTextTracks(
     fun open(id: String, now: Long): Boolean? {
         val track = tracks[id] ?: return null
         video = now
+        from = now
         track.hand(now)
         return track.whole
     }
@@ -142,6 +147,7 @@ internal class VeraTextTracks(
     @Synchronized
     fun jump(now: Long) {
         video = now
+        from = now
         tracks.values.forEach { if (it.unread != null) it.hand(now) }
     }
 
@@ -151,19 +157,21 @@ internal class VeraTextTracks(
         val track = tracks[id] ?: return null
         if (track.pictures == null) return if (keep) track.unread?.firstOrNull() else track.take()
         unpack(track)
-        if (track.first && track.busy && track.ready.isEmpty() && !playing()) {
-            track.first = false
-            // (a paused player only asks once a second, and the picture that shows now should be there the first time. One that
-            // plays asks again in a moment, and its sound and picture would wait)
+        if (track.first && !playing()) {
+            // (a paused player only draws once a second, and what shows now should be there the first time: the picture, and the
+            // empty one that has just taken it away. One that plays asks again in a moment, and its sound and picture would wait)
             val until = System.nanoTime() + FIRST_NS
-            while (track.busy && track.ready.isEmpty()) {
+            while (track.busy && track.ready.isEmpty() && track.due()) {
                 val left = (until - System.nanoTime()) / 1_000_000
-                if (left <= 0) break
+                if (left <= 0) {
+                    track.first = false
+                    break
+                }
                 lock.wait(left)
             }
         }
         val line = if (keep) track.ready.firstOrNull() else track.ready.removeFirstOrNull()?.also { unpack(track) }
-        if (line != null) track.first = false
+        if (line != null && line.start > from) track.first = false
         return line
     }
 
@@ -176,9 +184,13 @@ internal class VeraTextTracks(
 
     private fun Track.take(): Line? = unread?.removeFirstOrNull()?.also { it.unread = false }
 
+    /** The next one had started at the last turn (or there may be none left: that is known in a moment) */
+    private fun Track.due(): Boolean = (coming ?: unread?.firstOrNull())?.let { it.start <= from } != false
+
     private fun Track.turned() {
         turn++
         ready.clear()
+        coming = null
         first = true
     }
 
@@ -204,7 +216,10 @@ internal class VeraTextTracks(
                     unpackOne(track, pictures)
                 } catch (e: OutOfMemoryError) {
                     // (that picture is left out. The one after it can't count on it)
-                    synchronized(this) { track.last = null }
+                    synchronized(this) {
+                        track.last = null
+                        track.coming = null
+                    }
                     true
                 }
             } while (more)
@@ -227,6 +242,7 @@ internal class VeraTextTracks(
                 return false
             }
             line = next
+            track.coming = next
             turn = track.turn
             load = line.load
             before = track.before(line)
@@ -244,6 +260,7 @@ internal class VeraTextTracks(
             if (line.load == load) track.keep(line, out)
             if (track.turn == turn) {
                 track.ready += out
+                track.coming = null
                 lock.notifyAll()
             }
         }
@@ -337,7 +354,7 @@ internal class VeraTextTracks(
         const val LASTING = 256 shl 10
         /** How many pictures wait unpacked */
         const val AHEAD = 4
-        /** The longest a paused player waits for the first one */
+        /** The longest a paused player waits for one */
         const val FIRST_NS = 100_000_000L
     }
 }

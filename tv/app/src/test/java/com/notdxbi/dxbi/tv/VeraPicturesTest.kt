@@ -8,7 +8,10 @@ import androidx.media3.common.util.Consumer
 import androidx.media3.common.util.ParsableByteArray
 import androidx.media3.decoder.DecoderInputBuffer
 import androidx.media3.exoplayer.FormatHolder
+import androidx.media3.exoplayer.Renderer
+import androidx.media3.exoplayer.RendererConfiguration
 import androidx.media3.exoplayer.source.MediaPeriod
+import androidx.media3.exoplayer.source.MediaSource.MediaPeriodId
 import androidx.media3.exoplayer.source.SampleStream
 import androidx.media3.exoplayer.trackselection.ExoTrackSelection
 import androidx.media3.extractor.Extractor
@@ -591,6 +594,50 @@ class VeraPicturesTest {
         period.seekToUs(21 * S)
         assertEquals(listOf("!c6"), shown())
         assertEquals(listOf("seek"), calls)
+    }
+
+    @Test
+    fun `with the video stopped, the one drawing there is reads every picture that has started, also after another delay`() {
+        val slow = object : VeraPictures by pages {
+            override fun unpack(data: ByteArray, start: Long, show: Boolean) = pages.unpack(data, start, show).also { Thread.sleep(15) }
+        }
+        val real = VeraTextTracks(MOST).apply { has("5", slow) }
+        // (a picture, and the empty one after it a tenth of a second before the video's place. Those between keep the worker from
+        // having the last two unpacked already)
+        val starts = listOf(1_000, 6_900) + (20..100 step 10).map { it * 1_000 } + listOf(120_000, 126_900, 150_000)
+        for (at in starts) real.add("5", at * 1_000L, C.TIME_UNSET, "!$at".toByteArray())
+        var delayMs = 0L
+        val period = VeraOwnText.Period(inner, real, false, { calls += "reload" }, delayUs = { delayMs * 1_000 }, isAudio = { false }) {
+            it.selectedFormat.sampleMimeType == MimeTypes.APPLICATION_MEDIA3_CUES
+        }
+        val streams = arrayOfNulls<SampleStream>(1)
+        period.selectTracks(arrayOf(picked("5", MimeTypes.APPLICATION_MEDIA3_CUES)), BooleanArray(1), streams, BooleanArray(1), 7 * S)
+        // (Media3's reads once each time it draws)
+        val read = ArrayList<String>()
+        lateinit var stream: SampleStream
+        val renderer = fake<Renderer> { name, args ->
+            when (name) {
+                "enable" -> stream = args.first { it is SampleStream } as SampleStream
+                "getState" -> Renderer.STATE_ENABLED
+                "resetPosition" -> read.clear()
+                "render" -> {
+                    val buffer = DecoderInputBuffer(DecoderInputBuffer.BUFFER_REPLACEMENT_MODE_NORMAL)
+                    if (stream.readData(FormatHolder(), buffer, 0) == C.RESULT_BUFFER_READ && !buffer.isEndOfStream) {
+                        buffer.flip()
+                        read += String(ByteArray(buffer.data!!.remaining()).also { buffer.data!!.get(it) })
+                    }
+                }
+                else -> error(name)
+            }
+        }
+        val text = DelayedText(renderer) { delayMs * 1_000 }
+        text.enable(RendererConfiguration.DEFAULT, arrayOf(format(MimeTypes.APPLICATION_MEDIA3_CUES)), streams[0]!!, 7 * S, false, true, 0, 0, MediaPeriodId(Any()))
+        text.render(7 * S, 0)
+        assertEquals(listOf("!1000", "!6900"), read.take(2))
+        delayMs = -120_000
+        text.render(7 * S, 0)
+        assertEquals(listOf("!120000", "!126900"), read.take(2))
+        assertEquals("nothing the video had to do anything for", emptyList<String>(), calls)
     }
 
     private fun format(mime: String): Format = Format.Builder().setId("7").setSampleMimeType(mime).build()
