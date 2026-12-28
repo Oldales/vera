@@ -3,6 +3,7 @@
 
 import { readFileSync } from "node:fs";
 import { rollupAnimeSeasons } from "../../catalog-shared/scoring.mjs";
+import { downloadSource } from "./download.mjs";
 
 export const FRIBB_URL = "https://raw.githubusercontent.com/Fribb/anime-lists/master/anime-list-full.json";
 export const ANILIST_URL = "https://graphql.anilist.co";
@@ -147,12 +148,10 @@ function extractFribbInt(raw) {
  * (`imdb_id: ["tt..."]`, `themoviedb_id: { tv: 1429 } | { movie: [129] }`, `tvdb_id`)
  * and legacy scalar fields (`imdb_id: "tt..."`, `themoviedb_id: 1429`, `thetvdb_id`).
  */
-export async function loadFribbAnimeMap(source = FRIBB_URL) {
+export async function loadFribbAnimeMap(source = FRIBB_URL, download = {}) {
   let raw;
   if (/^https?:\/\//i.test(source)) {
-    const res = await fetch(source, { headers: { "User-Agent": "VeraCatalogBuilder/1.0" } });
-    if (!res.ok) throw new Error(`Fribb anime-lists fetch failed (${res.status})`);
-    raw = await res.json();
+    raw = await downloadSource(source, { ...download, label: "Fribb anime-lists", read: (res) => res.json() });
   } else {
     raw = JSON.parse(readFileSync(source, "utf8"));
   }
