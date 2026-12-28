@@ -354,4 +354,81 @@ class VeraHttpProbeTest {
         assertEquals("http://lan.example/final", probedHttp.resolvedUrl)
         assertEquals(listOf("http://lan.example/start", "http://lan.example/final"), seenUrls)
     }
+
+    @Test
+    fun apiClientAdvertisesAndDecompressesBrotliAcrossNetworkAndDiskCache() {
+        val brBytes = java.util.Base64.getDecoder().decode("Cw+AeyJ2IjoxLCJtIjpbNjAzLDEzMzA5M10sInQiOltdfQM=")
+        val seenAcceptEncoding = CopyOnWriteArrayList<String>()
+        val hits = AtomicInteger(0)
+        val socket = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
+        val srvThread = Thread({
+            while (!socket.isClosed) {
+                val client = try { socket.accept() } catch (_: Throwable) { break }
+                try {
+                    client.soTimeout = 3000
+                    val reader = BufferedReader(InputStreamReader(client.getInputStream()))
+                    reader.readLine() ?: continue
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        if (line.isEmpty()) break
+                        val idx = line.indexOf(':')
+                        if (idx > 0 && line.substring(0, idx).trim().equals("Accept-Encoding", ignoreCase = true)) {
+                            seenAcceptEncoding += line.substring(idx + 1).trim()
+                        }
+                    }
+                    hits.incrementAndGet()
+                    val hdr = "HTTP/1.1 200 OK\r\n" +
+                        "Content-Type: application/json\r\n" +
+                        "Content-Encoding: br\r\n" +
+                        "Cache-Control: public, max-age=3600\r\n" +
+                        "Content-Length: ${brBytes.size}\r\n" +
+                        "Connection: close\r\n\r\n"
+                    client.getOutputStream().apply {
+                        write(hdr.toByteArray(Charsets.UTF_8))
+                        write(brBytes)
+                        flush()
+                    }
+                } catch (_: Throwable) {
+                } finally {
+                    runCatching { client.close() }
+                }
+            }
+        }, "vera-http-brotli-test").apply { isDaemon = true; start() }
+
+        val cacheDir = java.nio.file.Files.createTempDirectory("vera-br-cache").toFile()
+        try {
+            VeraHttp.initApiCacheDir(cacheDir)
+            val url = "http://127.0.0.1:${socket.localPort}/s/v1/ids.json"
+            val first = VeraHttp.getCached(
+                url = url,
+                policy = VeraHttp.VeraCachePolicy(maxAgeSeconds = 3600, staleOnErrorSeconds = 0),
+                headers = mapOf("Accept" to "application/json"),
+            )
+            assertEquals(200, first?.code)
+            assertFalse(first!!.fromCache)
+            assertEquals("""{"v":1,"m":[603,133093],"t":[]}""", first.body)
+            assertTrue("apiClient must advertise br", seenAcceptEncoding.any { it.contains("br", ignoreCase = true) })
+
+            val second = VeraHttp.getCached(
+                url = url,
+                policy = VeraHttp.VeraCachePolicy(maxAgeSeconds = 3600, staleOnErrorSeconds = 0),
+                headers = mapOf("Accept" to "application/json"),
+            )
+            assertEquals(200, second?.code)
+            assertTrue("second fetch should come from OkHttp disk cache", second!!.fromCache)
+            assertEquals("""{"v":1,"m":[603,133093],"t":[]}""", second.body)
+            assertEquals("disk cache hit should not hit origin again", 1, hits.get())
+
+            // Video stream client must NOT include BrotliInterceptor (keeps Range streams raw).
+            val streamClient = VeraHttp.streamClientBuilder().build()
+            assertTrue(
+                "streamClientBuilder must not attach BrotliInterceptor",
+                streamClient.interceptors.none { it.javaClass.name.contains("Brotli", ignoreCase = true) },
+            )
+        } finally {
+            runCatching { socket.close() }
+            srvThread.join(1000)
+            cacheDir.deleteRecursively()
+        }
+    }
 }

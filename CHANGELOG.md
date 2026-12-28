@@ -13,7 +13,7 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   non-adult static bidirectional ID map (`/s/v1/ids.json`, ~179 KB Brotli, 24h cache, isolated backoff on 404, stored in
   compact sorted `Int32Array`/`IntArray` tables) lets default-audience title opens skip TMDB `/find` and `/external_ids`
   lookups (`tools/catalog-builder/static-assets.mjs`, `vera/reco/catalog.js`, `vera/reco/more-like.js`,
-  `VeraCatalogClient.kt`, `VeraAboutClient.kt`, `VeraMoreLikeEngine.kt`, `CatalogStaticSpec.lean`).
+  `VeraCatalogClient.kt`, `VeraAboutClient.kt`, `VeraMoreLikeEngine.kt`, `VeraHttp.kt` (`okhttp-brotli`), `CatalogStaticSpec.lean`).
 - **Catalog rebuilds get past a bad moment (nothing changes in the apps):** the anime list and IMDb's files are asked for up to
   five times over about three minutes when their site answers with an error. One 503 used to stop the whole rebuild
   (`tools/catalog-builder/sources/download.mjs`).
