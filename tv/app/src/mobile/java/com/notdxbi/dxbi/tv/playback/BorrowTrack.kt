@@ -207,7 +207,7 @@ class BorrowTrack(
         private const val BEHIND_US = 20_000_000L
         private const val REST_MS = 500L
         private const val AGAIN_MS = 2000L
-        private const val START_US = 2_000_000L
+        internal const val START_US = 2_000_000L
         private const val TELL = 2000
     }
 }

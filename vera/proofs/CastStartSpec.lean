@@ -1,6 +1,7 @@
 /- Starting Google Cast (CastStart.kt). It takes too long for a screen to wait on, so a title page asks for it once it
    is drawn, and shows the cast button when the answer comes. Play and the player still wait for it when they need it
-   first, so Cast can also be found by them while the start is on its way. -/
+   first, so Cast can also be found by them while the start is on its way.
+   An open player doesn't wait for it any more: it asks to be told (`Waits`) and sends the start once its video loads. -/
 namespace CastStart
 
 inductive State | idle | starting | ready | missing
@@ -45,5 +46,58 @@ theorem askedIsStarted (s : State) : (step s .wanted).1 = .starting ∨ (step s 
 
 /-- A failed start isn't for good: the next page asks again (Google Play services can update meanwhile). -/
 theorem failedIsAskedAgain : (step (run .idle [.wanted, .failed]) .wanted).2 = true := by decide
+
+/-! ## Whoever wants to be told
+
+  The player listens for a TV being chosen, and can close before Cast is there. -/
+
+structure Waits where
+  state : State := .idle
+  waiting : List Nat := []
+  told : List Nat := []
+  deriving DecidableEq
+
+inductive Ask
+  | cast (e : Event)
+  | whenReady (n : Nat)
+  | callOff (n : Nat)
+  deriving DecidableEq
+
+def ask (w : Waits) : Ask → Waits
+  | .cast e =>
+    if (step w.state e).1 = .ready then { state := .ready, waiting := [], told := w.told ++ w.waiting }
+    else { w with state := (step w.state e).1 }
+  | .whenReady n => if w.state = .ready then { w with told := w.told ++ [n] } else { w with waiting := w.waiting ++ [n] }
+  | .callOff n => { w with waiting := w.waiting.filter (· != n) }
+
+/-- Nobody is told before Cast is there, and nobody is left waiting once it is. -/
+def Good (w : Waits) : Prop := (w.state = .ready → w.waiting = []) ∧ (w.state ≠ .ready → w.told = [])
+
+theorem good_step (w : Waits) (a : Ask) (h : Good w) : Good (ask w a) := by
+  obtain ⟨s, waiting, told⟩ := w
+  obtain ⟨h1, h2⟩ := h
+  cases a with
+  | cast e => cases s <;> cases e <;> simp_all [ask, step, Good]
+  | whenReady n => cases s <;> simp_all [ask, Good]
+  | callOff n => cases s <;> simp_all [ask, Good]
+
+theorem good_always (l : List Ask) : ∀ w, Good w → Good (l.foldl ask w) := by
+  induction l with
+  | nil => exact fun _ h => h
+  | cons a l ih => exact fun w h => ih _ (good_step w a h)
+
+/-- All who wait are told, in the order they asked, when Cast is found. -/
+theorem found_tells_all (w : Waits) :
+    (ask w (.cast .found)).told = w.told ++ w.waiting ∧ (ask w (.cast .found)).waiting = [] := by
+  simp [ask, step]
+
+/-- A player that closed hears nothing. -/
+theorem called_off_is_not_told (w : Waits) (n : Nat) (h : n ∉ w.told) :
+    n ∉ (ask (ask w (.callOff n)) (.cast .found)).told := by
+  simp [ask, step, h]
+
+/-- Asking to be told sends no start: that waits until the video loads. -/
+theorem asking_sends_nothing (w : Waits) (n : Nat) : (ask w (.whenReady n)).state = w.state := by
+  simp only [ask]; split <;> rfl
 
 end CastStart

@@ -297,12 +297,7 @@ internal class VeraPlayback(
         // room the buffer ahead needs. Media3 reads this once, when the player is built)
         val release = stream.optString("veraRelease")
         val heavy = veraNativeTraits(release).split(", ").contains("2160p") || REMUX_REGEX.containsMatchIn(release)
-        return DefaultLoadControl.Builder()
-            .setBufferDurationsMs(50_000, 90_000, 1_000, 3_000)
-            .setBackBuffer(if (heavy) 0 else 10_000, true)
-            .setTargetBufferBytes(bytes)
-            .setPrioritizeTimeOverSizeThresholds(false)
-            .build()
+        return veraLoadControl(bytes, backMs = if (heavy) 0 else 10_000)
     }
 
     fun started(exo: ExoPlayer) {
@@ -1082,6 +1077,16 @@ internal fun veraPickDowngrade(
     }
     return lighter.sortedWith(compareByDescending<VeraQualityChoice> { it.res }.thenByDescending { it.mbps }).first()
 }
+
+/** A stream's buffer, on phones and TVs: it starts with a second there, and after a wait with three. [bytes] comes before time. */
+@OptIn(UnstableApi::class)
+internal fun veraLoadControl(bytes: Int, backMs: Int): DefaultLoadControl =
+    DefaultLoadControl.Builder()
+        .setBufferDurationsMs(50_000, 90_000, 1_000, 3_000)
+        .setBackBuffer(backMs, true)
+        .setTargetBufferBytes(bytes)
+        .setPrioritizeTimeOverSizeThresholds(false)
+        .build()
 
 /** TV heap-aware Media3 target buffer size (no Android dependencies, tested by VeraThroughputTest). */
 internal fun veraTvBufferBytes(lowRam: Boolean, heapBytes: Long): Int {

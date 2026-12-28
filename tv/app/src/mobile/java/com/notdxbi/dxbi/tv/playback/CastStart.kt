@@ -27,6 +27,15 @@ class CastStart {
     fun found() {
         state = State.READY
         ready = true
+        while (waiting.isNotEmpty()) waiting.removeAt(0)()
+    }
+
+    private val waiting = ArrayList<() -> Unit>()
+
+    /** Runs [what] once Cast is there: now, or when it's [found]. This doesn't start it. The answer calls it off. */
+    fun whenReady(what: () -> Unit): () -> Unit {
+        if (state == State.READY) what() else waiting += what
+        return { waiting -= what }
     }
 
     fun failed() { if (state != State.READY) state = State.MISSING }

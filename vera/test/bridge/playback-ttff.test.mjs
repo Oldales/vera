@@ -402,10 +402,11 @@ describe("REV 101 playback TTFF improvements", () => {
     assert.match(playerActivityKt, /internal val isClosing: Boolean get\(\) = closed/);
     assert.match(playerActivityKt, /internal fun matchesPlaybackId\(pid: String\): Boolean/);
 
-    assert.match(veraHttpKt, /private val safeProbeDns\b/);
-    assert.match(veraHttpKt, /if \(isLoopbackHost\(hostname\)\) throw UnknownHostException/);
-    assert.match(veraHttpKt, /addr\.isLoopbackAddress \|\| addr\.isAnyLocalAddress \|\| addr\.isLinkLocalAddress/);
-    assert.match(veraHttpKt, /\.dns\(safeProbeDns\)/);
+    assert.match(veraHttpKt, /if \(guarded && isLoopbackHost\(hostname\)\) throw UnknownHostException/);
+    assert.match(veraHttpKt, /if \(guarded && addrs\.any\(::isThisDevice\)\) throw UnknownHostException/);
+    assert.match(veraHttpKt, /address\.isLoopbackAddress \|\| address\.isAnyLocalAddress \|\| address\.isLinkLocalAddress/);
+    // (names are guarded, and so are connections the player already has: VeraWarmProbeTest)
+    assert.match(veraHttpKt, /val probeBaseClient: OkHttpClient by lazy \{\s+probeLoopbackClient\.newBuilder\(\)\s+\.dns\(StreamDns\(guarded = true\)\)\s+\.addNetworkInterceptor\(localGuard\)/);
     assert.match(veraHttpKt, /\.put\("total", total\)/);
     assert.match(veraHttpKt, /\.put\("type", type\)/);
     assert.match(veraHttpKt, /\.put\("start", start\)/);

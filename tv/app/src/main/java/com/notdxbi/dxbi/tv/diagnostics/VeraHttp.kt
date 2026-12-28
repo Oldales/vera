@@ -8,6 +8,7 @@ import okhttp3.ConnectionPool
 import okhttp3.Dns
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -19,6 +20,7 @@ import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.net.InetAddress
+import java.net.Proxy
 import java.net.UnknownHostException
 import java.util.Locale
 import java.util.concurrent.Executors
@@ -72,7 +74,36 @@ object VeraHttp {
      * playback that changes its own listener must keep stamping (`VeraPlayback.http` extends it).
      */
     fun streamClientBuilder(): OkHttpClient.Builder =
-        client.newBuilder().connectionPool(streamPool).eventListenerFactory { VeraStreamStamper() }
+        client.newBuilder().connectionPool(streamPool).dns(StreamDns(guarded = false)).eventListenerFactory { VeraStreamStamper() }
+
+    /**
+     * What every client on [streamPool] looks names up with. OkHttp only hands a connection on between clients whose DNS is
+     * equal, so these are, and the player goes on with the link check's. [guarded]: the check's own, which never finds this
+     * device ([localGuard] covers connections that are there already).
+     */
+    private class StreamDns(private val guarded: Boolean) : Dns {
+        override fun lookup(hostname: String): List<InetAddress> {
+            if (guarded && isLoopbackHost(hostname)) throw UnknownHostException("Blocked loopback host: $hostname")
+            val addrs = Dns.SYSTEM.lookup(hostname)
+            if (guarded && addrs.any(::isThisDevice)) throw UnknownHostException("Blocked local address for $hostname")
+            return addrs
+        }
+
+        override fun equals(other: Any?) = other is StreamDns
+        override fun hashCode() = 1
+    }
+
+    private fun isThisDevice(address: InetAddress) =
+        address.isLoopbackAddress || address.isAnyLocalAddress || address.isLinkLocalAddress
+
+    /** Before a request is sent: the player may have connected to a place that the check may not ask */
+    private val localGuard = Interceptor { chain ->
+        val route = chain.connection()?.route()
+        if (route != null && route.proxy.type() == Proxy.Type.DIRECT && route.socketAddress.address?.let(::isThisDevice) == true) {
+            throw UnknownHostException("Blocked local address for ${chain.request().url.host}")
+        }
+        chain.proceed(chain.request())
+    }
 
     /**
      * (REV 143) Where a [streamPool] socket came from: when it began connecting ([atNs], `System.nanoTime`) and Android's
@@ -737,19 +768,6 @@ object VeraHttp {
         Thread(r, "vera-probe").apply { isDaemon = true }
     }
 
-    private val safeProbeDns = object : Dns {
-        override fun lookup(hostname: String): List<InetAddress> {
-            if (isLoopbackHost(hostname)) throw UnknownHostException("Blocked loopback host: $hostname")
-            val addrs = Dns.SYSTEM.lookup(hostname)
-            for (addr in addrs) {
-                if (addr.isLoopbackAddress || addr.isAnyLocalAddress || addr.isLinkLocalAddress) {
-                    throw UnknownHostException("Blocked local address for $hostname")
-                }
-            }
-            return addrs
-        }
-    }
-
     private val probeLoopbackClient: OkHttpClient by lazy {
         streamClientBuilder()
             .followRedirects(false)
@@ -759,9 +777,10 @@ object VeraHttp {
             .build()
     }
 
-    private val probeBaseClient: OkHttpClient by lazy {
+    internal val probeBaseClient: OkHttpClient by lazy {
         probeLoopbackClient.newBuilder()
-            .dns(safeProbeDns)
+            .dns(StreamDns(guarded = true))
+            .addNetworkInterceptor(localGuard)
             .build()
     }
 
@@ -1091,7 +1110,10 @@ object VeraHttp {
 
         val totalBudgetMs = timeoutMs.coerceIn(500, 15_000).toLong()
         val deadlineNs = System.nanoTime() + totalBudgetMs * 1_000_000L
-        val baseClient = clientOverride ?: if (allowLoopback) probeLoopbackClient else probeBaseClient
+        val probeClient = (clientOverride ?: if (allowLoopback) probeLoopbackClient else probeBaseClient).newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
 
         var current = initial
         var hops = 0
@@ -1100,12 +1122,6 @@ object VeraHttp {
             while (true) {
                 val remainingMs = (deadlineNs - System.nanoTime()) / 1_000_000L
                 if (remainingMs <= 0L) return ProbeResult(PROBE_TIMEOUT, null, 0)
-                val probeClient = baseClient.newBuilder()
-                    .followRedirects(false)
-                    .followSslRedirects(false)
-                    .callTimeout(remainingMs, TimeUnit.MILLISECONDS)
-                    .build()
-
                 val req = Request.Builder()
                     .url(current)
                     .header("Range", "bytes=0-511")
@@ -1119,6 +1135,7 @@ object VeraHttp {
                 }
                 var nextUrl: HttpUrl? = null
                 val call = probeClient.newCall(req.build())
+                call.timeout().timeout(remainingMs, TimeUnit.MILLISECONDS)
                 call.execute().use { resp ->
                     val code = resp.code
                     if (code in REDIRECT_CODES) {
@@ -1138,27 +1155,22 @@ object VeraHttp {
                         if (code !in 200..299) return ProbeResult("", null, code)
 
                         val ct = rawCt.lowercase(Locale.US)
+                        val cl = resp.header("Content-Length")?.trim()?.toLongOrNull()
+                        // (a short answer is read to its end, so the player can go on with its connection. Calling off a long
+                        // one closes that: there's no other way to stop it)
+                        val short = if (cl != null) cl in 0L..PROBE_SHORT else code == 206
                         if (ct.contains("text/html") || ct.contains("application/xhtml+xml")) {
-                            call.cancel()
+                            if (!short) call.cancel()
                             return ProbeResult("a page", null, code, 0L, rawCt, "")
                         }
-                        val cl = resp.header("Content-Length")?.trim()?.toLongOrNull()
                         val body = resp.body
                         val head = if (body != null) {
                             val src = body.source()
-                            runCatching {
-                                if (code == 206 && cl != null && cl in 0L..1024L) {
-                                    val bytes = src.readByteArray()
-                                    String(bytes, 0, minOf(bytes.size, 512), Charsets.UTF_8)
-                                } else {
-                                    src.request(512L)
-                                    val peek = src.buffer.clone()
-                                    val n = minOf(peek.size, 512L)
-                                    val s = if (n > 0L) String(peek.readByteArray(n), Charsets.UTF_8) else ""
-                                    call.cancel()
-                                    s
-                                }
-                            }.getOrDefault("")
+                            // (what came before a connection failed still says what it is)
+                            val more = runCatching { src.request(if (short) PROBE_SHORT + 1 else 512L) }.getOrDefault(true)
+                            val peek = src.buffer.clone()
+                            if (!short || more) call.cancel()
+                            String(peek.readByteArray(minOf(peek.size, 512L)), Charsets.UTF_8)
                         } else {
                             ""
                         }
@@ -1208,6 +1220,9 @@ object VeraHttp {
         }
     }
 
+    /** An answer to the link check up to this long is read to its end */
+    private const val PROBE_SHORT = 1024L
+
     /** No answer in time (counts as fine: the player gets its turn). */
     const val PROBE_TIMEOUT = "timeout"
     /** The host isn't there (no such name, refused, reset): the player would fail the same way. */
@@ -1216,7 +1231,7 @@ object VeraHttp {
     /** Why a probe failed with no HTTP answer: [PROBE_NO_ANSWER], [PROBE_TIMEOUT], or "" (unknown). */
     internal fun probeFailure(e: Throwable): String = when {
         e is java.io.InterruptedIOException -> PROBE_TIMEOUT // (SocketTimeoutException, OkHttp's call timeout)
-        // (safeProbeDns refusing a local address is not the host being down)
+        // (StreamDns refusing a local address is not the host being down)
         e is UnknownHostException -> if (e.message?.startsWith("Blocked ") == true) "" else PROBE_NO_ANSWER
         e is java.net.ConnectException || e is java.net.NoRouteToHostException || e is java.net.PortUnreachableException -> PROBE_NO_ANSWER
         e is java.net.SocketException && e.message?.contains("reset", ignoreCase = true) == true -> PROBE_NO_ANSWER
