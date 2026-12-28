@@ -6,6 +6,8 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+## 2.38.633
+
 - **Audio from another copy (Android phone and tablet):** the player's Audio menu has *More languages*: those the video doesn't
   have and other streams of the same episode or film say they do. When a copy is as long as the video (within half a second),
   Vera reads only its sound and plays it with the picture you have, usually 3 to 17% of that file. When none is, or its host
