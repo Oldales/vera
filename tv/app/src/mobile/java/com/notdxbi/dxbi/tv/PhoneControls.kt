@@ -151,6 +151,7 @@ import com.notdxbi.dxbi.tv.playback.SubtitleSync
 import com.notdxbi.dxbi.tv.playback.SyncSays
 import com.notdxbi.dxbi.tv.playback.VeraSubtitles
 import com.notdxbi.dxbi.tv.playback.createExoTrackController
+import com.notdxbi.dxbi.tv.playback.veraJump
 
 /**
  * Vera: the player's controls on a phone (vera/mobile.mjs puts this file in place of dx.bi's own).
@@ -180,7 +181,8 @@ class PhoneControls(
     private val stream: JSONObject,
     hasNext: Boolean,
     private val showClock: Boolean,
-    private val canCast: Boolean,
+    /** Follows Cast as it starts: read while drawing */
+    private val canCast: () -> Boolean,
     private val seek: (Int) -> Unit,
     private val flash: (String, Long) -> Unit,
     private val leaveParty: () -> Unit,
@@ -332,6 +334,8 @@ class PhoneControls(
     override fun lateSubtitlesUpdated(list: List<LateSubtitle>) {
         tracks.onLateSubtitlesUpdated(list)
     }
+
+    override fun lateSubtitleFailed(sub: LateSubtitle) = tracks.onLateSubtitleFailed(sub)
 
     /** A tap while locked: the lock button, where it always is, for a few seconds */
     fun showUnlock() {
@@ -775,7 +779,7 @@ class PhoneControls(
                 Text(title, color = Color.White, style = TextStyle(fontFamily = VeraHeading, fontWeight = FontWeight.Bold, fontSize = 22.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (line2.isNotEmpty()) Text(line2, color = VeraTokens.Video.Secondary, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            if (canCast) CastIcon()
+            if (canCast()) CastIcon()
             Button(VeraUiIcons.Settings, "Settings", size = 48.dp) { open(Page.Main) }
             Button(VeraUiIcons.LockOpen, "Lock the screen", size = 48.dp) { lock() }
         }
@@ -1202,7 +1206,7 @@ class PhoneControls(
             Box(
                 Modifier.fillMaxSize()
                     .pointerInput(duration) {
-                        detectTapGestures(onPress = { touched = true; try { tryAwaitRelease() } finally { touched = false } }) { o -> if (duration > 0) { exo.seekTo((duration * (o.x / size.width).coerceIn(0f, 1f)).toLong()); now = System.currentTimeMillis(); poke() } }
+                        detectTapGestures(onPress = { touched = true; try { tryAwaitRelease() } finally { touched = false } }) { o -> if (duration > 0) { exo.veraJump((duration * (o.x / size.width).coerceIn(0f, 1f)).toLong()); now = System.currentTimeMillis(); poke() } }
                     }
                     .pointerInput(duration) {
                         var lastSeg = -1
@@ -1213,7 +1217,7 @@ class PhoneControls(
                                 lastSeg = segOf(f)
                                 handler.removeCallbacks(autoHide)
                             },
-                            onDragEnd = { dragging?.let { exo.seekTo((duration * it).toLong()) }; dragging = null; lastSeg = -1; now = System.currentTimeMillis(); poke() },
+                            onDragEnd = { dragging?.let { exo.veraJump((duration * it).toLong()) }; dragging = null; lastSeg = -1; now = System.currentTimeMillis(); poke() },
                             onDragCancel = { dragging = null; lastSeg = -1; poke() },
                         ) { change, _ ->
                             val f = (change.position.x / size.width).coerceIn(0f, 1f)

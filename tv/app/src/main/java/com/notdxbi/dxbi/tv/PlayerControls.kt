@@ -10,6 +10,7 @@ import android.text.style.RelativeSizeSpan
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageButton
@@ -31,6 +32,7 @@ import com.notdxbi.dxbi.tv.playback.VeraQualities
 import com.notdxbi.dxbi.tv.playback.VeraQuality
 import com.notdxbi.dxbi.tv.playback.VeraSubtitles
 import com.notdxbi.dxbi.tv.playback.createExoTrackController
+import com.notdxbi.dxbi.tv.playback.veraJump
 
 /** What the player needs from its controls: the remote's ([PlayerControls]) or a phone's ([PhoneControls]) */
 interface Controls {
@@ -51,6 +53,8 @@ interface Controls {
     fun fit(widthDp: Int, upright: Boolean)
     fun skipsUpdated(list: List<Segment>) {}
     fun lateSubtitlesUpdated(list: List<LateSubtitle>) {}
+    /** This one couldn't be had; true when another was turned on instead */
+    fun lateSubtitleFailed(sub: LateSubtitle): Boolean = false
     /** True when these controls draw Skip intro/outro and Up next themselves (phone Compose UI) */
     val drawsOverlays: Boolean get() = false
     fun skipState(segment: Segment?, runsToEnd: Boolean, onSkip: () -> Unit) {}
@@ -92,6 +96,7 @@ class PlayerControls(
     override fun lateSubtitlesUpdated(list: List<LateSubtitle>) {
         tracks.onLateSubtitlesUpdated(list)
     }
+    override fun lateSubtitleFailed(sub: LateSubtitle) = tracks.onLateSubtitleFailed(sub)
     private val root: View = activity.findViewById(R.id.controls)
     private val panel: View = activity.findViewById(R.id.panel)
     private val panelTitle: TextView = activity.findViewById(R.id.panel_title)
@@ -128,7 +133,8 @@ class PlayerControls(
         standbyFormat = standbyFormat,
     )
 
-    private val hide = Runnable { if (!panelOpen) hide() }
+    private val drag = SeekDrag()
+    private val hide = Runnable { if (!panelOpen && drag.at == null) hide() }
     private val tick = object : Runnable {
         override fun run() {
             paint()
@@ -172,8 +178,12 @@ class PlayerControls(
         playerView.setOnClickListener { if (visible) hide() else show() }
         root.setOnClickListener { hide() }
         line.setOnTouchListener { view, event ->
-            val duration = exo.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: return@setOnTouchListener false
-            exo.seekTo((duration * (event.x / view.width).coerceIn(0f, 1f)).toLong())
+            val duration = exo.duration.takeIf { it != C.TIME_UNSET && it > 0 }
+            if (duration == null) {
+                drag.touch(MotionEvent.ACTION_CANCEL, 0f)
+                return@setOnTouchListener false
+            }
+            drag.touch(event.actionMasked, event.x / view.width)?.let { exo.veraJump((duration * it).toLong()) }
             paint()
             poke()
             true
@@ -268,9 +278,10 @@ class PlayerControls(
     fun paint() {
         play.setImageResource(if (exo.playWhenReady) R.drawable.ic_pause else R.drawable.ic_play)
         val duration = exo.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: 0L
-        timeNow.text = time(exo.currentPosition)
-        timeLeft.text = if (duration > 0) "-" + time(duration - exo.currentPosition) else "--:--"
-        line.played = if (duration > 0) exo.currentPosition.toFloat() / duration else 0f
+        val place = drag.at?.let { (duration * it).toLong() } ?: exo.currentPosition
+        timeNow.text = time(place)
+        timeLeft.text = if (duration > 0) "-" + time(duration - place) else "--:--"
+        line.played = if (duration > 0) place.toFloat() / duration else 0f
         line.loaded = if (duration > 0) exo.bufferedPosition.toFloat() / duration else 0f
         stats?.let { it.text = statsText() }
     }

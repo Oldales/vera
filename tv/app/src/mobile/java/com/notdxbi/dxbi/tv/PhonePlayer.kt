@@ -9,10 +9,13 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.drawable.Icon
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.Rational
 import android.widget.FrameLayout
 import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.exoplayer.ExoPlayer
@@ -23,11 +26,13 @@ import com.notdxbi.dxbi.tv.playback.BorrowTrack
 import com.notdxbi.dxbi.tv.playback.BorrowedAudio
 import com.notdxbi.dxbi.tv.playback.CallAudioFocus
 import com.notdxbi.dxbi.tv.playback.CastMediaSpec
+import com.notdxbi.dxbi.tv.playback.CastWithPicture
 import com.notdxbi.dxbi.tv.playback.SubtitleSync
 import com.notdxbi.dxbi.tv.playback.VeraPlayback
 import com.notdxbi.dxbi.tv.playback.VeraPlayerPrefs
 import com.notdxbi.dxbi.tv.playback.VeraSkipTimes
 import com.notdxbi.dxbi.tv.playback.VeraStandbySlots
+import com.notdxbi.dxbi.tv.playback.veraStep
 
 /**
  * The phone app's part of [PlayerActivity]: controls laid out like a streaming app's and worked by
@@ -54,7 +59,11 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
     private var listening = false
     // Vera: the stream handed to a Chromecast from the player (see started)
     private var castHandOff = false
-    private var castListener: com.google.android.gms.cast.framework.SessionManagerListener<com.google.android.gms.cast.framework.CastSession>? = null
+    /** Cast isn't there yet: calls off hearing about it */
+    private var stopCastWait: (() -> Unit)? = null
+    private var stopCastListener: (() -> Unit)? = null
+    /** Cast's start waits until the first picture shows: calls it off */
+    private var stopCastStart: (() -> Unit)? = null
 
     private fun handOff() {
         val exo = exo ?: return
@@ -123,7 +132,7 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
             hasNext = hasNext,
             showClock = showClock,
             // (Vera: casting from the player, for a stream a TV can reach)
-            canCast = offlineId == null && veraSavedId == null && CastMediaSpec.refusalReason(stream) == null && Cast.context(activity) != null,
+            canCast = (!isLocal && CastMediaSpec.refusalReason(stream) == null).let { can -> { can && Cast.ready } },
             seek = host::seek,
             flash = host::flash,
             leaveParty = host::leaveParty,
@@ -152,7 +161,9 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
         session = MediaSession.Builder(activity, exo).setId("dxbi-player-${System.identityHashCode(this)}").build()
         // Vera: a Chromecast chosen with the player's Cast button: the stream carries on there from this
         // second, and this player closes without reporting (the cast reports from then on)
-        Cast.context(activity)?.sessionManager?.let { manager ->
+        // (Cast's first start takes 0.15 to 0.25 s: [prepared] has it sent once the first picture shows, and the video doesn't wait)
+        if (!isLocal) stopCastWait = Cast.whenReady(activity) { cast ->
+            val manager = cast.sessionManager
             val listener = object : com.google.android.gms.cast.framework.SessionManagerListener<com.google.android.gms.cast.framework.CastSession> {
                 override fun onSessionStarted(s: com.google.android.gms.cast.framework.CastSession, id: String) = handOff()
                 override fun onSessionStarting(s: com.google.android.gms.cast.framework.CastSession) {}
@@ -165,7 +176,7 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
                 override fun onSessionSuspended(s: com.google.android.gms.cast.framework.CastSession, reason: Int) {}
             }
             manager.addSessionManagerListener(listener, com.google.android.gms.cast.framework.CastSession::class.java)
-            castListener = listener
+            stopCastListener = { manager.removeSessionManagerListener(listener, com.google.android.gms.cast.framework.CastSession::class.java) }
         }
         // taps, double taps, slides and pinches (the remote still works the same everywhere)
         val touch = PlayerGestures(activity, host.playerView, exo, controls, (controls as PhoneControls).speed, host::seek, host::flash).also { gestures = it }
@@ -180,6 +191,21 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
         ContextCompat.registerReceiver(activity, pipButtons, IntentFilter(ACTION_PIP), ContextCompat.RECEIVER_NOT_EXPORTED)
         listening = true
         changed()
+    }
+
+    override fun prepared() {
+        if (isLocal) return
+        val exo = exo ?: return
+        val main = Handler(Looper.getMainLooper())
+        val cast = CastWithPicture({ late, ms -> main.postDelayed(late, ms) }, main::removeCallbacks) { Cast.start(activity) }
+        val listener = object : Player.Listener {
+            override fun onRenderedFirstFrame() = cast.picture()
+        }
+        exo.addListener(listener)
+        stopCastStart = {
+            cast.close()
+            exo.removeListener(listener)
+        }
     }
 
     override fun subtitleId(source: String, index: Int) = "$source:$index"
@@ -238,8 +264,8 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
             when (intent.getStringExtra("do")) {
                 "play" -> callFocus?.play()
                 "pause" -> exo?.pause()
-                "back" -> exo?.seekBack()
-                "forward" -> exo?.seekForward()
+                "back" -> exo?.veraStep(-1)
+                "forward" -> exo?.veraStep(+1)
             }
         }
     }
@@ -294,8 +320,12 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
         callFocus?.release()
         callFocus = null
         veraSkipTimes.stop()
-        castListener?.let { l -> Cast.context(activity)?.sessionManager?.removeSessionManagerListener(l, com.google.android.gms.cast.framework.CastSession::class.java) }
-        castListener = null
+        stopCastStart?.invoke()
+        stopCastStart = null
+        stopCastWait?.invoke()
+        stopCastWait = null
+        stopCastListener?.invoke()
+        stopCastListener = null
         gestures?.release()
         if (listening) runCatching { activity.unregisterReceiver(pipButtons) }
         listening = false

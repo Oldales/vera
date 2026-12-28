@@ -288,7 +288,14 @@ object Cast : CastActions {
         }
     }
 
-    /** Cast, waiting for its start if it isn't [ready]: for Play and the player, never while a screen is drawn */
+    /** Tells [then] once Cast is there, without starting it or waiting for it. The answer calls that off. */
+    fun whenReady(context: Context, then: (CastContext) -> Unit): () -> Unit {
+        // (Google can have started it by itself)
+        if (CastContext.getSharedInstance() != null) context(context)
+        return castStart.whenReady { context(context)?.let(then) }
+    }
+
+    /** Cast, waiting for its start if it isn't [ready]: for Play, never while a screen is drawn or a video starts */
     fun context(context: Context): CastContext? {
         val cast = try {
             @Suppress("DEPRECATION") CastContext.getSharedInstance(context)

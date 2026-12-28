@@ -8,13 +8,46 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 - **Stream and profile safety (all devices)** — Vera checks filenames, URL folders and visible redirects before handing off a video. Unrelated releases need manual selection, even when the optional AI check is unavailable. These checks also cover alternate audio and Cast subtitle timing. Vera skips adult providers and catalog options with 18+ off. A saved adult classification survives a metadata refresh. Search, previews, cached extras and marked downloads respect the current Viewer’s 18+ setting.
 
+- **Videos start sooner and jumps show a picture sooner (Android phone, tablet & TV):**
+  - ±10 s, the seek bar, a slide and Skip intro land on a keyframe nearby instead of decoding up to the exact place: at most half
+    the way off for jumps under a minute, and 5 s for Skip intro, whose button doesn't come back for the rest of the intro. Watch
+    parties, resuming and subtitles stay exact, and so is a jump with no keyframe that near, in HLS and DASH too. On the remote's controls,
+    dragging the bar moves only the bar until the finger lifts; it used to jump at every move (`VeraSeekMode.kt`,
+    `VeraOwnText.kt`, `SeekLine.kt`, `PlayerControls.kt`, `SeekSpec.lean`).
+  - The player goes on with the connection of the link check before it. That never worked for real links: the check had a DNS of
+    its own, and OkHttp keeps such connections apart. The check still never asks this device's own addresses, and waits
+    0.15 s at most for the end of a server's answer once it has what it needs (`VeraHttp.kt`).
+  - Opening the player no longer waits for Google Cast's first start (0.15–0.25 s when no title page had started it), which now
+    comes 0.25 s after the first picture, when the loading screen has faded, or for the library that draws anime signs, which now loads with the first sign
+    (`PhonePlayer.kt`, `Cast.kt`, `CastStart.kt`, `VeraSignStage.kt`, `CastStartSpec.lean`).
+  - Audio from another copy starts once 3.5 s of it are loaded, not 8 (`BorrowedAudio.kt`, `BorrowAudioSpec.lean`).
+- **The next episode starts sooner (Android phone, tablet & TV):** once Vera has picked the next episode, the page prepares its
+  start while the current one still plays. Play Next then hands it to the player without waiting for Stremio's page to load it,
+  nor up to 0.8 s for addon subtitles, which now follow into the player's standby slots. The 18+ check, the viewer and
+  their settings are all asked again as it starts; when any changed, the episode is found the usual way
+  (`vera/bridge/playback/next-prepared.js`, `NextEpisodePreloadSpec.lean`). Torrents, streams through a streaming server,
+  casts, watch parties and the iPhone app start it as before. The page also no longer fetches the next video's first megabyte
+  into a browser cache the player never reads (all apps but Windows). Each next episode's wait is written to logcat step by
+  step, prepared or not (`VeraPlayTiming.kt`, tag `VeraTiming`); not measured on a real device yet.
 - **Instant audio switching & reload-free borrowed audio / late subtitles (Android phone, tablet & TV):** Switching between
   a progressive video's own audio tracks (or back from borrowed audio) now reads directly from a bounded audio buffer
   (`VeraAudioTracks`, 32 MiB inactive / 24 MiB active ahead cap on phone, 12 MiB / 16 MiB on multi-audio non-low-RAM TV, proved in
   `AudioKeptSpec.lean`) instead of cancelling the HTTP connection and flushing the 50–90 s video buffer. Pre-registered
   standby track slots (`VeraStandbySlots` + `VeraTrackSelector`) also activate borrowed audio (`BorrowSource`, `BorrowedAudio`)
   and late addon subtitles (`VeraLateSubs`) in place without rebuilding the player's `MediaItem` or pausing video.
-
+- **Subtitles change and move without a stop (Android phone, tablet & TV):** all of an addon's subtitles now go through the
+  standby slots, also those there when the video starts, so changing between them no longer makes the player seek. − and +
+  move only the subtitle's lines: the right one shows at once and the picture and the sound go on, where the player used to jump
+  to its own place 0.6 s after the last press. Signs in an addon's ASS file that came late are drawn as signs again. When the
+  file to start with can't be loaded, another in that language is tried. Videos in parts (HLS, DASH)
+  and closed captions still work the old way (`VeraTextSwitch.kt`, `VeraOwnText.kt`, `DelayedText.kt`,
+  `PlayerTrackController.kt`, `SubtitleKeptSpec.lean`, `SubtitleAutoSpec.lean`).
+- **Lighter picture subtitles (Android phone, tablet & TV):** the picture subtitles of a video (PGS on Blu-ray copies, VobSub, DVB) are
+  kept packed and only drawn for the track that is on, on a thread of their own. Media3 used to draw every picture of every track as
+  the file loaded. Measured with 30 made-up 1080p PGS tracks: 8.2 MB kept instead of 15.5 MB, and reading them took 0.5 s of processor
+  time instead of 4.9 s. The track that is on keeps its unpacked pictures, so going back 10 seconds doesn't draw them all again; a
+  picture there is no memory for is left out instead of closing the app; and a DVB file's screen size, often said only once, is
+  still known after a jump (`VeraPictures.kt`, `VeraTextTracks.kt`, `SubtitleKeptSpec.lean`).
 - **Categorized release notes & real per-build beta notes (all platforms):** Release notes now support `#### New`,
   `#### Improved`, and `#### Fixed` category groupings under each device section (merged across `All devices` and the
   current device in `New → Improved → Fixed` order, proved in `ReleaseNotesSpec.lean`) alongside compact inline

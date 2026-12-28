@@ -466,6 +466,27 @@ class BorrowAudioTest {
         track.close()
     }
 
+    /** `ready_starts_at_once` in the proof */
+    @Test fun withEnoughThereItStartsAtOnceAlsoAMomentLater() {
+        assertEquals(3_500_000L, BorrowedAudio.READY_US)
+        val all = List((BorrowedAudio.READY_US / 20_000).toInt() + 1) { BorrowSample(it * 20_000L, byteArrayOf(1)) }
+        for (later in listOf(0L, 700_000L, BorrowedAudio.READY_US - BorrowTrack.START_US)) {
+            var given = false
+            val track = BorrowTrack(object : BorrowReader {
+                override val ended = false
+                override fun seek(timeUs: Long) {}
+                override fun read(aheadMs: Long): List<BorrowSample>? = if (given) null else all.also { given = true }
+            }, format, null, null) { throw it }
+            track.start()
+            track.prime(0)
+            wait("enough of it") { track.aheadUs(0) >= BorrowedAudio.READY_US }
+            track.go(later)
+            assertTrue("$later us on", track.Stream().isReady)
+            assertFalse(track.starving)
+            track.close()
+        }
+    }
+
     @Test fun aSoundThatRanOutWaitsForABitMore() {
         val samples = java.util.concurrent.LinkedBlockingQueue<List<BorrowSample>>()
         var broken = 0

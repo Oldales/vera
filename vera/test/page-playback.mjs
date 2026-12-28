@@ -28,6 +28,7 @@ export function pagePlayback({
   adultCheckMs,
   libraryMs = 0,
   start = "#/dxbi",
+  player = null, // ((hash) -> what Stremio's core says of the player there, instead of the made-up video)
 } = {}) {
   const listeners = {};
   const emit = (name) => { for (const fn of listeners[name] || []) fn({ type: name }); };
@@ -50,6 +51,7 @@ export function pagePlayback({
     userProfiles: Object.values(profiles).filter(Boolean).map((id) => ({ _id: id, selected: id === core.profile })),
   });
   const playerState = () => {
+    if (player) return player(location.hash);
     const id = videoOf(location.hash);
     if (!/^#\/player\//.test(location.hash)) return { selected: null };
     const stream = { url: `https://files.test/${location.hash.slice(9)}.mkv`, name: "1080p" };

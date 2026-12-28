@@ -85,7 +85,8 @@ describe("REV 88: what the problem log says of a streamed playback", () => {
 describe("REV 88: the phone player's values (VeraPlayback.kt)", () => {
   test("buffers: 50/90/1/3 s, a share of the heap, 10 s behind except 4K and remux", () => {
     assert.match(playback, /\.setBufferDurationsMs\(50_000, 90_000, 1_000, 3_000\)/);
-    assert.match(playback, /\.setBackBuffer\(if \(heavy\) 0 else 10_000, true\)/);
+    assert.match(playback, /return veraLoadControl\(bytes, backMs = if \(heavy\) 0 else 10_000\)/);
+    assert.match(playback, /\.setBackBuffer\(backMs, true\)/);
     assert.match(playback, /contains\("2160p"\) \|\| REMUX_REGEX\.containsMatchIn\(/);
     assert.match(playback, /val REMUX_REGEX = Regex\("remux\\\\b", RegexOption\.IGNORE_CASE\)/);
     assert.match(playback, /isLowRamDevice != false \|\| heap < 384L \* MIB\) C\.LENGTH_UNSET/);

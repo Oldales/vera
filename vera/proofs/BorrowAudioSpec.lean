@@ -346,4 +346,22 @@ def byItself (a : Answer) : Answer := match a with | .switch => .stay | a => a
 
 theorem never_switches_by_itself (a : Answer) : byItself a ≠ .switch := by cases a <;> simp [byItself]
 
+/-! ## 7. How much is there before it plays
+
+  Milliseconds of sound. The track serves the player once it has `startMs` ahead of it (`BorrowTrack.START_US`), and the
+  player only turns to it with `readyMs` there (`BorrowedAudio.READY_US`). Until then the video plays on with its own. -/
+
+def startMs : Nat := 2000
+def readyMs : Nat := 3500
+
+def serves (place loaded : Nat) : Bool := decide (startMs ≤ loaded - place)
+
+/-- The video may go on for a second and a half before the player takes the sound, and that still starts without a wait. -/
+theorem ready_starts_at_once (place loaded moved : Nat) (h : readyMs ≤ loaded - place) (hm : moved ≤ 1500) :
+    serves (place + moved) loaded = true := by
+  simp only [serves, decide_eq_true_eq]
+  unfold readyMs at h
+  unfold startMs
+  omega
+
 end BorrowAudio

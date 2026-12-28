@@ -367,14 +367,14 @@ class BorrowedAudio(
         host.flash("${language?.name ?: "The"} audio stopped loading" + if (own != null) ". Back to the video's own" else "", 4000)
     }
 
-    private companion object {
+    internal companion object {
         const val TAG = "VeraBorrow"
         const val TICK_MS = 500L
         const val STARVED_MS = 10_000L
         const val COPY_MS = 20_000L
         const val ALL_MS = 45_000L
-        /** The player starts again with this much there */
-        const val READY_US = 8_000_000L
+        /** The player turns to it with this much there: 1.5 s more than it starts with, as the video goes on until then */
+        const val READY_US = BorrowTrack.START_US + 1_500_000L
         /** Every Android phone has these */
         val PHONES_PLAY = setOf(MimeTypes.AUDIO_AAC, MimeTypes.AUDIO_MPEG, MimeTypes.AUDIO_FLAC, MimeTypes.AUDIO_OPUS, MimeTypes.AUDIO_VORBIS)
         /** Decoders compiled into Jellyfin's `media3-ffmpeg-decoder` (`libffmpegJNI.so`); Opus & Vorbis use MediaCodec slots. */

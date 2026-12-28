@@ -145,11 +145,14 @@ class VeraSubtitleFile(lines: List<CuesWithTiming>, private val replaces: Boolea
 /**
  * Vera: what shows instead of the lines of the subtitle [track] the player reads: those of [file], and what shows at a moment of
  * the video is what the file has at [speed] times that moment, [shift] seconds later. The player itself goes on reading its own.
- * [track]: that one's id as the player has it. [id]: this file's own.
+ * [track]: that one's id as the player has it, or its file's own for one in a slot, which has other files later
+ * (`SubtitleKeptSpec.lean`). [id]: this file's own.
  */
 @OptIn(UnstableApi::class)
 class VeraSubtitleLead(val track: String, val id: String, val file: VeraSubtitleFile, val speed: Double, val shift: Double) {
     fun at(videoUs: Long): Long = (speed * (videoUs + shift * 1e6)).toLong()
+
+    fun isFor(track: String?): Boolean = this.track == track
 }
 
 /**
@@ -161,7 +164,7 @@ class VeraLeadOutput(private val out: TextOutput, private val post: (Runnable) -
     @Volatile private var leads = false
 
     /** The one to show for the track with this id */
-    fun lead(track: String?): VeraSubtitleLead? = lead()?.takeIf { it.track == track }.also { leads = it != null }
+    fun lead(track: String?): VeraSubtitleLead? = lead()?.takeIf { it.isFor(track) }.also { leads = it != null }
 
     fun over() { leads = false }
 
