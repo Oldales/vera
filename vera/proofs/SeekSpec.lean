@@ -1,7 +1,8 @@
 /- Where a jump in the video lands (VeraSeekMode.kt; the bar's finger: SeekLine.kt). A jump to an exact place has to decode
    everything since the keyframe before it, a second or more in a 4K file. One that may land on a keyframe near there shows a
    picture at once. So the viewer's own jumps may (±10 s, the bar, a slide, Skip intro), but never so far off that a press
-   forward goes back. A watch party, the place a video starts at and seeks for subtitles stay exact.
+   forward goes back. With no keyframe that near they are exact too (`VeraOwnText.Period`).
+   A watch party, the place a video starts at and seeks for subtitles stay exact.
    Times in milliseconds. A keyframe's place is `k`. -/
 namespace Seek
 
@@ -28,8 +29,7 @@ def slack (from_ to length : Nat) (most : Slack) : Slack :=
   else if farMs ≤ way from_ to then most
   else some (atMost most (way from_ to / 2))
 
-/-- What Media3 does (`SeekParameters.resolveSeekPositionUs`): a keyframe within the slack (the nearer of the two around
-    the place), else the earliest place the slack allows. -/
+/-- Within the slack. Which place in there it is: section 2. -/
 def lands (to k : Nat) (s : Slack) : Prop :=
   match s with
   | none => True
@@ -78,7 +78,84 @@ theorem part_stays_near (from_ to length : Nat) : ∃ m, slack from_ to length (
     · exact ⟨partMs, rfl, Nat.le_refl _⟩
     · exact ⟨_, rfl, by simp only [atMost]; omega⟩
 
-/-! ## 2. Skip intro doesn't come back
+/-! ## 2. On a keyframe, or exactly there
+
+  Media3 (`SeekParameters.resolveSeekPositionUs`) takes the nearer of the two keyframes around the place, if it is within the
+  slack. With neither, it goes to the earliest place the slack allows: no keyframe, so it decodes as long as an exact jump
+  and is off for nothing. With keyframes 24 s apart, +10 s would be +5 s. Vera goes to the exact place then. -/
+
+def off (a b : Int) : Int := if a ≤ b then b - a else a - b
+
+/-- Media3's own choice. `a`, `b`: the keyframes before and after the place (the same one twice when it is on one, or past
+    the last). -/
+def media3 (to before after a b : Int) : Int :=
+  if to - before ≤ a ∧ a ≤ to + after then
+    if to - before ≤ b ∧ b ≤ to + after then
+      if off a to ≤ off b to then a else b
+    else a
+  else if to - before ≤ b ∧ b ≤ to + after then b
+  else to - before
+
+/-- Media3's `Long.MAX_VALUE`: a slack without a limit -/
+def farthest : Int := 9223372036854775807
+
+/-- `SeekParameters.PREVIOUS_SYNC`: how Vera asks whether a place is a keyframe -/
+def previous (to a b : Int) : Int := media3 to farthest 0 a b
+
+/-- Where Vera's jump lands -/
+def adjusted (to before after a b : Int) : Int :=
+  if 0 < before ∧ before < farthest ∧ media3 to before after a b = to - before ∧ previous to a b ≠ to - before then to
+  else media3 to before after a b
+
+/-- Every jump with a slack lands on a keyframe within it, or exactly where it was asked. -/
+theorem keyframe_or_exact (to before after a b : Int) (h : 0 < before) (h' : before < farthest) (hs : 0 ≤ after) :
+    adjusted to before after a b = to ∨
+      ((adjusted to before after a b = a ∨ adjusted to before after a b = b) ∧
+        to - before ≤ adjusted to before after a b ∧ adjusted to before after a b ≤ to + after) := by
+  unfold adjusted previous media3
+  unfold farthest at *
+  repeat' split
+  all_goals omega
+
+/-- No keyframe that near: exactly there. -/
+theorem none_near_is_exact (to before after a b : Int) (h : 0 < before) (h' : before < farthest) (hs : 0 ≤ after)
+    (ha : ¬ (to - before ≤ a ∧ a ≤ to + after)) (hb : ¬ (to - before ≤ b ∧ b ≤ to + after)) :
+    adjusted to before after a b = to := by
+  unfold adjusted previous media3
+  unfold farthest at *
+  repeat' split
+  all_goals omega
+
+/-- A keyframe that near is still taken, as Media3 chose it, also one right at the slack's edge. -/
+theorem near_one_is_kept (to before after a b : Int) (h : 0 < before) (h' : before < farthest) (hs : 0 ≤ after)
+    (hn : (to - before ≤ a ∧ a ≤ to + after) ∨ (to - before ≤ b ∧ b ≤ to + after)) :
+    adjusted to before after a b = media3 to before after a b ∧
+      (adjusted to before after a b = a ∨ adjusted to before after a b = b) := by
+  unfold adjusted previous media3 off
+  unfold farthest at *
+  repeat' split
+  all_goals omega
+
+/-- Exact jumps, and those that may land anywhere, are Media3's own. -/
+theorem others_are_media3s (to before after a b : Int) (h : before = 0 ∨ before = farthest) :
+    adjusted to before after a b = media3 to before after a b := by
+  unfold adjusted
+  split
+  · omega
+  · rfl
+
+/-- It is within the slack, as section 1 has it: so forward never goes back, and Skip intro stays near. -/
+theorem lands_within (to m k : Nat) (a b : Int) (h : 0 < m) (h' : (m : Int) < farthest)
+    (hk : (k : Int) = adjusted to m m a b) : lands to k (some m) := by
+  have := keyframe_or_exact to m m a b (by omega) h' (by omega)
+  simp only [lands]
+  omega
+
+/-- +10 s at 1:15 with keyframes at 1:12 and 1:36 is 1:25, where Media3 says 1:20. One at 1:20 is taken. -/
+example : adjusted 85000 5000 5000 72000 96000 = 85000 ∧ media3 85000 5000 5000 72000 96000 = 80000 ∧
+    adjusted 85000 5000 5000 80000 104000 = 80000 := by decide
+
+/-! ## 3. Skip intro doesn't come back
 
   It can land a little before the intro's end. The button would be for the rest of a part that was just skipped. -/
 
@@ -98,7 +175,7 @@ theorem skipped_part_is_over (from_ end_ length k m : Nat)
 theorem button_comes_back (now end_ : Nat) (skipped : Bool) (h : now + 5500 < end_) : over now end_ skipped = false := by
   cases skipped <;> simp [over, partMs] <;> omega
 
-/-! ## 3. The viewer's jump leaves nothing behind
+/-! ## 4. The viewer's jump leaves nothing behind
 
   The player keeps how exact its jumps are. A jump of the viewer's sets it, jumps, and sets it back, in the order the player
   takes them, so every other jump (a watch party's, a subtitle's, a headset's) is exact without having to say so. -/
@@ -125,7 +202,7 @@ theorem next_one_is_exact (p : Player) (to other : Nat) (s : Slack) :
     ((viewer to s ++ [Ask.seek other]).foldl take p).done = p.done ++ [(to, s), (other, some 0)] := by
   simp [viewer, take]
 
-/-! ## 4. A finger on the bar
+/-! ## 5. A finger on the bar
 
   Each move used to be a jump: the player threw away what it had loaded and asked for another part of the file, tens of times
   a second. The bar follows the finger; the video goes there once it lifts. -/

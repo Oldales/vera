@@ -1,7 +1,7 @@
 /- Starting Google Cast (CastStart.kt). It takes too long for a screen to wait on, so a title page asks for it once it
    is drawn, and shows the cast button when the answer comes. Play and the player still wait for it when they need it
    first, so Cast can also be found by them while the start is on its way.
-   An open player doesn't wait for it any more: it asks to be told (`Waits`) and sends the start once its video loads. -/
+   An open player doesn't wait for it any more: it asks to be told (`Waits`) and sends the start with its first picture (`Hold`). -/
 namespace CastStart
 
 inductive State | idle | starting | ready | missing
@@ -96,8 +96,45 @@ theorem called_off_is_not_told (w : Waits) (n : Nat) (h : n ∉ w.told) :
     n ∉ (ask (ask w (.callOff n)) (.cast .found)).told := by
   simp [ask, step, h]
 
-/-- Asking to be told sends no start: that waits until the video loads. -/
+/-- Asking to be told sends no start: that waits for the first picture. -/
 theorem asking_sends_nothing (w : Waits) (n : Nat) : (ask w (.whenReady n)).state = w.state := by
   simp only [ask]; split <;> rfl
+
+/-! ## When a player sends the start
+
+  Google does part of it on the main thread, which would hold up the first picture. So it goes with that picture, or after a
+  while without one (only sound, or a slow link). -/
+
+inductive Moment
+  | picture
+  | late     -- the while is over
+  | closed
+  deriving DecidableEq
+
+/-- `holds`: the start is still to be sent. `sent`: how many were. -/
+structure Hold where
+  holds : Bool := true
+  sent : Nat := 0
+  deriving DecidableEq
+
+def moment (h : Hold) : Moment → Hold
+  | .closed => { h with holds := false }
+  | _ => if h.holds then { holds := false, sent := h.sent + 1 } else h
+
+theorem nothing_after (l : List Moment) (h : Hold) (hh : h.holds = false) : l.foldl moment h = h := by
+  induction l with
+  | nil => rfl
+  | cons m l ih =>
+    have : moment h m = h := by cases h; cases m <;> simp_all [moment]
+    rw [List.foldl_cons, this, ih]
+
+/-- Whichever comes first sends it, and nothing later sends another. -/
+theorem first_one_sends (m : Moment) (l : List Moment) (h : m ≠ .closed) : ((m :: l).foldl moment {}).sent = 1 := by
+  rw [List.foldl_cons, nothing_after l _ (by cases m <;> simp_all [moment])]
+  cases m <;> simp_all [moment]
+
+/-- A player that closed before either sends none. -/
+theorem closed_sends_none (l : List Moment) : ((.closed :: l).foldl moment {}).sent = 0 := by
+  rw [List.foldl_cons, nothing_after l _ rfl]; rfl
 
 end CastStart

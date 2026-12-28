@@ -9,10 +9,13 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.drawable.Icon
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.Rational
 import android.widget.FrameLayout
 import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.exoplayer.ExoPlayer
@@ -23,6 +26,7 @@ import com.notdxbi.dxbi.tv.playback.BorrowTrack
 import com.notdxbi.dxbi.tv.playback.BorrowedAudio
 import com.notdxbi.dxbi.tv.playback.CallAudioFocus
 import com.notdxbi.dxbi.tv.playback.CastMediaSpec
+import com.notdxbi.dxbi.tv.playback.CastWithPicture
 import com.notdxbi.dxbi.tv.playback.SubtitleSync
 import com.notdxbi.dxbi.tv.playback.VeraPlayback
 import com.notdxbi.dxbi.tv.playback.VeraPlayerPrefs
@@ -58,6 +62,8 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
     /** Cast isn't there yet: calls off hearing about it */
     private var stopCastWait: (() -> Unit)? = null
     private var stopCastListener: (() -> Unit)? = null
+    /** Cast's start waits for the first picture: calls it off */
+    private var stopCastStart: (() -> Unit)? = null
 
     private fun handOff() {
         val exo = exo ?: return
@@ -155,7 +161,7 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
         session = MediaSession.Builder(activity, exo).setId("dxbi-player-${System.identityHashCode(this)}").build()
         // Vera: a Chromecast chosen with the player's Cast button: the stream carries on there from this
         // second, and this player closes without reporting (the cast reports from then on)
-        // (Cast's first start takes 0.15 to 0.25 s of the main thread: [prepared] sends it, and the video doesn't wait)
+        // (Cast's first start takes 0.15 to 0.25 s: [prepared] has it sent with the first picture, and the video doesn't wait)
         if (!isLocal) stopCastWait = Cast.whenReady(activity) { cast ->
             val manager = cast.sessionManager
             val listener = object : com.google.android.gms.cast.framework.SessionManagerListener<com.google.android.gms.cast.framework.CastSession> {
@@ -189,10 +195,16 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
 
     override fun prepared() {
         if (isLocal) return
-        // (in a quiet moment: the part Google does on the main thread would hold up the first picture)
-        android.os.Looper.myQueue().addIdleHandler {
-            if (session != null) Cast.start(activity)
-            false
+        val exo = exo ?: return
+        val main = Handler(Looper.getMainLooper())
+        val cast = CastWithPicture({ late, ms -> main.postDelayed(late, ms) }, main::removeCallbacks) { Cast.start(activity) }
+        val listener = object : Player.Listener {
+            override fun onRenderedFirstFrame() = cast.picture()
+        }
+        exo.addListener(listener)
+        stopCastStart = {
+            cast.close()
+            exo.removeListener(listener)
         }
     }
 
@@ -308,6 +320,8 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
         callFocus?.release()
         callFocus = null
         veraSkipTimes.stop()
+        stopCastStart?.invoke()
+        stopCastStart = null
         stopCastWait?.invoke()
         stopCastWait = null
         stopCastListener?.invoke()

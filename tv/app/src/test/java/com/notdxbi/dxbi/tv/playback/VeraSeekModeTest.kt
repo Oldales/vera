@@ -13,12 +13,13 @@ import org.junit.Test
 class VeraSeekModeTest {
     private val hour = 3_600_000L
 
-    /** Where Media3 goes from [from] to [to] in a video with a keyframe every [gap] ms */
-    private fun lands(from: Long, to: Long, gap: Long, most: Long = VeraSeekMode.ANYWHERE): Long {
-        val before = to / gap * gap
+    /** Where the player goes from [from] to [to] in a video with a keyframe every [gap] ms, the first at [first] */
+    private fun lands(from: Long, to: Long, gap: Long, most: Long = VeraSeekMode.ANYWHERE, first: Long = 0): Long {
+        val before = first + Math.floorDiv(to - first, gap) * gap
         val after = if (before == to) to else before + gap
-        return VeraSeekMode.parameters(VeraSeekMode.slackMs(from, to, hour, most))
-            .resolveSeekPositionUs(to * 1000, before * 1000, after * 1000) / 1000
+        return VeraSeekMode.landing(to * 1000, VeraSeekMode.parameters(VeraSeekMode.slackMs(from, to, hour, most))) {
+            it.resolveSeekPositionUs(to * 1000, before * 1000, after * 1000)
+        } / 1000
     }
 
     @Test
@@ -40,6 +41,45 @@ class VeraSeekModeTest {
             assertTrue("forward from $from", lands(from, from + 10_000, gap) in from + 5_000..from + 15_000)
             assertTrue("back from $from", lands(from, from - 10_000, gap) in from - 15_000..from - 5_000)
             assertTrue("a short slide", lands(from, from + 3_000, gap) > from)
+        }
+    }
+
+    /** Media3 would go to the earliest place it may, which is no keyframe: as slow as an exact jump, and 5 s off */
+    @Test
+    fun withNoKeyframeNearItGoesExactlyThere() {
+        assertEquals(80_000_000L, SeekParameters(5_000_000, 5_000_000).resolveSeekPositionUs(85_000_000, 72_000_000, 96_000_000))
+        assertEquals(85_000L, lands(75_000, 85_000, 24_000))
+        assertEquals("Skip intro", 95_000L, lands(10_000, 95_000, 61_000, VeraSeekMode.PART_MS))
+        for (from in 60_000L..400_000L step 700) for (gap in listOf(24_000L, 61_000L)) {
+            for ((to, most) in listOf(from + 10_000 to VeraSeekMode.ANYWHERE, from - 10_000 to VeraSeekMode.ANYWHERE, from + 85_000 to VeraSeekMode.PART_MS)) {
+                val at = lands(from, to, gap, most)
+                val near = minOf(to % gap, gap - to % gap)
+                if (near > 5_000) assertEquals("$from to $to, one every $gap", to, at)
+                else assertTrue("$from to $to, one every $gap: $at", at % gap == 0L && Math.abs(at - to) == near)
+            }
+        }
+    }
+
+    /** The earliest place it may go to can be a keyframe: that one shows at once */
+    @Test
+    fun aKeyframeRightAtTheEdgeIsTaken() {
+        for (gap in listOf(24_000L, 61_000L)) {
+            assertEquals(80_000L, lands(75_000, 85_000, gap, first = 80_000 - gap))
+            assertEquals("a millisecond too early", 85_000L, lands(75_000, 85_000, gap, first = 79_999 - gap))
+            assertEquals("back", 80_000L, lands(95_000, 85_000, gap, first = 80_000 - gap))
+            assertEquals("Skip intro", 90_000L, lands(10_000, 95_000, gap, VeraSeekMode.PART_MS, first = 90_000 - gap))
+            assertEquals("the edge after it", 90_000L, lands(75_000, 85_000, gap, first = 90_000 - gap))
+        }
+    }
+
+    /** Asked once more only where it could matter */
+    @Test
+    fun exactAndLongJumpsAreMedia3sOwn() {
+        for (parameters in listOf(SeekParameters.EXACT, SeekParameters.CLOSEST_SYNC, SeekParameters.PREVIOUS_SYNC, SeekParameters.NEXT_SYNC)) {
+            val asked = ArrayList<SeekParameters>()
+            val at = VeraSeekMode.landing(85_000_000, parameters) { asked += it; it.resolveSeekPositionUs(85_000_000, 72_000_000, 96_000_000) }
+            assertEquals(parameters.resolveSeekPositionUs(85_000_000, 72_000_000, 96_000_000), at)
+            assertEquals(listOf(parameters), asked)
         }
     }
 

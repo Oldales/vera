@@ -223,13 +223,16 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   (`VeraFrameClock.kt`), not the player's position, which is a few frames off when paused.
 - **Jumps in the player** (`VeraSeekMode.kt`, `SeekSpec.lean`): the viewer's own (±10 s, the bar, a slide, Skip intro, the small
   window's buttons) go through `veraJump` or `veraStep`, which may land on a keyframe nearby; a plain `exo.seekTo` is exact (watch
-  party, subtitles, reopening, `MediaSession`). Never call `setSeekParameters` anywhere else, and don't use bare `CLOSEST_SYNC` for
-  ±10 s: with keyframes over 20 s apart, forward goes back. The remote player's bar only jumps when the finger lifts (`SeekDrag`).
+  party, subtitles, reopening, `MediaSession`). With no keyframe that near, `VeraOwnText.Period` makes it exact too: Media3 alone
+  goes to the edge of what it may, 5 s off and just as slow. Never call `setSeekParameters` anywhere else, and don't use bare
+  `CLOSEST_SYNC` for ±10 s: with keyframes over 20 s apart, forward goes back. The remote player's bar only jumps when the finger lifts (`SeekDrag`).
 - **Before a video loads, nothing may wait** in `PlayerActivity.onCreate`. `PlayerHooks.prepared()` comes right after
-  `exo.prepare()`: what can be late starts there, as Google Cast does.
+  `exo.prepare()`: what can be late starts from there. The main thread is quiet long before the first picture, so what takes
+  time on it waits for `onRenderedFirstFrame`, as Google Cast does (`CastWithPicture`).
 - **The link check's connection is the player's** (`VeraHttp.streamClientBuilder`): OkHttp shares a connection only between clients
   with an equal `Dns`, so never set one on a stream client. The check's guard against this device's own addresses is in `StreamDns` and,
-  for connections the player already has, `localGuard`. A short answer is read to its end: `call.cancel()` closes the connection.
+  for connections the player already has, `localGuard`. A short answer is read to its end, for 150 ms at most:
+  `call.cancel()` closes the connection.
 - **Many subtitle lines at once:** Media3's renderer reads one line each time it draws, too few after a jump into a scene
   with a sign per frame. `DelayedText.kt` reads on until it's in time, 64 lines at most while it plays (`SubtitleReadSpec.lean`).
 - **Tracks that don't play aren't loaded** (`setLoadOnlySelectedTracks` in `VeraPlayback.kt`), so Media3 has nothing of an
@@ -292,7 +295,7 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
 - **Casting:** Google Cast's first start takes 0.15–0.25 s, so a title page starts it once drawn, mostly in the
   background (`CastStart.kt`, `CastStartSpec.lean`). `Cast.context`, `Cast.connected` and `Cast.watch` wait for that
   start: use them for Play, and `rememberCasting()` or `Cast.ready` while a screen is drawn. The phone's player never waits:
-  `Cast.whenReady` tells it, and its `prepared()` sends the start.
+  `Cast.whenReady` tells it, and it sends the start with its first picture (2 s without one at most).
   One playback on the TV is a `CastRun` (no SDK in it, so `CastRunTest` plays the TV through `CastTv`); screens read
   `Cast.state` and call `Cast`. Each load carries its playback and number (`customData`), and a status about another one says
   nothing. **A TV can't move a subtitle's lines**, so it gets the file that shows as 57 copies (`CastCopies.kt`), and a new timing is

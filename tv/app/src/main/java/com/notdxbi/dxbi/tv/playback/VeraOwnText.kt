@@ -13,6 +13,7 @@ import androidx.media3.common.util.Util
 import androidx.media3.decoder.DecoderInputBuffer
 import androidx.media3.exoplayer.FormatHolder
 import androidx.media3.exoplayer.LoadingInfo
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.source.MediaPeriod
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.SampleStream
@@ -333,6 +334,10 @@ class VeraOwnText(
             val audioPos = audio.bufferedUs(audioId)
             return if (audioPos == C.TIME_UNSET) base else minOf(base, audioPos)
         }
+
+        /** On a keyframe near there, or exactly there */
+        override fun getAdjustedSeekPositionUs(positionUs: Long, seekParameters: SeekParameters): Long =
+            VeraSeekMode.landing(positionUs, seekParameters) { inner.getAdjustedSeekPositionUs(positionUs, it) }
 
         override fun seekToUs(positionUs: Long): Long {
             var at = inner.seekToUs(positionUs)

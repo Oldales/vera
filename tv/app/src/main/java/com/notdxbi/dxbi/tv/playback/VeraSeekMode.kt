@@ -10,7 +10,8 @@ import kotlin.math.abs
 /**
  * Vera: how near to where it was asked a jump lands (`SeekSpec.lean`). An exact one decodes everything since the keyframe
  * before it, a second or more in a 4K file; the viewer's own ([veraJump], [veraStep]) may land on a keyframe near there,
- * whose picture shows at once. Plain [ExoPlayer.seekTo] is exact: a watch party, a subtitle's seek, another app's controls.
+ * whose picture shows at once, and are exact where there is none ([landing]). Plain [ExoPlayer.seekTo] is exact: a watch
+ * party, a subtitle's seek, another app's controls.
  */
 @OptIn(UnstableApi::class)
 object VeraSeekMode {
@@ -36,6 +37,19 @@ object VeraSeekMode {
         0L -> SeekParameters.EXACT
         ANYWHERE -> SeekParameters.CLOSEST_SYNC
         else -> SeekParameters(slackMs * 1000, slackMs * 1000)
+    }
+
+    /**
+     * Where a jump to [toUs] lands, by what the video says ([ask], Media3's `getAdjustedSeekPositionUs`). With no keyframe
+     * within the slack, Media3 goes to the earliest place it allows, which decodes as long as an exact jump: exactly there
+     * instead. That place can also be a keyframe itself, so the video is asked for the one before ([ask] only looks in the
+     * index it has).
+     */
+    internal fun landing(toUs: Long, parameters: SeekParameters, ask: (SeekParameters) -> Long): Long {
+        val at = ask(parameters)
+        val before = parameters.toleranceBeforeUs
+        if (before <= 0 || before == Long.MAX_VALUE || at != toUs - before) return at
+        return if (ask(SeekParameters.PREVIOUS_SYNC) == at) at else toUs
     }
 
     /**

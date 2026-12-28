@@ -1167,9 +1167,16 @@ object VeraHttp {
                         val head = if (body != null) {
                             val src = body.source()
                             // (what came before a connection failed still says what it is)
-                            val more = runCatching { src.request(if (short) PROBE_SHORT + 1 else 512L) }.getOrDefault(true)
+                            val ended = runCatching {
+                                !src.request(512L) || short && run {
+                                    // (the player waits for this answer: a server that doesn't end it soon isn't waited for.
+                                    // OkHttp takes the limit off again with the answer's end, before anyone else's turn)
+                                    src.timeout().deadline(PROBE_END_MS, TimeUnit.MILLISECONDS)
+                                    !src.request(PROBE_SHORT + 1)
+                                }
+                            }.getOrDefault(false)
                             val peek = src.buffer.clone()
-                            if (!short || more) call.cancel()
+                            if (!ended) call.cancel()
                             String(peek.readByteArray(minOf(peek.size, 512L)), Charsets.UTF_8)
                         } else {
                             ""
@@ -1222,6 +1229,9 @@ object VeraHttp {
 
     /** An answer to the link check up to this long is read to its end */
     private const val PROBE_SHORT = 1024L
+
+    /** How long the link check waits for that end, once it has what it needs */
+    private const val PROBE_END_MS = 150L
 
     /** No answer in time (counts as fine: the player gets its turn). */
     const val PROBE_TIMEOUT = "timeout"

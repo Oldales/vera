@@ -9,13 +9,15 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 - **Videos start sooner and jumps show a picture sooner (Android phone, tablet & TV):**
   - ±10 s, the seek bar, a slide and Skip intro land on a keyframe nearby instead of decoding up to the exact place: at most half
     the way off for jumps under a minute, and 5 s for Skip intro, whose button doesn't come back for the rest of the intro. Watch
-    parties, resuming and subtitles stay exact. On the remote's controls, dragging the bar moves only the bar until the finger lifts;
-    it used to jump at every move (`VeraSeekMode.kt`, `SeekLine.kt`, `PlayerControls.kt`, `SeekSpec.lean`).
+    parties, resuming and subtitles stay exact, and so is a jump with no keyframe that near. On the remote's controls,
+    dragging the bar moves only the bar until the finger lifts; it used to jump at every move (`VeraSeekMode.kt`,
+    `VeraOwnText.kt`, `SeekLine.kt`, `PlayerControls.kt`, `SeekSpec.lean`).
   - The player goes on with the connection of the link check before it. That never worked for real links: the check had a DNS of
-    its own, and OkHttp keeps such connections apart. The check still never asks this device's own addresses (`VeraHttp.kt`).
-  - Opening the player no longer waits for Google Cast's first start (0.15–0.25 s when no title page had started it) or for the
-    library that draws anime signs, which now loads with the first sign (`PhonePlayer.kt`, `Cast.kt`, `VeraSignStage.kt`,
-    `CastStartSpec.lean`).
+    its own, and OkHttp keeps such connections apart. The check still never asks this device's own addresses, and waits
+    0.15 s at most for the end of a server's answer once it has what it needs (`VeraHttp.kt`).
+  - Opening the player no longer waits for Google Cast's first start (0.15–0.25 s when no title page had started it), which now
+    comes with the first picture, or for the library that draws anime signs, which now loads with the first sign
+    (`PhonePlayer.kt`, `Cast.kt`, `CastStart.kt`, `VeraSignStage.kt`, `CastStartSpec.lean`).
   - Audio from another copy starts once 3.5 s of it are loaded, not 8 (`BorrowedAudio.kt`, `BorrowAudioSpec.lean`).
 - **The next episode starts sooner (Android phone, tablet & TV):** once Vera has picked the next episode, the page prepares its
   start while the current one still plays. Play Next then hands it to the player without waiting for Stremio's page to load it,

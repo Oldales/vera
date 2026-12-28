@@ -33,6 +33,9 @@ class VeraWarmProbeTest {
         // (one that sends the whole file, whatever was asked for: more is on its way than ever comes)
         "/whole" -> "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: 52428800\r\n\r\n${"x".repeat(600)}"
         "/long" -> "HTTP/1.1 206 Partial Content\r\nContent-Type: video/mp4\r\nTransfer-Encoding: chunked\r\n\r\n800\r\n${"x".repeat(2048)}\r\n"
+        // (two that send what was asked for and then nothing, not even the end)
+        "/stalls" -> "HTTP/1.1 206 Partial Content\r\nContent-Type: video/mp4\r\nTransfer-Encoding: chunked\r\n\r\n200\r\n${"x".repeat(512)}\r\n"
+        "/stalls-short" -> "HTTP/1.1 206 Partial Content\r\nContent-Type: video/mp4\r\nContent-Length: 800\r\n\r\n${"x".repeat(512)}"
         else -> "HTTP/1.1 206 Partial Content\r\nContent-Type: video/mp4\r\nContent-Range: bytes 0-511/52428800\r\nContent-Length: 512\r\n\r\n${"x".repeat(512)}"
     }
 
@@ -52,6 +55,7 @@ class VeraWarmProbeTest {
                                 val path = (input.readLine() ?: break).split(" ")[1]
                                 while (true) if ((input.readLine() ?: return@use).isEmpty()) break
                                 asked += path
+                                if (path == "/slow") Thread.sleep(400)
                                 s.getOutputStream().apply { write(answer(path).toByteArray(Charsets.ISO_8859_1)); flush() }
                             }
                         }
@@ -106,6 +110,32 @@ class VeraWarmProbeTest {
             assertTrue("$path waited for more", System.nanoTime() - before < 3_000_000_000)
             assertEquals(0, VeraHttp.streamPool.connectionCount())
         }
+    }
+
+    /** The check has its 512 bytes: the player doesn't wait up to the check's own time limit for the end */
+    @Test
+    fun anAnswerThatNeverEndsIsNotWaitedFor() {
+        for (path in listOf("/stalls", "/stalls-short")) {
+            val before = System.nanoTime()
+            val res = VeraHttp.probeStream("http://127.0.0.1:${server.localPort}$path", timeoutMs = 10_000, allowLoopback = true)
+            val tookMs = (System.nanoTime() - before) / 1_000_000
+            assertEquals("", res.reason)
+            assertEquals(206, res.status)
+            assertEquals(512, res.start.length)
+            assertTrue("$path took $tookMs ms", tookMs < 2_000)
+            assertEquals("its connection is no use to the player", 0, VeraHttp.streamPool.connectionCount())
+        }
+    }
+
+    /** The short wait for the end is the answer's, not the connection's: the player's own requests on it may take longer */
+    @Test
+    fun thatShortWaitEndsWithTheCheck() {
+        val base = "http://127.0.0.1:${server.localPort}"
+        VeraHttp.probeStream("$base/chunks", allowLoopback = true)
+        assertEquals(1, VeraHttp.streamPool.idleConnectionCount())
+        Thread.sleep(200)
+        assertEquals(512, play("$base/slow"))
+        assertEquals(1, connections.get())
     }
 
     /** With the check that real links get: OkHttp keeps connections apart by the DNS they were made with */

@@ -7,12 +7,16 @@ const source = (set, file) => readFileSync(new URL(`../../../tv/app/src/${set}/j
 const player = source("main", "PlayerActivity.kt");
 const phone = source("mobile", "PhonePlayer.kt");
 
-test("Google Cast starts after the video does, and the player never waits for it", () => {
+test("Google Cast starts with the first picture, and the player never waits for it", () => {
   // (Cast.context, connected and watch all wait for the first start)
   assert.doesNotMatch(phone, /Cast\.(context|connected|watch)\(/);
   assert.match(phone, /can && Cast\.ready/);
   assert.match(phone, /stopCastWait = Cast\.whenReady\(activity\)/);
-  assert.match(phone, /override fun prepared\(\) \{[\s\S]{0,400}?addIdleHandler \{\s+if \(session != null\) Cast\.start\(activity\)/);
+  // (a quiet moment of the main thread comes long before that picture)
+  assert.doesNotMatch(phone, /addIdleHandler/);
+  assert.equal(phone.split("Cast.start(").length, 2);
+  assert.match(phone, /override fun prepared\(\) \{[\s\S]{0,400}?CastWithPicture\([^\n]*\) \{ Cast\.start\(activity\) \}[\s\S]{0,200}?onRenderedFirstFrame\(\) = cast\.picture\(\)/);
+  assert.match(phone, /override fun release\(\) \{[\s\S]*?stopCastStart\?\.invoke\(\)/);
   const loads = player.indexOf("notifyFirstDraw()\n        exo.prepare()");
   assert.ok(loads > 0);
   assert.ok(player.indexOf("extras?.prepared()") > loads);

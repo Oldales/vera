@@ -40,3 +40,31 @@ class CastStart {
 
     fun failed() { if (state != State.READY) state = State.MISSING }
 }
+
+/**
+ * Sends Cast's start with a player's first picture, as part of it is on the main thread and would hold that up, or after
+ * [LATE_MS] without one (only sound, a slow link). Once, and not any more after [close]. [later] and [forget]: a Handler's.
+ */
+internal class CastWithPicture(later: (Runnable, Long) -> Unit, private val forget: (Runnable) -> Unit, private val start: () -> Unit) {
+    private var holds = true
+    private val late = Runnable(::picture)
+
+    init {
+        later(late, LATE_MS)
+    }
+
+    fun picture() {
+        if (!holds) return
+        close()
+        start()
+    }
+
+    fun close() {
+        holds = false
+        forget(late)
+    }
+
+    companion object {
+        const val LATE_MS = 2_000L
+    }
+}

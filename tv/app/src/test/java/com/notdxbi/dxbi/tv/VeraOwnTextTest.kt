@@ -4,6 +4,7 @@ import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.decoder.DecoderInputBuffer
 import androidx.media3.exoplayer.FormatHolder
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.source.MediaPeriod
 import androidx.media3.exoplayer.source.SampleStream
 import androidx.media3.exoplayer.trackselection.ExoTrackSelection
@@ -24,6 +25,7 @@ class VeraOwnTextTest {
     private var ahead = 90 * S
     private val theirs = fake<SampleStream> { name, _ -> error(name) }
     private var restartedAt = C.TIME_UNSET
+    private var keyframes = emptyList<Long>()
     /** As ProgressiveMediaPeriod has it: a track it still plays can't be turned on once more */
     private val playing = HashMap<Int, String?>()
 
@@ -32,6 +34,13 @@ class VeraOwnTextTest {
         when (name) {
             "getBufferedPositionUs" -> ahead
             "readDiscontinuity" -> restartedAt
+            "getAdjustedSeekPositionUs" -> {
+                // (as ProgressiveMediaPeriod: a file that can't be jumped in starts over)
+                val to = args[0] as Long
+                val before = keyframes.lastOrNull { it <= to } ?: keyframes.firstOrNull()
+                if (before == null) 0L
+                else (args[1] as SeekParameters).resolveSeekPositionUs(to, before, if (before == to) to else keyframes.firstOrNull { it > to } ?: before)
+            }
             "seekToUs" -> args[0].also { calls += if ((args[0] as Long) < 0) "clear" else "seek $it" }
             "selectTracks" -> {
                 val picked = args[0] as Array<ExoTrackSelection?>
@@ -192,6 +201,28 @@ class VeraOwnTextTest {
         assertEquals(listOf(3), lines())
         p.seekToUs(10 * S)
         assertEquals(emptyList<Int>(), lines())
+    }
+
+    @Test
+    fun `a jump lands on a keyframe near there, or exactly there`() {
+        val p = period()
+        val near = SeekParameters(5 * S, 5 * S)
+        for (gap in listOf(24L, 61L)) {
+            // (Media3's own answer is 80 s, which is no keyframe)
+            keyframes = listOf(79 - gap, 79, 79 + gap).map { it * S }
+            assertEquals(80 * S, inner.getAdjustedSeekPositionUs(85 * S, near))
+            assertEquals(85 * S, p.getAdjustedSeekPositionUs(85 * S, near))
+            keyframes = listOf(80 - gap, 80, 80 + gap).map { it * S }
+            assertEquals("80 s is one here", 80 * S, p.getAdjustedSeekPositionUs(85 * S, near))
+            assertEquals(80 * S, p.getAdjustedSeekPositionUs(78 * S, near))
+        }
+        assertEquals(85 * S, p.getAdjustedSeekPositionUs(85 * S, SeekParameters.EXACT))
+        assertEquals(80 * S, p.getAdjustedSeekPositionUs(85 * S, SeekParameters.CLOSEST_SYNC))
+        keyframes = listOf(20 * S)
+        assertEquals("before the first one", 2 * S, p.getAdjustedSeekPositionUs(2 * S, near))
+        keyframes = emptyList()
+        assertEquals("a file that can't be jumped in", 0L, p.getAdjustedSeekPositionUs(85 * S, near))
+        assertEquals(0L, p.getAdjustedSeekPositionUs(5 * S, near))
     }
 
     private companion object {
