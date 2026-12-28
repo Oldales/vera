@@ -261,7 +261,6 @@ def FAST_CATALOG_MIN : Nat := 12
     studio, network, and credits fan-out):
     - default audience only (`staticAllowed .neighbors` and `.franchise`),
     - static edge assets enabled (not in cooldown),
-    - AI reranking off,
     - parallel TMDB detail succeeded (`detailOk`, supplying genres, `belongs_to_collection`, and recs/similar),
     - detail carried at least one genre (`hasGenres`),
     - static neighbor lookup succeeded (`catOk`) and returned at least one catalog neighbor (`hasCatalogNeighbors`),
@@ -270,13 +269,15 @@ def FAST_CATALOG_MIN : Nat := 12
       detail confirms `belongs_to_collection` is absent (`hasCollectionOrStandaloneMovie`, preserving
       TMDB/TVDB/AniList and series sibling collection building),
     - at least `FAST_CATALOG_MIN` eligible candidates remain after collection exclusions.
+    AI reranking (`wantAi`) is layered directly on top of C2 (synchronous `cachedMoreLike` hit or
+    background `refine()` via `fastPathAiRefineAllowed`), since the parallel TMDB detail call already
+    carries `credits` and `keywords`.
     Note on adult filtering: static shards and `ids.json` strictly omit `is_adult = 1`, while TMDB-sourced
     recommendations/similar pass the same `isAdultMetaRow` / `adult` filtering as the full path
     (so C2 candidates are a subset of full-path eligibility). -/
 def catalogFastPathAllowed
     (a : Audience)
     (staticEnabled : Bool)
-    (wantAi : Bool)
     (detailOk : Bool)
     (hasGenres : Bool)
     (catOk : Bool)
@@ -287,7 +288,6 @@ def catalogFastPathAllowed
   staticAllowed .neighbors a
     && staticAllowed .franchise a
     && staticEnabled
-    && !wantAi
     && detailOk
     && hasGenres
     && catOk
@@ -297,58 +297,145 @@ def catalogFastPathAllowed
     && decide (validCount ≥ FAST_CATALOG_MIN)
 
 theorem fast_path_never_for_restricted (a : Audience)
-    (staticEnabled wantAi detailOk hasGenres catOk hasCatNb frComplete hasColOrStandalone : Bool) (n : Nat)
+    (staticEnabled detailOk hasGenres catOk hasCatNb frComplete hasColOrStandalone : Bool) (n : Nat)
     (h : a.kidsSafe = true ∨ a.maxAge.isSome = true ∨ a.includeAdult = true) :
-    catalogFastPathAllowed a staticEnabled wantAi detailOk hasGenres catOk hasCatNb frComplete hasColOrStandalone n = false := by
+    catalogFastPathAllowed a staticEnabled detailOk hasGenres catOk hasCatNb frComplete hasColOrStandalone n = false := by
   have hna := restricted_never_static_neighbors a h
   simp [catalogFastPathAllowed, hna]
 
 theorem fast_path_never_when_static_down (a : Audience)
-    (wantAi detailOk hasGenres catOk hasCatNb frComplete hasColOrStandalone : Bool) (n : Nat) :
-    catalogFastPathAllowed a false wantAi detailOk hasGenres catOk hasCatNb frComplete hasColOrStandalone n = false := by
-  simp [catalogFastPathAllowed]
-
-theorem fast_path_never_when_ai_rerank_on (a : Audience)
-    (staticEnabled detailOk hasGenres catOk hasCatNb frComplete hasColOrStandalone : Bool) (n : Nat) :
-    catalogFastPathAllowed a staticEnabled true detailOk hasGenres catOk hasCatNb frComplete hasColOrStandalone n = false := by
+    (detailOk hasGenres catOk hasCatNb frComplete hasColOrStandalone : Bool) (n : Nat) :
+    catalogFastPathAllowed a false detailOk hasGenres catOk hasCatNb frComplete hasColOrStandalone n = false := by
   simp [catalogFastPathAllowed]
 
 theorem fast_path_never_when_detail_failed (a : Audience)
-    (staticEnabled wantAi hasGenres catOk hasCatNb frComplete hasColOrStandalone : Bool) (n : Nat) :
-    catalogFastPathAllowed a staticEnabled wantAi false hasGenres catOk hasCatNb frComplete hasColOrStandalone n = false := by
+    (staticEnabled hasGenres catOk hasCatNb frComplete hasColOrStandalone : Bool) (n : Nat) :
+    catalogFastPathAllowed a staticEnabled false hasGenres catOk hasCatNb frComplete hasColOrStandalone n = false := by
   simp [catalogFastPathAllowed]
 
 theorem fast_path_never_without_genres (a : Audience)
-    (staticEnabled wantAi detailOk catOk hasCatNb frComplete hasColOrStandalone : Bool) (n : Nat) :
-    catalogFastPathAllowed a staticEnabled wantAi detailOk false catOk hasCatNb frComplete hasColOrStandalone n = false := by
+    (staticEnabled detailOk catOk hasCatNb frComplete hasColOrStandalone : Bool) (n : Nat) :
+    catalogFastPathAllowed a staticEnabled detailOk false catOk hasCatNb frComplete hasColOrStandalone n = false := by
   simp [catalogFastPathAllowed]
 
 theorem fast_path_never_when_catalog_failed (a : Audience)
-    (staticEnabled wantAi detailOk hasGenres hasCatNb frComplete hasColOrStandalone : Bool) (n : Nat) :
-    catalogFastPathAllowed a staticEnabled wantAi detailOk hasGenres false hasCatNb frComplete hasColOrStandalone n = false := by
+    (staticEnabled detailOk hasGenres hasCatNb frComplete hasColOrStandalone : Bool) (n : Nat) :
+    catalogFastPathAllowed a staticEnabled detailOk hasGenres false hasCatNb frComplete hasColOrStandalone n = false := by
   simp [catalogFastPathAllowed]
 
 theorem fast_path_never_without_catalog_neighbors (a : Audience)
-    (staticEnabled wantAi detailOk hasGenres catOk frComplete hasColOrStandalone : Bool) (n : Nat) :
-    catalogFastPathAllowed a staticEnabled wantAi detailOk hasGenres catOk false frComplete hasColOrStandalone n = false := by
+    (staticEnabled detailOk hasGenres catOk frComplete hasColOrStandalone : Bool) (n : Nat) :
+    catalogFastPathAllowed a staticEnabled detailOk hasGenres catOk false frComplete hasColOrStandalone n = false := by
   simp [catalogFastPathAllowed]
 
 theorem fast_path_never_when_franchise_incomplete (a : Audience)
-    (staticEnabled wantAi detailOk hasGenres catOk hasCatNb hasColOrStandalone : Bool) (n : Nat) :
-    catalogFastPathAllowed a staticEnabled wantAi detailOk hasGenres catOk hasCatNb false hasColOrStandalone n = false := by
+    (staticEnabled detailOk hasGenres catOk hasCatNb hasColOrStandalone : Bool) (n : Nat) :
+    catalogFastPathAllowed a staticEnabled detailOk hasGenres catOk hasCatNb false hasColOrStandalone n = false := by
   simp [catalogFastPathAllowed]
 
 theorem fast_path_never_without_collection_or_standalone_movie (a : Audience)
-    (staticEnabled wantAi detailOk hasGenres catOk hasCatNb frComplete : Bool) (n : Nat) :
-    catalogFastPathAllowed a staticEnabled wantAi detailOk hasGenres catOk hasCatNb frComplete false n = false := by
+    (staticEnabled detailOk hasGenres catOk hasCatNb frComplete : Bool) (n : Nat) :
+    catalogFastPathAllowed a staticEnabled detailOk hasGenres catOk hasCatNb frComplete false n = false := by
   simp [catalogFastPathAllowed]
 
 theorem fast_path_never_when_under_min (a : Audience)
-    (staticEnabled wantAi detailOk hasGenres catOk hasCatNb frComplete hasColOrStandalone : Bool) (n : Nat)
+    (staticEnabled detailOk hasGenres catOk hasCatNb frComplete hasColOrStandalone : Bool) (n : Nat)
     (h : n < FAST_CATALOG_MIN) :
-    catalogFastPathAllowed a staticEnabled wantAi detailOk hasGenres catOk hasCatNb frComplete hasColOrStandalone n = false := by
+    catalogFastPathAllowed a staticEnabled detailOk hasGenres catOk hasCatNb frComplete hasColOrStandalone n = false := by
   have hge : ¬ (n ≥ FAST_CATALOG_MIN) := Nat.not_le.mpr h
   simp [catalogFastPathAllowed, hge]
+
+/-- Whether C2 fast path schedules background AI reranking (`refine()`) after returning the fast row:
+    only when AI reranking is active (`wantAi`), detail carried valid `credits` + `keywords` for the
+    AI prompt (`detailAiMetaOk`), the initial C2 row resolved completely (`rowComplete`), viewer/AI
+    settings did not change mid-flight (`settingsHeld`), and no 14-day cached AI order was already
+    applied synchronously (`!hasCachedAi`). -/
+def fastPathAiRefineAllowed
+    (wantAi : Bool)
+    (detailAiMetaOk : Bool)
+    (rowComplete : Bool)
+    (settingsHeld : Bool)
+    (hasCachedAi : Bool) : Bool :=
+  wantAi && detailAiMetaOk && rowComplete && settingsHeld && !hasCachedAi
+
+theorem ai_refine_never_when_ai_off (detailAiMetaOk rowComplete settingsHeld hasCachedAi : Bool) :
+    fastPathAiRefineAllowed false detailAiMetaOk rowComplete settingsHeld hasCachedAi = false := by
+  simp [fastPathAiRefineAllowed]
+
+theorem ai_refine_never_when_cached (wantAi detailAiMetaOk rowComplete settingsHeld : Bool) :
+    fastPathAiRefineAllowed wantAi detailAiMetaOk rowComplete settingsHeld true = false := by
+  simp [fastPathAiRefineAllowed]
+
+theorem ai_refine_never_when_detail_meta_incomplete (wantAi rowComplete settingsHeld hasCachedAi : Bool) :
+    fastPathAiRefineAllowed wantAi false rowComplete settingsHeld hasCachedAi = false := by
+  simp [fastPathAiRefineAllowed]
+
+theorem ai_refine_never_when_row_incomplete (wantAi detailAiMetaOk settingsHeld hasCachedAi : Bool) :
+    fastPathAiRefineAllowed wantAi detailAiMetaOk false settingsHeld hasCachedAi = false := by
+  simp [fastPathAiRefineAllowed]
+
+theorem ai_refine_never_when_settings_changed (wantAi detailAiMetaOk rowComplete hasCachedAi : Bool) :
+    fastPathAiRefineAllowed wantAi detailAiMetaOk rowComplete false hasCachedAi = false := by
+  simp [fastPathAiRefineAllowed]
+
+/-- Whether an async C2 `refine()` result may replace the cached More Like This row:
+    must not be aborted, IMDb resolution must succeed completely (`ok`), at least `FAST_CATALOG_MIN`
+    titles must survive, and `aiValid` (`Date.now() < aiUntil && settingsHeld()`) must still hold. -/
+def fastPathAiRefineAccept (aborted ok : Bool) (listLen : Nat) (aiValid : Bool) : Bool :=
+  !aborted && ok && decide (listLen ≥ FAST_CATALOG_MIN) && aiValid
+
+theorem ai_refine_accept_never_when_aborted (ok : Bool) (n : Nat) (aiValid : Bool) :
+    fastPathAiRefineAccept true ok n aiValid = false := by
+  simp [fastPathAiRefineAccept]
+
+theorem ai_refine_accept_never_when_under_min (aborted ok : Bool) (n : Nat) (aiValid : Bool)
+    (h : n < FAST_CATALOG_MIN) :
+    fastPathAiRefineAccept aborted ok n aiValid = false := by
+  have hge : ¬ (n ≥ FAST_CATALOG_MIN) := Nat.not_le.mpr h
+  simp [fastPathAiRefineAccept, hge]
+
+theorem ai_refine_accept_never_when_invalid (aborted ok : Bool) (n : Nat) :
+    fastPathAiRefineAccept aborted ok n false = false := by
+  simp [fastPathAiRefineAccept]
+
+/-- Whether a C2 fast-path return is marked `complete` (eligible for caching / AI refine):
+    requires IMDb row resolution `rowOk`, unchanged viewer/AI settings (`settingsHeld`), and — when
+    AI reranking is enabled — valid `credits` + `keywords` from TMDB detail (`detailAiMetaOk`). -/
+def fastPathComplete (rowOk settingsHeld wantAi detailAiMetaOk : Bool) : Bool :=
+  rowOk && settingsHeld && (!wantAi || detailAiMetaOk)
+
+theorem fast_path_incomplete_when_ai_missing_detail_meta (rowOk settingsHeld : Bool) :
+    fastPathComplete rowOk settingsHeld true false = false := by
+  simp [fastPathComplete]
+
+theorem fast_path_complete_ignores_detail_meta_when_ai_off (rowOk settingsHeld detailAiMetaOk : Bool) :
+    fastPathComplete rowOk settingsHeld false detailAiMetaOk = (rowOk && settingsHeld) := by
+  simp [fastPathComplete]
+
+/-- AI rerank cache (`vera.moreLikeAi`) tags candidate pool provenance (`poolTag = "c2"` vs `""`)
+    so C2's ~40-title pool and the full path's pool never collide or block fresh AI scoring. -/
+inductive AiPoolKind where
+  | full
+  | c2
+  deriving DecidableEq, Repr
+
+def aiPoolTag : AiPoolKind → String
+  | .full => ""
+  | .c2 => "c2"
+
+def aiMoreCacheKey (base : String) (pool : AiPoolKind) : String :=
+  match aiPoolTag pool with
+  | "" => base
+  | tag => base ++ ":" ++ tag
+
+theorem c2_and_full_ai_cache_keys_distinct (base : String) :
+    aiMoreCacheKey base .c2 ≠ aiMoreCacheKey base .full := by
+  intro h
+  have hlen : (aiMoreCacheKey base .c2).length = (aiMoreCacheKey base .full).length := congrArg String.length h
+  simp [aiMoreCacheKey, aiPoolTag] at hlen
+  have h1 : (":").length = 1 := by decide
+  have h2 : ("c2").length = 2 := by decide
+  omega
 
 /-- Static bidirectional TMDB<->IMDb ID map (`/s/v1/ids.json`) emits only non-adult rows with valid
     positive 32-bit IDs (`<= 2^31 - 1`), is only read/warmed for the default audience when static

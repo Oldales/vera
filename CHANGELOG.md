@@ -11,8 +11,9 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   through it on a real iPhone or iPad (`ios/install`, `ios/INSTALL-PLAN.md`, `ios/README.md`).
 - **Faster title-page posters, About, and More Like This (all platforms):** Title-page More Like This now blends static
   catalog neighbors (Layer 2 + Layer 3) directly with TMDB `recommendations` + `similar` from the parallel detail call
-  when catalog neighbors are available and AI reranking is off (default audience only; requires TMDB detail), skipping the
-  16× keyword discover, studio, network, and credits fan-out while keeping 0 extra Cloudflare Worker calls. A single
+  when catalog neighbors are available (default audience only; requires TMDB detail), skipping the 16× keyword discover,
+  studio, network, and credits fan-out while keeping 0 extra Cloudflare Worker calls — including when AI reranking is on
+  (applying cached AI order synchronously or running background `refine()` on top of C2). A single
   non-adult static bidirectional ID map (`/s/v1/ids.json`, ~179 KB Brotli, 24h cache, isolated backoff on 404, stored in
   compact sorted `Int32Array`/`IntArray` tables) lets default-audience title opens skip TMDB `/find` and `/external_ids`
   lookups (`tools/catalog-builder/static-assets.mjs`, `vera/reco/catalog.js`, `vera/reco/more-like.js`,
