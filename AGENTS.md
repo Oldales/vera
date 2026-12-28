@@ -226,7 +226,9 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   `SubtitleAutoSpec.lean`). With − and + `DelayedText` moves only the lines (`VeraTextLines`) and has the renderer start over, on
   the playback thread; every place those lines are read from is the video's less the delay. HLS and DASH (`VeraOwnText.hosts`
   says no, `textSwitch` is null) keep their files in the `MediaItem` and the seek, and so do lines Media3 serves itself, like
-  closed captions (`DelayedText.needsSeek`).
+  closed captions (`DelayedText.needsSeek`). A slot gets other files later, so what's made for a file (`VeraSubtitleLead`) goes by
+  that file's own id, never the slot's. The viewer's own picks drop a file still on its way (`host::userSubtitleAction`, phone and
+  TV); one Vera picked that can't be had makes way for the next (`onLateSubtitleFailed`).
 - **Signs are drawn by libass** (`VeraSignStage.kt`, `SubtitleStageSpec.lean`), on a thread of its own. A sign's line travels
   behind the words of its cue (`VeraSignLines.kt`), `DelayedText.kt` takes it off, `VeraMkv.kt` hands over the file's
   fonts. `VeraFrameClock` tells of each frame about 50 ms early and `VeraFramePace.kt` guesses the next one; a drawing

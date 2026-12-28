@@ -7,7 +7,9 @@ import androidx.media3.common.Player
 import androidx.media3.common.TrackGroup
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.TrackSelectionParameters
+import androidx.media3.common.Tracks
 import androidx.media3.common.text.Cue
+import androidx.media3.common.text.CueGroup
 import androidx.media3.decoder.DecoderInputBuffer
 import androidx.media3.exoplayer.FormatHolder
 import androidx.media3.exoplayer.Renderer
@@ -80,12 +82,17 @@ class VeraTextSwitchTest {
         isAudio = { it.trackGroup === soundGroup }, isText = { it.trackGroup !== soundGroup && it.trackGroup !== pictureGroup },
     )
 
-    // ---- Media3's renderer: a line each time it draws, and what it has read shows from its start to its end
+    // ---- Media3's renderer: it reads once each time it draws, and what kind of lines they are is a read of its own. What it
+    // has read shows from its start to its end
 
     private var stream: SampleStream? = null
     private var held = ArrayList<Pair<Long, String>>()
     private var shown = ""
     private var cleared = 0
+    private var ended = false
+    /** What each read brought */
+    private val results = ArrayList<Int>()
+    private var draws = 0
     private var state = Renderer.STATE_STARTED
 
     private fun named(data: Byte) = if (data >= 60) "own ${data - 60}" else FILES[data / 10] + " " + LINES[data % 10].first
@@ -93,16 +100,17 @@ class VeraTextSwitchTest {
 
     private val renderer = fake<Renderer> { name, args ->
         when (name) {
-            "enable" -> { stream = args.first { it is SampleStream } as SampleStream; held.clear(); null }
+            "enable" -> { stream = args.first { it is SampleStream } as SampleStream; held.clear(); ended = false; null }
             "getState" -> state
             "getStream" -> stream
             "disable" -> { stream = null; held.clear(); shown = ""; null }
-            "resetPosition" -> { assertEquals(true, args[1]); held.clear(); shown = ""; cleared++; null }
+            "resetPosition" -> { assertEquals(true, args[1]); held.clear(); ended = false; shown = ""; cleared++; null }
             "render" -> {
                 val now = args[0] as Long - START
                 val buffer = DecoderInputBuffer(DecoderInputBuffer.BUFFER_REPLACEMENT_MODE_NORMAL)
-                if (stream!!.readData(FormatHolder(), buffer, 0) == C.RESULT_FORMAT_READ) stream!!.readData(FormatHolder(), buffer, 0)
-                if (!buffer.isEndOfStream) buffer.data?.let { held += buffer.timeUs to named(it.get(0)) }
+                if (!ended) results += stream!!.readData(FormatHolder(), buffer, 0)
+                if (buffer.isEndOfStream) ended = true
+                else buffer.data?.let { held += buffer.timeUs to named(it.get(0)) }
                 shown = held.filter { (start, words) -> start <= now && now < until(words) }.joinToString("+") { it.second }
                 null
             }
@@ -114,7 +122,10 @@ class VeraTextSwitchTest {
     private val out = VeraLeadOutput({ group -> led = group.cues.joinToString("+") { it.text.toString() } }, { it.run() }) { lead }
     private val text = DelayedText(renderer, clock = { 0 }, output = out) { delayMs * 1000 }
 
-    private fun draw() = text.render(START + nowUs, 0)
+    private fun draw() {
+        draws++
+        text.render(START + nowUs, 0)
+    }
 
     // ---- The player: it chooses tracks when its parameters change
 
@@ -149,6 +160,9 @@ class VeraTextSwitchTest {
 
     private val player = fake<Player> { name, args ->
         when (name) {
+            "getCurrentTracks" -> Tracks((listOf(pictureGroup, soundGroup, english) + slots.groups).map { group ->
+                Tracks.Group(group, false, intArrayOf(C.FORMAT_HANDLED), booleanArrayOf(before.any { it?.trackGroup === group }))
+            })
             "getTrackSelectionParameters" -> parameters
             "setTrackSelectionParameters" -> { parameters = args[0] as TrackSelectionParameters; null }
             else -> error("the video hears of it: $name")
@@ -159,6 +173,7 @@ class VeraTextSwitchTest {
 
     private val initial = LateSubtitle("https://s.example/a.srt", "eng", "English", start = true)
     private val late = LateSubtitle("https://s.example/b.srt", "fre", "French")
+    private val third = LateSubtitle("https://s.example/c.srt", "ger", "German")
     private val reads = ArrayList<String>()
     private val coming = ArrayDeque<Runnable>()
     private var broken = 0
@@ -217,6 +232,133 @@ class VeraTextSwitchTest {
         assertEquals("nothing the video had to do anything for", emptyList<String>(), video)
         assertSame(picture, streams[0])
         assertSame(sound, streams[1])
+    }
+
+    @Test
+    fun `turned on while the video is stopped, the line being said shows in the one drawing there is`() {
+        state = Renderer.STATE_ENABLED
+        play(at = 21)
+        ready(initial, 0)
+        switch.show(initial)
+        assertEquals("a 20", shown)
+        assertEquals("nobody else drew", 1, draws)
+        assertEquals("what comes first is no line", listOf(C.RESULT_FORMAT_READ, C.RESULT_BUFFER_READ), results.take(2))
+        // the video's own, which the player turns on: one drawing as well
+        choose(english)
+        draw()
+        assertEquals("own 20", shown)
+        // two at once, the first of which began long ago
+        slots.activate(late, listOf(
+            VeraSubtitleFile.EncodedCue(0, 24 * S, byteArrayOf(12)), VeraSubtitleFile.EncodedCue(18 * S, 33 * S, byteArrayOf(13)),
+        ))
+        draws = 0
+        switch.show(late)
+        assertEquals("b 20+b 30", shown)
+        assertEquals(1, draws)
+    }
+
+    @Test
+    fun `what was made for one file never shows over a later one in its slot`() {
+        fun gets(): String { led = ""; out.onCues(CueGroup(listOf(Cue.Builder().setText("its own").build()), 0)); return led }
+        val words = VeraSubtitleFile(listOf(CuesWithTiming(listOf(Cue.Builder().setText("led").build()), 0, 60 * S)), replaces = false)
+        play(at = 21)
+        ready(initial, 0)
+        switch.show(initial)
+        val slot = before[2]!!.trackGroup.id
+        // (what Auto-sync leaves when it's turned off, and nobody takes away in this test)
+        val id = VeraSubtitles.lateId(initial)
+        lead = VeraSubtitleLead(id, id, words, 1.0, 0.0)
+        draw()
+        assertEquals("led", led)
+        assertEquals("", gets())
+        for ((sub, file) in listOf(late to 1, third to 2)) {
+            ready(sub, file)
+            switch.show(sub)
+            led = ""
+            draw()
+            assertEquals("", led)
+            assertEquals("its own", gets())
+            assertEquals("${FILES[file]} 20", shown)
+        }
+        assertEquals("the third is where the first was", slot, before[2]!!.trackGroup.id)
+        // the first again, in the other slot now: it's for that one
+        ready(initial, 0)
+        switch.show(initial)
+        assertFalse(slot == before[2]!!.trackGroup.id)
+        draw()
+        assertEquals("led", led)
+    }
+
+    // ---- The menu: the controller and what stands between it and the player are the real ones, on the phone and a TV alike
+
+    private val adapter = ExoTrackPlayerAdapter(
+        player, onAttachLateSubtitle = { sub, _ -> switch.show(sub) }, onUserSubtitleActionCallback = { switch.cancel() }, standbyFormat = slots::formatFor,
+    )
+    private val menu = PlayerTrackController(
+        adapter,
+        prefs = object : TrackPrefsPort {
+            override fun read() = TrackPrefs()
+            override fun saveAudio(lang: String?) = Unit
+            override fun saveSubtitles(value: String?) = Unit
+        },
+        clock = object : TrackClock { override fun elapsedMs() = 0L },
+        scheduler = object : TrackScheduler {
+            override fun scheduleOnce(delayMs: Long, action: () -> Unit) = Unit
+            override fun cancel() = Unit
+        },
+    )
+    private fun inMenu(sub: LateSubtitle) = menu.subtitleChoices().single { it.id == VeraSubtitles.lateId(sub) }
+
+    @Test
+    fun `picking what already shows, or off once more, drops a file still on its way`() {
+        play(at = 21)
+        ready(initial, 0)
+        switch.show(initial)
+        menu.onLateSubtitlesUpdated(listOf(initial, late))
+        // a slow one, and back
+        menu.pickSubtitle(inMenu(late))
+        assertEquals(1, coming.size)
+        menu.pickSubtitle(inMenu(initial))
+        coming.removeFirst().run()
+        assertEquals(initial, slots.subtitleIn(slots.activeSlotId))
+        draw()
+        assertEquals("a 20", shown)
+        // off, a slow one, and off again
+        menu.disableSubtitles()
+        menu.pickSubtitle(inMenu(late))
+        menu.disableSubtitles()
+        coming.removeFirst().run()
+        assertNull(before[2])
+        assertEquals("nor read any more", emptyList<String>(), reads)
+        assertEquals(0, failures)
+    }
+
+    @Test
+    fun `a menu that is behind picks the file it names, never what a slot has by now`() {
+        play(at = 21)
+        ready(initial, 0)
+        switch.show(initial)
+        menu.onLateSubtitlesUpdated(listOf(initial, late))
+        val old = inMenu(initial)
+        assertFalse(old.isLate)
+        ready(late, 1)
+        switch.show(late)
+        val now = before[2]
+        // the slot it was in is hidden, and the other one has something else
+        for (place in listOf(old.groupIndex, inMenu(late).groupIndex)) {
+            adapter.selectSubtitle(old.copy(groupIndex = place))
+            adapter.selectSubtitle(old.copy(groupIndex = place, id = "gone"))
+        }
+        adapter.selectSubtitle(old.copy(id = null))
+        assertSame(now, before[2])
+        // (a track of the video itself still goes by its place)
+        adapter.selectSubtitle(old.copy(groupIndex = 2, id = "gone"))
+        assertSame(english, before[2]!!.trackGroup)
+        switch.show(late)
+        menu.pickSubtitle(old)
+        draw()
+        assertEquals("a 20", shown)
+        assertEquals(initial, slots.subtitleIn(slots.activeSlotId))
     }
 
     @Test
@@ -428,7 +570,7 @@ class VeraTextSwitchTest {
         /** Where the video begins on the renderer's clock, as Media3 has it */
         const val START = 1_000_000_000_000L
         val LINES = listOf(0 to 4, 10 to 14, 20 to 24, 30 to 33)
-        val FILES = listOf("a", "b")
+        val FILES = listOf("a", "b", "c")
         val FILE = VeraSubtitleFile(emptyList(), replaces = false)
     }
 }

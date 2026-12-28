@@ -222,3 +222,71 @@ theorem late_changes_nothing (now was : Asked) (file : Nat) (h : now ≠ was) : 
 
 theorem in_time_shows (was : Asked) (file : Nat) : (was.arrives was file).chosen = file := by
   simp [Asked.arrives]
+
+/-- What the viewer does with the subtitles, on the phone and on a TV alike (`PlayerHost.userSubtitleAction`): whatever was on
+its way isn't wanted any more, also when the player goes on showing what it did -/
+def Asked.acts (a : Asked) (chosen : Nat) : Asked := ⟨a.turn + 1, chosen⟩
+
+/-- **Picking what already shows, or Off once more, drops the file on its way** (by `chosen` alone it would still come). -/
+theorem act_drops_late (was : Asked) (chosen file : Nat) : (was.acts chosen).arrives was file = was.acts chosen := by
+  apply late_changes_nothing
+  intro h
+  have := congrArg Asked.turn h
+  simp only [Asked.acts] at this
+  omega
+
+/-! ## A slot's next file, and what was made for the one before
+
+There are two slots, so a third file is in the first one's again. A lead (`VeraSubtitleLead`) therefore says which file it's
+for, not which slot. -/
+
+/-- What a slot has -/
+structure Slot where
+  slot : Nat
+  file : Nat
+  deriving DecidableEq, Repr
+
+/-- Whether the lead made for the file `made` shows instead of what this slot has -/
+def leads (made : Nat) (now : Slot) : Bool := decide (made = now.file)
+
+/-- **A lead never shows over another file**, whichever slot that is in. -/
+theorem lead_only_its_file (made : Nat) (now : Slot) (h : now.file ≠ made) : leads made now = false := by
+  simp [leads, Ne.symm h]
+
+/-- In the other slot the same file is still its file. -/
+theorem lead_follows_its_file (made slot : Nat) : leads made ⟨slot, made⟩ = true := by simp [leads]
+
+/-- The slot alone can't tell: file 1 in slot 0, file 2 in slot 1, file 3 in slot 0. -/
+example : let first : Slot := ⟨0, 1⟩
+    let third : Slot := ⟨0, 3⟩
+    first.slot = third.slot ∧ leads first.file third = false := by decide
+
+/-! ## Turned on while the video is stopped
+
+Media3's renderer reads once each time it draws, and what comes out first is only what kind of lines they are. A stopped video
+hardly draws, so the first drawing reads on by itself (`TimedSigns.late` in `DelayedText.kt`). -/
+
+/-- What one read brings -/
+inductive Read | kind | line (l : Line)
+  deriving DecidableEq, Repr
+
+/-- The lines read in one drawing: on past the kind, and until one starts after `soon` -/
+def readOn (soon : Int) : List Read → List Line
+  | [] => []
+  | .kind :: rest => readOn soon rest
+  | .line l :: rest => if l.start ≤ soon then l :: readOn soon rest else [l]
+
+/-- **Every line that has started is read in the first drawing** (they come in the order they start). -/
+theorem first_drawing_has_it (soon : Int) (ls : List Line) (o : ls.Pairwise fun a b => a.start ≤ b.start) (l : Line)
+    (m : l ∈ ls) (h : l.start ≤ soon) : l ∈ readOn soon (.kind :: ls.map .line) := by
+  simp only [readOn]
+  induction ls with
+  | nil => simp at m
+  | cons k ks ih =>
+    rw [List.pairwise_cons] at o
+    simp only [List.map_cons, readOn]
+    rcases List.mem_cons.1 m with rfl | m
+    · simp [h]
+    · have := o.1 l m
+      rw [ite_eq_left (by omega)]
+      exact List.mem_cons_of_mem _ (ih o.2 m)

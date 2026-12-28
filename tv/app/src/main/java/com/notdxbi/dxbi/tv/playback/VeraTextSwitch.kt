@@ -14,7 +14,7 @@ import java.util.concurrent.Executor
  *
  * [read] gets a file and may block, so it runs on [background]; all else is on the main thread, which [main] goes back to.
  * [drawNow] has the player draw at once, also a stopped one, which by itself does so about once a second.
- * [failed]: a file couldn't be had, and what showed before stays.
+ * [failed]: this file couldn't be had, and what showed before stays.
  */
 @OptIn(UnstableApi::class)
 class VeraTextSwitch(
@@ -25,7 +25,7 @@ class VeraTextSwitch(
     private val main: Executor,
     private val drawNow: () -> Unit,
     private val waitMs: Long = 1_000L,
-    private val failed: () -> Unit,
+    private val failed: (LateSubtitle) -> Unit,
 ) {
     /** Counts what was asked for, so that an answer to something older is dropped */
     @Volatile private var turn = 0
@@ -39,7 +39,7 @@ class VeraTextSwitch(
             main.execute {
                 // (another subtitle was turned on meanwhile, or all of them off)
                 if (mine != turn || chosen() != before) return@execute
-                if (cues == null) failed() else turnOn(sub, cues)
+                if (cues == null) failed(sub) else turnOn(sub, cues)
             }
         }
     }
@@ -73,6 +73,7 @@ class VeraTextSwitch(
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
             .setOverrideForType(TrackSelectionOverride(slots.activate(sub, cues), 0))
             .build()
+        drawNow()
     }
 
     /** Which subtitle was asked of the player, and whether they're on at all */
