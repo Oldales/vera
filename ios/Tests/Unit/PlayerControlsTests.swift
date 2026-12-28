@@ -428,6 +428,16 @@ final class PlayerControlsTests: XCTestCase {
         XCTAssertEqual(pick([english, french], nil), 2)
         XCTAssertEqual(pick([french], nil), 3)
         XCTAssertNil(pick([], nil))
+
+        // The menu's switch: the same, but none in the viewer's languages is nil, and the menu's first row goes on.
+        func match(_ all: [PlayerControlsModel.RankedSubtitle], _ saved: String?, settings: String = "eng", langs: [String] = ["eng"]) -> Int? {
+            PlayerControlsModel.ccMatch(all, saved: Saved.parse(saved), settingsLanguage: settings, langs: langs)?.trackId
+        }
+        XCTAssertEqual(match([english, french], "off|on:fre|file"), 3)
+        XCTAssertEqual(match([english, french], nil), 2)
+        XCTAssertEqual(match([signs, french], nil, settings: "", langs: ["fre"]), 3)
+        XCTAssertNil(match([signs, french], nil))
+        XCTAssertNil(match([french], nil, settings: "", langs: []))
     }
 
     func testTheSameTrackIsFoundAfterTheStreamIsOpenedAgain() {

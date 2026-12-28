@@ -1425,7 +1425,7 @@ final class Playback: Identifiable, PlayLaneActive {
             show("Subtitles off")
             return
         }
-        guard let pick = subtitleToTurnOn else {
+        guard let pick = subtitleToTurnOn(PlayerControlsModel.ccPick) else {
             show("No subtitles found")
             return
         }
@@ -1438,19 +1438,23 @@ final class Playback: Identifiable, PlayLaneActive {
     func switchSubtitles(_ on: Bool, first: Int?) {
         if !on {
             pickSubtitle(nil)
-        } else if let id = subtitleToTurnOn?.trackId ?? first {
-            pickSubtitle(id, isAuto: autoSubtitles)
+        } else if let pick = subtitleToTurnOn(PlayerControlsModel.ccMatch) {
+            pickSubtitle(pick.trackId, isAuto: autoSubtitles)
+        } else if let first {
+            pickSubtitle(first)
         }
     }
 
-    /** What was on before, else what fits the viewer best */
-    private var subtitleToTurnOn: PlayerControlsModel.RankedSubtitle? {
+    private typealias SubtitlePick = ([PlayerControlsModel.RankedSubtitle], PlayerControlsModel.SavedSubtitles?, String, [String]) -> PlayerControlsModel.RankedSubtitle?
+
+    /** What was on before, else what fits the viewer best, by [pick] */
+    private func subtitleToTurnOn(_ pick: SubtitlePick) -> PlayerControlsModel.RankedSubtitle? {
         let all = rankedSubtitles
-        return lastTurnedOffSubtitleId.flatMap { id in all.first { $0.trackId == id } } ?? PlayerControlsModel.ccPick(
+        return lastTurnedOffSubtitleId.flatMap { id in all.first { $0.trackId == id } } ?? pick(
             all,
-            saved: PlayerControlsModel.SavedSubtitles.parse(prefs.subtitleChoice),
-            settingsLanguage: payload.text("subtitleLanguage") ?? payload.string("subtitleMenuLanguage"),
-            langs: preferredSubtitleLanguages
+            PlayerControlsModel.SavedSubtitles.parse(prefs.subtitleChoice),
+            payload.text("subtitleLanguage") ?? payload.string("subtitleMenuLanguage"),
+            preferredSubtitleLanguages
         )
     }
 

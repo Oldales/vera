@@ -703,6 +703,11 @@ enum PlayerControlsModel {
 
     /** What the CC button turns on (Android's `ccPick`): the title's language, then the settings' one, then any */
     static func ccPick(_ all: [RankedSubtitle], saved: SavedSubtitles?, settingsLanguage: String, langs: [String]) -> RankedSubtitle? {
+        ccMatch(all, saved: saved, settingsLanguage: settingsLanguage, langs: langs) ?? topSubtitles(all, langs: langs, maxCount: 1).first ?? all.first
+    }
+
+    /** The same, but nil when none is in a language of the viewer's: the menu's switch then turns on its first row */
+    static func ccMatch(_ all: [RankedSubtitle], saved: SavedSubtitles?, settingsLanguage: String, langs: [String]) -> RankedSubtitle? {
         if let saved, !saved.lang.isEmpty,
            let kept = rankedForSaved(all, saved: saved, target: saved.lang).first(where: { $0.fit > 1 }) {
             return kept.sub
@@ -711,7 +716,7 @@ enum PlayerControlsModel {
            let mine = rankedForSaved(all, saved: saved, target: settingsLanguage).first(where: { $0.fit > 0 }) {
             return mine.sub
         }
-        return topSubtitles(all, langs: langs, maxCount: 1).first ?? all.first
+        return topSubtitles(all.filter { langRank($0, langs: langs) < langs.count }, langs: langs, maxCount: 1).first
     }
 
     // MARK: - The same sound and subtitles after a reconnect

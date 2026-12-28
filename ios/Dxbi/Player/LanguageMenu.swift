@@ -107,11 +107,11 @@ final class LanguageMenu {
     /** The dialogue before a track that talks about the picture or the film */
     static func audio(_ all: [MPV.Track], wanted: [String]) -> [MenuLanguage<MPV.Track>] {
         languages(all, wanted: wanted, lang: \.lang, label: \.title) { key, a in
-            let title = extra(key, a.lang, a.title) ?? region(a.lang)
+            let title = extra(key, a.lang, a.title) ?? (a.commentary ? "Commentary" : region(a.lang))
             let facts = PlayerControlsModel.audioDetail(channels: a.channels, codec: a.codec).components(separatedBy: " · ")
                 .filter { !$0.isEmpty && $0.caseInsensitiveCompare(title ?? "") != .orderedSame }
             let line = [title].compactMap { $0 } + facts
-            return Sorted(version: MenuVersion(of: a, title: line.first ?? "In the file", detail: line.dropFirst().joined(separator: " · ")), kind: described(a.title) ? 1 : 0, far: 0)
+            return Sorted(version: MenuVersion(of: a, title: line.first ?? "In the file", detail: line.dropFirst().joined(separator: " · ")), kind: a.commentary || described(a.title) ? 1 : 0, far: 0)
         }
     }
 

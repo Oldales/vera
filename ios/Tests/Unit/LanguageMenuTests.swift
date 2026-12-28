@@ -109,6 +109,10 @@ final class LanguageMenuTests: XCTestCase {
         let all = LanguageMenu.audio([track(1, "en", "Director's commentary", 2, "aac"), track(2, "en"), track(3, "", "English Stereo", 2, ""), track(4, "", "Main")], wanted: [])
         XCTAssertEqual(all.map(\.name), ["English", "Main"])
         XCTAssertEqual(titles(all[0]), ["5.1 | EAC3", "Stereo", "Director's commentary | Stereo · AAC"])
+        // (one only the file's own mark tells about)
+        var marked = track(1, "en", "", 2, "aac")
+        marked.commentary = true
+        XCTAssertEqual(titles(LanguageMenu.audio([marked, track(2, "en")], wanted: [])[0]), ["5.1 | EAC3", "Commentary | Stereo · AAC"])
     }
 
     func testATapOnWhatPlaysOpensItsVersionsAndNeverStartsItAnew() {
