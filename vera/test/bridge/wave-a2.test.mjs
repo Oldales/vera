@@ -1,4 +1,3 @@
-import { adultGlobals } from "../adult-globals.mjs";
 // Wave A2 regression tests (Track A — Plugin, Sync, Addons, Metadata, Cache & Lifecycle):
 // Covers P1-1, P2-5b, P2-7, P3-2, P3-3, P3-4, P3-5, P4-2, P4-3, P5-6b, P6-2, P6-4c.
 import assert from "node:assert/strict";
@@ -6,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import vm from "node:vm";
 import { describe, test } from "node:test";
+import { adultGlobals } from "../adult-globals.mjs";
 import { repoRoot, withAccountGlobals } from "../repo.mjs";
 import { moduleScript } from "../../module-script.mjs";
 
@@ -720,6 +720,44 @@ describe("Wave A2: P4-3 metadataSource.url, contentSettings & embedded meta_stre
     api.veraNext.key = "#/player/cur";
     return { veraNext: api.veraNext, fetchedUrls, prefetched, warmed, ctx };
   }
+
+  test("Play Next ignores restricted providers on ordinary shows, even with 18+ on", async () => {
+    const addons = [{ transportUrl: "https://meta.test/manifest.json", manifest: {
+      name: "Fixture", resources: ["stream"], types: ["series"], behaviorHints: { adult: true },
+    } }];
+    const metaItem = { type: "Ready", content: { id: "tt1", type: "series", name: "Fixture" } };
+    for (const embedded of [false, true]) {
+      const nextVideo = { id: "tt1:1:2" };
+      if (embedded) nextVideo.streams = [{ url: "https://cdn.test/next.mkv", name: "1080p" }];
+      const run = runVeraNext({ addons, target: "desktop", metaItem, nextVideo, instant: true });
+      run.ctx.veraSearch = { allowAdult: () => true };
+      assert.equal(await run.veraNext.prepare("#/player/cur"), true);
+      assert.equal(run.veraNext.ready, null);
+      assert.deepEqual(run.fetchedUrls, []);
+      assert.deepEqual(run.warmed, []);
+    }
+  });
+
+  test("Play Next rechecks opt-in after the torrent server finds peers", async () => {
+    const addons = [{ transportUrl: "https://a.test/manifest.json", manifest: { name: "A", resources: ["stream"], types: ["series"] } }];
+    const server = { settings: { type: "Ready" } };
+    const metaItem = { type: "Ready", content: { type: "series", name: "Fixture", id: "tt1", adult: true } };
+    const streams = [{ name: "1080p", infoHash: "a".repeat(40), fileIdx: 2 }];
+    for (const keep of [true, false]) {
+      const run = runVeraNext({ addons, server, metaItem, streams });
+      let optedIn = true, asked = false;
+      run.ctx.veraSearch = { allowAdult: () => optedIn };
+      const fetch = run.ctx.fetch;
+      run.ctx.fetch = async (url) => {
+        if (url.endsWith("/create")) { asked = true; optedIn = keep; }
+        return fetch(url);
+      };
+      await run.veraNext.prepare("#/player/cur");
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.ok(asked);
+      assert.equal(run.warmed.length, keep ? 1 : 0);
+    }
+  });
 
   test("the picked episode's first megabyte is fetched only where the page itself plays it", async () => {
     const addons = [{ transportUrl: "https://a.test/manifest.json", manifest: { name: "A", resources: ["stream"], types: ["series"] } }];
