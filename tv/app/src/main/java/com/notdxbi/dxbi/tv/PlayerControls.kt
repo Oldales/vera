@@ -103,7 +103,9 @@ class PlayerControls(
         redrawTracks()
     }
     override fun lateSubtitleFailed(sub: LateSubtitle): Boolean {
-        askedSubtitle = null
+        ask(null)
+        askedAt = 0L
+        askedThenOff = null
         return tracks.onLateSubtitleFailed(sub).also { redrawTracks() }
     }
     private val root: View = activity.findViewById(R.id.controls)
@@ -129,6 +131,8 @@ class PlayerControls(
      *  shows it as on, among the rows it had ([shownSubtitles]). */
     private var askedSubtitle: String? = null
     private var askedAt = 0L
+    /** The one still being loaded as subtitles went off: the switch brings it back, not the one before it */
+    private var askedThenOff: String? = null
     private var shownSubtitles = emptyList<SubtitleChoice>()
 
     /** Vera: Quality: the other streams for this episode (the page's list, best match first). Picking one closes
@@ -540,36 +544,41 @@ class PlayerControls(
 
     private fun rowsThere(page: TrackPage) = if (page == TrackPage.AUDIO || page == TrackPage.MORE_AUDIO) tracks.audioOptions().isNotEmpty() else subtitleChoices().isNotEmpty()
 
-    private fun asking() = askedSubtitle != null && SystemClock.elapsedRealtime() - askedAt < ASKED_MS
+    private fun loading() = askedAt > 0L && SystemClock.elapsedRealtime() - askedAt < ASKED_MS
 
+    /** null: none, with subtitles off. (What was being loaded may still be: the rows stay for it.) */
     private fun ask(id: String?) {
         askedSubtitle = id
-        askedAt = SystemClock.elapsedRealtime()
+        if (id != null) askedAt = SystemClock.elapsedRealtime()
     }
 
     private fun subtitleChoices(): List<SubtitleChoice> {
         val now = tracks.subtitleChoices()
-        if (!asking() || now.size >= shownSubtitles.size) shownSubtitles = now
+        if (!loading() || now.size >= shownSubtitles.size) shownSubtitles = now
         return shownSubtitles
     }
 
     private fun subtitleRows(page: TrackPage) {
         val all = VeraLanguageMenu.subtitles(subtitleChoices(), languages.wanted)
-        val asked = askedSubtitle.takeIf { asking() }
+        val asked = askedSubtitle.takeIf { loading() }
         val on = asked != null || tracks.subtitlesOn()
         val listed = asked != null && shownSubtitles.any { it.id == asked }
         if (all.isEmpty()) { row("No subtitles found", false) {}; return }
         val main = page == TrackPage.SUBTITLES
         if (main) trackRow("Show subtitles", KEY_SWITCH, end = PanelMark.Kind.SWITCH, lit = on, said = if (on) "On" else "Off", names = false) {
             openLanguage = null
-            ask(if (on) null else "")
+            val back = askedThenOff?.let { id -> shownSubtitles.firstOrNull { it.id == id } }
+            askedThenOff = asked.takeIf { listed }
+            ask(if (on) null else back?.id ?: "")
             if (on) tracks.disableSubtitles()
+            else if (back != null) tracks.pickSubtitle(back)
             // (none in the viewer's languages: on is on, so the first on the menu)
             else if (tracks.toggleSubtitles() == PlayerTrackController.ToggleSubtitleResult.NONE_AVAILABLE) languages.main(all).firstOrNull()?.let { tracks.pickSubtitle(it.versions.first().of) }
         }
         languageRows(all, page, TrackPage.MORE_SUBTITLES, plays = { if (listed) it.id == asked else on && it.isSelected }, can = { true }, id = { it.id }) {
             // (first: an HLS video is made anew at once, and the menu drawn with it)
             ask(it.id)
+            askedThenOff = null
             tracks.pickSubtitle(it)
         }
         if (main) {
