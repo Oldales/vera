@@ -63,7 +63,7 @@ test("a run is only the same again when everything the app is built from is", ()
   }
   // (a failure inside an echo is no failure to the shell: the word would be empty, and pass for every later change)
   for (const file of ["ios", "ios-engine"]) assert.doesNotMatch(read(`.github/workflows/${file}.yml`), /echo .*made-from/, file);
-  assert.deepEqual(lab.filter((path) => path.startsWith(":!")), [":!ios/README.md"], "only what no build reads is left out");
+  assert.deepEqual(lab.filter((path) => path.startsWith(":!")), [":!ios/README.md", ":!ios/INSTALL-PLAN.md", ":!ios/install"], "only what no build reads is left out");
 });
 
 // (sources("screens") leaves the page's bundles and the shared engine out)
@@ -174,6 +174,8 @@ test("every file of the iPhone app belongs to a part that has tests", () => {
   assert.deepEqual(partsOf("ios/Dxbi/Engine/Page.swift"), ["base"]);
   assert.deepEqual(partsOf("ios/Tests/lab.sh"), ["base"]);
   assert.deepEqual(partsOf("ios/Tests/Unit/HomeTests.swift"), []);
+  for (const site of ["ios/install/setup.html", "ios/install/screens/trust.png", "ios/INSTALL-PLAN.md"]) assert.deepEqual(partsOf(site), [], `${site}: the website is in no picture`);
+  assert.doesNotMatch(readFileSync(join(repoRoot, "ios/project.yml"), "utf8"), /\binstall\//, "and the app is built without it");
   assert.deepEqual(partsOf("ios/Tests/Fixtures/home-moods.json", (name) => (name === "home-moods" ? ["home"] : [])), ["home"]);
 });
 

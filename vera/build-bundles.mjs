@@ -147,9 +147,14 @@ export async function buildTargetInMemory(target, esbuild = loadEsbuild()) {
 
 /**
  * This version's release notes, which every app carries as `whats-new.md` for the What's new sheet it opens with
- * after an update. A build whose notes aren't written yet (a local or beta build) carries an empty file: no sheet.
+ * after an update. A beta build passes its generated notes via `VERA_WHATS_NEW_FILE`; a local build whose notes
+ * aren't written yet carries an empty file (no sheet).
  */
-export function readWhatsNew(version = readCurrentVersion()) {
+export function readWhatsNew(version = readCurrentVersion(), overrideFile = process.env.VERA_WHATS_NEW_FILE) {
+  const override = String(overrideFile || "").trim();
+  if (override && existsSync(override)) {
+    return readFileSync(override, "utf8");
+  }
   const notes = join(ROOT, "vera", "notes", `${version}.md`);
   return existsSync(notes) ? readFileSync(notes, "utf8") : "";
 }

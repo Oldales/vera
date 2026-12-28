@@ -72,6 +72,8 @@ final class RulesTests: XCTestCase {
         let version = WhatsNew.order("2.38.631")
         XCTAssertNotNil(version)
         XCTAssertNil(WhatsNew.order("2.38"))
+        XCTAssertEqual(WhatsNew.order("2.38.633.340", includeBetaBuild: true), 340)
+        XCTAssertEqual(WhatsNew.order("2.38.633.341", includeBetaBuild: true), 341)
         XCTAssertEqual(WhatsNew.step(seen: nil, current: 5, wasHere: false, hasNotes: true), .init(shows: false, newest: 5))
         XCTAssertEqual(WhatsNew.step(seen: 4, current: 5, wasHere: true, hasNotes: true), .init(shows: true, newest: 5))
         XCTAssertEqual(WhatsNew.step(seen: 5, current: 5, wasHere: true, hasNotes: true), .init(shows: false, newest: 5))
@@ -83,6 +85,42 @@ final class RulesTests: XCTestCase {
         XCTAssertEqual(Updates.releaseNotes(from: body), "- One\n- Three")
         XCTAssertTrue(Updates.isNewer("2.38.631", than: "2.38.99"))
         XCTAssertFalse(Updates.isNewer("2.38.631", than: "2.38.631"))
+
+        let grouped = """
+            ## What's new
+
+            ### All devices
+            #### Fixed
+            - **Subtitles:** Fixed timing drift.
+            #### New
+            - **Release notes:** Grouped by category.
+            #### Ignored
+            - Must never appear.
+
+            ### iPhone and iPad
+            #### New
+            - **Player:** Faster seek.
+            #### Improved
+            - **Title pages:** Posters load sooner.
+
+            ## About this beta
+            - Ignored footer.
+            """
+        let extracted = Updates.releaseNotes(from: grouped)
+        XCTAssertEqual(
+            extracted,
+            "#### New\n- **Release notes:** Grouped by category.\n- **Player:** Faster seek.\n\n#### Improved\n- **Title pages:** Posters load sooner.\n\n#### Fixed\n- **Subtitles:** Fixed timing drift."
+        )
+        let entries = WhatsNew.entries(WhatsNew.lines(extracted))
+        XCTAssertEqual(entries, [
+            .heading("New"),
+            .bullet("**Release notes:** Grouped by category."),
+            .bullet("**Player:** Faster seek."),
+            .heading("Improved"),
+            .bullet("**Title pages:** Posters load sooner."),
+            .heading("Fixed"),
+            .bullet("**Subtitles:** Fixed timing drift."),
+        ])
     }
 
     func testHomeOrder() {

@@ -161,4 +161,62 @@ class ReleaseNotesTest {
             releaseNotesFor(release238619, NotesDevice.TV),
         )
     }
+
+    @Test
+    fun mergesCategorizedSectionsInCanonicalOrderAndIgnoresUnknownSubheadings() {
+        val grouped = """
+            ## What's new
+
+            ### All devices
+            #### Fixed
+            - **Subtitles:** Fixed timing drift after seeking.
+            #### New
+            - **Release notes:** Grouped by New, Improved, and Fixed.
+            #### Ignored
+            - Must never appear.
+
+            ### Android phone and tablet
+            #### New
+            - **Player:** Quick language switcher.
+            #### Improved
+            - **Title pages:** Posters load sooner.
+            #### Fixed
+            - **Casting:** Volume keys respond right away.
+
+            ### TV
+            #### Fixed
+            - **Remote:** Focus stays on the current row.
+
+            ## About this beta
+            - Not part of What's new.
+        """.trimIndent()
+
+        assertEquals(
+            listOf(
+                "#### New",
+                "- **Release notes:** Grouped by New, Improved, and Fixed.",
+                "- **Player:** Quick language switcher.",
+                "",
+                "#### Improved",
+                "- **Title pages:** Posters load sooner.",
+                "",
+                "#### Fixed",
+                "- **Subtitles:** Fixed timing drift after seeking.",
+                "- **Casting:** Volume keys respond right away.",
+            ).joinToString("\n"),
+            releaseNotesFor(grouped, NotesDevice.PHONE),
+        )
+
+        assertEquals(
+            listOf(
+                "#### New",
+                "- **Release notes:** Grouped by New, Improved, and Fixed.",
+                "",
+                "#### Fixed",
+                "- **Subtitles:** Fixed timing drift after seeking.",
+                "- **Remote:** Focus stays on the current row.",
+            ).joinToString("\n"),
+            releaseNotesFor(grouped, NotesDevice.TV),
+        )
+    }
 }

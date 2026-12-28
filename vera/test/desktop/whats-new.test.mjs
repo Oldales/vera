@@ -243,6 +243,25 @@ describe("What's new on Windows: the sheet", () => {
         );
     });
 
+    test("renders grouped New/Improved/Fixed headings and compact **Area:** bullets", async () => {
+        const { sheet, look, modal } = page({
+            version: "2.38.634",
+            notes: "#### New\n- **Player:** Faster seek for **4K** <streams>.\n\n#### Fixed\n- **Subtitles:** Fixed timing drift.",
+        });
+        sheet.start();
+        await look(2);
+        assert.ok(
+            modal().innerHTML.includes(
+                '<div class="dxe-news is-grouped">' +
+                '<h4 class="dxe-news-heading">New</h4>' +
+                '<ul class="dxe-news-list"><li><b>Player:</b> Faster seek for <b>4K</b> &lt;streams&gt;.</li></ul>' +
+                '<h4 class="dxe-news-heading">Fixed</h4>' +
+                '<ul class="dxe-news-list"><li><b>Subtitles:</b> Fixed timing drift.</li></ul>' +
+                "</div>",
+            ),
+        );
+    });
+
     test("nothing due draws nothing", async () => {
         const { doc, sheet, now } = page(null);
         await sheet.start();
@@ -252,9 +271,14 @@ describe("What's new on Windows: the sheet", () => {
 });
 
 describe("What's new: the notes ship with every app", () => {
-    test("the bundles carry the current version's notes, and Android, iOS and Windows take them from there", () => {
-        assert.match(readWhatsNew("2.38.623"), /^## What's new/);
-        assert.equal(readWhatsNew("0.0.0"), "", "a version without notes has none");
+    test("the bundles carry the current version's notes, and Android, iOS and Windows take them from there", (t) => {
+        assert.match(readWhatsNew("2.38.623", ""), /^## What's new/);
+        assert.equal(readWhatsNew("0.0.0", ""), "", "a version without notes has none");
+        const tmp = fs.mkdtempSync(join(tmpdir(), "vera-beta-wn-"));
+        t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+        const betaFile = join(tmp, "beta.md");
+        fs.writeFileSync(betaFile, "## What's new\n\n### All devices\n#### New\n- **Beta:** Fresh build.\n");
+        assert.match(readWhatsNew("0.0.0", betaFile), /Fresh build/);
         assert.match(read("tv/app/build.gradle.kts"), /vera\/notes/);
         assert.match(read("ios/project.yml"), /vera\/dist\/mobile\/whats-new\.md/);
         assert.match(read("ios/Dxbi/UI/Notices/WhatsNewView.swift"), /forResource: "whats-new", withExtension: "md"/);

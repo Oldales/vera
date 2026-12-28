@@ -13,14 +13,7 @@ function createWhatsNew({ api, doc, route, esc, ensureStyle, wait, report }) {
         return esc(text).replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>").replace(/`([^`]+)`/g, "$1");
     }
 
-    function listHtml(notes) {
-        const items = [];
-        for (const raw of String(notes).split(/\r?\n/)) {
-            const line = raw.trim();
-            if (!line) continue;
-            if (/^[-*]\s+/.test(line)) items.push(line.replace(/^[-*]\s+/, ""));
-            else if (items.length) items[items.length - 1] += " " + line;
-        }
+    function renderItems(items) {
         let allTitled = items.length > 0;
         const html = items.map((t) => {
             const m = /^\*\*([^*]+)\*\*\s*(?:[—–:]|--)\s*(.+)$/.exec(t);
@@ -33,6 +26,43 @@ function createWhatsNew({ api, doc, route, esc, ensureStyle, wait, report }) {
             return `<li>${inline(t)}</li>`;
         }).join("");
         return { html, allTitled };
+    }
+
+    function bodyHtml(notes) {
+        const groups = [];
+        let current = null;
+        for (const raw of String(notes).split(/\r?\n/)) {
+            const line = raw.trim();
+            if (!line) continue;
+            const heading = /^#{1,4}\s+(.+)$/.exec(line);
+            if (heading) {
+                current = { heading: heading[1].trim(), items: [] };
+                groups.push(current);
+                continue;
+            }
+            if (/^[-*]\s+/.test(line)) {
+                if (!current) {
+                    current = { heading: null, items: [] };
+                    groups.push(current);
+                }
+                current.items.push(line.replace(/^[-*]\s+/, ""));
+            } else if (current && current.items.length) {
+                current.items[current.items.length - 1] += " " + line;
+            }
+        }
+        const nonEmpty = groups.filter((g) => g.items.length > 0);
+        const hasHeadings = nonEmpty.some((g) => g.heading !== null);
+        if (!hasHeadings) {
+            const allItems = nonEmpty.flatMap((g) => g.items);
+            const { html, allTitled } = renderItems(allItems);
+            return `<ul class="dxe-news${allTitled ? " is-items" : ""}">${html}</ul>`;
+        }
+        const inner = nonEmpty.map((g) => {
+            const { html, allTitled } = renderItems(g.items);
+            const titleHtml = g.heading ? `<h4 class="dxe-news-heading">${esc(g.heading)}</h4>` : "";
+            return `${titleHtml}<ul class="dxe-news-list${allTitled ? " is-items" : ""}">${html}</ul>`;
+        }).join("");
+        return `<div class="dxe-news is-grouped">${inner}</div>`;
     }
 
     function close() {
@@ -70,13 +100,13 @@ function createWhatsNew({ api, doc, route, esc, ensureStyle, wait, report }) {
         ensureStyle();
         close();
         hadFocus = doc.activeElement;
-        const { html, allTitled } = listHtml(notes);
+        const body = bodyHtml(notes);
         el = doc.createElement("div");
         el.className = "dxe-modal";
         el.innerHTML = `
         <div class="dxe-sheet" role="dialog" aria-modal="true" aria-label="What's new in Vera ${esc(version)}">
           <div class="dxe-head"><b>What's new in Vera ${esc(version)}</b></div>
-          <ul class="dxe-news${allTitled ? " is-items" : ""}">${html}</ul>
+          ${body}
           <div class="dxe-foot"><span class="dxe-spacer"></span><button class="dxe-btn is-primary" data-act="close">Got it</button></div>
         </div>`;
         for (const type of KEYS) doc.addEventListener(type, onKey, true);

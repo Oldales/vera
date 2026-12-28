@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#09090b">
+  <title>Install Vera on iPhone or iPad</title>
+  <script src="device.js"></script>
+  <style>
+    @font-face {
+      font-family: Bricolage;
+      src: url(bricolage_grotesque_700.woff2);
+      font-weight: 700;
+      font-display: swap;
+    }
+    @font-face {
+      font-family: Inter;
+      src: url(inter_400.woff2);
+      font-display: swap;
+    }
+    :root {
+      color-scheme: dark;
+      --ground: #09090b;
+      --ivory: #f4f1ea;
+      --amber: #e5a93c;
+      background: var(--ground);
+      color: var(--ivory);
+      font: 100%/1.55 Inter, system-ui, sans-serif;
+      scrollbar-color: #595961 var(--ground);
+    }
+    ::selection { background: var(--ivory); color: var(--ground); }
+    body { margin: 0; display: flex; flex-direction: column; }
+    .scene {
+      order: -1;
+      height: clamp(9rem, 29svh, 24rem);
+      position: relative;
+      background: url(dusk.svg) center / 100% 100% no-repeat;
+      display: flex;
+      justify-content: center;
+    }
+    .scene > * { position: absolute; bottom: 16%; height: 62%; }
+    .scene button {
+      aspect-ratio: 148 / 160;
+      padding: 0;
+      border: none;
+      background: none;
+      cursor: pointer;
+      touch-action: manipulation;
+      user-select: none;
+      -webkit-tap-highlight-color: transparent;
+    }
+    .scene button:focus-visible { outline: 2px solid var(--ivory); outline-offset: 4px; border-radius: 20%; }
+    .scene svg { display: block; width: 100%; height: 100%; overflow: visible; }
+    main {
+      width: min(100% - 2.75rem, 26rem);
+      margin: 0 auto;
+      text-align: center;
+      overflow-wrap: anywhere;
+      padding-bottom: 2.5rem;
+    }
+    h1, p { margin: 0; }
+    h1 { font: 700 clamp(1.6rem, 6vw, 2rem)/1.15 Bricolage, system-ui, sans-serif; letter-spacing: -.025em; }
+    .wordmark {
+      display: block;
+      font-size: clamp(3.75rem, 9svh, 6rem);
+      line-height: .98;
+      letter-spacing: -.025em;
+      margin-bottom: .5rem;
+    }
+    .wordmark::after {
+      content: "";
+      display: inline-block;
+      width: .15em;
+      height: .15em;
+      margin-left: .04em;
+      border-radius: 50%;
+      background: var(--amber);
+    }
+    p { color: #c8c8d0; text-wrap: pretty; }
+    .requires { font-size: .875rem; margin-top: .45rem; color: #aaaab3; }
+    .steps { margin: 1.5rem 0 1.25rem; text-wrap: balance; }
+    a { color: inherit; text-underline-offset: .22em; }
+    a:focus-visible, summary:focus-visible { outline: 2px solid var(--ivory); outline-offset: 4px; }
+    .install, .setup, summary {
+      display: flex;
+      align-items: center;
+      min-height: 3.5rem;
+      gap: .6rem;
+      font: 700 1.1rem/1.3 Bricolage, system-ui, sans-serif;
+    }
+    .install, .setup { justify-content: center; text-decoration: none; }
+    .install {
+      background: var(--ivory);
+      color: var(--ground);
+      border-radius: 1rem;
+      font-size: 1.2rem;
+    }
+    .setup { margin: .35rem 0 1.3rem; font-size: 1rem; }
+    /* SideStore only exists on the device, so a computer gets the code to scan. */
+    .on-computer { display: none; }
+    .computer .on-computer { display: flex; }
+    .computer .on-device { display: none; }
+    @media (hover: hover) and (pointer: fine) {
+      :root:not(.device) .on-computer { display: flex; }
+      :root:not(.device) .on-device { display: none; }
+    }
+    .scan { align-items: center; gap: 1.1rem; margin: 1.5rem 0 1.25rem; padding: 1rem; background: #1b1b20; border-radius: 1rem; text-align: left; }
+    .scan img { flex: none; display: block; border-radius: .5rem; }
+    .scan figcaption { color: #c8c8d0; font-size: .95rem; }
+    .scan strong { display: block; margin-bottom: .25rem; color: var(--ivory); font: 700 1.15rem/1.25 Bricolage, system-ui, sans-serif; }
+    a svg { flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+    details { text-align: left; border-top: 1px solid #303035; }
+    summary { cursor: pointer; list-style: none; justify-content: space-between; font-size: 1.05rem; }
+    summary::-webkit-details-marker { display: none; }
+    summary::after {
+      content: "";
+      flex: none;
+      width: 1rem;
+      height: 1rem;
+      --line: linear-gradient(#c8c8d0, #c8c8d0);
+      background: var(--line) center / 100% 2px no-repeat, var(--line) center / 2px 100% no-repeat;
+    }
+    details[open] summary::after { background-size: 100% 2px, 0 0; }
+    details p { padding-bottom: 1rem; }
+    details a { display: inline-flex; min-height: 44px; align-items: center; color: var(--ivory); }
+    @media (hover: hover) {
+      .install:hover { background: white; }
+      .setup:hover, summary:hover, details a:hover { color: #E5B567; }
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      .install:active { transform: scale(.965); }
+    }
+    @media (min-width: 54rem) {
+      body { display: grid; align-items: center; min-height: 100svh; }
+      .scene {
+        position: fixed;
+        inset: 0 0 auto auto;
+        width: 60%;
+        height: 100svh;
+        background: linear-gradient(transparent 93%, var(--ground) 94%),
+                    url(dusk.svg) center / 100% 90% no-repeat var(--ground);
+        mask-image: linear-gradient(to right, transparent, rgb(0 0 0 / 10%) 10%, rgb(0 0 0 / 90%) 36%, black 46%);
+      }
+      .scene > * { height: min(38svh, 24vw); bottom: 20%; left: 56%; transform: translateX(-50%); }
+      main { position: relative; margin-left: max(6vw, 50vw - 34rem); width: min(40vw, 26rem); text-align: left; padding: 3rem 0; }
+      .steps { text-wrap: pretty; }
+      .wordmark { font-size: 6rem; }
+    }
+    /* The first install starts on the computer, so that is where the guide is the main button. */
+    .computer .setup { justify-content: center; background: var(--ivory); color: var(--ground); border-radius: 1rem; font-size: 1.1rem; }
+    .computer .setup:hover { background: white; color: var(--ground); }
+  </style>
+</head>
+<body>
+  <template id="little-lumi">
+    <button type="button" aria-label="Play with Lumi">
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="-74 -154 148 160" aria-hidden="true">
+        <defs>
+          <linearGradient id="base-shadow" gradientUnits="userSpaceOnUse" x1="0" y1="-39" x2="0" y2="2">
+            <stop offset="0" stop-color="#7B654F" stop-opacity="0"/>
+            <stop offset="0.72" stop-color="#7B654F" stop-opacity="0.10"/>
+            <stop offset="1" stop-color="#7B654F" stop-opacity="0.247"/>
+          </linearGradient>
+          <radialGradient id="wick-tint" gradientUnits="userSpaceOnUse" cx="13" cy="-81" r="16">
+            <stop offset="0" stop-color="#E5A93C" stop-opacity="0.16"/>
+            <stop offset="1" stop-color="#E5A93C" stop-opacity="0"/>
+          </radialGradient>
+        </defs>
+        <g id="body" fill="#F4F1EA">
+          <path id="shell" d="M-68 -9 C-66 -37 -49 -59 -23 -64 C-10 -66 4 -73 10 -80 Q14 -84 14 -79 Q14 -70 7 -66 C43 -64 65 -40 68 -10 Q69 -1 59 -1 Q0 2 -59 -1 Q-69 -1 -68 -9Z"/>
+          <use href="#shell" fill="url(#base-shadow)"/>
+          <use href="#shell" fill="url(#wick-tint)"/>
+        <g id="face" transform="translate(0 -33)">
+          <g id="rest">
+          <circle cx="-25" cy="0" r="8.35" fill="#0E0E12"/>
+          <circle cx="25" cy="0" r="8.35" fill="#0E0E12"/>
+          <path fill="none" stroke="#0E0E12" stroke-linecap="round" stroke-width="4.25" d="M-8.2 6.4 C-4.428 14.3 4.428 14.4 8.2 5.65"/>
+          </g>
+          <g id="joy" opacity="0" fill="none" stroke="#0E0E12" stroke-linecap="round" stroke-width="5">
+            <path d="M-33 1Q-25 -13 -17 1M17 1Q25 -13 33 1M-10 5Q0 22 10 5"/>
+          </g>
+          <g id="cheer" opacity="0" fill="#0E0E12">
+            <defs><path id="eye" d="M0 -11 Q2 -2 11 0 Q2 2 0 11 Q-2 2 -11 0 Q-2 -2 0 -11Z"/>
+            </defs><use id="left" href="#eye"/>
+            <use id="right" href="#eye"/>
+            <clipPath id="mouth"><path d="M-12 3H12C12 20 -12 20 -12 3"/></clipPath>
+            <g clip-path="url(#mouth)">
+              <rect x="-12" width="24" height="18"/>
+              <ellipse cx="0" cy="13.5" rx="8" ry="4.5" fill="#F69E83"/>
+            </g>
+          </g>
+        </g>
+        </g>
+        <g id="star" transform="translate(9.673904 -116.645687) rotate(-6) scale(0.86)">
+          <path fill="#E5A93C" d="M-1.9 -34 Q0 -40 1.9 -34 C7 -12 11 -8 31 -2 Q37 0 31 2 C11 8 7 12 1.9 34 Q0 40 -1.9 34 C-7 12 -11 8 -31 2 Q-37 0 -31 -2 C-11 -8 -7 -12 -1.9 -34Z"/>
+        </g>
+        <g id="burst" opacity="0" fill="#E5A93C">
+          <use href="#eye"/><use href="#eye"/><use href="#eye" fill="#F4F1EA"/>
+        </g>
+      </svg>
+    </button>
+  </template>
+  <script src="lumi.js" defer></script>
+  <main>
+    <h1><span class="wordmark">Vera</span> for iPhone and iPad</h1>
+    <p class="requires">Requires iOS 18 or iPadOS 18 or later</p>
+    <p class="steps on-device">Connect to Wi-Fi and turn on SideStore’s local VPN. The button opens SideStore, which may ask you to confirm.</p>
+    <a class="install on-device" href="sidestore://install?url=https%3A%2F%2Fgithub.com%2FOldales%2Fvera%2Freleases%2Flatest%2Fdownload%2FVera-iOS.ipa">
+      <svg width="21" height="21" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v3q0 2 2 2h12q2 0 2-2v-3"/></svg>
+      Install Vera
+    </a>
+    <figure class="scan on-computer">
+      <img src="install-qr.png" width="132" height="132" alt="QR code for this page">
+      <figcaption><strong>Open this on your iPhone or iPad</strong> Vera installs from the device. Scan the code with its camera, then tap Install Vera.</figcaption>
+    </figure>
+    <a class="setup" href="setup">
+      First time? Set up SideStore
+      <svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg>
+    </a>
+    <details>
+      <summary>Nothing opened?</summary>
+      <p>Check that SideStore opens, then try this page in Safari. To install manually, save the IPA to Files. In SideStore, open My Apps, tap + and choose Vera-iOS.ipa.<br>
+      <a href="https://github.com/Oldales/vera/releases/latest/download/Vera-iOS.ipa">Download the Vera IPA</a></p>
+    </details>
+    <details>
+      <summary>How do I keep Vera working?</summary>
+      <p>With a free Apple Account, signing lasts seven days. In SideStore, open My Apps and refresh both Vera and SideStore before they expire. Refreshing renews signing but may leave you on the same version of Vera.</p>
+    </details>
+  </main>
+  <div class="scene"><img src="lumi-banner-mark.png" alt=""></div>
+</body>
+</html>
