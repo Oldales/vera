@@ -161,7 +161,6 @@ class BorrowSourceStandbyTest {
             inner = inner,
             tracks = VeraTextTracks(most = 1024),
             files = false,
-            onReady = { calls += "ready $it" },
             onReload = { calls += "reload" },
             lateSubs = lateSubs,
             isAudio = { MimeTypes.isAudio(it.selectedFormat.sampleMimeType) },
@@ -206,7 +205,7 @@ class BorrowSourceStandbyTest {
             BooleanArray(3),
             6 * s,
         )
-        assertEquals(listOf("ready true", "select 12-"), calls)
+        assertEquals(listOf("select 12-"), calls)
         assertEquals(C.RESULT_FORMAT_READ, streams[2]!!.readData(holder, buf, 0))
         assertEquals(C.RESULT_BUFFER_READ, streams[2]!!.readData(holder, buf, 0))
         assertEquals(5 * s, buf.timeUs)

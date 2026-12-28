@@ -78,7 +78,7 @@ class VeraOwnTextTest {
     private var before = listOf<ExoTrackSelection?>(null, null, null)
     private var resets = BooleanArray(3)
 
-    private fun period(files: Boolean = false) = VeraOwnText.Period(inner, tracks, files, { calls += "ready $it" }, { calls += "reload" }) {
+    private fun period(files: Boolean = false) = VeraOwnText.Period(inner, tracks, files, { calls += "reload" }) {
         it.selectedFormat.sampleMimeType == CUES
     }
 
@@ -111,9 +111,9 @@ class VeraOwnTextTest {
         assertSame(theirs, streams[0])
         assertEquals(listOf("select 12-"), p.pick(video, sound, null))
         assertNull(streams[2])
-        assertEquals(listOf("ready true", "select 12-"), p.pick(video, sound, english))
+        assertEquals(listOf("select 12-"), p.pick(video, sound, english))
         assertEquals("the line being said, once more", listOf(3), lines())
-        assertEquals(listOf("ready true", "select 12-"), p.pick(video, sound, french))
+        assertEquals(listOf("select 12-"), p.pick(video, sound, french))
         assertEquals(listOf(4), lines())
         assertArrayEquals("only the subtitle starts again", booleanArrayOf(false, false, true), resets)
         val same = streams[2]
@@ -137,7 +137,7 @@ class VeraOwnTextTest {
         val p = period()
         p.pick(video, sound, null)
         tracks.add("4", 10 * S, 11 * S, ByteArray(200))
-        assertEquals(listOf("ready true", "select 12-", "reload", "clear", "seek ${7 * S}"), p.pick(video, sound, french))
+        assertEquals(listOf("select 12-", "reload", "clear", "seek ${7 * S}"), p.pick(video, sound, french))
         assertArrayEquals(booleanArrayOf(true, true, true), resets)
     }
 
@@ -146,7 +146,7 @@ class VeraOwnTextTest {
         val p = period()
         assertEquals(listOf("select 129"), p.pick(video, sound, captions))
         p.pick(video, sound, null)
-        assertEquals(listOf("ready true", "select 129", "reload", "clear", "seek ${7 * S}"), p.pick(video, sound, captions))
+        assertEquals(listOf("select 129", "reload", "clear", "seek ${7 * S}"), p.pick(video, sound, captions))
         assertSame(theirs, streams[2])
     }
 
@@ -155,8 +155,8 @@ class VeraOwnTextTest {
         val p = period(files = true)
         p.pick(video, sound, track("0:3"))
         assertEquals(listOf(3), lines())
-        assertEquals(listOf("ready false", "select 127"), p.pick(video, sound, track("1:addon:7")))
-        assertEquals(listOf("ready true", "select 12-"), p.pick(video, sound, track("0:4")))
+        assertEquals(listOf("select 127"), p.pick(video, sound, track("1:addon:7")))
+        assertEquals(listOf("select 12-"), p.pick(video, sound, track("0:4")))
     }
 
     @Test
