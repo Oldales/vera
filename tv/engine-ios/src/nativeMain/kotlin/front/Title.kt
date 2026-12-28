@@ -94,7 +94,12 @@ private suspend fun Front.details(type: String, id: String, each: (Any) -> Unit)
     var blocked = false
     fun optedIn() = rules.value?.let { it.viewerId == who && it.adultContent && it.kidsAge <= 0 } == true
     fun show(meta: JSONObject) {
-        if (titleMarkedAdult(meta) && !optedIn()) return
+        if (titleMarkedAdult(meta) && !optedIn()) {
+            blocked = false
+            shown = null
+            each(json("state" to "Err", "selected" to json("metaPath" to json("type" to type, "id" to id))))
+            return
+        }
         val genres = net.ageLookup.knownGenres(type, id) ?: extractMetaGenres(meta)
         val state = titleState(rules.value, who, type, id, net.ageLookup.known(type, id), genres)
         blocked = state.block == "pending"
@@ -119,7 +124,7 @@ private suspend fun Front.details(type: String, id: String, each: (Any) -> Unit)
             addons = addons(),
             type = type,
             id = id,
-            allowAdult = optedIn(),
+            allowAdult = ::optedIn,
             mergedParent = type == "series" && net.seriesMerge.isParent(id),
             repairAsyncScope = if (saved == null) this else null,
             onRepaired = { launch { take(it, isRepaired = true) } },

@@ -1081,6 +1081,7 @@ class VeraAddonAndRestrictTest {
         VeraHttp.initApiCacheDir(tmp.newFolder("restricted_http"))
         val client = VeraAddonClient(VeraAgeLookup(VeraDiskCache(tmp.newFolder("restricted_disk")), { _, _ -> null }))
         LocalHttpServer { _, path, _, _ ->
+            if (path.startsWith("/ordinary/") && !path.endsWith("x3.json")) return@LocalHttpServer jsonResp(404, "{}")
             val marked = path.startsWith("/restricted/") && !path.endsWith("x2.json")
             jsonResp(200, """{"meta":{"type":"movie","name":"Fixture","adult":$marked}}""")
         }.use { srv ->
@@ -1090,14 +1091,20 @@ class VeraAddonAndRestrictTest {
             val only = listOf(source)
             assertFalse(client.fetchMeta(only, "movie", "x1").asked)
             assertTrue(srv.recorded.isEmpty())
-            val accepted = client.fetchMeta(only, "movie", "x1", allowAdult = true)
+            val accepted = client.fetchMeta(only, "movie", "x1", allowAdult = { true })
             assertTrue(titleMarkedAdult(VeraMetaKeep.slim(requireNotNull(accepted.metaJson))))
             assertFalse(client.fetchMeta(only, "movie", "x1").asked)
-            assertEquals(Load.Err, client.fetchMeta(only, "movie", "x2", allowAdult = true).state)
-            val ordinary = source.copy(transportUrl = "$base/ordinary/manifest.json", id = "ordinary", adult = false)
-            val normal = client.fetchMeta(only + ordinary, "movie", "x3", allowAdult = true)
+            assertEquals(Load.Err, client.fetchMeta(only, "movie", "x2", allowAdult = { true }).state)
+            val ordinary = source.copy(transportUrl = "$base/ordinary/manifest.json", id = "ordinary", idPrefixes = null, adult = false)
+            val normal = client.fetchMeta(only + ordinary, "movie", "x3", allowAdult = { true })
             assertEquals("ordinary", normal.sourceAddonId)
             assertFalse(srv.recorded.any { it.path == "/restricted/meta/movie/x3.json" })
+            val fallback = client.fetchMeta(only + ordinary, "movie", "x4", allowAdult = { true })
+            assertEquals(source.id, fallback.sourceAddonId)
+            var reads = 0
+            assertNull(client.fetchMeta(only + ordinary, "movie", "x5", allowAdult = { ++reads == 1 }).metaJson)
+            assertNull(client.fetchMeta(only + ordinary, "movie", "x6").metaJson)
+            assertFalse(srv.recorded.any { it.path == "/restricted/meta/movie/x6.json" })
         }
     }
 

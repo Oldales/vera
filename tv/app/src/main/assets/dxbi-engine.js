@@ -499,11 +499,22 @@ function createEngineViews({
   getViewer = () => "",
   getViewerProfile = () => "",
 } = {}) {
+  function markedCatalog(row) {
+    const manifest = row?.addon?.manifest;
+    if (veraAdultTitleMarked(manifest) || veraAdultTitleMarked(row)) return true;
+    // A projected catalog may omit the mark carried by its manifest entry.
+    const id = row?.id || row?.request?.path?.id;
+    const type = row?.type || row?.request?.path?.type;
+    return Array.isArray(manifest?.catalogs) && manifest.catalogs.some((c) =>
+      veraAdultTitleMarked(c) && (!type || !c.type || c.type === type) &&
+      (id ? c.id === id : !!row?.name && c.name === row.name));
+  }
+
   function catalogs(state, checking) {
     return {
       catalogs: (state.catalogs || []).map((c, index) => {
         const ready = !!(c.content && c.content.type === "Ready");
-        const marked = veraAdultTitleMarked(c.addon?.manifest) || veraAdultTitleMarked(c);
+        const marked = markedCatalog(c);
         if (marked && !allowAdult()) return null;
         const all = ready ? c.content.content.map((m) => preview(marked ? { ...m, adult: true } : m)) : [];
         return {
@@ -604,14 +615,14 @@ function createEngineViews({
     },
     // See All / Categories: one catalog, its genres and its pages
     discover(s) {
-      const marked = veraAdultTitleMarked(s.catalog?.addon?.manifest) || veraAdultTitleMarked(s.catalog);
+      const marked = markedCatalog(s.catalog);
       const content = marked && !allowAdult() ? null : s.catalog && s.catalog.content;
       const selectable = s.selectable || {};
       const genre = (selectable.extra || []).find((e) => e.name === "genre");
       return {
         request: (s.selected && s.selected.request) || null,
         types: (selectable.types || []).map((t) => ({ type: t.type, selected: !!t.selected, link: (t.deepLinks && t.deepLinks.discover) || null })),
-        catalogs: (selectable.catalogs || []).filter((c) => allowAdult() || !(veraAdultTitleMarked(c.addon?.manifest) || veraAdultTitleMarked(c))).map((c) => ({ name: c.name, addon: (c.addon && c.addon.manifest && c.addon.manifest.name) || "", selected: !!c.selected, link: (c.deepLinks && c.deepLinks.discover) || null })),
+        catalogs: (selectable.catalogs || []).filter((c) => allowAdult() || !markedCatalog(c)).map((c) => ({ name: c.name, addon: (c.addon && c.addon.manifest && c.addon.manifest.name) || "", selected: !!c.selected, link: (c.deepLinks && c.deepLinks.discover) || null })),
         genres: genre ? genre.options.map((o) => o.value).filter((v) => v && (allowAdult() || !veraAdultTitleMarked({ genre: v }))) : [],
         state: loadable(content),
         items: content && content.type === "Ready" ? keep(content.content.map((m) => preview(marked ? { ...m, adult: true } : m))) : [],

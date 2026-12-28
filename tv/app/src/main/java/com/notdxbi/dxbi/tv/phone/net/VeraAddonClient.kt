@@ -423,12 +423,30 @@ class VeraAddonClient(
         repairAsyncScope: kotlinx.coroutines.CoroutineScope? = null,
         onRepaired: ((NativeMetaResult) -> Unit)? = null,
         mergedParent: Boolean = false,
-        allowAdult: Boolean = false,
+        allowAdult: () -> Boolean = { false },
     ): NativeMetaResult {
-        // A restricted provider must never race the ordinary providers or fill in their episode details.
-        val matching = addons.filter { addonServes(it, "meta", type, id) }.ifEmpty {
-            if (allowAdult) addons.filter { addonServes(it, "meta", type, id, allowAdultMeta = true) } else emptyList()
-        }
+        // A general provider can claim every id and still return 404. Never race the two sets of answers.
+        suspend fun load(matching: List<AddonDescriptor>) = fetchMatchingMeta(
+            matching, addons, type, id, forceNetwork, repairAsyncScope, onRepaired, mergedParent,
+        )
+        val ordinary = load(addons.filter { addonServes(it, "meta", type, id) })
+        if (ordinary.metaJson != null || !allowAdult()) return ordinary
+        val restricted = addons.filter { it.adult && addonServes(it, "meta", type, id, allowAdultMeta = true) }
+        if (restricted.isEmpty()) return ordinary
+        val answer = load(restricted)
+        return if (allowAdult()) answer else ordinary
+    }
+
+    private suspend fun fetchMatchingMeta(
+        matching: List<AddonDescriptor>,
+        addons: List<AddonDescriptor>,
+        type: String,
+        id: String,
+        forceNetwork: Boolean,
+        repairAsyncScope: kotlinx.coroutines.CoroutineScope?,
+        onRepaired: ((NativeMetaResult) -> Unit)?,
+        mergedParent: Boolean,
+    ): NativeMetaResult {
         if (matching.isEmpty()) return NativeMetaResult(Load.Err, null, null, false, asked = false)
 
         val candidates = matching.mapNotNull { addon ->

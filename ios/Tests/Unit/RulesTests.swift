@@ -3,6 +3,12 @@ import XCTest
 
 /** The app's rules that need no screen and no page */
 final class RulesTests: XCTestCase {
+    func testDetailsKeepTheMarkWhenTitleDropsAddonFields() {
+        XCTAssertTrue(Details(["meta": ["adult": true]]).adultMarked)
+        XCTAssertTrue(Details(["meta": ["behaviorHints": ["adult": true]]]).adultMarked)
+        XCTAssertFalse(Details(["meta": ["name": "Fixture"]]).adultMarked)
+    }
+
     func testMediaRetryStillChecksTheDestination() async throws {
         let source = try XCTUnwrap(URL(string: "https://cdn.example/open"))
         let policy = MediaDestination(["veraAdultTitle": "Arrival"])

@@ -1289,7 +1289,7 @@ class Stremio(
                         type = type,
                         id = id,
                         mergedParent = mergedParent,
-                        allowAdult = veraAdultOn(bundle.viewer),
+                        allowAdult = { veraAdultOn(bundle.viewer) },
                         // (with a saved page up, the answer comes with its pictures repaired: not blank first)
                         repairAsyncScope = if (saved == null) this else null,
                         onRepaired = { repaired ->

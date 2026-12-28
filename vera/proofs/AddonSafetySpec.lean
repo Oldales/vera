@@ -31,8 +31,8 @@ theorem marked_film_needs_opt (source item : Bool) :
     play source item true false = false := rfl
 
 -- A restricted provider is a metadata fallback for its own marked titles only.
-def restrictedMeta (permit ordinarySource titleMarked : Bool) :=
-  permit && !ordinarySource && titleMarked
+def restrictedMeta (permit ordinaryAnswer titleMarked : Bool) :=
+  permit && !ordinaryAnswer && titleMarked
 
 theorem restricted_meta_needs_opt (ordinary title : Bool) :
     restrictedMeta false ordinary title = false := rfl
@@ -44,5 +44,14 @@ theorem restricted_title_available :
     restrictedMeta true false true = true := rfl
 theorem catalog_flag_enough (provider : Bool) :
     selectable (markedAnswer provider true) false = false := by simp [selectable, markedAnswer]
+
+-- A catalog can lose its flag in a projected row. The matching manifest still counts.
+theorem manifest_catalog_flag_enough (provider row : Bool) :
+    selectable (markedAnswer provider (markedAnswer row true)) false = false := by
+  simp [selectable, markedAnswer]
+
+theorem empty_answer_fallback (atRequest atRead title : Bool) :
+    restrictedMeta (atRequest && atRead) false title = (atRequest && atRead && title) := by
+  simp [restrictedMeta]
 
 end AddonSafety
