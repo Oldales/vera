@@ -19,7 +19,7 @@
 
 **You cast it, and the TV plays a silent film.** That's usually Dolby or DTS sound the TV can't handle. Vera converts it on your phone as it plays. *(Android phone)*
 
-**Whispering, whispering, EXPLOSION.** Dialogue boost brings the voices up. Night mode also keeps the explosions down (not on iPhone).
+**It gets to the good part and starts buffering.** When your connection can't keep up, Vera finds a lighter copy and puts a button on the screen. One tap and you're back where you were. *(Android phone)*
 
 **The perfect copy, dubbed in the wrong language.** Vera can borrow the sound from another copy and play it under the picture you've got. *(Android phone)*
 
@@ -32,7 +32,6 @@
 - **Skip intro, recap and credits.** The next episode is loaded before you need it.
 - **Moods**, for when "I don't know, something cozy" is the whole plan.
 - **Watch parties**, in sync, everyone on their own couch.
-- **Search that survives typos.**
 - **Anime signs** in their own fonts and colours, right where they belong.
 - **Share your setup:** give a friend your addons with an 8-character code.
 - **Watch stats** you may not want to see.
