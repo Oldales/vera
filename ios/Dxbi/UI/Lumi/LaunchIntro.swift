@@ -15,6 +15,7 @@ struct LaunchGateInput: Equatable, Sendable {
     var hasUpdateOffer: Bool
     var hasWhatsNew: Bool
     var hasPlayback: Bool
+    var hasSetupWizard: Bool = false
     var openedFromLink: Bool = false
     var openedFromNotification: Bool = false
     var inPictureInPicture: Bool = false
@@ -46,7 +47,8 @@ enum LaunchVisibility {
             && !launchUp
             && !input.hasUpdateOffer
             && !input.hasPlayback
-        let updateWaits = input.hasWhatsNew || input.wantsWhoPicker || launchUp
+            && !input.hasSetupWizard
+        let updateWaits = input.hasWhatsNew || input.wantsWhoPicker || launchUp || input.hasSetupWizard
         return LaunchGateDecision(
             skipLaunch: skip,
             showTabs: showTabs,

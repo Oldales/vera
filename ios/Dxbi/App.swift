@@ -116,9 +116,22 @@ struct RootView: View {
     // Vera: "What's new", once on the first open after an update (UI/Notices/WhatsNewView.swift)
     @State private var news: WhatsNew.News?
     @State private var launch = VeraLaunchIntro.shared
+    // Vera: First-time Setup Wizard gate (UI/Setup/SetupWizardView.swift)
+    @State private var setupStore = SetupStore.shared
+    @State private var setupActive = false
+    @State private var setupDismissedKey: String?
 
     /** Past the welcome screen: signed in, or browsing without an account */
     private var inside: Bool { stremio.account?.signedIn == true || stremio.guest }
+
+    /** Synchronous hold while the first-time Setup Wizard is evaluating or open so notices/updates wait their turn. */
+    private var setupHolding: Bool {
+        guard inside, veraWhoClear else { return false }
+        if setupActive { return true }
+        guard let key = SetupRules.accountStorageKey(account: stremio.account, guest: stremio.guest),
+              key != setupDismissedKey else { return false }
+        return setupStore.needsInitialEvaluation(for: key)
+    }
 
     private var launchGate: LaunchGateDecision {
         LaunchVisibility.resolve(LaunchGateInput(
@@ -130,6 +143,7 @@ struct RootView: View {
             hasUpdateOffer: update != nil,
             hasWhatsNew: news != nil,
             hasPlayback: stremio.playback != nil,
+            hasSetupWizard: setupHolding,
             openedFromLink: stremio.pendingTitle != nil || stremio.pendingAddon != nil,
             openedFromNotification: launch.openedFromNotification,
             inPictureInPicture: launch.inPictureInPicture || stremio.playback?.pip.active == true
@@ -150,7 +164,9 @@ struct RootView: View {
             Group {
                 if inside {
                     if launchGate.showTabs {
-                        tabs
+                        SetupGateView(active: $setupActive, dismissedKey: $setupDismissedKey) {
+                            tabs
+                        }
                     } else {
                         LaunchCover(covered: launchGate.presentWhoPicker)
                             .toasts()
@@ -280,6 +296,8 @@ struct RootView: View {
         veraWhoSettled = false
         veraWhoStuck = false
         veraWho = false
+        setupActive = false
+        setupDismissedKey = nil
     }
 
     /** The picker closed: a viewer was opened (or it was a sign-out, which goes to the welcome screen) */

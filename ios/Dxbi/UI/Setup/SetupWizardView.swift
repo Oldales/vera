@@ -1,0 +1,1637 @@
+import SwiftUI
+import UIKit
+
+/**
+ * First-time Setup Wizard gate hosted around the main tabs inside `RootView` (matching Android's `VeraSetupGate`).
+ *
+ * - For already-signed-in installs (or accounts that already finished setup on this device), evaluates
+ *   synchronously on the first frame to `.none` with zero flicker or extra calls.
+ * - For accounts that just came through Sign-in (or resumed mid-wizard), fetches Vera-specific account
+ *   signals in parallel under a single 2s ceiling, then opens either the 1-step Returning summary or
+ *   the full Setup Wizard.
+ * - Never opens automatically on PIN-locked (`mustChoose`) or Kids profiles (`SetupWizardSpec.lean`).
+ */
+struct SetupGateView<Content: View>: View {
+    @Environment(Stremio.self) private var stremio
+    @Binding var active: Bool
+    @Binding var dismissedKey: String?
+    @ViewBuilder var content: () -> Content
+
+    @State private var store = SetupStore.shared
+    @State private var resolvedKey: String?
+    @State private var entryMode: SetupEntryMode?
+    @State private var resumeStep: SetupWizardStep?
+    @State private var initialSettings: [Setting]?
+    @State private var initialProfiles: JSON?
+    @State private var evaluatedKey: String?
+
+    private var storageKey: String? {
+        SetupRules.accountStorageKey(account: stremio.account, guest: stremio.guest)
+    }
+
+    private var signedIn: Bool { stremio.account?.signedIn == true }
+    private var completed: Bool { storageKey.map { store.isCompleted($0) } == true }
+    private var dismissed: Bool { storageKey != nil && dismissedKey == storageKey }
+    private var wizardAlreadyOpen: Bool {
+        resolvedKey == storageKey && (entryMode == .full || entryMode == .returning)
+    }
+
+    private var needsEvaluation: Bool {
+        guard let key = storageKey, !completed, !dismissed else { return false }
+        return wizardAlreadyOpen || store.needsInitialEvaluation(for: key)
+    }
+
+    var body: some View {
+        Group {
+            if !needsEvaluation {
+                content()
+            } else if let key = storageKey, resolvedKey == key, let mode = entryMode {
+                if mode == .none {
+                    content()
+                } else {
+                    SetupWizardView(
+                        initialStep: resolvedStartStep(for: mode),
+                        explicitReopen: false,
+                        storageKey: key,
+                        prefetchedProfiles: initialProfiles,
+                        prefetchedSettings: initialSettings,
+                        onDone: {
+                            store.markCompleted(for: key)
+                            dismissedKey = key
+                            entryMode = .none
+                            active = false
+                        }
+                    )
+                    .toasts()
+                }
+            } else {
+                checkingScreen
+                    .toasts()
+            }
+        }
+        .onChange(of: storageKey, initial: true) { oldKey, newKey in
+            if oldKey != newKey {
+                resolvedKey = nil
+                entryMode = nil
+                initialSettings = nil
+                initialProfiles = nil
+                evaluatedKey = nil
+                resumeStep = newKey.flatMap { store.pendingStep(for: $0) }
+            } else if resumeStep == nil && resolvedKey == nil {
+                resumeStep = newKey.flatMap { store.pendingStep(for: $0) }
+            }
+            syncActive()
+        }
+        .onChange(of: needsEvaluation, initial: true) { _, _ in syncActive() }
+        .onChange(of: entryMode) { _, _ in syncActive() }
+        .task(id: "\(storageKey ?? ""):\(stremio.ready):\(needsEvaluation)") {
+            guard needsEvaluation, let key = storageKey, stremio.ready else { return }
+            guard resolvedKey != key, evaluatedKey != key else { return }
+            evaluatedKey = key
+            await evaluate(for: key)
+        }
+    }
+
+    private var checkingScreen: some View {
+        VStack(spacing: VeraSpace.xl) {
+            LumiCompanion(mood: .loading, size: 104)
+            ProgressView().tint(Dx.accent)
+            Text("Checking your setup…")
+                .veraFont(.body)
+                .foregroundStyle(Dx.muted)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .screenBackground()
+    }
+
+    private func resolvedStartStep(for mode: SetupEntryMode) -> SetupWizardStep {
+        if mode == .full, let resumeStep, resumeStep != .returning {
+            return resumeStep
+        }
+        return SetupRules.initialStep(for: mode) ?? .addons
+    }
+
+    private func syncActive() {
+        let shouldHold: Bool
+        if !needsEvaluation {
+            shouldHold = false
+        } else if let key = storageKey, resolvedKey == key, entryMode == .none {
+            shouldHold = false
+        } else {
+            shouldHold = true
+        }
+        if active != shouldHold { active = shouldHold }
+    }
+
+    private func evaluate(for key: String) async {
+        let wasJustEntered = store.snapshot.justEntered
+        let pending = resumeStep ?? store.pendingStep(for: key)
+        if resumeStep == nil, let pending { resumeStep = pending }
+        let isSignedIn = signedIn
+        let isGuest = stremio.guest
+
+        let results = SetupEvalResults()
+        let pTask = Task { @MainActor in
+            if let p = await stremio.veraProfiles() { results.profiles = p }
+        }
+        let sTask = Task { @MainActor in
+            results.settings = await stremio.settings()
+        }
+        let shTask: Task<Void, Never>? = isSignedIn ? Task { @MainActor in
+            results.shareState = await stremio.veraShare("State")
+        } : nil
+
+        // Fetch profiles, settings, and share links in parallel under a single 2s ceiling.
+        // Each result assigns as it arrives so a slow source never discards faster answers.
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            let gate = SetupContinuationGate(cont)
+            let work = Task { @MainActor in
+                await pTask.value
+                await sTask.value
+                await shTask?.value
+                gate.finish()
+            }
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(2))
+                work.cancel()
+                pTask.cancel()
+                sTask.cancel()
+                shTask?.cancel()
+                gate.finish()
+            }
+        }
+
+        guard !Task.isCancelled, storageKey == key else { return }
+
+        let freshProfiles = results.profiles
+        let settings = results.settings
+        let shareState = results.shareState
+        initialProfiles = freshProfiles
+        initialSettings = settings
+
+        let hasDbKey = settings.contains { s in
+            SetupRules.dbKeySet.contains(s.key)
+                && (!s.textValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !s.sharedBy.isEmpty)
+        }
+        let hasShareLink = !(stremio.profilesLane.shareNote ?? "").isEmpty
+            || !(shareState?.objects("links").isEmpty ?? true)
+            || !(shareState?.objects("from").isEmpty ?? true)
+
+        var currentKids = stremio.viewer?.kids == true
+        if !currentKids, let freshProfiles {
+            let currentId = freshProfiles.string("current")
+            if let match = freshProfiles.objects("list").map(ProfileItem.init).first(where: { $0.id == currentId }),
+               match.isKids {
+                currentKids = true
+            }
+        }
+        let mustChoose = freshProfiles?.bool("mustChoose") == true
+
+        let signals = SetupRules.buildAccountSignals(
+            profiles: freshProfiles,
+            hasDbKey: hasDbKey,
+            hasShareLink: hasShareLink
+        )
+        let decision = SetupRules.decideEntry(
+            SetupEntryContext(
+                ready: true,
+                signedIn: isSignedIn,
+                guest: isGuest,
+                mustChoose: mustChoose,
+                isKids: currentKids,
+                kidsUnlocked: false,
+                justEntered: wasJustEntered,
+                pending: pending != nil,
+                completed: store.isCompleted(key),
+                explicitReopen: false,
+                signals: signals
+            )
+        )
+        if decision == .none {
+            store.clearJustEntered()
+            dismissedKey = key
+            active = false
+        } else {
+            active = true
+        }
+        entryMode = decision
+        resolvedKey = key
+    }
+}
+
+/** Mutable main-actor container for parallel setup-signal fetches (avoids captured local vars in `Task`). */
+@MainActor
+private final class SetupEvalResults {
+    var profiles: JSON?
+    var settings: [Setting] = []
+    var shareState: JSON?
+}
+
+/** One-shot main-actor continuation gate so the 2s timeout race resumes the continuation exactly once. */
+@MainActor
+private final class SetupContinuationGate {
+    private var continuation: CheckedContinuation<Void, Never>?
+
+    init(_ continuation: CheckedContinuation<Void, Never>) {
+        self.continuation = continuation
+    }
+
+    func finish() {
+        continuation?.resume()
+        continuation = nil
+    }
+}
+
+// MARK: - Full-Screen Setup Wizard
+
+/** Full-screen first-time Setup Wizard (also reopenable from Profile -> Help -> Setup guide). */
+struct SetupWizardView: View {
+    @Environment(Stremio.self) private var stremio
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var initialStep: SetupWizardStep = .addons
+    var explicitReopen: Bool = true
+    var storageKey: String? = nil
+    var prefetchedProfiles: JSON? = nil
+    var prefetchedSettings: [Setting]? = nil
+    var onDone: (() -> Void)? = nil
+
+    @State private var step: SetupWizardStep
+    @State private var profilesJson: JSON?
+    @State private var profilesReloads = 0
+    @State private var settingsList: [Setting]?
+    @State private var settingsReloads = 0
+
+    @State private var lookStore = VeraLumiLook.shared
+    @State private var lumiTab: LumiCustomiseSlot = .body
+
+    // Sub-flows hosted in place inside the wizard
+    @State private var showShareEnter = false
+    @State private var showAddons = false
+    @State private var editPin: String?
+    @State private var editTarget: ProfileItem?
+    @State private var showAddProfile = false
+    @State private var showSetPin = false
+    @State private var editingDbKey: SetupDbKeyInfo?
+
+    init(
+        initialStep: SetupWizardStep = .addons,
+        explicitReopen: Bool = true,
+        storageKey: String? = nil,
+        prefetchedProfiles: JSON? = nil,
+        prefetchedSettings: [Setting]? = nil,
+        onDone: (() -> Void)? = nil
+    ) {
+        self.initialStep = initialStep
+        self.explicitReopen = explicitReopen
+        self.storageKey = storageKey
+        self.prefetchedProfiles = prefetchedProfiles
+        self.prefetchedSettings = prefetchedSettings
+        self.onDone = onDone
+        self._step = State(initialValue: initialStep)
+        self._profilesJson = State(initialValue: prefetchedProfiles)
+        self._settingsList = State(initialValue: prefetchedSettings)
+    }
+
+    private var signedIn: Bool { stremio.account?.signedIn == true }
+    private var isKids: Bool { stremio.viewer?.kids == true }
+    private var effectiveKey: String? {
+        storageKey ?? SetupRules.accountStorageKey(account: stremio.account, guest: stremio.guest)
+    }
+
+    private var needsKidsGate: Bool {
+        explicitReopen && (stremio.viewer == nil || (isKids && !stremio.profilesLane.kidsUnlocked))
+    }
+
+    private var profilesData: ProfilesData? {
+        profilesJson.map(ProfilesData.init)
+    }
+
+    private var kidsUnlocked: Bool { !needsKidsGate }
+    private var mustChoose: Bool { profilesData?.mustChoose == true }
+
+    private var reopenAllowed: Bool {
+        guard explicitReopen else { return true }
+        return SetupRules.decideEntry(
+            SetupEntryContext(
+                ready: stremio.ready,
+                signedIn: signedIn,
+                guest: stremio.guest,
+                mustChoose: mustChoose,
+                isKids: isKids,
+                kidsUnlocked: kidsUnlocked,
+                justEntered: false,
+                pending: false,
+                completed: false,
+                explicitReopen: true,
+                signals: .empty
+            )
+        ) == .full
+    }
+
+    private var canManage: Bool { profilesData?.canManage ?? true }
+    private var activeSteps: [SetupWizardStep] { SetupRules.steps(signedIn: signedIn, canManage: canManage) }
+    private var settledAddons: [SetupAddonDescriptor] { stremio.veraAddonBundle?.addons ?? [] }
+    private var streamAddons: [SetupAddonDescriptor] { SetupRules.streamAddons(of: settledAddons) }
+    private var addonsSettled: Bool { stremio.veraAddonBundle?.settled == true }
+
+    var body: some View {
+        Group {
+            if needsKidsGate {
+                KidsPinGateView(
+                    reason: "Setup guide needs the parental PIN.",
+                    onUnlocked: {
+                        profilesReloads += 1
+                        settingsReloads += 1
+                    },
+                    onCancel: { closeWizard() }
+                )
+            } else if !reopenAllowed {
+                EmptyState(
+                    symbol: "lock.fill",
+                    title: "Setup guide isn't available",
+                    text: "Unlock your profile first to open the setup guide."
+                ) {
+                    VeraButton(label: "Back", wide: true) { closeWizard() }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .screenBackground()
+            } else {
+                wizardContent
+            }
+        }
+        .navigationTitle("Setup guide")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(needsKidsGate ? .visible : .hidden, for: .navigationBar)
+        .task(id: "\(profilesReloads):\(needsKidsGate):\(stremio.profilesLane.generation)") {
+            guard !needsKidsGate else { return }
+            if profilesJson == nil || profilesReloads > 0 {
+                if let fresh = await stremio.veraProfiles() {
+                    profilesJson = fresh
+                }
+            }
+        }
+        .task(id: "\(settingsReloads):\(needsKidsGate):\(stremio.profilesLane.generation)") {
+            guard !needsKidsGate else { return }
+            if settingsList == nil || settingsReloads > 0 {
+                let fresh = await stremio.settings()
+                if !fresh.isEmpty || settingsList == nil {
+                    settingsList = fresh
+                }
+            }
+        }
+        .onAppear {
+            if stremio.veraAddonBundle == nil, stremio.ready {
+                stremio.page.resend()
+            }
+        }
+        .onChange(of: "\(signedIn):\(canManage):\(step.rawValue)") { _, _ in
+            if step != .returning && !SetupRules.isActiveFullStep(step, signedIn: signedIn, canManage: canManage) {
+                step = .apiKeys
+            }
+        }
+        .onChange(of: step, initial: true) { _, current in
+            if !explicitReopen, let key = effectiveKey, current != .returning {
+                SetupStore.shared.setPendingStep(current, for: key)
+            }
+        }
+        .onChange(of: stremio.profilesLane.generation) { _, _ in
+            editPin = nil
+            editTarget = nil
+            showShareEnter = false
+            showAddons = false
+            showAddProfile = false
+            showSetPin = false
+            editingDbKey = nil
+        }
+        .fullScreenCover(isPresented: $showShareEnter, onDismiss: {
+            stremio.loadAddons()
+            settingsReloads += 1
+        }) {
+            ShareEnterView(
+                generation: stremio.profilesLane.generation,
+                viewerTag: stremio.veraTag(stremio.viewer),
+                onClose: { showShareEnter = false },
+                onFinished: {
+                    showShareEnter = false
+                    stremio.loadAddons()
+                    settingsReloads += 1
+                    if let next = SetupRules.nextStep(after: .addons, signedIn: signedIn, canManage: canManage) {
+                        move(to: next)
+                    } else {
+                        finishWizard()
+                    }
+                }
+            )
+            .environment(stremio)
+        }
+        .fullScreenCover(isPresented: $showAddons, onDismiss: {
+            stremio.loadAddons()
+        }) {
+            NavigationStack {
+                AddonsView()
+                    .toolbar {
+                        ToolbarItem(placement: .topBarLeading) {
+                            Button("Done") { showAddons = false }
+                        }
+                    }
+            }
+            .environment(stremio)
+        }
+        .fullScreenCover(item: $editTarget) { target in
+            NavigationStack {
+                EditProfileView(
+                    id: target.id,
+                    initialProfiles: profilesData,
+                    initialPin: editPin,
+                    onPin: { editPin = $0 },
+                    onFinished: { changed in
+                        editTarget = nil
+                        if changed {
+                            profilesReloads += 1
+                        }
+                    }
+                )
+            }
+            .environment(stremio)
+        }
+        .sheet(isPresented: $showAddProfile) {
+            if let d = profilesData {
+                AddProfileWizardSheet(
+                    ages: d.ages,
+                    initialPin: editPin,
+                    onVerifiedPin: { editPin = $0 },
+                    onAdded: {
+                        showAddProfile = false
+                        profilesReloads += 1
+                    }
+                )
+                .environment(stremio)
+            }
+        }
+        .sheet(isPresented: $showSetPin) {
+            NewPinSheet(stremio: false) { newPin in
+                Task {
+                    let r = await stremio.veraSetParentPin(newPin)
+                    if r?.bool("ok") == true {
+                        editPin = newPin
+                        profilesReloads += 1
+                        VeraHaptics.confirm()
+                        stremio.show("Parental PIN set.")
+                    } else {
+                        stremio.show(r?.text("error") ?? "Couldn't set the PIN.")
+                    }
+                }
+            }
+        }
+        .sheet(item: $editingDbKey) { info in
+            let currentSetting = (settingsList ?? []).first { $0.key == info.key }
+            SetupApiKeySheet(
+                info: info,
+                currentValue: currentSetting?.textValue ?? "",
+                sharedBy: currentSetting?.sharedBy ?? ""
+            ) { value in
+                let clean = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                let encoded = Json.encode(clean)
+                let ok = await stremio.saveSettingChecked(info.key, json: encoded)
+                if ok {
+                    if var list = settingsList, let idx = list.firstIndex(where: { $0.key == info.key }) {
+                        list[idx].value = encoded
+                        settingsList = list
+                    }
+                    settingsReloads += 1
+                }
+                return ok
+            }
+            .environment(stremio)
+        }
+    }
+
+    private var wizardContent: some View {
+        VStack(spacing: 0) {
+            topBar
+
+            Group {
+                switch step {
+                case .returning:
+                    ReturningStep(
+                        profiles: profilesData,
+                        streamAddons: streamAddons,
+                        settingsList: settingsList ?? [],
+                        lumiAppearance: lookStore.appearance,
+                        onStartWatching: { finishWizard() },
+                        onReviewSetup: {
+                            VeraHaptics.tick()
+                            move(to: .addons)
+                        }
+                    )
+
+                case .addons:
+                    AddonsStep(
+                        signedIn: signedIn,
+                        isKids: isKids,
+                        kidsUnlocked: kidsUnlocked,
+                        addonsSettled: addonsSettled,
+                        streamAddons: streamAddons,
+                        totalAddonCount: max(settledAddons.count, stremio.installedAddons.count),
+                        onUseShareCode: { showShareEnter = true },
+                        onBrowseAddons: {
+                            stremio.loadAddons()
+                            showAddons = true
+                        },
+                        onContinue: {
+                            if let next = SetupRules.nextStep(after: .addons, signedIn: signedIn, canManage: canManage) {
+                                move(to: next)
+                            } else {
+                                finishWizard()
+                            }
+                        }
+                    )
+
+                case .profile:
+                    ProfileStep(
+                        profiles: profilesData,
+                        onEdit: { editTarget = $0 },
+                        onAddProfile: { showAddProfile = true },
+                        onSetPin: { showSetPin = true },
+                        onContinue: {
+                            if let next = SetupRules.nextStep(after: .profile, signedIn: signedIn, canManage: canManage) {
+                                move(to: next)
+                            } else {
+                                finishWizard()
+                            }
+                        }
+                    )
+
+                case .apiKeys:
+                    ApiKeysStep(
+                        settingsList: settingsList ?? [],
+                        onEditKey: { editingDbKey = $0 },
+                        onContinue: {
+                            if let next = SetupRules.nextStep(after: .apiKeys, signedIn: signedIn, canManage: canManage) {
+                                move(to: next)
+                            } else {
+                                finishWizard()
+                            }
+                        }
+                    )
+
+                case .lumi:
+                    LumiStep(
+                        appearance: lookStore.appearance,
+                        startScreenStyle: lookStore.startScreenStyle,
+                        activeTab: $lumiTab,
+                        onChange: { lookStore.appearance = $0 },
+                        onUseFlare: { lookStore.startScreenStyle = "lumi_flare" },
+                        onFinish: { finishWizard() }
+                    )
+                }
+            }
+            .id(step)
+            .transition(.opacity)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .screenBackground()
+        .animation(VeraMotion.calm(reduceMotion, VeraMotion.out(VeraMotion.ui)), value: step)
+    }
+
+    private var topBar: some View {
+        let prev = SetupRules.prevStep(before: step, signedIn: signedIn, canManage: canManage)
+        let canGoBack = prev != nil || explicitReopen
+        let stepPosition = activeSteps.firstIndex(of: step)
+        let showTrailing = step != .returning && (explicitReopen || step != .lumi)
+
+        return HStack(spacing: VeraSpace.sm) {
+            if canGoBack {
+                Button {
+                    if let prev {
+                        VeraHaptics.tick()
+                        move(to: prev)
+                    } else if explicitReopen {
+                        VeraHaptics.tick()
+                        closeWizard()
+                    }
+                } label: {
+                    Image(systemName: prev == nil ? "xmark" : "chevron.left")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(Dx.text)
+                        .frame(width: VeraSize.touch, height: VeraSize.touch)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(VeraPressStyle(scale: 0.92))
+                .accessibilityLabel(prev == nil ? "Close setup" : "Previous step")
+            } else {
+                Spacer().frame(width: VeraSize.touch, height: VeraSize.touch)
+            }
+
+            if step != .returning, let stepPosition {
+                HStack(spacing: VeraSpace.xs) {
+                    ForEach(Array(activeSteps.enumerated()), id: \.offset) { idx, _ in
+                        Capsule()
+                            .fill(idx <= stepPosition ? Dx.ivory : Dx.hairline)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: VeraSize.progress)
+                    }
+                }
+                .padding(.horizontal, VeraSpace.sm)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Step \(stepPosition + 1) of \(activeSteps.count)")
+            } else {
+                Spacer()
+            }
+
+            if showTrailing {
+                Button {
+                    finishWizard()
+                } label: {
+                    Text(explicitReopen ? "Done" : "Skip")
+                        .veraFont(.label)
+                        .foregroundStyle(Dx.muted)
+                        .padding(.horizontal, VeraSpace.sm)
+                        .frame(minWidth: VeraSize.touch, minHeight: VeraSize.touch)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(VeraPressStyle(scale: 0.95))
+            } else {
+                Spacer().frame(width: VeraSize.touch, height: VeraSize.touch)
+            }
+        }
+        .padding(.horizontal, VeraSpace.sm)
+        .padding(.vertical, VeraSpace.xs)
+        .frame(minHeight: 52)
+        .frame(maxWidth: 680)
+        .frame(maxWidth: .infinity)
+    }
+
+    private func move(to next: SetupWizardStep) {
+        withAnimation(VeraMotion.calm(reduceMotion, VeraMotion.out(VeraMotion.ui))) {
+            step = next
+        }
+    }
+
+    private func finishWizard() {
+        VeraHaptics.confirm()
+        if !explicitReopen, let key = effectiveKey {
+            SetupStore.shared.markCompleted(for: key)
+        }
+        closeWizard()
+    }
+
+    private func closeWizard() {
+        if let onDone {
+            onDone()
+        } else {
+            dismiss()
+        }
+    }
+}
+
+// MARK: - Step 0: Returning Account Summary ("Welcome back")
+
+private struct ReturningStep: View {
+    var profiles: ProfilesData?
+    var streamAddons: [SetupAddonDescriptor]
+    var settingsList: [Setting]
+    var lumiAppearance: LumiAppearance
+    var onStartWatching: () -> Void
+    var onReviewSetup: () -> Void
+
+    private var activeProfile: ProfileItem? {
+        profiles?.currentProfile ?? profiles?.list.first
+    }
+
+    private var profileLine: String {
+        let count = profiles?.list.count ?? 1
+        if count > 1 { return "\(count) profiles on this account" }
+        if let name = activeProfile?.name, !name.isEmpty { return name }
+        return "1 profile ready"
+    }
+
+    private var addonLine: String {
+        switch streamAddons.count {
+        case 0: return "No stream addons installed yet"
+        case 1: return "1 stream addon (\(streamAddons[0].name))"
+        default: return "\(streamAddons.count) stream addons ready"
+        }
+    }
+
+    private var keysLine: String {
+        let added = SetupRules.dbKeys.filter { info in
+            guard let s = settingsList.first(where: { $0.key == info.key }) else { return false }
+            return !s.textValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !s.sharedBy.isEmpty
+        }
+        return added.isEmpty ? "Not added" : added.map(\.name).joined(separator: " · ")
+    }
+
+    private var lumiLine: String {
+        lumiAppearance.isDefault ? "Default look" : lumiAppearance.summaryLabel()
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    LumiCompanion(mood: .idle, size: 88)
+                        .padding(.top, VeraSpace.lg)
+                        .padding(.bottom, VeraSpace.lg)
+
+                    let greeting = activeProfile.flatMap { $0.name.isEmpty ? nil : "Welcome back, \($0.name)" } ?? "Welcome back"
+                    Text(greeting)
+                        .veraFont(.screen)
+                        .foregroundStyle(Dx.ivory)
+                        .accessibilityAddTraits(.isHeader)
+
+                    Text("Your Vera setup came along with your Stremio account.")
+                        .veraFont(.body)
+                        .foregroundStyle(Dx.muted)
+                        .padding(.top, VeraSpace.sm)
+
+                    WizardCard {
+                        WizardSummaryRow(icon: "person.crop.circle", title: "Profiles", value: profileLine)
+                        WizardDivider()
+                        WizardSummaryRow(icon: "puzzlepiece.extension", title: "Addons", value: addonLine)
+                        WizardDivider()
+                        WizardSummaryRow(icon: "key", title: "Database keys", value: keysLine)
+                        WizardDivider()
+                        WizardSummaryRow(icon: "paintbrush", title: "Lumi", value: lumiLine)
+                    }
+                    .padding(.top, VeraSpace.xxl)
+                }
+                .padding(.horizontal, VeraSpace.gutter)
+                .padding(.bottom, VeraSpace.xxl)
+                .frame(maxWidth: 680, alignment: .leading)
+                .frame(maxWidth: .infinity)
+            }
+
+            VStack(spacing: VeraSpace.sm) {
+                VeraButton(label: "Start watching", kind: .primary, wide: true) { onStartWatching() }
+                VeraButton(label: "Review setup", wide: true) { onReviewSetup() }
+            }
+            .padding(.horizontal, VeraSpace.gutter)
+            .padding(.top, VeraSpace.sm)
+            .padding(.bottom, VeraSpace.lg)
+            .frame(maxWidth: 680)
+        }
+        .frame(maxWidth: .infinity)
+    }
+}
+
+// MARK: - Step 1: Addons & Share Setup Code
+
+private struct AddonsStep: View {
+    var signedIn: Bool
+    var isKids: Bool
+    var kidsUnlocked: Bool
+    var addonsSettled: Bool
+    var streamAddons: [SetupAddonDescriptor]
+    var totalAddonCount: Int
+    var onUseShareCode: () -> Void
+    var onBrowseAddons: () -> Void
+    var onContinue: () -> Void
+
+    private var canShare: Bool {
+        SetupRules.canUseShareCode(signedIn: signedIn, isKids: isKids, kidsUnlocked: kidsUnlocked)
+    }
+
+    private var hasStreams: Bool { !streamAddons.isEmpty }
+
+    private var statusTitle: String {
+        if hasStreams {
+            return streamAddons.count == 1 ? "1 stream addon ready" : "\(streamAddons.count) stream addons ready"
+        }
+        return addonsSettled ? "No stream addons yet" : "Checking your addons…"
+    }
+
+    private var statusDetail: String {
+        if hasStreams {
+            let names = streamAddons.prefix(4).map { $0.name.isEmpty ? $0.addonId : $0.name }
+            let extra = streamAddons.count - names.count
+            return extra > 0 ? names.joined(separator: " · ") + " · +\(extra) more" : names.joined(separator: " · ")
+        }
+        if !addonsSettled {
+            return "Reading the addons on your account."
+        }
+        if totalAddonCount > 0 {
+            return "You have catalog addons, but none that supply streams yet. Use a friend's Share code or add your own below."
+        }
+        return "Bring a friend's setup with a Share code, or browse addons to add your own."
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    WizardStepHeading(
+                        title: "Your addons",
+                        subtitle: "Vera plays through your Stremio addons — it adds no stream sources of its own."
+                    )
+
+                    WizardCard {
+                        VStack(alignment: .leading, spacing: VeraSpace.sm) {
+                            HStack(spacing: VeraSpace.sm) {
+                                Image(systemName: hasStreams ? "checkmark.circle.fill" : "puzzlepiece.extension")
+                                    .font(.system(size: 18, weight: .semibold))
+                                    .foregroundStyle(hasStreams ? Dx.ok : Dx.muted)
+                                    .accessibilityHidden(true)
+                                Text(statusTitle)
+                                    .veraFont(.control)
+                                    .monospacedDigit()
+                                    .foregroundStyle(Dx.text)
+                            }
+                            Text(statusDetail)
+                                .veraFont(.small)
+                                .foregroundStyle(Dx.muted)
+                        }
+                        .padding(VeraSpace.lg)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .padding(.top, VeraSpace.xl)
+
+                    WizardCard {
+                        if canShare {
+                            WizardActionRow(
+                                icon: "person.2.badge.plus",
+                                title: "Use a Share setup code",
+                                subtitle: "Copy a friend's addons, Home and settings with an 8-character code",
+                                action: onUseShareCode
+                            )
+                            WizardDivider()
+                        }
+                        WizardActionRow(
+                            icon: "puzzlepiece.extension",
+                            title: "Browse addons",
+                            subtitle: "Install community addons or paste an addon manifest URL",
+                            action: onBrowseAddons
+                        )
+                    }
+                    .padding(.top, VeraSpace.lg)
+
+                    if !signedIn {
+                        Text("Sign in with a Stremio account in Profile to use Share codes and keep addons synced across devices.")
+                            .veraFont(.small)
+                            .foregroundStyle(Dx.muted)
+                            .padding(.top, VeraSpace.md)
+                    }
+                }
+                .padding(.horizontal, VeraSpace.gutter)
+                .padding(.bottom, VeraSpace.xxl)
+                .frame(maxWidth: 680, alignment: .leading)
+                .frame(maxWidth: .infinity)
+            }
+
+            WizardStepFooter(
+                note: hasStreams ? nil : "You can add or change addons anytime under Profile → Addons.",
+                primaryLabel: hasStreams ? "Continue" : "Continue without stream addons",
+                onPrimary: onContinue
+            )
+        }
+        .frame(maxWidth: .infinity)
+    }
+}
+
+// MARK: - Step 2: Your Profile & Optional Kids / PIN
+
+private struct ProfileStep: View {
+    var profiles: ProfilesData?
+    var onEdit: (ProfileItem) -> Void
+    var onAddProfile: () -> Void
+    var onSetPin: () -> Void
+    var onContinue: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    WizardStepHeading(
+                        title: "Who's watching?",
+                        subtitle: "Each profile keeps its own history, Home and recommendations. Add a Kids profile with an age limit or PIN if you share this account."
+                    )
+
+                    if let profiles {
+                        WizardCard {
+                            ForEach(Array(profiles.list.enumerated()), id: \.element.id) { idx, profile in
+                                if idx > 0 { WizardDivider() }
+                                profileRow(profile, in: profiles)
+                            }
+                        }
+                        .padding(.top, VeraSpace.xl)
+
+                        if profiles.canAdd {
+                            VeraButton(label: "Add a profile", icon: "plus", wide: true) { onAddProfile() }
+                                .padding(.top, VeraSpace.lg)
+                        }
+
+                        if !profiles.stremio && !profiles.pinSet {
+                            VeraButton(label: "Set a parental PIN", icon: "lock", wide: true) { onSetPin() }
+                                .padding(.top, VeraSpace.sm)
+                            Text("Optional. Locks adult profiles or keeps Kids profiles from switching out and changing settings.")
+                                .veraFont(.small)
+                                .foregroundStyle(Dx.muted)
+                                .padding(.top, VeraSpace.xs)
+                        }
+                    } else {
+                        Loading()
+                            .padding(.top, VeraSpace.xl)
+                    }
+                }
+                .padding(.horizontal, VeraSpace.gutter)
+                .padding(.bottom, VeraSpace.xxl)
+                .frame(maxWidth: 680, alignment: .leading)
+                .frame(maxWidth: .infinity)
+            }
+
+            WizardStepFooter(
+                note: "You can add or edit profiles anytime by tapping your picture on Profile.",
+                primaryLabel: "Continue",
+                onPrimary: onContinue
+            )
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func profileRow(_ p: ProfileItem, in data: ProfilesData) -> some View {
+        var tags: [String] = []
+        if p.id == data.current { tags.append("Active") }
+        if p.kids > 0 { tags.append("Kids \(p.kids)+") }
+        if p.pinToOpen || p.stremioPin { tags.append("PIN locked") }
+        let meta = tags.isEmpty
+            ? (data.stremio ? "Tap to edit name, picture, Kids limit or 4-digit PIN" : "Tap to change name, picture, Kids limit or PIN")
+            : tags.joined(separator: " · ")
+
+        return Button {
+            VeraHaptics.tick()
+            onEdit(p)
+        } label: {
+            HStack(spacing: VeraSpace.md) {
+                ProfileAvatarView(
+                    name: p.name,
+                    colour: p.colour,
+                    icon: p.icon,
+                    image: p.image,
+                    size: 44,
+                    radius: 22
+                )
+                VStack(alignment: .leading, spacing: VeraSpace.hair) {
+                    Text(p.name.isEmpty ? "Profile" : p.name)
+                        .veraFont(.control)
+                        .foregroundStyle(Dx.text)
+                        .lineLimit(1)
+                    Text(meta)
+                        .veraFont(.small)
+                        .foregroundStyle(Dx.muted)
+                        .lineLimit(2)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "pencil")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(Dx.muted)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, VeraSpace.lg)
+            .padding(.vertical, VeraSpace.md)
+            .frame(minHeight: 64)
+            .contentShape(.rect)
+        }
+        .buttonStyle(VeraPressStyle(scale: 0.985))
+        .accessibilityElement(children: .combine)
+        .accessibilityHint("Edit \(p.name)")
+    }
+}
+
+/** Modal sheet for adding a new profile (with optional Kids age rating and parental PIN prompt). */
+private struct AddProfileWizardSheet: View {
+    @Environment(Stremio.self) private var stremio
+    @Environment(\.dismiss) private var dismiss
+
+    var ages: [ProfileAgeOption]
+    var initialPin: String?
+    var onVerifiedPin: (String) -> Void
+    var onAdded: () -> Void
+
+    @State private var name = ""
+    @State private var isKids = false
+    @State private var kidsAge: Int
+    @State private var saving = false
+    @State private var problem: String?
+    @State private var askPinWhy: String?
+    @State private var pinInput = ""
+    @State private var pinWrong: String?
+
+    init(
+        ages: [ProfileAgeOption],
+        initialPin: String?,
+        onVerifiedPin: @escaping (String) -> Void,
+        onAdded: @escaping () -> Void
+    ) {
+        self.ages = ages
+        self.initialPin = initialPin
+        self.onVerifiedPin = onVerifiedPin
+        self.onAdded = onAdded
+        self._kidsAge = State(initialValue: ages.first?.age ?? 7)
+    }
+
+    private var trimmedName: String { ProfilePolicy.sanitizedName(name) }
+
+    var body: some View {
+        VeraSheet(title: askPinWhy != nil ? "Parental PIN" : "Add a profile", detents: [.medium, .large], done: false) {
+            ScrollView {
+                if let why = askPinWhy {
+                    pinForm(why: why)
+                } else {
+                    addForm
+                }
+            }
+            .tellsSheetHeight()
+            .scrollDismissesKeyboard(.interactively)
+        }
+        .interactiveDismissDisabled(saving)
+        .onDisappear { pinInput = "" }
+    }
+
+    private var addForm: some View {
+        VStack(alignment: .leading, spacing: VeraSpace.lg) {
+            VStack(alignment: .leading, spacing: VeraSpace.xs) {
+                Text("NAME")
+                    .veraFont(.label)
+                    .foregroundStyle(Dx.muted)
+                    .accessibilityAddTraits(.isHeader)
+                TextField("Alex, Kids…", text: Binding(
+                    get: { name },
+                    set: {
+                        name = String($0.prefix(20))
+                        problem = nil
+                    }
+                ))
+                .textInputAutocapitalization(.words)
+                .autocorrectionDisabled()
+                .disabled(saving)
+                .veraField()
+                .accessibilityLabel("Profile name")
+            }
+
+            Toggle(isOn: $isKids) {
+                VStack(alignment: .leading, spacing: VeraSpace.hair) {
+                    Text("Kids profile")
+                        .veraFont(.control)
+                        .foregroundStyle(Dx.text)
+                    Text("Only titles rated for their age")
+                        .veraFont(.small)
+                        .foregroundStyle(Dx.muted)
+                }
+            }
+            .tint(Dx.accent)
+            .disabled(saving)
+
+            if isKids && !ages.isEmpty {
+                ScrollView(.horizontal) {
+                    HStack(spacing: VeraSpace.sm) {
+                        ForEach(ages) { option in
+                            Chip(text: option.label, on: kidsAge == option.age) {
+                                kidsAge = option.age
+                            }
+                        }
+                    }
+                }
+                .scrollIndicators(.hidden)
+            }
+
+            if let problem {
+                Text(problem)
+                    .veraFont(.small)
+                    .foregroundStyle(Dx.danger)
+            }
+
+            HStack(spacing: VeraSpace.md) {
+                VeraButton(label: "Cancel", wide: true) { dismiss() }
+                    .disabled(saving)
+                VeraButton(label: saving ? "Adding…" : "Add", kind: .primary, wide: true) {
+                    submit(pin: initialPin)
+                }
+                .disabled(saving || trimmedName.isEmpty)
+            }
+        }
+        .padding(VeraSpace.gutter)
+    }
+
+    private func pinForm(why: String) -> some View {
+        VStack(alignment: .leading, spacing: VeraSpace.lg) {
+            Text(why)
+                .veraFont(.small)
+                .foregroundStyle(Dx.muted)
+
+            SecureField("PIN", text: Binding(
+                get: { pinInput },
+                set: { pinInput = ProfilePolicy.sanitizedPin($0, maxDigits: 8) }
+            ))
+            .keyboardType(.numberPad)
+            .textContentType(.oneTimeCode)
+            .veraField()
+            .accessibilityLabel("Parental PIN")
+
+            if let pinWrong {
+                Text(pinWrong)
+                    .veraFont(.small)
+                    .foregroundStyle(Dx.danger)
+            }
+
+            HStack(spacing: VeraSpace.md) {
+                VeraButton(label: "Cancel", wide: true) {
+                    pinInput = ""
+                    pinWrong = nil
+                    askPinWhy = nil
+                }
+                .disabled(saving)
+                VeraButton(label: saving ? "Checking…" : "Continue", kind: .primary, wide: true) {
+                    let typed = pinInput
+                    pinInput = ""
+                    pinWrong = nil
+                    submit(pin: typed)
+                }
+                .disabled(saving || !ProfilePolicy.canSubmitPin(pinInput))
+            }
+        }
+        .padding(VeraSpace.gutter)
+    }
+
+    private func submit(pin: String?) {
+        guard !saving, !trimmedName.isEmpty else { return }
+        let gen = stremio.profilesLane.generation
+        let whoTag = stremio.veraTag(stremio.viewer)
+        saving = true
+        problem = nil
+        let submittedName = trimmedName
+
+        Task {
+            let added = await stremio.veraAddViewer(submittedName, pin: pin, expectedGeneration: gen, expectedViewerTag: whoTag)
+            guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
+            guard let added else {
+                saving = false
+                problem = "Couldn't add the profile right now."
+                return
+            }
+            if added.bool("needPin") {
+                saving = false
+                pinWrong = nil
+                askPinWhy = added.text("why") ?? "Adding a profile needs the parental PIN."
+                return
+            }
+            if added.bool("wrongPin") {
+                saving = false
+                pinWrong = ProfilePolicy.pinLockoutMessage(from: added) ?? "That isn't the parental PIN."
+                askPinWhy = "Adding a profile needs the parental PIN."
+                return
+            }
+            if added.bool("ok") {
+                if let pin, !pin.isEmpty { onVerifiedPin(pin) }
+                askPinWhy = nil
+                pinWrong = nil
+                let newId = added.string("id")
+                if isKids && !newId.isEmpty {
+                    let saved = await stremio.veraSaveProfile(
+                        newId,
+                        change: ["kids": kidsAge],
+                        pin: pin,
+                        expectedGeneration: gen,
+                        expectedViewerTag: whoTag
+                    )
+                    guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
+                    if saved?.bool("ok") != true {
+                        saving = false
+                        problem = saved?.text("error") ?? "Profile added, but couldn't set the Kids age limit."
+                        return
+                    }
+                }
+                saving = false
+                VeraHaptics.confirm()
+                onAdded()
+                dismiss()
+            } else {
+                saving = false
+                problem = added.text("error") ?? "Couldn't add the profile right now."
+            }
+        }
+    }
+}
+
+// MARK: - Step 3: Optional Database API Keys (TMDB, TVDB, MDBList)
+
+private struct ApiKeysStep: View {
+    var settingsList: [Setting]
+    var onEditKey: (SetupDbKeyInfo) -> Void
+    var onContinue: () -> Void
+
+    private var addedCount: Int {
+        SetupRules.dbKeys.filter { info in
+            guard let s = settingsList.first(where: { $0.key == info.key }) else { return false }
+            return !s.textValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !s.sharedBy.isEmpty
+        }.count
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    WizardStepHeading(
+                        title: "Database API keys",
+                        subtitle: "All three are free and optional. Add whichever you want for richer search, artwork and ratings."
+                    )
+
+                    WizardCard {
+                        ForEach(Array(SetupRules.dbKeys.enumerated()), id: \.element.id) { idx, info in
+                            if idx > 0 { WizardDivider() }
+                            let s = settingsList.first { $0.key == info.key }
+                            let ownValue = s?.textValue.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                            let sharedBy = s?.sharedBy ?? ""
+                            let hasKey = !ownValue.isEmpty || !sharedBy.isEmpty
+                            // DESIGN.md: one plain line — Added / Not added / Shared by … · what it's for
+                            let statusPrefix = !ownValue.isEmpty
+                                ? "Added"
+                                : (!sharedBy.isEmpty ? "Shared by \(sharedBy)" : "Not added")
+                            WizardActionRow(
+                                icon: hasKey ? "checkmark.circle.fill" : "key",
+                                iconTint: hasKey ? Dx.ok : Dx.muted,
+                                title: info.name,
+                                subtitle: "\(statusPrefix) · \(info.summary)",
+                                action: { onEditKey(info) }
+                            )
+                        }
+                    }
+                    .padding(.top, VeraSpace.xl)
+
+                    Text("Keys stay on this device unless you turn on Encrypted API-key sync under Settings → AI & API keys.")
+                        .veraFont(.small)
+                        .foregroundStyle(Dx.muted)
+                        .padding(.top, VeraSpace.md)
+                }
+                .padding(.horizontal, VeraSpace.gutter)
+                .padding(.bottom, VeraSpace.xxl)
+                .frame(maxWidth: 680, alignment: .leading)
+                .frame(maxWidth: .infinity)
+            }
+
+            WizardStepFooter(
+                note: "You can add or change keys anytime in Settings → AI & API keys.",
+                primaryLabel: addedCount > 0 ? "Continue" : "Skip for now",
+                onPrimary: onContinue
+            )
+        }
+        .frame(maxWidth: .infinity)
+    }
+}
+
+/** Secret-safe DB API key entry sheet routing writes through `Stremio.saveSettingChecked` (Keychain-backed). */
+private struct SetupApiKeySheet: View {
+    @Environment(Stremio.self) private var stremio
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
+
+    var info: SetupDbKeyInfo
+    var currentValue: String
+    var sharedBy: String
+    var onSave: @MainActor (String) async -> Bool
+
+    @State private var draft = ""
+    @State private var reveal = false
+    @State private var saving = false
+    @State private var problem: String?
+
+    private var trimmedDraft: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var trimmedCurrent: String { currentValue.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        VeraSheet(title: info.name, detents: [.medium, .large], done: false) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: VeraSpace.lg) {
+                    Text(info.summary)
+                        .veraFont(.small)
+                        .foregroundStyle(Dx.muted)
+
+                    if trimmedCurrent.isEmpty && !sharedBy.isEmpty {
+                        Text("Using \(sharedBy)'s key. Paste your own to use it instead.")
+                            .veraFont(.small)
+                            .foregroundStyle(Dx.secondary)
+                    }
+
+                    HStack(spacing: VeraSpace.sm) {
+                        SecretField(
+                            label: info.name,
+                            prompt: "Paste your \(info.name) key",
+                            text: $draft,
+                            shown: reveal && scenePhase == .active
+                        )
+                        .privacySensitive()
+                        .disabled(saving)
+
+                        Button {
+                            reveal.toggle()
+                        } label: {
+                            Image(systemName: reveal ? "eye.slash" : "eye")
+                                .font(.system(size: 18))
+                                .foregroundStyle(Dx.muted)
+                                .frame(width: VeraSize.touch, height: VeraSize.touch)
+                                .contentShape(.rect)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(saving)
+                        .accessibilityLabel(reveal ? "Hide key" : "Show key")
+                    }
+                    .veraField()
+
+                    Button {
+                        VeraHaptics.tick()
+                        openSignup()
+                    } label: {
+                        HStack(spacing: VeraSpace.xs) {
+                            Text(info.signupLabel)
+                                .veraFont(.body)
+                                .underline()
+                                .foregroundStyle(Dx.text)
+                            Image(systemName: "arrow.up.right")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(Dx.muted)
+                                .accessibilityHidden(true)
+                        }
+                        .frame(minHeight: VeraSize.touch, alignment: .leading)
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(VeraPressStyle(scale: 0.98))
+
+                    if let problem {
+                        Text(problem)
+                            .veraFont(.small)
+                            .foregroundStyle(Dx.danger)
+                    }
+
+                    VStack(spacing: VeraSpace.sm) {
+                        VeraButton(label: saving ? "Saving…" : "Save", kind: .primary, wide: true) {
+                            submit(trimmedDraft)
+                        }
+                        .disabled(saving || trimmedDraft == trimmedCurrent)
+
+                        if !trimmedCurrent.isEmpty {
+                            VeraButton(label: "Clear", kind: .destructive, wide: true) {
+                                submit("")
+                            }
+                            .disabled(saving)
+                        }
+
+                        VeraButton(label: "Cancel", wide: true) {
+                            clearDraft()
+                            dismiss()
+                        }
+                        .disabled(saving)
+                    }
+                }
+                .padding(.horizontal, VeraSpace.gutter)
+                .padding(.top, VeraSpace.sm)
+                .padding(.bottom, VeraSpace.xxl)
+            }
+            .tellsSheetHeight()
+            .scrollDismissesKeyboard(.interactively)
+        }
+        .interactiveDismissDisabled(saving)
+        .onAppear { draft = currentValue }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { reveal = false }
+        }
+        .onChange(of: stremio.profileWriteSession) { _, _ in clearDraft() }
+        .onDisappear { clearDraft() }
+    }
+
+    private func clearDraft() {
+        reveal = false
+        draft = ""
+    }
+
+    private func openSignup() {
+        guard let url = URL(string: info.signupUrl) else {
+            problem = "No browser found to open \(info.name)."
+            return
+        }
+        UIApplication.shared.open(url) { opened in
+            if !opened {
+                problem = "No browser found to open \(info.name)."
+            }
+        }
+    }
+
+    private func submit(_ text: String) {
+        guard !saving else { return }
+        saving = true
+        problem = nil
+        Task {
+            let ok = await onSave(text)
+            saving = false
+            if ok {
+                clearDraft()
+                dismiss()
+            } else {
+                problem = "Couldn't save this key. Try again."
+            }
+        }
+    }
+}
+
+// MARK: - Step 4: Customise Lumi
+
+private struct LumiStep: View {
+    var appearance: LumiAppearance
+    var startScreenStyle: String
+    @Binding var activeTab: LumiCustomiseSlot
+    var onChange: (LumiAppearance) -> Void
+    var onUseFlare: () -> Void
+    var onFinish: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: VeraSpace.lg) {
+                    HStack(alignment: .top, spacing: VeraSpace.md) {
+                        VStack(alignment: .leading, spacing: VeraSpace.xs) {
+                            Text("Make Lumi yours")
+                                .veraFont(.screen)
+                                .foregroundStyle(Dx.ivory)
+                                .accessibilityAddTraits(.isHeader)
+                            Text("Your companion on launch, empty pages and while streams load.")
+                                .veraFont(.body)
+                                .foregroundStyle(Dx.muted)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                        if !appearance.isDefault {
+                            Button {
+                                VeraHaptics.tick()
+                                onChange(.default)
+                            } label: {
+                                Text("Reset")
+                                    .veraFont(.label)
+                                    .foregroundStyle(Dx.muted)
+                                    .frame(minWidth: VeraSize.touch, minHeight: VeraSize.touch)
+                                    .contentShape(.rect)
+                            }
+                            .buttonStyle(VeraPressStyle(scale: 0.95))
+                        }
+                    }
+                    .padding(.horizontal, VeraSpace.gutter)
+                    .padding(.top, VeraSpace.sm)
+
+                    CustomiseLumiContent(
+                        appearance: appearance,
+                        startScreenStyle: startScreenStyle,
+                        activeTab: $activeTab,
+                        stageHeight: 228,
+                        embedded: true,
+                        onAppearanceChange: onChange,
+                        onUseFlare: onUseFlare
+                    )
+                }
+                .padding(.bottom, VeraSpace.lg)
+                .frame(maxWidth: 680, alignment: .leading)
+                .frame(maxWidth: .infinity)
+            }
+
+            WizardStepFooter(
+                note: nil,
+                primaryLabel: "Finish setup",
+                onPrimary: onFinish
+            )
+        }
+        .frame(maxWidth: .infinity)
+    }
+}
+
+// MARK: - Shared Quiet Wizard Layout Pieces
+
+private struct WizardStepHeading: View {
+    var title: String
+    var subtitle: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: VeraSpace.sm) {
+            Text(title)
+                .veraFont(.screen)
+                .foregroundStyle(Dx.ivory)
+                .accessibilityAddTraits(.isHeader)
+            Text(subtitle)
+                .veraFont(.body)
+                .foregroundStyle(Dx.muted)
+        }
+        .padding(.top, VeraSpace.sm)
+    }
+}
+
+private struct WizardCard<Content: View>: View {
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: VeraRadius.sheet)
+        VStack(alignment: .leading, spacing: 0) {
+            content()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Dx.surface, in: shape)
+        .overlay(shape.strokeBorder(Dx.hairline))
+    }
+}
+
+private struct WizardDivider: View {
+    var body: some View {
+        Rectangle()
+            .fill(Dx.hairline)
+            .frame(height: 1)
+            .accessibilityHidden(true)
+    }
+}
+
+private struct WizardSummaryRow: View {
+    var icon: String
+    var title: String
+    var value: String
+
+    var body: some View {
+        HStack(spacing: VeraSpace.md) {
+            Image(systemName: icon)
+                .font(.system(size: 18, weight: .regular))
+                .foregroundStyle(Dx.muted)
+                .frame(width: 24, height: 24)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: VeraSpace.hair) {
+                Text(title)
+                    .veraFont(.control)
+                    .foregroundStyle(Dx.text)
+                Text(value)
+                    .veraFont(.small)
+                    .foregroundStyle(Dx.muted)
+                    .lineLimit(2)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, VeraSpace.lg)
+        .padding(.vertical, VeraSpace.md + VeraSpace.xs)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+private struct WizardActionRow: View {
+    var icon: String
+    var iconTint: Color = Dx.muted
+    var title: String
+    var subtitle: String
+    var action: () -> Void
+
+    var body: some View {
+        Button {
+            VeraHaptics.tick()
+            action()
+        } label: {
+            HStack(spacing: VeraSpace.md) {
+                Image(systemName: icon)
+                    .font(.system(size: 20, weight: .regular))
+                    .foregroundStyle(iconTint)
+                    .frame(width: 24, height: 24)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: VeraSpace.hair) {
+                    Text(title)
+                        .veraFont(.control)
+                        .foregroundStyle(Dx.text)
+                    Text(subtitle)
+                        .veraFont(.small)
+                        .foregroundStyle(Dx.muted)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Dx.quiet)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, VeraSpace.lg)
+            .padding(.vertical, VeraSpace.md)
+            .frame(minHeight: 64)
+            .contentShape(.rect)
+        }
+        .buttonStyle(VeraPressStyle(scale: 0.985))
+        .accessibilityElement(children: .combine)
+    }
+}
+
+private struct WizardStepFooter: View {
+    var note: String?
+    var primaryLabel: String
+    var onPrimary: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: VeraSpace.sm) {
+            if let note, !note.isEmpty {
+                Text(note)
+                    .veraFont(.small)
+                    .foregroundStyle(Dx.muted)
+            }
+            VeraButton(label: primaryLabel, kind: .primary, wide: true) { onPrimary() }
+        }
+        .padding(.horizontal, VeraSpace.gutter)
+        .padding(.top, VeraSpace.sm)
+        .padding(.bottom, VeraSpace.lg)
+        .frame(maxWidth: 680)
+    }
+}

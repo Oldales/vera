@@ -19,7 +19,7 @@ import { fileURLToPath } from "node:url";
 
 const FOLDERS = {
   Home: ["home"], Library: ["library"], Lumi: ["lumi"], Notices: ["notices"], Party: ["notices"], Profiles: ["profiles"], Search: ["search"],
-  Settings: ["settings"], Stats: ["profiles"], Streams: ["title", "player"], Title: ["title"],
+  Settings: ["settings"], Setup: ["setup"], Stats: ["profiles"], Streams: ["title", "player"], Title: ["title"],
 };
 const ENGINE = { Play: ["player"], Updates: ["notices"], WhatsNew: ["notices"] };
 
