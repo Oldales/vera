@@ -1,9 +1,10 @@
 // Per-device release notes generator, validator, workflow wiring, and Windows Updater/modal filtering tests.
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import vm from "node:vm";
 import * as esbuild from "esbuild";
 import { buildRoot, repoRoot } from "../repo.mjs";
@@ -21,6 +22,7 @@ import {
 import {
     classifyCommit,
     formatBetaWhatsNew,
+    readCommitSubjects,
     renderBetaReleaseBody,
     renderIosBetaSummary,
 } from "../../beta-notes.mjs";
@@ -288,6 +290,53 @@ describe("vera/release-notes.mjs generator and validator", () => {
 });
 
 describe("vera/beta-notes.mjs per-build beta release notes", () => {
+    test("leaves out commits that touch only the install website, docs and tests", () => {
+        const dir = mkdtempSync(join(tmpdir(), "vera-beta-notes-"));
+        try {
+            const git = (...args) =>
+                execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], { cwd: dir, stdio: "pipe" });
+            let n = 0;
+            const commit = (subject, ...files) => {
+                for (const file of files) {
+                    mkdirSync(dirname(join(dir, file)), { recursive: true });
+                    writeFileSync(join(dir, file), `${++n}\n`);
+                }
+                git("add", "-A");
+                git("commit", "-q", "-m", subject);
+            };
+            git("init", "-q", "-b", "main");
+            commit("Base", "ios/Dxbi/App.swift", "CHANGELOG.md");
+            git("tag", "v1");
+
+            // the files of #168
+            commit("iPhone: the install guide", "CHANGELOG.md", "ios/INSTALL-PLAN.md", "ios/install/setup.html", "ios/install/screens/a.png", "ios/Tests/plan.mjs", "vera/test/a.test.mjs");
+            commit("Only tests", "vera/proofs/A.lean", "app/test/a.test.mjs", "tv/app/src/test/A.kt", "tv/app/src/testMobile/B.kt", "tv/app/src/androidTestMobile/C.kt");
+            assert.deepEqual(readCommitSubjects("v1", dir), []);
+            assert.match(formatBetaWhatsNew(readCommitSubjects("v1", dir)), /\*\*Beta build:\*\*/);
+
+            // an app file beside them counts, and so does a path that only looks like one of them
+            commit("iPhone: home", "ios/Dxbi/App.swift", "ios/install/setup.html", "CHANGELOG.md");
+            commit("Phone: installer", "tv/app/src/mobile/install/Installer.kt");
+            // a merged branch whose change was undone in it is still listed, as without the filter
+            git("checkout", "-q", "-b", "side");
+            commit("Windows: try", "app/src/a.ts");
+            git("rm", "-q", "app/src/a.ts");
+            git("commit", "-q", "-m", "Windows: undo");
+            git("checkout", "-q", "main");
+            commit("TV: focus", "tv/app/src/tv/A.kt");
+            git("merge", "-q", "--no-ff", "-m", "Merge side", "side");
+            const expected = ["Phone: installer", "TV: focus", "Windows: try", "Windows: undo", "iPhone: home"];
+            assert.deepEqual(readCommitSubjects("v1", dir).sort(), expected);
+            assert.deepEqual(readCommitSubjects("v1", join(dir, "ios")).sort(), expected, "from any folder");
+
+            // more skipped commits than the limit don't push the app's own out
+            for (let i = 0; i < 31; i++) commit(`Site ${i}`, "ios/install/setup.html");
+            assert.deepEqual(readCommitSubjects("v1", dir).sort(), expected);
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
     test("classifies commits into devices, categories, and plain areas while filtering noise and plumbing", () => {
         assert.equal(classifyCommit("Merge pull request #123 from Oldales/foo"), null);
         assert.equal(classifyCommit('Revert "feat(phone): add quick audio switcher"'), null);

@@ -343,7 +343,8 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
 - Pushing to `main` runs `.github/workflows/build.yml`, which validates `vera/notes/<version>.md` before building,
   tests, builds every platform and publishes a release with the files listed in `vera/FILES` (including
   `SHA256SUMS.txt`). `beta/<name>` branches publish pre-releases through `beta.yml`, generating per-build categorized
-  notes from commits since the previous beta or release tag (`vera/beta-notes.mjs`) for the GitHub pre-release, the
+  notes from commits since the previous beta or release tag (`vera/beta-notes.mjs`; commits that touch only docs, tests
+  or the `ios/install` website are left out: `NON_APP_PATHS`) for the GitHub pre-release, the
   bundled `whats-new.md` (`VERA_WHATS_NEW_FILE`), and SideStore's `vera-beta.json`.
 - Upstream dx.bi is tracked in `vera/UPSTREAM` and the `upstream` remote
   (`https://github.com/notdxbi/dxbi-stremio`). Merge or cherry-pick upstream changes on purpose, and port any upstream

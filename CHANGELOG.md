@@ -14,7 +14,8 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   `VeraUpdateSheet.kt`, `Updates.kt`, `Updates.swift`, `WhatsNew.swift`, `NoticeSheet.swift`, `UpdateOffer.swift`,
   `Updater.ts`, `updateModal.ts`, `update-modal.html`, `vera/desktop/whats-new.js`). Relaxed per-device caps in
   `vera/release-notes.mjs` (15 bullets / 1800 chars / 220 body chars). Vera Beta builds now generate per-build notes
-  from commits since the previous beta or release tag (`vera/beta-notes.mjs`, `.github/workflows/beta.yml`,
+  from commits since the previous beta or release tag, leaving out those that touch only docs, tests or the iPhone
+  install website (`vera/beta-notes.mjs`, `.github/workflows/beta.yml`,
   `vera/build-bundles.mjs`, `ios/source.mjs`), bundle them into `whats-new.md`, and advance What's new per beta build
   on Android and iOS so beta updates show what changed every build.
 - **Install guide for iPhone and iPad (a website, on trial; nothing changes in the apps):** an install page and a setup wizard for

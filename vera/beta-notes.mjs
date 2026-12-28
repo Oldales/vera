@@ -520,12 +520,25 @@ function findPreviousTag(cwd) {
     return bestTag;
 }
 
-function readCommitSubjects(baseRef, cwd) {
-    const range = baseRef ? `${baseRef}..HEAD` : null;
-    const args = range
-        ? ["log", "--no-merges", "--pretty=format:%s", "-n", "30", range]
-        : ["log", "--no-merges", "--pretty=format:%s", "-n", "10", "HEAD"];
-    const raw = gitRequired(args, cwd);
+/** Paths no app is built from. A commit that touches nothing else changes no beta, whatever its subject says. */
+const NON_APP_PATHS = [
+    "**/*.md",
+    "ios/install/**", // the install guide is a website
+    "ios/Tests/**",
+    "vera/test/**",
+    "vera/proofs/**",
+    "app/test/**",
+    "tv/app/src/test*/**",
+    "tv/app/src/androidTest*/**",
+];
+
+/** Subjects of the commits since `baseRef` that touch something an app is built from, newest first. */
+export function readCommitSubjects(baseRef, cwd) {
+    const range = baseRef ? ["-n", "30", `${baseRef}..HEAD`] : ["-n", "10", "HEAD"];
+    // git filters, so skipped commits don't use up the limit. --full-history: with paths given, git would otherwise
+    // leave out whole merged branches.
+    const paths = [":(top)", ...NON_APP_PATHS.map((path) => `:(top,exclude,glob)${path}`)];
+    const raw = gitRequired(["log", "--no-merges", "--full-history", "--pretty=format:%s", ...range, "--", ...paths], cwd);
     return raw ? raw.split(/\r?\n/).map((s) => s.trim()).filter(Boolean) : [];
 }
 
