@@ -9,6 +9,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.exoplayer.text.TextOutput
+import androidx.media3.extractor.text.CueEncoder
 import androidx.media3.extractor.text.CuesWithTiming
 import androidx.media3.extractor.text.SubtitleParser
 import java.io.ByteArrayOutputStream
@@ -59,6 +60,26 @@ class VeraSubtitleFile(lines: List<CuesWithTiming>, private val replaces: Boolea
     /** One of its lines that says which file its signs are in ([VeraSignLines]) */
     val signs: CharSequence? by lazy { lines.firstNotNullOfOrNull { line -> line.cues.firstOrNull { it.text?.let(VeraSignLines::marked) == true }?.text } }
 
+    /** Finite durations for Media3 cue encoding (`MergingCuesResolver` rejects `C.TIME_UNSET`). */
+    internal fun encodedDurationsUs(): List<Long> = List(lines.size) { i ->
+        val end = ends[i]
+        if (end == Long.MAX_VALUE) OPEN_END_DURATION_US else (end - lines[i].startTimeUs).coerceAtLeast(0L)
+    }
+
+    /** Encoded Media3 cue entries `(startTimeUs, endTimeUs, bytes)` for reload-free late subtitle playback. */
+    internal fun encodedCues(): List<EncodedCue> {
+        val encoder = CueEncoder()
+        val durations = encodedDurationsUs()
+        return List(lines.size) { i ->
+            val line = lines[i]
+            val dur = durations[i]
+            val end = if (ends[i] == Long.MAX_VALUE) line.startTimeUs + dur else ends[i]
+            EncodedCue(line.startTimeUs, end, encoder.encode(line.cues, dur))
+        }
+    }
+
+    internal class EncodedCue(val startUs: Long, val endUs: Long, val data: ByteArray)
+
     /**
      * What's said, with when it starts and ends in seconds: a sign isn't said. Media3 cuts an ASS file's line wherever another
      * line starts or ends, so its parts are put together again.
@@ -87,6 +108,8 @@ class VeraSubtitleFile(lines: List<CuesWithTiming>, private val replaces: Boolea
     companion object {
         /** An ASS file with its signs and karaoke can be several MB */
         private const val MOST = 10 shl 20
+        /** Finite fallback duration for open-ended cues so Media3's MergingCuesResolver never throws. */
+        private const val OPEN_END_DURATION_US = 10_000_000L
 
         /** Blocks. Throws what [from] throws, and [IOException] for one that can't be read. */
         fun read(from: DataSource, url: String, language: String?, parsers: SubtitleParser.Factory): VeraSubtitleFile {

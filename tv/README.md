@@ -114,8 +114,10 @@ stays and only the sound comes from the other file when the two fit; otherwise t
 3. `BorrowTrack` loads the sound ahead of the picture on its own thread. MP4 says where every piece of sound is. In MKV only
    each cluster's place is known, so it reads the heads of the blocks, up to 100 places in one request. With less than 15
    seconds ahead it reads the file whole until there's enough.
-4. `BorrowSource` adds it to the video's own tracks as one more, with 8 seconds loaded first. The change is a reload at the
-   same place, up to a second on a fast connection.
+4. `BorrowSource` pre-registers standby audio slots (`VeraStandbySlots` + `VeraTrackSelector`, masked from auto-selection),
+   so activating or switching a borrowed language (once 8 seconds are loaded) applies a `TrackSelectionOverride` in place
+   without reloading the video or flushing the video buffer. Switching back to the video's own audio reads straight from
+   `VeraAudioTracks` (`AudioKeptSpec.lean`) with no reload either.
 5. After 10 seconds without sound, or when the link is refused, the video goes on with its own sound and says so.
 6. The language is kept for that series or film, per profile. The next episode without it borrows it by itself, but never
    switches files by itself.
