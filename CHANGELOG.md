@@ -22,7 +22,9 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 - **Lighter picture subtitles (Android phone, tablet & TV):** the picture subtitles of a video (PGS on Blu-ray copies, VobSub, DVB) are
   kept packed and only drawn for the track that is on, on a thread of their own. Media3 used to draw every picture of every track as
   the file loaded. Measured with 30 made-up 1080p PGS tracks: 8.2 MB kept instead of 15.5 MB, and reading them took 0.5 s of processor
-  time instead of 4.9 s (`VeraPictures.kt`, `VeraTextTracks.kt`, `SubtitleKeptSpec.lean`).
+  time instead of 4.9 s. The track that is on keeps its unpacked pictures, so going back 10 seconds doesn't draw them all again; a
+  picture there is no memory for is left out instead of closing the app; and a DVB file's screen size, often said only once, is
+  still known after a jump (`VeraPictures.kt`, `VeraTextTracks.kt`, `SubtitleKeptSpec.lean`).
 - **Categorized release notes & real per-build beta notes (all platforms):** Release notes now support `#### New`,
   `#### Improved`, and `#### Fixed` category groupings under each device section (merged across `All devices` and the
   current device in `New → Improved → Fixed` order, proved in `ReleaseNotesSpec.lean`) alongside compact inline

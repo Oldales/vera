@@ -16,6 +16,7 @@ import androidx.media3.extractor.ExtractorOutput
 import androidx.media3.extractor.TrackOutput
 import androidx.media3.extractor.text.CuesWithTiming
 import androidx.media3.extractor.text.SubtitleParser
+import com.notdxbi.dxbi.tv.playback.VeraMediaPictures
 import com.notdxbi.dxbi.tv.playback.VeraOwnText
 import com.notdxbi.dxbi.tv.playback.VeraPacked
 import com.notdxbi.dxbi.tv.playback.VeraPictures
@@ -163,7 +164,252 @@ class VeraPicturesTest {
         }
     }
 
+    // ---- Back ten seconds
+
+    @Test
+    fun `ten seconds back unpacks nothing twice, and all of it comes once more`() {
+        for (i in 0..90) add(i, "!$i")
+        tracks.open("5", 0)
+        assertEquals(91, read().size)
+        tracks.passed(40 * S)
+        assertEquals("all that has loaded was unpacked once", 91, pages.done.size)
+        for (at in listOf(30, 20, 35)) {
+            tracks.jump(at * S)
+            assertEquals((at - 1..90).map { "!$it" }, read())
+        }
+        assertEquals("and never again", 91, pages.done.size)
+        add(91, "!91")
+        assertEquals(listOf("!91"), read())
+        assertEquals(92, pages.done.size)
+    }
+
+    @Test
+    fun `without room for all, the next ones after a jump back are the ones that are there`() {
+        // (ten bytes each: room for 40 of them)
+        val few = VeraTextTracks(MOST, worker, mostShown = 400).apply { has("5", pages) }
+        for (i in 0..90) few.add("5", i * S, C.TIME_UNSET, "!$i".padEnd(10, '.').toByteArray())
+        fun all() = generateSequence { few.next("5") }.map { String(it.data).trimEnd('.') }.toList()
+        few.open("5", 0)
+        assertEquals(91, all().size)
+        for (at in listOf(60, 50, 55)) {
+            few.jump(at * S)
+            all()
+            pages.done.clear()
+            few.jump(at * S)
+            assertEquals((at - 1..90).map { "!$it" }, all())
+            val again = pages.done.map { it.trimEnd('.').drop(1).toInt() }
+            assertTrue("$at: $again", again.size <= 92 - at)
+            assertTrue("$at: $again", again.none { it < at + 9 })
+        }
+    }
+
+    @Test
+    fun `a track that is turned off isn't kept unpacked`() {
+        add(1, "!a"); add(5, "!b")
+        tracks.open("5", 0)
+        read()
+        tracks.close("5")
+        tracks.open("5", 0)
+        assertEquals(listOf("!a", "!b"), read())
+        assertEquals(listOf("!a", "!b", "!a", "!b"), pages.done)
+    }
+
+    @Test
+    fun `whatever is still unpacked, a jump shows what the whole file would`() {
+        val random = Random(7)
+        repeat(300) { round ->
+            val some = VeraTextTracks(MOST, worker, mostShown = random.nextInt(200)).apply { has("5", Pages()) }
+            val words = List(30) { if (it == 0 || random.nextInt(4) == 0) "!$it" else "+$it" }
+            val whole = words.runningReduce { page, now -> if (now.startsWith('!')) now else page + now }
+            words.forEachIndexed { i, it -> some.add("5", i * S, C.TIME_UNSET, it.toByteArray(), fresh = it.startsWith('!')) }
+            some.open("5", 0)
+            repeat(8) {
+                val at = random.nextInt(1, 30)
+                some.jump(at * S)
+                val count = random.nextInt(1, 32)
+                assertEquals("round $round", whole.drop(at - 1).take(count), generateSequence { some.next("5") }.take(count).map { String(it.data) }.toList())
+            }
+        }
+    }
+
+    // ---- What a new DVB page leaves as it is
+
+    /** Shows what Media3's `DvbParser` would draw from, by its rules: "size of the screen/shapes of the ancillary page/page" */
+    private class Dvb : VeraPictures {
+        private var display = "?"
+        private val shared = sortedMapOf<Int, Int>()
+        private var page = ""
+        var done = 0
+        override fun reset() { display = "?"; shared.clear(); page = "" }
+        override fun unpack(data: ByteArray, start: Long, show: Boolean): List<VeraTextTracks.Line> {
+            val all = VeraPictures.unpacked(data)
+            var at = 0
+            while (at < all.size) {
+                val kind = all[at + 1].toInt()
+                val of = all[at + 3].toInt()
+                val from = at + 6
+                when {
+                    kind == 0x14 && of == 2 -> display = "${all[from]}"
+                    kind == 0x10 && of == 2 -> if (all[from + 1].toInt() and 0x0C != 0) page = ""
+                    kind == 0x13 && of == 2 -> page += all[from + 1]
+                    kind == 0x13 && of == 3 -> shared[all[from + 1].toInt()] = all[from + 2].toInt()
+                }
+                at = from + all[at + 5]
+            }
+            done++
+            return if (show) listOf(VeraTextTracks.Line(start, C.TIME_UNSET, "$display/${shared.values.joinToString("")}/$page".toByteArray())) else emptyList()
+        }
+    }
+
+    private fun segment(kind: Int, page: Int, vararg says: Int) =
+        byteArrayOf(0x0F, kind.toByte(), 0, page.toByte(), 0, says.size.toByte()) + ByteArray(says.size) { says[it].toByte() }
+
+    private fun screen(size: Int) = segment(0x14, 2, size)
+    private fun newPage() = segment(0x10, 2, 30, 0x18)
+    private fun samePage() = segment(0x10, 2, 30, 0x10)
+    private fun shape(id: Int) = segment(0x13, 2, 0, id)
+    private fun sharedShape(id: Int, looks: Int) = segment(0x13, 3, 0, id, looks)
+
+    private val dvb = Dvb()
+    private val dvbFile by lazy { VeraMediaPictures(parsers, format(MimeTypes.APPLICATION_DVBSUBS).buildUpon()
+        .setInitializationData(listOf(byteArrayOf(0, 2, 0, 3))).build()) }
+
+    private fun addDvb(start: Int, vararg parts: ByteArray, to: VeraTextTracks = tracks) {
+        val data = parts.reduce { a, b -> a + b }
+        to.add("7", start * S, C.TIME_UNSET, VeraPictures.pack(data), dvbFile.fresh(data), dvbFile.lasts(data))
+    }
+
+    @Test
+    fun `the size of the screen a DVB file says once goes for every page after it`() {
+        tracks.has("7", dvb)
+        tracks.begin(0)
+        addDvb(1, screen(9), sharedShape(5, 4), newPage(), shape(1))
+        addDvb(10, newPage(), shape(2))
+        addDvb(20, sharedShape(6, 7), samePage(), shape(3))
+        addDvb(30, sharedShape(5, 8), newPage(), shape(4))
+        addDvb(150, newPage(), shape(5))
+        addDvb(160, samePage(), shape(6))
+        val whole = listOf("9/4/1", "9/4/2", "9/47/23", "9/87/4", "9/87/5", "9/87/56")
+        tracks.open("7", 0)
+        assertEquals(whole, read("7"))
+        for (at in listOf(155, 31, 21, 11)) {
+            // (nothing is left unpacked)
+            tracks.close("7")
+            tracks.open("7", at * S)
+            assertEquals("$at", whole.takeLast(read("7").size).also { tracks.jump(at * S) }, read("7"))
+        }
+        // (the packets that said it are long over)
+        tracks.passed(155 * S + 60 * S)
+        tracks.close("7")
+        tracks.open("7", 0)
+        assertEquals(whole.takeLast(2), read("7"))
+    }
+
+    @Test
+    fun `a DVB picture that says it all itself needs one packet`() {
+        tracks.has("7", dvb)
+        for (i in 1..20) addDvb(i, screen(9), newPage(), shape(i))
+        tracks.open("7", 18 * S)
+        assertEquals("9//17", String(tracks.next("7", keep = true)!!.data))
+        assertEquals("the size of the screen, and four of them", 5, dvb.done)
+    }
+
+    @Test
+    fun `a DVB file loaded again from further on still knows the size of the screen`() {
+        tracks.has("7", dvb)
+        tracks.begin(0)
+        addDvb(1, screen(9), newPage(), shape(1))
+        addDvb(10, newPage(), shape(2))
+        tracks.open("7", 0)
+        assertEquals(listOf("9//1", "9//2"), read("7"))
+        tracks.begin(8 * S)
+        addDvb(10, newPage(), shape(2))
+        addDvb(20, newPage(), shape(3))
+        assertEquals(listOf("9//3"), read("7"))
+        tracks.close("7")
+        tracks.open("7", 15 * S)
+        assertEquals(listOf("9//2", "9//3"), read("7"))
+    }
+
+    @Test
+    fun `what lasts is found in a DVB packet, each under what it's about`() {
+        val data = screen(9) + newPage() + shape(1) + sharedShape(5, 4) + segment(0x12, 3, 5, 1) + segment(0x12, 2, 5, 1) + segment(0x14, 3, 1)
+        val lasts = VeraPictures.lastingDvb(data, 2, 3)
+        assertEquals(listOf(0x140000, 0x130005, 0x120005), lasts.keys.toList())
+        assertArrayEquals(screen(9), VeraPictures.unpacked(lasts.getValue(0x140000)))
+        assertArrayEquals(sharedShape(5, 4), VeraPictures.unpacked(lasts.getValue(0x130005)))
+        assertEquals("no ancillary page", setOf(0x140000), VeraPictures.lastingDvb(data, 2, 2).keys)
+        assertEquals("cut off", emptySet<Int>(), VeraPictures.lastingDvb(screen(9).copyOf(6), 2, 3).keys)
+        assertEquals("PGS has none", 0, VeraMediaPictures(parsers, format(MimeTypes.APPLICATION_PGS)).lasts(data).size)
+    }
+
+    // ---- Too big to unpack
+
+    @Test
+    fun `a picture there is no memory for is left out, and the ones after it come`() {
+        val threads = HashSet<Thread>()
+        val tight = object : VeraPictures by pages {
+            override fun unpack(data: ByteArray, start: Long, show: Boolean): List<VeraTextTracks.Line> {
+                threads += Thread.currentThread()
+                if (String(data) == "4K") throw OutOfMemoryError("made up")
+                return pages.unpack(data, start, show)
+            }
+        }
+        val real = VeraTextTracks(MOST).apply { has("5", tight) }
+        for ((i, words) in listOf("!a", "4K", "!b", "c", "4K").withIndex()) {
+            real.add("5", i * S, C.TIME_UNSET, words.toByteArray(), fresh = words != "c")
+        }
+        fun all(): List<String> {
+            val out = ArrayList<String>()
+            val until = System.nanoTime() + 5_000_000_000
+            while (!real.over("5") && System.nanoTime() < until) real.next("5")?.let { out += String(it.data) } ?: Thread.sleep(1)
+            assertTrue(real.over("5"))
+            return out
+        }
+        real.open("5", 0)
+        assertEquals(listOf("!a", "!b", "!bc"), all())
+        real.add("5", 9 * S, C.TIME_UNSET, "!d".toByteArray())
+        assertEquals("it still works", listOf("!d"), all())
+        assertEquals("on the same thread", 1, threads.size)
+    }
+
+    @Test
+    fun `Media3 running out of memory on a picture leaves that one out`() {
+        val read = ArrayList<Byte>()
+        val media3 = object : SubtitleParser.Factory by parsers {
+            override fun create(format: Format): SubtitleParser = object : SubtitleParser {
+                override fun getCueReplacementBehavior() = Format.CUE_REPLACEMENT_BEHAVIOR_REPLACE
+                override fun reset() = Unit
+                override fun parse(data: ByteArray, offset: Int, length: Int, options: SubtitleParser.OutputOptions, output: Consumer<CuesWithTiming>) {
+                    read += data[offset]
+                    if (data[offset] == 1.toByte()) throw OutOfMemoryError("30000 x 30000")
+                    if (data[offset] == 2.toByte()) throw IllegalStateException("broken")
+                }
+            }
+        }
+        val pictures = VeraMediaPictures(media3, format(MimeTypes.APPLICATION_PGS))
+        for (i in 1..3) assertEquals(0, pictures.unpack(VeraPictures.pack(byteArrayOf(i.toByte())), 0, show = true).size)
+        assertEquals(listOf<Byte>(1, 2, 3), read)
+    }
+
     // ---- On the other thread
+
+    @Test
+    fun `a video that plays doesn't wait for the first picture, a paused one does`() {
+        atOnce = false
+        var plays = true
+        val live = VeraTextTracks(MOST, worker, playing = { plays }).apply { has("5", pages) }
+        live.add("5", 0, C.TIME_UNSET, "!a".toByteArray())
+        fun ask(): Long { val from = System.nanoTime(); assertNull(live.next("5")); return (System.nanoTime() - from) / 1_000_000 }
+        live.open("5", 0)
+        val quick = (1..5).minOf { ask() }
+        assertTrue("$quick ms", quick < 50)
+        plays = false
+        val paused = ask()
+        assertTrue("paused before it was there: $paused ms", paused >= 90)
+        waiting.removeFirst().run()
+        assertEquals("!a", String(live.next("5")!!.data))
+    }
 
     @Test
     fun `it isn't over while one is being unpacked`() {

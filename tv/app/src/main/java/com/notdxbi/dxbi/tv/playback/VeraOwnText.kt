@@ -131,6 +131,10 @@ class VeraOwnText(
     private val delayUs: () -> Long = { 0L },
     private val onReload: () -> Unit,
 ) : MediaSource.Factory by sources {
+    /** The video plays, or will as soon as it can: the player then draws all the time, and paused only about once a second */
+    @Volatile
+    var playing = false
+
     override fun createMediaSource(item: MediaItem): MediaSource {
         val source = sources.createMediaSource(item)
         if (!hosts(item)) return source
@@ -139,7 +143,7 @@ class VeraOwnText(
 
     private inner class Source(source: MediaSource, private val files: Boolean) : WrappingMediaSource(source) {
         override fun createPeriod(id: MediaSource.MediaPeriodId, allocator: Allocator, startPositionUs: Long): MediaPeriod {
-            val tracks = VeraTextTracks(minOf(MOST.toLong(), Runtime.getRuntime().maxMemory() / 12).toInt())
+            val tracks = VeraTextTracks(minOf(MOST.toLong(), Runtime.getRuntime().maxMemory() / 12).toInt(), playing = { playing })
             val audio = if (audioBudgetBytes > 0) VeraAudioTracks(audioBudgetBytes, activeAudioBudgetBytes) else null
             extractors.tracks = tracks
             extractors.audio = audio
@@ -594,7 +598,7 @@ internal class VeraTextTap(
             if (pictures != null && id != null) {
                 val data = packed.take(size, offset)
                 // (these mostly have no end, and only unpacking one would tell)
-                return tracks.add(id, timeUs, C.TIME_UNSET, VeraPictures.pack(data), pictures.fresh(data))
+                return tracks.add(id, timeUs, C.TIME_UNSET, VeraPictures.pack(data), pictures.fresh(data), pictures.lasts(data))
             }
             if (id != null) tracks.add(id, timeUs, end(timeUs), data)
             super.sampleMetadata(timeUs, flags, size, offset, cryptoData)

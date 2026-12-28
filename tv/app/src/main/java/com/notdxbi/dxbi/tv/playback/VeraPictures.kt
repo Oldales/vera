@@ -88,21 +88,54 @@ internal interface VeraPictures {
         private const val AS_IT_IS: Byte = 0
         private const val DEFLATED: Byte = 1
 
-        /**
-         * A DVB packet of the page [page] that starts anew (its state is "acquisition point" or "mode change"). The others only say
-         * what changes on the page. Read as Media3's `DvbParser` does.
-         */
-        fun freshDvb(data: ByteArray, page: Int): Boolean {
-            fun two(at: Int) = (data[at].toInt() and 0xFF shl 8) or (data[at + 1].toInt() and 0xFF)
+        private fun two(data: ByteArray, at: Int) = (data[at].toInt() and 0xFF shl 8) or (data[at + 1].toInt() and 0xFF)
+
+        /** A part of a DVB packet: [at] is where it starts, what it says is from [from] to [to] */
+        private class Segment(val kind: Int, val page: Int, val at: Int, val from: Int, val to: Int)
+
+        /** Read as Media3's `DvbParser` does: it leaves out one that is cut off, and all after it */
+        private fun segments(data: ByteArray): Sequence<Segment> = sequence {
             var at = 0
             while (at + 6 <= data.size && data[at].toInt() == 0x0F) {
-                val length = two(at + 4)
-                val pageStarts = data[at + 1].toInt() == 0x10 && two(at + 2) == page && length >= 2
-                if (pageStarts && at + 8 <= data.size && data[at + 7].toInt() and 0x0C != 0) return true
-                at += 6 + length
+                val to = at + 6 + two(data, at + 4)
+                if (to > data.size) break
+                yield(Segment(data[at + 1].toInt(), two(data, at + 2), at, at + 6, to))
+                at = to
             }
-            return false
         }
+
+        /**
+         * A DVB packet of the page [page] that starts it anew (its state is "acquisition point" or "mode change"). The others only
+         * say what changes on the page.
+         */
+        fun freshDvb(data: ByteArray, page: Int): Boolean = segments(data).any {
+            it.kind == DVB_PAGE && it.page == page && it.to - it.from >= 2 && data[it.from + 1].toInt() and 0x0C != 0
+        }
+
+        /**
+         * What a DVB packet says that a new page leaves as it is, each packed ([pack]) under what it is about: the size of the
+         * screen, and the colours and shapes of the page [ancillary]. `DvbParser` only forgets those when it's reset.
+         */
+        fun lastingDvb(data: ByteArray, page: Int, ancillary: Int): Map<Int, ByteArray> {
+            val out = LinkedHashMap<Int, ByteArray>()
+            for (it in segments(data)) {
+                val length = it.to - it.from
+                val shared = it.page == ancillary && ancillary != page
+                val about = when {
+                    it.kind == DVB_DISPLAY && it.page == page -> 0
+                    it.kind == DVB_COLOURS && shared && length >= 1 -> data[it.from].toInt() and 0xFF
+                    it.kind == DVB_OBJECT && shared && length >= 2 -> two(data, it.from)
+                    else -> continue
+                }
+                out[it.kind shl 16 or about] = pack(data.copyOfRange(it.at, it.to))
+            }
+            return out
+        }
+
+        private const val DVB_PAGE = 0x10
+        private const val DVB_COLOURS = 0x12
+        private const val DVB_OBJECT = 0x13
+        private const val DVB_DISPLAY = 0x14
     }
 }
 
@@ -113,11 +146,17 @@ internal class VeraMediaPictures(private val parsers: SubtitleParser.Factory, pr
     private val parser by lazy { parsers.create(format) }
     private val encoder by lazy { CueEncoder() }
     private val dvb = format.sampleMimeType == MimeTypes.APPLICATION_DVBSUBS
-    private val page = format.initializationData.firstOrNull()?.takeIf { dvb && it.size >= 2 }
-        ?.let { (it[0].toInt() and 0xFF shl 8) or (it[1].toInt() and 0xFF) } ?: 0
+    private val page = pageId(0) ?: 0
+    private val ancillary = pageId(2) ?: page
 
-    /** [data], as it's in the file, unpacks without the ones before it */
+    private fun pageId(at: Int): Int? = format.initializationData.firstOrNull()?.takeIf { dvb && it.size >= at + 2 }
+        ?.let { (it[at].toInt() and 0xFF shl 8) or (it[at + 1].toInt() and 0xFF) }
+
+    /** [data], as it's in the file, unpacks without the ones before it (but for what they said that [lasts]) */
     fun fresh(data: ByteArray) = !dvb || VeraPictures.freshDvb(data, page)
+
+    /** What [data] says that also goes for the fresh ones after it ([VeraPictures.lastingDvb]) */
+    fun lasts(data: ByteArray): Map<Int, ByteArray> = if (dvb) VeraPictures.lastingDvb(data, page, ancillary) else emptyMap()
 
     override fun reset() = parser.reset()
 
@@ -132,10 +171,17 @@ internal class VeraMediaPictures(private val parsers: SubtitleParser.Factory, pr
                 }
             }
         } catch (e: RuntimeException) {
-            // (as Media3 does: a broken picture is left out, and the next one comes)
-            Log.w("VeraPictures", "A picture subtitle couldn't be read", e)
+            leftOut(e)
+        } catch (e: OutOfMemoryError) {
+            // (a broken one can say it's 30000 wide. Media3's loader catches this too, but nothing does on this thread)
+            leftOut(e)
         }
         return out
+    }
+
+    /** As Media3 does: a broken picture is left out, and the next one comes */
+    private fun leftOut(e: Throwable) {
+        Log.w("VeraPictures", "A picture subtitle couldn't be read", e)
     }
 }
 

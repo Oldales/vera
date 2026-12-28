@@ -234,8 +234,13 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   `VeraExtractors` gives its readers a parser factory that says it doesn't know these kinds, so they hand on what is in the file;
   `VeraTextTap` keeps that deflated in `VeraTextTracks` and tells Media3 of the track only. Deflated on purpose: a PGS packet as it
   is takes about twice as much as its PNG. The track that is on is unpacked by one thread, four pictures ahead of the player, never
-  on the player's own thread. A DVB packet may only say what changes on the page, so after a jump the ones from the last fresh packet on
-  are unpacked again first (`Track.before`), and `passed` keeps those.
+  on the player's own thread. The player reads on as long as there is something, so all that has loaded is soon unpacked: it stays so
+  for the track that is on, within a quarter of the packed room (`Track.keep`), and a jump back unpacks nothing twice. Don't hold
+  pictures back by where the video is instead: the subtitle delay has no limit, so the renderer can be far ahead of it. A DVB packet may
+  only say what changes on the page, so after a jump the ones from the last fresh packet on are unpacked again first (`Track.before`),
+  and `passed` keeps those. The screen size and the ancillary page's colours and shapes outlive a fresh packet, but not
+  `parser.reset()`: each line has the last of them from before it (`Line.setup`), and those go in first. `VeraPictures` catches
+  `OutOfMemoryError` itself: on the loader's thread Media3 did.
 - **Signs are drawn by libass** (`VeraSignStage.kt`, `SubtitleStageSpec.lean`), on a thread of its own. A sign's line travels
   behind the words of its cue (`VeraSignLines.kt`), `DelayedText.kt` takes it off, `VeraMkv.kt` hands over the file's
   fonts. `VeraFrameClock` tells of each frame about 50 ms early and `VeraFramePace.kt` guesses the next one; a drawing

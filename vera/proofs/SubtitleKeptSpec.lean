@@ -296,12 +296,16 @@ theorem first_drawing_has_it (soon : Int) (ls : List Line) (o : ls.Pairwise fun 
 
 PGS, VobSub and DVB lines are kept packed, and only those of the track that is on are unpacked, a few ahead
 of the player. A DVB packet can say only what changes on the page, so unpacking is a fold over what came before. A `fresh` one
-starts anew; every PGS and VobSub packet does.
+starts the page anew; every PGS and VobSub packet does.
+
+A DVB file also says things that a new page leaves as they are, in Media3's `DvbParser` too: how big the screen is (the display
+definition), and the colours and shapes of the ancillary page. Those are a packet's `lasts`, each with what it is about.
 -/
 
 structure Packet where
   fresh : Bool
   data : String
+  lasts : List (Nat × String) := []
   deriving DecidableEq, Repr
 
 /-- What is unpacked again after a jump: from the last fresh one on (all there is, when none is) -/
@@ -309,10 +313,11 @@ def fromFresh : List Packet → List Packet
   | [] => []
   | p :: ps => if ps.any (·.fresh) then fromFresh ps else p :: ps
 
-/-- `step` is the unpacker, `S` what it remembers: after a fresh packet nothing of what came before is left -/
+/-- `step` is the unpacker, `S` what it remembers of the page: after a fresh packet nothing of what came before is left. (What
+lasts isn't part of it: see `Lasting`.) -/
 def Forgets {S : Type} (step : S → Packet → S) : Prop := ∀ p : Packet, p.fresh = true → ∀ s t, step s p = step t p
 
-/-- **A picture unpacked after a jump is the one that would show had the whole file been unpacked**, whatever the unpacker
+/-- **The page unpacked after a jump is the one there would be had the whole file been unpacked**, whatever the unpacker
 did before. -/
 theorem jump_same {S : Type} (step : S → Packet → S) (f : Forgets step) (ps : List Packet) (h : ps.any (·.fresh) = true)
     (s t : S) : (fromFresh ps).foldl step s = ps.foldl step t := by
@@ -377,6 +382,109 @@ theorem trim_same (a b : List Packet) (h : a.any (·.fresh) = true) : fromFresh 
       · simp [fromFresh, q]
   rw [this]
 
+/-- What the unpacker remembers next to the page, whatever page starts: the last one said of each thing -/
+abbrev Lasting := Nat → Option String
+
+def nothing : Lasting := fun _ => none
+
+def Lasting.set (k : Lasting) (x : Nat × String) : Lasting := fun n => if x.1 = n then some x.2 else k n
+
+def Lasting.put (k : Lasting) (l : List (Nat × String)) : Lasting := l.foldl Lasting.set k
+
+/-- What a line keeps of all that was said before it: the last of each -/
+def setup (l : List (Nat × String)) : List (Nat × String) := l.foldl (fun l x => l.filter (fun y => y.1 != x.1) ++ [x]) []
+
+theorem put_append (k : Lasting) (a b : List (Nat × String)) : k.put (a ++ b) = (k.put a).put b := by simp [Lasting.put]
+
+theorem put_filter (l : List (Nat × String)) (m n : Nat) (ne : m ≠ n) (j k : Lasting) (h : j n = k n) :
+    j.put (l.filter fun y => y.1 != m) n = k.put l n := by
+  induction l generalizing j k with
+  | nil => exact h
+  | cons x l ih =>
+    by_cases e : x.1 = m
+    · rw [List.filter_cons_of_neg (by simp [e])]
+      exact ih j (k.set x) (by simp [Lasting.set, e, ne, h])
+    · rw [List.filter_cons_of_pos (by simp [e])]
+      exact ih (j.set x) (k.set x) (by simp [Lasting.set, h])
+
+/-- **The last of each says as much as all of them.** -/
+theorem setup_same (k : Lasting) (l : List (Nat × String)) : k.put (setup l) = k.put l := by
+  have : ∀ (l a : List (Nat × String)), k.put (l.foldl (fun l x => l.filter (fun y => y.1 != x.1) ++ [x]) a) = k.put (a ++ l) := by
+    intro l
+    induction l with
+    | nil => simp
+    | cons x l ih =>
+      intro a
+      rw [List.foldl_cons, ih, put_append, put_append k a, put_append]
+      have : (k.put (a.filter fun y => y.1 != x.1)).put [x] = (k.put a).set x := by
+        funext n
+        simp only [Lasting.put, List.foldl_cons, List.foldl_nil, Lasting.set]
+        split
+        · rfl
+        · next ne => exact put_filter a x.1 n ne k k rfl
+      rw [this]
+      rfl
+  simpa [setup] using this l []
+
+/-- The whole unpacker: the page, and what lasts. A picture is drawn from both, once its packet is read. -/
+def unpack {S : Type} (step : S → Packet → S) (s : S × Lasting) (ps : List Packet) : S × Lasting :=
+  ps.foldl (fun s p => (step s.1 p, s.2.put p.lasts)) s
+
+theorem unpack_both {S : Type} (step : S → Packet → S) (ps : List Packet) (s : S × Lasting) :
+    unpack step s ps = (ps.foldl step s.1, s.2.put (ps.flatMap (·.lasts))) := by
+  induction ps generalizing s with
+  | nil => rfl
+  | cons p ps ih =>
+    have := ih (step s.1 p, s.2.put p.lasts)
+    simp only [unpack, List.foldl_cons, List.flatMap_cons, put_append] at this ⊢
+    exact this
+
+theorem fromFresh_end (ps : List Packet) : ∃ a, ps = a ++ fromFresh ps := by
+  induction ps with
+  | nil => exact ⟨[], rfl⟩
+  | cons p ps ih =>
+    unfold fromFresh
+    split
+    · obtain ⟨a, e⟩ := ih; exact ⟨p :: a, by rw [List.cons_append, ← e]⟩
+    · exact ⟨[], rfl⟩
+
+/-- **A picture unpacked after a jump is the one that would show had the whole file been unpacked**: the unpacker starts from
+nothing, gets the last of each thing said before the fresh packet, and then the packets from that one on. -/
+theorem picture_same {S : Type} (step : S → Packet → S) (f : Forgets step) (ps : List Packet) (h : ps.any (·.fresh) = true) :
+    ∃ a, ps = a ++ fromFresh ps ∧ ∀ s t,
+      unpack step (s, nothing.put (setup (a.flatMap (·.lasts)))) (fromFresh ps) = unpack step (t, nothing) ps := by
+  obtain ⟨a, e⟩ := fromFresh_end ps
+  refine ⟨a, e, fun s t => ?_⟩
+  have both : ps.flatMap (·.lasts) = a.flatMap (·.lasts) ++ (fromFresh ps).flatMap (·.lasts) := by
+    rw [← List.flatMap_append, ← e]
+  simp only [unpack_both, jump_same step f ps h s t, setup_same, both, put_append]
+
+/-- Without it the size of the screen, said once at the start, would be lost with the first fresh packet. -/
+example : let ps : List Packet := [⟨true, "a", [(0, "1920x1080")]⟩, ⟨true, "b", []⟩]
+    nothing.put ((fromFresh ps).flatMap (·.lasts)) 0 = none ∧ nothing.put (ps.flatMap (·.lasts)) 0 = some "1920x1080" := by decide
+
+/-- **A load that began further on doesn't contradict one that began before it**: whatever it knows (`b`), the other knows the
+same. So a line that comes again can keep what it knew. -/
+theorem longer_agrees (a b : List (Nat × String)) (n : Nat) (h : (nothing.put b n).isSome) :
+    nothing.put (a ++ b) n = nothing.put b n := by
+  have : ∀ (b : List (Nat × String)) (j k : Lasting), (j n = k n ∨ j n = none) → (j.put b n).isSome → k.put b n = j.put b n := by
+    intro b
+    induction b with
+    | nil =>
+      intro j k e h
+      rcases e with e | e
+      · exact e.symm
+      · simp [Lasting.put, e] at h
+    | cons x b ih =>
+      intro j k e h
+      refine ih (j.set x) (k.set x) ?_ h
+      simp only [Lasting.set]
+      split
+      · exact .inl rfl
+      · exact e
+  rw [put_append]
+  exact this b nothing (nothing.put a) (.inr rfl) h
+
 /-- The pictures of one turn: read by the player, waiting for it, being unpacked, and not yet unpacked -/
 structure Reader where
   turn : Nat
@@ -394,9 +502,10 @@ def Reader.wanted (r : Reader) : List Packet :=
 
 def Reader.all (r : Reader) : List Packet := r.read ++ r.ready ++ r.wanted ++ r.unread
 
-def Reader.take (r : Reader) : Reader :=
+/-- The next one to unpack, when fewer than `ahead` wait -/
+def Reader.take (ahead : Nat) (r : Reader) : Reader :=
   match r.busy, r.unread with
-  | none, p :: ps => { r with busy := some (r.turn, p), unread := ps }
+  | none, p :: ps => if r.ready.length < ahead then { r with busy := some (r.turn, p), unread := ps } else r
   | _, _ => r
 
 def Reader.done (r : Reader) : Reader := { r with ready := r.ready ++ r.wanted, busy := none }
@@ -410,10 +519,10 @@ def Reader.give (r : Reader) : Reader :=
 def Reader.turned (r : Reader) (ps : List Packet) : Reader := { r with turn := r.turn + 1, read := [], ready := [], unread := ps }
 
 /-- **Nothing is lost, doubled or out of order** on its way through the other thread. -/
-theorem take_all (r : Reader) : r.take.all = r.all := by
+theorem take_all (ahead : Nat) (r : Reader) : (r.take ahead).all = r.all := by
   unfold Reader.take
   split
-  · next b u => simp [Reader.all, Reader.wanted, b, u]
+  · next b u => split <;> simp [Reader.all, Reader.wanted, b, u]
   · rfl
 
 theorem done_all (r : Reader) : r.done.all = r.all := by simp [Reader.done, Reader.all, Reader.wanted]
@@ -442,15 +551,138 @@ theorem over_all (r : Reader) (h : r.over) : r.read = r.all := by
   obtain ⟨u, y, b⟩ := h
   simp [Reader.all, Reader.wanted, u, y, b]
 
+/-- No more than `ahead` wait for the player, with the one being unpacked -/
+def Reader.Few (ahead : Nat) (r : Reader) : Prop := r.ready.length + r.wanted.length ≤ ahead
+
+/-- **Only a few are unpacked ahead of the player**, whatever it does. -/
+theorem take_few (ahead : Nat) (r : Reader) (h : r.Few ahead) : (r.take ahead).Few ahead := by
+  unfold Reader.take
+  split
+  · split
+    · simp only [Reader.Few, Reader.wanted, ite_true, List.length_singleton]; omega
+    · exact h
+  · exact h
+
+theorem done_few (ahead : Nat) (r : Reader) (h : r.Few ahead) : r.done.Few ahead := by
+  simpa [Reader.Few, Reader.done, Reader.wanted] using h
+
+theorem give_few (ahead : Nat) (r : Reader) (h : r.Few ahead) : r.give.Few ahead := by
+  unfold Reader.give
+  split
+  · next e => simp only [Reader.Few, Reader.wanted, e, List.length_cons] at h ⊢; omega
+  · exact h
+
+theorem turned_few (ahead : Nat) (r : Reader) (ps : List Packet) (h : ∀ t p, r.busy = some (t, p) → t ≤ r.turn) :
+    (r.turned ps).Few ahead := by
+  unfold Reader.Few Reader.turned Reader.wanted
+  cases b : r.busy with
+  | none => simp
+  | some x =>
+    have := h x.1 x.2 b
+    have : ¬ x.1 = r.turn + 1 := by omega
+    simp [this]
+
+/-!
+### Back ten seconds
+
+The player reads on for as long as there is something, so soon all that has loaded is unpacked, and a small jump back asks for
+all of it once more. What was unpacked is therefore kept for the track that is on, within `room`. A picture is a number here, its
+place in the file: that settles what it looks like (`picture_same`).
+-/
+
+/-- What pictures take, once unpacked -/
+def takes (size : Nat → Nat) (c : List Nat) : Nat := (c.map size).sum
+
+/-- One after another goes until there is room -/
+def fit (room : Nat) (size : Nat → Nat) (pick : List Nat → Nat) : Nat → List Nat → List Nat
+  | 0, _ => []
+  | n + 1, c => if takes size c ≤ room then c else fit room size pick n (c.eraseIdx (pick c))
+
+/-- The player reads `i`: it's only unpacked when it isn't there -/
+def readOne (room : Nat) (size : Nat → Nat) (pick : List Nat → Nat) (c : List Nat) (i : Nat) : List Nat :=
+  if i ∈ c then c else fit room size pick (c.length + 1) (c ++ [i])
+
+/-- **They never take more than `room`.** -/
+theorem fit_room (room : Nat) (size : Nat → Nat) (pick : List Nat → Nat) (n : Nat) (c : List Nat) :
+    takes size (fit room size pick n c) ≤ room := by
+  induction n generalizing c with
+  | zero => simp [fit, takes]
+  | succ n ih =>
+    unfold fit
+    split
+    · assumption
+    · exact ih _
+
+/-- **A jump back unpacks nothing again** when what has loaded fits: every picture read since the track was turned on is there. -/
+theorem back_free (room : Nat) (size : Nat → Nat) (pick : List Nat → Nat) (loaded c : List Nat)
+    (h : takes size c + takes size loaded ≤ room) :
+    ∀ i, i ∈ c ∨ i ∈ loaded → i ∈ loaded.foldl (readOne room size pick) c := by
+  induction loaded generalizing c with
+  | nil => simp
+  | cons k ks ih =>
+    intro i m
+    have h : takes size c + (size k + takes size ks) ≤ room := by simpa [takes] using h
+    simp only [List.foldl_cons]
+    by_cases q : k ∈ c
+    · have e : readOne room size pick c k = c := by simp [readOne, q]
+      rw [e]
+      refine ih c (by omega) i ?_
+      rcases m with m | m
+      · exact .inl m
+      · rcases List.mem_cons.1 m with rfl | m
+        · exact .inl q
+        · exact .inr m
+    · have more : takes size (c ++ [k]) = takes size c + size k := by simp [takes]
+      have e : readOne room size pick c k = c ++ [k] := by
+        have : takes size (c ++ [k]) ≤ room := by omega
+        simp [readOne, q, fit, this]
+      rw [e]
+      refine ih (c ++ [k]) (by omega) i ?_
+      rcases m with m | m
+      · exact .inl (by simp [m])
+      · rcases List.mem_cons.1 m with rfl | m
+        · exact .inl (by simp)
+        · exact .inr m
+
+/-!
+### Too much
+-/
+
 /-- What the tracks take, and whether each is on -/
 def total (ts : List (Nat × Bool)) : Nat := (ts.map (·.1)).sum
 
-/-- One track that is off goes as long as they take more than `most` -/
-def evict (most : Nat) (pick : List (Nat × Bool) → Nat) : Nat → List (Nat × Bool) → List (Nat × Bool)
+/-- Only a track that is off is ever picked to go -/
+def OnlyOff (pick : List (Nat × Bool) → Option Nat) : Prop := ∀ ts i, pick ts = some i → ∀ t, ts[i]? = some t → t.2 = false
+
+/-- One track after another loses its lines, as long as they take more than `most` and there is one to pick -/
+def evict (most : Nat) (pick : List (Nat × Bool) → Option Nat) : Nat → List (Nat × Bool) → List (Nat × Bool)
   | 0, ts => ts
-  | n + 1, ts => if total ts ≤ most then ts else evict most pick n (ts.eraseIdx (pick ts))
+  | n + 1, ts =>
+    if total ts ≤ most then ts else
+      match pick ts with
+      | none => ts
+      | some i => evict most pick n (ts.set i (0, false))
 
 /-- **Within the room there is, every track stays whole**, so turning one on loads nothing again. -/
-theorem roomy (most n : Nat) (pick : List (Nat × Bool) → Nat) (ts : List (Nat × Bool)) (h : total ts ≤ most) :
+theorem roomy (most n : Nat) (pick : List (Nat × Bool) → Option Nat) (ts : List (Nat × Bool)) (h : total ts ≤ most) :
     evict most pick n ts = ts := by
   cases n <;> simp [evict, h]
+
+/-- **The track that is on never loses a line this way**, however much there is. -/
+theorem on_stays (most n : Nat) (pick : List (Nat × Bool) → Option Nat) (off : OnlyOff pick) (ts : List (Nat × Bool)) (i : Nat)
+    (t : Nat × Bool) (e : ts[i]? = some t) (on : t.2 = true) : (evict most pick n ts)[i]? = some t := by
+  induction n generalizing ts with
+  | zero => exact e
+  | succ n ih =>
+    unfold evict
+    split
+    · exact e
+    · split
+      · exact e
+      · next j p =>
+        apply ih
+        have : j ≠ i := by
+          rintro rfl
+          simp [off ts j p t e] at on
+        rw [List.getElem?_set_ne this]
+        exact e
