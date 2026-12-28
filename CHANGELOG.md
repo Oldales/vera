@@ -6,6 +6,14 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **The next episode starts sooner (Android phone, tablet & TV):** once Vera has picked the next episode, the page prepares its
+  start while the current one still plays. Play Next then hands it to the player without waiting for Stremio's page to load it,
+  nor up to 0.8 s for addon subtitles, which now follow into the player's standby slots. The 18+ check, the viewer and
+  their settings are all asked again as it starts; when any changed, the episode is found the usual way
+  (`vera/bridge/playback/next-prepared.js`, `NextEpisodePreloadSpec.lean`). Torrents, streams through a streaming server,
+  casts, watch parties and the iPhone app start it as before. The page also no longer fetches the next video's first megabyte
+  into a browser cache the player never reads (all apps but Windows). Each next episode's wait is written to logcat step by
+  step, prepared or not (`VeraPlayTiming.kt`, tag `VeraTiming`); not measured on a real device yet.
 - **Instant audio switching & reload-free borrowed audio / late subtitles (Android phone, tablet & TV):** Switching between
   a progressive video's own audio tracks (or back from borrowed audio) now reads directly from a bounded audio buffer
   (`VeraAudioTracks`, 32 MiB inactive / 24 MiB active ahead cap on phone, 12 MiB / 16 MiB on multi-audio non-low-RAM TV, proved in

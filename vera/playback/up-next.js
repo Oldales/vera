@@ -544,9 +544,12 @@
       const forTarget = (fn) => (castOnly && typeof veraPick.withCasting === "function" ? veraPick.withCasting(true, fn) : fn());
       const pickPool = castOnly ? items.filter((x) => isCastableStream(x) && (!hasRight || !(x.d && x.d.offTitle))) : items;
       const choice = eligible.length ? forTarget(() => veraPick.choose(pickPool, memory, { ...options, fallback: "best" })) : null;
+      // (where the page itself plays the video: an app's own player never reads the page's cache, so a start fetched into
+      // it there is a megabyte for nothing)
+      const pagePlays = !IN_TV && (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "desktop");
       if (!choice) {
         // nothing Vera would start by itself: Stremio's own choice, warmed once (never repeated on retry or embedded shadowing)
-        if (!castOnly && !hasEmbedded && !opts.isRetry && settings.preloadNext && typeof prefetch !== "undefined" && prefetch.run) prefetch.run({ ...cur, hints: h }, next).catch(() => { /* as dx.bi */ });
+        if (pagePlays && !castOnly && !hasEmbedded && !opts.isRetry && settings.preloadNext && typeof prefetch !== "undefined" && prefetch.run) prefetch.run({ ...cur, hints: h }, next).catch(() => { /* as dx.bi */ });
         return !anyAddonFailed;
       }
       const link = async (it) => {
@@ -567,7 +570,7 @@
       const good = await veraStreamPicker.probeFirst(candidates, { bad, live: stillLive, budgetMs: probeBudgetMs, accel, info: probeInfo });
       if (!stillLive()) return true;
       if (!good) {
-        if (!castOnly && !hasEmbedded && !opts.isRetry && settings.preloadNext && typeof prefetch !== "undefined" && prefetch.run) prefetch.run({ ...cur, hints: h }, next).catch(() => { /* as dx.bi */ });
+        if (pagePlays && !castOnly && !hasEmbedded && !opts.isRetry && settings.preloadNext && typeof prefetch !== "undefined" && prefetch.run) prefetch.run({ ...cur, hints: h }, next).catch(() => { /* as dx.bi */ });
         // (REV 132: a passing outage, HTTP 429/5xx or no answer, is tried again like a failed addon)
         return !(anyAddonFailed || probeInfo.transient);
       }
@@ -635,7 +638,7 @@
       }
       log("next episode picked:", quickPlay.label(item.d));
       // warm it (a cached debrid link only, so nothing new is added to the account)
-      if (settings.preloadNext && item.d.instant && !item.torrent && /^https?:/.test(String(item.st.url))) {
+      if (pagePlays && settings.preloadNext && item.d.instant && !item.torrent && /^https?:/.test(String(item.st.url))) {
         prefetch.warm(item.st.url, 1 << 20).catch(() => { /* it plays all the same */ });
       } else if (settings.preloadNext && item.torrent && serverUp && /^[0-9a-f]{40}$/i.test(item.st.infoHash)) {
         // a torrent: the streaming server finds peers and fetches the start of the file

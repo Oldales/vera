@@ -78,6 +78,16 @@ Phone networking is an acyclic `VeraNet` graph over `CoalescedCache`; viewer cle
   Go back with `goBack()` there, never `history.back()`: the history has a player address for every video played over
   another, and landing on one starts it (`PlaybackProgressSpec.lean` section 8, `vera/test/bridge/playback-owner.test.mjs`,
   on the page in `vera/test/page-playback.mjs`).
+- **The next episode is prepared while this one plays** (`vera/bridge/playback/next-prepared.js`,
+  `NextEpisodePreloadSpec.lean`, `vera/test/bridge/next-prepared.test.mjs`; Android phone and TV, not the iPhone, a cast, a
+  watch party, a torrent or a stream that goes through a streaming server). Only facts are kept: the decoded stream and its
+  title's details. Viewer, 18+, settings, qualities and `mayStart` are asked again in `prepareHandoff`, the same code as any
+  start; a preparation that no longer counts falls back to the usual way, a refusal is told as always. Never start from it
+  without that check, and add anything new it depends on to `preparedUsable` and the proof. It plays before Stremio's core has
+  the episode (`coreLate`): until then nothing is told there. A close keeps what is its own at once, then waits up to 4 s before it tells the core:
+  every write to the core in `closeHandoff` asks `!closing.coreLate` and `current()` first. Addon subtitles come after
+  the start, through the standby slots. `adb logcat -s VeraTiming` shows each next episode from the close to the first picture:
+  `from=next-prepared` or `from=next`, with `page payload open ttfb frame total` in ms (`VeraPlayTiming.kt`).
 - Title page extras (`vera/reco/more-like.js`): the page gets the plain More Like This row at once, and the AI order only
   goes into the saved answer for the next open. Saved answers (`vera/reco/more-like/saved.js`) hold nothing about the
   viewer, so viewer rules run on every read. The phone also loads the videos on their own (`Stremio.veraVideos`).
@@ -165,7 +175,7 @@ Always check a phone change in the running app: some crashes only show up there.
 Ordering, eligibility, parity and state-machine rules are specified in `vera/proofs/*.lean` (`PickerSpec`,
 `AdultSafetySpec`, `SeriesMergeSpec`, `PartySpec`, `ProfileIsolationSpec`, `DeleteDataSpec`, `ViewerSafetySpec`, `SubtitleAutoSpec`, `SubtitleSignSpec`, `SubtitleReadSpec`, `SubtitleStageSpec`, `SubtitleKeptSpec`, `AudioKeptSpec`, `SubtitleSyncSpec`, `BorrowAudioSpec`,
 `RecommendationSpec`, `MoreLikeCacheSpec`, `CalmFadeSpec`, `TvHomeFocusSpec`, `CatalogScoringSpec`, `UpdateSheetSpec`, `UpdateInstallSpec`,
-`WhatsNewSpec`, `ReleaseNotesSpec`, `RefreshReminderSpec`, `SetupWizardSpec`, `TvNavSpec`, `TvHomeSpec`, `TvSearchSpec`, `TvSettingsSpec`, `CastRelaySpec`, `PageHistorySpec`, `EngineLockSpec`, `EngineHttpSpec`, `SyncPaceSpec`, `SyncQuotaSpec`, `CatalogStaticSpec`, `SyncPruneSpec`, `SyncStoreSpec`, …). Change the proof before the code, and keep each file clean:
+`WhatsNewSpec`, `ReleaseNotesSpec`, `RefreshReminderSpec`, `SetupWizardSpec`, `TvNavSpec`, `TvHomeSpec`, `TvSearchSpec`, `TvSettingsSpec`, `CastRelaySpec`, `PageHistorySpec`, `NextEpisodePreloadSpec`, `EngineLockSpec`, `EngineHttpSpec`, `SyncPaceSpec`, `SyncQuotaSpec`, `CatalogStaticSpec`, `SyncPruneSpec`, `SyncStoreSpec`, …). Change the proof before the code, and keep each file clean:
 `lean vera/proofs/<File>.lean` with zero `sorry`s, errors or warnings.
 
 ## Stream safety

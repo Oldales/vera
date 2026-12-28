@@ -128,6 +128,8 @@ export function createPluginAdapter({ win: window = globalThis } = {}) {
     findStream: (media, stillWanted, opts) => window.__dxbi?.findStream?.(media, stillWanted, opts),
     // (the last check as a video starts: AdultSafetySpec Section 12)
     startVerdict: (link, opts) => veraAdultStartVerdict(window.__dxbi, link, opts),
+    // (the viewer's 18+ setting now)
+    adultOn: () => window.__dxbi?.veraAdultOn?.() === true,
     // (P0-A, AdultSafetySpec playAnswer) one player link checked now against its title: "allow" | "deny" |
     // "unavailable". A plugin without the check, or one that fails, is "unavailable": never played as allowed.
     linkVerdict: async (link, opts) => {
