@@ -21,7 +21,7 @@
 
 **It gets to the good part and starts buffering.** When your connection can't keep up, Vera finds a lighter copy and puts a button on the screen. One tap and you're back where you were. *(Android phone)*
 
-**The perfect copy, dubbed in the wrong language.** Vera can borrow the sound from another copy and play it under the picture you've got. *(Android phone)*
+**The perfect copy, dubbed in the wrong language.** Vera can borrow the sound from another copy and play it under the picture you've got. And if your language was in the file all along, switching to it doesn't stop the film. *(Android phone)*
 
 **Your Continue Watching is full of someone else's cartoons.** Up to eight profiles, each with their own history and Home. Kids profiles get an age limit, and you get a PIN.
 
@@ -32,6 +32,7 @@
 - **Downloads**, one episode or a whole season.
 - **A Home you arrange yourself.** Move rows, hide rows, never see that one row again.
 - **Skip intro, recap and credits.** The next episode is loaded before you need it.
+- **Hold Back** when you're eleven films deep in More Like This. It takes you out in one go. *(Android phone)*
 - **Moods**, for when "I don't know, something cozy" is the whole plan.
 - **Watch parties**, in sync, everyone on their own couch.
 - **Anime signs** in their own fonts and colours, right where they belong.
@@ -127,7 +128,7 @@ When one is out you see an **"Update available"** prompt showing what changed fo
 your version and the new one. Android installs the right APK for your device, Windows downloads in the background and asks to restart, and the iPhone / iPad opens the release page so you can install the new `.ipa` over the old one. To check right away: *Profile → Check for updates* on the phone,
 the profile menu on TV, or *Settings → Check for updates* on Windows.
 
-The first time you open the new version, a **What's new** note lists what changed for your device — grouped into **New**, **Improved**, and **Fixed**. It shows once (and updates each build on Vera Beta).
+The first time you open the new version, a **What's new** note lists what's new, improved and fixed on your device. It shows once per version, and after every build on Vera Beta.
 
 </details>
 
