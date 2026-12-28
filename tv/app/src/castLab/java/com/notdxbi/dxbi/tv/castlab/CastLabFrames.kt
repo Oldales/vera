@@ -7,6 +7,7 @@ import com.notdxbi.dxbi.tv.phone.ui.cast.CastPage
 import com.notdxbi.dxbi.tv.playback.CastAudio
 import com.notdxbi.dxbi.tv.playback.CastChoice
 import com.notdxbi.dxbi.tv.playback.CastFit
+import com.notdxbi.dxbi.tv.playback.CastLanguages
 import com.notdxbi.dxbi.tv.playback.CastNext
 import com.notdxbi.dxbi.tv.playback.CastPending
 import com.notdxbi.dxbi.tv.playback.CastSkip
@@ -91,7 +92,7 @@ internal object LabFrames {
         connection = Connection.CONNECTED, deviceName = "Living Room TV", playback = Playback.PLAYING,
         title = CastTitle("The Glass Harbor", "S1 E3 · Low Tide", art("harbor")),
         positionMs = 14 * MIN + 22_000, positionAtMs = NOW, durationMs = LENGTH,
-        subtitles = subtitles, bestSubtitle = "lab:en1", choice = CastChoice("lab:en1", fit = CastFit("lab:en1", SyncTiming(shift = 1.5))), sync = CastAutoSync(true, SyncSays.FITS),
+        subtitles = subtitles, bestSubtitle = "lab:en1", languages = CastLanguages(listOf("en"), listOf("en")), choice = CastChoice("lab:en1", fit = CastFit("lab:en1", SyncTiming(shift = 1.5))), sync = CastAutoSync(true, SyncSays.FITS),
         speedSupported = true, volume = .68, skips = listOf(CastSkip("intro", INTRO_FROM, INTRO_TO)), creditsAtMs = (LENGTH * .92).toLong(),
         next = CastNext("High Water", "S1 E4", art("next"), "46 min · Ready to cast", "Maren traces the foghorn log to the northern breakwater before the ferry docks."),
         streams = streams, audio = audio,
@@ -118,7 +119,7 @@ internal object LabFrames {
     private fun failed(kind: CastTransition.Kind, why: String) = playing.copy(playback = Playback.PAUSED, transition = CastTransition(kind, CastTransition.Step.FAILED, why))
 
     private val connected get() = CastUiState(connection = Connection.CONNECTED, deviceName = "Living Room TV")
-    val pending get() = CastPending(playing.title!!, "Living Room TV", subtitles, "lab:en1")
+    val pending get() = CastPending(playing.title!!, "Living Room TV", subtitles, "lab:en1", languages = playing.languages)
 
     fun all(): List<LabFrame> = listOf(
         LabFrame("01", playing),

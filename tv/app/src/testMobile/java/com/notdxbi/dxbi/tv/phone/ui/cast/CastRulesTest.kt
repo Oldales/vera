@@ -259,7 +259,7 @@ class CastRulesTest {
         sub("es", "Spanish", "spa"), sub("en2", "English", "eng"), sub("fr", "French", "fre"), sub("en", "English", "eng"), sub("sdh", "English (SDH)", "eng"),
     )
 
-    private fun menu(subtitles: List<CastSubtitle>, best: String?) = CastRules.subtitleMenu(subtitles, best, CastRules.subtitleLanguages(subtitles, best))
+    private fun menu(subtitles: List<CastSubtitle>, best: String?) = CastRules.subtitleMenu(subtitles, best, listOf("en"))
     private fun versions(row: MenuLanguage<*>) = row.versions.map { listOf(it.title, it.detail).filter(String::isNotEmpty).joinToString(" | ") }
 
     @Test fun `subtitles by language, the best one first in its own`() {
@@ -268,8 +268,21 @@ class CastRulesTest {
         assertEquals(listOf("en", "en2", "sdh"), all[0].versions.map { it.of.url })
         assertEquals(listOf("x", "x 2", "SDH | x"), versions(all[0]))
         assertEquals("nothing is lost", subs.size, all.sumOf { it.versions.size })
-        assertEquals("the best one's language, then the first there is", listOf("eng", "spa"), CastRules.subtitleLanguages(subs, "en"))
-        assertEquals(listOf("spa"), CastRules.subtitleLanguages(subs, null))
+    }
+
+    @Test fun `the menus begin with the viewer's languages, whatever the file or the addons have first`() {
+        val stream = org.json.JSONObject("""{"subtitleLanguage":"eng","subtitleLanguage2":"fre","audioLanguage":"eng","originalLanguage":"ja"}""")
+        val wanted = com.notdxbi.dxbi.tv.playback.CastLanguages.of(stream, device = "de")
+        assertEquals(listOf("eng", "fre", "de"), wanted.subtitles)
+        assertEquals(listOf("eng", "ja", "de"), wanted.audio)
+        val many = listOf("ara", "dan", "dut", "eng", "fre", "ita", "spa").map { sub(it, it, it) }
+        val rows = CastLanguageMenu(wanted.subtitles).rows
+        val all = CastRules.subtitleMenu(many, null, wanted.subtitles)
+        rows.look(all, null)
+        assertEquals(listOf("English", "French"), rows.main(all).map { it.name })
+        val sounds = listOf("jpn", "eng").map { CastAudio(it, it, "", it, false) }
+        val sound = CastLanguageMenu(wanted.audio).rows
+        CastRules.audioMenu(sounds, wanted.audio).let { sound.look(it, "jpn"); assertEquals(listOf("English", "Japanese"), sound.main(it).map { l -> l.name }) }
     }
 
     @Test fun `without a detail of its own a subtitle says where it's from`() {
@@ -279,7 +292,7 @@ class CastRulesTest {
     }
 
     @Test fun `the switch brings back what was on, else the best one, else the first`() {
-        val wanted = CastRules.subtitleLanguages(subs, "en")
+        val wanted = listOf("en")
         fun open(best: String?, last: Array<String?> = arrayOf(null)) =
             CastSubtitleMenu(CastLanguageMenu(wanted).apply { rows.look(menu(subs, best), null) }, menu(subs, best), best, last)
         val menu = open("en")

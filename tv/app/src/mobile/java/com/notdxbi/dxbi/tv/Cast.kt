@@ -39,6 +39,7 @@ import com.notdxbi.dxbi.tv.playback.CastComing
 import com.notdxbi.dxbi.tv.playback.CastExtras
 import com.notdxbi.dxbi.tv.playback.CastFound
 import com.notdxbi.dxbi.tv.playback.CastKeeper
+import com.notdxbi.dxbi.tv.playback.CastLanguages
 import com.notdxbi.dxbi.tv.playback.CastKept
 import com.notdxbi.dxbi.tv.playback.CastLoad
 import com.notdxbi.dxbi.tv.playback.CastLost
@@ -437,7 +438,7 @@ object Cast : CastActions {
             CastMediaSpec.startingSubtitle(mine.stream, prefsOf(app, mine.stream).subtitles, any = true),
             VeraQualities.parse(mine.stream).firstOrNull { it.current }
                 ?.let { q -> listOf(q.label, q.detail).filter { it.isNotEmpty() }.joinToString(" · ") }.orEmpty(),
-            ask = mine.number,
+            ask = mine.number, languages = CastLanguages.of(mine.stream),
         )
     }
 
@@ -738,7 +739,7 @@ object Cast : CastActions {
             choice = CastChoice(subtitle, coming.chosen?.offsetMs ?: 0L, fit = coming.chosen?.fit, linePercent = if (style != null) style.linePercent else CastSubtitleStyle.from(settings).linePercent),
             look = (style?.look ?: CastSubtitleLook()).copy(size = saved.subtitleSize ?: 1f),
             extras = coming.extras.told(pageOf(stream)),
-            best = bestOf(stream, any = source.fromPhone),
+            best = bestOf(stream, any = source.fromPhone), languages = CastLanguages.of(stream),
         )
         val playbackId = stream.optString("playbackId")
         coming.sent()
@@ -1050,7 +1051,7 @@ object Cast : CastActions {
             val state = CastSessionState(
                 title = titleOf(stream), placeMs = told.placeMs, placeAtMs = SystemClock.elapsedRealtime(), speed = told.speed.takeIf { it > 0 } ?: 1.0,
                 party = stream.optBoolean("party"), guest = guest(stream), subtitles = CastSubtitleList.of(stream), choice = kept.kept.newest.choice, picked = kept.kept.picked, look = kept.kept.look,
-                extras = CastExtras.of(stream).told(pageOf(stream)), best = bestOf(stream, any = source.fromPhone),
+                extras = CastExtras.of(stream).told(pageOf(stream)), best = bestOf(stream, any = source.fromPhone), languages = CastLanguages.of(stream),
             )
             PlaybackBus.pickUp(JSONObject(stream.toString()).put("veraTarget", "Cast").toString())
             val around = Around(app, stream, soundLanguages(stream, saved.audioLanguage), listSounds = isFile(kept.kept.contentType) && !kept.kept.newest.how.converted)

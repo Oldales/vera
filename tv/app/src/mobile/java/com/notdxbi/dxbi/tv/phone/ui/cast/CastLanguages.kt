@@ -78,9 +78,8 @@ internal class CastSubtitleMenu(val menu: CastLanguageMenu, val all: List<MenuLa
 }
 
 @Composable
-internal fun rememberCastSubtitles(subtitles: List<CastSubtitle>, best: String?, of: Any): CastSubtitleMenu {
-    // (subtitles that come after the menu opened: only then is it known which languages the viewer wants)
-    val menu = remember(of, subtitles.isEmpty()) { CastLanguageMenu(CastRules.subtitleLanguages(subtitles, best)) }
+internal fun rememberCastSubtitles(subtitles: List<CastSubtitle>, best: String?, wanted: List<String>, of: Any): CastSubtitleMenu {
+    val menu = remember(of) { CastLanguageMenu(wanted) }
     val all = remember(menu, subtitles, best) { CastRules.subtitleMenu(subtitles, best, menu.rows.wanted) }
     val last = remember { arrayOf<String?>(null) }
     // (the best one's language has a row, also when it's found late)
@@ -101,7 +100,7 @@ internal fun <T> CastLanguageRows(
     Column(Modifier.selectableGroup()) {
         for (language in if (more) menu.rows.more(all) else menu.rows.main(all)) key(language.key) {
             val on = language.key == playing
-            CastLanguageRow(language, on, open = menu.open == language.key, getting = on && getting, plays = plays, onVersion = { if (!plays(it)) onPick(it) }) {
+            CastLanguageRow(language, on, open = on && menu.open == language.key, getting = on && getting, plays = plays, onVersion = { if (!plays(it)) onPick(it) }) {
                 when (VeraLanguageMenu.tap(on, false, language.versions.size)) {
                     VeraLanguageMenu.Tap.PLAY -> {
                         menu.open = null

@@ -100,7 +100,10 @@ class PlayerControls(
         tracks.onLateSubtitlesUpdated(list)
         redrawTracks()
     }
-    override fun lateSubtitleFailed(sub: LateSubtitle) = tracks.onLateSubtitleFailed(sub)
+    override fun lateSubtitleFailed(sub: LateSubtitle): Boolean {
+        subtitlesAsked = false
+        return tracks.onLateSubtitleFailed(sub).also { redrawTracks() }
+    }
     private val root: View = activity.findViewById(R.id.controls)
     private val panel: View = activity.findViewById(R.id.panel)
     private val panelTitle: TextView = activity.findViewById(R.id.panel_title)
@@ -119,6 +122,8 @@ class PlayerControls(
     private var trackPage: TrackPage? = null
     private var languages = LanguageMenu(emptyList())
     private var openLanguage: String? = null
+    /** Subtitles were just put on: the player says so only once they are, a moment later */
+    private var subtitlesAsked = false
 
     /** Vera: Quality: the other streams for this episode (the page's list, best match first). Picking one closes
      * this player and the page plays it from this second (PlaybackBus.veraSwitch, dxbi-tv.js), as on a phone */
@@ -161,6 +166,7 @@ class PlayerControls(
         override fun onTracksChanged(tracks: Tracks) {
             this@PlayerControls.tracks.onTracksChanged()
             // (what was picked plays only now)
+            subtitlesAsked = false
             redrawTracks()
         }
     }
@@ -503,6 +509,7 @@ class PlayerControls(
         opener = from
         languages = LanguageMenu(if (page == TrackPage.AUDIO) tracks.audioMenuLanguages() else tracks.subtitleMenuLanguages())
         openLanguage = null
+        subtitlesAsked = false
         showTracks(page)
     }
 
@@ -520,21 +527,30 @@ class PlayerControls(
     /** The open page as things are now, the remote where it was */
     private fun redrawTracks() {
         val page = trackPage ?: return
+        // (while the video is made anew it has no tracks for a moment: the rows stay, or the remote would have none to be on)
+        if (!rowsThere(page)) return
         // (nothing on it changes with the tracks, and − and + are pressed many times in a row)
         if (page != TrackPage.TIMING) showTracks(page, rowKeys.entries.firstOrNull { it.value.isFocused }?.key)
     }
 
+    private fun rowsThere(page: TrackPage) = if (page == TrackPage.AUDIO || page == TrackPage.MORE_AUDIO) tracks.audioOptions().isNotEmpty() else tracks.subtitleChoices().isNotEmpty()
+
     private fun subtitleRows(page: TrackPage) {
         val all = VeraLanguageMenu.subtitles(tracks.subtitleChoices(), languages.wanted)
-        val on = tracks.subtitlesOn()
-        if (all.isEmpty()) { note("No subtitles found"); return }
+        val on = subtitlesAsked || tracks.subtitlesOn()
+        if (all.isEmpty()) { row("No subtitles found", false) {}; return }
         val main = page == TrackPage.SUBTITLES
         if (main) trackRow("Show subtitles", KEY_SWITCH, end = PanelMark.Kind.SWITCH, lit = on, said = if (on) "On" else "Off", names = false) {
             openLanguage = null
+            if (on) tracks.disableSubtitles()
             // (none in the viewer's languages: on is on, so the first on the menu)
-            if (tracks.toggleSubtitles() == PlayerTrackController.ToggleSubtitleResult.NONE_AVAILABLE) languages.main(all).firstOrNull()?.let { tracks.pickSubtitle(it.versions.first().of) }
+            else if (tracks.toggleSubtitles() == PlayerTrackController.ToggleSubtitleResult.NONE_AVAILABLE) languages.main(all).firstOrNull()?.let { tracks.pickSubtitle(it.versions.first().of) }
+            subtitlesAsked = !on
         }
-        languageRows(all, page, TrackPage.MORE_SUBTITLES, plays = { on && it.isSelected }, can = { true }) { tracks.pickSubtitle(it) }
+        languageRows(all, page, TrackPage.MORE_SUBTITLES, plays = { on && it.isSelected }, can = { true }, id = { it.id }) {
+            tracks.pickSubtitle(it)
+            subtitlesAsked = true
+        }
         if (main) {
             line()
             trackRow("Timing", KEY_TIMING, value = seconds(subtitleDelay(0)), end = PanelMark.Kind.ONWARD, names = false) { showTracks(TrackPage.TIMING) }
@@ -543,8 +559,8 @@ class PlayerControls(
 
     private fun audioRows(page: TrackPage) {
         val all = VeraLanguageMenu.audio(tracks.audioOptions(), languages.wanted, VeraLanguageMenu::menuAudio)
-        if (all.isEmpty()) { note("No other audio"); return }
-        languageRows(all, page, TrackPage.MORE_AUDIO, plays = { it.isSelected }, can = { it.isSupported }) { tracks.pickAudio(it) }
+        if (all.isEmpty()) { row("No other audio", false) {}; return }
+        languageRows(all, page, TrackPage.MORE_AUDIO, plays = { it.isSelected }, can = { it.isSupported }, id = { it.id }) { tracks.pickAudio(it) }
     }
 
     private fun timingRows() {
@@ -557,13 +573,13 @@ class PlayerControls(
 
     private fun seconds(ms: Long) = if (ms == 0L) "0.00 s" else "%+.2f s".format(ms / 1000f)
 
-    private fun <T> languageRows(all: List<MenuLanguage<T>>, page: TrackPage, morePage: TrackPage, plays: (T) -> Boolean, can: (T) -> Boolean, pick: (T) -> Unit) {
+    private fun <T> languageRows(all: List<MenuLanguage<T>>, page: TrackPage, morePage: TrackPage, plays: (T) -> Boolean, can: (T) -> Boolean, id: (T) -> String?, pick: (T) -> Unit) {
         val more = page == morePage
         val playing = all.firstOrNull { l -> l.versions.any { plays(it.of) } }?.key
         languages.look(all, playing)
         for (language in if (more) languages.more(all) else languages.main(all)) {
             val on = language.key == playing
-            val open = openLanguage == language.key
+            val open = on && openLanguage == language.key
             val best = language.versions.first().of
             val count = language.versions.size
             // (a sound track that can't play stays listed, so it's clear why there's no sound)
@@ -584,7 +600,7 @@ class PlayerControls(
             }
             if (open) language.versions.forEachIndexed { i, v ->
                 val chosen = plays(v.of)
-                trackRow(v.title, "version ${language.key} $i", on = chosen, detail = v.detail, version = true, can = can(v.of)) {
+                trackRow(v.title, "version ${id(v.of) ?: i}", on = chosen, detail = v.detail, version = true, can = can(v.of)) {
                     if (!chosen && can(v.of)) pick(v.of)
                 }
             }

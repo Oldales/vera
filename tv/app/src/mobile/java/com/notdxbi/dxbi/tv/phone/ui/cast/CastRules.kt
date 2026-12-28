@@ -304,11 +304,6 @@ internal object CastRules {
         override val forced get() = false
     }
 
-    /** The languages the Subtitles menu begins with: that of the best one, then that of the first there is. Not by what was
-     *  picked: the menu would be in another order each time it opens */
-    fun subtitleLanguages(all: List<CastSubtitle>, best: String?): List<String> =
-        VeraSubtitles.preferredLanguages(all.firstOrNull { it.url == best }?.language, all.firstOrNull()?.language)
-
     /** The subtitles by language, the best one first in its own. Without a detail of its own one says where it's from. */
     fun subtitleMenu(all: List<CastSubtitle>, best: String?, wanted: List<String>): List<MenuLanguage<CastSubtitle>> =
         VeraLanguageMenu.subtitles(all.map(::Info), wanted, best = { it.sub.url == best }, from = { it.sub.detail.ifBlank { VeraSubtitles.SOURCE_NAMES.getOrElse(it.source) { VeraSubtitles.SOURCE_NAMES[0] } } })

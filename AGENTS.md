@@ -288,7 +288,7 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   `SyncMatch` for good: `SyncHearing` takes a new look instead (`SyncDirector.look`).
 - **The Subtitles and Audio menus** (phone player, cast sheet, TV player) list languages, not files (`VeraLanguageMenu.kt`, pure, `LanguageMenuSpec.lean`,
   `VeraLanguageMenuTest`): what is grouped, its order, its names and which version a tap plays belong there, not in
-  `PhoneControls.kt`, `phone/ui/cast/CastLanguages.kt` or `PlayerControls.kt`, which only draw it. The order is by the viewer's settings (`subtitleMenuLanguages`, `audioMenuLanguages`), never by the last
+  `PhoneControls.kt`, `phone/ui/cast/CastLanguages.kt` or `PlayerControls.kt`, which only draw it. The order is by the viewer's settings (`subtitleMenuLanguages`, `audioMenuLanguages`, a cast's `CastLanguages`), never by the last
   pick, and a language keeps the row it got when it was first seen (`MenuRows`): what comes in late only adds rows.
   The TV player draws its open menu again after each pick and each change of tracks (`redrawTracks`), and finds the remote's row by its key.
   A part of the sheet that reads the player and is given nothing that changes has to read `changes` itself, or Compose leaves it as it was (the subtitle switch stayed off).

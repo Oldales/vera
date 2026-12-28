@@ -87,8 +87,10 @@ internal fun CastSheet(page: CastPage?, s: CastUiState, actions: CastActions, on
     // (put in order as it opens, and not again as it slides away)
     val times = remember { intArrayOf(0) }
     val opening = remember(page != null) { if (page != null) ++times[0] else times[0] }
-    val subtitles = rememberCastSubtitles(s.subtitles, s.bestSubtitle, opening)
-    val audio = remember(opening, s.audio.isEmpty()) { CastLanguageMenu(s.audio.mapNotNull { it.language }) }
+    // (the next episode can come while it's open: its menus are new ones)
+    val video = opening to s.title?.let { it.title to it.episode }
+    val subtitles = rememberCastSubtitles(s.subtitles, s.bestSubtitle, s.languages.subtitles, video)
+    val audio = remember(video, s.audio.isEmpty()) { CastLanguageMenu(s.languages.audio + s.audio.mapNotNull { it.language }) }
     CastSheetFrame(page != null, shown.title, { onPage(null) }) {
         // (the frame's own Back closes it: this one, asked first, goes back a page)
         BackHandler(page?.from != null) { onPage(page?.from) }

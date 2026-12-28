@@ -43,7 +43,7 @@ internal fun CastPendingSheet(pending: CastPending?, actions: CastActions) {
     val picked = CastRules.picked(p, own)
     var all by remember(p.ask) { mutableStateOf(false) }
     val pick: (String?) -> Unit = { own = CastPicked(p.ask, it) }
-    val subtitles = rememberCastSubtitles(p.subtitles, p.best, p.ask)
+    val subtitles = rememberCastSubtitles(p.subtitles, p.best, p.languages.subtitles, p.ask)
     val tv = CastRules.tv(p.deviceName)
     CastSheetFrame(pending != null, "Subtitles for $tv", actions::cancelPending) {
         BackHandler(all) { all = false }
