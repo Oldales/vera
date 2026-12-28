@@ -6,6 +6,12 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **First-time setup guide (Android phone and tablet):** signing in to a new Vera account (or continuing without one) opens a
+  short guided setup: checking whether you have playable stream addons (with *Use a Share setup code* and *Browse addons*),
+  editing or adding profiles with optional Kids age limits and parental PINs, optional free TMDB, TVDB and MDBList API keys,
+  and customising Lumi. Signing in with an existing Vera account on a new phone shows a one-step *Welcome back* summary
+  instead, with a *Review setup* option. Reopenable anytime from *Profile → Setup guide* (gated by the parental PIN on Kids
+  profiles; `VeraSetupRules.kt`, `VeraSetupStore.kt`, `VeraSetupWizard.kt`, `SetupWizardSpec.lean`).
 - **Subtitles that sync themselves on the TV (Android phone and tablet):** while you cast, Vera now keeps an addon's subtitles
   with the voices as it does on the phone, all through the video. The cast screen's Subtitles page has the same *Auto-sync*
   switch and says how it goes. The phone reads the video's sound from its link for this, next to the TV: until the timing is sure

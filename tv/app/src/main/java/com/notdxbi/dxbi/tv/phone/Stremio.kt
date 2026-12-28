@@ -128,6 +128,8 @@ class Stremio(
     private val addonBundle: StateFlow<AddonBundle?> = engine.addons
         .map(::parseAddonBundle)
         .stateIn(scope, SharingStarted.Eagerly, parseAddonBundle(engine.addons.value))
+    /** Settled addon descriptors for the active viewer (includes declared resources such as `stream`). */
+    val veraAddonBundle: StateFlow<AddonBundle?> get() = addonBundle
     /** The viewer's limits and hidden titles, once the page has sent them (Home's rows on screen: VeraHomeQuiet.kt) */
     val veraRules: StateFlow<RulesSnapshot?> get() = rulesSnapshot
     private val rulesSnapshot: StateFlow<RulesSnapshot?> = engine.rules

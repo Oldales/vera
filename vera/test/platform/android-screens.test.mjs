@@ -30,6 +30,7 @@ const PAGES = {
   "customise": "editHome",
   "libraryCategories": "libraryCategories",
   "settings": "settings",
+  "setup": "setupWizard",
   "stats": "stats",
   "story": null,
 };
