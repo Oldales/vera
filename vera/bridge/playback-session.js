@@ -264,6 +264,7 @@ export function createPlaybackSession({ now = () => Date.now(), spareZeroTtlMs =
     resume = null,
     switched,
     manual,
+    next,
     activeHandoff,
   } = {}) {
     const tok = Number(nextToken) || 0;
@@ -290,6 +291,8 @@ export function createPlaybackSession({ now = () => Date.now(), spareZeroTtlMs =
       fromStart: !cleanResume && !!fromStart,
       resume: cleanResume,
       manual,
+      // (Play Next: { toldAt, prepared }, when the page heard of the close and what next-prepared.js kept for this link)
+      ...(next ? { next } : {}),
     };
     if (switched !== undefined) switchedAt = switched;
     return { armed: true, reason: null, replaced, launch: armedLaunch };
@@ -318,6 +321,7 @@ export function createPlaybackSession({ now = () => Date.now(), spareZeroTtlMs =
         resume,
         startZero,
         manual: launch.manual,
+        ...(launch.next ? { next: launch.next } : {}),
       };
     }
     const discarded = discardLaunch();

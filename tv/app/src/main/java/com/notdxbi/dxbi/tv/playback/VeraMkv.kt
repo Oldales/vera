@@ -20,6 +20,9 @@ class VeraExtractors(
     /** Where the lines of the video opened next go */
     @Volatile
     internal var tracks: VeraTextTracks? = null
+    /** Where the audio samples of the video opened next go */
+    @Volatile
+    internal var audio: VeraAudioTracks? = null
     private val usual = DefaultExtractorsFactory()
     private var parsers: SubtitleParser.Factory? = null
 
@@ -41,16 +44,23 @@ class VeraExtractors(
         return this
     }
 
-    override fun createExtractors(): Array<Extractor> = ours(usual.createExtractors())
-    override fun createExtractors(uri: Uri, responseHeaders: Map<String, List<String>>): Array<Extractor> = ours(usual.createExtractors(uri, responseHeaders))
+    override fun createExtractors(): Array<Extractor> = ours { usual.createExtractors() }
+    override fun createExtractors(uri: Uri, responseHeaders: Map<String, List<String>>): Array<Extractor> = ours { usual.createExtractors(uri, responseHeaders) }
 
-    private fun ours(all: Array<Extractor>): Array<Extractor> {
-        val parsers = parsers
+    private fun ours(create: () -> Array<Extractor>): Array<Extractor> {
+        val whole = parsers
         val tracks = tracks
+        val audio = audio
+        // (Media3 unpacks every picture of every track as the file loads, unless it's told it can't. VeraTextTracks does it later)
+        val parsers = if (tracks == null || whole == null) whole else VeraPictures.packed(whole)
+        val all = synchronized(usual) {
+            if (parsers != null) usual.setSubtitleParserFactory(parsers)
+            create()
+        }
         return Array(all.size) {
             val reader = if (all[it] is MatroskaExtractor && parsers != null && onFont != null) VeraMkv(parsers, onFont) else all[it]
-            val told = if (tracks == null) reader else VeraTextTap(reader, tracks)
-            if (onSound == null) told else VeraSoundTap(told, onSound)
+            val told = if (tracks == null) reader else VeraTextTap(reader, tracks, whole)
+            if (onSound == null && audio == null) told else VeraSoundTap(told, onSound, audio)
         }
     }
 }

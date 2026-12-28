@@ -81,7 +81,11 @@ class BorrowedAudio(
 
     private val moves = object : Player.Listener {
         override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
-            tracks.groups.firstOrNull { it.type == C.TRACK_TYPE_AUDIO && it.isSelected && it.mediaTrackGroup.id != BorrowTrack.ID }?.let { g ->
+            tracks.groups.firstOrNull {
+                it.type == C.TRACK_TYPE_AUDIO && it.isSelected &&
+                    it.mediaTrackGroup.id != BorrowTrack.ID &&
+                    !VeraStandbySlots.isBorrowSlot(it.mediaTrackGroup.id)
+            }?.let { g ->
                 own = TrackSelectionOverride(g.mediaTrackGroup, (0 until g.length).first(g::isTrackSelected))
             }
         }
@@ -115,12 +119,15 @@ class BorrowedAudio(
         track = null
     }
 
+    /** Real display format for the active standby borrow slot (null for inactive standby slots). */
+    fun slotFormat(slotId: String?): Format? = slotId?.let { sources?.formatFor(it) }
+
     /** The own sound's format, whatever plays now: a TV or another app plays that */
-    fun ownFormat(playing: Format?): Format? = if (playing?.id == BorrowTrack.ID) own?.let { it.mediaTrackGroup.getFormat(it.trackIndices[0]) } else playing
+    fun ownFormat(playing: Format?): Format? = if (playing?.id == BorrowTrack.ID || VeraStandbySlots.isBorrowSlot(playing?.id)) own?.let { it.mediaTrackGroup.getFormat(it.trackIndices[0]) } else playing
 
     /** The video's sound tracks, without the borrowed one */
     private fun spoken(): List<BorrowSpoken> = exo?.currentTracks?.groups.orEmpty()
-        .filter { it.type == C.TRACK_TYPE_AUDIO && it.mediaTrackGroup.id != BorrowTrack.ID }
+        .filter { it.type == C.TRACK_TYPE_AUDIO && it.mediaTrackGroup.id != BorrowTrack.ID && !VeraStandbySlots.isBorrowSlot(it.mediaTrackGroup.id) }
         .flatMap { g -> (0 until g.length).filter(g::isTrackSupported).map { spoken(g.getTrackFormat(it), plays = true) } }
 
     private fun spoken(f: Format, plays: Boolean) = BorrowSpoken(
@@ -297,15 +304,24 @@ class BorrowedAudio(
 
     private fun play(new: BorrowTrack, language: BorrowLanguage, turn: Int) {
         val sources = sources ?: return new.close()
+        val exo = exo ?: return new.close()
         val old = track
         track = new
         trying = null
         trackTurn = turn
         starvedMs = 0
-        sources.track = new
         has = language
         remember(language)
-        host.reload { exo -> choose(exo, TrackSelectionOverride(new.group, 0)) }
+        val useFfmpeg = sources.hasFfmpeg && new.format.sampleMimeType in FFMPEG_COMPILED
+        val slotGroup = sources.activate(new, useFfmpeg)
+        val liveGroup = exo.currentTracks.groups
+            .firstOrNull { it.type == C.TRACK_TYPE_AUDIO && it.mediaTrackGroup.id == slotGroup.id }
+            ?.mediaTrackGroup
+        if (liveGroup != null) {
+            choose(exo, TrackSelectionOverride(liveGroup, 0))
+        } else {
+            host.reload { choose(it, TrackSelectionOverride(slotGroup, 0)) }
+        }
         old?.close()
         host.flash("${language.name} audio", 2000)
     }
@@ -335,12 +351,12 @@ class BorrowedAudio(
         val language = has
         which.close()
         track = null
-        sources?.track = null
+        sources?.clear()
         has = null
         starvedMs = 0
         if (!turns.lost(trackTurn)) return
-        // (a video with no sound this phone plays: made anew without this one, which the player would wait for)
-        if (own != null) choose(exo, own) else host.reload { choose(it, null) }
+        // With VeraTrackSelector masking standby slots, clearing the override cleanly falls back to the video's own without a reload.
+        choose(exo, own)
         host.flash("${language?.name ?: "The"} audio stopped loading" + if (own != null) ". Back to the video's own" else "", 4000)
     }
 
@@ -354,6 +370,12 @@ class BorrowedAudio(
         const val READY_US = 8_000_000L
         /** Every Android phone has these */
         val PHONES_PLAY = setOf(MimeTypes.AUDIO_AAC, MimeTypes.AUDIO_MPEG, MimeTypes.AUDIO_FLAC, MimeTypes.AUDIO_OPUS, MimeTypes.AUDIO_VORBIS)
+        /** Decoders compiled into Jellyfin's `media3-ffmpeg-decoder` (`libffmpegJNI.so`); Opus & Vorbis use MediaCodec slots. */
+        val FFMPEG_COMPILED = setOf(
+            MimeTypes.AUDIO_AAC, MimeTypes.AUDIO_MPEG, MimeTypes.AUDIO_MPEG_L1, MimeTypes.AUDIO_MPEG_L2,
+            MimeTypes.AUDIO_AC3, MimeTypes.AUDIO_E_AC3, MimeTypes.AUDIO_E_AC3_JOC,
+            MimeTypes.AUDIO_DTS, MimeTypes.AUDIO_DTS_HD, MimeTypes.AUDIO_FLAC, MimeTypes.AUDIO_ALAC,
+        )
         /** Too large to be worth it, or cut differently in a file than a decoder takes it */
         val NOT_ALONE = setOf(MimeTypes.AUDIO_TRUEHD, MimeTypes.AUDIO_RAW, MimeTypes.AUDIO_AC4)
     }

@@ -121,7 +121,7 @@ class Bridge(private val activity: MainActivity) {
                 activity.js("window.__dxbiTv && window.__dxbiTv.cancelNext && window.__dxbiTv.cancelNext($nextToken)")
                 return@runOnUiThread
             }
-            VeraPlayTiming.handedOver(json) // (REV 104)
+            VeraPlayTiming.handedOver(json) // (REV 104; a next episode's says whether the page had it prepared)
             activity.play(json)
         }
     }

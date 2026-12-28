@@ -147,7 +147,10 @@ class SubtitleSync(
     private fun look() {
         val exo = exo ?: return
         playing = exo.currentTracks.groups.firstOrNull { it.type == C.TRACK_TYPE_AUDIO && it.isSelected }?.let { group ->
-            (0 until group.length).firstOrNull(group::isTrackSelected)?.let { group.getTrackFormat(it).id.orEmpty().removePrefix(OWN) }
+            (0 until group.length).firstOrNull(group::isTrackSelected)?.let {
+                val raw = group.getTrackFormat(it).id.orEmpty().removePrefix(OWN)
+                if (VeraStandbySlots.isBorrowSlot(raw)) BorrowTrack.ID else raw
+            }
         }
         val turnedOn = host.subtitleFileOn()
         possible = turnedOn != null
@@ -161,7 +164,11 @@ class SubtitleSync(
         val new = file.id != asked?.id
         // (as it was before subtitles were off, or the player gave the track another id)
         if (!new && lead?.track != track) (lead ?: showed)?.let { lead(VeraSubtitleLead(track, it.id, it.file, it.speed, it.shift)) }
-        if (!on) return
+        if (!on) {
+            // (what turning it off left was for the file that was on then)
+            if (lead?.isFor(track) == false) lead(null)
+            return
+        }
         val pick = picked == file.id
         if (pick) picked = null
         // (the first one can come from a TV: it stays the one, and the timing it had there is the player's delay until it's read here)

@@ -314,6 +314,7 @@ export function createPayloadHelper({
     veraSubtitleLanguage2,
     subCounts,
     stillPlaying,
+    subtitlesMs = 12000,
   }) {
     if (!nativeSkips && api.diagnostics.hasTvSkipGaps() && videoId) {
       startTvSkipPoll(playback, hash, videoId, viewer);
@@ -354,6 +355,9 @@ export function createPayloadHelper({
         try {
           const next = await playerState();
           if (!next || !stillPlaying()) return;
+          // (started ahead of Stremio's core: it may still have the episode before, and that one's subtitles)
+          const has = next.selected?.streamRequest?.path?.id;
+          if (videoId && has && String(has) !== String(videoId)) return;
           const fresh = (next.subtitles || []).filter((s) => s && s.url && !sentUrls.has(s.url));
           if (!fresh.length) return;
           const picked = await pickSubtitles(fresh.map((s) => ({ ...s, source: "addon" })), subtitleLanguage, veraSubtitleLanguage2, subCounts);
@@ -380,7 +384,7 @@ export function createPayloadHelper({
       try {
         offSubs = subscribe(onSubState);
         subTimer = setTimeout(flushSubs, 250);
-        subStopTimer = setTimeout(stopSubs, 12000);
+        subStopTimer = setTimeout(stopSubs, subtitlesMs);
       } catch (_) {
         stopSubs();
       }

@@ -55,7 +55,7 @@ test("a close brought back to 0:00 while playing tells Stremio's core synchronou
   assert.match(player, /val atZero = !ended && error == null && veraFailed == null && positionMs == null && exo != null && veraRendered && posNow <= 0L/);
   assert.match(read("tv/app/src/main/java/com/notdxbi/dxbi/tv/PlaybackBus.kt"), /\.apply \{ if \(veraAtZero\) put\("veraAtZero", true\) \}/);
   // (run the close's synchronous veraAtZero Seek lines right before tv.onProgress)
-  const a = tv.indexOf("      if (!error && durationMs > 0 && timeMs === 0 && closing.veraAtZero === true) {"), b = tv.indexOf("      if (timeMs > 0 && !error) tv.onProgress(timeMs, durationMs, true, playbackId);\n", a);
+  const a = tv.indexOf("      if (!error && durationMs > 0 && timeMs === 0 && closing.veraAtZero === true && !closing.coreLate) {"), b = tv.indexOf("      if (timeMs > 0 && !error) tv.onProgress(timeMs, durationMs, true, playbackId);\n", a);
   assert.ok(a > 0 && b > a);
   const body = tv.slice(a, b);
   assert.doesNotMatch(body, /\bawait\b/, "no await before tv.onProgress in closeHandoff");
@@ -70,6 +70,7 @@ test("a close brought back to 0:00 while playing tells Stremio's core synchronou
   // (back to 0:00 while playing: told; a close before the start, or after a failure: never)
   assert.deepEqual(run({ timeMs: 0, closing: { veraAtZero: true } }), [{ time: 0, duration: 1320000, device: "dxbi-tv" }]);
   assert.equal(run({ timeMs: 0, closing: {} }).length, 0);
+  assert.equal(run({ timeMs: 0, closing: { veraAtZero: true, coreLate: true } }).length, 0, "nor while the core has another episode");
   assert.equal(run({ timeMs: 0, error: "boom", closing: { veraAtZero: true } }).length, 0);
   assert.equal(run({ timeMs: 500000, closing: { veraAtZero: true } }).length, 0);
   // (P2-2: live ActionPlayer::Seek on explicit seek flag and backward/forward discontinuity, never Seek(0) on a normal 0:00 start)
@@ -163,7 +164,10 @@ test("a close kept while the page restarted waits for the title's details; a fil
   const closeStart = tv.indexOf("  async function closeHandoff(");
   const onProg = tv.indexOf("      if (timeMs > 0 && !error) tv.onProgress(timeMs, durationMs, true, playbackId);", closeStart);
   const preProg = tv.slice(closeStart, onProg);
-  assert.doesNotMatch(preProg, /\bawait\b/, "tv.onProgress dispatches synchronously before any await in closeHandoff");
+  // (the one exception: a next episode that started ahead of Stremio's core, next-prepared.test.mjs)
+  const late = /if \(closing\.coreLate && !error\) \{\s+await coreArrived\(closing\);/;
+  assert.match(preProg, late);
+  assert.doesNotMatch(preProg.replace(late, ""), /\bawait\b/, "tv.onProgress dispatches synchronously before any await in closeHandoff");
   const finishedBlock = tv.slice(tv.indexOf("      if (finished) {", onProg), tv.indexOf("      session.finishSavingClose(closing);", onProg));
   const waitDetailsBlock = tv.slice(tv.indexOf("  async function waitForFinishedDetails("), tv.indexOf("  // Step 4 of closeHandoff:"));
   assert.match(waitDetailsBlock, /for \(let i = 0; i < 64 && Date\.now\(\) < deadline; i\+\+\) \{\s+waiter\.resetDirty\(\);\s+const st = await playerState\(deadline\);\s+if \(!current\(\)\) return \{ aborted: true, state: undefined \};/);

@@ -8,7 +8,8 @@ import org.json.JSONObject
 import com.notdxbi.dxbi.tv.diagnostics.veraDay
 
 /**
- * REV 104: how long a play takes, step by step, from the tap to the first picture (phone only).
+ * REV 104: how long a play takes, step by step, from the tap to the first picture (a TV has no taps to time from, only
+ * its next episodes).
  *
  *  tap     Play / Resume on a title page, a Continue Watching card, or a direct Play (Home's billboard)
  *  pick    the stream chosen (Just press Play's pick, or the viewer's in the list: then not timed from the tap)
@@ -16,6 +17,15 @@ import com.notdxbi.dxbi.tv.diagnostics.veraDay
  *  page    the page handed the stream to the app (Bridge.play)
  *  open    the player built and opening the stream (VeraPlayback.started)
  *  frame   the first picture
+ *
+ * The next episode is timed from the close of the one before ([nextClosed]) to its first picture, as from=next, or
+ * from=next-prepared when the page had it ready (next-prepared.js):
+ *
+ *  page     the page heard of the close
+ *  payload  the page saved that one's place, found and checked the next and handed it over (Bridge.play)
+ *  open     its player built and opening the stream
+ *  ttfb     that stream's first byte (within frame)
+ *  frame    the first picture
  *
  * Each play is written to logcat ("VeraTiming"), and kept for the day (no titles) so the day's
  * "Streamed playbacks" entry in the problem log carries the medians.
@@ -33,6 +43,9 @@ object VeraPlayTiming {
     private var openAt = 0L
     private var manual = false
     private var resumed = false
+    // (Play Next: when the player before closed, and what the page took from hearing of it, -1 when it didn't say)
+    private var closedAt = 0L
+    private var pageMs = -1L
     // (which hand-over the times are for: a player closing only clears its own; one that failed over to the page's
     // spare stream keeps them, the wait for that one being this play's)
     private var handOver = 0
@@ -91,14 +104,29 @@ object VeraPlayTiming {
         linkAt = clock()
     }
 
-    /** The page handed a stream to the app: [json] is native.play's (startMs > 0: it goes on from a saved place) */
+    /** The player closed to go on to the next episode: its times run from here, whatever was counting before */
+    @Synchronized
+    fun nextClosed() {
+        clear()
+        closedAt = clock()
+    }
+
+    /** The page handed a stream to the app: [json] is native.play's (startMs > 0: it goes on from a saved place;
+     *  veraNextMs: it is the next episode, and what the page took for it) */
     @Synchronized
     fun handedOver(json: String) {
         val now = clock()
+        val play = try { JSONObject(json) } catch (_: Exception) { JSONObject() }
         if (tapAt > 0 && now - tapAt > TAP_FRESH_MS) clear()
+        // (its spare stream, after the next episode's own failed, is still that wait; any other play isn't)
+        val spare = failedOver != 0 && failedOver == handOver
+        if (closedAt > 0 && (now - closedAt > TAP_FRESH_MS || !(play.has("veraNextMs") || spare))) clear()
         handOver++
-        if (tapAt == 0L) source = "auto"
-        resumed = try { JSONObject(json).optLong("startMs", 0L) > 0L } catch (_: Exception) { false }
+        if (closedAt > 0) {
+            source = if (play.optBoolean("veraNextPrepared")) "next-prepared" else "next"
+            pageMs = play.optLong("veraNextMs", -1L)
+        } else if (tapAt == 0L) source = "auto"
+        resumed = play.optLong("startMs", 0L) > 0L
         pageAt = now
         openAt = 0L
     }
@@ -114,8 +142,21 @@ object VeraPlayTiming {
     /** The first picture: this play's times (logcat, and the day's samples) */
     @Synchronized
     fun firstFrame(context: Context, ttfbMs: Long?, network: String?) {
-        if (pageAt == 0L || openAt == 0L) return
+        val timed = finish(ttfbMs, network) ?: return
+        Log.i(TAG, timed.line)
+        runCatching { VeraPlayDay.add(context.applicationContext, timed.kind, timed.fromTap, timed.daily) }
+    }
+
+    /** One play's times: its logcat line, and the steps that count for the day */
+    internal class Timed(val line: String, val kind: String, val fromTap: Boolean, val daily: Map<String, Long>)
+
+    /** Ends the play that is counting, at its first picture (null: none is) */
+    @Synchronized
+    internal fun finish(ttfbMs: Long?, network: String?): Timed? {
+        if (pageAt == 0L || openAt == 0L) return null
         val now = clock()
+        val ttfb = ttfbMs?.takeIf { it >= 0 }
+        if (closedAt > 0) return nextTimes(now, ttfb, network).also { clear() }
         val steps = linkedMapOf<String, Long>()
         val fromTap = tapAt > 0 && !manual
         if (fromTap && pickAt > 0) steps["pick"] = pickAt - tapAt
@@ -125,12 +166,33 @@ object VeraPlayTiming {
         steps["open"] = openAt - pageAt
         steps["frame"] = now - openAt
         if (fromTap) steps["total"] = now - tapAt
-        ttfbMs?.takeIf { it >= 0 }?.let { steps["ttfb"] = it }
+        ttfb?.let { steps["ttfb"] = it }
         val kind = if (resumed) "resume" else "play"
-        Log.i(TAG, "$kind from=$source${if (manual) " (picked in list)" else ""} net=${network ?: "?"} " +
-            steps.entries.joinToString(" ") { "${it.key}=${it.value}" })
-        runCatching { VeraPlayDay.add(context.applicationContext, kind, fromTap, steps) }
+        val line = line(kind, network, steps)
         clear()
+        return Timed(line, kind, fromTap, steps)
+    }
+
+    private fun line(kind: String, network: String?, steps: Map<String, Long>) =
+        "$kind from=$source${if (manual) " (picked in list)" else ""} net=${network ?: "?"} " +
+            steps.entries.joinToString(" ") { "${it.key}=${it.value}" }
+
+    /** The next episode's times. The day's medians get only the steps that mean the same for any play: its "page" isn't a
+     *  tap's, and its total no play's. */
+    private fun nextTimes(now: Long, ttfb: Long?, network: String?): Timed {
+        val steps = linkedMapOf<String, Long>()
+        val handed = pageAt - closedAt
+        if (pageMs >= 0) {
+            val payload = pageMs.coerceAtMost(handed)
+            steps["page"] = handed - payload
+            steps["payload"] = payload
+        } else steps["page"] = handed
+        steps["open"] = openAt - pageAt
+        ttfb?.let { steps["ttfb"] = it }
+        steps["frame"] = now - openAt
+        steps["total"] = now - closedAt
+        val kind = if (resumed) "resume" else "play"
+        return Timed(line(kind, network, steps), kind, false, steps.filterKeys { it == "open" || it == "ttfb" || it == "frame" })
     }
 
     /** What's counting, for tests: the tap's source and time, the pick's and the hand-over's */
@@ -139,6 +201,7 @@ object VeraPlayTiming {
 
     private fun clear() {
         source = ""; tapAt = 0L; pickAt = 0L; linkAt = 0L; pageAt = 0L; openAt = 0L; manual = false; resumed = false
+        closedAt = 0L; pageMs = -1L
     }
 }
 

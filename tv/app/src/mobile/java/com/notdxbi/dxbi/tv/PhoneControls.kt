@@ -191,6 +191,7 @@ class PhoneControls(
     private val onPlay: () -> Unit,
     private val onAttachLateSubtitle: (LateSubtitle, List<LateSubtitle>) -> Unit = { _, _ -> },
     private val onUserSubtitleAction: () -> Unit = {},
+    private val standbyFormat: (String) -> androidx.media3.common.Format? = { null },
 ) : Controls {
 
     private enum class Page { Main, Subtitles, SubtitlesAll, Audio, Speed, Quality, Picture, Party, Info }
@@ -263,6 +264,7 @@ class PhoneControls(
         onStateChanged = { changes++ },
         // The video has none in the viewer's subtitle language (none came from addons either): subtitles stay off
         onNoSubtitles = { lang -> flash("No ${VeraSubtitles.label(lang, null).takeIf { it != "Subtitles" } ?: lang} subtitles", 2500) },
+        standbyFormat = standbyFormat,
     )
     private var sizeFactor by mutableStateOf(prefs.subtitleSize ?: 1f)
 
@@ -330,6 +332,8 @@ class PhoneControls(
     override fun lateSubtitlesUpdated(list: List<LateSubtitle>) {
         tracks.onLateSubtitlesUpdated(list)
     }
+
+    override fun lateSubtitleFailed(sub: LateSubtitle) = tracks.onLateSubtitleFailed(sub)
 
     /** A tap while locked: the lock button, where it always is, for a few seconds */
     fun showUnlock() {

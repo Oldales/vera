@@ -132,7 +132,7 @@ interface PlayerHost {
     fun activeExternalSubtitle(): SelectedSubtitle? = null
     /** Vera: every subtitle file, those the video has and those that came later */
     fun subtitleFiles(): List<SubtitleFile> = emptyList()
-    /** The one turned on, with its track's id; null for the video's own or none. A [lead] doesn't change it. */
+    /** The one turned on, with its track's id (its own, when it's in a slot); null for the video's own or none. A [lead] doesn't change it. */
     fun subtitleFileOn(): Pair<String, SubtitleFile>? = null
     /** [file] as the player shows it; null when it can't be had. Blocks. [toShow]: else only its words matter. */
     fun readSubtitles(file: SubtitleFile, toShow: Boolean): VeraSubtitleFile? = null
@@ -145,6 +145,9 @@ interface PlayerHost {
     fun attachLateSubtitlesAndSelect(lang: String?, label: String?, url: String?, all: List<LateSubtitle> = emptyList()) {}
     /** The same video at the same place, made anew by the player's sources; [choose] picks its tracks */
     fun reload(choose: (ExoPlayer) -> Unit) {}
+    /** Real format for an active reload-free standby slot (late subtitle or borrowed audio); null hides inactive slots. */
+    fun standbyFormat(id: String): androidx.media3.common.Format? = null
+    /** The viewer picked a subtitle or turned them off: one still on its way isn't wanted any more */
     fun userSubtitleAction() {}
 }
 
@@ -180,6 +183,8 @@ interface PlayerHooks {
     fun player(builder: ExoPlayer.Builder, sources: androidx.media3.exoplayer.source.DefaultMediaSourceFactory) {}
     /** Vera: the player's videos, with a sound track that isn't in the file (BorrowSource) */
     fun sources(own: androidx.media3.exoplayer.source.MediaSource.Factory): androidx.media3.exoplayer.source.MediaSource.Factory = own
+    /** Real display format for an active borrowed-audio standby slot; null for inactive slots. */
+    fun standbyFormat(id: String): androidx.media3.common.Format? = null
     /** True when the hook deals with [error] itself; [close] closes as the player would have */
     fun failed(error: androidx.media3.common.PlaybackException, close: (androidx.media3.common.PlaybackException) -> Unit): Boolean = false
     fun failureStats(): Map<String, Any>? = null
