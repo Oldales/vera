@@ -483,6 +483,87 @@ different. -/
 theorem off_and_on {α : Type} (s order : α) (before : Option α) :
     turnOnAgain (turnOff none (turnOff (some s) before)) order = s := rfl
 
+/-! ## The file the page picked to start with
+
+A subtitle file next to the video isn't a track of the player's: it's read when it's turned on. The page marks one to start
+with, in the viewer's language or else their second one. Media3 used to start with it by that mark; now
+`PlayerTrackController.startsWith` does, once, before the first `autoStep`. -/
+
+/-- Whether the video starts with the marked file, which fits `f`. `best`: the best fit there is. `own`: the video's file
+marks the one that shows as well. -/
+def startsWith (f shown best : Fit) (own : Bool) : Bool :=
+  decide (f ≠ .none) && decide (best.rank ≤ f.rank) &&
+    (if shown = f then !own
+     else if f = .second then decide (shown = .none)
+     else decide (shown.rank < f.rank))
+
+/-- 22. It never starts with one that fits nothing, or while a better one is there. -/
+theorem start_fits (f shown best own) (h : startsWith f shown best own = true) :
+    f ≠ .none ∧ best.rank ≤ f.rank := by
+  simp only [startsWith, Bool.and_eq_true, decide_eq_true_eq] at h
+  exact h.1
+
+/-- 23. It never replaces one that fits better. -/
+theorem start_never_down (f shown best own) (h : startsWith f shown best own = true) : shown.rank ≤ f.rank := by
+  cases f <;> cases shown <;> cases best <;> cases own <;> simp_all [startsWith, Fit.rank]
+
+/-- 24. A marked file in the viewer's language always shows, unless the video marks one of its own that fits as well. -/
+theorem start_good_shows (shown best own) (h : shown ≠ .good ∨ own = false) : startsWith .good shown best own = true := by
+  cases shown <;> cases best <;> cases own <;> simp_all [startsWith, Fit.rank]
+
+/-- 25. After it, `autoStep` never moves down either: the next change is to a strictly better one. -/
+theorem after_start (c f o w g) (h : autoStep c ⟨f, true⟩ o w = .apply g) : f.rank < g.rank :=
+  applies_strictly_better c ⟨f, true⟩ o w g h
+
+/-! ## A file that can't be had
+
+One the player turned on by itself is read first, and that can fail (`PlayerTrackController.onLateSubtitleFailed`). What showed
+stays, the file isn't tried again by itself, and `autoStep` goes on with the others. -/
+
+structure File where
+  id : Nat
+  fit : Fit
+  deriving DecidableEq, Repr
+
+/-- The files the player may still turn on by itself -/
+def untried (files : List File) (failed : List Nat) : List File := files.filter fun f => decide (f.id ∉ failed)
+
+/-- What those offer to a viewer with a language to aim for -/
+def offerOf (files : List File) : Offer where
+  good := files.any fun f => decide (f.fit = .good)
+  part := files.any fun f => decide (f.fit = .part)
+  second := files.any fun f => decide (f.fit = .second)
+  signs := files.any fun f => decide (f.fit = .signs)
+  remembered := false
+  any := false
+
+/-- 26. When the one to start with can't be had, another in the viewer's language shows. -/
+theorem another_good_shows (c cur w files failed) (f : File) (hc : c.touched = false) (hs : c.saved ≠ .off)
+    (ht : c.hasTarget = true) (hn : cur.fit ≠ .good) (m : f ∈ files) (hf : f.id ∉ failed) (hg : f.fit = .good) :
+    autoStep c cur (offerOf (untried files failed)) w = .apply .good := by
+  refine good_wins _ _ _ _ hc hs ht ?_ hn
+  simp only [offerOf, untried, List.any_eq_true, List.mem_filter, decide_eq_true_eq]
+  exact ⟨f, ⟨m, hf⟩, hg⟩
+
+/-- 27. One that failed isn't tried again, -/
+theorem failed_not_again (files failed) (f : File) (h : f.id ∈ failed) : f ∉ untried files failed := by
+  simp [untried, h]
+
+/-- 28. so each failure leaves fewer to try, and it ends. -/
+theorem fewer_to_try (files : List File) (failed : List Nat) (f : File) (m : f ∈ untried files failed) :
+    (untried files (f.id :: failed)).length < (untried files failed).length := by
+  have e : untried files (f.id :: failed) = (untried files failed).filter fun g => decide (g.id ≠ f.id) := by
+    simp only [untried, List.filter_filter]
+    apply List.filter_congr
+    intro g _
+    simp
+  rw [e]
+  exact List.length_filter_lt_length_iff_exists.2 ⟨f, m, by simp⟩
+
+/-- 29. After the viewer picked one or turned them off, a failure starts nothing. -/
+theorem failure_after_touch (c cur w files failed) (h : c.touched = true) :
+    autoStep c cur (offerOf (untried files failed)) w = .settle := touched_settles _ _ _ _ h
+
 end SubtitleAuto
 
 #print axioms SubtitleAuto.never_applies_unwanted
@@ -515,3 +596,5 @@ end SubtitleAuto
 #print axioms SubtitleAuto.remembered_language_wins
 #print axioms SubtitleAuto.video_switches_bounded
 #print axioms SubtitleAuto.off_and_on
+#print axioms SubtitleAuto.another_good_shows
+#print axioms SubtitleAuto.fewer_to_try

@@ -333,6 +333,8 @@ class PhoneControls(
         tracks.onLateSubtitlesUpdated(list)
     }
 
+    override fun lateSubtitleFailed(sub: LateSubtitle) = tracks.onLateSubtitleFailed(sub)
+
     /** A tap while locked: the lock button, where it always is, for a few seconds */
     fun showUnlock() {
         unlockShown = true
