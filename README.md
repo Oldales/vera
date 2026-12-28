@@ -9,7 +9,7 @@
 
 **Get it:** [Android](https://github.com/Oldales/vera/releases/latest/download/Vera-Android.apk) · [Android TV / Fire TV](https://github.com/Oldales/vera/releases/latest/download/Vera-TV.apk) · [Windows](https://github.com/Oldales/vera/releases/latest/download/Vera-Setup-x64.exe) · [iPhone / iPad](#installing) (that one takes some work)
 
-<img src="./.github/readme-images/title-subtitles-moods-profiles.png" alt="Vera on an Android phone: a film's page, the subtitle menu while casting to a TV, Search with moods, and Who's watching with a Kids profile" width="100%" />
+<img src="./.github/readme-images/title-subtitles-moods-profiles.webp" alt="Vera on an Android phone: a film's page, the subtitle menu while casting to a TV, Search with moods, and Who's watching with a Kids profile" width="100%" />
 
 ## You've probably run into these
 
@@ -25,6 +25,8 @@
 
 **Your Continue Watching is full of someone else's cartoons.** Up to eight profiles, each with their own history and Home. Kids profiles get an age limit, and you get a PIN.
 
+<img src="./.github/readme-images/player.webp" alt="Vera's player with The General from 1926: Buster Keaton sits on the front of a moving train with a plank in his arms, and the subtitle reads: piano, faster" width="100%" />
+
 ## Also in there
 
 - **Downloads**, one episode or a whole season.
@@ -37,7 +39,10 @@
 - **Watch stats** you may not want to see.
 - **Lumi**, up there, who keeps you company while things load and owns several hats.
 
-<img src="./.github/readme-images/home-party-stats-lumi.png" alt="Home, starting a watch party, watch stats, and dressing up Lumi" width="100%" />
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="./.github/readme-images/in-motion-still.webp" />
+  <img src="./.github/readme-images/in-motion.webp" alt="Three phones, moving. One opens a poster into its film's page and shows the streams. One is casting, and makes the subtitles bigger and a little later. One tries hats and colours on Lumi, who loses the star twice." width="100%" />
+</picture>
 
 ## What works where
 
@@ -56,6 +61,8 @@ New things come to Android phones and tablets first.
 | Casting | ✓ | | | |
 
 There's no Mac or Linux app.
+
+<img src="./.github/readme-images/home-library-party-stats.webp" alt="Home, the Library, a watch party with its chat, and watch stats" width="100%" />
 
 ## Installing
 
@@ -142,6 +149,25 @@ The first time you open the new version, a **What's new** note lists what change
 
 To work on Vera, start with [CONTRIBUTING.md](CONTRIBUTING.md). To buy Lumi another hat, there's [Ko-fi](https://ko-fi.com/oldales).
 
+## Credits
+
+Vera is a fork of [dx.bi](https://github.com/notdxbi/dxbi-stremio). notdxbi built the app Vera grew out of, and kept it open for anyone to build on. Without that there'd be no Vera. If you like it here, go give dx.bi a star.
+
+**And the people around it:** osayed0001 made the first Android phone and iPhone apps. EskimoDev, wsddssz, nxdii, tanishvbuk, 2rakam9harf and [cgngtr](https://github.com/cgngtr/dxbi-stremio) fixed and added things you'd miss. Viewer sync started in [Nathflix](https://github.com/Lavagnou/dxbi-stremio-android) by Lavagnou, and the Windows app stands on [Stremio Enhanced](https://github.com/REVENGE977/stremio-enhanced) by REVENGE977.
+
+**What does the heavy lifting:**
+
+- **Playing video:** [mpv](https://mpv.io), [FFmpeg](https://ffmpeg.org), [Media3](https://github.com/androidx/media), [MPVKit](https://github.com/mpvkit/MPVKit) in [Streamyfin's build](https://github.com/streamyfin/MPVKit), and [Jellyfin's](https://github.com/jellyfin/jellyfin-androidx-media) audio decoder
+- **Hearing when someone talks**, so subtitles can sync: [Silero VAD](https://github.com/snakers4/silero-vad)
+- **Drawing anime signs:** [libass](https://github.com/libass/libass) and [libass-android](https://github.com/peerless2012/libass-android)
+- **Sharper anime:** [Anime4K](https://github.com/bloc97/Anime4K)
+- **Torrents on TV:** [libtorrent](https://libtorrent.org) and [libtorrent4j](https://github.com/aldenml/libtorrent4j)
+- **Faces and facts:** [TMDB](https://www.themoviedb.org), Wikipedia and [Wikimedia Commons](https://commons.wikimedia.org). Vera uses the TMDB API but is not endorsed or certified by TMDB.
+
+The rest, fonts and licences included, is in [NOTICE.md](NOTICE.md).
+
+**Starring, in the pictures above:** [The Thief of Bagdad](https://commons.wikimedia.org/wiki/File:The_Thief_of_Bagdad_(1924)_-_film_poster.jpg) (1924), [The General](https://commons.wikimedia.org/wiki/File:The_General_(1926)_-_Movie_Poster_2.png) (1926), [The Phantom of the Opera](https://commons.wikimedia.org/wiki/File:Phantom_of_the_opera_1925_poster.jpg) (1925), [Safety Last!](https://commons.wikimedia.org/wiki/File:Safety_last_poster.jpg) (1923), [The Cabinet of Dr. Caligari](https://commons.wikimedia.org/wiki/File:The_Cabinet_of_Doctor_Caligari_Movie_poster.jpg) (1920), [Les Vampires](https://commons.wikimedia.org/wiki/File:Lesvampiresposter.jpg) (1915), [Judex](https://commons.wikimedia.org/wiki/File:Cappiello_affiche_Judex.jpg) (1916), [The Perils of Pauline](https://commons.wikimedia.org/wiki/File:Perilsofpauline.jpg) (1914), [The Exploits of Elaine](https://commons.wikimedia.org/wiki/File:Movie_poster_-_The_Exploits_of_Elaine_-_The_Devil_Worshippers_(1914).jpg) (1914) and [Fantômas](https://commons.wikimedia.org/wiki/File:Fantomas_early_film_poster.jpg) (1913). All of them are in the public domain, and Buster Keaton really did sit on the front of that train.
+
 ---
 
-Vera is a fork of [dx.bi](https://github.com/notdxbi/dxbi-stremio), and wouldn't exist without it. Unofficial, and not affiliated with Stremio or dx.bi. [GPL-3.0](LICENSE), with third-party credits in [NOTICE.md](NOTICE.md).
+Unofficial, and not affiliated with Stremio or dx.bi. Free software under [GPL-3.0](LICENSE).

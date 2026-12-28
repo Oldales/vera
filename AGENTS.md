@@ -144,6 +144,7 @@ on the branch.
   only those, and `--explore "tap:Search; words; shot:a"` tries steps without writing them. Look at the pictures: a green run only
   says the words are there.
 - Nothing real goes in the made-up account: ids are `tt999999xx`, pictures are drawn. The repo is public.
+- The README's pictures (`.github/readme-images`) show only films in the public domain, named with their source in its credits.
 
 ### Checking the phone app on an emulator
 
