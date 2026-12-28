@@ -6,6 +6,10 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Catalog rebuilds get past a bad moment (nothing changes in the apps):** the anime list and IMDb's files are asked for up to
+  five times over about three minutes when their site answers with an error. One 503 used to stop the whole rebuild
+  (`tools/catalog-builder/sources/download.mjs`).
+
 ## 2.38.633
 
 - **Audio from another copy (Android phone and tablet):** the player's Audio menu has *More languages*: those the video doesn't

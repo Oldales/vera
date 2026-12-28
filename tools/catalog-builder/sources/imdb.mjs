@@ -9,6 +9,7 @@ import { createReadStream } from "node:fs";
 import { Readable } from "node:stream";
 import { createGunzip } from "node:zlib";
 import readline from "node:readline";
+import { downloadSource } from "./download.mjs";
 
 export const IMDB_URLS = Object.freeze({
   ratings: "https://datasets.imdbws.com/title.ratings.tsv.gz",
@@ -19,8 +20,8 @@ export const IMDB_URLS = Object.freeze({
 async function openGzipLineStream(source) {
   let rawStream;
   if (/^https?:\/\//i.test(source)) {
-    const res = await fetch(source, { headers: { "User-Agent": "VeraCatalogBuilder/1.0" } });
-    if (!res.ok || !res.body) throw new Error(`IMDb fetch failed (${res.status}): ${source}`);
+    const res = await downloadSource(source, { label: "IMDb" });
+    if (!res.body) throw new Error(`IMDb sent no body: ${source}`);
     rawStream = Readable.fromWeb(res.body);
   } else {
     rawStream = createReadStream(source);
