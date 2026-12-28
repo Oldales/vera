@@ -29,6 +29,10 @@ class CastComing(
     val number = ++count
     /** The subtitle the viewer chose for it. Null: nobody was asked. */
     var chosen: CastChoice? = null
+    /** They tapped that very one, or it showed on the phone. Else it's the one that was marked as the best. */
+    var picked = false
+    /** They had moved it by hand on the phone: the timing stays theirs */
+    var held = false
     var over = false
         private set
     private var wasSent = false

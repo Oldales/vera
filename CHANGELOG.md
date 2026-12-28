@@ -6,6 +6,15 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Subtitles that sync themselves on the TV (Android phone and tablet):** while you cast, Vera now keeps an addon's subtitles
+  with the voices as it does on the phone, all through the video. The cast screen's Subtitles page has the same *Auto-sync*
+  switch and says how it goes. The phone reads the video's sound from its link for this, next to the TV: until the timing is sure
+  all of it, then only parts. That is extra data, so it stays off on a connection that counts yours, and stops
+  when the TV has to wait for the video. It can't hear streams in parts (HLS, DASH) (`CastSync.kt`, `CastEars.kt`,
+  `SyncHearing.kt`, `SubtitleSyncSpec.lean`, `tv/README.md`).
+- **− and + are at once on the TV (Android phone and tablet):** moving subtitles while casting used to load the video anew each
+  time. The TV now gets the subtitle 57 times over, each copy a little earlier or later, and switches between them without a
+  stop. Only far from where it started, ten seconds at most, it still loads anew (`CastCopies.kt`, `CastSessionSpec.lean`).
 - **Hold Back shows it's working (Android phone and tablet):** a ring in your accent colour fills around the arrow while you
   hold it, and you're taken back as it closes. Let go early and it empties, and you go back one title as with a tap. A tap
   shows no ring. The hold takes 0.55 s instead of 0.4 s, so there is time to see it; a longer time set in Android stays
@@ -18,8 +27,8 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   works out where an addon's subtitles belong and shows them there, without a pause or a reload. When another file in the same
   language clearly fits better it shows that one, unless you picked the file yourself. When a file doesn't seem to match the
   video, it says so after about ten minutes. − and + stay yours: after a press Vera leaves the timing alone until *Reset*. The
-  switch *Auto-sync* in the player's Subtitles menu turns it off. It all happens on the phone. It can't hear HLS and DASH streams, and
-  it isn't used while casting (`SubtitleSync.kt`, `SyncSpeech.kt`, `SyncMatch.kt`, `SyncRules.kt`, `VeraSubtitleLead.kt`,
+  switch *Auto-sync* in the player's Subtitles menu turns it off. It all happens on the phone. It can't hear HLS and DASH streams
+  (`SubtitleSync.kt`, `SyncSpeech.kt`, `SyncMatch.kt`, `SyncRules.kt`, `VeraSubtitleLead.kt`,
   `VeraSoundTap.kt`, `SubtitleSyncSpec.lean`, `tv/README.md`).
 - **A reminder before Vera stops opening (iPhone and iPad):** Vera installed with SideStore or AltStore is signed for a few days
   at a time, 7 with a free Apple Account. Vera now reads that date and offers once to notify you: the day before, and again a few

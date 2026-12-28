@@ -1,6 +1,7 @@
 package com.notdxbi.dxbi.tv
 
 import com.notdxbi.dxbi.tv.playback.CastChoice
+import com.notdxbi.dxbi.tv.playback.CastMade
 import com.notdxbi.dxbi.tv.playback.CastSessionState
 import com.notdxbi.dxbi.tv.playback.CastSubtitleLinks
 import com.notdxbi.dxbi.tv.playback.CastSubtitleList
@@ -119,12 +120,12 @@ class CastSessionStateTest {
                 .put(JSONObject().put("url", "https://subs.example/fr.vtt").put("lang", "fre")),
         )
         val links = CastSubtitleLinks(stream)
-        assertEquals("a listed one makes the TV ask for CORS headers", emptyList<Any>(), links.tracks(null, 0, null))
-        val french = links.tracks("https://subs.example/fr.vtt", 0, null)
+        assertEquals("a listed one makes the TV ask for CORS headers", emptyList<Any>(), links.tracks(CastMade(null)))
+        val french = links.tracks(CastMade("https://subs.example/fr.vtt"))
         assertEquals(listOf(1L to false, 2L to true), french.map { it.id to it.active })
-        assertEquals("the same id for the same subtitle", 1L, links.tracks("https://subs.example/en.vtt", 0, null).single { it.active }.id)
+        assertEquals("the same id for the same subtitle", 1L, links.tracks(CastMade("https://subs.example/en.vtt")).single { it.active }.id)
         CastSubtitleList.add(stream, JSONArray("""[{"url":"https://subs.example/late.vtt","lang":"spa","label":"Spanish"}]"""))
-        assertEquals("Spanish", links.tracks("https://subs.example/late.vtt", 0, null).single { it.active }.name)
-        assertTrue("one a TV can't show", links.tracks("https://subs.example/en.srt", 0, null).none { it.active })
+        assertEquals("Spanish", links.tracks(CastMade("https://subs.example/late.vtt")).single { it.active }.name)
+        assertTrue("one a TV can't show", links.tracks(CastMade("https://subs.example/en.srt")).none { it.active })
     }
 }

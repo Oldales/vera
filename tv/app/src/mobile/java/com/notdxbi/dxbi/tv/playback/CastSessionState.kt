@@ -26,9 +26,26 @@ data class CastSubtitle(
     val detail: String = "",
 )
 
-/** The subtitle chosen (null: off), how much later it shows, and how far down the picture (null: where the file says) */
+/**
+ * The subtitle chosen (null: off), how much later the viewer wants it, and how far down the picture (null: where the file says).
+ * [fit]: what Vera shows for it, once it found that; [offsetMs] comes on top.
+ */
 @Immutable
-data class CastChoice(val subtitle: String? = null, val offsetMs: Long = 0L, val linePercent: Int? = null)
+data class CastChoice(val subtitle: String? = null, val offsetMs: Long = 0L, val linePercent: Int? = null, val fit: CastFit? = null) {
+    /** The file that shows */
+    val file get() = subtitle?.let { fit?.file ?: it }
+    val timing get() = CastTiming.of(fit?.timing ?: SyncTiming.OWN).later(offsetMs)
+
+    companion object {
+        /**
+         * What the phone's player showed while its subtitles synced themselves: [file] at Vera's [timing], and [lateMs] later at
+         * [placeMs] of the video in all. [held]: what's between those two is the viewer's own. Else all of it is Vera's to go on from.
+         */
+        fun fromPhone(file: String, timing: SyncTiming, lateMs: Long, placeMs: Long, held: Boolean): CastChoice =
+            if (held) CastChoice(file, lateMs - CastTiming.of(timing).lateAt(placeMs), fit = CastFit(file, timing).takeIf { timing != SyncTiming.OWN })
+            else CastChoice(file, fit = CastFit(file, SyncTiming(timing.speed, ((placeMs - lateMs) / timing.speed - placeMs) / 1000)))
+    }
+}
 
 /** How subtitles look: [size] times the one in the viewer's settings, and a colour (ARGB) that is null is the settings' too */
 @Immutable
@@ -62,6 +79,7 @@ data class CastUiState(
     /** The address of the one that fits this video best, marked in the list; null: none is known to */
     val bestSubtitle: String? = null,
     val choice: CastChoice = CastChoice(),
+    val sync: CastAutoSync? = null,
     val subtitleLook: CastSubtitleLook = CastSubtitleLook(),
     val speed: Double = 1.0,
     val speedSupported: Boolean = false,
@@ -118,6 +136,9 @@ data class CastSessionState(
     val best: String? = null,
     /** What the viewer chose last, which the newest load can still be without */
     val choice: CastChoice = CastChoice(),
+    /** The viewer picked that very subtitle, or had it on the phone: it's never swapped for another */
+    val picked: Boolean = false,
+    val sync: CastAutoSync? = null,
     val look: CastSubtitleLook = CastSubtitleLook(),
     val extras: CastExtras = CastExtras(),
     val subtitlesFailed: Boolean = false,
@@ -193,7 +214,7 @@ data class CastSessionState(
         deviceName = deviceName, playback = playback, title = title, throughPhone = throughPhone, checking = checking,
         changingSubtitles = changing && !sound, changingAudio = soundAsked || changing && sound, standsStill = changing,
         positionMs = placeMs, positionAtMs = placeAtMs, durationMs = durationMs,
-        subtitles = subtitles, bestSubtitle = best, choice = choice, subtitlesFailed = subtitlesFailed, subtitleLook = look,
+        subtitles = subtitles, bestSubtitle = best, choice = choice, sync = sync, subtitlesFailed = subtitlesFailed, subtitleLook = look,
         speed = speed, speedSupported = speedSupported && !party,
         skips = extras.skips(durationMs), creditsAtMs = creditsAtSec.takeIf { it > 0 }?.let { (it * 1000).toLong() },
         next = extras.next.takeIf { !guest }, streams = extras.streams.map { if (it.current) it.copy(note = howItPlays) else it }, audio = extras.audio,

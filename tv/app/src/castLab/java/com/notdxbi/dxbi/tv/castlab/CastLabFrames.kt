@@ -6,15 +6,19 @@ import com.notdxbi.dxbi.tv.phone.StreamOption
 import com.notdxbi.dxbi.tv.phone.ui.cast.CastPage
 import com.notdxbi.dxbi.tv.playback.CastAudio
 import com.notdxbi.dxbi.tv.playback.CastChoice
+import com.notdxbi.dxbi.tv.playback.CastFit
 import com.notdxbi.dxbi.tv.playback.CastNext
 import com.notdxbi.dxbi.tv.playback.CastPending
 import com.notdxbi.dxbi.tv.playback.CastSkip
+import com.notdxbi.dxbi.tv.playback.CastAutoSync
 import com.notdxbi.dxbi.tv.playback.CastSubtitle
 import com.notdxbi.dxbi.tv.playback.CastTitle
 import com.notdxbi.dxbi.tv.playback.CastTransition
 import com.notdxbi.dxbi.tv.playback.CastUiState
 import com.notdxbi.dxbi.tv.playback.CastUiState.Connection
 import com.notdxbi.dxbi.tv.playback.CastUiState.Playback
+import com.notdxbi.dxbi.tv.playback.SyncSays
+import com.notdxbi.dxbi.tv.playback.SyncTiming
 import com.notdxbi.dxbi.tv.playback.VeraQuality
 
 /**
@@ -87,7 +91,7 @@ internal object LabFrames {
         connection = Connection.CONNECTED, deviceName = "Living Room TV", playback = Playback.PLAYING,
         title = CastTitle("The Glass Harbor", "S1 E3 · Low Tide", art("harbor")),
         positionMs = 14 * MIN + 22_000, positionAtMs = NOW, durationMs = LENGTH,
-        subtitles = subtitles, bestSubtitle = "lab:en1", choice = CastChoice("lab:en1", offsetMs = -250),
+        subtitles = subtitles, bestSubtitle = "lab:en1", choice = CastChoice("lab:en1", fit = CastFit("lab:en1", SyncTiming(shift = 1.5))), sync = CastAutoSync(true, SyncSays.FITS),
         speedSupported = true, volume = .68, skips = listOf(CastSkip("intro", INTRO_FROM, INTRO_TO)), creditsAtMs = (LENGTH * .92).toLong(),
         next = CastNext("High Water", "S1 E4", art("next"), "46 min · Ready to cast", "Maren traces the foghorn log to the northern breakwater before the ferry docks."),
         streams = streams, audio = audio,
@@ -120,6 +124,10 @@ internal object LabFrames {
         LabFrame("01", playing),
         LabFrame("02", playing.copy(positionMs = 102_000)),
         LabFrame("03a", playing, page = CastPage.SUBTITLES),
+        LabFrame("03a2", playing.copy(choice = playing.choice.copy(offsetMs = -250), sync = CastAutoSync(true, SyncSays.HELD)), page = CastPage.SUBTITLES),
+        LabFrame("03a3", playing.copy(choice = CastChoice("lab:en1", offsetMs = 500), sync = CastAutoSync(false)), page = CastPage.SUBTITLES),
+        LabFrame("03a4", playing.copy(choice = CastChoice("lab:en1", fit = CastFit("lab:en2", SyncTiming(shift = 1.25))), sync = CastAutoSync(true, SyncSays.SWITCHED)), page = CastPage.SUBTITLES),
+        LabFrame("03a5", playing.copy(choice = CastChoice("lab:en1"), sync = CastAutoSync(true, SyncSays.COUNTED)), page = CastPage.SUBTITLES),
         LabFrame("03b", playing.copy(subtitles = subtitles.take(6)), page = CastPage.ALL_SUBTITLES),
         LabFrame("03c", playing, page = CastPage.AUDIO),
         LabFrame("03d", playing, page = CastPage.STREAMS),
@@ -157,6 +165,7 @@ internal object LabFrames {
         LabFrame("06g", connected, open = false, asks = choices, text = 2f),
         LabFrame("06h", connected, open = false, asks = choices, wide = 915, tall = 412),
         LabFrame("07", playing, text = 2f),
+        LabFrame("07b", playing.copy(choice = playing.choice.copy(offsetMs = -250), sync = CastAutoSync(true, SyncSays.HELD)), page = CastPage.SUBTITLES, text = 2f),
         LabFrame("08", playing, wide = 360, tall = 640),
         LabFrame("09a", playing, wide = 915, tall = 412),
         LabFrame("09b", playing, wide = 1280, tall = 800),

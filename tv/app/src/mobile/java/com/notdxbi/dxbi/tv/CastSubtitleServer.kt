@@ -2,12 +2,15 @@ package com.notdxbi.dxbi.tv
 
 import android.util.Log
 import com.notdxbi.dxbi.tv.diagnostics.VeraHttp
+import com.notdxbi.dxbi.tv.playback.CastCopies
 import com.notdxbi.dxbi.tv.playback.CastCue
+import com.notdxbi.dxbi.tv.playback.CastMade
 import com.notdxbi.dxbi.tv.playback.CastSubtitleConverter
 import com.notdxbi.dxbi.tv.playback.CastSubtitleEntry
 import com.notdxbi.dxbi.tv.playback.CastSubtitleRegistry
 import com.notdxbi.dxbi.tv.playback.CastSubtitleResult
 import com.notdxbi.dxbi.tv.playback.CastSubtitleSource
+import com.notdxbi.dxbi.tv.playback.CastTiming
 import com.notdxbi.dxbi.tv.playback.CastTrack
 import com.notdxbi.dxbi.tv.playback.CastVtt
 import fi.iki.elonen.NanoHTTPD
@@ -41,7 +44,7 @@ enum class CastSubtitleError {
 /**
  * Local-LAN HTTP server that fetches external subtitles on the phone (including loopback links),
  * converts them once via [CastSubtitleConverter] into cached [CastCue]s, and serves WebVTT to the TV
- * at `http://<lan-ip>:<port>/<secret>/<trackId>.vtt?offset=<ms>&line=<percent>`.
+ * at `http://<lan-ip>:<port>/<secret>/<trackId>.vtt?offset=<ms>&speed=<file's by the video's>&line=<percent>`.
  *
  * Shares secret generation, CORS/Private-Network headers and Wi-Fi/LAN address selection with [CastRelay] via
  * [CastLanServer]. It keeps nothing awake: the TV has every listed subtitle seconds after a load.
@@ -57,11 +60,13 @@ class CastSubtitleServer internal constructor(
     private val parseSubtitle: (bytes: ByteArray, mimeHint: String?, urlHint: String?, language: String?) -> CastSubtitleResult =
         CastSubtitleConverter::parse,
     private val log: (String) -> Unit = { Log.w(TAG, it) },
+    private val againMs: Long = AGAIN_MS,
 ) : CastSubtitleSource {
 
     private sealed interface LoadOutcome {
         data class Ready(val cues: List<CastCue>) : LoadOutcome
-        data class Failed(val error: CastSubtitleError, val transient: Boolean) : LoadOutcome
+        /** [atNs]: when. One that may go better the next time ([transient]) is tried again a moment later, but not for every copy of it. */
+        data class Failed(val error: CastSubtitleError, val transient: Boolean, val atNs: Long = System.nanoTime()) : LoadOutcome
     }
 
     private class HttpStatus(
@@ -88,14 +93,28 @@ class CastSubtitleServer internal constructor(
     /** One it has already keeps its id */
     override fun add(more: List<CastSubtitleEntry>) = registry.registerAll(more)
 
-    override fun tracks(active: String?, offsetMs: Long, linePercent: Int?): List<CastTrack> {
+    /** The file that shows comes with all its copies ([CastCopies]), the others once each */
+    override fun tracks(made: CastMade): List<CastTrack> {
         if (stopped.get()) return emptyList()
-        val clampedLine = linePercent?.coerceIn(MIN_LINE_PERCENT, MAX_LINE_PERCENT)
-        return registry.select(
-            activeUrl = active,
-            directLink = directLink,
-            urlFor = { id -> trackUrl(id, offsetMs, clampedLine) },
-        )
+        val line = made.linePercent?.coerceIn(MIN_LINE_PERCENT, MAX_LINE_PERCENT)
+        val others = CastTiming(laterMs = made.othersLaterMs)
+        val files = registry.select(activeUrl = made.file, directLink = directLink, urlFor = { id -> trackUrl(id, others, line) })
+        return files.flatMap { file ->
+            if (!file.active) listOf(file.copy(id = CastCopies.id(file.id), file = file.id, timing = others))
+            else CastCopies.STEPS.mapIndexed { i, step ->
+                val timing = made.timing.later(step)
+                file.copy(
+                    id = CastCopies.id(file.id, i), url = trackUrl(file.id, timing, line), name = CastCopies.name(file.name, step),
+                    active = i == 0, file = file.id, timing = timing,
+                )
+            }
+        }
+    }
+
+    override fun read(file: String): List<CastCue>? {
+        val id = registry.idOf(file) ?: return null
+        val entry = registry.entryFor(id) ?: return null
+        return (loadTrack(id, entry) as? LoadOutcome.Ready)?.cues
     }
 
     override fun forget(failed: String) {
@@ -113,13 +132,20 @@ class CastSubtitleServer internal constructor(
         }, "vera-cast-subtitles-stop").start()
     }
 
-    private fun trackUrl(id: Long, offsetMs: Long, linePercent: Int?): String = buildString {
+    private fun trackUrl(id: Long, timing: CastTiming, linePercent: Int?): String = buildString {
         append(server.url("$id.vtt?offset="))
-        append(offsetMs)
+        append(timing.laterMs)
+        if (timing.speed != 1.0) append("&speed=").append(timing.speed)
         if (linePercent != null) append("&line=").append(linePercent)
     }
 
+    /** That it can't be had is known already: for good, or since a moment ago */
+    private fun failedJustNow(id: Long): LoadOutcome.Failed? = (cache[id]?.getNow(null) as? LoadOutcome.Failed)?.takeUnless(::isOver)
+
+    private fun isOver(failed: LoadOutcome.Failed) = failed.transient && System.nanoTime() - failed.atNs >= againMs * 1_000_000
+
     private fun loadTrack(id: Long, entry: CastSubtitleEntry): LoadOutcome {
+        cache.computeIfPresent(id) { _, answer -> answer.takeUnless { (it.getNow(null) as? LoadOutcome.Failed)?.let(::isOver) == true } }
         val created = CompletableFuture<LoadOutcome>()
         val existing = cache.putIfAbsent(id, created)
         if (existing != null) {
@@ -133,7 +159,6 @@ class CastSubtitleServer internal constructor(
             // (the kind only: the message can hold the link)
             log("subtitles not read: ${e.javaClass.simpleName}")
         } finally {
-            if ((outcome as? LoadOutcome.Failed)?.transient == true) cache.remove(id, created)
             created.complete(outcome)
         }
         return outcome
@@ -199,14 +224,16 @@ class CastSubtitleServer internal constructor(
                 return newFixedLengthResponse(Response.Status.OK, VTT_MIME, null, 0L)
             }
 
-            onRequest?.invoke(trackId)
+            // (a TV asks for every copy of a file: one that can't be had is told of as failed once more, not as asked for again)
+            if (failedJustNow(trackId) == null) onRequest?.invoke(trackId)
             val offsetMs = session.parameters["offset"]?.firstOrNull()?.toLongOrNull() ?: 0L
+            val speed = session.parameters["speed"]?.firstOrNull()?.toDoubleOrNull()?.takeIf { it in 0.5..2.0 } ?: 1.0
             val lineParam = session.parameters["line"]?.firstOrNull()?.toIntOrNull()
             val verticalOffset = lineParam?.let { 100 - it.coerceIn(MIN_LINE_PERCENT, MAX_LINE_PERCENT) }
 
             return when (val outcome = loadTrack(trackId, entry)) {
                 is LoadOutcome.Ready -> {
-                    val vttBytes = CastVtt.render(outcome.cues, offsetMs = offsetMs, verticalOffsetPercent = verticalOffset)
+                    val vttBytes = CastVtt.render(outcome.cues, offsetMs = offsetMs, verticalOffsetPercent = verticalOffset, speed = speed)
                         .toByteArray(Charsets.UTF_8)
                     newFixedLengthResponse(Response.Status.OK, VTT_MIME, vttBytes.inputStream(), vttBytes.size.toLong())
                 }
@@ -223,6 +250,8 @@ class CastSubtitleServer internal constructor(
         /** An ASS file with its signs and karaoke can be several MB */
         const val MAX_SUBTITLE_BYTES: Long = 10L * 1024L * 1024L
         const val FETCH_TIMEOUT_MS: Long = 10_000L
+        /** A TV asks for all copies of a file at once, a few at a time */
+        private const val AGAIN_MS = 3_000L
         const val VTT_MIME: String = "text/vtt; charset=utf-8"
 
         private val MIN_LINE_PERCENT = 100 - CastVtt.MAX_VERTICAL_OFFSET_PERCENT

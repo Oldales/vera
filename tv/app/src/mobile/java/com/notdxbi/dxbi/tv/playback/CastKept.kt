@@ -20,6 +20,12 @@ data class CastKept(
     /** The sound the phone sent, when the video comes through it */
     val sound: String?,
     val look: CastSubtitleLook,
+    /** [CastSessionState.picked] */
+    val picked: Boolean = true,
+    /** The viewer moved the lines, and Vera leaves them alone ([SyncSays.HELD]) */
+    val held: Boolean = false,
+    /** How often Vera may still load the video anew by itself for this subtitle */
+    val reloads: Int = CastRun.VERAS_RELOADS,
     /** What a reload that wasn't seen playing goes back to */
     val back: Sent? = null,
 ) {
@@ -28,12 +34,14 @@ data class CastKept(
         internal fun json(): JSONObject = JSONObject()
             .put("subtitles", how.subtitles).put("converted", how.converted).put("own", how.own.name)
             .put("subtitle", choice.subtitle).put("offsetMs", choice.offsetMs).put("linePercent", choice.linePercent)
+            .put("fit", choice.fit?.let { JSONObject().put("file", it.file).put("speed", it.timing.speed).put("shift", it.timing.shift) })
             .put("track", track)
 
         companion object {
             internal fun of(json: JSONObject) = Sent(
                 CastLoad.Working(json.getBoolean("subtitles"), json.getBoolean("converted"), CastLoad.Own.valueOf(json.getString("own"))),
-                CastChoice(json.text("subtitle"), json.getLong("offsetMs"), json.number("linePercent")?.toInt()),
+                CastChoice(json.text("subtitle"), json.getLong("offsetMs"), json.number("linePercent")?.toInt(),
+                    json.optJSONObject("fit")?.let { CastFit(it.getString("file"), SyncTiming(it.getDouble("speed"), it.getDouble("shift"))) }),
                 json.number("track"),
             )
         }
@@ -41,7 +49,7 @@ data class CastKept(
 
     fun json(): JSONObject = JSONObject()
         .put("playback", playback).put("url", url).put("contentType", contentType).put("load", load).put("newest", newest.json())
-        .put("played", played).put("sound", sound).put("back", back?.json())
+        .put("played", played).put("sound", sound).put("picked", picked).put("held", held).put("reloads", reloads).put("back", back?.json())
         .put("size", look.size.toDouble()).put("color", look.color).put("background", look.background)
 
     companion object {
@@ -49,6 +57,8 @@ data class CastKept(
             json.getString("playback"), json.getString("url"), json.text("contentType"), json.getInt("load"), Sent.of(json.getJSONObject("newest")),
             json.getBoolean("played"), json.text("sound"),
             CastSubtitleLook(json.getDouble("size").toFloat(), json.number("color")?.toInt(), json.number("background")?.toInt()),
+            // (a cast from before this was kept: as if they had, so nothing is swapped)
+            json.optBoolean("picked", true), json.optBoolean("held"), json.optInt("reloads", CastRun.VERAS_RELOADS),
             json.optJSONObject("back")?.let(Sent::of),
         )
 

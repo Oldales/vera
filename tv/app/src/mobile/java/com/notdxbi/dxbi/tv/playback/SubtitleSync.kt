@@ -77,6 +77,9 @@ class SubtitleSync(
         override fun onPositionDiscontinuity(old: Player.PositionInfo, new: Player.PositionInfo, reason: Int) = look()
     }
 
+    /** Vera's own timing of what shows, for a TV to go on with */
+    val timing get() = lead?.let { SyncTiming(it.speed, it.shift) } ?: SyncTiming.OWN
+
     fun start(player: ExoPlayer) {
         exo = player
         player.addListener(moves)
