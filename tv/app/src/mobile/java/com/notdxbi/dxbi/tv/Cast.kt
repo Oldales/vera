@@ -444,7 +444,7 @@ object Cast : CastActions {
 
     /** From now on the screen shows [mine] as starting */
     private fun starts(mine: CastComing) {
-        mine.state = CastSessionState(titleOf(mine.stream), mine.stream.optLong("startMs"))
+        mine.state = CastSessionState(titleOf(mine.stream), mine.stream.optLong("startMs"), languages = CastLanguages.of(mine.stream))
         publish()
     }
 

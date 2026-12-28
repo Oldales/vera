@@ -3,6 +3,7 @@ package com.notdxbi.dxbi.tv
 import android.graphics.Color
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.TextUtils
@@ -29,6 +30,7 @@ import org.json.JSONObject
 import com.notdxbi.dxbi.tv.playback.LanguageMenu
 import com.notdxbi.dxbi.tv.playback.MenuLanguage
 import com.notdxbi.dxbi.tv.playback.PlayerTrackController
+import com.notdxbi.dxbi.tv.playback.SubtitleChoice
 import com.notdxbi.dxbi.tv.playback.VeraLanguageMenu
 import com.notdxbi.dxbi.tv.playback.VeraPlaySpeed
 import com.notdxbi.dxbi.tv.playback.VeraPlayerPrefs
@@ -101,7 +103,7 @@ class PlayerControls(
         redrawTracks()
     }
     override fun lateSubtitleFailed(sub: LateSubtitle): Boolean {
-        subtitlesAsked = false
+        askedSubtitle = null
         return tracks.onLateSubtitleFailed(sub).also { redrawTracks() }
     }
     private val root: View = activity.findViewById(R.id.controls)
@@ -122,8 +124,12 @@ class PlayerControls(
     private var trackPage: TrackPage? = null
     private var languages = LanguageMenu(emptyList())
     private var openLanguage: String? = null
-    /** Subtitles were just put on: the player says so only once they are, a moment later */
-    private var subtitlesAsked = false
+    /** The subtitle just asked for ("": whichever the switch brings back). The player says it's on only a moment later, or
+     *  seconds later when it has to be loaded, and an HLS video is made anew for it, without the addons' at first. Till then the menu
+     *  shows it as on, among the rows it had ([shownSubtitles]). */
+    private var askedSubtitle: String? = null
+    private var askedAt = 0L
+    private var shownSubtitles = emptyList<SubtitleChoice>()
 
     /** Vera: Quality: the other streams for this episode (the page's list, best match first). Picking one closes
      * this player and the page plays it from this second (PlaybackBus.veraSwitch, dxbi-tv.js), as on a phone */
@@ -166,7 +172,7 @@ class PlayerControls(
         override fun onTracksChanged(tracks: Tracks) {
             this@PlayerControls.tracks.onTracksChanged()
             // (what was picked plays only now)
-            subtitlesAsked = false
+            if (this@PlayerControls.tracks.subtitlesOn()) this@PlayerControls.tracks.subtitleChoices().let { all -> if (all.none { it.id == askedSubtitle && !it.isSelected }) askedSubtitle = null }
             redrawTracks()
         }
     }
@@ -509,7 +515,6 @@ class PlayerControls(
         opener = from
         languages = LanguageMenu(if (page == TrackPage.AUDIO) tracks.audioMenuLanguages() else tracks.subtitleMenuLanguages())
         openLanguage = null
-        subtitlesAsked = false
         showTracks(page)
     }
 
@@ -533,23 +538,39 @@ class PlayerControls(
         if (page != TrackPage.TIMING) showTracks(page, rowKeys.entries.firstOrNull { it.value.isFocused }?.key)
     }
 
-    private fun rowsThere(page: TrackPage) = if (page == TrackPage.AUDIO || page == TrackPage.MORE_AUDIO) tracks.audioOptions().isNotEmpty() else tracks.subtitleChoices().isNotEmpty()
+    private fun rowsThere(page: TrackPage) = if (page == TrackPage.AUDIO || page == TrackPage.MORE_AUDIO) tracks.audioOptions().isNotEmpty() else subtitleChoices().isNotEmpty()
+
+    private fun asking() = askedSubtitle != null && SystemClock.elapsedRealtime() - askedAt < ASKED_MS
+
+    private fun ask(id: String?) {
+        askedSubtitle = id
+        askedAt = SystemClock.elapsedRealtime()
+    }
+
+    private fun subtitleChoices(): List<SubtitleChoice> {
+        val now = tracks.subtitleChoices()
+        if (!asking() || now.size >= shownSubtitles.size) shownSubtitles = now
+        return shownSubtitles
+    }
 
     private fun subtitleRows(page: TrackPage) {
-        val all = VeraLanguageMenu.subtitles(tracks.subtitleChoices(), languages.wanted)
-        val on = subtitlesAsked || tracks.subtitlesOn()
+        val all = VeraLanguageMenu.subtitles(subtitleChoices(), languages.wanted)
+        val asked = askedSubtitle.takeIf { asking() }
+        val on = asked != null || tracks.subtitlesOn()
+        val listed = asked != null && shownSubtitles.any { it.id == asked }
         if (all.isEmpty()) { row("No subtitles found", false) {}; return }
         val main = page == TrackPage.SUBTITLES
         if (main) trackRow("Show subtitles", KEY_SWITCH, end = PanelMark.Kind.SWITCH, lit = on, said = if (on) "On" else "Off", names = false) {
             openLanguage = null
+            ask(if (on) null else "")
             if (on) tracks.disableSubtitles()
             // (none in the viewer's languages: on is on, so the first on the menu)
             else if (tracks.toggleSubtitles() == PlayerTrackController.ToggleSubtitleResult.NONE_AVAILABLE) languages.main(all).firstOrNull()?.let { tracks.pickSubtitle(it.versions.first().of) }
-            subtitlesAsked = !on
         }
-        languageRows(all, page, TrackPage.MORE_SUBTITLES, plays = { on && it.isSelected }, can = { true }, id = { it.id }) {
+        languageRows(all, page, TrackPage.MORE_SUBTITLES, plays = { if (listed) it.id == asked else on && it.isSelected }, can = { true }, id = { it.id }) {
+            // (first: an HLS video is made anew at once, and the menu drawn with it)
+            ask(it.id)
             tracks.pickSubtitle(it)
-            subtitlesAsked = true
         }
         if (main) {
             line()
@@ -699,6 +720,8 @@ class PlayerControls(
         // (wide enough for a subtitle's or a stream's second line at 10 feet)
         const val PANEL_WIDTH_DP = 380
         const val KEY_SWITCH = "switch"
+        /** A subtitle that isn't there by then won't be */
+        const val ASKED_MS = 15_000L
         const val KEY_MORE = "more"
         const val KEY_TIMING = "timing"
     }
