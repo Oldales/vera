@@ -159,7 +159,7 @@ Always check a phone change in the running app: some crashes only show up there.
 ## Proofs first (Lean 4)
 
 Ordering, eligibility, parity and state-machine rules are specified in `vera/proofs/*.lean` (`PickerSpec`,
-`AdultSafetySpec`, `SeriesMergeSpec`, `PartySpec`, `ProfileIsolationSpec`, `DeleteDataSpec`, `ViewerSafetySpec`, `SubtitleAutoSpec`, `SubtitleSignSpec`, `SubtitleReadSpec`, `SubtitleStageSpec`, `SubtitleKeptSpec`, `SubtitleSyncSpec`, `BorrowAudioSpec`,
+`AdultSafetySpec`, `SeriesMergeSpec`, `PartySpec`, `ProfileIsolationSpec`, `DeleteDataSpec`, `ViewerSafetySpec`, `SubtitleAutoSpec`, `SubtitleSignSpec`, `SubtitleReadSpec`, `SubtitleStageSpec`, `SubtitleKeptSpec`, `AudioKeptSpec`, `SubtitleSyncSpec`, `BorrowAudioSpec`,
 `RecommendationSpec`, `MoreLikeCacheSpec`, `CalmFadeSpec`, `TvHomeFocusSpec`, `CatalogScoringSpec`, `UpdateSheetSpec`, `UpdateInstallSpec`,
 `WhatsNewSpec`, `ReleaseNotesSpec`, `RefreshReminderSpec`, `SetupWizardSpec`, `TvNavSpec`, `TvHomeSpec`, `TvSearchSpec`, `TvSettingsSpec`, `CastRelaySpec`, `PageHistorySpec`, `EngineLockSpec`, `EngineHttpSpec`, `SyncPaceSpec`, `SyncQuotaSpec`, `CatalogStaticSpec`, `SyncPruneSpec`, `SyncStoreSpec`, …). Change the proof before the code, and keep each file clean:
 `lean vera/proofs/<File>.lean` with zero `sorry`s, errors or warnings.
@@ -209,11 +209,17 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   (`VeraFrameClock.kt`), not the player's position, which is a few frames off when paused.
 - **Many subtitle lines at once:** Media3's renderer reads one line each time it draws, too few after a jump into a scene
   with a sign per frame. `DelayedText.kt` reads on until it's in time, 64 lines at most while it plays (`SubtitleReadSpec.lean`).
-- **Tracks that don't play aren't loaded** (`setLoadOnlySelectedTracks` in `VeraPlayback.kt`), so Media3 has nothing of a
-  subtitle track that was off for the part that is loaded. `VeraOwnText.kt` therefore gives the player the lines of a
-  video's own tracks itself, from `VeraTextTracks.kt`, which keeps those of every track as the file loads
-  (`SubtitleKeptSpec.lean`). Only when some are missing (too many for its memory, TV captions) does the video load again; the emulator's own H.264
-  decoder can hang on that right at a start: use the software one.
+- **Tracks that don't play aren't loaded** (`setLoadOnlySelectedTracks` in `VeraPlayback.kt`), so Media3 has nothing of an
+  unselected track for the part that is loaded. `VeraOwnText.kt` therefore serves both the video's own embedded subtitles
+  (`VeraTextTracks.kt`, `SubtitleKeptSpec.lean`) and its own progressive audio tracks (`VeraAudioTracks.kt`, `AudioKeptSpec.lean`,
+  tapped alongside `SubtitleSync` in `VeraSoundTap.kt`) directly from bounded memory caps without cancelling the HTTP connection
+  or flushing buffered video: inactive audio tracks trim to 2 s behind playback under a 32 MiB phone / 12 MiB non-low-RAM TV cap,
+  and the active audio track pauses `continueLoading` once ahead (unread) bytes reach 24 MiB phone / 16 MiB TV with ≥10 s ahead
+  (single-audio TV files pass through to Media3 directly). Only when a track was evicted over its cap (or an in-buffer seek lands
+  outside retained audio) does the video reload (`onReload()`). Reload-free standby track slots (`VeraStandbySlots.kt` +
+  `VeraTrackSelector`) also let `BorrowSource` (2 FFmpeg + 2 MediaCodec slots) and `VeraLateSubs` (2 text slots) activate borrowed
+  audio and late addon subtitles via `TrackSelectionOverride` without `exo.setMediaItem` reloads; the emulator's own H.264 decoder
+  can still hang on a reload right at a start: use the software one.
 - **Signs are drawn by libass** (`VeraSignStage.kt`, `SubtitleStageSpec.lean`), on a thread of its own. A sign's line travels
   behind the words of its cue (`VeraSignLines.kt`), `DelayedText.kt` takes it off, `VeraMkv.kt` hands over the file's
   fonts. `VeraFrameClock` tells of each frame about 50 ms early and `VeraFramePace.kt` guesses the next one; a drawing

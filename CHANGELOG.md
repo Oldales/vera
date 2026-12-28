@@ -6,6 +6,12 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Instant audio switching & reload-free borrowed audio / late subtitles (Android phone, tablet & TV):** Switching between
+  a progressive video's own audio tracks (or back from borrowed audio) now reads directly from a bounded audio buffer
+  (`VeraAudioTracks`, 32 MiB inactive / 24 MiB active ahead cap on phone, 12 MiB / 16 MiB on multi-audio non-low-RAM TV, proved in
+  `AudioKeptSpec.lean`) instead of cancelling the HTTP connection and flushing the 50–90 s video buffer. Pre-registered
+  standby track slots (`VeraStandbySlots` + `VeraTrackSelector`) also activate borrowed audio (`BorrowSource`, `BorrowedAudio`)
+  and late addon subtitles (`VeraLateSubs`) in place without rebuilding the player's `MediaItem` or pausing video.
 - **Categorized release notes & real per-build beta notes (all platforms):** Release notes now support `#### New`,
   `#### Improved`, and `#### Fixed` category groupings under each device section (merged across `All devices` and the
   current device in `New → Improved → Fixed` order, proved in `ReleaseNotesSpec.lean`) alongside compact inline
