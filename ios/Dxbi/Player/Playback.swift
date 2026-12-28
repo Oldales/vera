@@ -103,6 +103,14 @@ final class Playback: Identifiable, PlayLaneActive {
     @ObservationIgnored private var subtitlesPicked = false
     @ObservationIgnored private var subtitlesWaited = false
     @ObservationIgnored private var startedWith: [MPV.Track] = []
+    @ObservationIgnored private var autoSync: SubtitleAutoSync?
+    /** The subtitle the viewer tapped in the menu, until it shows */
+    @ObservationIgnored private var tappedSubtitle: String?
+    @ObservationIgnored private var subtitleTiming = SubtitleTiming.own
+    @ObservationIgnored private var sentDelay = 0.0
+    /** The connection counts what's loaded: nothing is read a second time over it */
+    @ObservationIgnored private var counted = false
+    @ObservationIgnored private let soundSource = SoundSource()
 
     // what the screen shows (copied from mpv as it changes)
     var position: Double = 0
@@ -132,7 +140,14 @@ final class Playback: Identifiable, PlayLaneActive {
             applySubtitleScale()
         }
     }
+    /** What the viewer added with − and +. Vera's own timing isn't in it */
     var subtitleDelayMs: Int = 0
+    /** Subtitles sync themselves (SubtitleAutoSync.swift): the viewer's switch, whether there's one to sync, and how it goes */
+    private(set) var autoSyncOn = true
+    private(set) var autoSyncPossible = false
+    private(set) var autoSyncWords = SubtitleAutoSync.offWords
+    /** The timing is the viewer's until Reset */
+    private(set) var autoSyncHeld = false
     var autoSubtitles: Bool = true
     var sleepTimer: PlayerControlsModel.SleepTimerMode = .off
     /** The one picked from the list: its row keeps the tick while the time runs down */
@@ -427,6 +442,12 @@ final class Playback: Identifiable, PlayLaneActive {
                     bufferedSeconds: st.double("bufferedSeconds")
                 )
             }
+            if let sync = payload.object("_veraAutoSync") {
+                autoSyncPossible = true
+                autoSyncWords = sync.string("words")
+                autoSyncHeld = sync.bool("held")
+                subtitleDelayMs = sync.int("delayMs")
+            }
             return
         }
         #endif
@@ -438,8 +459,10 @@ final class Playback: Identifiable, PlayLaneActive {
         UIApplication.shared.isIdleTimerDisabled = true
         UIApplication.shared.beginReceivingRemoteControlEvents()
         mpv.onChange = { [weak self] in self?.update() }
+        startAutoSync()
         mpv.onSeekRequested = { [weak self] target in
             guard let self, !self.closing else { return }
+            self.autoSync?.moved()
             if !self.online || self.waitingForNetwork {
                 self.savedOfflineSeekTarget = target
             }
@@ -472,7 +495,9 @@ final class Playback: Identifiable, PlayLaneActive {
         pathMonitor = monitor
         monitor.pathUpdateHandler = { [weak self] path in
             let available = path.status == .satisfied
+            let counted = path.isExpensive || path.isConstrained
             Task { @MainActor [weak self] in
+                self?.counted = counted
                 self?.handleNetwork(available: available)
             }
         }
@@ -697,6 +722,7 @@ final class Playback: Identifiable, PlayLaneActive {
         guard !closing, let address = lastLoadedAddress else { return }
         connectionBanner = "Reconnecting…"
         awaitingReopenFrame = true
+        autoSync?.moved()
         keepTracks()
         let resumeAt = at ?? StreamRetry.reconnectStartSeconds(
             started: hasEverRendered || mpv.started,
@@ -825,6 +851,7 @@ final class Playback: Identifiable, PlayLaneActive {
         guard let address = broken ? NetGuard.webURL(plain)?.absoluteString : plain else { return cantOpen() }
         lastLoadedAddress = address
         lastLoadedHeaders = headers
+        soundSource.set(isTorrent ? nil : address, headers)
         mpv.load(address, start: payload.double("startMs") / 1000, headers: headers,
                  audioLanguage: startAudioLanguage, subtitleLanguage: startSubtitleLanguage)
         if isStreamingOnline { armStartupTimeout() }
@@ -1028,11 +1055,15 @@ final class Playback: Identifiable, PlayLaneActive {
         }
         if buffering != mpv.buffering {
             buffering = mpv.buffering
+            autoSync?.waits(buffering)
             if !buffering && connectionBanner == "Reconnecting…" { connectionBanner = nil }
             if !buffering, waitingForNetwork, waitsWithVideo { endOfflineWait() }
         }
         if speed != mpv.speed { speed = mpv.speed; nowPlaying() }
-        if startedWith != mpv.tracks { startSubtitles() }
+        if startedWith != mpv.tracks {
+            followSubtitles()
+            startSubtitles()
+        }
         // (once for each change: a wait started anew at every frame would never be over while it plays)
         if !mpv.tracks.isEmpty, tracks != mpv.tracks, settling != mpv.tracks || tracks.isEmpty { settleTracks() }
         pip.refresh()
@@ -1074,6 +1105,7 @@ final class Playback: Identifiable, PlayLaneActive {
             keepPlace(position, duration: duration, paused: paused, seek: false)
         }
         nowPlaying()
+        lookAtSync()
     }
 
     /** Where it is now, kept: by the page for a stream, on the phone for a download */
@@ -1235,12 +1267,130 @@ final class Playback: Identifiable, PlayLaneActive {
 
     func adjustSubtitleDelay(by deltaMs: Int) {
         subtitleDelayMs = PlayerControlsModel.stepSubtitleDelayMs(currentMs: subtitleDelayMs, deltaMs: deltaMs)
-        mpv.subtitleDelay(Double(subtitleDelayMs) / 1000.0)
+        if autoSyncOn, autoSyncPossible { autoSync?.press() }
+        timeSubtitles(subtitleTiming)
     }
 
     func resetSubtitleDelay() {
         subtitleDelayMs = 0
-        mpv.subtitleDelay(0)
+        timeSubtitles(subtitleTiming)
+        guard autoSyncOn, autoSyncPossible else { return }
+        autoSync?.again()
+        lookAtSync()
+    }
+
+    // MARK: - Subtitles that sync themselves
+
+    private func startAutoSync() {
+        autoSyncOn = prefs.autoSync
+        guard VeraShared.shared.isHere else { return }
+        let source = soundSource
+        let sync = SubtitleAutoSync(
+            spoken: { SubtitleStart.spoken($0) },
+            engine: { VeraShared.shared.subtitleSync() },
+            ears: { SoundEars(try source.open()) }
+        )
+        sync.onChange = { [weak self] in self?.autoSyncChanged() }
+        sync.onWrong = { [weak self] in self?.show("These subtitles don't seem to match this video", seconds: 4) }
+        autoSync = sync
+    }
+
+    /** The switch in the menu */
+    func setAutoSync(_ on: Bool) {
+        guard on != autoSyncOn else { return }
+        autoSyncOn = on
+        #if DEBUG && targetEnvironment(simulator)
+        if isFixturePlayback { return }
+        #endif
+        prefs.autoSync = on
+        guard let autoSync else { return }
+        if on {
+            subtitleDelayMs = 0
+        } else {
+            // (the file it was asked for, as it is)
+            let asked = autoSync.asked?.id
+            autoSync.off()
+            if let track = mpv.tracks.first(where: { $0.type == "sub" && $0.external && address($0) == asked }), !track.selected { mpv.select("sub", track.id) }
+        }
+        timeSubtitles(.own)
+        followSubtitles()
+        lookAtSync()
+    }
+
+    /** Where an added subtitle came from: what it's known by, also when the stream is opened anew */
+    private func address(_ track: MPV.Track) -> String { subtitleSources[track.file] ?? track.file }
+
+    /** Tells the listener which subtitle shows, and has mpv show what it says */
+    private func followSubtitles() {
+        // (no tracks: the stream is being opened again, and all stays as it was)
+        guard let autoSync, !closing, !mpv.tracks.isEmpty else { return }
+        let added = mpv.tracks.filter { $0.type == "sub" && $0.external }
+        func file(_ track: MPV.Track) -> SubtitleAutoSync.File { .init(id: address(track), lang: track.lang, path: track.file) }
+        let now = added.first(where: \.selected).map(file)
+        let possible = now != nil && autoSync.isHere
+        if autoSyncPossible != possible { autoSyncPossible = possible }
+        guard possible, let now, autoSyncOn else { return timeSubtitles(.own) }
+        let tapped = tappedSubtitle == now.id
+        if tapped || now.id != autoSync.asked?.id && now.id != autoSync.file {
+            tappedSubtitle = nil
+            subtitleDelayMs = 0
+            autoSync.show(now, picked: tapped, others: added.map(file).filter { $0.id != now.id })
+        } else if let asked = autoSync.asked {
+            autoSync.show(asked, picked: false, others: added.map(file).filter { $0.id != asked.id })
+        }
+        // (one the viewer has just tapped is on its way)
+        guard tappedSubtitle == nil else { return }
+        if autoSync.file != now.id, let better = added.first(where: { address($0) == autoSync.file }) {
+            mpv.select("sub", better.id)
+        } else {
+            timeSubtitles(autoSync.file == now.id ? autoSync.timing : .own)
+        }
+    }
+
+    private func autoSyncChanged() {
+        guard let autoSync, !closing else { return }
+        if autoSyncWords != autoSync.words { autoSyncWords = autoSync.words }
+        let held = autoSync.says == "HELD"
+        if autoSyncHeld != held { autoSyncHeld = held }
+        followSubtitles()
+    }
+
+    private func timeSubtitles(_ timing: SubtitleTiming) {
+        let delay = timing.mpvDelay(viewerMs: subtitleDelayMs)
+        guard timing != subtitleTiming || delay != sentDelay else { return }
+        if timing.speed != subtitleTiming.speed { mpv.subtitleSpeed(timing.mpvSpeed) }
+        subtitleTiming = timing
+        sentDelay = delay
+        mpv.subtitleDelay(delay)
+    }
+
+    /** Once a second while it's on */
+    private func lookAtSync() {
+        guard let autoSync, autoSyncOn, autoSyncPossible, !closing else { return }
+        var now = SubtitleAutoSync.Moment(
+            at: position, length: duration,
+            plays: hasEverRendered && !paused && !buffering && !awaitingReopenFrame && !waitingForNetwork && !waitsForHost,
+            sound: mpv.tracks.first { $0.type == "audio" && $0.selected && !$0.external }?.id
+        )
+        guard !isOfflineDownload else { return autoSync.look(now) }
+        now.counted = counted
+        mpv.loadedAhead { [weak self] seconds in
+            now.ahead = seconds
+            self?.autoSync?.look(now)
+        }
+    }
+
+    /** The tracks as they were asked for: with a file of Vera's choice on, the one it took the place of counts as on */
+    private func asAsked(_ list: [MPV.Track]) -> [MPV.Track] {
+        guard let autoSync, let asked = autoSync.asked?.id, let shown = autoSync.file, shown != asked, tappedSubtitle == nil,
+              list.contains(where: { $0.type == "sub" && $0.external && $0.selected && address($0) == shown }),
+              let mine = list.first(where: { $0.type == "sub" && $0.external && address($0) == asked }) else { return list }
+        return list.map { track in
+            guard track.type == "sub" else { return track }
+            var copy = track
+            copy.selected = track.id == mine.id
+            return copy
+        }
     }
 
     func refreshStreamStats() {
@@ -1320,8 +1470,8 @@ final class Playback: Identifiable, PlayLaneActive {
     /** The subtitles the video starts with, worked out again when the sound or the list changes, until the viewer picks */
     private func startSubtitles() {
         guard fileLoaded, !closing else { return }
-        let now = mpv.tracks
-        startedWith = now
+        startedWith = mpv.tracks
+        let now = asAsked(mpv.tracks)
         let settled = putBackTracks(now)
         // (what was on before a drop is still what counts until it's on again)
         if !now.isEmpty, keptAudio == nil, keptSubtitle == nil { lastTracks = now }
@@ -1362,11 +1512,15 @@ final class Playback: Identifiable, PlayLaneActive {
         }
     }
 
-    /** The viewer's own choice (nil: off), which stays whatever the sound is changed to */
-    func pickSubtitle(_ id: Int?, isAuto: Bool = false) {
+    /**
+     * The viewer's own choice (nil: off), which stays whatever the sound is changed to. [tapped]: this very one, in the menu,
+     * so Vera shows no other in its place
+     */
+    func pickSubtitle(_ id: Int?, isAuto: Bool = false, tapped: Bool = false) {
         subtitlesPicked = true
         if id != nil { autoSubtitles = isAuto }
-        let all = rankedSubtitles
+        let all = ranked(asAsked(tracks))
+        tappedSubtitle = tapped ? tracks.first { $0.type == "sub" && $0.external && $0.id == id }.map { address($0) } : nil
         let reloading = awaitingReopenFrame || !fileLoaded
         if let id {
             if let picked = all.first(where: { $0.trackId == id }) {
@@ -1384,6 +1538,8 @@ final class Playback: Identifiable, PlayLaneActive {
             keptSubtitle = reloading ? .off : nil
         }
         choose("sub", id, sendToMpv: !reloading)
+        // (the one that's on already: mpv has nothing to say then)
+        if tappedSubtitle != nil, mpv.tracks.contains(where: { $0.type == "sub" && $0.selected && $0.id == id }) { followSubtitles() }
     }
 
     func pickAudio(_ id: Int, lang: String?) {
@@ -1549,10 +1705,10 @@ final class Playback: Identifiable, PlayLaneActive {
         }
     }
 
-    func show(_ text: String) {
+    func show(_ text: String, seconds: Double = 2.5) {
         flash = text
         Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(2.5))
+            try? await Task.sleep(for: .seconds(seconds))
             if let self, flash == text { flash = nil }
         }
     }
@@ -1724,6 +1880,8 @@ final class Playback: Identifiable, PlayLaneActive {
             stremio?.progress(position: at, duration: length, paused: true, creditsAt: creditsAt, seek: true)
         }
         pip.end()
+        autoSync?.close()
+        autoSync = nil
         mpv.quit()
         dropSubtitles()
         UIApplication.shared.isIdleTimerDisabled = false

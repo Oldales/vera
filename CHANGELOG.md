@@ -6,6 +6,13 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Subtitles that sync themselves (iPhone and iPad):** the player moves an addon's subtitles to where the voices are, takes another
+  file in the same language when that fits better, and says so when they seem to belong to another video, as on Android. The switch
+  *Auto-sync* is in the player's Subtitles menu, on for each profile until it's switched off. − and + still work: the timing is then
+  yours until *Reset*. The phone reads the video's sound a second time for this, in small parts and only on a connection that
+  doesn't count data. Not for torrents and streams in parts (HLS, DASH). Android's own listener runs in both apps now
+  (`SyncDirector.kt` and the files next to it moved to `main`, `front/Sync.kt`, `SubtitleAutoSync.swift`, `SoundEars.swift`,
+  `SoundBytes.swift`, `SubtitleSyncSpec.lean`).
 - **Faster title-page posters, About, and More Like This (all platforms):** Title-page More Like This now blends static
   catalog neighbors (Layer 2 + Layer 3) directly with TMDB `recommendations` + `similar` from the parallel detail call
   when catalog neighbors are available and AI reranking is off (default audience only; requires TMDB detail), skipping the

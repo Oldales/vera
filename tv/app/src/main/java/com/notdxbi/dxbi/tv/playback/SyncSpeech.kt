@@ -1,7 +1,5 @@
 package com.notdxbi.dxbi.tv.playback
 
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.exp
@@ -150,12 +148,12 @@ class SyncSpeech(weights: ByteArray) {
         private val HANN = FloatArray(WINDOW) { (0.5 - 0.5 * cos(2 * PI * it / WINDOW)).toFloat() }
         private val COS = FloatArray(WINDOW / 2) { cos(2 * PI * it / WINDOW).toFloat() }
         private val SIN = FloatArray(WINDOW / 2) { sin(2 * PI * it / WINDOW).toFloat() }
-        private val TURNED = IntArray(WINDOW) { Integer.reverse(it) ushr 24 }
+        /** Each place with its 8 bits the other way round */
+        private val TURNED = IntArray(WINDOW) { place -> (0 until 8).sumOf { bit -> (place shr bit and 1) shl (7 - bit) } }
 
-        private fun floats(halves: ByteArray): FloatArray {
-            val data = ByteBuffer.wrap(halves).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
-            return FloatArray(data.remaining()) { half(data.get(it).toInt()) }
-        }
+        /** (the low byte first, whatever this device does) */
+        private fun floats(halves: ByteArray) =
+            FloatArray(halves.size / 2) { half((halves[2 * it].toInt() and 0xff) or (halves[2 * it + 1].toInt() and 0xff shl 8)) }
 
         /** (Android's own Half is for 8 and later) */
         internal fun half(bits: Int): Float {

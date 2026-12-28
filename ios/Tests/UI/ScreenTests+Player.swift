@@ -194,6 +194,17 @@ extension ScreenTests {
             waitFor("North Station")
             shot("player-portrait")
 
+            // An addon's subtitle that syncs itself, with the viewer's own timing on it.
+            try openFixturePlayer("player-autosync", text: size)
+            waitFor("North Station")
+            app.buttons["Settings"].firstMatch.tap()
+            onMainPage()
+            openPage("Subtitles", shows: "Best match")
+            waitInSheet("Auto-sync")
+            waitInSheet("You set the timing")
+            waitInSheet("Reset")
+            shot("player-subtitles-autosync")
+
             // 2. Skip intro capsule.
             try openFixturePlayer("player-skip", text: size)
             XCUIDevice.shared.orientation = .landscapeLeft

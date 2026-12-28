@@ -282,7 +282,7 @@ struct PlayerSettingsSheet: View {
                     detail: PlayerControlsModel.subtitleDetail(lang: choice.lang, label: choice.title, source: choice.source),
                     selected: choice.selected
                 ) {
-                    playback.pickSubtitle(choice.trackId, isAuto: index == 0)
+                    playback.pickSubtitle(choice.trackId, isAuto: index == 0, tapped: true)
                 }
             }
         }
@@ -297,11 +297,13 @@ struct PlayerSettingsSheet: View {
             sizeSegmentControl
         }
 
+        if on, playback.autoSyncPossible { autoSyncRow }
+
         if on {
             settingRow(name: "Timing") {
                 HStack(spacing: VeraSpace.sm) {
                     timingStepper
-                    if playback.subtitleDelayMs != 0 {
+                    if playback.autoSyncOn && playback.autoSyncPossible ? playback.autoSyncHeld : playback.subtitleDelayMs != 0 {
                         Button("Reset") {
                             VeraHaptics.tick()
                             playback.resetSubtitleDelay()
@@ -322,6 +324,29 @@ struct PlayerSettingsSheet: View {
                 navigate(to: .subtitlesAll)
             }
         }
+    }
+
+    /** Whether subtitles sync themselves, and how that goes */
+    private var autoSyncRow: some View {
+        Toggle(isOn: Binding(get: { playback.autoSyncOn }, set: { on in
+            VeraHaptics.tick()
+            playback.setAutoSync(on)
+        })) {
+            VStack(alignment: .leading, spacing: VeraSpace.hair) {
+                Text("Auto-sync")
+                    .veraFont(.small)
+                    .foregroundStyle(Dx.text)
+                Text(playback.autoSyncWords)
+                    .veraFont(.meta)
+                    .foregroundStyle(Dx.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .tint(Dx.accent)
+        .padding(.leading, VeraSpace.lg + VeraSpace.hair)
+        .padding(.trailing, VeraSpace.lg + VeraSpace.hair)
+        .padding(.vertical, VeraSpace.xs)
+        .frame(minHeight: VeraSize.touch)
     }
 
     private var sizeSegmentControl: some View {
@@ -408,7 +433,7 @@ struct PlayerSettingsSheet: View {
                     detail: detail,
                     selected: sub.selected
                 ) {
-                    playback.pickSubtitle(sub.trackId, isAuto: false)
+                    playback.pickSubtitle(sub.trackId, tapped: true)
                 }
             }
         }

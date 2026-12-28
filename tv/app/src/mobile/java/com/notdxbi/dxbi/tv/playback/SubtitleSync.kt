@@ -407,3 +407,6 @@ class SubtitleSync(
         const val BROKEN = 3
     }
 }
+
+/** ([SyncRules.kt], with Android's own list of languages) */
+fun sameTongue(a: String?, b: String?): Boolean = sameTongue(a, b, VeraSubtitles::sameLanguage)

@@ -5,6 +5,7 @@ import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.round
 
 /** One line of a subtitle file, in seconds */
 class SyncLine(val from: Double, val to: Double, val text: String)
@@ -52,7 +53,7 @@ class SyncFile(lines: List<SyncLine>) {
     private fun states(speed: Double): ByteArray {
         val size = (((spoken.lastOrNull()?.to ?: 0.0) + 1) / speed * SyncEar.PER_S).toInt() + 1
         val made = ByteArray(size)
-        fun at(time: Double) = Math.rint(time / speed * SyncEar.PER_S).toInt().coerceIn(0, size)
+        fun at(time: Double) = round(time / speed * SyncEar.PER_S).toInt().coerceIn(0, size)
         for (line in spoken) {
             for (i in at(line.from - NEAR_S) until at(line.from)) if (made[i] == AWAY) made[i] = BEFORE
             made.fill(AFTER, at(line.to), max(at(line.to), at(line.to + NEAR_S)))
@@ -86,11 +87,27 @@ class SyncFile(lines: List<SyncLine>) {
 
 /** The pieces of the video that were heard ([SyncEar]), however the viewer jumped around in it */
 class SyncSound {
-    internal val heard = java.util.TreeMap<Int, ByteArray>()
+    private val levels = HashMap<Int, ByteArray>()
+    /** Their numbers, in order */
+    internal val heard = ArrayList<Int>()
     val pieces get() = heard.size
 
-    fun hear(number: Int, levels: ByteArray) { heard.putIfAbsent(number, levels) }
-    fun knows(number: Int) = number in heard
+    fun hear(number: Int, levels: ByteArray) {
+        val place = heard.binarySearch(number)
+        if (place >= 0) return
+        heard.add(-place - 1, number)
+        this.levels[number] = levels
+    }
+
+    fun knows(number: Int) = number in levels
+    internal fun levels(number: Int) = levels.getValue(number)
+
+    /** The last [most] that were heard up to [number], with it */
+    internal fun upTo(number: Int, most: Int): List<Int> {
+        val place = heard.binarySearch(number)
+        val end = if (place >= 0) place + 1 else -place - 1
+        return heard.subList(max(0, end - most), end)
+    }
 }
 
 /**
@@ -113,7 +130,7 @@ class SyncMatch(private val sound: SyncSound, private val file: SyncFile) {
     fun timing(now: Int): SyncGuess {
         val before = until(now)
         val both = DoubleArray(before.size) { 1.0 }
-        val last = min(sound.heard.lowerKey(now + AHEAD + 1) ?: now, now + AHEAD)
+        val last = sound.upTo(now + AHEAD, 1).firstOrNull() ?: now
         for (number in last downTo now + 1) {
             said(number)?.let { times(both, it) }
             moved(both, USUAL)
@@ -138,7 +155,7 @@ class SyncMatch(private val sound: SyncSound, private val file: SyncFile) {
         // (new, or a jump: from what was heard before this moment)
         val made = start()
         var from: Int? = null
-        for (number in sound.heard.headMap(now, true).descendingKeySet().take(BEHIND).reversed()) {
+        for (number in sound.upTo(now, BEHIND)) {
             from?.let { repeat(min(number - it, FAR)) { moved(made, USUAL) } }
             from = number
             times(made, likely(number))
@@ -187,7 +204,7 @@ class SyncMatch(private val sound: SyncSound, private val file: SyncFile) {
     fun fit(count: Int = sound.pieces): Double {
         val chances = start()
         var total = 0.0
-        for ((i, number) in sound.heard.keys.take(count).withIndex()) {
+        for ((i, number) in sound.heard.take(count).withIndex()) {
             if (i > 0) moved(chances, STEADY)
             val raw = weigh(number)
             val top = raw.max()
@@ -203,7 +220,7 @@ class SyncMatch(private val sound: SyncSound, private val file: SyncFile) {
     }
 
     /** At how many of the pieces heard the timing is sure, going by those before and just after each */
-    fun sure(): Int = SyncMatch(sound, file).let { fresh -> sound.heard.keys.count { fresh.timing(it).sure } }
+    fun sure(): Int = SyncMatch(sound, file).let { fresh -> sound.heard.count { fresh.timing(it).sure } }
 
     // ---- The chances
 
@@ -216,7 +233,7 @@ class SyncMatch(private val sound: SyncSound, private val file: SyncFile) {
 
     /** What piece [number] says about every shift at every speed */
     private fun weigh(number: Int): FloatArray {
-        val levels = sound.heard.getValue(number)
+        val levels = sound.levels(number)
         val made = FloatArray(SPEEDS.size * SHIFTS)
         val under = ByteArray(SHIFTS + SyncEar.LOOKS)
         for (s in SPEEDS.indices) {

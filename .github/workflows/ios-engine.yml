@@ -16,6 +16,7 @@ on:
       - tv/app/src/main/java/**
       - tv/app/src/test/java/**
       - vera/test/fixtures/**
+      - tv/app/src/mobile/assets/speech.bin
       - tv/gradle/wrapper/**
       - ios/engine.sh
       - ios/Tests/made-from.mjs

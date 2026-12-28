@@ -75,6 +75,7 @@ final class SharedTests: XCTestCase {
         _ = shared.avatarShows as (String) async -> [AvatarShow]?
         _ = shared.avatarFaces as (AvatarShow) async -> [AvatarFace]?
         _ = shared.categoryProblem(_:others:) as (String, [String]) async -> String?
+        _ = shared.subtitleSync as () -> (any SharedSync)?
     }
 
     func testNothingIsKnownWithoutTheEngine() async {

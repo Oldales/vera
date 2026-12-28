@@ -42,7 +42,7 @@ cd tv
 
 `assembleMobilePreview` and `-PveraBetaBuild` use `proguard-android.txt` by default for faster iteration; `main` releases use full `proguard-android-optimize.txt` (pass `-PveraR8Optimize=true` to test full optimization locally).
 
-## Subtitles That Sync Themselves (phone player and casts)
+## Subtitles That Sync Themselves (phone player, casts and iPhone)
 
 The phone player moves an addon's subtitles to where the voices are, and may show another file in the same language that fits
 better. It is the switch *Auto-sync* in the player's Subtitles menu, on by default and kept per profile. Everything happens on
@@ -76,7 +76,8 @@ the files addons gave for them. A line counts as in sync within half a second.
 - With files of the right episode in the list, it left the wrong one for a right one in 42 of 42 tries.
 
 **What it can't do.** Streams in parts (HLS, DASH) give no sound to listen to. Subtitles that translate only some of what is said
-sync less well. Music and long quiet scenes tell it nothing. It isn't in the TV, Windows and iPhone apps.
+sync less well. Music and long quiet scenes tell it nothing. It isn't in the TV and Windows apps. The iPhone app runs the same
+listener and rules on sound it gets itself: [ios/README.md](../ios/README.md), *Subtitles that sync themselves*.
 
 ### While casting
 

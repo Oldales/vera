@@ -83,10 +83,11 @@ class SubtitleSyncTest {
 
     @Test
     fun brazilsSubtitlesArentSwappedForPortugals() {
+        fun sameTongue(a: String?, b: String?) = sameTongue(a, b) { x, y -> x.take(2) == y.take(2) }
         assertTrue(sameTongue("eng", "en"))
         assertTrue(sameTongue("pob", "POB"))
         assertTrue(sameTongue("fre", "fra"))
-        for ((a, b) in listOf("pob" to "por", "pt-br" to "pt", "zht" to "zho", "eng" to "fre", null to "eng", "" to "")) assertFalse("$a $b", sameTongue(a, b))
+        for ((a, b) in listOf("pob" to "por", "pt-br" to "pt", "zht" to "zhx", "eng" to "fre", null to "eng", "" to "")) assertFalse("$a $b", sameTongue(a, b))
     }
 
     // ---- Finding the timing

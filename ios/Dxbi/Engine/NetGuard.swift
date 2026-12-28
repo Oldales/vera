@@ -266,6 +266,8 @@ final class NetLoad: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         var location: URL?
         /** Empty unless the status is a good one (200-299) */
         var data = Data()
+        /** Which part of the whole this is, as the server says it (`Content-Range`) */
+        var range: String?
     }
 
     private let rules: Rules
@@ -372,7 +374,7 @@ final class NetLoad: NSObject, URLSessionDataDelegate, @unchecked Sendable {
             completionHandler(.cancel)
             return finish(.failure(NetGuard.Stop.notWeb))
         }
-        let head = Answer(status: http.statusCode, url: url)
+        let head = Answer(status: http.statusCode, url: url, range: http.value(forHTTPHeaderField: "Content-Range"))
         guard rules.limit > 0, (200..<300).contains(http.statusCode) else {
             completionHandler(.cancel)
             return finish(.success(head))

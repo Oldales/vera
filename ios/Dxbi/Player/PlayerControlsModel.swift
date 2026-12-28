@@ -1143,6 +1143,12 @@ enum PlayerControlsModel {
             set { defaults.set(newValue, forKey: everywherePrefix + "subSize") }
         }
 
+        /** Subtitles sync themselves, unless the viewer switched that off */
+        var autoSync: Bool {
+            get { defaults.object(forKey: everywherePrefix + "autoSync") as? Bool ?? true }
+            set { defaults.set(newValue, forKey: everywherePrefix + "autoSync") }
+        }
+
         var soundMode: SoundMode {
             get {
                 guard let raw = defaults.string(forKey: everywherePrefix + "sound"),
