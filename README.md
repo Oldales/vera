@@ -127,7 +127,7 @@ When one is out you see an **"Update available"** prompt showing what changed fo
 your version and the new one. Android installs the right APK for your device, Windows downloads in the background and asks to restart, and the iPhone / iPad opens the release page so you can install the new `.ipa` over the old one. To check right away: *Profile → Check for updates* on the phone,
 the profile menu on TV, or *Settings → Check for updates* on Windows.
 
-The first time you open the new version, a **What's new** note lists what changed for your device. It shows once.
+The first time you open the new version, a **What's new** note lists what changed for your device — grouped into **New**, **Improved**, and **Fixed**. It shows once (and updates each build on Vera Beta).
 
 </details>
 

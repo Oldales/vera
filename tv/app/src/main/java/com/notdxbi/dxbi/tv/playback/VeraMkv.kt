@@ -20,6 +20,9 @@ class VeraExtractors(
     /** Where the lines of the video opened next go */
     @Volatile
     internal var tracks: VeraTextTracks? = null
+    /** Where the audio samples of the video opened next go */
+    @Volatile
+    internal var audio: VeraAudioTracks? = null
     private val usual = DefaultExtractorsFactory()
     private var parsers: SubtitleParser.Factory? = null
 
@@ -47,10 +50,11 @@ class VeraExtractors(
     private fun ours(all: Array<Extractor>): Array<Extractor> {
         val parsers = parsers
         val tracks = tracks
+        val audio = audio
         return Array(all.size) {
             val reader = if (all[it] is MatroskaExtractor && parsers != null && onFont != null) VeraMkv(parsers, onFont) else all[it]
             val told = if (tracks == null) reader else VeraTextTap(reader, tracks)
-            if (onSound == null) told else VeraSoundTap(told, onSound)
+            if (onSound == null && audio == null) told else VeraSoundTap(told, onSound, audio)
         }
     }
 }

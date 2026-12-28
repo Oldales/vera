@@ -181,7 +181,7 @@ object Phone {
                 if (nowFree && wasFree) {
                     val dialog = AlertDialog.Builder(activity)
                         .setTitle("What's new in Vera $version")
-                        .setMessage(Updates.formatTvNotes(notes, maxBullets = 8, maxChars = 700))
+                        .setMessage(Updates.formatTvNotes(notes, maxBullets = 15, maxChars = 1800))
                         .setPositiveButton("OK", null)
                         .show()
                     dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.requestFocus()

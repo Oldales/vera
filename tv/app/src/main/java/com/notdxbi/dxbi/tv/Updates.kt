@@ -79,6 +79,7 @@ object Updates {
     private const val PREF_PENDING_TARGET_VERSION = "veraPendingTargetVersion"
     private const val PREF_PENDING_RELAUNCH_DONE = "veraPendingRelaunchDone"
     private const val PREF_WHATS_NEW_SEEN = "veraWhatsNewSeen"
+    private const val PREF_WHATS_NEW_SEEN_BETA = "veraWhatsNewSeenBeta"
     private const val VERA_PRIVATE = false
     // Separate from VERA_PRIVATE so public app updates never turn on remote dxbi.plugin.js self-updates.
     private const val PLUGIN_SELF_UPDATE = false
@@ -492,13 +493,22 @@ object Updates {
         return WhatsNewStep(shows = hasNotes && updated, newest = maxOf(seen ?: current, current))
     }
 
-    /** X.Y.Z as one number, without a beta's build number or "-preview", so a version's notes show once; null: no version */
-    internal fun whatsNewOrder(version: String?): Long? {
+    /**
+     * Ordering number for What's new: X.Y.Z on release builds (so a release shows its notes once),
+     * or the monotonically increasing 4th-segment beta build number on Vera Beta (so each beta build
+     * with generated notes shows once). Returns null when [version] has no parseable version.
+     */
+    internal fun whatsNewOrder(version: String?, includeBetaBuild: Boolean = false): Long? {
+        if (includeBetaBuild) {
+            val beta = WHATS_NEW_BETA_RE.find(version ?: return null)
+            if (beta != null) return beta.groupValues[4].toLongOrNull()
+        }
         val (major, minor, patch) = WHATS_NEW_VERSION_RE.find(version ?: return null)?.destructured ?: return null
         return (major.toLong() * 1_000_000L + minor.toLong()) * 1_000_000L + patch.toLong()
     }
 
     private val WHATS_NEW_VERSION_RE = Regex("""^(\d{1,6})\.(\d{1,6})\.(\d{1,6})(?!\d)""")
+    private val WHATS_NEW_BETA_RE = Regex("""^(\d{1,6})\.(\d{1,6})\.(\d{1,6})\.(\d{1,9})(?!\d)""")
 
     /** The notes this build carries (vera/build-bundles.mjs writes them); "" for a build without them, which still starts */
     internal fun whatsNewNotes(open: () -> InputStream): String = try {
@@ -510,14 +520,15 @@ object Updates {
 
     /** Hands this version's notes to the What's new sheet if they're due; true when it will show */
     private fun offerWhatsNew(activity: MainActivity, current: String): Boolean {
-        val order = whatsNewOrder(current) ?: return false
+        val order = whatsNewOrder(current, includeBetaBuild = BuildConfig.IS_BETA) ?: return false
+        val seenKey = if (BuildConfig.IS_BETA) PREF_WHATS_NEW_SEEN_BETA else PREF_WHATS_NEW_SEEN
         val prefs = activity.getSharedPreferences("updates", Context.MODE_PRIVATE)
-        val seen = if (prefs.contains(PREF_WHATS_NEW_SEEN)) prefs.getLong(PREF_WHATS_NEW_SEEN, 0L) else null
+        val seen = if (prefs.contains(seenKey)) prefs.getLong(seenKey, 0L) else null
         if (seen != null && seen >= order) return false
         val app = activity.packageManager.getPackageInfo(activity.packageName, 0)
         val notes = releaseNotesFor(whatsNewNotes { activity.assets.open("whats-new.md") }, notesDevice())
         val step = whatsNewStep(seen, order, wasHere = app.firstInstallTime < app.lastUpdateTime, hasNotes = notes != null)
-        fun settle() = prefs.edit().putLong(PREF_WHATS_NEW_SEEN, step.newest).apply()
+        fun settle() = prefs.edit().putLong(seenKey, step.newest).apply()
         if (step.shows && notes != null) return Phone.showWhatsNew(activity, current, notes, onScreen = ::settle)
         settle()
         return false
@@ -1490,47 +1501,72 @@ object Updates {
         current: String,
         latest: String,
         notes: String?,
-        maxBullets: Int = 6,
-        maxChars: Int = 700,
+        maxBullets: Int = 15,
+        maxChars: Int = 1800,
     ): String {
         val header = "$current → $latest"
         val list = formatTvNotes(notes.orEmpty(), maxBullets, maxChars)
         return if (list.isEmpty()) header else "$header\n\nWhat's new:\n$list"
     }
 
-    /** Release notes as plain "• …" lines for a TV dialog, cut after [maxBullets] or [maxChars]; "" when there are none */
+    /** Release notes as plain category headings and "• …" lines for a TV dialog, cut after [maxBullets] or [maxChars]; "" when there are none */
     internal fun formatTvNotes(notes: String, maxBullets: Int, maxChars: Int): String {
-        val bullets = notes.replace("\r\n", "\n")
-            .lineSequence()
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .map { line ->
-                val plain = line
-                    .removePrefix("- ")
-                    .removePrefix("* ")
+        val headingRe = Regex("^#{1,6}\\s+(.+)$")
+        val shown = mutableListOf<String>()
+        var pendingHeading: String? = null
+        var bulletCount = 0
+        var chars = 0
+        var truncated = false
+
+        for (raw in notes.replace("\r\n", "\n").lineSequence()) {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) continue
+
+            val headingMatch = headingRe.matchEntire(trimmed)
+            if (headingMatch != null) {
+                val title = headingMatch.groupValues[1]
                     .replace(TV_MD_LINK_RE, "$1")
                     .replace(TV_MD_CODE_RE, "$1")
                     .replace(TV_MD_BOLD_RE, "$1")
                     .trim()
-                plain
+                if (title.isNotEmpty()) pendingHeading = title
+                continue
             }
-            .filter { it.isNotEmpty() }
-            .toList()
-        val shown = mutableListOf<String>()
-        var chars = 0
-        var truncated = false
-        for (item in bullets) {
-            if (shown.size >= maxBullets) {
+
+            val plain = trimmed
+                .removePrefix("- ")
+                .removePrefix("* ")
+                .replace(TV_MD_LINK_RE, "$1")
+                .replace(TV_MD_CODE_RE, "$1")
+                .replace(TV_MD_BOLD_RE, "$1")
+                .trim()
+            if (plain.isEmpty()) continue
+
+            if (bulletCount >= maxBullets) {
                 truncated = true
                 break
             }
-            val line = "• $item"
-            if (shown.isNotEmpty() && chars + line.length + 1 > maxChars) {
+
+            val line = "• $plain"
+            val headingExtra = pendingHeading?.let { h ->
+                if (shown.isEmpty()) h.length else 2 + h.length
+            } ?: 0
+            val bulletSep = if (shown.isEmpty() && pendingHeading == null) 0 else 1
+            val extraChars = headingExtra + bulletSep + line.length
+            if (bulletCount > 0 && chars + extraChars > maxChars) {
                 truncated = true
                 break
+            }
+
+            if (pendingHeading != null) {
+                if (shown.isNotEmpty()) shown.add("")
+                shown.add(pendingHeading)
+                chars += headingExtra
+                pendingHeading = null
             }
             shown.add(line)
-            chars += line.length + 1
+            bulletCount += 1
+            chars += bulletSep + line.length
         }
         if (truncated) shown.add("• …")
         return shown.joinToString("\n")

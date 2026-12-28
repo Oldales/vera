@@ -86,6 +86,7 @@ class PlayerControls(
     private val stream: JSONObject = JSONObject(),
     /** A subtitle picked or switched off by the viewer (the player then shows the current line at once) */
     private val onUserSubtitleAction: () -> Unit = {},
+    private val standbyFormat: (String) -> androidx.media3.common.Format? = { null },
     private val onAttachLateSubtitle: (LateSubtitle) -> Unit = {},
 ) : Controls {
     override fun lateSubtitlesUpdated(list: List<LateSubtitle>) {
@@ -124,6 +125,7 @@ class PlayerControls(
         handler = handler,
         onAttachLateSubtitle = { sub, _ -> onAttachLateSubtitle(sub) },
         onUserSubtitleAction = onUserSubtitleAction,
+        standbyFormat = standbyFormat,
     )
 
     private val hide = Runnable { if (!panelOpen) hide() }

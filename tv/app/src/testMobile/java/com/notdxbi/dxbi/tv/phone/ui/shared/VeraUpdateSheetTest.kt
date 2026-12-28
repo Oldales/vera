@@ -92,6 +92,29 @@ class VeraUpdateSheetTest {
     }
 
     @Test
+    fun parseReleaseNotesKeepsCategoryHeadingsAndCompactAreaBulletsInline() {
+        val raw = """
+            #### New
+            - **Player:** Quick language switcher.
+
+            #### Fixed
+            - **Subtitles:** Fixed timing drift after seeking.
+        """.trimIndent()
+
+        val parsed = parseReleaseNotes(raw)
+        assertFalse(parsed.truncated)
+        assertEquals(
+            listOf(
+                ReleaseNoteLine.Heading("New"),
+                ReleaseNoteLine.Bullet("**Player:** Quick language switcher."),
+                ReleaseNoteLine.Heading("Fixed"),
+                ReleaseNoteLine.Bullet("**Subtitles:** Fixed timing drift after seeking."),
+            ),
+            parsed.lines,
+        )
+    }
+
+    @Test
     fun formatUpdateBytesFormatsZeroKbAndMb() {
         assertEquals("0 KB", formatUpdateBytes(0L))
         assertEquals("", formatUpdateBytes(-5L))

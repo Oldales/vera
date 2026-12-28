@@ -99,20 +99,36 @@ struct SmallLumi: View {
     }
 }
 
-/** Release notes, as the update offer and What's new show them: each a title and a sentence, older ones a bullet */
+/** Release notes, as the update offer and What's new show them: grouped categories with compact bullets, or legacy titled items */
 struct ReleaseNotes: View {
     var lines: [String]
 
+    private var entries: [WhatsNew.Entry] { WhatsNew.entries(lines) }
+
+    private var spacing: CGFloat {
+        if entries.contains(where: { if case .item = $0 { return true }; return false }) { return VeraSpace.lg }
+        if entries.contains(where: { if case .heading = $0 { return true }; return false }) { return VeraSpace.sm }
+        return VeraSpace.md
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: VeraSpace.lg) {
-            ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
-                if let item = WhatsNew.splitItem(line) {
+        VStack(alignment: .leading, spacing: spacing) {
+            ForEach(Array(entries.enumerated()), id: \.offset) { index, entry in
+                switch entry {
+                case .heading(let title):
+                    Text(title)
+                        .veraFont(.card)
+                        .foregroundStyle(Dx.text)
+                        .padding(.top, index == 0 ? 0 : VeraSpace.md)
+                        .padding(.bottom, VeraSpace.xs)
+                        .accessibilityAddTraits(.isHeader)
+                case .item(let title, let body):
                     VStack(alignment: .leading, spacing: VeraSpace.xs) {
-                        Text(item.title).veraFont(.card).foregroundStyle(Dx.text)
-                        Text(styled(item.body)).veraFont(.small).foregroundStyle(Dx.secondary)
+                        Text(title).veraFont(.card).foregroundStyle(Dx.text)
+                        Text(styled(body)).veraFont(.small).foregroundStyle(Dx.secondary)
                     }
                     .accessibilityElement(children: .combine)
-                } else {
+                case .bullet(let line):
                     HStack(alignment: .firstTextBaseline, spacing: VeraSpace.sm) {
                         Text("•").foregroundStyle(Dx.muted).accessibilityHidden(true)
                         Text(styled(line)).foregroundStyle(Dx.secondary)
@@ -123,8 +139,14 @@ struct ReleaseNotes: View {
         }
     }
 
-    /** The notes' **bold** */
+    /** The notes' **bold**, highlighted in primary ivory to stand out inline */
     private func styled(_ line: String) -> AttributedString {
-        (try? AttributedString(markdown: line, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(line)
+        guard var attributed = try? AttributedString(markdown: line, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) else {
+            return AttributedString(line)
+        }
+        for run in attributed.runs where run.inlinePresentationIntent?.contains(.stronglyEmphasized) == true {
+            attributed[run.range].foregroundColor = Dx.text
+        }
+        return attributed
     }
 }
