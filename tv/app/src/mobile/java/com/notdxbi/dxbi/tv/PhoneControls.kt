@@ -95,6 +95,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -1567,7 +1568,7 @@ class PhoneControls(
             val delay = sync.shift(0)
             Setting("Timing") {
                 Stepper("%+.2f s".format(delay / 1000f), { sync.shift(-250) }) { sync.shift(+250) }
-                if (if (sync.on && sync.possible) sync.says == SyncSays.HELD else delay != 0L) Text("Reset", color = VeraTokens.TextSecondary, fontSize = 13.sp, modifier = Modifier.padding(start = 10.dp).veraPress(0.95f).clip(CircleShape).clickable { sync.again(); picked() }.padding(horizontal = 8.dp, vertical = 6.dp))
+                if (if (sync.on && sync.possible) sync.says == SyncSays.HELD else delay != 0L) Text("Reset", color = VeraTokens.TextSecondary, fontSize = 13.sp, maxLines = 1, softWrap = false, modifier = Modifier.padding(start = 10.dp).veraPress(0.95f).clip(CircleShape).clickable { sync.again(); picked() }.padding(horizontal = 8.dp, vertical = 6.dp))
             }
         }
     }
@@ -1688,7 +1689,7 @@ class PhoneControls(
                     if (tag != null) Text(tag.uppercase(), color = Color(accent), fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp,
                         modifier = Modifier.padding(start = 8.dp).border(1.dp, Color(accent).copy(alpha = 0.7f), RoundedCornerShape(4.dp)).padding(horizontal = 5.dp, vertical = 1.dp))
                 }
-                if (detail.isNotEmpty()) Text(detail, color = VeraTokens.TextSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (detail.isNotEmpty()) Text(detail, color = VeraTokens.TextSecondary, fontSize = 12.sp, maxLines = if (LocalDensity.current.fontScale > 1f) 2 else 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -1697,7 +1698,7 @@ class PhoneControls(
     @Composable
     private fun Setting(name: String, content: @Composable () -> Unit) {
         Row(Modifier.fillMaxWidth().heightIn(min = 42.dp).padding(start = 18.dp, end = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(name, color = VeraTokens.TextPrimary, fontSize = 14.sp, modifier = Modifier.width(70.dp))
+            Text(name, color = VeraTokens.TextPrimary, fontSize = 14.sp, modifier = Modifier.width(70.dp * LocalDensity.current.fontScale.coerceIn(1f, 1.3f)))
             content()
         }
     }
@@ -1749,7 +1750,7 @@ class PhoneControls(
     private fun Stepper(value: String, onLess: () -> Unit, onMore: () -> Unit) {
         Row(Modifier.height(32.dp).clip(CircleShape).border(1.dp, VeraTokens.BorderStrong, CircleShape), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.width(40.dp).fillMaxHeight().veraPress(0.95f).clickable { onLess(); picked() }, contentAlignment = Alignment.Center) { Text("−", color = VeraTokens.TextPrimary, fontSize = 17.sp) }
-            Text(value, color = VeraTokens.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.width(64.dp))
+            Text(value, color = VeraTokens.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, textAlign = androidx.compose.ui.text.style.TextAlign.Center, maxLines = 1, softWrap = false, modifier = Modifier.widthIn(min = 64.dp))
             Box(Modifier.width(40.dp).fillMaxHeight().veraPress(0.95f).clickable { onMore(); picked() }, contentAlignment = Alignment.Center) { Text("+", color = VeraTokens.TextPrimary, fontSize = 17.sp) }
         }
     }
