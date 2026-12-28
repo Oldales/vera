@@ -161,7 +161,7 @@ Always check a phone change in the running app: some crashes only show up there.
 Ordering, eligibility, parity and state-machine rules are specified in `vera/proofs/*.lean` (`PickerSpec`,
 `AdultSafetySpec`, `SeriesMergeSpec`, `PartySpec`, `ProfileIsolationSpec`, `DeleteDataSpec`, `ViewerSafetySpec`, `SubtitleAutoSpec`, `SubtitleSignSpec`, `SubtitleReadSpec`, `SubtitleStageSpec`, `SubtitleKeptSpec`, `SubtitleSyncSpec`, `BorrowAudioSpec`,
 `RecommendationSpec`, `MoreLikeCacheSpec`, `CalmFadeSpec`, `TvHomeFocusSpec`, `CatalogScoringSpec`, `UpdateSheetSpec`, `UpdateInstallSpec`,
-`WhatsNewSpec`, `RefreshReminderSpec`, `SetupWizardSpec`, `TvNavSpec`, `TvHomeSpec`, `TvSearchSpec`, `TvSettingsSpec`, `CastRelaySpec`, `PageHistorySpec`, `EngineLockSpec`, `EngineHttpSpec`, `SyncPaceSpec`, `SyncQuotaSpec`, `CatalogStaticSpec`, `SyncPruneSpec`, `SyncStoreSpec`, …). Change the proof before the code, and keep each file clean:
+`WhatsNewSpec`, `ReleaseNotesSpec`, `RefreshReminderSpec`, `SetupWizardSpec`, `TvNavSpec`, `TvHomeSpec`, `TvSearchSpec`, `TvSettingsSpec`, `CastRelaySpec`, `PageHistorySpec`, `EngineLockSpec`, `EngineHttpSpec`, `SyncPaceSpec`, `SyncQuotaSpec`, `CatalogStaticSpec`, `SyncPruneSpec`, `SyncStoreSpec`, …). Change the proof before the code, and keep each file clean:
 `lean vera/proofs/<File>.lean` with zero `sorry`s, errors or warnings.
 
 ## Stream safety
@@ -330,17 +330,21 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   `vera/REV`, runs `node vera/version.mjs`, and adds `vera/notes/<version>.md` in the same commit.
 - Release notes in `vera/notes/<version>.md` are written for someone opening the app to watch something, not a developer
   (plain language, no file/class/internal/security-plumbing jargon). `vera/release-notes.mjs --check` enforces this for
-  `2.38.624+`: every bullet uses `- **Short title** — One short plain sentence.` (title ≤ 45 chars, body ≤ 180 chars,
-  no backticks or technical/security-plumbing jargon), and each device's combined view (`All devices` + that device)
-  stays within 6 bullets and 700 chars; roll behind-the-scenes security/plumbing fixes into one plain line unless the
-  viewer needs to do something. Files must start with `## What's new` followed only by the device headings that have
-  changes: `### All devices`, `### Android phone and tablet`, `### TV`, `### Windows`, `### iPhone and iPad` (omit empty
-  headings; each heading takes `- ` bullets). Check with `node vera/release-notes.mjs --check <version>` or preview the
-  published body (which appends `## Which file do I download?` and checksums) with
-  `node vera/release-notes.mjs --render <version>`.
+  `2.38.624+`: every bullet uses `- **Area:** One short plain sentence.` (preferred compact format) or the legacy
+  `- **Short title** — One short plain sentence.` format (title ≤ 45 chars, body ≤ 220 chars, no backticks or
+  technical/security-plumbing jargon), and each device's combined view (`All devices` + that device) stays within 15
+  bullets and 1800 chars; roll behind-the-scenes security/plumbing fixes into one plain line unless the viewer needs to
+  do something. Files must start with `## What's new` followed only by the device headings that have changes:
+  `### All devices`, `### Android phone and tablet`, `### TV`, `### Windows`, `### iPhone and iPad` (omit empty
+  headings). Inside each device section, group bullets under optional `#### New`, `#### Improved`, and `#### Fixed`
+  category headings (merged across `All devices` + the current device in `New → Improved → Fixed` order, proved in
+  `ReleaseNotesSpec.lean`). Check with `node vera/release-notes.mjs --check <version>` or preview the published body
+  (which appends `## Which file do I download?` and checksums) with `node vera/release-notes.mjs --render <version>`.
 - Pushing to `main` runs `.github/workflows/build.yml`, which validates `vera/notes/<version>.md` before building,
   tests, builds every platform and publishes a release with the files listed in `vera/FILES` (including
-  `SHA256SUMS.txt`). `beta/<name>` branches publish pre-releases through `beta.yml`.
+  `SHA256SUMS.txt`). `beta/<name>` branches publish pre-releases through `beta.yml`, generating per-build categorized
+  notes from commits since the previous beta or release tag (`vera/beta-notes.mjs`) for the GitHub pre-release, the
+  bundled `whats-new.md` (`VERA_WHATS_NEW_FILE`), and SideStore's `vera-beta.json`.
 - Upstream dx.bi is tracked in `vera/UPSTREAM` and the `upstream` remote
   (`https://github.com/notdxbi/dxbi-stremio`). Merge or cherry-pick upstream changes on purpose, and port any upstream
   edit inside a `VERA:BEGIN..END` block into its module under `vera/` before syncing.

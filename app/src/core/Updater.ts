@@ -154,16 +154,22 @@ class Updater {
     }
 
     /**
-     * Extracts user-facing release notes for Windows from a GitHub release body.
-     * Keeps only bullets under `### All devices` and `### Windows` inside `## What's new`.
+     * Extracts user-facing release notes for Windows from a GitHub release body or `whats-new.md`.
+     * Keeps only `### All devices` and `### Windows` inside `## What's new`, merging optional
+     * `#### New`, `#### Improved`, and `#### Fixed` categories in canonical order
+     * (proved in `vera/proofs/ReleaseNotesSpec.lean`).
      * Returns null when there are no bullets for Windows (including older release formats).
      */
     public static extractWindowsReleaseNotes(body: string | null | undefined): string | null {
         if (typeof body !== "string" || !body.trim()) return null;
 
-        const allBullets: string[] = [];
-        const winBullets: string[] = [];
+        type Buckets = { general: string[]; New: string[]; Improved: string[]; Fixed: string[] };
+        const emptyBuckets = (): Buckets => ({ general: [], New: [], Improved: [], Fixed: [] });
+        const allBuckets = emptyBuckets();
+        const winBuckets = emptyBuckets();
+
         let inWhatsNew = false;
+        let activeBuckets: Buckets | null = null;
         let activeList: string[] | null = null;
         let inBullet = false;
 
@@ -184,14 +190,26 @@ class Updater {
             const subMatch = /^###\s+(.+)$/.exec(trimmed);
             if (subMatch) {
                 const heading = subMatch[1].trim().toLowerCase();
-                if (heading === "all devices") activeList = allBullets;
-                else if (heading === "windows") activeList = winBullets;
+                if (heading === "all devices") activeBuckets = allBuckets;
+                else if (heading === "windows") activeBuckets = winBuckets;
+                else activeBuckets = null;
+                activeList = activeBuckets ? activeBuckets.general : null;
+                inBullet = false;
+                continue;
+            }
+
+            const catMatch = /^####\s+(.+)$/.exec(trimmed);
+            if (catMatch) {
+                const cat = catMatch[1].trim().toLowerCase();
+                if (activeBuckets && cat === "new") activeList = activeBuckets.New;
+                else if (activeBuckets && cat === "improved") activeList = activeBuckets.Improved;
+                else if (activeBuckets && cat === "fixed") activeList = activeBuckets.Fixed;
                 else activeList = null;
                 inBullet = false;
                 continue;
             }
 
-            if (/^#{4,6}\s+/.test(trimmed)) {
+            if (/^#{5,6}\s+/.test(trimmed)) {
                 activeList = null;
                 inBullet = false;
                 continue;
@@ -218,8 +236,22 @@ class Updater {
             }
         }
 
-        const combined = [...allBullets, ...winBullets];
-        return combined.length > 0 ? combined.join("\n") : null;
+        const general = [...allBuckets.general, ...winBuckets.general];
+        const groups: Array<{ name: string; items: string[] }> = [
+            { name: "New", items: [...allBuckets.New, ...winBuckets.New] },
+            { name: "Improved", items: [...allBuckets.Improved, ...winBuckets.Improved] },
+            { name: "Fixed", items: [...allBuckets.Fixed, ...winBuckets.Fixed] },
+        ].filter((g) => g.items.length > 0);
+
+        if (general.length === 0 && groups.length === 0) return null;
+        if (groups.length === 0) return general.join("\n");
+
+        const blocks: string[] = [];
+        if (general.length > 0) blocks.push(general.join("\n"));
+        for (const { name, items } of groups) {
+            blocks.push(`#### ${name}\n${items.join("\n")}`);
+        }
+        return blocks.join("\n\n");
     }
 
     private static getCrypto(): typeof import("crypto") {

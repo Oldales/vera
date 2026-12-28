@@ -12,6 +12,7 @@ import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.InputFile
 import org.gradle.api.tasks.InputFiles
 import org.gradle.api.tasks.Internal
+import org.gradle.api.tasks.Optional
 import org.gradle.api.tasks.OutputDirectory
 import org.gradle.api.tasks.OutputFile
 import org.gradle.api.tasks.PathSensitive
@@ -242,6 +243,11 @@ abstract class BundleVeraAssetsTask @Inject constructor(
     abstract val syncEndpoint: Property<String>
 
     @get:InputFile
+    @get:Optional
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val whatsNewFile: RegularFileProperty
+
+    @get:InputFile
     @get:PathSensitive(PathSensitivity.RELATIVE)
     abstract val scriptFile: RegularFileProperty
 
@@ -261,9 +267,11 @@ abstract class BundleVeraAssetsTask @Inject constructor(
         val scriptPath = scriptFile.get().asFile.absolutePath
         val target = targetName.get()
         val endpoint = syncEndpoint.get()
+        val whatsNewPath = whatsNewFile.orNull?.asFile?.absolutePath ?: ""
         execOps.exec {
             workingDir(repoDir)
             environment("VERA_SYNC_ENDPOINT", endpoint)
+            environment("VERA_WHATS_NEW_FILE", whatsNewPath)
             commandLine("node", scriptPath, "--target", target, "--out", outDir.absolutePath)
         }
     }
@@ -312,6 +320,11 @@ androidComponents {
             // it: the engine they talk to, and none of the page's own TV screens, intro or sounds under them)
             targetName.set(if (flavor == "tv" && nativeTv) "mobile" else flavor)
             syncEndpoint.set(providers.environmentVariable("VERA_SYNC_ENDPOINT").orElse(""))
+            val whatsNewEnv = providers.environmentVariable("VERA_WHATS_NEW_FILE").orNull?.trim().orEmpty()
+            if (whatsNewEnv.isNotEmpty()) {
+                val f = File(whatsNewEnv)
+                if (f.isFile) whatsNewFile.set(f)
+            }
             workingDir.set(repoDir)
             scriptFile.set(repoDir.file("vera/build-bundles.mjs"))
             sourceInputs.from(

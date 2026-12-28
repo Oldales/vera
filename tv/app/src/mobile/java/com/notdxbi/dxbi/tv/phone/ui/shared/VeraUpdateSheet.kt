@@ -187,12 +187,13 @@ fun VeraUpdateHost() {
 private fun noteListSpacing(lines: List<ReleaseNoteLine>): Dp = when {
     lines.isEmpty() -> VeraSpace.xs
     lines.any { it is ReleaseNoteLine.Item } -> VeraSpace.lg
+    lines.any { it is ReleaseNoteLine.Heading } -> VeraSpace.sm
     else -> VeraSpace.md
 }
 
 /** One heading, titled item, bullet or paragraph of release notes, as the update offer and the What's new sheet show them */
 @Composable
-private fun ReleaseNoteRow(line: ReleaseNoteLine) {
+private fun ReleaseNoteRow(line: ReleaseNoteLine, isFirst: Boolean = false) {
     when (line) {
         is ReleaseNoteLine.Heading -> {
             Text(
@@ -200,7 +201,9 @@ private fun ReleaseNoteRow(line: ReleaseNoteLine) {
                 color = Dx.Text,
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(top = VeraSpace.xs),
+                modifier = Modifier
+                    .padding(top = if (isFirst) 0.dp else VeraSpace.md, bottom = VeraSpace.xs)
+                    .semantics { heading() },
             )
         }
         is ReleaseNoteLine.Item -> {
@@ -302,7 +305,7 @@ private fun VeraWhatsNewSheet(whatsNew: VeraUpdatePrompt.WhatsNew) {
                     .padding(vertical = VeraSpace.lg),
                 verticalArrangement = Arrangement.spacedBy(noteListSpacing(notes.lines)),
             ) {
-                notes.lines.forEach { ReleaseNoteRow(it) }
+                notes.lines.forEachIndexed { index, line -> ReleaseNoteRow(line, isFirst = index == 0) }
             }
             Spacer(Modifier.height(VeraSpace.sm))
             VeraButton(
@@ -472,7 +475,7 @@ private fun VeraUpdateSheetContent(
                             verticalArrangement = Arrangement.spacedBy(noteListSpacing(parsedNotes.lines)),
                         ) {
                             if (parsedNotes.lines.isNotEmpty()) {
-                                parsedNotes.lines.forEach { ReleaseNoteRow(it) }
+                                parsedNotes.lines.forEachIndexed { index, line -> ReleaseNoteRow(line, isFirst = index == 0) }
                             } else {
                                 Text(
                                     "Includes the latest fixes and improvements.",
