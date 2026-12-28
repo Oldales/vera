@@ -161,7 +161,8 @@ import com.notdxbi.dxbi.tv.playback.SubtitleSync
 import com.notdxbi.dxbi.tv.playback.SyncSays
 import com.notdxbi.dxbi.tv.playback.AudioVersion
 import com.notdxbi.dxbi.tv.playback.MenuLanguage
-import com.notdxbi.dxbi.tv.playback.MenuRows
+import com.notdxbi.dxbi.tv.playback.LanguageMenu
+import com.notdxbi.dxbi.tv.playback.audio
 import com.notdxbi.dxbi.tv.playback.VeraLanguageMenu
 import com.notdxbi.dxbi.tv.playback.VeraSubtitles
 import com.notdxbi.dxbi.tv.playback.createExoTrackController
@@ -517,12 +518,6 @@ class PhoneControls(
         return true
     }
 
-    /** A menu since it opened: the viewer's languages as they were then, and the rows, which move for nothing. ([rows] isn't
-     *  Compose state: looking again at the same languages gives the same rows, so any redraw may do it.) */
-    private class LanguageMenu(val wanted: List<String>) {
-        var rows = MenuRows()
-    }
-
     // (state: a menu opened again while its page is still on its way out is drawn anew)
     private var subtitleMenu by mutableStateOf(LanguageMenu(emptyList()))
     private var audioMenu by mutableStateOf(LanguageMenu(emptyList()))
@@ -531,8 +526,8 @@ class PhoneControls(
 
     /** Subtitles or Audio, from the first page */
     private fun languages(p: Page) {
-        subtitleMenu = LanguageMenu(tracks.subtitleMenuLanguages())
-        audioMenu = LanguageMenu(tracks.audioMenuLanguages())
+        // (the other one can still be on its way out)
+        if (p == Page.Audio) audioMenu = LanguageMenu(tracks.audioMenuLanguages()) else subtitleMenu = LanguageMenu(tracks.subtitleMenuLanguages())
         openLanguage = null
         page = p
     }
@@ -1401,7 +1396,7 @@ class PhoneControls(
 
     /** The version at the top of the menu: the viewer's first language, at its best */
     private fun firstSubtitle(all: List<MenuLanguage<SubtitleChoice>>) =
-        VeraLanguageMenu.of(VeraLanguageMenu.look(subtitleMenu.rows, all, subtitleMenu.wanted, null).main, all).firstOrNull()?.versions?.first()?.of
+        subtitleMenu.apply { look(all, null) }.main(all).firstOrNull()?.versions?.first()?.of
 
     // (a borrowed one that was lost stays in the player's list until the video is made anew)
     private fun audioLanguages() =
@@ -1459,8 +1454,8 @@ class PhoneControls(
         plays: (T) -> Boolean, enabled: (T) -> Boolean, getting: Boolean, status: (T) -> VersionStatus?, pick: (T) -> Unit,
     ) {
         val playing = all.firstOrNull { l -> l.versions.any { plays(it.of) } }?.key
-        menu.rows = VeraLanguageMenu.look(menu.rows, all, menu.wanted, playing)
-        items(VeraLanguageMenu.of(if (more) menu.rows.more else menu.rows.main, all), key = { it.key }) { language ->
+        menu.look(all, playing)
+        items(if (more) menu.more(all) else menu.main(all), key = { it.key }) { language ->
             val on = language.key == playing
             val best = VeraLanguageMenu.best(language.versions) { status(it) == VersionStatus.FAILED }
             val can = enabled(best)
@@ -1471,16 +1466,16 @@ class PhoneControls(
                 onVersion = { v -> if (!plays(v) || getting) pick(v) },
             ) {
                 when (VeraLanguageMenu.tap(on, getting, language.versions.size)) {
-                    VeraLanguageMenu.Tap.PLAY -> { openLanguage = null; menu.rows = VeraLanguageMenu.look(menu.rows, all, menu.wanted, language.key); pick(best) }
+                    VeraLanguageMenu.Tap.PLAY -> { openLanguage = null; menu.look(all, language.key); pick(best) }
                     VeraLanguageMenu.Tap.KEEP -> language.versions.first { plays(it.of) }.let { pick(it.of) }
                     VeraLanguageMenu.Tap.VERSIONS -> openLanguage = if (openLanguage == language.key) null else language.key
                     VeraLanguageMenu.Tap.NOTHING -> Unit
                 }
             }
         }
-        val under = VeraLanguageMenu.of(menu.rows.more, all).size
+        val under = menu.more(all).size
         if (!more && under > 0) item(key = "more languages") {
-            Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).veraPress(0.982f).clickable { menu.rows = VeraLanguageMenu.sorted(menu.rows, all); page = morePage }.padding(start = 48.dp, end = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).veraPress(0.982f).clickable { menu.sort(all); page = morePage }.padding(start = 48.dp, end = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("More languages", color = VeraTokens.TextPrimary, fontSize = 14.sp, modifier = Modifier.weight(1f))
                 Text("$under", color = VeraTokens.TextSecondary, fontSize = 13.sp)
                 Icon(VeraUiIcons.ChevronRight, contentDescription = null, tint = VeraTokens.TextTertiary, modifier = Modifier.size(20.dp))

@@ -6,12 +6,14 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
-- **Calmer Subtitles and Audio menus in the player (Android phone and tablet):** both list languages now, each once, yours first
+- **Calmer Subtitles and Audio menus in the player (Android phone, tablet & TV) and while casting:** both list languages now, each once, yours first
   and the rest under *More languages*. A tap plays the language's best version; a tap on the one that plays opens its
   versions (SDH, 5.1, an addon's). Subtitles go on and off with a switch next to the menu's name instead of an *Off* row, *Size and
   timing* and *Sound* have a page of their own, and a language from another copy looks like any other, with a small
-  spinner while Vera gets it. *Best match*, *All subtitles* and *Language* are gone. Casts, the TV and the iPhone keep their menus
-  (`VeraLanguageMenu.kt`, `PhoneControls.kt`, `LanguageMenuSpec.lean`).
+  spinner while Vera gets it. *Best match*, *All subtitles* and *Language* are gone. The cast sheet and the TV
+  player's menus work the same way; on the TV a pick leaves the menu open, *Timing* is a page of its own, and Back goes a page back
+  before it closes the menu. The iPhone keeps its menus
+  (`VeraLanguageMenu.kt`, `PhoneControls.kt`, `CastLanguages.kt`, `PlayerControls.kt`, `LanguageMenuSpec.lean`).
 
 - **Stream and profile safety (all devices)** — Vera checks filenames, URL folders and visible redirects before handing off a video. Unrelated releases need manual selection, even when the optional AI check is unavailable. These checks also cover alternate audio and Cast subtitle timing. Vera skips adult providers and catalog options with 18+ off. A saved adult classification survives a metadata refresh. Search, previews, cached extras and marked downloads respect the current Viewer’s 18+ setting.
 

@@ -41,10 +41,7 @@ object BorrowRules {
 
     private val LATIN = Regex("""latin|\blat[ao]m\b|m[eé]xic|\b419\b""", RegexOption.IGNORE_CASE)
     private val BRAZIL = Regex("""bra[sz]il""", RegexOption.IGNORE_CASE)
-    private val DESCRIBED = Regex("""comment|coment|kommentar|descri|\bAD\b""", RegexOption.IGNORE_CASE)
-
-    /** A track that talks about the picture or the film, by its name */
-    fun described(label: String?) = DESCRIBED.containsMatchIn(label.orEmpty())
+    private fun described(label: String?) = VeraLanguageMenu.described(label)
 
     /** Whether a track is the kind of the language its region names; null when the track doesn't say */
     private fun region(track: BorrowSpoken): String? {

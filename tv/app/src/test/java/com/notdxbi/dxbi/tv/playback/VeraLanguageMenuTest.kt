@@ -90,7 +90,7 @@ class VeraLanguageMenuTest {
 
     @Test
     fun `sound without a language goes with the one it names`() {
-        val all = VeraLanguageMenu.audio(listOf(track("1", "en"), track("2", null, "English Stereo", 2, null), track("3", null, "Main")), "b", emptyList(), emptyList())
+        val all = VeraLanguageMenu.audio(listOf(track("1", "en"), track("2", null, "English Stereo", 2, null), track("3", null, "Main")), emptyList(), VeraLanguageMenu::menuAudio)
         assertEquals(listOf("English", "Main"), names(all))
         assertEquals(listOf("5.1 | Dolby Digital+", "Stereo"), titles(all[0]))
     }
@@ -141,39 +141,20 @@ class VeraLanguageMenuTest {
         AudioTrackOption(id, 0, 0, lang, label, channels, mime, isCommentary = commentary, isSupported = plays, detail = PlayerTrackController.audioDetail(channels, mime, plays))
 
     @Test
-    fun `audio from another copy is a language like any other`() {
-        val all = VeraLanguageMenu.audio(
-            listOf(
-                track("c", "en", "Director's Commentary", 2, null, commentary = true), track("t", "en", null, 8, "audio/true-hd", plays = false),
-                track("1", "en"), track("2", "en", "English Stereo", 2, null), track("b", "de", channels = 2, mime = null),
-            ),
-            borrowed = "b",
-            others = listOf(BorrowLanguage("Spanish (Latino)", "spa", "latin"), BorrowLanguage("Spanish", "spa"), BorrowLanguage("Japanese", "jpn")),
-            wanted = emptyList(),
-        )
-        assertEquals(listOf("English", "German", "Japanese", "Spanish"), names(all))
-        assertEquals(
-            listOf("5.1 | Dolby Digital+", "Stereo", "Director's Commentary | Stereo", "7.1 | TrueHD · can't play here"),
-            titles(all[0]),
-        )
-        assertEquals(listOf("Stereo | From another copy"), titles(all[1]))
-        assertEquals(listOf("From another copy"), titles(all[2]))
-        assertEquals(listOf("Latin America | From another copy", "From another copy"), titles(all[3]))
-    }
-
-    @Test
-    fun `the video's own sound goes before another copy's, and sound for the blind after it`() {
-        val spanish = VeraLanguageMenu.audio(
-            listOf(track("a", "es", "Audio description"), track("1", "es-ES")), "b", listOf(BorrowLanguage("Spanish (Latino)", "spa", "latin")), emptyList(),
-        ).single()
-        assertEquals(listOf("Spain | 5.1 · Dolby Digital+", "Latin America | From another copy", "Audio description | 5.1 · Dolby Digital+"), titles(spanish))
-    }
-
-    @Test
     fun `a tap on what plays opens its versions and never starts it anew`() {
         assertEquals(Tap.PLAY, VeraLanguageMenu.tap(plays = false, getting = true, count = 3))
         assertEquals(Tap.VERSIONS, VeraLanguageMenu.tap(plays = true, getting = false, count = 2))
         assertEquals(Tap.NOTHING, VeraLanguageMenu.tap(plays = true, getting = false, count = 1))
         assertEquals("the one on its way isn't wanted any more", Tap.KEEP, VeraLanguageMenu.tap(plays = true, getting = true, count = 2))
+    }
+
+    @Test
+    fun `the one known to fit the video goes first in its language, but not before a whole one`() {
+        val fits = Sub("en", "Fits", VeraSubtitles.FROM_ADDON)
+        val signs = Sub("en", "Signs", VeraSubtitles.FROM_ADDON)
+        val all = listOf(Sub("en"), fits, signs)
+        assertEquals(listOf("Fits", "In the file", "Signs"), VeraLanguageMenu.subtitles(all, emptyList(), best = { it === fits }).single().versions.map { it.title })
+        assertEquals(listOf("In the file", "Fits", "Signs"), VeraLanguageMenu.subtitles(all, emptyList(), best = { it === signs }).single().versions.map { it.title })
+        assertEquals("OpenSubtitles", VeraLanguageMenu.subtitles(listOf(Sub("en")), emptyList(), from = { "OpenSubtitles" }).single().versions.single().title)
     }
 }

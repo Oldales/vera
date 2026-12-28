@@ -12,16 +12,29 @@ data class MenuVersion<T>(val of: T, val title: String, val detail: String)
  *  that aren't under More languages too */
 data class MenuRows(val main: List<String> = emptyList(), val base: List<String> = emptyList(), val more: List<String> = emptyList())
 
-/** A version of a language in the Audio menu */
-sealed interface AudioVersion {
-    /** One the player has; [borrowed]: its sound comes from another copy */
-    data class Track(val option: AudioTrackOption, val borrowed: Boolean) : AudioVersion
-    /** One another copy says it has */
-    data class Elsewhere(val language: BorrowLanguage) : AudioVersion
+/** A sound track, as far as the menu goes. [facts]: what it is ("5.1 · Dolby Digital+"). [kind]: which kind of the language it
+ *  is, when its tag doesn't say ("Brazil"). [elsewhere]: its sound is another copy's */
+data class MenuAudio(
+    val lang: String?, val label: String?, val facts: String = "", val commentary: Boolean = false, val plays: Boolean = true,
+    val kind: String? = null, val elsewhere: Boolean = false,
+)
+
+/** A menu since it opened: [wanted] are the viewer's languages as they were then, and its rows move for nothing. (The rows
+ *  aren't Compose state: looking again at the same languages gives the same rows, so any redraw may do it.) */
+class LanguageMenu(val wanted: List<String>) {
+    var rows = MenuRows()
+        private set
+
+    /** [keep]: the key of the language that plays, or was just picked */
+    fun look(all: List<MenuLanguage<*>>, keep: String?) { rows = VeraLanguageMenu.look(rows, all, wanted, keep) }
+    /** As More languages opens */
+    fun sort(all: List<MenuLanguage<*>>) { rows = VeraLanguageMenu.sorted(rows, all) }
+    fun <T> main(all: List<MenuLanguage<T>>) = VeraLanguageMenu.of(rows.main, all)
+    fun <T> more(all: List<MenuLanguage<T>>) = VeraLanguageMenu.of(rows.more, all)
 }
 
 /**
- * Vera: the phone player's Subtitles and Audio menus list languages, each once. A tap plays the language's best version,
+ * Vera: the players' and the cast sheet's Subtitles and Audio menus list languages, each once. A tap plays the language's best version,
  * and a tap on the one that plays opens its versions. Pure, as proved in `vera/proofs/LanguageMenuSpec.lean`.
  */
 object VeraLanguageMenu {
@@ -70,16 +83,18 @@ object VeraLanguageMenu {
 
     // ---- Subtitles
 
-    /** A whole one before signs only, then the file's own, the stream's and the addons' */
-    fun <T : VeraSubtitleInfo> subtitles(all: List<T>, wanted: List<String>): List<MenuLanguage<T>> {
+    /** A whole one before signs only, then the one known to fit this video [best], the file's own, the stream's and the
+     *  addons'. [from]: where one is from, in words */
+    fun <T : VeraSubtitleInfo> subtitles(all: List<T>, wanted: List<String>, best: (T) -> Boolean = { false }, from: (T) -> String = ::source): List<MenuLanguage<T>> {
         val key = keys(wanted + all.mapNotNull { it.lang })
         return languages(all.groupBy { key(it.lang, it.label) }, { it.lang }, { it.label }) { key, c ->
             val signs = VeraSubtitles.isSigns(c)
-            val source = VeraSubtitles.SOURCE_NAMES.getOrElse(c.source) { VeraSubtitles.SOURCE_NAMES[VeraSubtitles.IN_FILE] }
             val title = extra(key, c.lang, c.label) ?: if (signs) "Signs only" else region(c.lang)
-            Sorted(MenuVersion(c, title ?: source, if (title != null) source else ""), if (signs) 1 else 0, c.source)
+            Sorted(MenuVersion(c, title ?: from(c), if (title != null) from(c) else ""), if (signs) 1 else 0, if (best(c)) -1 else c.source)
         }
     }
+
+    private fun source(c: VeraSubtitleInfo) = VeraSubtitles.SOURCE_NAMES.getOrElse(c.source) { VeraSubtitles.SOURCE_NAMES[VeraSubtitles.IN_FILE] }
 
     /** What a track is grouped by. Files often leave a track untagged and name it "English": it goes with those of the
      *  language among [tags] that it names; "" when it says none */
@@ -96,37 +111,29 @@ object VeraLanguageMenu {
 
     // ---- Audio
 
-    /** One this phone can play before one it can't, then the dialogue before a commentary, then the video's own before
-     *  another copy's. [borrowed]: the id of the player's track that is another copy's */
-    fun audio(own: List<AudioTrackOption>, borrowed: String, others: List<BorrowLanguage>, wanted: List<String>): List<MenuLanguage<AudioVersion>> {
-        val all = own.map { AudioVersion.Track(it, borrowed = it.id == borrowed) } + others.map { AudioVersion.Elsewhere(it) }
-        fun label(v: AudioVersion) = (v as? AudioVersion.Track)?.option?.label
-        val key = keys(wanted + all.mapNotNull(::lang))
-        return languages(all.groupBy { key(lang(it), label(it)) }, ::lang, ::label) { key, v ->
-            when (v) {
-                is AudioVersion.Track -> {
-                    val o = v.option
-                    val aside = o.isCommentary || BorrowRules.described(o.label)
-                    val title = extra(key, o.lang, o.label) ?: if (o.isCommentary) "Commentary" else region(o.lang)
-                    val about = o.detail.split(" · ").filter { it.isNotEmpty() && !it.equals(title, ignoreCase = true) }
-                    val line = listOfNotNull(title) + about + listOfNotNull(ELSEWHERE.takeIf { v.borrowed })
-                    Sorted(
-                        MenuVersion(v, line.firstOrNull() ?: "In the file", line.drop(1).joinToString(" · ")),
-                        (if (o.isSupported) 0 else 2) + (if (aside) 1 else 0), if (v.borrowed) 1 else 0,
-                    )
-                }
-                is AudioVersion.Elsewhere -> {
-                    val title = when (v.language.region) { "latin" -> country("419"); "brazil" -> country("BR"); else -> null }
-                    Sorted(MenuVersion(v, title ?: ELSEWHERE, if (title != null) ELSEWHERE else ""), 0, 1)
-                }
-            }
+    private val DESCRIBED = Regex("""comment|coment|kommentar|descri|\bAD\b""", RegexOption.IGNORE_CASE)
+
+    /** A track that talks about the picture or the film, by its name */
+    fun described(label: String?) = DESCRIBED.containsMatchIn(label.orEmpty())
+
+    /** One this device can play before one it can't, then the dialogue before a commentary, then the video's own before another
+     *  copy's */
+    fun <T> audio(all: List<T>, wanted: List<String>, info: (T) -> MenuAudio): List<MenuLanguage<T>> {
+        val of = all.associateWith(info)
+        val key = keys(wanted + of.values.mapNotNull { it.lang })
+        return languages(all.groupBy { of.getValue(it).let { a -> key(a.lang, a.label) } }, { of.getValue(it).lang }, { of.getValue(it).label }) { key, v ->
+            val a = of.getValue(v)
+            val title = extra(key, a.lang, a.label) ?: if (a.commentary) "Commentary" else a.kind ?: region(a.lang)
+            val about = a.facts.split(" · ").filter { it.isNotEmpty() && !it.equals(title, ignoreCase = true) }
+            val line = listOfNotNull(title) + about + listOfNotNull(ELSEWHERE.takeIf { a.elsewhere })
+            Sorted(
+                MenuVersion(v, line.firstOrNull() ?: "In the file", line.drop(1).joinToString(" · ")),
+                (if (a.plays) 0 else 2) + (if (a.commentary || described(a.label)) 1 else 0), if (a.elsewhere) 1 else 0,
+            )
         }
     }
 
-    private fun lang(v: AudioVersion): String? = when (v) {
-        is AudioVersion.Track -> v.option.lang
-        is AudioVersion.Elsewhere -> v.language.code
-    }
+    fun menuAudio(o: AudioTrackOption) = MenuAudio(o.lang, o.label, o.detail, o.isCommentary, o.isSupported)
 
     // ---- Names
 
@@ -175,5 +182,5 @@ object VeraLanguageMenu {
         else -> Locale.forLanguageTag(tag).let { l -> listOf(l.displayScript, l.displayCountry).filter { it.isNotEmpty() }.joinToString(" · ").ifEmpty { null } }
     }
 
-    private fun country(code: String): String = Locale.Builder().setRegion(code).build().displayCountry
+    fun country(code: String): String = Locale.Builder().setRegion(code).build().displayCountry
 }
