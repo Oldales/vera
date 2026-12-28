@@ -469,6 +469,7 @@ function projectAddonsSnapshot(ctxState, { viewer = "", want = "", wantProfile =
       transportUrl: (a && a.transportUrl) || "",
       manifest: {
         id: m.id || "",
+        ...(veraAdultTitleMarked(m) ? { adult: true } : {}),
         name: m.name || m.id || "",
         types: Array.isArray(m.types) ? m.types : [],
         idPrefixes: m.idPrefixes === undefined ? null : m.idPrefixes,
@@ -477,6 +478,7 @@ function projectAddonsSnapshot(ctxState, { viewer = "", want = "", wantProfile =
           id: (c && c.id) || "",
           type: (c && c.type) || "",
           name: (c && c.name) || (c && c.id) || "",
+          ...(veraAdultTitleMarked(c) ? { adult: true } : {}),
           extra: normalizeCatalogExtra(c),
         })),
       },
@@ -490,6 +492,7 @@ function projectAddonsSnapshot(ctxState, { viewer = "", want = "", wantProfile =
  */
 function createEngineViews({
   keep = (items) => items,
+  allowAdult = () => false,
   undecided = () => false,
   titleState = () => null,
   nextUp = null,
@@ -500,7 +503,9 @@ function createEngineViews({
     return {
       catalogs: (state.catalogs || []).map((c, index) => {
         const ready = !!(c.content && c.content.type === "Ready");
-        const all = ready ? c.content.content.map(preview) : [];
+        const marked = veraAdultTitleMarked(c.addon?.manifest) || veraAdultTitleMarked(c);
+        if (marked && !allowAdult()) return null;
+        const all = ready ? c.content.content.map((m) => preview(marked ? { ...m, adult: true } : m)) : [];
         return {
           index,
           // the key Customise Home saves rows under
@@ -514,7 +519,7 @@ function createEngineViews({
           state: checking && ready && undecided(all) ? "Loading" : loadable(c.content),
           items: ready ? keep(all) : [],
         };
-      }),
+      }).filter(Boolean),
     };
   }
 
@@ -587,7 +592,7 @@ function createEngineViews({
           })),
         }),
         resume: lib ? veraResume(m, lib, nextUp) : null,
-        streams: (s.streams || []).map((g) => ({
+        streams: (s.streams || []).filter((g) => !veraAdultTitleMarked(g.addon?.manifest) || (allowAdult() && veraAdultTitleMarked(m))).map((g) => ({
           addon: (g.addon && g.addon.manifest && g.addon.manifest.name) || "",
           state: g.content?.type === "Err" && (g.content.content === "EmptyContent" || g.content.content?.type === "EmptyContent") ? "Ready" : loadable(g.content),
           items: g.content && g.content.type === "Ready" ? g.content.content.map(streamView) : [],
@@ -596,16 +601,17 @@ function createEngineViews({
     },
     // See All / Categories: one catalog, its genres and its pages
     discover(s) {
-      const content = s.catalog && s.catalog.content;
+      const marked = veraAdultTitleMarked(s.catalog?.addon?.manifest) || veraAdultTitleMarked(s.catalog);
+      const content = marked && !allowAdult() ? null : s.catalog && s.catalog.content;
       const selectable = s.selectable || {};
       const genre = (selectable.extra || []).find((e) => e.name === "genre");
       return {
         request: (s.selected && s.selected.request) || null,
         types: (selectable.types || []).map((t) => ({ type: t.type, selected: !!t.selected, link: (t.deepLinks && t.deepLinks.discover) || null })),
-        catalogs: (selectable.catalogs || []).map((c) => ({ name: c.name, addon: (c.addon && c.addon.manifest && c.addon.manifest.name) || "", selected: !!c.selected, link: (c.deepLinks && c.deepLinks.discover) || null })),
-        genres: genre ? genre.options.map((o) => o.value).filter((v) => v) : [],
+        catalogs: (selectable.catalogs || []).filter((c) => allowAdult() || !veraAdultTitleMarked(c.addon?.manifest)).map((c) => ({ name: c.name, addon: (c.addon && c.addon.manifest && c.addon.manifest.name) || "", selected: !!c.selected, link: (c.deepLinks && c.deepLinks.discover) || null })),
+        genres: genre ? genre.options.map((o) => o.value).filter((v) => v && (allowAdult() || !veraAdultTitleMarked({ genre: v }))) : [],
         state: loadable(content),
-        items: content && content.type === "Ready" ? keep(content.content.map(preview)) : [],
+        items: content && content.type === "Ready" ? keep(content.content.map((m) => preview(marked ? { ...m, adult: true } : m))) : [],
         nextPage: !!selectable.nextPage,
       };
     },
@@ -892,10 +898,12 @@ function veraAdultOptIn() {
 const _veraAdultPasses = new Map();
 const _veraAdultLinkKey = (link) => String(link || "").replace(/^#/, "");
 
-function veraAdultPass(link, verdict) {
+function veraAdultPass(link, verdict, sourceChecked = false) {
   const key = _veraAdultLinkKey(link);
   _veraAdultPasses.delete(key);
   if (verdict !== "allow" || veraAdultOptIn()) return;
+  // Only an actual provider lookup can grant an addon URL a shortcut at handoff.
+  if (!sourceChecked && typeof core === "function" && /^player\/[^/]+\/https?(?:%3a|:)/i.test(key)) return;
   _veraAdultPasses.set(key, Date.now() + 10000);
   if (_veraAdultPasses.size > 8) _veraAdultPasses.delete(_veraAdultPasses.keys().next().value);
 }
@@ -1137,6 +1145,7 @@ function createEngineRpc({
 
   const views = createEngineViews({
     keep: veraKeep,
+    allowAdult: () => !veraMarkedOff(veraPhone())({ adult: true }),
     undecided: veraUndecided,
     titleState: veraTitle,
     nextUp: (videos, savedId) => {

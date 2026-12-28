@@ -888,6 +888,16 @@ class VeraAddonAndRestrictTest {
         assertEquals(listOf("genre" to "Adult"), discoverStartExtra(mixed, emptyList(), allowAdult = true))
         assertEquals(listOf("Family"), discoverCatalogs(listOf(addon)).single().catalog.extra.single().options)
         assertEquals(2, discoverCatalogs(listOf(addon), allowAdult = true).size)
+        val flagged = parseAddons(JSONArray("""[{"transportUrl":"https://fixture.invalid/manifest.json","manifest":
+            {"id":"flagged","behaviorHints":{"adult":true},"resources":["catalog","stream","meta"],"types":["movie"],
+            "catalogs":[{"id":"all","type":"movie","extra":[{"name":"search"}]}]}}]"""))
+        assertTrue(flagged.single().adult)
+        assertTrue(boardCatalogs(flagged).isEmpty())
+        assertTrue(searchCatalogs(flagged).isEmpty())
+        assertTrue(discoverCatalogs(flagged).isEmpty())
+        assertFalse(addonServes(flagged.single(), "stream", "movie", "tt99999901"))
+        assertEquals(1, searchCatalogs(flagged, allowAdult = true).size)
+        assertEquals(1, boardCatalogs(flagged, allowAdult = true).size)
     }
 
     // -------------------------------------------------------------------------

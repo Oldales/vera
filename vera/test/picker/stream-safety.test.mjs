@@ -3,6 +3,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
+import { deflateSync } from "node:zlib";
+import { createEngineViews, projectAddonsSnapshot } from "../../bridge/views.js";
+import { veraNormalizeStreams, veraPlayerLinkVerdict } from "../../picker/normalize.js";
 import { adultCtx } from "../adult-globals.mjs";
 import { veraAdultStreamText, veraOnlyThisEpisode, veraStreamAdultVerdict, veraStreamRowCheck } from "../../picker/normalize.js";
 
@@ -61,6 +64,38 @@ function filter(items, meta = film, aiVerdictAdapter = {}) {
   veraOnlyThisEpisode(items, page([], meta), { videoId: meta.id, type: meta.type }, { aiVerdictAdapter, aliasAdapter: {}, log() {} });
   return items;
 }
+
+test("a provider mark follows neutral copies through catalogs, the picker and direct playback", async (t) => {
+  const transportUrl = "https://provider.invalid/manifest.json";
+  const manifest = { name: "Fixture", id: "fixture", behaviorHints: { adult: true } };
+  const addon = { transportUrl, manifest };
+  const ctx = { profile: { addons: [addon] } };
+  const old = globalThis.core, search = globalThis.veraSearch;
+  t.after(() => {
+    if (old === undefined) delete globalThis.core; else globalThis.core = old;
+    if (search === undefined) delete globalThis.veraSearch; else globalThis.veraSearch = search;
+  });
+  globalThis.core = () => ({ getState: async () => ctx });
+  const st = { url: "https://cdn.invalid/v/17", behaviorHints: { filename: clean } };
+  const link = "#/player/" + encodeURIComponent(deflateSync(JSON.stringify(st)).toString("base64")) + "/" +
+    encodeURIComponent(transportUrl) + "/meta/movie/" + film.id + "/" + film.id;
+  st.deepLinks = { player: link };
+  const state = page([], film);
+  state.streams = [{ ...ready([st]), addon }];
+  const board = { catalogs: [{ ...ready([film]), addon }] };
+  assert.equal(projectAddonsSnapshot(ctx).addons[0].manifest.adult, true);
+  assert.deepEqual(createEngineViews().board(board).catalogs, []);
+  assert.equal(createEngineViews({ allowAdult: () => true }).board(board).catalogs[0].items[0].adult, true);
+  for (const on of [false, true]) {
+    globalThis.veraSearch = { allowAdult: () => on };
+    assert.ok(veraStreamRowCheck(state).wrong.has(link.slice(1)));
+    assert.equal(veraNormalizeStreams([{ st, addon }], { meta: film, type: "movie", log() {} }).length, 0);
+    assert.equal((await veraPlayerLinkVerdict(link, { meta: film })).verdict, "deny");
+    assert.equal((await veraPlayerLinkVerdict(link, { meta: { ...film, adult: true } })).verdict, on ? "allow" : "deny");
+  }
+  manifest.behaviorHints.adult = false;
+  assert.equal((await veraPlayerLinkVerdict(link, { meta: film })).verdict, "allow");
+});
 
 test("the same markers are rejected next to a quality, in folders and on the stream itself", () => {
   const markers = ["XXX", "Pornography", "Pornhub", "Hentai", "NSFW", "OnlyFans", "Blowjob", "Brazzers", "Spankbang", "Gets.Banged"];

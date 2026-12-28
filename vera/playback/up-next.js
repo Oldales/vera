@@ -438,6 +438,7 @@
         return `${base}/stream/${encodeURIComponent(cur.type)}/${encodeURIComponent(next.id)}.json${query}`;
       };
       const allAddons = (ctx && ctx.profile && ctx.profile.addons) || [];
+      const allowedSource = (a) => !veraAdultTitleMarked(a?.manifest) || (veraAdultTitleMarked(veraMetaObj) && veraAdultOptIn());
       const nextVid = (veraMetaObj && Array.isArray(veraMetaObj.videos) ? veraMetaObj.videos.find((v) => v && v.id === next.id) : null) || nv;
       const embeddedStreams = Array.isArray(nextVid && nextVid.streams) && nextVid.streams.length
         ? nextVid.streams
@@ -450,10 +451,11 @@
         if (streamContentSetting(metaBase).hidden) return true;
         if (!embeddedStreams) return true;
         const metaAddon = allAddons.find((a) => a && a.transportUrl === metaBase) || { transportUrl: metaBase, manifest: { name: "" } };
+        if (!allowedSource(metaAddon)) return;
         fetched = embeddedStreams.map((st) => ({ st, addon: metaAddon }));
       } else {
         const addonReqs = allAddons
-          .filter((a) => addonServes(a.manifest, "stream", cur.type, next.id) && !streamContentSetting(a.transportUrl).hidden)
+          .filter((a) => allowedSource(a) && addonServes(a.manifest, "stream", cur.type, next.id) && !streamContentSetting(a.transportUrl).hidden)
           .sort((a, b) => streamContentSetting(a.transportUrl).position - streamContentSetting(b.transportUrl).position)
           .map((a) => ({ a, streamUrl: buildStreamUrl(a) }))
           .filter((x) => !!x.streamUrl);

@@ -58,10 +58,12 @@ export function veraAdultOptIn() {
 const _veraAdultPasses = new Map();
 const _veraAdultLinkKey = (link) => String(link || "").replace(/^#/, "");
 
-export function veraAdultPass(link, verdict) {
+export function veraAdultPass(link, verdict, sourceChecked = false) {
   const key = _veraAdultLinkKey(link);
   _veraAdultPasses.delete(key);
   if (verdict !== "allow" || veraAdultOptIn()) return;
+  // Only an actual provider lookup can grant an addon URL a shortcut at handoff.
+  if (!sourceChecked && typeof core === "function" && /^player\/[^/]+\/https?(?:%3a|:)/i.test(key)) return;
   _veraAdultPasses.set(key, Date.now() + 10000);
   if (_veraAdultPasses.size > 8) _veraAdultPasses.delete(_veraAdultPasses.keys().next().value);
 }

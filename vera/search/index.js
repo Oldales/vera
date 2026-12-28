@@ -145,9 +145,9 @@
       return [films, { ...f, type: "series", genres, anyGenres: any, length: "any" }];
     },
     async config(type = "movie", includeGenres = true) {
-      const ctx = await core().getState("ctx");
-      const catalogs = [];
       const startedOn = this.allowAdult();
+      const ctx = await core().getState("ctx");
+      const sources = [];
       for (const a of ctx?.profile?.addons || [])
         for (const c of a.manifest?.catalogs || []) {
           // (Anime is in Series, as Search has it; "*": every catalog, for a Home row's own, whatever its type)
@@ -155,7 +155,8 @@
           if (type !== "*" && (type === "all" ? kind !== "movie" && kind !== "series" : kind !== (type === "movie" ? "movie" : "series"))) continue;
           if ((c.extra || []).some((e) => e.isRequired && e.name !== "genre"))
             continue;
-          catalogs.push({
+          sources.push({
+            ...(this.isAdultItem(a.manifest) || this.isAdultItem(c) ? { adult: true } : {}),
             key: a.transportUrl + "|" + c.type + "|" + c.id,
             name: c.name || c.id,
             addon: a.manifest.name,
@@ -177,6 +178,7 @@
       if (includeGenres && apiKey("tmdbKey")) this.tmdbFailedAt = tmdbGenres ? 0 : Date.now();
       const tmdb = !!apiKey("tmdbKey") && (!includeGenres || !!tmdbGenres);
       const allowAdult = startedOn && this.allowAdult();
+      const catalogs = sources.filter((c) => allowAdult || !c.adult);
       const keepGenre = (g) => allowAdult || !this.isAdultItem({ genres: [g] });
       for (const c of catalogs) c.genres = Array.isArray(c.genres) ? c.genres.filter(keepGenre) : [];
       const genres = tmdbGenres?.filter(keepGenre) || [
@@ -447,7 +449,7 @@
     PLACEHOLDER: /missing|placeholder|no[-_]?(poster|image|img|art)|default[-_]?poster/i,
     POSTER_BUDGET: 6000,
     async poster(type, id, failed) { return veraSearchTmdb.poster.call(this, type, id, failed); },
-    async nextPoster(s, kind, id) { return veraSearchTmdb.nextPoster.call(this, s, kind, id); },
+    async nextPoster(s, kind, id, startedOn) { return veraSearchTmdb.nextPoster.call(this, s, kind, id, startedOn); },
     findCache: new Map(),
     langCache: new Map(),
     tmdbFind(id) {

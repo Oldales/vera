@@ -15,6 +15,34 @@ test("a scalar or linked adult genre blocks a neutral stream with 18+ off", () =
   assert.equal(verdict({ genres: ["Adult Swim", "Adult Animation", "Young Adult", "Family"] }), "allow");
 });
 
+test("poster fallbacks skip adult addons before fetching, including after a cached opt-in", async (t) => {
+  const addon = { transportUrl: "https://marked.example/manifest.json", manifest: {
+    resources: ["meta"], types: ["movie"], behaviorHints: { adult: true },
+  } };
+  let enabled = false, calls = 0;
+  const poster = "https://fixture.invalid/poster.jpg";
+  const stubs = {
+    apiKey: () => "",
+    metadataSource: { url: () => "https://marked.example/meta/movie/tt99999999.json" },
+    core: () => ({ getState: async () => ({ profile: { addons: [addon] } }) }),
+    fetch: async () => { calls++; return { ok: true, json: async () => ({ meta: { poster } }) }; },
+  };
+  for (const [key, value] of Object.entries(stubs)) {
+    const prior = globalThis[key];
+    t.after(() => { if (prior === undefined) delete globalThis[key]; else globalThis[key] = prior; });
+    globalThis[key] = value;
+  }
+  const search = { ...veraSearchTmdb, allowAdult: () => enabled, posters: new Map(), POSTER_BUDGET: 2000, PLACEHOLDER: /placeholder/ };
+  const get = () => search.poster("movie", "tt99999999");
+  assert.deepEqual(await get(), { poster: null });
+  assert.equal(calls, 0);
+  enabled = true;
+  assert.deepEqual(await get(), { poster });
+  enabled = false;
+  assert.deepEqual(await get(), { poster: null });
+  assert.equal(calls, 1);
+});
+
 test("person, logo and poster helpers recheck a marked result on cache hits and opt-out", async (t) => {
   const previous = globalThis.apiKey;
   globalThis.apiKey = () => "fixture";

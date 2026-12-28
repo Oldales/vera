@@ -1,0 +1,33 @@
+/- An installed addon's 18+ mark applies before requesting its catalog and survives its answers. -/
+namespace AddonSafety
+
+def allowed (sameViewer kids capped optedIn : Bool) :=
+  sameViewer && !kids && !capped && optedIn
+
+def selectable (marked permit : Bool) := !marked || permit
+
+def markedAnswer (source item : Bool) := source || item
+
+theorem marked_requires_permission (p : Bool) : selectable true p = p := by simp [selectable]
+theorem unknown_rules_denied (kids cap opted : Bool) :
+    selectable true (allowed false kids cap opted) = false := rfl
+theorem kids_denied (same cap opted : Bool) :
+    selectable true (allowed same true cap opted) = false := by simp [selectable, allowed]
+theorem opt_out_denied (same kids cap : Bool) :
+    selectable true (allowed same kids cap false) = false := by simp [selectable, allowed]
+theorem unmarked_source_kept (p : Bool) : selectable false p = true := rfl
+theorem marked_source_survives_cache (item : Bool) :
+    selectable (markedAnswer true item) false = false := rfl
+theorem clean_source_keeps_item_mark (item : Bool) : markedAnswer false item = item := rfl
+
+-- A marked source cannot turn an ordinary film into an adult title.
+def play (source item title opt : Bool) :=
+  if title then opt else !(markedAnswer source item)
+
+theorem clean_film_no_marked_source (item opt : Bool) :
+    play true item false opt = false := rfl
+
+theorem marked_film_needs_opt (source item : Bool) :
+    play source item true false = false := rfl
+
+end AddonSafety

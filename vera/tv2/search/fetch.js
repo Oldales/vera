@@ -516,7 +516,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
             if (!stillValid(seq, vid, vSig)) return;
 
             if (fetched.state === "Ready") {
-              const rawItems = fetched.items;
+              const rawItems = ref.adult ? fetched.items.map((m) => ({ ...m, adult: true })) : fetched.items;
               const kept = await filterAllowed(rawItems);
               if (!stillValid(seq, vid, vSig)) return;
               const undecided = hasUndecidedKidsVerdict(rawItems);

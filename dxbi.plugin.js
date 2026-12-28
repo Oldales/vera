@@ -2732,19 +2732,20 @@ function selectBrandPills(type, networks, companies, { anime = false, originCoun
     },
 
     // Walk a state tree and remember anything that looks like a title
-    collect(node, depth) {
+    collect(node, depth, marked = false) {
       if (!node || typeof node !== "object" || depth > 7) return;
       if (Array.isArray(node)) {
-        for (const item of node) this.collect(item, depth + 1);
+        for (const item of node) this.collect(item, depth + 1, marked);
         return;
       }
+      marked = marked || veraAdultTitleMarked(node.addon?.manifest);
       const id = node.id || node._id;
       if (typeof id === "string" && typeof node.type === "string" && typeof node.name === "string" && ("poster" in node || "posterShape" in node)) {
-        this.remember(id, node);
+        this.remember(id, marked ? { ...node, adult: true } : node);
         return;
       }
       for (const value of Object.values(node)) {
-        if (value && typeof value === "object") this.collect(value, depth + 1);
+        if (value && typeof value === "object") this.collect(value, depth + 1, marked);
       }
     },
 
@@ -5644,10 +5645,12 @@ function veraAdultOptIn() {
 const _veraAdultPasses = new Map();
 const _veraAdultLinkKey = (link) => String(link || "").replace(/^#/, "");
 
-function veraAdultPass(link, verdict) {
+function veraAdultPass(link, verdict, sourceChecked = false) {
   const key = _veraAdultLinkKey(link);
   _veraAdultPasses.delete(key);
   if (verdict !== "allow" || veraAdultOptIn()) return;
+  // Only an actual provider lookup can grant an addon URL a shortcut at handoff.
+  if (!sourceChecked && typeof core === "function" && /^player\/[^/]+\/https?(?:%3a|:)/i.test(key)) return;
   _veraAdultPasses.set(key, Date.now() + 10000);
   if (_veraAdultPasses.size > 8) _veraAdultPasses.delete(_veraAdultPasses.keys().next().value);
 }
@@ -8466,6 +8469,15 @@ async function veraPlayerLinkVerdict(link, { meta = null, lookup = veraAdultTitl
   const st = route ? await veraPlayerLinkStream(link) : null;
   if (!st) return { verdict: "unavailable", st: null, meta: null };
   let m = meta && typeof meta === "object" && (!route.metaId || !meta.id || meta.id === route.metaId) ? meta : null;
+  // A direct player route keeps the transport URL but loses the manifest. Read the installed source again.
+  if (route.transport && typeof core === "function") {
+    const ctx = await core().getState("ctx").catch(() => null);
+    if (!ctx && /^https?:/i.test(route.transport)) return { verdict: "unavailable", st, meta: m };
+    const sources = ctx?.profile?.addons;
+    if (Array.isArray(sources) && sources.some((a) => a?.transportUrl === route.transport && veraAdultTitleMarked(a.manifest))) {
+      st.adult = true;
+    }
+  }
   const videoId = route.videoId;
   const check = () => {
     const opts = { allowAdult: allow(), videoId };
@@ -8484,7 +8496,7 @@ async function veraPlayerLinkVerdict(link, { meta = null, lookup = veraAdultTitl
     m = await Promise.resolve().then(() => lookup(route.type, route.metaId)).catch(() => null);
     verdict = check();
   }
-  veraAdultPass(link, verdict);
+  veraAdultPass(link, verdict, true);
   return { verdict, st, meta: m };
 }
 
@@ -8530,7 +8542,7 @@ function veraStreamRowCheck(state, opts = null) {
   const type = selected?.metaPath?.type;
   const items = (state?.streams || []).flatMap((group) =>
     group?.content?.type === "Ready" && Array.isArray(group.content.content)
-      ? group.content.content.filter((st) => st && typeof st === "object" && !st.ytId && _veraRowLinks(st).length).map((st) => ({ st }))
+      ? group.content.content.filter((st) => st && typeof st === "object" && !st.ytId && _veraRowLinks(st).length).map((st) => ({ st: veraAdultTitleMarked(group.addon?.manifest) ? { ...st, adult: true } : st }))
       : []);
   const kept = items.slice();
   veraOnlyThisEpisode(kept, state, { videoId, type }, opts);
@@ -8586,7 +8598,7 @@ function veraNormalizeStreams(rawEntries, {
     const transportUrl = entry.transportUrl || (addonObj && addonObj.transportUrl) || "";
     const addonKey = entry.addonKey != null && entry.addonKey !== "" ? String(entry.addonKey) : transportUrl;
     items.push({
-      st,
+      st: veraAdultTitleMarked(entry.providerManifest || addonObj?.manifest) ? { ...st, adult: true } : st,
       addon,
       ...(transportUrl ? { transportUrl } : {}),
       ...(addonKey ? { addonKey } : {}),
@@ -10880,6 +10892,7 @@ function createStreamPipeline(deps = {}) {
       ? g.content.content.map((st) => ({
           st,
           addon: (g.addon && g.addon.manifest && g.addon.manifest.name) || "",
+          ...(g.addon?.manifest ? { providerManifest: g.addon.manifest } : {}),
           addonKey: (g.addon && g.addon.transportUrl) || `group:${gi}`,
         }))
       : []));
@@ -22179,12 +22192,12 @@ const syncPack = {
           const addons = ctx && ctx.profile && Array.isArray(ctx.profile.addons) ? ctx.profile.addons : [];
           for (const a of addons) {
             const m = a && a.manifest;
-            if (!m || m.id === from || m.id === "com.linvo.cinemeta" || typeof a.transportUrl !== "string" || !this.serves(m, id)) continue;
+            if (!m || veraAdultTitleMarked(m) || m.id === from || m.id === "com.linvo.cinemeta" || typeof a.transportUrl !== "string" || !this.serves(m, id)) continue;
             const url = metadataSource.url(a, "meta", "series", id); // (keeps the addon's query and configuration)
             if (!url) continue;
             const r = await fetch(url, { signal: AbortSignal.timeout(10000) }).catch(() => null);
             const j = r && r.ok ? await r.json().catch(() => null) : null;
-            const videos = j && j.meta && Array.isArray(j.meta.videos) ? j.meta.videos : [];
+            const videos = j && j.meta && !veraAdultTitleMarked(j.meta) && Array.isArray(j.meta.videos) ? j.meta.videos : [];
             const pics = new Map(), counts = new Map();
             for (const v of videos) {
               if (!v || typeof v.id !== "string") continue;
@@ -38538,7 +38551,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         const c = typeof core === "function" ? core() : null;
         const dsc = c && c.getState ? await c.getState("discover") : null;
         const metas = dsc && dsc.catalog && dsc.catalog.content && Array.isArray(dsc.catalog.content.content)
-          ? dsc.catalog.content.content
+          ? (veraAdultTitleMarked(dsc.catalog.addon?.manifest) ? dsc.catalog.content.content.map((m) => ({ ...m, adult: true })) : dsc.catalog.content.content)
           : [];
         if (metas.length) {
           const filtered = filterLocalItems(metas.map(normalizeItem).filter(Boolean));
@@ -40837,7 +40850,10 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           const extra = parseCatalogExtras(c);
           if (!extra.some((e) => e.name === "search")) continue;
           if (extra.some((e) => e.isRequired && e.name !== "search")) continue;
+          const adult = veraAdultTitleMarked(manifest) || veraAdultTitleMarked(c);
+          if (adult && !veraAdultOptIn()) continue;
           all.push({
+            ...(adult ? { adult: true } : {}),
             addon: { id: addonId, name: addonName, transportUrl },
             catalog: { id: String(c.id), type: String(c.type), name: String(c.name || c.id) },
           });
@@ -41923,7 +41939,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
             if (!stillValid(seq, vid, vSig)) return;
 
             if (fetched.state === "Ready") {
-              const rawItems = fetched.items;
+              const rawItems = ref.adult ? fetched.items.map((m) => ({ ...m, adult: true })) : fetched.items;
               const kept = await filterAllowed(rawItems);
               if (!stillValid(seq, vid, vSig)) return;
               const undecided = hasUndecidedKidsVerdict(rawItems);
@@ -45963,7 +45979,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           const transport = a.transportUrl.replace(/[?#].*$/, "").replace(/\/+$/, "");
           if (/\/stremio\/v1$/i.test(transport)) continue;
           const base = transport.replace(/\/manifest\.json$/i, "");
-          if (!servesMetaSeries(m)) continue;
+          if (veraAdultTitleMarked(m) || !servesMetaSeries(m)) continue;
           const res = (m.resources || []).find((r) => (typeof r === "string" ? r : r && r.name) === "meta");
           const prefixes = typeof res === "object" ? res.idPrefixes : m.idPrefixes;
           // (Vera, REV 127: the addon too, so its URL keeps a configured query such as ?token=)
@@ -49807,7 +49823,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
     if (!cached || Date.now() - cached.at > (cached.failed ? 10000 : META_TTL)) {
       const entry = { at: Date.now(), failed: false, promise: null };
       entry.promise = (async () => {
-        const addons = metadataSource.addons.filter((a) => (includeDefault || !metadataSource.isDefault(a)) && addonServes(a.manifest, "meta", type, id))
+        const addons = metadataSource.addons.filter((a) => !veraAdultTitleMarked(a.manifest) && (includeDefault || !metadataSource.isDefault(a)) && addonServes(a.manifest, "meta", type, id))
           .sort((a, b) => Number(metadataSource.isDefault(a)) - Number(metadataSource.isDefault(b)));
         for (const a of addons) {
           const url = metadataSource.url(a, "meta", type, id);
@@ -50799,13 +50815,15 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       const embedded = Array.isArray(next && next.streams) && next.streams.length
         ? next.streams
         : (Array.isArray(nextVid && nextVid.streams) && nextVid.streams.length ? nextVid.streams : null);
+      const eligibleSource = (a) => !veraAdultTitleMarked(a?.manifest) || (veraAdultTitleMarked(metaObj) && veraAdultOptIn());
       let stream = null;
       if (embedded) {
+        if (!eligibleSource(player?.metaItem?.addon) || (metaBase && ctx?.profile?.addons?.some((a) => a?.transportUrl === metaBase && !eligibleSource(a)))) return;
         if (metaBase && setting(metaBase).hidden) return;
         stream = embedded.find((s) => s && s.behaviorHints && s.behaviorHints.bingeGroup === group) || null;
       } else {
         const addons = ((ctx && ctx.profile && ctx.profile.addons) || [])
-          .filter((a) => addonServes(a.manifest, "stream", cur.type, next.id) && !setting(a.transportUrl).hidden)
+          .filter((a) => eligibleSource(a) && addonServes(a.manifest, "stream", cur.type, next.id) && !setting(a.transportUrl).hidden)
           .sort((a, b) => setting(a.transportUrl).position - setting(b.transportUrl).position);
         const lists = await Promise.all(addons.map((a) => {
           const url = metadataSource.url(a, "stream", cur.type, next.id);
@@ -51306,6 +51324,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         return `${base}/stream/${encodeURIComponent(cur.type)}/${encodeURIComponent(next.id)}.json${query}`;
       };
       const allAddons = (ctx && ctx.profile && ctx.profile.addons) || [];
+      const allowedSource = (a) => !veraAdultTitleMarked(a?.manifest) || (veraAdultTitleMarked(veraMetaObj) && veraAdultOptIn());
       const nextVid = (veraMetaObj && Array.isArray(veraMetaObj.videos) ? veraMetaObj.videos.find((v) => v && v.id === next.id) : null) || nv;
       const embeddedStreams = Array.isArray(nextVid && nextVid.streams) && nextVid.streams.length
         ? nextVid.streams
@@ -51318,10 +51337,11 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         if (streamContentSetting(metaBase).hidden) return true;
         if (!embeddedStreams) return true;
         const metaAddon = allAddons.find((a) => a && a.transportUrl === metaBase) || { transportUrl: metaBase, manifest: { name: "" } };
+        if (!allowedSource(metaAddon)) return;
         fetched = embeddedStreams.map((st) => ({ st, addon: metaAddon }));
       } else {
         const addonReqs = allAddons
-          .filter((a) => addonServes(a.manifest, "stream", cur.type, next.id) && !streamContentSetting(a.transportUrl).hidden)
+          .filter((a) => allowedSource(a) && addonServes(a.manifest, "stream", cur.type, next.id) && !streamContentSetting(a.transportUrl).hidden)
           .sort((a, b) => streamContentSetting(a.transportUrl).position - streamContentSetting(b.transportUrl).position)
           .map((a) => ({ a, streamUrl: buildStreamUrl(a) }))
           .filter((x) => !!x.streamUrl);
@@ -52399,7 +52419,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
     async addonsFor(resource, type, id) {
       const ctx = await core().getState("ctx").catch(() => null);
       const addons = (ctx && ctx.profile && Array.isArray(ctx.profile.addons) ? ctx.profile.addons : []).filter((a) => a && a.manifest && typeof a.transportUrl === "string");
-      const matched = addons.filter((a) => addonServes(a.manifest, resource, type, id));
+      const matched = addons.filter((a) => (resource === "stream" || !veraAdultTitleMarked(a.manifest)) && addonServes(a.manifest, resource, type, id));
       if (resource !== "stream") return matched;
       const cs = ctx && ctx.contentSettings;
       const csItems = cs && (cs.items !== undefined ? cs.items : cs);
@@ -52424,7 +52444,8 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
     },
 
     async streams(type, videoId, meta = null, metaId = "") {
-      const addons = await this.addonsFor("stream", type, videoId);
+      const addons = (await this.addonsFor("stream", type, videoId)).filter((a) =>
+        !veraAdultTitleMarked(a.manifest) || (veraAdultTitleMarked(meta) && veraAdultOptIn()));
       const lists = await Promise.all(addons.map(async (addon) => {
         const url = metadataSource.url(addon, "stream", type, videoId);
         if (!url) return [];
@@ -52514,7 +52535,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       const s = await core().getState("meta_details").catch(() => null);
       const content = s && s.metaItem && s.metaItem.content;
       if (content && content.type === "Ready" && content.content && content.content.id === metaId) {
-        return { meta: content.content, transport: (s.metaItem.addon && s.metaItem.addon.transportUrl) || "" };
+        return { meta: veraAdultTitleMarked(s.metaItem.addon?.manifest) ? { ...content.content, adult: true } : content.content, transport: (s.metaItem.addon && s.metaItem.addon.transportUrl) || "" };
       }
       for (const addon of await this.addonsFor("meta", type, metaId)) {
         const url = metadataSource.url(addon, "meta", type, metaId);
@@ -58328,7 +58349,7 @@ const veraSearchTmdb = {
     if (!/^tt\d+$/.test(id || "")) return { poster: null };
     const skip = new Set(Array.isArray(failed) ? failed : []);
     const allowAdult = this.allowAdult();
-    const key = kind + ":" + id;
+    const key = kind + ":" + id + (allowAdult ? ":ad" : "");
     let s = this.posters.get(key);
     if (!s) {
       s = { list: [], step: 0, done: false, misses: 0, tmdbMissed: false, round: 0, busy: null };
@@ -58342,12 +58363,12 @@ const veraSearchTmdb = {
       if (s.done) return { poster: null };
       if (s.round !== round) return { poster: null, retry: true };
       if (Date.now() - started > this.POSTER_BUDGET) return { poster: null, more: true };
-      if (!s.busy) s.busy = this.nextPoster(s, kind, id).finally(() => { s.busy = null; });
+      if (!s.busy) s.busy = this.nextPoster(s, kind, id, allowAdult).finally(() => { s.busy = null; });
       await s.busy;
     }
   },
 
-  async nextPoster(s, kind, id) {
+  async nextPoster(s, kind, id, startedOn) {
     if (s.step === 0) {
       s.step = 1;
       if (!apiKey("tmdbKey")) return;
@@ -58394,12 +58415,14 @@ const veraSearchTmdb = {
       return;
     }
     s.step++;
+    const markedSource = searchMarked(this, a.manifest);
+    if (markedSource && !(startedOn && this.allowAdult())) return;
     const url = metadataSource.url(a, "meta", kind, id);
     if (!url) return;
     const r = await fetch(url, { signal: AbortSignal.timeout(10000) }).catch(() => null);
     const j = r && r.ok ? await r.json().catch(() => null) : null;
     if (!j) { s.misses++; return; }
-    if (searchMarked(this, j.meta)) s.adult = true;
+    if (markedSource || searchMarked(this, j.meta)) s.adult = true;
     const p = j.meta && j.meta.poster;
     if (typeof p === "string" && /^https:\/\//.test(p) && !/metahub\.space/.test(p) && !this.PLACEHOLDER.test(p) && !s.list.includes(p)) s.list.push(p);
   },
@@ -58946,10 +58969,13 @@ const veraSearchLibrary = {
   },
 
   async metaItem(type, id, deadline, addons = null, still = () => true, good = () => true) {
+    const startedOn = this.allowAdult();
     for (const a of addons || (await this.metaAddons())) {
       if (!still()) return null;
       const m = a && a.manifest;
       if (!m || typeof a.transportUrl !== "string") continue;
+      const markedSource = this.isAdultItem(m);
+      if (markedSource && !(startedOn && this.allowAdult())) continue;
       const serves = typeof addonServes === "function" ? addonServes(m, "meta", type, id) : (() => {
         if (!Array.isArray(m.resources)) return false;
         const r = m.resources.find((x) => (typeof x === "string" ? x : x && x.name) === "meta");
@@ -58977,7 +59003,11 @@ const veraSearchLibrary = {
         if (!url) continue;
         const r = await fetch(url, { signal: AbortSignal.timeout(Math.min(8000, left)) });
         const meta = r.ok ? ((await r.json()) || {}).meta : null;
-        if (meta?.id === id && meta.type === type && good(meta)) return meta;
+        if (meta?.id !== id || meta.type !== type || !still()) continue;
+        const marked = markedSource || this.isAdultItem(meta);
+        if (marked && !(startedOn && this.allowAdult())) continue;
+        const item = marked ? { ...meta, adult: true } : meta;
+        if (good(item)) return item;
       } catch (_) { /* the next addon */ }
     }
     return null;
@@ -59011,7 +59041,7 @@ const veraSearchLibrary = {
     const markedGenre = (g) => this.isAdultItem({ genres: [g] });
     const genre = Object.keys(f.genres).find((k) => f.genres[k] === 1)
       || (cat.needsGenre ? cat.genres.find((g) => startedOn || !markedGenre(g)) : null);
-    const markedPage = !!genre && markedGenre(genre);
+    const markedPage = cat.adult === true || (!!genre && markedGenre(genre));
     if ((!genre && cat.needsGenre) || (markedPage && !startedOn)) return { items: [], more: false };
     if (genre) extras.push("genre=" + encodeURIComponent(genre));
     u.pathname += (extras.length ? "/" + extras.join("&") : "") + ".json";
@@ -59263,9 +59293,9 @@ const veraSearchLibrary = {
       return [films, { ...f, type: "series", genres, anyGenres: any, length: "any" }];
     },
     async config(type = "movie", includeGenres = true) {
-      const ctx = await core().getState("ctx");
-      const catalogs = [];
       const startedOn = this.allowAdult();
+      const ctx = await core().getState("ctx");
+      const sources = [];
       for (const a of ctx?.profile?.addons || [])
         for (const c of a.manifest?.catalogs || []) {
           // (Anime is in Series, as Search has it; "*": every catalog, for a Home row's own, whatever its type)
@@ -59273,7 +59303,8 @@ const veraSearchLibrary = {
           if (type !== "*" && (type === "all" ? kind !== "movie" && kind !== "series" : kind !== (type === "movie" ? "movie" : "series"))) continue;
           if ((c.extra || []).some((e) => e.isRequired && e.name !== "genre"))
             continue;
-          catalogs.push({
+          sources.push({
+            ...(this.isAdultItem(a.manifest) || this.isAdultItem(c) ? { adult: true } : {}),
             key: a.transportUrl + "|" + c.type + "|" + c.id,
             name: c.name || c.id,
             addon: a.manifest.name,
@@ -59295,6 +59326,7 @@ const veraSearchLibrary = {
       if (includeGenres && apiKey("tmdbKey")) this.tmdbFailedAt = tmdbGenres ? 0 : Date.now();
       const tmdb = !!apiKey("tmdbKey") && (!includeGenres || !!tmdbGenres);
       const allowAdult = startedOn && this.allowAdult();
+      const catalogs = sources.filter((c) => allowAdult || !c.adult);
       const keepGenre = (g) => allowAdult || !this.isAdultItem({ genres: [g] });
       for (const c of catalogs) c.genres = Array.isArray(c.genres) ? c.genres.filter(keepGenre) : [];
       const genres = tmdbGenres?.filter(keepGenre) || [
@@ -59565,7 +59597,7 @@ const veraSearchLibrary = {
     PLACEHOLDER: /missing|placeholder|no[-_]?(poster|image|img|art)|default[-_]?poster/i,
     POSTER_BUDGET: 6000,
     async poster(type, id, failed) { return veraSearchTmdb.poster.call(this, type, id, failed); },
-    async nextPoster(s, kind, id) { return veraSearchTmdb.nextPoster.call(this, s, kind, id); },
+    async nextPoster(s, kind, id, startedOn) { return veraSearchTmdb.nextPoster.call(this, s, kind, id, startedOn); },
     findCache: new Map(),
     langCache: new Map(),
     tmdbFind(id) {
@@ -63617,7 +63649,7 @@ function createTags(deps = {}) {
       };
       for (const a of addons || []) {
         const m = a && a.manifest;
-        if (!m || typeof a.transportUrl !== "string" || !/^https?:\/\//i.test(a.transportUrl)) continue;
+        if (!m || isAdultMetaRow(m) || typeof a.transportUrl !== "string" || !/^https?:\/\//i.test(a.transportUrl)) continue;
         if (/cinemeta/i.test(String(m.id || "") + " " + String(m.name || ""))) continue;
         if (!servesImdb(m)) continue;
         try {
@@ -74915,7 +74947,7 @@ function createMoods(deps = {}) {
             const prefixes = isFull ? r.idPrefixes : m.idPrefixes;
             return !Array.isArray(prefixes) || !prefixes.length || prefixes.some((p) => typeof p === "string" && String(saved.metaId).startsWith(p));
           };
-          const addon = addons.find((a) => a && a.manifest && a.transportUrl && serves(a));
+          const addon = addons.find((a) => a && a.manifest && a.transportUrl && !veraAdultTitleMarked(a.manifest) && serves(a));
           metaBase = addon ? addon.transportUrl : null;
         }
         if (!metaBase) return withClass(null);

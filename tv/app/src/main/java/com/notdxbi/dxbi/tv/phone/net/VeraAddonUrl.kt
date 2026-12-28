@@ -18,6 +18,7 @@ data class AddonCatalog(
     val type: String,
     val name: String,
     val extra: List<CatalogExtra>,
+    val adult: Boolean = false,
 )
 
 data class AddonResource(
@@ -35,6 +36,7 @@ data class AddonDescriptor(
     val idPrefixes: List<String>?,
     val resources: List<AddonResource>,
     val catalogs: List<AddonCatalog>,
+    val adult: Boolean = false,
 )
 
 data class AddonBundle(
@@ -151,6 +153,7 @@ private fun parseCatalogs(arr: JSONArray?): List<AddonCatalog> {
             type = type,
             name = c.optText("name") ?: id,
             extra = parseCatalogExtras(c),
+            adult = titleMarkedAdult(c),
         )
     }
 }
@@ -182,6 +185,7 @@ fun parseAddons(arr: JSONArray?): List<AddonDescriptor> {
             idPrefixes = manifest.nullableStringList("idPrefixes"),
             resources = parseResources(manifest.optJSONArray("resources")),
             catalogs = parseCatalogs(manifest.optJSONArray("catalogs")),
+            adult = titleMarkedAdult(manifest),
         )
     }
 }
@@ -196,6 +200,8 @@ fun parseAddons(arr: JSONArray?): List<AddonDescriptor> {
  * - An empty `idPrefixes` list (`[]`) matches all IDs.
  */
 fun addonServes(addon: AddonDescriptor, resource: String, type: String, id: String): Boolean {
+    // Untargeted metadata repair and background stream warming have no verified adult title.
+    if (addon.adult) return false
     val r = addon.resources.firstOrNull { it.name == resource } ?: return false
     val types = if (r.full) r.types else addon.types
     val prefixes = if (r.full) r.idPrefixes else addon.idPrefixes
@@ -209,11 +215,11 @@ fun addonServes(addon: AddonDescriptor, resource: String, type: String, id: Stri
  * resource; catalog has no required extras and does not declare `lastVideosIds` or `calendarVideosIds`),
  * preserving addon order up to [limit].
  */
-fun boardCatalogs(addons: List<AddonDescriptor>, limit: Int = 30): List<AddonCatalogRef> =
+fun boardCatalogs(addons: List<AddonDescriptor>, limit: Int = 30, allowAdult: Boolean = false): List<AddonCatalogRef> =
     addons.asSequence()
         .filter { addon -> addon.resources.any { it.name == "catalog" || it.name == "meta" } }
         .flatMap { addon ->
-            addon.catalogs.asSequence()
+            addon.catalogs.asSequence().filter { allowAdult || !(addon.adult || it.adult) }
                 .filter { catalog ->
                     catalog.extra.none {
                         it.isRequired || it.name == "lastVideosIds" || it.name == "calendarVideosIds"
@@ -225,10 +231,10 @@ fun boardCatalogs(addons: List<AddonDescriptor>, limit: Int = 30): List<AddonCat
         .toList()
 
 /** Returns searchable catalogs (supports "search" and requires no other extra), up to [limit]. */
-fun searchCatalogs(addons: List<AddonDescriptor>, limit: Int = 20, ai: Boolean = true): List<AddonCatalogRef> {
+fun searchCatalogs(addons: List<AddonDescriptor>, limit: Int = 20, ai: Boolean = true, allowAdult: Boolean = false): List<AddonCatalogRef> {
     val all = addons.asSequence()
         .flatMap { addon ->
-            addon.catalogs.asSequence()
+            addon.catalogs.asSequence().filter { allowAdult || !(addon.adult || it.adult) }
                 .filter { catalog ->
                     catalog.extra.any { it.name == "search" } &&
                         !catalog.extra.any { it.isRequired && it.name != "search" }
@@ -247,7 +253,7 @@ fun searchCatalogs(addons: List<AddonDescriptor>, limit: Int = 20, ai: Boolean =
  */
 fun discoverCatalogs(addons: List<AddonDescriptor>, allowAdult: Boolean = false): List<AddonCatalogRef> =
     addons.flatMap { addon ->
-        addon.catalogs
+        addon.catalogs.filter { allowAdult || !(addon.adult || it.adult) }
             .map { c -> if (allowAdult) c else c.copy(extra = c.extra.map { e ->
                 if (e.name == "genre") e.copy(options = e.options.filterNot(::adultGenre)) else e
             }) }

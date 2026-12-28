@@ -15,7 +15,7 @@ export const veraSearchTmdb = {
     if (!/^tt\d+$/.test(id || "")) return { poster: null };
     const skip = new Set(Array.isArray(failed) ? failed : []);
     const allowAdult = this.allowAdult();
-    const key = kind + ":" + id;
+    const key = kind + ":" + id + (allowAdult ? ":ad" : "");
     let s = this.posters.get(key);
     if (!s) {
       s = { list: [], step: 0, done: false, misses: 0, tmdbMissed: false, round: 0, busy: null };
@@ -29,12 +29,12 @@ export const veraSearchTmdb = {
       if (s.done) return { poster: null };
       if (s.round !== round) return { poster: null, retry: true };
       if (Date.now() - started > this.POSTER_BUDGET) return { poster: null, more: true };
-      if (!s.busy) s.busy = this.nextPoster(s, kind, id).finally(() => { s.busy = null; });
+      if (!s.busy) s.busy = this.nextPoster(s, kind, id, allowAdult).finally(() => { s.busy = null; });
       await s.busy;
     }
   },
 
-  async nextPoster(s, kind, id) {
+  async nextPoster(s, kind, id, startedOn) {
     if (s.step === 0) {
       s.step = 1;
       if (!apiKey("tmdbKey")) return;
@@ -81,12 +81,14 @@ export const veraSearchTmdb = {
       return;
     }
     s.step++;
+    const markedSource = searchMarked(this, a.manifest);
+    if (markedSource && !(startedOn && this.allowAdult())) return;
     const url = metadataSource.url(a, "meta", kind, id);
     if (!url) return;
     const r = await fetch(url, { signal: AbortSignal.timeout(10000) }).catch(() => null);
     const j = r && r.ok ? await r.json().catch(() => null) : null;
     if (!j) { s.misses++; return; }
-    if (searchMarked(this, j.meta)) s.adult = true;
+    if (markedSource || searchMarked(this, j.meta)) s.adult = true;
     const p = j.meta && j.meta.poster;
     if (typeof p === "string" && /^https:\/\//.test(p) && !/metahub\.space/.test(p) && !this.PLACEHOLDER.test(p) && !s.list.includes(p)) s.list.push(p);
   },

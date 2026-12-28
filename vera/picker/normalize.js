@@ -1326,6 +1326,15 @@ export async function veraPlayerLinkVerdict(link, { meta = null, lookup = veraAd
   const st = route ? await veraPlayerLinkStream(link) : null;
   if (!st) return { verdict: "unavailable", st: null, meta: null };
   let m = meta && typeof meta === "object" && (!route.metaId || !meta.id || meta.id === route.metaId) ? meta : null;
+  // A direct player route keeps the transport URL but loses the manifest. Read the installed source again.
+  if (route.transport && typeof core === "function") {
+    const ctx = await core().getState("ctx").catch(() => null);
+    if (!ctx && /^https?:/i.test(route.transport)) return { verdict: "unavailable", st, meta: m };
+    const sources = ctx?.profile?.addons;
+    if (Array.isArray(sources) && sources.some((a) => a?.transportUrl === route.transport && veraAdultTitleMarked(a.manifest))) {
+      st.adult = true;
+    }
+  }
   const videoId = route.videoId;
   const check = () => {
     const opts = { allowAdult: allow(), videoId };
@@ -1344,7 +1353,7 @@ export async function veraPlayerLinkVerdict(link, { meta = null, lookup = veraAd
     m = await Promise.resolve().then(() => lookup(route.type, route.metaId)).catch(() => null);
     verdict = check();
   }
-  veraAdultPass(link, verdict);
+  veraAdultPass(link, verdict, true);
   return { verdict, st, meta: m };
 }
 
@@ -1390,7 +1399,7 @@ export function veraStreamRowCheck(state, opts = null) {
   const type = selected?.metaPath?.type;
   const items = (state?.streams || []).flatMap((group) =>
     group?.content?.type === "Ready" && Array.isArray(group.content.content)
-      ? group.content.content.filter((st) => st && typeof st === "object" && !st.ytId && _veraRowLinks(st).length).map((st) => ({ st }))
+      ? group.content.content.filter((st) => st && typeof st === "object" && !st.ytId && _veraRowLinks(st).length).map((st) => ({ st: veraAdultTitleMarked(group.addon?.manifest) ? { ...st, adult: true } : st }))
       : []);
   const kept = items.slice();
   veraOnlyThisEpisode(kept, state, { videoId, type }, opts);
@@ -1446,7 +1455,7 @@ export function veraNormalizeStreams(rawEntries, {
     const transportUrl = entry.transportUrl || (addonObj && addonObj.transportUrl) || "";
     const addonKey = entry.addonKey != null && entry.addonKey !== "" ? String(entry.addonKey) : transportUrl;
     items.push({
-      st,
+      st: veraAdultTitleMarked(entry.providerManifest || addonObj?.manifest) ? { ...st, adult: true } : st,
       addon,
       ...(transportUrl ? { transportUrl } : {}),
       ...(addonKey ? { addonKey } : {}),

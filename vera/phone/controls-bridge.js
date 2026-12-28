@@ -229,7 +229,7 @@
             const prefixes = isFull ? r.idPrefixes : m.idPrefixes;
             return !Array.isArray(prefixes) || !prefixes.length || prefixes.some((p) => typeof p === "string" && String(saved.metaId).startsWith(p));
           };
-          const addon = addons.find((a) => a && a.manifest && a.transportUrl && serves(a));
+          const addon = addons.find((a) => a && a.manifest && a.transportUrl && !veraAdultTitleMarked(a.manifest) && serves(a));
           metaBase = addon ? addon.transportUrl : null;
         }
         if (!metaBase) return withClass(null);

@@ -899,7 +899,8 @@ class Stremio(
                 if (homePolicy.gen.get() != gen) return@launchForViewer
                 com.notdxbi.dxbi.tv.diagnostics.VeraOpTimes.add("Home wait for addons", veraSince(startedMs))
                 // (the rows Home shows stay until each one's new answer comes, not placeholders: REV 105 review F2)
-                net.addons.loadBoard(bundle.addons, forceNetwork, homePolicy.shownBoardRows(rules.viewerId, veraCacheViewer, boardState.value)) { rows ->
+                net.addons.loadBoard(bundle.addons, forceNetwork, homePolicy.shownBoardRows(rules.viewerId, veraCacheViewer, boardState.value),
+                    allowAdult = veraAdultOn(rules.viewerId)) { rows ->
                     if (homePolicy.gen.get() != gen) return@loadBoard
                     homePolicy.rawRows = rows
                     homePolicy.rowsOwner = rules.viewerId
@@ -1861,7 +1862,8 @@ class Stremio(
                     delay(searchPolicy.lateThresholdMs)
                     searchPolicy.markLate(request, viewerId)
                 }
-                net.addons.searchCatalogs(bundle.addons, query, ai = com.notdxbi.dxbi.tv.phone.ui.shared.VeraLook.searchAi.value) { rows, errs ->
+                net.addons.searchCatalogs(bundle.addons, query, allowAdult = veraAdultOn(viewerId),
+                    ai = com.notdxbi.dxbi.tv.phone.ui.shared.VeraLook.searchAi.value) { rows, errs ->
                     synchronized(searchPolicy.emitLock) {
                         if (searchRequest.value !== request || searchPolicy.rawRequest !== request || viewer.value?.id != viewerId) return@searchCatalogs
                         searchPolicy.rawRows = rows

@@ -58,4 +58,18 @@ theorem no_marked_only_request (n : Nat) :
     (allowedGenres false (List.replicate n true)).head? = none := by
   simp [allowedGenres, visible]
 
+-- Marked add-ons and catalogs protect the request itself and every row of their answer.
+def sourceAllowed (manifest catalog startAllowed nowAllowed : Bool) : Bool :=
+  visible (project manifest catalog) (startAllowed && nowAllowed) false
+
+theorem marked_source_not_requested (catalog now : Bool) :
+    sourceAllowed true catalog false now = false := by simp [sourceAllowed, visible, project]
+
+theorem source_mark_survives_projection (catalog row started : Bool) :
+    deliver (project true catalog) row started false = false := by
+  simp [deliver, visible, project]
+
+theorem ordinary_source_respects_row (row started now : Bool) :
+    deliver (project false false) row started now = deliver false row started now := rfl
+
 end DiscoverySafety

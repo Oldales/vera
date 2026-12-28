@@ -131,7 +131,8 @@ internal class TypedSearch(
             val addons = front.addons()
             val ages = ConcurrentHashMap.newKeySet<String>()
             coroutineScope {
-                front.net.addons.searchCatalogs(addons, query, ai = aiLists) { found, errors ->
+                val allowAdult = front.rules.value?.let { it.viewerId == who && it.adultContent && it.kidsAge <= 0 } == true
+                front.net.addons.searchCatalogs(addons, query, ai = aiLists, allowAdult = allowAdult) { found, errors ->
                     locked(policy.emitLock) { policy.rawRows = found; policy.rawErrors = errors }
                     policy.emitSearch(request, who, found, ages, this)
                 }

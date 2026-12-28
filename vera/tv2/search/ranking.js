@@ -115,7 +115,10 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           const extra = parseCatalogExtras(c);
           if (!extra.some((e) => e.name === "search")) continue;
           if (extra.some((e) => e.isRequired && e.name !== "search")) continue;
+          const adult = veraAdultTitleMarked(manifest) || veraAdultTitleMarked(c);
+          if (adult && !veraAdultOptIn()) continue;
           all.push({
+            ...(adult ? { adult: true } : {}),
             addon: { id: addonId, name: addonName, transportUrl },
             catalog: { id: String(c.id), type: String(c.type), name: String(c.name || c.id) },
           });

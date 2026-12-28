@@ -142,10 +142,13 @@ export const veraSearchLibrary = {
   },
 
   async metaItem(type, id, deadline, addons = null, still = () => true, good = () => true) {
+    const startedOn = this.allowAdult();
     for (const a of addons || (await this.metaAddons())) {
       if (!still()) return null;
       const m = a && a.manifest;
       if (!m || typeof a.transportUrl !== "string") continue;
+      const markedSource = this.isAdultItem(m);
+      if (markedSource && !(startedOn && this.allowAdult())) continue;
       const serves = typeof addonServes === "function" ? addonServes(m, "meta", type, id) : (() => {
         if (!Array.isArray(m.resources)) return false;
         const r = m.resources.find((x) => (typeof x === "string" ? x : x && x.name) === "meta");
@@ -173,7 +176,11 @@ export const veraSearchLibrary = {
         if (!url) continue;
         const r = await fetch(url, { signal: AbortSignal.timeout(Math.min(8000, left)) });
         const meta = r.ok ? ((await r.json()) || {}).meta : null;
-        if (meta?.id === id && meta.type === type && good(meta)) return meta;
+        if (meta?.id !== id || meta.type !== type || !still()) continue;
+        const marked = markedSource || this.isAdultItem(meta);
+        if (marked && !(startedOn && this.allowAdult())) continue;
+        const item = marked ? { ...meta, adult: true } : meta;
+        if (good(item)) return item;
       } catch (_) { /* the next addon */ }
     }
     return null;
@@ -207,7 +214,7 @@ export const veraSearchLibrary = {
     const markedGenre = (g) => this.isAdultItem({ genres: [g] });
     const genre = Object.keys(f.genres).find((k) => f.genres[k] === 1)
       || (cat.needsGenre ? cat.genres.find((g) => startedOn || !markedGenre(g)) : null);
-    const markedPage = !!genre && markedGenre(genre);
+    const markedPage = cat.adult === true || (!!genre && markedGenre(genre));
     if ((!genre && cat.needsGenre) || (markedPage && !startedOn)) return { items: [], more: false };
     if (genre) extras.push("genre=" + encodeURIComponent(genre));
     u.pathname += (extras.length ? "/" + extras.join("&") : "") + ".json";

@@ -177,17 +177,21 @@ class VeraAddonClient(
      * A row in [previous] (same key, Ready with items) keeps showing those items until its new answer comes, and
      * after a failed answer too; a forced load that fails falls back to the HTTP cache's stale copy first.
      */
+    private fun AddonCatalogRef.markedItems(items: List<JSONObject>): List<JSONObject> =
+        if (addon.adult || catalog.adult) items.map { JSONObject(it.toString()).put("adult", true) } else items
+
     suspend fun loadBoard(
         addons: List<AddonDescriptor>,
         forceNetwork: Boolean = false,
         previous: List<RawCatalogRow> = emptyList(),
+        allowAdult: Boolean = false,
         onProgress: (List<RawCatalogRow>) -> Unit,
     ) {
-        val refs = boardCatalogs(addons, 30)
+        val refs = boardCatalogs(addons, 30, allowAdult)
         val shown = previous.filter { it.state == Load.Ready && it.rawItems.isNotEmpty() }.associateBy { it.key }
         val rows = refs.mapIndexed { index, ref ->
             val s = skeletonRow(index, ref).copy(answered = false)
-            shown[s.key]?.let { s.copy(state = Load.Ready, rawItems = it.rawItems) } ?: s
+            shown[s.key]?.let { s.copy(state = Load.Ready, rawItems = ref.markedItems(it.rawItems)) } ?: s
         }.toMutableList()
         val progressMutex = Mutex()
         onProgress(rows.toList())
@@ -208,7 +212,7 @@ class VeraAddonClient(
                             was.copy(answered = true, keptAfterError = true, errorCode = parsed.errorCode)
                         } else was.copy(
                             state = parsed.state,
-                            rawItems = parsed.items,
+                            rawItems = ref.markedItems(parsed.items),
                             errorCode = parsed.errorCode,
                             answered = true,
                         )
@@ -229,9 +233,10 @@ class VeraAddonClient(
         query: String,
         forceNetwork: Boolean = false,
         ai: Boolean = true,
+        allowAdult: Boolean = false,
         onProgress: (List<RawCatalogRow>, List<AddonErrorInfo>) -> Unit,
     ) {
-        val refs = selectSearchCatalogs(addons, 20, ai)
+        val refs = selectSearchCatalogs(addons, 20, ai, allowAdult)
         val normalizedQ = query.trim().lowercase(java.util.Locale.ROOT)
         val useImdbSuggest = !imdbSuggestBase.isNullOrBlank() &&
             normalizedQ.length >= 2 &&
@@ -243,6 +248,7 @@ class VeraAddonClient(
                 append(normalizedQ)
                 for (r in refs) {
                     append('|').append(r.addon.transportUrl).append('#').append(r.catalog.type).append('/').append(r.catalog.id)
+                    if (r.addon.adult || r.catalog.adult) append("|adult")
                 }
             }
         } else null
@@ -294,7 +300,7 @@ class VeraAddonClient(
                     progressMutex.withLock {
                         rows[index] = rows[index].copy(
                             state = parsed.state,
-                            rawItems = parsed.items,
+                            rawItems = ref.markedItems(parsed.items),
                             errorCode = parsed.errorCode,
                         )
                         if (parsed.state == Load.Err) {
