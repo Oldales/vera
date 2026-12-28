@@ -1,0 +1,1034 @@
+import Darwin
+import Foundation
+import XCTest
+@testable import Dxbi
+
+/**
+ * Unit tests for iOS Borrowed Audio (`vera/proofs/BorrowAudioSpec.lean`, `BorrowRules.swift`,
+ * `BorrowLink.swift`, `BorrowFile.swift`, `BorrowMkv.swift`, `BorrowMp4.swift`, `BorrowTrack.swift`).
+ */
+final class BorrowAudioTests: XCTestCase {
+
+    // MARK: - In-memory BorrowBytes helper
+
+    private final class MemoryBytes: BorrowBytes {
+        let all: Data
+        var left: Int64
+        var asked: [[BorrowPiece]] = []
+
+        init(_ data: Data, left: Int64 = Int64.max) {
+            self.all = data
+            self.left = left
+        }
+
+        var size: Int64 { Int64(all.count) }
+
+        func read(pieces: [BorrowPiece]) throws -> [Data] {
+            for i in 0..<max(0, pieces.count - 1) {
+                XCTAssertLessThanOrEqual(pieces[i].end, pieces[i + 1].at, "pieces must be ordered and non-overlapping")
+            }
+            XCTAssertLessThanOrEqual(pieces.count, 100, "at most 100 pieces per request")
+            asked.append(pieces)
+            return pieces.map { p in
+                let start = Int(max(0, p.at))
+                let end = Int(min(p.end, size))
+                guard start <= end, end <= all.count else { return Data() }
+                return Data(all[start..<end])
+            }
+        }
+    }
+
+    private func drainAll(_ reader: BorrowReader, ahead: Int64 = 20_000) throws -> [BorrowSample] {
+        var out: [BorrowSample] = []
+        var idle = 0
+        while !reader.ended {
+            if let more = try reader.read(aheadMs: ahead) {
+                out.append(contentsOf: more)
+                idle = 0
+            } else {
+                idle += 1
+                XCTAssertLessThan(idle, 3, "reader rested with sound still to come")
+                if idle >= 3 { break }
+            }
+        }
+        return out
+    }
+
+    // MARK: - 1. Pure Rules (BorrowAudioSpec.lean)
+
+    func testOnlyACopyAsLongAsTheVideoLends() {
+        XCTAssertTrue(BorrowRules.sameLength(videoMs: 2_700_000, copyMs: 2_700_500))
+        XCTAssertTrue(BorrowRules.sameLength(videoMs: 2_700_500, copyMs: 2_700_000))
+        XCTAssertFalse(BorrowRules.sameLength(videoMs: 2_700_000, copyMs: 2_700_501))
+        XCTAssertFalse(BorrowRules.sameLength(videoMs: 2_700_000, copyMs: 120_000), "two-minute placeholder never fits")
+        XCTAssertFalse(BorrowRules.sameLength(videoMs: 0, copyMs: 0))
+        XCTAssertFalse(BorrowRules.sameLength(videoMs: 0, copyMs: 1000))
+        XCTAssertFalse(BorrowRules.sameLength(videoMs: 1000, copyMs: 0))
+
+        let good = BorrowFound(opened: true, spoken: true, lengthMs: 1000, pieces: true)
+        XCTAssertTrue(BorrowRules.fits(videoMs: 1000, found: good))
+        XCTAssertFalse(BorrowRules.fits(videoMs: 1000, found: BorrowFound(opened: false, spoken: true, lengthMs: 1000, pieces: true)))
+        XCTAssertFalse(BorrowRules.fits(videoMs: 1000, found: BorrowFound(opened: true, spoken: false, lengthMs: 1000, pieces: true)))
+        XCTAssertFalse(BorrowRules.fits(videoMs: 1000, found: BorrowFound(opened: true, spoken: true, lengthMs: 9000, pieces: true)))
+        XCTAssertFalse(BorrowRules.fits(videoMs: 1000, found: BorrowFound(opened: true, spoken: true, lengthMs: 1000, pieces: false)))
+    }
+
+    func testSingleWebFileGate() {
+        XCTAssertTrue(BorrowRules.isSingleWebFile(url: "https://cdn.example.com/movie.mkv"))
+        XCTAssertTrue(BorrowRules.isSingleWebFile(url: "http://cdn.example.com/file.mp4?token=1"))
+        XCTAssertFalse(BorrowRules.isSingleWebFile(url: "https://cdn.example.com/master.m3u8"))
+        XCTAssertFalse(BorrowRules.isSingleWebFile(url: "https://cdn.example.com/manifest.mpd?x=1"))
+        XCTAssertFalse(BorrowRules.isSingleWebFile(url: "https://cdn.example.com/stream", resolvedUrl: "https://cdn.example.com/live.m3u8"))
+        XCTAssertFalse(BorrowRules.isSingleWebFile(url: "https://cdn.example.com/stream", mimeType: "application/vnd.apple.mpegurl"))
+        XCTAssertFalse(BorrowRules.isSingleWebFile(url: "/var/mobile/file.mkv"))
+        XCTAssertFalse(BorrowRules.isSingleWebFile(url: nil))
+    }
+
+    func testWhatIsReadNext() {
+        let full = BorrowPace.full
+        XCTAssertEqual(BorrowRules.next(aheadMs: 14_999, lowMs: 60_000, left: 0, open: 3, more: true), .whole)
+        XCTAssertEqual(BorrowRules.next(aheadMs: 0, lowMs: 60_000, left: 0, open: 0, more: true), .widen)
+        XCTAssertEqual(BorrowRules.next(aheadMs: 15_000, lowMs: 60_000, left: full, open: 3, more: true), .round)
+        XCTAssertEqual(BorrowRules.next(aheadMs: 15_000, lowMs: 60_000, left: BorrowPace.reserve - 1, open: 3, more: true), .rest)
+        XCTAssertEqual(BorrowRules.next(aheadMs: 59_000, lowMs: 60_000, left: full, open: 0, more: true), .widen)
+        XCTAssertEqual(BorrowRules.next(aheadMs: 60_000, lowMs: 60_000, left: full, open: 0, more: true), .rest)
+        XCTAssertEqual(BorrowRules.next(aheadMs: 0, lowMs: 60_000, left: full, open: 0, more: false), .rest)
+    }
+
+    func testAHostIsNeverAskedOver210TimesAMinute() {
+        for gap: Int64 in [0, 3, 200, 999] {
+            var now: Int64 = 0
+            let pace = BorrowPace { now }
+            var sent: [Int64] = []
+            while now < 600_000 {
+                let wait = pace.ask()
+                if wait == 0 {
+                    sent.append(now)
+                    now += gap
+                } else {
+                    now += wait
+                }
+            }
+            for i in sent.indices {
+                var j = i
+                while j < sent.count && sent[j] < sent[i] + 60_000 { j += 1 }
+                XCTAssertLessThanOrEqual(j - i, 210, "exceeded 210 req/min for gap \(gap)")
+            }
+        }
+    }
+
+    func testTheRightTrack() {
+        func t(_ lang: String?, _ label: String? = nil, plays: Bool = true, commentary: Bool = false) -> BorrowSpoken {
+            BorrowSpoken(lang: lang, label: label, plays: plays, commentary: commentary)
+        }
+        let spanish = BorrowLanguage(name: "Spanish", code: "spa")
+        let latin = BorrowLanguage(name: "Spanish (Latino)", code: "spa", region: "latin")
+        let brazil = BorrowLanguage(name: "Portuguese (Brazil)", code: "por", region: "brazil")
+
+        XCTAssertEqual(BorrowRules.track([t("eng"), t("spa", "Comentarios"), t("es-ES"), t("es-419")], want: spanish), 2)
+        XCTAssertEqual(BorrowRules.track([t("eng"), t("spa", "Comentarios"), t("es-ES"), t("es-419")], want: latin), 3)
+        XCTAssertEqual(BorrowRules.track([t("spa"), t("spa", "Latinoamérica")], want: latin), 1)
+        XCTAssertEqual(BorrowRules.track([t("pt-PT"), t("por", "Brazilian")], want: brazil), 1)
+        XCTAssertEqual(BorrowRules.track([t("spa", plays: false), t("spa", commentary: true)], want: spanish), -1)
+        XCTAssertEqual(BorrowRules.track([t("eng"), t(nil)], want: spanish), -1)
+
+        XCTAssertTrue(BorrowRules.lacks([t("eng"), t("spa", plays: false)], want: spanish))
+        XCTAssertFalse(BorrowRules.lacks([t("eng"), t(nil)], want: spanish))
+        XCTAssertFalse(BorrowRules.lacks([t("es-ES")], want: latin))
+
+        XCTAssertTrue(BorrowRules.has([t("es")], want: spanish, original: ""))
+        XCTAssertTrue(BorrowRules.has([t(nil)], want: BorrowLanguage(name: "Korean", code: "kor"), original: "ko"))
+        XCTAssertFalse(BorrowRules.has([t("es-ES")], want: latin, original: ""))
+    }
+
+    func testOnlyTheLastChoiceCounts() {
+        let t = BorrowTurns()
+        let first = t.pick()
+        XCTAssertEqual(t.sound, .getting)
+        t.pickOwn()
+        XCTAssertFalse(t.found(of: first, answer: .switch))
+        XCTAssertFalse(t.found(of: first, answer: .borrow))
+        XCTAssertEqual(t.sound, .own)
+
+        let second = t.pick()
+        XCTAssertTrue(t.found(of: second, answer: .borrow))
+        XCTAssertEqual(t.sound, .borrowed)
+
+        let third = t.pick()
+        XCTAssertEqual(t.sound, .borrowed, "borrowed plays on until the next choice lands")
+        XCTAssertTrue(t.found(of: third, answer: .stay))
+        XCTAssertEqual(t.sound, .borrowed)
+
+        XCTAssertFalse(t.lost(of: first))
+        XCTAssertTrue(t.lost(of: second))
+        XCTAssertEqual(t.sound, .own)
+        XCTAssertFalse(t.lost(of: second))
+
+        XCTAssertTrue(t.found(of: t.pick(), answer: .stay))
+        XCTAssertEqual(t.sound, .own)
+
+        for a in BorrowTurns.Answer.allCases {
+            XCTAssertNotEqual(BorrowTurns.byItself(a), .switch)
+        }
+    }
+
+    func testBorrowedPrefIsPerProfilePerTitleAndClearedOnSignOut() {
+        let suite = "vera.test.borrow.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let p1 = PlayerControlsModel.Prefs(viewer: "alice", title: "tt99999911", defaults: defaults)
+        let p2 = PlayerControlsModel.Prefs(viewer: "bob", title: "tt99999911", defaults: defaults)
+        let p3 = PlayerControlsModel.Prefs(viewer: "alice", title: "tt99999922", defaults: defaults)
+
+        p1.borrowedAudio = "Spanish|spa|"
+        XCTAssertEqual(p1.borrowedAudio, "Spanish|spa|")
+        XCTAssertNil(p2.borrowedAudio)
+        XCTAssertNil(p3.borrowedAudio)
+
+        PlayerControlsModel.Prefs.clearViewerPrefs(defaults: defaults)
+        XCTAssertNil(p1.borrowedAudio)
+    }
+
+    // MARK: - 2. MKV Parsing, Lacing, Seeking & Virtual Audio-Only MKV
+
+    func testSeveralSoundsInOneMkvBlock() throws {
+        func vint2(_ v: Int) -> [UInt8] { [UInt8(0x40 | (v >> 8)), UInt8(v & 0xFF)] }
+        func block(lacing: Int, _ body: [UInt8]) -> [UInt8] {
+            [0xA3] + vint2(4 + body.count) + [0x82, 0, 10, UInt8(lacing << 1)] + body
+        }
+        let cluster: [UInt8] = [0x1F, 0x43, 0xB6, 0x75, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xE7, 0x81, 5]
+        let video: [UInt8] = [0xA3] + vint2(5) + [0x81, 0, 0, 0, 9]
+        let raw = cluster + video
+            + block(lacing: 0, [1, 2])
+            + block(lacing: 1, [2, 1, 2, 3, 4, 5, 6])
+            + block(lacing: 2, [1, 7, 7, 8, 8])
+            + block(lacing: 3, [2, 0x82, 0xC0, 1, 2, 3, 4, 5, 6, 7])
+        let file = Data(raw)
+
+        for step in [24, 48, 4096] {
+            let track = BorrowMkv.Track(number: 2, lasts: 32_000_000, before: Data([99]), cleanEntryPayload: Data())
+            let walk = BorrowMkv.Walk(index: 0, at: 0, end: Int64(file.count), track: track, scale: 1_000_000)
+            var steps = 0
+            while !walk.done {
+                let p = walk.want(look: step)
+                try walk.feed(Data(file[Int(p.at)..<Int(p.end)]), look: step)
+                steps += 1
+                XCTAssertLessThan(steps, 50)
+            }
+            let summary = walk.out.map { s -> String in
+                XCTAssertEqual(s.data.first, 99)
+                let rest = s.data.dropFirst().map(String.init).joined(separator: " ")
+                return "\(s.timeUs) \(rest)"
+            }
+            XCTAssertEqual(summary, [
+                "15000 1 2",
+                "15000 3",
+                "47000 4 5",
+                "79000 6",
+                "15000 7 7",
+                "47000 8 8",
+                "15000 1 2",
+                "47000 3 4 5",
+                "79000 6 7",
+            ])
+        }
+    }
+
+    func testSyntheticMkvParseSeekAndVirtualRoundTrip() throws {
+        let (mkvData, expectedTrack2) = makeSyntheticMkv(cuesAtEnd: true)
+        let bytes = MemoryBytes(mkvData)
+        let open = try BorrowFile.open(bytes: bytes)
+
+        XCTAssertEqual(open.durationMs, 10_000)
+        XCTAssertEqual(open.sounds.count, 3)
+        XCTAssertTrue(open.all)
+
+        XCTAssertEqual(open.sounds[0].codec, "aac")
+        XCTAssertEqual(open.sounds[0].lang, "eng")
+        XCTAssertTrue(open.sounds[0].plays)
+
+        XCTAssertEqual(open.sounds[1].codec, "ac3")
+        XCTAssertEqual(open.sounds[1].lang, "spa")
+        XCTAssertEqual(open.sounds[1].label, "Español (Latinoamérica)")
+        XCTAssertEqual(open.sounds[1].channels, 6)
+        XCTAssertTrue(open.sounds[1].plays)
+
+        XCTAssertEqual(open.sounds[2].codec, "truehd")
+        XCTAssertFalse(open.sounds[2].plays)
+        XCTAssertTrue(open.sounds[2].notAlone)
+
+        // BorrowRules picks the Latin Spanish AC-3 track (index 1).
+        let picked = BorrowRules.track(open.sounds.map(\.spoken), want: BorrowLanguage(name: "Spanish (Latino)", code: "spa", region: "latin"))
+        XCTAssertEqual(picked, 1)
+
+        // Full read matches expected samples (with header-stripping syncword 0x0B 0x77 prepended).
+        let reader = open.reader(sound: 1)
+        let got = try drainAll(reader)
+        XCTAssertEqual(got, expectedTrack2)
+
+        // Urgent whole-read (ahead = 0) yields identical samples.
+        let urgent = try drainAll(open.reader(sound: 1), ahead: 0)
+        XCTAssertEqual(urgent, expectedTrack2)
+
+        // Seek to 4s and read to end.
+        reader.seek(timeUs: 4_000_000)
+        let from4 = try drainAll(reader)
+        XCTAssertFalse(from4.isEmpty)
+        XCTAssertLessThanOrEqual(from4.first!.timeUs, 4_000_000)
+        XCTAssertEqual(from4.last, expectedTrack2.last)
+
+        // Small jump back into a slot that already gave samples re-reads it cleanly.
+        reader.seek(timeUs: 4_000_000)
+        var partial: [BorrowSample] = []
+        while partial.isEmpty { partial = (try reader.read(aheadMs: 20_000)) ?? [] }
+        reader.seek(timeUs: 4_000_000)
+        let again = try drainAll(reader)
+        XCTAssertEqual(again, from4)
+
+        // Link with no requests left rests unless urgent (< 15s).
+        let gatedBytes = MemoryBytes(mkvData)
+        let gated = try BorrowFile.open(bytes: gatedBytes).reader(sound: 1)
+        _ = try gated.read(aheadMs: 20_000)
+        gatedBytes.left = 0
+        let before = gatedBytes.asked.count
+        XCTAssertNil(try gated.read(aheadMs: 20_000))
+        XCTAssertEqual(gatedBytes.asked.count, before)
+        XCTAssertNotNil(try gated.read(aheadMs: 1_000))
+
+        // Virtual audio-only MKV materialization round-trips through BorrowMkv.open!
+        let chunkReader = try open.chunkReader(sound: 1)
+        var virtualChunks: [BorrowVirtualChunk] = []
+        while !chunkReader.ended {
+            if let more = try chunkReader.read(aheadMs: 0) {
+                virtualChunks.append(contentsOf: more)
+            }
+        }
+        let layout = chunkReader.layout
+        XCTAssertEqual(virtualChunks.count, layout.chunkStarts.count)
+
+        // Assemble a compact virtual bytes view (avoiding multi-MB zero allocations via virtual MemoryVirtualBytes).
+        let virtualBytes = VirtualLayoutBytes(layout: layout, chunks: Dictionary(uniqueKeysWithValues: virtualChunks.map { ($0.index, $0) }))
+        let reopened = try BorrowFile.open(bytes: virtualBytes)
+        XCTAssertEqual(reopened.durationMs, 10_000)
+        XCTAssertEqual(reopened.sounds.count, 1)
+        XCTAssertEqual(reopened.sounds[0].codec, "ac3")
+        XCTAssertEqual(reopened.sounds[0].lang, "spa")
+        let roundTripSamples = try drainAll(reopened.reader(sound: 0))
+        XCTAssertEqual(roundTripSamples, expectedTrack2)
+    }
+
+    // MARK: - 3. MP4 Parsing, Seeking & Virtual Audio-Only MP4
+
+    func testSyntheticMp4ParseSeekAndVirtualRoundTrip() throws {
+        for moovAfterMdat in [false, true] {
+            let (mp4Data, expectedFrench) = makeSyntheticMp4(moovAfterMdat: moovAfterMdat)
+            let bytes = MemoryBytes(mp4Data)
+            let open = try BorrowFile.open(bytes: bytes)
+
+            XCTAssertEqual(open.durationMs, 6_000)
+            XCTAssertEqual(open.sounds.count, 2)
+            XCTAssertTrue(open.all)
+
+            XCTAssertEqual(open.sounds[0].lang, "eng")
+            XCTAssertEqual(open.sounds[0].codec, "aac")
+            XCTAssertEqual(open.sounds[0].channels, 2)
+
+            XCTAssertEqual(open.sounds[1].lang, "fr-FR")
+            XCTAssertEqual(open.sounds[1].codec, "ac3")
+            XCTAssertEqual(open.sounds[1].channels, 6)
+
+            let picked = BorrowRules.track(open.sounds.map(\.spoken), want: BorrowLanguage(name: "French", code: "fra"))
+            XCTAssertEqual(picked, 1)
+
+            let reader = open.reader(sound: 1)
+            let got = try drainAll(reader)
+            XCTAssertEqual(got, expectedFrench)
+
+            // Seek to 3 seconds.
+            reader.seek(timeUs: 3_000_000)
+            let from3 = try drainAll(reader)
+            XCTAssertFalse(from3.isEmpty)
+            XCTAssertLessThanOrEqual(from3.first!.timeUs, 3_000_000)
+            XCTAssertEqual(from3.last, expectedFrench.last)
+
+            // Virtual audio-only MP4 round-trips through BorrowMp4.open!
+            let chunkReader = try open.chunkReader(sound: 1)
+            var virtualChunks: [BorrowVirtualChunk] = []
+            while !chunkReader.ended {
+                if let more = try chunkReader.read(aheadMs: 0) {
+                    virtualChunks.append(contentsOf: more)
+                }
+            }
+            let layout = chunkReader.layout
+            var virtualFile = layout.header
+            for idx in 0..<layout.chunkStarts.count {
+                let c = try XCTUnwrap(virtualChunks.first(where: { $0.index == idx }))
+                virtualFile.append(c.bytes)
+            }
+            XCTAssertEqual(Int64(virtualFile.count), layout.totalSize)
+
+            let reopened = try BorrowFile.open(bytes: MemoryBytes(virtualFile))
+            XCTAssertEqual(reopened.durationMs, 6_000)
+            XCTAssertEqual(reopened.sounds.count, 1)
+            XCTAssertEqual(reopened.sounds[0].codec, "ac3")
+            XCTAssertEqual(reopened.sounds[0].lang, "fr-FR")
+            let roundTrip = try drainAll(reopened.reader(sound: 0))
+            XCTAssertEqual(roundTrip, expectedFrench)
+        }
+    }
+
+    func testOtherFilesAreRefused() {
+        XCTAssertThrowsError(try BorrowFile.open(bytes: MemoryBytes(Data((0..<5000).map { UInt8($0 & 0xFF) })))) { err in
+            XCTAssertTrue(err is BorrowRefused)
+        }
+        let (mkv, _) = makeSyntheticMkv(cuesAtEnd: true)
+        XCTAssertThrowsError(try BorrowFile.open(bytes: MemoryBytes(Data(mkv.prefix(20))))) { err in
+            XCTAssertTrue(err is BorrowRefused)
+        }
+        let (mp4, _) = makeSyntheticMp4(moovAfterMdat: true)
+        XCTAssertThrowsError(try BorrowFile.open(bytes: MemoryBytes(Data(mp4.prefix(20))))) { err in
+            XCTAssertTrue(err is BorrowRefused)
+        }
+    }
+
+    // MARK: - 4. BorrowLink (Multipart Byteranges, Redirects, Rate Limit, Security)
+
+    func testBorrowLinkMultiRangeAndQuotedBoundary() throws {
+        let (mkv, expected) = makeSyntheticMkv(cuesAtEnd: false)
+        let server = try MockRangeServer(file: mkv, quoteBoundary: true)
+        defer { server.close() }
+
+        let fastPace = BorrowPace { Int64(DispatchTime.now().uptimeNanoseconds / 1_000) }
+        let link = BorrowLink(url: URL(string: server.url)!, allowPrivate: true, pace: { _ in fastPace })
+        let open = try BorrowFile.open(bytes: link)
+        let got = try drainAll(open.reader(sound: 1))
+        XCTAssertEqual(got, expected)
+    }
+
+    func testBorrowLinkRefusesSinglePieceOnlyHost() throws {
+        let (mkv, _) = makeSyntheticMkv(cuesAtEnd: false)
+        let server = try MockRangeServer(file: mkv) { _, range in
+            if range.contains(",") {
+                let first = String(range.prefix(while: { $0 != "," }))
+                return MockRangeServer.makeRangeResponse(file: mkv, range: first, quoteBoundary: false)
+            }
+            return nil
+        }
+        defer { server.close() }
+
+        let link = BorrowLink(url: URL(string: server.url)!, allowPrivate: true)
+        XCTAssertThrowsError(try link.read(pieces: [BorrowPiece(at: 0, length: 10), BorrowPiece(at: 500, length: 10)])) { err in
+            XCTAssertTrue(err is BorrowRefused)
+        }
+    }
+
+    func testBorrowLinkRefusesStatusCodesWithoutRetrying() throws {
+        for code in [200, 403, 429, 503] {
+            let server = try MockRangeServer(file: Data(count: 1000)) { _, _ in
+                MockRangeServer.Response(code: code, headers: [:], body: Data())
+            }
+            defer { server.close() }
+            let link = BorrowLink(url: URL(string: server.url)!, allowPrivate: true)
+            XCTAssertThrowsError(try link.read(at: 0, length: 10)) { err in
+                XCTAssertTrue(err is BorrowRefused, "code \(code) should throw BorrowRefused")
+            }
+            XCTAssertEqual(server.askedPaths.count, 1, "code \(code) must not be retried")
+        }
+    }
+
+    func testBorrowLinkExpiredRedirectFallsBackToInitialURL() throws {
+        let data = Data((0..<1000).map { UInt8($0 & 0xFF) })
+        var ledCount = 0
+        let server = try MockRangeServer(file: data) { path, range in
+            if path == "/v" {
+                ledCount += 1
+                return MockRangeServer.Response(code: 302, headers: ["Location": "/to\(ledCount)"], body: Data())
+            }
+            if path == "/to1" && range == "bytes=20-29" {
+                return MockRangeServer.Response(code: 403, headers: [:], body: Data())
+            }
+            return nil
+        }
+        defer { server.close() }
+
+        let link = BorrowLink(url: URL(string: server.url)!, allowPrivate: true)
+        let first = try link.read(at: 0, length: 10)
+        let second = try link.read(at: 20, length: 10)
+        XCTAssertEqual(first[0], 0)
+        XCTAssertEqual(second[0], 20)
+        XCTAssertEqual(link.size, 1000)
+        XCTAssertEqual(server.askedPaths, ["/v", "/to1", "/to1", "/v", "/to2"])
+    }
+
+    func testBorrowLinkBlocksPrivateHostByDefaultAndStopsWaitOnClose() throws {
+        let blocked = BorrowLink(url: URL(string: "http://127.0.0.1:9/v")!, allowPrivate: false)
+        XCTAssertThrowsError(try blocked.read(at: 0, length: 10)) { err in
+            XCTAssertTrue(err is BorrowRefused)
+        }
+
+        let pace = BorrowPace { 0 }
+        while pace.ask() == 0 {}
+        let waiting = BorrowLink(url: URL(string: "http://127.0.0.1:9/v")!, allowPrivate: true, pace: { _ in pace })
+        let exp = expectation(description: "wait interrupted")
+        var caught: Error?
+        DispatchQueue.global().async {
+            do { _ = try waiting.read(at: 0, length: 10) } catch { caught = error }
+            exp.fulfill()
+        }
+        Thread.sleep(forTimeInterval: 0.1)
+        waiting.close()
+        wait(for: [exp], timeout: 2)
+        XCTAssertTrue(caught is BorrowStopped)
+    }
+
+    // MARK: - 5. BorrowTrack + BorrowServer Loopback Streaming
+
+    func testBorrowServerServesHeaderChunksRangesAndRejectsBadToken() throws {
+        let (mp4Data, _) = makeSyntheticMp4(moovAfterMdat: true)
+        let open = try BorrowFile.open(bytes: MemoryBytes(mp4Data))
+        let chunkReader = try open.chunkReader(sound: 1)
+        let track = BorrowTrack(reader: chunkReader, format: open.sounds[1], link: nil) { err in
+            XCTFail("unexpected loss: \(err)")
+        }
+        track.start()
+        track.prime(timeUs: 0)
+        let deadline = Date().addingTimeInterval(3)
+        while track.aheadUs(from: 0) < 2_000_000 && Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+
+        let server = try BorrowServer(track: track)
+        defer {
+            server.close()
+            track.close()
+        }
+
+        // 1. Valid URL returns full virtual MP4 with Accept-Ranges: bytes.
+        let (data, response) = try syncHTTP(url: URL(string: server.url)!, method: "GET", range: nil)
+        XCTAssertEqual(response.statusCode, 200)
+        XCTAssertEqual(response.value(forHTTPHeaderField: "Accept-Ranges"), "bytes")
+        XCTAssertEqual(Int64(data.count), chunkReader.layout.totalSize)
+
+        // 2. Partial Range returns 206 with exact Content-Range.
+        let (part, partResp) = try syncHTTP(url: URL(string: server.url)!, method: "GET", range: "bytes=0-15")
+        XCTAssertEqual(partResp.statusCode, 206)
+        XCTAssertEqual(part.count, 16)
+        XCTAssertEqual(part, Data(chunkReader.layout.header.prefix(16)))
+
+        // 3. Wrong token path returns 404.
+        let badURL = URL(string: server.url)!.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("wrong/audio.mp4")
+        let (_, notFound) = try syncHTTP(url: badURL, method: "GET", range: nil)
+        XCTAssertEqual(notFound.statusCode, 404)
+
+        // 4. Out-of-bounds range returns 416.
+        let (_, badRange) = try syncHTTP(url: URL(string: server.url)!, method: "GET", range: "bytes=999999999-")
+        XCTAssertEqual(badRange.statusCode, 416)
+    }
+
+    func testBorrowTrackReportsLossOnceOnRefused() {
+        final class FailingChunkReader: BorrowChunkReader {
+            let layout = BorrowVirtualLayout(
+                fileExtension: "mkv",
+                contentType: "video/x-matroska",
+                header: Data([0x1A, 0x45, 0xDF, 0xA3]),
+                chunkStarts: [4],
+                chunkEnds: [104],
+                chunkTimesUs: [0],
+                totalSize: 104
+            )
+            var ended = false
+            func seek(chunkIndex: Int) {}
+            func read(aheadMs: Int64) throws -> [BorrowVirtualChunk]? {
+                throw BorrowRefused("no")
+            }
+        }
+
+        let lock = NSLock()
+        var lostCount = 0
+        let exp = expectation(description: "lost called")
+        let fmt = BorrowAudioFormat(lang: "spa", label: nil, codec: "aac", channels: 2, sampleRate: 48_000, commentary: false, notAlone: false, plays: true)
+        let track = BorrowTrack(reader: FailingChunkReader(), format: fmt, link: nil) { _ in
+            lock.lock()
+            lostCount += 1
+            let n = lostCount
+            lock.unlock()
+            if n == 1 { exp.fulfill() }
+        }
+        track.start()
+        track.go(timeUs: 0)
+        wait(for: [exp], timeout: 3)
+        track.go(timeUs: 5_000_000)
+        Thread.sleep(forTimeInterval: 0.05)
+        XCTAssertEqual(lostCount, 1)
+        XCTAssertTrue(track.over)
+    }
+
+    // MARK: - Synthetic container builders for deterministic unit tests
+
+    private final class VirtualLayoutBytes: BorrowBytes {
+        let layout: BorrowVirtualLayout
+        let chunks: [Int: BorrowVirtualChunk]
+        var size: Int64 { layout.totalSize }
+
+        init(layout: BorrowVirtualLayout, chunks: [Int: BorrowVirtualChunk]) {
+            self.layout = layout
+            self.chunks = chunks
+        }
+
+        func read(pieces: [BorrowPiece]) throws -> [Data] {
+            pieces.map { piece in
+                var out = Data(capacity: piece.length)
+                var pos = piece.at
+                let end = min(piece.end, layout.totalSize)
+                while pos < end {
+                    if pos < Int64(layout.header.count) {
+                        let stop = min(end, Int64(layout.header.count))
+                        out.append(layout.header[Int(pos)..<Int(stop)])
+                        pos = stop
+                    } else if let idx = layout.chunkIndex(forOffset: pos), let chunk = chunks[idx] {
+                        let cStart = layout.chunkStarts[idx]
+                        let cEnd = layout.chunkEnds[idx]
+                        let stop = min(end, cEnd)
+                        let rel = pos - cStart
+                        let dataLen = Int64(chunk.bytes.count)
+                        if rel < dataLen {
+                            let n = Int(min(dataLen - rel, stop - pos))
+                            out.append(chunk.bytes[Int(rel)..<(Int(rel) + n)])
+                            pos += Int64(n)
+                        } else {
+                            let n = Int(stop - pos)
+                            out.append(Data(count: n))
+                            pos += Int64(n)
+                        }
+                    } else {
+                        break
+                    }
+                }
+                return out
+            }
+        }
+    }
+
+    private func ebmlElem(_ id: [UInt8], _ payload: [UInt8]) -> [UInt8] {
+        let len = payload.count
+        let vint: [UInt8]
+        if len < 127 {
+            vint = [UInt8(0x80 | len)]
+        } else if len < 16383 {
+            vint = [UInt8(0x40 | (len >> 8)), UInt8(len & 0xFF)]
+        } else {
+            vint = [0x10, UInt8((len >> 16) & 0xFF), UInt8((len >> 8) & 0xFF), UInt8(len & 0xFF)]
+        }
+        return id + vint + payload
+    }
+
+    private func ebmlUInt(_ v: UInt64) -> [UInt8] {
+        if v == 0 { return [0] }
+        var out: [UInt8] = []
+        var x = v
+        while x > 0 { out.append(UInt8(x & 0xFF)); x >>= 8 }
+        return out.reversed()
+    }
+
+    private func ebmlFloat64(_ v: Double) -> [UInt8] {
+        var be = v.bitPattern.bigEndian
+        return withUnsafeBytes(of: &be) { Array($0) }
+    }
+
+    private func makeSyntheticMkv(cuesAtEnd: Bool) -> (Data, [BorrowSample]) {
+        let ebmlHeader = ebmlElem([0x1A, 0x45, 0xDF, 0xA3],
+                                  ebmlElem([0x42, 0x82], Array("matroska".utf8)))
+        let infoPayload = ebmlElem([0x2A, 0xD7, 0xB1], ebmlUInt(1_000_000))
+            + ebmlElem([0x44, 0x89], ebmlFloat64(10_000.0))
+        let info = ebmlElem([0x15, 0x49, 0xA9, 0x66], infoPayload)
+
+        let audio48kStereo = ebmlElem([0xE1], ebmlElem([0xB5], ebmlFloat64(48_000)) + ebmlElem([0x9F], [2]))
+        let audio48k51 = ebmlElem([0xE1], ebmlElem([0xB5], ebmlFloat64(48_000)) + ebmlElem([0x9F], [6]))
+
+        let track1 = ebmlElem([0xAE],
+                              ebmlElem([0xD7], [1])
+                                + ebmlElem([0x83], [2])
+                                + ebmlElem([0x86], Array("A_AAC".utf8))
+                                + audio48kStereo)
+
+        let headerStrip = ebmlElem([0x6D, 0x80],
+                                   ebmlElem([0x62, 0x40],
+                                            ebmlElem([0x50, 0x34],
+                                                     ebmlElem([0x42, 0x54], [3])
+                                                       + ebmlElem([0x42, 0x55], [0x0B, 0x77]))))
+        let track2 = ebmlElem([0xAE],
+                              ebmlElem([0xD7], [2])
+                                + ebmlElem([0x83], [2])
+                                + ebmlElem([0x86], Array("A_AC3".utf8))
+                                + ebmlElem([0x22, 0xB5, 0x9C], Array("spa".utf8))
+                                + ebmlElem([0x53, 0x6E], Array("Español (Latinoamérica)".utf8))
+                                + audio48k51
+                                + headerStrip)
+
+        let track3 = ebmlElem([0xAE],
+                              ebmlElem([0xD7], [3])
+                                + ebmlElem([0x83], [2])
+                                + ebmlElem([0x86], Array("A_TRUEHD".utf8))
+                                + ebmlElem([0x22, 0xB5, 0x9C], Array("eng".utf8))
+                                + audio48k51)
+
+        let tracks = ebmlElem([0x16, 0x54, 0xAE, 0x6B], track1 + track2 + track3)
+
+        // Build 5 clusters (0s, 2s, 4s, 6s, 8s) with interleaved video (track 4) and audio (track 1 & 2).
+        var clusters: [[UInt8]] = []
+        var expected: [BorrowSample] = []
+        for c in 0..<5 {
+            let baseMs = c * 2000
+            var body = ebmlElem([0xE7], ebmlUInt(UInt64(baseMs)))
+            for s in 0..<4 {
+                let relMs = UInt16(s * 500)
+                let relHi = UInt8(relMs >> 8)
+                let relLo = UInt8(relMs & 0xFF)
+                // Fake video frame (track 4)
+                body += ebmlElem([0xA3], [0x84, relHi, relLo, 0x80] + [UInt8](repeating: 0xAA, count: 64))
+                // Track 1 (English AAC)
+                body += ebmlElem([0xA3], [0x81, relHi, relLo, 0x80, UInt8(c), UInt8(s)])
+                // Track 2 (Spanish AC-3, stripped of 0x0B 0x77)
+                let rawPayload: [UInt8] = [0x10 + UInt8(c), 0x20 + UInt8(s), 0x33, 0x44]
+                body += ebmlElem([0xA3], [0x82, relHi, relLo, 0x80] + rawPayload)
+                expected.append(BorrowSample(timeUs: Int64(baseMs + s * 500) * 1000, data: Data([0x0B, 0x77] + rawPayload)))
+            }
+            clusters.append(ebmlElem([0x1F, 0x43, 0xB6, 0x75], body))
+        }
+
+        func makeCues(clusterOffsets: [UInt64]) -> [UInt8] {
+            var body: [UInt8] = []
+            for (i, pos) in clusterOffsets.enumerated() {
+                let tp = ebmlElem([0xB7], ebmlElem([0xF7], [4]) + ebmlElem([0xF1], u32BE(UInt32(pos))))
+                let cp = ebmlElem([0xBB], ebmlElem([0xB3], ebmlUInt(UInt64(i * 2000))) + tp)
+                body += cp
+            }
+            return ebmlElem([0x1C, 0x53, 0xBB, 0x6B], body)
+        }
+
+        let segBody: [UInt8]
+        if cuesAtEnd {
+            let seekEntrySizePlaceholder = ebmlElem([0x11, 0x4D, 0x9B, 0x74],
+                                                    ebmlElem([0x4D, 0xBB],
+                                                             ebmlElem([0x53, 0xAB], [0x1C, 0x53, 0xBB, 0x6B])
+                                                               + ebmlElem([0x53, 0xAC], [0, 0, 0, 0])))
+            let clusterBase = seekEntrySizePlaceholder.count + info.count + tracks.count
+            var offsets: [UInt64] = []
+            var cur = clusterBase
+            for cl in clusters {
+                offsets.append(UInt64(cur))
+                cur += cl.count
+            }
+            let seekHead = ebmlElem([0x11, 0x4D, 0x9B, 0x74],
+                                    ebmlElem([0x4D, 0xBB],
+                                             ebmlElem([0x53, 0xAB], [0x1C, 0x53, 0xBB, 0x6B])
+                                               + ebmlElem([0x53, 0xAC], u32BE(UInt32(cur)))))
+            let cues = makeCues(clusterOffsets: offsets)
+            segBody = seekHead + info + tracks + clusters.flatMap { $0 } + cues
+        } else {
+            // Fixed 4-byte CueClusterPosition keeps Cues byte length invariant across passes.
+            let dummy = makeCues(clusterOffsets: [UInt64](repeating: 0, count: clusters.count))
+            var offsets: [UInt64] = []
+            var cur = info.count + tracks.count + dummy.count
+            for cl in clusters {
+                offsets.append(UInt64(cur))
+                cur += cl.count
+            }
+            let finalCues = makeCues(clusterOffsets: offsets)
+            segBody = info + tracks + finalCues + clusters.flatMap { $0 }
+        }
+
+        let segment = [UInt8]([0x18, 0x53, 0x80, 0x67, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]) + segBody
+        return (Data(ebmlHeader + segment), expected)
+    }
+
+    private func mp4Box(_ type: String, _ payload: [UInt8]) -> [UInt8] {
+        var sz = UInt32(8 + payload.count).bigEndian
+        let szBytes = withUnsafeBytes(of: &sz) { Array($0) }
+        return szBytes + Array(type.utf8.prefix(4)) + payload
+    }
+
+    private func u32BE(_ v: UInt32) -> [UInt8] {
+        var be = v.bigEndian
+        return withUnsafeBytes(of: &be) { Array($0) }
+    }
+
+    private func u16BE(_ v: UInt16) -> [UInt8] {
+        var be = v.bigEndian
+        return withUnsafeBytes(of: &be) { Array($0) }
+    }
+
+    private func packIsoLang(_ code: String) -> [UInt8] {
+        let chars = Array(code.utf8)
+        let v: UInt16 = ((UInt16(chars[0] - 0x60) & 0x1F) << 10)
+            | ((UInt16(chars[1] - 0x60) & 0x1F) << 5)
+            | (UInt16(chars[2] - 0x60) & 0x1F)
+        return u16BE(v)
+    }
+
+    private func makeSyntheticMp4(moovAfterMdat: Bool) -> (Data, [BorrowSample]) {
+        let ftyp = mp4Box("ftyp", Array("isom".utf8) + u32BE(0) + Array("isom".utf8))
+        let mvhd = mp4Box("mvhd",
+                          [0, 0, 0, 0] // v0
+                            + u32BE(0) + u32BE(0)
+                            + u32BE(1000) // timescale
+                            + u32BE(6000) // duration = 6s
+                            + [UInt8](repeating: 0, count: 80))
+
+        // Build 12 samples (500ms each = 6s) for track 1 (English) and track 2 (French).
+        var mdatPayload: [UInt8] = []
+        var engRel: [Int] = []
+        var fraRel: [Int] = []
+        var expectedFra: [BorrowSample] = []
+
+        for i in 0..<12 {
+            // Interleave fake video bytes
+            mdatPayload += [UInt8](repeating: 0xEE, count: 40)
+            engRel.append(mdatPayload.count)
+            mdatPayload += [0x01, UInt8(i), 0xAA, 0xBB]
+            fraRel.append(mdatPayload.count)
+            let fraBytes: [UInt8] = [0x02, UInt8(i), 0xCC, 0xDD, 0xEE, 0xFF]
+            mdatPayload += fraBytes
+            expectedFra.append(BorrowSample(timeUs: Int64(i) * 500_000, data: Data(fraBytes)))
+        }
+
+        func makeAudioTrak(
+            fourcc: String,
+            channels: UInt16,
+            isoLang: String,
+            elngTag: String?,
+            sampleOffsets: [UInt32],
+            sampleSize: UInt32
+        ) -> [UInt8] {
+            let mdhd = mp4Box("mdhd",
+                              [0, 0, 0, 0]
+                                + u32BE(0) + u32BE(0)
+                                + u32BE(1000) // timescale
+                                + u32BE(6000)
+                                + packIsoLang(isoLang)
+                                + [0, 0])
+            let hdlr = mp4Box("hdlr",
+                              [0, 0, 0, 0] + u32BE(0)
+                                + Array("soun".utf8)
+                                + [UInt8](repeating: 0, count: 12)
+                                + Array("SoundHandler\0".utf8))
+            let sampleEntry = mp4Box(fourcc,
+                                     [UInt8](repeating: 0, count: 6)
+                                       + u16BE(1) // data_reference_index
+                                       + u16BE(0) // version 0
+                                       + [UInt8](repeating: 0, count: 6)
+                                       + u16BE(channels)
+                                       + u16BE(16)
+                                       + u32BE(0)
+                                       + u32BE(48_000 << 16))
+            let stsd = mp4Box("stsd", [0, 0, 0, 0] + u32BE(1) + sampleEntry)
+            let stts = mp4Box("stts", [0, 0, 0, 0] + u32BE(1) + u32BE(12) + u32BE(500))
+            let stsc = mp4Box("stsc", [0, 0, 0, 0] + u32BE(1) + u32BE(1) + u32BE(1) + u32BE(1))
+            let stsz = mp4Box("stsz", [0, 0, 0, 0] + u32BE(sampleSize) + u32BE(12))
+            let stco = mp4Box("stco", [0, 0, 0, 0] + u32BE(UInt32(sampleOffsets.count)) + sampleOffsets.flatMap(u32BE))
+            let stbl = mp4Box("stbl", stsd + stts + stsc + stsz + stco)
+            let minf = mp4Box("minf", stbl)
+            let elng = elngTag.map { mp4Box("elng", [0, 0, 0, 0] + Array(($0 + "\0").utf8)) } ?? []
+            let mdia = mp4Box("mdia", mdhd + hdlr + elng + minf)
+            return mp4Box("trak", mdia)
+        }
+
+        func buildMoov(mdatDataStart: Int) -> [UInt8] {
+            let t1 = makeAudioTrak(fourcc: "mp4a", channels: 2, isoLang: "eng", elngTag: nil,
+                                   sampleOffsets: engRel.map { UInt32(mdatDataStart + $0) }, sampleSize: 4)
+            let t2 = makeAudioTrak(fourcc: "ac-3", channels: 6, isoLang: "fra", elngTag: "fr-FR",
+                                   sampleOffsets: fraRel.map { UInt32(mdatDataStart + $0) }, sampleSize: 6)
+            return mp4Box("moov", mvhd + t1 + t2)
+        }
+
+        let mdat = mp4Box("mdat", mdatPayload)
+        if moovAfterMdat {
+            let mdatDataStart = ftyp.count + 8
+            let moov = buildMoov(mdatDataStart: mdatDataStart)
+            return (Data(ftyp + mdat + moov), expectedFra)
+        } else {
+            let dummyMoov = buildMoov(mdatDataStart: 0)
+            let mdatDataStart = ftyp.count + dummyMoov.count + 8
+            let moov = buildMoov(mdatDataStart: mdatDataStart)
+            return (Data(ftyp + moov + mdat), expectedFra)
+        }
+    }
+
+    // MARK: - Minimal POSIX mock range server for BorrowLink tests
+
+    private final class MockRangeServer {
+        struct Response {
+            let code: Int
+            let headers: [String: String]
+            let body: Data
+        }
+
+        let url: String
+        private let file: Data
+        private let quoteBoundary: Bool
+        private let custom: ((String, String) -> Response?)?
+        private let lock = NSLock()
+        private var _askedPaths: [String] = []
+        private var listenFd: Int32 = -1
+        private var closed = false
+
+        var askedPaths: [String] {
+            lock.lock()
+            defer { lock.unlock() }
+            return _askedPaths
+        }
+
+        init(file: Data, quoteBoundary: Bool = false, custom: ((String, String) -> Response?)? = nil) throws {
+            self.file = file
+            self.quoteBoundary = quoteBoundary
+            self.custom = custom
+
+            let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+            guard fd >= 0 else { throw NSError(domain: "MockRangeServer", code: 1) }
+            var one: Int32 = 1
+            _ = Darwin.setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, socklen_t(MemoryLayout<Int32>.size))
+            _ = Darwin.setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+            var addr = sockaddr_in()
+            addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            addr.sin_family = sa_family_t(AF_INET)
+            addr.sin_port = 0
+            addr.sin_addr = in_addr(s_addr: INADDR_LOOPBACK.bigEndian)
+            let b = withUnsafePointer(to: &addr) { ptr in
+                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                }
+            }
+            guard b == 0, Darwin.listen(fd, 16) == 0 else {
+                Darwin.close(fd)
+                throw NSError(domain: "MockRangeServer", code: 2)
+            }
+            var bound = sockaddr_in()
+            var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+            _ = withUnsafeMutablePointer(to: &bound) { ptr in
+                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    Darwin.getsockname(fd, $0, &len)
+                }
+            }
+            self.listenFd = fd
+            self.url = "http://127.0.0.1:\(UInt16(bigEndian: bound.sin_port))/v"
+            Thread { [weak self] in self?.loop() }.start()
+        }
+
+        deinit { close() }
+
+        func close() {
+            lock.lock()
+            if closed { lock.unlock(); return }
+            closed = true
+            let fd = listenFd
+            listenFd = -1
+            lock.unlock()
+            if fd >= 0 {
+                _ = Darwin.shutdown(fd, SHUT_RDWR)
+                Darwin.close(fd)
+            }
+        }
+
+        private func loop() {
+            while true {
+                lock.lock()
+                let fd = listenFd
+                let stop = closed
+                lock.unlock()
+                if stop || fd < 0 { return }
+                var ca = sockaddr_in()
+                var cl = socklen_t(MemoryLayout<sockaddr_in>.size)
+                let cfd = withUnsafeMutablePointer(to: &ca) { ptr in
+                    ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.accept(fd, $0, &cl) }
+                }
+                if cfd < 0 { if errno == EINTR { continue }; return }
+                var one: Int32 = 1
+                _ = Darwin.setsockopt(cfd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+                DispatchQueue.global().async { [weak self] in self?.handle(cfd) }
+            }
+        }
+
+        private func handle(_ cfd: Int32) {
+            defer { Darwin.close(cfd) }
+            var buf = Data()
+            var tmp = [UInt8](repeating: 0, count: 4096)
+            let sep = Data([0x0D, 0x0A, 0x0D, 0x0A])
+            while buf.count < 32_768 {
+                let n = Darwin.recv(cfd, &tmp, tmp.count, 0)
+                if n <= 0 { return }
+                buf.append(tmp, count: n)
+                if buf.range(of: sep) != nil { break }
+            }
+            guard let text = String(data: buf, encoding: .isoLatin1) else { return }
+            let lines = text.components(separatedBy: "\r\n")
+            guard let first = lines.first else { return }
+            let parts = first.split(separator: " ")
+            guard parts.count >= 2 else { return }
+            let path = String(parts[1])
+            let range = lines.first(where: { $0.lowercased().hasPrefix("range:") })
+                .map { String($0.dropFirst(6)).trimmingCharacters(in: .whitespaces) } ?? ""
+            lock.lock()
+            _askedPaths.append(path)
+            lock.unlock()
+            let resp = custom?(path, range) ?? Self.makeRangeResponse(file: file, range: range, quoteBoundary: quoteBoundary)
+            var head = "HTTP/1.1 \(resp.code) x\r\nContent-Length: \(resp.body.count)\r\nConnection: close\r\n"
+            for (k, v) in resp.headers { head += "\(k): \(v)\r\n" }
+            head += "\r\n"
+            let payload = Data(head.utf8) + resp.body
+            payload.withUnsafeBytes { raw in
+                guard let base = raw.baseAddress else { return }
+                var sent = 0
+                while sent < payload.count {
+                    let n = Darwin.send(cfd, base.advanced(by: sent), payload.count - sent, 0)
+                    if n <= 0 { break }
+                    sent += n
+                }
+            }
+        }
+
+        static func makeRangeResponse(file: Data, range: String, quoteBoundary: Bool) -> Response {
+            let specs = range.replacingOccurrences(of: "bytes=", with: "").split(separator: ",").map(String.init)
+            let ranges: [ClosedRange<Int>] = specs.compactMap { s in
+                let p = s.split(separator: "-")
+                guard p.count == 2, let a = Int(p[0]), let b = Int(p[1]) else { return nil }
+                return a...min(b, file.count - 1)
+            }
+            if ranges.count == 1, let r = ranges.first {
+                return Response(
+                    code: 206,
+                    headers: ["Content-Range": "bytes \(r.lowerBound)-\(r.upperBound)/\(file.count)"],
+                    body: Data(file[r.lowerBound...r.upperBound])
+                )
+            }
+            var body = Data()
+            for r in ranges {
+                body.append(Data("\r\n--THIS_IS_IT\r\nContent-Type: video/x-matroska\r\nContent-Range: bytes \(r.lowerBound)-\(r.upperBound)/\(file.count)\r\n\r\n".utf8))
+                body.append(file[r.lowerBound...r.upperBound])
+            }
+            body.append(Data("\r\n--THIS_IS_IT--\r\n".utf8))
+            let b = quoteBoundary ? "\"THIS_IS_IT\"" : "THIS_IS_IT"
+            return Response(code: 206, headers: ["Content-Type": "multipart/byteranges; boundary=\(b)"], body: body)
+        }
+    }
+
+    private func syncHTTP(url: URL, method: String, range: String?) throws -> (Data, HTTPURLResponse) {
+        var req = URLRequest(url: url)
+        req.httpMethod = method
+        if let range { req.setValue(range, forHTTPHeaderField: "Range") }
+        let sem = DispatchSemaphore(value: 0)
+        var result: Result<(Data, HTTPURLResponse), Error>?
+        URLSession.shared.dataTask(with: req) { data, response, error in
+            if let error {
+                result = .failure(error)
+            } else if let http = response as? HTTPURLResponse {
+                result = .success((data ?? Data(), http))
+            } else {
+                result = .failure(NSError(domain: "BorrowAudioTests", code: 1))
+            }
+            sem.signal()
+        }.resume()
+        _ = sem.wait(timeout: .now() + 5)
+        return try XCTUnwrap(result).get()
+    }
+}

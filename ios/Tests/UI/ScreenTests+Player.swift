@@ -216,4 +216,42 @@ extension ScreenTests {
             XCUIDevice.shared.orientation = .portrait
         }
     }
+
+    /** Audio -> More languages: borrowed track badge, available languages, getting and failed states. */
+    func testPlayerBorrowAudio() throws {
+        func moveSheet() {
+            let sheet = app.scrollViews.firstMatch
+            guard sheet.waitForExistence(timeout: 5) else { return }
+            sheet.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8))
+                .press(forDuration: 0.05, thenDragTo: sheet.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)))
+        }
+        func waitInSheet(_ word: String) {
+            for _ in 0..<14 where !element(word).waitForExistence(timeout: 2) { moveSheet() }
+            waitFor(word)
+        }
+        for size in sizes {
+            XCUIDevice.shared.orientation = .portrait
+            try open("player-borrow", title: "movie/tt99999902", text: size)
+            waitFor("The Long Orbit")
+            app.buttons["Play"].firstMatch.tap()
+            waitFor("Play the Best Stream")
+            app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Play the Best Stream")).firstMatch.tap()
+            XCUIDevice.shared.orientation = .landscapeLeft
+            waitFor("North Station")
+
+            app.buttons["Settings"].firstMatch.tap()
+            let audioRow = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Audio")).firstMatch
+            XCTAssertTrue(audioRow.waitForExistence(timeout: 10), "Audio row never showed")
+            audioRow.tap()
+            XCTAssertTrue(app.buttons["Back to Settings"].firstMatch.waitForExistence(timeout: 10))
+            waitInSheet("from another copy")
+            waitInSheet("More languages")
+            waitInSheet("Spanish")
+            waitInSheet("Getting it")
+            waitInSheet("Couldn't get it for this one")
+            shot("player-audio-more")
+
+            XCUIDevice.shared.orientation = .portrait
+        }
+    }
 }

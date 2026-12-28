@@ -427,15 +427,27 @@ struct PlayerSettingsSheet: View {
                 .padding(.vertical, VeraSpace.sm)
         } else {
             ForEach(playback.audioTracks) { track in
+                let borrowed = playback.isBorrowedTrack(track)
+                let label = borrowed
+                    ? (playback.borrowed.has?.name ?? PlayerControlsModel.languageDisplayName(track.lang, fallback: track.title.isEmpty ? "Audio" : track.title))
+                    : PlayerControlsModel.languageDisplayName(track.lang, fallback: track.title.isEmpty ? "Audio" : track.title)
+                let baseDetail = PlayerControlsModel.audioDetail(channels: track.channels, codec: track.codec)
+                let detail = borrowed
+                    ? (baseDetail.isEmpty ? "From another copy" : "\(baseDetail) · from another copy")
+                    : baseDetail
                 pickRow(
                     tag: nil,
-                    label: PlayerControlsModel.languageDisplayName(track.lang, fallback: track.title.isEmpty ? "Audio" : track.title),
-                    detail: PlayerControlsModel.audioDetail(channels: track.channels, codec: track.codec),
+                    label: label,
+                    detail: detail,
                     selected: track.selected
                 ) {
                     playback.pickAudio(track.id, lang: track.lang)
                 }
             }
+        }
+
+        if playback.borrowed.possible {
+            moreLanguagesSection
         }
 
         sectionHeading("Sound")
@@ -450,6 +462,37 @@ struct PlayerSettingsSheet: View {
             }
         }
         footerNote("Sound sent to an AV receiver as Dolby or DTS is the receiver's to change.")
+    }
+
+    /** Languages of other copies: their sound plays with this picture, or that copy instead when they don't line up. */
+    @ViewBuilder
+    private var moreLanguagesSection: some View {
+        let others = playback.borrowed.others(tracks: playback.tracks)
+        sectionHeading("More languages")
+            .onAppear { playback.borrowed.look() }
+        if others.isEmpty {
+            Text(playback.borrowed.looking ? "Looking in other copies…" : "None in the other copies")
+                .veraFont(.small)
+                .foregroundStyle(Dx.secondary)
+                .padding(.horizontal, VeraSpace.xl)
+                .padding(.vertical, VeraSpace.sm)
+        } else {
+            ForEach(others, id: \.self) { language in
+                let detail: String = {
+                    if language == playback.borrowed.getting { return "Getting it…" }
+                    if playback.borrowed.failed.contains(language) { return "Couldn't get it for this one" }
+                    return "From another copy"
+                }()
+                pickRow(
+                    tag: nil,
+                    label: language.name,
+                    detail: detail,
+                    selected: false
+                ) {
+                    playback.borrowed.pick(language)
+                }
+            }
+        }
     }
 
     // MARK: - Speed

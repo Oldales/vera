@@ -1,0 +1,571 @@
+import Foundation
+import Observation
+
+/** One copy returned by `phone.veraAudioFrom`. */
+struct BorrowCopy: Equatable, Sendable {
+    let url: String
+    let headers: [String: String]
+}
+
+/** Reply from `phone.veraAudioFrom`. */
+struct BorrowAudioReply: Equatable, Sendable {
+    let copies: [BorrowCopy]
+    let link: String
+}
+
+/**
+ * Languages the video doesn't have, from another copy of the same episode or film (`vera/playback/borrow-audio.js`,
+ * `vera/proofs/BorrowAudioSpec.lean`). Where a copy is as long as the video within 500 ms and supports multi-range
+ * reads, only its sound is read and served into `mpv` over a local loopback audio-only stream (`BorrowServer`);
+ * otherwise the player switches to that copy at the same place. Main actor.
+ */
+@MainActor
+@Observable
+final class BorrowedAudio {
+    static let fixtureTrackFile = "vera:borrowed"
+
+    private static let tickMs: UInt64 = 500
+    private static let starvedMs: Int64 = 10_000
+    private static let copyTimeoutSec: Double = 20
+    private static let allTimeoutSec: Double = 45
+    private static let readyUs: Int64 = 8_000_000
+
+    /** Only a single-file web stream (not HLS/DASH, torrent, or download) has a length and link to compare. */
+    let possible: Bool
+
+    /** What the Audio menu shows under More languages; nil until looked up. */
+    private(set) var languages: [BorrowLanguage]?
+    private(set) var looking = false
+    /** The language currently being fetched/probed. */
+    private(set) var getting: BorrowLanguage?
+    /** Languages that couldn't be borrowed for this video (keeps the open menu informative). */
+    private(set) var failed: Set<BorrowLanguage> = []
+    /** The active borrowed language currently attached to the player, if any. */
+    private(set) var has: BorrowLanguage?
+
+    @ObservationIgnored private weak var stremio: Stremio?
+    @ObservationIgnored private let payload: JSON
+    @ObservationIgnored private let viewerId: String?
+    @ObservationIgnored private let prefs: PlayerControlsModel.Prefs
+    @ObservationIgnored private let turns = BorrowTurns()
+    @ObservationIgnored private var asking: Task<Void, Never>?
+    @ObservationIgnored private var watchTask: Task<Void, Never>?
+    @ObservationIgnored private var track: BorrowTrack?
+    @ObservationIgnored private var server: BorrowServer?
+    @ObservationIgnored private var trying: BorrowTrack?
+    @ObservationIgnored private var trackTurn = 0
+    @ObservationIgnored private var activeFormat: BorrowAudioFormat?
+    @ObservationIgnored private var ownAudioTrackId: Int?
+    @ObservationIgnored private var starvedAccumMs: Int64 = 0
+    @ObservationIgnored private var started = false
+    @ObservationIgnored private var released = false
+
+    @ObservationIgnored private let getPosition: () -> Double
+    @ObservationIgnored private let getDuration: () -> Double
+    @ObservationIgnored private let getBuffering: () -> Bool
+    @ObservationIgnored private let getPaused: () -> Bool
+    @ObservationIgnored private let getTracks: () -> [MPV.Track]
+    @ObservationIgnored private let onAttachAudio: (String, String, String, Bool) -> Void
+    @ObservationIgnored private let onRemoveAudio: (Int) -> Void
+    @ObservationIgnored private let onSelectAudio: (Int) -> Void
+    @ObservationIgnored private let onSwitchFile: (String, String) -> Void
+    @ObservationIgnored private let onFlash: (String) -> Void
+
+    init(
+        stremio: Stremio?,
+        payload: JSON,
+        viewerId: String?,
+        prefs: PlayerControlsModel.Prefs,
+        possible: Bool,
+        getPosition: @escaping () -> Double,
+        getDuration: @escaping () -> Double,
+        getBuffering: @escaping () -> Bool,
+        getPaused: @escaping () -> Bool,
+        getTracks: @escaping () -> [MPV.Track],
+        onAttachAudio: @escaping (String, String, String, Bool) -> Void,
+        onRemoveAudio: @escaping (Int) -> Void,
+        onSelectAudio: @escaping (Int) -> Void,
+        onSwitchFile: @escaping (String, String) -> Void,
+        onFlash: @escaping (String) -> Void
+    ) {
+        self.stremio = stremio
+        self.payload = payload
+        self.viewerId = viewerId
+        self.prefs = prefs
+        self.possible = possible
+        self.getPosition = getPosition
+        self.getDuration = getDuration
+        self.getBuffering = getBuffering
+        self.getPaused = getPaused
+        self.getTracks = getTracks
+        self.onAttachAudio = onAttachAudio
+        self.onRemoveAudio = onRemoveAudio
+        self.onSelectAudio = onSelectAudio
+        self.onSwitchFile = onSwitchFile
+        self.onFlash = onFlash
+        #if DEBUG && targetEnvironment(simulator)
+        if payload.bool("_veraFixture"), let rawHas = payload.object("_veraBorrowedHas"),
+           let name = rawHas.text("name"), let code = rawHas.text("code") {
+            let lang = BorrowLanguage(name: name, code: code, region: rawHas.string("region"))
+            self.has = lang
+            self.trackTurn = turns.pick()
+            turns.found(of: trackTurn, answer: .borrow)
+        }
+        if payload.bool("_veraFixture"), let rawGetting = payload.object("_veraBorrowedGetting"),
+           let name = rawGetting.text("name"), let code = rawGetting.text("code") {
+            self.getting = BorrowLanguage(name: name, code: code, region: rawGetting.string("region"))
+        }
+        if payload.bool("_veraFixture") {
+            for item in payload.objects("_veraBorrowedFailed") {
+                if let name = item.text("name"), let code = item.text("code") {
+                    self.failed.insert(BorrowLanguage(name: name, code: code, region: item.string("region")))
+                }
+            }
+        }
+        #endif
+    }
+
+    var activeURL: String? { server?.url }
+
+    func owns(file: String) -> Bool {
+        guard has != nil, !file.isEmpty else { return false }
+        if let active = server?.url, file == active { return true }
+        #if DEBUG && targetEnvironment(simulator)
+        if file == Self.fixtureTrackFile { return true }
+        #endif
+        return false
+    }
+
+    func start() {
+        guard possible, !released else { return }
+        watchTask?.cancel()
+        watchTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(Int(Self.tickMs)))
+                guard let self, !self.released else { return }
+                self.watch()
+            }
+        }
+    }
+
+    func release() {
+        guard !released else { return }
+        released = true
+        stop()
+        watchTask?.cancel()
+        watchTask = nil
+        server?.close()
+        server = nil
+        track?.close()
+        track = nil
+        activeFormat = nil
+    }
+
+    /** Called as tracks and playback position update. */
+    func onUpdate(position: Double, tracks: [MPV.Track], loaded: Bool) {
+        guard possible, !released else { return }
+        track?.setPlaybackPosition(us: Int64(max(0, position) * 1_000_000))
+        if let selectedOwn = tracks.first(where: { $0.type == "audio" && $0.selected && !owns(file: $0.file) }) {
+            ownAudioTrackId = selectedOwn.id
+        }
+        if loaded, !started, getDuration() > 0 {
+            started = true
+            again()
+        }
+    }
+
+    /** Re-attaches an active borrowed track after `mpv.load(...)` during inline reconnect. */
+    func onVideoReloaded() {
+        guard possible, !released, let language = has, let url = server?.url, turns.sound == .borrowed else { return }
+        track?.go(timeUs: Int64(max(0, getPosition()) * 1_000_000))
+        onAttachAudio(url, language.name, Self.mpvLangTag(for: language), true)
+    }
+
+    /** The video's own sound tracks, without the borrowed one. */
+    private func ownSpoken(from tracks: [MPV.Track]) -> [BorrowSpoken] {
+        tracks
+            .filter { $0.type == "audio" && !owns(file: $0.file) }
+            .map { t in
+                BorrowSpoken(
+                    lang: t.lang.isEmpty ? nil : t.lang,
+                    label: t.title.isEmpty ? nil : t.title,
+                    plays: true,
+                    commentary: BorrowRules.isCommentaryLabel(t.title)
+                )
+            }
+    }
+
+    /** Languages other copies have that neither the video nor the currently borrowed track already covers. */
+    func others(tracks: [MPV.Track]) -> [BorrowLanguage] {
+        var mine = ownSpoken(from: tracks)
+        if has != nil {
+            if let fmt = activeFormat {
+                mine.append(fmt.spoken)
+            } else if let lang = has {
+                mine.append(BorrowSpoken(lang: Self.mpvLangTag(for: lang), label: lang.name, plays: true))
+            }
+        }
+        let original = payload.string("originalLanguage")
+        return (languages ?? []).filter { lang in
+            lang != has && !BorrowRules.has(mine, want: lang, original: original)
+        }
+    }
+
+    // MARK: - Looking up available languages
+
+    private var whatPayload: JSON {
+        [
+            "type": payload.string("metaType"),
+            "metaId": payload.string("veraTitle").isEmpty ? payload.string("metaId") : payload.string("veraTitle"),
+            "videoId": payload.string("videoId"),
+            "hash": payload.string("hash"),
+        ]
+    }
+
+    /** Once: when the Audio menu opens. */
+    func look() {
+        guard possible, !released, !looking, languages == nil else { return }
+        looking = true
+        let what = whatPayload
+        let who = viewerId
+        Task { [weak self] in
+            guard let self else { return }
+            let list = await self.stremio?.borrowAudioLanguages(what: what, viewer: who)
+            guard !self.released else { return }
+            self.languages = list
+            self.looking = false
+        }
+    }
+
+    // MARK: - Choosing
+
+    /** The viewer chose one of the video's own tracks. */
+    func pickOwn() {
+        turns.pickOwn()
+        stop()
+        prefs.borrowedAudio = nil
+        track?.rest()
+    }
+
+    /** The viewer re-selected the already-borrowed track in the Language list. */
+    func pickAgain() {
+        guard let language = has else { return }
+        stop()
+        trackTurn = turns.pick()
+        turns.found(of: trackTurn, answer: .borrow)
+        remember(language)
+        track?.go(timeUs: Int64(max(0, getPosition()) * 1_000_000))
+    }
+
+    private func stop() {
+        asking?.cancel()
+        asking = nil
+        trying?.close()
+        trying = nil
+        getting = nil
+        starvedAccumMs = 0
+    }
+
+    private func remember(_ language: BorrowLanguage) {
+        prefs.borrowedAudio = "\(language.name)|\(language.code)|\(language.region)"
+        prefs.audioLanguage = language.code
+    }
+
+    /** The last episode's sound was borrowed: borrow again automatically when this episode lacks it (never switches files). */
+    private func again() {
+        guard let raw = prefs.borrowedAudio else { return }
+        let parts = raw.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count == 3, !parts[0].isEmpty, !parts[1].isEmpty else { return }
+        let language = BorrowLanguage(name: parts[0], code: parts[1], region: parts[2])
+        if !BorrowRules.has(ownSpoken(from: getTracks()), want: language, original: payload.string("originalLanguage")) {
+            pick(language, byItself: true)
+        }
+    }
+
+    /** The video goes on as it is until the other sound is ready (or we switch to that copy). */
+    func pick(_ language: BorrowLanguage, byItself: Bool = false) {
+        guard possible, !released, getting != language else { return }
+        stop()
+        let turn = turns.pick()
+        getting = language
+        failed.remove(language)
+
+        let what = whatPayload
+        let who = viewerId
+
+        asking = Task { [weak self] in
+            guard let self else { return }
+            let reply = await self.stremio?.borrowAudioFrom(what: what, name: language.name, without: nil, viewer: who)
+            guard !Task.isCancelled, !self.released else { return }
+            let copies = reply?.copies ?? []
+            var link = reply?.link ?? ""
+
+            let withoutLock = NSLock()
+            var withoutList: [String] = []
+            let noteLacking: @Sendable (String) -> Void = { url in
+                withoutLock.lock()
+                if !withoutList.contains(url) { withoutList.append(url) }
+                withoutLock.unlock()
+            }
+
+            let found = await self.findBestCopy(copies: copies, language: language, noteLacking: noteLacking)
+            guard !Task.isCancelled, !self.released else {
+                found?.close()
+                return
+            }
+
+            let without: [String] = withoutLock.withLock { withoutList }
+            if found == nil, !link.isEmpty, !without.isEmpty, !byItself {
+                if let filtered = await self.stremio?.borrowAudioFrom(what: what, name: language.name, without: without, viewer: who) {
+                    link = filtered.link
+                }
+            }
+            guard !Task.isCancelled, !self.released else {
+                found?.close()
+                return
+            }
+
+            let rawAnswer: BorrowTurns.Answer = found != nil ? .borrow : (!link.isEmpty ? .switch : .stay)
+            let answer = byItself ? BorrowTurns.byItself(rawAnswer) : rawAnswer
+            guard self.turns.found(of: turn, answer: answer) else {
+                found?.close()
+                return
+            }
+
+            self.getting = nil
+            switch answer {
+            case .borrow:
+                if let found {
+                    self.attach(found, language: language, turn: turn)
+                }
+            case .switch:
+                self.remember(language)
+                self.onFlash("Switching to a copy with \(language.name) audio…")
+                self.onSwitchFile(link, "\(language.name) audio")
+            case .stay:
+                self.failed.insert(language)
+                self.onFlash("Couldn't get \(language.name) audio for this one")
+            }
+        }
+    }
+
+    private func findBestCopy(
+        copies: [BorrowCopy],
+        language: BorrowLanguage,
+        noteLacking: @escaping @Sendable (String) -> Void
+    ) async -> BorrowTrack? {
+        guard !copies.isEmpty else { return nil }
+        let allDeadline = Date().addingTimeInterval(Self.allTimeoutSec)
+        for copy in copies {
+            if Task.isCancelled || released { return nil }
+            let remaining = allDeadline.timeIntervalSinceNow
+            if remaining <= 0 { return nil }
+            let budget = min(Self.copyTimeoutSec, remaining)
+            if let ready = await borrowCopy(copy, language: language, timeoutSec: budget, noteLacking: noteLacking) {
+                return ready
+            }
+        }
+        return nil
+    }
+
+    private func borrowCopy(
+        _ copy: BorrowCopy,
+        language: BorrowLanguage,
+        timeoutSec: Double,
+        noteLacking: @escaping @Sendable (String) -> Void
+    ) async -> BorrowTrack? {
+        let videoMs = Int64(max(0, getDuration()) * 1000)
+        guard videoMs > 0, let url = NetGuard.webURL(copy.url) else { return nil }
+        let agent = "Mozilla/5.0 dx.bi"
+        let link = BorrowLink(url: url, headers: copy.headers, agent: agent)
+        let deadline = Date().addingTimeInterval(timeoutSec)
+        var made: BorrowTrack?
+        var kept = false
+
+        defer {
+            if !kept {
+                if let made { made.close() } else { link.close() }
+                if trying === made { trying = nil }
+            }
+        }
+
+        // 1. Open and probe the remote file off the main thread, bounded by copy timeout.
+        let opened: BorrowTrack? = await withTaskCancellationHandler {
+            await withCheckedContinuation { cont in
+                let onceLock = NSLock()
+                var resumed = false
+                let finish: (BorrowTrack?) -> Void = { value in
+                    onceLock.lock()
+                    guard !resumed else {
+                        onceLock.unlock()
+                        value?.close()
+                        return
+                    }
+                    resumed = true
+                    onceLock.unlock()
+                    cont.resume(returning: value)
+                }
+
+                let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+                timer.schedule(deadline: .now() + max(0.1, timeoutSec))
+                timer.setEventHandler {
+                    link.close()
+                    finish(nil)
+                }
+                timer.resume()
+
+                DispatchQueue.global(qos: .userInitiated).async {
+                    defer { timer.cancel() }
+                    do {
+                        let track = try Self.openTrack(
+                            link: link,
+                            videoMs: videoMs,
+                            language: language,
+                            onLacks: { noteLacking(copy.url) },
+                            onLost: { [weak self] failedTrack, err in
+                                Task { @MainActor [weak self] in
+                                    self?.lost(failedTrack, err)
+                                }
+                            }
+                        )
+                        finish(track)
+                    } catch {
+                        finish(nil)
+                    }
+                }
+            }
+        } onCancel: {
+            link.close()
+        }
+
+        guard !Task.isCancelled, !released, let track = opened else { return nil }
+        made = track
+        trying = track
+        track.start()
+
+        // 2. Prime 8 seconds ahead of the current playback position before attaching to mpv.
+        var atSec = getPosition()
+        track.prime(timeUs: Int64(max(0, atSec) * 1_000_000))
+        while track.aheadUs(from: Int64(max(0, atSec) * 1_000_000)) < Self.readyUs {
+            if Task.isCancelled || released || track.over || Date() >= deadline { return nil }
+            try? await Task.sleep(for: .milliseconds(200))
+            let nowSec = getPosition()
+            if nowSec < atSec - 0.5 || nowSec > atSec + 5.0 {
+                track.prime(timeUs: Int64(max(0, nowSec) * 1_000_000))
+            }
+            atSec = nowSec
+        }
+
+        kept = true
+        return track
+    }
+
+    /** Off the main thread: opens the container, picks the track, checks length & multi-range support. */
+    nonisolated private static func openTrack(
+        link: BorrowLink,
+        videoMs: Int64,
+        language: BorrowLanguage,
+        onLacks: () -> Void,
+        onLost: @escaping (BorrowTrack, Error) -> Void
+    ) throws -> BorrowTrack? {
+        let file = try BorrowFile.open(bytes: link)
+        let at = BorrowRules.track(file.sounds.map(\.spoken), want: language)
+        if file.all && BorrowRules.lacks(file.sounds.map(\.spokenIncludingNotAlone), want: language) {
+            onLacks()
+        }
+        let same = BorrowRules.sameLength(videoMs: videoMs, copyMs: file.durationMs)
+        let pieces: Bool
+        if at >= 0 && same {
+            let probe = try link.read(pieces: [BorrowPiece(at: 0, length: 16), BorrowPiece(at: 4096, length: 16)])
+            pieces = probe.count == 2
+        } else {
+            pieces = false
+        }
+        let found = BorrowFound(opened: true, spoken: at >= 0, lengthMs: file.durationMs, pieces: pieces)
+        guard BorrowRules.fits(videoMs: videoMs, found: found) else { return nil }
+        let chunkReader = try file.chunkReader(sound: at)
+        final class Ref: @unchecked Sendable { weak var track: BorrowTrack? }
+        let ref = Ref()
+        let track = BorrowTrack(reader: chunkReader, format: file.sounds[at], link: link) { err in
+            if let t = ref.track { onLost(t, err) }
+        }
+        ref.track = track
+        return track
+    }
+
+    // MARK: - Playing & failure recovery
+
+    private func attach(_ newTrack: BorrowTrack, language: BorrowLanguage, turn: Int) {
+        let newServer: BorrowServer
+        do {
+            newServer = try BorrowServer(track: newTrack)
+        } catch {
+            newTrack.close()
+            failed.insert(language)
+            turns.lost(of: turn)
+            onFlash("Couldn't get \(language.name) audio for this one")
+            return
+        }
+
+        let oldBorrowedIds = getTracks().filter { $0.type == "audio" && owns(file: $0.file) }.map(\.id)
+        let oldServer = server
+        let oldTrack = track
+
+        track = newTrack
+        server = newServer
+        trying = nil
+        trackTurn = turn
+        activeFormat = newTrack.format
+        starvedAccumMs = 0
+        has = language
+        remember(language)
+
+        onAttachAudio(newServer.url, language.name, Self.mpvLangTag(for: language), true)
+        for oldId in oldBorrowedIds { onRemoveAudio(oldId) }
+        oldServer?.close()
+        oldTrack?.close()
+        onFlash("\(language.name) audio")
+    }
+
+    /** If the player waits on borrowed sound for 10s, fall back to the video's own sound without closing. */
+    private func watch() {
+        guard !released, let current = track, turns.sound == .borrowed else {
+            starvedAccumMs = 0
+            return
+        }
+        let waits = current.starving && getBuffering() && !getPaused()
+        starvedAccumMs = waits ? starvedAccumMs + Int64(Self.tickMs) : 0
+        if starvedAccumMs >= Self.starvedMs {
+            lost(current, BorrowIOError("its sound doesn't keep up"))
+        }
+    }
+
+    private func lost(_ which: BorrowTrack, _ error: Error) {
+        guard !released, which === track else { return }
+        let language = has
+        let borrowedIds = getTracks().filter { $0.type == "audio" && owns(file: $0.file) }.map(\.id)
+        server?.close()
+        server = nil
+        which.close()
+        track = nil
+        activeFormat = nil
+        has = nil
+        starvedAccumMs = 0
+        guard turns.lost(of: trackTurn) else { return }
+
+        let fallbackId = ownAudioTrackId
+            ?? getTracks().first(where: { $0.type == "audio" && !borrowedIds.contains($0.id) })?.id
+        if let fallbackId {
+            onSelectAudio(fallbackId)
+        }
+        for id in borrowedIds { onRemoveAudio(id) }
+        let base = "\(language?.name ?? "The") audio stopped loading"
+        onFlash(fallbackId != nil ? "\(base). Back to the video's own" : base)
+    }
+
+    static func mpvLangTag(for language: BorrowLanguage) -> String {
+        if language.code == "spa" && language.region == "latin" { return "es-419" }
+        if language.code == "por" && language.region == "brazil" { return "pt-BR" }
+        return language.code
+    }
+}

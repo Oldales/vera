@@ -1,0 +1,593 @@
+import Foundation
+
+/** A stretch of a file. */
+struct BorrowPiece: Equatable, Sendable {
+    let at: Int64
+    let length: Int
+
+    var end: Int64 { at + Int64(length) }
+}
+
+/** The file's bytes, any of them. One thread at a time. */
+protocol BorrowBytes: AnyObject {
+    /** Known once something was read. */
+    var size: Int64 { get }
+    /** [pieces]: in the file's order, none over another. One request for a hundred. */
+    func read(pieces: [BorrowPiece]) throws -> [Data]
+    /** How many requests may still go out now, in thousandths. */
+    var left: Int64 { get }
+}
+
+extension BorrowBytes {
+    func read(at: Int64, length: Int) throws -> Data {
+        guard let first = try read(pieces: [BorrowPiece(at: at, length: length)]).first else {
+            throw BorrowIOError("empty read")
+        }
+        return first
+    }
+
+    var left: Int64 { Int64.max }
+}
+
+/** The host said no, or the file isn't one its sound can be read from: asking again won't help. */
+struct BorrowRefused: LocalizedError, Equatable {
+    let message: String
+    init(_ message: String) { self.message = message }
+    var errorDescription: String? { message }
+}
+
+/** Someone else wants the thread. */
+struct BorrowStopped: LocalizedError, Equatable {
+    var errorDescription: String? { "stopped" }
+}
+
+/** Transient network / I/O failure. */
+struct BorrowIOError: LocalizedError, Equatable {
+    let message: String
+    init(_ message: String) { self.message = message }
+    var errorDescription: String? { message }
+}
+
+/**
+ * `BorrowBytes` over an HTTP(S) link. Many pieces go into one request (`Range: bytes=a-b,c-d,…`), which most
+ * file hosts answer with all of them; one that sends just the first is refused. Enforces `NetGuard` redirect
+ * and header-isolation rules (no cross-host credential leaks, no https -> http downgrades, private IP blocking
+ * unless explicitly allowed for local tests) and `BorrowPace` per-host rate limiting.
+ */
+final class BorrowLink: BorrowBytes, @unchecked Sendable {
+    private static let retries = 3
+    private static let maxRedirects = 8
+    private static let blankSeparator = Data([0x0D, 0x0A, 0x0D, 0x0A])
+    private static let rangeRegex = try? NSRegularExpression(pattern: #"bytes (\d+)-(\d+)/(\d+)"#)
+
+    private let initialURL: URL
+    private let initialHeaders: [String: String]
+    private let agent: String
+    private let allowPrivate: Bool
+    private let paceProvider: (String) -> BorrowPace
+
+    private let condition = NSCondition()
+    private var activeTask: URLSessionDataTask?
+    private var activeSession: URLSession?
+    private var closed = false
+    private var hurried = false
+    /** Where the link led: asked first the next time. */
+    private var led: URL?
+    private var knownSize: Int64 = -1
+
+    var size: Int64 {
+        condition.lock()
+        defer { condition.unlock() }
+        return knownSize
+    }
+
+    var left: Int64 {
+        let host = currentTarget().host ?? ""
+        return paceProvider(host).left()
+    }
+
+    init(
+        url: URL,
+        headers: [String: String] = [:],
+        agent: String = "Mozilla/5.0 dx.bi",
+        allowPrivate: Bool = false,
+        pace: @escaping (String) -> BorrowPace = BorrowPace.of(host:)
+    ) {
+        self.initialURL = url
+        self.initialHeaders = NetGuard.sanitize(headers)
+        self.agent = agent
+        self.allowPrivate = allowPrivate
+        self.paceProvider = pace
+    }
+
+    deinit { close() }
+
+    private func currentTarget() -> URL {
+        condition.lock()
+        defer { condition.unlock() }
+        return led ?? initialURL
+    }
+
+    func close() {
+        condition.lock()
+        closed = true
+        let task = activeTask
+        let session = activeSession
+        activeTask = nil
+        activeSession = nil
+        condition.broadcast()
+        condition.unlock()
+        task?.cancel()
+        session?.invalidateAndCancel()
+    }
+
+    /** Whoever reads now stops with `BorrowStopped`, as does whoever tries to until `again()`. */
+    func hurry() {
+        condition.lock()
+        hurried = true
+        let task = activeTask
+        let session = activeSession
+        activeTask = nil
+        activeSession = nil
+        condition.broadcast()
+        condition.unlock()
+        task?.cancel()
+        session?.invalidateAndCancel()
+    }
+
+    func again() {
+        condition.lock()
+        hurried = false
+        condition.unlock()
+    }
+
+    private func checkLocked() throws {
+        if closed || hurried { throw BorrowStopped() }
+    }
+
+    /** Waits [ms] milliseconds unless told to stop. */
+    func pause(ms: Int64) throws {
+        guard ms > 0 else {
+            condition.lock()
+            defer { condition.unlock() }
+            try checkLocked()
+            return
+        }
+        let deadline = Date().addingTimeInterval(Double(ms) / 1000.0)
+        condition.lock()
+        defer { condition.unlock() }
+        while true {
+            try checkLocked()
+            let remaining = deadline.timeIntervalSinceNow
+            if remaining <= 0 { return }
+            condition.wait(until: deadline)
+        }
+    }
+
+    func read(pieces: [BorrowPiece]) throws -> [Data] {
+        guard !pieces.isEmpty else { return [] }
+        var out: [Data] = []
+        out.reserveCapacity(pieces.count)
+        var i = 0
+        while i < pieces.count {
+            let end = min(i + BorrowRules.sideBySide, pieces.count)
+            let batch = Array(pieces[i..<end])
+            out.append(contentsOf: try ask(pieces: batch))
+            i = end
+        }
+        return out
+    }
+
+    private func ask(pieces: [BorrowPiece]) throws -> [Data] {
+        var tries = 0
+        while true {
+            do {
+                return try once(pieces: pieces)
+            } catch let refused as BorrowRefused {
+                throw refused
+            } catch let stopped as BorrowStopped {
+                throw stopped
+            } catch {
+                condition.lock()
+                let stop = closed || hurried
+                condition.unlock()
+                if stop { throw BorrowStopped() }
+                tries += 1
+                if tries > Self.retries {
+                    if let io = error as? BorrowIOError { throw io }
+                    throw BorrowIOError(error.localizedDescription)
+                }
+                let backoffMs = Int64(400) << (2 * tries - 2)
+                try pause(ms: backoffMs)
+            }
+        }
+    }
+
+    private func once(pieces: [BorrowPiece]) throws -> [Data] {
+        let target = currentTarget()
+        guard NetGuard.isWeb(target), let host = target.host, !host.isEmpty else {
+            throw BorrowRefused("not a web address")
+        }
+        if !allowPrivate && NetGuard.isPrivateHost(host) {
+            throw BorrowRefused("the address is on a private network")
+        }
+        let hostPace = paceProvider(host)
+        while true {
+            let wait = hostPace.ask()
+            if wait == 0 { break }
+            try pause(ms: wait)
+        }
+
+        let rangeHeader = "bytes=" + pieces.map { "\($0.at)-\($0.end - 1)" }.joined(separator: ",")
+        let most = pieces.reduce(Int64(0)) { $0 + Int64($1.length) } + Int64(pieces.count) * 1024 + 64 * 1024
+
+        var request = URLRequest(url: target)
+        request.httpMethod = "GET"
+        let allowedHeaders = NetGuard.headers(initialHeaders, from: initialURL, to: target)
+        for (k, v) in allowedHeaders { request.setValue(v, forHTTPHeaderField: k) }
+        if request.value(forHTTPHeaderField: "User-Agent") == nil {
+            request.setValue(agent, forHTTPHeaderField: "User-Agent")
+        }
+        request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+        request.setValue(rangeHeader, forHTTPHeaderField: "Range")
+
+        let delegate = RangeDelegate(
+            initialURL: target,
+            initialHeaders: allowedHeaders,
+            agent: agent,
+            rangeHeader: rangeHeader,
+            allowPrivate: allowPrivate,
+            maxBytes: most,
+            maxRedirects: Self.maxRedirects
+        )
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.httpShouldSetCookies = false
+        config.httpCookieAcceptPolicy = .never
+        config.httpCookieStorage = nil
+        config.urlCredentialStorage = nil
+        config.timeoutIntervalForRequest = 12
+        config.timeoutIntervalForResource = 30
+
+        let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+        let task = session.dataTask(with: request)
+
+        condition.lock()
+        do {
+            try checkLocked()
+        } catch {
+            condition.unlock()
+            session.invalidateAndCancel()
+            throw error
+        }
+        activeSession = session
+        activeTask = task
+        condition.unlock()
+
+        defer {
+            condition.lock()
+            if activeTask === task { activeTask = nil }
+            if activeSession === session { activeSession = nil }
+            condition.unlock()
+            session.invalidateAndCancel()
+        }
+
+        task.resume()
+        let result = delegate.wait()
+
+        condition.lock()
+        let stopped = closed || hurried
+        condition.unlock()
+        if stopped { throw BorrowStopped() }
+
+        let response = try result.get()
+        if response.statusCode != 206 {
+            try refuse(statusCode: response.statusCode)
+        }
+        condition.lock()
+        led = response.finalURL
+        condition.unlock()
+        return try take(response: response, pieces: pieces)
+    }
+
+    private func refuse(statusCode: Int) throws -> Never {
+        // (a link that led somewhere can have run out: the first one leads to a new place)
+        condition.lock()
+        let hadLed = led != nil
+        if hadLed && (400...499).contains(statusCode) && statusCode != 429 {
+            led = nil
+            condition.unlock()
+            throw BorrowIOError("the link answered \(statusCode)")
+        }
+        condition.unlock()
+        if (500...599).contains(statusCode) && statusCode != 503 {
+            throw BorrowIOError("the link answered \(statusCode)")
+        }
+        throw BorrowRefused("the link answered \(statusCode)")
+    }
+
+    private func take(response: RangeResponse, pieces: [BorrowPiece]) throws -> [Data] {
+        let all = response.data
+        let parts: [(range: ClosedRange<Int64>, slice: Range<Int>)]
+        if let boundary = Self.multipartBoundary(from: response.contentType) {
+            parts = try parseParts(all: all, boundary: boundary)
+        } else {
+            guard let r = parseRange(response.contentRange) else {
+                throw BorrowRefused("no Content-Range")
+            }
+            parts = [(r, 0..<all.count)]
+        }
+
+        let fileSize = self.size
+        guard fileSize > 0 else { throw BorrowRefused("unknown file size") }
+
+        let base = all.startIndex
+        return try pieces.map { piece in
+            guard let found = parts.first(where: { $0.range.lowerBound <= piece.at && piece.at <= $0.range.upperBound }) else {
+                if parts.count < pieces.count {
+                    throw BorrowRefused("the link sends one piece at a time")
+                }
+                throw BorrowIOError("a piece is missing")
+            }
+            let end = min(piece.end, fileSize)
+            guard end >= piece.at else { throw BorrowIOError("a piece was cut off") }
+            let from = found.slice.lowerBound + Int(piece.at - found.range.lowerBound)
+            let to = from + Int(end - piece.at)
+            if from < 0 || to > found.slice.upperBound || end > found.range.upperBound + 1 {
+                throw BorrowIOError("a piece was cut off")
+            }
+            return Data(all[(base + from)..<(base + to)])
+        }
+    }
+
+    /** Extracts boundary from `multipart/byteranges; boundary=...` (with or without quotes). */
+    static func multipartBoundary(from contentType: String?) -> String? {
+        guard let ct = contentType, !ct.isEmpty else { return nil }
+        let segments = ct.split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces) }
+        guard let first = segments.first?.lowercased(), first.hasPrefix("multipart/") else { return nil }
+        for seg in segments.dropFirst() {
+            let lower = seg.lowercased()
+            if lower.hasPrefix("boundary=") {
+                var val = String(seg.dropFirst("boundary=".count)).trimmingCharacters(in: .whitespaces)
+                if val.count >= 2 && val.hasPrefix("\"") && val.hasSuffix("\"") {
+                    val = String(val.dropFirst().dropLast())
+                }
+                return val.isEmpty ? nil : val
+            }
+        }
+        return nil
+    }
+
+    /** `bytes 10-19/200`: which bytes, and the file's size. */
+    private func parseRange(_ header: String?) -> ClosedRange<Int64>? {
+        guard let header, let regex = Self.rangeRegex else { return nil }
+        let ns = header as NSString
+        guard let m = regex.firstMatch(in: header, range: NSRange(location: 0, length: ns.length)),
+              let start = Int64(ns.substring(with: m.range(at: 1))),
+              let end = Int64(ns.substring(with: m.range(at: 2))),
+              let total = Int64(ns.substring(with: m.range(at: 3))),
+              start >= 0, end >= start, total > 0 else {
+            return nil
+        }
+        condition.lock()
+        knownSize = total
+        condition.unlock()
+        return start...end
+    }
+
+    /** Each part's bytes in the file, and where they are in [all]. */
+    private func parseParts(all: Data, boundary: String) throws -> [(range: ClosedRange<Int64>, slice: Range<Int>)] {
+        let mark = Data(("--" + boundary).utf8)
+        let bytes = [UInt8](all)
+        let markBytes = [UInt8](mark)
+        let blankBytes = [UInt8](Self.blankSeparator)
+        var found: [(ClosedRange<Int64>, Range<Int>)] = []
+        var at = Self.findBytes(in: bytes, what: markBytes, from: 0)
+        while at >= 0 {
+            let head = at + markBytes.count
+            if head + 1 < bytes.count && bytes[head] == 0x2D && bytes[head + 1] == 0x2D { break }
+            let textEnd = Self.findBytes(in: bytes, what: blankBytes, from: head)
+            if textEnd < 0 { break }
+            let headerText = String(bytes: bytes[head..<textEnd], encoding: .isoLatin1) ?? ""
+            guard let range = parseRange(headerText) else {
+                throw BorrowIOError("a part without its range")
+            }
+            let from = textEnd + blankBytes.count
+            let partLen = range.upperBound - range.lowerBound + 1
+            if partLen < 0 || partLen > Int64(bytes.count - from) {
+                throw BorrowIOError("a part was cut off")
+            }
+            let to = from + Int(partLen)
+            found.append((range, from..<to))
+            at = Self.findBytes(in: bytes, what: markBytes, from: to)
+        }
+        return found
+    }
+
+    private static func findBytes(in haystack: [UInt8], what: [UInt8], from: Int) -> Int {
+        guard !what.isEmpty, from >= 0, haystack.count >= from + what.count else { return -1 }
+        let limit = haystack.count - what.count
+        let first = what[0]
+        for i in from...limit {
+            if haystack[i] == first {
+                var match = true
+                for j in 1..<what.count {
+                    if haystack[i + j] != what[j] { match = false; break }
+                }
+                if match { return i }
+            }
+        }
+        return -1
+    }
+}
+
+private struct RangeResponse {
+    let statusCode: Int
+    let finalURL: URL
+    let contentType: String?
+    let contentRange: String?
+    let data: Data
+}
+
+private final class RangeDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private var currentHeaders: [String: String]
+    private let agent: String
+    private let rangeHeader: String
+    private let allowPrivate: Bool
+    private let maxBytes: Int64
+    private let maxRedirects: Int
+
+    private let done = DispatchSemaphore(value: 0)
+    private let lock = NSLock()
+    private var outcome: Result<RangeResponse, Error>?
+    private var statusCode = 0
+    private var finalURL: URL
+    private var contentType: String?
+    private var contentRange: String?
+    private var buffer = Data()
+    private var hops = 0
+
+    init(
+        initialURL: URL,
+        initialHeaders: [String: String],
+        agent: String,
+        rangeHeader: String,
+        allowPrivate: Bool,
+        maxBytes: Int64,
+        maxRedirects: Int
+    ) {
+        self.currentHeaders = initialHeaders
+        self.agent = agent
+        self.rangeHeader = rangeHeader
+        self.allowPrivate = allowPrivate
+        self.maxBytes = maxBytes
+        self.maxRedirects = maxRedirects
+        self.finalURL = initialURL
+    }
+
+    func wait() -> Result<RangeResponse, Error> {
+        done.wait()
+        lock.lock()
+        defer { lock.unlock() }
+        return outcome ?? .failure(BorrowIOError("no response"))
+    }
+
+    private func finish(_ result: Result<RangeResponse, Error>) {
+        lock.lock()
+        guard outcome == nil else {
+            lock.unlock()
+            return
+        }
+        outcome = result
+        lock.unlock()
+        done.signal()
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        let from = response.url ?? finalURL
+        guard let to = request.url, NetGuard.isWeb(to), let host = to.host, !host.isEmpty else {
+            completionHandler(nil)
+            finish(.failure(BorrowRefused("not a web address")))
+            return
+        }
+        if NetGuard.isDowngrade(from: from, to: to) {
+            completionHandler(nil)
+            finish(.failure(BorrowRefused("a secure address led to one that isn't")))
+            return
+        }
+        hops += 1
+        if hops > maxRedirects {
+            completionHandler(nil)
+            finish(.failure(BorrowRefused("too many redirects")))
+            return
+        }
+        // Headers dropped on a cross-origin hop stay dropped on all subsequent hops (NetGuard invariant).
+        currentHeaders = NetGuard.headers(currentHeaders, from: from, to: to)
+        var next = URLRequest(url: to)
+        next.httpMethod = "GET"
+        for (k, v) in currentHeaders { next.setValue(v, forHTTPHeaderField: k) }
+        if next.value(forHTTPHeaderField: "User-Agent") == nil {
+            next.setValue(agent, forHTTPHeaderField: "User-Agent")
+        }
+        next.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+        next.setValue(rangeHeader, forHTTPHeaderField: "Range")
+        finalURL = to
+        guard !allowPrivate else {
+            completionHandler(next)
+            return
+        }
+        let onward = next
+        DispatchQueue.global(qos: .userInitiated).async {
+            if NetGuard.isPrivateHost(host) {
+                completionHandler(nil)
+                self.finish(.failure(BorrowRefused("the address is on a private network")))
+            } else {
+                completionHandler(onward)
+            }
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        guard let http = response as? HTTPURLResponse else {
+            completionHandler(.cancel)
+            finish(.failure(BorrowRefused("not an HTTP response")))
+            return
+        }
+        statusCode = http.statusCode
+        if let u = http.url { finalURL = u }
+        contentType = http.value(forHTTPHeaderField: "Content-Type")
+        contentRange = http.value(forHTTPHeaderField: "Content-Range")
+        guard statusCode == 206 else {
+            completionHandler(.cancel)
+            finish(.success(RangeResponse(
+                statusCode: statusCode,
+                finalURL: finalURL,
+                contentType: contentType,
+                contentRange: contentRange,
+                data: Data()
+            )))
+            return
+        }
+        if http.expectedContentLength > maxBytes {
+            completionHandler(.cancel)
+            finish(.failure(BorrowRefused("the link sent more than it was asked for")))
+            return
+        }
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        if Int64(buffer.count + data.count) > maxBytes {
+            dataTask.cancel()
+            finish(.failure(BorrowRefused("the link sent more than it was asked for")))
+            return
+        }
+        buffer.append(data)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if let error {
+            finish(.failure(error))
+            return
+        }
+        finish(.success(RangeResponse(
+            statusCode: statusCode,
+            finalURL: finalURL,
+            contentType: contentType,
+            contentRange: contentRange,
+            data: buffer
+        )))
+    }
+}

@@ -6,6 +6,14 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Audio from another copy (iPhone and iPad):** the player's Audio menu now has *More languages*, matching Android: languages
+  the playing video doesn't have that other streams of the same episode or film say they do. When another copy matches the
+  video's length within 500 ms and supports multi-range reads, Vera range-reads only its audio track (MKV or MP4) under the
+  same per-host `BorrowPace` rate limit and `NetGuard` redirect/header rules, and feeds a seekable audio-only stream into `mpv`
+  over local loopback (`audio-add`) without reloading the video. Otherwise it switches to that copy at the same place. If the
+  borrowed audio stops loading, playback returns to the video's own track. Remembered per profile and title so the next episode
+  borrows automatically without ever switching files automatically (`BorrowedAudio.swift`, `BorrowRules.swift`, `BorrowLink.swift`,
+  `BorrowFile.swift`, `BorrowMkv.swift`, `BorrowMp4.swift`, `BorrowTrack.swift`, `BorrowAudioTests.swift`).
 - **Faster title-page posters, About, and More Like This (all platforms):** Title-page More Like This now blends static
   catalog neighbors (Layer 2 + Layer 3) directly with TMDB `recommendations` + `similar` from the parallel detail call
   when catalog neighbors are available and AI reranking is off (default audience only; requires TMDB detail), skipping the

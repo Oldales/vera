@@ -1,0 +1,306 @@
+import Foundation
+
+/** A language the video doesn't have and another copy says it does (`vera/playback/borrow-audio.js`). */
+struct BorrowLanguage: Hashable, Equatable, Sendable {
+    let name: String
+    let code: String
+    let region: String
+
+    init(name: String, code: String, region: String = "") {
+        self.name = name
+        self.code = code
+        self.region = region
+    }
+}
+
+/** A sound track, as far as choosing one goes. */
+struct BorrowSpoken: Equatable, Sendable {
+    let lang: String?
+    let label: String?
+    let plays: Bool
+    let commentary: Bool
+
+    init(lang: String?, label: String? = nil, plays: Bool = true, commentary: Bool = false) {
+        self.lang = lang
+        self.label = label
+        self.plays = plays
+        self.commentary = commentary
+    }
+}
+
+/** What opening another copy found. */
+struct BorrowFound: Equatable, Sendable {
+    let opened: Bool
+    let spoken: Bool
+    let lengthMs: Int64
+    let pieces: Bool
+}
+
+/**
+ * When the player borrows the sound of another copy, when it plays another copy instead, how often a host may be
+ * asked, and what is read next. Pure Foundation, as proved in `vera/proofs/BorrowAudioSpec.lean` and matching
+ * Android's `BorrowRules.kt`.
+ */
+enum BorrowRules {
+    /** Copies whose lengths are this close lined up as they are, every one of 23; of the others half didn't. */
+    static let closeMs: Int64 = 500
+    /** With less sound than this ahead, the next stretch of the file is read whole. */
+    static let frontMs: Int64 = 15_000
+    static let sideBySide: Int = 100
+
+    static func sameLength(videoMs: Int64, copyMs: Int64) -> Bool {
+        guard videoMs > 0, copyMs > 0 else { return false }
+        let diff = videoMs >= copyMs ? videoMs - copyMs : copyMs - videoMs
+        return diff <= closeMs
+    }
+
+    static func fits(videoMs: Int64, found: BorrowFound) -> Bool {
+        found.opened && found.spoken && sameLength(videoMs: videoMs, copyMs: found.lengthMs) && found.pieces
+    }
+
+    enum Read: Equatable, Sendable {
+        case whole
+        case round
+        case widen
+        case rest
+    }
+
+    /**
+     * [aheadMs]: sound without a gap from where the video is. [open]: places in the file begun and not finished.
+     * [lowMs]: how little ahead starts a new lot. [left]: requests the host may still be sent now, in thousandths.
+     */
+    static func next(aheadMs: Int64, lowMs: Int64, left: Int64, open: Int, more: Bool) -> Read {
+        if aheadMs < frontMs {
+            if open > 0 { return .whole }
+            return more ? .widen : .rest
+        }
+        if open > 0 {
+            return left < BorrowPace.reserve ? .rest : .round
+        }
+        if more && aheadMs < lowMs {
+            return .widen
+        }
+        return .rest
+    }
+
+    /** Only a plain http(s) link to one file (no HLS, DASH, torrent or local download) can lend or be compared. */
+    static func isSingleWebFile(url: String?, resolvedUrl: String? = nil, mimeType: String? = nil) -> Bool {
+        guard let parsed = NetGuard.webURL(url) else { return false }
+        if let mime = mimeType?.lowercased(), !mime.isEmpty {
+            if mime.contains("mpegurl") || mime.contains("dash+xml") || mime.contains("vnd.ms-sstr") {
+                return false
+            }
+        }
+        for candidate in [url, resolvedUrl].compactMap({ $0 }) {
+            let trimmed = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.range(of: #"\.(?:m3u8|mpd|ism/manifest)(?:[?#]|$)"#, options: [.regularExpression, .caseInsensitive]) != nil {
+                return false
+            }
+        }
+        let ext = parsed.pathExtension.lowercased()
+        if ext == "m3u8" || ext == "mpd" { return false }
+        return true
+    }
+
+    private static let latinRegex = try? NSRegularExpression(pattern: #"latin|\blat[ao]m\b|m[eé]xic|\b419\b"#, options: .caseInsensitive)
+    private static let brazilRegex = try? NSRegularExpression(pattern: #"bra[sz]il"#, options: .caseInsensitive)
+    private static let describedRegex = try? NSRegularExpression(pattern: #"comment|coment|kommentar|descri|\bAD\b"#, options: .caseInsensitive)
+    private static let spanishRegionRegex = try? NSRegularExpression(pattern: #"^(es|spa)-(?!es)"#, options: .caseInsensitive)
+
+    private static func matches(_ regex: NSRegularExpression?, _ text: String) -> Bool {
+        guard let regex, !text.isEmpty else { return false }
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        return regex.firstMatch(in: text, range: range) != nil
+    }
+
+    static func isCommentaryLabel(_ label: String?) -> Bool {
+        guard let label, !label.isEmpty else { return false }
+        return matches(describedRegex, label)
+    }
+
+    /** Whether a track is the kind of the language its region names; nil when the track doesn't say. */
+    static func region(_ track: BorrowSpoken) -> String? {
+        let tag = (track.lang ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let label = track.label ?? ""
+        let code = SubtitleStart.spoken(tag)
+        if code == "por" && (tag.contains("-br") || tag.contains("_br") || matches(brazilRegex, label)) {
+            return "brazil"
+        }
+        if code == "spa" && (matches(spanishRegionRegex, tag.replacingOccurrences(of: "_", with: "-")) || matches(latinRegex, label)) {
+            return "latin"
+        }
+        if tag.contains("-") || tag.contains("_") {
+            return ""
+        }
+        return nil
+    }
+
+    /** The track to borrow, the right kind of the language first; -1 when there's none in it. */
+    static func track(_ tracks: [BorrowSpoken], want: BorrowLanguage) -> Int {
+        let wantCode = SubtitleStart.spoken(want.code)
+        guard !wantCode.isEmpty else { return -1 }
+        var bestIndex = -1
+        var bestRank = Int.max
+        for i in tracks.indices {
+            let t = tracks[i]
+            guard t.plays, !t.commentary, !matches(describedRegex, t.label ?? "") else { continue }
+            guard SubtitleStart.spoken(t.lang ?? "") == wantCode else { continue }
+            let r = region(t)
+            let rank = r == want.region ? 0 : (r == nil ? 1 : 2)
+            if rank < bestRank {
+                bestRank = rank
+                bestIndex = i
+            }
+        }
+        return bestIndex
+    }
+
+    /** None of a file's tracks is in this language in a kind the phone plays, whatever its name says. */
+    static func lacks(_ tracks: [BorrowSpoken], want: BorrowLanguage) -> Bool {
+        let wantCode = SubtitleStart.spoken(want.code)
+        return !tracks.contains { t in
+            guard t.plays else { return false }
+            let spoken = SubtitleStart.spoken(t.lang ?? "")
+            return spoken.isEmpty || spoken == wantCode
+        }
+    }
+
+    /** The video has this language itself. Sound that doesn't name its language counts as [original]. */
+    static func has(_ own: [BorrowSpoken], want: BorrowLanguage, original: String) -> Bool {
+        let wantCode = SubtitleStart.spoken(want.code)
+        guard !wantCode.isEmpty else { return false }
+        let fallbackOrig = SubtitleStart.spoken(original)
+        let untaggedLang = fallbackOrig.isEmpty ? "eng" : fallbackOrig
+        return own.contains { t in
+            guard !t.commentary else { return false }
+            let spoken = SubtitleStart.spoken(t.lang ?? "")
+            let effective = spoken.isEmpty ? untaggedLang : spoken
+            guard effective == wantCode else { return false }
+            let r = region(t)
+            return r == nil || r == want.region
+        }
+    }
+}
+
+/**
+ * Whose sound plays (`BorrowAudioSpec.lean` section 5). Each choice of the viewer is a new turn, and what comes
+ * for an older one changes nothing.
+ */
+final class BorrowTurns {
+    enum Sound: Equatable {
+        case own
+        case getting
+        case borrowed
+    }
+
+    enum Answer: Equatable, CaseIterable {
+        case borrow
+        case `switch`
+        case stay
+    }
+
+    private(set) var sound: Sound = .own
+    private(set) var turn: Int = 0
+    /** The turn whose sound plays. */
+    private var plays: Int = 0
+
+    /** A language from another copy; what's borrowed already plays on meanwhile. */
+    @discardableResult
+    func pick() -> Int {
+        turn += 1
+        if sound != .borrowed { sound = .getting }
+        return turn
+    }
+
+    func pickOwn() {
+        turn += 1
+        sound = .own
+    }
+
+    /** Whether to do as [answer] says. */
+    @discardableResult
+    func found(of: Int, answer: Answer) -> Bool {
+        guard of == turn else { return false }
+        switch answer {
+        case .borrow:
+            sound = .borrowed
+            plays = of
+        case .switch:
+            break
+        case .stay:
+            if sound == .getting { sound = .own }
+        }
+        return true
+    }
+
+    /** Whether that was the sound that plays. */
+    @discardableResult
+    func lost(of: Int) -> Bool {
+        guard sound == .borrowed, plays == of else { return false }
+        sound = .own
+        return true
+    }
+
+    /** What a language that was remembered may do on its own: never change what plays. */
+    static func byItself(_ answer: Answer) -> Answer {
+        answer == .switch ? .stay : answer
+    }
+}
+
+/**
+ * How often one host may be asked: 150 requests at once, then one a second, so never over 210 in a minute.
+ * TorBox locks a home address out for an hour at about 300 (counted by request, whatever its size).
+ */
+final class BorrowPace: @unchecked Sendable {
+    static let one: Int64 = 1000
+    static let full: Int64 = 150 * one
+    static let reserve: Int64 = 20 * one
+
+    private let lock = NSLock()
+    private let nowMs: () -> Int64
+    private var bucket: Int64 = BorrowPace.full
+    private var at: Int64
+
+    init(nowMs: @escaping () -> Int64 = { Int64(DispatchTime.now().uptimeNanoseconds / 1_000_000) }) {
+        self.nowMs = nowMs
+        self.at = nowMs()
+    }
+
+    private func fillLocked() {
+        let now = nowMs()
+        let delta = max(0, now - at)
+        bucket = min(Self.full, bucket + delta)
+        at = now
+    }
+
+    /** 0: go ahead, it's counted. Else how long to wait in ms before asking again. */
+    func ask() -> Int64 {
+        lock.lock()
+        defer { lock.unlock() }
+        fillLocked()
+        if bucket < Self.one { return Self.one - bucket }
+        bucket -= Self.one
+        return 0
+    }
+
+    func left() -> Int64 {
+        lock.lock()
+        defer { lock.unlock() }
+        fillLocked()
+        return bucket
+    }
+
+    private static let hostsLock = NSLock()
+    private static var hosts: [String: BorrowPace] = [:]
+
+    /** One for the whole app: another video, or another try, asks the same host. */
+    static func of(host: String) -> BorrowPace {
+        let key = host.lowercased()
+        hostsLock.lock()
+        defer { hostsLock.unlock() }
+        if let existing = hosts[key] { return existing }
+        let created = BorrowPace()
+        hosts[key] = created
+        return created
+    }
+}

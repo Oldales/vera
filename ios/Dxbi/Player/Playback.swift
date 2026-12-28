@@ -65,6 +65,7 @@ final class Playback: Identifiable, PlayLaneActive {
     let mpv: MPV
     @ObservationIgnored let pip: PictureInPicture
     @ObservationIgnored private weak var stremio: Stremio?
+    private(set) var borrowed: BorrowedAudio!
 
     let title: String
     let subtitle: String
@@ -285,6 +286,48 @@ final class Playback: Identifiable, PlayLaneActive {
         let player = MPV()
         mpv = player
         pip = PictureInPicture(mpv: player)
+        let canBorrow: Bool
+        #if DEBUG && targetEnvironment(simulator)
+        if payload.bool("_veraFixture") {
+            canBorrow = payload.bool("_veraBorrowPossible")
+        } else {
+            canBorrow = payload.text("offline") == nil && !payload.bool("torrent")
+                && BorrowRules.isSingleWebFile(url: payload.text("url"), resolvedUrl: payload.text("resolvedUrl"), mimeType: payload.text("mimeType"))
+        }
+        #else
+        canBorrow = payload.text("offline") == nil && !payload.bool("torrent")
+            && BorrowRules.isSingleWebFile(url: payload.text("url"), resolvedUrl: payload.text("resolvedUrl"), mimeType: payload.text("mimeType"))
+        #endif
+        borrowed = BorrowedAudio(
+            stremio: stremio,
+            payload: payload,
+            viewerId: owner.viewerId,
+            prefs: prefsStore,
+            possible: canBorrow,
+            getPosition: { [weak self] in self?.position ?? 0 },
+            getDuration: { [weak self] in self?.duration ?? 0 },
+            getBuffering: { [weak self] in self?.buffering ?? false },
+            getPaused: { [weak self] in self?.paused ?? false },
+            getTracks: { [weak self] in
+                guard let self else { return [] }
+                return self.mpv.tracks.isEmpty ? self.tracks : self.mpv.tracks
+            },
+            onAttachAudio: { [weak self] url, title, lang, select in
+                self?.mpv.addAudio(url, title: title, lang: lang, select: select)
+            },
+            onRemoveAudio: { [weak self] id in
+                self?.mpv.removeAudio(id)
+            },
+            onSelectAudio: { [weak self] id in
+                self?.mpv.select("audio", id)
+            },
+            onSwitchFile: { [weak self] link, label in
+                self?.switchQuality(to: link, label: label)
+            },
+            onFlash: { [weak self] text in
+                self?.show(text)
+            }
+        )
         stremio.playLane.track(self)
         start()
     }
@@ -459,6 +502,7 @@ final class Playback: Identifiable, PlayLaneActive {
         mpv.setSpeed(speedLock.activeSpeed)
         mpv.gravity(fit.gravity)
         open()
+        borrowed.start()
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
         }
@@ -856,6 +900,7 @@ final class Playback: Identifiable, PlayLaneActive {
         fileLoaded = true
         addSubtitles(subtitles)
         startSubtitles()
+        borrowed.onVideoReloaded()
         // (subtitle files keep coming for a while: only then the second language counts)
         subtitleWait?.cancel()
         subtitleWait = Task { [weak self] in
@@ -886,7 +931,7 @@ final class Playback: Identifiable, PlayLaneActive {
     private func keepTracks() {
         // (a second drop before the first came back: what was on before that still counts)
         if !lastTracks.isEmpty, keptAudio == nil, keptSubtitle == nil {
-            keptAudio = lastTracks.first { $0.type == "audio" && $0.selected }.map { kept($0) }
+            keptAudio = lastTracks.first { $0.type == "audio" && $0.selected && !isBorrowedTrack($0) }.map { kept($0) }
             if let shown = lastTracks.first(where: { $0.type == "sub" && $0.selected }) {
                 keptSubtitle = .on(kept(shown))
             } else {
@@ -1035,6 +1080,7 @@ final class Playback: Identifiable, PlayLaneActive {
         if startedWith != mpv.tracks { startSubtitles() }
         // (once for each change: a wait started anew at every frame would never be over while it plays)
         if !mpv.tracks.isEmpty, tracks != mpv.tracks, settling != mpv.tracks || tracks.isEmpty { settleTracks() }
+        borrowed.onUpdate(position: position, tracks: mpv.tracks, loaded: fileLoaded)
         pip.refresh()
         autoSkipIfDue()
         if !closing { lookAtUpNext() }
@@ -1307,7 +1353,12 @@ final class Playback: Identifiable, PlayLaneActive {
      */
     private func settleTracks() {
         settling = mpv.tracks
-        guard !tracks.isEmpty else { tracks = mpv.tracks; return }
+        let audioChanged = tracks.filter { $0.type == "audio" } != mpv.tracks.filter { $0.type == "audio" }
+        guard !tracks.isEmpty, !audioChanged else {
+            tracksTask?.cancel()
+            tracks = mpv.tracks
+            return
+        }
         tracksTask?.cancel()
         tracksTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(1.5))
@@ -1387,14 +1438,25 @@ final class Playback: Identifiable, PlayLaneActive {
     }
 
     func pickAudio(_ id: Int, lang: String?) {
-        prefs.audioLanguage = lang
+        let track = tracks.first { $0.type == "audio" && $0.id == id }
+        let isBorrowed = track.map(isBorrowedTrack) ?? false
+        if isBorrowed {
+            borrowed.pickAgain()
+        } else {
+            borrowed.pickOwn()
+            prefs.audioLanguage = lang
+        }
         let reloading = awaitingReopenFrame || !fileLoaded
-        if reloading, let track = tracks.first(where: { $0.type == "audio" && $0.id == id }) {
+        if reloading, let track, !isBorrowed {
             keptAudio = kept(track)
         } else {
             keptAudio = nil
         }
         choose("audio", id, sendToMpv: !reloading)
+    }
+
+    func isBorrowedTrack(_ track: MPV.Track) -> Bool {
+        track.type == "audio" && track.external && borrowed.owns(file: track.file)
     }
 
     /** Ticked at once: mpv says so a moment later, and a list that's still filling later still */
@@ -1440,7 +1502,9 @@ final class Playback: Identifiable, PlayLaneActive {
         show("Subtitles on")
     }
 
-    var audioTracks: [MPV.Track] { tracks.filter { $0.type == "audio" } }
+    var audioTracks: [MPV.Track] {
+        tracks.filter { $0.type == "audio" && (!$0.external || isBorrowedTrack($0)) }
+    }
     var subtitleTracks: [MPV.Track] { tracks.filter { $0.type == "sub" } }
     var subtitlesOn: Bool { subtitleTracks.contains(where: \.selected) }
 
@@ -1479,7 +1543,9 @@ final class Playback: Identifiable, PlayLaneActive {
     var audioSummary: String {
         var parts: [String] = []
         if let sel = audioTracks.first(where: \.selected) {
-            let name = PlayerControlsModel.languageDisplayName(sel.lang, fallback: sel.title.isEmpty ? "Audio" : sel.title)
+            let name = isBorrowedTrack(sel)
+                ? (borrowed.has?.name ?? PlayerControlsModel.languageDisplayName(sel.lang, fallback: sel.title.isEmpty ? "Audio" : sel.title))
+                : PlayerControlsModel.languageDisplayName(sel.lang, fallback: sel.title.isEmpty ? "Audio" : sel.title)
             parts.append(name)
             if let ch = PlayerControlsModel.channelName(sel.channels) { parts.append(ch) }
         }
@@ -1724,6 +1790,7 @@ final class Playback: Identifiable, PlayLaneActive {
             stremio?.progress(position: at, duration: length, paused: true, creditsAt: creditsAt, seek: true)
         }
         pip.end()
+        borrowed.release()
         mpv.quit()
         dropSubtitles()
         UIApplication.shared.isIdleTimerDisabled = false

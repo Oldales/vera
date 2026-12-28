@@ -417,6 +417,17 @@ final class MPV {
         command(["sub-add", path, start ? "select" : "auto", title, lang], wait: false)
     }
 
+    /** A borrowed audio stream served locally on loopback (`BorrowServer`: never an external URL, so mpv's
+        `http-header-fields` never leave this device). */
+    func addAudio(_ url: String, title: String, lang: String, select: Bool = true) {
+        guard url.hasPrefix("http://127.0.0.1:") else { return }
+        command(["audio-add", url, select ? "select" : "auto", title, lang], wait: false)
+    }
+
+    func removeAudio(_ id: Int) {
+        command(["audio-remove", String(id)], wait: false)
+    }
+
     // (shown at once: the button doesn't wait for mpv to say so)
     func play() { beforePlay?(); paused = false; property("pause", "no"); onChange?() }
     func pause() { paused = true; property("pause", "yes"); onChange?() }
