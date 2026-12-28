@@ -555,11 +555,12 @@ describe("Area 11 #3: prefetch.run() validates 40-char hex infoHash", () => {
     const prefetchSrc = between(src, "  const prefetch = ", "\n/* VERA:BEGIN vera/playback/up-next.js */");
     const fetched = [];
     const ctx = {
+      ...adultCtx(),
       Date, Math, Number, String, Array, Map, Set, Object, JSON, Promise, RegExp, Error,
       AbortController, AbortSignal, setTimeout, clearTimeout,
       settings: { preloadNext: true },
       streamingServerUrl: () => "http://127.0.0.1:11470",
-      core: () => ({ getState: async () => ({ profile: { addons: [] } }) }),
+      core: () => ({ getState: async () => ({ profile: { addons: [] }, metaItem: { type: "Ready", content: { id: "tt1", type: "series", name: "Show" } } }) }),
       addonServes: () => true,
       metadataSource: { url: () => null },
       fetch: async (url, init) => { fetched.push({ url: String(url), method: init?.method || "GET" }); return { ok: true, body: null }; },

@@ -169,6 +169,7 @@ class BorrowedAudio(
 
     /** The viewer chose the borrowed one in the list again */
     fun pickAgain() {
+        if (!stillAllowed()) return
         val language = has ?: return
         stop()
         trackTurn = turns.pick()
@@ -199,9 +200,12 @@ class BorrowedAudio(
 
     private class Copy(val url: String, val headers: Map<String, String>)
 
+    private fun stillAllowed(): Boolean = !stream.optBoolean("veraAdultAllowed") ||
+        VeraSaved.stremio?.veraAdultOn(stream.optString("viewer")) == true
+
     /** The video goes on as it is until the other sound is there */
     fun pick(language: BorrowLanguage, byItself: Boolean = false) {
-        if (!possible || getting == language) return
+        if (!possible || getting == language || !stillAllowed()) return
         stop()
         val turn = turns.pick()
         getting = language
@@ -215,11 +219,13 @@ class BorrowedAudio(
             var link = from?.optString("link").orEmpty()
             val without = java.util.Collections.synchronizedSet(LinkedHashSet<String>())
             val found = withTimeoutOrNull(ALL_MS) { copies.firstNotNullOfOrNull { copy -> withTimeoutOrNull(COPY_MS) { borrow(copy, language, without) } } }
-            // (a name can say more than its file has: that one isn't played instead either)
+            // A copy refused at a redirect or found to lack the language cannot be the video fallback.
             if (found == null && link.isNotEmpty() && without.isNotEmpty() && !byItself) {
                 link = (page("phone.veraAudioFrom", language.name, JSONArray(without.toList())) as? JSONObject)?.optString("link").orEmpty()
             }
-            val answer = (if (found != null) BorrowTurns.Answer.BORROW else if (link.isNotEmpty()) BorrowTurns.Answer.SWITCH else BorrowTurns.Answer.STAY)
+            val allowed = stillAllowed()
+            if (!allowed) found?.close()
+            val answer = (if (!allowed) BorrowTurns.Answer.STAY else if (found != null) BorrowTurns.Answer.BORROW else if (link.isNotEmpty()) BorrowTurns.Answer.SWITCH else BorrowTurns.Answer.STAY)
                 .let { if (byItself) BorrowTurns.byItself(it) else it }
             if (!turns.found(turn, answer)) return@launch
             getting = null
@@ -244,12 +250,13 @@ class BorrowedAudio(
     /** [copy]'s sound with some of it loaded from where the video is; null when it can't be used */
     private suspend fun borrow(copy: Copy, language: BorrowLanguage, without: MutableSet<String>): BorrowTrack? {
         val exo = exo ?: return null
+        if (!stillAllowed()) return null
         val videoMs = exo.duration
         val agent = "dxbi-tv/${BuildConfigVersion.name(host.activity)}"
         val place = copy.url.toHttpUrlOrNull() ?: return null // (and no error later says the link in the log)
         val http = VeraHttp.streamClientBuilder().connectTimeout(8, TimeUnit.SECONDS).readTimeout(12, TimeUnit.SECONDS)
-            .addNetworkInterceptor(VeraStreamHeaderInterceptor(place, copy.headers, agent)).build()
-        val link = BorrowLink(http, copy.url, agent)
+            .addNetworkInterceptor(VeraStreamHeaderInterceptor(place, copy.headers, agent))
+        val link = BorrowLink(http, copy.url, agent, VeraMediaGuard(stream), onBlocked = { without += copy.url })
         var made: BorrowTrack? = null
         var kept = false
         try {

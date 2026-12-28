@@ -14,6 +14,9 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   player's menus work the same way; on the TV a pick leaves the menu open, *Timing* is a page of its own, and Back goes a page back
   before it closes the menu. The iPhone keeps its menus
   (`VeraLanguageMenu.kt`, `PhoneControls.kt`, `CastLanguages.kt`, `PlayerControls.kt`, `LanguageMenuSpec.lean`).
+
+- **Stream and profile safety (all devices)** — Vera checks filenames, URL folders and visible redirects before handing off a video. Unrelated releases need manual selection, even when the optional AI check is unavailable. These checks also cover alternate audio and Cast subtitle timing. Vera skips adult providers and catalog options with 18+ off. A saved adult classification survives a metadata refresh. Search, previews, cached extras and marked downloads respect the current Viewer’s 18+ setting.
+
 - **Videos start sooner and jumps show a picture sooner (Android phone, tablet & TV):**
   - ±10 s, the seek bar, a slide and Skip intro land on a keyframe nearby instead of decoding up to the exact place: at most half
     the way off for jumps under a minute, and 5 s for Skip intro, whose button doesn't come back for the rest of the intro. Watch

@@ -127,6 +127,7 @@ export function createPluginAdapter({ win: window = globalThis } = {}) {
     hasFindStream: () => typeof window.__dxbi?.findStream === "function",
     findStream: (media, stillWanted, opts) => window.__dxbi?.findStream?.(media, stillWanted, opts),
     // (the last check as a video starts: AdultSafetySpec Section 12)
+    adultTitle: (meta, videoId) => window.__dxbi?.veraAdultTitleOf?.(meta, videoId) ?? meta?.name ?? "",
     startVerdict: (link, opts) => veraAdultStartVerdict(window.__dxbi, link, opts),
     // (the viewer's 18+ setting now)
     adultOn: () => window.__dxbi?.veraAdultOn?.() === true,

@@ -343,7 +343,7 @@ describe("a download the app plays from its own copy", () => {
     core: () => ({ getState: async () => ({ profile: { settings: settingsOf } }) }),
     settings: { veraSubtitlesStart: mode }, veraSubtitleStartOf, veraSavedStartIndex,
   });
-  const spec = (langs) => ({ spec: { url: "https://x/a.mkv", headers: {}, original: "ja", subtitles: langs.map((lang) => ({ lang, url: `https://x/${lang}.srt` })) } });
+  const spec = (langs) => ({ spec: { veraAdult: "clean", url: "https://x/a.mkv", headers: {}, original: "ja", subtitles: langs.map((lang) => ({ lang, url: `https://x/${lang}.srt` })) } });
   const saved = async (mode, langs, settingsOf) => {
     const { stream } = await vm2(mode, settingsOf).downloadAnswer(spec(langs), "movie", "tt1", "tt1");
     return { stream, starts: [...stream.subtitles].filter((x) => x.start).map((x) => x.lang) };

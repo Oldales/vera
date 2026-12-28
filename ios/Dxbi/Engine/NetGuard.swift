@@ -16,7 +16,7 @@ import Glibc
 enum NetGuard {
 
     enum Stop: LocalizedError, Equatable {
-        case notWeb, downgrade, tooManyRedirects, privateAddress, tooBig
+        case notWeb, downgrade, tooManyRedirects, privateAddress, tooBig, blockedMedia
         var errorDescription: String? {
             switch self {
             case .notWeb: "not a web address"
@@ -24,6 +24,7 @@ enum NetGuard {
             case .tooManyRedirects: "too many redirects"
             case .privateAddress: "the address is on a private network"
             case .tooBig: "the answer is too big"
+            case .blockedMedia: "That isn't available on this profile."
             }
         }
     }
@@ -205,12 +206,14 @@ enum NetGuard {
      * come back. When a stop doesn't answer, it's returned with harmless headers only: what's after it isn't known.
      * Throws for a redirect from https to http, one to something that isn't the web, and more than [hops] of them.
      */
-    static func follow(_ url: URL, headers: [String: String], hops: Int = 5, within seconds: Double = 15, ask: Ask = NetGuard.ask) async throws -> Target {
+    static func follow(_ url: URL, headers: [String: String], hops: Int = 5, within seconds: Double = 15,
+                       permits: (@Sendable (URL) -> Bool)? = nil, ask: Ask = NetGuard.ask) async throws -> Target {
         guard isWeb(url) else { throw Stop.notWeb }
         var at = Target(url: url, headers: headers)
         let end = Date().addingTimeInterval(seconds)
         for hop in 0...hops {
             try Task.checkCancellation()
+            guard permits?(at.url) != false else { throw Stop.blockedMedia }
             var request = URLRequest(url: at.url)
             for (name, value) in at.headers { request.setValue(value, forHTTPHeaderField: name) }
             // (a byte, not HEAD: many stream servers don't answer HEAD)
@@ -219,11 +222,24 @@ enum NetGuard {
             do {
                 let left = end.timeIntervalSinceNow
                 guard left > 0 else { throw URLError(.timedOut) }
-                next = try await ask(request, left)
+                // Some hosts drop one-byte requests. Retry once without Range, still checking the
+                // response headers and any new destination, within the original deadline.
+                do {
+                    next = try await ask(request, permits == nil ? left : left * 0.6)
+                } catch let stop as Stop {
+                    throw stop
+                } catch {
+                    try Task.checkCancellation()
+                    let remaining = end.timeIntervalSinceNow
+                    guard permits != nil, remaining > 0 else { throw error }
+                    request.setValue(nil, forHTTPHeaderField: "Range")
+                    next = try await ask(request, remaining)
+                }
             } catch let stop as Stop {
                 throw stop
             } catch {
                 try Task.checkCancellation()
+                if permits != nil { throw error }
                 print("[dx.bi] a stream's address couldn't be checked: \((error as NSError).domain) \((error as NSError).code)")
                 return Target(url: at.url, headers: harmlessOnly(at.headers))
             }
@@ -236,9 +252,14 @@ enum NetGuard {
         throw Stop.tooManyRedirects
     }
 
-    static let ask: Ask = { request, seconds in
-        let answer = try await NetLoad.run(request, .init(redirects: nil, limit: 0, seconds: seconds))
-        return [301, 302, 303, 307, 308].contains(answer.status) ? answer.location : nil
+    static let ask: Ask = mediaAsk { _ in true }
+
+    static func mediaAsk(permitsName: @escaping @Sendable (String) -> Bool) -> Ask {
+        { request, seconds in
+            let answer = try await NetLoad.run(request, .init(redirects: nil, limit: 0, seconds: seconds))
+            if let name = answer.disposition, !permitsName(name) { throw Stop.blockedMedia }
+            return [301, 302, 303, 307, 308].contains(answer.status) ? answer.location : nil
+        }
     }
 }
 
@@ -264,6 +285,7 @@ final class NetLoad: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         var url: URL
         /** Where its redirect leads, when that wasn't followed */
         var location: URL?
+        var disposition: String?
         /** Empty unless the status is a good one (200-299) */
         var data = Data()
     }
@@ -372,7 +394,7 @@ final class NetLoad: NSObject, URLSessionDataDelegate, @unchecked Sendable {
             completionHandler(.cancel)
             return finish(.failure(NetGuard.Stop.notWeb))
         }
-        let head = Answer(status: http.statusCode, url: url)
+        let head = Answer(status: http.statusCode, url: url, disposition: http.value(forHTTPHeaderField: "Content-Disposition"))
         guard rules.limit > 0, (200..<300).contains(http.statusCode) else {
             completionHandler(.cancel)
             return finish(.success(head))

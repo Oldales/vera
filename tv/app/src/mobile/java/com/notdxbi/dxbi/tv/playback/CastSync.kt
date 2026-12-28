@@ -18,7 +18,7 @@ import kotlin.math.abs
  * [CastRun] has the TV show that. How it works and what it costs: `tv/README.md`.
  */
 class CastSync(
-    private val app: Context, private val url: String, private val agent: String,
+    private val app: Context, private val url: String, private val agent: String, private val guard: VeraMediaGuard,
     /** Its sound can be read from the link: it isn't one of parts */
     private val file: Boolean,
     private val source: CastSubtitleSource, private val prefs: VeraPlayerPrefs, private val languages: List<String>,
@@ -245,7 +245,7 @@ class CastSync(
     private fun listen(now: Double): Long {
         val began = SystemClock.elapsedRealtime()
         try {
-            val ears = ears ?: CastEars.of(url, agent, SyncSpeech(app.assets.open("speech.bin").use { it.readBytes() })) { number, levels -> director.sound.hear(number, levels) }.also {
+            val ears = ears ?: CastEars.of(url, agent, guard, SyncSpeech(app.assets.open("speech.bin").use { it.readBytes() })) { number, levels -> director.sound.hear(number, levels) }.also {
                 this.ears = it
                 if (closed) it.close()
                 readMs = began
@@ -267,7 +267,7 @@ class CastSync(
             broken++
             Log.w(TAG, "the sound can't be read ($broken): ${e.javaClass.simpleName}")
             drop()
-            if (broken >= BROKEN) deaf = true
+            if (e is VeraMediaGuard.Blocked || broken >= BROKEN) deaf = true
             return if (e is IOException) AGAIN_MS else IDLE_MS
         }
     }

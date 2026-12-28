@@ -5,6 +5,7 @@ import org.json.JSONObject
 import java.util.Locale
 import com.notdxbi.dxbi.tv.SelectedSubtitle
 import com.notdxbi.dxbi.tv.diagnostics.VeraHttp
+import com.notdxbi.dxbi.tv.phone.VeraPlayAnswer
 
 /**
  * Pure-JVM Chromecast media descriptor built from a Vera stream JSON object.
@@ -61,6 +62,7 @@ data class CastMediaSpec(
 
         fun refusalReason(stream: JSONObject): String? {
             if (stream.optBoolean("torrent") || stream.optString("url").isEmpty()) return REFUSE_TORRENT
+            if (!VeraMediaGuard(stream).permits(stream)) return VeraPlayAnswer.DENIED_MESSAGE
             if (hasCustomHeaders(stream)) return REFUSE_CUSTOM_HEADERS
             return null
         }
@@ -170,7 +172,7 @@ data class CastMediaSpec(
             probed: Boolean = false,
         ): CastMediaSpec {
             val url = stream.optString("url")
-            val refusal = refusalReason(stream)
+            val refusal = refusalReason(stream) ?: if (!VeraMediaGuard(stream).permits(probedResolvedUrl)) VeraPlayAnswer.DENIED_MESSAGE else null
             if (refusal != null) {
                 return CastMediaSpec(
                     url = url,

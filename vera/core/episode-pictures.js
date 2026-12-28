@@ -77,12 +77,12 @@
           const addons = ctx && ctx.profile && Array.isArray(ctx.profile.addons) ? ctx.profile.addons : [];
           for (const a of addons) {
             const m = a && a.manifest;
-            if (!m || m.id === from || m.id === "com.linvo.cinemeta" || typeof a.transportUrl !== "string" || !this.serves(m, id)) continue;
+            if (!m || veraAdultTitleMarked(m) || m.id === from || m.id === "com.linvo.cinemeta" || typeof a.transportUrl !== "string" || !this.serves(m, id)) continue;
             const url = metadataSource.url(a, "meta", "series", id); // (keeps the addon's query and configuration)
             if (!url) continue;
             const r = await fetch(url, { signal: AbortSignal.timeout(10000) }).catch(() => null);
             const j = r && r.ok ? await r.json().catch(() => null) : null;
-            const videos = j && j.meta && Array.isArray(j.meta.videos) ? j.meta.videos : [];
+            const videos = j && j.meta && !veraAdultTitleMarked(j.meta) && Array.isArray(j.meta.videos) ? j.meta.videos : [];
             const pics = new Map(), counts = new Map();
             for (const v of videos) {
               if (!v || typeof v.id !== "string") continue;

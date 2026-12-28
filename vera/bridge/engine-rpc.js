@@ -152,6 +152,7 @@ export function createEngineRpc({
 
   const views = createEngineViews({
     keep: veraKeep,
+    allowAdult: () => !veraMarkedOff(veraPhone())({ adult: true }),
     undecided: veraUndecided,
     titleState: veraTitle,
     nextUp: (videos, savedId) => {

@@ -295,13 +295,13 @@ class VeraTmdbClient(
 
     private fun persistFindIds(imdbId: String, findJson: JSONObject) {
         val disk = diskCache ?: return
-        val mId = findJson.optJSONArray("movie_results").firstJsonObject()?.optInt("id", 0)?.takeIf { it > 0 }
-        val tId = findJson.optJSONArray("tv_results").firstJsonObject()?.optInt("id", 0)?.takeIf { it > 0 }
+        val mId = findJson.optJSONArray("movie_results").firstJsonObject()?.takeUnless(::titleMarkedAdult)?.optInt("id", 0)?.takeIf { it > 0 }
+        val tId = findJson.optJSONArray("tv_results").firstJsonObject()?.takeUnless(::titleMarkedAdult)?.optInt("id", 0)?.takeIf { it > 0 }
         if (mId == null && tId == null) return
         val obj = JSONObject()
         if (mId != null) obj.put("movie", mId)
         if (tId != null) obj.put("tv", tId)
-        disk.put("tmdb:find-id:$imdbId", obj, IMDB_CACHE_TTL_MS)
+        disk.put("tmdb:find-id-v2:$imdbId", obj, IMDB_CACHE_TTL_MS)
     }
 
     /** RAM-first, disk-backed lookup of a previously resolved TMDB id for [imdbId] and [media] ("movie" | "tv"). */
@@ -311,9 +311,9 @@ class VeraTmdbClient(
         val m = if (media == "movie") "movie" else "tv"
         findCache.get(clean)?.let { cached ->
             val key = if (m == "movie") "movie_results" else "tv_results"
-            return cached.optJSONArray(key).firstJsonObject()?.optInt("id", 0)?.takeIf { it > 0 }
+            return cached.optJSONArray(key).firstJsonObject()?.takeUnless(::titleMarkedAdult)?.optInt("id", 0)?.takeIf { it > 0 }
         }
-        val saved = withContext(Dispatchers.IO) { diskCache?.getJsonObject("tmdb:find-id:$clean") } ?: return null
+        val saved = withContext(Dispatchers.IO) { diskCache?.getJsonObject("tmdb:find-id-v2:$clean") } ?: return null
         return saved.optInt(m, 0).takeIf { it > 0 }
     }
 
@@ -443,39 +443,42 @@ class VeraTmdbClient(
         return sorted
     }
 
-    private suspend fun resolvePersonId(token: String, id: Int?, name: String): Int? {
+    private suspend fun resolvePersonId(token: String, id: Int?, name: String, includeAdult: Boolean): Int? {
         if (id != null && id > 0) return id
         val q = name.trim()
         if (q.isEmpty()) return null
         val r = fetchTmdbJson(
             token = token,
             path = "search/person",
-            params = mapOf("query" to q, "include_adult" to "false"),
+            params = mapOf("query" to q, "include_adult" to includeAdult.toString()),
             policy = VeraHttp.VeraCachePolicy(1800, 0),
         )
         val list = if (r.ok) r.json?.optJSONArray("results") else null
         if (list == null || list.length() == 0) return null
         var exact: JSONObject? = null
+        var first: JSONObject? = null
         for (i in 0 until list.length()) {
             val p = list.optJSONObject(i) ?: continue
+            if (!includeAdult && titleMarkedAdult(p)) continue
+            if (first == null) first = p
             if (p.optStr("name").equals(q, ignoreCase = true)) {
                 exact = p
                 break
             }
         }
-        val chosen = exact ?: list.firstJsonObject()
+        val chosen = exact ?: first
         return chosen?.optInt("id", 0)?.takeIf { it > 0 }
     }
 
     /** TMDB person bio and portrait (`w300`), resolving by [name] when [id] is omitted. */
-    suspend fun personInfo(id: Int?, name: String): JSONObject? {
+    suspend fun personInfo(id: Int?, name: String, includeAdult: Boolean = false): JSONObject? {
         val (token, fp, gen) = authState() ?: return null
-        val pid = resolvePersonId(token, id, name) ?: return null
-        if (isCurrentAuth(fp, gen)) personCache.get(pid)?.let { return it }
+        val pid = resolvePersonId(token, id, name, includeAdult) ?: return null
+        if (isCurrentAuth(fp, gen)) personCache.get(pid)?.let { return it.takeIf { p -> includeAdult || !titleMarkedAdult(p) } }
         val dRes = fetchTmdbJson(token, "person/$pid", policy = VeraHttp.VeraCachePolicy(1800, 0))
         val d = if (dRes.ok) dRes.json else null
         val dId = d?.optInt("id", 0) ?: 0
-        if (d == null || dId <= 0) return null
+        if (d == null || dId <= 0 || (!includeAdult && titleMarkedAdult(d))) return null
         val photoPath = d.optStr("profile_path")
         val out = JSONObject()
             .put("id", dId)
@@ -489,6 +492,7 @@ class VeraTmdbClient(
                 "photo",
                 if (TMDB_PATH_RE.matches(photoPath)) "$normalizedImageBase/w300$photoPath" else JSONObject.NULL,
             )
+        if (titleMarkedAdult(d)) out.put("adult", true)
         if (isCurrentAuth(fp, gen)) personCache.put(pid, out)
         return out
     }
@@ -564,6 +568,7 @@ class VeraTmdbClient(
         val out = ArrayList<JSONObject>(2)
         for (i in 0 until results.length()) {
             val p = results.optJSONObject(i) ?: continue
+            if (titleMarkedAdult(p)) continue
             val pName = p.optStr("name")
             val nameWords = unicodeWords(pName)
             if (!hasContiguousWords(nameWords, needle)) continue
@@ -695,15 +700,24 @@ class VeraTmdbClient(
     }
 
     /** Returns `$imageBase/w342{poster_path}` from TMDB `/find/{imdbId}`, or null. */
-    suspend fun posterUrl(type: String, imdbId: String): String? {
+    suspend fun posterUrl(
+        type: String,
+        imdbId: String,
+        includeAdult: Boolean = false,
+        failed: Set<String> = emptySet(),
+        fallback: suspend () -> String? = { null },
+    ): String? {
         val clean = imdbId.trim()
         if (!IMDB_ID_RE.matches(clean)) return null
-        val found = findByImdb(clean) ?: return null
-        for (hit in orderedFindHits(found, preferSeries = (type != "movie"))) {
+        val found = findByImdb(clean) ?: return fallback()
+        val hits = orderedFindHits(found, preferSeries = (type != "movie"))
+        // A known restriction also rules out the add-on fallback.
+        if (!includeAdult && hits.any(::titleMarkedAdult)) return null
+        for (hit in hits) {
             val path = hit.optStr("poster_path")
-            if (TMDB_PATH_RE.matches(path)) return "$normalizedImageBase/w342$path"
+            if (TMDB_PATH_RE.matches(path)) return "$normalizedImageBase/w342$path".takeUnless { it in failed } ?: fallback()
         }
-        return null
+        return fallback()
     }
 
     /** Fetches `/3/{media}/{tmdbId}?append_to_response=credits,images,{release_dates|content_ratings}&include_image_language=en,null`. */

@@ -142,10 +142,13 @@ export const veraSearchLibrary = {
   },
 
   async metaItem(type, id, deadline, addons = null, still = () => true, good = () => true) {
+    const startedOn = this.allowAdult();
     for (const a of addons || (await this.metaAddons())) {
       if (!still()) return null;
       const m = a && a.manifest;
       if (!m || typeof a.transportUrl !== "string") continue;
+      const markedSource = this.isAdultItem(m);
+      if (markedSource && !(startedOn && this.allowAdult())) continue;
       const serves = typeof addonServes === "function" ? addonServes(m, "meta", type, id) : (() => {
         if (!Array.isArray(m.resources)) return false;
         const r = m.resources.find((x) => (typeof x === "string" ? x : x && x.name) === "meta");
@@ -173,7 +176,11 @@ export const veraSearchLibrary = {
         if (!url) continue;
         const r = await fetch(url, { signal: AbortSignal.timeout(Math.min(8000, left)) });
         const meta = r.ok ? ((await r.json()) || {}).meta : null;
-        if (meta?.id === id && meta.type === type && good(meta)) return meta;
+        if (meta?.id !== id || meta.type !== type || !still()) continue;
+        const marked = markedSource || this.isAdultItem(meta);
+        if (marked && !(startedOn && this.allowAdult())) continue;
+        const item = marked ? { ...meta, adult: true } : meta;
+        if (good(item)) return item;
       } catch (_) { /* the next addon */ }
     }
     return null;
@@ -202,7 +209,13 @@ export const veraSearchLibrary = {
     if (state.end && page > state.end) return { items: [], more: false };
     const skip = state.at[page] ?? (page - 1) * 100;
     const extras = cat.paging ? ["skip=" + skip] : [];
-    const genre = Object.keys(f.genres).find((k) => f.genres[k] === 1) || (cat.needsGenre && cat.genres.length ? cat.genres[0] : null);
+    // Saved filters and cached catalog options can predate the current Viewer's opt-out.
+    const startedOn = typeof this.allowAdult === "function" && this.allowAdult() === true;
+    const markedGenre = (g) => this.isAdultItem({ genres: [g] });
+    const genre = Object.keys(f.genres).find((k) => f.genres[k] === 1)
+      || (cat.needsGenre ? cat.genres.find((g) => startedOn || !markedGenre(g)) : null);
+    const markedPage = cat.adult === true || (!!genre && markedGenre(genre));
+    if ((!genre && cat.needsGenre) || (markedPage && !startedOn)) return { items: [], more: false };
     if (genre) extras.push("genre=" + encodeURIComponent(genre));
     u.pathname += (extras.length ? "/" + extras.join("&") : "") + ".json";
     let r;
@@ -214,7 +227,9 @@ export const veraSearchLibrary = {
     if (!r.ok) throw new Error("Catalog request failed");
     let items = (await r.json()).metas || [];
     if (typeof this.audienceTag === "function" && this.audienceTag() !== policy) return { items: [], more: false };
-    const allowAdult = typeof this.allowAdult === "function" && this.allowAdult() === true;
+    const allowAdult = startedOn && this.allowAdult() === true;
+    if (markedPage && !allowAdult) return { items: [], more: false };
+    if (markedPage) items = items.map((t) => ({ ...t, adult: true }));
     const earlier = new Set(Object.entries(state.pages).filter(([p]) => Number(p) < page).flatMap(([, ids]) => [...ids]));
     const count = items.length;
     const mine = new Set();

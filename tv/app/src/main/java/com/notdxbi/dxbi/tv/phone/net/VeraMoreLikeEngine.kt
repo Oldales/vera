@@ -160,6 +160,7 @@ class VeraMoreLikeEngine internal constructor(
         val candidates: List<MoreLikeCandidate>,
         val collection: VeraCollectionRules.CollectionRaw?,
         val complete: Boolean,
+        val restricted: Boolean = false,
     )
 
     private data class PoolEntry(
@@ -196,6 +197,7 @@ class VeraMoreLikeEngine internal constructor(
     )
 
     private val moreCache = CoalescedCache<String, CachedMore>(maxSize = 300, clock = clock)
+    private val markedParents = CoalescedCache<String, Boolean>(maxSize = 300, defaultTtlMs = VIDEOS_TTL_MS, clock = clock)
     private val videoCache = CoalescedCache<String, List<MoreVideoRaw>>(
         maxSize = 300,
         defaultTtlMs = VIDEOS_TTL_MS,
@@ -206,47 +208,75 @@ class VeraMoreLikeEngine internal constructor(
     fun clearMemory() {
         moreCache.clear()
         videoCache.clear()
+        markedParents.clear()
     }
 
     /**
      * Trailers & Extras alone, for a page that shows them before the slower More Like This work is done.
      * [moreRaw] shares the same request. Null when they couldn't be read (no key, no answer).
      */
-    suspend fun videosRaw(type: String, id: String): List<MoreVideoRaw>? {
+    suspend fun videosRaw(type: String, id: String, includeAdult: Boolean = false): List<MoreVideoRaw>? {
         val clean = id.trim()
         if (!IMDB_ID_RE.matches(clean) || (type != "movie" && type != "series")) return null
         val auth = tmdbPort.authState() ?: return null
         val media = if (type == "movie") "movie" else "tv"
         return withTimeoutOrNull(moreDeadlineMs) {
             val catalogId = catalogPort?.resolveCachedTmdbId(clean, media) ?: tmdbPort.cachedTmdbIdForImdb(clean, media)
-            val fromCatalog = catalogId?.let { videosFor(auth, media, it) }
+            // A catalog ID can outlive the viewer and all the details that identified its parent.
+            // A bare pointer cannot authorize the separate videos endpoint after an opt-out.
+            val checkedId = if (catalogId == null || includeAdult) catalogId else {
+                val key = "$media/$catalogId"
+                val marked = markedParents.get(key) ?: run {
+                    val details = tmdbPort.fetchJson(auth, key, emptyMap())
+                    val parent = details.json?.takeIf { details.ok && it.optInt("id", 0) == catalogId }
+                    parent?.let { titleMarkedAdult(it).also { mark -> markedParents.put(key, mark) } }
+                }
+                if (marked == true) return@withTimeoutOrNull emptyList()
+                catalogId.takeIf { marked == false }
+            }
+            val fromCatalog = checkedId?.let { videosFor(auth, media, it, includeAdult) }
             if (!fromCatalog.isNullOrEmpty()) return@withTimeoutOrNull fromCatalog
             // No catalog id, or one that may be stale or deleted on TMDB: ask `/find`, as moreFresh does.
-            val (foundId, findOk) = findTmdbId(type, clean)
+            val (foundId, findOk) = findTmdbId(type, clean, includeAdult)
             when {
                 !findOk -> fromCatalog
                 foundId == null -> emptyList()
-                foundId == catalogId -> fromCatalog
-                else -> videosFor(auth, media, foundId)
+                foundId == checkedId -> fromCatalog
+                else -> videosFor(auth, media, foundId, includeAdult)
             }
         }
     }
 
-    private suspend fun videosFor(auth: VeraTmdbClient.AuthSnapshot, media: String, tmdbId: Int): List<MoreVideoRaw>? =
-        videoCache.getOrFetchMapped(
-            key = "$media/$tmdbId:${auth.fp}",
+    private suspend fun videosFor(
+        auth: VeraTmdbClient.AuthSnapshot,
+        media: String,
+        tmdbId: Int,
+        includeAdult: Boolean,
+    ): List<MoreVideoRaw>? {
+        val key = "$media/$tmdbId"
+        if (!includeAdult && markedParents.get(key) == true) return emptyList()
+        val videos = videoCache.getOrFetchMapped(
+            key = "$key:${auth.fp}:$includeAdult",
             fromCached = { it },
             extractCacheValue = { it },
-        ) { moreVideos(auth, media, tmdbId) }
+        ) { moreVideos(auth, media, tmdbId, includeAdult) }
+        return if (!includeAdult && markedParents.get(key) == true) emptyList() else videos
+    }
 
     /** The TMDB id `/find` has for an IMDb id, and whether TMDB answered. */
-    private suspend fun findTmdbId(type: String, imdbId: String): Pair<Int?, Boolean> {
+    private suspend fun findTmdbId(type: String, imdbId: String, includeAdult: Boolean): Pair<Int?, Boolean> {
         val findRes = tmdbPort.findByImdbDetailed(imdbId)
         if (!findRes.ok) return null to false
         val hit = findRes.json
             ?.optJSONArray(if (type == "movie") "movie_results" else "tv_results")
             .firstJsonObject()
-        return hit?.optInt("id", 0)?.takeIf { it > 0 } to true
+        val id = hit?.optInt("id", 0)?.takeIf { it > 0 }
+        if (hit != null && id != null && titleMarkedAdult(hit)) {
+            val media = if (type == "movie") "movie" else "tv"
+            markedParents.put("$media/$id", true)
+            if (!includeAdult) return null to true
+        }
+        return id to true
     }
 
     /**
@@ -384,13 +414,13 @@ class VeraMoreLikeEngine internal constructor(
                         prestartedIdMap = prestartedIdMap,
                     )
                 }
-                val videosDef = async { videosFor(auth, media, tmdbId) }
+                val videosDef = async { videosFor(auth, media, tmdbId, includeAdult) }
                 val likeRes = likeDef.await()
                 val videosRes = videosDef.await()
                 MoreRaw(
                     tmdb = true,
                     candidates = likeRes?.candidates ?: emptyList(),
-                    videos = videosRes ?: emptyList(),
+                    videos = if (likeRes?.restricted == true) emptyList() else videosRes ?: emptyList(),
                     complete = likeRes != null && likeRes.complete && videosRes != null,
                     collection = likeRes?.collection,
                 )
@@ -399,12 +429,12 @@ class VeraMoreLikeEngine internal constructor(
                 val fromCat = runForId(cachedCatId)
                 if (fromCat.complete || fromCat.candidates.isNotEmpty() || fromCat.videos.isNotEmpty() || fromCat.collection != null) return@coroutineScope fromCat
                 // Catalog ID may be stale or deleted on TMDB: fall back once to `/find`.
-                val (foundId, findOk) = findTmdbId(type, clean)
+                val (foundId, findOk) = findTmdbId(type, clean, includeAdult)
                 if (!findOk) return@coroutineScope MoreRaw(tmdb = true, candidates = emptyList(), videos = emptyList(), complete = false)
                 if (foundId == null) return@coroutineScope MoreRaw(tmdb = true, candidates = emptyList(), videos = emptyList(), complete = true)
                 return@coroutineScope if (foundId == cachedCatId) fromCat else runForId(foundId)
             }
-            val (tmdbId, findOk) = findTmdbId(type, clean)
+            val (tmdbId, findOk) = findTmdbId(type, clean, includeAdult)
             if (!findOk) return@coroutineScope MoreRaw(tmdb = true, candidates = emptyList(), videos = emptyList(), complete = false)
             if (tmdbId == null) return@coroutineScope MoreRaw(tmdb = true, candidates = emptyList(), videos = emptyList(), complete = true)
             runForId(tmdbId)
@@ -490,6 +520,14 @@ class VeraMoreLikeEngine internal constructor(
                 return@coroutineScope null
             }
 
+            val parentAdult = titleMarkedAdult(d)
+            markedParents.put("$media/$tmdbId", parentAdult)
+            if (parentAdult) {
+                if (!allowAdult) {
+                    catNeighborsDef?.cancel()
+                    return@coroutineScope MoreLikeOutcome(emptyList(), null, complete = true, restricted = true)
+                }
+            }
             val recObj = d.optJSONObject("recommendations")
             val simObj = d.optJSONObject("similar")
             val creditsObj = d.optJSONObject("credits")
@@ -769,7 +807,7 @@ class VeraMoreLikeEngine internal constructor(
             val date = x.optStr("release_date").ifEmpty { x.optStr("first_air_date") }
             val posterPath = x.optStr("poster_path")
             if (xId <= 0 || xId == tmdbId || xId in excludedTmdbIds || !TMDB_PATH_RE.matches(posterPath) ||
-                (x.optBoolean("adult", false) && !allowAdult) || date.isEmpty() || date > today
+                (titleMarkedAdult(x) && !allowAdult) || date.isEmpty() || date > today
             ) {
                 return false
             }
@@ -1364,6 +1402,7 @@ class VeraMoreLikeEngine internal constructor(
         auth: VeraTmdbClient.AuthSnapshot,
         media: String,
         tmdbId: Int,
+        includeAdult: Boolean,
     ): List<MoreVideoRaw>? {
         val res = tmdbPort.fetchJson(
             auth = auth,
@@ -1372,11 +1411,12 @@ class VeraMoreLikeEngine internal constructor(
         )
         val results = if (res.ok) res.json?.optJSONArray("results") else null
         if (!res.ok || res.json == null) return null
-        if (results == null) return emptyList()
+        if (results == null || (!includeAdult && titleMarkedAdult(res.json))) return emptyList()
 
         val filtered = ArrayList<JSONObject>()
         for (i in 0 until results.length()) {
             val v = results.optJSONObject(i) ?: continue
+            if (!includeAdult && titleMarkedAdult(v)) continue
             val site = v.optStr("site")
             val key = v.optStr("key")
             if (site == "YouTube" && YT_KEY_RE.matches(key)) {

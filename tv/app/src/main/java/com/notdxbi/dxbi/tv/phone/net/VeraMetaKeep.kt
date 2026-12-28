@@ -15,7 +15,7 @@ internal class VeraMetaKeep(private val disk: VeraDiskCache) {
 
     fun clear() = disk.clear()
 
-    private fun key(viewer: String, type: String, id: String) = "$viewer|$type|$id"
+    private fun key(viewer: String, type: String, id: String) = "marked|$viewer|$type|$id"
 
     companion object {
         const val ENTRIES = 300
@@ -32,6 +32,7 @@ internal class VeraMetaKeep(private val disk: VeraDiskCache) {
         /** What [metaJsonToDetailsJson] reads of [meta], and nothing else */
         fun slim(meta: JSONObject): JSONObject {
             val out = pick(meta, META)
+            if (titleMarkedAdult(meta)) out.put("adult", true)
             objects(meta, "links") { pick(it, listOf("name", "category")) }?.let { out.put("links", it) }
             objects(meta, "trailers") { pick(it, listOf("source")) }?.let { out.put("trailers", it) }
             objects(meta, "trailerStreams") { pick(it, listOf("ytId")) }?.let { out.put("trailerStreams", it) }

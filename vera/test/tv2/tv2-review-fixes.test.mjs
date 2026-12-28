@@ -7,6 +7,7 @@ import { test } from "node:test";
 import vm from "node:vm";
 import { veraFirstOut, veraNextUp, veraOut } from "../../core/episodes.js";
 import { repoRoot } from "../repo.mjs";
+import { adultGlobals } from "../adult-globals.mjs";
 import { createFakeTimers, createTv2Dom, loadTv2Screen, makeEvent } from "../tv2-dom.mjs";
 
 const read = (rel) => readFileSync(join(repoRoot, rel), "utf8").replace(/\r\n/g, "\n");
@@ -27,6 +28,7 @@ function boot(screens, { hash = "#/", globals = {} } = {}) {
   const calls = { back: 0, logged: [] };
   const page = { hash };
   const ctx = {
+    ...adultGlobals,
     window: win, document: doc, console,
     location: { get hash() { return page.hash; }, set hash(v) { page.hash = v; }, replace(v) { page.hash = v; } },
     navigator: { language: "en-US" },
@@ -83,6 +85,52 @@ async function titlePage({ dispatch = async () => {}, globals = {} } = {}) {
   assert.ok(title.root && title.model, "the title page is up");
   return { ...env, reads, title };
 }
+
+test("direct TV entry checks the parent before showing details or requesting extras, including on opt-out", async () => {
+  let on = false, extras = 0;
+  const meta = { ...film("tt1"), description: "Hidden summary", trailerStreams: [{ ytId: "hidden12345", title: "Hidden trailer" }] };
+  meta.links.push({ category: "Genres", name: "Adult" });
+  const env = boot(["title", "extras"], {
+    hash: "#/detail/movie/tt1",
+    globals: {
+      veraAdultOptIn: () => on,
+      restrict: { kidsAge: () => on ? 0 : 12, verdict: () => true },
+      core: () => ({ getState: async () => ready(meta) }),
+      getInfo: async () => { extras++; return {}; },
+    },
+  });
+  await settle();
+  const title = env.T.get("title");
+  const checkBlocked = () => {
+    assert.equal(title.model, null);
+    assert.doesNotMatch(title.root.innerHTML, /Hidden summary|Hidden trailer|hidden12345/);
+    assert.match(title.root.innerHTML, /available on this profile/);
+  };
+  checkBlocked();
+  assert.equal(extras, 0);
+  on = true;
+  title.ensure();
+  await settle();
+  assert.equal(title.model.summary, "Hidden summary");
+  assert.equal(extras, 1);
+  on = false;
+  title.ensure();
+  await settle();
+  checkBlocked();
+  assert.equal(extras, 1);
+  title.press("back");
+  assert.equal(env.calls.back, 1);
+  title.teardown();
+});
+
+test("a late TV title restriction clears the already rendered details", async () => {
+  const p = await titlePage();
+  assert.ok(p.title.model);
+  p.title.load(null, { tmdb: { adult: true } });
+  assert.equal(p.title.model, null);
+  assert.doesNotMatch(p.title.root.innerHTML, /Film tt1/);
+  p.title.teardown();
+});
 
 // ---- 1, 2: answers that come in after the page was left ----
 
@@ -543,7 +591,7 @@ test("the Android bundle task declares every folder its bundles are built from, 
   const walk = (rel) => {
     if (files.has(rel)) return;
     files.add(rel);
-    for (const m of read(rel).matchAll(/^\s*(?:import|export)\b[^;]*?["'](\.[^"']+)["']/gm)) walk(relative(repoRoot, join(repoRoot, dirname(rel), m[1])));
+    for (const m of read(rel).matchAll(/^\s*(?:import|export)\b[^;]*?["'](\.[^"']+)["']/gm)) walk(relative(repoRoot, join(repoRoot, dirname(rel), m[1])).replaceAll("\\", "/"));
   };
   for (const e of readdirSync(join(repoRoot, "vera/bridge/entries"))) walk(`vera/bridge/entries/${e}`);
   assert.ok([...files].some((f) => f.startsWith("vera/playback/")) && statSync(join(repoRoot, "vera/playback")).isDirectory());

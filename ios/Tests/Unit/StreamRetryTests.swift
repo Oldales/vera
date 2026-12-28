@@ -305,7 +305,8 @@ final class StreamRetryTests: XCTestCase {
 
         for adultOn in [true, false] {
             for stored in PlayAnswer.Stored.allCases {
-                XCTAssertEqual(PlayAnswer.savedOutcome(adultOn: adultOn, stored: stored, answer: link), .playOnline("#/player/saved"))
+                XCTAssertEqual(PlayAnswer.savedOutcome(adultOn: adultOn, stored: stored, answer: link),
+                               !adultOn && stored == .adult ? .block(PlayAnswer.deniedMessage) : .playOnline("#/player/saved"))
                 XCTAssertEqual(PlayAnswer.savedOutcome(adultOn: adultOn, stored: stored, answer: deny), .block(PlayAnswer.deniedMessage))
             }
         }

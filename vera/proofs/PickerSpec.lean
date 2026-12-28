@@ -2687,20 +2687,17 @@ theorem film_equal_placement_preserves (a b : Stream) (cfg : Config) (offTitle :
     compareStream cfg a b := by
   simp [withFilmPlacement, compareStream, rankKey, prefixKey, lexDesc]
 
-/-- `veraPick.filmPool`: streams that name another film stay only when no usable stream of the right one is listed that
-    this device decodes. [decodes] is the device's part of `playableOn` alone: no sound is asked about here. -/
-def filmPool {α : Type} (offTitle usable decodes : α → Bool) (xs : List α) : List α :=
-  if xs.any (fun x => !offTitle x && usable x && decodes x) then xs.filter (fun x => !offTitle x) else xs
+/-- Automatic choices must name the film, even when the only alternatives are manual. -/
+def filmPool {α : Type} (offTitle : α → Bool) (xs : List α) : List α :=
+  xs.filter (fun x => !offTitle x)
 
-/-- The right film listed, whatever its sound: nothing of another film is left to pick. -/
-theorem film_pool_right_film {α : Type} (offTitle usable decodes : α → Bool) (xs : List α) (w : α) (hw : w ∈ xs)
-    (hn : offTitle w = false) (hu : usable w = true) (hd : decodes w = true) :
-    ∀ x ∈ filmPool offTitle usable decodes xs, offTitle x = false := by
-  have hany : xs.any (fun x => !offTitle x && usable x && decodes x) = true :=
-    List.any_eq_true.mpr ⟨w, hw, by simp [hn, hu, hd]⟩
+theorem film_pool_right_film {α : Type} (offTitle : α → Bool) (xs : List α) :
+    ∀ x ∈ filmPool offTitle xs, offTitle x = false := by
   intro x hx
-  simp only [filmPool, hany, ite_true] at hx
   simpa using (List.mem_filter.mp hx).2
+
+theorem film_pool_solo {α : Type} (offTitle : α → Bool) (x : α) (h : offTitle x = true) :
+    filmPool offTitle [x] = [] := by simp [filmPool, h]
 
 /-- (REV 229) `compareHead`'s first steps: usable, decoded here, the right film, then (while casting) a sound the TV
     plays, then the rest of the key. -/
@@ -2846,8 +2843,7 @@ theorem cast_next_quality_holds (q : Nat) : castNextQuality q q = q := by simp [
 
 theorem cast_next_quality_ends (asked now : Nat) (h : asked ≠ now) : castNextQuality asked now = 0 := by simp [castNextQuality, h]
 
-def allowFilmCandidate (hasNamed offTitle spare : Bool) : Bool :=
-  !offTitle || (!hasNamed && !spare)
+def allowFilmCandidate (_hasNamed offTitle _spare : Bool) : Bool := !offTitle
 
 theorem no_off_title_fallback (hasNamed : Bool) :
     allowFilmCandidate hasNamed true true = false := by simp [allowFilmCandidate]

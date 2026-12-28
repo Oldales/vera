@@ -4,7 +4,7 @@
 // localStorage["vera.forYouTags"] (30d TTL, max 900 entries), with raw-string memoized lookups, zero-network
 // IMDb->TMDB resolution, and a polite bounded background warming queue. Seams: search (TMDB requests), watch,
 // genres.
-import { resolveHost } from "./host.js";
+import { resolveHost, isAdultMetaRow } from "./host.js";
 import { createAnilistClient } from "./providers/anilist.js";
 import { createTvdbClient } from "./providers/tvdb.js";
 
@@ -236,7 +236,7 @@ export function createTags(deps = {}) {
       };
       for (const a of addons || []) {
         const m = a && a.manifest;
-        if (!m || typeof a.transportUrl !== "string" || !/^https?:\/\//i.test(a.transportUrl)) continue;
+        if (!m || isAdultMetaRow(m) || typeof a.transportUrl !== "string" || !/^https?:\/\//i.test(a.transportUrl)) continue;
         if (/cinemeta/i.test(String(m.id || "") + " " + String(m.name || ""))) continue;
         if (!servesImdb(m)) continue;
         try {

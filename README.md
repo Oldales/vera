@@ -147,7 +147,7 @@ The first time you open the new version, a **What's new** note lists what's new,
 
 **Does it cost anything?** No, and there are no ads.
 
-**Does it show 18+ titles?** Only if you turn them on, and Kids profiles can't. It goes by labels and file names, so a badly labeled file can still slip through.
+**Does it show 18+ titles?** Only when you turn on **Include adult (18+)** in Settings → Profile. Kids profiles can’t enable it. Even when it’s on, Vera blocks marked adult streams on ordinary titles. It checks addon labels, filenames and links, so a deliberately mislabeled video can still slip through.
 
 **Where's the full list of features?** In the [changelog](CHANGELOG.md), in more detail than anyone asked for.
 

@@ -253,6 +253,8 @@ export const PLUGIN_PLAYBACK_API = Object.freeze({
     "streamHints",
     "findStream",
     "veraAdultMarkedOf",
+    "veraAdultStoredOf",
+    "veraAdultTitleOf",
   ]),
   nextUp: Object.freeze([
     "veraUpNext",

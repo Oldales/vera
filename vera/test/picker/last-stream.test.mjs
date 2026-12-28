@@ -39,6 +39,7 @@ function nativeStarts(waitAt) {
     document: { querySelectorAll: () => [] },
     addEventListener() {},
     __dxbi: {
+      veraLinkVerdict: async () => "allow",
       titleColourOf: () => pauseFirst("accent"),
     },
   };

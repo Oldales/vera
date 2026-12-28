@@ -121,17 +121,18 @@ function savedLink(w, meta, saved, next = [], { lookup = null, onEncode = null }
 }
 const savedOf = (meta, file, extra = {}) => ({ url: `file:///saved/${file}`, type: meta.type, metaId: meta.id, videoId: meta.id, filename: file, ...extra });
 
-function download(w, meta, { chosen = null, streams = [] } = {}) {
+function download(w, meta, { chosen = null, streams = [], redirect, disposition, subtitles = async () => [] } = {}) {
   const spec = between(plugin, "    async spec(type, metaId, videoId, quality, chosen) {", "    } : {}),");
   const api = vm.runInNewContext(`({ ${spec}
     meta: async () => ({ meta: M, transport: "${TR}" }),
     torrentsOk: async () => false,
     streams: async () => S,
-    check: async () => "",
+    ${between(plugin, "    async check(st, verdictOf) {", "    // Everything the app (or the phone) needs to save one stream")}
     pick: (items) => items[0] || null,
-    subtitlesFor: async () => [],
+    subtitlesFor: subtitles,
     label: () => "1080p",
-  })`, { ...adultCtx(), M: meta, S: streams, core: () => ({ getState: async () => null }), IN_TV: false, veraMadeIn });
+  })`, { ...adultCtx(), M: meta, S: streams, core: () => ({ getState: async () => null }), IN_TV: false, veraMadeIn,
+    subtitles, AbortSignal, fetch: async (url) => ({ url: redirect?.(url) || url, status: 206, headers: { get: (k) => k === "content-disposition" ? disposition : null } }) });
   return () => api.spec(meta.type, meta.id, meta.id, "best", chosen);
 }
 
@@ -408,7 +409,75 @@ describe("#3 Continue Watching route", () => {
   });
 });
 
+describe("the actual destination and the last opt-in", () => {
+  const target = "https://cdn.test/XXX/video.mkv";
+  test("a changed URL invalidates a pass on both profiles and an absent checker fails closed", async (t) => {
+    const w = viewerWorld(t);
+    const dx = vm.runInNewContext(`({ ${linkVerdictSrc()} })`, { ...adultCtx(), phoneStreams: null });
+    for (const on of [false, true]) {
+      w.set(["A", on]);
+      const link = pack(stream(CLEAN_FILE[ARRIVAL.id], { name: "Provider " + on }), ARRIVAL);
+      const check = (destinations) => veraAdultStartVerdict(dx, link, { meta: ARRIVAL, destinations });
+      assert.equal(await check([]), "allow");
+      assert.equal(dx.veraLinkHolds(link), !on);
+      assert.equal(await check([target]), "deny");
+      assert.equal(await check(["https://cdn.test/video.mkv"]), "allow");
+      assert.equal(await veraAdultStartVerdict({ ...dx, veraLinkVerdict: undefined }, link), "unavailable");
+      const saved = pack(stream("video.mkv", { behaviorHints: { veraStoredAdult: true } }), ARRIVAL);
+      assert.equal(await veraAdultStartVerdict(dx, saved, { meta: ARRIVAL }), on ? "allow" : "deny");
+    }
+  });
+  test("manual and automatic downloads check redirects and late opt-outs", async (t) => {
+    const w = viewerWorld(t);
+    const chosen = listed(CLEAN_FILE[ARRIVAL.id], ARRIVAL);
+    const next = listed("Arrival.2016.720p.mkv", ARRIVAL);
+    const redirect = (url) => url === chosen.st.url ? target : url;
+    for (const on of [true, false]) {
+      w.set(["A", on]);
+      assert.equal((await download(w, ARRIVAL, { chosen, redirect })()).error, DENIED);
+      const disposition = "attachment; filename=Other.%2558%2558%2558.1080p.mkv";
+      assert.equal((await download(w, ARRIVAL, { chosen, disposition })()).error, DENIED);
+      const answer = await download(w, ARRIVAL, { streams: [chosen, next], redirect })();
+      assert.equal(answer.spec.url, next.st.url);
+      assert.equal(answer.spec.veraAdultAllowed, false);
+    }
+    w.set(["A", true]);
+    const adult = listed(CLEAN_FILE[NIGHT.id], NIGHT);
+    const allowed = await download(w, NIGHT, { chosen: adult, redirect: () => target })();
+    assert.equal(allowed.spec.veraAdultAllowed, true);
+    const late = await download(w, NIGHT, { chosen: adult, subtitles: async () => { w.set(["A", false]); return []; } })();
+    assert.equal(late.veraDenied, "deny");
+  });
+});
+
 describe("#7 saved downloads", () => {
+  test("a lost adult flag on the open page cannot clear an existing download or a queued episode", async (t) => {
+    const w = viewerWorld(t);
+    const show = { id: "tt7000002", type: "series", name: "Show" };
+    const ep = (number, veraAdult) => savedOf(show, `Show.S01E0${number}.mkv`, { videoId: `${show.id}:1:${number}`, season: 1, number, veraAdult });
+    const win = {};
+    let turnOff = false;
+    const api = vm.runInNewContext(`({ ${between(plugin, "      async veraSavedLink(saved, next) {", "      // Vera: tap-time lookup of this viewer's last played route")} })`, {
+      ...adultCtx(), core: () => ({ getState: async () => page(show) }),
+      downloads: { encode: async (s) => {
+        if (turnOff && s.behaviorHints.veraStoredAdult) w.set(["A", false]);
+        return s.behaviorHints.filename;
+      } },
+      quickPlay: {}, veraLast: {}, window: win,
+    });
+    for (const viewer of [["A", false], ["K", true]]) {
+      w.set(viewer);
+      assert.equal((await api.veraSavedLink(ep(2, "adult"), [])).veraDenied, "deny");
+      const first = await api.veraSavedLink(ep(1, "clean"), [ep(2, "adult"), ep(3, "clean")]);
+      assert.deepEqual(plain(win.__veraSaved[first.link]), {});
+    }
+    w.set(["A", true]);
+    const first = await api.veraSavedLink(ep(1, "clean"), [ep(2, "adult")]);
+    assert.equal(win.__veraSaved[first.link].veraAdult, "adult");
+    turnOff = true;
+    await api.veraSavedLink(ep(1, "clean"), [ep(2, "adult")]);
+    assert.deepEqual(plain(win.__veraSaved[first.link]), {});
+  });
   test("Play Next's queue stops before the first saved episode that may not play, and keeps what each was saved as", async (t) => {
     const w = viewerWorld(t);
     w.set(["A", false]);
@@ -631,7 +700,7 @@ describe("#12 Quality list, retries and same-quality stand-ins", () => {
     });
     assert.deepEqual(plain(order(ARRIVAL.id)), [named.st.deepLinks.player]);
   });
-  test("only off-title copies listed: they stay, as Play's backup rule keeps them", (t) => {
+  test("a sole off-title copy stays out of automatic retries", (t) => {
     const w = viewerWorld(t);
     w.set(["A", false]);
     const a = listed("Film.A.1080p.mkv", ARRIVAL, { offTitle: true });
@@ -639,7 +708,7 @@ describe("#12 Quality list, retries and same-quality stand-ins", () => {
       ...adultCtx(), phoneStreams: { items: [a], options: { torrents: true, limit: 2160 }, state: page(ARRIVAL) },
       veraPick: { order: (l) => l, dedupeKey: () => null, playable: () => true }, isUsableStream: () => true,
     });
-    assert.deepEqual(plain(order(ARRIVAL.id)), [a.st.deepLinks.player]);
+    assert.deepEqual(plain(order(ARRIVAL.id)), []);
   });
 });
 
@@ -842,7 +911,7 @@ describe("18+ switched off while a check is running", () => {
     const saved = savedOf(NIGHT, CLEAN_FILE[NIGHT.id], { veraAdult: "adult" });
     let asked = 0;
     const call = savedLink(w, NIGHT, saved, [], { lookup: async () => NIGHT, onEncode: () => { asked++; off(w); } }).call;
-    assert.equal((await call()).veraDenied, "unavailable"); // (its title was never looked up)
+    assert.equal((await call()).veraDenied, "deny"); // The saved class is enough, even without a lookup.
     assert.equal(asked, 1);
   });
 

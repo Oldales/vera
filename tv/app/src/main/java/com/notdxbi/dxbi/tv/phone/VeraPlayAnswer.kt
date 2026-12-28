@@ -133,6 +133,8 @@ sealed interface VeraPlayAnswer {
         /** The message for a Play that gave no link (nativeLink null) */
         fun messageOf(answer: VeraPlayAnswer): String = (answer as? Denied)?.message ?: UNAVAILABLE_MESSAGE
 
+        fun showSaved(optedIn: Boolean, stream: JSONObject): Boolean = optedIn || storedOf(stream) != Stored.ADULT
+
         /** A download's stored class: only what phone.download wrote counts; anything else was saved before P0-A */
         fun storedOf(stream: JSONObject?): Stored = when (stream?.optString("veraAdult")) {
             "adult" -> Stored.ADULT
@@ -146,6 +148,7 @@ sealed interface VeraPlayAnswer {
          * 18+ on now. A download saved before P0-A asks to connect once instead.
          */
         fun savedOutcome(adultOn: Boolean, stored: Stored, answer: VeraPlayAnswer): Saved = when {
+            answer is Link && stored == Stored.ADULT && !adultOn -> Saved.Block(DENIED_MESSAGE)
             answer is Link -> Saved.PlayOnline(answer.link)
             answer is Denied && !answer.unavailable -> Saved.Block(answer.message)
             else -> when (stored) {
