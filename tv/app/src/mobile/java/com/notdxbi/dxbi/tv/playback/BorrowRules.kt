@@ -43,6 +43,9 @@ object BorrowRules {
     private val BRAZIL = Regex("""bra[sz]il""", RegexOption.IGNORE_CASE)
     private val DESCRIBED = Regex("""comment|coment|kommentar|descri|\bAD\b""", RegexOption.IGNORE_CASE)
 
+    /** A track that talks about the picture or the film, by its name */
+    fun described(label: String?) = DESCRIBED.containsMatchIn(label.orEmpty())
+
     /** Whether a track is the kind of the language its region names; null when the track doesn't say */
     private fun region(track: BorrowSpoken): String? {
         val tag = track.lang.orEmpty().lowercase(java.util.Locale.ROOT)
@@ -60,7 +63,7 @@ object BorrowRules {
     fun track(tracks: List<BorrowSpoken>, want: BorrowLanguage): Int =
         tracks.indices.filter { i ->
             val t = tracks[i]
-            t.plays && !t.commentary && !DESCRIBED.containsMatchIn(t.label.orEmpty()) && VeraSubtitleStart.spoken(t.lang) == VeraSubtitleStart.spoken(want.code)
+            t.plays && !t.commentary && !described(t.label) && VeraSubtitleStart.spoken(t.lang) == VeraSubtitleStart.spoken(want.code)
         }.minByOrNull { i -> when (region(tracks[i])) { want.region -> 0; null -> 1; else -> 2 } } ?: -1
 
     /** None of a file's tracks is in this language in a kind the phone plays, whatever its name says */

@@ -602,6 +602,73 @@ class ScreenTests : ScreenCase() {
         }
     }
 
+    /** What a language's row opens, More languages, and what is at the end of the Subtitles and Audio menus */
+    @Test
+    fun playerLanguages() {
+        play(startMs = 600_000)
+        waitForVideo()
+        press("Settings") { shows("Stream info", 0) }
+        tap("Subtitles")
+        gone("Play in another app")
+        tap("English")
+        waitFor("Chosen")
+        tap("English")
+        waitFor("SDH")
+        // (the switch follows a language's row)
+        fun on() = device.findObject(By.desc("Subtitles").checkable(true))?.isChecked
+        if (!until { on() == true }) throw AssertionError("English shows, and the switch says ${on()}")
+        shot("player-subtitles-versions")
+        tap("SDH")
+        SystemClock.sleep(1_000)
+        fun flip(to: Boolean) {
+            device.findObject(By.desc("Subtitles").checkable(true)).click()
+            if (!until { on() == to && shows("Chosen", 0) == to }) throw AssertionError("the switch says ${on()}. On screen: ${words()}")
+        }
+        flip(false)
+        flip(true)
+        tap("More languages")
+        waitFor("Danish")
+        shot("player-subtitles-more")
+        // (one picked there has a row on the menu, and keeps it when subtitles go off)
+        tap("Danish")
+        waitFor("Chosen")
+        back()
+        waitFor("Size and timing")
+        flip(false)
+        SystemClock.sleep(600)
+        if (!shows("Danish", 0)) throw AssertionError("the row of what played went. On screen: ${words()}")
+        tap("English")
+        waitFor("Chosen")
+        tap("Size and timing")
+        waitFor("Timing")
+        tap("+")
+        waitFor("Reset")
+        shot("player-subtitles-size")
+        back()
+        waitFor("More languages")
+        back()
+        tap("Audio")
+        tap("More languages")
+        waitFor("Japanese")
+        shot("player-audio-more")
+        // (nothing here has it: the row says so, and what plays goes on)
+        tap("Spanish")
+        waitFor("Couldn't get it")
+        shot("player-audio-failed")
+        back()
+        tap("Sound")
+        waitFor("Night mode")
+        shot("player-audio-sound")
+        repeat(3) { back(); SystemClock.sleep(600) }
+        press("Sideways") { device.displayWidth > device.displayHeight }
+        press("Settings") { shows("Stream info", 0) }
+        tap("Subtitles")
+        gone("Stream info")
+        tap("English")
+        waitFor("SDH")
+        shot("player-subtitles-sideways")
+    }
+
     @Test
     fun playerIntro() {
         play(startMs = 65_000)

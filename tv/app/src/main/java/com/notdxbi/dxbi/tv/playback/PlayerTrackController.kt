@@ -235,6 +235,16 @@ class PlayerTrackController(
         defaultLanguageProvider(),
     )
 
+    /** The viewer's languages by their settings alone, for a menu whose order a pick doesn't change: Stremio's subtitle
+     *  languages, the audio language, then the device's. */
+    fun subtitleMenuLanguages(): List<String> =
+        VeraSubtitles.preferredLanguages(subtitleLanguage, subtitleMenuLanguage, subtitleLanguage2, audioLanguage, defaultLanguageProvider())
+
+    /** The same for audio: the audio language, the one the title was made in, the device's, then those the video has itself. */
+    fun audioMenuLanguages(): List<String> = VeraSubtitles.preferredLanguages(
+        audioLanguage, originalLanguage, defaultLanguageProvider(), *audioOptions().filter { it.isSupported }.map { it.lang }.toTypedArray(),
+    )
+
     /** Attached text tracks plus non-duplicate late subtitles from stream/addons. */
     fun subtitleChoices(): List<SubtitleChoice> = subtitleChoices(player.snapshot())
 

@@ -11,8 +11,19 @@
     {"type": "credits", "start": 1365, "end": null}
   ],
   "subtitles": [
-    {"url": "https://lab.invalid/file/captions.vtt", "lang": "eng", "label": "English"},
-    {"url": "https://lab.invalid/file/captions.vtt?fr", "lang": "fre", "label": "French"}
+    {"url": "https://lab.invalid/file/captions.vtt", "lang": "eng", "label": "English", "source": "stream"},
+    {"url": "https://lab.invalid/file/captions.vtt?sdh", "lang": "eng", "label": "English (SDH)"},
+    {"url": "https://lab.invalid/file/captions.vtt?en", "lang": "eng", "label": "English"},
+    {"url": "https://lab.invalid/file/captions.vtt?fr", "lang": "fre", "label": "French"},
+    {"url": "https://lab.invalid/file/captions.vtt?ar", "lang": "ara", "label": "4"},
+    {"url": "https://lab.invalid/file/captions.vtt?da", "lang": "dan", "label": "5"},
+    {"url": "https://lab.invalid/file/captions.vtt?nl", "lang": "dut", "label": "6"},
+    {"url": "https://lab.invalid/file/captions.vtt?de", "lang": "ger", "label": "7"},
+    {"url": "https://lab.invalid/file/captions.vtt?de2", "lang": "ger", "label": "German (SDH)"},
+    {"url": "https://lab.invalid/file/captions.vtt?it", "lang": "ita", "label": "9"},
+    {"url": "https://lab.invalid/file/captions.vtt?pb", "lang": "pob", "label": "10"},
+    {"url": "https://lab.invalid/file/captions.vtt?pt", "lang": "por", "label": "11"},
+    {"url": "https://lab.invalid/file/captions.vtt?es", "lang": "spa", "label": "12"}
   ],
   "next": {"title": "The Long Way Round", "thumbnail": "https://lab.invalid/drawn/wide/North%20Station.png"},
   "upNext": "10",
