@@ -641,6 +641,8 @@ class ScreenTests : ScreenCase() {
         waitFor("Chosen")
         tap("Size and timing")
         waitFor("Timing")
+        tap("+")
+        waitFor("Reset")
         shot("player-subtitles-size")
         back()
         waitFor("More languages")

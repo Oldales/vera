@@ -39,6 +39,7 @@ import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -522,8 +523,9 @@ class PhoneControls(
         var rows = MenuRows()
     }
 
-    private var subtitleMenu = LanguageMenu(emptyList())
-    private var audioMenu = LanguageMenu(emptyList())
+    // (state: a menu opened again while its page is still on its way out is drawn anew)
+    private var subtitleMenu by mutableStateOf(LanguageMenu(emptyList()))
+    private var audioMenu by mutableStateOf(LanguageMenu(emptyList()))
     /** The language whose versions are open */
     private var openLanguage by mutableStateOf<String?>(null)
 
@@ -1397,9 +1399,9 @@ class PhoneControls(
 
     private fun subtitleLanguages() = VeraLanguageMenu.subtitles(tracks.subtitleChoices(), subtitleMenu.wanted)
 
-    /** The version at the top of the menu as it opens: the viewer's first language, at its best */
+    /** The version at the top of the menu: the viewer's first language, at its best */
     private fun firstSubtitle(all: List<MenuLanguage<SubtitleChoice>>) =
-        VeraLanguageMenu.of(VeraLanguageMenu.look(MenuRows(), all, subtitleMenu.wanted, null).main, all).firstOrNull()?.versions?.first()?.of
+        VeraLanguageMenu.of(VeraLanguageMenu.look(subtitleMenu.rows, all, subtitleMenu.wanted, null).main, all).firstOrNull()?.versions?.first()?.of
 
     // (a borrowed one that was lost stays in the player's list until the video is made anew)
     private fun audioLanguages() =
@@ -1566,6 +1568,7 @@ class PhoneControls(
     }
 
     /** Size and timing: the size, whether they sync themselves, and − and + */
+    @kotlin.OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
     private fun androidx.compose.foundation.lazy.LazyListScope.subtitleStyleRows() {
         val on = tracks.subtitlesOn()
         item {
@@ -1579,8 +1582,11 @@ class PhoneControls(
             @Suppress("UNUSED_EXPRESSION") now
             val delay = sync.shift(0)
             Setting("Timing") {
-                Stepper("%+.2f s".format(delay / 1000f), { sync.shift(-250) }) { sync.shift(+250) }
-                if (if (sync.on && sync.possible) sync.says == SyncSays.HELD else delay != 0L) Text("Reset", color = VeraTokens.TextSecondary, fontSize = 13.sp, maxLines = 1, softWrap = false, modifier = Modifier.padding(start = 10.dp).veraPress(0.95f).clip(CircleShape).clickable { sync.again(); picked() }.padding(horizontal = 8.dp, vertical = 6.dp))
+                // (with the largest text Reset goes under it)
+                FlowRow(verticalArrangement = Arrangement.Center) {
+                    Stepper("%+.2f s".format(delay / 1000f), { sync.shift(-250) }) { sync.shift(+250) }
+                    if (if (sync.on && sync.possible) sync.says == SyncSays.HELD else delay != 0L) Text("Reset", color = VeraTokens.TextSecondary, fontSize = 13.sp, maxLines = 1, softWrap = false, modifier = Modifier.align(Alignment.CenterVertically).padding(start = 10.dp).veraPress(0.95f).clip(CircleShape).clickable { sync.again(); picked() }.padding(horizontal = 8.dp, vertical = 6.dp))
+                }
             }
         }
     }
@@ -1701,7 +1707,7 @@ class PhoneControls(
                     if (tag != null) Text(tag.uppercase(), color = Color(accent), fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp,
                         modifier = Modifier.padding(start = 8.dp).border(1.dp, Color(accent).copy(alpha = 0.7f), RoundedCornerShape(4.dp)).padding(horizontal = 5.dp, vertical = 1.dp))
                 }
-                if (detail.isNotEmpty()) Text(detail, color = VeraTokens.TextSecondary, fontSize = 12.sp, maxLines = if (LocalDensity.current.fontScale > 1f) 2 else 1, overflow = TextOverflow.Ellipsis)
+                if (detail.isNotEmpty()) Text(detail, color = VeraTokens.TextSecondary, fontSize = 12.sp, maxLines = if (LocalDensity.current.fontScale > 1f) 3 else 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }
