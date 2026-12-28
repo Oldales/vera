@@ -529,15 +529,15 @@ class PlayerControls(
         val on = tracks.subtitlesOn()
         if (all.isEmpty()) { note("No subtitles found"); return }
         val main = page == TrackPage.SUBTITLES
-        if (main) trackRow("Show subtitles", KEY_SWITCH, value = if (on) "On" else "Off", names = false) {
+        if (main) trackRow("Show subtitles", KEY_SWITCH, end = PanelMark.Kind.SWITCH, lit = on, said = if (on) "On" else "Off", names = false) {
             openLanguage = null
             // (none in the viewer's languages: on is on, so the first on the menu)
             if (tracks.toggleSubtitles() == PlayerTrackController.ToggleSubtitleResult.NONE_AVAILABLE) languages.main(all).firstOrNull()?.let { tracks.pickSubtitle(it.versions.first().of) }
         }
         languageRows(all, page, TrackPage.MORE_SUBTITLES, plays = { on && it.isSelected }, can = { true }) { tracks.pickSubtitle(it) }
-        if (main && on) {
+        if (main) {
             line()
-            trackRow("Timing", KEY_TIMING, value = seconds(subtitleDelay(0)) + "  ›", names = false) { showTracks(TrackPage.TIMING) }
+            trackRow("Timing", KEY_TIMING, value = seconds(subtitleDelay(0)), end = PanelMark.Kind.ONWARD, names = false) { showTracks(TrackPage.TIMING) }
         }
     }
 
@@ -567,8 +567,11 @@ class PlayerControls(
             val best = language.versions.first().of
             val count = language.versions.size
             // (a sound track that can't play stays listed, so it's clear why there's no sound)
-            val value = if (!can(best)) "Can't play here" else if (on && count > 1) "$count  " + (if (open) "▴" else "▾") else ""
-            trackRow(language.name, "language ${language.key}", on, value, can = can(best)) {
+            val several = can(best) && on && count > 1
+            trackRow(
+                language.name, "language ${language.key}", on, value = if (!can(best)) "Can't play here" else if (several) "$count" else "", can = can(best),
+                end = if (several) PanelMark.Kind.VERSIONS else null, lit = open, said = if (!several) "" else if (open) "Versions shown" else "$count versions",
+            ) {
                 when (VeraLanguageMenu.tap(on, false, count)) {
                     VeraLanguageMenu.Tap.PLAY -> if (can(best)) {
                         openLanguage = null
@@ -581,40 +584,44 @@ class PlayerControls(
             }
             if (open) language.versions.forEachIndexed { i, v ->
                 val chosen = plays(v.of)
-                trackRow(v.title, "version ${language.key} $i", value = if (chosen) "✓" else "", detail = v.detail, version = true, can = can(v.of)) {
+                trackRow(v.title, "version ${language.key} $i", on = chosen, detail = v.detail, version = true, can = can(v.of)) {
                     if (!chosen && can(v.of)) pick(v.of)
                 }
             }
         }
         val under = languages.more(all).size
-        if (!more && under > 0) trackRow("More languages", KEY_MORE, value = "$under  ›") {
+        if (!more && under > 0) trackRow("More languages", KEY_MORE, value = "$under", end = PanelMark.Kind.ONWARD) {
             languages.sort(all)
             showTracks(morePage)
         }
     }
 
-    /** A row of Subtitles or Audio: the tick, its name, what it is ([detail]) and, at the end, [value]. [names]: among the languages,
-     *  whose names all start at one place. Pressing it draws the page anew, unless that opened another. */
+    /** A row of Subtitles or Audio: the tick, its name, what it is ([detail]) and, at the end, [value] and a mark ([end], [lit]).
+     *  [names]: among the languages, whose names all start at one place. [version]: under its language, the tick at the end.
+     *  Pressing it draws the page anew, unless that opened another. */
     private fun trackRow(
-        text: String, key: String, on: Boolean = false, value: String = "", detail: String = "", names: Boolean = true, version: Boolean = false, can: Boolean = true, action: () -> Unit,
+        text: String, key: String, on: Boolean = false, value: String = "", detail: String = "", end: PanelMark.Kind? = null, lit: Boolean = false, said: String = "",
+        names: Boolean = true, version: Boolean = false, can: Boolean = true, action: () -> Unit,
     ) {
         fun words(t: CharSequence, sp: Float) = TextView(activity).apply { this.text = t; setTextSize(TypedValue.COMPLEX_UNIT_SP, sp) }
         val size = if (version) 14.5f else 16f
         val tick = words(if (on) "✓" else "", size)
         val name = words("", size).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END }
-        val end = words(value, 14f).apply { setPadding(dp(10), 0, 0, 0) }
+        val about = words(value, 14f).apply { setPadding(dp(10), 0, 0, 0) }
+        val mark = end?.let { PanelMark(activity, it, lit) }
         val row = LinearLayout(activity).apply {
             gravity = Gravity.CENTER_VERTICAL
             minimumHeight = dp(if (version) 38 else 42)
             setPadding(dp(12), dp(6), dp(12), dp(6))
             setBackgroundResource(R.drawable.panel_row)
-            if (names) addView(tick, LinearLayout.LayoutParams(dp(26), ViewGroup.LayoutParams.WRAP_CONTENT))
+            if (names) addView(if (version) View(activity) else tick, LinearLayout.LayoutParams(dp(26), if (version) 1 else ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(name, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            addView(end)
+            addView(if (version) tick else about)
+            if (mark != null) addView(mark)
             isFocusable = true
-            isSelected = on || version && value.isNotEmpty()
-            contentDescription = listOf(text, detail, value.trim(' ', '›', '▴', '▾', '✓')).filter { it.isNotEmpty() }.joinToString(", ")
-            tag = if (on) "on" else null
+            isSelected = on
+            contentDescription = listOf(text, detail, said.ifEmpty { value }).filter { it.isNotEmpty() }.joinToString(", ")
+            tag = if (on && !version) "on" else null
         }
         fun paintRow(focused: Boolean) {
             val ink = if (focused) Color.BLACK else if (!can) Color.argb(115, 255, 255, 255) else if (row.isSelected || !names) Color.WHITE else Color.argb(204, 255, 255, 255)
@@ -622,7 +629,8 @@ class PlayerControls(
             tick.setTextColor(ink)
             name.setTextColor(ink)
             name.text = if (detail.isEmpty()) text else SpannableStringBuilder("$text · $detail").apply { setSpan(ForegroundColorSpan(quiet), text.length, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE) }
-            end.setTextColor(if (version) ink else quiet)
+            about.setTextColor(quiet)
+            mark?.focused = focused
         }
         paintRow(false)
         row.setOnFocusChangeListener { _, has -> paintRow(has) }
