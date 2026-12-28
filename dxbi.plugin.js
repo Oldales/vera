@@ -199,6 +199,106 @@ function veraMadeIn(tmdbLanguage, country, id, type) {
     || (/^(kitsu|mal|anilist|anidb):/.test(String(id || "")) || type === "anime" ? "ja" : "");
 }
 /* VERA:END vera/playback/subtitle-start.js */
+/* VERA:BEGIN vera/playback/borrow-audio.js */
+// Languages the playing video doesn't have but another copy of the same episode or film does: what the phone player's
+// Audio menu lists under More languages, and the copies whose sound it may borrow (vera/proofs/BorrowAudioSpec.lean; the
+// player's part is BorrowRules.kt). What a copy speaks is only what its name says: the player looks inside before using it.
+
+// The language names streams go by (describeStream) and their three-letter codes. region: said apart from the language's
+// other kinds, which a file's own track name can tell.
+const VERA_AUDIO_NAMES = {
+  English: ["eng"], Italian: ["ita"], French: ["fra"], German: ["deu"], Spanish: ["spa"], "Spanish (Latino)": ["spa", "latin"],
+  Russian: ["rus"], Ukrainian: ["ukr"], Hindi: ["hin"], Japanese: ["jpn"], Korean: ["kor"], Chinese: ["zho"],
+  Portuguese: ["por"], "Portuguese (Brazil)": ["por", "brazil"], Polish: ["pol"], Dutch: ["nld"], Turkish: ["tur"],
+  Swedish: ["swe"], Norwegian: ["nor"], Danish: ["dan"], Finnish: ["fin"], Czech: ["ces"], Slovak: ["slk"], Hungarian: ["hun"],
+  Greek: ["ell"], Romanian: ["ron"], Bulgarian: ["bul"], Serbian: ["srp"], Croatian: ["hrv"], Slovenian: ["slv"], Hebrew: ["heb"],
+  Arabic: ["ara"], Thai: ["tha"], Vietnamese: ["vie"], Indonesian: ["ind"], Malay: ["msa"], Filipino: ["fil"], Persian: ["fas"],
+  Lithuanian: ["lit"], Latvian: ["lav"], Estonian: ["est"],
+};
+const MOST_COPIES = 4;
+
+const veraAudioSpeaks = (x, name) => !!(x && x.d && Array.isArray(x.d.langs) && x.d.langs.includes(name));
+const veraAudioKey = (link) => String(link || "").replace(/^#/, "").split("?")[0];
+const veraAudioLink = (x) => (x && x.st && x.st.deepLinks && x.st.deepLinks.player) || "";
+
+// A copy the player may switch to: one it could play, of this very title, that the viewer may watch. [allowed]: the 18+
+// check for one copy.
+function veraAudioPlays(x, { allowed, torrents }) {
+  return !!(x && x.d && veraAudioLink(x)) && (torrents || !x.torrent) && x.d.source !== "CAM" && !x.d.pending && !x.d.clip && !x.d.offTitle && allowed(x);
+}
+
+// One whose sound can be read on its own (BorrowAudioSpec `lends`): also a plain link to one file. [marked]: the list says of
+// some that they're ready, so one it doesn't say it of may first have to be downloaded by the debrid service, which opening
+// its link would start.
+function veraAudioLends(x, opts, marked) {
+  const url = x && x.st && x.st.url;
+  return veraAudioPlays(x, opts) && (x.d.instant || !marked) && !x.torrent && typeof url === "string" && /^https?:\/\//i.test(url) && !/\.(?:m3u8|mpd)(?:[?#]|$)/i.test(url);
+}
+
+// [{ name, code, region }], the viewer's own languages first, then by name
+function veraAudioLanguages(items, opts) {
+  const { playing, desired = [] } = opts;
+  const here = veraAudioKey(playing);
+  const found = new Set();
+  for (const x of items || []) {
+    if (veraAudioKey(veraAudioLink(x)) === here || !veraAudioPlays(x, opts)) continue;
+    for (const name of x.d.langs || []) if (VERA_AUDIO_NAMES[name]) found.add(name);
+  }
+  const rank = (name) => {
+    const at = desired.findIndex((want) => name === want || name.startsWith(want + " ("));
+    return at < 0 ? desired.length : at;
+  };
+  return [...found].sort((a, b) => rank(a) - rank(b) || (a < b ? -1 : 1))
+    .map((name) => ({ name, code: VERA_AUDIO_NAMES[name][0], region: VERA_AUDIO_NAMES[name][1] || "" }));
+}
+
+// The copies to try for their sound, the likeliest first: from the same kind of release as the video (web releases of one
+// length line up, a Blu-ray often runs at another speed), then a middling size: the sound of a very small file is poor, and
+// more of a very large one is read when the player is in a hurry.
+function veraAudioCopies(items, name, opts) {
+  const here = veraAudioKey(opts.playing);
+  const now = (items || []).find((x) => veraAudioKey(veraAudioLink(x)) === here);
+  const source = now && now.d ? now.d.source : "WEB";
+  const size = (d) => (d.rate > 16 ? 1 : d.rate >= 2 ? 0 : 2);
+  const order = (x) => [x.d.source === source ? 0 : 1, size(x.d), x.d.lesser ? 1 : 0, x.d.rate || 99];
+  const marked = (items || []).some((x) => x && x.d && x.d.instant);
+  const seen = new Set();
+  return (items || [])
+    .filter((x) => veraAudioKey(veraAudioLink(x)) !== here && veraAudioSpeaks(x, name) && veraAudioLends(x, opts, marked))
+    .map((x) => ({ x, by: order(x) }))
+    .sort((a, b) => { for (let i = 0; i < a.by.length; i++) if (a.by[i] !== b.by[i]) return a.by[i] - b.by[i]; return 0; })
+    .filter(({ x }) => { const key = (opts.dedupe && opts.dedupe(x)) || x.st.url; if (seen.has(key)) return false; seen.add(key); return true; })
+    .slice(0, MOST_COPIES)
+    .map(({ x }) => {
+      const asks = x.st.behaviorHints && x.st.behaviorHints.proxyHeaders && x.st.behaviorHints.proxyHeaders.request;
+      const headers = {};
+      for (const [k, v] of Object.entries(asks && typeof asks === "object" ? asks : {})) if (v != null) headers[k] = String(v);
+      return { url: x.st.url, headers };
+    });
+}
+
+// Whether a copy is one of [without], the links the player opened and found not to have the language, or the same file
+// from another addon
+function veraAudioLacking(items, without, dedupe) {
+  const key = (x) => (dedupe && dedupe(x)) || x.st.url;
+  const links = Array.isArray(without) ? without : [];
+  const keys = new Set((items || []).filter((x) => x && x.st && links.includes(x.st.url)).map(key));
+  return (x) => !!(x && x.st) && (links.includes(x.st.url) || keys.has(key(x)));
+}
+
+// The copy to play instead when none can lend its sound: in the quality that plays now when there's one, picked as Play
+// picks. [choose]: veraPick.choose for a list and options. [lacking]: veraAudioLacking, those that don't have it
+// whatever their names say.
+function veraAudioSwitch(items, name, opts) {
+  const here = veraAudioKey(opts.playing);
+  const now = (items || []).find((x) => veraAudioKey(veraAudioLink(x)) === here);
+  const pool = (items || []).filter((x) => !(opts.lacking && opts.lacking(x)) && veraAudioKey(veraAudioLink(x)) !== here && veraAudioSpeaks(x, name) && veraAudioPlays(x, opts) && (!opts.playable || opts.playable(x.d)));
+  const same = now && now.d ? pool.filter((x) => x.d.res === now.d.res) : [];
+  const list = same.length ? same : pool;
+  const picked = list.length ? opts.choose(list) : null;
+  return (picked && picked.item) || null;
+}
+/* VERA:END vera/playback/borrow-audio.js */
 /* VERA:BEGIN vera/core/episodes.js */
 // Episode progression and Up Next timing helpers (pure, directly importable ES module).
 // Synced into dxbi.plugin.js via `node vera/sync-modules.mjs`.
@@ -23389,7 +23489,7 @@ const syncPack = {
   // ---------------------------------------------------------------------------
 
   // (Vera: never to dx.bi's report relay; vera/sync/log-client.js sends them)
-  const VERA_LOG_VERSION = "2.38.632";
+  const VERA_LOG_VERSION = "2.38.633";
 /* VERA:BEGIN vera/sync/log-redact.js */
 // Shared by the page and Worker. Redact before shortening any diagnostic.
 const VERA_LOG_SECRET_FIELD = /(?:authorization|cookie|key|token|secret|password|passphrase|passwd|credentials?|config)$|^(?:pass|pwd|pw)$/i;
@@ -23799,7 +23899,7 @@ const VERA_LOG_OPERATIONS = new Set([
   "phone.veraContinueDismiss", "phone.veraDecide", "phone.veraForYouSignal", "phone.veraFreshen", "phone.veraHide",
   "phone.veraIllustrated", "phone.veraKnownAges", "phone.veraLastLink", "phone.veraLibrarySearch", "phone.veraLibraryCategories", "phone.veraSaveLibraryCategories", "phone.veraLocked",
   "phone.veraMoodCreate", "phone.veraMoodDelete", "phone.veraMoodFavorite", "phone.veraMoodPin",
-  "phone.veraAdultContent", "phone.veraMoodRestore", "phone.veraMoodRows", "phone.veraMoodSearchConsent", "phone.veraMoodSeeds",
+  "phone.veraAdultContent", "phone.veraAudioElsewhere", "phone.veraAudioFrom", "phone.veraMoodRestore", "phone.veraMoodRows", "phone.veraMoodSearchConsent", "phone.veraMoodSeeds",
   "phone.veraMoodSuggestions",
   "phone.veraMoodUpdate", "phone.veraMoodsState", "phone.veraMore", "phone.veraNewForYou",
   "phone.veraPinCheck", "phone.veraPinRight", "phone.veraProfiles", "phone.veraRemoveProfile", "phone.veraSaveLayout",
@@ -74918,6 +75018,82 @@ function createMoods(deps = {}) {
           })), ...library.map(({ library: _files, ...item }) => item)],
         };
       },
+      // Audio from another copy (vera/playback/borrow-audio.js): the player's own title and episode. The list made for the
+      // title page is used when it's this one's; a video started from Continue watching has none, so the page looks its
+      // streams up here, as opening its title would. Not while another title's page is open: that one is on screen.
+      async veraAudioList({ type, metaId, videoId, hash } = {}) {
+        const viewer = window.__dxbi?.veraViewer?.();
+        const of = (all, state, options) => {
+          const meta = veraReadyMeta(state);
+          // (what the viewer hides, or marked Wrong video since the list was made; the one that plays stays, to compare with)
+          const kept = new Set(veraStreamRules.keep(all));
+          const here = veraAudioKey(hash);
+          const items = all.filter((x) => kept.has(x) || veraAudioKey(x.st?.deepLinks?.player) === here);
+          return {
+            items, viewer, videoId, options,
+            opts: {
+              playing: hash, torrents: !!options.torrents, desired: Array.isArray(options.desiredLangs) ? options.desiredLangs : [],
+              allowed: (x) => veraItemAdultVerdict(x, meta, { videoId }) === "allow",
+              playable: (d) => veraPick.playable(d), dedupe: (x) => veraPick.dedupeKey(x),
+            },
+          };
+        };
+        const ps = phoneStreams;
+        const shown = ps && (ps.videoId || ps.state?.selected?.streamPath?.id);
+        if (videoId && shown === videoId) return of(ps.items, ps.state, ps.options);
+        const kept = quickPlay.veraAudioKept;
+        if (kept && kept.videoId === videoId && kept.viewer === viewer) return of(kept.items, kept.state, kept.options);
+        if (!type || !metaId || !videoId) return null;
+        const read = () => core().getState("meta_details").catch(() => null);
+        const is = (s) => s?.selected?.metaPath?.id === metaId && s.selected.streamPath?.id === videoId;
+        let state = await read();
+        const open = state?.selected?.metaPath?.id;
+        if (open && open !== metaId) return null;
+        if (!is(state)) {
+          const path = (resource, id) => ({ resource, type, id, extra: [] });
+          await core().dispatch({ action: "Load", args: { model: "MetaDetails", args: { metaPath: path("meta", metaId), streamPath: path("stream", videoId), guessStream: false } } }, "meta_details");
+        }
+        const until = Date.now() + 15000;
+        for (;;) {
+          state = await read();
+          if (viewer !== window.__dxbi?.veraViewer?.()) return null;
+          const now = state?.selected?.metaPath?.id;
+          if (now && now !== metaId) return null;
+          const groups = is(state) && Array.isArray(state.streams) ? state.streams : [];
+          const meta = state?.metaItem?.content?.type;
+          if (groups.length && meta && meta !== "Loading" && !groups.some((g) => g?.content?.type === "Loading")) break;
+          if (Date.now() >= until) break;
+          await new Promise((r) => setTimeout(r, 300));
+        }
+        if (!is(state)) return null;
+        const meta = veraReadyMeta(state);
+        const items = veraStreamPicker.prepareStreams({ state, meta, type, videoId, metaId, keepHidden: false, onlyThisEpisode: true, requirePlayerLink: true, excludeExternal: true, warm: false });
+        const [server, ctx] = await Promise.all([core().getState("streaming_server").catch(() => null), core().getState("ctx").catch(() => null)]);
+        const options = {
+          limit: veraPick.limit(settings.quickPlayQuality), fallback: settings.quickPlayFallback,
+          torrents: !!(server && server.settings && server.settings.type === "Ready"),
+          desiredLangs: veraDesiredLangs(ctx && ctx.profile, meta),
+        };
+        if (items.length) quickPlay.veraAudioKept = { items, state, options, videoId, viewer };
+        return of(items, state, options);
+      },
+      // [{ name, code, region }]: what other copies speak
+      async veraAudioElsewhere(what) {
+        const list = await this.veraAudioList(what);
+        return list ? veraAudioLanguages(list.items, list.opts) : [];
+      },
+      // One of them, picked: the copies whose sound to try ({ url, headers }) and the player link to go on with when none
+      // can be used. Asked at the tap, so that the 18+ setting is the one now. [without]: those opened that don't have it.
+      async veraAudioFrom(what, name, without) {
+        const list = await this.veraAudioList(what);
+        if (!list) return { copies: [], link: "" };
+        const lacking = veraAudioLacking(list.items, without, list.opts.dedupe);
+        const item = veraAudioSwitch(list.items, name, { ...list.opts, lacking, choose: (pool) => veraPick.choose(pool, null, { ...list.options, desiredLangs: [name] }) });
+        const link = item ? item.st.deepLinks.player : "";
+        // (a link that turns out dead has another copy in the same quality play instead: that one must speak it too)
+        quickPlay.veraAudioWish = link ? { link: veraAudioKey(link), name, viewer: list.viewer, lacking } : null;
+        return { copies: veraAudioCopies(list.items, name, list.opts), link: link && !link.startsWith("#") ? "#" + link : link };
+      },
       // Playing one of those: like Just press Play, the next best are kept in case it won't play.
       // A library file: its stream from the library addon, played as this episode (so its progress
       // and Continue Watching are the show's)
@@ -76208,7 +76384,10 @@ function createMoods(deps = {}) {
       const veraNamed = veraNamedPool(ps.items.filter((x) => isUsableStream(x, ps.options.torrents) && veraItemAdultVerdict(x, veraMeta, { videoId }) === "allow"), veraPlayable);
       if (exact && item.d && item.d.offTitle && !veraNamed.includes(item)) return null;
       if (typeof veraLink === "undefined") return castOnly && !castOk(item) ? null : link;
-      const samePool = veraNamed.filter((x) => x !== item && x.d.res === item.d.res && forTarget(() => veraPick.playable(x.d)) && !(x.d && x.d.offTitle) && (!castOnly || castOk(x)));
+      // (picked for its language in the player's Audio menu: phone.veraAudioFrom)
+      const asked = quickPlay.veraAudioWish;
+      const wish = asked && asked.link === key(link).replace(/^#/, "") && asked.viewer === window.__dxbi?.veraViewer?.() ? asked.name : "";
+      const samePool = veraNamed.filter((x) => (!wish || ((x.d.langs || []).includes(wish) && !asked.lacking(x))) && x !== item && x.d.res === item.d.res && forTarget(() => veraPick.playable(x.d)) && !(x.d && x.d.offTitle) && (!castOnly || castOk(x)));
       const orderOpts = castOnly ? { ...ps.options, torrents: false } : ps.options;
       const same = forTarget(() => (typeof veraPick !== "undefined" && typeof veraPick.order === "function"
         ? veraPick.order(samePool, orderOpts)

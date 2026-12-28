@@ -159,7 +159,7 @@ Always check a phone change in the running app: some crashes only show up there.
 ## Proofs first (Lean 4)
 
 Ordering, eligibility, parity and state-machine rules are specified in `vera/proofs/*.lean` (`PickerSpec`,
-`AdultSafetySpec`, `SeriesMergeSpec`, `PartySpec`, `ProfileIsolationSpec`, `DeleteDataSpec`, `ViewerSafetySpec`, `SubtitleAutoSpec`, `SubtitleSignSpec`, `SubtitleReadSpec`, `SubtitleStageSpec`, `SubtitleKeptSpec`, `SubtitleSyncSpec`,
+`AdultSafetySpec`, `SeriesMergeSpec`, `PartySpec`, `ProfileIsolationSpec`, `DeleteDataSpec`, `ViewerSafetySpec`, `SubtitleAutoSpec`, `SubtitleSignSpec`, `SubtitleReadSpec`, `SubtitleStageSpec`, `SubtitleKeptSpec`, `SubtitleSyncSpec`, `BorrowAudioSpec`,
 `RecommendationSpec`, `MoreLikeCacheSpec`, `CalmFadeSpec`, `TvHomeFocusSpec`, `CatalogScoringSpec`, `UpdateSheetSpec`, `UpdateInstallSpec`,
 `WhatsNewSpec`, `RefreshReminderSpec`, `SetupWizardSpec`, `TvNavSpec`, `TvHomeSpec`, `TvSearchSpec`, `TvSettingsSpec`, `CastRelaySpec`, `PageHistorySpec`, `EngineLockSpec`, `EngineHttpSpec`, `SyncPaceSpec`, `SyncQuotaSpec`, `CatalogStaticSpec`, `SyncPruneSpec`, `SyncStoreSpec`, …). Change the proof before the code, and keep each file clean:
 `lean vera/proofs/<File>.lean` with zero `sorry`s, errors or warnings.
@@ -229,6 +229,11 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   While casting, `CastSync.kt` does what `SubtitleSync` does: `CastEars.kt` reads the sound from the video's link with the relay's
   own reader, and `SyncHearing.kt` says which pieces are needed. A guess for a piece past what was heard spoils a
   `SyncMatch` for good: `SyncHearing` takes a new look instead (`SyncDirector.look`).
+- **Audio from another copy** (phone only, `BorrowAudioSpec.lean`, how it works in [tv/README.md](tv/README.md)):
+  `BorrowedAudio.kt` decides, `BorrowRules.kt` has the pure rules, `BorrowTrack.kt` loads. Every request goes through
+  `BorrowPace`: TorBox locks the address out at about 300 a minute, so try changes on a local server, not on real links.
+  `BorrowSource` must not lower the buffered position: Media3 calls a player stuck that has under 500 ms and loads nothing.
+  The track holds back its own readiness instead.
 - **The dialogue's edge** is a hairline and a soft shade, parts of the text's size (`VeraSubtitleEdge.kt`); Media3's own
   is a hard 2dp whatever the size.
 - **Casting:** Google Cast's first start takes 0.15–0.25 s, so a title page starts it once drawn, mostly in the

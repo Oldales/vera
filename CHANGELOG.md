@@ -6,6 +6,15 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+## 2.38.633
+
+- **Audio from another copy (Android phone and tablet):** the player's Audio menu has *More languages*: those the video doesn't
+  have and other streams of the same episode or film say they do. When a copy is as long as the video (within half a second),
+  Vera reads only its sound and plays it with the picture you have, usually 3 to 17% of that file. When none is, or its host
+  can't send only the sound, the player switches to that copy at the same place. If the sound stops loading, the video goes on with
+  its own. The next episode borrows the language again by itself, but never switches files by itself. Not for streams in parts
+  (HLS, DASH), torrents or downloads; a TV or another app plays the file's own sound (`vera/playback/borrow-audio.js`,
+  `BorrowedAudio.kt`, `BorrowTrack.kt`, `BorrowLink.kt`, `BorrowMkv.kt`, `BorrowMp4.kt`, `BorrowAudioSpec.lean`, `tv/README.md`).
 - **First-time setup guide (Android phone and tablet):** signing in to a new Vera account (or continuing without one) opens a
   short guided setup: checking whether you have playable stream addons (with *Use a Share setup code* and *Browse addons*),
   editing or adding profiles with optional Kids age limits and parental PINs, optional free TMDB, TVDB and MDBList API keys,

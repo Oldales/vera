@@ -4,9 +4,10 @@ import android.content.Context
 
 /**
  * Vera: what the phone player remembers, per profile. For each series or film: subtitles on or off
- * (and their language), the audio language and the speed. Everywhere: the subtitle size, Auto-sync, the sound
- * mode and the picture's fit and zoom. Subtitle timing and the stream aren't kept: they belong to one
- * file. The series page's episode filter and order are kept here too, per series. Kept on this phone.
+ * (and their language), the audio language (and whether it comes from another copy) and the speed.
+ * Everywhere: the subtitle size, Auto-sync, the sound mode and the picture's fit and zoom. Subtitle
+ * timing and the stream aren't kept: they belong to one file. The series page's episode filter and
+ * order are kept here too, per series. Kept on this phone.
  */
 class VeraPlayerPrefs(context: Context, viewer: String, title: String) {
     private val prefs = context.getSharedPreferences("vera-player", Context.MODE_PRIVATE)
@@ -23,6 +24,10 @@ class VeraPlayerPrefs(context: Context, viewer: String, title: String) {
     var audioLanguage: String?
         get() = get(forTitle + "audio")
         set(v) = put(forTitle + "audio", v)
+    /** The language whose sound comes from another copy (BorrowedAudio.kt): its name, code and region */
+    var borrowed: String?
+        get() = get(forTitle + "borrowed")
+        set(v) = put(forTitle + "borrowed", v)
     var speed: Float?
         get() = get(forTitle + "speed")?.toFloatOrNull()
         set(v) = put(forTitle + "speed", v?.takeIf { it != 1f }?.toString())

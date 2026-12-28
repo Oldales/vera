@@ -138,6 +138,8 @@ import com.notdxbi.dxbi.tv.phone.ui.shared.veraStageBeamIntensity
 import com.notdxbi.dxbi.tv.phone.ui.shared.veraStepIn
 import com.notdxbi.dxbi.tv.phone.ui.shared.veraStepOut
 import org.json.JSONObject
+import com.notdxbi.dxbi.tv.playback.BorrowTrack
+import com.notdxbi.dxbi.tv.playback.BorrowedAudio
 import com.notdxbi.dxbi.tv.playback.PlayerTrackController
 import com.notdxbi.dxbi.tv.playback.VeraGestures
 import com.notdxbi.dxbi.tv.playback.VeraPlaySpeed
@@ -172,6 +174,7 @@ class PhoneControls(
     private val sound: SoundMode,
     private val zoom: PictureZoom,
     private val sync: SubtitleSync,
+    private val borrowed: BorrowedAudio,
     private val subtitleTextSize: (Float) -> Unit,
     private val accent: Int,
     private val stream: JSONObject,
@@ -1386,22 +1389,41 @@ class PhoneControls(
         }
     }
 
-    /** Audio: the soundtrack (language), then the sound (Normal, Dialogue boost, Night mode) */
+    /** Audio: the soundtrack (language), those other copies have, then the sound (Normal, Dialogue boost, Night mode) */
     private fun androidx.compose.foundation.lazy.LazyListScope.audioRows() {
-        val audio = tracks.audioOptions()
+        // (a borrowed one that was lost stays in the player's list until the video is made anew)
+        val audio = tracks.audioOptions().filter { it.id != BorrowTrack.ID || borrowed.has != null }
         item { Heading("Language") }
         if (audio.isEmpty()) item { Text("No other audio", color = VeraTokens.TextSecondary, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) }
         items(audio) { option ->
-            Pick(null, PlayerTrackController.trackName(option.lang, option.label, "Audio"), option.detail, option.isSelected, enabled = option.isSupported) {
+            val other = option.id == BorrowTrack.ID
+            Pick(null, PlayerTrackController.trackName(option.lang, option.label, "Audio"), option.detail + if (other) " · from another copy" else "", option.isSelected, enabled = option.isSupported) {
+                if (other) borrowed.pickAgain() else borrowed.pickOwn()
                 tracks.pickAudio(option)
             }
         }
+        if (borrowed.possible) moreLanguages()
         item { Heading("Sound") }
         val about = mapOf("Normal" to "As it was mixed", "Dialogue boost" to "Voices louder and clearer, deep bass down", "Night mode" to "Loud parts quieter, quiet talking louder: for low volume")
         items(SoundMode.MODES) { mode ->
             Pick(null, mode.label, about[mode.label] ?: "", sound.mode === mode) { sound.mode = mode; prefs.sound = mode.label }
         }
         item { Text("Sound sent to an AV receiver as Dolby or DTS is the receiver's to change.", color = VeraTokens.TextTertiary, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)) }
+    }
+
+    /** Languages of other copies: their sound plays with this picture, or that copy instead when they don't line up */
+    private fun androidx.compose.foundation.lazy.LazyListScope.moreLanguages() {
+        val others = borrowed.others()
+        item {
+            LaunchedEffect(Unit) { borrowed.look() }
+            Heading("More languages")
+        }
+        if (others.isEmpty()) item {
+            Text(if (borrowed.looking) "Looking in other copies…" else "None in the other copies", color = VeraTokens.TextSecondary, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
+        }
+        items(others) { language ->
+            Pick(null, language.name, when (language) { borrowed.getting -> "Getting it…"; in borrowed.failed -> "Couldn't get it for this one"; else -> "From another copy" }, false) { borrowed.pick(language) }
+        }
     }
 
     private fun androidx.compose.foundation.lazy.LazyListScope.speedRows() {

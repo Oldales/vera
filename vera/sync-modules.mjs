@@ -58,6 +58,7 @@ const statsBlock = (marker) => {
 const pluginModules = [
     ["vera/core/episodes.js", stripEsmSyntax],
     ["vera/playback/subtitle-start.js", stripEsmSyntax],
+    ["vera/playback/borrow-audio.js", stripEsmSyntax],
     ["vera/core/title-metadata.js", stripEsmSyntax],
     ["vera/party/rules.js", stripEsmSyntax],
     ["vera/core/settings-shared.js", () => `  const SHARED_SETTINGS = ${SHARED_SETTINGS_JSON};`],
