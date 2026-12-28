@@ -29,16 +29,18 @@
 
 ## Also in there
 
-- **Downloads**, one episode or a whole season.
-- **A Home you arrange yourself.** Move rows, hide rows, never see that one row again.
-- **Skip intro, recap and credits.** The next episode is loaded before you need it.
-- **Hold Back** when you're eleven films deep in More Like This. It takes you out in one go. *(Android phone)*
-- **Moods**, for when "I don't know, something cozy" is the whole plan.
-- **Watch parties**, in sync, everyone on their own couch.
+- **Moods**, for when "I don't know, something cozy" is the whole plan. Or type your own: "90s heist, no horror".
+- **Your phone as the TV's remote.** Pick 4K, 1080p or 720p, fix the subtitles from the couch, and move the film from phone to TV and back without losing your place. *(Android phone)*
+- **Dubs for everything except anime.** Japanese and Korean titles start in their own language, whatever you picked for the rest.
 - **Anime signs** in their own fonts and colours, right where they belong.
-- **Share your setup:** give a friend your addons with an 8-character code.
-- **Watch stats** you may not want to see.
+- **Film series in order.** A film's page shows the others, so you know which one comes next.
+- **Shows the catalog chopped into pieces**, put back together. Power Rangers is one show again. *(Android phone)*
+- **Not the film it said it was?** Mark it as the wrong video once, and that file stays hidden on all your devices.
+- **Hold Back** when you're eleven films deep in More Like This. It takes you out in one go. *(Android phone)*
+- **Share your setup:** give a friend your addons with an 8-character code. Nothing leaves until you say yes.
 - **Lumi**, up there, who keeps you company while things load and owns several hats.
+
+And what you'd hope for: downloads by the episode or the season, skip intro and credits, a Home you arrange yourself, watch parties, and watch stats you may not want to see.
 
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="./.github/readme-images/in-motion-still.webp" />
@@ -60,6 +62,7 @@ New things come to Android phones and tablets first.
 | Subtitles that sync themselves | ✓ | | | |
 | Sound from another copy | ✓ | | | |
 | Casting | ✓ | | | |
+| Dressing up Lumi | ✓ | | | ✓ |
 
 There's no Mac or Linux app.
 
