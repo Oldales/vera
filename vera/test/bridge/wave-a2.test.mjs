@@ -1,3 +1,4 @@
+import { adultGlobals } from "../adult-globals.mjs";
 // Wave A2 regression tests (Track A — Plugin, Sync, Addons, Metadata, Cache & Lifecycle):
 // Covers P1-1, P2-5b, P2-7, P3-2, P3-3, P3-4, P3-5, P4-2, P4-3, P5-6b, P6-2, P6-4c.
 import assert from "node:assert/strict";
@@ -613,6 +614,7 @@ describe("Wave A2: P4-2 Core-parity addonServes & vera/tags.js", () => {
     ];
     const fetched = [];
     const tags = vm.runInNewContext(`${tagsSource}\nveraTags`, {
+      ...adultGlobals,
       URL, encodeURIComponent, Date, Set, Map, Array, Object, String, Number, Promise, JSON,
       AbortSignal: { timeout: () => undefined },
       AbortController,
@@ -780,6 +782,7 @@ describe("Wave A2: P4-3 metadataSource.url, contentSettings & embedded meta_stre
       metaItem: { type: "Ready", content: { videos: [{ id: "tt1:1:2", streams: [{ name: "Embedded", url: "https://emb.test/2.mp4" }] }] } },
     };
     const prefetch = vm.runInNewContext(`${prefetchSrc}\nprefetch`, {
+      ...adultGlobals,
       __VERA_TARGET__: "desktop",
       settings: { preloadNext: true },
       upNext: {}, veraNext: { on: () => false },

@@ -1257,7 +1257,7 @@ class Stremio(
                 var repairedIn = false
                 val saving = kotlinx.coroutines.sync.Mutex()
                 fun show(res: com.notdxbi.dxbi.tv.phone.net.VeraAddonClient.NativeMetaResult) {
-                    if (openTarget.value?.let { it.type == type && it.id == id } == true) nativeMetaState.value = NativeMetaState(type, id, res)
+                    if (current()) nativeMetaState.value = NativeMetaState(type, id, res)
                 }
                 /** Kept for the next visit. False when it says what the saved page did. */
                 suspend fun keepNew(res: com.notdxbi.dxbi.tv.phone.net.VeraAddonClient.NativeMetaResult, repaired: Boolean): Boolean {
@@ -1289,6 +1289,7 @@ class Stremio(
                         type = type,
                         id = id,
                         mergedParent = mergedParent,
+                        allowAdult = veraAdultOn(bundle.viewer),
                         // (with a saved page up, the answer comes with its pictures repaired: not blank first)
                         repairAsyncScope = if (saved == null) this else null,
                         onRepaired = { repaired ->

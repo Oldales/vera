@@ -82,7 +82,16 @@ test("a provider mark follows neutral copies through catalogs, the picker and di
   st.deepLinks = { player: link };
   const state = page([], film);
   state.streams = [{ ...ready([st]), addon }];
+  const adultPage = page([], { ...film, adult: true });
+  adultPage.streams = state.streams;
+  const hidden = createEngineViews().meta_details(adultPage);
+  assert.equal(hidden.meta, null);
+  assert.deepEqual(hidden.streams, []);
+  assert.equal(createEngineViews({ allowAdult: () => true }).meta_details(adultPage).meta.adult, true);
   const board = { catalogs: [{ ...ready([film]), addon }] };
+  const selectable = { catalogs: [{ name: "Open" }, { name: "Private", behaviorHints: { adult: true } }, { name: "Restricted", addon }] };
+  assert.deepEqual(createEngineViews().discover({ selectable }).catalogs.map(c => c.name), ["Open"]);
+  assert.equal(createEngineViews({ allowAdult: () => true }).discover({ selectable }).catalogs.length, 3);
   assert.equal(projectAddonsSnapshot(ctx).addons[0].manifest.adult, true);
   assert.deepEqual(createEngineViews().board(board).catalogs, []);
   assert.equal(createEngineViews({ allowAdult: () => true }).board(board).catalogs[0].items[0].adult, true);

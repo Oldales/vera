@@ -199,9 +199,9 @@ fun parseAddons(arr: JSONArray?): List<AddonDescriptor> {
  *   (`types == null` matches nothing; `idPrefixes == null` matches all IDs).
  * - An empty `idPrefixes` list (`[]`) matches all IDs.
  */
-fun addonServes(addon: AddonDescriptor, resource: String, type: String, id: String): Boolean {
+fun addonServes(addon: AddonDescriptor, resource: String, type: String, id: String, allowAdultMeta: Boolean = false): Boolean {
     // Untargeted metadata repair and background stream warming have no verified adult title.
-    if (addon.adult) return false
+    if (addon.adult && !(allowAdultMeta && resource == "meta")) return false
     val r = addon.resources.firstOrNull { it.name == resource } ?: return false
     val types = if (r.full) r.types else addon.types
     val prefixes = if (r.full) r.idPrefixes else addon.idPrefixes

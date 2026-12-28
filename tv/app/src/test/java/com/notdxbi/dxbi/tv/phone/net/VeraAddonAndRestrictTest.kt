@@ -1077,6 +1077,31 @@ class VeraAddonAndRestrictTest {
     }
 
     @Test
+    fun restrictedMetaRequiresOptInAndItsOwnMarkAndCannotRaceOrdinarySources() = runBlocking {
+        VeraHttp.initApiCacheDir(tmp.newFolder("restricted_http"))
+        val client = VeraAddonClient(VeraAgeLookup(VeraDiskCache(tmp.newFolder("restricted_disk")), { _, _ -> null }))
+        LocalHttpServer { _, path, _, _ ->
+            val marked = path.startsWith("/restricted/") && !path.endsWith("x2.json")
+            jsonResp(200, """{"meta":{"type":"movie","name":"Fixture","adult":$marked}}""")
+        }.use { srv ->
+            val base = "http://127.0.0.1:" + srv.port
+            val source = AddonDescriptor("$base/restricted/manifest.json", "fixture", "Fixture", listOf("movie"),
+                listOf("x"), listOf(AddonResource("meta", null, null)), emptyList(), adult = true)
+            val only = listOf(source)
+            assertFalse(client.fetchMeta(only, "movie", "x1").asked)
+            assertTrue(srv.recorded.isEmpty())
+            val accepted = client.fetchMeta(only, "movie", "x1", allowAdult = true)
+            assertTrue(titleMarkedAdult(VeraMetaKeep.slim(requireNotNull(accepted.metaJson))))
+            assertFalse(client.fetchMeta(only, "movie", "x1").asked)
+            assertEquals(Load.Err, client.fetchMeta(only, "movie", "x2", allowAdult = true).state)
+            val ordinary = source.copy(transportUrl = "$base/ordinary/manifest.json", id = "ordinary", adult = false)
+            val normal = client.fetchMeta(only + ordinary, "movie", "x3", allowAdult = true)
+            assertEquals("ordinary", normal.sourceAddonId)
+            assertFalse(srv.recorded.any { it.path == "/restricted/meta/movie/x3.json" })
+        }
+    }
+
+    @Test
     fun fetchMetaFansOutInParallelReturnsFastestValidAndHandlesAllFailures() = runBlocking {
         VeraHttp.initApiCacheDir(tmp.newFolder("meta_parallel_http"))
         val ageLookup = VeraAgeLookup(VeraDiskCache(tmp.newFolder("meta_parallel_disk")), { _, _ -> null })

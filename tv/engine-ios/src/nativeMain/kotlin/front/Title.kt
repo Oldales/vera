@@ -15,6 +15,7 @@ import com.notdxbi.dxbi.tv.phone.net.VeraCollectionRules
 import com.notdxbi.dxbi.tv.phone.net.VeraMetaKeep
 import com.notdxbi.dxbi.tv.phone.net.VeraSeriesMergeClient
 import com.notdxbi.dxbi.tv.phone.net.metaJsonToDetailsJson
+import com.notdxbi.dxbi.tv.phone.net.titleMarkedAdult
 import com.notdxbi.dxbi.tv.phone.net.titleState
 import com.notdxbi.dxbi.tv.phone.objects
 import com.notdxbi.dxbi.tv.phone.text
@@ -91,7 +92,9 @@ private suspend fun Front.details(type: String, id: String, each: (Any) -> Unit)
     val turn = Mutex()
     var shown: JSONObject? = null
     var blocked = false
+    fun optedIn() = rules.value?.let { it.viewerId == who && it.adultContent && it.kidsAge <= 0 } == true
     fun show(meta: JSONObject) {
+        if (titleMarkedAdult(meta) && !optedIn()) return
         val genres = net.ageLookup.knownGenres(type, id) ?: extractMetaGenres(meta)
         val state = titleState(rules.value, who, type, id, net.ageLookup.known(type, id), genres)
         blocked = state.block == "pending"
@@ -116,6 +119,7 @@ private suspend fun Front.details(type: String, id: String, each: (Any) -> Unit)
             addons = addons(),
             type = type,
             id = id,
+            allowAdult = optedIn(),
             mergedParent = type == "series" && net.seriesMerge.isParent(id),
             repairAsyncScope = if (saved == null) this else null,
             onRepaired = { launch { take(it, isRepaired = true) } },

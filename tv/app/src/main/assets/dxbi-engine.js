@@ -569,6 +569,9 @@ function createEngineViews({
     meta_details(s) {
       const meta = s.metaItem && s.metaItem.content;
       const m = meta && meta.type === "Ready" ? meta.content : null;
+      if (veraAdultTitleMarked(m) && !allowAdult()) {
+        return { selected: s.selected || null, state: "Err", meta: null, resume: null, streams: [] };
+      }
       const lib = s.libraryItem && s.libraryItem.state;
       return {
         selected: s.selected || null,
@@ -608,7 +611,7 @@ function createEngineViews({
       return {
         request: (s.selected && s.selected.request) || null,
         types: (selectable.types || []).map((t) => ({ type: t.type, selected: !!t.selected, link: (t.deepLinks && t.deepLinks.discover) || null })),
-        catalogs: (selectable.catalogs || []).filter((c) => allowAdult() || !veraAdultTitleMarked(c.addon?.manifest)).map((c) => ({ name: c.name, addon: (c.addon && c.addon.manifest && c.addon.manifest.name) || "", selected: !!c.selected, link: (c.deepLinks && c.deepLinks.discover) || null })),
+        catalogs: (selectable.catalogs || []).filter((c) => allowAdult() || !(veraAdultTitleMarked(c.addon?.manifest) || veraAdultTitleMarked(c))).map((c) => ({ name: c.name, addon: (c.addon && c.addon.manifest && c.addon.manifest.name) || "", selected: !!c.selected, link: (c.deepLinks && c.deepLinks.discover) || null })),
         genres: genre ? genre.options.map((o) => o.value).filter((v) => v && (allowAdult() || !veraAdultTitleMarked({ genre: v }))) : [],
         state: loadable(content),
         items: content && content.type === "Ready" ? keep(content.content.map((m) => preview(marked ? { ...m, adult: true } : m))) : [],

@@ -171,15 +171,15 @@ class VeraAddonClient(
             .put("items", JSONArray(filtered.kept))
     }
 
+    private fun AddonCatalogRef.markedItems(items: List<JSONObject>): List<JSONObject> =
+        if (addon.adult || catalog.adult) items.map { JSONObject(it.toString()).put("adult", true) } else items
+
     /**
      * Loads Home board catalogs (up to 30) in bounded parallel (`Semaphore(6)`), emitting initial
      * [Load.Loading] skeleton rows immediately and progress snapshots as each catalog completes.
      * A row in [previous] (same key, Ready with items) keeps showing those items until its new answer comes, and
      * after a failed answer too; a forced load that fails falls back to the HTTP cache's stale copy first.
      */
-    private fun AddonCatalogRef.markedItems(items: List<JSONObject>): List<JSONObject> =
-        if (addon.adult || catalog.adult) items.map { JSONObject(it.toString()).put("adult", true) } else items
-
     suspend fun loadBoard(
         addons: List<AddonDescriptor>,
         forceNetwork: Boolean = false,
@@ -423,8 +423,12 @@ class VeraAddonClient(
         repairAsyncScope: kotlinx.coroutines.CoroutineScope? = null,
         onRepaired: ((NativeMetaResult) -> Unit)? = null,
         mergedParent: Boolean = false,
+        allowAdult: Boolean = false,
     ): NativeMetaResult {
-        val matching = addons.filter { addonServes(it, "meta", type, id) }
+        // A restricted provider must never race the ordinary providers or fill in their episode details.
+        val matching = addons.filter { addonServes(it, "meta", type, id) }.ifEmpty {
+            if (allowAdult) addons.filter { addonServes(it, "meta", type, id, allowAdultMeta = true) } else emptyList()
+        }
         if (matching.isEmpty()) return NativeMetaResult(Load.Err, null, null, false, asked = false)
 
         val candidates = matching.mapNotNull { addon ->
@@ -436,6 +440,7 @@ class VeraAddonClient(
         val genAtStart = metaCacheGen.get()
         val metaCacheKey = buildString {
             append(type).append('|').append(id)
+            if (matching.first().adult) append("|restricted")
             if (mergedParent) append("|merged")
             for ((addon, url) in candidates) append('|').append(addon.id).append('=').append(url)
         }
@@ -462,11 +467,17 @@ class VeraAddonClient(
         var others: List<Pair<AddonDescriptor, JSONObject>> = emptyList()
         val prefetched = HashMap<String, Deferred<JSONObject?>>()
 
+        fun readMeta(addon: AddonDescriptor, body: String): JSONObject? {
+            val meta = runCatching { JSONObject(body).optJSONObject("meta") }.getOrNull() ?: return null
+            // A source flag alone never gives a title permission to play restricted streams.
+            return meta.takeIf { !addon.adult || titleMarkedAdult(it) }
+        }
+
         if (candidates.size == 1) {
             val (addon, url) = candidates[0]
             val resp = safeGetCached(url, policy, forceNetwork, timeoutMs = 15_000, maxBytes = META_MAX_BYTES)
             if (resp != null && resp.code == 200) {
-                val meta = runCatching { JSONObject(resp.body).optJSONObject("meta") }.getOrNull()
+                val meta = readMeta(addon, resp.body)
                 if (meta != null) {
                     rawMeta = meta
                     sourceAddonId = addon.id
@@ -482,7 +493,7 @@ class VeraAddonClient(
                 val job = metaFetchScope.async {
                     val resp = safeGetCached(url, policy, forceNetwork, timeoutMs = 15_000, maxBytes = META_MAX_BYTES)
                     val meta = if (resp != null && resp.code == 200) {
-                        runCatching { JSONObject(resp.body).optJSONObject("meta") }.getOrNull()
+                        readMeta(addon, resp.body)
                     } else {
                         null
                     }

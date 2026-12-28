@@ -30,4 +30,19 @@ theorem clean_film_no_marked_source (item opt : Bool) :
 theorem marked_film_needs_opt (source item : Bool) :
     play source item true false = false := rfl
 
+-- A restricted provider is a metadata fallback for its own marked titles only.
+def restrictedMeta (permit ordinarySource titleMarked : Bool) :=
+  permit && !ordinarySource && titleMarked
+
+theorem restricted_meta_needs_opt (ordinary title : Bool) :
+    restrictedMeta false ordinary title = false := rfl
+theorem ordinary_meta_preferred (permit title : Bool) :
+    restrictedMeta permit true title = false := by simp [restrictedMeta]
+theorem provider_alone_cannot_mark_title (permit ordinary : Bool) :
+    restrictedMeta permit ordinary false = false := by simp [restrictedMeta]
+theorem restricted_title_available :
+    restrictedMeta true false true = true := rfl
+theorem catalog_flag_enough (provider : Bool) :
+    selectable (markedAnswer provider true) false = false := by simp [selectable, markedAnswer]
+
 end AddonSafety

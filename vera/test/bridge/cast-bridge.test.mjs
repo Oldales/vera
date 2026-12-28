@@ -1087,6 +1087,7 @@ describe("vera/playback/up-next.js: Cast target requires castable stream and re-
     const upNextSrc = between(plugin, "  const veraTvList =", '  if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "desktop") veraNext.install();');
 
     const ctx = {
+      ...adultCtx(),
       __VERA_TARGET__: "mobile",
       IN_TV: false,
       phoneStreams: null,
