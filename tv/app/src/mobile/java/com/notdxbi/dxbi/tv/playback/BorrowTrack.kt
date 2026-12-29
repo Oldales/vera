@@ -44,6 +44,8 @@ class BorrowTrack(
     private var ended = false
     private var closed = false
     private var stopped = false
+    /** Since when every request failed; 0: the last one didn't */
+    private var failingSince = 0L
     /** It jumped or ran out: the player gets no more until there's a bit again, or it would start and stop */
     private var dry = true
 
@@ -65,6 +67,9 @@ class BorrowTrack(
     /** It was closed, or can't go on */
     val over: Boolean get() = synchronized(lock) { stopped }
 
+    /** For how long its host hasn't been reached, in milliseconds */
+    val unreachableMs: Long get() = synchronized(lock) { if (failingSince == 0L) 0 else (System.nanoTime() - failingSince) / 1_000_000 }
+
     val isClosed: Boolean get() = synchronized(lock) { closed }
 
     /** Loads from here on, before the player asks for it */
@@ -83,6 +88,7 @@ class BorrowTrack(
     /** The player plays another track for now */
     fun rest() = synchronized(lock) {
         wanted = false
+        failingSince = 0
         firstReadUs = Long.MAX_VALUE
         resetRead()
     }
@@ -197,7 +203,7 @@ class BorrowTrack(
             val more = reader.read(ahead / 1000, filmBuf)
             synchronized(lock) {
                 if (stopped || jump != null) return
-                if (more != null) take(more)
+                if (more != null) { failingSince = 0; take(more) }
                 tell()
                 ended = reader.ended
                 if (!resetReader && (more == null || ended)) lock.wait(REST_MS)
@@ -207,7 +213,10 @@ class BorrowTrack(
         } catch (e: BorrowRefused) {
             throw e
         } catch (e: IOException) { // (the connection: whoever waits for the sound decides when it takes too long)
-            synchronized(lock) { if (!stopped && !resetReader) lock.wait(AGAIN_MS) }
+            synchronized(lock) {
+                if (failingSince == 0L) failingSince = System.nanoTime()
+                if (!stopped && !resetReader) lock.wait(AGAIN_MS)
+            }
         }
     }
 

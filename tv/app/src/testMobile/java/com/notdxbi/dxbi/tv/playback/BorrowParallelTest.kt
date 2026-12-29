@@ -319,6 +319,39 @@ class BorrowParallelTest {
         assertTrue(track.isClosed)
     }
 
+    @Test
+    fun aHostThatIsGoneIsGivenUp() {
+        assertTrue("silence always ends", BorrowRules.givenUp(10_000, 0, 0, spare = false))
+        assertTrue("the spare comes before the silence", BorrowRules.givenUp(0, 6_000, 19_999, spare = true))
+        assertFalse("a spare, but plenty loaded", BorrowRules.givenUp(0, 60_000, 20_000, spare = true))
+        assertFalse("no spare: what's loaded plays, and the host may come back", BorrowRules.givenUp(9_999, 60_000, 0, spare = false))
+        assertFalse("a moment without an answer", BorrowRules.givenUp(0, 5_999, 0, spare = true))
+    }
+
+    @Test
+    fun howLongAHostIsGoneIsCountedUntilItAnswers() {
+        val answers = java.util.concurrent.atomic.AtomicBoolean(false)
+        val reader = object : BorrowReader {
+            override val ended = false
+            override fun seek(timeUs: Long) {}
+            override fun read(aheadMs: Long): List<BorrowSample> =
+                if (answers.get()) listOf(BorrowSample(0, ByteArray(4))) else throw java.net.ConnectException("refused")
+        }
+        val track = BorrowTrack(reader, format(6), null, null) { throw AssertionError("not lost by itself") }
+        fun waitFor(what: String, ok: () -> Boolean) {
+            val until = System.nanoTime() + 8_000_000_000
+            while (!ok()) { assertTrue(what, System.nanoTime() < until); Thread.sleep(20) }
+        }
+        track.start()
+        try {
+            assertEquals(0, track.unreachableMs)
+            track.prime(0)
+            waitFor("it counts over more than one try") { track.unreachableMs > 2_200 }
+            answers.set(true)
+            waitFor("an answer ends it") { track.unreachableMs == 0L }
+        } finally { track.close() }
+    }
+
     /** One of four throws what nobody expects: the others don't wait for it, and nothing stays open */
     @Test
     fun anErrorInOneOfFourLeavesTheOthers() = runBlocking<Unit> {

@@ -1045,4 +1045,33 @@ theorem ready_starts_at_once (place loaded moved : Nat) (h : readyMs ≤ loaded 
   unfold startMs
   omega
 
+/-! When it's given up (`BorrowRules.givenUp`). A host that says no is lost at once. One that can't be reached any more says
+  nothing: it's asked again and again, so a clock decides. All in milliseconds; [silent] counts for as long as the sound has
+  nothing to play, whatever state the player says it's in. -/
+
+def starvedMs : Nat := 10000
+def unreachableMs : Nat := 6000
+def spareAheadMs : Nat := 20000
+
+def givenUp (silent unreachable ahead : Nat) (spare : Bool) : Bool :=
+  decide (starvedMs ≤ silent) || (spare && decide (unreachableMs ≤ unreachable) && decide (ahead < spareAheadMs))
+
+/-- The video never stands still for longer than that, whatever else is so. -/
+theorem silence_ends (silent unreachable ahead : Nat) (spare : Bool) (h : starvedMs ≤ silent) :
+    givenUp silent unreachable ahead spare = true := by simp [givenUp, h]
+
+/-- With a spare it doesn't come to a silence: a dead host is left with sound still to play. -/
+theorem spare_before_silence (unreachable ahead : Nat) (hu : unreachableMs ≤ unreachable) (ha : ahead < spareAheadMs) :
+    givenUp 0 unreachable ahead true = true := by simp [givenUp, hu, ha]
+
+/-- A host that answers is kept, and so is one that only failed for a moment or while there's plenty loaded. -/
+theorem kept_while_it_can (silent unreachable ahead : Nat) (spare : Bool) (hs : silent < starvedMs)
+    (h : unreachable < unreachableMs ∨ spareAheadMs ≤ ahead) : givenUp silent unreachable ahead spare = false := by
+  have h1 : ¬ starvedMs ≤ silent := by omega
+  rcases h with h | h
+  · have h2 : ¬ unreachableMs ≤ unreachable := by omega
+    simp [givenUp, h1, h2]
+  · have h2 : ¬ ahead < spareAheadMs := by omega
+    simp [givenUp, h1, h2]
+
 end BorrowAudio
