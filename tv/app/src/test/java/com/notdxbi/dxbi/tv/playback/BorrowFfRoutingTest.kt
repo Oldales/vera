@@ -104,8 +104,10 @@ class BorrowFfRoutingTest {
         fun renderer(name: String) = java.lang.reflect.Proxy.newProxyInstance(javaClass.classLoader, arrayOf(androidx.media3.exoplayer.Renderer::class.java)) { _, m, _ ->
             when (m.name) { "toString", "getName" -> name; else -> null }
         } as androidx.media3.exoplayer.Renderer
-        val unsafe = Class.forName("sun.misc.Unsafe").getDeclaredField("theUnsafe").apply { isAccessible = true }.get(null) as sun.misc.Unsafe
-        val medias = unsafe.allocateInstance(androidx.media3.exoplayer.audio.MediaCodecAudioRenderer::class.java) as androidx.media3.exoplayer.Renderer
+        // (one of Media3's own, without what its constructor needs of Android)
+        val unsafe = Class.forName("sun.misc.Unsafe")
+        val medias = unsafe.getMethod("allocateInstance", Class::class.java)
+            .invoke(unsafe.getDeclaredField("theUnsafe").apply { isAccessible = true }.get(null), androidx.media3.exoplayer.audio.MediaCodecAudioRenderer::class.java) as androidx.media3.exoplayer.Renderer
         val made = ArrayList<String>()
         val own = VeraAudioRenderers { made += "ours"; renderer("ours") }
         own.add(medias) // (as DefaultRenderersFactory.buildAudioRenderers does: at the end, then the extensions by their place)
