@@ -125,7 +125,7 @@ class TvBorrowMemoryTest {
         assertEquals("its index is too large", err.message)
     }
 
-    /** `tv_never_switches_to_one_thats_gone`: the film isn't stopped for a copy nobody serves */
+    /** `never_switches_to_one_thats_gone`: the film isn't stopped for a copy nobody serves */
     @Test
     fun aCopyNobodyServesIsGone() {
         assertTrue(BorrowRules.gone(java.net.ConnectException(), 0))

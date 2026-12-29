@@ -193,8 +193,8 @@ gets little memory, so `BorrowRules.tvLimits` sets what borrowing may take, all 
 
 Without that room (an app that gets 128 MiB) it isn't offered. With 192 MiB it just fits. A smaller lot means fewer places of an MKV
 read side by side, so more requests: the estimate a copy is chosen by counts that (`BorrowTvLotsTest`). The web TV app never borrows.
-When no copy can lend its sound, a phone goes on with one of those copies as the video. A TV does so too, but never with one that's
-gone (its server can't be reached, or answers 404): the film plays on, and the menu says *Couldn't get it*.
+When no copy can lend its sound, Vera goes on with one of those copies as the video, on a phone and a TV alike, but never with one
+that's gone (its server can't be reached, or answers 404): then the film plays on, and Vera says the language couldn't be had.
 There's no *Timing* on TV yet, so `BorrowShift` isn't in its line of sound, and nothing is measured there (`BorrowSyncCheck` is the phone's).
 
 **What it can't do.** Streams in parts (HLS, DASH), torrents and downloads have no single file to compare. TrueHD, PCM and AC-4 aren't

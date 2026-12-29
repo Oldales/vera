@@ -159,21 +159,21 @@ theorem stays_only_without_any (l : List Instead) (h : switchTo l = none) : ∀ 
   have := List.find?_eq_none.mp h c hc
   simpa [maySwitch] using this
 
-/-- On TV the film isn't given up for a copy that was just seen to be gone either: its server can't be reached, or says the file isn't
+/-- The film isn't given up for a copy that was just seen to be gone either: its server can't be reached, or says the file isn't
     there. With only such copies the film goes on in its own sound, and the menu says it couldn't be had. -/
-def switchToTv (l : List (Instead × Bool)) : Option (Instead × Bool) := l.find? fun c => maySwitch c.1 && !c.2
+def switchToLive (l : List (Instead × Bool)) : Option (Instead × Bool) := l.find? fun c => maySwitch c.1 && !c.2
 
-theorem tv_never_switches_to_one_thats_gone (l : List (Instead × Bool)) (c : Instead × Bool) (h : switchToTv l = some c) :
+theorem never_switches_to_one_thats_gone (l : List (Instead × Bool)) (c : Instead × Bool) (h : switchToLive l = some c) :
     c.2 = false ∧ maySwitch c.1 = true := by
   have := List.find?_some h
   simp at this
   exact ⟨this.2, this.1⟩
 
-theorem tv_stays_when_all_are_gone (video : Nat) (found : List Found) (l : List (Instead × Bool))
+theorem stays_when_all_are_gone (video : Nat) (found : List Found) (l : List (Instead × Bool))
     (none_lends : firstFit video found = none) (h : ∀ c ∈ l, c.2 = true) :
-    answer video found (switchToTv l).isSome = .stay := by
-  have : switchToTv l = none := by
-    simp only [switchToTv, List.find?_eq_none]
+    answer video found (switchToLive l).isSome = .stay := by
+  have : switchToLive l = none := by
+    simp only [switchToLive, List.find?_eq_none]
     intro c hc
     simp [h c hc]
   simp [answer, none_lends, this]
