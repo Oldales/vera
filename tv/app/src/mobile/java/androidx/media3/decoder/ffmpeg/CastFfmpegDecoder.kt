@@ -6,6 +6,7 @@ import androidx.media3.common.Format
 import androidx.media3.common.util.UnstableApi
 import com.notdxbi.dxbi.tv.playback.CastDecoder
 import com.notdxbi.dxbi.tv.playback.CastPcm
+import com.notdxbi.dxbi.tv.playback.VeraFfmpeg
 import com.notdxbi.dxbi.tv.playback.VeraSoundShape
 import java.io.IOException
 import java.nio.ByteOrder
@@ -20,7 +21,10 @@ class CastFfmpegDecoder(private val format: Format) : CastDecoder {
     private val done = ArrayDeque<CastPcm>()
     private var broken = 0
 
-    private fun make() = FfmpegAudioDecoder(format, BUFFERS, BUFFERS, if (format.maxInputSize > 0) format.maxInputSize else 5760, false)
+    private fun make(): FfmpegAudioDecoder {
+        VeraFfmpeg.ready
+        return FfmpegAudioDecoder(format, BUFFERS, BUFFERS, if (format.maxInputSize > 0) format.maxInputSize else 5760, false)
+    }
 
     /** What [decoder] was set up for */
     private var shape: Long? = null

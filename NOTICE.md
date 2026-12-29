@@ -102,6 +102,8 @@ release. Binaries built by others and shipped with Vera come from these pinned s
 - **Android FFmpeg audio decoder** (`tv/app/build.gradle.kts`):
   `org.jellyfin.media3:media3-ffmpeg-decoder:1.9.0+1`, source at
   [jellyfin/jellyfin-androidx-media](https://github.com/jellyfin/jellyfin-androidx-media).
+- `tv/app/src/main/cpp/veraffmpeg.c` is written after one function of Media3's FFmpeg decoder (Apache-2.0) and builds with FFmpeg 6.0's
+  headers, which are in `tv/app/src/main/cpp/ffmpeg` (LGPL-2.1-or-later, with their licence).
 - **Hosted web player** (`vera-web-cxg.pages.dev`, used by the phone apps): built from Vera's forks of
   Stremio's web stack, each GPL or compatible and published with its licence:
   [Oldales/stremio-web](https://github.com/Oldales/stremio-web),

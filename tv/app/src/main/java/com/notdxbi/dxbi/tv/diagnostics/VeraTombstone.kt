@@ -107,6 +107,6 @@ internal object VeraTombstone {
     private const val ABORT = 14
     private const val CAUSE = 15
     private const val THREADS = 16
-    private val LIBRARIES = Regex("lib(ffmpegJNI|ass|asskt)\\.so")
+    private val LIBRARIES = Regex("lib(ffmpegJNI|veraffmpeg|ass|asskt)\\.so")
     private val OURS = Regex("^(ExoPlayer|[Vv]era|AudioTrack|AudioPort|MediaCodec)")
 }

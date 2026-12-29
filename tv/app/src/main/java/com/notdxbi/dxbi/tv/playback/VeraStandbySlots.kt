@@ -152,7 +152,10 @@ internal class VeraAudioRenderers(private val ours: () -> Renderer) : ArrayList<
     override fun add(element: Renderer): Boolean = super.add(if (element is MediaCodecAudioRenderer) ours() else element)
 
     /** (where Media3 puts FFmpeg's) */
-    override fun add(index: Int, element: Renderer) = super.add(index, if (element is DecoderAudioRenderer<*>) VeraShapedRenderer(element) else element)
+    override fun add(index: Int, element: Renderer) {
+        if (element is DecoderAudioRenderer<*>) VeraFfmpeg.ready
+        super.add(index, if (element is DecoderAudioRenderer<*>) VeraShapedRenderer(element) else element)
+    }
 }
 
 /**

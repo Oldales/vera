@@ -313,8 +313,10 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   A part of the sheet that reads the player and is given nothing that changes has to read `changes` itself, or Compose leaves it as it was (the subtitle switch stayed off).
 - **Sound that changes its channels on the way** (`VeraSoundShape.kt`, `SoundShapeSpec.lean`): Media3's FFmpeg decoder sets itself up
   for the first sound only, and with fewer or more channels later it reads from nowhere: a native crash (`swri_audio_convert`), also in Media3's newest.
-  So `VeraShapedRenderer` gives each shape a new decoder, and `CastFfmpegDecoder` does the same. Use one of the two, never `FfmpegAudioDecoder` alone.
-  FLAC and TrueHD aren't looked at. AAC only says whether it starts with one channel or a pair, which is what FFmpeg goes by.
+  Two things keep it out. `cpp/veraffmpeg.c` takes the place of that step for every such decoder (`VeraFfmpeg.ready`, asked before the first one is
+  made): it looks at each piece FFmpeg decoded and makes the same channels of it as before. And where the samples say it themselves,
+  `VeraShapedRenderer` and `CastFfmpegDecoder` go on with a new decoder, so a film that turns to 5.1 plays as 5.1. The headers in `cpp/ffmpeg`
+  are of the FFmpeg inside Jellyfin's `media3-ffmpeg-decoder`: when that moves on, change them and `VeraFfmpeg.VERSION` with it.
 - **Audio from another copy** (phone and native TV beta; shared in `src/main/.../playback/`, `BorrowAudioSpec.lean`, how it works in [tv/README.md](tv/README.md)):
   `BorrowedAudio.kt` decides, `BorrowPool.kt` opens up to four copies side by side (on a small TV two are held at a time, and a bad one makes room for the next), `BorrowRules.kt` has the pure rules (which one
   plays, which is the spare), `BorrowTrack.kt` loads. On Android TV `VeraMediaCodecAudioRenderer` (`VeraStandbySlots.kt`) keeps
