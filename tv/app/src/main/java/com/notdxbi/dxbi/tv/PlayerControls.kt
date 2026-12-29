@@ -652,6 +652,7 @@ class PlayerControls(
         looking = borrowed?.looking == true,
         getting = borrowed?.getting,
         failed = borrowed?.failed.orEmpty(),
+        has = borrowed?.has,
     )
 
     private fun audioRows(page: TrackPage) {
@@ -667,12 +668,13 @@ class PlayerControls(
             id = { TvAudioMenu.versionId(it, borrowed?.has) },
             getting = getting != null,
             failed = { it is AudioVersion.Elsewhere && it.language in failed },
-            value = { TvAudioMenu.statusText(it, getting, failed) },
+            value = { TvAudioMenu.statusText(it, getting, failed, borrowed?.has) },
         ) { v ->
             when (v) {
                 is AudioVersion.Track -> {
-                    if (v.borrowed) borrowed?.pickAgain() else borrowed?.pickOwn()
-                    tracks.pickAudio(v.option)
+                    val turn = { tracks.pickAudio(v.option); Unit }
+                    // (it plays once enough of it is there, and the video goes on until then)
+                    if (v.borrowed) borrowed?.pickAgain(turn) else { borrowed?.pickOwn(); turn() }
                 }
                 is AudioVersion.Elsewhere -> borrowed?.pick(v.language)
             }
@@ -891,8 +893,9 @@ internal object TvAudioMenu {
         wanted,
     )
 
-    fun statusText(version: AudioVersion, getting: BorrowLanguage?, failed: Set<BorrowLanguage>): String =
-        when ((version as? AudioVersion.Elsewhere)?.language) {
+    /** [has]: the language that's borrowed now. Picked again, it's got ready like the first time. */
+    fun statusText(version: AudioVersion, getting: BorrowLanguage?, failed: Set<BorrowLanguage>, has: BorrowLanguage?): String =
+        when (if (version is AudioVersion.Track && version.borrowed) has else (version as? AudioVersion.Elsewhere)?.language) {
             null -> ""
             getting -> GETTING
             in failed -> FAILED
@@ -923,6 +926,7 @@ internal object TvAudioMenu {
         looking: Boolean,
         getting: BorrowLanguage?,
         failed: Set<BorrowLanguage>,
+        has: BorrowLanguage? = null,
     ): String = buildString {
         append(pageName).append('|').append(openLanguage.orEmpty()).append('|').append(looking).append('|')
         for (l in all) {
@@ -932,7 +936,7 @@ internal object TvAudioMenu {
                 val supported = v.of !is AudioVersion.Track || v.of.option.isSupported
                 append(versionId(v.of, null).orEmpty()).append('=').append(v.title).append('/').append(v.detail).append('/')
                     .append(selected).append('/').append(supported).append('/')
-                    .append(statusText(v.of, getting, failed)).append(',')
+                    .append(statusText(v.of, getting, failed, has)).append(',')
             }
             append("];")
         }

@@ -250,6 +250,7 @@ class BorrowedAudio(
         returning = true
         getting = language
         failed -= language
+        stateChanged()
         onWorking()
         asking = scope.launch {
             val began = now()
@@ -258,6 +259,7 @@ class BorrowedAudio(
             asking = null
             returning = false
             getting = null
+            stateChanged()
             onWorking()
             if (there) {
                 turns.found(turn, BorrowTurns.Answer.BORROW)

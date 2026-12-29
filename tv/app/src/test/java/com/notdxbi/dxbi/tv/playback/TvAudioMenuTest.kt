@@ -51,10 +51,16 @@ class TvAudioMenuTest {
         val vFra = AudioVersion.Elsewhere(fra)
         val vOwn = AudioVersion.Track(track("0:1", "eng", selected = true), borrowed = false)
 
-        assertEquals("Getting it…", TvAudioMenu.statusText(vSpa, getting = spa, failed = emptySet()))
-        assertEquals("Couldn't get it", TvAudioMenu.statusText(vFra, getting = spa, failed = setOf(fra)))
-        assertEquals("", TvAudioMenu.statusText(vFra, getting = spa, failed = emptySet()))
-        assertEquals("", TvAudioMenu.statusText(vOwn, getting = spa, failed = setOf(spa)))
+        assertEquals("Getting it…", TvAudioMenu.statusText(vSpa, getting = spa, failed = emptySet(), has = null))
+        assertEquals("Couldn't get it", TvAudioMenu.statusText(vFra, getting = spa, failed = setOf(fra), has = null))
+        assertEquals("", TvAudioMenu.statusText(vFra, getting = spa, failed = emptySet(), has = null))
+        assertEquals("", TvAudioMenu.statusText(vOwn, getting = spa, failed = setOf(spa), has = null))
+
+        // (the borrowed one picked again, while the video's own goes on)
+        val vAgain = AudioVersion.Track(track(BorrowTrack.ID, "spa"), borrowed = true)
+        assertEquals("Getting it…", TvAudioMenu.statusText(vAgain, getting = spa, failed = emptySet(), has = spa))
+        assertEquals("", TvAudioMenu.statusText(vAgain, getting = null, failed = emptySet(), has = spa))
+        assertEquals("", TvAudioMenu.statusText(vOwn, getting = spa, failed = emptySet(), has = spa))
 
         assertEquals("Getting it…", TvAudioMenu.rowStatus(listOf("", "Getting it…"), on = false))
         assertEquals("Getting it…", TvAudioMenu.rowStatus(listOf("Couldn't get it", "Getting it…"), on = true))
@@ -94,6 +100,12 @@ class TvAudioMenuTest {
         val opened = TvAudioMenu.signature("AUDIO", menu, openLanguage = "eng", looking = false, getting = null, failed = emptySet())
 
         assertEquals(idle1, idle2)
+        // (picked again: the row is the borrowed track's then, not one of "elsewhere")
+        val again = TvAudioMenu.build(listOf(english, track(BorrowTrack.ID, "spa")), hasBorrowed = true, others = emptyList(), wanted = listOf("eng"))
+        assertNotEquals(
+            TvAudioMenu.signature("AUDIO", again, null, false, getting = null, failed = emptySet(), has = spanish),
+            TvAudioMenu.signature("AUDIO", again, null, false, getting = spanish, failed = emptySet(), has = spanish),
+        )
         assertNotEquals(idle1, looking)
         assertNotEquals(idle1, getting)
         assertNotEquals(getting, failed)
