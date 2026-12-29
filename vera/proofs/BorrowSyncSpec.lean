@@ -80,6 +80,15 @@ theorem settled_once (t : Track) : settle (settle t) = settle t := rfl
 theorem jump_counts_once (t : Track) (place file : Int) : heard (settle (go t.want place)) file = file + t.want :=
   settled (go t.want place) file
 
+/-- The player's clock can also begin again without a jump: another decoder, another speed, an audio device that comes or goes. It
+  goes by the times it's told then, so what was put in so far no longer counts, and it's put in again. -/
+def anew (t : Track) : Track := { t with done := 0 }
+
+theorem anew_is_as_told (t : Track) (file : Int) : heard (anew t) file = file + t.used := by
+  unfold heard anew; simp only []; omega
+
+theorem anew_counts_once (t : Track) (file : Int) : heard (settle (anew t)) file = file + t.want := settled (anew t) file
+
 /-- After a jump there's nothing to put in, except before the sound's own beginning: then that much silence. -/
 theorem nothing_left_after_a_jump (want place : Int) (h : want ≤ place) : goal (go want place) = 0 := by
   unfold goal go; simp only []; omega

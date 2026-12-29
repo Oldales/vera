@@ -3,6 +3,7 @@ package com.notdxbi.dxbi.tv.playback
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor.AudioFormat
+import androidx.media3.common.audio.AudioProcessor.StreamMetadata
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import java.nio.ByteBuffer
@@ -16,21 +17,19 @@ import java.nio.ByteOrder
  */
 @OptIn(UnstableApi::class)
 class BorrowShift : BaseAudioProcessor() {
-    /** The borrowed sound the player reads; null: the video's own, which is never touched */
+    /** The borrowed sound the player reads; null: the video's own, which is never touched. Only [BorrowSource] says so: turning to it
+     *  from the video's own resets the line of sound after this was set, so [onReset] leaves it alone. */
     var track: BorrowTrack? = null
 
     private var of: BorrowTrack? = null
     private var turn = 0
     /** How many frames later than the player was told, so far */
     private var done = 0L
-    private var rate = 0
     private var loud = false
     private var rises = false
 
     override fun onConfigure(input: AudioFormat): AudioFormat {
         if (input.encoding != C.ENCODING_PCM_16BIT) return AudioFormat.NOT_SET
-        if (rate != 0 && rate != input.sampleRate) done = done * input.sampleRate / rate
-        rate = input.sampleRate
         return input
     }
 
@@ -46,6 +45,7 @@ class BorrowShift : BaseAudioProcessor() {
             rises = false
         }
         val frame = inputAudioFormat.bytesPerFrame
+        val rate = inputAudioFormat.sampleRate
         val here = input.remaining() / frame
         val goal = if (track == null) 0 else track.moved(done * C.MICROS_PER_SECOND / rate) * rate / C.MICROS_PER_SECOND
         // (a frame either way is what counting in microseconds makes of it)
@@ -94,11 +94,18 @@ class BorrowShift : BaseAudioProcessor() {
         out.flip()
     }
 
-    override fun onReset() {
-        track = null
-        of = null
+    /** The clock begins again at the times it's told, so what was moved so far no longer counts (`anew` in the spec) */
+    override fun onFlush(streamMetadata: StreamMetadata) = anew()
+
+    private fun anew() {
         done = 0
-        rate = 0
+        loud = false
+        rises = false
+    }
+
+    override fun onReset() {
+        of = null
+        anew()
     }
 
     private companion object { const val FADE_MS = 5 }
