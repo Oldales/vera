@@ -355,6 +355,8 @@ internal class PlaybackHealthEngine(
     private var bandwidthStalls = 0
     private var lastBwStallMbps: Double? = null
     private var stallCountedBw = false
+    /** This stop has its offer: another one mustn't take its place under the viewer's finger */
+    private var stallOffered = false
     private val stallGate = VeraStallGate()
     private var stallEntryMbps = 0.0
     private var stallEntryEpoch = -1
@@ -531,6 +533,7 @@ internal class PlaybackHealthEngine(
                     stallSince = now
                     smoothFromMs = playedNow(now)
                     stallCountedBw = false
+                    stallOffered = false
                     stallGate.begin()
                     smoothSince = 0L
                     val recent = throughput.recentMbps(now)
@@ -689,9 +692,12 @@ internal class PlaybackHealthEngine(
             bandwidthStalls++
             smoothSince = 0L
         }
-        if (!downgradeDismissed && stallCountedBw && (bandwidthStalls >= 2 || stallAgeMs >= BW_SINGLE_STALL_MS)) {
+        if (!downgradeDismissed && !stallOffered && stallCountedBw && (bandwidthStalls >= 2 || stallAgeMs >= BW_SINGLE_STALL_MS)) {
             val candidate = veraPickDowngrade(qualities, f, rate, network, lighter)
-            if (candidate != null) offer(candidate, rate, fromStart = false)
+            if (candidate != null) {
+                offer(candidate, rate, fromStart = false)
+                stallOffered = true
+            }
         }
     }
 

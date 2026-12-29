@@ -145,7 +145,7 @@ describe("the loading screen's switch is for this playback only", () => {
   test("played to the end, it's neither this video's stream next time nor the series' choice", async () => {
     const p = await lent();
     assert.equal(p.to, "#/player/light");
-    assert.deepEqual(plain(p.veraLast.closed(true, false)), { videoId: VIDEO, manual: false, lent: true });
+    assert.deepEqual(plain(p.veraLast.closed(true, false)), { videoId: VIDEO, manual: false, lent: true, like: plain(p.ps.items[0].st) });
     assert.deepEqual(rows(p), {});
     assert.deepEqual(p.remembered, []);
     // (the same stream from the Quality menu is both)
@@ -177,6 +177,25 @@ describe("the loading screen's switch is for this playback only", () => {
     p.veraLast.playing(p.ps, p.ps.items[0], true);
     await p.api.veraQualityLink("#/player/light", { maxMbps: 9, lend: true });
     assert.equal(p.seen, p.ps.items[1]);
+  });
+
+  test("a switch that comes to nothing leaves nothing behind", async () => {
+    const none = await lent({ maxMbps: 9, lend: true }, async () => null);
+    assert.equal(none.to, null);
+    assert.equal(none.veraLast.pending.item, none.ps.items[0], "no link answered");
+    assert.equal(none.veraLast.lentFrom(VIDEO), null);
+    const gone = await lent({ maxMbps: 9, lend: true, current: () => false });
+    assert.equal(gone.veraLast.pending.item, gone.ps.items[0], "whoever asked has gone on");
+    const adult = page([item("now", 20), item("XXX", 8)]);
+    adult.veraLast.playing(adult.ps, adult.ps.items[0], true);
+    assert.equal(await adult.api.veraQualityLink("#/player/XXX", { maxMbps: 9, lend: true }), null);
+    assert.equal(adult.veraLast.pending.item, adult.ps.items[0], "18+");
+    // (told of the close meanwhile: it isn't brought back)
+    let p;
+    p = page([item("now", 20), item("light", 8)], { first: async () => { p.veraLast.closed(false, true); return null; } });
+    p.veraLast.playing(p.ps, p.ps.items[0], true);
+    await p.api.veraQualityLink("#/player/light", { maxMbps: 9, lend: true });
+    assert.equal(p.veraLast.pending, null);
   });
 
   test("the next episode goes by the stream they had, through a stand-in, a retry and a later offer", async () => {
@@ -267,7 +286,7 @@ describe("the page's close of a slow start", () => {
       session.promotePlaying({ hash: loc.hash, videoId: VIDEO, playbackId: "p2", viewer: "", url: "https://media.example/b.mkv", startMs: 0 });
       const win = { __dxbi: {
         veraViewer: () => "", note() {}, veraPlayed: () => played,
-        streamHints: () => ({ bingeGroup: "light", quality: "480p" }),
+        streamHints: (st) => (st.had ? { bingeGroup: "had", quality: "4K" } : { bingeGroup: "light", quality: "480p" }),
         findStream: async (media) => { asked.push(plain(media.hints)); return null; },
       } };
       const state = { selected: { metaRequest: { path: { type: "series", id: "tt1" } }, stream: { url: "https://x/1" } }, nextVideo: { id: "tt1:1:3", released: "2020-01-01T00:00:00Z" } };
@@ -281,7 +300,8 @@ describe("the page's close of a slow start", () => {
       return asked;
     };
     assert.deepEqual(await hints({ videoId: VIDEO, manual: false }), [{ bingeGroup: "light", quality: "480p" }]);
-    assert.deepEqual(await hints({ videoId: VIDEO, manual: false, lent: true }), [{}]);
+    assert.deepEqual(await hints({ videoId: VIDEO, manual: false, lent: true, like: { had: true } }), [{ bingeGroup: "had", quality: "4K" }]);
+    assert.deepEqual(await hints({ videoId: VIDEO, manual: false, lent: true }), [{}], "not known: by nothing, and never by the lighter one");
   });
 
   test("veraOfferOf: only with a switch, and never a cap that isn't a number", () => {

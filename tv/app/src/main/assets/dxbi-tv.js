@@ -3991,15 +3991,15 @@ function createRetryCloseController({
     return check ? !!check(st) : true;
   };
 
-  async function nextLinkFor(state, stillWanted = () => true, { closeTarget, heard, lent = false } = {}) {
+  async function nextLinkFor(state, stillWanted = () => true, { closeTarget, heard, lent = null } = {}) {
     const castOnly = closeTarget === "Cast";
     const sel = state && state.selected;
     const mp = sel && sel.metaRequest && sel.metaRequest.path;
     if (!isAiredNext(state?.nextVideo)) return null;
     if (api.streams.hasFindStream() && mp && state.nextVideo) {
-      // (lent: a slow start's switch, which the next episode doesn't go by)
-      const h = api.streams.hints(sel.stream);
-      const media = { type: mp.type, metaId: mp.id, videoId: state.nextVideo.id, hints: { ...(lent ? {} : { bingeGroup: h.bingeGroup, quality: h.quality }), ...(heard ? { heard } : {}) } };
+      // (lent: a slow start's switch, which the next episode doesn't go by, but by the stream they had)
+      const h = !lent ? api.streams.hints(sel.stream) : lent.like ? api.streams.hints(lent.like) : null;
+      const media = { type: mp.type, metaId: mp.id, videoId: state.nextVideo.id, hints: { ...(h ? { bingeGroup: h.bingeGroup, quality: h.quality } : {}), ...(heard ? { heard } : {}) } };
       const findOpts = castOnly ? { replace: true, timeoutMs: 8000, target: "Cast" } : { replace: true, timeoutMs: 8000 };
       const found = await api.streams.findStream(media, stillWanted, { ...findOpts, nextEpisode: true }).catch(() => null);
       if (!stillWanted()) return null;
@@ -4277,7 +4277,7 @@ function createRetryCloseController({
           (loc.hash === hash || (nextTarget ? matchesNextDetail(loc.hash, nextTarget) : false));
         findingNext = true;
         session.setFindingNext(closing, (h) => (nextTarget ? matchesNextDetail(h, nextTarget) : false));
-        link = await nextLinkFor(ps, stillWanted, { closeTarget, heard: nextOpts.heard, lent: !!veraWas?.lent });
+        link = await nextLinkFor(ps, stillWanted, { closeTarget, heard: nextOpts.heard, lent: veraWas?.lent ? veraWas : null });
         session.setFindingNext(closing, null);
       }
     }

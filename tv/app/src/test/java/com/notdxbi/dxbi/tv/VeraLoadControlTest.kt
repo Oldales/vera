@@ -84,6 +84,16 @@ class VeraLoadControlTest {
         assertFalse(stuck.shouldStartPlayback(at(2_000)))
         now += 15_000
         assertTrue("never endless", stuck.shouldStartPlayback(at(2_000)))
+
+        val trickling = control(fresh = true)
+        now += 10_000
+        assertFalse(trickling.shouldStartPlayback(at(1_000)))
+        now += 5_000
+        assertTrue("the first second's own ten count too", trickling.shouldStartPlayback(at(1_500)))
+        val retried = control(fresh = true)
+        now += 15_000
+        retried.onPrepared(PlayerId.UNSET)
+        assertFalse("prepared again: it begins again", retried.shouldStartPlayback(at(1_500)))
     }
 
     /** Media3's interface has a body for most methods: one left out here would run that instead of the rules' own. */

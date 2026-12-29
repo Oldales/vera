@@ -8984,7 +8984,13 @@ function createRouteHealth(deps = {}) {
     // had chosen stays what the next episode goes by. Not known here: nothing is kept, nor blamed on the stream left)
     lend(item, playbackId) {
       const p = playbackId ? this.resumed.get(playbackId) : this.pending;
+      const before = this.pending;
       this.pending = p && item && p.gen === this.accountGen ? { ...p, item, manual: false, lent: p.lent || { item: p.item } } : null;
+      return this.pending && { before, now: this.pending };
+    },
+    // (the switch came to nothing, so [lent] never played. Unless something was told of it meanwhile)
+    unlend(lent) {
+      if (lent && this.pending === lent.now) this.pending = lent.before;
     },
     lentFrom(videoId) {
       const p = this.pending;
@@ -9010,7 +9016,8 @@ function createRouteHealth(deps = {}) {
         // (nothing of the stream itself is kept, but the sound picked under it is their choice: SlowStartSpec.lean, section 6)
         const lang = o && typeof o.heard === "string" ? o.heard.trim() : "";
         if (lang && !p.film && p.metaId && (!targetViewer || targetViewer === curViewer)) rememberHeard(p.metaId, lang);
-        return fromResumed ? null : { videoId: p.videoId, manual: p.manual, lent: true };
+        // (like: the stream they had, which the next episode goes by)
+        return fromResumed ? null : { videoId: p.videoId, manual: p.manual, lent: true, like: p.lent.item && p.lent.item.st };
       }
       const all = this.all(targetViewer);
       const rawRoute = p.item && p.item.st && p.item.st.deepLinks ? p.item.st.deepLinks.player : "";
@@ -77364,20 +77371,21 @@ function createMoods(deps = {}) {
       // (said before anything is waited for: a close or a failure meanwhile isn't the stream's they left. One offered after
       // that, for stops in the stream lent to them, is for this playback only as well)
       const lends = lend || (maxMbps > 0 && !!veraLast.lentFrom?.(ps?.state?.selected?.streamPath?.id));
-      if (lends) veraLast.lend(item, resumedPlaybackId);
+      const lent = lends ? veraLast.lend(item, resumedPlaybackId) : null;
+      const none = () => { veraLast.unlend?.(lent); return null; };
       if (!item) {
         const checked = await veraPlayerLinkVerdict(link, { meta: veraMeta });
         if (checked.verdict !== "allow") return null;
         return !castOnly || castOk(checked.st) ? link : null;
       }
       const videoId = ps.state?.selected?.streamPath?.id;
-      if (veraItemAdultVerdict(item, veraMeta, { videoId }) !== "allow") return null;
-      if (castOnly && exact && !castOk(item)) return null;
+      if (veraItemAdultVerdict(item, veraMeta, { videoId }) !== "allow") return none();
+      if (castOnly && exact && !castOk(item)) return none();
       const forTarget = (fn) => (castOnly && typeof veraPick !== "undefined" && typeof veraPick.withCasting === "function" ? veraPick.withCasting(true, fn) : fn());
       // (which copies name the title is asked of all of them, also those a TV can't play)
       const veraNamed = veraNamedPool(ps.items.filter((x) => isUsableStream(x, ps.options.torrents) && veraItemAdultVerdict(x, veraMeta, { videoId }) === "allow"));
-      if (exact && item.d && item.d.offTitle && !veraNamed.includes(item)) return null;
-      if (typeof veraLink === "undefined") return castOnly && !castOk(item) ? null : link;
+      if (exact && item.d && item.d.offTitle && !veraNamed.includes(item)) return none();
+      if (typeof veraLink === "undefined") return castOnly && !castOk(item) ? none() : link;
       // (picked for its language in the player's Audio menu: phone.veraAudioFrom)
       const asked = quickPlay.veraAudioWish;
       const wish = asked && asked.link === key(link).replace(/^#/, "") && asked.viewer === window.__dxbi?.veraViewer?.() ? asked.name : "";
@@ -77390,19 +77398,21 @@ function createMoods(deps = {}) {
         : samePool.sort((a, b) => veraPick.rank(b.d) - veraPick.rank(a.d))));
       if (cap) same.sort((a, b) => (b.d.res === item.d.res) - (a.d.res === item.d.res));
       const candidates = exact ? [item] : [...(castOnly && !castOk(item) ? [] : [item]), ...same];
-      if (!candidates.length) return null;
+      if (!candidates.length) return none();
       const good = await veraStreamPicker.probeFirst(candidates, { budgetMs: 8000 });
       // (18+ may have been switched off while the links were checked)
       if (good) {
         const verdict = veraItemAdultVerdict(good, veraMeta, { videoId });
         veraAdultPass(good.st.deepLinks.player, verdict);
-        if (verdict !== "allow") return null;
+        if (verdict !== "allow") return none();
       }
-      if (good && !exact && (!current || current())) {
+      if (!good) return none();
+      if (current && !current()) none(); // (whoever asked has gone on)
+      else if (!exact) {
         if (!lends) veraLast.switched(good, resumedPlaybackId); // (Vera: section 24)
         else if (good !== item) veraLast.lend(good, resumedPlaybackId);
       }
-      return good ? hash(good.st.deepLinks.player) : null;
+      return hash(good.st.deepLinks.player);
     },
     } : {}),
     saveYear: () => { if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ !== "mobile") { stats.flush(); if (!stats.data) stats.load(); statsPanel.saveYear(); } },

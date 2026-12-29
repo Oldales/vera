@@ -882,4 +882,42 @@ class PlaybackHealthEngineTest {
         assertEquals(10, at)
         assertFalse("a stop's offer is the viewer's choice of stream", l.engine.offerFromStart)
     }
+
+    /** The speed goes up and down while it waits: what the button says stays what a tap gets, until the next stop */
+    @Test
+    fun aStopKeepsItsOffer() {
+        val clock = FakeClock()
+        val throughput = VeraThroughput()
+        val engine = PlaybackHealthEngine(
+            throughput = throughput,
+            lighter = listOf(
+                VeraQualityChoice("#/player/8", "1080p", 1080, 8.0, current = false),
+                VeraQualityChoice("#/player/3", "720p", 720, 3.0, current = false),
+            ),
+            initialFileMbps = 24.0, tv = false, learner = CoreLearner(clock = clock), clock = { clock.nowMs }, nanoClock = { clock.nanoNs },
+        )
+        engine.onStarted(true, "wifi", 1L)
+        throughput.onOpen(100L)
+        val l = Loading(clock, throughput, CoreLearner(clock = clock), engine)
+        fun stop() {
+            engine.onPlaybackStateChanged(PlaybackState.BUFFERING, playWhenReady = true)
+            engine.onIsPlayingChanged(false)
+        }
+        engine.onIsPlayingChanged(true)
+        feedThroughput(throughput, clock, 0, 14.0, 4_000L)
+        stop()
+        assertEquals("#/player/8", l.offerAt(14.0)!!.second.link)
+        val budget = engine.offerBudgetMbps
+        repeat(12) {
+            feedThroughput(throughput, clock, 0, 5.0, 1_000L)
+            assertEquals("#/player/8", tickBuffering(engine, 0L).ui.downgradeChoice?.link)
+        }
+        assertEquals(budget, engine.offerBudgetMbps, 0.0)
+        engine.onPlaybackStateChanged(PlaybackState.READY, playWhenReady = true)
+        engine.onIsPlayingChanged(true)
+        feedThroughput(throughput, clock, 0, 5.0, 4_000L)
+        stop()
+        repeat(4) { feedThroughput(throughput, clock, 0, 5.0, 1_000L); tickBuffering(engine, 0L) }
+        assertEquals("#/player/3", tickBuffering(engine, 0L).ui.downgradeChoice?.link)
+    }
 }

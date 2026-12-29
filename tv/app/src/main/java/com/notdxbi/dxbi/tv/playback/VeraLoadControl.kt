@@ -44,31 +44,29 @@ internal class VeraLoadControl(
 ) : LoadControl {
     // (all on the player's own thread)
     private var full = false
-    private var askedAt = -1L
+    private var preparedAt = clock()
 
     override fun shouldStartPlayback(parameters: LoadControl.Parameters): Boolean {
         if (!rules.shouldStartPlayback(parameters)) return false
-        val now = clock()
-        if (askedAt < 0) askedAt = now
         val stopped = parameters.rebuffering
-        val since = if (stopped && parameters.lastRebufferRealtimeMs != C.TIME_UNSET) parameters.lastRebufferRealtimeMs else askedAt
+        val since = if (stopped && parameters.lastRebufferRealtimeMs != C.TIME_UNSET) parameters.lastRebufferRealtimeMs else preparedAt
         val aheadMs = (parameters.bufferedDurationUs / 1000.0 / (parameters.playbackSpeed.takeIf { it > 0f } ?: 1f)).toLong()
         val goes = VeraSlowStart.goesOn(
-            ready = true, stopped = stopped, fresh = fresh, full = full, aheadMs = aheadMs, waitedMs = now - since,
+            ready = true, stopped = stopped, fresh = fresh, full = full, aheadMs = aheadMs, waitedMs = clock() - since,
             // (asked every few ms while it waits: the connection only when that could change the answer)
             slow = stopped && aheadMs < VeraSlowStart.STOP_AHEAD_MS && slow(),
         )
-        if (goes) {
-            fresh = false
-            askedAt = -1L
-        }
+        if (goes) fresh = false
         return goes
     }
 
     override fun shouldContinueLoading(parameters: LoadControl.Parameters): Boolean =
         rules.shouldContinueLoading(parameters).also { full = !it }
 
-    override fun onPrepared(playerId: PlayerId) = rules.onPrepared(playerId)
+    override fun onPrepared(playerId: PlayerId) {
+        preparedAt = clock()
+        rules.onPrepared(playerId)
+    }
     override fun onStopped(playerId: PlayerId) = rules.onStopped(playerId)
     override fun onReleased(playerId: PlayerId) = rules.onReleased(playerId)
     override fun getAllocator(playerId: PlayerId): Allocator = rules.getAllocator(playerId)

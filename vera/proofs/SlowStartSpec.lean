@@ -439,12 +439,12 @@ deriving Repr, DecidableEq
 def chose (m : Memory) (s : Nat) : Memory := { m with playing := some ⟨s, false, some s⟩ }
 def lend (m : Memory) (s : Nat) : Memory := { m with playing := some ⟨s, true, m.playing.bind (·.origin)⟩ }
 /-- `heard`: the language of borrowed sound that played at the end, when the player tells (BorrowAudioSpec, choiceAfter; what
-    a chosen stream's own file adds to it is there). -/
+    a chosen stream's own file adds to it is there). One that `played` (10 s) and failed later isn't blamed, lent or not. -/
 def closed (m : Memory) (played failed : Bool) (heard : Option Nat := none) : Memory := match m.playing with
   | none => m
   | some p => { remembered := if played && !p.lent then some p.stream else m.remembered,
                 language := if played then heard.orElse (fun _ => m.language) else m.language,
-                blamed := if failed then p.stream :: m.blamed else m.blamed, playing := none }
+                blamed := if failed && !played then p.stream :: m.blamed else m.blamed, playing := none }
 /-- The stream the next episode is matched to. -/
 def nextLike (m : Memory) : Option Nat := m.playing.bind (·.origin)
 
@@ -458,8 +458,10 @@ theorem lent_keeps_the_language_heard (m : Memory) (s l : Nat) :
 theorem lent_alone_leaves_the_language (m : Memory) (s : Nat) (played failed : Bool) :
     (closed (lend m s) played failed).language = m.language := by cases played <;> simp [closed, lend]
 
-theorem lent_failure_blames_only_itself (m : Memory) (s : Nat) (played : Bool) :
-    (closed (lend m s) played true).blamed = s :: m.blamed := by simp [closed, lend]
+theorem lent_failure_blames_only_itself (m : Memory) (s : Nat) :
+    (closed (lend m s) false true).blamed = s :: m.blamed := by simp [closed, lend]
+theorem lent_that_played_blames_nobody (m : Memory) (s : Nat) (failed : Bool) :
+    (closed (lend m s) true failed).blamed = m.blamed := by simp [closed, lend]
 
 theorem next_follows_the_choice (m : Memory) (chosen : Nat) (lends : List Nat) :
     nextLike (lends.foldl lend (chose m chosen)) = some chosen := by

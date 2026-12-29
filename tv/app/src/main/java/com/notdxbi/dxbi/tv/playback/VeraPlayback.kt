@@ -305,9 +305,9 @@ internal class VeraPlayback(
         val heavy = veraNativeTraits(release).split(", ").contains("2160p") || REMUX_REGEX.containsMatchIn(release)
         val backMs = VeraSlowStart.backMs(bytes.toLong(), health.fileMbps(), heavy)
         return VeraLoadControl(veraLoadControl(bytes, backMs), fresh = stream.optBoolean("veraSlowStart")) {
-            // (on the player's thread: slower than the file, by the last minute's bursts, else the last 10 s; unknown: no)
-            val now = SystemClock.elapsedRealtime()
-            VeraNetSpeedCore.belowFile(throughput.lineMbps(now) ?: throughput.recentMbps(now), health.fileMbps())
+            // (on the player's thread: slower than the file, by the last minute's bursts; unknown, as after a long pause: no.
+            // Not by recentMbps, which counts the seconds nothing was asked for)
+            throughput.lineMbps(SystemClock.elapsedRealtime())?.let { VeraNetSpeedCore.belowFile(it, health.fileMbps()) } == true
         }
     }
 

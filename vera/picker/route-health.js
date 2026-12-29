@@ -357,7 +357,13 @@ export function createRouteHealth(deps = {}) {
     // had chosen stays what the next episode goes by. Not known here: nothing is kept, nor blamed on the stream left)
     lend(item, playbackId) {
       const p = playbackId ? this.resumed.get(playbackId) : this.pending;
+      const before = this.pending;
       this.pending = p && item && p.gen === this.accountGen ? { ...p, item, manual: false, lent: p.lent || { item: p.item } } : null;
+      return this.pending && { before, now: this.pending };
+    },
+    // (the switch came to nothing, so [lent] never played. Unless something was told of it meanwhile)
+    unlend(lent) {
+      if (lent && this.pending === lent.now) this.pending = lent.before;
     },
     lentFrom(videoId) {
       const p = this.pending;
@@ -383,7 +389,8 @@ export function createRouteHealth(deps = {}) {
         // (nothing of the stream itself is kept, but the sound picked under it is their choice: SlowStartSpec.lean, section 6)
         const lang = o && typeof o.heard === "string" ? o.heard.trim() : "";
         if (lang && !p.film && p.metaId && (!targetViewer || targetViewer === curViewer)) rememberHeard(p.metaId, lang);
-        return fromResumed ? null : { videoId: p.videoId, manual: p.manual, lent: true };
+        // (like: the stream they had, which the next episode goes by)
+        return fromResumed ? null : { videoId: p.videoId, manual: p.manual, lent: true, like: p.lent.item && p.lent.item.st };
       }
       const all = this.all(targetViewer);
       const rawRoute = p.item && p.item.st && p.item.st.deepLinks ? p.item.st.deepLinks.player : "";
