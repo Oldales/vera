@@ -304,6 +304,7 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   plays, which is the spare), `BorrowTrack.kt` loads. A copy that isn't the winner is closed at once; of the spare only the index
   is kept, with the file's length, since its link can lead to another file by then. When the sound is lost, what's loaded plays on
   (`stop`, not `close`) while the spare gets ready, once, after 18+, the viewer and the place it led to are asked again.
+  A host that is gone never says so: `BorrowRules.givenUp` goes by the clock, not by the player, which says READY and BUFFERING in turns while its sound has run out.
   `VeraMediaGuard`'s `stillAllowed` is asked at every hop; only borrowed sound passes one. `BorrowLog.kt` writes numbers to logcat's
   `VeraBorrow`: never a connection's own message, which names the host. Every request goes through
   `BorrowPace` (one for all names of a service), including redirects and reopened responses. Use a local Range server for measurements.
