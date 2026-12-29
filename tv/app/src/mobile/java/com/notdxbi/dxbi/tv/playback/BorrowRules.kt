@@ -50,7 +50,7 @@ object BorrowRules {
         else if (streams) ENOUGH_MS else FRONT_MS
 
     fun mayStream(aheadMs: Long, left: Long, filmBufMs: Long, streamMs: Long, streams: Boolean): Boolean =
-        left < BorrowPace.RESERVE &&
+        left < (if (streams) BorrowPace.ENOUGH else BorrowPace.RESERVE) &&
             aheadMs < limit(streams, filmBufMs) &&
             (filmBufMs >= FILM_LOW_MS || streamMs < MAX_STREAM_MS)
 
@@ -198,6 +198,8 @@ class BorrowPace(private val nowMs: () -> Long) {
         const val ONE = 1000L
         const val FULL = 150 * ONE
         const val RESERVE = 20 * ONE
+        /** A stream that is open goes on until there are this many again, or each new one would end it and the next would open another */
+        const val ENOUGH = 2 * RESERVE
 
         private val hosts = ConcurrentHashMap<String, BorrowPace>()
 

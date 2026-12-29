@@ -119,7 +119,7 @@ stays and only the sound comes from the other file when the two fit; otherwise t
    the video has less than 10 seconds buffered, reading pauses with 15 seconds of sound there, or 5.5 when the video is about to stop. Unknown cluster lengths are walked in order and an MKV without usable cues is refused.
    Only when request allowance is low does one HTTP response stream the file whole: until 20 seconds ahead when the video has
    at least 10 seconds buffered, or until 5.5 seconds ahead / 8 seconds elapsed when the video has less. A seek, track change,
-   or returning request allowance cancels that response, and a short response can resume from the last byte received.
+   or 40 requests left again cancels that response, and a short response can resume from the last byte received.
 4. `BorrowSource` pre-registers standby audio slots (`VeraStandbySlots` + `VeraTrackSelector`, masked from auto-selection),
    so activating or switching a borrowed language (once 3.5 seconds are loaded: 2 to start with, and the rest for the time until the player takes it) applies a `TrackSelectionOverride` in place
    without reloading the video or flushing the video buffer. Switching back to the video's own audio reads straight from

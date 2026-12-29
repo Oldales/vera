@@ -185,7 +185,10 @@ class BorrowAudioTest {
         val full = BorrowPace.FULL
         // With request allowance, hop from the start — never open a whole-file stream.
         assertEquals(BorrowRules.Read.ROUND, BorrowRules.next(0, 60_000, full, 3, true, false))
-        assertEquals(BorrowRules.Read.ROUND, BorrowRules.next(0, 60_000, BorrowPace.RESERVE, 3, true, true, 0, 0))
+        assertEquals(BorrowRules.Read.ROUND, BorrowRules.next(0, 60_000, BorrowPace.RESERVE, 3, true, false, 0, 0))
+        // A stream that's open isn't given up for the one request that came back.
+        assertEquals(BorrowRules.Read.WHOLE, BorrowRules.next(0, 60_000, BorrowPace.ENOUGH - 1, 3, true, true, 0, 0))
+        assertEquals(BorrowRules.Read.ROUND, BorrowRules.next(0, 60_000, BorrowPace.ENOUGH, 3, true, true, 0, 0))
         assertEquals(BorrowRules.Read.WIDEN, BorrowRules.next(0, 60_000, full, 0, true, false))
         // Low request allowance allows streaming; full film buffer keeps the 15 s / 20 s hysteresis.
         assertEquals(BorrowRules.Read.WHOLE, BorrowRules.next(14_999, 60_000, 0, 3, true, false))
