@@ -378,8 +378,9 @@ class BorrowTrack(
                     buffer.ensureSpaceForWrite(s.data.size)
                     buffer.data!!.put(s.data)
                 }
+                // (`VeraShapedStream` looks at a sample first and then goes past it without its data)
+                if (flags and SampleStream.FLAG_OMIT_SAMPLE_DATA == 0) firstReadUs = minOf(firstReadUs, s.timeUs + usedUs)
                 if (flags and SampleStream.FLAG_PEEK == 0) {
-                    if (flags and SampleStream.FLAG_OMIT_SAMPLE_DATA == 0) firstReadUs = minOf(firstReadUs, s.timeUs + usedUs)
                     behindBytes += sampleBytes(s.data.size)
                     at++
                     trimBehindLocked()

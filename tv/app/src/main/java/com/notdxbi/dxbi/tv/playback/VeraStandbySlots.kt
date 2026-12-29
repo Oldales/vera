@@ -13,6 +13,7 @@ import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.RendererCapabilities
 import androidx.media3.exoplayer.audio.AudioRendererEventListener
 import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DecoderAudioRenderer
 import androidx.media3.exoplayer.audio.MediaCodecAudioRenderer
 import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
@@ -149,6 +150,9 @@ object VeraStandbySlots {
 @OptIn(UnstableApi::class)
 internal class VeraAudioRenderers(private val ours: () -> Renderer) : ArrayList<Renderer>() {
     override fun add(element: Renderer): Boolean = super.add(if (element is MediaCodecAudioRenderer) ours() else element)
+
+    /** (where Media3 puts FFmpeg's) */
+    override fun add(index: Int, element: Renderer) = super.add(index, if (element is DecoderAudioRenderer<*>) VeraShapedRenderer(element) else element)
 }
 
 /**
