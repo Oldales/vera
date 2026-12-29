@@ -67,6 +67,7 @@ object SeekPreviewRules {
     const val MAX_RES = 720
     const val MAX_RATE_MBPS = 5.0
     const val MIN_SPEED_MBPS = 15.0
+    const val MAX_OPEN_STEPS = 12
     const val MIN_HEAP_BYTES = 256L * 1024 * 1024
     const val MIN_CORES = 4
 

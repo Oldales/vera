@@ -371,7 +371,7 @@ object SeekPreviewIndex {
         var steps = 0
         val moov: ByteArray
         while (true) {
-            if (at >= bytes.size || ++steps > BorrowRules.MAX_OPEN_STEPS) throw BorrowRefused("no moov index")
+            if (at >= bytes.size || ++steps > SeekPreviewRules.MAX_OPEN_STEPS) throw BorrowRefused("no moov index")
             val b = if (at + 16 <= head.size) ByteBuffer.wrap(head, at.toInt(), 16).slice() else ByteBuffer.wrap(bytes.read(at, 16))
             if (b.remaining() < 16) throw BorrowRefused("no moov index")
             var size = b.getInt(0).toLong() and 0xFFFFFFFFL
@@ -598,7 +598,7 @@ object SeekPreviewIndex {
             return at(offset + headLen, sz.toInt())
         }
         while (firstCluster < 0) {
-            if (++steps > BorrowRules.MAX_OPEN_STEPS || place >= bytes.size) throw BorrowRefused("no MKV cluster")
+            if (++steps > SeekPreviewRules.MAX_OPEN_STEPS || place >= bytes.size) throw BorrowRefused("no MKV cluster")
             val h = at(place, 12)
             val id = ebmlId(h, 0) ?: throw BorrowRefused("broken MKV header")
             val sz = ebmlSize(h, id.second) ?: throw BorrowRefused("broken MKV header")
@@ -624,7 +624,7 @@ object SeekPreviewIndex {
         }
         if (info == null || tracks == null) throw BorrowRefused("MKV missing Info or Tracks")
         if (cues == null) {
-            if (cuesAt < 0 || ++steps > BorrowRules.MAX_OPEN_STEPS) throw BorrowRefused("MKV missing Cues")
+            if (cuesAt < 0 || ++steps > SeekPreviewRules.MAX_OPEN_STEPS) throw BorrowRefused("MKV missing Cues")
             val h = at(cuesAt, 12)
             val id = ebmlId(h, 0)?.takeIf { it.first == EBML_CUES } ?: throw BorrowRefused("MKV missing Cues")
             val sz = ebmlSize(h, id.second)?.takeIf { it.first != EBML_UNKNOWN } ?: throw BorrowRefused("MKV missing Cues")
