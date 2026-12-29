@@ -130,11 +130,15 @@ class VeraOwnText(
     private val requireMultipleAudio: Boolean = false,
     private val lateSubs: VeraLateSubs? = null,
     private val delayUs: () -> Long = { 0L },
+    private val mayReloadText: () -> Boolean = { true },
     private val onReload: () -> Unit,
 ) : MediaSource.Factory by sources {
     /** The video plays, or will as soon as it can: the player then draws all the time, and paused only about once a second */
     @Volatile
     var playing = false
+
+    /** The replay can only show an own track whose lines the extractor is keeping. */
+    internal fun keepsText(id: String?): Boolean = id != null && extractors.tracks?.keeps(id) == true
 
     override fun createMediaSource(item: MediaItem): MediaSource {
         val source = sources.createMediaSource(item)
@@ -157,6 +161,7 @@ class VeraOwnText(
                 requireMultipleAudio = requireMultipleAudio,
                 lateSubs = lateSubs,
                 delayUs = delayUs,
+                mayReloadText = mayReloadText,
             )
         }
 
@@ -196,6 +201,7 @@ class VeraOwnText(
         private val requireMultipleAudio: Boolean = false,
         private val lateSubs: VeraLateSubs? = null,
         private val delayUs: () -> Long = { 0L },
+        private val mayReloadText: () -> Boolean = { true },
         private val isAudio: (ExoTrackSelection) -> Boolean = { it.trackGroup.type == C.TRACK_TYPE_AUDIO },
         private val isText: (ExoTrackSelection) -> Boolean = { it.trackGroup.type == C.TRACK_TYPE_TEXT },
     ) : MediaPeriod by inner {
@@ -289,7 +295,7 @@ class VeraOwnText(
                         streamResetFlags[i] = true
                     }
                     // (a kind whose lines don't come here is Media3's to show, and that has none for what is loaded)
-                    if (!first && whole != true) reload = true
+                    if (!first && whole != true && mayReloadText()) reload = true
                 } else if (useOwnAudio && isAudio(picked)) {
                     val rawId = format.id.orEmpty()
                     if (VeraStandbySlots.isStandbyId(rawId)) continue

@@ -178,6 +178,10 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
 `WhatsNewSpec`, `ReleaseNotesSpec`, `RefreshReminderSpec`, `SetupWizardSpec`, `LanguageMenuSpec`, `TvNavSpec`, `TvHomeSpec`, `TvSearchSpec`, `TvSettingsSpec`, `CastRelaySpec`, `PageHistorySpec`, `NextEpisodePreloadSpec`, `EngineLockSpec`, `EngineHttpSpec`, `SyncPaceSpec`, `SyncQuotaSpec`, `CatalogStaticSpec`, `SyncPruneSpec`, `SyncStoreSpec`, …). Change the proof before the code, and keep each file clean:
 `lean vera/proofs/<File>.lean` with zero `sorry`s, errors or warnings.
 
+Jump-back subtitles on Android follow the playback position (`ReplaySubtitlesSpec.lean`).
+The track controller keeps temporary choices out of viewer preferences. Late files use the existing
+standby slots and check the replay window again before they can show.
+
 ## Stream safety
 
 - Adult and VR marker checks stay in `vera/picker/normalize.js`, ahead of ranking and the optional AI check.

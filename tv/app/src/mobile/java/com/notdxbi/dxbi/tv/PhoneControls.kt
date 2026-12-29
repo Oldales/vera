@@ -260,7 +260,7 @@ class PhoneControls(
     private var partyCode by mutableStateOf<String?>(null)
     // the gestures guide: shown the first time a video plays on this phone with a gesture on
     private var guide by mutableStateOf(
-        !VeraGestures.guideSeen(activity) && VeraGestures.ALL.any { it.key != "resumeSame" && VeraGestures.on(activity, it.key) }
+        !VeraGestures.guideSeen(activity) && VeraGestures.ALL.any { it.key != "resumeSame" && it != VeraGestures.REPLAY_SUBS && VeraGestures.on(activity, it.key) }
     )
     private var guideResumes = false
     private var partyPeople by mutableStateOf<List<String>>(emptyList())
@@ -271,7 +271,7 @@ class PhoneControls(
     private val prefs = VeraPlayerPrefs(activity, stream.optString("viewer"), stream.optString("veraTitle").ifEmpty { stream.optString("metaId") })
     // (a watch party plays at normal speed for everyone, whatever this viewer saved)
     internal val speed = VeraPlaySpeed(stream.optBoolean("party"), { prefs.speed }, { prefs.speed = it }, { exo.setPlaybackSpeed(it) })
-    private val tracks = createExoTrackController(
+    override val tracks = createExoTrackController(
         exo = exo,
         prefs = prefs,
         stream = stream,

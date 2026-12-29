@@ -41,6 +41,7 @@ import com.notdxbi.dxbi.tv.playback.veraJump
 
 /** What the player needs from its controls: the remote's ([PlayerControls]) or a phone's ([PhoneControls]) */
 interface Controls {
+    val tracks: PlayerTrackController
     val visible: Boolean
     val panelOpen: Boolean
     fun show()
@@ -143,7 +144,7 @@ class PlayerControls(
     private val prefs = VeraPlayerPrefs(activity, stream.optString("viewer"), stream.optString("veraTitle").ifEmpty { stream.optString("metaId") })
     // (after the saved choices: a watch party plays at normal speed for everyone)
     private val speed = VeraPlaySpeed(stream.optBoolean("party"), { prefs.speed }, { prefs.speed = it }, { exo.setPlaybackSpeed(it) })
-    private val tracks = createExoTrackController(
+    override val tracks = createExoTrackController(
         exo = exo,
         prefs = prefs,
         stream = stream,

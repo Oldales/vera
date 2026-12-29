@@ -1322,6 +1322,72 @@ class PlayerTrackControllerTest {
     }
 
     @Test
+    fun replayPrefersAttachedAndKeepsTheSavedOffChoice() {
+        val en = attachedSub(0, "en")
+        val fr = LateSubtitle("https://subs/fr.srt", "fr", "French")
+        val prefs = FakePrefs(subtitles = "off|on:fr|addon")
+        val player = FakePlayer(TrackSnapshot(emptyList(), listOf(en), subtitlesOn = false))
+        val c = controller(player, prefs)
+        c.onTracksChanged()
+        c.onLateSubtitlesUpdated(listOf(fr))
+
+        c.replayJump(60_000, 50_000, true, false, { true }) { _, _ -> error("already attached") }
+        c.replayJump(50_000, 40_000, true, false, { true }, null)
+        c.replayPosition(59_999)
+        assertEquals(listOf(en), player.selectedSubtitles)
+        assertTrue(c.subtitlesOn())
+
+        c.replayPosition(60_000)
+        assertFalse(c.subtitlesOn())
+        assertEquals("off|on:fr|addon", prefs.subtitles)
+        assertEquals(0, player.userSubtitleActionCount)
+    }
+
+    @Test
+    fun replayLeavesOnTracksAndManualChoiceAlone() {
+        val en = attachedSub(0, "en")
+        val fr = attachedSub(1, "fr")
+        val player = FakePlayer(TrackSnapshot(emptyList(), listOf(en, fr), subtitlesOn = false))
+        val prefs = FakePrefs(subtitles = "off")
+        val c = controller(player, prefs)
+        c.onTracksChanged()
+        c.replayJump(60_000, 50_000, true, false, { true }, null)
+        c.pickSubtitle(fr)
+        c.replayPosition(60_000)
+        c.replayJump(80_000, 70_000, true, false, { true }, null)
+        c.replayPosition(80_000)
+        assertFalse(c.replayingSubtitles)
+        assertEquals(listOf(en, fr), player.selectedSubtitles)
+        assertEquals(fr.id, c.selectedSubtitle()?.id)
+        assertEquals("on:fr|file", prefs.subtitles)
+    }
+
+    @Test
+    fun lateReplayChecksPositionAndCannotAttachByReload() {
+        val signs = attachedSub(0, "en", "Signs & Songs")
+        val en = LateSubtitle("https://subs/en.srt", "en", "English")
+        val player = FakePlayer(TrackSnapshot(emptyList(), listOf(signs), subtitlesOn = false))
+        val c = controller(player, FakePrefs(subtitles = "off"))
+        c.onTracksChanged()
+        c.onLateSubtitlesUpdated(listOf(en))
+        c.replayJump(60_000, 50_000, true, false, { true }, null)
+        assertFalse(c.replayingSubtitles)
+
+        var request: Long? = null
+        c.replayJump(60_000, 50_000, true, false, { true }) { file, ticket ->
+            assertEquals(en, file)
+            request = ticket
+        }
+        val ticket = checkNotNull(request)
+        assertTrue(c.canShowReplay(ticket, 59_999))
+        assertFalse(c.canShowReplay(ticket, 60_000))
+        c.release()
+        assertFalse(c.canShowReplay(ticket, 50_000))
+        assertTrue(player.selectedSubtitles.isEmpty())
+        assertTrue(player.attachedLate.isEmpty())
+    }
+
+    @Test
     fun subtitleChoicesDeduplicatesAlreadyAttachedLateSubtitles() {
         val late = LateSubtitle("https://subs/en.srt", "en", "English", source = "addon")
         val lateId = VeraSubtitles.lateId(late)

@@ -410,6 +410,7 @@ class ScreenTests : ScreenCase() {
             scrollTo(section)
             tap(section)
             gone("Search settings")
+            if (section == "Player") waitFor("Subtitles on jump back")
             pages("settings-" + section.lowercase().replace(Regex("[^a-z]+"), "-"))
             back()
             waitFor("Search settings")

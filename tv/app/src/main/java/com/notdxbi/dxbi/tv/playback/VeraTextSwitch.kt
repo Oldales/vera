@@ -30,16 +30,25 @@ class VeraTextSwitch(
     /** Counts what was asked for, so that an answer to something older is dropped */
     @Volatile private var turn = 0
 
-    fun show(sub: LateSubtitle) {
+    var loading = false
+        private set
+
+    /** A replay supplies a check at delivery and can let a failed request pass silently. */
+    fun show(sub: LateSubtitle, mayShow: (() -> Boolean)? = null) {
+        if (mayShow?.invoke() == false) return
         val mine = ++turn
+        loading = false
         slots.cuesOf(sub)?.let { return turnOn(sub, it) }
+        loading = mayShow == null
         val before = chosen()
         background.execute {
             val cues = get(sub, mine)
             main.execute {
                 // (another subtitle was turned on meanwhile, or all of them off)
-                if (mine != turn || chosen() != before) return@execute
-                if (cues == null) failed(sub) else turnOn(sub, cues)
+                if (mine != turn) return@execute
+                loading = false
+                if (chosen() != before || mayShow?.invoke() == false) return@execute
+                if (cues != null) turnOn(sub, cues) else if (mayShow == null) failed(sub)
             }
         }
     }
@@ -47,6 +56,7 @@ class VeraTextSwitch(
     /** What is on its way is no longer wanted */
     fun cancel() {
         turn++
+        loading = false
     }
 
     /** The viewer's timing changed, which the renderer sees by itself when it draws ([com.notdxbi.dxbi.tv.DelayedText]) */

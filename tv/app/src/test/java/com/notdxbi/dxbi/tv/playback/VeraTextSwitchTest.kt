@@ -523,6 +523,28 @@ class VeraTextSwitchTest {
     }
 
     @Test
+    fun `a replay that ends while a file is on its way leaves captions off`() {
+        var active = true
+        off()
+        switch.show(late) { active }
+        active = false
+        coming.removeFirst().run()
+        assertTrue(C.TRACK_TYPE_TEXT in parameters.disabledTrackTypes)
+        assertEquals(0, failures)
+        assertTrue(parameters.overrides.isEmpty())
+    }
+
+    @Test
+    fun `a replay file that fails leaves captions off silently`() {
+        off()
+        broken = 2
+        switch.show(late) { true }
+        coming.removeFirst().run()
+        assertTrue(C.TRACK_TYPE_TEXT in parameters.disabledTrackTypes)
+        assertEquals(0, failures)
+    }
+
+    @Test
     fun `what the player was told meanwhile stays`() {
         for (other in listOf({ off() }, { choose(english) }, { switch.cancel() })) {
             switch.show(late)

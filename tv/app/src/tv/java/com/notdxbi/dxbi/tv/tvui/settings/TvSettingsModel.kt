@@ -71,7 +71,7 @@ internal val TV_SETTINGS_SECTIONS: List<TvSettingSection> = listOf(
         icon = TvIcons.Play,
         subtitle = "Clock in the player",
         groups = listOf(
-            TvSettingGroup("Player", listOf("playerClock")),
+            TvSettingGroup("Player", listOf("playerClock", "gesture.replaySubs")),
         ),
     ),
     TvSettingSection(
