@@ -21,10 +21,9 @@ import org.json.JSONObject
 class VeraSkipTimes(
     private val context: Context,
     private val stream: JSONObject,
-    onOsHash: ((String, Long) -> Unit)? = null,
     private val tell: (String) -> Unit,
 ) {
-    private val gaps = VeraSkipGaps(stream, tell, { VeraSaved.stremio }, onOsHash)
+    private val gaps = VeraSkipGaps(stream, tell, { VeraSaved.stremio })
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var started = false
 

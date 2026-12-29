@@ -135,10 +135,6 @@ stays and only the sound comes from the other file when the two fit; otherwise t
    the file is given up and the film goes on with its own sound.
    Sound that was heard stays for jumps back, by size: 12 MiB, or 3 MiB on a phone that gives an app under 384 MiB. Each piece of
    sound counts 64 bytes more than it holds, so many small Opus pieces don't take more than that.
-   `VeraFileFacts` remembers a file's length, sound tracks, Dolby Vision profile and size, whether its server sends pieces, and the
-   day, in `noBackupFilesDir/vera-file-facts.json`: at most 500 files, 128 KB and 30 days, each under a hash with a random key of the
-   phone, only for titles the 18+ check found clean. A copy known to send one piece at a time is skipped while others open. It needs
-   the torrent's hash or the video's own hash for that; most addons' links bring neither to Vera, and then nothing is remembered.
 4. `BorrowSource` pre-registers standby audio slots (`VeraStandbySlots` + `VeraTrackSelector`, masked from auto-selection),
    so activating or switching a borrowed language (once 3.5 seconds are loaded: 2 to start with, and the rest for the time until the player takes it) applies a `TrackSelectionOverride` in place
    without reloading the video or flushing the video buffer. Switching back to the video's own audio reads straight from

@@ -16,6 +16,18 @@ import kotlin.math.sin
 
 /** Whether a borrowed sound is in time, which is only written down (vera/proofs/BorrowSyncSpec.lean, section 4) */
 class BorrowSyncCheckTest {
+    @Test
+    fun `written only for a title the 18+ check found clean`() {
+        fun may(vararg of: Pair<String, Any>) = BorrowSyncLog.mayWrite(JSONObject().apply { of.forEach { put(it.first, it.second) } })
+        assertTrue(may("veraAdult" to "clean"))
+        assertTrue(may("veraAdult" to "clean", "veraAdultAllowed" to false, "veraAdultTitle" to ""))
+        assertFalse(may())
+        assertFalse(may("veraAdult" to "adult"))
+        assertFalse(may("veraAdult" to "legacy"))
+        assertFalse(may("veraAdult" to "clean", "veraAdultAllowed" to true))
+        assertFalse(may("veraAdult" to "clean", "veraAdultTitle" to "tt1"))
+    }
+
     // ---- One window. The numbers are the prototype's for the same samples: the sounds are made by the same sum there.
 
     /** Knocks of noise that die away, at uneven times */
