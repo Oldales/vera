@@ -95,6 +95,34 @@ describe("the next episode goes on in the language that was heard", () => {
     assert.equal(french.nextEpisode(["eng"]), FR2);
   });
 
+  // (BorrowAudioSpec.lean, choiceAfter)
+  test("sound picked under an episode that started by itself counts too, and only the language changes", () => {
+    const auto = (p, opts) => {
+      p.veraLast.track(`${SHOW}:1:1`, SHOW, false, p.item(ENGLISH_4K, 1), false);
+      p.veraLast.closed(true, false, ...(opts ? [opts] : []));
+    };
+    const p = plugin();
+    p.watched(SAYS_ENGLISH);
+    const { t: _, ...chosen } = p.memory();
+    auto(p);
+    assert.deepEqual([...p.memory().langs], ["English"]);
+    auto(p, { heard: "French" });
+    const { t: _t, ...now } = p.memory();
+    assert.deepEqual(JSON.parse(JSON.stringify(now)), { ...JSON.parse(JSON.stringify(chosen)), langs: ["French"] });
+    assert.equal(p.nextEpisode(["eng"], SAYS_ENGLISH), FR2);
+    // (nothing chosen for this series yet)
+    const fresh = plugin();
+    auto(fresh);
+    assert.equal(fresh.memory(), null);
+    auto(fresh, { heard: "French" });
+    assert.equal(fresh.nextEpisode(["eng"], SAYS_ENGLISH), FR2);
+    // (someone else's by the time it closes)
+    fresh.veraLast.track(`${SHOW}:1:1`, SHOW, false, fresh.item(ENGLISH_4K, 1), false);
+    fresh.who.id = "viewer2";
+    fresh.veraLast.closed(true, false, { heard: "French" });
+    assert.equal(fresh.memory(), null);
+  });
+
   test("another viewer by the time it closes: nothing is written for either", () => {
     const p = plugin();
     p.veraLast.track(`${SHOW}:1:1`, SHOW, false, p.item(ENGLISH_4K, 1), true);

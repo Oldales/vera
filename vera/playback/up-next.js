@@ -253,7 +253,8 @@
         };
       }
       quickPlay.veraSparesVideoId = r.videoId;
-      quickPlay.spares = r.spares.slice(0, 1);
+      // (one that failed since the pick was made is no spare)
+      quickPlay.spares = r.spares.filter((x) => !veraLast.isFailedRoute(r.videoId, x.st.deepLinks.player)).slice(0, 1);
       veraLast.track(r.videoId, r.metaId, false, r.item, false); // (Vera: section 24)
       if (r.resolvedUrl && r.item && r.item.st && r.item.st.url && Date.now() - r.at < 15 * 60000 && typeof veraLink !== "undefined" && veraLink.rememberResolved) {
         veraLink.rememberResolved(r.item.st.url, r.resolvedUrl);
@@ -533,10 +534,11 @@
       if (eligible.length && (veraLast.failedRouteOf(next.id, viewer) || veraLast.hasTransientRoute(next.id, viewer))) {
         const results = await Promise.allSettled(eligible.map(withLink));
         if (!stillLive()) return true;
+        const failed = veraLast.failedNow(next.id, viewer);
         eligible = eligible.filter((raw, i) => {
           const result = results[i];
           if (result.status !== "fulfilled") return false;
-          if (veraLast.isFailedRoute(next.id, result.value.st.deepLinks.player, viewer)) return false;
+          if (failed(result.value.st.deepLinks.player)) return false;
           linked.set(raw, result.value);
           return true;
         });

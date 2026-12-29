@@ -8656,6 +8656,9 @@ function createRouteHealth(deps = {}) {
     : (metaId, entry) => {
         if (typeof quickPlay !== "undefined" && quickPlay && typeof quickPlay.remember === "function") quickPlay.remember(metaId, entry);
       };
+  const quickPlayMemory = typeof deps.quickPlayMemory === "function"
+    ? deps.quickPlayMemory
+    : (metaId) => (typeof quickPlay !== "undefined" && quickPlay && typeof quickPlay.memory === "function" ? quickPlay.memory(metaId) : null);
   const getLog = typeof deps.log === "function"
     ? () => deps.log
     : () => (typeof log === "function" ? log : null);
@@ -8812,18 +8815,24 @@ function createRouteHealth(deps = {}) {
       routes.set(route, nowFn() + this.TRANSIENT_MS);
       if (routes.size > 16) routes.delete(routes.keys().next().value);
     },
-    isFailedRoute(videoId, hash, viewerId) {
-      const route = this.route(hash);
-      if (!videoId || !route) return false;
+    isFailedRoute(videoId, hash, viewerId) { return this.failedNow(videoId, viewerId)(hash); },
+    // The same for many links of one title at once: what's saved is read a single time, at the first link that needs it
+    failedNow(videoId, viewerId) {
       const fk = this._failKey(videoId, viewerId);
-      if (this._runFails(videoId, viewerId).some((f) => f.route === route)) return true;
-      const brief = this.transientRoutes.get(fk);
-      if (brief && brief.has(route)) {
-        if (brief.get(route) > nowFn()) return true;
-        brief.delete(route);
-        if (!brief.size) this.transientRoutes.delete(fk);
-      }
-      return this.savedFailed(this.all(viewerId)[videoId]).includes(route);
+      let saved = null;
+      return (hash) => {
+        const route = this.route(hash);
+        if (!videoId || !route) return false;
+        if (this._runFails(videoId, viewerId).some((f) => f.route === route)) return true;
+        const brief = this.transientRoutes.get(fk);
+        if (brief && brief.has(route)) {
+          if (brief.get(route) > nowFn()) return true;
+          brief.delete(route);
+          if (!brief.size) this.transientRoutes.delete(fk);
+        }
+        saved ??= this.savedFailed(this.all(viewerId)[videoId]);
+        return saved.includes(route);
+      };
     },
     isTransientRoute(videoId, hash, viewerId) {
       const route = this.route(hash);
@@ -9015,11 +9024,13 @@ function createRouteHealth(deps = {}) {
           ...this.failedFields(otherFailed),
           t: nowFn(),
         };
-        if (p.manual && !p.film && p.metaId && (!targetViewer || targetViewer === curViewer)) {
-          // (what was heard, when the player says so: sound from another copy, which the file's name knows nothing of.
-          // Else what the file's name says; the picker reads both the same way. BorrowAudioSpec.lean, keptLanguages)
-          const heard = o && typeof o.heard === "string" ? o.heard.trim() : "";
-          rememberQuickPlay(p.metaId, { infoHash: p.item.hint.infoHash, filename: p.item.hint.filename, bingeGroup: p.item.hint.bingeGroup, res: p.item.d.res, provider: p.item.d.provider, langs: heard ? [heard] : p.item.d.langs });
+        // (what was heard, when the player says so: sound from another copy, which the file's name knows nothing of.
+        // Else what the file's name says; the picker reads both the same way. BorrowAudioSpec.lean, choiceAfter)
+        const heard = o && typeof o.heard === "string" ? o.heard.trim() : "";
+        if ((p.manual || heard) && !p.film && p.metaId && (!targetViewer || targetViewer === curViewer)) {
+          // (a stream that started by itself is nobody's choice, but the sound picked under it is: only that changes)
+          if (!p.manual) rememberQuickPlay(p.metaId, { ...quickPlayMemory(p.metaId), langs: [heard] });
+          else rememberQuickPlay(p.metaId, { infoHash: p.item.hint.infoHash, filename: p.item.hint.filename, bingeGroup: p.item.hint.bingeGroup, res: p.item.d.res, provider: p.item.d.provider, langs: heard ? [heard] : p.item.d.langs });
         }
       } else if (failed && o && o.transient) {
         if (validRoute) this.recordTransientRoute(p.videoId, validRoute, targetViewer);
@@ -14674,10 +14685,11 @@ const partyRules = {
       const pool = veraPick.eligible(veraStreamRules.keep(items), options);
       const near = [(x) => h.bingeGroup && x.hint.bingeGroup === h.bingeGroup, (x) => h.quality && x.hint.quality === h.quality, () => true]
         .map((same) => pool.filter(same)).find((list) => list.length);
-      const heard = h.heard ? pool.filter((x) => x.d.res <= options.limit && veraPick.playable(x.d) &&
-        (x.d.langs || []).some((lang) => veraPick.langMatch(lang, h.heard))) : [];
-      const choice = (heard.length ? veraPick.choose(heard, null, options) : null) ||
-        (near ? veraPick.choose(near, null, options) : null);
+      // (the language heard in the episode before is weighed as Play weighs it, not first of all: vera/playback/up-next.js.
+      // From the whole list: [pool] has only the viewer's own languages left when a copy has one)
+      const choice = h.heard
+        ? veraPick.choose(items, { bingeGroup: h.bingeGroup, res: parseInt(h.quality, 10) || 0, langs: [h.heard] }, options)
+        : near ? veraPick.choose(near, null, options) : null;
       return choice && choice.item;
     }
 
@@ -51213,7 +51225,8 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         };
       }
       quickPlay.veraSparesVideoId = r.videoId;
-      quickPlay.spares = r.spares.slice(0, 1);
+      // (one that failed since the pick was made is no spare)
+      quickPlay.spares = r.spares.filter((x) => !veraLast.isFailedRoute(r.videoId, x.st.deepLinks.player)).slice(0, 1);
       veraLast.track(r.videoId, r.metaId, false, r.item, false); // (Vera: section 24)
       if (r.resolvedUrl && r.item && r.item.st && r.item.st.url && Date.now() - r.at < 15 * 60000 && typeof veraLink !== "undefined" && veraLink.rememberResolved) {
         veraLink.rememberResolved(r.item.st.url, r.resolvedUrl);
@@ -51493,10 +51506,11 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       if (eligible.length && (veraLast.failedRouteOf(next.id, viewer) || veraLast.hasTransientRoute(next.id, viewer))) {
         const results = await Promise.allSettled(eligible.map(withLink));
         if (!stillLive()) return true;
+        const failed = veraLast.failedNow(next.id, viewer);
         eligible = eligible.filter((raw, i) => {
           const result = results[i];
           if (result.status !== "fulfilled") return false;
-          if (veraLast.isFailedRoute(next.id, result.value.st.deepLinks.player, viewer)) return false;
+          if (failed(result.value.st.deepLinks.player)) return false;
           linked.set(raw, result.value);
           return true;
         });

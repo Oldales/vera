@@ -29,6 +29,9 @@ export function createRouteHealth(deps = {}) {
     : (metaId, entry) => {
         if (typeof quickPlay !== "undefined" && quickPlay && typeof quickPlay.remember === "function") quickPlay.remember(metaId, entry);
       };
+  const quickPlayMemory = typeof deps.quickPlayMemory === "function"
+    ? deps.quickPlayMemory
+    : (metaId) => (typeof quickPlay !== "undefined" && quickPlay && typeof quickPlay.memory === "function" ? quickPlay.memory(metaId) : null);
   const getLog = typeof deps.log === "function"
     ? () => deps.log
     : () => (typeof log === "function" ? log : null);
@@ -185,18 +188,24 @@ export function createRouteHealth(deps = {}) {
       routes.set(route, nowFn() + this.TRANSIENT_MS);
       if (routes.size > 16) routes.delete(routes.keys().next().value);
     },
-    isFailedRoute(videoId, hash, viewerId) {
-      const route = this.route(hash);
-      if (!videoId || !route) return false;
+    isFailedRoute(videoId, hash, viewerId) { return this.failedNow(videoId, viewerId)(hash); },
+    // The same for many links of one title at once: what's saved is read a single time, at the first link that needs it
+    failedNow(videoId, viewerId) {
       const fk = this._failKey(videoId, viewerId);
-      if (this._runFails(videoId, viewerId).some((f) => f.route === route)) return true;
-      const brief = this.transientRoutes.get(fk);
-      if (brief && brief.has(route)) {
-        if (brief.get(route) > nowFn()) return true;
-        brief.delete(route);
-        if (!brief.size) this.transientRoutes.delete(fk);
-      }
-      return this.savedFailed(this.all(viewerId)[videoId]).includes(route);
+      let saved = null;
+      return (hash) => {
+        const route = this.route(hash);
+        if (!videoId || !route) return false;
+        if (this._runFails(videoId, viewerId).some((f) => f.route === route)) return true;
+        const brief = this.transientRoutes.get(fk);
+        if (brief && brief.has(route)) {
+          if (brief.get(route) > nowFn()) return true;
+          brief.delete(route);
+          if (!brief.size) this.transientRoutes.delete(fk);
+        }
+        saved ??= this.savedFailed(this.all(viewerId)[videoId]);
+        return saved.includes(route);
+      };
     },
     isTransientRoute(videoId, hash, viewerId) {
       const route = this.route(hash);
@@ -388,11 +397,13 @@ export function createRouteHealth(deps = {}) {
           ...this.failedFields(otherFailed),
           t: nowFn(),
         };
-        if (p.manual && !p.film && p.metaId && (!targetViewer || targetViewer === curViewer)) {
-          // (what was heard, when the player says so: sound from another copy, which the file's name knows nothing of.
-          // Else what the file's name says; the picker reads both the same way. BorrowAudioSpec.lean, keptLanguages)
-          const heard = o && typeof o.heard === "string" ? o.heard.trim() : "";
-          rememberQuickPlay(p.metaId, { infoHash: p.item.hint.infoHash, filename: p.item.hint.filename, bingeGroup: p.item.hint.bingeGroup, res: p.item.d.res, provider: p.item.d.provider, langs: heard ? [heard] : p.item.d.langs });
+        // (what was heard, when the player says so: sound from another copy, which the file's name knows nothing of.
+        // Else what the file's name says; the picker reads both the same way. BorrowAudioSpec.lean, choiceAfter)
+        const heard = o && typeof o.heard === "string" ? o.heard.trim() : "";
+        if ((p.manual || heard) && !p.film && p.metaId && (!targetViewer || targetViewer === curViewer)) {
+          // (a stream that started by itself is nobody's choice, but the sound picked under it is: only that changes)
+          if (!p.manual) rememberQuickPlay(p.metaId, { ...quickPlayMemory(p.metaId), langs: [heard] });
+          else rememberQuickPlay(p.metaId, { infoHash: p.item.hint.infoHash, filename: p.item.hint.filename, bingeGroup: p.item.hint.bingeGroup, res: p.item.d.res, provider: p.item.d.provider, langs: heard ? [heard] : p.item.d.langs });
         }
       } else if (failed && o && o.transient) {
         if (validRoute) this.recordTransientRoute(p.videoId, validRoute, targetViewer);

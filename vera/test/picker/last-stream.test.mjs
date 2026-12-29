@@ -383,7 +383,7 @@ describe("the stream that last played (phone)", { skip }, () => {
     assert.match(source, /veraPlayed: \(played, failed, opts\) => \{ try \{ stats\.flush\(\); \} catch \(_\) \{ \/\* no stats here \*\/ \} return veraLast\.closed\(!!played, !!failed, opts\); \}/);
     assert.match(source, /\/\/ \(Vera: a library file plays as it is[^\n]*\n[^\n]*\n\s+quickPlay\.spares = \[\]; veraLast\.pending = null;/);
     assert.match(source, /if \(veraLabel && veraNextItem\) veraLast\.again\(veraNextItem\);/);
-    assert.match(source, /quickPlay\.spares = r\.spares\.slice\(0, 1\);\n\s+veraLast\.track\(r\.videoId, r\.metaId, false, r\.item, false\);/);
+    assert.match(source, /quickPlay\.spares = r\.spares\.filter\(\(x\) => !veraLast\.isFailedRoute\(r\.videoId, x\.st\.deepLinks\.player\)\)\.slice\(0, 1\);\n\s+veraLast\.track\(r\.videoId, r\.metaId, false, r\.item, false\);/);
   });
 });
 

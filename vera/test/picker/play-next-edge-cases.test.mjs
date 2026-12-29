@@ -155,6 +155,34 @@ describe("Play Next uses the last sound and playable routes", () => {
     h.veraLast.invalidateRoute(fresh.videoId, fresh.hash, "v1", "broken");
     assert.equal(await h.veraNextApp.peekAsync(2000, { playbackId: "p" }), null);
   });
+
+  test("a spare that failed after the pick was made isn't handed over with it", async () => {
+    for (const fails of [false, true]) {
+      const h = nextHarness({ streams: [spoken(2160, "AAA", "ENGLISH"), spoken(1080, "BBB", "ENGLISH")], quality: "2160" });
+      h.ctx.location.hash = key;
+      await h.veraNext.start(key, { playbackId: "p" });
+      const ready = h.veraNextApp.peek("p"), spare = ready.spares[0];
+      assert.ok(spare);
+      if (fails) h.veraLast.invalidateRoute(ready.videoId, spare.st.deepLinks.player, "v1", "broken");
+      assert.equal(h.veraNextApp.commit(ready), ready.hash);
+      assert.equal(h.ctx.quickPlay.spares.length, fails ? 0 : 1);
+    }
+  });
+
+  test("one failed link among many copies: what's saved is read a few times, not once for each copy", async () => {
+    const many = Array.from({ length: 60 }, (_, i) => spoken(1080, `C${i}`, "ENGLISH"));
+    const h = nextHarness({ streams: many, quality: "2160" });
+    h.ctx.location.hash = key;
+    await h.veraNext.start(key, { playbackId: "p" });
+    const first = h.veraNextApp.peek("p");
+    h.veraLast.invalidateRoute(first.videoId, first.hash, "v1", "broken");
+    let reads = 0;
+    const { get } = h.ctx.store;
+    h.ctx.store.get = (...a) => { reads++; return get(...a); };
+    const fresh = await h.veraNextApp.peekAsync(2000, { playbackId: "p" });
+    assert.ok(fresh && fresh.hash !== first.hash);
+    assert.ok(reads < 20, `${reads} reads`);
+  });
 });
 
 describe("REV 132 Play Next picker fixes", () => {

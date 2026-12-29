@@ -373,6 +373,16 @@ theorem lost_isnt_kept (p : Player) (lang slot selected : Option Nat) (t : Nat) 
     keptLanguages (heard (step p .pickOwn) lang slot selected played false) file = file := by
   cases slot <;> simp [heard, step, h, keptLanguages]
 
+/-- The languages the series' choice has after a close. A stream the viewer picked brings its own; one that started by itself
+    (Play Next, a resume) changes only what the player told, and nothing when it told nothing. -/
+def choiceAfter (picked : Bool) (told : Option Nat) (file old : List Nat) : List Nat :=
+  if picked then keptLanguages told file else keptLanguages told old
+
+theorem heard_is_kept_however_it_started (picked : Bool) (l : Nat) (file old : List Nat) :
+    choiceAfter picked (some l) file old = [l] := by
+  cases picked <;> rfl
+theorem automatic_start_alone_changes_nothing (file old : List Nat) : choiceAfter false none file old = old := rfl
+
 /-- With a known heard language, a prepared pick must explicitly match it or have been picked with it. -/
 def reuseNext (heard picked : Option Nat) (fits : Bool) : Bool :=
   heard.isNone || heard == picked || fits
