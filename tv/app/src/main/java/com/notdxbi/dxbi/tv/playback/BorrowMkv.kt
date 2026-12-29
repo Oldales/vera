@@ -607,7 +607,8 @@ class BorrowMkv private constructor(
                 val flagLacing = number(0x9C) ?: 1L
                 allTracks += TrackMeta(number, type, codecId, defaultDurationNs, flagLacing)
                 if (type == 2L) spoken++
-                val format = formats.firstOrNull { it.first.toLong() == number }?.second ?: continue
+                val format = formats.firstOrNull { it.first.toLong() == number }?.second
+                    ?: (if (type == 2L) dts(tracks, say, number, codecId) else null) ?: continue
                 if (format.drmInitData != null) continue
                 val coding = say.firstOrNull { it.id == 0x6D80L }
                 val before = if (coding == null) null else before(tracks, coding) ?: continue
@@ -616,9 +617,26 @@ class BorrowMkv private constructor(
                 val roles = (if (number(0x55AF) == 1L) C.ROLE_FLAG_COMMENTARY else 0) or (if (number(0x55AC) == 1L) C.ROLE_FLAG_DESCRIBES_VIDEO else 0)
                 sounds += if (roles == 0) format else format.buildUpon().setRoleFlags(format.roleFlags or roles).build()
             }
+            if (sounds.isEmpty()) throw BorrowRefused("no sound in its header")
             val durationMs = (lasts * scale / 1_000_000).toLong()
             val subtitles = DevicePlatform.indexBorrowSubtitles(body, first, bytes.size, scale, tracks, cues, durationMs, attachmentsAt)
             return BorrowMkv(bytes, durationMs, sounds, known, times.keys.toLongArray(), timesUs, scale, all = sounds.size == spoken, allTracks = allTracks, fileSize = bytes.size, subtitles = subtitles)
+        }
+
+        /**
+         * A DTS track: Media3's reader waits for its first sound to tell whether it's DTS-HD, and there's none here. FFmpeg, which plays
+         * every borrowed one, takes both for DTS and finds out by itself. (Of a track marked as lossless the reader says so at once.)
+         */
+        private fun dts(b: ByteArray, say: List<Part>, number: Long, codecId: String): Format? {
+            if (codecId != "A_DTS") return null
+            fun words(id: Long) = say.firstOrNull { it.id == id }?.let { String(b, it.from, it.to - it.from, Charsets.UTF_8).trimEnd('\u0000') }
+            val audio = say.firstOrNull { it.id == 0xE1L }?.let { parts(b, it.from, it.to) }.orEmpty()
+            return Format.Builder().setId(number.toString()).setSampleMimeType(MimeTypes.AUDIO_DTS)
+                // (a file that doesn't say its language means English)
+                .setLanguage(words(0x22B59D) ?: words(0x22B59C) ?: "eng").setLabel(words(0x536E))
+                .setChannelCount(audio.firstOrNull { it.id == 0x9FL }?.let { uint(b, it.from, it.to - it.from).toInt() } ?: 1)
+                .setSampleRate(audio.firstOrNull { it.id == 0xB5L }?.let { float(b, it).toInt() } ?: 8000)
+                .build()
         }
 
         private fun framesPerSec(type: Long, codecId: String, defaultDurationNs: Long): Double {

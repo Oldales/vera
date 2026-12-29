@@ -109,7 +109,7 @@ stays and only the sound comes from the other file when the two fit; otherwise t
 1. The page names the languages and up to four copies to try (`vera/playback/borrow-audio.js`), from the streams it has
    already found and may play: the 18+ check, Wrong video, hidden streams and "not cached" all hold here too.
 2. `BorrowPool` opens them side by side, only as far as their tracks and index (`BorrowLink`, `BorrowFile`, `BorrowMkv`,
-   `BorrowMp4`), with at most 14 requests each, and waits 2 s after the first that fits. One fits when it has the language, is as
+   `BorrowMp4`), with at most 14 requests each, and waits 0.8 s after the first that fits. One fits when it has the language, is as
    long as the video within 500 ms, and its host sends several pieces of a file in one answer. A copy that turns out not to have
    the language, whatever its name says, isn't switched to either. Of those that fit, one that says it's another region's kind of the
    language comes last. Then the cheapest for its host plays: at most a request a second, MP4 before MKV, fewer requests, another

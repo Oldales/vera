@@ -178,6 +178,31 @@ theorem stays_when_all_are_gone (video : Nat) (found : List Found) (l : List (In
     simp [h c hc]
   simp [answer, none_lends, this]
 
+/-- Before it says that it couldn't be had, it tries once more: a service that has just refused, or couldn't be reached, often
+    answers a moment later. [wire]: a copy failed by its connection, not by what's in it. [offered]: the page named any at all
+    (the menu had the language, so none is a page that wasn't ready). [link]: there's a copy to play instead. A sound that comes
+    by itself never changes the video, so for that one a link counts for nothing. -/
+def triesAgain (round : Nat) (found byItself link offered wire : Bool) : Bool :=
+  round == 0 && !found && (byItself || !link) && (wire || !offered)
+
+theorem tries_twice_at_most (round : Nat) (f b l o w : Bool) (h : 0 < round) : triesAgain round f b l o w = false := by
+  cases round with
+  | zero => omega
+  | succ n => simp [triesAgain]
+
+/-- Copies that were read and don't fit aren't read again. -/
+theorem not_again_for_whats_in_them (round : Nat) (f b l : Bool) : triesAgain round f b l true false = false := by
+  simp [triesAgain]
+
+/-- With sound there, or a copy the viewer's own pick can go on with, nobody waits for a second round. -/
+theorem no_wait_with_an_answer (round : Nat) (b l o w : Bool) :
+    triesAgain round true b l o w = false ∧ triesAgain round false false true o w = false := by
+  simp [triesAgain]
+
+/-- It never says so after one round in which only the connection failed. -/
+theorem no_giving_up_on_the_connection (o : Bool) : triesAgain 0 false false false o true = true := by
+  simp [triesAgain]
+
 /-! ## 3. How often a host is asked
 
   A bucket of `most` requests that fills by one a second. Times in milliseconds, the bucket in thousandths of a request. -/
@@ -1081,7 +1106,7 @@ theorem ready_starts_at_once (place loaded moved : Nat) (h : readyMs ≤ loaded 
   Not while the film itself still has little there: both would wait. Milliseconds. `left`: of the film, from where it is.
   `loading`: false when the film's buffer is full, or all of it is there. `played`: since it started. -/
 
-def resumeBufferMs : Nat := 15000
+def resumeBufferMs : Nat := 5000
 def resumeWaitMs : Nat := 30000
 
 def mayResume (video ahead left : Nat) (loading playing : Bool) (played : Nat) : Bool :=
@@ -1103,6 +1128,45 @@ theorem always_comes (video ahead left played : Nat) (loading : Bool) (hv : 0 < 
     simp [mayResume, hv, this]
   · simp [mayResume, hv, h]
   · simp [mayResume, hv, h]
+
+/-! When the player goes down with it. Two ways: the player says it can't go on (`itsFault`), or the whole app closes
+  (`wentDown`, looked at the next time: it was marked as playing, and the app's last end was a crash). Either way the film has its own
+  sound to go on with, so a borrowed one costs the viewer their film once at most. -/
+
+/-- `renderer`: what failed is what plays a track, and `sound`: that track is a sound. `unexpected`: the player doesn't say what. -/
+def itsFault (borrowedPlays renderer sound unexpected : Bool) : Bool := borrowedPlays && ((renderer && sound) || unexpected)
+
+def wentDown (marked crashedSince : Bool) : Bool := marked && crashedSince
+
+def comesBack (saved has down : Bool) : Bool := saved && !has && !down
+
+/-- A film that fails with its own sound on, or for its picture, fails as it did before there was any borrowing. -/
+theorem films_own_failure_stays (r s u : Bool) : itsFault false r s u = false ∧ itsFault true true false false = false := by
+  simp [itsFault]
+
+/-- After `itsFault` the video's own sound plays, which is never at fault itself: there's no second round. -/
+theorem fails_with_it_once (p : Player) (t : Nat) (r s u : Bool) (h : p.sound = .borrowed t) :
+    itsFault (decide ((step p (.lost t)).sound ≠ .own)) r s u = false := by simp [itsFault, step, h]
+
+theorem not_back_after_a_crash (saved has : Bool) : comesBack saved has (wentDown true true) = false := by simp [comesBack, wentDown]
+
+/-- Closed by the viewer or by the phone, with the sound still marked: it comes back as ever. -/
+theorem back_after_any_other_end (marked : Bool) : comesBack true false (wentDown marked false) = true := by simp [comesBack, wentDown]
+
+/-! Before it's borrowed at all (`BorrowRules.opens`): the player only sees a stand-in's format when it chooses, so what a decoder and the
+  phone's sound output need of the real one is asked here. A copy that can't be opened is passed over like one without the language. -/
+
+/-- `needsSetup`: its decoder takes a setup from the file's header, `setup`: which is there. `out`: the phone's sound output takes that
+    many channels at that rate (or the header doesn't say, and the decoder will). -/
+def opens (compiled needsSetup setup out : Bool) : Bool := compiled && (!needsSetup || setup) && out
+
+theorem opens_only_what_plays (c n s o : Bool) (h : opens c n s o = true) : c = true ∧ (n = true → s = true) ∧ o = true := by
+  cases c <;> cases n <;> cases s <;> cases o <;> simp_all [opens]
+
+/-- The piece of sound that is compared with the video's (`BorrowTrack.window`) ends no earlier than it begins, in whatever order a file's
+    times are: its end is looked for from its beginning on, and the last sample is one. -/
+theorem window_has_an_end (time : Nat → Nat) (n first till : Nat) (hf : first < n) (hl : till ≤ time (n - 1)) :
+    ∃ last, first ≤ last ∧ last < n ∧ till ≤ time last := ⟨n - 1, by omega, by omega, hl⟩
 
 /-! When it's given up (`BorrowRules.givenUp`). A host that says no is lost at once. One that can't be reached any more says
   nothing: it's asked again and again, so a clock decides. All in milliseconds; [silent] counts for as long as the sound has

@@ -95,6 +95,8 @@ internal class BorrowSyncCheck(context: Context, adult: Boolean, private val own
             if (a != null && b != null && !stop) look = BorrowSyncMatch.look(a, b)
         } catch (e: Exception) { // (Media3's decoders throw kinds of their own; nothing hangs on this window)
             Log.w(TAG, "a window couldn't be compared: ${e.javaClass.simpleName}")
+        } catch (e: OutOfMemoryError) {
+            Log.w(TAG, "no memory to compare a window")
         }
         val cpu = (Debug.threadCpuTimeNanos() - began) / 1_000_000
         main.post {

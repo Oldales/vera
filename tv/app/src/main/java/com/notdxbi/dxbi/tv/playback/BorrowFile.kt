@@ -98,7 +98,8 @@ abstract class BorrowFile(val durationMs: Long, val sounds: List<Format>, val al
         /** One index is taken apart at a time: a large one takes several times its size for a moment */
         internal val INDEX = Any()
 
-        /** The sound tracks the player's own reader finds in [header], a file with nothing after its header */
+        /** The sound tracks the player's own reader finds in [header], a file with nothing after its header. It says nothing yet of one it
+         *  wants to hear first (DTS in an MKV), so none can also mean that. */
         internal fun formats(reader: Extractor, header: ByteArray): List<Pair<Int, Format>> {
             val tracks = LinkedHashMap<Int, Format?>()
             var done = false
@@ -122,7 +123,6 @@ abstract class BorrowFile(val durationMs: Long, val sounds: List<Format>, val al
                 while (!done && reader.read(input, go) == Extractor.RESULT_CONTINUE) Unit
             } catch (e: java.io.EOFException) {
                 // (the header is all there is)
-                if (tracks.isEmpty()) throw BorrowRefused("no sound in its header")
             }
             return tracks.mapNotNull { (id, format) -> format?.let { id to it } }
         }

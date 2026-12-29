@@ -1,5 +1,7 @@
 package com.notdxbi.dxbi.tv.playback
 
+import android.media.AudioFormat
+import android.media.AudioTrack
 import android.util.Log
 import androidx.annotation.OptIn
 import androidx.compose.runtime.getValue
@@ -8,16 +10,21 @@ import androidx.compose.runtime.setValue
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.common.util.Util
 import androidx.media3.decoder.ffmpeg.FfmpegLibrary
+import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.MediaSource
 import com.notdxbi.dxbi.tv.BuildConfigVersion
 import com.notdxbi.dxbi.tv.DevicePlatform
 import com.notdxbi.dxbi.tv.PlaybackBus
 import com.notdxbi.dxbi.tv.PlayerHost
+import com.notdxbi.dxbi.tv.diagnostics.VeraCrashLog
+import com.notdxbi.dxbi.tv.diagnostics.VeraExit
 import com.notdxbi.dxbi.tv.diagnostics.VeraHttp
 import java.io.IOException
 import java.util.Collections
@@ -162,6 +169,7 @@ class BorrowedAudio(
         exo = null
         stop()
         scope.cancel()
+        prefs.borrowedSince = null
         if (checks.isInitialized()) check?.close()
         track?.close()
         track = null
@@ -230,6 +238,7 @@ class BorrowedAudio(
         turns.pickOwn()
         stop()
         prefs.borrowed = null
+        prefs.borrowedSince = null
     }
 
     /**
@@ -312,7 +321,35 @@ class BorrowedAudio(
     private fun again() {
         val (name, code, region) = prefs.borrowed?.split('|')?.takeIf { it.size == 3 } ?: return
         val language = BorrowLanguage(name, code, region)
-        if (!BorrowRules.has(spoken(), language, stream.optString("originalLanguage"))) pick(language, byItself = true)
+        val since = prefs.borrowedSince
+        val crashed = since != null && VeraExit.crashedSince(host.activity, since)
+        if (BorrowRules.comesBack(saved = true, BorrowRules.has(spoken(), language, stream.optString("originalLanguage")), marked = since != null, crashed)) pick(language, byItself = true)
+        else if (crashed) {
+            Log.w(TAG, "the app closed on it the last time: it stays off")
+            prefs.borrowed = null
+            prefs.borrowedSince = null
+            host.flash("Vera closed with the ${language.name} audio on last time, so it's off now. You can pick it again under Audio", 6000)
+        }
+    }
+
+    /** The player can't go on. When that's this sound's doing the film does, with its own: true. */
+    fun failed(error: PlaybackException): Boolean {
+        val exo = exo ?: return false
+        val e = error as? ExoPlaybackException ?: return false
+        val mime = e.rendererFormat?.sampleMimeType
+        // (a sound output that fails doesn't always say for which track, but it's one of the sound's own codes)
+        val sound = MimeTypes.isAudio(mime) || error.errorCode in PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED..PlaybackException.ERROR_CODE_AUDIO_TRACK_OFFLOAD_INIT_FAILED
+        val plays = turns.sound == BorrowTurns.Sound.BORROWED && track != null
+        if (!BorrowRules.itsFault(plays, e.type == ExoPlaybackException.TYPE_RENDERER, sound, e.type == ExoPlaybackException.TYPE_UNEXPECTED)) return false
+        Log.w(TAG, "the player failed on ${track?.format?.sampleMimeType}: ${error.errorCodeName}", error)
+        VeraCrashLog.record(host.activity, "player", "failed", null, error.errorCode)
+        val name = has?.name ?: "borrowed"
+        stop()
+        drop()
+        prefs.borrowed = null
+        host.flash("The $name audio doesn't play on this device. Back to the video's own", 5000)
+        exo.prepare()
+        return true
     }
 
     private fun viewerMatches(): Boolean {
@@ -352,57 +389,23 @@ class BorrowedAudio(
         failed -= language
         stateChanged()
         asking = scope.launch {
-            lengthMismatch = false
-            val from = page("phone.veraAudioFrom", language.name) as? JSONObject
-            val copies = from?.optJSONArray("copies")?.let { l -> (0 until l.length()).map { l.getJSONObject(it) } }.orEmpty().map { c ->
-                val headers = c.optJSONObject("headers")
-                BorrowCopySpec(
-                    url = c.getString("url"),
-                    headers = headers?.keys()?.asSequence()?.associateWith(headers::getString).orEmpty(),
-                    infoHash = c.optString("infoHash"),
-                    fileIdx = c.optInt("fileIdx", -1),
-                )
-            }
-            var link = from?.optString("link").orEmpty()
-            val without = Collections.synchronizedSet(LinkedHashSet<String>())
-            val exoNow = exo
-            val vHost = videoHost()
-            val skipped = Collections.synchronizedSet(LinkedHashSet<BorrowCopySpec>())
             val openStartMs = now()
-            suspend fun openAll(some: List<BorrowCopySpec>, maySkip: Boolean) = if (exoNow == null) BorrowOpenOutcome(null, null, 0L, 0, 0L, 0, 0, false)
-                else BorrowPool.openParallel(
-                    copies = some,
-                    videoHost = vHost,
-                    stillAllowed = ::stillAllowed,
-                    openOne = { copy, registerCancel, addStats -> openCandidate(copy, exoNow.duration, language, without, if (maySkip) skipped else null, registerCancel, addStats) },
-                    atOnce = limits.copiesAtOnce,
-                )
-            var openOutcome = openAll(copies, maySkip = copies.size > 1)
-            // (what's remembered only saves work: with nothing else there, those left out are tried after all)
-            if (openOutcome.winner == null && skipped.isNotEmpty()) openOutcome = openAll(skipped.toList(), maySkip = false)
-            var chosen = openOutcome.winner
-            var keptSpare = openOutcome.spare
-            var found: BorrowTrack? = null
-            val primeStartMs = now()
             // (the last copy has what's left of [ALL_MS])
             fun left() = minOf(PRIME_MS, ALL_MS - (now() - openStartMs))
-            if (chosen != null) {
-                found = primeOpened(chosen, language, left())
-                if (found == null && keptSpare != null) {
-                    val promoted = promoteSpareLink(keptSpare, without)
-                    keptSpare = null
-                    if (promoted != null) {
-                        chosen = promoted
-                        found = primeOpened(promoted, language, left())
-                    }
-                }
+            var round = look(language, byItself, ::left)
+            if (BorrowRules.triesAgain(0, round.found != null, byItself, round.link.isNotEmpty(), round.copies.isNotEmpty(), round.wire) && left() > AGAIN_MS && stillAllowed()) {
+                Log.i(TAG, "none of ${round.copies.size}, once more")
+                delay(AGAIN_MS)
+                round = look(language, byItself, ::left)
             }
-            val primeWallMs = now() - primeStartMs
+            var found = round.found
+            var keptSpare = round.spare
+            val chosen = round.chosen
+            val openOutcome = round.outcome
+            val copies = round.copies
+            val link = round.link
+            val vHost = videoHost()
             val mismatch = found == null && byItself && lengthMismatch
-            // A copy refused at a redirect or found to lack the language cannot be the video fallback, nor one that's gone.
-            if (found == null && link.isNotEmpty() && without.isNotEmpty() && !byItself) {
-                link = (page("phone.veraAudioFrom", language.name, JSONArray(without.toList())) as? JSONObject)?.optString("link").orEmpty()
-            }
             val allowed = stillAllowed()
             if (!allowed) {
                 found?.close()
@@ -432,7 +435,7 @@ class BorrowedAudio(
                 sparePresent = keptSpare != null,
                 spareSameHostAsWinner = keptSpare != null && chosen != null && BorrowRules.sameServiceKey(keptSpare.host) == BorrowRules.sameServiceKey(chosen.host),
                 openWallMs = openOutcome.openWallMs,
-                primeWallMs = primeWallMs,
+                primeWallMs = round.primeWallMs,
                 openRequests = openOutcome.openRequests,
                 openBytes = openOutcome.openBytes,
                 failoverReason = "none",
@@ -470,6 +473,67 @@ class BorrowedAudio(
         }
     }
 
+    /** What one look at the copies came to. [wire]: one failed by its connection, not by what's in it. */
+    private class Round(
+        val copies: List<BorrowCopySpec>, val outcome: BorrowOpenOutcome, val chosen: BorrowOpened?, val spare: BorrowSpare?,
+        val found: BorrowTrack?, val link: String, val wire: Boolean, val primeWallMs: Long,
+    )
+
+    /** Asks the page for the copies that have [language], opens them and loads the best one's sound */
+    private suspend fun look(language: BorrowLanguage, byItself: Boolean, left: () -> Long): Round {
+        lengthMismatch = false
+        val wire = java.util.concurrent.atomic.AtomicBoolean(false)
+        val from = page("phone.veraAudioFrom", language.name) as? JSONObject
+        val copies = from?.optJSONArray("copies")?.let { l -> (0 until l.length()).map { l.getJSONObject(it) } }.orEmpty().map { c ->
+            val headers = c.optJSONObject("headers")
+            BorrowCopySpec(
+                url = c.getString("url"),
+                headers = headers?.keys()?.asSequence()?.associateWith(headers::getString).orEmpty(),
+                infoHash = c.optString("infoHash"),
+                fileIdx = c.optInt("fileIdx", -1),
+            )
+        }
+        var link = from?.optString("link").orEmpty()
+        val without = Collections.synchronizedSet(LinkedHashSet<String>())
+        val exoNow = exo
+        val vHost = videoHost()
+        val skipped = Collections.synchronizedSet(LinkedHashSet<BorrowCopySpec>())
+        suspend fun openAll(some: List<BorrowCopySpec>, maySkip: Boolean) = if (exoNow == null) BorrowOpenOutcome(null, null, 0L, 0, 0L, 0, 0, false)
+            else BorrowPool.openParallel(
+                copies = some,
+                videoHost = vHost,
+                stillAllowed = ::stillAllowed,
+                openOne = { copy, registerCancel, addStats -> openCandidate(copy, exoNow.duration, language, without, if (maySkip) skipped else null, { wire.set(true) }, registerCancel, addStats) },
+                atOnce = limits.copiesAtOnce,
+            )
+        var openOutcome = openAll(copies, maySkip = copies.size > 1)
+        // (what's remembered only saves work: with nothing else there, those left out are tried after all)
+        if (openOutcome.winner == null && skipped.isNotEmpty()) openOutcome = openAll(skipped.toList(), maySkip = false)
+        var chosen = openOutcome.winner
+        var keptSpare = openOutcome.spare
+        var found: BorrowTrack? = null
+        val primeStartMs = now()
+        if (chosen != null) {
+            found = primeOpened(chosen, language, left())
+            if (found == null && keptSpare != null) {
+                val promoted = promoteSpareLink(keptSpare, without)
+                keptSpare = null
+                if (promoted != null) {
+                    chosen = promoted
+                    found = primeOpened(promoted, language, left())
+                }
+            }
+        }
+        val primeWallMs = now() - primeStartMs
+        // A copy refused at a redirect or found to lack the language cannot be the video fallback, nor one that's gone.
+        if (found == null && link.isNotEmpty() && without.isNotEmpty() && !byItself) {
+            link = (page("phone.veraAudioFrom", language.name, JSONArray(without.toList())) as? JSONObject)?.optString("link").orEmpty()
+        }
+        // (opened well, and its sound never came)
+        if (chosen != null && found == null) wire.set(true)
+        return Round(copies, openOutcome, chosen, keptSpare, found, link, wire.get(), primeWallMs)
+    }
+
     private fun wholeBps(of: BorrowOpened?): Long =
         if (of?.sequentialOnly == true) BorrowRules.totalBitrateBps(of.link?.size ?: 0L, of.file.durationMs) else 0L
 
@@ -498,6 +562,7 @@ class BorrowedAudio(
         language: BorrowLanguage,
         without: MutableSet<String>,
         skipped: MutableSet<BorrowCopySpec>?,
+        onWire: () -> Unit,
         registerCancel: (() -> Unit) -> Unit,
         addStats: (Int, Long) -> Unit,
     ): BorrowOpened? {
@@ -515,8 +580,10 @@ class BorrowedAudio(
             if (opened != null) kept = true
             opened
         } catch (e: IOException) {
-            Log.i(TAG, "not this copy: ${BorrowLog.words(e)}")
+            Log.i(TAG, "not this copy: ${BorrowLog.words(e)}, answer ${link.lastHttpCode}")
             if (BorrowRules.gone(e, link.lastHttpCode)) without += copy.url
+            // (the 18+ check's no and a server that sends one piece are answers too)
+            if (link.lastHttpCode !in 200..299 || e !is BorrowRefused) onWire()
             null
         } catch (e: RuntimeException) {
             if (e is kotlinx.coroutines.CancellationException) throw e
@@ -558,7 +625,7 @@ class BorrowedAudio(
                 created.prime(at * 1000, buffered(exo))
                 while (created.aheadUs(at * 1000) < READY_US) {
                     if (created.over) return@withTimeoutOrNull false
-                    delay(200)
+                    delay(50)
                     at = exo.currentPosition
                     created.follow(at * 1000, buffered(exo))
                 }
@@ -569,6 +636,13 @@ class BorrowedAudio(
             return created
         } catch (e: IOException) {
             Log.i(TAG, "prime failed: ${BorrowLog.words(e)}")
+            return null
+        } catch (e: RuntimeException) { // (a file nobody has tried before)
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            Log.w(TAG, "prime failed: ${BorrowLog.words(e)}")
+            return null
+        } catch (e: OutOfMemoryError) {
+            Log.w(TAG, "prime failed: ${BorrowLog.words(e)}")
             return null
         } finally {
             if (!kept) {
@@ -619,7 +693,7 @@ class BorrowedAudio(
         file.subtitles?.let { if (stillAllowed()) onSubtitles(copy, it, link) }
         val spoken = file.sounds.map { spoken(it, plays(it)) }
         val at = BorrowRules.track(spoken, language)
-        if (file.all && BorrowRules.lacks(file.sounds.map { spoken(it, it.sampleMimeType in NOT_ALONE || plays(it)) }, language)) lacks()
+        if (file.all && BorrowRules.lacks(file.sounds.map { spoken(it, it.sampleMimeType in NOT_ALONE || decodes(it.sampleMimeType)) }, language)) lacks()
         val same = BorrowRules.sameLength(videoMs, file.durationMs)
         if (at >= 0 && videoMs > 0L && file.durationMs > 0L && !same) lengthMismatch = true
         val isMkv = file is BorrowMkv
@@ -677,7 +751,21 @@ class BorrowedAudio(
         )
     }
 
-    private fun plays(f: Format): Boolean = f.sampleMimeType in PHONES_PLAY || f.sampleMimeType?.let { FfmpegLibrary.supportsFormat(it) && it !in NOT_ALONE } == true
+    private fun plays(f: Format): Boolean = BorrowRules.opens(
+        compiled = decodes(f.sampleMimeType),
+        needsSetup = f.sampleMimeType in NEED_SETUP,
+        setup = f.initializationData.isNotEmpty(),
+        output = outputTakes(f.channelCount, f.sampleRate),
+    )
+
+    private fun decodes(mime: String?): Boolean = mime in PHONES_PLAY || mime != null && mime in FFMPEG_COMPILED && FfmpegLibrary.supportsFormat(mime)
+
+    /** The question the player's own sound output asks of the phone before it opens, and fails on a no */
+    private fun outputTakes(channels: Int, rate: Int): Boolean {
+        if (channels == Format.NO_VALUE || rate == Format.NO_VALUE) return true
+        val layout = Util.getAudioTrackChannelConfig(channels)
+        return layout != 0 && AudioTrack.getMinBufferSize(rate, layout, AudioFormat.ENCODING_PCM_16BIT) != AudioTrack.ERROR_BAD_VALUE
+    }
 
     // ---- Playing it
 
@@ -696,6 +784,7 @@ class BorrowedAudio(
         has = language
         stateChanged()
         remember(language)
+        prefs.borrowedSince = System.currentTimeMillis()
         if (exo.duration > 0) new.filmUs = exo.duration * 1000
         timing.plays(new, language)
         val useFfmpeg = sources.hasFfmpeg && new.format.sampleMimeType in FFMPEG_COMPILED
@@ -853,6 +942,7 @@ class BorrowedAudio(
         track = null
         spare = null
         which.close()
+        prefs.borrowedSince = null
         wholeBps = 0
         if (checks.isInitialized()) check?.over()
         timing.over()
@@ -880,6 +970,8 @@ class BorrowedAudio(
         const val PRIME_MS = 20_000L
         /** For all of them */
         const val ALL_MS = 45_000L
+        /** Between a round in which none could be had and the second one */
+        const val AGAIN_MS = 1_000L
         /** The spare isn't there and what was loaded ran out: after this the video's own sound plays meanwhile */
         const val FAILOVER_SILENT_MS = 1_500L
         /** A video without sound of its own waits this long */
@@ -896,5 +988,7 @@ class BorrowedAudio(
         )
         /** Too large to be worth it, or cut differently in a file than a decoder takes it */
         val NOT_ALONE = setOf(MimeTypes.AUDIO_TRUEHD, MimeTypes.AUDIO_RAW, MimeTypes.AUDIO_AC4)
+        /** Their decoders read a setup from the file's header, and FFmpeg's brings the player down without one */
+        val NEED_SETUP = setOf(MimeTypes.AUDIO_AAC, MimeTypes.AUDIO_ALAC, MimeTypes.AUDIO_OPUS, MimeTypes.AUDIO_VORBIS)
     }
 }

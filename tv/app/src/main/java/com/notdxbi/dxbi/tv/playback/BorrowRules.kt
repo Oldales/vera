@@ -86,7 +86,7 @@ object BorrowRules {
     /** With less sound than this ahead, a low-token link may read the file whole in one answer (a [BorrowStream]) */
     const val FRONT_MS = 15_000L
     /** The last episode's borrowed sound is looked for once this much of the video is there, or after it played this long */
-    const val RESUME_BUFFER_MS = 15_000L
+    const val RESUME_BUFFER_MS = 5_000L
     const val RESUME_WAIT_MS = 30_000L
     /** A low-token stream stays open until there's this much when the film has enough buffered */
     const val ENOUGH_MS = FRONT_MS + 5_000L
@@ -256,6 +256,25 @@ object BorrowRules {
         is java.net.ConnectException, is java.net.NoRouteToHostException, is java.net.UnknownHostException -> true
         else -> code in 400..499 && code != 408 && code != 416 && code != 429
     }
+
+    /**
+     * Before it says that a language couldn't be had, it tries once more (`triesAgain` in the proof): a service that has just refused
+     * often answers a moment later. [wire]: a copy failed by its connection, not by what's in it. [offered]: the page named any.
+     */
+    fun triesAgain(round: Int, found: Boolean, byItself: Boolean, link: Boolean, offered: Boolean, wire: Boolean): Boolean =
+        round == 0 && !found && (byItself || !link) && (wire || !offered)
+
+    /**
+     * Whether a copy's sound can be opened here (`opens` in the proof). [compiled]: there's a decoder for it. [needsSetup]: which takes a
+     * setup from the file's header, and [setup]: that's there. [output]: the phone's sound output takes it.
+     */
+    fun opens(compiled: Boolean, needsSetup: Boolean, setup: Boolean, output: Boolean): Boolean = compiled && (!needsSetup || setup) && output
+
+    /** The player failed with it on, so the film goes on with its own sound (`itsFault` in the proof). [unexpected]: the player doesn't say what failed. */
+    fun itsFault(borrowedPlays: Boolean, renderer: Boolean, sound: Boolean, unexpected: Boolean): Boolean = borrowedPlays && (renderer && sound || unexpected)
+
+    /** The sound heard last comes back by itself, unless Vera closed on it: [marked] as playing, and [crashed] since (`comesBack`, `wentDown`) */
+    fun comesBack(saved: Boolean, has: Boolean, marked: Boolean, crashed: Boolean): Boolean = saved && !has && !(marked && crashed)
 
     /** Promoting a spare requires a live 18+ verdict, matching viewer, and permitted destination/filename. */
     fun promoteSpare(stillAllowed: Boolean, viewerMatches: Boolean, hopPermitted: Boolean): Boolean =

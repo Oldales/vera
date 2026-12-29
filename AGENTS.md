@@ -258,7 +258,7 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   unselected track for the part that is loaded. `VeraOwnText.kt` therefore serves both the video's own embedded subtitles
   (`VeraTextTracks.kt`, `SubtitleKeptSpec.lean`) and its own progressive audio tracks (`VeraAudioTracks.kt`, `AudioKeptSpec.lean`,
   tapped alongside `SubtitleSync` in `VeraSoundTap.kt`) directly from bounded memory caps without cancelling the HTTP connection
-  or flushing buffered video: inactive audio tracks trim to 2 s behind playback under a 32 MiB phone / 12 MiB non-low-RAM TV cap,
+  or flushing buffered video: inactive audio tracks trim to 2 s behind playback under a cap of 64 MiB on a phone (32 when the app gets less than 480 MiB) / 12 MiB on a non-low-RAM TV, the one left last dropped last,
   and the active audio track pauses `continueLoading` once ahead (unread) bytes reach 24 MiB phone / 16 MiB TV with ≥10 s ahead
   (single-audio TV files pass through to Media3 directly). Only when a track was evicted over its cap (or an in-buffer seek lands
   outside retained audio) does the video reload (`onReload()`). Reload-free standby track slots (`VeraStandbySlots.kt` +
@@ -323,7 +323,11 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   `PlayerControls.kt` draws `TvAudioMenu` again only when what it shows changed. A row's key must stay the same while its sound is looked for,
   comes and goes (`versionId`), or the ring jumps to the top. A copy that isn't the winner is closed at once; of the spare only the index
   is kept, with the file's length, since its link can lead to another file by then. When the sound is lost, what's loaded plays on
-  (`stop`, not `close`) while the spare gets ready, once, after 18+, the viewer and the place it led to are asked again.
+  (`stop`, not `close`) while the spare gets ready, once, after 18+, the viewer and the place it led to are asked again. When the player
+  itself fails while a borrowed sound plays, `BorrowedAudio.failed` goes on with the video's own (`itsFault`); after a crash of the app
+  (`VeraExit.crashedSince`) it doesn't come back by itself (`comesBack`).
+  The player only sees a stand-in's format when it picks a borrowed sound, so whether this phone can play the real one is asked before, in
+  `BorrowedAudio.plays` (`BorrowRules.opens`): a new kind of sound needs its decoder and what that reads from the header there.
   A host that is gone never says so: `BorrowRules.givenUp` goes by the clock, not by the player, which says READY and BUFFERING in turns while its sound has run out.
   `VeraMediaGuard`'s `stillAllowed` is asked at every hop; only what's borrowed passes one. `BorrowLog.kt` writes numbers to logcat's
   `VeraBorrow`: never a connection's own message, which names the host. Every request goes through
@@ -343,7 +347,8 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   (`BorrowPool`). The line has to have room for both when it's chosen (`hasSequentialHeadroom`), and `BorrowFilmWatch` gives it up
   when the film has under 10 s loaded and gains nothing for 6 s. It stops at 30 s of sound and goes on below 15 s; beside a film with
   little loaded that's 5.5 and 3.5 s. Keep those gaps: each time it goes on is a request. `BorrowTrack` keeps heard sound by size, 64
-  bytes counted extra for each piece of it: change `behindBytes` wherever `at` moves. `VeraFileFacts` (`FileFactsSpec.lean`) is on the
+  bytes counted extra for each piece of it: change `behindBytes` wherever `at` moves. While it plays, the video's own track left for it (`home` in
+  `VeraAudioTracks`) is never dropped from memory and has the playing track's limit, so going back needs no reload. `VeraFileFacts` (`FileFactsSpec.lean`) is on the
   phone only and may only save work: a copy left out for what's remembered is tried after all when nothing else opens. Whether a
   server sends pieces is kept for that server's copy, never for the file. Take `captureGeneration()` when a playback begins and hand
   it to each write, so nothing is written after a sign-out.
