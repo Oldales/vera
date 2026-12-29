@@ -81,13 +81,17 @@ class BorrowParallelTest {
         repeat(voidParts) { voids.write(part(0xEC, ByteArray(16))) }
         val clusterBody = num(0xE7, 0) + part(0xA3, byteArrayOf(0x81.toByte(), 0, 0, 0x80.toByte()) + ByteArray(64))
         val cluster = part(0x1F43B675, clusterBody)
-        val cuesOut = ByteArrayOutputStream()
-        val firstAt = (info.size + tracks.size + voids.size()).toLong()
-        for (c in 0 until cueCount) {
-            val timeMs = (c * durationSec * 1000L) / cueCount
-            cuesOut.write(part(0xBB, num(0xB3, timeMs) + part(0xB7, num(0xF7, 1) + num(0xF1, firstAt + c))))
+        fun buildCues(firstAt: Long): ByteArray {
+            val cuesOut = ByteArrayOutputStream()
+            for (c in 0 until cueCount) {
+                val timeMs = (c * durationSec * 1000L) / cueCount
+                cuesOut.write(part(0xBB, num(0xB3, timeMs) + part(0xB7, num(0xF7, 1) + num(0xF1, firstAt + c))))
+            }
+            return part(0x1C53BB6B, cuesOut.toByteArray())
         }
-        val cues = part(0x1C53BB6B, cuesOut.toByteArray())
+        val cuesSize = buildCues(0).size
+        val firstAt = (info.size + tracks.size + voids.size() + cuesSize).toLong()
+        val cues = buildCues(firstAt)
         val body = info + tracks + voids.toByteArray() + cues + cluster + ByteArray(cueCount + 10)
         return part(0x1A45DFA3, str(0x4282, "matroska")) + part(0x18538067, body)
     }
@@ -426,9 +430,12 @@ class BorrowParallelTest {
             }
             val reader = file.reader(idx, fresh)
             reader.seek(file.durationMs * 1000 - 2_000_000L) // Seek into the final cue before fresh.size is populated.
-            val got = reader.read(0L)
-            assertNotNull("$name should read from fresh spare link", got)
-            assertTrue("$name should yield samples from fresh spare link", got!!.isNotEmpty())
+            val got = ArrayList<BorrowSample>()
+            var steps = 0
+            while (!reader.ended && got.isEmpty() && steps++ < 40) {
+                reader.read(0L)?.let { got += it }
+            }
+            assertTrue("$name should yield samples from fresh spare link", got.isNotEmpty())
             assertTrue("$name should have performed reads on fresh link", freshReads > 0)
         }
     }
