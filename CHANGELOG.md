@@ -21,6 +21,16 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
     half a minute, so the two don't slow each other down.
     (`PreparedSwitchSpec.lean`, `BorrowAudioSpec.lean`, `VeraSlowStart.kt`, `PlaybackHealthEngine.kt`, `route-health.js`)
 
+- **Blu-ray Dolby Vision plays without Dolby Vision (Android phone, tablet & TV):** a device that can't show Profile 7, the kind in
+  copies of UHD Blu-rays, now shows the HDR10 picture under it, from MKV and MP4. Media3 1.9 gave up on such a video, or handed it to
+  a decoder for another profile. A device with a Profile 7 decoder keeps Dolby Vision, unless it's known that its display has none and that it
+  can decode the plain picture. Profiles 5 and 8 are left to Media3 as before (`VeraDolbyVision.kt`).
+  - The picker knows which Dolby Vision profiles the device decodes, and keeps "the name says HDR" and "the name says remux" apart from "the
+    name says Dolby Vision". Without Dolby Vision, a copy that says HDR too and a Dolby Vision remux are allowed now; one that only says Dolby
+    Vision (mostly Profile 5) still isn't. Apps from before this get the answers they got (`vera/picker/core.js`, `PickerSpec.lean`
+    Section 10). The formats that failed on a device are tried once more after this update, since its list of decoders changed.
+  - While casting nothing changes for what is picked for a TV. A Profile 7 video this phone showed as HDR10 goes to the TV only through
+    the phone, never from its own link; when the phone can't send it, Vera says so and the phone plays on (`CastRun.kt`, `CastLoadSpec.lean`).
 - **When a link's server fails, Vera tries the same file on another server first (Android phone and tablet, and the native
   TV screens):** when a server refuses a link, no longer has the file or can't be reached, Vera asks up to three other
   servers that have the very same file (same torrent hash and file name) and goes on where the video was with

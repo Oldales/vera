@@ -5874,11 +5874,21 @@ function veraSoundOf(text) {
   return "";
 }
 
+// What a Dolby Vision stream's name says besides that, for decodesDv. A file's own name that says Dolby Vision is the only one
+// asked: a folder, a season pack or an addon's badge may tell of other files. Its last part, after the dash, is who made it.
+function veraBesideDv(text, fname) {
+  const file = fname.split(/[\\/]/).pop();
+  const own = /\b(?:dv|dovi|dolby[ ._-]?vision)\b/i.test(file) ? file.replace(/-[a-z0-9]+(?:\.[a-z0-9]{2,4})?$/i, "") : text;
+  const says = own.replace(/\bno[nt]?[ ._-]?hdr\w*|\bdvd[ ._-]?remux\b/gi, " ");
+  return { nameSaysHdr: /\b(?:hdr(?:10(?:p(?:lus)?)?)?|hlg)\b/i.test(says), nameSaysRemux: /\b(?:bd|uhd)?remux\b/i.test(says) };
+}
+
 // Extra stream traits read with optional filename + runtime metadata (REV 91):
 // - webRip: distinguishes re-encoded WEBRip from untouched WEB-DL while letting explicit filename WEB-DL override
 //   mislabeled addon badges (e.g. MediaFusion/Peerflix tagging AMZN.WEB-DL-NTb as WEBRip).
 // - losslessAudio: TrueHD or DTS-HD MA/X (downmixed on phones, adds 3-6 Mbit/s with no phone benefit).
 // - rate / rateEst: runtime-estimated or sanity-checked bitrate.
+// - nameSaysHdr / nameSaysRemux: said besides Dolby Vision, for decodesDv (`hdr` and `source` are what the lists show and rank by).
 function veraExtra(text, size, source, res, extra) {
   const ex = extra && typeof extra === "object" ? extra : null;
   const rawFname = ex && ex.filename ? String(ex.filename) : "";
@@ -5893,7 +5903,7 @@ function veraExtra(text, size, source, res, extra) {
   const audioText = fname ? text + "\n" + fname : text;
   const losslessAudio = /\b(?:true[ .-]?hd|dts[ .-]?hd|dts[ .-]?(?:ma|x))\b/i.test(audioText);
   const info = veraRateInfo(text, size, ex ? { ...ex, res } : { res });
-  return { rate: info.rate, rateEst: info.rateEst, webRip, losslessAudio, sound: veraSoundOf(audioText), clip: info.clip };
+  return { rate: info.rate, rateEst: info.rateEst, webRip, losslessAudio, sound: veraSoundOf(audioText), clip: info.clip, ...veraBesideDv(audioText, fname) };
 }
 
 // Map ISO audio language codes (Stremio profile settings) or language names to describeStream's canonical names
@@ -6397,12 +6407,20 @@ function createStreamPicker(deps = {}) {
       if ((x.d.langs || []).some((l) => foreign.some((f) => this.langMatch(l, f)))) return 3;
       return this.langFit(x.d, options).tier + 1;
     },
+    // (PickerSpec.lean's decodesDv) A Dolby Vision stream: a remux (Profile 7) or one that says HDR too (mostly Profile 8) has a
+    // plain HDR picture under it, which the Android player shows without Dolby Vision. Dolby Vision alone (mostly Profile 5) hasn't.
+    // Apps from before dv5, dv7 and dv8 can't do that, and a TV isn't sure to: for those, as before.
+    decodesDv(d, dev) {
+      if (this.casting || ![dev.dv5, dev.dv7, dev.dv8].every((x) => typeof x === "boolean")) return dev.dv !== false;
+      if (!d.nameSaysHdr && !d.nameSaysRemux) return dev.dv5;
+      return (d.nameSaysRemux ? dev.dv7 : dev.dv8) || !(d.res >= 2160 && dev.hevc4k10 === false);
+    },
     // Whether this device itself can decode it
     decodes(d) {
       const dev = this.device();
       if (!dev) return true;
       if (this.failsHere(d)) return false;
-      if (d.dv && dev.dv === false) return false;
+      if (d.dv && !this.decodesDv(d, dev)) return false;
       if (d.codec === "HEVC" && d.res >= 2160 && dev.hevc4k10 === false) return false;
       if (d.codec === "AV1" && dev.av1 === false) return false;
       if (d.codec === "VC-1" && dev.vc1 === false) return false;

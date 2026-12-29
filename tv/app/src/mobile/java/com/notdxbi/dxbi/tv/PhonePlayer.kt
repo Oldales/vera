@@ -32,6 +32,7 @@ import com.notdxbi.dxbi.tv.playback.CastWithPicture
 import com.notdxbi.dxbi.tv.playback.PlaybackHealthEngine
 import com.notdxbi.dxbi.tv.playback.PreparedSwitchOffer
 import com.notdxbi.dxbi.tv.playback.SubtitleSync
+import com.notdxbi.dxbi.tv.playback.VeraDolbyVision
 import com.notdxbi.dxbi.tv.playback.VeraPlayback
 import com.notdxbi.dxbi.tv.playback.VeraPlayerPrefs
 import com.notdxbi.dxbi.tv.playback.VeraQualityChoice
@@ -82,11 +83,18 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
                 !VeraStandbySlots.isBorrowSlot(it.mediaTrackGroup.id)
         } > 1
         val sound = com.notdxbi.dxbi.tv.playback.CastSound.ofTrack(heard?.sampleMimeType, heard?.channelCount ?: 0).takeIf { !several || com.notdxbi.dxbi.tv.playback.CastSound.risky(it) }.orEmpty()
+        // (this phone shows the plain picture of Dolby Vision's Profile 7, which the TV wouldn't get from the link)
+        val plain = exo.currentTracks.groups.any { g -> (0 until g.length).any { VeraDolbyVision.isPlainPicture(g.getTrackFormat(it)) } }
         Cast.takeOver(
             activity,
             // (a file's own id for the track, whatever the player put before it)
             JSONObject(host.streamNow(stream).toString()).put("veraSoundTrack", heard?.id.orEmpty().substringAfterLast(':'))
-                .apply { if (sound.isNotEmpty() || several) put("veraSound", sound) },
+                .put(Cast.ONLY_THROUGH_PHONE, plain)
+                .apply {
+                    if (sound.isNotEmpty() || several) put("veraSound", sound)
+                    // (cast before the player has read the file: its name alone doesn't tell enough, so the file is looked into)
+                    else if (exo.currentTracks.isEmpty && optString("veraSound") == com.notdxbi.dxbi.tv.playback.CastSound.PLAIN) put("veraSound", "")
+                },
             exo.currentPosition,
             selectedSubtitle = host.activeExternalSubtitle(),
             subtitleDelayMs = host.shiftSubtitles(0),

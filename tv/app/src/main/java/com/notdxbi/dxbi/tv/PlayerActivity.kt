@@ -68,6 +68,7 @@ import com.notdxbi.dxbi.tv.playback.VeraStreamHeaderInterceptor
 import com.notdxbi.dxbi.tv.playback.VeraMediaGuard
 import com.notdxbi.dxbi.tv.phone.VeraPlayAnswer
 import com.notdxbi.dxbi.tv.playback.VeraSubtitleClean
+import com.notdxbi.dxbi.tv.playback.VeraDolbyVision
 import com.notdxbi.dxbi.tv.playback.VeraChapter
 import com.notdxbi.dxbi.tv.playback.VeraChapters
 import com.notdxbi.dxbi.tv.playback.VeraExtractors
@@ -710,7 +711,7 @@ class PlayerActivity : AppCompatActivity() {
                 if (closed || isFinishing || isDestroyed) return@runOnUiThread
                 onChapters(found)
             }
-        }).also { veraExtractorsRef = it }
+        }, showsDv7 = { VeraDolbyVision.shows7(this, it) }).also { veraExtractorsRef = it }
         val veraSources = DefaultMediaSourceFactory(dataSource, veraExtractors)
             .setSubtitleParserFactory(VeraSubtitleClean.parserFactory(signs = true, lines = signLines.takeIf { signStage != null }))
         if (resolvedHintUrl != null) {

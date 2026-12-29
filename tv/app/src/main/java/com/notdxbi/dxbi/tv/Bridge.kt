@@ -11,6 +11,7 @@ import com.notdxbi.dxbi.tv.diagnostics.VeraCrashLog
 import com.notdxbi.dxbi.tv.diagnostics.VeraHttp
 import com.notdxbi.dxbi.tv.diagnostics.VeraOpTimes
 import com.notdxbi.dxbi.tv.diagnostics.VeraPluginSecrets
+import com.notdxbi.dxbi.tv.playback.VeraDolbyVision
 import com.notdxbi.dxbi.tv.playback.VeraPlayTiming
 import com.notdxbi.dxbi.tv.ranking.VeraSearchRankingCore
 
@@ -369,6 +370,7 @@ class Bridge(private val activity: MainActivity) {
                 .put("av1", of("video/av01").isNotEmpty())
                 .put("vc1", of("video/wvc1").isNotEmpty())
                 .put("mpeg2", of("video/mpeg2").isNotEmpty())
+            VeraDolbyVision.report(VeraDolbyVision.profiles()).forEach { (profile, has) -> info.put(profile, has) }
         } catch (_: Exception) { /* not known: every stream counts as playable */ }
         veraDecoderInfo = info
     }

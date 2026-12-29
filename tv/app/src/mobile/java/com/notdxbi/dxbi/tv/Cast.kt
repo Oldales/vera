@@ -9,6 +9,7 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.mediarouter.app.MediaRouteChooserDialog
+import androidx.media3.common.Format
 import com.google.android.gms.cast.Cast as GoogleCast
 import com.google.android.gms.cast.CastMediaControlIntent
 import com.google.android.gms.cast.framework.CastContext
@@ -46,6 +47,7 @@ import com.notdxbi.dxbi.tv.playback.CastLost
 import com.notdxbi.dxbi.tv.playback.CastLoadNumbers
 import com.notdxbi.dxbi.tv.playback.CastLooking
 import com.notdxbi.dxbi.tv.playback.CastMediaSpec
+import com.notdxbi.dxbi.tv.playback.VeraDolbyVision
 import com.notdxbi.dxbi.tv.playback.VeraMediaGuard
 import com.notdxbi.dxbi.tv.phone.VeraPlayAnswer
 import com.notdxbi.dxbi.tv.playback.CastPending
@@ -95,6 +97,8 @@ object Cast : CastActions {
     private var sessionListener: SessionManagerListener<CastSession>? = null
     private val handler = Handler(Looper.getMainLooper())
     private var dismissRunnable: Runnable? = null
+    /** In what the page or the phone's player handed over: the TV may not be able to show the picture as the link has it ([VeraDolbyVision]) */
+    const val ONLY_THROUGH_PHONE = "veraOnlyThroughPhone"
     /** How long a file is looked into before it's cast as it is */
     private const val LOOK_MS = 15_000L
     /** The same, when that is only for its language: a TV most likely plays the sound */
@@ -603,15 +607,25 @@ object Cast : CastActions {
         // Vera: a sound the TV may stay silent for, or not start with by itself, goes through this phone as AAC (CastRelay.kt)
         // (one that isn't looked into now can be after all, when the TV can't play it)
         val untried = if (file && again) CastLoad.Own.UNTRIED else CastLoad.Own.KNOWN
-        val forLanguage = !CastRelayPlan.look(said, asksLanguage = false)
-        if (file && CastRelayPlan.look(said, asksLanguage = languages.isNotEmpty() && !mine.fromPlayer) && !looked) {
+        // (Dolby Vision that this phone shows without: only as the phone sends it, or not at all)
+        val only = stream.optBoolean(ONLY_THROUGH_PHONE)
+        if (only && !file) return refuse(mine, "This Dolby Vision video can't be sent to the TV")
+        val forLanguage = !only && !CastRelayPlan.look(said, asksLanguage = false)
+        if (file && (only || CastRelayPlan.look(said, asksLanguage = languages.isNotEmpty() && !mine.fromPlayer)) && !looked) {
             if (!mine.waitsFor(CastComing.Need.SUBTITLES)) {
                 Downloads.toast(context, CastSound.starting(""))
                 told = true
             }
-            val look = lookInto(context, stream, languages, limitMs = if (forLanguage) LANGUAGE_LOOK_MS else LOOK_MS) { found ->
+            val look = lookInto(
+                context, stream, languages, if (only) CastRelay.Serve.ALWAYS else CastRelay.Serve.IF_NEEDED, limitMs = if (forLanguage) LANGUAGE_LOOK_MS else LOOK_MS,
+                showsDv7 = { !mine.fromPlayer || VeraDolbyVision.shows7(context, it) },
+            ) { found ->
                 if (gone()) { found.relay?.stop(); return@lookInto }
                 if (found.blocked) return@lookInto refuse(mine, VeraPlayAnswer.DENIED_MESSAGE)
+                if (only || found.onlyThroughPhone) {
+                    if (found.relay == null) return@lookInto refuse(mine, "This Dolby Vision video can't be sent to the TV")
+                    stream.put(ONLY_THROUGH_PHONE, true)
+                }
                 val tooShort = forLanguage && found.late
                 // (as it is, when it can't be changed or needn't be)
                 if (found.container != null && !tooShort) {
@@ -684,7 +698,7 @@ object Cast : CastActions {
     private fun lookInto(
         context: Context, stream: JSONObject, languages: List<String>, serve: CastRelay.Serve = CastRelay.Serve.IF_NEEDED,
         /** The one to send, a [CastAudio.id][com.notdxbi.dxbi.tv.playback.CastAudio.id]; null: the one the viewer would hear */
-        sound: String? = null, limitMs: Long = LOOK_MS, then: (CastRelay.Found) -> Unit,
+        sound: String? = null, limitMs: Long = LOOK_MS, showsDv7: (Format) -> Boolean = { true }, then: (CastRelay.Found) -> Unit,
     ): CastRelay.Look {
         @Suppress("DEPRECATION") val tv = followed?.sessionManager?.currentCastSession?.castDevice?.ipAddress
         val look = CastRelay.Look(
@@ -695,6 +709,7 @@ object Cast : CastActions {
             tv = tv,
             agent = agentOf(context),
             serve = serve,
+            showsDv7 = showsDv7,
         )
         val late = Runnable { look.cancel() }
         handler.postDelayed(late, limitMs)
@@ -753,7 +768,7 @@ object Cast : CastActions {
         val next = CastRun(
             playbackId, spec.url, spec.contentType, start.copy(sync = sync?.first), source, { CastSubtitleStyle.from(settings, it) }, numbers(app),
             // (left by "Watch on phone" in what the player was opened with)
-            playerNumber = stream.optInt("veraCastLoad"), tv, around,
+            playerNumber = stream.optInt("veraCastLoad"), tv, around, onlyThroughPhone = stream.optBoolean(ONLY_THROUGH_PHONE),
         )
         asks.by = next
         onTv = next
@@ -1065,6 +1080,7 @@ object Cast : CastActions {
             val run = CastRun(
                 kept.kept.playback, kept.kept.url, kept.kept.contentType, state.copy(sync = sync?.first), source,
                 { CastSubtitleStyle.from(stream.optJSONObject("subtitleStyle"), it) }, numbers(app), playerNumber = 0, tv, around,
+                onlyThroughPhone = stream.optBoolean(ONLY_THROUGH_PHONE),
             )
             asks.by = run
             onTv = run
