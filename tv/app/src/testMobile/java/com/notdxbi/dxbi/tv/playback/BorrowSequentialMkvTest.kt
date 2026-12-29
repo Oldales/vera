@@ -132,45 +132,51 @@ class BorrowSequentialMkvTest {
         }
     }
 
-    private fun truthFromMatroska(bytes: ByteArray): List<BorrowSample> {
-        val out = ArrayList<BorrowSample>()
-        var targetTrackId: Int? = null
+    private fun truthFromMatroska(bytes: ByteArray, audioIndex: Int = 0): List<BorrowSample> {
+        class Out(val type: Int) : TrackOutput {
+            val held = ByteArrayOutputStream()
+            val samples = ArrayList<BorrowSample>()
+            override fun format(format: Format) {}
+            override fun sampleData(input: DataReader, length: Int, allowEndOfInput: Boolean, sampleDataPart: Int): Int {
+                val b = ByteArray(length)
+                val n = input.read(b, 0, length)
+                if (n > 0) held.write(b, 0, n)
+                return n
+            }
+            override fun sampleData(data: ParsableByteArray, length: Int, sampleDataPart: Int) {
+                val b = ByteArray(length)
+                data.readBytes(b, 0, length)
+                held.write(b)
+            }
+            override fun sampleMetadata(timeUs: Long, flags: Int, size: Int, offset: Int, cryptoData: TrackOutput.CryptoData?) {
+                val b = held.toByteArray()
+                samples += BorrowSample(timeUs, b.copyOfRange(b.size - offset - size, b.size - offset))
+                held.reset()
+                held.write(b, b.size - offset, offset)
+            }
+        }
+        val tracks = LinkedHashMap<Int, Out>()
         val ext = MatroskaExtractor(SubtitleParser.Factory.UNSUPPORTED, 0)
         ext.init(object : ExtractorOutput {
-            override fun track(id: Int, type: Int): TrackOutput = object : TrackOutput {
-                init {
-                    if (type == C.TRACK_TYPE_AUDIO && targetTrackId == null) targetTrackId = id
-                }
-                val buf = ByteArrayOutputStream()
-                override fun format(format: Format) {}
-                override fun sampleData(input: DataReader, length: Int, allowEndOfInput: Boolean, part: Int): Int {
-                    val tmp = ByteArray(length)
-                    val n = input.read(tmp, 0, length)
-                    if (n > 0) buf.write(tmp, 0, n)
-                    return n
-                }
-                override fun sampleData(data: ParsableByteArray, length: Int, part: Int) {
-                    val tmp = ByteArray(length)
-                    data.readBytes(tmp, 0, length)
-                    buf.write(tmp)
-                }
-                override fun sampleMetadata(timeUs: Long, flags: Int, size: Int, offset: Int, crypto: TrackOutput.CryptoData?) {
-                    val data = buf.toByteArray()
-                    buf.reset()
-                    if (type == C.TRACK_TYPE_AUDIO && id == targetTrackId) out += BorrowSample(timeUs, data)
-                }
-            }
+            override fun track(id: Int, type: Int): TrackOutput = tracks.getOrPut(id) { Out(type) }
             override fun endTracks() {}
             override fun seekMap(seekMap: SeekMap) {}
         })
         var pos = 0
-        val input = DefaultExtractorInput(DataReader { b, off, len ->
+        val reader = DataReader { b, off, len ->
             if (pos >= bytes.size) C.RESULT_END_OF_INPUT
             else minOf(len, bytes.size - pos).also { bytes.copyInto(b, off, pos, pos + it); pos += it }
-        }, 0, bytes.size.toLong())
+        }
+        var input = DefaultExtractorInput(reader, 0, bytes.size.toLong())
         val holder = PositionHolder()
-        while (ext.read(input, holder) == Extractor.RESULT_CONTINUE) Unit
-        return out
+        while (true) when (ext.read(input, holder)) {
+            Extractor.RESULT_SEEK -> {
+                pos = holder.position.toInt()
+                input = DefaultExtractorInput(reader, holder.position, bytes.size.toLong())
+            }
+            Extractor.RESULT_END_OF_INPUT -> break
+        }
+        return tracks.values.filter { it.type == C.TRACK_TYPE_AUDIO }[audioIndex].samples
     }
 
     private class CountingBytes(

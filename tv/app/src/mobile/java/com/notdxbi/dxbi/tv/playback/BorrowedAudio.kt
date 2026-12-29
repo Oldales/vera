@@ -523,7 +523,7 @@ class BorrowedAudio(
         val factId = VeraFileFacts.idForTorrent(copy.infoHash, copy.fileIdx, link.size)
         val cached = factId?.let { VeraFileFacts.get(host.activity, it, link.size) }
         val wrongDuration = cached != null && cached.durationMs > 0L && !BorrowRules.sameLength(cached.durationMs, file.durationMs)
-        if (wrongDuration && factId != null) VeraFileFacts.remove(host.activity, factId)
+        if (wrongDuration) VeraFileFacts.remove(host.activity, factId)
         val knownSingleDeadEnd = !wrongDuration && cached?.rangeMode == VeraFileFacts.RANGE_SINGLE && !canSequential
         if (canSkipKnownDeadEnd && knownSingleDeadEnd) return null
         // (whether it sends several pieces at once; a single-piece server may still lend a small MKV sequentially)

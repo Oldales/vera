@@ -143,11 +143,37 @@ class BorrowBehindBufferTest {
             assertEquals(all[190].timeUs, s190.timeUs)
             assertArrayEquals(all[190].data, s190.data)
 
-            // Out-of-buffer jump resets behindBytes to 0 and triggers a reader seek.
-            track.go(50_000_000L)
-            assertEquals(0L, track.behindBytesForTest())
+            // Out-of-buffer jump on a non-ended track resets behindBytes to 0 and triggers a reader seek.
         } finally {
             track.close()
+        }
+
+        // Separate non-ended reader so out-of-buffer go() clears samples and resets behindBytes to 0.
+        val longReader = object : BorrowReader {
+            private var idx = 0
+            override val ended = false
+            override fun seek(timeUs: Long) { idx = (timeUs / 20_000L).toInt() }
+            override fun read(aheadMs: Long): List<BorrowSample>? {
+                if (idx >= 200) return null
+                val out = all.subList(idx, 200).toList()
+                idx = 200
+                return out
+            }
+        }
+        val longTrack = BorrowTrack(longReader, fmt, null, null, maxBehindBytes = BorrowTrack.DEFAULT_BEHIND_BYTES, lost = {})
+        longTrack.start()
+        try {
+            longTrack.prime(0)
+            waitUntil { longTrack.aheadUs(0) > 2_000_000L }
+            val stream = longTrack.Stream()
+            val holder = FormatHolder()
+            val buf = DecoderInputBuffer(DecoderInputBuffer.BUFFER_REPLACEMENT_MODE_NORMAL)
+            repeat(50) { readOne(stream, holder, buf) }
+            assertEquals(50L * BorrowTrack.sampleBytes(frameSize), longTrack.behindBytesForTest())
+            longTrack.go(50_000_000L)
+            assertEquals(0L, longTrack.behindBytesForTest())
+        } finally {
+            longTrack.close()
         }
     }
 }
