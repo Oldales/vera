@@ -20,10 +20,10 @@ import androidx.media3.exoplayer.source.SampleStream
  */
 @OptIn(UnstableApi::class)
 internal object VeraSoundShape {
-    /** Kinds that say it in every sample. AAC and FLAC have it in the file's header alone. */
+    /** Kinds that say it in every sample. FLAC has it in the file's header alone. */
     fun tells(mime: String?): Boolean = when (mime) {
         MimeTypes.AUDIO_AC3, MimeTypes.AUDIO_E_AC3, MimeTypes.AUDIO_E_AC3_JOC, MimeTypes.AUDIO_MPEG, MimeTypes.AUDIO_MPEG_L1, MimeTypes.AUDIO_MPEG_L2,
-        MimeTypes.AUDIO_DTS, MimeTypes.AUDIO_DTS_HD -> true
+        MimeTypes.AUDIO_DTS, MimeTypes.AUDIO_DTS_HD, MimeTypes.AUDIO_AAC -> true
         else -> false
     }
 
@@ -32,6 +32,7 @@ internal object VeraSoundShape {
         MimeTypes.AUDIO_AC3, MimeTypes.AUDIO_E_AC3, MimeTypes.AUDIO_E_AC3_JOC -> dolby(size, at)
         MimeTypes.AUDIO_MPEG, MimeTypes.AUDIO_MPEG_L1, MimeTypes.AUDIO_MPEG_L2 -> mpeg(size, at)
         MimeTypes.AUDIO_DTS, MimeTypes.AUDIO_DTS_HD -> dts(size, at)
+        MimeTypes.AUDIO_AAC -> aac(size, at)
         else -> null
     }
 
@@ -89,6 +90,12 @@ internal object VeraSoundShape {
         if (size < 4 || at(0) != 0xFF || at(1) and 0xE0 != 0xE0) return null
         return KNOWN or (((at(1) shr 1) and 15).toLong() shl 4) or (((at(2) shr 2) and 3).toLong() shl 1) or (if (at(3) shr 6 == 3) 1L else 0L)
     }
+
+    /**
+     * What an AAC sample starts with: one channel, or two that belong together. In a file marked as stereo or mono FFmpeg goes by that, not by
+     * the mark; with more channels the first one is always the same. Anything else in front of them (filling, data) says nothing.
+     */
+    private fun aac(size: Int, at: (Int) -> Int): Long? = if (size < 2) null else (at(0) shr 5).takeIf { it < 2 }?.let { KNOWN or it.toLong() }
 
     /** With DTS-HD, FFmpeg makes other channels and larger numbers of it than of the plain part alone */
     private fun dts(size: Int, at: (Int) -> Int): Long? {

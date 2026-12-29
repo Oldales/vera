@@ -1,5 +1,5 @@
 /-!
-# Sound that changes its channels on the way (`VeraSoundShape.kt`)
+# Sound that changes its channels on the way (`VeraSoundShape.kt`, `cpp/veraffmpeg.c`)
 
 A copy's sound can go from stereo to 5.1 and back, at a studio's logo for one. Media3's FFmpeg decoder sets itself up for the first
 sound it gets and never again: with fewer channels later it reads from nowhere, and that closes the app. So a decoder only gets sound
@@ -122,3 +122,52 @@ theorem no_needless_one (n : Nat) (l : List Sample) (h : Only n l) : feed (some 
       | some m => simp [another, e, hs m e]
     unfold feed
     rw [a, r, b]
+
+/-!
+## What no sample says (`cpp/veraffmpeg.c`)
+
+Not every kind of sound says its shape from the outside, and a decoder can make other channels of the same sample (a part of it is damaged).
+So the step that turns what FFmpeg decoded into what the player takes looks at each piece: `takes` is what its converter was set up for.
+-/
+
+structure Piece where
+  /-- its channels, kind of number and rate -/
+  kind : Nat
+  /-- every channel it says it has is there -/
+  whole : Bool
+  deriving DecidableEq, Repr
+
+structure Converter where
+  takes : Nat
+  makes : Nat
+  deriving DecidableEq, Repr
+
+/-- The converter after a piece, and the one it went through; `can` says whether FFmpeg has one from the first kind to the second -/
+def convert (can : Nat → Nat → Bool) (now : Option Converter) (p : Piece) : Option Converter × Option Converter :=
+  if !p.whole then (now, none) else
+  match now with
+  | some c => if c.takes = p.kind then (now, now)
+    else if can p.kind c.makes then (some ⟨p.kind, c.makes⟩, some ⟨p.kind, c.makes⟩) else (now, none)
+  | none => if can p.kind p.kind then (some ⟨p.kind, p.kind⟩, some ⟨p.kind, p.kind⟩) else (none, none)
+
+/-- **No converter gets a piece it wasn't set up for, or one with a channel missing**: nothing is read from nowhere -/
+theorem fits (can : Nat → Nat → Bool) (now : Option Converter) (p : Piece) (c : Converter) (h : (convert can now p).2 = some c) :
+    c.takes = p.kind ∧ p.whole = true := by
+  unfold convert at h
+  cases w : p.whole <;> simp [w] at h
+  cases now with
+  | none => simp at h; split at h <;> simp at h; exact ⟨by rw [← h], rfl⟩
+  | some d =>
+    simp at h
+    split at h
+    · rename_i e; simp at h; exact ⟨h ▸ e, rfl⟩
+    · split at h <;> simp at h; exact ⟨by rw [← h], rfl⟩
+
+/-- **What comes out stays the same kind**, which is what the player was told once -/
+theorem same_out (can : Nat → Nat → Bool) (d : Converter) (p : Piece) :
+    ∃ e, (convert can (some d) p).1 = some e ∧ e.makes = d.makes ∧ ∀ c, (convert can (some d) p).2 = some c → c.makes = d.makes := by
+  unfold convert
+  cases p.whole <;> simp
+  split
+  · simp
+  · split <;> simp
