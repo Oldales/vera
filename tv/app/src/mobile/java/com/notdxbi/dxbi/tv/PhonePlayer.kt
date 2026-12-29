@@ -45,7 +45,7 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
 
     private val activity get() = host.activity
     // Vera: the times to skip that come after the player opened (VeraSkipTimes.kt)
-    private val veraSkipTimes = VeraSkipTimes(host.activity, stream, PlaybackBus::dispatchControl, ::onOsHash)
+    private val veraSkipTimes = VeraSkipTimes(host.activity, stream, onOsHash = ::onOsHash, tell = PlaybackBus::dispatchControl)
     private var factsSaved = false
     private var factsListener: Player.Listener? = null
     private val prefs = VeraPlayerPrefs(activity, stream.optString("viewer"), stream.optString("veraTitle").ifEmpty { stream.optString("metaId") })
