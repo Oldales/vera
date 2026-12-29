@@ -238,18 +238,24 @@ class VeraPreparedSwitchTest {
 
     @Test
     fun `PlaybackBus serializes and clears veraSwitchSource and veraSwitchExact`() {
-        PlaybackBus.started("""{"playbackId":"a2-bus-1"}""")
-        PlaybackBus.veraSwitch = "#/player/alt"
-        PlaybackBus.veraSwitchLabel = "Trying another source…"
-        PlaybackBus.veraSwitchSource = true
-        PlaybackBus.veraSwitchExact = true
-        assertTrue(PlaybackBus.closed(0L, 60_000L, ended = false, error = null, playbackId = "a2-bus-1"))
-        val json = org.json.JSONObject(PlaybackBus.takePendingClose() ?: "{}")
-        assertTrue(json.optBoolean("veraSwitchSource"))
-        assertTrue(json.optBoolean("veraSwitchExact"))
+        PlaybackBus.reset()
+        PlaybackBus.clock = { 10_000L }
+        try {
+            PlaybackBus.started("""{"playbackId":"a2-bus-1"}""")
+            PlaybackBus.veraSwitch = "#/player/alt"
+            PlaybackBus.veraSwitchLabel = "Trying another source…"
+            PlaybackBus.veraSwitchSource = true
+            PlaybackBus.veraSwitchExact = true
+            assertTrue(PlaybackBus.closed(0L, 60_000L, ended = false, error = null, playbackId = "a2-bus-1"))
+            val json = org.json.JSONObject(PlaybackBus.takePendingClose() ?: "{}")
+            assertTrue(json.optBoolean("veraSwitchSource"))
+            assertTrue(json.optBoolean("veraSwitchExact"))
 
-        PlaybackBus.started("""{"playbackId":"a2-bus-2"}""")
-        assertFalse(PlaybackBus.veraSwitchSource)
-        assertFalse(PlaybackBus.veraSwitchExact)
+            PlaybackBus.started("""{"playbackId":"a2-bus-2"}""")
+            assertFalse(PlaybackBus.veraSwitchSource)
+            assertFalse(PlaybackBus.veraSwitchExact)
+        } finally {
+            PlaybackBus.reset()
+        }
     }
 }

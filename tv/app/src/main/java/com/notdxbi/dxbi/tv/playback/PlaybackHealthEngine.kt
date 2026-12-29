@@ -627,8 +627,9 @@ internal class PlaybackHealthEngine(
         val first = startMs < 0
         if (first) {
             startMs = clock() - startedAt
-            // A2: a late-starting stream clears its loading-screen offer on frame 1.
-            if (offerFromStart && downgradeReady) {
+            // A2: a late-starting server's "Try another source" clears on frame 1;
+            // lighter-copy offers wait until playback is actually moving (onIsPlayingChanged(true)).
+            if (prepareExternal && offerFromStart && downgradeReady && offerUi?.isSource == true) {
                 downgradeReady = false
                 loadingOfferShown = false
                 uiState = uiState.copy(downgradeChoice = null, offerUi = null)
@@ -643,6 +644,11 @@ internal class PlaybackHealthEngine(
         val now = clock()
         if (isPlaying) {
             val first = onFirstFrame()
+            if (prepareExternal && offerFromStart && downgradeReady) {
+                downgradeReady = false
+                loadingOfferShown = false
+                uiState = uiState.copy(downgradeChoice = null, offerUi = null)
+            }
             playingSince = now
             return first
         } else if (playingSince > 0) {
