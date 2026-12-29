@@ -383,12 +383,16 @@ class BorrowSubtitlesMkvTest {
 
     @Test
     fun corruptClusterMagicRefused() {
+        // Cluster 0 has valid magic so openIndex finds the first cluster; cluster 1 is corrupt so fetchTrack catches it.
         val mkv = buildMkv(
             durationMs = 30_000.0,
             tracks = listOf(TrackSpec(3, "S_TEXT/UTF8")),
-            clusterSizeWidths = listOf(1),
-            cues = listOf(CueSpec(3, 1_000, 2_000, 0, simpleBlock(3, 0, "Hi".toByteArray()))),
-            corruptClusterMagicIndex = 0,
+            clusterSizeWidths = listOf(1, 1),
+            cues = listOf(
+                CueSpec(3, 1_000, 1_000, 0, simpleBlock(3, 0, "Good".toByteArray())),
+                CueSpec(3, 10_000, 1_000, 1, simpleBlock(3, 0, "Bad".toByteArray())),
+            ),
+            corruptClusterMagicIndex = 1,
         )
         val bytes = FakeBytes(mkv)
         val idx = BorrowSubtitleMkv.openIndex(bytes)!!
@@ -397,6 +401,26 @@ class BorrowSubtitlesMkvTest {
             fail("expected BorrowRefused for corrupt cluster magic")
         } catch (e: BorrowRefused) {
             assertTrue(e.message.orEmpty().contains("magic"))
+        }
+    }
+
+    @Test
+    fun outOfBoundsCueBlockRefused() {
+        val mkv = buildMkv(
+            durationMs = 30_000.0,
+            tracks = listOf(TrackSpec(3, "S_TEXT/UTF8")),
+            clusterSizeWidths = listOf(1),
+            cues = listOf(CueSpec(3, 1_000, 1_000, 0, simpleBlock(3, 0, "Hi".toByteArray()))),
+        )
+        val bytes = FakeBytes(mkv)
+        val idx = BorrowSubtitleMkv.openIndex(bytes)!!
+        val badCue = idx.tracks[0].cues[0].copy(relPos = mkv.size.toLong() + 1000L)
+        val badTrack = idx.tracks[0].copy(cues = listOf(badCue))
+        try {
+            BorrowSubtitleMkv.fetchTrack(bytes, idx, badTrack)
+            fail("expected BorrowRefused for out-of-bounds block offset")
+        } catch (e: BorrowRefused) {
+            assertTrue(e.message.orEmpty().contains("out of bounds"))
         }
     }
 
