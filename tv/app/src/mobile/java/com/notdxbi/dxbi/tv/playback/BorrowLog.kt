@@ -91,6 +91,7 @@ internal object BorrowLog {
             httpCode == 503 || "503" in m -> "503"
             "blocked" in m -> "blocked"
             "doesn't keep up" in m -> "starved"
+            "enough for both" in m -> "line"
             else -> "io"
         }
     }

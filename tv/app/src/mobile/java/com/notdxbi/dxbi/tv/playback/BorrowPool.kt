@@ -69,7 +69,7 @@ internal class BorrowOpenOutcome(
 
 /**
  * Opens up to [BorrowRules.MOST_COPIES] candidate headers concurrently, waits up to [settleMs] after the
- * first fitting copy arrives (capped by [openMs] total), ranks the winner and optional spare, and closes
+ * first fitting copy that sends pieces arrives (capped by [openMs] total), ranks the winner and optional spare, and closes
  * every loser (plus the spare's socket) immediately.
  */
 internal object BorrowPool {
@@ -148,7 +148,8 @@ internal object BorrowPool {
                         val item = res.opened
                         if (item != null) {
                             collected[res.index] = item
-                            if (settleDeadlineMs == Long.MAX_VALUE) {
+                            // (a last resort is no reason to stop waiting for a copy that sends pieces)
+                            if (settleDeadlineMs == Long.MAX_VALUE && !item.sequentialOnly) {
                                 settleDeadlineMs = nowMs() + settleMs
                             }
                         }

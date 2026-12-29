@@ -1,6 +1,7 @@
 package com.notdxbi.dxbi.tv.playback
 
 import android.content.Context
+import android.util.Log
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
 import java.io.File
@@ -24,6 +25,7 @@ import org.json.JSONObject
  * verdict are never recorded (`FileFactsSpec.lean`).
  */
 object VeraFileFacts {
+    private const val TAG = "VeraFileFacts"
     const val FILE_NAME = "vera-file-facts.json"
     const val MAX_ENTRIES = 500
     const val MAX_DISK_BYTES = 128 * 1024
@@ -76,11 +78,11 @@ object VeraFileFacts {
             stream.optString("veraAdultTitle").ifEmpty { null },
         )
 
-    /** Canonical identity string from torrent hash + file index + size, or null if unavailable. */
-    fun idForTorrent(infoHash: String?, fileIdx: Int, sizeBytes: Long): String? {
+    /** Canonical identity string from torrent hash + file index + size, or null if unavailable. [service]: of its copy at one server. */
+    fun idForTorrent(infoHash: String?, fileIdx: Int, sizeBytes: Long, service: String = ""): String? {
         val h = infoHash?.trim()?.lowercase(Locale.ROOT).orEmpty()
         if (!HEX.matches(h) || fileIdx < 0 || sizeBytes <= 0L) return null
-        return "ih:$h:$fileIdx:$sizeBytes"
+        return "ih:$h:$fileIdx:$sizeBytes" + if (service.isEmpty()) "" else "@$service"
     }
 
     /** Canonical identity string from OpenSubtitles hash + size, or null if unavailable. */
@@ -128,13 +130,8 @@ object VeraFileFacts {
             .take(MAX_AUDIO_TRACKS)
             .toList()
 
-    /** Capture the current store generation before starting an async write (no disk I/O). */
-    fun captureGeneration(context: Context): Long = synchronized(lock) { generation }
-
-    fun captureGeneration(target: File): Long = synchronized(lock) {
-        bindLocked(target)
-        generation
-    }
+    /** Taken when a playback begins: what it learns is only kept while nothing was wiped since. Reads no file. */
+    fun captureGeneration(): Long = synchronized(lock) { generation }
 
     /** Lookup fact by canonical id and expected size. Drops and returns null on size mismatch or expiry. */
     fun get(context: Context, canonicalId: String, sizeBytes: Long, nowMs: Long = System.currentTimeMillis()): Fact? =
@@ -192,23 +189,26 @@ object VeraFileFacts {
         }
     }
 
-    /** Record a fact on a background thread; cancelled cleanly if [clearAll] bumps generation before it runs. */
+    /** Record a fact on a background thread, unless [clearAll] ran since [gen] ([captureGeneration]). */
     fun putAsync(
         context: Context,
         stream: JSONObject,
         canonicalId: String,
         fact: Fact,
-        nowMs: Long = System.currentTimeMillis(),
+        gen: Long,
     ) {
         if (!mayRecord(stream) || canonicalId.isEmpty() || fact.sizeBytes <= 0L) return
         val target = fileOf(context)
         val veraAdult = stream.optString("veraAdult").ifEmpty { null }
         val allowedFlag = stream.opt("veraAdultAllowed") == true
         val adultTitle = stream.optString("veraAdultTitle").ifEmpty { null }
-        val gen = captureGeneration(target)
-        writer.execute {
-            runCatching { put(target, canonicalId, fact, veraAdult, allowedFlag, adultTitle, gen, nowMs) }
-        }
+        writer.execute { put(target, canonicalId, fact, veraAdult, allowedFlag, adultTitle, gen) }
+    }
+
+    /** After what [putAsync] was asked to write before: the 18+ check said no to this file later */
+    fun removeAsync(context: Context, canonicalId: String) {
+        val target = fileOf(context)
+        writer.execute { remove(target, canonicalId) }
     }
 
     /** Drop a specific wrong fact from disk and memory. */
@@ -233,9 +233,14 @@ object VeraFileFacts {
             generation++
             entries.clear()
             salt = null
-            runCatching { File(target.parentFile, "$FILE_NAME.tmp").delete() }
-            runCatching { target.delete() }
+            for (f in listOf(File(target.parentFile, "$FILE_NAME.tmp"), target)) wipe(f)
         }
+    }
+
+    /** One that can't be deleted is emptied at least */
+    private fun wipe(f: File) {
+        if (f.delete() || !f.exists()) return
+        try { f.writeText("") } catch (e: java.io.IOException) { Log.w(TAG, "not wiped: ${e.javaClass.simpleName}") }
     }
 
     internal fun entryCount(target: File): Int = synchronized(lock) {
@@ -262,6 +267,7 @@ object VeraFileFacts {
             return
         }
         try {
+            if (target.length() > MAX_DISK_BYTES * 2) throw IllegalArgumentException("too large")
             val text = target.readText(Charsets.UTF_8)
             val root = JSONObject(text)
             if (root.optInt("v", 0) != 1) throw IllegalArgumentException("bad version")
@@ -277,7 +283,7 @@ object VeraFileFacts {
                 val o = obj.optJSONObject(k) ?: continue
                 val sz = o.optLong("sz", 0L)
                 val t = o.optLong("t", 0L)
-                if (sz <= 0L || t <= 0L || t + TTL_SEC < today) continue
+                if (sz <= 0L || t <= 0L || t > today + 86_400L || t + TTL_SEC < today) continue
                 val audioArr = o.optJSONArray("a")
                 val audio = ArrayList<String>()
                 if (audioArr != null) {
@@ -298,11 +304,12 @@ object VeraFileFacts {
             }
             salt = parsedSalt
             trimToLimitsLocked()
-        } catch (_: Exception) {
+        } catch (e: Exception) {
             // Corrupt or incompatible file: delete and start empty.
+            Log.w(TAG, "file facts start empty: ${e.javaClass.simpleName}")
             entries.clear()
             salt = newSalt()
-            runCatching { target.delete() }
+            wipe(target)
         }
     }
 
@@ -358,8 +365,9 @@ object VeraFileFacts {
                 target.writeText(payload, Charsets.UTF_8)
                 tmp.delete()
             }
-        } catch (_: Exception) {
-            // Best-effort local cache; never break playback.
+        } catch (e: java.io.IOException) {
+            // (they only save work: playback goes on without)
+            Log.w(TAG, "file facts not saved: ${e.javaClass.simpleName}")
         }
     }
 

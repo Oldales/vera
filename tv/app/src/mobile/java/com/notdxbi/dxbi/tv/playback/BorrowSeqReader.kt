@@ -1,15 +1,9 @@
 package com.notdxbi.dxbi.tv.playback
 
 /**
- * Sequential single-range reader for small MKVs (total bitrate <= 5 Mb/s) on hosts that refuse
- * multi-range requests. Reuses [BorrowMkv.Walk] to emit audio samples strictly in file order from
- * at most one open [BorrowStream] at a time.
- *
- * - Pauses (closes the open socket cleanly) at [BorrowRules.SEQ_CAP_MS] ahead and resumes below
- *   [BorrowRules.SEQ_RESUME_MS], or sooner when the film's buffer runs low ([BorrowRules.seqNextPaused]).
- * - Preserves the active [BorrowMkv.Walk] (including its cluster timestamp) across pause/resume so
- *   no frame is dropped, duplicated, or mistimed.
- * - Cancels any open stream before starting the next seek.
+ * A small MKV's sound from a host that sends one piece at a time: the file is read whole, in order, from one answer. With enough
+ * sound ahead that answer is closed ([BorrowRules.seqNextPaused]), and a new one goes on where the [BorrowMkv.Walk] stopped, so no
+ * sound is lost or comes twice. There's never a second one open.
  */
 internal class BorrowSeqReader(
     private val source: BorrowBytes,
@@ -95,25 +89,12 @@ internal class BorrowSeqReader(
             }
         }
 
-        val chunk = try {
-            active.read()
-        } catch (e: BorrowStopped) {
-            rest()
-            throw e
-        } catch (e: BorrowRefused) {
-            rest()
-            throw e
-        } catch (e: RuntimeException) {
-            rest()
-            throw e
-        }
+        // (whatever it throws: a stream that broke opens again where it was, and the loader closes it when it stops for good)
+        val chunk = active.read()
 
         if (chunk.isEmpty()) {
             // Drain any remaining buffered bytes once before marking EOF.
-            val out = if (held.isNotEmpty()) {
-                val drained = feedAndDrain(w, held)
-                drained
-            } else emptyList()
+            val out = if (held.isNotEmpty()) feedAndDrain(w, held) else emptyList()
             ended_ = true
             rest()
             return out
@@ -152,16 +133,7 @@ internal class BorrowSeqReader(
     }
 
     private fun feedAndDrain(w: BorrowMkv.Walk, data: ByteArray): List<BorrowSample> {
-        val look = look()
-        try {
-            w.feed(data, look)
-        } catch (e: BorrowRefused) {
-            rest()
-            throw e
-        } catch (e: RuntimeException) {
-            rest()
-            throw e
-        }
+        w.feed(data, look())
         if (w.out.isEmpty()) return emptyList()
         val out = ArrayList<BorrowSample>(w.out.size)
         out.addAll(w.out)

@@ -223,7 +223,7 @@ class BorrowSequentialMkvTest {
 
     private class RangeServer(
         private val body: ByteArray,
-        private val mode: String = "single", // single | status200 | status429 | status403 | status503 | cutHalf | sizeChange | redirectBlocked
+        @Volatile var mode: String = "single", // single | status200 | status429 | status403 | status503 | cutHalf | sizeChange | redirectBlocked | fromStart
     ) : AutoCloseable {
         private val server = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
         val url = "http://127.0.0.1:${server.localPort}/film.mkv"
@@ -267,6 +267,10 @@ class BorrowSequentialMkvTest {
                     val fakeSize = body.size + 1234
                     out.write("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-15/$fakeSize\r\nContent-Length: 16\r\nConnection: close\r\n\r\n".toByteArray())
                     out.write(body, 0, 16)
+                }
+                mode == "fromStart" -> {
+                    out.write("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-${body.size - 1}/${body.size}\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n".toByteArray())
+                    out.write(body)
                 }
                 mode == "cutHalf" -> {
                     val spec = range.removePrefix("bytes=").split(",")[0].split("-")
@@ -357,10 +361,10 @@ class BorrowSequentialMkvTest {
         val got = ArrayList<BorrowSample>()
         var ticks = 0
         while (!reader.ended && ticks++ < 5000) {
-            // Exercise pause at 30 s and resume below 25 s mid-cluster!
+            // (it waits and goes on in the middle of a cluster)
             val aheadMs = when {
                 ticks % 17 == 0 -> BorrowRules.SEQ_CAP_MS
-                ticks % 17 == 1 -> BorrowRules.SEQ_RESUME_MS
+                ticks % 17 == 1 -> BorrowRules.SEQ_RESUME_MS - 1
                 else -> 5_000L
             }
             val chunk = reader.read(aheadMs, 20_000L)
@@ -417,9 +421,12 @@ class BorrowSequentialMkvTest {
 
         // Pause/resume hysteresis and film-first rule
         assertTrue(BorrowRules.seqNextPaused(false, 30_000, 20_000))
-        assertTrue(BorrowRules.seqNextPaused(true, 26_000, 20_000))
+        assertTrue(BorrowRules.seqNextPaused(true, 15_000, 20_000))
         assertFalse(BorrowRules.seqNextPaused(false, 26_000, 20_000))
-        assertFalse(BorrowRules.seqNextPaused(true, 24_999, 20_000))
+        assertFalse(BorrowRules.seqNextPaused(true, 14_999, 20_000))
+        assertTrue("a thin film gets the line once the sound can play", BorrowRules.seqNextPaused(false, 5_500, 9_999))
+        assertTrue("and keeps it for two seconds of sound", BorrowRules.seqNextPaused(true, 3_500, 9_999))
+        assertFalse(BorrowRules.seqNextPaused(true, 3_499, 9_999))
         assertTrue("starving film gets line", BorrowRules.seqNextPaused(false, 5_500, 900))
 
         // Ceiling bps catches fractional overflow past 5 Mb/s
@@ -496,6 +503,99 @@ class BorrowSequentialMkvTest {
         for (i in truth.indices) {
             assertEquals("time mismatch at $i", truth[i].timeUs, got[i].timeUs)
             assertArrayEquals("data mismatch at $i", truth[i].data, got[i].data)
+        }
+    }
+
+    /** The film and a file read whole on one line of [lineBps] (it can change), by the app's own rules, half a second at a time */
+    private class Line(val filmBps: Double, val donorBps: Double, var film: Double, val watched: Boolean = true) {
+        var sound = 0.0
+        var stalledMs = 0
+        var requests = 0
+        var givenUpAt = -1
+        var ms = 0
+        private var paused = true
+        private val watch = BorrowFilmWatch()
+
+        fun run(lineBps: Double, forMs: Int) {
+            val end = ms + forMs
+            while (ms < end) {
+                val lends = givenUpAt < 0
+                val waits = !lends || BorrowRules.seqNextPaused(paused, (sound * 1000).toLong(), (film * 1000).toLong())
+                if (paused && !waits) requests++
+                paused = waits
+                val full = film >= 50
+                val share = if (waits || full) 1.0 else 0.5
+                if (!full) film += lineBps * share / filmBps * 0.5
+                if (!waits) sound += lineBps * (if (full) 1.0 else 0.5) / donorBps * 0.5
+                if (film >= 0.5) { film -= 0.5; if (sound >= 0.5) sound -= 0.5 } else stalledMs += 500
+                ms += 500
+                if (lends && watched && watch.loses(ms.toLong(), if (full) Long.MAX_VALUE else (film * 1000).toLong())) givenUpAt = ms
+            }
+        }
+    }
+
+    @Test
+    fun `a line that gets too slow for both goes back to the film before it stops`() {
+        for (slow in listOf(13e6, 12e6, 11.5e6)) {
+            val line = Line(10.9e6, 4.5e6, film = 3.0)
+            line.run(30e6, 120_000)
+            assertEquals("there was room", -1, line.givenUpAt)
+            line.run(slow, 600_000)
+            assertTrue("given up on $slow", line.givenUpAt > 0)
+            assertEquals("the film never stopped on $slow", 0, line.stalledMs)
+        }
+        // (without the watch it stops again and again)
+        val left = Line(10.9e6, 4.5e6, film = 3.0, watched = false)
+        left.run(30e6, 120_000)
+        left.run(13e6, 600_000)
+        assertTrue("${left.stalledMs}", left.stalledMs > 10_000)
+    }
+
+    @Test
+    fun `a line with just the room asked for keeps it, from the start and after a jump`() {
+        val lineBps = (10.9e6 + 4.5e6) / 0.7
+        for (film in listOf(0.0, 1.0, 3.0, 20.0)) {
+            val line = Line(10.9e6, 4.5e6, film)
+            line.run(lineBps, 600_000)
+            assertEquals("with $film s there", -1, line.givenUpAt)
+            assertTrue("${line.requests} requests in ten minutes", line.requests < 80)
+        }
+    }
+
+    @Test
+    fun `the watch begins anew when the video jumped, and counts only a film with little there`() {
+        val watch = BorrowFilmWatch()
+        assertFalse(watch.loses(0, 9_000))
+        assertFalse(watch.loses(5_900, 6_500))
+        assertFalse("it jumped", watch.loses(6_100, 500))
+        assertFalse(watch.loses(12_000, 500))
+        assertTrue(watch.loses(12_100, 400))
+        assertFalse(watch.loses(12_600, 10_000))
+        assertFalse(watch.loses(18_000, 9_900))
+        assertTrue(watch.loses(24_000, 9_000))
+    }
+
+    /** What a server can do when it's asked to go on: none of it gives sound from another place */
+    @Test
+    fun `going on after a wait gives the right sound or none`() {
+        val mkv = SyntheticMkv(clusters = 60, blocksPerCluster = 10)
+        val truth = truthFromMatroska(mkv.bytes)
+        for (bad in listOf("status200", "fromStart", "sizeChange", "status403", "status429", "status503")) {
+            RangeServer(mkv.bytes).use { srv ->
+                val link = BorrowLink(OkHttpClient.Builder(), srv.url, "test", VeraMediaGuard(JSONObject()), {}, { BorrowPace { System.nanoTime() / 1_000_000 } })
+                val reader = (BorrowFile.open(link) as BorrowMkv).sequentialReader(0, link)
+                reader.seek(0)
+                val got = ArrayList(reader.read(0L, 20_000L)!!)
+                assertTrue("some sound first", got.isNotEmpty() && got.size < truth.size)
+                assertNull(reader.read(BorrowRules.SEQ_CAP_MS, 20_000L))
+                srv.mode = bad
+                assertThrows(bad, BorrowRefused::class.java) { while (!reader.ended) got += reader.read(0L, 20_000L)!! }
+                got.forEachIndexed { i, s ->
+                    assertEquals(truth[i].timeUs, s.timeUs)
+                    assertArrayEquals(truth[i].data, s.data)
+                }
+                link.close()
+            }
         }
     }
 }

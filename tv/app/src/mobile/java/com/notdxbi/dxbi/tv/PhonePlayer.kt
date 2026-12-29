@@ -46,7 +46,8 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
     private val activity get() = host.activity
     // Vera: the times to skip that come after the player opened (VeraSkipTimes.kt)
     private val veraSkipTimes = VeraSkipTimes(host.activity, stream, onOsHash = ::onOsHash, tell = PlaybackBus::dispatchControl)
-    private var factsSaved = false
+    private val factsGen = VeraFileFacts.captureGeneration()
+    private var factsSaved: String? = null
     private var factsListener: Player.Listener? = null
     private val prefs = VeraPlayerPrefs(activity, stream.optString("viewer"), stream.optString("veraTitle").ifEmpty { stream.optString("metaId") })
     // Vera: subtitles that sync themselves
@@ -170,7 +171,13 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
         if (!isLocal && VeraFileFacts.mayRecord(stream)) {
             val fl = object : Player.Listener {
                 override fun onPlaybackStateChanged(state: Int) {
-                    if (state == Player.STATE_READY && !factsSaved) recordPlayingFacts(exo)
+                    if (state == Player.STATE_READY && factsSaved == null) recordPlayingFacts(exo)
+                }
+
+                // (the 18+ check said no to a later address of it)
+                override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                    if (generateSequence<Throwable>(error) { it.cause }.take(10).none { it is com.notdxbi.dxbi.tv.playback.VeraMediaGuard.Blocked }) return
+                    factsSaved?.let { VeraFileFacts.removeAsync(activity, it) }
                 }
             }
             factsListener = fl
@@ -336,11 +343,11 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
     }
 
     private fun onOsHash(osHash: String, sizeBytes: Long) {
-        if (factsSaved || isLocal || !VeraFileFacts.mayRecord(stream)) return
+        if (factsSaved != null || isLocal || !VeraFileFacts.mayRecord(stream)) return
         val exoNow = exo ?: return
         val id = VeraFileFacts.idForOsHash(osHash, sizeBytes) ?: return
         activity.runOnUiThread {
-            if (!factsSaved && this.exo === exoNow) savePlayingFacts(exoNow, id, sizeBytes)
+            if (factsSaved == null && this.exo === exoNow) savePlayingFacts(exoNow, id, sizeBytes)
         }
     }
 
@@ -370,8 +377,8 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
             rangeMode = VeraFileFacts.RANGE_UNKNOWN,
             dayEpochSec = VeraFileFacts.dayRoundSec(),
         )
-        factsSaved = true
-        VeraFileFacts.putAsync(activity, stream, canonicalId, fact)
+        factsSaved = canonicalId
+        VeraFileFacts.putAsync(activity, stream, canonicalId, fact, factsGen)
     }
 
     override fun release() {

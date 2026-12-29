@@ -342,8 +342,9 @@ class BorrowTrack(
         fun sampleBytes(dataSize: Int): Long =
             ((dataSize.coerceAtLeast(0).toLong() + 7L) and 7L.inv()) + SAMPLE_OVERHEAD_BYTES
 
-        fun behindBudgetBytes(lowRam: Boolean): Long =
-            if (lowRam) LOW_RAM_BEHIND_BYTES else DEFAULT_BEHIND_BYTES
+        /** [heap]: the most memory the app may take. With little of it the video's buffer is the small one too (`VeraPlayback`). */
+        fun behindBudgetBytes(lowRam: Boolean, heap: Long = Runtime.getRuntime().maxMemory()): Long =
+            if (lowRam || heap < 384L shl 20) LOW_RAM_BEHIND_BYTES else DEFAULT_BEHIND_BYTES
 
         private const val NEAR_US = 150_000L
         private const val REST_MS = 500L

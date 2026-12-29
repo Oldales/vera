@@ -92,9 +92,11 @@ object BorrowRules {
     const val MAX_REQ_PER_SEC = 1.0
     /** Small MKVs on single-piece hosts may be read sequentially up to this total bitrate (5 Mb/s). */
     const val SMALL_MKV_MAX_BPS = 5_000_000L
-    /** Sequential donor pauses at this much buffered audio ahead and resumes below [SEQ_RESUME_MS]. */
+    /** A file read whole stops with this much sound ahead and goes on below [SEQ_RESUME_MS]: one request for every 15 s of sound */
     const val SEQ_CAP_MS = 30_000L
-    const val SEQ_RESUME_MS = 25_000L
+    const val SEQ_RESUME_MS = 15_000L
+    /** With little video loaded, and none gained for this long beside a file read whole, the line isn't enough for both */
+    const val FILM_LOSES_MS = 6_000L
     /** Combined film + sequential donor bitrate must stay within 70% of the measured line. */
     const val SEQ_HEADROOM_NUM = 7L
     const val SEQ_HEADROOM_DEN = 10L
@@ -116,13 +118,13 @@ object BorrowRules {
         return (filmBps + donorBps) * SEQ_HEADROOM_DEN <= lineBps * SEQ_HEADROOM_NUM
     }
 
-    /** Sequential pause/resume state machine with hysteresis and film-first cutoffs (`BorrowAudioSpec.lean` section 8). */
-    fun seqNextPaused(paused: Boolean, aheadMs: Long, filmBufMs: Long): Boolean = when {
-        filmBufMs < FILM_EMPTY_MS && aheadMs >= READY_MARGIN_MS -> true
-        filmBufMs < FILM_LOW_MS && aheadMs >= FRONT_MS -> true
-        aheadMs >= SEQ_CAP_MS -> true
-        paused -> aheadMs >= SEQ_RESUME_MS
-        else -> false
+    /**
+     * Whether a file read whole waits (`BorrowAudioSpec.lean` section 8). It brings its picture along, so a film with little
+     * loaded gets the line as soon as the sound can play. The gap between stopping and going on keeps the requests few.
+     */
+    fun seqNextPaused(paused: Boolean, aheadMs: Long, filmBufMs: Long): Boolean {
+        val thin = filmBufMs < FILM_LOW_MS
+        return aheadMs >= (if (thin) READY_MARGIN_MS else SEQ_CAP_MS) || paused && aheadMs >= (if (thin) READY_MS else SEQ_RESUME_MS)
     }
 
     fun fits(videoMs: Long, found: BorrowFound): Boolean =
@@ -280,6 +282,29 @@ object BorrowRules {
         !t.commentary && VeraSubtitleStart.spoken(t.lang).ifEmpty { VeraSubtitleStart.spoken(original).ifEmpty { "eng" } } == VeraSubtitleStart.spoken(want.code) &&
             (region(t) == null || region(t) == want.region)
     }
+}
+
+/**
+ * Whether the film loses to a file read whole beside it: the line was measured before, and can have become slower. It has little
+ * video loaded and gains none ([BorrowRules.FILM_LOSES_MS]). `filmStep` in the spec. One thread.
+ */
+class BorrowFilmWatch {
+    private var most = -1L
+    private var last = 0L
+    private var since = 0L
+
+    fun reset() { most = -1 }
+
+    /** [filmBufMs]: how much video there is, without end when it needs no line */
+    fun loses(nowMs: Long, filmBufMs: Long): Boolean {
+        if (filmBufMs >= BorrowRules.FILM_LOW_MS) { reset(); return false }
+        // (much less than a moment ago: the video jumped, and begins to load anew)
+        if (most < 0 || filmBufMs > most || filmBufMs < last - JUMPED_MS) { most = filmBufMs; since = nowMs }
+        last = filmBufMs
+        return nowMs - since >= BorrowRules.FILM_LOSES_MS
+    }
+
+    private companion object { const val JUMPED_MS = 2_000L }
 }
 
 /**

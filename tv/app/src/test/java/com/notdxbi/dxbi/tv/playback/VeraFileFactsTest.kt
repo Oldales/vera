@@ -89,7 +89,7 @@ class VeraFileFactsTest {
         val id1 = VeraFileFacts.idForTorrent("2222222222222222222222222222222222222222", 0, 10_000L)!!
         val id2 = VeraFileFacts.idForTorrent("3333333333333333333333333333333333333333", 0, 20_000L)!!
         VeraFileFacts.put(f, id1, sampleFact(10_000L), "clean", false, null)
-        val genBeforeSignOut = VeraFileFacts.captureGeneration(f)
+        val genBeforeSignOut = VeraFileFacts.captureGeneration()
 
         VeraFileFacts.clearAll(f)
         assertFalse(f.exists())
@@ -163,5 +163,43 @@ class VeraFileFactsTest {
             ),
         )
         assertEquals(listOf("eng:6:eac3", "fra:2:ac3", "und:2:opus"), summary)
+    }
+
+    @Test
+    fun `one server's answer says nothing about the same file at another`() {
+        val f = tempFile()
+        val hash = "4444444444444444444444444444444444444444"
+        val here = VeraFileFacts.idForTorrent(hash, 1, 70_000L, "one.example")!!
+        val there = VeraFileFacts.idForTorrent(hash, 1, 70_000L, "two.example")!!
+        VeraFileFacts.put(f, here, sampleFact(70_000L, rangeMode = VeraFileFacts.RANGE_SINGLE), "clean", false, null)
+        assertEquals(VeraFileFacts.RANGE_SINGLE, VeraFileFacts.get(f, here, 70_000L)!!.rangeMode)
+        assertNull(VeraFileFacts.get(f, there, 70_000L))
+        assertFalse("example" in f.readText())
+    }
+
+    @Test
+    fun `what a playback from before a sign-out learns later isn't kept`() {
+        val f = tempFile()
+        val began = VeraFileFacts.captureGeneration()
+        assertFalse("nothing is read for it", f.exists())
+        VeraFileFacts.clearAll(f)
+        val id = VeraFileFacts.idForOsHash("0123456789abcdef", 5_000L)!!
+        assertFalse(VeraFileFacts.put(f, id, sampleFact(5_000L), "clean", false, null, capturedGen = began))
+        assertFalse(f.exists())
+        assertTrue(VeraFileFacts.put(f, id, sampleFact(5_000L), "clean", false, null, capturedGen = VeraFileFacts.captureGeneration()))
+    }
+
+    @Test
+    fun `a huge file isn't read, and a day that is still to come isn't believed`() {
+        val huge = tempFile()
+        huge.writeBytes(ByteArray(VeraFileFacts.MAX_DISK_BYTES * 2 + 1) { ' '.code.toByte() })
+        assertEquals(0, VeraFileFacts.entryCount(huge))
+        assertFalse(huge.exists())
+
+        val f = tempFile()
+        val id = VeraFileFacts.idForOsHash("0123456789abcdef", 5_000L)!!
+        VeraFileFacts.put(f, id, sampleFact(5_000L), "clean", false, null, nowMs = System.currentTimeMillis() + 400L * 86_400_000L)
+        VeraFileFacts.entryCount(huge) // (the next look reads it from the file)
+        assertEquals(0, VeraFileFacts.entryCount(f))
     }
 }

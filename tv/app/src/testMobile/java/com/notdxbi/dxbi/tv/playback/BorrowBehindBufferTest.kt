@@ -53,8 +53,9 @@ class BorrowBehindBufferTest {
     fun `overhead accounting covers small Opus frames without heap bloat`() {
         assertEquals(160L + 64L, BorrowTrack.sampleBytes(160))
         assertEquals(768L + 64L, BorrowTrack.sampleBytes(768))
-        assertEquals(12L shl 20, BorrowTrack.behindBudgetBytes(lowRam = false))
-        assertEquals(3L shl 20, BorrowTrack.behindBudgetBytes(lowRam = true))
+        assertEquals(12L shl 20, BorrowTrack.behindBudgetBytes(lowRam = false, heap = 512L shl 20))
+        assertEquals(3L shl 20, BorrowTrack.behindBudgetBytes(lowRam = true, heap = 512L shl 20))
+        assertEquals("a phone with little memory for one app", 3L shl 20, BorrowTrack.behindBudgetBytes(lowRam = false, heap = 256L shl 20))
         // 192 kb/s AC-3 (32 ms frames, 768 B payload + 64 B overhead = 832 B): ~8.1 min in 12 MiB
         val ac3Frames = (12L shl 20) / BorrowTrack.sampleBytes(768)
         val ac3Sec = ac3Frames * 0.032
@@ -142,8 +143,6 @@ class BorrowBehindBufferTest {
             val s190 = readOne(stream, holder, buf)
             assertEquals(all[190].timeUs, s190.timeUs)
             assertArrayEquals(all[190].data, s190.data)
-
-            // Out-of-buffer jump on a non-ended track resets behindBytes to 0 and triggers a reader seek.
         } finally {
             track.close()
         }
@@ -175,5 +174,50 @@ class BorrowBehindBufferTest {
         } finally {
             longTrack.close()
         }
+    }
+
+    /** Two hundred jumps, reads and skips by chance: every sound follows the one before, and what's counted is what's there */
+    @Test
+    fun `jumps by chance never lose or repeat a sound, and the count stays right`() {
+        val all = List(6_000) { i -> BorrowSample(i * 20_000L, ByteArray(60) { (i + it).toByte() }) }
+        val reader = FakeReader(all)
+        val each = BorrowTrack.sampleBytes(60)
+        val cap = 400 * each
+        val track = BorrowTrack(reader, Format.Builder().setSampleMimeType(MimeTypes.AUDIO_OPUS).build(), null, null, maxBehindBytes = cap, lost = {})
+        track.start()
+        try {
+            track.prime(0)
+            waitUntil { track.aheadUs(0) > 24 * 3_600_000_000L - 1 }
+            val seeks = reader.seeks.get()
+            val stream = track.Stream()
+            val holder = FormatHolder()
+            val buf = DecoderInputBuffer(DecoderInputBuffer.BUFFER_REPLACEMENT_MODE_NORMAL)
+            val chance = java.util.Random(4)
+            var at = 0
+            repeat(200) {
+                when (chance.nextInt(3)) {
+                    0 -> repeat(chance.nextInt(60)) {
+                        val s = readOne(stream, holder, buf)
+                        assertEquals(all[at].timeUs, s.timeUs)
+                        assertArrayEquals(all[at].data, s.data)
+                        at++
+                    }
+                    1 -> {
+                        // (back as far as the count says there's sound)
+                        val kept = (track.behindBytesForTest() / each).toInt()
+                        assertEquals(0L, track.behindBytesForTest() % each)
+                        assertTrue("$kept kept", kept <= at && kept <= 500)
+                        at -= chance.nextInt(kept + 1)
+                        track.go(at * 20_000L)
+                    }
+                    else -> at += stream.skipData((at + chance.nextInt(40)) * 20_000L)
+                }
+            }
+            assertTrue("it got somewhere: $at", at > 1_000)
+            val kept = (track.behindBytesForTest() / each).toInt()
+            track.go((at - kept) * 20_000L)
+            assertEquals("the first one that's kept", 0L, track.behindBytesForTest())
+            assertEquals("all of it was there", seeks, reader.seeks.get())
+        } finally { track.close() }
     }
 }
