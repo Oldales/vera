@@ -51,8 +51,14 @@ When you use **Share your setup**:
 
 - Problem logs are **off by default** (`veraProblemLog = false`). They're only sent if you switch on **Send problem logs to Vera** in **Settings → Privacy & sync**, or send a problem report yourself. Switch it off and nothing more is sent.
 - `vera-sync-public` keeps the logs of people who switched them on (since 2026-12-29), so crashes and failed streams can be found and fixed. The people who run Vera's public server can read them.
-- **What an entry holds:** your Stremio account ID, a random ID for the device with its kind (such as "Android phone"), the Vera version, the time, the profile's name, and what went wrong from a fixed list of codes and numbers. For a playback problem that includes the title's public ID (such as an IMDb number, with season and episode), also of a title marked 18+, and the place in it. Vera also sends how long things took, by the hour, without titles.
-- **What it never holds:** links, addon addresses, keys, passwords, file names, or your Stremio session token. A report you send yourself also has your own words in it, with links and keys taken out.
+- **What every entry holds:** your Stremio account ID, a random ID for the device with its kind (such as "Android phone"), the Vera version, the time, and what happened, from a fixed list of codes, words and numbers. All but crashes of the app itself and timings also have the profile's name.
+- **What some entries hold as well:**
+  - *The title:* its public ID (such as an IMDb number, with season and episode) and the place in it, also for a title marked 18+. That's for playback problems, for what you mark as watched or not watched or remove from Continue Watching, and for watch parties (with your part in it and how many were there, not who).
+  - *Playback:* resolution, kind of stream, kind of network (such as Wi-Fi), speeds, waits and stalls, and on a phone how many videos played that day, for how many minutes.
+  - *Addons:* the name of an addon that failed, not its address.
+  - *Timings:* how long parts of Vera took, by the hour, without titles.
+- **A problem report you send yourself** also holds your own words, your device's model and Android version, which settings are on, your addons' names, how many titles and profiles you have, and what the player was doing. Vera shows it to you first.
+- **What's never in it:** links, addon addresses, keys, passwords, file names, what you searched for, or your Stremio session token. Links and keys are taken out of what you write in a report.
 - Entries are deleted after 30 days, or at once with **Delete my data**.
 - A server you host yourself keeps none unless you set `ENABLE_REMOTE_LOG = "true"` there. Without it the server answers with HTTP `403` and the apps drop what was waiting.
 - The Android phone app keeps a small file on the phone about sound borrowed from another copy: whether it was in time, as numbers, without the title, link, file or profile. It's never sent, holds 200 lines at most, says nothing about 18+ titles, and goes when you sign out or use **Delete my data** on that phone.

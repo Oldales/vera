@@ -100,7 +100,9 @@ async function fixture(fn) {
 // (a full day: 200 with everything refused, so an app from before `full` drops it and doesn't try again all day)
 const isFull = async (response, n = 1) => {
   assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), { ok: true, account: "family", kept: 0, skipped: n, full: true, results: Array(n).fill("refused") });
+  const { now, ...said } = await response.json();
+  assert.ok(Math.abs(now - Date.now()) < 60000, "the server's clock");
+  assert.deepEqual(said, { ok: true, account: "family", kept: 0, skipped: n, full: true, results: Array(n).fill("refused") });
 };
 
 describe("problem log Worker", { skip: !root && "VERA_BUILD not set" }, () => {
@@ -381,9 +383,11 @@ describe("problem log Worker", { skip: !root && "VERA_BUILD not set" }, () => {
     assert.deepEqual(await spend(), { "": 200030, family: 60, "report:family": 20 });
     // (at 250,000 nothing more, crashes included)
     await set("", 249990);
-    const late = await request([{ ...crash, event: "crash-2" }]);
-    assert.equal(late.status, 429, "a crash stays with an older app, which tries again");
-    assert.equal((await late.json()).full, true);
+    await isFull(await request([{ ...crash, event: "crash-2" }]));
+    // (a report too, and it says that it's the day)
+    const noRoom = await request([report("No room", { event: "r-full" })]);
+    assert.equal(noRoom.status, 429);
+    assert.equal((await noRoom.json()).full, true);
     // (one account: 6,000 a day of ordinary entries and crashes)
     await set("", 0);
     await set("family", 5990);
@@ -565,9 +569,8 @@ describe("built plugin problem log", { skip: !root && "VERA_BUILD not set" }, ()
     let clock = (Math.floor(start / DAY) + 1) * DAY + 60000 - start;
     one.advance(clock);
     const full = (_url, { body }) => {
-      const { entries } = JSON.parse(body), crash = entries[0].kind === "crash";
-      return Response.json({ ok: !crash, account: "family", kept: 0, skipped: entries.length, full: true,
-        ...(crash ? { error: "full" } : { results: entries.map(() => "refused") }) }, { status: crash ? 429 : 200 });
+      const { entries } = JSON.parse(body);
+      return Response.json({ ok: true, account: "family", kept: 0, skipped: entries.length, full: true, now: start + clock, results: entries.map(() => "refused") });
     };
     one.response.value = full;
     const kinds = [];
@@ -596,6 +599,47 @@ describe("built plugin problem log", { skip: !root && "VERA_BUILD not set" }, ()
     assert.equal(one.queue().length, 0);
   });
 
+  test("a full day goes by the server's clock, for this server, in every open tab; a batch cut in two stops at the first half", async () => {
+    const DAY = 86400000, memory = new Map();
+    const full = (now) => (_url, { body }) => {
+      const { entries } = JSON.parse(body);
+      return entries.length > 1 ? new Response(null, { status: 413 })
+        : Response.json({ ok: true, account: "family", kept: 0, skipped: 1, full: true, now, results: ["refused"] });
+    };
+    // (the server's day ends in an hour; this device's clock is 5 hours off)
+    const one = instance(memory), tab = instance(memory);
+    const serverNow = (Math.floor(Date.now() / DAY) + 1) * DAY - 3600000;
+    one.response.value = full(serverNow);
+    one.log.add("player", "failed", { errorCode: 1 });
+    one.log.add("player", "failed", { errorCode: 2 });
+    const before = Date.now();
+    await one.log.flush();
+    assert.equal(one.requests.length, 2, "413, then its first half: full");
+    const { until } = JSON.parse(memory.get("vera.problemLogFull"));
+    const wait = until.ordinary - before;
+    assert.ok(wait >= 3600000 && wait < 3600000 + 7200000 + 60000, "waits " + wait);
+    // (the other tab knows; a different server doesn't wait)
+    await tab.log.flush();
+    assert.equal(tab.requests.length, 0);
+    memory.set("vera.problemLogFull", memory.get("vera.problemLogFull").replace("sync.example.test", "old.example.test"));
+    await tab.log.flush();
+    assert.equal(tab.requests.length > 0, true);
+  });
+
+  test("a report on a full day stays saved and waits for the next one", async () => {
+    const { log, report, requests, response, queue, advance } = instance();
+    report.collect = async () => ({ code: "R1" });
+    response.value = () => Response.json({ error: "full", full: true, now: Date.now() }, { status: 429 });
+    await assert.rejects(sendPreviewed(report, "The film stopped"), /saved on this device/);
+    for (let i = 0; i < 4; i++) { advance(900000); await log.flush(); }
+    const day = 86400000, left = day - (Date.now() % day);
+    if (left > 3700000) assert.equal(requests.length, 1);
+    advance(day + 7200000);
+    response.value = () => Response.json(answer(["accepted"]));
+    await log.flush();
+    assert.deepEqual(queue(), []);
+  });
+
   test("the account is checked once a login, not at every start, and what the native app kept is still asked for", async () => {
     const memory = new Map(), asked = [];
     const start = () => instance(memory, { window: { __veraPendingProblems: id => { asked.push(id); } } });
@@ -609,6 +653,16 @@ describe("built plugin problem log", { skip: !root && "VERA_BUILD not set" }, ()
     assert.deepEqual(requests, [1, 0, 0, 0, 0]);
     assert.deepEqual(asked, Array(5).fill("family"));
     assert.doesNotMatch(memory.get("vera.problemVerified"), /valid/, "not the login's key");
+    // (another server: asked again, before the native app hands over what it kept)
+    const elsewhere = start();
+    elsewhere.memory.set("vera.problemVerified", elsewhere.memory.get("vera.problemVerified").replace("sync.example.test", "old.example.test"));
+    const moved = start();
+    moved.response.value = () => Response.json({ error: "no" }, { status: 403 });
+    asked.length = 0;
+    await moved.log.flush();
+    assert.equal(moved.requests.length, 1);
+    assert.deepEqual(asked, []);
+    memory.delete("vera.problemLogRefused");
     // (another login, of the same account or another one: asked again)
     const other = start();
     other.session.value = { key: "another", id: "family" };
