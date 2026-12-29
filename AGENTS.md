@@ -311,9 +311,13 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   The TV player draws its open menu again after each pick and each change of tracks (`redrawTracks`), and finds the remote's row by its key.
   The iPhone has the same rules in Swift (`ios/Dxbi/Player/LanguageMenu.swift`, `LanguageMenuTests.swift`): change both.
   A part of the sheet that reads the player and is given nothing that changes has to read `changes` itself, or Compose leaves it as it was (the subtitle switch stayed off).
-- **Audio from another copy** (phone only, `BorrowAudioSpec.lean`, how it works in [tv/README.md](tv/README.md)):
-  `BorrowedAudio.kt` decides, `BorrowPool.kt` opens up to four copies side by side, `BorrowRules.kt` has the pure rules (which one
-  plays, which is the spare), `BorrowTrack.kt` loads. A copy that isn't the winner is closed at once; of the spare only the index
+- **Audio from another copy** (phone and native TV beta; shared in `src/main/.../playback/`, `BorrowAudioSpec.lean`, how it works in [tv/README.md](tv/README.md)):
+  `BorrowedAudio.kt` decides, `BorrowPool.kt` opens up to four copies side by side (two on weak TVs), `BorrowRules.kt` has the pure rules (which one
+  plays, which is the spare, `limits` / `tvPossible`), `BorrowTrack.kt` loads. On Android TV `VeraMediaCodecAudioRenderer` (`VeraStandbySlots.kt`) keeps
+  `BORROW_FF_IDS` off `MediaCodecAudioRenderer` so HDMI passthrough never steals a standby slot, while the TV's own tracks stay untouched.
+  `DevicePlatform.stremio()` returns `VeraSaved.stremio` on phone and `Phone.stremio` on native TV (`null` on web TV).
+  `DevicePlatform.indexBorrowSubtitles(...)` stays phone-only so `BorrowSubtitles.kt` remains in `src/mobile/`.
+  `PlayerControls.kt` shares `TvAudioMenu` and skips redundant redraws when the signature is unchanged. A copy that isn't the winner is closed at once; of the spare only the index
   is kept, with the file's length, since its link can lead to another file by then. When the sound is lost, what's loaded plays on
   (`stop`, not `close`) while the spare gets ready, once, after 18+, the viewer and the place it led to are asked again.
   A host that is gone never says so: `BorrowRules.givenUp` goes by the clock, not by the player, which says READY and BUFFERING in turns while its sound has run out.

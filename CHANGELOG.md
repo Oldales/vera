@@ -6,6 +6,14 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Audio from another copy (native Android TV beta):** the TV player's *Audio* menu now lists languages that only another
+  copy has, using the same rules and wording as the phone (*Looking for more languages…*, *Getting it…*, *Couldn't get it*),
+  without reloading the video. Borrowed sound is decoded by Vera itself so it works on any TV box; the TV's own Dolby and
+  DTS tracks keep their receiver passthrough or hardware decoder, also after switching to borrowed sound and back. On 1–2 GB
+  TV boxes it opens at most 2 copies at once with 8 MiB index caps and 4 MiB kept behind playback (12 MiB on larger TVs),
+  and it isn't offered when there isn't room beside the video buffer. The web TV app is unchanged
+  (`BorrowAudioSpec.lean`, `VeraStandbySlots.kt`, `BorrowRules.kt`, `PlayerControls.kt`).
+
 - **A button for a slow start that works (Android phone and tablet):**
   - When a server sends nothing for 6 seconds, or is slow on a connection just measured fast enough, the loading screen offers
     *Try another source*: the same quality from another server, the very same file first. That's offered once. If the next one

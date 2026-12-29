@@ -101,7 +101,7 @@ It is off on a connection that counts its data, since the phone gets about as mu
 the file. It stops for the rest of the cast when the TV has to wait for the video twice while the phone reads it too. A phone with its screen off is
 kept awake for it while the video plays.
 
-## Audio From Another Copy (phone player)
+## Audio From Another Copy (phone player and native TV beta)
 
 The player's *Audio* menu also lists the languages the video doesn't have and other streams of the same title say they do. The picture
 stays and only the sound comes from the other file when the two fit; otherwise the player switches files.
@@ -150,5 +150,7 @@ index doesn't name can't be read this way. Numbers go to logcat as `VeraBorrowSu
 are, and the median distance between a dub and the original sound was 10 ms. Of the pairs with other lengths half didn't, which is why those switch. Reading only the
 sound took 3 to 17% of the file, least in large ones.
 
+**Android TV (native TV beta).** Borrowed sound uses the same rules in `PlayerControls`' *Audio* menu and decodes through FFmpeg (`VeraMediaCodecAudioRenderer` keeps `BORROW_FF_IDS` off `MediaCodecAudioRenderer` so HDMI Dolby/DTS passthrough never steals a standby slot, while the TV's own tracks keep their passthrough or hardware decoder). On weak TV boxes (1–2 GB or low-RAM), opens drop from 4 to 2, MP4/MKV index caps drop to 8 MiB each, and kept sound behind playback drops to 4 MiB (12 MiB on larger TVs); boxes without 48 MiB of heap headroom above the video buffer do not offer borrowing. The released web TV app (`!NATIVE_TV`) has no engine and never borrows.
+
 **What it can't do.** Streams in parts (HLS, DASH), torrents and downloads have no single file to compare. TrueHD, PCM and AC-4 aren't
-borrowed. A language is only offered when the stream's name says it. While casting, or in another app, the file's own sound plays.
+borrowed. A language is only offered when the stream's name says it. While casting, or in another app, the file's own sound plays. On TV, borrowed sound is decoded by Vera rather than passed through to an HDMI receiver, and subtitles from another copy are phone-only.
