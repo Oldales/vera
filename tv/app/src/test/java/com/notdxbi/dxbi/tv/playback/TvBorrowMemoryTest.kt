@@ -125,6 +125,19 @@ class TvBorrowMemoryTest {
         assertEquals("its index is too large", err.message)
     }
 
+    /** `tv_never_switches_to_one_thats_gone`: the film isn't stopped for a copy nobody serves */
+    @Test
+    fun aCopyNobodyServesIsGone() {
+        assertTrue(BorrowRules.gone(java.net.ConnectException(), 0))
+        assertTrue(BorrowRules.gone(java.net.UnknownHostException(), 0))
+        assertTrue(BorrowRules.gone(java.net.NoRouteToHostException(), 0))
+        for (code in listOf(401, 403, 404, 410)) assertTrue("$code", BorrowRules.gone(BorrowRefused("the link answered $code"), code))
+        // (busy, slow, or read in a way it doesn't do: it can still play)
+        for (code in listOf(408, 416, 429, 500, 503)) assertFalse("$code", BorrowRules.gone(java.io.IOException("the link answered $code"), code))
+        assertFalse(BorrowRules.gone(java.net.SocketTimeoutException(), 0))
+        assertFalse(BorrowRules.gone(BorrowSinglePiece("the link sends one piece at a time"), 200))
+    }
+
     @Test
     fun mkvRefusesPartAboveTvCap() {
         // Minimal EBML header (12 bytes) + Segment (unknown size) + Info header claiming 4 MiB.

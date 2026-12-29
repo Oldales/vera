@@ -250,6 +250,13 @@ object BorrowRules {
         return BorrowChoice(winner.item, spare?.item, candidates.all { overCap(it.cost) && !it.sequentialOnly })
     }
 
+    /** Its server can't be reached, or says the file isn't there: it can't be played either. [code]: the last answer's, 0 for none.
+     *  One that's busy or slow may still play. */
+    fun gone(e: java.io.IOException, code: Int): Boolean = when (e) {
+        is java.net.ConnectException, is java.net.NoRouteToHostException, is java.net.UnknownHostException -> true
+        else -> code in 400..499 && code != 408 && code != 416 && code != 429
+    }
+
     /** Promoting a spare requires a live 18+ verdict, matching viewer, and permitted destination/filename. */
     fun promoteSpare(stillAllowed: Boolean, viewerMatches: Boolean, hopPermitted: Boolean): Boolean =
         stillAllowed && viewerMatches && hopPermitted

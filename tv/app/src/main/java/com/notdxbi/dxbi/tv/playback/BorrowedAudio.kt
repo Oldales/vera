@@ -58,6 +58,8 @@ class BorrowedAudio(
     private val lineBps: () -> Long = { 0L },
     /** Current film average bitrate in bps (0 when unknown); gates sequential single-piece fallback. */
     private val filmBps: () -> Long = { 0L },
+    /** With no sound to borrow, the video may go on with a copy that was just seen to be gone ([BorrowRules.gone]) */
+    private val switchesToGone: Boolean = true,
     /** Writes down whether the sound is in time (the phone's `BorrowSyncCheck`); null: nothing does */
     private val makeCheck: (() -> BorrowCheck)? = null,
 ) {
@@ -399,7 +401,7 @@ class BorrowedAudio(
             }
             val primeWallMs = now() - primeStartMs
             val mismatch = found == null && byItself && lengthMismatch
-            // A copy refused at a redirect or found to lack the language cannot be the video fallback.
+            // A copy refused at a redirect or found to lack the language cannot be the video fallback, nor on TV one that's gone.
             if (found == null && link.isNotEmpty() && without.isNotEmpty() && !byItself) {
                 link = (page("phone.veraAudioFrom", language.name, JSONArray(without.toList())) as? JSONObject)?.optString("link").orEmpty()
             }
@@ -516,6 +518,7 @@ class BorrowedAudio(
             opened
         } catch (e: IOException) {
             Log.i(TAG, "not this copy: ${BorrowLog.words(e)}")
+            if (!switchesToGone && BorrowRules.gone(e, link.lastHttpCode)) without += copy.url
             null
         } catch (e: RuntimeException) {
             if (e is kotlinx.coroutines.CancellationException) throw e
