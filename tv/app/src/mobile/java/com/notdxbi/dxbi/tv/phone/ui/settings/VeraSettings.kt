@@ -175,6 +175,7 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
     val veraSearchAi by VeraLook.searchAi
     val veraPosterLabels by VeraLook.posterLabels
     val combinedRating by VeraLook.combinedRating
+    val restartAccent by VeraLook.restartAccent
     val startScreenStyle by VeraLook.startScreenStyle
     val lumiAppearance by VeraLook.lumiAppearance
     val appIcon by VeraLook.appIcon
@@ -197,8 +198,11 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
             if (veraPremium) "Stremio Premium's colours, for this profile on this phone. Stremio's own apps keep their own theme." else "Stremio Premium's themes. This account doesn't have Premium.",
             "", if (veraPremium) VeraLook.THEMES.map { it.id to it.name } else listOf(VeraLook.VERA.id to VeraLook.VERA.name), veraTheme.id)
         key == "look.accent" -> Setting(key, "select", "Accent colour",
-            "Used for badges, switches, progress bars and highlights. Home's poster follows the featured title on Home.",
+            "Used for Play, badges, switches, progress bars and highlights. Home's poster follows the featured title on Home.",
             "", VeraLook.ACCENT_CHOICES.map { it.first to it.second }, veraAccentKey)
+        key == "look.restartAccent" -> Setting(key, "select", "Restart button",
+            "Whether the Restart button next to Resume matches the accent colour or stays dark.",
+            "", listOf(true to "Accent", false to "Dark"), restartAccent)
         key == "look.posterColour" -> Setting(key, "select", "Poster colour",
             "What tints the background around Home's billboard card: the poster's colour (on Home or every screen), your accent colour, or Off.",
             "", VeraLook.POSTER_COLOURS.map { it.first to it.second }, veraPosterColour)
@@ -261,6 +265,7 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
             s.key == "look.posterColour" -> (v as? String)?.let { VeraLook.setPosterColour(it) }
             s.key == "look.posterLabels" -> VeraLook.setPosterLabels(v == true)
             s.key == "look.rating" -> VeraLook.setCombinedRating(v == true)
+            s.key == "look.restartAccent" -> VeraLook.setRestartAccent(v == true)
             s.key == "look.startScreen" -> (v as? String)?.let { VeraLook.setStartScreenStyle(it) }
             s.key == "look.appIcon" -> (v as? String)?.let { id ->
                 if (id != appIcon && !VeraAppIcon.choose(context, id)) {
