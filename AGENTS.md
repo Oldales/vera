@@ -318,6 +318,12 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   before refusing. A round takes only places up to `window` past the last sound (8 s at first), so the first sound comes with
   little else; with 15 s there, or 5.5 s when the film is about to stop, a film with little buffered has the line to itself
   (`restAt`). A film that isn't loading (`isLoading`) needs no line. The loader releases any open stream after a seek, track change, hopping fallback, or enough sound.
+  Single-piece hosts (`BorrowSinglePiece`, never HTTP 429/403/503/200) fall back to `BorrowSeqReader` only for MKVs ≤ 5 Mb/s with
+  measured line headroom (`(film + donor) * 10 <= line * 7`), ranked strictly below every multipart copy, pausing at 30 s ahead
+  (resuming below 25 s) and cancelling before each jump. `BorrowTrack` caps kept-behind sound by size (12 MiB normal, 3 MiB
+  low-RAM) including 64 B per-sample overhead. `VeraFileFacts` (`src/main/.../playback/VeraFileFacts.kt`, `FileFactsSpec.lean`)
+  caches HMAC-SHA256-keyed technical facts locally in `noBackupFilesDir/vera-file-facts.json` (only for `veraAdult == "clean"`,
+  never synced/logged/backed up, generation-checked against `clearAll()` on sign-out, account switch, and *Delete my data*).
   `BorrowSource` must not lower the buffered position: Media3 calls a player stuck that has under 500 ms and loads nothing.
   The track holds back its own readiness instead.
 - **The dialogue's edge** is a hairline and a soft shade, parts of the text's size (`VeraSubtitleEdge.kt`); Media3's own

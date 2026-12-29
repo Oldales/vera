@@ -37,7 +37,10 @@ interface BorrowBytes {
 }
 
 /** The host said no, or the file isn't one its sound can be read from: asking again won't help */
-class BorrowRefused(message: String) : IOException(message)
+open class BorrowRefused(message: String) : IOException(message)
+
+/** The host answered a multi-range request with fewer pieces than asked (e.g. single-range only). */
+class BorrowSinglePiece(message: String) : BorrowRefused(message)
 
 /** Someone else wants the thread */
 class BorrowStopped : IOException("stopped")
@@ -245,7 +248,7 @@ class BorrowLink(
             else listOf((range(answer.header("Content-Range")) ?: throw BorrowRefused("no Content-Range")) to (0 to all.size))
         return pieces.map { piece ->
             val (range, place) = parts.firstOrNull { (r, _) -> r.first <= piece.at && piece.at <= r.last }
-                ?: throw if (parts.size < pieces.size) BorrowRefused("the link sends one piece at a time") else IOException("a piece is missing")
+                ?: throw if (parts.size < pieces.size) BorrowSinglePiece("the link sends one piece at a time") else IOException("a piece is missing")
             val end = minOf(piece.end, size) // (the file can end inside the last piece)
             val from = place.first + (piece.at - range.first)
             val to = from + (end - piece.at)

@@ -8,8 +8,13 @@ import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
-/** One candidate copy to probe during parallel open (URL + request headers). */
-internal data class BorrowCopySpec(val url: String, val headers: Map<String, String>)
+/** One candidate copy to probe during parallel open (URL + request headers, optional torrent identity for local file facts). */
+internal data class BorrowCopySpec(
+    val url: String,
+    val headers: Map<String, String>,
+    val infoHash: String = "",
+    val fileIdx: Int = -1,
+)
 
 /** A copy whose header and multipart probe succeeded. [link] is non-null only for the active winner. */
 internal class BorrowOpened(
@@ -26,6 +31,8 @@ internal class BorrowOpened(
     @Volatile var link: BorrowLink?,
     /** [BorrowRules.regionRank] of its track */
     val region: Int = 0,
+    /** True when the copy uses the single-piece sequential MKV fallback. */
+    val sequentialOnly: Boolean = false,
 ) {
     /** Drops any open HTTP socket while retaining only the parsed index and guard facts. */
     fun closeLink() {
@@ -45,6 +52,8 @@ internal class BorrowSpare(
     val lastDispositions: List<String>,
     /** How long its file was: the index is only good for that one */
     val size: Long,
+    /** True when the spare must be read sequentially (single-piece host). */
+    val sequentialOnly: Boolean = false,
 )
 
 internal class BorrowOpenOutcome(
@@ -173,9 +182,10 @@ internal object BorrowPool {
                         sameHostAsVideo = videoKey.isNotEmpty() && BorrowRules.sameServiceKey(o.host) == videoKey,
                         channels = o.format.channelCount.coerceAtLeast(0),
                         region = o.region,
+                        sequentialOnly = o.sequentialOnly,
                     )
                 }
-                refusedOverCap = collected.values.count { !BorrowRules.underCap(true, it.cost) }
+                refusedOverCap = collected.values.count { !BorrowRules.underCap(true, it.cost, it.sequentialOnly) }
                 val choice = BorrowRules.selectPair(candidates)
                 if (choice != null) {
                     winner = choice.winner
@@ -191,6 +201,7 @@ internal object BorrowPool {
                             ledUrl = spareItem.ledUrl,
                             lastDispositions = spareItem.lastDispositions,
                             size = spareItem.link?.size ?: -1L,
+                            sequentialOnly = spareItem.sequentialOnly,
                         )
                     }
                     // Only the winner stays open. Of the spare there's just the index.

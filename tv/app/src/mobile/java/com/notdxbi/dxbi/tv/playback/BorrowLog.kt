@@ -34,6 +34,7 @@ internal object BorrowLog {
         val openBytes: Long,
         val failoverReason: String = "none",
         val outcome: String,
+        val winnerSequential: Boolean = false,
     ) {
         fun toJson(): String {
             fun num(v: Double): String = if (v.isFinite()) String.format(Locale.ROOT, "%.3f", v) else "0.000"
@@ -59,6 +60,7 @@ internal object BorrowLog {
                 append("\"openRequests\":").append(openRequests).append(',')
                 append("\"openBytes\":").append(openBytes).append(',')
                 append("\"failoverReason\":\"").append(safeWord(failoverReason)).append("\",")
+                append("\"winnerSequential\":").append(winnerSequential).append(',')
                 append("\"outcome\":\"").append(safeWord(outcome)).append('"')
                 append('}')
             }

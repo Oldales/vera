@@ -10,7 +10,15 @@ data class BorrowLanguage(val name: String, val code: String, val region: String
 data class BorrowSpoken(val lang: String?, val label: String?, val plays: Boolean, val commentary: Boolean = false, val channels: Int = 0)
 
 /** What opening another copy found */
-data class BorrowFound(val opened: Boolean, val spoken: Boolean, val lengthMs: Long, val pieces: Boolean)
+data class BorrowFound(
+    val opened: Boolean,
+    val spoken: Boolean,
+    val lengthMs: Long,
+    val pieces: Boolean,
+    val isMkv: Boolean = false,
+    val sequentialOnly: Boolean = false,
+    val totalBps: Long = 0L,
+)
 
 /** Estimated steady-state request cost of reading one audio track from an opened file */
 data class BorrowCost(
@@ -32,6 +40,8 @@ data class BorrowCandidate<T>(
     val channels: Int,
     /** [BorrowRules.regionRank] of its track */
     val region: Int = 0,
+    /** True when the host only serves one piece at a time (sequential small MKV fallback). */
+    val sequentialOnly: Boolean = false,
 )
 
 /** Result of choosing a winner and optional spare from fitting candidates */
@@ -80,16 +90,50 @@ object BorrowRules {
     /** Parts of a file looked at on the way there: most come with a request that was made anyway */
     const val MOST_OPEN_STEPS = 40
     const val MAX_REQ_PER_SEC = 1.0
+    /** Small MKVs on single-piece hosts may be read sequentially up to this total bitrate (5 Mb/s). */
+    const val SMALL_MKV_MAX_BPS = 5_000_000L
+    /** Sequential donor pauses at this much buffered audio ahead and resumes below [SEQ_RESUME_MS]. */
+    const val SEQ_CAP_MS = 30_000L
+    const val SEQ_RESUME_MS = 25_000L
+    /** Combined film + sequential donor bitrate must stay within 70% of the measured line. */
+    const val SEQ_HEADROOM_NUM = 7L
+    const val SEQ_HEADROOM_DEN = 10L
 
     fun sameLength(videoMs: Long, copyMs: Long) = videoMs > 0 && copyMs > 0 && kotlin.math.abs(videoMs - copyMs) <= CLOSE_MS
 
-    fun fits(videoMs: Long, found: BorrowFound) = found.opened && found.spoken && sameLength(videoMs, found.lengthMs) && found.pieces
+    /** Ceiling average total file bitrate in bps; 0 when size or duration is unknown. */
+    fun totalBitrateBps(sizeBytes: Long, durationMs: Long): Long {
+        if (sizeBytes <= 0L || durationMs <= 0L) return 0L
+        if (sizeBytes > Long.MAX_VALUE / 8000L) return Long.MAX_VALUE
+        val num = sizeBytes * 8000L
+        return (num + durationMs - 1L) / durationMs
+    }
 
-    fun underCap(pieces: Boolean, cost: BorrowCost?): Boolean =
-        !pieces || cost == null || cost.estimatedReqPerSec <= MAX_REQ_PER_SEC
+    /** True when the measured line clearly fits both the film and a sequential donor (total <= 0.70 * line). */
+    fun hasSequentialHeadroom(lineBps: Long, filmBps: Long, donorBps: Long): Boolean {
+        if (lineBps <= 0L || filmBps <= 0L || donorBps <= 0L || donorBps > SMALL_MKV_MAX_BPS) return false
+        if (filmBps > Long.MAX_VALUE / SEQ_HEADROOM_DEN - donorBps || lineBps > Long.MAX_VALUE / SEQ_HEADROOM_DEN) return false
+        return (filmBps + donorBps) * SEQ_HEADROOM_DEN <= lineBps * SEQ_HEADROOM_NUM
+    }
+
+    /** Sequential pause/resume state machine with hysteresis and film-first cutoffs (`BorrowAudioSpec.lean` section 8). */
+    fun seqNextPaused(paused: Boolean, aheadMs: Long, filmBufMs: Long): Boolean = when {
+        filmBufMs < FILM_EMPTY_MS && aheadMs >= READY_MARGIN_MS -> true
+        filmBufMs < FILM_LOW_MS && aheadMs >= FRONT_MS -> true
+        aheadMs >= SEQ_CAP_MS -> true
+        paused -> aheadMs >= SEQ_RESUME_MS
+        else -> false
+    }
+
+    fun fits(videoMs: Long, found: BorrowFound): Boolean =
+        found.opened && found.spoken && sameLength(videoMs, found.lengthMs) &&
+            (found.pieces || (found.isMkv && found.sequentialOnly && found.totalBps in 1L..SMALL_MKV_MAX_BPS))
+
+    fun underCap(pieces: Boolean, cost: BorrowCost?, sequentialOnly: Boolean = false): Boolean =
+        sequentialOnly || !pieces || cost == null || cost.estimatedReqPerSec <= MAX_REQ_PER_SEC
 
     fun fitsCost(videoMs: Long, found: BorrowFound, cost: BorrowCost?): Boolean =
-        fits(videoMs, found) && underCap(found.pieces, cost)
+        fits(videoMs, found) && underCap(found.pieces, cost, found.sequentialOnly)
 
     /** Channel ranking: 5.1/7.1 first, then 3+, stereo, mono, unknown */
     fun channelRank(channels: Int): Int = when {
@@ -106,8 +150,9 @@ object BorrowRules {
     private fun overCap(cost: BorrowCost?) = cost != null && cost.estimatedReqPerSec > MAX_REQ_PER_SEC
 
     private fun <T> rankKey(c: BorrowCandidate<T>) = listOf(
+        if (c.sequentialOnly) 1 else 0,
         if (c.region >= 2) 1 else 0,
-        if (overCap(c.cost)) 1 else 0,
+        if (overCap(c.cost) && !c.sequentialOnly) 1 else 0,
         if (c.cost?.isMp4 == true) 0 else 1,
         c.cost?.let { costBucket(it.estimatedReqPerSec) } ?: 10,
         if (c.sameHostAsVideo) 1 else 0,
@@ -124,23 +169,23 @@ object BorrowRules {
     }
 
     /**
-     * One that says it's another region's kind of the language comes last. Then one that costs at most a request a second,
-     * MP4 before MKV, the lower tenth of a request, another host than the video's, more channels, the exact cost, and the
-     * page's own order. None is left out: a dear one is better than no sound.
+     * Every multipart copy ranks ahead of any single-piece sequential fallback. Then another region's kind of the language
+     * comes last, then one that costs at most a request a second, MP4 before MKV, the lower tenth of a request, another host
+     * than the video's, more channels, the exact cost, and the page's own order. None is left out: a dear one is better than no sound.
      */
     fun <T> rank(candidates: List<BorrowCandidate<T>>): List<BorrowCandidate<T>> =
         candidates.sortedWith { a, b -> compareCandidates(a, b) }
 
-    /** The first is played. The spare is the best one on another service, unless it's dear or another region's and there's one that isn't. */
+    /** The first is played. The spare is the best one on another service, unless it's sequential-only, dear or another region's and there's one that isn't. */
     fun <T> selectPair(candidates: List<BorrowCandidate<T>>): BorrowChoice<T>? {
         if (candidates.isEmpty()) return null
         val ordered = rank(candidates)
         val winner = ordered.first()
         val winnerKey = sameServiceKey(winner.host)
         val rest = ordered.drop(1)
-        val asGood = rest.takeWhile { rankKey(it).take(2) == rankKey(rest.first()).take(2) }
+        val asGood = rest.takeWhile { rankKey(it).take(3) == rankKey(rest.first()).take(3) }
         val spare = asGood.firstOrNull { sameServiceKey(it.host) != winnerKey } ?: rest.firstOrNull()
-        return BorrowChoice(winner.item, spare?.item, candidates.all { overCap(it.cost) })
+        return BorrowChoice(winner.item, spare?.item, candidates.all { overCap(it.cost) && !it.sequentialOnly })
     }
 
     /** Promoting a spare requires a live 18+ verdict, matching viewer, and permitted destination/filename. */

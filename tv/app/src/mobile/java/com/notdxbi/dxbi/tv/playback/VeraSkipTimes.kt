@@ -18,8 +18,13 @@ import org.json.JSONObject
  * (VeraSkipClient.kt), and Stremio's own for the parts those don't have (VeraSkipGaps.kt). [tell] gets them as the player's
  * "skips" command, on any thread.
  */
-class VeraSkipTimes(private val context: Context, private val stream: JSONObject, private val tell: (String) -> Unit) {
-    private val gaps = VeraSkipGaps(stream, tell) { VeraSaved.stremio }
+class VeraSkipTimes(
+    private val context: Context,
+    private val stream: JSONObject,
+    private val tell: (String) -> Unit,
+    onOsHash: ((String, Long) -> Unit)? = null,
+) {
+    private val gaps = VeraSkipGaps(stream, tell, { VeraSaved.stremio }, onOsHash)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var started = false
 

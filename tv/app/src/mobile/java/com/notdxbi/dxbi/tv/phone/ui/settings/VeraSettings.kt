@@ -582,7 +582,10 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
                         // (Cloud sync is off now, also when the server's answer never came)
                         settings.read(NOT_ON_PHONE)
                         deleteBusy = false
-                        if (result?.optBoolean("deleted") == true) deleteDone = result.optString("text")
+                        if (result?.optBoolean("deleted") == true) {
+                            com.notdxbi.dxbi.tv.playback.VeraFileFacts.clearAll(context)
+                            deleteDone = result.optString("text")
+                        }
                         else deleteError = result?.optString("error").orEmpty().ifEmpty { "Vera didn't hear back. Check Cloud sync, then try again." }
                     }
                 },

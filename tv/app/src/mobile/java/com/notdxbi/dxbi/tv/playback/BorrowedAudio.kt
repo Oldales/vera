@@ -48,6 +48,10 @@ class BorrowedAudio(
     val possible: Boolean,
     /** The player waits for this sound, not for the video's connection */
     private val onWait: () -> Unit,
+    /** Current measured line speed in bps (0 when unknown); gates sequential single-piece fallback. */
+    private val lineBps: () -> Long = { 0L },
+    /** Current film average bitrate in bps (0 when unknown); gates sequential single-piece fallback. */
+    private val filmBps: () -> Long = { 0L },
 ) {
     /** What the menu shows under More languages; null until it was looked up */
     var languages by mutableStateOf<List<BorrowLanguage>?>(null)
@@ -265,18 +269,24 @@ class BorrowedAudio(
             val from = page("phone.veraAudioFrom", language.name) as? JSONObject
             val copies = from?.optJSONArray("copies")?.let { l -> (0 until l.length()).map { l.getJSONObject(it) } }.orEmpty().map { c ->
                 val headers = c.optJSONObject("headers")
-                BorrowCopySpec(c.getString("url"), headers?.keys()?.asSequence()?.associateWith(headers::getString).orEmpty())
+                BorrowCopySpec(
+                    url = c.getString("url"),
+                    headers = headers?.keys()?.asSequence()?.associateWith(headers::getString).orEmpty(),
+                    infoHash = c.optString("infoHash"),
+                    fileIdx = c.optInt("fileIdx", -1),
+                )
             }
             var link = from?.optString("link").orEmpty()
             val without = Collections.synchronizedSet(LinkedHashSet<String>())
             val exoNow = exo
             val vHost = videoHost()
+            val canSkipKnownDeadEnd = copies.size > 1
             val openOutcome = if (exoNow != null) {
                 BorrowPool.openParallel(
                     copies = copies,
                     videoHost = vHost,
                     stillAllowed = ::stillAllowed,
-                    openOne = { copy, registerCancel, addStats -> openCandidate(copy, exoNow.duration, language, without, registerCancel, addStats) },
+                    openOne = { copy, registerCancel, addStats -> openCandidate(copy, exoNow.duration, language, without, canSkipKnownDeadEnd, registerCancel, addStats) },
                 )
             } else {
                 BorrowOpenOutcome(null, null, 0L, 0, 0L, 0, 0, false)
@@ -335,7 +345,9 @@ class BorrowedAudio(
                 primeWallMs = primeWallMs,
                 openRequests = openOutcome.openRequests,
                 openBytes = openOutcome.openBytes,
+                failoverReason = "none",
                 outcome = answer.name.lowercase(),
+                winnerSequential = chosen?.sequentialOnly == true,
             )
             lastLog = logEntry
             BorrowLog.record(logEntry)
@@ -360,12 +372,31 @@ class BorrowedAudio(
         }
     }
 
+    private fun lowRam(): Boolean =
+        (host.activity.getSystemService(android.app.ActivityManager::class.java))?.isLowRamDevice == true
+
+    private fun recordCopyFact(factId: String?, file: BorrowFile, sizeBytes: Long, rangeMode: Int, hadWrongFact: Boolean) {
+        if (factId == null || sizeBytes <= 0L) return
+        if (hadWrongFact) VeraFileFacts.remove(host.activity, factId)
+        if (!stillAllowed() || !VeraFileFacts.mayRecord(stream)) return
+        val fact = VeraFileFacts.Fact(
+            durationMs = file.durationMs,
+            audio = VeraFileFacts.audioSummaryOf(file.sounds),
+            dvProfile = 0,
+            sizeBytes = sizeBytes,
+            rangeMode = rangeMode,
+            dayEpochSec = VeraFileFacts.dayRoundSec(),
+        )
+        VeraFileFacts.putAsync(host.activity, stream, factId, fact)
+    }
+
     /** Opens one copy's header and multipart probe off the main thread; returns null if it cannot be used. */
     private suspend fun openCandidate(
         copy: BorrowCopySpec,
         videoMs: Long,
         language: BorrowLanguage,
         without: MutableSet<String>,
+        canSkipKnownDeadEnd: Boolean,
         registerCancel: (() -> Unit) -> Unit,
         addStats: (Int, Long) -> Unit,
     ): BorrowOpened? {
@@ -377,7 +408,7 @@ class BorrowedAudio(
             val opened = suspendCancellableCoroutine<BorrowOpened?> { wait ->
                 wait.invokeOnCancellation { link.close() }
                 Dispatchers.IO.asExecutor().execute {
-                    wait.resumeWith(runCatching { open(copy, link, videoMs, language) { without += copy.url } })
+                    wait.resumeWith(runCatching { open(copy, link, videoMs, language, canSkipKnownDeadEnd) { without += copy.url } })
                 }
             }
             if (opened != null) kept = true
@@ -406,9 +437,16 @@ class BorrowedAudio(
         var made: BorrowTrack? = null
         var kept = false
         try {
-            val created = BorrowTrack(opened.file.reader(opened.trackIndex, link), opened.format, listener, link) { e ->
-                host.activity.runOnUiThread { made?.let { lost(it, e, link.lastHttpCode) } }
+            val reader = if (opened.sequentialOnly) {
+                opened.file.sequentialReader(opened.trackIndex, link) ?: run { opened.closeLink(); return null }
+            } else {
+                opened.file.reader(opened.trackIndex, link)
             }
+            val created = BorrowTrack(
+                reader, opened.format, listener, link,
+                lost = { e -> host.activity.runOnUiThread { made?.let { lost(it, e, link.lastHttpCode) } } },
+                maxBehindBytes = BorrowTrack.behindBudgetBytes(lowRam()),
+            )
             made = created
             trying = created
             created.start()
@@ -443,6 +481,10 @@ class BorrowedAudio(
             guard.permits(spareItem.ledUrl) &&
             spareItem.lastDispositions.all(guard::permitsDisposition)
         if (!BorrowRules.promoteSpare(stillAllowed(), viewerMatches(), hopOk)) return null
+        if (spareItem.sequentialOnly) {
+            val totalBps = BorrowRules.totalBitrateBps(spareItem.size, spareItem.file.durationMs)
+            if (!BorrowRules.hasSequentialHeadroom(lineBps(), filmBps(), totalBps)) return null
+        }
         val link = makeLink(spareItem.copy, without, expects = spareItem.size) ?: return null
         return BorrowOpened(
             copy = spareItem.copy,
@@ -456,19 +498,63 @@ class BorrowedAudio(
             requests = 0,
             bytes = 0L,
             link = link,
+            sequentialOnly = spareItem.sequentialOnly,
         )
     }
 
     /** Off the main thread */
-    private fun open(copy: BorrowCopySpec, link: BorrowLink, videoMs: Long, language: BorrowLanguage, lacks: () -> Unit): BorrowOpened? {
+    private fun open(
+        copy: BorrowCopySpec,
+        link: BorrowLink,
+        videoMs: Long,
+        language: BorrowLanguage,
+        canSkipKnownDeadEnd: Boolean,
+        lacks: () -> Unit,
+    ): BorrowOpened? {
         val file = BorrowFile.open(link)
         val spoken = file.sounds.map { spoken(it, plays(it)) }
         val at = BorrowRules.track(spoken, language)
         if (file.all && BorrowRules.lacks(file.sounds.map { spoken(it, it.sampleMimeType in NOT_ALONE || plays(it)) }, language)) lacks()
         val same = BorrowRules.sameLength(videoMs, file.durationMs)
-        // (whether it sends several pieces at once)
-        val pieces = at >= 0 && same && link.read(listOf(BorrowPiece(0, 16), BorrowPiece(4096, 16))).size == 2
-        if (!BorrowRules.fits(videoMs, BorrowFound(opened = true, spoken = at >= 0, lengthMs = file.durationMs, pieces = pieces))) return null
+        val isMkv = file is BorrowMkv
+        val totalBps = BorrowRules.totalBitrateBps(link.size, file.durationMs)
+        val canSequential = isMkv && totalBps in 1L..BorrowRules.SMALL_MKV_MAX_BPS &&
+            BorrowRules.hasSequentialHeadroom(lineBps(), filmBps(), totalBps)
+        val factId = VeraFileFacts.idForTorrent(copy.infoHash, copy.fileIdx, link.size)
+        val cached = factId?.let { VeraFileFacts.get(host.activity, it, link.size) }
+        val wrongDuration = cached != null && cached.durationMs > 0L && !BorrowRules.sameLength(cached.durationMs, file.durationMs)
+        if (wrongDuration && factId != null) VeraFileFacts.remove(host.activity, factId)
+        val knownSingleDeadEnd = !wrongDuration && cached?.rangeMode == VeraFileFacts.RANGE_SINGLE && !canSequential
+        if (canSkipKnownDeadEnd && knownSingleDeadEnd) return null
+        // (whether it sends several pieces at once; a single-piece server may still lend a small MKV sequentially)
+        var pieces = false
+        var sequentialOnly = false
+        if (at >= 0 && same) {
+            try {
+                pieces = link.read(listOf(BorrowPiece(0, 16), BorrowPiece(4096, 16))).size == 2
+                recordCopyFact(
+                    factId, file, link.size, VeraFileFacts.RANGE_MULTIPART,
+                    hadWrongFact = !wrongDuration && cached?.rangeMode == VeraFileFacts.RANGE_SINGLE,
+                )
+            } catch (_: BorrowSinglePiece) {
+                recordCopyFact(
+                    factId, file, link.size, VeraFileFacts.RANGE_SINGLE,
+                    hadWrongFact = !wrongDuration && cached?.rangeMode == VeraFileFacts.RANGE_MULTIPART,
+                )
+                if (!canSequential) return null
+                sequentialOnly = true
+            }
+        }
+        val found = BorrowFound(
+            opened = true,
+            spoken = at >= 0,
+            lengthMs = file.durationMs,
+            pieces = pieces,
+            isMkv = isMkv,
+            sequentialOnly = sequentialOnly,
+            totalBps = totalBps,
+        )
+        if (!BorrowRules.fits(videoMs, found)) return null
         val cost = file.cost(at)
         val host = (link.ledUrl ?: copy.url).toHttpUrlOrNull()?.host.orEmpty()
         return BorrowOpened(
@@ -484,6 +570,7 @@ class BorrowedAudio(
             bytes = link.byteCount,
             link = link,
             region = BorrowRules.regionRank(spoken[at], language),
+            sequentialOnly = sequentialOnly,
         )
     }
 
@@ -594,9 +681,16 @@ class BorrowedAudio(
         var made: BorrowTrack? = null
         var kept = false
         try {
-            val created = BorrowTrack(promoted.file.reader(promoted.trackIndex, link), promoted.format, listener, link) { e ->
-                host.activity.runOnUiThread { made?.let { lost(it, e, link.lastHttpCode) } }
+            val reader = if (promoted.sequentialOnly) {
+                promoted.file.sequentialReader(promoted.trackIndex, link) ?: return null
+            } else {
+                promoted.file.reader(promoted.trackIndex, link)
             }
+            val created = BorrowTrack(
+                reader, promoted.format, listener, link,
+                lost = { e -> host.activity.runOnUiThread { made?.let { lost(it, e, link.lastHttpCode) } } },
+                maxBehindBytes = BorrowTrack.behindBudgetBytes(lowRam()),
+            )
             made = created
             trying = created
             created.start()

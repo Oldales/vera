@@ -127,6 +127,18 @@ stays and only the sound comes from the other file when the two fit; otherwise t
    Only when request allowance is low does one HTTP response stream the file whole: until 20 seconds ahead when the video has
    at least 10 seconds buffered, or until 5.5 seconds ahead / 8 seconds elapsed when the video has less. A seek, track change,
    or 40 requests left again cancels that response, and a short response can resume from the last byte received.
+   As a last resort, a small MKV (at most 5 Mb/s total) on a server that answers multi-range probes with only one piece may be
+   read sequentially from a single open stream (`BorrowSeqReader`) when the measured line clearly fits both the film and the donor
+   (at most 70% of the line). It ranks strictly below every multipart copy, pauses and closes its socket at 30 s ahead (resuming
+   below 25 s), pauses sooner when the film runs thin, and cancels the open stream before each jump. MP4 and unknown sizes are
+   never read sequentially, and HTTP 429/403/503/200 are never treated as single-piece hosts.
+   Behind the playback cursor, `BorrowTrack` keeps sound by size instead of 20 s: 12 MiB on normal devices and 3 MiB on low-RAM
+   devices (`am.isLowRamDevice`), counting aligned payload plus 64 B object/array overhead per frame so small Opus frames stay bounded
+   and jumping back inside kept sound needs no request.
+   `VeraFileFacts` remembers technical file facts (length, audio formats, Dolby Vision profile, byte size, range capability, UTC day)
+   locally in `noBackupFilesDir/vera-file-facts.json` under a random device salt with HMAC-SHA256 keys (500 entries, 128 KB, 30 days),
+   strictly for titles proven `"clean"` by the 18+ verdict. It skips wasted probes on known single-piece dead ends, drops wrong facts
+   when reality differs, never feeds automatic picking, and is deleted on sign-out, account switch, or *Delete my data*.
 4. `BorrowSource` pre-registers standby audio slots (`VeraStandbySlots` + `VeraTrackSelector`, masked from auto-selection),
    so activating or switching a borrowed language (once 3.5 seconds are loaded: 2 to start with, and the rest for the time until the player takes it) applies a `TrackSelectionOverride` in place
    without reloading the video or flushing the video buffer. Switching back to the video's own audio reads straight from

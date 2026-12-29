@@ -1074,4 +1074,93 @@ theorem kept_while_it_can (silent unreachable ahead : Nat) (spare : Bool) (hs : 
   · have h2 : ¬ ahead < spareAheadMs := by omega
     simp [givenUp, h1, h2]
 
+/-! ## 8. Small MKVs from single-piece hosts
+
+  A server that answers multi-range probes with only one piece can still lend sound from a small MKV (total bitrate at most
+  5 Mb/s), read sequentially from one open stream. MP4 is never allowed. It ranks strictly below every multipart copy, only
+  runs when the measured line clearly fits both the film and the donor (70% cap), pauses at 30 s ahead, and resumes below 25 s. -/
+
+def smallMkvMaxBps : Nat := 5000000
+def seqCapMs : Nat := 30000
+def seqResumeMs : Nat := 25000
+
+/-- Extended fit rule matching `BorrowRules.fits`. -/
+def fitsC4 (video : Nat) (opened spoken : Bool) (length : Nat) (pieces isMkv sequentialOnly : Bool) (totalBps : Nat) : Bool :=
+  opened && spoken && sameLength video length &&
+    (pieces || (isMkv && sequentialOnly && decide (0 < totalBps) && decide (totalBps ≤ smallMkvMaxBps)))
+
+theorem seq_only_small_mkv (video : Nat) (opened spoken : Bool) (length : Nat) (isMkv sequentialOnly : Bool) (totalBps : Nat)
+    (h : fitsC4 video opened spoken length false isMkv sequentialOnly totalBps = true) :
+    isMkv = true ∧ sequentialOnly = true ∧ 0 < totalBps ∧ totalBps ≤ smallMkvMaxBps := by
+  simp [fitsC4] at h
+  exact ⟨h.2.1.1.1, h.2.1.1.2, h.2.1.2, h.2.2⟩
+
+theorem mp4_never_seq (video : Nat) (opened spoken : Bool) (length : Nat) (sequentialOnly : Bool) (totalBps : Nat) :
+    fitsC4 video opened spoken length false false sequentialOnly totalBps = false := by
+  simp [fitsC4]
+
+theorem unknown_bps_never_seq (video : Nat) (opened spoken : Bool) (length : Nat) (isMkv sequentialOnly : Bool) :
+    fitsC4 video opened spoken length false isMkv sequentialOnly 0 = false := by
+  simp [fitsC4]
+
+theorem large_mkv_never_seq (video : Nat) (opened spoken : Bool) (length : Nat) (isMkv sequentialOnly : Bool) (totalBps : Nat)
+    (h : smallMkvMaxBps < totalBps) :
+    fitsC4 video opened spoken length false isMkv sequentialOnly totalBps = false := by
+  have hn : ¬ totalBps ≤ smallMkvMaxBps := by omega
+  simp [fitsC4, hn]
+
+/-- Ranking key with `sequentialOnly` strictly first so every multipart donor beats every sequential donor. -/
+structure CandidateC4 extends Candidate where
+  sequentialOnly : Bool := false
+  deriving DecidableEq
+
+def keyC4 (c : CandidateC4) : List Nat := (if c.sequentialOnly then 1 else 0) :: key c.toCandidate
+
+theorem seq_ranks_below_multipart (a b : CandidateC4) (ha : a.sequentialOnly = false) (hb : b.sequentialOnly = true) :
+    less (keyC4 a) (keyC4 b) = true ∧ less (keyC4 b) (keyC4 a) = false := by
+  simp [keyC4, ha, hb, less]
+
+/-- Combined film + sequential donor rate must stay within 70% of the measured line; unknown rates fail closed. -/
+def hasSeqHeadroom (lineBps filmBps donorBps : Nat) : Bool :=
+  decide (0 < lineBps) && decide (0 < filmBps) && decide (0 < donorBps) &&
+    decide (donorBps ≤ smallMkvMaxBps) &&
+    decide ((filmBps + donorBps) * 10 ≤ lineBps * 7)
+
+theorem seq_headroom_required (lineBps filmBps donorBps : Nat) (h : hasSeqHeadroom lineBps filmBps donorBps = true) :
+    0 < lineBps ∧ 0 < filmBps ∧ 0 < donorBps ∧ donorBps ≤ smallMkvMaxBps ∧ (filmBps + donorBps) * 10 ≤ lineBps * 7 := by
+  simp [hasSeqHeadroom] at h
+  exact ⟨h.1.1.1.1, h.1.1.1.2, h.1.1.2, h.1.2, h.2⟩
+
+theorem unknown_line_refuses_seq (filmBps donorBps : Nat) : hasSeqHeadroom 0 filmBps donorBps = false := by
+  simp [hasSeqHeadroom]
+
+/-- Pause/resume hysteresis for a sequential stream: closes at 30 s ahead, reopens only below 25 s. -/
+def seqNextPaused (paused : Bool) (aheadMs filmBufMs : Nat) : Bool :=
+  if filmBufMs < filmEmptyMs ∧ readyMarginMs ≤ aheadMs then true
+  else if filmBufMs < filmLowMs ∧ frontMs ≤ aheadMs then true
+  else if seqCapMs ≤ aheadMs then true
+  else if paused then decide (seqResumeMs ≤ aheadMs)
+  else false
+
+theorem seq_pauses_at_cap (paused : Bool) (aheadMs filmBufMs : Nat) (h : seqCapMs ≤ aheadMs) :
+    seqNextPaused paused aheadMs filmBufMs = true := by
+  unfold seqNextPaused
+  split
+  · rfl
+  · split
+    · rfl
+    · simp
+
+theorem seq_hysteresis_gap (aheadMs : Nat) (h1 : seqResumeMs ≤ aheadMs) (h2 : aheadMs < seqCapMs) :
+    seqNextPaused true aheadMs filmLowMs = true ∧ seqNextPaused false aheadMs filmLowMs = false := by
+  have hnl : ¬ filmLowMs < filmLowMs := Nat.lt_irrefl _
+  have hne : ¬ filmLowMs < filmEmptyMs := by unfold filmLowMs filmEmptyMs; omega
+  have hnc : ¬ seqCapMs ≤ aheadMs := by omega
+  simp [seqNextPaused, hne, hnl, hnc, h1]
+
+theorem seq_starving_film_gets_line (paused : Bool) (aheadMs filmBufMs : Nat)
+    (hf : filmBufMs < filmEmptyMs) (ha : readyMarginMs ≤ aheadMs) :
+    seqNextPaused paused aheadMs filmBufMs = true := by
+  simp [seqNextPaused, hf, ha]
+
 end BorrowAudio
