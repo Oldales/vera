@@ -114,6 +114,9 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
     // video's progress stands
     override var elsewhere = false
         private set
+    /** It went there: what was heard last is the file's own sound */
+    private var wentElsewhere = false
+    override val heard: String? get() = if (wentElsewhere) null else borrowed.heard
     private val otherApp = ExternalPlayer.launcher(activity) { r ->
         elsewhere = false
         if (r.positionMs > 0) host.finishWith(ended = r.ended, positionMs = r.positionMs, durationMs = r.durationMs) else host.finishWith()
@@ -234,6 +237,7 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
         try {
             otherApp.launch(chooser)
             elsewhere = true
+            wentElsewhere = true
         } catch (_: Exception) {
             ExternalPlayer.noApp(activity)
         }

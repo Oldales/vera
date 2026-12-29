@@ -81,6 +81,7 @@ import com.notdxbi.dxbi.tv.playback.VeraSubtitles
 import com.notdxbi.dxbi.tv.playback.VeraLeadOutput
 import com.notdxbi.dxbi.tv.playback.VeraSubtitleFile
 import com.notdxbi.dxbi.tv.playback.VeraSubtitleLead
+import com.notdxbi.dxbi.tv.playback.veraBlamesConnection
 import com.notdxbi.dxbi.tv.playback.veraHttpStatus
 import com.notdxbi.dxbi.tv.playback.VeraGestures
 import com.notdxbi.dxbi.tv.playback.veraJump
@@ -969,7 +970,7 @@ class PlayerActivity : AppCompatActivity() {
                 lastError = (if (torrent) TorrentEngine.failed() else null) ?: describe(error)
                 // A phone: a format this player can't handle may play in another app. Handed on, it
                 // closes without an error (the page would otherwise move on to another stream)
-                val retryCode = if (extras?.bandwidthFailed() == true && hasVeraSpare(stream)) "ERROR_CODE_IO_VERA_BANDWIDTH" else error.errorCodeName.takeIf { error.errorCode in VERA_TRY_NEXT }
+                val retryCode = if (extras?.bandwidthFailed() == true && veraBlamesConnection(error.errorCode) && hasVeraSpare(stream)) "ERROR_CODE_IO_VERA_BANDWIDTH" else error.errorCodeName.takeIf { error.errorCode in VERA_TRY_NEXT }
                 // Give Vera's untried streams the first chance before stopping for a choice.
                 if (!torrent && cantHandle(error) && !hasVeraSpare(stream) &&
                     Phone.offerOtherApp(this@PlayerActivity, stream, lastError ?: "") { elsewhere ->
@@ -1639,7 +1640,7 @@ class PlayerActivity : AppCompatActivity() {
         if (veraFailed != null && !veraRendered) VeraPlayTiming.failingOver() // (REV 104: the spare stream's wait is this play's)
         extras?.closing(position, duration) // Vera (REV 88)
         if (extras?.keep(position, duration, ended, creditsAt, closing = true, atZero = atZero) == true) return false
-        return PlaybackBus.closed(position, duration, ended, error, next, veraPlaybackId, veraFailed, veraRendered, veraLogCode, creditsAt, nextToken, atZero)
+        return PlaybackBus.closed(position, duration, ended, error, next, veraPlaybackId, veraFailed, veraRendered, veraLogCode, creditsAt, nextToken, atZero, veraHeard = extras?.heard)
     }
 
     // Vera (REV 88, phone): a closed player lets go of its buffer at once, before the next one (Next, Quality, a spare

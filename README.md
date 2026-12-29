@@ -70,6 +70,9 @@ New things come to Android phones and tablets first.
 | Casting | ✓ | | | |
 | Dressing up Lumi | ✓ | | | ✓ |
 
+On Android phones and tablets, Play Next looks for a copy in the language you heard when you ended the episode with borrowed audio.
+Android Play and Play Next skip recently failed links while looking for a working copy.
+
 There's no Mac or Linux app.
 
 <img src="./.github/readme-images/home-library-party-stats.webp" alt="Home, the Library, a watch party with its chat, and watch stats" width="100%" />
