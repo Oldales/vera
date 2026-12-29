@@ -127,7 +127,10 @@ private suspend fun Front.details(type: String, id: String, each: (Any) -> Unit)
             allowAdult = ::optedIn,
             mergedParent = type == "series" && net.seriesMerge.isParent(id),
             repairAsyncScope = if (saved == null) this else null,
-            onRepaired = { launch { take(it, isRepaired = true) } },
+            onRepaired = { repaired ->
+                repaired.metaJson?.takeIf { it.optBoolean(VeraAddonClient.MERGED_NAME_KEY, false) }?.text("name")?.let { net.seriesMerge.noteParentName(id, it) }
+                launch { take(repaired, isRepaired = true) }
+            },
         )
         answer.metaJson?.takeIf { it.optBoolean(VeraAddonClient.MERGED_NAME_KEY, false) }?.text("name")?.let { net.seriesMerge.noteParentName(id, it) }
         take(answer, isRepaired = false)

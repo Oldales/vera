@@ -193,16 +193,28 @@ internal fun VeraFilmPage(
         }
     }
     LaunchedEffect(title.type, title.id, aboutAsk) {
+        val main = this
+        var appliedEarly = false
         val ans = try {
-            stremio.veraAbout(title.type, title.id)
+            stremio.veraAbout(title.type, title.id) { early ->
+                main.launch {
+                    if (about == null) VeraAbout.from(early)?.let {
+                        about = it
+                        appliedEarly = true
+                    }
+                }
+            }
         } catch (ce: CancellationException) {
             throw ce
         } catch (_: Exception) {
             null // (best-effort: a bad key or answer leaves About as it was, never a crash)
         }
-        VeraAbout.from(ans)?.let {
-            if (ans?.optBoolean("withoutTmdb") != true) VeraAboutCache[title.type, title.id] = it
-            about = it
+        val finalAbout = VeraAbout.from(ans)
+        if (finalAbout != null) {
+            if (ans?.optBoolean("withoutTmdb") != true) VeraAboutCache[title.type, title.id] = finalAbout
+            about = finalAbout
+        } else if (appliedEarly) {
+            about = null
         }
         aboutLoaded = true
     }

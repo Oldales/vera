@@ -598,6 +598,46 @@ export function buildAnimeRollups(anilistMedia, fribbByAnilistId, fribbByMalId =
       }
     }
 
+    // Cross-group `PARENT` targets (which live AniList follows even though `franchiseRelations` doesn't link them):
+    // checked in `buildCanonicalFranchises` so a side-story film whose parent is missing from the catalog or locked
+    // into a TVDB list that omits the film is marked unresolved rather than settled.
+    const parentRelations = [];
+    const seenParent = new Set();
+    let hasDroppedCrossoverEdge = false;
+    for (const r of grp.rawRelations) {
+      const targetKey = alIdToGroupKey.get(r.targetAlId);
+      if (!targetKey || targetKey === grp.key) continue;
+      const targetIsPureCrossover = pureCrossoverGroups.has(targetKey);
+      if ((crossoverAlIds.has(r.sourceAlId) && !grpIsPureCrossover) ||
+          (crossoverAlIds.has(r.targetAlId) && !targetIsPureCrossover) ||
+          grpIsPureCrossover !== targetIsPureCrossover) {
+        hasDroppedCrossoverEdge = true;
+      }
+    }
+    for (const s of grp.seasons) {
+      for (const pid of rawParentTargetsByAlId.get(s.id) || []) {
+        const targetKey = alIdToGroupKey.get(pid);
+        if (!targetKey || targetKey === grp.key) continue;
+        const targetGrp = groups.get(targetKey);
+        if (!targetGrp || seenParent.has(targetKey)) continue;
+        seenParent.add(targetKey);
+        parentRelations.push({
+          rel: "parent",
+          targetMedia: targetGrp.media,
+          targetTmdbId: targetGrp.tmdbId,
+          targetImdbId: targetGrp.imdbId,
+        });
+      }
+    }
+
+    // Any collection or `PARENT` edge to an unmapped AniList entry, or any crossover title/edge that the builder
+    // intentionally skipped while live AniList may still follow, leaves this title unresolved.
+    const isUnmappedTarget = (targetAlId) => !alIdToGroupKey.has(targetAlId);
+    const hasUnresolvedAnimeRelation = grpIsPureCrossover
+      || hasDroppedCrossoverEdge
+      || grp.rawRelations.some((r) => isUnmappedTarget(r.targetAlId))
+      || grp.seasons.some((s) => [...(rawParentTargetsByAlId.get(s.id) || [])].some(isUnmappedTarget));
+
     const firstSourceSeason = grp.seasons.find((s) => s.source);
     const record = {
       media: grp.media,
@@ -609,6 +649,8 @@ export function buildAnimeRollups(anilistMedia, fribbByAnilistId, fribbByMalId =
       ...rolled,
       relations,
       franchiseRelations,
+      parentRelations,
+      hasUnresolvedAnimeRelation,
     };
 
     if (grp.tmdbId) byTmdb.set(`${grp.media}:${grp.tmdbId}`, record);
