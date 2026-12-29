@@ -236,7 +236,7 @@ class BorrowParallelTest {
         val alone = open("A_DTS").sounds.single()
         assertEquals(listOf(MimeTypes.AUDIO_DTS, "fr", 6, 48_000), listOf(alone.sampleMimeType, alone.language, alone.channelCount, alone.sampleRate))
         val lossless = open("A_AC3", "A_DTS/LOSSLESS")
-        assertEquals(listOf(MimeTypes.AUDIO_AC3 to "fr", MimeTypes.AUDIO_DTS to "de"), lossless.sounds.map { it.sampleMimeType to it.language })
+        assertEquals(listOf(MimeTypes.AUDIO_AC3 to "fr", MimeTypes.AUDIO_DTS_HD to "de"), lossless.sounds.map { it.sampleMimeType to it.language })
         assertTrue("nothing in it that can't be read", lossless.all)
         assertTrue("no sound at all", runCatching { open() }.exceptionOrNull() is BorrowRefused)
     }

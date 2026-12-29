@@ -403,6 +403,12 @@ class SubtitleSync(
             decoder?.release()
             decoder = null
             decodes = null
+        } catch (e: OutOfMemoryError) { // (the film comes first: not again for this one)
+            broken = BROKEN
+            Log.w(TAG, "no memory to read the sound")
+            decoder?.release()
+            decoder = null
+            decodes = null
         }
     }
 

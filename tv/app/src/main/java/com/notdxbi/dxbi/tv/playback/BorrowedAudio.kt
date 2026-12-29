@@ -1,5 +1,7 @@
 package com.notdxbi.dxbi.tv.playback
 
+import android.media.AudioFormat
+import android.media.AudioTrack
 import android.util.Log
 import androidx.annotation.OptIn
 import androidx.compose.runtime.getValue
@@ -12,6 +14,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.common.util.Util
 import androidx.media3.decoder.ffmpeg.FfmpegLibrary
 import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.ExoPlayer
@@ -634,6 +637,13 @@ class BorrowedAudio(
         } catch (e: IOException) {
             Log.i(TAG, "prime failed: ${BorrowLog.words(e)}")
             return null
+        } catch (e: RuntimeException) { // (a file nobody has tried before)
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            Log.w(TAG, "prime failed: ${BorrowLog.words(e)}")
+            return null
+        } catch (e: OutOfMemoryError) {
+            Log.w(TAG, "prime failed: ${BorrowLog.words(e)}")
+            return null
         } finally {
             if (!kept) {
                 if (trying === made) trying = null
@@ -683,7 +693,7 @@ class BorrowedAudio(
         file.subtitles?.let { if (stillAllowed()) onSubtitles(copy, it, link) }
         val spoken = file.sounds.map { spoken(it, plays(it)) }
         val at = BorrowRules.track(spoken, language)
-        if (file.all && BorrowRules.lacks(file.sounds.map { spoken(it, it.sampleMimeType in NOT_ALONE || plays(it)) }, language)) lacks()
+        if (file.all && BorrowRules.lacks(file.sounds.map { spoken(it, it.sampleMimeType in NOT_ALONE || decodes(it.sampleMimeType)) }, language)) lacks()
         val same = BorrowRules.sameLength(videoMs, file.durationMs)
         if (at >= 0 && videoMs > 0L && file.durationMs > 0L && !same) lengthMismatch = true
         val isMkv = file is BorrowMkv
@@ -741,7 +751,21 @@ class BorrowedAudio(
         )
     }
 
-    private fun plays(f: Format): Boolean = f.sampleMimeType in PHONES_PLAY || f.sampleMimeType?.let { FfmpegLibrary.supportsFormat(it) && it !in NOT_ALONE } == true
+    private fun plays(f: Format): Boolean = BorrowRules.opens(
+        compiled = decodes(f.sampleMimeType),
+        needsSetup = f.sampleMimeType in NEED_SETUP,
+        setup = f.initializationData.isNotEmpty(),
+        output = outputTakes(f.channelCount, f.sampleRate),
+    )
+
+    private fun decodes(mime: String?): Boolean = mime in PHONES_PLAY || mime != null && mime in FFMPEG_COMPILED && FfmpegLibrary.supportsFormat(mime)
+
+    /** The question the player's own sound output asks of the phone before it opens, and fails on a no */
+    private fun outputTakes(channels: Int, rate: Int): Boolean {
+        if (channels == Format.NO_VALUE || rate == Format.NO_VALUE) return true
+        val layout = Util.getAudioTrackChannelConfig(channels)
+        return layout != 0 && AudioTrack.getMinBufferSize(rate, layout, AudioFormat.ENCODING_PCM_16BIT) != AudioTrack.ERROR_BAD_VALUE
+    }
 
     // ---- Playing it
 
@@ -964,5 +988,7 @@ class BorrowedAudio(
         )
         /** Too large to be worth it, or cut differently in a file than a decoder takes it */
         val NOT_ALONE = setOf(MimeTypes.AUDIO_TRUEHD, MimeTypes.AUDIO_RAW, MimeTypes.AUDIO_AC4)
+        /** Their decoders read a setup from the file's header, and FFmpeg's brings the player down without one */
+        val NEED_SETUP = setOf(MimeTypes.AUDIO_AAC, MimeTypes.AUDIO_ALAC, MimeTypes.AUDIO_OPUS, MimeTypes.AUDIO_VORBIS)
     }
 }

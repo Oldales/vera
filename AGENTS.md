@@ -326,6 +326,8 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   (`stop`, not `close`) while the spare gets ready, once, after 18+, the viewer and the place it led to are asked again. When the player
   itself fails while a borrowed sound plays, `BorrowedAudio.failed` goes on with the video's own (`itsFault`); after a crash of the app
   (`VeraExit.crashedSince`) it doesn't come back by itself (`comesBack`).
+  The player only sees a stand-in's format when it picks a borrowed sound, so whether this phone can play the real one is asked before, in
+  `BorrowedAudio.plays` (`BorrowRules.opens`): a new kind of sound needs its decoder and what that reads from the header there.
   A host that is gone never says so: `BorrowRules.givenUp` goes by the clock, not by the player, which says READY and BUFFERING in turns while its sound has run out.
   `VeraMediaGuard`'s `stillAllowed` is asked at every hop; only what's borrowed passes one. `BorrowLog.kt` writes numbers to logcat's
   `VeraBorrow`: never a connection's own message, which names the host. Every request goes through

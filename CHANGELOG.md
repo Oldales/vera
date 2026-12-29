@@ -20,6 +20,9 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   - A sound from another copy that the player can't play no longer closes the video: it goes on with its own sound. When all of Vera
     closed while one played, it doesn't come back by itself the next time (`BorrowedAudio.failed`, `BorrowRules.comesBack`,
     `VeraExit.kt`). Also on Android TV.
+  - A copy whose sound the phone's own output wouldn't take, or that lacks what its decoder needs, is passed over (`BorrowRules.opens`);
+    a file with its times out of order, or one that takes too much memory, no longer closes Vera (`BorrowTrack.kt`); Dialogue boost and
+    Night mode follow a change in the number of channels at the right moment (`SoundMode.kt`).
 - **Vera Beta says what closed it (Android phone and tablet):** the next start shows where in the app it happened, to copy and send
   (`VeraExit.kt`, `VeraCrashNote.kt`). Only in the beta, only on the phone: nothing is sent.
 

@@ -625,10 +625,10 @@ class BorrowMkv private constructor(
 
         /**
          * A DTS track: Media3's reader waits for its first sound to tell whether it's DTS-HD, and there's none here. FFmpeg, which plays
-         * every borrowed one, takes both for DTS and finds out by itself.
+         * every borrowed one, takes both for DTS and finds out by itself. (Of a track marked as lossless the reader says so at once.)
          */
         private fun dts(b: ByteArray, say: List<Part>, number: Long, codecId: String): Format? {
-            if (codecId != "A_DTS" && codecId != "A_DTS/LOSSLESS") return null
+            if (codecId != "A_DTS") return null
             fun words(id: Long) = say.firstOrNull { it.id == id }?.let { String(b, it.from, it.to - it.from, Charsets.UTF_8).trimEnd('\u0000') }
             val audio = say.firstOrNull { it.id == 0xE1L }?.let { parts(b, it.from, it.to) }.orEmpty()
             return Format.Builder().setId(number.toString()).setSampleMimeType(MimeTypes.AUDIO_DTS)

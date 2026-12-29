@@ -264,6 +264,12 @@ object BorrowRules {
     fun triesAgain(round: Int, found: Boolean, byItself: Boolean, link: Boolean, offered: Boolean, wire: Boolean): Boolean =
         round == 0 && !found && (byItself || !link) && (wire || !offered)
 
+    /**
+     * Whether a copy's sound can be opened here (`opens` in the proof). [compiled]: there's a decoder for it. [needsSetup]: which takes a
+     * setup from the file's header, and [setup]: that's there. [output]: the phone's sound output takes it.
+     */
+    fun opens(compiled: Boolean, needsSetup: Boolean, setup: Boolean, output: Boolean): Boolean = compiled && (!needsSetup || setup) && output
+
     /** The player failed with it on, so the film goes on with its own sound (`itsFault` in the proof). [unexpected]: the player doesn't say what failed. */
     fun itsFault(borrowedPlays: Boolean, renderer: Boolean, sound: Boolean, unexpected: Boolean): Boolean = borrowedPlays && (renderer && sound || unexpected)
 

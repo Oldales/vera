@@ -1153,6 +1153,21 @@ theorem not_back_after_a_crash (saved has : Bool) : comesBack saved has (wentDow
 /-- Closed by the viewer or by the phone, with the sound still marked: it comes back as ever. -/
 theorem back_after_any_other_end (marked : Bool) : comesBack true false (wentDown marked false) = true := by simp [comesBack, wentDown]
 
+/-! Before it's borrowed at all (`BorrowRules.opens`): the player only sees a stand-in's format when it chooses, so what a decoder and the
+  phone's sound output need of the real one is asked here. A copy that can't be opened is passed over like one without the language. -/
+
+/-- `needsSetup`: its decoder takes a setup from the file's header, `setup`: which is there. `out`: the phone's sound output takes that
+    many channels at that rate (or the header doesn't say, and the decoder will). -/
+def opens (compiled needsSetup setup out : Bool) : Bool := compiled && (!needsSetup || setup) && out
+
+theorem opens_only_what_plays (c n s o : Bool) (h : opens c n s o = true) : c = true ∧ (n = true → s = true) ∧ o = true := by
+  cases c <;> cases n <;> cases s <;> cases o <;> simp_all [opens]
+
+/-- The piece of sound that is compared with the video's (`BorrowTrack.window`) ends no earlier than it begins, in whatever order a file's
+    times are: its end is looked for from its beginning on, and the last sample is one. -/
+theorem window_has_an_end (time : Nat → Nat) (n first till : Nat) (hf : first < n) (hl : till ≤ time (n - 1)) :
+    ∃ last, first ≤ last ∧ last < n ∧ till ≤ time last := ⟨n - 1, by omega, by omega, hl⟩
+
 /-! When it's given up (`BorrowRules.givenUp`). A host that says no is lost at once. One that can't be reached any more says
   nothing: it's asked again and again, so a clock decides. All in milliseconds; [silent] counts for as long as the sound has
   nothing to play, whatever state the player says it's in. -/

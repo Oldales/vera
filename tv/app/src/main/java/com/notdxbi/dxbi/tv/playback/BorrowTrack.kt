@@ -137,7 +137,11 @@ class BorrowTrack(
     fun window(fromUs: Long, toUs: Long): BorrowWindow? = synchronized(lock) {
         val first = samples.indexOfLast { it.timeUs <= fromUs }
         if (closed || jump != null || first < 0 || samples.last().timeUs < toUs) null
-        else BorrowWindow(format, samples.subList(first, samples.indexOfFirst { it.timeUs >= toUs } + 1).toList())
+        else { // (looked for from there on: a file's times aren't always in order, `window_has_an_end`)
+            var last = first
+            while (samples[last].timeUs < toUs) last++
+            BorrowWindow(format, samples.subList(first, last + 1).toList())
+        }
     }
 
     /** The player plays another track for now */
@@ -236,6 +240,8 @@ class BorrowTrack(
         } catch (e: BorrowRefused) {
             fail(e)
         } catch (e: RuntimeException) { // (a file nobody has tried before: its sound is one that can't be had)
+            fail(IOException(e))
+        } catch (e: OutOfMemoryError) { // (the film has its own sound to go on with)
             fail(IOException(e))
         } finally {
             reader.rest()

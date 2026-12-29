@@ -1084,6 +1084,48 @@ class BorrowAudioTest {
         track.close()
     }
 
+    /** `window_has_an_end`: it's asked for on the main thread, so a file with its times out of order may not throw there */
+    @Test fun aPieceOfItCanBeTakenWithTimesOutOfOrder() {
+        // (the second sample says it's a minute further on)
+        val all = List(200) { BorrowSample(if (it == 1) 60_000_000L else it * 20_000L, byteArrayOf(1)) }
+        var given = false
+        val track = BorrowTrack(object : BorrowReader {
+            override val ended = false
+            override fun seek(timeUs: Long) {}
+            override fun read(aheadMs: Long): List<BorrowSample>? = if (given) null else all.also { given = true }
+        }, format, null, null) { throw it }
+        track.start()
+        track.prime(0)
+        wait("its sound") { track.window(0, 3_000_000) != null }
+        val got = track.window(1_000_000, 2_000_000)!!.samples
+        assertEquals(listOf(1_000_000L, 2_000_000L), listOf(got.first().timeUs, got.last().timeUs))
+        assertNull("not all of it is there", track.window(1_000_000, 9_000_000))
+        track.close()
+    }
+
+    @Test fun aSoundThatNeedsTooMuchMemoryIsLostLikeAnyOther() {
+        val lost = CopyOnWriteArrayList<Throwable>()
+        val track = BorrowTrack(object : BorrowReader {
+            override val ended = false
+            override fun seek(timeUs: Long) {}
+            override fun read(aheadMs: Long): List<BorrowSample>? = throw OutOfMemoryError("too much")
+        }, format, null, null) { lost += it }
+        track.start()
+        track.go(0)
+        wait("told") { lost.isNotEmpty() }
+        assertTrue(track.over)
+    }
+
+    /** `opens_only_what_plays` */
+    @Test fun aSoundIsOnlyOpenedWhenThisPhoneCanPlayIt() {
+        fun opens(compiled: Boolean = true, needsSetup: Boolean = false, setup: Boolean = false, output: Boolean = true) = BorrowRules.opens(compiled, needsSetup, setup, output)
+        assertTrue(opens())
+        assertTrue(opens(needsSetup = true, setup = true))
+        assertFalse("no decoder", opens(compiled = false))
+        assertFalse("AAC without its setup", opens(needsSetup = true))
+        assertFalse("more channels than the phone's output takes", opens(output = false))
+    }
+
     @Test fun itsLossIsToldOnceAndThrowsNothingAtThePlayer() {
         val lost = CopyOnWriteArrayList<Throwable>()
         val track = BorrowTrack(Slow(fails = true), format, null, null) { lost += it }
