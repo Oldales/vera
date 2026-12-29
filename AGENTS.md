@@ -306,6 +306,11 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   The track holds back its own readiness instead.
 - **The dialogue's edge** is a hairline and a soft shade, parts of the text's size (`VeraSubtitleEdge.kt`); Media3's own
   is a hard 2dp whatever the size.
+- **Dolby Vision's Profile 7** (`VeraDolbyVision.kt`, `PickerSpec.lean` section 10): `VeraDolbyVisionTap` around the file's reader hands the
+  player the HDR10 picture under it when the device can't show it. The format keeps a codecs string, from the picture's own SPS, so decoders are still
+  chosen by profile and level. What the device doesn't tell changes nothing. The picker's `decodesDv` needs all of `dv5`, `dv7` and `dv8`
+  from `veraDecoders`; without them, and in a cast's lists, the old rule holds. A cast of such a video is `onlyThroughPhone`: `CastLoad.withoutLink`.
+  The test files in `test/resources/dolby` are drawn, not from a film. An emulator can't show whether a real decoder skips the second picture.
 - **Casting:** Google Cast's first start takes 0.15–0.25 s, so a title page starts it once drawn, mostly in the
   background (`CastStart.kt`, `CastStartSpec.lean`). `Cast.context`, `Cast.connected` and `Cast.watch` wait for that
   start: use them for Play, and `rememberCasting()` or `Cast.ready` while a screen is drawn. The phone's player never waits:

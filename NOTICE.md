@@ -25,6 +25,9 @@ under Hyprland comes from [cgngtr's fork](https://github.com/cgngtr/dxbi-stremio
 FFmpeg decoder is [Jellyfin's build](https://github.com/jellyfin/jellyfin-androidx-media) of Media3's
 FFmpeg extension.
 
+Showing the HDR10 picture under Dolby Vision's Profile 7 is an idea from DodoStream (GPL-3.0-only) and from Media3's own later fix
+([androidx/media#3486](https://github.com/androidx/media/issues/3486), Apache 2.0). Vera's code for it is its own; none was copied.
+
 ## Earlier versions
 
 dx.bi 2.15.9 and earlier were released under the MIT licence, and copies of those versions

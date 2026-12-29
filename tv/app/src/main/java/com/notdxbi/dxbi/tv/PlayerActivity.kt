@@ -68,6 +68,7 @@ import com.notdxbi.dxbi.tv.playback.VeraStreamHeaderInterceptor
 import com.notdxbi.dxbi.tv.playback.VeraMediaGuard
 import com.notdxbi.dxbi.tv.phone.VeraPlayAnswer
 import com.notdxbi.dxbi.tv.playback.VeraSubtitleClean
+import com.notdxbi.dxbi.tv.playback.VeraDolbyVision
 import com.notdxbi.dxbi.tv.playback.VeraExtractors
 import com.notdxbi.dxbi.tv.playback.VeraLateSubs
 import com.notdxbi.dxbi.tv.playback.VeraOwnText
@@ -693,7 +694,7 @@ class PlayerActivity : AppCompatActivity() {
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
 
         subtitleSource = dataSource
-        val veraExtractors = VeraExtractors(signStage?.let { it::font }, extras?.listener)
+        val veraExtractors = VeraExtractors(signStage?.let { it::font }, extras?.listener) { VeraDolbyVision.shows7(this, it) }
         val veraSources = DefaultMediaSourceFactory(dataSource, veraExtractors)
             .setSubtitleParserFactory(VeraSubtitleClean.parserFactory(signs = true, lines = signLines.takeIf { signStage != null }))
         if (resolvedHintUrl != null) {

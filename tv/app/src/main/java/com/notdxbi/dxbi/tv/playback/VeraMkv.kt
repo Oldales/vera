@@ -2,6 +2,7 @@ package com.notdxbi.dxbi.tv.playback
 
 import android.net.Uri
 import androidx.annotation.OptIn
+import androidx.media3.common.Format
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.extractor.Extractor
@@ -12,10 +13,11 @@ import androidx.media3.extractor.mkv.MatroskaExtractor
 import androidx.media3.extractor.text.SubtitleParser
 
 /** Vera: Media3's readers, but the one for MKV files also hands over the fonts that come with one, for its signs, and all hand
- *  their subtitle lines to [tracks], and their sound to [onSound] */
+ *  their subtitle lines to [tracks], and their sound to [onSound]. Dolby Vision that [showsDv7] says no to comes as HDR10 ([VeraDolbyVision]). */
 @OptIn(UnstableApi::class)
 class VeraExtractors(
     private val onFont: ((name: String, data: ByteArray) -> Unit)?, private val onSound: VeraSoundListener? = null,
+    private val showsDv7: (plain: Format) -> Boolean = { true },
 ) : ExtractorsFactory {
     /** Where the lines of the video opened next go */
     @Volatile
@@ -47,7 +49,8 @@ class VeraExtractors(
     override fun createExtractors(): Array<Extractor> = ours { usual.createExtractors() }
     override fun createExtractors(uri: Uri, responseHeaders: Map<String, List<String>>): Array<Extractor> = ours { usual.createExtractors(uri, responseHeaders) }
 
-    private fun ours(create: () -> Array<Extractor>): Array<Extractor> {
+    /** Media3's own readers, which [create] makes, with Vera's around them */
+    internal fun ours(create: () -> Array<Extractor>): Array<Extractor> {
         val whole = parsers
         val tracks = tracks
         val audio = audio
@@ -59,7 +62,8 @@ class VeraExtractors(
         }
         return Array(all.size) {
             val reader = if (all[it] is MatroskaExtractor && parsers != null && onFont != null) VeraMkv(parsers, onFont) else all[it]
-            val told = if (tracks == null) reader else VeraTextTap(reader, tracks, whole)
+            val video = VeraDolbyVisionTap(reader, showsDv7)
+            val told = if (tracks == null) video else VeraTextTap(video, tracks, whole)
             if (onSound == null && audio == null) told else VeraSoundTap(told, onSound, audio)
         }
     }

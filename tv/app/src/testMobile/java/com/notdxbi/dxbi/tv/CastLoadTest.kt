@@ -75,6 +75,18 @@ class CastLoadTest {
         assertEquals(Step.FAILED, CastLoad(true, converted = true, own = Own.FAILED).after(Event.ACCEPTED, Event.PLAYING).on(Event.ERROR))
     }
 
+    /** barredLinkIsNeverSent */
+    @Test
+    fun aLinkTheTvMayNotGetIsNeverAWayOut() {
+        val phone = CastLoad(subtitles = true, converted = true)
+        assertEquals(Step.FAILED, phone.withoutLink(phone.on(Event.REFUSED), relay = true))
+        val worked = CastLoad(subtitles = true, converted = true).after(Event.ACCEPTED, Event.PLAYING)
+        fun refused() = worked.reload(Working(subtitles = true, converted = true))!!.let { it to it.on(Event.REFUSED) }
+        refused().let { (load, step) -> assertEquals(Step.GO_BACK, load.withoutLink(step, relay = true)) }
+        refused().let { (load, step) -> assertEquals("its relay is gone", Step.FAILED, load.withoutLink(step, relay = false)) }
+        for (step in listOf(Step.NONE, Step.SAME_AGAIN, Step.ENDED, Step.STOPPED, Step.FAILED)) assertEquals(step, phone.withoutLink(step, relay = true))
+    }
+
     /** throughPhoneOnlyWhenItNeverPlayed, noAnswerIsARefusal */
     @Test
     fun thePhoneIsNoAnswerToAnythingElse() {
