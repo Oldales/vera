@@ -476,6 +476,22 @@ class PlayerTrackControllerTest {
     }
 
     @Test
+    fun anotherCopysSubtitlesArentPickedByThemselvesNorCalledMissing() {
+        for ((lang, notes) in listOf("en" to emptyList(), "fr" to listOf("en"))) {
+            val player = FakePlayer(TrackSnapshot(emptyList(), emptyList(), subtitlesOn = false, hasAnyTracks = true))
+            val clock = FakeClock(0L)
+            val scheduler = FakeScheduler()
+            val c = controller(player, FakePrefs(subtitles = "on:en"), clock = clock, scheduler = scheduler)
+            c.onTracksChanged()
+            c.onLateSubtitlesUpdated(listOf(LateSubtitle("borrow-sub://1/3", lang, "", source = "copy")))
+            clock.nowMs = 15_200L
+            scheduler.fire()
+            assertEquals(notes, player.noSubtitlesNotes)
+            assertTrue(player.attachedLate.isEmpty())
+        }
+    }
+
+    @Test
     fun savedSubtitlesOnNeverFallsBackToAnotherLanguageAndNotesOnceAfterWait() {
         val es = attachedSub(0, "es", "Spanish")
         val player = FakePlayer(TrackSnapshot(emptyList(), listOf(es), subtitlesOn = false))

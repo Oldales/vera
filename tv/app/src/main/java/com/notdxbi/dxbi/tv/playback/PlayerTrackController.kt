@@ -538,7 +538,8 @@ class PlayerTrackController(
                     player.disableSubtitles()
                     player.onStateChanged()
                 }
-                if (waited && !noted) {
+                // (not while the menu has one from another copy: that only starts when the viewer picks it)
+                if (waited && !noted && subtitleChoices(initialSnap).none { it.source == VeraSubtitles.FROM_OTHER_COPY && VeraSubtitles.inLanguage(it, target) }) {
                     noted = true
                     player.onNoSubtitles(target)
                 }

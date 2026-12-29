@@ -412,4 +412,11 @@ theorem join_apart (l : List (Nat × Nat)) : ∀ now, Apart (join now l) := by
       rw [he] at this ⊢
       exact ⟨by simp at h ⊢; omega, this⟩
 
+/-! ## 9. "No English subtitles" is only said when the menu has none either -/
+
+def saysNone (waited said ownHas copyHas : Bool) : Bool := waited && !said && !ownHas && !copyHas
+
+theorem never_next_to_one_in_the_menu (w s o : Bool) : saysNone w s o true = false := by simp [saysNone]
+theorem said_when_there_is_none : saysNone true false false false = true := rfl
+
 end BorrowSubtitle
