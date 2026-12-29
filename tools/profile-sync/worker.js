@@ -2105,13 +2105,14 @@ async function keepLogs(request, env, account) {
     const skipped = results.filter(r => r === "refused").length;
     if (!cost) return reply(request, 200, { ok: true, account, kept: 0, skipped, results });
     const spent = new Map(preRows.filter(r => r.tag === "spend").map(row => [row.scope, row.rows]));
-    // full: nothing more of this kind today. The app waits for the next day (log-client.js, fullUntil), so a full log costs a
-    // device one request a kind, not one every few minutes. An app from before that tried again all day on a 429: what isn't a
-    // crash or a report is refused for good instead, and it drops it.
-    const full = () => ordinary ? reply(request, 200, { ok: true, account, kept: 0, skipped: entries.length, full: true, results: entries.map(() => "refused") })
-      : reply(request, 429, { ...(singleReport ? {} : { full: true }), error: singleReport && (spent.get(scopes[1][0]) || 0) + cost > scopes[1][1]
-      ? "Vera's server takes 20 reports a day from an account."
-      : singleReport ? "Try again in a minute or when the problem log has room." : "The problem log is full for today." });
+    // full: nothing more of this kind today. The app waits for the next day by the server's clock (log-client.js, dayIsFull), so
+    // a full log costs a device one request a kind, not one every few minutes. An app from before that tried again all day on a
+    // 429: what isn't a report is refused for good instead, and it drops it.
+    const over = index => (spent.get(scopes[index][0]) || 0) + cost > scopes[index][1];
+    const full = () => !singleReport
+      ? reply(request, 200, { ok: true, account, kept: 0, skipped: entries.length, full: true, now, results: entries.map(() => "refused") })
+      : reply(request, 429, { ...(over(0) || over(1) ? { full: true, now } : {}), error: over(1)
+        ? "Vera's server takes 20 reports a day from an account." : "Try again in a minute or when the problem log has room." });
     if (scopes.some(([scope, limit]) => (spent.get(scope) || 0) + cost > limit)) return await priorReport() || full();
     const spend = "INSERT INTO log_spend(day, scope, rows) VALUES ";
     const writes = scopes.map(([scope, limit], index) => singleReport && index === 0
