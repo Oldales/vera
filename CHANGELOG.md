@@ -6,6 +6,13 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Sound from another copy, back and forth without a stop (Android phone and tablet):**
+  - Going back to the video's own sound no longer loads the video again when that sound is large (Atmos, DTS-HD). Vera keeps the sound
+    tracks that are off in at most 32 MB and dropped the largest first, which was mostly the very one you go back to. That one now
+    stays, within the limit it has while it plays (`VeraAudioTracks.kt`, `AudioKeptSpec.lean`).
+  - It comes sooner: 0.8 instead of 2 seconds are waited for a better copy once one fits, and a language that carries over is looked for
+    with 5 seconds of the video loaded instead of 15 (`BorrowPool.kt`, `BorrowRules.kt`, `BorrowAudioSpec.lean`).
+
 - **Audio from another copy (native Android TV beta):** the TV player's *Audio* menu also lists languages only another copy has, with
   the phone's rules and words, and the video doesn't load again. Vera decodes that sound itself, so it plays on any box; the TV's own
   Dolby and DTS tracks go to the receiver or the TV's decoder as before. It takes a set part of the app's memory, and isn't offered on
@@ -23,7 +30,7 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
     another 18+ check, and your own choice for the title stays.
   - When nothing is light enough: *Lightest available: 720p (3 Mbit/s), may still pause*. The button goes when the video
     begins.
-  - Another copy's sound that carries over to the next video waits until that video has 15 seconds loaded, or has played for
+  - Another copy's sound that carries over to the next video waits until that video has 5 seconds loaded, or has played for
     half a minute, so the two don't slow each other down.
     (`PreparedSwitchSpec.lean`, `BorrowAudioSpec.lean`, `VeraSlowStart.kt`, `PlaybackHealthEngine.kt`, `route-health.js`)
 

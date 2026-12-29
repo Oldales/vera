@@ -11,8 +11,9 @@ kept samples without cancelling the HTTP connection or flushing the buffered vid
 2. **Reload deduplication (`again`)**: when the extractor re-reads a range, already-seen samples are
    not queued a second time, while fresh samples are queued.
 3. **Bounded eviction (`evictStep` / `add`)**: exceeding the byte budget only evicts an inactive track
-   (setting `whole := false`), never the currently playing track; switching to an evicted track falls
-   back to a reload.
+   (setting `whole := false`), never the currently playing track, nor the one the viewer left for sound
+   from another copy (`home`): that's the one they go back to. Switching to an evicted track falls back
+   to a reload.
 4. **In-buffer seek soundness (`covers`)**: seeking back inside the video buffer (e.g. -10 s) only
    stays in-buffer when the active track still covers the seek target.
 5. **Reload-free standby slots (`nextSlot`, `standbySelectable`)**: borrowed audio and late external
@@ -194,31 +195,45 @@ theorem fresh_queued (t : Track) (s : Sample) (u : List Sample)
     (t.addSample s).unread = some (u ++ [s]) := by
   simp [Track.addSample, hWhole, hAct, hFresh]
 
-/-- One eviction step on a list of `(id, Track)`: drops the first inactive track that has bytes > 0,
-    setting `whole := false` and `bytes := 0`. Never touches any active track (`unread.isSome`). -/
-def evictOne : List (Nat × Track) → List (Nat × Track)
+/-- Counts toward the inactive budget and may be dropped: neither playing nor `home`. -/
+def spare (home : Option Nat) (id : Nat) (t : Track) : Bool := !t.isActive && home != some id
+
+/-- One eviction step on a list of `(id, Track)`: drops the first `spare` track that has bytes > 0,
+    setting `whole := false` and `bytes := 0`. Never touches any active track (`unread.isSome`) or `home`. -/
+def evictOne (home : Option Nat) : List (Nat × Track) → List (Nat × Track)
   | [] => []
   | (id, t) :: rest =>
-      if !t.isActive && t.bytes > 0 then
+      if spare home id t && t.bytes > 0 then
         (id, { t with before := [], now := [], whole := false, bytes := 0 }) :: rest
       else
-        (id, t) :: evictOne rest
+        (id, t) :: evictOne home rest
 
-/-- **Eviction never modifies an active track** (the playing audio track is never dropped under RAM pressure). -/
-theorem evictOne_preserves_active (ts : List (Nat × Track)) (id : Nat) (t : Track)
-    (hMem : (id, t) ∈ ts) (hAct : t.isActive = true) :
-    (id, t) ∈ evictOne ts := by
+/-- **Eviction never modifies a track that isn't spare**. -/
+theorem evictOne_preserves (home : Option Nat) (ts : List (Nat × Track)) (id : Nat) (t : Track)
+    (hMem : (id, t) ∈ ts) (hKept : spare home id t = false) :
+    (id, t) ∈ evictOne home ts := by
   induction ts with
   | nil => cases hMem
   | cons hd tl ih =>
       rcases hd with ⟨hid, ht⟩
       rcases List.mem_cons.1 hMem with hEq | hTail
       · cases hEq
-        simp [evictOne, hAct]
+        simp [evictOne, hKept]
       · unfold evictOne
         split
         · exact List.mem_cons_of_mem _ hTail
         · exact List.mem_cons_of_mem _ (ih hTail)
+
+/-- **Nor the track the viewer left for sound from another copy**, however large it is: going back to it needs no reload. -/
+theorem evictOne_preserves_home (ts : List (Nat × Track)) (id : Nat) (t : Track) (hMem : (id, t) ∈ ts) :
+    (id, t) ∈ evictOne (some id) ts :=
+  evictOne_preserves (some id) ts id t hMem (by simp [spare])
+
+/-- **Eviction never modifies an active track** (the playing audio track is never dropped under RAM pressure). -/
+theorem evictOne_preserves_active (home : Option Nat) (ts : List (Nat × Track)) (id : Nat) (t : Track)
+    (hMem : (id, t) ∈ ts) (hAct : t.isActive = true) :
+    (id, t) ∈ evictOne home ts :=
+  evictOne_preserves home ts id t hMem (by simp [spare, hAct])
 
 /-- **Eviction strictly reduces total bytes whenever an evictable inactive track exists**. -/
 def totalBytes (ts : List (Nat × Track)) : Nat :=
@@ -240,8 +255,8 @@ private theorem totalBytes_cons (p : Nat × Track) (ts : List (Nat × Track)) :
   simp only [List.foldl_cons, Nat.zero_add]
   exact aux ts p.2.bytes
 
-theorem evictOne_le_bytes (ts : List (Nat × Track)) :
-    totalBytes (evictOne ts) ≤ totalBytes ts := by
+theorem evictOne_le_bytes (home : Option Nat) (ts : List (Nat × Track)) :
+    totalBytes (evictOne home ts) ≤ totalBytes ts := by
   induction ts with
   | nil => simp [evictOne, totalBytes]
   | cons hd tl ih =>
@@ -518,6 +533,7 @@ end AudioKept
 #print axioms AudioKept.again_no_duplicate
 #print axioms AudioKept.fresh_queued
 #print axioms AudioKept.evictOne_preserves_active
+#print axioms AudioKept.evictOne_preserves_home
 #print axioms AudioKept.evictOne_le_bytes
 #print axioms AudioKept.evicted_never_covers
 #print axioms AudioKept.empty_never_covers

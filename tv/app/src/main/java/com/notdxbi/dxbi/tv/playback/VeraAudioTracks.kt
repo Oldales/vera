@@ -13,6 +13,8 @@ import java.util.TreeMap
  * Memory is strictly bounded for **both** active and inactive tracks:
  *  - Inactive tracks are trimmed to [INACTIVE_BEHIND] (2 s) behind playback and capped collectively at [inactiveMost]
  *    (evicting the largest inactive track when exceeded).
+ *  - The one the viewer left for sound from another copy ([home]) is the one they go back to, and often the largest: it's
+ *    never evicted. It is trimmed like an inactive track, and [activeMost] holds for it as if it still played.
  *  - The active track is trimmed to [BEHIND] (12 s) behind playback and throttles `continueLoading` once its **ahead**
  *    (unread) bytes reach [activeMost] with at least [MIN_ACTIVE_AHEAD_US] buffered ahead (`activeFull()`).
  */
@@ -60,6 +62,9 @@ internal class VeraAudioTracks(
     }
 
     private val tracks = HashMap<String, Track>()
+    /** Closed last, while none of them plays */
+    private var home: Track? = null
+    /** Of those that neither play nor are [home] */
     private var inactiveBytes = 0
     private var lastPassedUs: Long = C.TIME_UNSET
     private var load = 0
@@ -69,8 +74,9 @@ internal class VeraAudioTracks(
     @Synchronized
     fun disable() {
         disabled = true
+        home = null
         for (track in tracks.values) {
-            track.remove(track.samples, inactive = track.unread == null) { true }
+            track.remove(track.samples) { true }
             track.clearUnread(keepActive = false)
             track.resetDelivered()
             track.whole = false
@@ -129,11 +135,11 @@ internal class VeraAudioTracks(
                 track.samples.firstKey() <= atUs &&
                 atUs <= track.lastTimeUs + MAX_GAP_US
             if (!contiguous) {
-                track.remove(track.samples, inactive) { true }
+                track.remove(track.samples) { true }
                 track.clearUnread(keepActive = !inactive)
             } else {
-                track.remove(track.samples.tailMap(atUs, false), inactive) { inactive || it.unread }
-                track.remove(track.samples.headMap(staleBefore, false), inactive) { true }
+                track.remove(track.samples.tailMap(atUs, false)) { inactive || it.unread }
+                track.remove(track.samples.headMap(staleBefore, false)) { true }
                 track.unread?.removeAll { !it.unread }
             }
             track.whole = true
@@ -164,7 +170,6 @@ internal class VeraAudioTracks(
         val sample = Sample(timeUs, flags, data).also { it.load = load }
         same += sample
         if (track.lastTimeUs == C.TIME_UNSET || timeUs > track.lastTimeUs) track.lastTimeUs = timeUs
-        val active = track.unread != null
         val queue = track.unread
         if (queue != null) {
             // Never queue a sample older than what the audio renderer already received since the last
@@ -178,7 +183,7 @@ internal class VeraAudioTracks(
             }
         }
         track.bytes += data.size
-        if (!active) {
+        if (track.spare) {
             inactiveBytes += data.size
             evictInactiveIfNeeded()
         }
@@ -195,7 +200,9 @@ internal class VeraAudioTracks(
     @Synchronized
     fun open(id: String, nowUs: Long, expectSeek: Boolean = true): Boolean? {
         val track = tracks[id] ?: return null
-        if (track.unread == null) inactiveBytes = (inactiveBytes - track.bytes).coerceAtLeast(0)
+        if (track.spare) inactiveBytes = (inactiveBytes - track.bytes).coerceAtLeast(0)
+        // (one of the video's own plays again)
+        home?.let { was -> home = null; if (was !== track) inactiveBytes += was.bytes }
         track.resetDelivered()
         val target = nowUs - track.prerollUs
         val covered = covers(track, target)
@@ -221,7 +228,9 @@ internal class VeraAudioTracks(
             track.clearUnread(keepActive = false)
             track.resetDelivered()
             track.expectFromUs = null
-            inactiveBytes += track.bytes
+            // (with another of the video's own on already, this one isn't what they go back to)
+            if (home == null && tracks.values.none { it.unread != null }) home = track
+            else inactiveBytes += track.bytes
             evictInactiveIfNeeded()
         }
     }
@@ -279,12 +288,14 @@ internal class VeraAudioTracks(
      * True when the active track's **ahead** (unread) bytes have reached [activeMost] AND it already holds at least
      * [MIN_ACTIVE_AHEAD_US] ahead of playback (`AudioKeptSpec.lean`'s `allowContinueLoading`).
      * Excludes the behind-playhead back-buffer so lossless audio does not prematurely cut the video buffer.
+     * [activeId] null: none of the video's own plays, and it goes by [home].
      */
     @Synchronized
     fun activeFull(activeId: String?, playbackPosUs: Long): Boolean {
-        if (activeMost <= 0 || activeId == null) return false
-        val track = tracks[activeId] ?: return false
-        if (track.unreadBytes < activeMost || track.lastTimeUs == C.TIME_UNSET) return false
+        if (activeMost <= 0) return false
+        val track = (if (activeId == null) home else tracks[activeId]) ?: return false
+        val ahead = if (track === home) track.bytes else track.unreadBytes
+        if (ahead < activeMost || track.lastTimeUs == C.TIME_UNSET) return false
         val refPos = if (playbackPosUs != C.TIME_UNSET) playbackPosUs else lastPassedUs
         if (refPos == C.TIME_UNSET) return false
         return track.lastTimeUs - refPos >= MIN_ACTIVE_AHEAD_US
@@ -298,7 +309,7 @@ internal class VeraAudioTracks(
         val activeBefore = nowUs - BEHIND
         for (track in tracks.values) {
             if (track.unread == null) continue
-            val dropped = track.remove(track.samples.headMap(activeBefore, false), inactive = false) { true }
+            val dropped = track.remove(track.samples.headMap(activeBefore, false)) { true }
             if (dropped) {
                 track.unread?.removeAll { !it.unread }
                 track.floorUs = maxOf(track.floorUs ?: Long.MIN_VALUE, activeBefore)
@@ -307,14 +318,16 @@ internal class VeraAudioTracks(
         }
     }
 
+    private val Track.spare: Boolean get() = unread == null && this !== home
+
     private fun evictInactiveIfNeeded() {
         if (inactiveBytes > inactiveMost && lastPassedUs != C.TIME_UNSET) {
             trimInactiveBehind(lastPassedUs)
         }
         while (inactiveBytes > inactiveMost) {
-            val biggest = tracks.values.filter { it.unread == null && it.bytes > 0 }.maxByOrNull { it.bytes } ?: break
+            val biggest = tracks.values.filter { it.spare && it.bytes > 0 }.maxByOrNull { it.bytes } ?: break
             biggest.whole = false
-            biggest.remove(biggest.samples, inactive = true) { true }
+            biggest.remove(biggest.samples) { true }
             biggest.lastTimeUs = C.TIME_UNSET
         }
     }
@@ -323,7 +336,7 @@ internal class VeraAudioTracks(
         val before = nowUs - INACTIVE_BEHIND
         for (track in tracks.values) {
             if (track.unread != null) continue
-            val dropped = track.remove(track.samples.headMap(before, false), inactive = true) { true }
+            val dropped = track.remove(track.samples.headMap(before, false)) { true }
             if (dropped) {
                 track.floorUs = maxOf(track.floorUs ?: Long.MIN_VALUE, before)
                 track.lastTimeUs = if (track.samples.isEmpty()) C.TIME_UNSET else track.samples.lastKey()
@@ -368,8 +381,9 @@ internal class VeraAudioTracks(
         }
     }
 
-    private fun Track.remove(from: MutableMap<Long, ArrayList<Sample>>, inactive: Boolean, which: (Sample) -> Boolean): Boolean {
+    private fun Track.remove(from: MutableMap<Long, ArrayList<Sample>>, which: (Sample) -> Boolean): Boolean {
         var removedAny = false
+        val counted = spare
         val times = from.values.iterator()
         while (times.hasNext()) {
             val at = times.next()
@@ -382,7 +396,7 @@ internal class VeraAudioTracks(
                             sample.unread = false
                             unreadBytes = (unreadBytes - sample.data.size).coerceAtLeast(0)
                         }
-                        if (inactive) inactiveBytes = (inactiveBytes - sample.data.size).coerceAtLeast(0)
+                        if (counted) inactiveBytes = (inactiveBytes - sample.data.size).coerceAtLeast(0)
                     }
                 }
             }

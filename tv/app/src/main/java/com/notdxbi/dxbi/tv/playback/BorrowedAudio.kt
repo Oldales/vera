@@ -558,7 +558,7 @@ class BorrowedAudio(
                 created.prime(at * 1000, buffered(exo))
                 while (created.aheadUs(at * 1000) < READY_US) {
                     if (created.over) return@withTimeoutOrNull false
-                    delay(200)
+                    delay(50)
                     at = exo.currentPosition
                     created.follow(at * 1000, buffered(exo))
                 }

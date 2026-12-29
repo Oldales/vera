@@ -238,6 +238,70 @@ class VeraAudioTracksTest {
         assertEquals(listOf("select 1--", "reload", "clear", "seek ${6 * S}"), calls)
     }
 
+    /** English is large and plays; the other two are small. 10 s of each, one sample a second. */
+    private fun largeEnglish(activeMost: Int = 4096) = VeraAudioTracks(inactiveMost = 200, activeMost = activeMost).apply {
+        has("2", enAudioFormat)
+        has("3", jpAudioFormat)
+        has("4", opusFormat)
+        open("2", 0L, expectSeek = false)
+        for (sec in 0..9) load(sec)
+    }
+
+    private fun VeraAudioTracks.load(sec: Int) {
+        add("2", sec * S, C.BUFFER_FLAG_KEY_FRAME, ByteArray(50))
+        add("3", sec * S, C.BUFFER_FLAG_KEY_FRAME, ByteArray(5))
+        add("4", sec * S, C.BUFFER_FLAG_KEY_FRAME, ByteArray(5))
+    }
+
+    @Test
+    fun `the video's own sound left for another copy's is there to go back to, however large it is`() {
+        val audio = largeEnglish()
+        audio.close("2") // (another copy's plays)
+        for (sec in 10..30) { audio.passed((sec - 9) * S); audio.load(sec) }
+        assertEquals(true, audio.open("2", 21 * S))
+        assertEquals(21 * S, audio.next("2")!!.timeUs)
+        // and the small ones weren't dropped for it
+        audio.close("2")
+        assertEquals(true, audio.open("3", 21 * S))
+    }
+
+    @Test
+    fun `it's still there after a jump and after its file was loaded again`() {
+        val audio = largeEnglish()
+        audio.close("2")
+        audio.begin(100 * S)
+        for (sec in 100..112) audio.load(sec)
+        audio.passed(103 * S)
+        assertEquals(true, audio.open("2", 103 * S))
+        assertEquals(103 * S, audio.next("2")!!.timeUs)
+    }
+
+    @Test
+    fun `its memory has the limit of the one that plays`() {
+        val audio = largeEnglish(activeMost = 800)
+        assertFalse(audio.activeFull("2", 0L))
+        audio.close("2")
+        assertFalse("500 bytes", audio.activeFull(null, 0L))
+        for (sec in 10..16) audio.load(sec)
+        assertTrue("850 bytes, 16 s ahead", audio.activeFull(null, 0L))
+        audio.passed(8 * S)
+        assertFalse("less than 10 s ahead goes on loading", audio.activeFull(null, 8 * S))
+    }
+
+    @Test
+    fun `from one of the video's own to another the first counts as any other again`() {
+        for (closeFirst in listOf(true, false)) {
+            val audio = largeEnglish()
+            if (closeFirst) { audio.close("2"); audio.open("3", 5 * S) } else { audio.open("3", 5 * S); audio.close("2") }
+            assertFalse(audio.activeFull(null, 5 * S))
+            audio.load(10)
+            assertEquals("over the 200 bytes, so dropped", false, audio.open("2", 5 * S))
+            audio.close("2")
+            audio.close("3")
+            assertEquals("and the one that played wasn't", true, audio.open("3", 5 * S))
+        }
+    }
+
     @Test
     fun `in-buffer seek behind discarded audio floor forces reload while within 15s stays in buffer`() {
         val audio = VeraAudioTracks(inactiveMost = 4096).apply {

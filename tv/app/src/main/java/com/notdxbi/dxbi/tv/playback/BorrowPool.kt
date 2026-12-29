@@ -77,7 +77,7 @@ internal class BorrowOpenOutcome(
 internal object BorrowPool {
     /** For a service that takes its time to answer: with a first copy open it's [SETTLE_MS] */
     const val OPEN_MS = 15_000L
-    const val SETTLE_MS = 2_000L
+    const val SETTLE_MS = 800L
 
     private data class Result(val index: Int, val opened: BorrowOpened?)
 

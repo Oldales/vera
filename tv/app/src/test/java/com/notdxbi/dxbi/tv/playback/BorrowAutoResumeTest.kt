@@ -11,18 +11,18 @@ class BorrowAutoResumeTest {
         BorrowRules.mayResume(video, ahead, left, loading, playing, played)
 
     @Test
-    fun `the video comes first - 15 s ahead, while it plays`() {
-        assertFalse(may(ahead = 14_999L))
-        assertTrue(may(ahead = 15_000L))
+    fun `the video comes first - 5 s ahead, while it plays`() {
+        assertFalse(may(ahead = 4_999L))
+        assertTrue(may(ahead = 5_000L))
         assertFalse(may(ahead = 20_000L, playing = false))
         assertFalse(may(video = 0L, ahead = 20_000L))
         assertFalse(may(video = -1L, ahead = 20_000L, played = 60_000L))
     }
 
     @Test
-    fun `and the sound still comes where 15 s ahead never will`() {
-        assertTrue("the last 9 s, all loaded", may(ahead = 9_000L, left = 9_000L))
-        assertTrue("a buffer full at 8 s", may(ahead = 8_000L, loading = false))
+    fun `and the sound still comes where 5 s ahead never will`() {
+        assertTrue("the last 3 s, all loaded", may(ahead = 3_000L, left = 3_000L))
+        assertTrue("a buffer full at 4 s", may(ahead = 4_000L, loading = false))
         assertFalse("a line that never gets far ahead", may(ahead = 3_000L, played = 29_999L))
         assertTrue(may(ahead = 3_000L, played = 30_000L))
     }

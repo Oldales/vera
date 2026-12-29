@@ -343,7 +343,8 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   (`BorrowPool`). The line has to have room for both when it's chosen (`hasSequentialHeadroom`), and `BorrowFilmWatch` gives it up
   when the film has under 10 s loaded and gains nothing for 6 s. It stops at 30 s of sound and goes on below 15 s; beside a film with
   little loaded that's 5.5 and 3.5 s. Keep those gaps: each time it goes on is a request. `BorrowTrack` keeps heard sound by size, 64
-  bytes counted extra for each piece of it: change `behindBytes` wherever `at` moves. `VeraFileFacts` (`FileFactsSpec.lean`) is on the
+  bytes counted extra for each piece of it: change `behindBytes` wherever `at` moves. While it plays, the video's own track left for it (`home` in
+  `VeraAudioTracks`) is never dropped from memory and has the playing track's limit, so going back needs no reload. `VeraFileFacts` (`FileFactsSpec.lean`) is on the
   phone only and may only save work: a copy left out for what's remembered is tried after all when nothing else opens. Whether a
   server sends pieces is kept for that server's copy, never for the file. Take `captureGeneration()` when a playback begins and hand
   it to each write, so nothing is written after a sign-out.

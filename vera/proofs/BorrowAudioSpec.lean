@@ -1081,7 +1081,7 @@ theorem ready_starts_at_once (place loaded moved : Nat) (h : readyMs ≤ loaded 
   Not while the film itself still has little there: both would wait. Milliseconds. `left`: of the film, from where it is.
   `loading`: false when the film's buffer is full, or all of it is there. `played`: since it started. -/
 
-def resumeBufferMs : Nat := 15000
+def resumeBufferMs : Nat := 5000
 def resumeWaitMs : Nat := 30000
 
 def mayResume (video ahead left : Nat) (loading playing : Bool) (played : Nat) : Bool :=

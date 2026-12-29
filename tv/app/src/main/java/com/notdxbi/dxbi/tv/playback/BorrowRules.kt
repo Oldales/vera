@@ -86,7 +86,7 @@ object BorrowRules {
     /** With less sound than this ahead, a low-token link may read the file whole in one answer (a [BorrowStream]) */
     const val FRONT_MS = 15_000L
     /** The last episode's borrowed sound is looked for once this much of the video is there, or after it played this long */
-    const val RESUME_BUFFER_MS = 15_000L
+    const val RESUME_BUFFER_MS = 5_000L
     const val RESUME_WAIT_MS = 30_000L
     /** A low-token stream stays open until there's this much when the film has enough buffered */
     const val ENOUGH_MS = FRONT_MS + 5_000L
