@@ -51,6 +51,7 @@
       },
       veraLogos(type, id) { return veraSearch.logos(type, id); },
       veraMore(type, id) { return veraSearch.more(type, id); },
+      veraMoreOverlay(type, items) { return veraSearch.moreOverlay(type, items); },
       veraPersonInfo(id, name) { return veraSearch.personInfo(id, name); },
       veraBrandInfo(kind, id, name) { return veraSearch.brandInfo(kind, id, name); },
       veraMoodsState() { return veraSearch.moodsState(); },

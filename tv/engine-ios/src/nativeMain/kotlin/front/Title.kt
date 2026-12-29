@@ -62,7 +62,12 @@ internal fun Front.titleAsks(): Map<String, suspend (JSONObject) -> Any?> = mapO
             moreJson(stillShown(VeraMore.from(it), before))
         }
     },
-    "trailers" to { o -> discoveryForViewer { net.moreLike.videosRaw(o.optString("type"), o.optString("id"), it) }?.map { json("key" to it.key, "name" to it.name, "type" to it.type) } },
+    "trailers" to { o ->
+        val r = rules.value
+        val defaultAud = r != null && r.kidsAge <= 0 && !r.adultContent
+        discoveryForViewer { net.moreLike.videosRaw(o.optString("type"), o.optString("id"), it, defaultAudience = defaultAud) }
+            ?.map { json("key" to it.key, "name" to it.name, "type" to it.type) }
+    },
     "filled" to { o -> filled(o.optString("id"), o.optJSONArray("videos").objects().map(Video::from)) },
     "pack" to { o ->
         AddonFiles.asEpisodes(o.optJSONArray("videos").objects().map(Video::from)).map { json("id" to it.id, "season" to it.season, "episode" to it.episode) }
@@ -127,7 +132,10 @@ private suspend fun Front.details(type: String, id: String, each: (Any) -> Unit)
             allowAdult = ::optedIn,
             mergedParent = type == "series" && net.seriesMerge.isParent(id),
             repairAsyncScope = if (saved == null) this else null,
-            onRepaired = { launch { take(it, isRepaired = true) } },
+            onRepaired = { repaired ->
+                repaired.metaJson?.takeIf { it.optBoolean(VeraAddonClient.MERGED_NAME_KEY, false) }?.text("name")?.let { net.seriesMerge.noteParentName(id, it) }
+                launch { take(repaired, isRepaired = true) }
+            },
         )
         answer.metaJson?.takeIf { it.optBoolean(VeraAddonClient.MERGED_NAME_KEY, false) }?.text("name")?.let { net.seriesMerge.noteParentName(id, it) }
         take(answer, isRepaired = false)

@@ -1146,7 +1146,7 @@ class VeraCatalogClientTest {
     }
 
     @Test
-    fun `Catalog Fast Path falls back on restricted audience weak candidates series without collection and static prefetch never hits Worker`() = runBlocking {
+    fun `Catalog Fast Path falls back on restricted audience and weak candidates and static prefetch never hits Worker`() = runBlocking {
         val tShard = VeraCatalogClient.shardOf("tt0133093", 12)
         val nbShard = VeraCatalogClient.shardOf("movie:603", 12)
         val frtShard = VeraCatalogClient.shardOf("tt0133093", 10)
@@ -1178,7 +1178,9 @@ class VeraCatalogClientTest {
             when {
                 path.startsWith("/tmdb/find/") -> jsonResp("""{"movie_results":[{"id":603}],"tv_results":[{"id":1399}]}""")
                 path.startsWith("/tmdb/movie/603/videos") || path.startsWith("/tmdb/tv/1399/videos") -> jsonResp("""{"results":[]}""")
-                path.startsWith("/tmdb/movie/603") || path.startsWith("/tmdb/tv/1399") -> jsonResp(detailJson)
+                path.startsWith("/tmdb/movie/603") -> jsonResp(detailJson)
+                path.startsWith("/tmdb/tv/1399") -> jsonResp("""{"id":1399,"name":"Example Series","original_language":"en","genres":[{"id":18}],"keywords":{"results":[{"id":1}]},"production_companies":[{"id":11}],"networks":[{"id":21}],"credits":{"crew":[]},"created_by":[],"recommendations":{"results":[]},"similar":{"results":[]}}""")
+                path.startsWith("/tmdb/discover/") -> jsonResp("""{"total_results":0,"results":[]}""")
                 path.startsWith("/v1/neighbors/") -> jsonResp("""{"neighbors":[],"semantic":[]}""")
                 path.startsWith("/v1/franchise/") -> jsonResp("""{"collectionId":null,"items":[]}""")
                 else -> jsonResp("{}", 404)
@@ -1211,9 +1213,11 @@ class VeraCatalogClientTest {
                 assertTrue("weak neighbors must fall back to TMDB detail", w.recorded.any { it.path.startsWith("/tmdb/movie/603?") })
                 assertEquals("0 Worker calls on default audience fallback", 0, w.recorded.count { it.path.startsWith("/v1/") })
 
-                // 2. Series without catalog collectionId falls back to TMDB detail (preserves sibling/TVDB collections)
-                moreLike.moreRaw("series", seriesId)
-                assertTrue("series without catalog collection must fall back to TMDB detail", w.recorded.any { it.path.startsWith("/tmdb/tv/1399?") })
+                // 2. Series without catalog collectionId keeps C2 candidates (0 discover calls) while still checking live collections
+                val beforeSeriesDiscover = w.recorded.count { it.path.contains("/discover/") }
+                val seriesRes = moreLike.moreRaw("series", seriesId)
+                assertEquals("decoupled C2 skips TMDB discover even on a series frt miss", beforeSeriesDiscover, w.recorded.count { it.path.contains("/discover/") })
+                assertEquals(14, seriesRes.candidates.size)
 
                 // 3. Restricted audience skips static shards completely
                 val staticBefore = s.recorded.size
@@ -1396,6 +1400,572 @@ class VeraCatalogClientTest {
             assertTrue("ensureStaticIdMap refetches after 24h from original fetch", catalog.ensureStaticIdMap())
             assertEquals("tt0234215", catalog.lookupStaticImdbId("movie", 603))
             assertEquals(2, s.recorded.count { it.path == "/s/v1/ids.json" })
+        }
+    }
+
+    private class StandaloneRun(val raw: VeraMoreLikeEngine.MoreRaw, val asked: List<String>, val statics: List<String>) {
+        val discover: Int get() = asked.count { it.contains("/discover/") }
+        val worker: Int get() = asked.count { it.startsWith("/v1/") }
+    }
+
+    private suspend fun openStandalone(
+        type: String,
+        imdbId: String,
+        tmdbId: Int,
+        detail: String,
+        neighborCount: Int = 14,
+        semanticCount: Int = 0,
+        franchiseChecked: Boolean? = null,
+        frtBody: String = "{}",
+        frBody: String? = null,
+        tvdbKey: String = "",
+        answer: (String) -> Pair<Int, String>? = { null },
+    ): StandaloneRun {
+        val media = if (type == "movie") "movie" else "tv"
+        val nb = (0 until neighborCount).joinToString(",") { i ->
+            """{"id":"$media:${7000 + i}","media":"$media","tmdbId":${7000 + i},"imdbId":"tt00700${i.toString().padStart(2, '0')}","title":"Neighbor $i","releaseDate":"2019-01-01","posterPath":"/k$i.jpg","genreIds":[16],"score":850,"sim":800,"why":["Action"],"isAdult":false,"scores":{"tmdb":{"r":8.1,"v":1500}}}"""
+        }
+        val sem = (0 until semanticCount).joinToString(",") { i ->
+            """{"id":"$media:${9000 + i}","media":"$media","tmdbId":${9000 + i},"imdbId":"tt00900${i.toString().padStart(2, '0')}","title":"Sem $i","releaseDate":"2020-01-01","posterPath":"/s$i.jpg","genreIds":[16],"score":850,"sim":800,"why":["Semantic"],"isAdult":false,"scores":{"tmdb":{"r":8.1,"v":1500}}}"""
+        }
+        val nbShard = VeraCatalogClient.shardOf("$media:$tmdbId", 12)
+        val tShard = VeraCatalogClient.shardOf(imdbId, 12)
+        val checkedField = when (franchiseChecked) {
+            true -> ""","franchiseChecked":true"""
+            false -> ""","franchiseChecked":false"""
+            null -> ""
+        }
+        val staticSrv = LocalHttpServer { _, path, _, _ ->
+            when {
+                path == "/s/v1/ids.json" -> jsonResp("""{"v":1,"m":[603,133093],"t":[1399,944947]}""")
+                path == "/s/v1/t/$tShard.json" -> jsonResp("""{"$imdbId":{"id":"$imdbId","catalogId":"$media:$tmdbId","media":"$media","tmdbId":$tmdbId,"imdbId":"$imdbId","isAnime":true$checkedField}}""")
+                path == "/s/v1/nb/$nbShard.json" -> jsonResp("""{"$media:$tmdbId":{"id":"$imdbId","catalogId":"$media:$tmdbId","neighbors":[$nb],"semantic":[$sem]}}""")
+                path.startsWith("/s/v1/frt/") -> jsonResp(frtBody)
+                path.startsWith("/s/v1/fr/") && frBody != null -> jsonResp(frBody)
+                else -> jsonResp("{}", 404)
+            }
+        }
+        val detailJson = """{"id":$tmdbId,"genres":[{"id":16}],"poster_path":"/self.jpg","keywords":{"keywords":[{"id":1},{"id":2}],"results":[{"id":1},{"id":2}]},"production_companies":[{"id":11}],"networks":[{"id":21}],"credits":{"crew":[]},"recommendations":{"results":[]},"similar":{"results":[]},$detail}"""
+        val otherSrv = LocalHttpServer { _, path, _, _ ->
+            val special = answer(path)
+            when {
+                special != null -> jsonResp(special.second, special.first)
+                path.startsWith("/tmdb/find/") -> jsonResp("""{"movie_results":[{"id":$tmdbId}],"tv_results":[{"id":$tmdbId}]}""")
+                path.startsWith("/tmdb/$media/$tmdbId/videos") -> jsonResp("""{"results":[]}""")
+                path.startsWith("/tmdb/$media/$tmdbId?") -> jsonResp(detailJson)
+                path.startsWith("/tmdb/discover/") -> jsonResp("""{"total_results":0,"results":[]}""")
+                path.startsWith("/tvdb/") -> jsonResp("""{"data":{"token":"tok"}}""")
+                else -> jsonResp("""{"error":"unexpected $path"}""", 404)
+            }
+        }
+        staticSrv.use { s ->
+            otherSrv.use { w ->
+                val settings = { PluginSettings(tmdbKey = "test-key", tvdbKey = tvdbKey, veraVectorMoreLike = semanticCount > 0) }
+                val catalog = VeraCatalogClient(
+                    diskCache = null,
+                    baseUrl = "http://127.0.0.1:${w.port}",
+                    staticBaseUrl = "http://127.0.0.1:${s.port}",
+                    clientOverride = OkHttpClient(),
+                )
+                val tmdb = VeraTmdbClient(
+                    settings = settings,
+                    diskCache = null,
+                    baseUrl = "http://127.0.0.1:${w.port}/tmdb",
+                    clientOverride = OkHttpClient(),
+                )
+                val tvdb = if (tvdbKey.isNotEmpty()) {
+                    VeraTvdbClient(settings = settings, diskCache = null, baseUrl = "http://127.0.0.1:${w.port}/tvdb", clientOverride = OkHttpClient())
+                } else null
+                val moreLike = VeraMoreLikeEngine(
+                    settings = settings,
+                    tmdb = tmdb,
+                    franchises = VeraFranchiseResolver(
+                        catalog = catalog,
+                        tvdb = tvdb,
+                        anilistUrl = "http://127.0.0.1:${w.port}/anilist",
+                        clientOverride = OkHttpClient(),
+                    ),
+                    catalog = catalog,
+                )
+                val raw = moreLike.moreRaw(type, imdbId)
+                return StandaloneRun(raw, w.recorded.map { it.path }, s.recorded.map { it.path })
+            }
+        }
+    }
+
+    private val soloLeveling = """"name":"Solo Leveling","original_language":"ja","first_air_date":"2024-01-07","created_by":[]"""
+
+    @Test
+    fun `decoupled C2 keeps a standalone anime series AniList collection with 0 discover and 0 Worker calls`() = runBlocking {
+        val run = openStandalone("series", "tt21209876", 127532, soloLeveling) { path ->
+            when {
+                path == "/anilist" -> 200 to """{"data":{"Media":{"id":1,"title":{"english":"Solo Leveling"},"startDate":{"year":2024,"month":1,"day":7},"format":"TV","relations":{"edges":[{"relationType":"SUMMARY","node":{"id":2,"title":{"english":"Solo Leveling: ReAwakening"},"startDate":{"year":2024,"month":11,"day":26},"format":"MOVIE","isAdult":false}}]}}}}"""
+                path.startsWith("/tmdb/search/movie") -> 200 to """{"results":[{"id":1184918,"title":"Solo Leveling: ReAwakening","release_date":"2024-11-26","poster_path":"/re.jpg"}]}"""
+                path.startsWith("/tmdb/movie/1184918/external_ids") -> 200 to """{"imdb_id":"tt33428606"}"""
+                else -> null
+            }
+        }
+        assertEquals(0, run.discover)
+        assertEquals(0, run.worker)
+        assertEquals("the static franchise is asked once", 1, run.statics.count { it.startsWith("/s/v1/frt/") })
+        assertEquals(14, run.raw.candidates.size)
+        assertEquals(1, run.asked.count { it == "/anilist" })
+        assertEquals("Solo Leveling Collection", run.raw.collection?.name)
+        assertEquals(listOf("tt21209876", "tt33428606"), run.raw.collection?.items?.map { it.id })
+        assertTrue(run.raw.complete)
+    }
+
+    @Test
+    fun `decoupled C2 still asks AniList for an unchecked standalone anime movie with 0 discover calls`() = runBlocking {
+        val run = openStandalone(
+            "movie", "tt5311514", 372058,
+            """"title":"Your Name.","original_language":"ja","release_date":"2016-08-26"""",
+        ) { path -> if (path == "/anilist") 404 to """{"errors":[{"status":404}]}""" else null }
+        assertEquals(0, run.discover)
+        assertEquals(1, run.asked.count { it == "/anilist" })
+        assertEquals(14, run.raw.candidates.size)
+        assertNull(run.raw.collection)
+        assertTrue(run.raw.complete)
+    }
+
+    private val toBeHeroX = """"name":"To Be Hero X","original_language":"zh","first_air_date":"2025-04-06","created_by":[{"id":77}]"""
+
+    private fun toBeHeroCredits(id: Int) =
+        """{"crew":[{"id":$id,"name":"To Be Hero","job":"Creator","first_air_date":"2016-09-29","poster_path":"/tbh.jpg","genre_ids":[16],"vote_count":40}]}"""
+
+    @Test
+    fun `decoupled C2 keeps the collection made by an earlier series of the same creator with 0 discover calls`() = runBlocking {
+        val run = openStandalone("series", "tt32252772", 261343, toBeHeroX, franchiseChecked = true) { path ->
+            when {
+                path.startsWith("/tmdb/person/77/tv_credits") -> 200 to toBeHeroCredits(67063)
+                path.startsWith("/tmdb/tv/67063/external_ids") -> 200 to """{"imdb_id":"tt6148226"}"""
+                path.startsWith("/tmdb/tv/67063") -> 200 to """{"id":67063,"created_by":[{"id":77}]}"""
+                else -> null
+            }
+        }
+        assertEquals(0, run.discover)
+        assertEquals(0, run.worker)
+        assertEquals("even when franchiseChecked=true, creator credits still find same-creator siblings", 1, run.asked.count { it.startsWith("/tmdb/person/77/tv_credits") })
+        assertEquals(14, run.raw.candidates.size)
+        assertEquals(listOf("tt6148226", "tt32252772"), run.raw.collection?.items?.map { it.id })
+        assertTrue(run.raw.complete)
+    }
+
+    @Test
+    fun `Step 5 skips live AniList only on staticMiss plus franchiseChecked plus L2 neighbors while keeping TVDB when configured`() = runBlocking {
+        // 1. Checked standalone anime series (Frieren) with no TVDB key: 0 AniList, 0 TVDB, complete=true
+        val frierenNoTvdb = openStandalone(
+            "series", "tt22248376", 209867,
+            """"name":"Frieren","original_language":"ja","first_air_date":"2023-09-29","created_by":[]""",
+            franchiseChecked = true,
+            tvdbKey = "",
+        )
+        assertEquals(0, frierenNoTvdb.discover)
+        assertEquals("checked standalone anime skips AniList", 0, frierenNoTvdb.asked.count { it == "/anilist" })
+        assertEquals(0, frierenNoTvdb.asked.count { it.startsWith("/tvdb/") })
+        assertEquals(14, frierenNoTvdb.raw.candidates.size)
+        assertNull(frierenNoTvdb.raw.collection)
+        assertTrue(frierenNoTvdb.raw.complete)
+
+        // 2. Checked standalone anime series WITH a TVDB key: skips AniList, STILL asks TVDB (preserves unofficial TVDB fan lists!)
+        val frierenWithTvdb = openStandalone(
+            "series", "tt22248376", 209867,
+            """"name":"Frieren","original_language":"ja","first_air_date":"2023-09-29","created_by":[]""",
+            franchiseChecked = true,
+            tvdbKey = "tvdb-k",
+        )
+        assertEquals(0, frierenWithTvdb.discover)
+        assertEquals("checked standalone anime skips AniList even with TVDB key", 0, frierenWithTvdb.asked.count { it == "/anilist" })
+        assertTrue("TVDB still runs when configured so unofficial fan lists are never lost", frierenWithTvdb.asked.any { it.startsWith("/tvdb/") })
+
+        // 3. Checked standalone anime movie (no TVDB key): 0 AniList, 0 TVDB
+        val yourNameChecked = openStandalone(
+            "movie", "tt5311514", 372058,
+            """"title":"Your Name.","original_language":"ja","release_date":"2016-08-26"""",
+            franchiseChecked = true,
+            tvdbKey = "",
+        )
+        assertEquals(0, yourNameChecked.discover)
+        assertEquals(0, yourNameChecked.asked.count { it == "/anilist" })
+        assertEquals(0, yourNameChecked.asked.count { it.startsWith("/tvdb/") })
+        assertTrue(yourNameChecked.raw.complete)
+
+        // 4. Semantic-only neighbors (0 L2 neighbors) MUST NOT skip live AniList even when franchiseChecked=true
+        val semanticOnly = openStandalone(
+            "series", "tt22248376", 209867,
+            """"name":"Frieren","original_language":"ja","first_air_date":"2023-09-29","created_by":[]""",
+            neighborCount = 0,
+            semanticCount = 14,
+            franchiseChecked = true,
+        ) { path -> if (path == "/anilist") 404 to """{"errors":[{"status":404}]}""" else null }
+        assertEquals("semantic-only neighbors must still run AniList", 1, semanticOnly.asked.count { it == "/anilist" })
+
+        // 5. Unbuildable catalog franchise (frt hit whose fr entry has <2 items) MUST NOT skip live AniList
+        val unbuildable = openStandalone(
+            "series", "tt21209876", 127532,
+            soloLeveling,
+            franchiseChecked = true,
+            frtBody = """{"tt21209876":"ani:broken"}""",
+            frBody = """{"ani:broken":{"schemaVersion":1,"collectionId":"ani:broken","name":"Broken","items":[{"id":"tt21209876","imdbId":"tt21209876","media":"tv","tmdbId":127532,"title":"Solo Leveling"}]}}""",
+        ) { path -> if (path == "/anilist") 404 to """{"errors":[{"status":404}]}""" else null }
+        assertEquals("unbuildable franchise evidence must never skip live AniList", 1, unbuildable.asked.count { it == "/anilist" })
+    }
+
+    @Test
+    fun `C2 spare pick external_ids failure beyond MORE_KEPT does not mark full row incomplete`() = runBlocking {
+        // 18 catalog neighbors (all have imdbId) + 12 high-vote TMDB recs in ids.json (= 30 kept slots)
+        // + 2 low-vote TMDB recs missing from ids.json whose /external_ids fail with 500.
+        // Because all 30 kept slots succeeded, the failed spare picks beyond MORE_KEPT (30) must NOT taint complete!
+        val nb = (0 until 18).joinToString(",") { i ->
+            """{"id":"tv:${7000 + i}","media":"tv","tmdbId":${7000 + i},"imdbId":"tt00700${i.toString().padStart(2, '0')}","title":"Neighbor $i","releaseDate":"2019-01-01","posterPath":"/k$i.jpg","genreIds":[16],"score":850,"sim":800,"why":["Action"],"isAdult":false,"scores":{"tmdb":{"r":8.1,"v":1500}}}"""
+        }
+        val goodRecs = (0 until 12).map { i ->
+            """{"id":${8100 + i},"name":"Good Rec $i","first_air_date":"2020-01-01","poster_path":"/g$i.jpg","genre_ids":[16],"vote_average":8.2,"vote_count":1500}"""
+        }
+        val spareRecs = listOf(
+            """{"id":99001,"name":"Spare 1","first_air_date":"2010-01-01","poster_path":"/sp1.jpg","genre_ids":[16],"vote_average":5.1,"vote_count":60}""",
+            """{"id":99002,"name":"Spare 2","first_air_date":"2010-01-01","poster_path":"/sp2.jpg","genre_ids":[16],"vote_average":5.0,"vote_count":55}""",
+        )
+        val idsTvPairs = (0 until 12).joinToString(",") { i -> "${8100 + i},${8100000 + i}" }
+        val nbShard = VeraCatalogClient.shardOf("tv:209867", 12)
+        val tShard = VeraCatalogClient.shardOf("tt22248376", 12)
+        val staticSrv = LocalHttpServer { _, path, _, _ ->
+            when {
+                path == "/s/v1/ids.json" -> jsonResp("""{"v":1,"m":[],"t":[$idsTvPairs]}""")
+                path == "/s/v1/t/$tShard.json" -> jsonResp("""{"tt22248376":{"id":"tt22248376","catalogId":"tv:209867","media":"tv","tmdbId":209867,"imdbId":"tt22248376","isAnime":true,"franchiseChecked":true}}""")
+                path == "/s/v1/nb/$nbShard.json" -> jsonResp("""{"tv:209867":{"id":"tt22248376","catalogId":"tv:209867","neighbors":[$nb],"semantic":[]}}""")
+                path.startsWith("/s/v1/frt/") -> jsonResp("{}")
+                else -> jsonResp("{}", 404)
+            }
+        }
+        val detailJson = """{"id":209867,"name":"Frieren","original_language":"ja","first_air_date":"2023-09-29","genres":[{"id":16}],"poster_path":"/self.jpg","keywords":{"results":[]},"production_companies":[],"networks":[],"credits":{"crew":[]},"created_by":[],"recommendations":{"results":[${(goodRecs + spareRecs).joinToString(",")}]},"similar":{"results":[]}}"""
+        val otherSrv = LocalHttpServer { _, path, _, _ ->
+            when {
+                path.startsWith("/tmdb/find/") -> jsonResp("""{"movie_results":[],"tv_results":[{"id":209867}]}""")
+                path.startsWith("/tmdb/tv/209867/videos") -> jsonResp("""{"results":[]}""")
+                path.startsWith("/tmdb/tv/209867?") -> jsonResp(detailJson)
+                path.contains("/99001/external_ids") || path.contains("/99002/external_ids") -> jsonResp("{}", 500)
+                else -> jsonResp("{}", 404)
+            }
+        }
+        staticSrv.use { s ->
+            otherSrv.use { w ->
+                val settings = { PluginSettings(tmdbKey = "test-key", veraVectorMoreLike = false) }
+                val catalog = VeraCatalogClient(null, "http://127.0.0.1:${w.port}", staticBaseUrl = "http://127.0.0.1:${s.port}", clientOverride = OkHttpClient())
+                val tmdb = VeraTmdbClient(settings, null, baseUrl = "http://127.0.0.1:${w.port}/tmdb", clientOverride = OkHttpClient())
+                val moreLike = VeraMoreLikeEngine(
+                    settings = settings,
+                    tmdb = tmdb,
+                    franchises = VeraFranchiseResolver(catalog = catalog, anilistUrl = "http://127.0.0.1:${w.port}/anilist", clientOverride = OkHttpClient()),
+                    catalog = catalog,
+                )
+                val raw = moreLike.moreRaw("series", "tt22248376")
+                assertEquals(30, raw.candidates.size)
+                assertTrue("spare external_ids must have been attempted", w.recorded.any { it.path.contains("/99001/external_ids") })
+                assertTrue("failed spare picks beyond MORE_KEPT=30 must not mark full C2 row incomplete", raw.complete)
+            }
+        }
+    }
+
+    @Test
+    fun `decoupled C2 never counts as complete when the live collection lookup failed`() = runBlocking {
+        val anilistDown = openStandalone("series", "tt21209876", 127532, soloLeveling) { path ->
+            if (path == "/anilist") 500 to "{}" else null
+        }
+        assertEquals(0, anilistDown.discover)
+        assertEquals("the picks are still shown", 14, anilistDown.raw.candidates.size)
+        assertFalse(anilistDown.raw.complete)
+
+        val creditsDown = openStandalone("series", "tt32252772", 261343, toBeHeroX) { path ->
+            if (path.startsWith("/tmdb/person/")) 500 to "{}" else null
+        }
+        assertEquals(0, creditsDown.discover)
+        assertEquals(14, creditsDown.raw.candidates.size)
+        assertFalse("creators that couldn't be read may hide a sibling", creditsDown.raw.complete)
+    }
+
+    @Test
+    fun `decoupled C2 with too few picks beside the collection asks discover and nothing twice`() = runBlocking {
+        val run = openStandalone("series", "tt32252772", 261343, toBeHeroX, neighborCount = 12) { path ->
+            when {
+                path.startsWith("/tmdb/person/77/tv_credits") -> 200 to toBeHeroCredits(7000)
+                path.startsWith("/tmdb/tv/7000/external_ids") -> 200 to """{"imdb_id":"tt0070000"}"""
+                path.startsWith("/tmdb/tv/7000") -> 200 to """{"id":7000,"created_by":[{"id":77}]}"""
+                else -> null
+            }
+        }
+        assertTrue(run.discover > 0)
+        assertEquals("the creators' credits are reused", 1, run.asked.count { it.startsWith("/tmdb/person/77/tv_credits") })
+        assertEquals("the neighbors are reused", 1, run.statics.count { it.startsWith("/s/v1/nb/") })
+        assertEquals(listOf("tt0070000", "tt32252772"), run.raw.collection?.items?.map { it.id })
+        assertEquals(11, run.raw.candidates.size)
+        assertFalse(run.raw.candidates.any { it.id == "tt0070000" })
+        assertTrue(run.raw.complete)
+    }
+
+    @Test
+    fun `decoupled C2 with hanging external_ids and under-12 catalog neighbors preserves resolved collection`() = runBlocking {
+        val nb = (0 until 10).joinToString(",") { i ->
+            """{"id":"tv:${7000 + i}","media":"tv","tmdbId":${7000 + i},"imdbId":"tt00700${i.toString().padStart(2, '0')}","title":"Neighbor $i","releaseDate":"2019-01-01","posterPath":"/k$i.jpg","genreIds":[16],"score":850,"sim":800,"why":["Action"],"isAdult":false,"scores":{"tmdb":{"r":8.1,"v":1500}}}"""
+        }
+        val recs = (0 until 4).joinToString(",") { i ->
+            """{"id":${8100 + i},"name":"Rec $i","first_air_date":"2021-01-01","poster_path":"/r$i.jpg","genre_ids":[16],"vote_average":8.0,"vote_count":1000}"""
+        }
+        val nbShard = VeraCatalogClient.shardOf("tv:127532", 12)
+        val staticSrv = LocalHttpServer { _, path, _, _ ->
+            when {
+                path == "/s/v1/ids.json" -> jsonResp("""{"v":1,"m":[],"t":[]}""")
+                path == "/s/v1/nb/$nbShard.json" -> jsonResp("""{"tv:127532":{"id":"tt21209876","catalogId":"tv:127532","neighbors":[$nb],"semantic":[]}}""")
+                path.startsWith("/s/v1/frt/") -> jsonResp("{}")
+                else -> jsonResp("{}", 404)
+            }
+        }
+        val detailJson = """{"id":127532,"name":"Solo Leveling","original_language":"ja","first_air_date":"2024-01-07","genres":[{"id":16}],"poster_path":"/self.jpg","keywords":{"results":[{"id":1}]},"production_companies":[{"id":11}],"networks":[{"id":21}],"credits":{"crew":[]},"created_by":[],"recommendations":{"results":[$recs]},"similar":{"results":[]}}"""
+        val otherSrv = LocalHttpServer { _, path, _, _ ->
+            when {
+                path == "/anilist" -> jsonResp(
+                    """{"data":{"Media":{"id":1,"title":{"english":"Solo Leveling"},"startDate":{"year":2024,"month":1,"day":7},"relations":{"edges":[{"relationType":"SUMMARY","node":{"id":2,"format":"MOVIE","isAdult":false,"title":{"english":"Solo Leveling -ReAwakening-"},"startDate":{"year":2024,"month":11,"day":26}}}]}}}}""",
+                )
+                path.startsWith("/tmdb/search/movie") -> jsonResp("""{"results":[{"id":1357633,"title":"Solo Leveling -ReAwakening-","release_date":"2024-11-26","poster_path":"/rw.jpg"}]}""")
+                path.startsWith("/tmdb/movie/1357633/external_ids") -> jsonResp("""{"imdb_id":"tt33428606"}""")
+                path.startsWith("/tmdb/tv/810") && path.contains("/external_ids") -> {
+                    Thread.sleep(7_000)
+                    jsonResp("""{"imdb_id":"tt9999999"}""")
+                }
+                path.startsWith("/tmdb/find/") -> jsonResp("""{"movie_results":[],"tv_results":[{"id":127532}]}""")
+                path.startsWith("/tmdb/tv/127532/videos") -> jsonResp("""{"results":[{"site":"YouTube","key":"abc123","name":"Trailer","type":"Trailer","official":true}]}""")
+                path.startsWith("/tmdb/tv/127532?") -> jsonResp(detailJson)
+                path.startsWith("/tmdb/discover/") -> {
+                    Thread.sleep(7_000)
+                    jsonResp("""{"total_results":0,"results":[]}""")
+                }
+                else -> jsonResp("{}", 404)
+            }
+        }
+        staticSrv.use { s ->
+            otherSrv.use { w ->
+                val settings = { PluginSettings(tmdbKey = "test-key", veraVectorMoreLike = false) }
+                val catalog = VeraCatalogClient(null, "http://127.0.0.1:${w.port}", staticBaseUrl = "http://127.0.0.1:${s.port}", clientOverride = OkHttpClient())
+                val tmdb = VeraTmdbClient(settings, null, baseUrl = "http://127.0.0.1:${w.port}/tmdb", clientOverride = OkHttpClient())
+                val moreLike = VeraMoreLikeEngine(
+                    settings = settings,
+                    tmdb = tmdb,
+                    franchises = VeraFranchiseResolver(catalog = catalog, anilistUrl = "http://127.0.0.1:${w.port}/anilist", clientOverride = OkHttpClient()),
+                    catalog = catalog,
+                    moreDeadlineMs = 6_500L,
+                )
+                val t0 = System.currentTimeMillis()
+                val raw = moreLike.moreRaw("series", "tt21209876")
+                val elapsed = System.currentTimeMillis() - t0
+                assertTrue("must finish before 6.5s outer timeout (took ${elapsed}ms)", elapsed < 6_400L)
+                assertNotNull("resolved AniList collection must survive hanging /external_ids", raw.collection)
+                assertEquals(listOf("tt21209876", "tt33428606"), raw.collection!!.items.map { it.id })
+                assertTrue("should keep at least the 10 catalog picks", raw.candidates.size >= 10)
+                assertEquals(1, raw.videos.size)
+                assertFalse("hanging /external_ids must mark answer incomplete", raw.complete)
+            }
+        }
+    }
+
+    @Test
+    fun `catalog collection survives c2EarlyFallback even when details plus ID wait leave under 5s budget`() = runBlocking {
+        val nb = (0 until 10).joinToString(",") { i ->
+            """{"id":"tv:${7200 + i}","media":"tv","tmdbId":${7200 + i},"imdbId":"tt00720${i.toString().padStart(2, '0')}","title":"Neighbor $i","releaseDate":"2019-01-01","posterPath":"/k$i.jpg","genreIds":[16],"score":850,"sim":800,"why":["Action"],"isAdult":false,"scores":{"tmdb":{"r":8.1,"v":1500}}}"""
+        }
+        val recs = (0 until 4).joinToString(",") { i ->
+            """{"id":${8200 + i},"name":"Rec $i","first_air_date":"2021-01-01","poster_path":"/r$i.jpg","genre_ids":[16],"vote_average":8.0,"vote_count":1000}"""
+        }
+        val nbShard = VeraCatalogClient.shardOf("tv:1429", 12)
+        val frtShard = VeraCatalogClient.shardOf("tt2560140", 10)
+        val frShard = VeraCatalogClient.shardOf("ani:tt2560140", 10)
+        val staticSrv = LocalHttpServer { _, path, _, _ ->
+            when {
+                path == "/s/v1/ids.json" -> jsonResp("""{"v":1,"m":[],"t":[]}""")
+                path == "/s/v1/nb/$nbShard.json" -> jsonResp("""{"tv:1429":{"id":"tt2560140","catalogId":"tv:1429","neighbors":[$nb],"semantic":[]}}""")
+                path == "/s/v1/frt/$frtShard.json" -> jsonResp("""{"tt2560140":"ani:tt2560140"}""")
+                path == "/s/v1/fr/$frShard.json" -> jsonResp(
+                    """{"ani:tt2560140":{"schemaVersion":1,"collectionId":"ani:tt2560140","name":"Attack on Titan Collection","items":[{"id":"tt2560140","imdbId":"tt2560140","media":"tv","tmdbId":1429,"title":"Attack on Titan","releaseDate":"2013-04-07","posterPath":"/aot.jpg"},{"id":"tt33175825","imdbId":"tt33175825","media":"movie","tmdbId":1299652,"title":"Attack on Titan: The Last Attack","releaseDate":"2024-11-08","posterPath":"/la.jpg"}]}}""",
+                )
+                else -> jsonResp("{}", 404)
+            }
+        }
+        val detailJson = """{"id":1429,"name":"Attack on Titan","original_language":"ja","first_air_date":"2013-04-07","genres":[{"id":16}],"poster_path":"/self.jpg","keywords":{"results":[{"id":1}]},"production_companies":[{"id":11}],"networks":[{"id":21}],"credits":{"crew":[]},"created_by":[],"recommendations":{"results":[$recs]},"similar":{"results":[]}}"""
+        val otherSrv = LocalHttpServer { _, path, _, _ ->
+            when {
+                path.startsWith("/tmdb/find/") -> jsonResp("""{"movie_results":[],"tv_results":[{"id":1429}]}""")
+                path.startsWith("/tmdb/tv/1429/videos") -> {
+                    Thread.sleep(7_000)
+                    jsonResp("""{"results":[]}""")
+                }
+                path.startsWith("/tmdb/tv/1429?") -> {
+                    Thread.sleep(1_200)
+                    jsonResp(detailJson)
+                }
+                path.startsWith("/tmdb/tv/820") && path.contains("/external_ids") -> {
+                    Thread.sleep(7_000)
+                    jsonResp("""{"imdb_id":"tt9999999"}""")
+                }
+                path.startsWith("/tmdb/discover/") -> jsonResp("""{"total_results":0,"results":[]}""")
+                else -> jsonResp("{}", 404)
+            }
+        }
+        staticSrv.use { s ->
+            otherSrv.use { w ->
+                val settings = { PluginSettings(tmdbKey = "test-key", veraVectorMoreLike = false) }
+                val catalog = VeraCatalogClient(null, "http://127.0.0.1:${w.port}", staticBaseUrl = "http://127.0.0.1:${s.port}", clientOverride = OkHttpClient())
+                val tmdb = VeraTmdbClient(settings, null, baseUrl = "http://127.0.0.1:${w.port}/tmdb", clientOverride = OkHttpClient())
+                val moreLike = VeraMoreLikeEngine(
+                    settings = settings,
+                    tmdb = tmdb,
+                    franchises = VeraFranchiseResolver(catalog = catalog, clientOverride = OkHttpClient()),
+                    catalog = catalog,
+                    moreDeadlineMs = 6_000L,
+                )
+                val raw = moreLike.moreRaw("series", "tt2560140")
+                assertNotNull("already-resolved static catalog collection must survive c2EarlyFallback under tight budget", raw.collection)
+                assertEquals("Attack on Titan Collection", raw.collection!!.name)
+                assertEquals(listOf("tt2560140", "tt33175825"), raw.collection!!.items.map { it.id })
+                assertTrue("should preserve the 10 catalog picks", raw.candidates.size >= 10)
+                assertFalse(raw.complete)
+            }
+        }
+    }
+
+    @Test
+    fun `moreRaw separates semantic cache key and persists complete results to 7-day disk cache with stale-day refresh`() = runBlocking {
+        val nb = (0 until 12).joinToString(",") { i ->
+            """{"id":"tv:${7300 + i}","media":"tv","tmdbId":${7300 + i},"imdbId":"tt00730${i.toString().padStart(2, '0')}","title":"L2 Show $i","releaseDate":"2020-01-01","posterPath":"/l2_$i.jpg","genreIds":[16],"score":${880 - i * 5},"sim":800,"why":["Action"],"isAdult":false,"scores":{"tmdb":{"r":8.0,"v":1200}}}"""
+        }
+        val sem = """{"id":"tv:7999","media":"tv","tmdbId":7999,"imdbId":"tt0079999","title":"Semantic Pick","releaseDate":"2023-01-01","posterPath":"/sem.jpg","genreIds":[16],"score":920,"sim":960,"why":["Semantic"],"isAdult":false,"scores":{"tmdb":{"r":8.7,"v":2500}}}"""
+        val nbShard = VeraCatalogClient.shardOf("tv:127532", 12)
+        val frtShard = VeraCatalogClient.shardOf("tt21209876", 10)
+        val frShard = VeraCatalogClient.shardOf("ani:tt21209876", 10)
+        var staticHits = 0
+        var tmdbHits = 0
+        var failBackend = false
+        var refreshedCandidate = false
+        val staticSrv = LocalHttpServer { _, path, _, _ ->
+            staticHits++
+            if (failBackend) return@LocalHttpServer jsonResp("{}", 503)
+            val extra = if (refreshedCandidate) {
+                """,{"id":"tv:7888","media":"tv","tmdbId":7888,"imdbId":"tt0078888","title":"Fresh Pick","releaseDate":"2026-06-16","posterPath":"/fresh.jpg","genreIds":[16],"score":950,"sim":950,"why":["Action"],"isAdult":false,"scores":{"tmdb":{"r":8.9,"v":3000}}}"""
+            } else ""
+            when {
+                path == "/s/v1/ids.json" -> jsonResp("""{"v":1,"m":[],"t":[]}""")
+                path == "/s/v1/nb/$nbShard.json" -> jsonResp("""{"tv:127532":{"id":"tt21209876","catalogId":"tv:127532","neighbors":[$nb$extra],"semantic":[$sem]}}""")
+                path == "/s/v1/frt/$frtShard.json" -> jsonResp("""{"tt21209876":"ani:tt21209876"}""")
+                path == "/s/v1/fr/$frShard.json" -> jsonResp(
+                    """{"ani:tt21209876":{"schemaVersion":1,"collectionId":"ani:tt21209876","name":"Solo Leveling Collection","items":[{"id":"tt21209876","imdbId":"tt21209876","media":"tv","tmdbId":127532,"title":"Solo Leveling","releaseDate":"2024-01-07","posterPath":"/sl.jpg"},{"id":"tt33428606","imdbId":"tt33428606","media":"movie","tmdbId":1357633,"title":"ReAwakening","releaseDate":"2026-06-15","posterPath":"/rw.jpg"}]}}""",
+                )
+                else -> jsonResp("{}", 404)
+            }
+        }
+        val otherSrv = LocalHttpServer { _, path, _, _ ->
+            tmdbHits++
+            if (failBackend) return@LocalHttpServer jsonResp("{}", 503)
+            when {
+                path.startsWith("/tmdb/find/") -> jsonResp("""{"movie_results":[],"tv_results":[{"id":127532}]}""")
+                path.startsWith("/tmdb/tv/127532/videos") -> jsonResp("""{"results":[{"site":"YouTube","key":"trailer01","name":"Trailer","type":"Trailer","official":true}]}""")
+                path.startsWith("/tmdb/tv/127532") -> jsonResp(
+                    """{"id":127532,"name":"Solo Leveling","original_language":"ja","first_air_date":"2024-01-07","genres":[{"id":16}],"poster_path":"/self.jpg","keywords":{"results":[]},"production_companies":[],"networks":[],"credits":{"crew":[]},"created_by":[],"recommendations":{"results":[]},"similar":{"results":[]}}""",
+                )
+                else -> jsonResp("{}", 404)
+            }
+        }
+        val day1Ms = 1781438400000L
+        val clockMs = AtomicLong(day1Ms)
+        var semanticOn = false
+        staticSrv.use { s ->
+            otherSrv.use { w ->
+                val disk = VeraDiskCache(tmp.newFolder("more-saved-disk"), clock = clockMs::get)
+                val settings = { PluginSettings(tmdbKey = "test-key", veraVectorMoreLike = semanticOn) }
+                fun makeEngine(): VeraMoreLikeEngine {
+                    val catalog = VeraCatalogClient(disk, "http://127.0.0.1:${w.port}", staticBaseUrl = "http://127.0.0.1:${s.port}", clientOverride = OkHttpClient(), clock = clockMs::get)
+                    val tmdb = VeraTmdbClient(settings, disk, baseUrl = "http://127.0.0.1:${w.port}/tmdb", clientOverride = OkHttpClient(), clock = clockMs::get)
+                    return VeraMoreLikeEngine(
+                        settings = settings,
+                        tmdb = tmdb,
+                        franchises = VeraFranchiseResolver(catalog = catalog, clientOverride = OkHttpClient()),
+                        catalog = catalog,
+                        clock = clockMs::get,
+                        diskCache = disk,
+                    )
+                }
+
+                val eng1 = makeEngine()
+                val off = eng1.moreRaw("series", "tt21209876")
+                assertTrue(off.complete)
+                assertFalse("semantic pick must not appear when veraVectorMoreLike is false", off.candidates.any { it.id == "tt0079999" })
+                assertTrue("2026-06-15 is upcoming on 2026-06-14", off.collection!!.items.last().upcoming)
+
+                semanticOn = true
+                val on = eng1.moreRaw("series", "tt21209876")
+                assertTrue(on.complete)
+                assertTrue("semantic pick must appear after flipping veraVectorMoreLike true", on.candidates.any { it.id == "tt0079999" })
+
+                val beforeStatic = staticHits
+                val beforeTmdb = tmdbHits
+                val eng2 = makeEngine()
+                val restarted = eng2.moreRaw("series", "tt21209876")
+                assertEquals(beforeStatic, staticHits)
+                assertEquals(beforeTmdb, tmdbHits)
+                assertTrue(restarted.candidates.any { it.id == "tt0079999" })
+                assertEquals("Solo Leveling Collection", restarted.collection?.name)
+                assertEquals(1, restarted.videos.size)
+
+                clockMs.set(day1Ms + 2L * 86_400_000L)
+                failBackend = true
+                val eng3 = makeEngine()
+                val staleDay = eng3.moreRaw("series", "tt21209876")
+                assertFalse("2026-06-15 is no longer upcoming on 2026-06-16", staleDay.collection!!.items.last().upcoming)
+                delay(200)
+
+                clockMs.set(day1Ms + 2L * 86_400_000L + 5L * 60_000L)
+                val hitsBeforeWithinWindow = tmdbHits
+                val staticBeforeWithinWindow = staticHits
+                val stillStale = eng3.moreRaw("series", "tt21209876")
+                assertEquals(hitsBeforeWithinWindow, tmdbHits)
+                assertEquals(staticBeforeWithinWindow, staticHits)
+                assertFalse(stillStale.candidates.any { it.id == "tt0078888" })
+
+                failBackend = false
+                refreshedCandidate = true
+                clockMs.set(day1Ms + 2L * 86_400_000L + 11L * 60_000L)
+                val triggerRetry = eng3.moreRaw("series", "tt21209876")
+                assertEquals("Solo Leveling Collection", triggerRetry.collection?.name)
+                var gotFresh = false
+                for (attempt in 0 until 30) {
+                    delay(100)
+                    if (eng3.moreRaw("series", "tt21209876").candidates.any { it.id == "tt0078888" }) {
+                        gotFresh = true
+                        break
+                    }
+                }
+                assertTrue("stale-day retry after 10m must fetch and cache the refreshed list", gotFresh)
+
+                val beforeFinalTmdb = tmdbHits
+                val eng4 = makeEngine()
+                val persistedFresh = eng4.moreRaw("series", "tt21209876")
+                assertEquals(beforeFinalTmdb, tmdbHits)
+                assertTrue("refreshed list must be persisted to disk", persistedFresh.candidates.any { it.id == "tt0078888" })
+
+                // Unwritable diskCache (regular file) passed to catalog, tmdb, AND moreLike must never drop a ready answer.
+                val badFile = java.io.File(tmp.newFolder("unwritable-more-parent"), "not-a-dir").apply { writeText("x") }
+                val badDisk = VeraDiskCache(badFile, clock = clockMs::get)
+                val catBad = VeraCatalogClient(badDisk, "http://127.0.0.1:${w.port}", staticBaseUrl = "http://127.0.0.1:${s.port}", clientOverride = OkHttpClient(), clock = clockMs::get)
+                val tmdbBad = VeraTmdbClient(settings, badDisk, baseUrl = "http://127.0.0.1:${w.port}/tmdb", clientOverride = OkHttpClient(), clock = clockMs::get)
+                val engBad = VeraMoreLikeEngine(
+                    settings = settings,
+                    tmdb = tmdbBad,
+                    franchises = VeraFranchiseResolver(catalog = catBad, clientOverride = OkHttpClient()),
+                    catalog = catBad,
+                    clock = clockMs::get,
+                    diskCache = badDisk,
+                )
+                val survived = engBad.moreRaw("series", "tt21209876")
+                assertTrue("unwritable diskCache across catalog+tmdb+moreLike must not drop ready MoreRaw", survived.complete)
+                assertTrue(survived.candidates.any { it.id == "tt0078888" })
+            }
         }
     }
 }

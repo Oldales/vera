@@ -35,7 +35,7 @@ export function createCatalog(deps = {}) {
   const BATCH_TIMEOUT_MS = 3500;
   const MAX_CATALOG_PAGE = 50;
   const STATIC_SHARD_TTL_MS = 6 * 3600 * 1000;
-  const STATIC_SHARD_KEEP = 24;
+  const STATIC_SHARD_KEEP = 64;
   const STATIC_ID_MAP_TTL_MS = 24 * 3600 * 1000;
   const STATIC_ID_MAP_BACKOFF_MS = 10 * 60 * 1000;
   const STATIC_ID_MAP_TIMEOUT_BACKOFF_MS = 60 * 1000;
@@ -54,6 +54,8 @@ export function createCatalog(deps = {}) {
   const staticShardCache = new Map();
   const staticShardInFlight = new Map();
   let staticShardGen = 0;
+  // Title id -> what its last default-audience franchise answer rested on (see `franchiseEvidence`).
+  const franchiseEvidenceById = new Map();
 
   const MAX_INT32 = 0x7fffffff;
 
@@ -367,6 +369,7 @@ export function createCatalog(deps = {}) {
       staticShardGen += 1;
       staticShardCache.clear();
       staticShardInFlight.clear();
+      franchiseEvidenceById.clear();
       idMapGen += 1;
       idMapSnap = null;
       idMapInFlight = null;
@@ -1061,6 +1064,7 @@ export function createCatalog(deps = {}) {
       staticShardGen += 1;
       staticShardCache.clear();
       staticShardInFlight.clear();
+      franchiseEvidenceById.clear();
       moodSearches.length = 0;
     },
 
@@ -1499,22 +1503,56 @@ export function createCatalog(deps = {}) {
      * OR by title ID (`tt0417299`, `tv:246`, `movie:953`) with fail-closed kids/maxAge filtering.
      * Reports transient/cooldown failures via `onFailure` (NOT 404 misses or unconfigured endpoint).
      */
-    async fetchFranchise(collectionOrTitleId, { kidsAge = 0, isKids = false, includeAdult = viewerAllowsAdult(), timeoutMs = 2000, onFailure = null } = {}) {
-      if ((!getEndpoint() && !getStaticEndpoint()) || !getFetch()) return null;
+    async fetchFranchise(collectionOrTitleId, { onFailure = null, ...opts } = {}) {
+      const { collection, failed } = await this.fetchFranchiseOutcome(collectionOrTitleId, opts);
+      if (failed && typeof onFailure === "function") onFailure();
+      return collection;
+    },
+
+    /**
+     * What the last default-audience `fetchFranchise` of this title rested on (`CatalogStaticSpec.FranchiseEvidence`).
+     * "unavailable" when it wasn't asked.
+     */
+    franchiseEvidence(titleId) {
+      return franchiseEvidenceById.get(String(titleId || "").trim()) || "unavailable";
+    },
+
+    /**
+     * `fetchFranchise` with what its answer rests on: `{ collection, failed, evidence }`.
+     *   - "built": a franchise came back
+     *   - "staticMiss": the static `frt` shard was read and doesn't have the title
+     *   - "unbuildable": there is an entry, but nothing usable in it (or two shards disagree)
+     *   - "notFoundByWorker": the Worker answered 404
+     *   - "unavailable": nobody could be asked, or it failed
+     */
+    async fetchFranchiseOutcome(collectionOrTitleId, { kidsAge = 0, isKids = false, includeAdult = viewerAllowsAdult(), timeoutMs = 2000 } = {}) {
       const cid = String(collectionOrTitleId || "").trim();
-      if (!cid || cid.length > 64) return null;
-      if (isDefaultAudience({ kidsAge, isKids, includeAdult: includeAdult === true }) && this.staticEnabled()) {
-        const isTitleLookup = /^(?:tt\d{5,12}|(?:movie|tv):\d+)$/.test(cid);
+      const isTitleLookup = /^(?:tt\d{5,12}|(?:movie|tv):\d+)$/.test(cid);
+      const defaultAudience = isDefaultAudience({ kidsAge, isKids, includeAdult: includeAdult === true });
+      const gen = titleIntelGen;
+      const settle = (evidence, collection = null, failed = false) => {
+        if (isTitleLookup && defaultAudience && gen === titleIntelGen) {
+          franchiseEvidenceById.delete(cid);
+          franchiseEvidenceById.set(cid, evidence);
+          while (franchiseEvidenceById.size > STATIC_SHARD_KEEP) franchiseEvidenceById.delete(franchiseEvidenceById.keys().next().value);
+        }
+        return { collection, failed, evidence };
+      };
+      if ((!getEndpoint() && !getStaticEndpoint()) || !getFetch()) return settle("unavailable");
+      if (!cid || cid.length > 64) return settle("unavailable");
+      if (defaultAudience && this.staticEnabled()) {
         // Direct `/s/v1/fr/<shard>.json` shortcut when cached title intel already carries a canonical
         // (non-`tmdb_col:`) `collectionId`, skipping the `/s/v1/frt/` hop (`CatalogStaticSpec.directFranchiseTry`).
+        let hasDirectCid = false;
         if (isTitleLookup) {
           const cached = this.cachedTitleIntel(null, cid);
           const directCid = cached && typeof cached.collectionId === "string" ? cached.collectionId.trim() : "";
           if (directCid && !directCid.startsWith("tmdb_col:")) {
+            hasDirectCid = true;
             const directFr = await fetchStaticJson(`/s/v1/fr/${shardOf(directCid, 10)}.json`, { timeoutMs });
             if (directFr.ok) {
               const directData = Object.prototype.hasOwnProperty.call(directFr.data, directCid) ? directFr.data[directCid] : null;
-              if (directData && Array.isArray(directData.items)) return directData;
+              if (directData && Array.isArray(directData.items)) return settle("built", directData);
             }
           }
         }
@@ -1531,7 +1569,8 @@ export function createCatalog(deps = {}) {
               targetCid = mapped.trim();
               mappedByFrt = true;
             } else if (isTitleLookup) {
-              return null;
+              // (a title whose own shard names a collection isn't a clean miss)
+              return settle(hasDirectCid || mapped !== null ? "unbuildable" : "staticMiss");
             }
           }
         }
@@ -1539,32 +1578,22 @@ export function createCatalog(deps = {}) {
           const fr = await fetchStaticJson(`/s/v1/fr/${shardOf(targetCid, 10)}.json`, { timeoutMs });
           if (fr.ok) {
             const data = Object.prototype.hasOwnProperty.call(fr.data, targetCid) ? fr.data[targetCid] : null;
-            if (data && Array.isArray(data.items)) return data;
+            if (data && Array.isArray(data.items)) return settle("built", data);
             // If `frt` mapped this title to a canonical cid that isn't in `fr`, a build boundary skewed
             // the two cached shards — fail open to the dynamic Worker instead of returning "no franchise".
-            if (!mappedByFrt) return null;
+            if (!mappedByFrt) return settle("unbuildable");
           }
         }
       }
-      if (!getEndpoint()) {
-        if (typeof onFailure === "function") onFailure();
-        return null;
-      }
-      if (!this.enabled()) {
-        if (typeof onFailure === "function") onFailure();
-        return null;
-      }
+      if (!getEndpoint() || !this.enabled()) return settle("unavailable", null, true);
       const res = await this.getJsonStatus(
         `/v1/franchise/${encodeURIComponent(cid)}`,
         audienceParams({ kidsAge, isKids, includeAdult: includeAdult === true }),
         { timeoutMs },
       );
-      if (!res.ok) {
-        if (res.failed && typeof onFailure === "function") onFailure();
-        return null;
-      }
+      if (!res.ok) return settle(res.status === 404 ? "notFoundByWorker" : "unavailable", null, !!res.failed);
       const data = res.data;
-      return data && Array.isArray(data.items) ? data : null;
+      return data && Array.isArray(data.items) ? settle("built", data) : settle("unbuildable");
     },
   };
 }

@@ -114,6 +114,12 @@ class VeraTmdbClient(
     private val personCache = CoalescedCache<Int, JSONObject>(maxSize = 80, clock = clock)
     private val brandCache = CoalescedCache<String, JSONObject>(maxSize = 80, clock = clock)
     private val imdbExtCache = CoalescedCache<String, String>(maxSize = 5000, clock = clock)
+    private val moreBundleCache = CoalescedCache<String, JSONObject>(
+        maxSize = 8,
+        defaultTtlMs = MORE_BUNDLE_TTL_MS,
+        mode = CoalescingMode.REF_COUNTED,
+        clock = clock,
+    )
 
     /** Clears all in-memory TMDB caches. */
     fun clearMemory() {
@@ -130,6 +136,7 @@ class VeraTmdbClient(
         personCache.clear()
         brandCache.clear()
         imdbExtCache.clear()
+        moreBundleCache.clear(cancelInFlight = false)
     }
 
     internal fun authState(): AuthSnapshot? {
@@ -720,6 +727,38 @@ class VeraTmdbClient(
         return fallback()
     }
 
+    /**
+     * Coalesced TMDB title bundle shared by More Like This, `videosFor`, and `videosRaw`:
+     * `GET /3/{media}/{tmdbId}?append_to_response=keywords,credits,recommendations,similar,videos&include_video_language=en,null`.
+     * Uses `REF_COUNTED` coalescing so concurrent callers share one request without cancelling each other, and
+     * clears with `cancelInFlight = false` on auth/memory reset so active UI waiters never receive a surprise cancel.
+     */
+    internal suspend fun moreDetailBundle(
+        auth: AuthSnapshot,
+        media: String,
+        tmdbId: Int,
+    ): TmdbFetchResult {
+        if (tmdbId <= 0) return TmdbFetchResult(null, 0, "Invalid TMDB id")
+        val m = if (media == "movie") "movie" else "tv"
+        return moreBundleCache.getOrFetchMapped(
+            key = "$m:$tmdbId",
+            flightKey = "${auth.fp}:${auth.gen}|$m:$tmdbId",
+            fromCached = { TmdbFetchResult(it, 200, null) },
+            extractCacheValue = { if (it.ok && isCurrentAuth(auth.fp, auth.gen)) it.json else null },
+        ) {
+            fetchTmdbJson(
+                token = auth.token,
+                path = "$m/$tmdbId",
+                params = mapOf(
+                    "append_to_response" to "keywords,credits,recommendations,similar,videos",
+                    "include_video_language" to "en,null",
+                ),
+                policy = VeraHttp.VeraCachePolicy(1800, 0),
+                timeoutMs = 12_000,
+            )
+        }
+    }
+
     /** Fetches `/3/{media}/{tmdbId}?append_to_response=credits,images,{release_dates|content_ratings}&include_image_language=en,null`. */
     suspend fun detailForAbout(media: String, tmdbId: Int, timeoutMs: Int = 5000): JSONObject? {
         if (tmdbId <= 0) return null
@@ -894,6 +933,7 @@ class VeraTmdbClient(
         private const val REVIEWS_CACHE_TTL_MS = 3L * 86_400_000L
         private const val IMDB_CACHE_TTL_MS = 30L * 86_400_000L
         private const val LOGOS_CACHE_TTL_MS = 7L * 86_400_000L
+        private const val MORE_BUNDLE_TTL_MS = 5L * 60_000L
 
         private val WORD_TOKENS_RE = Regex("[\\p{L}\\p{Nd}\\p{Nl}\\p{No}]+")
         private val TMDB_ID_RE = Regex("^tmdb:(\\d+)$")
