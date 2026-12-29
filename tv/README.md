@@ -127,6 +127,18 @@ stays and only the sound comes from the other file when the two fit; otherwise t
    Only when request allowance is low does one HTTP response stream the file whole: until 20 seconds ahead when the video has
    at least 10 seconds buffered, or until 5.5 seconds ahead / 8 seconds elapsed when the video has less. A seek, track change,
    or 40 requests left again cancels that response, and a short response can resume from the last byte received.
+   As a last resort, a small MKV (at most 5 Mb/s) on a server that sends one piece at a time is read whole, picture included, in one
+   answer that stays open (`BorrowSeqReader`). It's only taken when no copy that sends pieces opens, never for an MP4 or a file of
+   unknown size, and only when the line, measured by the film's own loading, holds the film and this file in 70% of it. With 30
+   seconds of sound ahead the answer is closed and below 15 it goes on, so that's a request for every 15 seconds of sound; beside a
+   film with under 10 seconds loaded it stops at 5.5 seconds. If the line gets slower and such a film gains nothing for 6 seconds,
+   the file is given up and the film goes on with its own sound.
+   Sound that was heard stays for jumps back, by size: 12 MiB, or 3 MiB on a phone that gives an app under 384 MiB. Each piece of
+   sound counts 64 bytes more than it holds, so many small Opus pieces don't take more than that.
+   `VeraFileFacts` remembers a file's length, sound tracks, Dolby Vision profile and size, whether its server sends pieces, and the
+   day, in `noBackupFilesDir/vera-file-facts.json`: at most 500 files, 128 KB and 30 days, each under a hash with a random key of the
+   phone, only for titles the 18+ check found clean. A copy known to send one piece at a time is skipped while others open. It needs
+   the torrent's hash or the video's own hash for that; most addons' links bring neither to Vera, and then nothing is remembered.
 4. `BorrowSource` pre-registers standby audio slots (`VeraStandbySlots` + `VeraTrackSelector`, masked from auto-selection),
    so activating or switching a borrowed language (once 3.5 seconds are loaded: 2 to start with, and the rest for the time until the player takes it) applies a `TrackSelectionOverride` in place
    without reloading the video or flushing the video buffer. Switching back to the video's own audio reads straight from
@@ -154,3 +166,20 @@ sound took 3 to 17% of the file, least in large ones.
 
 **What it can't do.** Streams in parts (HLS, DASH), torrents and downloads have no single file to compare. TrueHD, PCM and AC-4 aren't
 borrowed. A language is only offered when the stream's name says it. While casting, or in another app, the file's own sound plays. On TV, borrowed sound is decoded by Vera rather than passed through to an HDMI receiver, and subtitles from another copy are phone-only.
+
+### Seek previews (phone player)
+
+Dragging the seek bar shows a small picture above the finger (160×90 dp upright, 192×108 sideways, smaller in a small window), with the time and the
+chapter or part under it.
+
+**Where they come from.** The page lists up to four small copies (`vera/playback/seek-preview.js`): 720p and 5 Mbit/s at most, 8-bit, no HDR, marked as
+cached, or the film itself when it's that small. The first one whose length is within half a second of the film's is used. `SeekPreviewIndex` reads its
+list of keyframes (MP4 `stss`, MKV Cues), and refuses turned videos, files in several cuts and anything the video's own header says is
+HDR or larger. One software decoder on a slow background thread makes the pictures; it's given back after 20 seconds without work and off the screen.
+
+**What is loaded.** While nobody drags: one picture a minute, each once, with 30 seconds of film buffered and 80 of the host's 150 requests left. A drag asks
+for up to nine places around the finger, down to 40 requests left. Nothing on mobile data, a metered line, a VPN, under 15 Mbit/s, after the film
+stalled, while it buffers, or while borrowed sound gets ready: a read under way stops too.
+
+**What is kept.** 8 MB in memory, 24 MB in the app's cache (`vera_seek_thumbs`), per viewer, nothing of 18+ titles. Signing out, Delete my data, deleting a
+profile and turning the setting off delete them.

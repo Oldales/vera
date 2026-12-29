@@ -334,6 +334,20 @@ internal class VeraPlayback(
         }
     }
 
+    fun fileSizeBytes(): Long = health.fileSizeBytes
+
+    /** Measured download line speed in bps (0 when unknown). */
+    fun lineBps(): Long {
+        val mbps = throughput.lineMbps(SystemClock.elapsedRealtime()) ?: throughput.networkMedianMbps() ?: return 0L
+        return if (mbps.isFinite() && mbps > 0.0) (mbps * 1_000_000.0).toLong() else 0L
+    }
+
+    /** Current film average bitrate in bps (0 when unknown). */
+    fun filmBps(): Long {
+        val mbps = health.fileMbps()
+        return if (mbps.isFinite() && mbps > 0.0) (mbps * 1_000_000.0).toLong() else 0L
+    }
+
     fun started(exo: ExoPlayer) {
         // (a torrent, HLS or a download isn't timed: what counted for it mustn't go on to the next play)
         if (!streaming) return VeraPlayTiming.untimed()

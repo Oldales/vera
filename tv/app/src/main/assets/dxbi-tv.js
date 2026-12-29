@@ -3363,6 +3363,8 @@ function createPayloadHelper({
       veraAdult,
       veraAdultTitle: api.streams.adultTitle(titleMeta, videoId),
       veraAdultAllowed: veraAdultTitleMarked(titleMeta) && api.streams.adultOn(),
+      ...(typeof stream.infoHash === "string" && /^[0-9a-f]{40}$/i.test(stream.infoHash) && Number.isInteger(stream.fileIdx) && stream.fileIdx >= 0
+        ? { infoHash: stream.infoHash.toLowerCase(), fileIdx: stream.fileIdx } : {}),
     };
     if (!playback.veraNext.length) playback.veraNext = playback.qualities.map((item) => item.link);
     // (the same file on other servers, as the list stands now: StreamRetrySpec.lean, section 8)

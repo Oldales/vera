@@ -75,7 +75,12 @@ export function veraAudioCopies(items, name, opts) {
       const asks = x.st.behaviorHints && x.st.behaviorHints.proxyHeaders && x.st.behaviorHints.proxyHeaders.request;
       const headers = {};
       for (const [k, v] of Object.entries(asks && typeof asks === "object" ? asks : {})) if (v != null) headers[k] = String(v);
-      return { url: x.st.url, headers };
+      const out = { url: x.st.url, headers };
+      if (typeof x.st.infoHash === "string" && /^[0-9a-f]{40}$/i.test(x.st.infoHash) && Number.isInteger(x.st.fileIdx) && x.st.fileIdx >= 0) {
+        out.infoHash = x.st.infoHash.toLowerCase();
+        out.fileIdx = x.st.fileIdx;
+      }
+      return out;
     });
 }
 

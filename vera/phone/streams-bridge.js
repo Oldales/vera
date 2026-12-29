@@ -225,7 +225,7 @@
           const here = veraAudioKey(hash);
           const items = all.filter((x) => kept.has(x) || veraAudioKey(x.st?.deepLinks?.player) === here);
           return {
-            items, viewer, videoId, options,
+            items, viewer, videoId, options, adult: veraAdultTitleMarked(meta),
             opts: {
               playing: hash, torrents: !!options.torrents, desired: Array.isArray(options.desiredLangs) ? options.desiredLangs : [],
               allowed: (x) => veraItemAdultVerdict(x, meta, { videoId }) === "allow",
@@ -359,6 +359,12 @@
         const list = await this.veraAudioList(what);
         if (!list || list.viewer !== window.__dxbi?.veraViewer?.()) return [];
         return veraSubtitleCopies(list.items, { ...list.opts, opened: what.opened });
+      },
+      // Small copies for the pictures over the seek bar (vera/playback/seek-preview.js), and whether the title is marked 18+ by
+      // now: the player keeps no pictures of one. Null when there is no list to answer from.
+      async veraSeekPreviewCopies(what) {
+        const list = await this.veraAudioList(what);
+        return list && { copies: veraSeekPreviewCopies(list.items, list.opts), adult: list.adult };
       },
       // Playing one of those: like Just press Play, the next best are kept in case it won't play.
       // A library file: its stream from the library addon, played as this episode (so its progress

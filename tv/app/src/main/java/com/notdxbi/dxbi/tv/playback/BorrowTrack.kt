@@ -18,7 +18,7 @@ import java.io.IOException
 @OptIn(UnstableApi::class)
 class BorrowTrack(
     private val reader: BorrowReader, format: Format, private val listener: VeraSoundListener?, private val link: BorrowLink?,
-    private val maxBehindBytes: Long = Long.MAX_VALUE,
+    private val maxBehindBytes: Long,
     private val lost: (IOException) -> Unit,
 ) {
     val format: Format = format.buildUpon().setId(ID).setSelectionFlags(0).build()
@@ -28,6 +28,9 @@ class BorrowTrack(
     private val samples = ArrayList<BorrowSample>()
     /** The next one the player reads */
     private var at = 0
+    /** Accounted bytes in `samples[0 until at]` (aligned payload + [SAMPLE_OVERHEAD_BYTES] per sample) */
+    private var behindBytes = 0L
+    private val trimSlackBytes = minOf(TRIM_SLACK_BYTES, (maxBehindBytes / 4L).coerceAtLeast(0L))
     /** The next one [listener] hears */
     private var heard = 0
     /** Where the player is going: sound well before it isn't kept */
@@ -55,7 +58,7 @@ class BorrowTrack(
     fun start() = thread.start()
 
     fun close() {
-        synchronized(lock) { closed = true; samples.clear(); at = 0 }
+        synchronized(lock) { closed = true; samples.clear(); at = 0; behindBytes = 0L }
         stop()
     }
 
@@ -133,12 +136,14 @@ class BorrowTrack(
             val here = samples.indexOfLast { it.timeUs <= timeUs }
             // (what's loaded still reaches it. Behind the first there's sound that was dropped)
             if (jump == null && here >= 0 && (here < samples.size - 1 || ended || timeUs - samples[here].timeUs < NEAR_US)) {
+                adjustBehindLocked(here)
                 at = here
                 if (seeking) resetRead() else lock.notifyAll()
                 return
             }
             samples.clear()
             at = 0
+            behindBytes = 0L
             heard = 0
             ended = false
             dry = true
@@ -237,21 +242,36 @@ class BorrowTrack(
 
     internal fun take(more: List<BorrowSample>) {
         for (s in more) if (s.timeUs >= from - NEAR_US) samples += s
-        // (a little is kept behind, for a jump back of ten seconds; bounded by bytes on TV boxes)
-        val safeAt = minOf(at, samples.size - 1)
-        val old = samples.getOrNull(safeAt)?.timeUs?.minus(BEHIND_US) ?: return
-        var gone = samples.indexOfFirst { it.timeUs >= old }.let { if (it < 0) at else it.coerceAtMost(at) }
-        if (maxBehindBytes < Long.MAX_VALUE && at > 0) {
-            var kept = 0L
-            for (i in gone until at) kept += samples[i].data.size
-            while (kept > maxBehindBytes && gone < at) {
-                kept -= samples[gone].data.size
-                gone++
-            }
-        }
-        val trimNow = gone > 500 || (maxBehindBytes < Long.MAX_VALUE && gone > 0)
-        if (trimNow) { samples.subList(0, gone).clear(); at -= gone; heard = (heard - gone).coerceAtLeast(0) }
+        trimBehindLocked()
     }
+
+    private fun adjustBehindLocked(newAt: Int) {
+        if (newAt == at) return
+        if (newAt > at) {
+            for (i in at until newAt) behindBytes += sampleBytes(samples[i].data.size)
+        } else {
+            for (i in newAt until at) behindBytes -= sampleBytes(samples[i].data.size)
+            if (behindBytes < 0L) behindBytes = 0L
+        }
+    }
+
+    private fun trimBehindLocked() {
+        if (behindBytes <= maxBehindBytes + trimSlackBytes) return
+        var gone = 0
+        var freed = 0L
+        while (gone < at && behindBytes - freed > maxBehindBytes) {
+            freed += sampleBytes(samples[gone].data.size)
+            gone++
+        }
+        if (gone > 0) {
+            samples.subList(0, gone).clear()
+            at -= gone
+            heard = (heard - gone).coerceAtLeast(0)
+            behindBytes = (behindBytes - freed).coerceAtLeast(0L)
+        }
+    }
+
+    internal fun behindBytesForTest(): Long = synchronized(lock) { behindBytes }
 
     /** What the subtitles are synced by: also what came before the player took this track */
     private fun tell() {
@@ -291,7 +311,9 @@ class BorrowTrack(
                 }
                 if (flags and SampleStream.FLAG_PEEK == 0) {
                     if (flags and SampleStream.FLAG_OMIT_SAMPLE_DATA == 0) firstReadUs = minOf(firstReadUs, s.timeUs)
+                    behindBytes += sampleBytes(s.data.size)
                     at++
+                    trimBehindLocked()
                 }
                 return C.RESULT_BUFFER_READ
             }
@@ -299,7 +321,12 @@ class BorrowTrack(
 
         override fun skipData(positionUs: Long): Int = synchronized(lock) {
             var n = 0
-            while (at < samples.size - 1 && samples[at + 1].timeUs <= positionUs) { at++; n++ }
+            while (at < samples.size - 1 && samples[at + 1].timeUs <= positionUs) {
+                behindBytes += sampleBytes(samples[at].data.size)
+                at++
+                n++
+            }
+            if (n > 0) trimBehindLocked()
             n
         }
     }
@@ -307,8 +334,21 @@ class BorrowTrack(
     companion object {
         /** The track's id in the player's lists */
         const val ID = "vera:borrowed"
+        /** Size-based behind buffer (12 MiB normal, 3 MiB low-RAM) counting real heap overhead. */
+        const val DEFAULT_BEHIND_BYTES = 12L shl 20
+        const val LOW_RAM_BEHIND_BYTES = 3L shl 20
+        /** Conservative per-sample overhead on 64-bit ART (BorrowSample + ByteArray header + ArrayList slot). */
+        const val SAMPLE_OVERHEAD_BYTES = 64L
+        const val TRIM_SLACK_BYTES = 256L * 1024L
+
+        fun sampleBytes(dataSize: Int): Long =
+            ((dataSize.coerceAtLeast(0).toLong() + 7L) and 7L.inv()) + SAMPLE_OVERHEAD_BYTES
+
+        /** [heap]: the most memory the app may take. With little of it the video's buffer is the small one too (`VeraPlayback`). */
+        fun behindBudgetBytes(lowRam: Boolean, heap: Long = Runtime.getRuntime().maxMemory()): Long =
+            if (lowRam || heap < 384L shl 20) LOW_RAM_BEHIND_BYTES else DEFAULT_BEHIND_BYTES
+
         private const val NEAR_US = 150_000L
-        private const val BEHIND_US = 20_000_000L
         private const val REST_MS = 500L
         private const val AGAIN_MS = 2000L
         internal const val START_US = 2_000_000L

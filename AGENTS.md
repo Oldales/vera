@@ -173,7 +173,7 @@ Always check a phone change in the running app: some crashes only show up there.
 ## Proofs first (Lean 4)
 
 Ordering, eligibility, parity and state-machine rules are specified in `vera/proofs/*.lean` (`PickerSpec`,
-`AdultSafetySpec`, `SeriesMergeSpec`, `PartySpec`, `ProfileIsolationSpec`, `DeleteDataSpec`, `ViewerSafetySpec`, `SubtitleAutoSpec`, `SubtitleSignSpec`, `SubtitleReadSpec`, `SubtitleStageSpec`, `SubtitleKeptSpec`, `AudioKeptSpec`, `SubtitleSyncSpec`, `ReplaySubtitlesSpec`, `BorrowAudioSpec`, `BorrowSubtitleSpec`, `SeekSpec`, `ChaptersSpec`,
+`AdultSafetySpec`, `SeriesMergeSpec`, `PartySpec`, `ProfileIsolationSpec`, `DeleteDataSpec`, `ViewerSafetySpec`, `SubtitleAutoSpec`, `SubtitleSignSpec`, `SubtitleReadSpec`, `SubtitleStageSpec`, `SubtitleKeptSpec`, `AudioKeptSpec`, `SubtitleSyncSpec`, `ReplaySubtitlesSpec`, `BorrowAudioSpec`, `SeekPreviewSpec`, `BorrowSubtitleSpec`, `SeekSpec`, `ChaptersSpec`,
 `RecommendationSpec`, `MoreLikeCacheSpec`, `CalmFadeSpec`, `TvHomeFocusSpec`, `CatalogScoringSpec`, `UpdateSheetSpec`, `UpdateInstallSpec`,
 `WhatsNewSpec`, `ReleaseNotesSpec`, `RefreshReminderSpec`, `SetupWizardSpec`, `LanguageMenuSpec`, `SlowStartSpec`, `PreparedSwitchSpec`, `TvNavSpec`, `TvHomeSpec`, `TvSearchSpec`, `TvSettingsSpec`, `CastRelaySpec`, `PageHistorySpec`, `NextEpisodePreloadSpec`, `EngineLockSpec`, `EngineHttpSpec`, `SyncPaceSpec`, `SyncQuotaSpec`, `CatalogStaticSpec`, `SyncPruneSpec`, `SyncStoreSpec`, `StreamRetrySpec`, …). Change the proof before the code, and keep each file clean:
 `lean vera/proofs/<File>.lean` with zero `sorry`s, errors or warnings.
@@ -334,6 +334,15 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   before refusing. A round takes only places up to `window` past the last sound (8 s at first), so the first sound comes with
   little else; with 15 s there, or 5.5 s when the film is about to stop, a film with little buffered has the line to itself
   (`restAt`). A film that isn't loading (`isLoading`) needs no line. The loader releases any open stream after a seek, track change, hopping fallback, or enough sound.
+  A host that sends one piece at a time (`BorrowSinglePiece`; a 429, 403, 503 or 200 isn't that) lends only the sound of an MKV of at
+  most 5 Mb/s, read whole by `BorrowSeqReader`. It ranks below every copy that sends pieces, and one doesn't end the wait for those
+  (`BorrowPool`). The line has to have room for both when it's chosen (`hasSequentialHeadroom`), and `BorrowFilmWatch` gives it up
+  when the film has under 10 s loaded and gains nothing for 6 s. It stops at 30 s of sound and goes on below 15 s; beside a film with
+  little loaded that's 5.5 and 3.5 s. Keep those gaps: each time it goes on is a request. `BorrowTrack` keeps heard sound by size, 64
+  bytes counted extra for each piece of it: change `behindBytes` wherever `at` moves. `VeraFileFacts` (`FileFactsSpec.lean`) is on the
+  phone only and may only save work: a copy left out for what's remembered is tried after all when nothing else opens. Whether a
+  server sends pieces is kept for that server's copy, never for the file. Take `captureGeneration()` when a playback begins and hand
+  it to each write, so nothing is written after a sign-out.
   `BorrowSource` must not lower the buffered position: Media3 calls a player stuck that has under 500 ms and loads nothing.
   The track holds back its own readiness instead.
 - **Subtitles on jump back** (`ReplaySubtitles.kt`, `PlayerTrackController.replayJump`, `ReplaySubtitlesSpec.lean`): only the ±10 s
@@ -346,6 +355,11 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   address `borrow-sub://<copy>/<track>`: no host or file name in it, and only one the viewer picked is ever fetched.
   `BorrowSubtitles.kt` reads the MKV. Every size and count a file gives has its cap before memory is taken, summed too: a new
   field that's read needs one. `BorrowSubtitlesMkvTest` compares its text with ffmpeg's of the same file (`testMobile/resources/borrow`).
+- **Seek previews (phone only, `SeekPreviewSpec.lean`, `SeekPreview*.kt`, `vera/playback/seek-preview.js`, how it works in
+  [tv/README.md](tv/README.md)):** single keyframes of a small copy of the same length (or the film itself), read over `BorrowLink` and decoded in software.
+  `SeekPreviewRules.envBlockReason` says when nothing may be read, also while a read is under way (`guardRead`). Only a copy that says it's cached
+  is opened, since nobody asked for it. No picture and none coming means the plain time, never an empty box (`mayWait`).
+  The saved pictures show what someone watched: `SeekPreviewCache.clearAll` and `clearViewer` go with every way to delete data.
 - **The dialogue's edge** is a hairline and a soft shade, parts of the text's size (`VeraSubtitleEdge.kt`); Media3's own
   is a hard 2dp whatever the size.
 - **Dolby Vision's Profile 7** (`VeraDolbyVision.kt`, `PickerSpec.lean` section 10): `VeraDolbyVisionTap` around the file's reader hands the

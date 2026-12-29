@@ -9,6 +9,7 @@ import com.notdxbi.dxbi.tv.phone.ui.library.VeraSaved
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraAppIcon
 import com.notdxbi.dxbi.tv.playback.BorrowSubtitleMkv
 import com.notdxbi.dxbi.tv.playback.CastMediaSpec
+import com.notdxbi.dxbi.tv.playback.SeekPreviewCache
 import org.json.JSONObject
 
 /** The phone's and tablet's [VeraPlatform] */
@@ -44,6 +45,7 @@ internal object DevicePlatform : VeraPlatform {
 
     override fun signedOut(context: Context) {
         VeraSaved.onSignOut(context)
+        SeekPreviewCache.clearAll(context.cacheDir)
         Handler(Looper.getMainLooper()).post { Cast.forget(context) }
     }
 

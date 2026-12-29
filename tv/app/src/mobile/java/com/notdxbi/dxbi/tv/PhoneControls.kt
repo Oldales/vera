@@ -154,6 +154,9 @@ import org.json.JSONObject
 import com.notdxbi.dxbi.tv.playback.BorrowTrack
 import com.notdxbi.dxbi.tv.playback.BorrowedAudio
 import com.notdxbi.dxbi.tv.playback.VeraChapter
+import com.notdxbi.dxbi.tv.playback.SeekPreviewCard
+import com.notdxbi.dxbi.tv.playback.SeekPreviewController
+import com.notdxbi.dxbi.tv.playback.SeekPreviewFrame
 import com.notdxbi.dxbi.tv.playback.VeraChapters
 import com.notdxbi.dxbi.tv.playback.VeraSeekMode
 import com.notdxbi.dxbi.tv.playback.PlayerTrackController
@@ -216,6 +219,7 @@ class PhoneControls(
     private val onUserSubtitleAction: () -> Unit = {},
     private val standbyFormat: (String) -> androidx.media3.common.Format? = { null },
     private val borrowedSubs: com.notdxbi.dxbi.tv.playback.BorrowedSubtitles? = null,
+    private val seekPreviews: SeekPreviewController? = null,
 ) : Controls {
 
     private enum class Page { Main, Chapters, Subtitles, SubtitlesMore, SubtitleStyle, Audio, AudioMore, Sound, Speed, Quality, Picture, Party, Info }
@@ -353,6 +357,16 @@ class PhoneControls(
     private var skipOverlay by mutableStateOf<SkipOverlay?>(null)
     private var upNextOverlay by mutableStateOf<UpNextOverlay?>(null)
     private var chapters by mutableStateOf<List<VeraChapter>>(emptyList())
+    /** Where the finger on the seek bar is, in the video */
+    private var seekDragMs by mutableStateOf<Long?>(null)
+
+    /** What shows above the finger. None: the plain time, and everything else stays where it is. */
+    private fun seekPreview(): SeekPreviewFrame {
+        val sp = seekPreviews ?: return SeekPreviewFrame.None
+        val at = seekDragMs ?: return SeekPreviewFrame.None
+        @Suppress("UNUSED_EXPRESSION") sp.generation // (read, so that a new picture shows)
+        return sp.frameAt(at)
+    }
 
     override val drawsOverlays: Boolean = true
 
@@ -755,7 +769,13 @@ class PhoneControls(
                     // shading so white controls read over any picture (draws only: touches go through to the video)
                     Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to Color.Black.copy(alpha = 0.72f), 0.24f to Color.Transparent, 0.6f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.85f))))
                     TopBar(Modifier.align(Alignment.TopCenter))
-                    Center(Modifier.align(Alignment.Center), big = sideways)
+                    val hideForPreview = seekPreview() != SeekPreviewFrame.None
+                    val chromeDragAlpha by animateFloatAsState(
+                        targetValue = if (hideForPreview) 0f else 1f,
+                        animationSpec = if (calm) snap() else tween(if (hideForPreview) VeraMotion.Dur.Exit else VeraMotion.Dur.Ui, easing = if (hideForPreview) VeraMotion.Accelerate else VeraMotion.EaseOut),
+                        label = "preview chrome fade",
+                    )
+                    Center(Modifier.align(Alignment.Center).graphicsLayer { alpha = chromeDragAlpha }, big = sideways)
                     Bottom(Modifier.align(Alignment.BottomCenter).onSizeChanged { bottomBarHeightPx = it.height }, sideways)
                 }
             }
@@ -949,7 +969,14 @@ class PhoneControls(
             // the time sits just over the bar, the buttons level with it (as YouTube's do).
             // Vera (REV 129): [time] [· part · ends]  [Next] | [CC] [Upright/Sideways]; 48 dp to tap each, and on a
             // 360 dp phone at 1.3x text the time itself never shortens (only the part and end time do)
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            val calm = VeraCalm.current()
+            val hideRowForPreview = seekPreview() != SeekPreviewFrame.None
+            val rowDragAlpha by animateFloatAsState(
+                targetValue = if (hideRowForPreview) 0f else 1f,
+                animationSpec = if (calm) snap() else tween(if (hideRowForPreview) VeraMotion.Dur.Exit else VeraMotion.Dur.Ui, easing = if (hideRowForPreview) VeraMotion.Accelerate else VeraMotion.EaseOut),
+                label = "preview row fade",
+            )
+            Row(Modifier.fillMaxWidth().graphicsLayer { alpha = rowDragAlpha }, verticalAlignment = Alignment.CenterVertically) {
                 val label = partLabel(exo.currentPosition / 1000.0, duration / 1000.0, sideways)
                 val sep = if (sideways) "  ·  " else " · "
                 val extra = (if (label.isNotEmpty()) "$sep$label" else "") + (if (showClock && duration > 0) "$sep" + endsAt() else "")
@@ -1011,7 +1038,7 @@ class PhoneControls(
                     poke()
                 }
             }
-            SeekBar(duration)
+            SeekBar(duration, sideways)
         }
     }
 
@@ -1323,7 +1350,7 @@ class PhoneControls(
 
     /** The bar: tap or drag; split where the intro, recap and credits are; where a drag lands shows above it */
     @Composable
-    private fun SeekBar(duration: Long) {
+    private fun SeekBar(duration: Long, sideways: Boolean) {
         @Suppress("UNUSED_EXPRESSION") now // (read here, so this part redraws with the player)
         val calm = com.notdxbi.dxbi.tv.phone.ui.shared.VeraCalm.current()
         val view = androidx.compose.ui.platform.LocalView.current
@@ -1370,24 +1397,45 @@ class PhoneControls(
                     }
                     .pointerInput(duration) {
                         var lastSeg = -1
-                        detectHorizontalDragGestures(
+                        fun over() {
+                            dragging = null
+                            if (seekDragMs != null) {
+                                seekDragMs = null
+                                seekPreviews?.onDragEnd()
+                            }
+                            lastSeg = -1
+                        }
+                        // (the bar can go away under the finger, for the small window say, and then nobody says the drag ended)
+                        try { detectHorizontalDragGestures(
                             onDragStart = { o ->
                                 val f = (o.x / size.width).coerceIn(0f, 1f)
                                 dragging = f
+                                seekPreviews?.onDragStart((duration * f).toLong())
+                                seekDragMs = (duration * f).toLong()
                                 lastSeg = segOf(f)
                                 handler.removeCallbacks(autoHide)
                             },
-                            onDragEnd = { dragging?.let { exo.veraJump((duration * it).toLong()) }; dragging = null; lastSeg = -1; now = System.currentTimeMillis(); poke() },
-                            onDragCancel = { dragging = null; lastSeg = -1; poke() },
+                            onDragEnd = {
+                                dragging?.let { exo.veraJump((duration * it).toLong()) }
+                                over()
+                                now = System.currentTimeMillis()
+                                poke()
+                            },
+                            onDragCancel = {
+                                over()
+                                poke()
+                            },
                         ) { change, _ ->
                             val f = (change.position.x / size.width).coerceIn(0f, 1f)
                             dragging = f
+                            seekPreviews?.onDragMove((duration * f).toLong())
+                            seekDragMs = (duration * f).toLong()
                             val seg = segOf(f)
                             if (seg != lastSeg) {
                                 lastSeg = seg
                                 com.notdxbi.dxbi.tv.phone.ui.shared.VeraHaptics.tick(view)
                             }
-                        }
+                        } } finally { over() }
                     },
             ) {
                 for ((a, b) in cuts.zipWithNext()) {
@@ -1401,8 +1449,40 @@ class PhoneControls(
                     }
                 }
                 Box(Modifier.offset(x = w * played - 10.dp, y = lineY - 10.dp).size(20.dp).graphicsLayer { scaleX = thumb.value / 20.dp; scaleY = scaleX }.clip(CircleShape).background(tint))
-                dragging?.let { f ->
-                    val dragMs = (duration * f).toLong()
+                val curDrag = dragging
+                val preview = seekPreview()
+                seekPreviews?.let { sp ->
+                    // (it fades out with what it showed last)
+                    val last = remember {
+                        object {
+                            var f = 0f
+                            var time = ""
+                            var part = ""
+                            var frame: SeekPreviewFrame = SeekPreviewFrame.None
+                        }
+                    }
+                    if (curDrag != null && preview != SeekPreviewFrame.None) {
+                        val dragMs = (duration * curDrag).toLong()
+                        last.f = curDrag
+                        last.time = clock(dragMs)
+                        last.part = partLabel(dragMs / 1000.0, duration / 1000.0, sideways)
+                        last.frame = preview
+                    }
+                    if (!sp.available) last.frame = SeekPreviewFrame.None
+                    SeekPreviewCard(
+                        frame = last.frame,
+                        timeText = last.time,
+                        partOrChapter = last.part,
+                        containerWidth = w,
+                        fraction = last.f,
+                        aspect = sp.aspect,
+                        sideways = sideways,
+                        bottomY = lineY - 24.dp,
+                        visible = curDrag != null && preview != SeekPreviewFrame.None,
+                    )
+                }
+                if (curDrag != null && preview == SeekPreviewFrame.None) {
+                    val dragMs = (duration * curDrag).toLong()
                     val chTitle = VeraChapters.chapterAt(chapters, dragMs)?.title.orEmpty()
                     if (chTitle.isEmpty()) {
                         Text(
@@ -1410,7 +1490,7 @@ class PhoneControls(
                             color = Color.White,
                             fontWeight = FontWeight.Bold,
                             fontSize = 15.sp,
-                            modifier = Modifier.offset(x = (w * f - 28.dp).coerceIn(0.dp, w - 64.dp), y = (-30).dp).clip(RoundedCornerShape(6.dp)).background(Color.Black.copy(alpha = 0.7f)).padding(horizontal = 8.dp, vertical = 3.dp),
+                            modifier = Modifier.offset(x = (w * curDrag - 28.dp).coerceIn(0.dp, w - 64.dp), y = (-30).dp).clip(RoundedCornerShape(6.dp)).background(Color.Black.copy(alpha = 0.7f)).padding(horizontal = 8.dp, vertical = 3.dp),
                         )
                     } else {
                         var pillW by remember { mutableStateOf(96.dp) }
@@ -1426,7 +1506,7 @@ class PhoneControls(
                             modifier = Modifier
                                 .widthIn(max = (w - 16.dp).coerceAtLeast(64.dp))
                                 .onSizeChanged { pillW = with(density) { it.width.toDp() } }
-                                .offset(x = (w * f - pillW / 2).coerceIn(0.dp, (w - pillW).coerceAtLeast(0.dp)), y = (-32).dp)
+                                .offset(x = (w * curDrag - pillW / 2).coerceIn(0.dp, (w - pillW).coerceAtLeast(0.dp)), y = (-32).dp)
                                 .clip(RoundedCornerShape(6.dp))
                                 .background(Color.Black.copy(alpha = 0.7f))
                                 .padding(horizontal = 8.dp, vertical = 3.dp),
