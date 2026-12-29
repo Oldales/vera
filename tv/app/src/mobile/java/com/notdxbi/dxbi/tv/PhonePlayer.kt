@@ -173,6 +173,17 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
         override fun onPlaybackStateChanged(state: Int) = subtitlesWait()
     }
 
+    // Vera: small pictures over the seek bar, from a small copy
+    private val seekPreviews by lazy {
+        com.notdxbi.dxbi.tv.playback.SeekPreviewController(
+            activity = activity,
+            stream = stream,
+            isStreaming = veraPlayback.streaming,
+            isLocal = isLocal,
+            borrowBusy = { borrowed.busy || borrowedSubs.getting != null },
+        )
+    }
+
     // Carrying on in another app (VLC, mpv…) from where this one is: where it got to is where this
     // video's progress stands
     override var elsewhere = false
@@ -210,6 +221,7 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
             onUserSubtitleAction = host::userSubtitleAction,
             standbyFormat = host::standbyFormat,
             borrowedSubs = borrowedSubs,
+            seekPreviews = seekPreviews,
         )
 
     override fun started(exo: ExoPlayer, controls: Controls) {
@@ -239,6 +251,7 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
             factsListener = fl
             exo.addListener(fl)
         }
+        seekPreviews.start(exo)
         // headphone buttons, Bluetooth and the small window's controls reach the player
         // (an id of its own: Up Next opens the next player before this one is gone, and two sessions
         // with one id crash the app)
@@ -400,6 +413,9 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
         pipParams()?.let { runCatching { activity.setPictureInPictureParams(it) } }
     }
 
+    override fun onActivityStart(exo: ExoPlayer) = seekPreviews.onActivityStart()
+    override fun onActivityStop() = seekPreviews.onActivityStop()
+
     override fun leaving() {
         // (before Android 12 the app asks for the small window itself)
         if (Build.VERSION.SDK_INT in Build.VERSION_CODES.O until Build.VERSION_CODES.S && exo?.isPlaying == true) {
@@ -454,6 +470,7 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
         borrowedSubs.release()
         exo?.removeListener(waits)
         borrowed.release()
+        seekPreviews.release()
         callFocus?.release()
         callFocus = null
         veraSkipTimes.stop()

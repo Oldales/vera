@@ -67,6 +67,8 @@ class BorrowedAudio(
         private set
     /** One is getting ready, or the spare is: whatever else would load waits */
     val working get() = getting != null || failoverJob?.isActive == true
+    /** True while borrowed audio is priming or starving (C2 pauses while this is true). */
+    val busy: Boolean get() = working || starvedMs > 0L
     /** Those that couldn't be had: the open menu lies over the message that says so */
     var failed by mutableStateOf<Set<BorrowLanguage>>(emptySet())
         private set

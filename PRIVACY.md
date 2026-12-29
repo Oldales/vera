@@ -62,6 +62,9 @@ When you use **Share your setup**:
   - Cloudflare keeps restore points of every D1 database for [7 days (free plan) or 30 days (paid plan)](https://developers.cloudflare.com/d1/reference/time-travel/). Deleted data leaves those once they expire. Vera has no way to clear them sooner.
 - **Sync data:** an hourly cron checks `account_activity.last_seen` and prunes everything listed under "Exact data stored per Stremio account" for accounts with no sync activity for **120 days** (configurable between 90 and 180 days on self-hosted instances), at most a week later than that. Nothing is removed from your devices: one you open again later uploads its own copy again. This cleanup covers only that data; Share your setup records follow the times below.
 - **Until then** synced data stays as long as the account is in use. Deleting a profile clears that profile's data on the server. Turning Cloud sync off stops uploads but does not delete what is already stored; use **Delete my data**, or it goes with the idle cleanup above.
+- **Pictures over the seek bar (Android phone and tablet, only on the device):** with *Seek previews* on, the phone keeps small pictures of videos you
+  watched in the app's cache, 24 MB at most and per profile, none of titles marked 18+. They're never uploaded. Signing out, **Delete my data** on that
+  phone, deleting the profile there or turning the setting off deletes them.
 - **Encrypted setup envelopes:** deleted immediately when applied, or after 14 days if uncollected (or immediately when the link stops).
 - **Codes:** removed one day after they expire. **Wrong-code counts:** removed after about 2 to 3 hours.
 - **Links:** kept while active. A stopped link is removed 60 days after it stopped once cleaned up, or at most 90 days after stopping (14 days for legacy v1 migrated rows).

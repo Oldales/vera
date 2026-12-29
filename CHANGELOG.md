@@ -56,6 +56,10 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   you just heard needs nothing from the internet: the last 12 MB of it stay on the phone, 3 MB on one with little memory. Vera also
   remembers a few facts about the files you played (length, sound tracks, Dolby Vision profile, size, how their server sends them),
   on the phone only, never for an 18+ or unchecked title, until you sign out, change accounts or use *Delete my data*.
+- **Seek previews (Android phone and tablet):** dragging the seek bar shows a small picture of that moment above your finger, with the time and
+  the chapter under it. It needs Wi-Fi and a small, cached copy of the same video (or a video that is small itself); without one the bar
+  works as before. The film comes first: nothing is loaded while it buffers. The pictures are kept on the phone (24 MB at most, none of 18+
+  titles) and go when you sign out, delete your data or turn the setting off: Settings → Player → *Seek previews*.
 - **Audio from another copy (Android phone and tablet)** — The player keeps loading sound from where the picture is and favors small parallel range reads over full-file streaming so switching languages starts sooner without starving the video.
 - **Chapters from MKV files (Android phone, tablet & TV):** when an MKV file carries chapters before its first cluster,
   Vera reads them with no extra network request (also on Android 7 / TV without libass, skipping font attachment bytes
