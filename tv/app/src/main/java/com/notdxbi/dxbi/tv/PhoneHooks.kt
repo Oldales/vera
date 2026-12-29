@@ -229,6 +229,8 @@ interface PlayerHooks {
     fun sources(own: androidx.media3.exoplayer.source.MediaSource.Factory): androidx.media3.exoplayer.source.MediaSource.Factory = own
     /** Real display format for an active borrowed-audio standby slot; null for inactive slots. */
     fun standbyFormat(id: String): androidx.media3.common.Format? = null
+    /** Vera: what the sound goes through first (BorrowShift). Asked once, after [sources]. */
+    val soundShift: androidx.media3.common.audio.AudioProcessor? get() = null
     /** Vera: the language of the sound that plays, when it isn't the video's own; else null */
     val heard: String? get() = null
     /** True when the hook deals with [error] itself; [close] closes as the player would have */

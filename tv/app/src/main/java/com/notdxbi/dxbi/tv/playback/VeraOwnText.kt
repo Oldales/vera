@@ -136,6 +136,9 @@ class VeraOwnText(
     @Volatile
     var playing = false
 
+    /** The sound tracks of the video that loads now */
+    internal val sound: VeraAudioTracks? get() = extractors.audio
+
     override fun createMediaSource(item: MediaItem): MediaSource {
         val source = sources.createMediaSource(item)
         if (!hosts(item)) return PartsSource(source)

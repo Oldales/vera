@@ -6,6 +6,7 @@ import android.os.Looper
 import com.notdxbi.dxbi.tv.phone.StreamOption
 import com.notdxbi.dxbi.tv.phone.ui.library.VeraSaved
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraAppIcon
+import com.notdxbi.dxbi.tv.playback.BorrowSyncLog
 import com.notdxbi.dxbi.tv.playback.CastMediaSpec
 import org.json.JSONObject
 
@@ -42,6 +43,7 @@ internal object DevicePlatform : VeraPlatform {
 
     override fun signedOut(context: Context) {
         VeraSaved.onSignOut(context)
+        BorrowSyncLog.clear(BorrowSyncLog.file(context))
         Handler(Looper.getMainLooper()).post { Cast.forget(context) }
     }
 }

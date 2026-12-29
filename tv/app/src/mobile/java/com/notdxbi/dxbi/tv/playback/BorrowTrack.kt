@@ -18,6 +18,8 @@ import java.io.IOException
 @OptIn(UnstableApi::class)
 class BorrowTrack(
     private val reader: BorrowReader, format: Format, private val listener: VeraSoundListener?, private val link: BorrowLink?,
+    /** Which files it's from, for the viewer's timing ([BorrowTiming.files]) */
+    val files: String = "",
     private val lost: (IOException) -> Unit,
 ) {
     val format: Format = format.buildUpon().setId(ID).setSelectionFlags(0).build()
@@ -27,6 +29,17 @@ class BorrowTrack(
     private val samples = ArrayList<BorrowSample>()
     /** The next one the player reads */
     private var at = 0
+    /** How much later than its file says the viewer wants it (below 0: earlier), and how much of that is in the times the player is
+     *  told. The rest is [BorrowShift]'s to do (`BorrowSyncSpec.lean`, section 2). [samples] keep the file's own times. */
+    private var wantUs = 0L
+    private var usedUs = 0L
+    /** Counts how often the player began to read anew */
+    @Volatile var turn = 0
+        private set
+    /** How long the video is, when it's known: later sound doesn't go on after it */
+    @Volatile var filmUs = Long.MAX_VALUE
+    /** It was moved: [listener] hears it again, at its new times */
+    private var retell = false
     /** The next one [listener] hears */
     private var heard = 0
     /** Where the player is going: sound well before it isn't kept */
@@ -85,6 +98,31 @@ class BorrowTrack(
         !closed && timeUs > maxOf(playingFromUs, firstReadUs)
     }
 
+    val laterUs: Long get() = synchronized(lock) { wantUs }
+
+    /** The viewer wants it this much later than its file says. Nothing is asked for again: what's loaded stays. */
+    fun move(laterUs: Long) = synchronized(lock) {
+        if (laterUs != wantUs) retell = true
+        wantUs = laterUs
+    }
+
+    /**
+     * How much later than the player was told it should sound, with [doneUs] of that done already. Earlier leaves out sound: until
+     * there's enough to do that and play on, it stays as it is.
+     */
+    fun moved(doneUs: Long): Long = synchronized(lock) {
+        val goal = wantUs - usedUs
+        val left = samples.getOrNull(at)?.let { samples.last().timeUs - it.timeUs } ?: 0
+        if (goal >= doneUs || ended || left - (doneUs - goal) >= START_US) goal else doneUs
+    }
+
+    /** The sound from [fromUs] to [toUs] of its file, if all of that is loaded now */
+    fun window(fromUs: Long, toUs: Long): BorrowWindow? = synchronized(lock) {
+        val first = samples.indexOfLast { it.timeUs <= fromUs }
+        if (closed || jump != null || first < 0 || samples.last().timeUs < toUs) null
+        else BorrowWindow(format, samples.subList(first, samples.indexOfFirst { it.timeUs >= toUs } + 1).toList())
+    }
+
     /** The player plays another track for now */
     fun rest() = synchronized(lock) {
         wanted = false
@@ -121,17 +159,21 @@ class BorrowTrack(
         synchronized(lock) {
             if (closed) return
             wanted = true
+            turn++
             place = timeUs
             playingFromUs = timeUs
             firstReadUs = Long.MAX_VALUE
+            // (before its own beginning it starts there, and [BorrowShift] puts the silence in front)
+            val inFile = (timeUs - wantUs).coerceAtLeast(0)
+            usedUs = timeUs - inFile
             // (it's on its way there)
-            if (!seeking && samples.isEmpty() && !ended && kotlin.math.abs(timeUs - from) < NEAR_US && (jump != null || begun)) {
+            if (!seeking && samples.isEmpty() && !ended && kotlin.math.abs(inFile - from) < NEAR_US && (jump != null || begun)) {
                 lock.notifyAll()
                 return
             }
-            val here = samples.indexOfLast { it.timeUs <= timeUs }
+            val here = samples.indexOfLast { it.timeUs <= inFile }
             // (what's loaded still reaches it. Behind the first there's sound that was dropped)
-            if (jump == null && here >= 0 && (here < samples.size - 1 || ended || timeUs - samples[here].timeUs < NEAR_US)) {
+            if (jump == null && here >= 0 && (here < samples.size - 1 || ended || inFile - samples[here].timeUs < NEAR_US)) {
                 at = here
                 if (seeking) resetRead() else lock.notifyAll()
                 return
@@ -141,16 +183,17 @@ class BorrowTrack(
             heard = 0
             ended = false
             dry = true
-            from = timeUs
-            jump = timeUs
+            from = inFile
+            jump = inFile
             begun = true
             resetRead()
         }
     }
 
-    /** Sound without a gap after [timeUs], in microseconds; everything there is counts as a day */
+    /** Sound without a gap after [timeUs] of the video, in microseconds; everything there is counts as a day */
     fun aheadUs(timeUs: Long): Long = synchronized(lock) {
-        if (jump != null) 0 else if (ended) C.MICROS_PER_SECOND * 86_400 else ((samples.lastOrNull()?.timeUs ?: timeUs) - timeUs).coerceAtLeast(0)
+        val inFile = (timeUs - wantUs).coerceAtLeast(0)
+        if (jump != null) 0 else if (ended) C.MICROS_PER_SECOND * 86_400 else ((samples.lastOrNull()?.timeUs ?: inFile) - inFile).coerceAtLeast(0)
     }
 
     /** The player waits for sound that isn't there yet */
@@ -158,11 +201,15 @@ class BorrowTrack(
 
     private fun serves(): Boolean {
         if (jump != null) return false
+        if (samples.getOrNull(at)?.let(::past) == true) return true
         if (ended) dry = false
         else if (at >= samples.size) dry = true
         else if (samples.last().timeUs - samples[at].timeUs >= START_US) dry = false
         return !dry
     }
+
+    /** It would only be heard after the video's end */
+    private fun past(s: BorrowSample) = wantUs > 0 && s.timeUs + wantUs >= filmUs
 
     private fun load() {
         try {
@@ -223,7 +270,7 @@ class BorrowTrack(
     /** Sound the player still has in front of it: `ahead` in the proof */
     private fun ahead(): Long {
         val last = samples.lastOrNull() ?: return 0
-        return (last.timeUs - maxOf(place, samples[minOf(at, samples.size - 1)].timeUs)).coerceAtLeast(0)
+        return (last.timeUs - maxOf(place - wantUs, samples[minOf(at, samples.size - 1)].timeUs)).coerceAtLeast(0)
     }
 
     private fun fail(e: IOException) {
@@ -243,8 +290,13 @@ class BorrowTrack(
     /** What the subtitles are synced by: also what came before the player took this track */
     private fun tell() {
         if (listener?.wants(ID) != true) return
+        if (retell) {
+            retell = false
+            heard = at
+            listener.jumped()
+        }
         val to = minOf(samples.size, heard + TELL)
-        for (i in heard until to) samples[i].let { listener.sound(ID, format, it.timeUs, it.data) }
+        for (i in heard until to) samples[i].let { listener.sound(ID, format, it.timeUs + wantUs, it.data) }
         heard = to
     }
 
@@ -266,18 +318,18 @@ class BorrowTrack(
             synchronized(lock) {
                 if (!serves()) return C.RESULT_NOTHING_READ
                 val s = samples.getOrNull(at)
-                if (s == null) {
+                if (s == null || past(s)) {
                     buffer.setFlags(C.BUFFER_FLAG_END_OF_STREAM)
                     return C.RESULT_BUFFER_READ
                 }
                 buffer.setFlags(C.BUFFER_FLAG_KEY_FRAME)
-                buffer.timeUs = s.timeUs
+                buffer.timeUs = s.timeUs + usedUs
                 if (flags and SampleStream.FLAG_OMIT_SAMPLE_DATA == 0) {
                     buffer.ensureSpaceForWrite(s.data.size)
                     buffer.data!!.put(s.data)
                 }
                 if (flags and SampleStream.FLAG_PEEK == 0) {
-                    if (flags and SampleStream.FLAG_OMIT_SAMPLE_DATA == 0) firstReadUs = minOf(firstReadUs, s.timeUs)
+                    if (flags and SampleStream.FLAG_OMIT_SAMPLE_DATA == 0) firstReadUs = minOf(firstReadUs, s.timeUs + usedUs)
                     at++
                 }
                 return C.RESULT_BUFFER_READ
@@ -286,7 +338,7 @@ class BorrowTrack(
 
         override fun skipData(positionUs: Long): Int = synchronized(lock) {
             var n = 0
-            while (at < samples.size - 1 && samples[at + 1].timeUs <= positionUs) { at++; n++ }
+            while (at < samples.size - 1 && samples[at + 1].timeUs + usedUs <= positionUs) { at++; n++ }
             n
         }
     }

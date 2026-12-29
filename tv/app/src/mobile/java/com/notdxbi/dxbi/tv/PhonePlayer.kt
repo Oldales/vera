@@ -217,6 +217,7 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
     override fun player(builder: ExoPlayer.Builder, sources: androidx.media3.exoplayer.source.DefaultMediaSourceFactory) = veraPlayback.player(builder, sources)
     override fun sources(own: androidx.media3.exoplayer.source.MediaSource.Factory) = borrowed.sources(own)
     override fun standbyFormat(id: String) = borrowed.slotFormat(id)
+    override val soundShift get() = borrowed.shift
     override fun failed(error: androidx.media3.common.PlaybackException, close: (androidx.media3.common.PlaybackException) -> Unit): Boolean {
         val waits = veraPlayback.failed(error, close)
         // (a link that no longer plays may come from a kept answer: the next look at the streams asks again)

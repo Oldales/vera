@@ -325,7 +325,7 @@ class PlayerActivity : AppCompatActivity() {
             DefaultAudioSink.Builder(context)
                 .setEnableFloatOutput(false) // (Dialogue boost works on 16-bit sound)
                 .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
-                .setAudioProcessors(arrayOf(sound))
+                .setAudioProcessors(listOfNotNull(extras?.soundShift, sound).toTypedArray())
                 .build()
     }
 

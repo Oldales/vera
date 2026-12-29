@@ -99,10 +99,13 @@ import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.dismiss
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -149,6 +152,7 @@ import com.notdxbi.dxbi.tv.phone.ui.shared.veraStageBeamIntensity
 import com.notdxbi.dxbi.tv.phone.ui.shared.veraStepIn
 import com.notdxbi.dxbi.tv.phone.ui.shared.veraStepOut
 import org.json.JSONObject
+import com.notdxbi.dxbi.tv.playback.BorrowTiming
 import com.notdxbi.dxbi.tv.playback.BorrowTrack
 import com.notdxbi.dxbi.tv.playback.BorrowedAudio
 import com.notdxbi.dxbi.tv.playback.VeraChapter
@@ -1364,6 +1368,7 @@ class PhoneControls(
                 }
             }
             if (p == Page.Subtitles) Foot("Size and timing", SIZES.firstOrNull { it.first == sizeFactor }?.second.orEmpty(), Page.SubtitleStyle)
+            if (p == Page.Audio || p == Page.AudioMore) BorrowedTiming()
             if (p == Page.Audio) Foot("Sound", sound.mode.label, Page.Sound)
         }
     }
@@ -1629,6 +1634,22 @@ class PhoneControls(
         }
     }
 
+    /** − and + for sound from another copy, while that plays: under the languages, where it was chosen */
+    @kotlin.OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+    @Composable
+    private fun BorrowedTiming() {
+        @Suppress("UNUSED_EXPRESSION") changes
+        if (borrowed.has == null || tracks.audioOptions().none { it.id == BorrowTrack.ID && it.isSelected }) return
+        val timing = borrowed.timing
+        Box(Modifier.fillMaxWidth().height(1.dp).background(VeraTokens.Divider))
+        Setting("Timing") {
+            FlowRow(verticalArrangement = Arrangement.Center) {
+                Stepper("%+.2f s".format(timing.laterMs / 1000f), { timing.shift(-BorrowTiming.STEP_MS) }, said = Said("Sound earlier", "Sound later", BorrowTiming.said(timing.laterMs))) { timing.shift(BorrowTiming.STEP_MS) }
+                if (timing.laterMs != 0L) Text("Reset", color = VeraTokens.TextSecondary, fontSize = 13.sp, maxLines = 1, softWrap = false, modifier = Modifier.align(Alignment.CenterVertically).padding(start = 10.dp).veraPress(0.95f).clip(CircleShape).clickable(onClickLabel = "Sound as the file has it", role = Role.Button) { timing.reset(); picked() }.padding(horizontal = 8.dp, vertical = 6.dp))
+            }
+        }
+    }
+
     private fun androidx.compose.foundation.lazy.LazyListScope.soundRows() {
         val about = mapOf("Normal" to "As it was mixed", "Dialogue boost" to "Voices louder and clearer, deep bass down", "Night mode" to "Loud parts quieter, quiet talking louder: for low volume")
         items(SoundMode.MODES) { mode ->
@@ -1814,13 +1835,17 @@ class PhoneControls(
         }
     }
 
+    /** What TalkBack says for −, + and the value */
+    private class Said(val less: String, val more: String, val value: String)
+
     /** − value + */
     @Composable
-    private fun Stepper(value: String, onLess: () -> Unit, onMore: () -> Unit) {
+    private fun Stepper(value: String, onLess: () -> Unit, said: Said? = null, onMore: () -> Unit) {
+        fun Modifier.says(what: String?) = if (what == null) this else clearAndSetSemantics { contentDescription = what; role = Role.Button }
         Row(Modifier.height(32.dp).clip(CircleShape).border(1.dp, VeraTokens.BorderStrong, CircleShape), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.width(40.dp).fillMaxHeight().veraPress(0.95f).clickable { onLess(); picked() }, contentAlignment = Alignment.Center) { Text("−", color = VeraTokens.TextPrimary, fontSize = 17.sp) }
-            Text(value, color = VeraTokens.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, textAlign = androidx.compose.ui.text.style.TextAlign.Center, maxLines = 1, softWrap = false, modifier = Modifier.widthIn(min = 64.dp))
-            Box(Modifier.width(40.dp).fillMaxHeight().veraPress(0.95f).clickable { onMore(); picked() }, contentAlignment = Alignment.Center) { Text("+", color = VeraTokens.TextPrimary, fontSize = 17.sp) }
+            Box(Modifier.width(40.dp).fillMaxHeight().veraPress(0.95f).clickable { onLess(); picked() }, contentAlignment = Alignment.Center) { Text("−", color = VeraTokens.TextPrimary, fontSize = 17.sp, modifier = Modifier.says(said?.less)) }
+            Text(value, color = VeraTokens.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, textAlign = androidx.compose.ui.text.style.TextAlign.Center, maxLines = 1, softWrap = false, modifier = Modifier.widthIn(min = 64.dp).then(if (said == null) Modifier else Modifier.clearAndSetSemantics { contentDescription = said.value; liveRegion = LiveRegionMode.Polite }))
+            Box(Modifier.width(40.dp).fillMaxHeight().veraPress(0.95f).clickable { onMore(); picked() }, contentAlignment = Alignment.Center) { Text("+", color = VeraTokens.TextPrimary, fontSize = 17.sp, modifier = Modifier.says(said?.more)) }
         }
     }
 
