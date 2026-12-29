@@ -323,7 +323,9 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   **Its − and +** (`BorrowSyncSpec.lean`): `BorrowTrack` has what the viewer wants (`wantUs`) and what is in the times the player is told
   (`usedUs`, set only in `go`); `BorrowShift`, an audio processor before `SoundMode`, does the rest on decoded sound. Never turn to another standby
   slot for a small step: Media3 buffers until the new decoder gives sound, and the picture stops. `turn` tells the processor that `go` ran, so
-  nothing is moved twice. The offset belongs to two files (`BorrowTiming.files`), so another copy starts at 0.
+  nothing is moved twice. The player resets its line of sound after `BorrowSource` said which sound it reads, and flushes it whenever its clock begins
+  again: `onReset` may not forget the sound, `onFlush` starts at nothing. The number on the screen says nothing about what is heard: record the
+  sound inside Android (scrcpy's `--audio-source=output`), as the emulator's own recorder is often silent. The offset belongs to two files (`BorrowTiming.files`), so another copy starts at 0.
   `BorrowSyncCheck` only writes numbers down (`borrow-sync.jsonl`): nothing may read them to move or choose a sound, and a line may hold nothing that
   could tell which film it was. `BorrowSyncMatch`'s numbers come from a prototype on 122 pairs: don't tune them on one film.
 - **The dialogue's edge** is a hairline and a soft shade, parts of the text's size (`VeraSubtitleEdge.kt`); Media3's own
