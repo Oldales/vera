@@ -975,7 +975,7 @@ class PlayerActivity : AppCompatActivity() {
                 // A phone: a format this player can't handle may play in another app. Handed on, it
                 // closes without an error (the page would otherwise move on to another stream)
                 val retryCode = if (extras?.bandwidthFailed() == true && veraBlamesConnection(error.errorCode) && hasVeraSpare(stream)) "ERROR_CODE_IO_VERA_BANDWIDTH"
-                    else error.errorCodeName.takeIf { error.errorCode in VERA_TRY_NEXT || veraServerGone(stream, error, veraOnline()) }
+                    else error.errorCodeName.takeIf { error.errorCode in VERA_TRY_NEXT || veraServerGone(stream, error.errorCode, error.cause, veraOnline()) }
                 // Give Vera's untried streams the first chance before stopping for a choice.
                 if (!torrent && cantHandle(error) && !hasVeraSpare(stream) &&
                     Phone.offerOtherApp(this@PlayerActivity, stream, lastError ?: "") { elsewhere ->
@@ -2205,11 +2205,11 @@ class PlayerActivity : AppCompatActivity() {
          * Only this stream's server can't be reached: the device is online and the same file is on another one, which the page
          * tries next (StreamRetrySpec.lean, section 8, androidRetryCode). Not when Vera itself stopped the request (18+).
          */
-        internal fun veraServerGone(stream: JSONObject, error: PlaybackException, online: Boolean): Boolean =
-            (error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
-                error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT) &&
+        internal fun veraServerGone(stream: JSONObject, code: Int, cause: Throwable?, online: Boolean): Boolean =
+            (code == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+                code == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT) &&
                 online && hasUntried(stream, "veraMirrors") &&
-                generateSequence<Throwable>(error) { it.cause }.take(10).none { it is VeraMediaGuard.Blocked }
+                generateSequence(cause) { it.cause }.take(10).none { it is VeraMediaGuard.Blocked }
 
         // A lost network connection would fail every stream in the same way.
         private val VERA_TRY_NEXT = setOf(
