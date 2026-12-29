@@ -44,7 +44,10 @@ crons = ["0 * * * *"]
 
 [env.public.vars]
 REQUIRE_ENCRYPTED_KEYS = "true"
-ENABLE_REMOTE_LOG = "false"
+# Problem logs of people who switched on "Send problem logs to Vera" (off by default in the apps; PRIVACY.md section 4).
+ENABLE_REMOTE_LOG = "true"
+# The rows the logs may write a day, all accounts together: the free plan has 100,000 for everything, and sync needs most of them.
+LOG_DAILY_ROWS = "30000"
 
 [[env.public.d1_databases]]
 binding = "DB"

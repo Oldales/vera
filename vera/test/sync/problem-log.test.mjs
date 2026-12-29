@@ -5,7 +5,7 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, test } from "node:test";
 import { runInNewContext } from "node:vm";
-import { queryFor, formatLogs, accountsQuery, formatAccounts } from "../../tools/problem-log.mjs";
+import { queryFor, optionsOf, databaseOf, formatLogs, accountsQuery, formatAccounts } from "../../tools/problem-log.mjs";
 import { syncEnv } from "../sync-env.mjs";
 import { repoRoot as _veraRepoRoot, withAccountGlobals } from "../repo.mjs";
 
@@ -58,6 +58,7 @@ test("problem log reader builds a read-only query with literal filters and group
   // (round 5: one account at a time; --accounts lists them; --all is asked for)
   assert.throws(() => queryFor(["--since", "24h"], 86400100, {}), /Name the account/);
   assert.match(queryFor(["--account", "family"], 86400100, {}), /AND account = CAST\(X'66616d696c79' AS TEXT\)/);
+  assert.deepEqual([[], ["--public"]].map(args => databaseOf(optionsOf(args, {}))), ["vera-sync", "vera-sync-public"]);
   assert.match(queryFor([], 86400100, { VERA_LOG_ACCOUNT: "family" }), /AND account = CAST\(X'66616d696c79' AS TEXT\)/);
   assert.throws(() => queryFor(["--account", "family", "--all"], 86400100, {}), /not both/);
   assert.match(accountsQuery(), /^SELECT account, COUNT\(\*\) AS entries/);
@@ -320,6 +321,31 @@ describe("problem log Worker", { skip: !root && "VERA_BUILD not set" }, () => {
     const again = await request([{ ...first, code: "offered" }]);
     assert.equal(again.status, 200);
     assert.deepEqual((await again.json()).results, ["accepted"]);
+  }));
+
+  // (the public server's own setting: on the free plan the logs may never use up what sync needs)
+  test("LOG_DAILY_ROWS lowers the day's total, four fifths of it for ordinary entries, and never raises it", () => fixture(async ({ env, now, entry, request, spend }) => {
+    const day = Math.floor(now / 86400000);
+    const set = rows => env.DB.prepare("INSERT INTO log_spend(day, scope, rows) VALUES (?, '', ?) ON CONFLICT(day, scope) DO UPDATE SET rows = excluded.rows").bind(day, rows).run();
+    let n = 0;
+    const send = async (from, kind, limit) => {
+      await set(from);
+      const one = kind === "crash" ? { at: now, kind, code: "renderer" } : entry;
+      const { status } = await request([{ ...one, event: "cap-" + ++n }], { overrides: { LOG_DAILY_ROWS: limit } });
+      assert.equal((await spend())[""], status === 200 ? from + 20 : from, "a refusal writes nothing");
+      return status;
+    };
+    assert.equal(await send(23980, "player", "30000"), 200);
+    assert.equal(await send(23990, "player", "30000"), 429);
+    assert.equal(await send(29980, "crash", "30000"), 200, "a crash still has room");
+    assert.equal(await send(29990, "crash", "30000"), 429);
+    assert.equal(await send(0, "crash", "0"), 429);
+    // (not a number, or more than the usual total: the usual total)
+    for (const limit of [undefined, "", "lots", "-5", "1.5", "900000"]) {
+      assert.equal(await send(199980, "player", limit), 200, String(limit));
+      assert.equal(await send(199990, "player", limit), 429, String(limit));
+      assert.equal(await send(249990, "crash", limit), 429, String(limit));
+    }
   }));
 
   // (round 6: rows written, about 20 an entry, against 30,000 a day. Round 7: a refused request still wrote the budget

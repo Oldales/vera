@@ -1940,7 +1940,13 @@ async function share(request, env, account, email, isSubProfile = false, clientI
 // Problem log storage: D1 row budgets (20 rows/entry, 250k daily total / 200k ordinary; 6k account / 4.8k ordinary; 20 reports/day).
 const LOG_AGE = 30 * 86400000;
 const LOG_ROWS_PER_ENTRY = 20;
-const LOG_DAILY_ROWS = 250000, LOG_ORDINARY_ROWS = 200000, LOG_ACCOUNT_ROWS = 6000, LOG_ACCOUNT_ORDINARY_ROWS = 4800;
+const LOG_DAILY_ROWS = 250000, LOG_ACCOUNT_ROWS = 6000, LOG_ACCOUNT_ORDINARY_ROWS = 4800;
+// LOG_DAILY_ROWS in the Worker's settings lowers the day's total (never raises it): on Cloudflare's free plan a day has
+// 100,000 written rows for everything, sync first. Four fifths of it is for ordinary entries, as with the usual total.
+const logDailyRows = env => {
+  const set = Number(env?.LOG_DAILY_ROWS || NaN);
+  return Number.isSafeInteger(set) && set >= 0 ? Math.min(set, LOG_DAILY_ROWS) : LOG_DAILY_ROWS;
+};
 const LOG_ACCOUNT_REPORT_ROWS = 20 * LOG_ROWS_PER_ENTRY;
 const LOG_REPORT_TEXT = 29000;
 const LOG_TIMINGS = 200;
@@ -2044,7 +2050,8 @@ async function keepLogs(request, env, account) {
     const ordinary = entries.some((entry, index) => keepable[index] && entry.kind !== "crash" && entry.kind !== "report");
     // Timings only run while half of the ordinary budget remains, leaving room for failures.
     const timings = ordinary && entries.some(entry => entry?.kind === "timing");
-    const scopes = [["", timings ? LOG_ORDINARY_ROWS / 2 : ordinary ? LOG_ORDINARY_ROWS : LOG_DAILY_ROWS],
+    const dailyRows = logDailyRows(env), ordinaryRows = Math.floor(dailyRows * 0.8);
+    const scopes = [["", timings ? Math.floor(ordinaryRows / 2) : ordinary ? ordinaryRows : dailyRows],
       singleReport ? ["report:" + account, LOG_ACCOUNT_REPORT_ROWS]
         : [account, timings ? LOG_ACCOUNT_ORDINARY_ROWS / 2 : ordinary ? LOG_ACCOUNT_ORDINARY_ROWS : LOG_ACCOUNT_ROWS]];
     let preSql = "SELECT 'sync' AS tag, NULL AS scope, 0 AS rows, NULL AS digest, NULL AS text FROM sync_accounts WHERE account = ? " +
