@@ -51530,13 +51530,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       if (veraAsked && castOnly && dn && veraAsked.metaId === cur.metaId && veraAsked.res === dn.res) Object.assign(options, { limit: veraAsked.res, _target: veraAsked.res });
       else if (veraAsked) quickPlay.veraCastQuality = null;
       const forTarget = (fn) => (castOnly && typeof veraPick.withCasting === "function" ? veraPick.withCasting(true, fn) : fn());
-      const choice = eligible.length ? forTarget(() => {
-        const pickOptions = { ...options, fallback: "best" };
-        const language = heard ? veraPick.eligible(veraStreamRules.keep(eligible), pickOptions)
-          .filter((x) => veraNextLanguage(x, heard) && x.d.res <= options.limit && veraPick.playable(x.d)) : [];
-        return (language.length ? veraPick.choose(language, memory, pickOptions) : null) ||
-          veraPick.choose(eligible, memory, pickOptions);
-      }) : null;
+      const choice = eligible.length ? forTarget(() => veraPick.choose(eligible, memory, { ...options, fallback: "best" })) : null;
       // (where the page itself plays the video: an app's own player never reads the page's cache, so a start fetched into
       // it there is a megabyte for nothing)
       const pagePlays = !IN_TV && (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "desktop");

@@ -125,6 +125,21 @@ describe("Play Next uses the last sound and playable routes", () => {
     assert.equal(await already.veraNextApp.peekAsync(2000, { playbackId: "p", heard: "French" }), prepared);
   });
 
+  test("the language heard is weighed as Play weighs it: it never beats the viewer's speed limit", async () => {
+    const english = spoken(2160, "AAA", "ENGLISH"), french = spoken(720, "BBB", "FRENCH.ENGLISH");
+    const current = spoken(2160, "AAA", "ENGLISH", "01");
+    current.url = "https://example.test/current";
+    english.description += " 20 Mbps";
+    // (nothing fits a limit of 10: the one nearest to it, not the French one at 45)
+    for (const [rate, want] of [["45 Mbps", english], ["8 Mbps", french]]) {
+      const h = nextHarness({ streams: [english, { ...french, description: `${french.description} ${rate}` }], current, quality: "2160" });
+      Object.assign(h.ctx.settings, { veraMaxRate: "10" });
+      h.ctx.location.hash = key;
+      const got = await h.veraNextApp.peekAsync(2000, { playbackId: "p", heard: "French" });
+      assert.equal(got?.item.st.url, want.url, `French at ${rate}, limit 10`);
+    }
+  });
+
   test("an earlier decoder failure keeps a working HTTP link out of Play Next and its retries", async () => {
     const one = spoken(2160, "AAA", "ENGLISH"), two = spoken(1080, "BBB", "ENGLISH");
     const h = nextHarness({ streams: [one, two], quality: "2160" });
