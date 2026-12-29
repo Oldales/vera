@@ -64,13 +64,13 @@ internal object BorrowPool {
     const val OPEN_MS = 10_000L
     const val SETTLE_MS = 2_000L
 
-    private data class Result(val index: Int, val opened: BorrowOpened?, val requests: Int, val bytes: Long)
+    private data class Result(val index: Int, val opened: BorrowOpened?)
 
     suspend fun openParallel(
         copies: List<BorrowCopySpec>,
         videoHost: String,
         stillAllowed: () -> Boolean,
-        openOne: suspend (copy: BorrowCopySpec, registerCancel: (() -> Unit) -> Unit) -> BorrowOpened?,
+        openOne: suspend (copy: BorrowCopySpec, registerCancel: (() -> Unit) -> Unit, addStats: (Int, Long) -> Unit) -> BorrowOpened?,
         openMs: Long = OPEN_MS,
         settleMs: Long = SETTLE_MS,
         nowMs: () -> Long = { System.nanoTime() / 1_000_000 },
@@ -85,8 +85,8 @@ internal object BorrowPool {
         val cancelLock = Any()
         var cancelledAll = false
         val collected = ArrayList<BorrowOpened>()
-        var totalRequests = 0
-        var totalBytes = 0L
+        val totalRequests = java.util.concurrent.atomic.AtomicInteger(0)
+        val totalBytes = java.util.concurrent.atomic.AtomicLong(0L)
         var winner: BorrowOpened? = null
         var spare: BorrowSpare? = null
         var refusedOverCap = 0
@@ -98,23 +98,31 @@ internal object BorrowPool {
                 val jobs = list.mapIndexed { idx, copy ->
                     async {
                         var got: BorrowOpened? = null
+                        val reported = java.util.concurrent.atomic.AtomicBoolean(false)
+                        val addStats: (Int, Long) -> Unit = { r, b ->
+                            if (reported.compareAndSet(false, true)) {
+                                totalRequests.addAndGet(r)
+                                totalBytes.addAndGet(b)
+                            }
+                        }
                         try {
-                            got = openOne(copy) { stop ->
+                            got = openOne(copy, { stop ->
                                 val alreadyCancelled = synchronized(cancelLock) {
                                     if (cancelledAll) true else { cancels[idx] = stop; false }
                                 }
                                 if (alreadyCancelled) stop()
-                            }
+                            }, addStats)
                             if (got != null) {
-                                results.trySend(Result(idx, got, got.requests, got.bytes))
+                                addStats(got.requests, got.bytes)
+                                results.trySend(Result(idx, got))
                                 got = null
                             } else {
-                                results.trySend(Result(idx, null, 0, 0L))
+                                results.trySend(Result(idx, null))
                             }
                         } catch (e: CancellationException) {
                             got?.closeLink()
                             got = null
-                            results.trySend(Result(idx, null, 0, 0L))
+                            results.trySend(Result(idx, null))
                             throw e
                         } finally {
                             synchronized(cancelLock) { cancels[idx] = null }
@@ -133,8 +141,6 @@ internal object BorrowPool {
                         if (remaining <= 0L) break
                         val res = withTimeoutOrNull(remaining) { results.receive() } ?: break
                         received++
-                        totalRequests += res.requests
-                        totalBytes += res.bytes
                         val item = res.opened
                         if (item != null) {
                             collected += item
@@ -212,8 +218,8 @@ internal object BorrowPool {
             winner = winner,
             spare = spare,
             openWallMs = (nowMs() - startedAt).coerceAtLeast(0L),
-            openRequests = totalRequests,
-            openBytes = totalBytes,
+            openRequests = totalRequests.get(),
+            openBytes = totalBytes.get(),
             openedCount = collected.size,
             refusedOverCap = refusedOverCap,
             allRefusedFallback = allRefusedFallback,

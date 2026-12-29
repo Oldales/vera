@@ -269,7 +269,7 @@ class BorrowedAudio(
                     copies = copies,
                     videoHost = vHost,
                     stillAllowed = ::stillAllowed,
-                    openOne = { copy, registerCancel -> openCandidate(copy, exoNow.duration, language, without, registerCancel) },
+                    openOne = { copy, registerCancel, addStats -> openCandidate(copy, exoNow.duration, language, without, registerCancel, addStats) },
                 )
             } else {
                 BorrowOpenOutcome(null, null, 0L, 0, 0L, 0, 0, false)
@@ -359,6 +359,7 @@ class BorrowedAudio(
         language: BorrowLanguage,
         without: MutableSet<String>,
         registerCancel: (() -> Unit) -> Unit,
+        addStats: (Int, Long) -> Unit,
     ): BorrowOpened? {
         if (!stillAllowed()) return null
         val link = makeLink(copy, without) ?: return null
@@ -381,6 +382,7 @@ class BorrowedAudio(
             Log.w(TAG, "not this copy", e)
             null
         } finally {
+            addStats(link.requestCount, link.byteCount)
             if (!kept) link.close()
         }
     }
@@ -393,7 +395,7 @@ class BorrowedAudio(
         var made: BorrowTrack? = null
         var kept = false
         try {
-            val created = BorrowTrack(opened.file.reader(opened.trackIndex), opened.format, listener, link) { e ->
+            val created = BorrowTrack(opened.file.reader(opened.trackIndex, link), opened.format, listener, link) { e ->
                 host.activity.runOnUiThread { made?.let { lost(it, e, link.lastHttpCode) } }
             }
             made = created
@@ -544,7 +546,7 @@ class BorrowedAudio(
                     var ok = false
                     var swappedOwn = false
                     try {
-                        val created = BorrowTrack(promoted.file.reader(promoted.trackIndex), promoted.format, listener, link) { err ->
+                        val created = BorrowTrack(promoted.file.reader(promoted.trackIndex, link), promoted.format, listener, link) { err ->
                             host.activity.runOnUiThread { nextTrack?.let { lost(it, err, link.lastHttpCode) } }
                         }
                         nextTrack = created

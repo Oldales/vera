@@ -19,6 +19,7 @@ class BorrowMkv private constructor(
     private val bytes: BorrowBytes, durationMs: Long, sounds: List<Format>,
     private val tracks: List<Track>, private val starts: LongArray, private val timesUs: LongArray, private val scale: Long,
     all: Boolean, private val allTracks: List<TrackMeta> = emptyList(),
+    private val fileSize: Long = bytes.size,
 ) : BorrowFile(durationMs, sounds, all) {
 
     /** [lasts]: how long one of several sounds in a block is, in nanoseconds. [before]: bytes every one of them begins with. */
@@ -33,7 +34,8 @@ class BorrowMkv private constructor(
         val flagLacing: Long,
     )
 
-    override fun reader(sound: Int): BorrowReader = Reader(tracks[sound])
+    override fun reader(sound: Int): BorrowReader = Reader(bytes, tracks[sound])
+    override fun reader(sound: Int, bytes: BorrowBytes): BorrowReader = Reader(bytes, tracks[sound])
 
     override fun cost(sound: Int): BorrowCost? {
         val target = tracks.getOrNull(sound) ?: return null
@@ -261,7 +263,7 @@ class BorrowMkv private constructor(
         fun close() = stream.close()
     }
 
-    private inner class Reader(private val track: Track) : BorrowReader {
+    private inner class Reader(private val source: BorrowBytes, private val track: Track) : BorrowReader {
         /** In the file's order, one after the other: also several between two places the index names */
         private val walks = ArrayDeque<Walk>()
         private var next = 0
@@ -297,7 +299,7 @@ class BorrowMkv private constructor(
             streamStartedMs = -1L
         }
 
-        private fun walk(i: Int) = Walk(i, starts[i], if (i + 1 < starts.size) starts[i + 1] else bytes.size, track, scale)
+        private fun walk(i: Int) = Walk(i, starts[i], if (i + 1 < starts.size) starts[i + 1] else fileSize, track, scale)
 
         /** The heads of one step: with short sounds the next one mostly fits in too */
         private fun look(): Int {
@@ -325,7 +327,7 @@ class BorrowMkv private constructor(
                 thinCapped = true
                 rest()
             }
-            when (BorrowRules.next(aheadMs, lotMs() / 2, bytes.left, walks.size, next < starts.size, front != null, filmBufMs, streamMs)) {
+            when (BorrowRules.next(aheadMs, lotMs() / 2, source.left, walks.size, next < starts.size, front != null, filmBufMs, streamMs)) {
                 BorrowRules.Read.REST -> { rest(); return null }
                 BorrowRules.Read.WIDEN -> {
                     val until = timesUs[next] + lotMs() * 1000
@@ -357,7 +359,7 @@ class BorrowMkv private constructor(
         /** The stream goes on, and whichever walks it comes by */
         private fun whole() {
             val at = walks.first().at
-            val front = front ?: Front(bytes.stream(at)).also {
+            val front = front ?: Front(source.stream(at)).also {
                 front = it
                 streamStartedMs = System.nanoTime() / 1_000_000
             }
@@ -394,7 +396,7 @@ class BorrowMkv private constructor(
             }
             // (two of one walk: where it is, and its next cluster)
             val hops = pieces.indices.map { it > 0 && whose[it] === whose[it - 1] }
-            bytes.read(pieces).forEachIndexed { i, b ->
+            source.read(pieces).forEachIndexed { i, b ->
                 val walk = whose[i]
                 val place = walks.indexOf(walk)
                 if (place < 0 || walk.broken != null) return@forEachIndexed // (one before it strayed)
@@ -591,7 +593,7 @@ class BorrowMkv private constructor(
                 known += Track(number, defaultDurationNs.takeIf { it > 0L } ?: lasts(format), before)
                 sounds += format
             }
-            return BorrowMkv(bytes, (lasts * scale / 1_000_000).toLong(), sounds, known, times.keys.toLongArray(), timesUs, scale, all = sounds.size == spoken, allTracks = allTracks)
+            return BorrowMkv(bytes, (lasts * scale / 1_000_000).toLong(), sounds, known, times.keys.toLongArray(), timesUs, scale, all = sounds.size == spoken, allTracks = allTracks, fileSize = bytes.size)
         }
 
         private fun framesPerSec(type: Long, codecId: String, defaultDurationNs: Long): Double {

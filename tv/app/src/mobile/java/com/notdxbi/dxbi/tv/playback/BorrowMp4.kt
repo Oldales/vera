@@ -18,6 +18,7 @@ class BorrowMp4 private constructor(
     internal class Table(val at: LongArray, val length: IntArray, val timeUs: LongArray)
 
     override fun reader(sound: Int): BorrowReader = Reader(bytes, tracks[sound])
+    override fun reader(sound: Int, bytes: BorrowBytes): BorrowReader = Reader(bytes, tracks[sound])
 
     override fun cost(sound: Int): BorrowCost? {
         val table = tracks.getOrNull(sound) ?: return null

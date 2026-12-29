@@ -234,7 +234,7 @@ class BorrowParallelTest {
                 stillAllowed = { true },
                 openMs = 5_000L,
                 settleMs = 250L,
-                openOne = { copy, registerCancel ->
+                openOne = { copy, registerCancel, _ ->
                     when (copy.url) {
                         cWin.url -> BorrowOpened(copy, fastFile, 0, format(6), cost(true, 0.1), "win.example.com", copy.url, emptyList(), 2, 1000, winnerLink)
                         cSpare.url -> BorrowOpened(copy, fastFile, 0, format(2), cost(true, 0.2), "spare.example.org", copy.url, emptyList(), 2, 1000, spareLink)
@@ -292,7 +292,7 @@ class BorrowParallelTest {
             copies = listOf(BorrowCopySpec("http://a.example.com/f.mp4", emptyMap())),
             videoHost = "v.example.net",
             stillAllowed = { openAllowed.get() },
-            openOne = { copy, _ ->
+            openOne = { copy, _, _ ->
                 openAllowed.set(false)
                 BorrowOpened(copy, file, 0, format(2), cost(true, 0.1), "a.example.com", copy.url, emptyList(), 2, 500, link)
             },
@@ -324,13 +324,14 @@ class BorrowParallelTest {
                 copies = listOf(BorrowCopySpec(badUrl, emptyMap()), BorrowCopySpec(goodUrl, emptyMap())),
                 videoHost = "video.example.org",
                 stillAllowed = { true },
-                openOne = { copy, _ ->
+                openOne = { copy, _, addStats ->
                     if (copy.url == badUrl) {
                         val l = BorrowLink(OkHttpClient.Builder(), badUrl, "test", VeraMediaGuard(JSONObject()), { without += badUrl })
                         try {
                             runCatching { l.read(0, 16) }
                             null
                         } finally {
+                            addStats(l.requestCount, l.byteCount)
                             l.close()
                         }
                     } else {
@@ -340,6 +341,7 @@ class BorrowParallelTest {
                 },
             )
             assertTrue(badUrl in without)
+            assertTrue("failed copy requests counted: ${outcome.openRequests}", outcome.openRequests >= 3)
             assertEquals(goodUrl, outcome.winner?.copy?.url)
             outcome.winner?.closeLink()
         } finally {
@@ -395,5 +397,39 @@ class BorrowParallelTest {
         repeat(40) { BorrowLog.record(BorrowLog.Entry("spa", 1, 1, 0, false, "mkv", false, 2, 2, 0.5, 2.0, 192000, false, false, 1, 1, 2, 10, "none", "borrow")) { count.incrementAndGet() } }
         assertEquals(30, BorrowLog.recent().size)
         BorrowLog.clear()
+    }
+
+    @Test
+    fun spareReaderUsesFreshConnectionAfterOpenLinkCloses() {
+        for ((name, idx) in listOf("two.mkv" to 1, "two.mp4" to 0)) {
+            val all = resource(name)
+            var closed = false
+            val first = object : BorrowBytes {
+                override val size get() = all.size.toLong()
+                override fun read(pieces: List<BorrowPiece>): List<ByteArray> {
+                    if (closed) throw BorrowStopped()
+                    return pieces.map { all.copyOfRange(it.at.toInt(), minOf(it.end, size).toInt()) }
+                }
+                override fun stream(at: Long): BorrowStream = throw BorrowStopped()
+            }
+            val file = BorrowFile.open(first)
+            closed = true // Spare's open link is closed immediately after opening headers.
+            var freshReads = 0
+            val fresh = object : BorrowBytes {
+                override var size: Long = -1L // Mirrors a brand-new BorrowLink before its first HTTP response.
+                override fun read(pieces: List<BorrowPiece>): List<ByteArray> {
+                    freshReads++
+                    size = all.size.toLong()
+                    return pieces.map { all.copyOfRange(it.at.toInt(), minOf(it.end, size).toInt()) }
+                }
+                override fun stream(at: Long): BorrowStream = throw UnsupportedOperationException()
+            }
+            val reader = file.reader(idx, fresh)
+            reader.seek(file.durationMs * 1000 - 2_000_000L) // Seek into the final cue before fresh.size is populated.
+            val got = reader.read(0L)
+            assertNotNull("$name should read from fresh spare link", got)
+            assertTrue("$name should yield samples from fresh spare link", got!!.isNotEmpty())
+            assertTrue("$name should have performed reads on fresh link", freshReads > 0)
+        }
     }
 }

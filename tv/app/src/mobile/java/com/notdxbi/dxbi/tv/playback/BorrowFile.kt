@@ -37,6 +37,8 @@ interface BorrowReader {
 @OptIn(UnstableApi::class)
 abstract class BorrowFile(val durationMs: Long, val sounds: List<Format>, val all: Boolean) {
     abstract fun reader(sound: Int): BorrowReader
+    /** Reads track [sound] over [bytes] instead of the connection used during [open] (needed for spare failover). */
+    open fun reader(sound: Int, bytes: BorrowBytes): BorrowReader = reader(sound)
     /** Estimated steady-state request cost for borrowing track [sound]; null if unknown */
     open fun cost(sound: Int): BorrowCost? = null
 
