@@ -15,6 +15,8 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
     with 5 seconds of the video loaded instead of 15 (`BorrowPool.kt`, `BorrowRules.kt`, `BorrowAudioSpec.lean`).
   - When no copy could be reached, Vera tries once more by itself before it says that a language couldn't be had
     (`BorrowRules.triesAgain`, `BorrowAudioSpec.lean`).
+  - A language another copy has in DTS or DTS-HD can be borrowed too. Vera didn't see such a track in an MKV and played the other copy
+    instead (`BorrowMkv.kt`).
   - A sound from another copy that the player can't play no longer closes the video: it goes on with its own sound. When all of Vera
     closed while one played, it doesn't come back by itself the next time (`BorrowedAudio.failed`, `BorrowRules.comesBack`,
     `VeraExit.kt`). Also on Android TV.

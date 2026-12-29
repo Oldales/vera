@@ -61,6 +61,8 @@ class BorrowParallelTest {
         voidSize: Int = 16,
         channels: List<Int> = emptyList(),
         flagged: Pair<Int, Long>? = null,
+        codecs: List<String> = emptyList(),
+        langs: List<String> = emptyList(),
     ): ByteArray {
         val info = part(0x1549A966, num(0x2AD7B1, 1_000_000) + part(0x4489, ByteBuffer.allocate(8).putDouble(durationSec * 1000.0).array()))
         val trackList = ByteArrayOutputStream()
@@ -77,8 +79,8 @@ class BorrowParallelTest {
             trackList.write(
                 part(
                     0xAE,
-                    num(0xD7, tn) + num(0x73C5, tn) + num(0x83, 2) + str(0x86, "A_AC3") +
-                        num(0x23E383, 32_000_000L) + num(0x9C, flagLacing) + str(0x22B59C, "spa") +
+                    num(0xD7, tn) + num(0x73C5, tn) + num(0x83, 2) + str(0x86, codecs.getOrElse(i) { "A_AC3" }) +
+                        num(0x23E383, 32_000_000L) + num(0x9C, flagLacing) + str(0x22B59C, langs.getOrElse(i) { "spa" }) +
                         (flagged?.takeIf { it.first == i }?.let { num(it.second, 1) } ?: ByteArray(0)) +
                         part(0xE1, part(0xB5, ByteBuffer.allocate(8).putDouble(48_000.0).array()) + num(0x9F, channels.getOrElse(i) { 6 }.toLong())),
                 ),
@@ -225,6 +227,18 @@ class BorrowParallelTest {
         val bytes = MemoryBytes(syntheticMkv(audioTracks = 1, flagLacing = 1, cueCount = 10, voidParts = 14))
         assertEquals(1, BorrowFile.open(bytes).sounds.size)
         assertEquals(1, bytes.reads)
+    }
+
+    /** Media3's own reader says nothing of a DTS track before it has heard some of it */
+    @Test
+    fun aDtsTrackIsFoundInTheHeaderToo() {
+        fun open(vararg codecs: String) = BorrowFile.open(MemoryBytes(syntheticMkv(codecs.size, 0, 10, codecs = codecs.toList(), langs = listOf("fre", "ger"))))
+        val alone = open("A_DTS").sounds.single()
+        assertEquals(listOf(MimeTypes.AUDIO_DTS, "fr", 6, 48_000), listOf(alone.sampleMimeType, alone.language, alone.channelCount, alone.sampleRate))
+        val lossless = open("A_AC3", "A_DTS/LOSSLESS")
+        assertEquals(listOf(MimeTypes.AUDIO_AC3 to "fr", MimeTypes.AUDIO_DTS to "de"), lossless.sounds.map { it.sampleMimeType to it.language })
+        assertTrue("nothing in it that can't be read", lossless.all)
+        assertTrue("no sound at all", runCatching { open() }.exceptionOrNull() is BorrowRefused)
     }
 
     @Test
