@@ -116,6 +116,10 @@ class BorrowTurns {
         return true
     }
 
+    /** The current borrowed copy must be selected and have played some sound on that selection. */
+    fun heard(has: BorrowLanguage?, activeSlot: String?, selectedSlot: String?, played: Boolean): String? =
+        has?.name?.takeIf { sound == Sound.BORROWED && played && activeSlot != null && activeSlot == selectedSlot }
+
     companion object {
         /** What a language that was remembered may do on its own: never change what plays */
         fun byItself(answer: Answer) = if (answer == Answer.SWITCH) Answer.STAY else answer

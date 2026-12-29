@@ -175,7 +175,10 @@
   const veraNextCastOn = (opts) => !!(opts && opts.target === "Cast");
   const veraNextTickCast = (opts) => veraNextCastOn(opts) ||
     (!(opts && opts.target) && typeof window !== "undefined" && window.__dxbiTv && typeof window.__dxbiTv.activeTarget === "function" && window.__dxbiTv.activeTarget() === "Cast");
-  const veraNextReqKey = (key, playbackId, castOnly) => `${playbackId ? `${key}|${playbackId}` : key}${castOnly ? "|Cast" : ""}`;
+  const veraNextReqKey = (key, playbackId, castOnly, heard) =>
+    `${playbackId ? `${key}|${playbackId}` : key}${castOnly ? "|Cast" : ""}${heard ? `|audio=${encodeURIComponent(heard)}` : ""}`;
+  const veraNextHeard = (opts) => typeof opts?.heard === "string" ? opts.heard.trim() : "";
+  const veraNextLanguage = (item, heard) => (item.d.langs || []).some((lang) => veraPick.langMatch(lang, heard));
   const veraNextCheckCast = (r) => {
     if (!isCastableStream(r.item)) { veraNext.ready = null; veraNext.started = false; return false; }
     if (Array.isArray(r.spares)) r.spares = r.spares.filter(isCastableStream);
@@ -221,10 +224,14 @@
       if (veraNextCastOn(opts) && !veraNextCheckCast(r)) return null;
       // (picked for a TV, and the video goes on in the phone's player since: the phone plays more than that)
       if (r.castOnly && !veraNextCastOn(opts)) return null;
+      const heard = veraNextHeard(opts);
+      if (heard && heard !== r.heard && !veraNextLanguage(r.item, heard)) return null;
+      if (veraLast.isFailedRoute(r.videoId, r.hash)) return null;
       return r;
     },
     commit(r) {
       if (typeof veraNext === "undefined" || !r || veraNext.ready !== r || isGuestInParty()) return null;
+      if ((r.viewer != null && r.viewer !== veraNext.viewerId()) || veraLast.isFailedRoute(r.videoId, r.hash)) return null;
       veraNext.ready = null;
       if (IN_TV && typeof veraTvList !== "undefined" && veraTvList && r.tvItems) {
         const selected = { streamPath: { id: r.videoId }, metaPath: { id: r.metaId, type: r.type } };
@@ -246,7 +253,8 @@
         };
       }
       quickPlay.veraSparesVideoId = r.videoId;
-      quickPlay.spares = r.spares.slice(0, 1);
+      // (one that failed since the pick was made is no spare)
+      quickPlay.spares = r.spares.filter((x) => !veraLast.isFailedRoute(r.videoId, x.st.deepLinks.player)).slice(0, 1);
       veraLast.track(r.videoId, r.metaId, false, r.item, false); // (Vera: section 24)
       if (r.resolvedUrl && r.item && r.item.st && r.item.st.url && Date.now() - r.at < 15 * 60000 && typeof veraLink !== "undefined" && veraLink.rememberResolved) {
         veraLink.rememberResolved(r.item.st.url, r.resolvedUrl);
@@ -266,7 +274,7 @@
       if (currentRoute() !== "player" || parts.length < 8 || !routeType || routeType === "movie") return null;
       const ms = Math.max(1000, Math.min(Number(timeoutMs) || 8000, 15000));
       const deadlineAt = Date.now() + ms;
-      const promise = veraNext.start(location.hash.split("?")[0], { playbackId, onDemand: true, deadlineAt, ...(veraNextCastOn(opts) ? { target: "Cast" } : {}) });
+      const promise = veraNext.start(location.hash.split("?")[0], { playbackId, onDemand: true, deadlineAt, heard: veraNextHeard(opts), ...(veraNextCastOn(opts) ? { target: "Cast" } : {}) });
       let timer = null;
       try {
         await Promise.race([promise, new Promise((r) => { timer = setTimeout(r, ms); })]);
@@ -307,7 +315,8 @@
     start(key, opts = {}) {
       const playbackId = (opts && opts.playbackId) || "";
       const castOnly = veraNextCastOn(opts);
-      const reqKey = veraNextReqKey(key, playbackId, castOnly);
+      const heard = veraNextHeard(opts);
+      const reqKey = veraNextReqKey(key, playbackId, castOnly, heard);
       const viewer = this.viewerId();
       if (this.inflight && this.inflight.key === reqKey && this.inflight.viewer === viewer) {
         if (opts && opts.onDemand && typeof this.inflight.accelerate === "function") {
@@ -335,7 +344,7 @@
       };
       const durSec = Number(opts && opts.durSec) || 0;
       const backoffMs = () => Math.min(30000, Math.max(5000, durSec > 0 ? (durSec * 1000) / 4 : 15000));
-      const promise = this.prepare(reqKey, viewer, { playbackId, accel, isRetry, ...(castOnly ? { target: "Cast" } : {}) }).then((ok) => {
+      const promise = this.prepare(reqKey, viewer, { playbackId, accel, isRetry, heard, ...(castOnly ? { target: "Cast" } : {}) }).then((ok) => {
         if (ok === false && this.key === reqKey && this.retries < 2) {
           this.retries++;
           this.started = false;
@@ -359,6 +368,7 @@
       const onTv = IN_TV && (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv");
       const playbackId = (opts && opts.playbackId) || "";
       const castOnly = !!(opts && opts.target === "Cast");
+      const heard = veraNextHeard(opts);
       const accel = (opts && opts.accel) || { onDemand: false, deadlineAt: 0, listen: () => () => {} };
       const stillLive = () => !this.gone && this.key === key && this.viewerId() === viewer;
       // (H2: who the next episode's list is for, before anything is awaited)
@@ -512,8 +522,28 @@
         }) : [];
       }
       if (!stillLive()) return true;
-      const items = normalize(fetched, true);
-      const eligible = items.filter((x) => isEligible(x) && !x.d?.offTitle);
+      const link = async (it) => {
+        const encoded = await this.encodeStream(it.st);
+        if (typeof encoded !== "string" || !encoded) throw new Error("no stream link");
+        return `#/player/${encodeURIComponent(encoded)}/${encodeURIComponent(it.transportUrl)}/${encodeURIComponent(metaBase)}/${encodeURIComponent(cur.type)}/${encodeURIComponent(cur.metaId)}/${encodeURIComponent(next.id)}`;
+      };
+      const withLink = async (it) => ({ ...it, st: { ...it.st, deepLinks: { player: await link(it) } } });
+      const linked = new Map();
+      let eligible = normalize(fetched, true).filter((x) => isEligible(x) && !x.d?.offTitle);
+      // Encoding the entire list is only needed when this episode has a failed route to compare with.
+      if (eligible.length && (veraLast.failedRouteOf(next.id, viewer) || veraLast.hasTransientRoute(next.id, viewer))) {
+        const results = await Promise.allSettled(eligible.map(withLink));
+        if (!stillLive()) return true;
+        const failed = veraLast.failedNow(next.id, viewer);
+        eligible = eligible.filter((raw, i) => {
+          const result = results[i];
+          if (result.status !== "fulfilled") return false;
+          if (failed(result.value.st.deepLinks.player)) return false;
+          linked.set(raw, result.value);
+          return true;
+        });
+      }
+      const encode = (it) => linked.get(it) || withLink(it);
       if (hasEmbedded && !eligible.length) return true;
       // the stream playing now is the viewer's last choice (its file name is this episode's own, so it
       // isn't compared as a name: vera/picker/core.js compares its release group, given as "release")
@@ -534,16 +564,15 @@
             bingeGroup: h.bingeGroup,
             ...(dn.res > 0 ? { res: dn.res } : {}),
             ...(dn.provider && dn.provider !== "Unknown" ? { provider: dn.provider } : {}),
-            langs: dn.langs,
+            langs: heard ? [heard] : dn.langs,
           }
-        : quickPlay.memory(cur.metaId);
+        : heard ? { ...quickPlay.memory(cur.metaId), langs: [heard] } : quickPlay.memory(cur.metaId);
       // (the quality the viewer tapped for this title on the TV, while that's what plays: castNextQuality in PickerSpec.lean)
       const veraAsked = quickPlay.veraCastQuality;
       if (veraAsked && castOnly && dn && veraAsked.metaId === cur.metaId && veraAsked.res === dn.res) Object.assign(options, { limit: veraAsked.res, _target: veraAsked.res });
       else if (veraAsked) quickPlay.veraCastQuality = null;
       const forTarget = (fn) => (castOnly && typeof veraPick.withCasting === "function" ? veraPick.withCasting(true, fn) : fn());
-      const pickPool = castOnly ? items.filter((x) => isCastableStream(x) && !x.d?.offTitle) : items;
-      const choice = eligible.length ? forTarget(() => veraPick.choose(pickPool, memory, { ...options, fallback: "best" })) : null;
+      const choice = eligible.length ? forTarget(() => veraPick.choose(eligible, memory, { ...options, fallback: "best" })) : null;
       // (where the page itself plays the video: an app's own player never reads the page's cache, so a start fetched into
       // it there is a megabyte for nothing)
       const pagePlays = !IN_TV && (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "desktop");
@@ -552,12 +581,6 @@
         if (pagePlays && !castOnly && !hasEmbedded && !opts.isRetry && settings.preloadNext && typeof prefetch !== "undefined" && prefetch.run) prefetch.run({ ...cur, hints: h }, next).catch(() => { /* as dx.bi */ });
         return !anyAddonFailed;
       }
-      const link = async (it) => {
-        const encoded = await this.encodeStream(it.st);
-        if (typeof encoded !== "string" || !encoded) throw new Error("no stream link");
-        return `#/player/${encodeURIComponent(encoded)}/${encodeURIComponent(it.transportUrl)}/${encodeURIComponent(metaBase)}/${encodeURIComponent(cur.type)}/${encodeURIComponent(cur.metaId)}/${encodeURIComponent(next.id)}`;
-      };
-      const withLink = async (it) => ({ ...it, st: { ...it.st, deepLinks: { player: await link(it) } } });
       const dedupeKeyOf = (x) => veraPick.dedupeKey(x) || (x && x.hint && x.hint.infoHash ? "ih:" + x.hint.infoHash : null);
       // (its link must answer with the file, else the next safe one from up to 6 deduplicated eligible candidates)
       const candidates = forTarget(() => veraStreamPicker.buildProbeCandidates(eligible, choice.item, options, { max: 6 }));
@@ -575,11 +598,11 @@
         return !(anyAddonFailed || probeInfo.transient);
       }
       // Encode winner FIRST so an unencodable spare/pool item can never discard the winner
-      const item = await withLink(good);
+      const item = await encode(good);
       const spares = [];
       const rawSpares = forTarget(() => veraPick.spares(eligible.filter((x) => !bad.has(x)), good, options));
       for (const x of rawSpares) {
-        try { spares.push(await withLink(x)); } catch (_) { /* skip unencodable */ }
+        try { spares.push(await encode(x)); } catch (_) { /* skip unencodable */ }
       }
       // One playable pick per resolution tier [out] lacks, for Episode 2's Quality menu (until [more]() is false)
       const addTiers = async (out, seenRaw, more = () => true) => {
@@ -591,7 +614,7 @@
           const pick = forTarget(() => (veraPick.choose(usable.filter((x) => x.d && x.d.res === r), null, { torrents: options.torrents, desiredLangs: options.desiredLangs, fallback: "best" }) || {}).item);
           if (pick && !seenRaw.has(pick) && forTarget(() => veraPick.playable(pick.d))) {
             seenRaw.add(pick);
-            try { out.push(await withLink(pick)); } catch (_) { /* skip unencodable */ }
+            try { out.push(await encode(pick)); } catch (_) { /* skip unencodable */ }
           }
         }
         return out;
@@ -612,14 +635,14 @@
           if (out.length >= cap) break;
           if (seenRaw.has(x) || bad.has(x) || !addKey(x)) continue;
           seenRaw.add(x);
-          try { out.push(await withLink(x)); } catch (_) { /* skip unencodable */ }
+          try { out.push(await encode(x)); } catch (_) { /* skip unencodable */ }
         }
         // Ensure every distinct resolution tier has a playable pick for Episode 2's Quality menu
         return addTiers(out, seenRaw);
       };
       if (!stillLive()) return true;
       const resolvedUrl = typeof veraLink !== "undefined" && veraLink.resolved && good.st && good.st.url ? veraLink.resolved(good.st.url) : "";
-      const readyObj = { metaId: cur.metaId, type: cur.type, meta: veraMetaObj, fromVideoId: cur.videoId, videoId: next.id, viewer, playbackId, hash: item.st.deepLinks.player, item, spares, pool: onTv ? undefined : [item, ...spares], tvItems: onTv ? [item, ...spares] : undefined, options, resolvedUrl, castOnly, at: Date.now() };
+      const readyObj = { metaId: cur.metaId, type: cur.type, meta: veraMetaObj, fromVideoId: cur.videoId, videoId: next.id, viewer, playbackId, hash: item.st.deepLinks.player, item, spares, pool: onTv ? undefined : [item, ...spares], tvItems: onTv ? [item, ...spares] : undefined, options, resolvedUrl, castOnly, heard, at: Date.now() };
       if (accel.onDemand) {
         // (REV 132) Asked for now: no full 16-24 encode pool, but one pick per missing resolution tier while the
         // deadline allows, in the published pool itself so Episode 2's Quality menu keeps every tier.

@@ -1101,7 +1101,7 @@ describe("vera/playback/up-next.js: Cast target requires castable stream and re-
       veraSameFile: () => false,
       isUsableStream: picker.isUsableStream,
       veraPick: picker.veraPick,
-      veraLast: { track: (...a) => tracks.push(a) },
+      veraLast: { track: (...a) => tracks.push(a), failedRouteOf: () => null, hasTransientRoute: () => false, isFailedRoute: () => false },
       veraStreamPicker: {
         prepareStreams: ({ rawEntries }) => (rawEntries || []).map(({ st, addon }) => ({
           st,

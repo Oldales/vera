@@ -8,7 +8,7 @@ import { join, resolve } from "node:path";
 import { describe, test } from "node:test";
 import vm from "node:vm";
 import { createPlaybackHandoff } from "../../bridge/playback.js";
-import { createPlaybackSession } from "../../bridge/playback-session.js";
+import { classifyCloseOutcome, createPlaybackSession } from "../../bridge/playback-session.js";
 import { createPluginAdapter } from "../../bridge/plugin-adapter.js";
 import { createRetryCloseController } from "../../bridge/playback/retry-close.js";
 import { repoRoot as _veraRepoRoot } from "../repo.mjs";
@@ -200,19 +200,20 @@ test("a current Android player close can still move to the next episode", { skip
   assert.deepEqual(calls, [["progress", 2000], ["replace", "#/player/next"]]);
 });
 
-function plugin() {
+// [saved]: what an app started before kept; [clock]: { now }, the time in the plugin
+function plugin({ saved = new Map(), clock = null, viewers = { key: (k) => `viewer1.${k}` } } = {}) {
   const a = source.indexOf("  const FLAG_LANG = {"), b = source.indexOf("  const streamTools = {", a);
   assert.ok(a > 0 && b > a, "dx.bi changed its plugin");
-  const saved = new Map();
   const remembered = [];
   const ctx = {
     settings: { veraMaxRate: "25", veraHdrScreen: "no" },
     window: {},
     store: { get: (k, d) => (saved.has(k) ? JSON.parse(saved.get(k)) : d), set: (k, v) => saved.set(k, JSON.stringify(v)) },
-    viewers: { key: (k) => `viewer1.${k}` },
+    viewers,
     quickPlay: { remember: (id, entry) => remembered.push({ id, entry }) },
+    ...(clock ? { Date: class extends Date { static now() { return clock.now; } } } : {}),
   };
-  const api = vm.runInNewContext(`${source.slice(a, b)}\n({ veraLast, describeStream })`, ctx);
+  const api = vm.runInNewContext(`${source.slice(a, b)}\n({ veraLast, veraStreamPicker, describeStream })`, ctx);
   return { ...api, saved, remembered };
 }
 
@@ -382,6 +383,203 @@ describe("the stream that last played (phone)", { skip }, () => {
     assert.match(source, /veraPlayed: \(played, failed, opts\) => \{ try \{ stats\.flush\(\); \} catch \(_\) \{ \/\* no stats here \*\/ \} return veraLast\.closed\(!!played, !!failed, opts\); \}/);
     assert.match(source, /\/\/ \(Vera: a library file plays as it is[^\n]*\n[^\n]*\n\s+quickPlay\.spares = \[\]; veraLast\.pending = null;/);
     assert.match(source, /if \(veraLabel && veraNextItem\) veraLast\.again\(veraNextItem\);/);
-    assert.match(source, /quickPlay\.spares = r\.spares\.slice\(0, 1\);\n\s+veraLast\.track\(r\.videoId, r\.metaId, false, r\.item, false\);/);
+    assert.match(source, /quickPlay\.spares = r\.spares\.filter\(\(x\) => !veraLast\.isFailedRoute\(r\.videoId, x\.st\.deepLinks\.player\)\)\.slice\(0, 1\);\n\s+veraLast\.track\(r\.videoId, r\.metaId, false, r\.item, false\);/);
+  });
+});
+
+// A link that failed is skipped until its time is over, and never for ever: StreamRetrySpec.lean, section 7. The better copy
+// (1080p) fails, the backup (720p) plays, and the link works again: when does Play go back to it?
+describe("a failed link's time (StreamRetrySpec section 7)", { skip }, () => {
+  const MINUTE = 60000, HOUR = 60 * MINUTE, DAY = 24 * HOUR;
+  const GOOD = "#/player/good", BACKUP = "#/player/backup", ID = "tt99999901", KEY = "veraLast:viewer1";
+  const START = 1_800_000_000_000;
+
+  function world({ record } = {}) {
+    const clock = { now: START };
+    const saved = new Map(record ? [[KEY, JSON.stringify({ [ID]: record })]] : []);
+    let app, good, backup;
+    const start = () => {
+      app = plugin({ saved, clock, viewers: { current: () => ({ id: "viewer1" }), key: (k) => `${k}:viewer1` } });
+      good = stream(app.describeStream, GOOD, { filename: "Quiet.Harbour.1080p.WEB-DL.mkv", name: "1080p" });
+      backup = stream(app.describeStream, BACKUP, { filename: "Quiet.Harbour.720p.WEB-DL.mkv", name: "720p" });
+    };
+    start();
+    const pick = (resuming) => app.veraStreamPicker.selectStreams({
+      items: [backup, good], videoId: ID, metaId: ID, isMovie: true, options: { torrents: true },
+      resuming, fromStart: !resuming, hints: { useLastStream: true },
+    }).item.st.deepLinks.player;
+    const w = {
+      clock, saved, restart: start,
+      after(ms) { clock.now += ms; return w; },
+      // as the page tells it (retry-close.js): the outcome of what the player said
+      fails(link, code, error, resumed) {
+        const item = link === GOOD ? good : backup;
+        const o = classifyCloseOutcome({ error, veraFailed: code, veraResumed: resumed ? {} : null, veraRendered: false, playedMs: 0 });
+        const more = { ...(o.closeTransient ? { transient: true } : {}), ...(o.kind ? { kind: o.kind } : {}) };
+        if (resumed) {
+          app.veraLast.trackResume(ID, link, { playbackId: "p1", viewer: "viewer1", state: { selected: { stream: item.st } } });
+          app.veraLast.closed(false, true, { playbackId: "p1", viewer: "viewer1", linkFailed: o.linkError && !o.transient, ...more });
+        } else {
+          app.veraLast.track(ID, ID, true, item, false);
+          app.veraLast.closed(false, true, ...(Object.keys(more).length ? [more] : []));
+        }
+        return w;
+      },
+      plays(link) {
+        app.veraLast.track(ID, ID, true, link === GOOD ? good : backup, false);
+        app.veraLast.closed(true, false);
+        return w;
+      },
+      picks: () => ({ startingOver: pick(false), resuming: pick(true) }),
+      record: () => JSON.parse(saved.get(KEY))[ID],
+      last: () => app.veraLast,
+    };
+    return w;
+  }
+  const waits = { startingOver: BACKUP, resuming: BACKUP };
+  const over = { startingOver: GOOD, resuming: BACKUP }; // (resuming mid-film stays on the copy that was playing)
+
+  const KINDS = [
+    ["HTTP 403", "ERROR_CODE_IO_BAD_HTTP_STATUS", "the server refused it (HTTP 403)", DAY],
+    ["HTTP 404", "ERROR_CODE_IO_BAD_HTTP_STATUS", "the server refused it (HTTP 404)", DAY],
+    ["HTTP 410", "ERROR_CODE_IO_BAD_HTTP_STATUS", "the server refused it (HTTP 410)", DAY],
+    ["a broken file", "ERROR_CODE_PARSING_CONTAINER_MALFORMED", "parsing container malformed", 30 * DAY],
+    ["a decoder that failed", "ERROR_CODE_DECODING_FAILED", "this phone can't decode its picture or sound", 30 * DAY],
+    ["a failure that says nothing", null, "unspecified", DAY],
+  ];
+  for (const [name, code, error, limit] of KINDS) for (const resumed of [false, true]) {
+    test(`${name}${resumed ? ", resumed from Continue Watching" : ""}: skipped for ${limit / DAY} day(s), then Play goes back to it`, () => {
+      const w = world().fails(GOOD, code, error, resumed).plays(BACKUP);
+      assert.deepEqual(w.picks(), waits, "right after");
+      w.after(6 * MINUTE);
+      assert.deepEqual(w.picks(), waits, "after 6 minutes");
+      w.restart();
+      assert.deepEqual(w.picks(), waits, "after a restart");
+      w.clock.now = START + limit - 1;
+      assert.deepEqual(w.picks(), waits, "just before its limit");
+      w.after(1);
+      assert.deepEqual(w.picks(), over, "at its limit, in an app that was closed in between");
+      // (and in the list in memory, with no restart)
+      const open = world().fails(GOOD, code, error, resumed).plays(BACKUP).after(limit - 1);
+      assert.deepEqual(open.picks(), waits);
+      open.after(1);
+      assert.deepEqual(open.picks(), over, "at its limit, in an app that stayed open");
+    });
+  }
+
+  test("a dropped connection still clears after 5 minutes, and is never saved", () => {
+    const w = world().fails(GOOD, "ERROR_CODE_IO_NETWORK_CONNECTION_FAILED", "the connection failed").plays(BACKUP);
+    assert.deepEqual(w.picks(), waits, "right after");
+    assert.equal("failedRoutes" in w.record(), false);
+    w.after(6 * MINUTE);
+    assert.deepEqual(w.picks(), over);
+  });
+
+  test("failing again starts the time over", () => {
+    for (const restart of [false, true]) {
+      const w = world().fails(GOOD, ...KINDS[1].slice(1, 3)).plays(BACKUP).after(DAY);
+      assert.deepEqual(w.picks(), over);
+      w.fails(GOOD, ...KINDS[1].slice(1, 3)).plays(BACKUP);
+      if (restart) w.restart();
+      w.after(DAY - 1);
+      assert.deepEqual(w.picks(), waits, "a day from the second time");
+      w.after(1);
+      assert.deepEqual(w.picks(), over);
+    }
+  });
+
+  test("tapped and failing again before its time: over from then, and a broken file stays one", () => {
+    const gone = world().fails(GOOD, ...KINDS[1].slice(1, 3)).plays(BACKUP).after(DAY / 2).fails(GOOD, ...KINDS[1].slice(1, 3)).plays(BACKUP);
+    gone.restart();
+    gone.after(DAY - 1);
+    assert.deepEqual(gone.picks(), waits);
+    gone.after(1);
+    assert.deepEqual(gone.picks(), over);
+    const broken = world().fails(GOOD, ...KINDS[3].slice(1, 3)).plays(BACKUP).after(DAY).fails(GOOD, ...KINDS[1].slice(1, 3)).plays(BACKUP);
+    broken.after(29 * DAY);
+    assert.deepEqual(broken.picks(), waits, "a 404 a day later doesn't free it sooner than it would have been");
+    broken.after(DAY);
+    assert.deepEqual(broken.picks(), over);
+  });
+
+  test("a repeat after a clock rollback keeps the later deadline across restart", () => {
+    const w = world().fails(GOOD, ...KINDS[1].slice(1, 3)).plays(BACKUP).after(-HOUR);
+    w.fails(GOOD, ...KINDS[1].slice(1, 3)).plays(BACKUP);
+    w.restart();
+    w.after(DAY);
+    assert.deepEqual(w.picks(), waits, "the original deadline is still an hour away");
+    w.after(HOUR);
+    assert.deepEqual(w.picks(), over);
+  });
+
+  test("a broken route survives five newer short failures across restart", () => {
+    const w = world().fails(GOOD, ...KINDS[3].slice(1, 3)).plays(BACKUP).after(HOUR);
+    for (let i = 1; i <= 5; i++) w.last().invalidateRoute(ID, `#/player/other${i}`, "", "gone");
+    w.restart();
+    assert.deepEqual(w.picks(), waits);
+    assert.equal(w.record().failedRoutes.length, 5);
+    assert.ok(w.record().failedRoutes.includes(GOOD), "the old-format list still has the longer cooldown");
+    assert.equal(w.record().failedRoute, "#/player/other5");
+  });
+
+  test("the backup played every hour doesn't put it off, saved by this version or an older one", () => {
+    const old = { key: "/player/backup", route: BACKUP, filename: "Quiet.Harbour.720p.WEB-DL.mkv", addon: "AIOStreams", failedRoutes: [GOOD], failedRoute: GOOD, t: START };
+    for (const w of [world().fails(GOOD, ...KINDS[1].slice(1, 3)).plays(BACKUP), world({ record: old })]) {
+      for (let h = 1; h < 24; h++) {
+        w.after(HOUR).plays(BACKUP);
+        assert.deepEqual(w.picks(), waits, `after ${h} h`);
+      }
+      w.after(HOUR);
+      assert.deepEqual(w.picks(), over);
+      w.plays(BACKUP);
+      assert.equal("failedRoutes" in w.record(), false, "and nothing of it is kept any more");
+    }
+  });
+
+  test("saved by an older version, with no time of its own: a day from the title's own", () => {
+    const record = (t, more = { failedRoutes: [GOOD], failedRoute: GOOD }) => ({ key: "/player/backup", route: BACKUP, ...more, ...(t === undefined ? {} : { t }) });
+    assert.deepEqual(world({ record: record(START - 68 * DAY) }).picks(), over, "those already stuck are freed");
+    assert.deepEqual(world({ record: record(START - HOUR) }).picks(), waits, "one that failed just before the update waits");
+    assert.deepEqual(world({ record: record(START - HOUR, { failedRoute: GOOD }) }).picks(), waits, "from before the list");
+    // (no time to be found anywhere, or one that makes no sense: it's over)
+    for (const t of [undefined, null, 0, -5, "soon", START + 400 * DAY]) assert.deepEqual(world({ record: record(t) }).picks(), over, String(t));
+  });
+
+  test("a clock that was wrong: it still ends", () => {
+    // (the phone's clock was an hour ahead when it failed)
+    const w = world().fails(GOOD, ...KINDS[1].slice(1, 3)).plays(BACKUP).after(-HOUR);
+    assert.deepEqual(w.picks(), waits, "not tried again at once");
+    w.after(DAY + HOUR);
+    assert.deepEqual(w.picks(), over);
+    // (years ahead)
+    const far = world().fails(GOOD, ...KINDS[3].slice(1, 3)).plays(BACKUP).after(-900 * DAY);
+    assert.deepEqual(far.picks(), over);
+  });
+
+  test("the saved record is still one an older version reads, and gives it up once it's over", () => {
+    const w = world().fails(GOOD, ...KINDS[1].slice(1, 3)).plays(BACKUP);
+    const r = w.record();
+    assert.deepEqual(r.failedRoutes, [GOOD], "plain links, as before");
+    assert.equal(r.failedRoute, GOOD);
+    assert.deepEqual(r.failedTimes, { [GOOD]: { t: START, kind: "gone" } });
+    // (an older version keeps what it doesn't know when another link fails, and has no time for that one)
+    const mixed = { ...r, failedRoutes: [GOOD, "#/player/other"], failedRoute: "#/player/other", t: START };
+    const back = world({ record: mixed });
+    assert.equal(back.last().isFailedRoute(ID, "#/player/other"), true);
+    back.after(DAY);
+    assert.equal(back.last().isFailedRoute(ID, "#/player/other"), false);
+    assert.deepEqual(back.picks(), over);
+  });
+
+  test("an expired link leaves room in the list for one that still waits", () => {
+    const w = world();
+    const last = w.last();
+    last.invalidateRoute(ID, "#/player/f0", "", "broken");
+    for (let i = 1; i <= 4; i++) last.invalidateRoute(ID, `#/player/f${i}`, "", "gone");
+    w.after(DAY);
+    for (let i = 5; i <= 8; i++) last.invalidateRoute(ID, `#/player/f${i}`, "", "gone");
+    w.restart();
+    assert.equal(w.last().isFailedRoute(ID, "#/player/f0"), true, "the four that were over went first");
+    assert.deepEqual(w.record().failedRoutes, ["f0", "f5", "f6", "f7", "f8"].map((f) => `#/player/${f}`));
   });
 });

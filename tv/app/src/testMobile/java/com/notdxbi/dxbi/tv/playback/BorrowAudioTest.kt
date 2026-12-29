@@ -179,6 +179,30 @@ class BorrowAudioTest {
         for (a in BorrowTurns.Answer.entries) assertTrue(BorrowTurns.byItself(a) != BorrowTurns.Answer.SWITCH)
     }
 
+    @Test fun onlySoundThatPlaysFromAnotherCopyIsToldAsHeard() {
+        val french = BorrowLanguage("French", "fra")
+        val latin = BorrowLanguage("Spanish (Latino)", "spa", "latin")
+        val t = BorrowTurns()
+        assertEquals(null, t.heard(null, null, "own", played = false))
+        val first = t.pick()
+        assertEquals(null, t.heard(null, null, "own", played = false))
+        t.found(first, BorrowTurns.Answer.BORROW)
+        assertEquals("French", t.heard(french, "a", "a", played = true))
+        assertEquals(null, t.heard(french, "a", "own", played = false))
+        val second = t.pick()
+        assertEquals("French", t.heard(french, "a", "a", played = true))
+        t.found(second, BorrowTurns.Answer.BORROW)
+        assertEquals(null, t.heard(latin, "b", "a", played = false))
+        assertEquals(null, t.heard(latin, "b", "b", played = false))
+        assertEquals("Spanish (Latino)", t.heard(latin, "b", "b", played = true))
+        t.pickOwn()
+        assertEquals(null, t.heard(latin, "b", "b", played = true))
+        val third = t.pick()
+        t.found(third, BorrowTurns.Answer.BORROW)
+        assertTrue(t.lost(third))
+        assertEquals(null, t.heard(french, "a", "a", played = true))
+    }
+
     // ---- Reading only the sound
 
     @Test fun anMkvsSoundIsTheSameAsTheWholeFiles() {
@@ -449,9 +473,13 @@ class BorrowAudioTest {
         track.go(11_000_000)
         val stream = track.Stream()
         assertTrue(stream.isReady)
+        assertFalse(track.playedAt(11_100_000))
         assertEquals(11_000_000L, read(stream))
+        assertFalse(track.playedAt(11_000_000))
+        assertTrue(track.playedAt(11_020_000))
         assertEquals(11_020_000L, read(stream))
         track.go(10_500_000)
+        assertFalse(track.playedAt(10_520_000))
         assertEquals("a short jump back is there already", 10_500_000L, read(stream))
         assertEquals(1, reader.seeks.size)
         track.go(40_000_000)

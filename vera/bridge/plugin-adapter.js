@@ -174,7 +174,7 @@ export function createPluginAdapter({ win: window = globalThis } = {}) {
         ? (nextApi.veraNextCommit(candidate) || null)
         : null;
     },
-    link: (isPhone) => nextUp.apiFor(isPhone)?.veraNextLink?.() ?? null,
+    link: (isPhone, opts) => nextUp.apiFor(isPhone)?.veraNextLink?.(opts) ?? null,
     linkAsync: (isPhone, timeoutMs, opts) => {
       const nextApi = nextUp.apiFor(isPhone);
       return typeof nextApi?.veraNextLinkAsync === "function"

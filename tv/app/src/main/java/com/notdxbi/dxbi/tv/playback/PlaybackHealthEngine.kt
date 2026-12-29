@@ -892,3 +892,10 @@ internal class PlaybackHealthEngine(
         const val DOWNGRADE_HIDE_SMOOTH_MS = 30_000L
     }
 }
+
+/**
+ * Whether a slow connection can be why the player stopped with [errorCode]. Not for a file it couldn't read or decode
+ * (ExoPlayer's codes from 3000 up): that is told as it is, so the link is skipped as a broken one and the next pick isn't
+ * made smaller for it (`withSlowConnection` in StreamRetrySpec.lean).
+ */
+internal fun veraBlamesConnection(errorCode: Int): Boolean = errorCode < 3000
