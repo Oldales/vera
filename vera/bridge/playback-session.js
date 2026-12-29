@@ -30,13 +30,39 @@ export function veraBandwidthOrder(next, ratesByLink, maxMbps) {
   return [...next.filter(light), ...next.filter((link) => !light(link))];
 }
 
-export function orderRetryStreams(next, { traitsByLink, failedTraits, ratesByLink, maxRetryMbps, tried } = {}) {
+// Class A errors where a byte-identical copy on another host can succeed (StreamRetrySpec.lean, section 8).
+export const VERA_MIRROR_RETRY_CODES = new Set([
+  "ERROR_CODE_IO_BAD_HTTP_STATUS",
+  "ERROR_CODE_IO_FILE_NOT_FOUND",
+  "ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE",
+  "ERROR_CODE_IO_NETWORK_CONNECTION_FAILED",
+  "ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT",
+]);
+
+export function isMirrorRetryCode(code) {
+  return VERA_MIRROR_RETRY_CODES.has(String(code || "").toUpperCase());
+}
+
+export function orderRetryStreams(next, { traitsByLink, failedTraits, ratesByLink, maxRetryMbps, tried, mirrors, failureCode } = {}) {
   const seen = tried instanceof Set ? tried : new Set(tried || []);
-  return veraBandwidthOrder(
+  const mirrorLinks = [];
+  const mirrorKeys = new Set();
+  if (Array.isArray(mirrors) && mirrors.length && isMirrorRetryCode(failureCode)) {
+    for (const link of mirrors) {
+      if (mirrorLinks.length >= 3) break;
+      if (typeof link !== "string" || !/^#\/player\//.test(link)) continue;
+      const k = link.split("?")[0];
+      if (seen.has(k) || mirrorKeys.has(k)) continue;
+      mirrorKeys.add(k);
+      mirrorLinks.push(link);
+    }
+  }
+  const rest = veraBandwidthOrder(
     veraFailOrder(next || [], traitsByLink, failedTraits),
     ratesByLink,
     maxRetryMbps,
-  ).filter((link) => /^#\/player\//.test(link) && !seen.has(link.split("?")[0]));
+  ).filter((link) => /^#\/player\//.test(link) && !seen.has(link.split("?")[0]) && !mirrorKeys.has(link.split("?")[0]));
+  return mirrorLinks.length ? [...mirrorLinks, ...rest] : rest;
 }
 
 export function narrowRetryFailure(closing, { veraFailed, traitsOfLabel } = {}) {

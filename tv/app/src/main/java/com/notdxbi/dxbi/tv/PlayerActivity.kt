@@ -2118,17 +2118,7 @@ class PlayerActivity : AppCompatActivity() {
         }
     }
 
-    private fun hasVeraSpare(stream: JSONObject): Boolean {
-        val candidates = stream.optJSONArray("veraNext") ?: return false
-        val tried = mutableSetOf(stream.optString("hash").substringBefore('?'))
-        stream.optJSONArray("veraTried")?.let { links ->
-            for (i in 0 until links.length()) tried.add(links.optString(i).substringBefore('?'))
-        }
-        return (0 until candidates.length()).any { i ->
-            val link = candidates.optString(i)
-            link.startsWith("#/player/") && link.substringBefore('?') !in tried
-        }
-    }
+    private fun hasVeraSpare(stream: JSONObject): Boolean = veraHasSpare(stream)
 
     /** Errors about the file itself (its format or codecs), not the connection: another player may manage */
     private fun cantHandle(error: PlaybackException): Boolean = error.errorCode in setOf(
@@ -2191,6 +2181,43 @@ class PlayerActivity : AppCompatActivity() {
                 false
             }
         }
+        private val VERA_MIRROR_ERRORS = setOf(
+            PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
+            PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND,
+            PlaybackException.ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE,
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+        )
+
+        private fun veraTriedKeys(stream: JSONObject): Set<String> {
+            val tried = mutableSetOf(stream.optString("hash").substringBefore('?'))
+            stream.optJSONArray("veraTried")?.let { links ->
+                for (i in 0 until links.length()) tried.add(links.optString(i).substringBefore('?'))
+            }
+            return tried
+        }
+
+        internal fun veraHasSpare(stream: JSONObject): Boolean {
+            val candidates = stream.optJSONArray("veraNext") ?: return false
+            val tried = veraTriedKeys(stream)
+            return (0 until candidates.length()).any { i ->
+                val link = candidates.optString(i)
+                link.startsWith("#/player/") && link.substringBefore('?') !in tried
+            }
+        }
+
+        internal fun veraHasMirror(stream: JSONObject): Boolean {
+            val candidates = stream.optJSONArray("veraMirrors") ?: return false
+            val tried = veraTriedKeys(stream)
+            return (0 until candidates.length()).any { i ->
+                val link = candidates.optString(i)
+                link.startsWith("#/player/") && link.substringBefore('?') !in tried
+            }
+        }
+
+        internal fun veraHasRetryCandidate(stream: JSONObject, errorCode: Int): Boolean =
+            veraHasSpare(stream) || (errorCode in VERA_MIRROR_ERRORS && veraHasMirror(stream))
+
         // A lost network connection would fail every stream in the same way.
         private val VERA_TRY_NEXT = setOf(
             PlaybackException.ERROR_CODE_DECODING_FAILED, PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,

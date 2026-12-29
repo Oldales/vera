@@ -65,6 +65,16 @@ export function createPluginAdapter({ win: window = globalThis } = {}) {
     // (what a slow connection can be offered: the player's own list, not the Quality menu's)
     lighter: (videoId, hash) => window.__dxbi?.veraLighterStreams?.(videoId, hash) || [],
     order: (videoId) => window.__dxbi?.veraStreamOrder?.(videoId) || [],
+    mirrors: (videoId, link, opts) => (
+      typeof window.__dxbi?.veraStreamMirrors === "function"
+        ? (opts === undefined ? window.__dxbi.veraStreamMirrors(videoId, link) : window.__dxbi.veraStreamMirrors(videoId, link, opts)) || []
+        : []
+    ),
+    mirrorMap: (videoId, links, opts) => (
+      typeof window.__dxbi?.veraStreamMirrorMap === "function"
+        ? (opts === undefined ? window.__dxbi.veraStreamMirrorMap(videoId, links) : window.__dxbi.veraStreamMirrorMap(videoId, links, opts)) || {}
+        : {}
+    ),
     traits: (videoId, links) => window.__dxbi?.veraStreamTraits?.(videoId, links) || {},
     rates: (videoId, links) => window.__dxbi?.veraStreamRates?.(videoId, links) || {},
     traitsOfLabel: (label) => {

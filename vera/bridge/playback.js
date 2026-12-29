@@ -49,6 +49,8 @@ export function createPlaybackHandoff({
   const native = host.native;
   const bridge = host.raw;
   const PHONE = host.capabilities.phone;
+  // Same-file mirror retries are enabled on Android (phone, tablet, TV) only; iPhone keeps existing retry behavior.
+  const mirrorsEnabled = !host.capabilities.serverUp && !!(host.capabilities.nativeFetch || host.capabilities.resumeFallback);
   const core = hub.core;
   const api = plugin || createPluginAdapter({ win: window });
   const dismissTorrentPrompt = (owner) => {
@@ -208,6 +210,7 @@ export function createPlaybackHandoff({
     playerState,
     pickSubtitles,
     isPhone: PHONE,
+    mirrorsEnabled,
     loc: location,
     doc: document,
     nav: navigator,
@@ -254,6 +257,7 @@ export function createPlaybackHandoff({
     playerState,
     pluginName: PLUGIN_FILENAME,
     isPhone: PHONE,
+    mirrorsEnabled,
     loc: location,
     hist: { back: goBack },
     win: window,
@@ -319,6 +323,7 @@ export function createPlaybackHandoff({
     note,
     toast,
     isPhone: PHONE,
+    mirrorsEnabled,
     stopPartyPoll,
     discardNextRoute,
     startHandoff,
@@ -807,6 +812,7 @@ export function createPlaybackHandoff({
       ...veraInfo,
       hasNextSent: !!info.next,
       veraNext: info.veraNext?.length ? info.veraNext : (info.qualities || []).map((item) => item.link),
+      ...(Array.isArray(info.veraMirrors) && info.veraMirrors.length ? { veraMirrors: info.veraMirrors.slice(0, 3) } : {}),
       veraTried: info.veraTried || [],
       started: Date.now(),
       resumed: true,

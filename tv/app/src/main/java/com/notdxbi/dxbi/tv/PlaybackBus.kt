@@ -252,6 +252,7 @@ object PlaybackBus {
             .put("veraTitle", stream.optString("veraTitle"))
             .put("veraLogAccount", stream.optString("veraLogAccount"))
             .put("veraNext", stream.optJSONArray("veraNext"))
+            .put("veraMirrors", stream.optJSONArray("veraMirrors"))
             .put("veraTried", stream.optJSONArray("veraTried"))
             .put("qualities", stream.optJSONArray("qualities"))
             .put("veraRelease", stream.optString("veraRelease"))
