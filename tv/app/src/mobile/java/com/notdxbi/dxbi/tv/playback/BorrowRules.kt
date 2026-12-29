@@ -18,8 +18,10 @@ data class BorrowFound(val opened: Boolean, val spoken: Boolean, val lengthMs: L
 object BorrowRules {
     /** Copies whose lengths are this close lined up as they are, every one of 23; of the others half didn't */
     const val CLOSE_MS = 500L
-    /** With less sound than this ahead, the next stretch of the file is read whole */
+    /** With less sound than this ahead, the file is read whole from there, in one answer that stays open (a [BorrowStream]) */
     const val FRONT_MS = 15_000L
+    /** It stays open until there's this much, or it would be asked for again a moment later */
+    const val ENOUGH_MS = FRONT_MS + 5_000L
     const val SIDE_BY_SIDE = 100
 
     fun sameLength(videoMs: Long, copyMs: Long) = videoMs > 0 && copyMs > 0 && kotlin.math.abs(videoMs - copyMs) <= CLOSE_MS
@@ -30,10 +32,10 @@ object BorrowRules {
 
     /**
      * [aheadMs]: sound without a gap from where the video is. [open]: places in the file begun and not finished. [lowMs]: how
-     * little ahead starts a new lot. [left]: requests the host may still be sent now, in thousandths.
+     * little ahead starts a new lot. [left]: requests the host may still be sent now, in thousandths. [streams]: a stream is open.
      */
-    fun next(aheadMs: Long, lowMs: Long, left: Long, open: Int, more: Boolean): Read = when {
-        aheadMs < FRONT_MS -> if (open > 0) Read.WHOLE else if (more) Read.WIDEN else Read.REST
+    fun next(aheadMs: Long, lowMs: Long, left: Long, open: Int, more: Boolean, streams: Boolean): Read = when {
+        aheadMs < (if (streams) ENOUGH_MS else FRONT_MS) -> if (open > 0) Read.WHOLE else if (more) Read.WIDEN else Read.REST
         open > 0 -> if (left < BorrowPace.RESERVE) Read.REST else Read.ROUND
         more && aheadMs < lowMs -> Read.WIDEN
         else -> Read.REST

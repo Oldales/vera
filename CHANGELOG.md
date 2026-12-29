@@ -6,6 +6,8 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Audio from another copy (Android phone and tablet)** — The player keeps loading sound from where the picture is, so another language can start sooner.
+
 - **Calmer Subtitles and Audio menus in the player (Android phone, tablet & TV, iPhone & iPad) and while casting:** both list languages now, each once, yours first
   and the rest under *More languages*. A tap plays the language's best version; a tap on the one that plays opens its
   versions (SDH, 5.1, an addon's). Subtitles go on and off with a switch next to the menu's name instead of an *Off* row, *Size and

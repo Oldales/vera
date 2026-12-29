@@ -150,9 +150,9 @@ class BorrowSource(
             playingSlotId = null
         }
 
-        override fun seekToUs(positionUs: Long): Long = inner.seekToUs(positionUs).also { playingTrack?.go(it) }
+        override fun seekToUs(positionUs: Long): Long = inner.seekToUs(positionUs).also { playingTrack?.seek(it) }
 
-        override fun readDiscontinuity(): Long = inner.readDiscontinuity().also { if (it != C.TIME_UNSET) playingTrack?.go(it) }
+        override fun readDiscontinuity(): Long = inner.readDiscontinuity().also { if (it != C.TIME_UNSET) playingTrack?.seek(it) }
 
         private class EmptyStream(private val format: Format) : SampleStream {
             private var told = false

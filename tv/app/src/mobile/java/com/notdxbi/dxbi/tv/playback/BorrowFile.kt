@@ -25,6 +25,8 @@ interface BorrowReader {
      * before (it can be none yet), or null when there's enough for now.
      */
     fun read(aheadMs: Long): List<BorrowSample>?
+    /** Nobody needs more for now: nothing is left open */
+    fun rest() {}
     /** It gave the last sound of the file */
     val ended: Boolean
 }

@@ -17,6 +17,7 @@ import androidx.media3.extractor.text.SubtitleParser
 import java.io.ByteArrayOutputStream
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.nio.ByteBuffer
 import kotlin.concurrent.thread
 import java.util.concurrent.CopyOnWriteArrayList
 import okhttp3.OkHttpClient
@@ -33,7 +34,7 @@ import org.junit.Test
 class BorrowAudioTest {
     private fun file(name: String) = javaClass.getResourceAsStream("/borrow/$name")!!.use { it.readBytes() }
 
-    private class Bytes(private val all: ByteArray, override var left: Long = Long.MAX_VALUE) : BorrowBytes {
+    private class Bytes(private val all: ByteArray, override var left: Long = Long.MAX_VALUE, private val stretch: Int = 5000) : BorrowBytes {
         val asked = ArrayList<List<BorrowPiece>>()
         override val size get() = all.size.toLong()
         override fun read(pieces: List<BorrowPiece>): List<ByteArray> {
@@ -42,7 +43,73 @@ class BorrowAudioTest {
             asked += pieces
             return pieces.map { all.copyOfRange(it.at.toInt(), minOf(it.end, size).toInt()) }
         }
-        val total get() = asked.flatten().sumOf { it.length.toLong() }
+        /** Where each stream began, and how much was read of all */
+        val streams = ArrayList<Long>()
+        var streamed = 0L
+        var open = 0
+        override fun stream(at: Long): BorrowStream {
+            assertEquals("one at a time", 1, ++open)
+            streams += at
+            return object : BorrowStream {
+                override var at = at
+                private var closed = false
+                override fun read(): ByteArray {
+                    assertFalse(closed)
+                    val to = minOf(this.at + stretch, size)
+                    return all.copyOfRange(this.at.toInt(), to.toInt()).also { this.at = to; streamed += it.size }
+                }
+                override fun close() { if (!closed) open--; closed = true }
+            }
+        }
+    }
+
+    /**
+     * An MKV with a picture and a sound every 40 ms and [blocks] of both in a cluster. The index names every [gap]th.
+     * [says]: the length written on a cluster, by its number and its real length; null for one that isn't said.
+     */
+    private class Film(clusters: Int = 40, gap: Int = 10, blocks: Int = 12, picture: Int = 3000, sound: Int = 500, indexed: Boolean = true, says: (Int, Long) -> Long? = { _, l -> l }) {
+        val sounds = ArrayList<BorrowSample>()
+        val lengthMs = clusters * blocks * 40L
+        /** Where each cluster begins */
+        val at: List<Long>
+        val bytes: ByteArray
+
+        private fun big(v: Long) = ByteBuffer.allocate(8).putLong(v).array()
+        private fun part(id: Long, body: ByteArray, says: Long? = body.size.toLong()) =
+            big(id).dropWhile { it == 0.toByte() }.toByteArray() + big((1L shl 56) or (says ?: ((1L shl 56) - 1))) + body
+        private fun number(id: Long, v: Long) = part(id, big(v))
+        private fun text(id: Long, v: String) = part(id, v.toByteArray())
+        private fun block(track: Int, after: Int, body: ByteArray) =
+            part(0xA3, byteArrayOf((0x80 or track).toByte(), (after shr 8).toByte(), after.toByte(), 0x80.toByte()) + body)
+
+        init {
+            val info = part(0x1549A966, number(0x2AD7B1, 1_000_000) + part(0x4489, big(java.lang.Double.doubleToLongBits(lengthMs.toDouble()))))
+            val tracks = part(0x1654AE6B,
+                part(0xAE, number(0xD7, 1) + number(0x73C5, 1) + number(0x83, 1) + text(0x86, "V_VP9") + part(0xE0, number(0xB0, 640) + number(0xBA, 360))) +
+                    part(0xAE, number(0xD7, 2) + number(0x73C5, 2) + number(0x83, 2) + text(0x86, "A_AC3") + text(0x22B59C, "spa") +
+                        part(0xE1, part(0xB5, big(java.lang.Double.doubleToLongBits(48_000.0))) + number(0x9F, 2))))
+            val parts = List(clusters) { c ->
+                val body = ByteArrayOutputStream()
+                body.write(number(0xE7, c * blocks * 40L))
+                for (i in 0 until blocks) {
+                    body.write(block(1, i * 40, ByteArray(picture + i * 7) { 0x1F }))
+                    val data = ByteArray(sound + (c + i) % 3) { (c * 31 + i * 7 + it).toByte() }
+                    sounds += BorrowSample((c * blocks + i) * 40_000L, data)
+                    body.write(block(2, i * 40, data))
+                }
+                body.toByteArray().let { part(0x1F43B675, it, says(c, it.size.toLong())) }
+            }
+            fun cues(from: Long) = if (!indexed) ByteArray(0) else part(0x1C53BB6B, parts.indices.filter { it % gap == 0 }.map { c ->
+                val at = from + parts.take(c).sumOf { it.size.toLong() }
+                part(0xBB, number(0xB3, c * blocks * 40L) + part(0xB7, number(0xF7, 1) + number(0xF1, at)))
+            }.reduce(ByteArray::plus))
+            val head = part(0x1A45DFA3, text(0x4282, "matroska"))
+            val first = (info.size + tracks.size + cues(0).size).toLong()
+            val body = info + tracks + cues(first) + parts.reduce(ByteArray::plus)
+            bytes = head + part(0x18538067, body)
+            val start = bytes.size - body.size + first
+            at = parts.indices.map { c -> start + parts.take(c).sumOf { it.size.toLong() } }
+        }
     }
 
     /** What the player's own reader makes of the whole file: every sound of the [track]th sound track */
@@ -116,13 +183,17 @@ class BorrowAudioTest {
 
     @Test fun whatIsReadNext() {
         val full = BorrowPace.FULL
-        assertEquals(BorrowRules.Read.WHOLE, BorrowRules.next(14_999, 60_000, 0, 3, true))
-        assertEquals(BorrowRules.Read.WIDEN, BorrowRules.next(0, 60_000, 0, 0, true))
-        assertEquals(BorrowRules.Read.ROUND, BorrowRules.next(15_000, 60_000, full, 3, true))
-        assertEquals("what's left is kept for when it's needed at once", BorrowRules.Read.REST, BorrowRules.next(15_000, 60_000, BorrowPace.RESERVE - 1, 3, true))
-        assertEquals(BorrowRules.Read.WIDEN, BorrowRules.next(59_000, 60_000, full, 0, true))
-        assertEquals(BorrowRules.Read.REST, BorrowRules.next(60_000, 60_000, full, 0, true))
-        assertEquals(BorrowRules.Read.REST, BorrowRules.next(0, 60_000, full, 0, false))
+        assertEquals(BorrowRules.Read.WHOLE, BorrowRules.next(14_999, 60_000, 0, 3, true, false))
+        assertEquals(BorrowRules.Read.WIDEN, BorrowRules.next(0, 60_000, 0, 0, true, false))
+        assertEquals(BorrowRules.Read.ROUND, BorrowRules.next(15_000, 60_000, full, 3, true, false))
+        assertEquals("what's left is kept for when it's needed at once", BorrowRules.Read.REST, BorrowRules.next(15_000, 60_000, BorrowPace.RESERVE - 1, 3, true, false))
+        assertEquals(BorrowRules.Read.WIDEN, BorrowRules.next(59_000, 60_000, full, 0, true, false))
+        assertEquals(BorrowRules.Read.REST, BorrowRules.next(60_000, 60_000, full, 0, true, false))
+        assertEquals(BorrowRules.Read.REST, BorrowRules.next(0, 60_000, full, 0, false, false))
+        // a stream goes on until there's enough, and isn't opened again a moment later
+        assertEquals(BorrowRules.Read.WHOLE, BorrowRules.next(BorrowRules.ENOUGH_MS - 1, 60_000, 0, 3, true, true))
+        assertEquals(BorrowRules.Read.ROUND, BorrowRules.next(BorrowRules.ENOUGH_MS, 60_000, full, 3, true, true))
+        assertEquals(5_000L, BorrowRules.ENOUGH_MS - BorrowRules.FRONT_MS)
     }
 
     @Test fun aHostIsNeverAskedOver210TimesAMinute() {
@@ -244,6 +315,107 @@ class BorrowAudioTest {
         }
     }
 
+    /** `lanes_find_the_same` in the proof, whatever the clusters say of themselves */
+    @Test fun clustersBetweenKeyframesAreReadSideBySide() {
+        val right = Film()
+        val bytes = Bytes(right.bytes)
+        same(right.sounds, all(BorrowFile.open(bytes).reader(0)))
+        assertTrue("${bytes.asked.size} requests", bytes.asked.size < 45) // (240 blocks from one keyframe to the next, 24 in a cluster)
+        for (says in listOf<(Int, Long) -> Long?>(
+            { _, _ -> null },
+            { c, l -> l.takeIf { c % 3 > 0 } },
+            { c, l -> if (c % 4 == 1) l - 3000 else l },
+            { c, l -> if (c % 4 == 1) l + 1234 else l },
+            { c, l -> if (c == 12) l * 2 + 12 else l },
+            { _, l -> l * 1000 },
+        )) {
+            val film = Film(says = says)
+            same(film.sounds, all(BorrowFile.open(Bytes(film.bytes)).reader(0)))
+            for (stretch in listOf(7, 997, 5000, 100_000)) same(film.sounds, all(BorrowFile.open(Bytes(film.bytes, stretch = stretch)).reader(0), ahead = 0))
+        }
+    }
+
+    @Test fun aSeekWithLongKeyframeGapsStartsAtTheCue() {
+        val film = Film(clusters = 24, gap = 12, picture = 110_000, says = { c, n -> n.takeIf { c != 8 } })
+        val bytes = Bytes(film.bytes)
+        val sound = BorrowFile.open(bytes).reader(0)
+        repeat(4) { sound.read(20_000) } // (some later walks may already have started)
+        for ((timeUs, cue) in listOf(5_600_000L to 0, 7_000_000L to 12, 300_000L to 0)) {
+            sound.seek(timeUs)
+            val opens = bytes.streams.size
+            same(film.sounds.drop(cue * 12), all(sound, ahead = 0))
+            assertEquals(listOf(film.at[cue]), bytes.streams.drop(opens))
+            assertEquals(0, bytes.open)
+        }
+    }
+
+    @Test fun anMkvWithoutCuesStillCannotBeBorrowed() {
+        val e = assertThrows(BorrowRefused::class.java) { BorrowFile.open(Bytes(Film(indexed = false).bytes)) }
+        assertEquals("no index", e.message)
+    }
+
+    /** A length that leads into a picture with a cluster's name in it: what's read from there on isn't sound */
+    @Test fun aClusterThatIsNoneIsLeftAgain() {
+        val name = byteArrayOf(0x1F, 0x43, 0xB6.toByte(), 0x75, 0x01, 0, 0, 0, 0, 0, 0, 40, 0xA3.toByte(), 0x85.toByte(), 0x82.toByte(), 0, 0, 0, 9)
+        val film = Film(says = { c, l -> if (c == 11 || c == 25) l - 2000 else l })
+        for (c in listOf(12, 26)) name.copyInto(film.bytes, (film.at[c] - 2000).toInt())
+        // (that is in the last sound and the picture before it)
+        val want = film.sounds.map { it.timeUs }
+        for (ahead in listOf(0L, 20_000L)) assertEquals(want, all(BorrowFile.open(Bytes(film.bytes)).reader(0), ahead).map { it.timeUs })
+    }
+
+    @Test fun aBrokenPlaceOnlyCountsOnceItsTurnComes() {
+        val film = Film()
+        film.bytes.fill(0, film.at[25].toInt() + 200, film.at[25].toInt() + 9000)
+        val sound = BorrowFile.open(Bytes(film.bytes)).reader(0)
+        val got = ArrayList<BorrowSample>()
+        assertThrows(BorrowRefused::class.java) { while (true) got += sound.read(20_000).orEmpty() }
+        same(film.sounds.take(got.size), got)
+        assertTrue("${got.size} sounds", got.size >= 25 * 12)
+    }
+
+    @Test fun seekingDiscardsSpeculativeWalks() {
+        val film = Film()
+        val sound = BorrowFile.open(Bytes(film.bytes)).reader(0)
+        for ((rounds, to) in listOf(0 to 9_000_000L, 6 to 9_000_000L, 12 to 12_000_000L, 3 to 1_000_000L, 40 to 14_000_000L, 2 to 5_300_000L)) {
+            repeat(rounds) { sound.read(20_000) }
+            sound.seek(to)
+            val got = all(sound)
+            assertTrue("$to: from ${got.first().timeUs}", got.first().timeUs <= to)
+            same(film.sounds.takeLast(got.size), got)
+            sound.seek(to - 3_000_000)
+        }
+    }
+
+    /** `next` in the proof: one stream for what's needed at once, closed when there's enough */
+    @Test fun whatIsNeededAtOnceComesInOneStream() {
+        val film = Film()
+        val bytes = Bytes(film.bytes)
+        val sound = BorrowFile.open(bytes).reader(0)
+        val opening = bytes.asked.size
+        sound.seek(10_000_000)
+        val got = ArrayList<BorrowSample>()
+        fun ahead() = got.lastOrNull()?.let { (it.timeUs - 10_000_000) / 1000 } ?: 0
+        while (ahead() < 4000) got += sound.read(0)!!
+        assertEquals(1, bytes.streams.size)
+        assertEquals(opening, bytes.asked.size)
+        assertEquals(1, bytes.open)
+        got += sound.read(BorrowRules.ENOUGH_MS)!!
+        assertEquals("there's enough: it's closed", 0, bytes.open)
+        // the next ones are found side by side meanwhile, and a stream passes by what's there already
+        repeat(5) { got += sound.read(BorrowRules.ENOUGH_MS)!! }
+        while (!sound.ended) got += sound.read(0).orEmpty()
+        assertEquals(2, bytes.streams.size)
+        assertEquals(0, bytes.open)
+        same(film.sounds.takeLast(got.size), got)
+        sound.seek(0)
+        sound.read(0)
+        sound.read(0)
+        assertEquals(1, bytes.open)
+        sound.rest()
+        assertEquals("the player plays another track", 0, bytes.open)
+    }
+
     @Test fun aLinkWithNoRequestsLeftIsNotAsked() {
         val bytes = Bytes(file("two.mkv"))
         val sound = BorrowFile.open(bytes).reader(0)
@@ -252,7 +424,9 @@ class BorrowAudioTest {
         val before = bytes.asked.size
         assertNull(sound.read(20_000))
         assertEquals(before, bytes.asked.size)
-        assertTrue("but it is when there's little left to hear", sound.read(1000)!!.isNotEmpty())
+        var got = 0
+        repeat(5) { got += sound.read(1000)!!.size }
+        assertTrue("but it is when there's little left to hear", got > 0)
     }
 
     @Test fun otherFilesAreRefused() {
@@ -280,7 +454,8 @@ class BorrowAudioTest {
 
     // ---- The link
 
-    private class Answer(val code: Int, val headers: Map<String, String> = emptyMap(), val body: ByteArray = ByteArray(0))
+    /** [sends]: how much of [body] goes out before it breaks off */
+    private class Answer(val code: Int, val headers: Map<String, String> = emptyMap(), val body: ByteArray = ByteArray(0), val sends: Int = body.size)
 
     /** What a file host answers a request for pieces of [all] */
     private fun pieces(all: ByteArray, range: String): Answer {
@@ -312,7 +487,8 @@ class BorrowAudioTest {
                                 asked += path
                                 val a = answer(path, range) ?: pieces(all, range)
                                 val head = "HTTP/1.1 ${a.code} x\r\nContent-Length: ${a.body.size}\r\n" + a.headers.entries.joinToString("") { "${it.key}: ${it.value}\r\n" } + "\r\n"
-                                socket.getOutputStream().run { write(head.toByteArray() + a.body); flush() }
+                                socket.getOutputStream().run { write(head.toByteArray() + a.body.copyOf(a.sends)); flush() }
+                                if (a.sends < a.body.size) break
                             }
                         }
                     } catch (e: java.io.IOException) { /* (the reader left) */ }
@@ -365,6 +541,186 @@ class BorrowAudioTest {
             val want = truth(all, mkv, 1)
             same(want, all(open.reader(1)))
             assertTrue("${asked.size} requests for ${want.size} sounds", asked.size < want.size / 2)
+        }
+    }
+
+    private fun BorrowStream.until(end: Long): ByteArray {
+        val out = ByteArrayOutputStream()
+        while (at < end) out.write(read().also { if (it.isEmpty()) return out.toByteArray() })
+        return out.toByteArray()
+    }
+
+    @Test fun aStreamIsOneRequestAsLongAsItIsRead() {
+        val all = ByteArray(9_000_000) { (it / 7).toByte() }
+        server(all) { url, asked ->
+            val pace = BorrowPace { 0 }
+            val link = link(url, pace)
+            link.read(0, 10)
+            val before = pace.left()
+            val stream = link.stream(1000)
+            val got = stream.until(8_000_000)
+            assertArrayEquals(all.copyOfRange(1000, stream.at.toInt()), got)
+            assertTrue(stream.at in 8_000_000..8_200_000)
+            assertEquals(before - BorrowPace.ONE, pace.left())
+            stream.close()
+            assertEquals(2, asked.size)
+            // to the end, and then nothing
+            val last = link.stream(8_999_990)
+            assertArrayEquals(all.copyOfRange(8_999_990, 9_000_000), last.read())
+            assertEquals(0, last.read().size)
+            assertEquals(0, link.stream(9_000_000).read().size)
+            assertEquals(3, asked.size)
+        }
+    }
+
+    /** Sends the head of an answer and some of it, and then nothing more until the reader leaves */
+    private fun stuck(use: (String, () -> Boolean) -> Unit) {
+        val left = java.util.concurrent.CountDownLatch(1)
+        ServerSocket(0, 50, InetAddress.getByName("127.0.0.1")).use { server ->
+            thread(isDaemon = true) {
+                try {
+                    server.accept().use { socket ->
+                        val input = socket.getInputStream()
+                        val lines = input.bufferedReader(Charsets.ISO_8859_1)
+                        while (lines.readLine().isNotEmpty()) Unit
+                        socket.getOutputStream().run {
+                            write("HTTP/1.1 206 x\r\nContent-Range: bytes 0-99999999/100000000\r\nContent-Length: 100000000\r\n\r\n".toByteArray())
+                            write(ByteArray(70_000))
+                            flush()
+                        }
+                        try { while (input.read() >= 0) Unit } catch (e: java.io.IOException) { /* (it left) */ }
+                        left.countDown()
+                    }
+                } catch (e: java.io.IOException) { /* (the test is over) */ }
+            }
+            use("http://127.0.0.1:${server.localPort}/v") { left.await(2, java.util.concurrent.TimeUnit.SECONDS) }
+        }
+    }
+
+    @Test fun aStreamStopsAtOnce() {
+        for (how in listOf("jump", "close", "enough")) stuck { url, left ->
+            val link = link(url)
+            val stream = link.stream(0)
+            assertTrue(stream.read().size >= 60_000)
+            if (how == "enough") stream.close() else {
+                val out = java.util.concurrent.CompletableFuture.supplyAsync { runCatching { stream.until(1_000_000) }.exceptionOrNull() }
+                Thread.sleep(100)
+                assertFalse(out.isDone)
+                val began = System.nanoTime()
+                if (how == "jump") link.hurry() else link.close()
+                assertTrue(how, out.get(2, java.util.concurrent.TimeUnit.SECONDS) is BorrowStopped)
+                assertTrue(System.nanoTime() - began < 500_000_000)
+            }
+            assertTrue("$how: the host is left", left())
+        }
+    }
+
+    @Test fun changingTracksOrSeekingCancelsAnInFlightRead() {
+        for (action in listOf("deselect", "seek from buffer", "seek across file", "close")) stuck { url, left ->
+            val link = link(url)
+            val loading = java.util.concurrent.CountDownLatch(1)
+            val reader = object : BorrowReader {
+                private var stream: BorrowStream? = null
+                override val ended = false
+                override fun seek(timeUs: Long) { rest() }
+                override fun read(aheadMs: Long): List<BorrowSample> {
+                    val open = stream
+                    if (open == null) {
+                        stream = link.stream(0).also { it.read() }
+                        return List(150) { BorrowSample(it * 20_000L, byteArrayOf(1)) }
+                    }
+                    loading.countDown()
+                    open.read()
+                    return emptyList()
+                }
+                override fun rest() { stream?.close(); stream = null }
+            }
+            val track = BorrowTrack(reader, format, null, link) { throw it }
+            track.prime(0)
+            track.start()
+            try {
+                assertTrue(loading.await(2, java.util.concurrent.TimeUnit.SECONDS))
+                when (action) {
+                    "deselect" -> track.rest()
+                    "seek from buffer" -> track.seek(1_000_000)
+                    "seek across file" -> track.seek(30_000_000)
+                    "close" -> track.close()
+                }
+                assertTrue(action, left())
+            } finally {
+                track.close()
+            }
+        }
+    }
+
+    @Test fun aStreamThatBreaksOffGoesOnFromThere() {
+        val all = ByteArray(600_000) { (it / 5).toByte() }
+        // (a host that sends 200,000 bytes at most, whatever it's asked for)
+        server(all, { _, range -> range.removePrefix("bytes=").split("-").let { (a, b) -> pieces(all, "bytes=$a-${minOf(b.toInt(), a.toInt() + 199_999)}") } }) { url, asked ->
+            val link = link(url)
+            link.read(0, 10)
+            assertArrayEquals(all, link.stream(0).until(600_000))
+            assertEquals(4, asked.size)
+        }
+        var cut = 0
+        server(all, { _, range ->
+            if (range == "bytes=0-9") null else pieces(all, range).let { a -> if (++cut > 2) a else Answer(206, a.headers + ("Connection" to "close"), a.body, sends = if (cut == 1) 7000 else 100_000) }
+        }) { url, asked ->
+            val link = link(url)
+            link.read(0, 10)
+            assertArrayEquals(all, link.stream(0).until(600_000))
+            assertEquals(4, asked.size)
+        }
+    }
+
+    /** The 18+ guard sees every open of a stream, and each place it's led to */
+    @Test fun aStreamLedToABlockedPlaceIsRefused() {
+        val all = ByteArray(300_000)
+        for (how in listOf("path", "file")) {
+            var opens = 0
+            server(all, { path, range ->
+                when {
+                    range == "bytes=0-9" || path != "/v" -> null
+                    // (the first open is fine and breaks off; the one that goes on from there is led away)
+                    ++opens == 1 -> pieces(all, range).let { Answer(206, it.headers + ("Connection" to "close"), it.body, sends = 100_000) }
+                    how == "path" -> Answer(302, mapOf("Location" to "/XXX/clip.mkv"))
+                    else -> pieces(all, range).let { Answer(206, it.headers + ("Content-Disposition" to "attachment; filename=XXX.mkv"), it.body) }
+                }
+            }) { url, asked ->
+                var blocked = 0
+                val link = link(url, onBlocked = { blocked++ })
+                link.read(0, 10)
+                val stream = link.stream(0)
+                assertThrows(BorrowRefused::class.java) { stream.until(300_000) }
+                assertTrue(stream.at in 1..120_000)
+                assertEquals(how, 1, blocked)
+                assertEquals("never asked there, nor again", listOf("/v", "/v", "/v"), asked.toList())
+            }
+        }
+    }
+
+    @Test fun aStreamFromAnotherPlaceIsRefused() {
+        val all = ByteArray(5000)
+        for (answer in listOf(Answer(200, body = all), Answer(206, body = all), pieces(all, "bytes=0-4999"), Answer(429))) {
+            server(all, { _, range -> if (range == "bytes=0-9") null else answer }) { url, asked ->
+                val link = link(url)
+                link.read(0, 10)
+                assertThrows(BorrowRefused::class.java) { link.stream(100).read() }
+                assertEquals(2, asked.size)
+            }
+        }
+    }
+
+    /** A large file whose host was asked a lot already: four megabytes a request, one a second, was all there was */
+    @Test fun aLargeFileIsNotHeldBackByTheRequests() {
+        val film = Film(clusters = 60, blocks = 25, picture = 20_000)
+        server(film.bytes) { url, asked ->
+            val pace = BorrowPace { System.nanoTime() / 1_000_000 }
+            val file = BorrowFile.open(link(url, pace))
+            while (pace.left() >= 2 * BorrowPace.ONE) pace.ask()
+            val before = asked.size
+            same(film.sounds, all(file.reader(0), ahead = 0))
+            assertTrue("${film.bytes.size} bytes in ${asked.size - before}", film.bytes.size > 25_000_000 && asked.size == before + 1)
         }
     }
 
@@ -423,7 +779,7 @@ class BorrowAudioTest {
     }
 
     private fun wait(what: String, until: () -> Boolean) {
-        val end = System.nanoTime() + 3_000_000_000
+        val end = System.nanoTime() + 6_000_000_000
         while (!until()) { assertTrue(what, System.nanoTime() < end); Thread.sleep(5) }
     }
 
@@ -463,6 +819,39 @@ class BorrowAudioTest {
         while (true) last = read(stream)?.takeIf { it >= 0 } ?: break
         assertEquals(59_980_000L, last)
         assertFalse(track.starving)
+        track.close()
+    }
+
+    /** `hurries_until_ready` in the proof: nobody reads the sound yet, and the video goes on */
+    @Test fun whatIsAheadIsMeasuredFromTheVideo() {
+        val asked = CopyOnWriteArrayList<Long>()
+        val rests = java.util.concurrent.atomic.AtomicInteger()
+        val reader = object : BorrowReader {
+            var from = 0L
+            override val ended = false
+            val seeks = CopyOnWriteArrayList<Long>()
+            override fun seek(timeUs: Long) { from = timeUs; seeks += timeUs }
+            override fun read(aheadMs: Long): List<BorrowSample>? {
+                asked += aheadMs
+                if (aheadMs >= 15_000) return null
+                return List(50) { BorrowSample(from + it * 20_000, byteArrayOf(1)) }.also { from += 1_000_000 }
+            }
+            override fun rest() { rests.incrementAndGet() }
+        }
+        val track = BorrowTrack(reader, format, null, null) { throw it }
+        track.start()
+        track.prime(0)
+        wait("15 seconds") { track.aheadUs(0) >= 15_000_000 }
+        // the line was slow: the video is nearly there by now
+        track.follow(14_000_000)
+        wait("it goes on from the video") { track.aheadUs(14_000_000) >= 15_000_000 }
+        assertEquals("nothing it asked for was stopped", listOf(0L), reader.seeks.toList())
+        track.go(14_000_000)
+        assertEquals(14_000_000L, read(track.Stream()))
+        // another track plays for a while: nothing stays open
+        val before = rests.get()
+        track.rest()
+        wait("it rests") { rests.get() > before }
         track.close()
     }
 

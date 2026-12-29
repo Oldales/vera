@@ -90,6 +90,10 @@ class BorrowedAudio(
             }
         }
 
+        override fun onPositionDiscontinuity(old: Player.PositionInfo, new: Player.PositionInfo, reason: Int) {
+            trying?.seek(new.positionMs * 1000)
+        }
+
         override fun onPlaybackStateChanged(state: Int) {
             if (state == Player.STATE_READY && !started) {
                 started = true
@@ -271,10 +275,8 @@ class BorrowedAudio(
             while (made.aheadUs(at * 1000) < READY_US) {
                 if (made.over) return null
                 delay(200)
-                val now = exo.currentPosition
-                // (the viewer went somewhere else meanwhile)
-                if (now < at - 500 || now > at + 5000) made.prime(now * 1000)
-                at = now
+                at = exo.currentPosition
+                made.follow(at * 1000)
             }
             kept = true
             return made
@@ -286,7 +288,10 @@ class BorrowedAudio(
             Log.w(TAG, "not this copy", e)
             return null
         } finally {
-            if (!kept) made?.close() ?: link.close()
+            if (!kept) {
+                if (trying === made) trying = null
+                made?.close() ?: link.close()
+            }
         }
     }
 
@@ -344,6 +349,7 @@ class BorrowedAudio(
     /** The picture has enough and the sound hasn't: for a while that's a wait, then the video goes on with its own */
     private fun watch() {
         val exo = exo ?: return
+        track?.follow(exo.currentPosition * 1000)
         val waits = track?.starving == true && exo.playbackState == Player.STATE_BUFFERING && exo.playWhenReady && exo.totalBufferedDuration >= 2000
         // (not the video's connection)
         if (waits && starvedMs == 0L) onWait()

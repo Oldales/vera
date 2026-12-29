@@ -111,9 +111,11 @@ stays and only the sound comes from the other file when the two fit; otherwise t
 2. `BorrowLink` opens a copy and `BorrowFile` reads its tracks and index (`BorrowMkv`, `BorrowMp4`). It fits when it has the
    language, is as long as the video within 500 ms, and its host sends several pieces of a file in one answer. A copy that turns
    out not to have the language, whatever its name says, isn't switched to either.
-3. `BorrowTrack` loads the sound ahead of the picture on its own thread. MP4 says where every piece of sound is. In MKV only
-   each cluster's place is known, so it reads the heads of the blocks, up to 100 places in one request. With less than 15
-   seconds ahead it reads the file whole until there's enough.
+3. `BorrowTrack` measures what's loaded from the current picture, even before the player starts using the new sound. MP4
+   indexes each sound sample. For MKV, the reader starts at a cue and uses cluster lengths to read block headers at up to 100
+   places in one request. It releases samples in file order after checking each boundary. Unknown cluster lengths are walked
+   in order and an MKV without usable cues is refused. Below 15 seconds ahead, one HTTP response streams the file until there
+   are 20 seconds ahead. A seek or track change cancels that response, and a short response can resume from the last byte received.
 4. `BorrowSource` pre-registers standby audio slots (`VeraStandbySlots` + `VeraTrackSelector`, masked from auto-selection),
    so activating or switching a borrowed language (once 3.5 seconds are loaded: 2 to start with, and the rest for the time until the player takes it) applies a `TrackSelectionOverride` in place
    without reloading the video or flushing the video buffer. Switching back to the video's own audio reads straight from

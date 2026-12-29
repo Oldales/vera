@@ -301,7 +301,10 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   A part of the sheet that reads the player and is given nothing that changes has to read `changes` itself, or Compose leaves it as it was (the subtitle switch stayed off).
 - **Audio from another copy** (phone only, `BorrowAudioSpec.lean`, how it works in [tv/README.md](tv/README.md)):
   `BorrowedAudio.kt` decides, `BorrowRules.kt` has the pure rules, `BorrowTrack.kt` loads. Every request goes through
-  `BorrowPace`: TorBox locks the address out at about 300 a minute, so try changes on a local server, not on real links.
+  `BorrowPace`, including redirects and reopened responses. Use a local Range server for measurements.
+  The loader reads the current picture position through `follow`. Only initial loading calls `prime`, and Media3 discontinuities
+  call `seek`. MKV cluster lengths can create parallel walks. A later walk's samples wait for the preceding walk to reach that
+  boundary. Urgent reads stream one response, and the loader releases it after a seek, track change, or enough sound.
   `BorrowSource` must not lower the buffered position: Media3 calls a player stuck that has under 500 ms and loads nothing.
   The track holds back its own readiness instead.
 - **The dialogue's edge** is a hairline and a soft shade, parts of the text's size (`VeraSubtitleEdge.kt`); Media3's own

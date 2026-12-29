@@ -225,9 +225,14 @@ theorem under_the_limit (first : Nat) (before minute : List Tick) (hf : first �
 /-! ## 4. What is read next
 
   An MKV has no index of its sound, so a reader steps from block to block; to make that worth a request, many places in the
-  file are read side by side. Whenever little sound is ahead of the picture, the next stretch is read whole instead. -/
+  file are read side by side. Whenever little sound is ahead of the picture, the file is read whole from there instead, out of
+  one answer that stays open (a stream) until there's enough. -/
 
 def frontMs : Nat := 15000
+/-- A stream goes on until there's this much, or it would be opened again a moment later. -/
+def enoughMs : Nat := frontMs + 5000
+/-- Less than this ahead, and the file is read whole. `streams`: a stream is open. -/
+def limit (streams : Bool) : Nat := if streams then enoughMs else frontMs
 def sideBySide : Nat := 100
 /-- Kept back for the next stretch when it's needed at once. -/
 def reserve : Nat := 20 * one
@@ -236,17 +241,24 @@ inductive Read | whole | round (places : Nat) | widen | rest deriving DecidableE
 
 /-- `ahead`: sound without a gap from where the video is. `open_`: places begun and not finished. `low`: how little ahead
     starts a new lot. -/
-def next (ahead low left open_ : Nat) (more : Bool) : Read :=
-  if ahead < frontMs then (if open_ = 0 ∧ !more then .rest else if open_ = 0 then .widen else .whole) else
+def next (ahead low left open_ : Nat) (more streams : Bool) : Read :=
+  if ahead < limit streams then
+    (if open_ = 0 ∧ !more then .rest else if open_ = 0 then .widen else .whole) else
   if open_ > 0 then (if left < reserve then .rest else .round (min open_ sideBySide)) else
   if more ∧ ahead < low then .widen else .rest
 
-theorem urgent_reads_whole (ahead low left open_ : Nat) (more : Bool) (h : ahead < frontMs) (ho : 0 < open_) :
-    next ahead low left open_ more = .whole := by
-  have : open_ ≠ 0 := by omega
-  simp [next, h, this]
+theorem front_le (streams : Bool) : frontMs ≤ limit streams := by
+  cases streams
+  · exact Nat.le_refl _
+  · exact Nat.le_add_right _ _
 
-theorem round_is_small (ahead low left open_ n : Nat) (more : Bool) (h : next ahead low left open_ more = .round n) :
+theorem urgent_reads_whole (ahead low left open_ : Nat) (more streams : Bool) (h : ahead < frontMs) (ho : 0 < open_) :
+    next ahead low left open_ more streams = .whole := by
+  have h1 : open_ ≠ 0 := by omega
+  have h2 := Nat.lt_of_lt_of_le h (front_le streams)
+  simp [next, h1, h2]
+
+theorem round_is_small (ahead low left open_ n : Nat) (more streams : Bool) (h : next ahead low left open_ more streams = .round n) :
     0 < n ∧ n ≤ 100 ∧ reserve ≤ left := by
   unfold next at h
   split at h
@@ -260,16 +272,247 @@ theorem round_is_small (ahead low left open_ n : Nat) (more : Bool) (h : next ah
     · split at h <;> cases h
 
 /-- With sound still to come and little of it ahead, it never rests. -/
-theorem never_idle_when_short (ahead low left open_ : Nat) (more : Bool) (h : ahead < frontMs) (hm : 0 < open_ ∨ more = true) :
-    next ahead low left open_ more ≠ .rest := by
+theorem never_idle_when_short (ahead low left open_ : Nat) (more streams : Bool) (h : ahead < frontMs) (hm : 0 < open_ ∨ more = true) :
+    next ahead low left open_ more streams ≠ .rest := by
+  have h2 := Nat.lt_of_lt_of_le h (front_le streams)
   unfold next
-  rw [ite_eq_left h]
+  rw [ite_eq_left h2]
   split
   · rename_i hc
     cases hm with
     | inl a => omega
     | inr a => simp [a] at hc
   · split <;> simp
+
+/-! ### How much is ahead
+
+  From where the player is, which it's told apart from what was read: while the sound is only being loaded, nobody reads it,
+  and its first stays where it is as the video goes on. Milliseconds. -/
+
+/-- `last`: the end of what's loaded. `first`: the next one the player reads. `place`: where the player is. -/
+def ahead (last first place : Nat) : Nat := last - max first place
+
+theorem never_more_than_the_player_has (last first place : Nat) : ahead last first place ≤ last - place := by
+  unfold ahead; omega
+
+/-- As long as the player can't turn to the sound yet (`readyMs`, section 7), it's read as fast as it comes. -/
+theorem hurries_until_ready (last first place low left open_ : Nat) (more streams : Bool) (h : last - place < 3500) (ho : 0 < open_) :
+    next (ahead last first place) low left open_ more streams = .whole := by
+  apply urgent_reads_whole _ _ _ _ _ _ _ ho
+  have := never_more_than_the_player_has last first place
+  unfold frontMs
+  omega
+
+/-- Measured from the first one it stopped hurrying: here the player has a second. -/
+theorem from_the_first_it_did_not : next (ahead 20000 0 0) 60000 full 3 true false ≠ .whole ∧
+    next (ahead 20000 0 19000) 60000 full 3 true false = .whole := by
+  constructor
+  · have h : ¬ ahead 20000 0 0 < limit false := by show ¬ 20000 - max 0 0 < 15000; omega
+    have r : ¬ full < reserve := by show ¬ 150 * 1000 < 20 * 1000; omega
+    rw [next, ite_eq_right h, ite_eq_left (by omega), ite_eq_right r]
+    exact Read.noConfusion
+  · exact hurries_until_ready _ _ _ _ _ _ _ _ (by omega) (by omega)
+
+/-! ### How often a stream is opened
+
+  An open counts as a request like any other (section 3). It also takes a new connection, so it shouldn't happen every moment:
+  this model counts buffer-driven opens during uninterrupted loading. Seeks, track changes and HTTP retries are outside it. -/
+
+structure Front where
+  ahead : Nat
+  streams : Bool
+  opens : Nat
+
+inductive Move
+  | look                -- the rule is asked, and followed
+  | heard (ms : Nat)
+  | loaded (ms : Nat)
+
+def move (f : Front) : Move → Front
+  | .look =>
+    if f.ahead < limit f.streams then ⟨f.ahead, true, f.opens + (if f.streams then 0 else 1)⟩
+    else ⟨f.ahead, false, f.opens⟩
+  | .heard ms => { f with ahead := f.ahead - ms }
+  | .loaded ms => { f with ahead := f.ahead + ms }
+
+def moves (f : Front) (l : List Move) : Front := l.foldl move f
+
+def heardIn : List Move → Nat
+  | [] => 0
+  | .heard ms :: rest => ms + heardIn rest
+  | _ :: rest => heardIn rest
+
+/-- What was already heard toward the next open -/
+def toward (f : Front) : Nat := if f.streams then 0 else enoughMs - f.ahead
+
+theorem opens_bound : ∀ (l : List Move) (f : Front), (moves f l).opens * 5000 ≤ f.opens * 5000 + toward f + heardIn l
+  | [], f => by simp [moves, heardIn]
+  | m :: rest, f => by
+    have h := opens_bound rest (move f m)
+    have e : moves f (m :: rest) = moves (move f m) rest := rfl
+    rw [e]
+    refine Nat.le_trans h ?_
+    obtain ⟨a, s, o⟩ := f
+    have opened : ∀ (front enough heard : Nat), enough = front + 5000 → a < front →
+        (o + 1) * 5000 + 0 + heard ≤ o * 5000 + (enough - a) + heard := by omega
+    have closed : ∀ (enough heard : Nat), ¬ a < enough → o * 5000 + (enough - a) + heard ≤ o * 5000 + 0 + heard := by omega
+    have on : ∀ (enough ms heard : Nat), o * 5000 + (enough - (a - ms)) + heard ≤ o * 5000 + (enough - a) + (ms + heard) := by omega
+    have off : ∀ (enough ms heard : Nat), o * 5000 + (enough - (a + ms)) + heard ≤ o * 5000 + (enough - a) + heard := by omega
+    cases m with
+    | look =>
+      by_cases c : a < limit s
+      · rw [show move ⟨a, s, o⟩ .look = ⟨a, true, o + (if s then 0 else 1)⟩ from ite_eq_left c]
+        cases s
+        · exact opened frontMs enoughMs (heardIn rest) rfl c
+        · exact Nat.le_refl _
+      · rw [show move ⟨a, s, o⟩ .look = ⟨a, false, o⟩ from ite_eq_right c]
+        cases s
+        · exact Nat.le_refl _
+        · exact closed enoughMs (heardIn rest) c
+    | heard ms =>
+      cases s
+      · exact on enoughMs ms (heardIn rest)
+      · show o * 5000 + 0 + heardIn rest ≤ o * 5000 + 0 + (ms + heardIn rest)
+        exact Nat.add_le_add_left (Nat.le_add_left _ _) _
+    | loaded ms =>
+      cases s
+      · exact off enoughMs ms (heardIn rest)
+      · exact Nat.le_refl _
+
+/-- Once the buffer has been filled, each buffer-driven open costs at least another five seconds of playback. -/
+theorem seldom_opened (l : List Move) (a : Nat) (h : enoughMs ≤ a) : (moves ⟨a, false, 0⟩ l).opens * 5000 ≤ heardIn l := by
+  have b := opens_bound l ⟨a, false, 0⟩
+  have t : toward ⟨a, false, 0⟩ = 0 := Nat.sub_eq_zero_of_le h
+  rw [t] at b
+  simpa only [Nat.zero_mul, Nat.zero_add] using b
+
+/-! ### Stopping an open response
+
+  The loader alone opens and closes bodies. On a seek or deselection the controller cancels the call and marks its state
+  for reset. A restart releases that response before reading again, even when a seek uses already buffered samples. -/
+
+inductive Body | waiting | reading | canceled deriving DecidableEq
+
+def stopBody : Body → Body
+  | .waiting => .waiting
+  | _ => .canceled
+
+def loaderReset : Body → Body
+  | .canceled => .waiting
+  | b => b
+
+def beginBody : Body → Body
+  | .waiting => .reading
+  | b => b
+
+theorem stop_prevents_reuse (b : Body) : beginBody (stopBody b) ≠ .reading ↔ b ≠ .waiting := by
+  cases b <;> decide
+
+theorem restart_releases_first (b : Body) : loaderReset (stopBody b) = .waiting := by
+  cases b <;> rfl
+
+/-! ### From cluster to cluster
+
+  The index only names clusters that begin with a keyframe, and up to ten seconds of others can follow each. The head of a
+  cluster says how long it is, so where the next one begins is known before its blocks are gone through, and both are read
+  side by side. A length can be wrong, or not be there: the place it leads to is only used when a cluster begins there, and
+  what was read from it only when the blocks before it end there exactly.
+
+  `size p`: how far it is from what stands at byte `p` of the file to the next, less one. (For a cluster: to its first part.) -/
+
+/-- Every place a reader comes by that steps from `at_` to `end_` -/
+def walk (size : Nat → Nat) (at_ end_ : Nat) : List Nat :=
+  if at_ < end_ then at_ :: walk size (at_ + size at_ + 1) end_ else []
+termination_by end_ - at_
+
+/-- Where it stands once it's at `hop` or past it -/
+def lands (size : Nat → Nat) (at_ hop : Nat) : Nat :=
+  if at_ < hop then lands size (at_ + size at_ + 1) hop else at_
+termination_by hop - at_
+
+theorem walk_in_two (size : Nat → Nat) (at_ hop end_ : Nat) (h : hop ≤ end_) :
+    walk size at_ end_ = walk size at_ hop ++ walk size (lands size at_ hop) end_ := by
+  by_cases c : at_ < hop
+  · have ih := walk_in_two size (at_ + size at_ + 1) hop end_ h
+    have c2 : at_ < end_ := by omega
+    rw [walk, ite_eq_left c2, ih]
+    conv => rhs; rw [walk, ite_eq_left c, lands, ite_eq_left c]
+    rfl
+  · conv => rhs; rw [walk, ite_eq_right c, lands, ite_eq_right c]
+    rfl
+termination_by hop - at_
+
+/-- What the reader hands out, with the lengths' word for where clusters begin (`hops`): each stretch by itself, and on from
+    where the one before really ended when that's somewhere else. -/
+def lanes (size : Nat → Nat) (at_ end_ : Nat) : List Nat → List Nat
+  | [] => walk size at_ end_
+  | hop :: rest =>
+    if hop < end_ then
+      walk size at_ hop ++ (if lands size at_ hop = hop then lanes size hop end_ rest else walk size (lands size at_ hop) end_)
+    else walk size at_ end_
+
+/-- Whatever the lengths say, the same blocks come out as without them. -/
+theorem lanes_find_the_same (size : Nat → Nat) (end_ : Nat) : ∀ (hops : List Nat) (at_ : Nat),
+    lanes size at_ end_ hops = walk size at_ end_
+  | [], _ => rfl
+  | hop :: rest, at_ => by
+    unfold lanes
+    split
+    · rename_i h
+      rw [walk_in_two size at_ hop end_ (Nat.le_of_lt h)]
+      split
+      · rename_i e; rw [lanes_find_the_same size end_ rest hop, e]
+      · rfl
+    · rfl
+
+theorem walk_from (size : Nat → Nat) (at_ end_ : Nat) : ∀ p ∈ walk size at_ end_, at_ ≤ p ∧ p < end_ := by
+  intro p hp
+  rw [walk] at hp
+  split at hp
+  · rename_i h
+    cases List.mem_cons.mp hp with
+    | inl e => subst e; exact ⟨Nat.le_refl _, h⟩
+    | inr m => have := walk_from size (at_ + size at_ + 1) end_ p m; omega
+  · cases hp
+termination_by end_ - at_
+
+/-- In the file's order, and none twice. -/
+theorem in_order (size : Nat → Nat) (at_ end_ : Nat) (hops : List Nat) : (lanes size at_ end_ hops).Pairwise (· < ·) := by
+  rw [lanes_find_the_same]
+  exact go at_
+where
+  go (at_ : Nat) : (walk size at_ end_).Pairwise (· < ·) := by
+    rw [walk]
+    split
+    · refine List.Pairwise.cons ?_ (go (at_ + size at_ + 1))
+      intro p hp
+      have := walk_from size _ end_ p hp
+      omega
+    · exact List.Pairwise.nil
+  termination_by end_ - at_
+
+/-- Requests to go through clusters of so many blocks: each step of all of them is one, and a cluster is found with the first
+    step in the one before. -/
+def rounds : List Nat → Nat
+  | [] => 0
+  | blocks :: rest => max blocks (1 + rounds rest)
+
+/-- About as many as its longest cluster has blocks, not as many as all of them together. -/
+theorem rounds_of_the_longest : ∀ (l : List Nat) (most : Nat), (∀ n ∈ l, n ≤ most) → rounds l ≤ l.length + most
+  | [], _, _ => by simp [rounds]
+  | n :: rest, most, h => by
+    have h1 := rounds_of_the_longest rest most (fun x hx => h x (List.mem_cons_of_mem _ hx))
+    have h2 := h n (by simp)
+    simp only [rounds, List.length_cons]
+    omega
+
+theorem never_more_rounds : ∀ l : List Nat, (∀ n ∈ l, 0 < n) → rounds l ≤ l.sum
+  | [], _ => by simp [rounds]
+  | n :: rest, h => by
+    have h1 := never_more_rounds rest (fun x hx => h x (List.mem_cons_of_mem _ hx))
+    have h2 := h n (by simp)
+    simp only [rounds, List.sum_cons]
+    omega
 
 /-! ## 5. The player -/
 

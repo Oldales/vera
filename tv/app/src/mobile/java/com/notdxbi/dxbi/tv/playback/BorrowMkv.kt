@@ -10,7 +10,9 @@ import androidx.media3.extractor.text.SubtitleParser
 /**
  * An MKV's index only says where its keyframes are. From each, the blocks follow each other, and only the head of one says
  * how long it is: a reader ([Walk]) has to step from head to head to find the sound between the pictures. A hundred places
- * are walked side by side, with one request for a step of all of them. Where sound is needed at once, the file is read whole.
+ * are walked side by side, with one request for a step of all of them. The clusters between two keyframes are such places too:
+ * the head of each says where the next one begins ([Walk.split]). Where sound is needed at once, the file is read whole, out of
+ * one answer that stays open ([Front]).
  */
 @OptIn(UnstableApi::class)
 class BorrowMkv private constructor(
@@ -24,19 +26,54 @@ class BorrowMkv private constructor(
 
     override fun reader(sound: Int): BorrowReader = Reader(tracks[sound])
 
-    /** From one place the index names to the next. [out]: what it found, in order. */
-    internal class Walk(val index: Int, private var at: Long, private val end: Long, private val track: Track, private val scale: Long) {
+    /**
+     * From one place the index names to the next, or a part of that way: [from] a cluster to where the next one begins.
+     * [until]: the next place in the index. [out]: what it found, in order.
+     */
+    internal class Walk(
+        val index: Int, from: Long, private var end: Long, private val track: Track, private val scale: Long, private val until: Long = end,
+    ) {
+        var at = from
+            private set
         private var cluster = 0L
         private var need = 0
+        /** Where the next cluster begins, as the length of this one says; -1 when it doesn't, or there's none on the way */
+        private var hop = -1L
         val out = ArrayDeque<BorrowSample>()
         val done get() = at >= end
-        /** Some of its sound was handed out: it can't be gone through again */
-        var gave = false
+        /** The blocks didn't end where the next cluster was to begin: it goes on by itself, and the walk from there is wrong */
+        var strayed = false
+            private set
+        /** Why it can't go on. It only counts once its turn comes. */
+        var broken: Exception? = null
 
         fun want(look: Int) = BorrowPiece(at, minOf(end - at, maxOf(need, look).toLong()).toInt())
 
-        /** [b]: the file from [at] on, or the start of that */
-        fun feed(b: ByteArray, look: Int) {
+        /** The head of the next cluster, unless this walk is about to get there itself */
+        fun hop(look: Int): BorrowPiece? =
+            if (hop < want(look).end || hop >= end) null else BorrowPiece(hop, minOf(end - hop, look.toLong()).toInt())
+
+        /** [b]: what is at [place], a [hop]. When a cluster begins there, the way from there on is a walk of its own. */
+        fun split(place: Long, b: ByteArray): Walk? {
+            if (place != hop || at > place || place >= end) return null
+            hop = -1
+            if (b.size < 4 || uint(b, 0, 4) != CLUSTER) return null
+            return Walk(index, place, end, track, scale, until).also { end = place }
+        }
+
+        /** A step of [length] from here doesn't end by [end] */
+        private fun strays(length: Long): Boolean {
+            if (strayed || end == until || at + length <= end) return false
+            end = until
+            hop = -1
+            strayed = true
+            return true
+        }
+
+        /** [data]: the file from [at] on, possibly extending into the next walk */
+        fun feed(data: ByteArray, look: Int) {
+            val available = minOf(end - at, data.size.toLong()).toInt()
+            val b = if (available == data.size) data else data.copyOf(available)
             var p = 0
             need = 0
             // (what's asked for has to be there when it comes)
@@ -50,14 +87,22 @@ class BorrowMkv private constructor(
                 val id = id(b, p)
                 val size = if (id == null) null else size(b, p + id.second)
                 if (id == null || size == null) {
-                    if (at + (b.size - p) >= end) at = end // (what's left of the file is no block)
-                    else if (p == 0) throw BorrowRefused("a block is broken")
+                    // (what's left of the file is no block)
+                    if (at + (b.size - p) >= end) { if (!strays(end - at + 1)) at = end }
+                    else if (b.size - p >= MOST_HEAD) throw BorrowRefused("a block is broken")
                     return
                 }
                 val head = id.second + size.second
-                if (id.first == CLUSTER || id.first == GROUP) { at += head; p += head; continue }
+                if (id.first == CLUSTER || id.first == GROUP) {
+                    strays(head.toLong())
+                    at += head
+                    p += head
+                    if (id.first == CLUSTER) hop = if (size.first == UNKNOWN || strayed) -1 else (at + size.first).let { if (it < end) it else -1 }
+                    continue
+                }
                 if (size.first == UNKNOWN) throw BorrowRefused("a part without a length")
                 val whole = head + size.first
+                strays(whole)
                 when (id.first) {
                     TIME -> {
                         if (lacks(whole)) return
@@ -111,9 +156,42 @@ class BorrowMkv private constructor(
         }
     }
 
+    /** The file whole from where the first walk is, for as long as sound is needed at once */
+    private class Front(private val stream: BorrowStream) {
+        private var held = ByteArray(0)
+        private val from get() = stream.at - held.size
+
+        /** Extend the buffer without keeping bytes that the next walk has already passed. */
+        fun more(at: Long) {
+            val have = from(at)
+            val skip = (at - stream.at).coerceAtLeast(0)
+            val b = stream.read()
+            if (b.isEmpty()) throw BorrowRefused("it ends too soon")
+            held = when {
+                skip == 0L -> have + b
+                skip < b.size -> b.copyOfRange(skip.toInt(), b.size)
+                else -> ByteArray(0)
+            }
+        }
+
+        /** What there is from [at] on */
+        fun from(at: Long): ByteArray {
+            val offset = at - from
+            return when {
+                offset == 0L -> held
+                offset in 1 until held.size.toLong() -> held.copyOfRange(offset.toInt(), held.size)
+                else -> ByteArray(0)
+            }
+        }
+
+        fun close() = stream.close()
+    }
+
     private inner class Reader(private val track: Track) : BorrowReader {
+        /** In the file's order, one after the other: also several between two places the index names */
         private val walks = ArrayDeque<Walk>()
         private var next = 0
+        private var front: Front? = null
         /** What came so far: how long one sound is, and how much a second takes */
         private var count = 0L
         private var size = 0L
@@ -126,11 +204,16 @@ class BorrowMkv private constructor(
             // (sound for a picture can come a moment before it in the file)
             var to = timesUs.binarySearch(timeUs - BEFORE_US).let { if (it >= 0) it else -it - 2 }.coerceAtLeast(0)
             while (to > 0 && starts[to] == starts[to - 1]) to--
-            if (walks.isNotEmpty() && to in walks.first().index..walks.last().index) {
-                while (walks.first().index < to) walks.removeFirst()
-                if (walks.first().gave) walks[0] = walk(to)
-            } else { walks.clear(); next = to }
+            rest()
+            // Walks beyond a proposed hop are speculative until their predecessor reaches that boundary.
+            walks.clear()
+            next = to
             lastUs = -1
+        }
+
+        override fun rest() {
+            front?.close()
+            front = null
         }
 
         private fun walk(i: Int) = Walk(i, starts[i], if (i + 1 < starts.size) starts[i + 1] else bytes.size, track, scale)
@@ -147,27 +230,21 @@ class BorrowMkv private constructor(
         }
 
         override fun read(aheadMs: Long): List<BorrowSample>? {
-            when (BorrowRules.next(aheadMs, lotMs() / 2, bytes.left, walks.size, next < starts.size)) {
-                BorrowRules.Read.REST -> return null
+            walks.firstOrNull()?.broken?.let { throw it }
+            when (BorrowRules.next(aheadMs, lotMs() / 2, bytes.left, walks.size, next < starts.size, front != null)) {
+                BorrowRules.Read.REST -> { rest(); return null }
                 BorrowRules.Read.WIDEN -> {
                     val until = timesUs[next] + lotMs() * 1000
                     while (next < starts.size && walks.size < BorrowRules.SIDE_BY_SIDE && (walks.isEmpty() || timesUs[next] < until)) {
                         walks += walk(next++)
                     }
                 }
-                BorrowRules.Read.WHOLE -> walks.first().let { it.feed(bytes.read(it.want(WHOLE).at, it.want(WHOLE).length), look()) }
-                BorrowRules.Read.ROUND -> {
-                    val look = look()
-                    var bytesLeft = WHOLE.toLong()
-                    val open = walks.filter { !it.done }.take(BorrowRules.SIDE_BY_SIDE)
-                        .takeWhile { w -> (bytesLeft > 0).also { bytesLeft -= w.want(look).length } }
-                    bytes.read(open.map { it.want(look) }).forEachIndexed { i, b -> open[i].feed(b, look) }
-                }
+                BorrowRules.Read.WHOLE -> whole()
+                BorrowRules.Read.ROUND -> { rest(); round() }
             }
             val out = ArrayList<BorrowSample>()
             while (walks.isNotEmpty()) {
                 val first = walks.first()
-                if (first.out.isNotEmpty()) first.gave = true
                 out += first.out
                 first.out.clear()
                 if (!first.done) break
@@ -179,7 +256,67 @@ class BorrowMkv private constructor(
                 if (lastUs in 0..s.timeUs) spanUs += s.timeUs - lastUs
                 lastUs = s.timeUs
             }
+            if (ended) rest()
             return out
+        }
+
+        /** The stream goes on, and whichever walks it comes by */
+        private fun whole() {
+            val at = walks.first().at
+            val front = front ?: Front(bytes.stream(at)).also { front = it }
+            front.more(at)
+            val look = look()
+            var i = 0
+            while (i < walks.size) {
+                val walk = walks[i]
+                if (walk.broken != null) return
+                if (!walk.done) {
+                    val here = front.from(walk.at)
+                    if (here.isEmpty()) return
+                    step(walk, here, look)
+                    if (!walk.done) return
+                }
+                i++
+            }
+        }
+
+        /** One request for a step of each, and for the clusters that follow */
+        private fun round() {
+            val look = look()
+            var bytesLeft = ROUND
+            val pieces = ArrayList<BorrowPiece>()
+            val whose = ArrayList<Walk>()
+            fun ask(walk: Walk, piece: BorrowPiece) { pieces += piece; whose += walk; bytesLeft -= piece.length }
+            for (walk in walks) {
+                if (walk.done || walk.broken != null) continue
+                if (pieces.size == BorrowRules.SIDE_BY_SIDE || bytesLeft <= 0) break
+                ask(walk, walk.want(look))
+                if (pieces.size < BorrowRules.SIDE_BY_SIDE) walk.hop(look)?.let { ask(walk, it) }
+            }
+            // (two of one walk: where it is, and its next cluster)
+            val hops = pieces.indices.map { it > 0 && whose[it] === whose[it - 1] }
+            bytes.read(pieces).forEachIndexed { i, b ->
+                val walk = whose[i]
+                val place = walks.indexOf(walk)
+                if (place < 0 || walk.broken != null) return@forEachIndexed // (one before it strayed)
+                if (!hops[i]) step(walk, b, look)
+                else walk.split(pieces[i].at, b)?.let { walks.add(place + 1, it); step(it, b, look) }
+            }
+        }
+
+        private fun step(walk: Walk, b: ByteArray, look: Int) {
+            val before = walk.strayed
+            try {
+                walk.feed(b, look)
+            } catch (e: BorrowRefused) {
+                walk.broken = e
+            } catch (e: RuntimeException) { // (a file nobody has tried before)
+                walk.broken = e
+            }
+            if (walk.strayed && !before) {
+                val after = walks.indexOf(walk) + 1
+                while (after < walks.size && walks[after].index == walk.index) walks.removeAt(after)
+            }
         }
     }
 
@@ -198,8 +335,11 @@ class BorrowMkv private constructor(
 
         /** The longest head of a block, and what's in it before the sound */
         private const val HEAD = 48
+        /** An id and a length */
+        private const val MOST_HEAD = 12
         private const val SHORT = 4096
-        private const val WHOLE = 4 shl 20
+        /** The most one round asks for */
+        private const val ROUND = 4L shl 20
         private const val MOST_BLOCK = 1 shl 20
         private const val MOST_PART = 16 shl 20
         private const val LOT_BYTES = 24L shl 20
