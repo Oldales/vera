@@ -1102,4 +1102,177 @@ theorem kept_while_it_can (silent unreachable ahead : Nat) (spare : Bool) (hs : 
   · have h2 : ¬ ahead < spareAheadMs := by omega
     simp [givenUp, h1, h2]
 
+/-! ## 8. Small MKVs from single-piece hosts
+
+  A server that answers multi-range probes with only one piece can still lend sound from a small MKV (total bitrate at most
+  5 Mb/s), read sequentially from one open stream. MP4 is never allowed. It ranks strictly below every multipart copy, only
+  runs when the measured line clearly fits both the film and the donor (70% cap), pauses at 30 s ahead, resumes below 15 s, and is given up when the film loses to it after all. -/
+
+def smallMkvMaxBps : Nat := 5000000
+def seqCapMs : Nat := 30000
+def seqResumeMs : Nat := 15000
+
+/-- Extended fit rule matching `BorrowRules.fits`. -/
+def fitsC4 (video : Nat) (opened spoken : Bool) (length : Nat) (pieces isMkv sequentialOnly : Bool) (totalBps : Nat) : Bool :=
+  opened && spoken && sameLength video length &&
+    (pieces || (isMkv && sequentialOnly && decide (0 < totalBps) && decide (totalBps ≤ smallMkvMaxBps)))
+
+theorem seq_only_small_mkv (video : Nat) (opened spoken : Bool) (length : Nat) (isMkv sequentialOnly : Bool) (totalBps : Nat)
+    (h : fitsC4 video opened spoken length false isMkv sequentialOnly totalBps = true) :
+    isMkv = true ∧ sequentialOnly = true ∧ 0 < totalBps ∧ totalBps ≤ smallMkvMaxBps := by
+  simp [fitsC4] at h
+  exact ⟨h.2.1.1.1, h.2.1.1.2, h.2.1.2, h.2.2⟩
+
+theorem mp4_never_seq (video : Nat) (opened spoken : Bool) (length : Nat) (sequentialOnly : Bool) (totalBps : Nat) :
+    fitsC4 video opened spoken length false false sequentialOnly totalBps = false := by
+  simp [fitsC4]
+
+theorem unknown_bps_never_seq (video : Nat) (opened spoken : Bool) (length : Nat) (isMkv sequentialOnly : Bool) :
+    fitsC4 video opened spoken length false isMkv sequentialOnly 0 = false := by
+  simp [fitsC4]
+
+theorem large_mkv_never_seq (video : Nat) (opened spoken : Bool) (length : Nat) (isMkv sequentialOnly : Bool) (totalBps : Nat)
+    (h : smallMkvMaxBps < totalBps) :
+    fitsC4 video opened spoken length false isMkv sequentialOnly totalBps = false := by
+  have hn : ¬ totalBps ≤ smallMkvMaxBps := by omega
+  simp [fitsC4, hn]
+
+/-- Ranking key with `sequentialOnly` strictly first so every multipart donor beats every sequential donor. -/
+structure CandidateC4 extends Candidate where
+  sequentialOnly : Bool := false
+  deriving DecidableEq
+
+def keyC4 (c : CandidateC4) : List Nat := (if c.sequentialOnly then 1 else 0) :: key c.toCandidate
+
+theorem seq_ranks_below_multipart (a b : CandidateC4) (ha : a.sequentialOnly = false) (hb : b.sequentialOnly = true) :
+    less (keyC4 a) (keyC4 b) = true ∧ less (keyC4 b) (keyC4 a) = false := by
+  simp [keyC4, ha, hb, less]
+
+/-- Combined film + sequential donor rate must stay within 70% of the measured line; unknown rates fail closed. -/
+def hasSeqHeadroom (lineBps filmBps donorBps : Nat) : Bool :=
+  decide (0 < lineBps) && decide (0 < filmBps) && decide (0 < donorBps) &&
+    decide (donorBps ≤ smallMkvMaxBps) &&
+    decide ((filmBps + donorBps) * 10 ≤ lineBps * 7)
+
+theorem seq_headroom_required (lineBps filmBps donorBps : Nat) (h : hasSeqHeadroom lineBps filmBps donorBps = true) :
+    0 < lineBps ∧ 0 < filmBps ∧ 0 < donorBps ∧ donorBps ≤ smallMkvMaxBps ∧ (filmBps + donorBps) * 10 ≤ lineBps * 7 := by
+  simp [hasSeqHeadroom] at h
+  exact ⟨h.1.1.1.1, h.1.1.1.2, h.1.1.2, h.1.2, h.2⟩
+
+theorem unknown_line_refuses_seq (filmBps donorBps : Nat) : hasSeqHeadroom 0 filmBps donorBps = false := by
+  simp [hasSeqHeadroom]
+
+/-- Whether a file read whole waits (`seqNextPaused`). It brings its picture along: a film with little loaded gets the line as
+  soon as the sound can play. -/
+def seqStopMs (filmBufMs : Nat) : Nat := if filmBufMs < filmLowMs then readyMarginMs else seqCapMs
+def seqAgainMs (filmBufMs : Nat) : Nat := if filmBufMs < filmLowMs then readyMs else seqResumeMs
+
+def seqNextPaused (paused : Bool) (aheadMs filmBufMs : Nat) : Bool :=
+  decide (seqStopMs filmBufMs ≤ aheadMs) || (paused && decide (seqAgainMs filmBufMs ≤ aheadMs))
+
+theorem seq_pauses_at_cap (paused : Bool) (aheadMs filmBufMs : Nat) (h : seqCapMs ≤ aheadMs) :
+    seqNextPaused paused aheadMs filmBufMs = true := by
+  have : seqStopMs filmBufMs ≤ aheadMs := by
+    unfold seqStopMs readyMarginMs; unfold seqCapMs at *; split <;> omega
+  simp [seqNextPaused, this]
+
+theorem seq_thin_film_gets_line (paused : Bool) (aheadMs filmBufMs : Nat)
+    (hf : filmBufMs < filmLowMs) (ha : readyMarginMs ≤ aheadMs) :
+    seqNextPaused paused aheadMs filmBufMs = true := by
+  simp [seqNextPaused, seqStopMs, hf, ha]
+
+/-- Once it waits it goes on waiting until there's at least two seconds less sound: no request for every bit of sound. -/
+theorem seq_waits_through_the_gap (aheadMs filmBufMs : Nat) (h : seqAgainMs filmBufMs ≤ aheadMs) :
+    seqNextPaused true aheadMs filmBufMs = true := by
+  simp [seqNextPaused, h]
+
+theorem seq_gap (filmBufMs : Nat) : seqAgainMs filmBufMs + 2000 ≤ seqStopMs filmBufMs := by
+  unfold seqAgainMs seqStopMs readyMs readyMarginMs seqResumeMs seqCapMs; split <;> omega
+
+/-- The sound itself never waits for the film: with less than what starts it, it's read. -/
+theorem seq_reads_when_needed (paused : Bool) (aheadMs filmBufMs : Nat) (h : aheadMs < readyMs) :
+    seqNextPaused paused aheadMs filmBufMs = false := by
+  have h1 : ¬ seqStopMs filmBufMs ≤ aheadMs := by
+    unfold seqStopMs readyMarginMs seqCapMs; unfold readyMs at h; split <;> omega
+  have h2 : ¬ seqAgainMs filmBufMs ≤ aheadMs := by
+    unfold seqAgainMs seqResumeMs; unfold readyMs at *; split <;> omega
+  simp [seqNextPaused, h1, h2]
+
+/-! The line was measured once, before the copy was taken. `BorrowFilmWatch` looks at the film from then on: with little of it
+  loaded and nothing gained for `filmLosesMs`, the file read whole is given up. -/
+
+def filmLosesMs : Nat := 6000
+def filmJumpedMs : Nat := 2000
+
+/-- The most video there was since `since`, and how much there was last; `none`: nothing to watch. -/
+structure FilmWatch where
+  most : Nat
+  last : Nat
+  since : Nat
+
+def filmStep (w : Option FilmWatch) (now buf : Nat) : Option FilmWatch × Bool :=
+  if filmLowMs ≤ buf then (none, false)
+  else
+    let n : FilmWatch := match w with
+      | none => ⟨buf, buf, now⟩
+      | some w => if w.most < buf ∨ buf + filmJumpedMs < w.last then ⟨buf, buf, now⟩ else { w with last := buf }
+    (some n, decide (n.since + filmLosesMs ≤ now))
+
+theorem enough_film_is_never_losing (w : Option FilmWatch) (now buf : Nat) (h : filmLowMs ≤ buf) :
+    (filmStep w now buf).2 = false := by simp [filmStep, h]
+
+/-- A film that gains isn't losing, however little of it there is: after a jump, or at its start. -/
+theorem a_gaining_film_is_never_losing (w : FilmWatch) (now buf : Nat) (h : w.most < buf) :
+    (filmStep (some w) now buf).2 = false := by
+  unfold filmStep
+  split
+  · rfl
+  · simp [h, filmLosesMs]
+
+theorem a_jump_begins_anew (w : FilmWatch) (now buf : Nat) (h : buf + filmJumpedMs < w.last) :
+    (filmStep (some w) now buf).2 = false := by
+  unfold filmStep
+  split
+  · rfl
+  · simp [h, filmLosesMs]
+
+/-- One look at a film with little loaded that gained nothing. -/
+def losingLook (w : FilmWatch) (buf : Nat) : Prop := buf < filmLowMs ∧ buf ≤ w.most ∧ w.last ≤ buf + filmJumpedMs
+
+theorem losing_look_keeps_the_clock (w : FilmWatch) (now buf : Nat) (h : losingLook w buf) :
+    filmStep (some w) now buf = (some { w with last := buf }, decide (w.since + filmLosesMs ≤ now)) := by
+  obtain ⟨h1, h2, h3⟩ := h
+  have a : ¬ filmLowMs ≤ buf := by omega
+  have b : ¬ (w.most < buf ∨ buf + filmJumpedMs < w.last) := by omega
+  simp [filmStep, a, b]
+
+/-- Every look in a row was such a one. -/
+def losingLooks : FilmWatch → List (Nat × Nat) → Prop
+  | _, [] => True
+  | w, (_, buf) :: rest => losingLook w buf ∧ losingLooks { w with last := buf } rest
+
+def filmRun : FilmWatch → List (Nat × Nat) → FilmWatch
+  | w, [] => w
+  | w, (now, buf) :: rest => match (filmStep (some w) now buf).1 with
+    | some n => filmRun n rest
+    | none => filmRun w rest
+
+theorem losing_run_keeps_the_clock (looks : List (Nat × Nat)) : ∀ (w : FilmWatch), losingLooks w looks →
+    (filmRun w looks).since = w.since ∧ (filmRun w looks).most = w.most := by
+  induction looks with
+  | nil => intro w _; exact ⟨rfl, rfl⟩
+  | cons l rest ih =>
+    intro w h
+    obtain ⟨now, buf⟩ := l
+    have hk := losing_look_keeps_the_clock w now buf h.1
+    have := ih { w with last := buf } h.2
+    simpa [filmRun, hk] using this
+
+/-- However often it was looked at in between: `filmLosesMs` without a gain and it's given up. -/
+theorem a_losing_film_gets_the_line (w : FilmWatch) (looks : List (Nat × Nat)) (now buf : Nat)
+    (h : losingLooks w looks) (hl : losingLook (filmRun w looks) buf) (ht : w.since + filmLosesMs ≤ now) :
+    (filmStep (some (filmRun w looks)) now buf).2 = true := by
+  rw [losing_look_keeps_the_clock _ now buf hl]
+  simp [(losing_run_keeps_the_clock looks w h).1, ht]
+
 end BorrowAudio

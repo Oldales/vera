@@ -37,6 +37,7 @@ import com.notdxbi.dxbi.tv.playback.PlaybackHealthEngine
 import com.notdxbi.dxbi.tv.playback.PreparedSwitchOffer
 import com.notdxbi.dxbi.tv.playback.SubtitleSync
 import com.notdxbi.dxbi.tv.playback.VeraDolbyVision
+import com.notdxbi.dxbi.tv.playback.VeraFileFacts
 import com.notdxbi.dxbi.tv.playback.VeraPlayback
 import com.notdxbi.dxbi.tv.playback.VeraPlayerPrefs
 import com.notdxbi.dxbi.tv.playback.VeraQualityChoice
@@ -54,7 +55,10 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
 
     private val activity get() = host.activity
     // Vera: the times to skip that come after the player opened (VeraSkipTimes.kt)
-    private val veraSkipTimes = VeraSkipTimes(host.activity, stream, PlaybackBus::dispatchControl)
+    private val veraSkipTimes = VeraSkipTimes(host.activity, stream, onOsHash = ::onOsHash, tell = PlaybackBus::dispatchControl)
+    private val factsGen = VeraFileFacts.captureGeneration()
+    private var factsSaved: String? = null
+    private var factsListener: Player.Listener? = null
     private val prefs = VeraPlayerPrefs(activity, stream.optString("viewer"), stream.optString("veraTitle").ifEmpty { stream.optString("metaId") })
     // Vera: subtitles that sync themselves
     private val sync = SubtitleSync(
@@ -150,6 +154,8 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
             host, stream, prefs, sync,
             possible = offlineId == null && veraSavedId == null && veraPlayback.streaming,
             onWait = veraPlayback::reloading,
+            lineBps = veraPlayback::lineBps,
+            filmBps = veraPlayback::filmBps,
             onSubtitles = { copy, index, link -> borrowedSubs.remember(copy, index, link.size, link.ledUrl, link.lastDispositions) },
             onWorking = ::subtitlesWait,
         )
@@ -218,6 +224,21 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
         borrowed.start(exo)
         exo.addListener(waits)
         subtitlesWait()
+        if (!isLocal && VeraFileFacts.mayRecord(stream)) {
+            val fl = object : Player.Listener {
+                override fun onPlaybackStateChanged(state: Int) {
+                    if (state == Player.STATE_READY && factsSaved == null) recordPlayingFacts(exo)
+                }
+
+                // (the 18+ check said no to a later address of it)
+                override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                    if (generateSequence<Throwable>(error) { it.cause }.take(10).none { it is com.notdxbi.dxbi.tv.playback.VeraMediaGuard.Blocked }) return
+                    factsSaved?.let { VeraFileFacts.removeAsync(activity, it) }
+                }
+            }
+            factsListener = fl
+            exo.addListener(fl)
+        }
         // headphone buttons, Bluetooth and the small window's controls reach the player
         // (an id of its own: Up Next opens the next player before this one is gone, and two sessions
         // with one id crash the app)
@@ -386,8 +407,49 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
         }
     }
 
+    private fun onOsHash(osHash: String, sizeBytes: Long) {
+        if (factsSaved != null || isLocal || !VeraFileFacts.mayRecord(stream)) return
+        val exoNow = exo ?: return
+        val id = VeraFileFacts.idForOsHash(osHash, sizeBytes) ?: return
+        activity.runOnUiThread {
+            if (factsSaved == null && this.exo === exoNow) savePlayingFacts(exoNow, id, sizeBytes)
+        }
+    }
+
+    private fun recordPlayingFacts(exo: ExoPlayer) {
+        val sz = veraPlayback.fileSizeBytes()
+        val id = VeraFileFacts.idForTorrent(stream.optString("infoHash"), stream.optInt("fileIdx", -1), sz) ?: return
+        savePlayingFacts(exo, id, sz)
+    }
+
+    private fun savePlayingFacts(exo: ExoPlayer, canonicalId: String, sizeBytes: Long) {
+        if (sizeBytes <= 0L || !VeraFileFacts.mayRecord(stream)) return
+        val durMs = exo.duration.takeIf { it != androidx.media3.common.C.TIME_UNSET && it > 0L } ?: 0L
+        if (durMs <= 0L) return
+        val audioFormats = exo.currentTracks.groups
+            .filter {
+                it.type == androidx.media3.common.C.TRACK_TYPE_AUDIO &&
+                    it.mediaTrackGroup.id != BorrowTrack.ID &&
+                    !VeraStandbySlots.isBorrowSlot(it.mediaTrackGroup.id)
+            }
+            .flatMap { g -> (0 until g.length).map(g::getTrackFormat) }
+        val dv = VeraFileFacts.dvProfileOf(exo.videoFormat?.codecs)
+        val fact = VeraFileFacts.Fact(
+            durationMs = durMs,
+            audio = VeraFileFacts.audioSummaryOf(audioFormats),
+            dvProfile = dv,
+            sizeBytes = sizeBytes,
+            rangeMode = VeraFileFacts.RANGE_UNKNOWN,
+            dayEpochSec = VeraFileFacts.dayRoundSec(),
+        )
+        factsSaved = canonicalId
+        VeraFileFacts.putAsync(activity, stream, canonicalId, fact, factsGen)
+    }
+
     override fun release() {
         veraPlayback.release()
+        factsListener?.let { exo?.removeListener(it) }
+        factsListener = null
         sync.release()
         borrowedSubs.release()
         exo?.removeListener(waits)

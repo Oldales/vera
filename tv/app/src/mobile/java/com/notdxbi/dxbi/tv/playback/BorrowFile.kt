@@ -70,6 +70,8 @@ abstract class BorrowFile(val durationMs: Long, val sounds: List<Format>, val al
     abstract fun reader(sound: Int): BorrowReader
     /** Reads track [sound] over [bytes] instead of the connection used during [open] (needed for spare failover). */
     open fun reader(sound: Int, bytes: BorrowBytes): BorrowReader = reader(sound)
+    /** Sequential single-range reader for small MKVs on single-piece hosts; null if unsupported (e.g. MP4). */
+    open fun sequentialReader(sound: Int, bytes: BorrowBytes): BorrowReader? = null
     /** Estimated steady-state request cost for borrowing track [sound]; null if unknown */
     open fun cost(sound: Int): BorrowCost? = null
     /** Its text subtitles, which its index says all of: they cost no request. Only an MKV's. */

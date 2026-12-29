@@ -38,6 +38,8 @@ class BorrowMkv private constructor(
 
     override fun reader(sound: Int): BorrowReader = Reader(bytes, tracks[sound])
     override fun reader(sound: Int, bytes: BorrowBytes): BorrowReader = Reader(bytes, tracks[sound])
+    override fun sequentialReader(sound: Int, bytes: BorrowBytes): BorrowReader =
+        BorrowSeqReader(bytes, tracks[sound], starts, timesUs, scale, fileSize)
 
     override fun cost(sound: Int): BorrowCost? {
         val target = tracks.getOrNull(sound) ?: return null

@@ -370,6 +370,23 @@ class BorrowParallelTest {
         outcome.winner!!.closeLink()
     }
 
+    /** A file that has to be read whole is there at once, and one that sends pieces comes later than the usual wait */
+    @Test
+    fun aLastResortDoesntEndTheWaitForACopyThatSendsPieces() = runBlocking<Unit> {
+        val file = BorrowFile.open(MemoryBytes(resource("two.mkv")))
+        val outcome = BorrowPool.openParallel(
+            copies = listOf(BorrowCopySpec("http://a.example.com/1", emptyMap()), BorrowCopySpec("http://b.example.com/2", emptyMap())),
+            videoHost = "v.example.net", stillAllowed = { true }, settleMs = 100,
+            openOne = { copy, _, _ ->
+                val whole = copy.url.endsWith("1")
+                if (!whole) delay(600)
+                BorrowOpened(copy, file, 0, format(2), cost(false, 0.9), if (whole) "a.example.com" else "b.example.com", copy.url, emptyList(), 2, 500, null, sequentialOnly = whole)
+            },
+        )
+        assertEquals("http://b.example.com/2", outcome.winner!!.copy.url)
+        assertTrue(outcome.spare!!.sequentialOnly)
+    }
+
     /** The viewer picks something else in the two seconds of waiting: what's open and what's on its way is closed */
     @Test
     fun aCancelWhileItWaitsClosesEverything() = runBlocking<Unit> {
