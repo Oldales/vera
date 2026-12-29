@@ -207,6 +207,8 @@ class BorrowMkv private constructor(
         private var size = 0L
         private var spanUs = 0L
         private var lastUs = -1L
+        /** Where the video was when it began to read here */
+        private var soughtUs = 0L
 
         override val ended get() = walks.isEmpty() && next >= starts.size
 
@@ -220,6 +222,7 @@ class BorrowMkv private constructor(
             walks.clear()
             next = to
             lastUs = -1
+            soughtUs = timeUs
         }
 
         override fun rest() {
@@ -265,7 +268,7 @@ class BorrowMkv private constructor(
                     }
                 }
                 BorrowRules.Read.WHOLE -> whole()
-                BorrowRules.Read.ROUND -> { rest(); round() }
+                BorrowRules.Read.ROUND -> { rest(); round(BorrowRules.window(aheadMs)) }
             }
             val out = ArrayList<BorrowSample>()
             while (walks.isNotEmpty()) {
@@ -308,8 +311,9 @@ class BorrowMkv private constructor(
             }
         }
 
-        /** One request for a step of each, and for the clusters that follow */
-        private fun round() {
+        /** One request for a step of each, and for the clusters that follow. Only places less than [windowMs] past the last sound. */
+        private fun round(windowMs: Long) {
+            val until = maxOf(timesUs[walks.first().index], soughtUs, lastUs) + windowMs * 1000
             val look = look()
             var bytesLeft = ROUND
             val pieces = ArrayList<BorrowPiece>()
@@ -317,6 +321,7 @@ class BorrowMkv private constructor(
             fun ask(walk: Walk, piece: BorrowPiece) { pieces += piece; whose += walk; bytesLeft -= piece.length }
             for (walk in walks) {
                 if (walk.done || walk.broken != null) continue
+                if (pieces.isNotEmpty() && timesUs[walk.index] >= until) break
                 if (pieces.size == BorrowRules.SIDE_BY_SIDE || bytesLeft <= 0) break
                 ask(walk, walk.want(look))
                 if (pieces.size < BorrowRules.SIDE_BY_SIDE) walk.hop(look)?.let { ask(walk, it) }

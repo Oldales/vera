@@ -22,10 +22,14 @@ object BorrowRules {
     const val FRONT_MS = 15_000L
     /** A low-token stream stays open until there's this much when the film has enough buffered */
     const val ENOUGH_MS = FRONT_MS + 5_000L
+    /** The player turns to borrowed sound with this much there. A thin film's low-token stream opens again below it. */
+    const val READY_MS = 3_500L
     /** When the film has little buffered, a low-token stream stops once sound is ready plus a small margin */
     const val READY_MARGIN_MS = 5_500L
     /** Below this much video buffered, the film must not share half the line for long */
     const val FILM_LOW_MS = 10_000L
+    /** With no sound there yet, a round only takes the places this close to what's needed: more would come later, and out of the film's line */
+    const val WINDOW_MS = 8_000L
     /** Longest a thin-buffer film may be made to share a low-token whole-file stream */
     const val MAX_STREAM_MS = 8_000L
     /** A non-seek discontinuity only cancels priming if it moves the position at least this far */
@@ -40,7 +44,7 @@ object BorrowRules {
         newMs >= 0 && (seek || oldMs < 0 || kotlin.math.abs(newMs - oldMs) >= JUMP_MS)
 
     fun limit(streams: Boolean, filmBufMs: Long): Long =
-        if (filmBufMs < FILM_LOW_MS) READY_MARGIN_MS
+        if (filmBufMs < FILM_LOW_MS) (if (streams) READY_MARGIN_MS else READY_MS)
         else if (streams) ENOUGH_MS else FRONT_MS
 
     fun mayStream(aheadMs: Long, left: Long, filmBufMs: Long, streamMs: Long, streams: Boolean): Boolean =
@@ -48,19 +52,22 @@ object BorrowRules {
             aheadMs < limit(streams, filmBufMs) &&
             (filmBufMs >= FILM_LOW_MS || streamMs < MAX_STREAM_MS)
 
+    /** How far past the last sound a round looks for more. It grows with what's there: far places together take fewer requests. */
+    fun window(aheadMs: Long): Long = maxOf(WINDOW_MS, 4 * aheadMs)
+
     enum class Read { WHOLE, ROUND, WIDEN, REST }
 
     /**
      * [aheadMs]: sound without a gap from where the video is. [open]: places in the file begun and not finished. [lowMs]: how
      * little ahead starts a new lot. [left]: requests the host may still be sent now, in thousandths. [streams]: a stream is open.
-     * [filmBufMs]: how much video the player has buffered ahead. [streamMs]: elapsed time of the current stream (or capped).
+     * [filmBufMs]: how much video the player has buffered ahead; with little, sound past [FRONT_MS] waits for it. [streamMs]: elapsed time of the current stream (or capped).
      */
     fun next(
         aheadMs: Long, lowMs: Long, left: Long, open: Int, more: Boolean, streams: Boolean,
         filmBufMs: Long = Long.MAX_VALUE, streamMs: Long = 0L,
     ): Read = when {
         mayStream(aheadMs, left, filmBufMs, streamMs, streams) -> if (open > 0) Read.WHOLE else if (more) Read.WIDEN else Read.REST
-        open > 0 -> if (left < BorrowPace.RESERVE) Read.REST else Read.ROUND
+        open > 0 -> if (left < BorrowPace.RESERVE || filmBufMs < FILM_LOW_MS && aheadMs >= FRONT_MS) Read.REST else Read.ROUND
         more && aheadMs < lowMs -> Read.WIDEN
         else -> Read.REST
     }

@@ -201,6 +201,14 @@ class BorrowAudioTest {
         assertEquals(BorrowRules.Read.WHOLE, BorrowRules.next(BorrowRules.READY_MARGIN_MS - 1, 60_000, 0, 3, true, true, BorrowRules.FILM_LOW_MS - 1, BorrowRules.MAX_STREAM_MS - 1))
         assertEquals(BorrowRules.Read.REST, BorrowRules.next(BorrowRules.READY_MARGIN_MS, 60_000, 0, 3, true, true, BorrowRules.FILM_LOW_MS - 1, 0))
         assertEquals(BorrowRules.Read.REST, BorrowRules.next(0, 60_000, 0, 3, true, true, BorrowRules.FILM_LOW_MS - 1, BorrowRules.MAX_STREAM_MS))
+        // One that stopped there opens again two seconds later, not at once.
+        assertEquals(BorrowRules.Read.REST, BorrowRules.next(BorrowRules.READY_MS, 60_000, 0, 3, true, false, BorrowRules.FILM_LOW_MS - 1, 0))
+        assertEquals(BorrowRules.Read.WHOLE, BorrowRules.next(BorrowRules.READY_MS - 1, 60_000, 0, 3, true, false, BorrowRules.FILM_LOW_MS - 1, 0))
+        // With 15 s of sound a thin-buffer film has the line to itself.
+        assertEquals(BorrowRules.Read.ROUND, BorrowRules.next(14_999, 60_000, full, 3, true, false, BorrowRules.FILM_LOW_MS - 1, 0))
+        assertEquals(BorrowRules.Read.REST, BorrowRules.next(15_000, 60_000, full, 3, true, false, BorrowRules.FILM_LOW_MS - 1, 0))
+        assertEquals(BorrowRules.Read.ROUND, BorrowRules.next(15_000, 60_000, full, 3, true, false, BorrowRules.FILM_LOW_MS, 0))
+        assertEquals(listOf(8_000L, 8_000L, 40_000L), listOf(0L, 2_000L, 10_000L).map(BorrowRules::window))
         // Non-seek discontinuities only cancel priming when they move the position.
         assertFalse(BorrowRules.isJump(10_000, 10_000, seek = false))
         assertFalse(BorrowRules.isJump(10_000, 10_300, seek = false))
@@ -395,6 +403,24 @@ class BorrowAudioTest {
         same(film.sounds, all(sound, ahead = 0))
         assertEquals("never streams while request allowance remains", 0, bytes.streams.size)
         assertTrue(bytes.asked.size > opening)
+    }
+
+    /** The first sound comes with little else: what's far off waits until there is some */
+    @Test fun theFirstRoundsStayNearWhatIsNeeded() {
+        val film = Film(clusters = 100, gap = 1) // (48 s: a cluster and a cue every 480 ms)
+        val bytes = Bytes(film.bytes, left = BorrowPace.FULL)
+        val sound = BorrowFile.open(bytes).reader(0)
+        for (to in listOf(0L, 20_000_000L)) {
+            sound.seek(to)
+            bytes.asked.clear()
+            val got = ArrayList<BorrowSample>()
+            while (got.isEmpty() || got.last().timeUs < to + 3_500_000) got += sound.read(0)!!
+            assertTrue("${bytes.asked.maxOf { it.size }} places at once", bytes.asked.maxOf { it.size } in 10..40)
+            assertTrue("nothing far off", bytes.asked.flatten().all { it.at < film.at[(to / 480_000).toInt() + 40] })
+        }
+        bytes.asked.clear()
+        sound.read(15_000)
+        assertTrue("with enough there it looks further", bytes.asked.single().size > 40)
     }
 
     @Test fun lastCueAlreadyBufferedAtEofStillFinishes() {

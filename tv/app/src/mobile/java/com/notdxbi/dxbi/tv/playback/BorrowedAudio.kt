@@ -283,12 +283,12 @@ class BorrowedAudio(
             trying = made
             made.start()
             var at = exo.currentPosition
-            made.prime(at * 1000, exo.totalBufferedDuration)
+            made.prime(at * 1000, buffered(exo))
             while (made.aheadUs(at * 1000) < READY_US) {
                 if (made.over) return null
                 delay(200)
                 at = exo.currentPosition
-                made.follow(at * 1000, exo.totalBufferedDuration)
+                made.follow(at * 1000, buffered(exo))
             }
             kept = true
             return made
@@ -358,10 +358,13 @@ class BorrowedAudio(
             .build()
     }
 
+    /** How much video there is, in milliseconds. One that isn't loading (all of it is there, or its memory is full) needs no line. */
+    private fun buffered(exo: ExoPlayer) = if (exo.isLoading) exo.totalBufferedDuration else Long.MAX_VALUE
+
     /** The picture has enough and the sound hasn't: for a while that's a wait, then the video goes on with its own */
     private fun watch() {
         val exo = exo ?: return
-        track?.follow(exo.currentPosition * 1000, exo.totalBufferedDuration)
+        track?.follow(exo.currentPosition * 1000, buffered(exo))
         val waits = track?.starving == true && exo.playbackState == Player.STATE_BUFFERING && exo.playWhenReady && exo.totalBufferedDuration >= 2000
         // (not the video's connection)
         if (waits && starvedMs == 0L) onWait()
@@ -392,7 +395,7 @@ class BorrowedAudio(
         const val COPY_MS = 20_000L
         const val ALL_MS = 45_000L
         /** The player turns to it with this much there: 1.5 s more than it starts with, as the video goes on until then */
-        const val READY_US = BorrowTrack.START_US + 1_500_000L
+        const val READY_US = BorrowRules.READY_MS * 1000
         /** Every Android phone has these */
         val PHONES_PLAY = setOf(MimeTypes.AUDIO_AAC, MimeTypes.AUDIO_MPEG, MimeTypes.AUDIO_FLAC, MimeTypes.AUDIO_OPUS, MimeTypes.AUDIO_VORBIS)
         /** Decoders compiled into Jellyfin's `media3-ffmpeg-decoder` (`libffmpegJNI.so`); Opus & Vorbis use MediaCodec slots. */
