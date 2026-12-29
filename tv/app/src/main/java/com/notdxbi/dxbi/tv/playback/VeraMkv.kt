@@ -35,6 +35,12 @@ class VeraExtractors(
         chapterGen.incrementAndGet()
     }
 
+    internal fun chaptersEmitter(): ((List<VeraChapter>) -> Unit)? {
+        val cb = onChapters ?: return null
+        val gen = chapterGen.get()
+        return { found -> if (chapterGen.get() == gen) cb(found) }
+    }
+
     override fun setSubtitleParserFactory(subtitleParserFactory: SubtitleParser.Factory): ExtractorsFactory {
         parsers = subtitleParserFactory
         usual.setSubtitleParserFactory(subtitleParserFactory)
@@ -60,10 +66,7 @@ class VeraExtractors(
         val whole = parsers
         val tracks = tracks
         val audio = audio
-        val gen = chapterGen.get()
-        val emitChapters: ((List<VeraChapter>) -> Unit)? = onChapters?.let { cb ->
-            { found -> if (chapterGen.get() == gen) cb(found) }
-        }
+        val emitChapters = chaptersEmitter()
         // (Media3 unpacks every picture of every track as the file loads, unless it's told it can't. VeraTextTracks does it later)
         val parsers = if (tracks == null || whole == null) whole else VeraPictures.packed(whole)
         val all = synchronized(usual) {
@@ -79,7 +82,7 @@ class VeraExtractors(
 }
 
 @OptIn(UnstableApi::class)
-private class VeraMkv(
+internal class VeraMkv(
     parsers: SubtitleParser.Factory,
     private val onFont: ((String, ByteArray) -> Unit)?,
     private val onChapters: ((List<VeraChapter>) -> Unit)?,

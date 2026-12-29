@@ -4,18 +4,17 @@ import androidx.media3.common.C
 import androidx.media3.common.DataReader
 import androidx.media3.common.Format
 import androidx.media3.common.util.ParsableByteArray
-import androidx.media3.common.util.UnstableApi
 import androidx.media3.extractor.DefaultExtractorInput
 import androidx.media3.extractor.Extractor
 import androidx.media3.extractor.ExtractorOutput
 import androidx.media3.extractor.PositionHolder
 import androidx.media3.extractor.SeekMap
 import androidx.media3.extractor.TrackOutput
-import androidx.media3.extractor.mkv.MatroskaExtractor
 import androidx.media3.extractor.text.SubtitleParser
 import com.notdxbi.dxbi.tv.playback.VeraChapter
 import com.notdxbi.dxbi.tv.playback.VeraChapters
 import com.notdxbi.dxbi.tv.playback.VeraExtractors
+import com.notdxbi.dxbi.tv.playback.VeraMkv
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -24,7 +23,6 @@ import org.junit.Test
 import java.io.EOFException
 import java.util.Locale
 
-@OptIn(UnstableApi::class)
 class VeraChaptersTest {
 
     private data class ParseResult(
@@ -52,13 +50,11 @@ class VeraChaptersTest {
             val fonts = ArrayList<Pair<String, ByteArray>>()
             val chapters = ArrayList<VeraChapter>()
             val seeks = ArrayList<Long>()
-            val factory = VeraExtractors(
+            val extractor = VeraMkv(
+                parsers = SubtitleParser.Factory.UNSUPPORTED,
                 onFont = if (withFonts) { f, d -> fonts += f to d } else null,
                 onChapters = { found -> chapters.addAll(found) },
-            ).apply {
-                setSubtitleParserFactory(SubtitleParser.Factory.UNSUPPORTED)
-            }
-            val extractor = factory.createExtractors().first { it is MatroskaExtractor }
+            )
             val track = object : TrackOutput {
                 override fun format(format: Format) {}
                 override fun sampleData(input: DataReader, length: Int, allowEndOfInput: Boolean, sampleDataPart: Int): Int {
@@ -218,9 +214,11 @@ class VeraChaptersTest {
         val factory = VeraExtractors(onFont = null, onChapters = { seen += it }).apply {
             setSubtitleParserFactory(SubtitleParser.Factory.UNSUPPORTED)
         }
-        val oldExtractor = factory.createExtractors().first { it is MatroskaExtractor }
+        val oldEmitter = factory.chaptersEmitter()
+        val oldExtractor = VeraMkv(SubtitleParser.Factory.UNSUPPORTED, onFont = null, onChapters = oldEmitter)
         factory.resetChapters()
-        val newExtractor = factory.createExtractors().first { it is MatroskaExtractor }
+        val newEmitter = factory.chaptersEmitter()
+        val newExtractor = VeraMkv(SubtitleParser.Factory.UNSUPPORTED, onFont = null, onChapters = newEmitter)
 
         fun drain(ex: Extractor) {
             val track = object : TrackOutput {
