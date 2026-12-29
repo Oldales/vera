@@ -250,10 +250,12 @@ class PlayerControls(
         val row = activity.findViewById<ViewGroup>(R.id.controls_row)
         val titles = activity.findViewById<View>(R.id.controls_title)
         row.setPadding(0, if (upright) dp(46) else 0, 0, 0)
-        // (in the middle; with the Chapters button the right side is wider, and it keeps to the room between the buttons)
-        val between = !upright && chapters.isNotEmpty()
+        val side = dp(if (upright) 12 else 56)
+        // (in the middle of the row, unless it would run into the buttons there: then it keeps to the room between them)
         val step = size + dp(if (upright) 2 else 4)
         val before = buttons.take(4).count { it.visibility != View.GONE }
+        titles.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
+        val between = !upright && titles.measuredWidth > dp(widthDp) - 2 * side - 2 * maxOf(before, shown - before) * step
         titles.layoutParams = (titles.layoutParams as android.widget.FrameLayout.LayoutParams).apply {
             gravity = if (upright) Gravity.TOP or Gravity.CENTER_HORIZONTAL else if (between) Gravity.START or Gravity.CENTER_VERTICAL else Gravity.CENTER
             topMargin = if (upright) dp(-44) else 0
@@ -261,7 +263,6 @@ class PlayerControls(
             marginStart = if (between) before * step else 0
             marginEnd = if (between) (shown - before) * step else 0
         }
-        val side = dp(if (upright) 12 else 56)
         // (the seek bar gets the room when it's narrow)
         for (id in listOf(R.id.time_now, R.id.time_left)) activity.findViewById<TextView>(id).minWidth = dp(if (upright) 44 else 72)
         activity.findViewById<View>(R.id.controls_bottom).setPadding(side, 0, side, dp(26))
