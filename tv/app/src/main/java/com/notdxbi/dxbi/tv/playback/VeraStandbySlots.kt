@@ -1,0 +1,166 @@
+package com.notdxbi.dxbi.tv.playback
+
+import android.content.Context
+import android.util.Pair
+import androidx.annotation.OptIn
+import androidx.media3.common.C
+import androidx.media3.common.Format
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.TrackGroup
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.RendererCapabilities
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.exoplayer.trackselection.ExoTrackSelection
+
+/**
+ * Vera: pre-registered standby track slots for reload-free borrowed audio (`BorrowSource`) and
+ * the subtitle files next to a video (`VeraLateSubs`), plus [VeraTrackSelector] which guarantees
+ * automatic selection never picks a standby slot (only explicit `TrackSelectionOverride` does;
+ * proved in `vera/proofs/AudioKeptSpec.lean`).
+ */
+@OptIn(UnstableApi::class)
+object VeraStandbySlots {
+    const val PREFIX = "vera:slot:"
+    const val TEXT_PREFIX = "vera:slot:text:"
+    const val BORROW_PREFIX = "vera:slot:borrow:"
+    const val BORROW_FF_PREFIX = "vera:slot:borrow:ff:"
+    const val BORROW_MC_PREFIX = "vera:slot:borrow:mc:"
+
+    val TEXT_IDS = listOf("${TEXT_PREFIX}0", "${TEXT_PREFIX}1")
+    val BORROW_FF_IDS = listOf("${BORROW_FF_PREFIX}0", "${BORROW_FF_PREFIX}1")
+    val BORROW_MC_IDS = listOf("${BORROW_MC_PREFIX}0", "${BORROW_MC_PREFIX}1")
+
+    fun isStandbyId(id: String?): Boolean = id != null && id.startsWith(PREFIX)
+    fun isTextSlot(id: String?): Boolean = id != null && id.startsWith(TEXT_PREFIX)
+    fun isBorrowSlot(id: String?): Boolean = id != null && id.startsWith(BORROW_PREFIX)
+
+    /** Alternates between the two slots in [pair] so every activation yields a distinct TrackGroup. */
+    fun nextSlot(currentId: String?, pair: List<String>): String =
+        if (currentId == pair[0]) pair[1] else pair[0]
+
+    fun textSlotGroups(): List<TrackGroup> = TEXT_IDS.map { id ->
+        TrackGroup(
+            id,
+            Format.Builder()
+                .setId(id)
+                .setSampleMimeType(MimeTypes.APPLICATION_MEDIA3_CUES)
+                .setSelectionFlags(0)
+                .setRoleFlags(C.ROLE_FLAG_ALTERNATE)
+                .build(),
+        )
+    }
+
+    /**
+     * Two FFmpeg-routed slots (`AUDIO_E_AC3`, blocked from phone MediaCodec in `PlayerActivity.Renderers`)
+     * for AAC/MP3/AC3/E-AC3/DTS/FLAC/ALAC, plus two MediaCodec-routed slots (`AUDIO_AAC`) for Opus/Vorbis.
+     */
+    fun borrowSlotGroups(includeFfmpeg: Boolean): List<TrackGroup> {
+        val out = ArrayList<TrackGroup>(4)
+        if (includeFfmpeg) {
+            for (id in BORROW_FF_IDS) {
+                out += TrackGroup(
+                    id,
+                    Format.Builder()
+                        .setId(id)
+                        .setSampleMimeType(MimeTypes.AUDIO_E_AC3)
+                        .setChannelCount(2)
+                        .setSampleRate(48_000)
+                        .setSelectionFlags(0)
+                        .setRoleFlags(C.ROLE_FLAG_ALTERNATE)
+                        .build(),
+                )
+            }
+        }
+        for (id in BORROW_MC_IDS) {
+            out += TrackGroup(
+                id,
+                Format.Builder()
+                    .setId(id)
+                    .setSampleMimeType(MimeTypes.AUDIO_AAC)
+                    .setChannelCount(2)
+                    .setSampleRate(48_000)
+                    .setSelectionFlags(0)
+                    .setRoleFlags(C.ROLE_FLAG_ALTERNATE)
+                    .build(),
+            )
+        }
+        return out
+    }
+
+    /**
+     * Masks standby track groups out of [rendererFormatSupports] for automatic selection without
+     * mutating the caller's array. Explicit `TrackSelectionOverride`s apply afterwards in
+     * `DefaultTrackSelector.selectTracks` and remain unaffected.
+     */
+    internal fun maskStandby(
+        mappedTrackInfo: MappingTrackSelectorInfo,
+        rendererFormatSupports: Array<Array<IntArray>>,
+    ): Array<Array<IntArray>> {
+        var copied: Array<Array<IntArray>>? = null
+        val unsupported = RendererCapabilities.create(C.FORMAT_UNSUPPORTED_TYPE)
+        for (r in 0 until mappedTrackInfo.rendererCount) {
+            val groups = mappedTrackInfo.groupIds(r)
+            var rendererCopied: Array<IntArray>? = null
+            for (g in groups.indices) {
+                if (!isStandbyId(groups[g])) continue
+                val outer = copied ?: rendererFormatSupports.copyOf().also { copied = it }
+                val rArr = rendererCopied ?: outer[r].copyOf().also {
+                    outer[r] = it
+                    rendererCopied = it
+                }
+                rArr[g] = IntArray(rArr[g].size) { unsupported }
+            }
+        }
+        return copied ?: rendererFormatSupports
+    }
+
+    internal interface MappingTrackSelectorInfo {
+        val rendererCount: Int
+        fun groupIds(rendererIndex: Int): List<String?>
+    }
+}
+
+/**
+ * [DefaultTrackSelector] that hides [VeraStandbySlots] from automatic audio/text selection while
+ * allowing explicit `TrackSelectionOverride`s to activate them instantaneously without a reload.
+ */
+@OptIn(UnstableApi::class)
+class VeraTrackSelector(context: Context) : DefaultTrackSelector(context) {
+    private fun masked(
+        mappedTrackInfo: MappedTrackInfo,
+        rendererFormatSupports: Array<Array<IntArray>>,
+    ): Array<Array<IntArray>> = VeraStandbySlots.maskStandby(
+        object : VeraStandbySlots.MappingTrackSelectorInfo {
+            override val rendererCount: Int get() = mappedTrackInfo.rendererCount
+            override fun groupIds(rendererIndex: Int): List<String?> {
+                val arr = mappedTrackInfo.getTrackGroups(rendererIndex)
+                return List(arr.length) { i -> arr[i].id }
+            }
+        },
+        rendererFormatSupports,
+    )
+
+    override fun selectAudioTrack(
+        mappedTrackInfo: MappedTrackInfo,
+        rendererFormatSupports: Array<Array<IntArray>>,
+        rendererMixedMimeTypeAdaptationSupports: IntArray,
+        params: Parameters,
+    ): Pair<ExoTrackSelection.Definition, Int>? = super.selectAudioTrack(
+        mappedTrackInfo,
+        masked(mappedTrackInfo, rendererFormatSupports),
+        rendererMixedMimeTypeAdaptationSupports,
+        params,
+    )
+
+    override fun selectTextTrack(
+        mappedTrackInfo: MappedTrackInfo,
+        rendererFormatSupports: Array<Array<IntArray>>,
+        params: Parameters,
+        selectedAudioLanguage: String?,
+    ): Pair<ExoTrackSelection.Definition, Int>? = super.selectTextTrack(
+        mappedTrackInfo,
+        masked(mappedTrackInfo, rendererFormatSupports),
+        params,
+        selectedAudioLanguage,
+    )
+}

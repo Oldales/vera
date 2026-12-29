@@ -428,7 +428,7 @@ extension Stremio {
 
     /** A title's download, or only its episode [videoId]'s: a finished one first */
     func savedDownload(of titleId: String, videoId: String? = nil) -> Downloads.Item? {
-        let found = Downloads.shared.items.filter {
+        let found = Downloads.shared.visibleItems.filter {
             $0.payload.string("veraTitle") == titleId && (videoId == nil || $0.payload.text("videoId") == videoId)
         }
         return found.first { $0.state == .done } ?? found.first

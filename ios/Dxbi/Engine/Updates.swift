@@ -196,15 +196,42 @@ enum Updates {
         return page
     }
 
-    /** Pulls only "All devices" and "iPhone and iPad" bullets from `## What's new`, or nil for older/empty bodies */
+    /** Pulls only "All devices" and "iPhone and iPad" notes from `## What's new`, merging optional New/Improved/Fixed categories (ReleaseNotesSpec.lean) */
     static func releaseNotes(from body: String?) -> String? {
         guard let body, !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         enum Section { case all, ios, other }
+        enum Category { case general, new, improved, fixed }
+        struct Buckets {
+            var general: [String] = []
+            var new: [String] = []
+            var improved: [String] = []
+            var fixed: [String] = []
 
-        var allBullets: [String] = []
-        var iosBullets: [String] = []
+            mutating func append(_ text: String, to cat: Category) {
+                switch cat {
+                case .general: general.append(text)
+                case .new: new.append(text)
+                case .improved: improved.append(text)
+                case .fixed: fixed.append(text)
+                }
+            }
+
+            mutating func appendContinuation(_ text: String, to cat: Category) {
+                switch cat {
+                case .general where !general.isEmpty: general[general.count - 1] += " \(text)"
+                case .new where !new.isEmpty: new[new.count - 1] += " \(text)"
+                case .improved where !improved.isEmpty: improved[improved.count - 1] += " \(text)"
+                case .fixed where !fixed.isEmpty: fixed[fixed.count - 1] += " \(text)"
+                default: break
+                }
+            }
+        }
+
+        var allBuckets = Buckets()
+        var iosBuckets = Buckets()
         var inWhatsNew = false
         var current: Section?
+        var currentCategory: Category?
         var inBullet = false
 
         let normalized = body.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
@@ -228,6 +255,22 @@ enum Updates {
                 case "iphone and ipad": current = .ios
                 default: current = .other
                 }
+                currentCategory = (current == .all || current == .ios) ? .general : nil
+                inBullet = false
+                continue
+            }
+
+            if let cat = headingText(trimmed, hashes: 4) {
+                if current == .all || current == .ios {
+                    switch cat.lowercased() {
+                    case "new": currentCategory = .new
+                    case "improved": currentCategory = .improved
+                    case "fixed": currentCategory = .fixed
+                    default: currentCategory = nil
+                    }
+                } else {
+                    currentCategory = nil
+                }
                 inBullet = false
                 continue
             }
@@ -235,7 +278,7 @@ enum Updates {
             if trimmed.hasPrefix("#"),
                let afterHashes = trimmed.drop(while: { $0 == "#" }).first,
                afterHashes == " " || afterHashes == "\t" {
-                current = .other
+                currentCategory = nil
                 inBullet = false
                 continue
             }
@@ -245,22 +288,41 @@ enum Updates {
                 continue
             }
 
-            guard current == .all || current == .ios else { continue }
+            guard let activeSection = current, activeSection == .all || activeSection == .ios,
+                  let activeCategory = currentCategory else { continue }
 
             if let bullet = bulletText(trimmed) {
-                if current == .all { allBullets.append("- \(bullet)") } else { iosBullets.append("- \(bullet)") }
+                if activeSection == .all {
+                    allBuckets.append("- \(bullet)", to: activeCategory)
+                } else {
+                    iosBuckets.append("- \(bullet)", to: activeCategory)
+                }
                 inBullet = true
             } else if inBullet {
-                if current == .all, !allBullets.isEmpty {
-                    allBullets[allBullets.count - 1] += " \(trimmed)"
-                } else if current == .ios, !iosBullets.isEmpty {
-                    iosBullets[iosBullets.count - 1] += " \(trimmed)"
+                if activeSection == .all {
+                    allBuckets.appendContinuation(trimmed, to: activeCategory)
+                } else {
+                    iosBuckets.appendContinuation(trimmed, to: activeCategory)
                 }
             }
         }
 
-        let combined = allBullets + iosBullets
-        return combined.isEmpty ? nil : combined.joined(separator: "\n")
+        let general = allBuckets.general + iosBuckets.general
+        let groups: [(String, [String])] = [
+            ("New", allBuckets.new + iosBuckets.new),
+            ("Improved", allBuckets.improved + iosBuckets.improved),
+            ("Fixed", allBuckets.fixed + iosBuckets.fixed),
+        ].filter { !$0.1.isEmpty }
+
+        if general.isEmpty && groups.isEmpty { return nil }
+        if groups.isEmpty { return general.joined(separator: "\n") }
+
+        var blocks: [String] = []
+        if !general.isEmpty { blocks.append(general.joined(separator: "\n")) }
+        for (name, items) in groups {
+            blocks.append("#### \(name)\n\(items.joined(separator: "\n"))")
+        }
+        return blocks.joined(separator: "\n\n")
     }
 
     private static func headingText(_ trimmed: String, hashes: Int) -> String? {

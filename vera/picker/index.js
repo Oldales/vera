@@ -71,6 +71,7 @@ export function createStreamPipeline(deps = {}) {
       ? g.content.content.map((st) => ({
           st,
           addon: (g.addon && g.addon.manifest && g.addon.manifest.name) || "",
+          ...(g.addon?.manifest ? { providerManifest: g.addon.manifest } : {}),
           addonKey: (g.addon && g.addon.transportUrl) || `group:${gi}`,
         }))
       : []));

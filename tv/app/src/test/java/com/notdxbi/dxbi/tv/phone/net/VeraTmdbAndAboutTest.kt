@@ -408,6 +408,33 @@ class VeraTmdbAndAboutTest {
     }
 
     @Test
+    fun adultLookupCannotReplayAPersonOrFallBackToAnotherPoster() = runBlocking {
+        LocalHttpServer { _, path, _, _, _ ->
+            when {
+                path.startsWith("/3/person/77") -> jsonResp(200, """{"id":77,"name":"Fixture","adult":true,"biography":"Hidden"}""")
+                path.startsWith("/3/search/person") -> jsonResp(200, """{"results":[{"id":77,"name":"Fixture","adult":true,"popularity":20}]}""")
+                path.startsWith("/3/find/tt9003") -> jsonResp(200, """{"movie_results":[{"id":88,"adult":true,"poster_path":"/hidden.jpg"}]}""")
+                else -> jsonResp(404, "{}")
+            }
+        }.use { srv ->
+            val tmdb = VeraTmdbClient(
+                settings = { PluginSettings(tmdbKey = "k") },
+                diskCache = null,
+                baseUrl = "http://127.0.0.1:${srv.port}/3",
+                imageBase = "https://img.test/t/p",
+                clientOverride = freshHttp(),
+            )
+            assertNull(tmdb.personInfo(null, "Fixture"))
+            assertTrue(tmdb.searchShortcuts("Fixture").isEmpty())
+            assertNull(tmdb.personInfo(77, "Fixture"))
+            assertEquals("Hidden", tmdb.personInfo(77, "Fixture", includeAdult = true)?.optString("bio"))
+            assertNull(tmdb.personInfo(77, "Fixture"))
+            assertNull(tmdb.posterUrl("movie", "tt9003") { "unsafe fallback" })
+            assertEquals("https://img.test/t/p/w342/hidden.jpg", tmdb.posterUrl("movie", "tt9003", includeAdult = true))
+        }
+    }
+
+    @Test
     fun tmdbShortcutsPersonAndBrandInfoMatchJsRules() = runBlocking {
         LocalHttpServer { _, path, _, _, _ ->
             when {
@@ -811,7 +838,7 @@ class VeraTmdbAndAboutTest {
             val partial = aboutClient.about("movie", "tt0133093")
             assertNotNull(partial)
             assertNull(partial!!.opt("heroPoster").takeIf { it != JSONObject.NULL })
-            val cacheKey = "veraAbout:v9:movie:tt0133093:t${VeraPluginSettings.fingerprint("tmdb_k1")}"
+            val cacheKey = "veraAbout:v10:movie:tt0133093:t${VeraPluginSettings.fingerprint("tmdb_k1")}"
             assertNull(disk.getJsonObject(cacheKey))
 
             // Recover TMDB and force Locale.FRANCE to confirm "." decimal formatting
@@ -955,7 +982,7 @@ class VeraTmdbAndAboutTest {
             assertEquals(1, tvmazeSeasonHits.get())
 
             // Advance past 20h -> JWT expires and /login is called again
-            val seriesKey = "veraAbout:v9:series:tt1111111:v${VeraPluginSettings.fingerprint("tvdb_secret_key")}"
+            val seriesKey = "veraAbout:v10:series:tt1111111:v${VeraPluginSettings.fingerprint("tvdb_secret_key")}"
             now += 2L * 3_600_000L
             disk.remove(seriesKey)
             client1.about("series", "tt1111111")
@@ -1039,7 +1066,7 @@ class VeraTmdbAndAboutTest {
                 clientOverride = freshHttp(),
                 clock = { now },
             )
-            val key = "veraAbout:v9:series:tt22248376:t${VeraPluginSettings.fingerprint("tmdb_k1")}"
+            val key = "veraAbout:v10:series:tt22248376:t${VeraPluginSettings.fingerprint("tmdb_k1")}"
 
             // (no network from TMDB, so TVMaze is asked) TVMaze down (503): the answer comes, but isn't kept on disk; the next ask within 30 min uses it
             val anime = client.about("series", "tt22248376")!!
@@ -1393,7 +1420,7 @@ class VeraTmdbAndAboutTest {
             assertTrue("stopped waiting for TMDB at about 4 s (well before its 6 s answer), took $took ms", took in 3_500L..5_900L)
             assertEquals("https://artworks.thetvdb.com/tvdb_poster_1.jpg", slow.getString("heroPoster"))
             assertEquals("https://artworks.thetvdb.com/tvdb_logo_1.png", slow.getString("logo"))
-            assertNull(disk.getJsonObject("veraAbout:v9:series:tt0200001:$fp"))
+            assertNull(disk.getJsonObject("veraAbout:v10:series:tt0200001:$fp"))
             assertTrue(slow.getBoolean("withoutTmdb"))
             // ...nor kept in memory: asked again, TMDB is asked again (and still too slow: TVDB's again)
             val t1 = System.currentTimeMillis()

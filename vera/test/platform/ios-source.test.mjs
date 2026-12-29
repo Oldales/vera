@@ -21,7 +21,18 @@ test("the source has every field AltStore asks for, and none that make SideStore
   assert.equal(version.size, 18_000_000);
   assert.equal(version.minOSVersion, /iOS: "([\d.]+)"/.exec(project)[1]);
   assert.doesNotMatch(JSON.stringify(made), /marketplaceID|buildVersion/);
+  assert.equal(version.localizedDescription, "Test build 2.38.631.320");
   assert.throws(() => source({ version: "2.38.631" }));
+
+  const withNotes = source({
+    version: "2.38.633.341",
+    repo: "Oldales/vera",
+    size: 18_000_000,
+    date: "2026-12-28T12:00:00.000Z",
+    privacy: privacyOf(project),
+    notes: "New\n• Faster title pages.\n",
+  });
+  assert.equal(withNotes.apps[0].versions[0].localizedDescription, "New\n• Faster title pages.");
 });
 
 test("the source lists what the app asks for", () => {

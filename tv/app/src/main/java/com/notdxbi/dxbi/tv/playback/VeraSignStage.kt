@@ -43,7 +43,7 @@ class VeraSignStage private constructor(
     private class Line(val start: Long, val stop: Long, val text: ByteArray)
 
     var onDrawn: () -> Unit = {}
-    /** It can't be used after all (no room left on the device for its settings): signs are drawn without it from here on */
+    /** It can't be used after all (it won't load, or there's no room left on the device for its settings): signs are drawn without it from here on */
     @Volatile var broken = false
         private set
     private var over = false
@@ -237,10 +237,14 @@ class VeraSignStage private constructor(
         old?.release()
     }
 
+    /** Here and not when the player opens: a video without a sign never loads it */
     private fun library(): Ass? {
         if (ass != null || broken) return ass
         try {
+            System.loadLibrary("asskt")
             settings(context)
+        } catch (e: UnsatisfiedLinkError) {
+            return broke(e)
         } catch (e: IOException) {
             return broke(e)
         } catch (e: ErrnoException) {
@@ -255,7 +259,7 @@ class VeraSignStage private constructor(
         }
     }
 
-    private fun broke(why: Exception): Ass? {
+    private fun broke(why: Throwable): Ass? {
         Log.e(TAG, "libass can't be set up: signs are drawn without it", why)
         broken = true
         fonts = ArrayList()
@@ -370,17 +374,11 @@ class VeraSignStage private constructor(
         private const val PICTURES_MB = 48
         private var ready = false
 
-        /** Null on a device that can't load libass: its signs are drawn in a simpler way ([VeraSubtitleLayer]) */
+        /** Null where libass isn't used: signs are drawn in a simpler way ([VeraSubtitleLayer]) */
         fun create(context: Context, files: VeraSignLines, delayMs: (timeMs: Long) -> Long): VeraSignStage? {
             // (its Kotlin side leaves three references behind for each piece of a frame, and Android 7 ends an app at 512)
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return null
-            return try {
-                System.loadLibrary("asskt")
-                VeraSignStage(context.applicationContext, files, delayMs)
-            } catch (e: UnsatisfiedLinkError) {
-                Log.e(TAG, "libass isn't there", e)
-                null
-            }
+            return VeraSignStage(context.applicationContext, files, delayMs)
         }
 
         /** Very old MKV files leave out what a line's columns are, and libass then takes none of them */

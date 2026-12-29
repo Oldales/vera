@@ -2,8 +2,9 @@
    Matches `Updates.whatsNewStep` (Android phone and TV), `whatsNewStep` in app/src/core/WhatsNew.ts (Windows)
    and `WhatsNew.step` in ios/Dxbi/Engine/WhatsNew.swift.
 
-   A version is its order as a number (X.Y.Z; a beta's build number is left out, so ten builds of one
-   version show its notes once). `seen` is the newest version whose notes this device is done with.
+   A version is its order as a number (X.Y.Z on releases; on Vera Beta, the monotonically increasing
+   4th-segment build number so each beta build's generated notes show once). `seen` is the newest
+   version whose notes this device is done with.
 
    Key invariants:
    - A new install shows nothing: there is no update to tell about.

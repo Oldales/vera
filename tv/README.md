@@ -45,7 +45,7 @@ cd tv
 ## Subtitles That Sync Themselves (phone player and casts)
 
 The phone player moves an addon's subtitles to where the voices are, and may show another file in the same language that fits
-better. It is the switch *Auto-sync* in the player's Subtitles menu, on by default and kept per profile. Everything happens on
+better. It is the switch *Auto-sync* in the player's *Subtitles → Size and timing*, on by default and kept per profile. Everything happens on
 the phone: no sound or text leaves it.
 
 1. `VeraSoundTap` hands over the sound track that plays as the file loads, 50–90 seconds ahead of the picture.
@@ -103,7 +103,7 @@ kept awake for it while the video plays.
 
 ## Audio From Another Copy (phone player)
 
-*Audio → More languages* lists the languages the video doesn't have and other streams of the same title say they do. The picture
+The player's *Audio* menu also lists the languages the video doesn't have and other streams of the same title say they do. The picture
 stays and only the sound comes from the other file when the two fit; otherwise the player switches files.
 
 1. The page names the languages and up to four copies to try (`vera/playback/borrow-audio.js`), from the streams it has
@@ -114,11 +114,15 @@ stays and only the sound comes from the other file when the two fit; otherwise t
 3. `BorrowTrack` loads the sound ahead of the picture on its own thread. MP4 says where every piece of sound is. In MKV only
    each cluster's place is known, so it reads the heads of the blocks, up to 100 places in one request. With less than 15
    seconds ahead it reads the file whole until there's enough.
-4. `BorrowSource` adds it to the video's own tracks as one more, with 8 seconds loaded first. The change is a reload at the
-   same place, up to a second on a fast connection.
+4. `BorrowSource` pre-registers standby audio slots (`VeraStandbySlots` + `VeraTrackSelector`, masked from auto-selection),
+   so activating or switching a borrowed language (once 3.5 seconds are loaded: 2 to start with, and the rest for the time until the player takes it) applies a `TrackSelectionOverride` in place
+   without reloading the video or flushing the video buffer. Switching back to the video's own audio reads straight from
+   `VeraAudioTracks` (`AudioKeptSpec.lean`) with no reload either.
 5. After 10 seconds without sound, or when the link is refused, the video goes on with its own sound and says so.
-6. The language is kept for that series or film, per profile. The next episode without it borrows it by itself, but never
-   switches files by itself.
+6. The audio preference is kept for that series or film, per profile. The next episode without it can borrow it again.
+   Play Next keeps a prepared copy when it already matches the borrowed sound heard at close, or looks for a matching
+   copy then. The close only reports sound from the active, selected borrowed slot after playback advanced on it.
+   Losing a borrowed copy leaves the viewer's audio preference in place.
 
 **How often a host is asked.** TorBox locks a home address out for an hour at about 300 requests a minute, whatever their size.
 `BorrowPace` therefore allows one host 150 at once and then one a second. Never test against a real host without it.

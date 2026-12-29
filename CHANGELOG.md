@@ -15,10 +15,100 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   ([Oldales/MPVKit](https://github.com/Oldales/MPVKit)), which adds the sound filters and the measuring
   (`ios/Dxbi/Player/PlayerControlsModel.swift`, `MPV.swift`, `Playback.swift`, `PictureInPicture.swift`,
   `PlayerControlsSpec.lean` sections 9 and 10, `vera/test/platform/ios-sound.test.mjs`).
+- **Chapters from MKV files (Android phone, tablet & TV):** when an MKV file carries chapters before its first cluster,
+  Vera reads them with no extra network request (also on Android 7 / TV without libass, skipping font attachment bytes
+  instead of keeping them in memory). Phone and TV cut the seek bar at chapter boundaries and offer a *Chapters* list
+  that jumps on a tap; the phone also shows the chapter's name while dragging and beside the timestamp. Files with no
+  chapters or a single chapter covering the whole video look unchanged. Explicitly named *Intro*, *Recap* and *Credits*
+  chapters can supply skip times as a last choice behind TheIntroDB / AniSkip and Stremio's own times, whatever order
+  they arrive in; generic names (*Chapter 02*, *Prologue*, *Epilogue*) never do. A chapter named *Credits* may show the
+  Skip credits button (when that setting is on), but never starts Up Next earlier, and credits that run to the end are
+  never skipped by themselves: that would mark the episode watched. A long *Opening* (over 3 minutes) is a film's first
+  scene, not an intro. Damaged chapters are left out and the video plays as before (`VeraChapters.kt`, `VeraMkv.kt`, `PhoneHooks.kt`,
+  `PlayerActivity.kt`, `PlayerControls.kt`, `SeekLine.kt`, `PhoneControls.kt`, `ChaptersSpec.lean`).
+- **Play goes back to the better copy once its link works again (Android phone, tablet & TV, iPhone & iPad):** a link that
+  failed once was skipped for that title for ever, so Play stayed on a worse copy. A link the server refused (403, 404, 410) is now
+  skipped for a day, a broken file or one the decoder can't play for 30 days. Play Next skips them too, and failing again renews the wait.
+  Resuming stays on the copy that was playing. Links already skipped from before count from the title's last play, for a day. A dropped
+  connection still clears after 5 minutes. A file that can't be read is no longer taken for a slow connection
+  (`veraBlamesConnection` in `PlaybackHealthEngine.kt`, `vera/picker/route-health.js`, `failureKind` in
+  `vera/bridge/playback-session.js`, `StreamRetrySpec.lean` section 7).
+- **The next episode follows the language you heard (Android phone and tablet):** when borrowed sound played through the
+  end, Vera looks for the next episode in that language. Sound that stopped loading or hadn't started yet doesn't count.
+  Your saved audio preference still applies when the next copy needs to borrow its sound.
+
+- **Calmer Subtitles and Audio menus in the player (Android phone, tablet & TV, iPhone & iPad) and while casting:** both list languages now, each once, yours first
+  and the rest under *More languages*. A tap plays the language's best version; a tap on the one that plays opens its
+  versions (SDH, 5.1, an addon's). Subtitles go on and off with a switch next to the menu's name instead of an *Off* row, *Size and
+  timing* and *Sound* have a page of their own, and a language from another copy looks like any other, with a small
+  spinner while Vera gets it. *Best match*, *All subtitles* and *Language* are gone. The cast sheet and the TV
+  player's menus work the same way; on the TV a pick leaves the menu open, *Timing* is a page of its own, and Back goes a page back
+  before it closes the menu. The iPhone's are the
+  phone's, without sound from another copy
+  (`VeraLanguageMenu.kt`, `LanguageMenu.swift`, `PlayerSheets.swift`, `PhoneControls.kt`, `CastLanguages.kt`, `PlayerControls.kt`, `LanguageMenuSpec.lean`).
+
+- **Stream and profile safety (all devices)** — Vera checks filenames, URL folders and visible redirects before handing off a video. Unrelated releases need manual selection, even when the optional AI check is unavailable. These checks also cover alternate audio and Cast subtitle timing. Vera skips adult providers and catalog options with 18+ off. A saved adult classification survives a metadata refresh. Search, previews, cached extras and marked downloads respect the current Viewer’s 18+ setting.
+
+- **Videos start sooner and jumps show a picture sooner (Android phone, tablet & TV):**
+  - ±10 s, the seek bar, a slide and Skip intro land on a keyframe nearby instead of decoding up to the exact place: at most half
+    the way off for jumps under a minute, and 5 s for Skip intro, whose button doesn't come back for the rest of the intro. Watch
+    parties, resuming and subtitles stay exact, and so is a jump with no keyframe that near, in HLS and DASH too. On the remote's controls,
+    dragging the bar moves only the bar until the finger lifts; it used to jump at every move (`VeraSeekMode.kt`,
+    `VeraOwnText.kt`, `SeekLine.kt`, `PlayerControls.kt`, `SeekSpec.lean`).
+  - The player goes on with the connection of the link check before it. That never worked for real links: the check had a DNS of
+    its own, and OkHttp keeps such connections apart. The check still never asks this device's own addresses, and waits
+    0.15 s at most for the end of a server's answer once it has what it needs (`VeraHttp.kt`).
+  - Opening the player no longer waits for Google Cast's first start (0.15–0.25 s when no title page had started it), which now
+    comes 0.25 s after the first picture, when the loading screen has faded, or for the library that draws anime signs, which now loads with the first sign
+    (`PhonePlayer.kt`, `Cast.kt`, `CastStart.kt`, `VeraSignStage.kt`, `CastStartSpec.lean`).
+  - Audio from another copy starts once 3.5 s of it are loaded, not 8 (`BorrowedAudio.kt`, `BorrowAudioSpec.lean`).
+- **The next episode starts sooner (Android phone, tablet & TV):** once Vera has picked the next episode, the page prepares its
+  start while the current one still plays. Play Next then hands it to the player without waiting for Stremio's page to load it,
+  nor up to 0.8 s for addon subtitles, which now follow into the player's standby slots. The 18+ check, the viewer and
+  their settings are all asked again as it starts; when any changed, the episode is found the usual way
+  (`vera/bridge/playback/next-prepared.js`, `NextEpisodePreloadSpec.lean`). Torrents, streams through a streaming server,
+  casts, watch parties and the iPhone app start it as before. The page also no longer fetches the next video's first megabyte
+  into a browser cache the player never reads (all apps but Windows). Each next episode's wait is written to logcat step by
+  step, prepared or not (`VeraPlayTiming.kt`, tag `VeraTiming`); not measured on a real device yet.
+- **Instant audio switching & reload-free borrowed audio / late subtitles (Android phone, tablet & TV):** Switching between
+  a progressive video's own audio tracks (or back from borrowed audio) now reads directly from a bounded audio buffer
+  (`VeraAudioTracks`, 32 MiB inactive / 24 MiB active ahead cap on phone, 12 MiB / 16 MiB on multi-audio non-low-RAM TV, proved in
+  `AudioKeptSpec.lean`) instead of cancelling the HTTP connection and flushing the 50–90 s video buffer. Pre-registered
+  standby track slots (`VeraStandbySlots` + `VeraTrackSelector`) also activate borrowed audio (`BorrowSource`, `BorrowedAudio`)
+  and late addon subtitles (`VeraLateSubs`) in place without rebuilding the player's `MediaItem` or pausing video.
+- **Subtitles change and move without a stop (Android phone, tablet & TV):** all of an addon's subtitles now go through the
+  standby slots, also those there when the video starts, so changing between them no longer makes the player seek. − and +
+  move only the subtitle's lines: the right one shows at once and the picture and the sound go on, where the player used to jump
+  to its own place 0.6 s after the last press. Signs in an addon's ASS file that came late are drawn as signs again. When the
+  file to start with can't be loaded, another in that language is tried. Videos in parts (HLS, DASH)
+  and closed captions still work the old way (`VeraTextSwitch.kt`, `VeraOwnText.kt`, `DelayedText.kt`,
+  `PlayerTrackController.kt`, `SubtitleKeptSpec.lean`, `SubtitleAutoSpec.lean`).
+- **Lighter picture subtitles (Android phone, tablet & TV):** the picture subtitles of a video (PGS on Blu-ray copies, VobSub, DVB) are
+  kept packed and only drawn for the track that is on, on a thread of their own. Media3 used to draw every picture of every track as
+  the file loaded. Measured with 30 made-up 1080p PGS tracks: 8.2 MB kept instead of 15.5 MB, and reading them took 0.5 s of processor
+  time instead of 4.9 s. The track that is on keeps its unpacked pictures, so going back 10 seconds doesn't draw them all again; a
+  picture there is no memory for is left out instead of closing the app; and a DVB file's screen size, often said only once, is
+  still known after a jump (`VeraPictures.kt`, `VeraTextTracks.kt`, `SubtitleKeptSpec.lean`).
+- **Categorized release notes & real per-build beta notes (all platforms):** Release notes now support `#### New`,
+  `#### Improved`, and `#### Fixed` category groupings under each device section (merged across `All devices` and the
+  current device in `New → Improved → Fixed` order, proved in `ReleaseNotesSpec.lean`) alongside compact inline
+  `- **Area:** description` bullets while keeping backward compatibility with legacy `- **Title** — description` and
+  plain bullets inside Vera's existing bottom sheet and update dialogs (`vera/release-notes.mjs`, `ReleaseNotes.kt`,
+  `VeraUpdateSheet.kt`, `Updates.kt`, `Updates.swift`, `WhatsNew.swift`, `NoticeSheet.swift`, `UpdateOffer.swift`,
+  `Updater.ts`, `updateModal.ts`, `update-modal.html`, `vera/desktop/whats-new.js`). Relaxed per-device caps in
+  `vera/release-notes.mjs` (15 bullets / 1800 chars / 220 body chars). Vera Beta builds now generate per-build notes
+  from commits since the previous beta or release tag, leaving out those that touch only docs, tests or the iPhone
+  install website (`vera/beta-notes.mjs`, `.github/workflows/beta.yml`,
+  `vera/build-bundles.mjs`, `ios/source.mjs`), bundle them into `whats-new.md`, and advance What's new per beta build
+  on Android and iOS so beta updates show what changed every build.
+- **Install guide for iPhone and iPad (a website, on trial; nothing changes in the apps):** an install page and a setup wizard for
+  SideStore, with one step per screen, first on the computer and then on the device. Not linked from anywhere yet: nobody has been
+  through it on a real iPhone or iPad (`ios/install`, `ios/INSTALL-PLAN.md`, `ios/README.md`).
 - **Faster title-page posters, About, and More Like This (all platforms):** Title-page More Like This now blends static
   catalog neighbors (Layer 2 + Layer 3) directly with TMDB `recommendations` + `similar` from the parallel detail call
-  when catalog neighbors are available and AI reranking is off (default audience only; requires TMDB detail), skipping the
-  16× keyword discover, studio, network, and credits fan-out while keeping 0 extra Cloudflare Worker calls. A single
+  when catalog neighbors are available (default audience only; requires TMDB detail), skipping the 16× keyword discover,
+  studio, network, and credits fan-out while keeping 0 extra Cloudflare Worker calls — including when AI reranking is on
+  (applying cached AI order synchronously or running background `refine()` on top of C2). A single
   non-adult static bidirectional ID map (`/s/v1/ids.json`, ~179 KB Brotli, 24h cache, isolated backoff on 404, stored in
   compact sorted `Int32Array`/`IntArray` tables) lets default-audience title opens skip TMDB `/find` and `/external_ids`
   lookups (`tools/catalog-builder/static-assets.mjs`, `vera/reco/catalog.js`, `vera/reco/more-like.js`,

@@ -124,7 +124,7 @@ final class PlayerControlsTests: XCTestCase {
 
     // MARK: - Subtitles ranking, grouping, scaling & timing
 
-    func testSubtitleRankingTopThreeGroupingDuplicateNumberingAndTiming() throws {
+    func testSubtitleRankingTopThreeAndTiming() throws {
         let all: [PlayerControlsModel.RankedSubtitle] = [
             .init(trackId: 1, lang: "eng", title: "Signs & Songs", forced: false, source: .inFile, selected: false),
             .init(trackId: 2, lang: "en", title: "English Full", forced: false, source: .inFile, selected: true),
@@ -140,10 +140,6 @@ final class PlayerControlsTests: XCTestCase {
         let top = PlayerControlsModel.topSubtitles(all, langs: langs, maxCount: 3)
         // Best English full in-file comes first, then best French, then next English source (addon), never picking Signs over Full.
         XCTAssertEqual(top.map(\.trackId), [2, 3, 5])
-
-        let groups = PlayerControlsModel.subtitlesByLanguage(all, langs: langs)
-        let engGroup = try XCTUnwrap(groups.first)
-        XCTAssertEqual(engGroup.entries.filter { $0.subtitle.source == .fromAddon }.map(\.suffix), ["", " 2"])
 
         // Timing step clamps to [-60s, +60s] and formats cleanly.
         XCTAssertEqual(PlayerControlsModel.stepSubtitleDelayMs(currentMs: 0, deltaMs: 250), 250)
@@ -442,15 +438,6 @@ final class PlayerControlsTests: XCTestCase {
     func testOpenSubtitlesCodesResolveThroughCanonicalLang() {
         XCTAssertEqual(PlayerControlsModel.languageDisplayName("pob"), "Portuguese")
         XCTAssertEqual(PlayerControlsModel.languageDisplayName("pb"), "Portuguese")
-
-        let subs = [
-            PlayerControlsModel.RankedSubtitle(trackId: 1, lang: "pob", title: "Brazilian", forced: false, source: .fromAddon, selected: false),
-            PlayerControlsModel.RankedSubtitle(trackId: 2, lang: "pb", title: "Portuguese", forced: false, source: .inFile, selected: false),
-        ]
-        let groups = PlayerControlsModel.subtitlesByLanguage(subs, langs: ["por"])
-        XCTAssertEqual(groups.count, 1)
-        XCTAssertEqual(groups[0].language, "Portuguese")
-        XCTAssertEqual(groups[0].entries.count, 2)
     }
 
     private func sub(
@@ -527,6 +514,16 @@ final class PlayerControlsTests: XCTestCase {
         XCTAssertEqual(pick([english, french], nil), 2)
         XCTAssertEqual(pick([french], nil), 3)
         XCTAssertNil(pick([], nil))
+
+        // The menu's switch: the same, but none in the viewer's languages is nil, and the menu's first row goes on.
+        func match(_ all: [PlayerControlsModel.RankedSubtitle], _ saved: String?, settings: String = "eng", langs: [String] = ["eng"]) -> Int? {
+            PlayerControlsModel.ccMatch(all, saved: Saved.parse(saved), settingsLanguage: settings, langs: langs)?.trackId
+        }
+        XCTAssertEqual(match([english, french], "off|on:fre|file"), 3)
+        XCTAssertEqual(match([english, french], nil), 2)
+        XCTAssertEqual(match([signs, french], nil, settings: "", langs: ["fre"]), 3)
+        XCTAssertNil(match([signs, french], nil))
+        XCTAssertNil(match([french], nil, settings: "", langs: []))
     }
 
     func testTheSameTrackIsFoundAfterTheStreamIsOpenedAgain() {

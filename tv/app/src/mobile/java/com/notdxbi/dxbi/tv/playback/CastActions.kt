@@ -35,6 +35,7 @@ data class CastPending(
     val stream: String = "",
     /** Which cast asks: what was picked for one before isn't picked for this one */
     val ask: Int = 0,
+    val languages: CastLanguages = CastLanguages(),
 )
 
 /** Everything the cast screen, its sheets and the bar over the tabs can ask for. Main thread only. */

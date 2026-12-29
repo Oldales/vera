@@ -145,7 +145,7 @@ test("the phone: the player says it failed, the page notes it, the hand-over goe
   assert.match(bus, /\.put\("veraFailed", veraFailed \?: JSONObject\.NULL\)/);
   assert.match(bus, /\.put\("veraTried", stream\.optJSONArray\("veraTried"\)\)/);
   const p = read("main/java/com/notdxbi/dxbi/tv/PlayerActivity.kt");
-  assert.match(p, /PlaybackBus\.closed\(position, duration, ended, error, next, veraPlaybackId, veraFailed, veraRendered, veraLogCode, creditsAt, nextToken, atZero\)/);
+  assert.match(p, /PlaybackBus\.closed\(position, duration, ended, error, next, veraPlaybackId, veraFailed, veraRendered, veraLogCode, creditsAt, nextToken, atZero, veraHeard = extras\?\.heard\)/);
 });
 
 test("REV 144: only a decoder's or the audio output's failure counts (isDecoderFailure)", { skip: askip }, () => {

@@ -20,6 +20,7 @@ import java.net.ServerSocket
 import kotlin.concurrent.thread
 import java.util.concurrent.CopyOnWriteArrayList
 import okhttp3.OkHttpClient
+import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -178,6 +179,30 @@ class BorrowAudioTest {
         for (a in BorrowTurns.Answer.entries) assertTrue(BorrowTurns.byItself(a) != BorrowTurns.Answer.SWITCH)
     }
 
+    @Test fun onlySoundThatPlaysFromAnotherCopyIsToldAsHeard() {
+        val french = BorrowLanguage("French", "fra")
+        val latin = BorrowLanguage("Spanish (Latino)", "spa", "latin")
+        val t = BorrowTurns()
+        assertEquals(null, t.heard(null, null, "own", played = false))
+        val first = t.pick()
+        assertEquals(null, t.heard(null, null, "own", played = false))
+        t.found(first, BorrowTurns.Answer.BORROW)
+        assertEquals("French", t.heard(french, "a", "a", played = true))
+        assertEquals(null, t.heard(french, "a", "own", played = false))
+        val second = t.pick()
+        assertEquals("French", t.heard(french, "a", "a", played = true))
+        t.found(second, BorrowTurns.Answer.BORROW)
+        assertEquals(null, t.heard(latin, "b", "a", played = false))
+        assertEquals(null, t.heard(latin, "b", "b", played = false))
+        assertEquals("Spanish (Latino)", t.heard(latin, "b", "b", played = true))
+        t.pickOwn()
+        assertEquals(null, t.heard(latin, "b", "b", played = true))
+        val third = t.pick()
+        t.found(third, BorrowTurns.Answer.BORROW)
+        assertTrue(t.lost(third))
+        assertEquals(null, t.heard(french, "a", "a", played = true))
+    }
+
     // ---- Reading only the sound
 
     @Test fun anMkvsSoundIsTheSameAsTheWholeFiles() {
@@ -321,7 +346,40 @@ class BorrowAudioTest {
         server.use { use("http://127.0.0.1:${server.localPort}/v", asked) }
     }
 
-    private fun link(url: String, pace: BorrowPace = BorrowPace { System.nanoTime() / 1_000_000 }) = BorrowLink(OkHttpClient(), url, "test", { pace })
+    private fun link(url: String, pace: BorrowPace = BorrowPace { System.nanoTime() / 1_000_000 }, onBlocked: () -> Unit = {}) =
+        BorrowLink(OkHttpClient.Builder(), url, "test", VeraMediaGuard(JSONObject()), onBlocked, { pace })
+
+    @Test fun castSubtitleTimingChecksItsOwnConnectionBeforeReadingSound() {
+        server(ByteArray(1000), { _, _ -> Answer(302, mapOf("Location" to "/XXX/clip.mkv")) }) { url, asked ->
+            val file = com.notdxbi.dxbi.tv.CastRelay.fileOf(url, "test", VeraMediaGuard(JSONObject()))
+            try {
+                assertThrows(VeraMediaGuard.Blocked::class.java) { file.open() }
+                assertEquals(listOf("/v"), asked.toList())
+            } finally {
+                file.close()
+                file.release()
+            }
+        }
+    }
+
+    @Test fun blockedSoundIsNeverRetriedOrOfferedForSwitching() {
+        for (redirect in listOf(true, false)) {
+            server(ByteArray(1000), { _, range ->
+                when {
+                    range == "bytes=0-9" -> null
+                    redirect -> Answer(302, mapOf("Location" to "/XXX/clip.mkv"))
+                    else -> Answer(206, mapOf("Content-Disposition" to "attachment; filename=XXX.mkv"))
+                }
+            }) { url, asked ->
+                var blocked = 0
+                val link = link(url, onBlocked = { blocked++ })
+                assertEquals(10, link.read(0, 10).size)
+                assertThrows(BorrowRefused::class.java) { link.read(10, 10) }
+                assertEquals(1, blocked)
+                assertEquals(listOf("/v", "/v"), asked.toList())
+            }
+        }
+    }
 
     @Test fun overALinkTooInFewRequests() {
         val all = file("two.mkv")
@@ -415,9 +473,13 @@ class BorrowAudioTest {
         track.go(11_000_000)
         val stream = track.Stream()
         assertTrue(stream.isReady)
+        assertFalse(track.playedAt(11_100_000))
         assertEquals(11_000_000L, read(stream))
+        assertFalse(track.playedAt(11_000_000))
+        assertTrue(track.playedAt(11_020_000))
         assertEquals(11_020_000L, read(stream))
         track.go(10_500_000)
+        assertFalse(track.playedAt(10_520_000))
         assertEquals("a short jump back is there already", 10_500_000L, read(stream))
         assertEquals(1, reader.seeks.size)
         track.go(40_000_000)
@@ -430,6 +492,27 @@ class BorrowAudioTest {
         assertEquals(59_980_000L, last)
         assertFalse(track.starving)
         track.close()
+    }
+
+    /** `ready_starts_at_once` in the proof */
+    @Test fun withEnoughThereItStartsAtOnceAlsoAMomentLater() {
+        assertEquals(3_500_000L, BorrowedAudio.READY_US)
+        val all = List((BorrowedAudio.READY_US / 20_000).toInt() + 1) { BorrowSample(it * 20_000L, byteArrayOf(1)) }
+        for (later in listOf(0L, 700_000L, BorrowedAudio.READY_US - BorrowTrack.START_US)) {
+            var given = false
+            val track = BorrowTrack(object : BorrowReader {
+                override val ended = false
+                override fun seek(timeUs: Long) {}
+                override fun read(aheadMs: Long): List<BorrowSample>? = if (given) null else all.also { given = true }
+            }, format, null, null) { throw it }
+            track.start()
+            track.prime(0)
+            wait("enough of it") { track.aheadUs(0) >= BorrowedAudio.READY_US }
+            track.go(later)
+            assertTrue("$later us on", track.Stream().isReady)
+            assertFalse(track.starving)
+            track.close()
+        }
     }
 
     @Test fun aSoundThatRanOutWaitsForABitMore() {

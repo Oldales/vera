@@ -230,6 +230,50 @@ describe("Downloads: the files", () => {
         return { e, once, file, ranges: () => d.requests.filter((r) => !r.url.endsWith("/create")).map((r) => r.range) };
     }
 
+    test("the video check covers the original link, every redirect and the response filename before saving bytes", () => inTemp(async (dir) => {
+        const file = join(dir, "film.mp4");
+        const direct = "https://cdn.invalid/film";
+        const blocked = "https://cdn.invalid/%2558%2558%2558/film.mp4";
+        const d = start(dir, { fetch: (request) => {
+            if (request.url === direct) return Response.redirect("https://cdn.invalid/opaque", 302);
+            if (request.url.endsWith("/opaque")) return Response.redirect(blocked, 307);
+            return new Response("bytes", { headers: { "content-disposition": 'attachment; filename="Film.Pornhub2160p.mp4"' } });
+        } });
+        const video = entry(file, { torrent: null, veraAdult: "clean", name: "Film", filename: "Film.2160p.mp4" });
+        const once = (url, extra = {}) => d.mod.fetchOnce({ ...video, url, ...extra }, new AbortController());
+        const refused = (err) => err.fatal && /doesn't match/.test(err.message) && !err.message.includes("cdn");
+        await assert.rejects(() => once(blocked), refused);
+        await assert.rejects(() => once(blocked, { veraAdultAllowed: true }), refused);
+        await assert.rejects(() => once(direct, { veraAdult: "adult", veraAdultAllowed: false }), refused);
+        assert.equal(d.requests.length, 0);
+        await assert.rejects(() => once(direct), refused);
+        assert.deepEqual(d.requests.map((r) => r.url), [direct, "https://cdn.invalid/opaque"]);
+        await assert.rejects(() => once(direct + "/file"), refused);
+        assert.equal(existsSync(file), false);
+    }));
+
+    test("a title's own words and authorized adult downloads still follow clean redirects", () => inTemp(async (dir) => {
+        const d = start(dir, { fetch: (request) => request.url.endsWith("/start")
+            ? Response.redirect("https://cdn.invalid/XXX/film.mp4", 302)
+            : new Response(null, { status: 416 }) });
+        const file = join(dir, "film.mp4");
+        writeFileSync(file, "0123456789");
+        for (const extra of [{ veraAdult: "adult", veraAdultAllowed: true }, { veraAdult: "clean", veraAdultTitle: "Original\nxXx" }]) {
+            await d.mod.fetchOnce(entry(file, { ...extra, url: "https://cdn.invalid/start", torrent: null }), new AbortController());
+        }
+        assert.equal(d.requests.length, 4);
+    }));
+
+    test("torrent selection checks the server's filename and path even with a clean addon hint", () => inTemp(async (dir) => {
+        const d = start(dir, { fetch: () => Response.json({ files: [{ name: "Film.mp4", path: ["XXX", "Film.mp4"], length: 100 }] }) });
+        for (const fileIdx of [null, 0]) {
+            const e = entry(join(dir, "film.mp4"), { veraAdult: "clean" });
+            e.torrent.fileIdx = fileIdx;
+            await assert.rejects(() => d.mod.fetchOnce(e, new AbortController()), /doesn't match/);
+        }
+        assert.deepEqual(d.requests.map((r) => r.url.endsWith("/create")), [true, true]);
+    }));
+
     test("a resumed download adds only the part it asked for", () => inTemp(async (dir) => {
         const right = await resume(dir, () => part("56789", "bytes 5-9/10"));
         await right.once();

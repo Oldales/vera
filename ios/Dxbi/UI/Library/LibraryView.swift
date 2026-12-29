@@ -30,7 +30,7 @@ struct LibraryView: View {
     private var selection: LibrarySelection { lane.selection }
 
     private var downloadedIds: Set<String> {
-        Set(Downloads.shared.items.filter { $0.state == .done }.compactMap { $0.payload.text("veraTitle") })
+        Set(Downloads.shared.visibleItems.filter { $0.state == .done }.compactMap { $0.payload.text("veraTitle") })
     }
 
     private var tabs: [LibraryTab] {

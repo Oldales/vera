@@ -171,6 +171,9 @@ class VeraAddonClient(
             .put("items", JSONArray(filtered.kept))
     }
 
+    private fun AddonCatalogRef.markedItems(items: List<JSONObject>): List<JSONObject> =
+        if (addon.adult || catalog.adult) items.map { JSONObject(it.toString()).put("adult", true) } else items
+
     /**
      * Loads Home board catalogs (up to 30) in bounded parallel (`Semaphore(6)`), emitting initial
      * [Load.Loading] skeleton rows immediately and progress snapshots as each catalog completes.
@@ -181,13 +184,14 @@ class VeraAddonClient(
         addons: List<AddonDescriptor>,
         forceNetwork: Boolean = false,
         previous: List<RawCatalogRow> = emptyList(),
+        allowAdult: Boolean = false,
         onProgress: (List<RawCatalogRow>) -> Unit,
     ) {
-        val refs = boardCatalogs(addons, 30)
+        val refs = boardCatalogs(addons, 30, allowAdult)
         val shown = previous.filter { it.state == Load.Ready && it.rawItems.isNotEmpty() }.associateBy { it.key }
         val rows = refs.mapIndexed { index, ref ->
             val s = skeletonRow(index, ref).copy(answered = false)
-            shown[s.key]?.let { s.copy(state = Load.Ready, rawItems = it.rawItems) } ?: s
+            shown[s.key]?.let { s.copy(state = Load.Ready, rawItems = ref.markedItems(it.rawItems)) } ?: s
         }.toMutableList()
         val progressMutex = Mutex()
         onProgress(rows.toList())
@@ -208,7 +212,7 @@ class VeraAddonClient(
                             was.copy(answered = true, keptAfterError = true, errorCode = parsed.errorCode)
                         } else was.copy(
                             state = parsed.state,
-                            rawItems = parsed.items,
+                            rawItems = ref.markedItems(parsed.items),
                             errorCode = parsed.errorCode,
                             answered = true,
                         )
@@ -229,9 +233,10 @@ class VeraAddonClient(
         query: String,
         forceNetwork: Boolean = false,
         ai: Boolean = true,
+        allowAdult: Boolean = false,
         onProgress: (List<RawCatalogRow>, List<AddonErrorInfo>) -> Unit,
     ) {
-        val refs = selectSearchCatalogs(addons, 20, ai)
+        val refs = selectSearchCatalogs(addons, 20, ai, allowAdult)
         val normalizedQ = query.trim().lowercase(java.util.Locale.ROOT)
         val useImdbSuggest = !imdbSuggestBase.isNullOrBlank() &&
             normalizedQ.length >= 2 &&
@@ -243,6 +248,7 @@ class VeraAddonClient(
                 append(normalizedQ)
                 for (r in refs) {
                     append('|').append(r.addon.transportUrl).append('#').append(r.catalog.type).append('/').append(r.catalog.id)
+                    if (r.addon.adult || r.catalog.adult) append("|adult")
                 }
             }
         } else null
@@ -294,7 +300,7 @@ class VeraAddonClient(
                     progressMutex.withLock {
                         rows[index] = rows[index].copy(
                             state = parsed.state,
-                            rawItems = parsed.items,
+                            rawItems = ref.markedItems(parsed.items),
                             errorCode = parsed.errorCode,
                         )
                         if (parsed.state == Load.Err) {
@@ -357,7 +363,11 @@ class VeraAddonClient(
         supportsSkip: Boolean,
         forceNetwork: Boolean = false,
     ): DiscoverResult {
-        if (skip > 0 && !supportsSkip) return DiscoverResult(Load.Ready, emptyList(), nextPage = false, emptyList(), rawCount = 0)
+        val markedPage = extra.any { it.first == "genre" && adultGenre(it.second) }
+        val allowAdult = rules != null && rules.viewerId == expectedViewer && rules.kidsAge <= 0 && rules.adultContent
+        if ((skip > 0 && !supportsSkip) || (markedPage && !allowAdult)) {
+            return DiscoverResult(Load.Ready, emptyList(), nextPage = false, emptyList(), rawCount = 0)
+        }
         val fullExtra = if (skip > 0) {
             extra.filterNot { it.first == "skip" } + ("skip" to skip.toString())
         } else {
@@ -374,11 +384,13 @@ class VeraAddonClient(
         if (parsed.state != Load.Ready) {
             return DiscoverResult(Load.Err, emptyList(), nextPage = false, emptyList())
         }
-        val rawCount = parsed.items.size
+        // A required genre can mark the entire answer even when its previews have no genres.
+        val rows = if (markedPage) parsed.items.map { JSONObject(it.toString()).put("adult", true) } else parsed.items
+        val rawCount = rows.size
         val filtered = filterItems(
             rules = rules,
             expectedViewer = expectedViewer,
-            items = parsed.items,
+            items = rows,
             ageLookup = { t, id -> ageLookup.known(t, id) },
             genreLookup = { item -> resolveItemGenres(item) },
         )
@@ -388,7 +400,7 @@ class VeraAddonClient(
             nextPage = supportsSkip && rawCount > 0,
             pendingRestrict = filtered.pending,
             rawCount = rawCount,
-            rawItems = parsed.items,
+            rawItems = rows,
         )
     }
 
@@ -411,8 +423,30 @@ class VeraAddonClient(
         repairAsyncScope: kotlinx.coroutines.CoroutineScope? = null,
         onRepaired: ((NativeMetaResult) -> Unit)? = null,
         mergedParent: Boolean = false,
+        allowAdult: () -> Boolean = { false },
     ): NativeMetaResult {
-        val matching = addons.filter { addonServes(it, "meta", type, id) }
+        // A general provider can claim every id and still return 404. Never race the two sets of answers.
+        suspend fun load(matching: List<AddonDescriptor>) = fetchMatchingMeta(
+            matching, addons, type, id, forceNetwork, repairAsyncScope, onRepaired, mergedParent,
+        )
+        val ordinary = load(addons.filter { addonServes(it, "meta", type, id) })
+        if (ordinary.metaJson != null || !allowAdult()) return ordinary
+        val restricted = addons.filter { it.adult && addonServes(it, "meta", type, id, allowAdultMeta = true) }
+        if (restricted.isEmpty()) return ordinary
+        val answer = load(restricted)
+        return if (allowAdult()) answer else ordinary
+    }
+
+    private suspend fun fetchMatchingMeta(
+        matching: List<AddonDescriptor>,
+        addons: List<AddonDescriptor>,
+        type: String,
+        id: String,
+        forceNetwork: Boolean,
+        repairAsyncScope: kotlinx.coroutines.CoroutineScope?,
+        onRepaired: ((NativeMetaResult) -> Unit)?,
+        mergedParent: Boolean,
+    ): NativeMetaResult {
         if (matching.isEmpty()) return NativeMetaResult(Load.Err, null, null, false, asked = false)
 
         val candidates = matching.mapNotNull { addon ->
@@ -424,6 +458,7 @@ class VeraAddonClient(
         val genAtStart = metaCacheGen.get()
         val metaCacheKey = buildString {
             append(type).append('|').append(id)
+            if (matching.first().adult) append("|restricted")
             if (mergedParent) append("|merged")
             for ((addon, url) in candidates) append('|').append(addon.id).append('=').append(url)
         }
@@ -450,11 +485,17 @@ class VeraAddonClient(
         var others: List<Pair<AddonDescriptor, JSONObject>> = emptyList()
         val prefetched = HashMap<String, Deferred<JSONObject?>>()
 
+        fun readMeta(addon: AddonDescriptor, body: String): JSONObject? {
+            val meta = runCatching { JSONObject(body).optJSONObject("meta") }.getOrNull() ?: return null
+            // A source flag alone never gives a title permission to play restricted streams.
+            return meta.takeIf { !addon.adult || titleMarkedAdult(it) }
+        }
+
         if (candidates.size == 1) {
             val (addon, url) = candidates[0]
             val resp = safeGetCached(url, policy, forceNetwork, timeoutMs = 15_000, maxBytes = META_MAX_BYTES)
             if (resp != null && resp.code == 200) {
-                val meta = runCatching { JSONObject(resp.body).optJSONObject("meta") }.getOrNull()
+                val meta = readMeta(addon, resp.body)
                 if (meta != null) {
                     rawMeta = meta
                     sourceAddonId = addon.id
@@ -470,7 +511,7 @@ class VeraAddonClient(
                 val job = metaFetchScope.async {
                     val resp = safeGetCached(url, policy, forceNetwork, timeoutMs = 15_000, maxBytes = META_MAX_BYTES)
                     val meta = if (resp != null && resp.code == 200) {
-                        runCatching { JSONObject(resp.body).optJSONObject("meta") }.getOrNull()
+                        readMeta(addon, resp.body)
                     } else {
                         null
                     }
@@ -669,6 +710,7 @@ class VeraAddonClient(
         type: String,
         id: String,
         failedUrls: Set<String>,
+        includeAdult: Boolean = false,
     ): String? {
         if (!IMDB_ID_RE.matches(id)) return null
         val kind = if (type == "movie") "movie" else "series"
@@ -684,6 +726,7 @@ class VeraAddonClient(
             if (resp.code != 200) continue
             val poster = runCatching {
                 val meta = JSONObject(resp.body).optJSONObject("meta") ?: return@runCatching ""
+                if (!includeAdult && titleMarkedAdult(meta)) return null
                 if (meta.isNull("poster")) "" else meta.optString("poster", "")
             }.getOrNull().orEmpty()
             if (poster.startsWith("https://") &&

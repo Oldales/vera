@@ -1,3 +1,4 @@
+import { veraAdultTitleMarked } from "../../core/adult-safety.js";
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -1435,7 +1436,7 @@ test("REV 127: new episodes ask an addon's own meta URL with its configured quer
     { transportUrl: 'https://addon.example/manifest.json?token=secret', manifest: { resources: [{ name: 'meta', types: ['series'], idPrefixes: ['tt'] }] } },
     { transportUrl: 'stremio://local/manifest.json', manifest: { resources: ['meta'], types: ['series'], idPrefixes: ['kitsu:'] } },
   ];
-  const ctx = { URL, core: () => ({ getState: async () => ({ profile: { addons } }) }) };
+  const ctx = { URL, veraAdultTitleMarked, core: () => ({ getState: async () => ({ profile: { addons } }) }) };
   for (const withSource of [true, false]) {
     const code = (withSource ? slice('  const metadataSource = {') : '') + slice('  const episodes = {') + '\nepisodes';
     const episodes = runInNewContext(code, { ...ctx });

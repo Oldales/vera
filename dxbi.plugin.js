@@ -2732,19 +2732,20 @@ function selectBrandPills(type, networks, companies, { anime = false, originCoun
     },
 
     // Walk a state tree and remember anything that looks like a title
-    collect(node, depth) {
+    collect(node, depth, marked = false) {
       if (!node || typeof node !== "object" || depth > 7) return;
       if (Array.isArray(node)) {
-        for (const item of node) this.collect(item, depth + 1);
+        for (const item of node) this.collect(item, depth + 1, marked);
         return;
       }
+      marked = marked || veraAdultTitleMarked(node.addon?.manifest);
       const id = node.id || node._id;
       if (typeof id === "string" && typeof node.type === "string" && typeof node.name === "string" && ("poster" in node || "posterShape" in node)) {
-        this.remember(id, node);
+        this.remember(id, marked ? { ...node, adult: true } : node);
         return;
       }
       for (const value of Object.values(node)) {
-        if (value && typeof value === "object") this.collect(value, depth + 1);
+        if (value && typeof value === "object") this.collect(value, depth + 1, marked);
       }
     },
 
@@ -5605,9 +5606,9 @@ function describeStream(name, all, veraMeta) {
 //                                            for "allow".
 //   veraAdultPass(link, verdict)          -> keeps a yes given with 18+ off for 10 s; any other verdict ends it.
 //                                            veraAdultPassHolds(link): the link may start without another check.
-//   veraAdultStartVerdict(dx, link, { meta, ms })
-//                                         -> async: asked right before a video starts (dx: window.__dxbi). "allow" without
-//                                            a check with 18+ on, or while the pass holds; no answer in time is "unavailable".
+//   veraAdultStartVerdict(dx, link, { meta, destinations, ms })
+//                                         -> checks the link and any new destinations together. Only unchanged links
+//                                            may reuse a pass. No answer in time is "unavailable".
 //   veraAdultStored(title, marked)        -> "adult" | "clean" | "legacy": what a new download stores (Downloads.kt
 //                                            "veraAdult"); offline with 18+ off only "clean" plays.
 //   veraAdultFound(title, marked)         -> "adult" | "clean" | null: what phone.veraSavedLink reports online as a
@@ -5629,7 +5630,7 @@ const VERA_ADULT_VERIFY_MESSAGE = "Connect once to verify this download";
 const VERA_ADULT_DENIED_MESSAGE = "That isn't available on this profile.";
 const VERA_ADULT_UNAVAILABLE_MESSAGE = "Couldn't check that title. Try again.";
 
-const _VERA_ADULT_GENRE_RE = /^(?:adult|hentai|porn|xxx)$/i;
+const _VERA_ADULT_GENRE_RE = /^(?:adult|hentai|porn|porno|pornography|pornographic|xxx|nsfw)$/i;
 const _VERA_ADULT_CERT_RE = /^(?:xxx|rx)$/i;
 
 function veraAdultOptIn() {
@@ -5644,10 +5645,12 @@ function veraAdultOptIn() {
 const _veraAdultPasses = new Map();
 const _veraAdultLinkKey = (link) => String(link || "").replace(/^#/, "");
 
-function veraAdultPass(link, verdict) {
+function veraAdultPass(link, verdict, sourceChecked = false) {
   const key = _veraAdultLinkKey(link);
   _veraAdultPasses.delete(key);
   if (verdict !== "allow" || veraAdultOptIn()) return;
+  // Only an actual provider lookup can grant an addon URL a shortcut at handoff.
+  if (!sourceChecked && typeof core === "function" && /^player\/[^/]+\/https?(?:%3a|:)/i.test(key)) return;
   _veraAdultPasses.set(key, Date.now() + 10000);
   if (_veraAdultPasses.size > 8) _veraAdultPasses.delete(_veraAdultPasses.keys().next().value);
 }
@@ -5657,17 +5660,19 @@ function veraAdultPassHolds(link) {
 }
 
 // (AdultSafetySpec Section 12) (the app gives up on its Play after 20 s)
-async function veraAdultStartVerdict(dx, link, { meta, ms = 17000 } = {}) {
-  if (dx?.veraAdultOn?.() === true) return "allow";
+async function veraAdultStartVerdict(dx, link, { meta, destinations = [], ms = 17000 } = {}) {
+  const on = dx?.veraAdultOn?.() === true;
   // (the player's own details can say what an earlier look didn't: they come before a pass)
-  if (veraAdultTitleMarked(meta)) return "deny";
-  if (typeof dx?.veraLinkVerdict !== "function" || dx.veraLinkHolds?.(link) === true) return "allow";
+  if (!on && veraAdultTitleMarked(meta)) return "deny";
+  if (typeof dx?.veraLinkVerdict !== "function") return "unavailable";
+  if (!destinations.length && dx.veraLinkHolds?.(link) === true) return "allow";
   let timer;
   try {
     const verdict = await Promise.race([
-      dx.veraLinkVerdict(link, { meta }),
+      dx.veraLinkVerdict(link, { meta, destinations }),
       new Promise((resolve) => { timer = setTimeout(resolve, ms); }),
     ]);
+    if (on && dx.veraAdultOn?.() !== true && verdict === "allow") return "deny";
     return verdict === "allow" || verdict === "deny" ? verdict : "unavailable";
   } catch (_) {
     return "unavailable";
@@ -5681,7 +5686,7 @@ async function veraAdultStartVerdict(dx, link, { meta, ms = 17000 } = {}) {
 // addons say `genre`.
 function veraAdultGenres(meta) {
   if (!meta || typeof meta !== "object") return [];
-  const genres = ["genres", "genre"].flatMap((k) => (Array.isArray(meta[k]) ? meta[k] : []));
+  const genres = ["genres", "genre"].flatMap((k) => (Array.isArray(meta[k]) ? meta[k] : [meta[k]]));
   const links = Array.isArray(meta.links) ? meta.links.filter((l) => l && l.category === "Genres") : [];
   return genres.concat(links).map((g) => String((g && typeof g === "object" ? g.name : g) || "").trim()).filter(Boolean);
 }
@@ -6139,13 +6144,10 @@ function createStreamPicker(deps = {}) {
       }
       return bestItem;
     },
-    // PickerSpec §9. Keep weaker names available for manual selection. A playable match
-    // wins before language, cache, preferences and quality, even if it later fails. (REV 229: whatever its sound while
-    // casting, film_pool_right_film: a sound the TV can't play never lets another film in.)
-    filmPool(list, torrents) {
+    // PickerSpec film_pool_solo. A missing alias may need a manual selection.
+    filmPool(list) {
       if (!list.some((x) => x?.d?.offTitle)) return list;
-      const named = list.filter((x) => !x?.d?.offTitle);
-      return named.some((x) => isUsableStream(x, torrents) && this.decodes(x.d)) ? named : list;
+      return list.filter((x) => !x?.d?.offTitle);
     },
     // items: [{ hint, d, torrent }]. memory: what this viewer chose last. Returns { item, how } or null.
     choose(items, memory, rawOpts = {}) {
@@ -6159,7 +6161,7 @@ function createStreamPicker(deps = {}) {
       const langHits = (list) => (spoken.length
         ? list.filter((x) => (x.d.langs || []).some((l) => spoken.some((s) => this.langMatch(l, s))))
         : []);
-      items = this.filmPool(veraStreamRules.keep(items), torrents);
+      items = this.filmPool(veraStreamRules.keep(items));
       // (REV 144, PickerSpec.lean's heardPool and memory_pick_heard)
       const ownLangs = this.desiredLangs(veraBase);
       const foreign = spoken.filter((l) => !ownLangs.some((w) => this.langMatch(l, w)));
@@ -6791,7 +6793,7 @@ function createStreamPicker(deps = {}) {
       let usable = (list || []).filter((x) => isUsableStream(x, torrents));
       const decoded = usable.filter((x) => this.decodes(x.d));
       if (decoded.length) usable = decoded;
-      usable = this.filmPool(usable, torrents);
+      usable = this.filmPool(usable);
       const playable = usable.filter((x) => this.playable(x.d));
       if (playable.length) usable = playable;
       const tiers = usable.map((x) => this.langFit(x.d, opts).tier);
@@ -7009,7 +7011,7 @@ function createStreamPicker(deps = {}) {
       }
       // The download fallback may relax word preferences, never an explicit Wrong video rule.
       const blockedFiles = veraStreamRules.blockedFiles();
-      const usable = veraPick.filmPool(kept.length ? kept : base.filter((x) => !veraStreamRules.hidden(x, blockedFiles)), useTorrents);
+      const usable = veraPick.filmPool(kept.length ? kept : base.filter((x) => !veraStreamRules.hidden(x, blockedFiles)));
       const opts = veraPick.rankOpts({ ...baseOpts, _target: 0 });
       if (mode === "download-small") {
         let pool = usable;
@@ -7074,7 +7076,7 @@ function createStreamPicker(deps = {}) {
 
     const opts = veraPick.rankOpts(baseOpts);
     const effMemory = isMovie ? null : memory;
-    const automatic = veraPick.filmPool(shown, useTorrents);
+    const automatic = veraPick.filmPool(shown);
     const candidates = automatic === shown ? healthy : healthy.filter((x) => !x.d.offTitle);
     let choice = candidates.length ? veraPick.choose(candidates, effMemory, opts) : null;
 
@@ -7172,14 +7174,21 @@ const _VERA_GENERIC_FILE = /^(?:video|stream|movie|film|file|episode|index|playl
 const _VERA_VIDEO_EXT = /\.(?:mkv|mp4|avi|m4v|mov|ts|m2ts|webm|wmv|flv|mpg|mpeg)\b/i;
 const _VERA_STATS_LINE = /^[\s\p{Emoji_Presentation}\p{Extended_Pictographic}•·|[\]()\-–—:0-9.,/]+$|^(?:🎞|🎵|📦|🗃|🛠|🔊|👤|💾|⚙|🔥|⚡|🕒|🌐|💬|⭐)/u;
 const _VERA_JUNK_RE = /\b(?:samples?|(?:trailers?|teasers?|tlr|tsr)\d*|featurettes?|behind the scenes|deleted scenes?|making of|gag reel|bloopers?|blooper reel|ncop\d*|nced\d*|creditless (?:opening|ending)|bonus features?|promos?|sneak peeks?|tv spots?)\b/gi;
-const _VERA_ADULT_STREAM_RE = /\b(?:xxx|porn|porno|pornography|pornographic|pornographie|pornografia|pornstar|pornstars|pornhub|xvideos|xhamster|xnxx|redtube|youporn|spankbang|onlyfans|chaturbate|camgirl|brazzers|bangbros|naughtyamerica|realitykings|evilangel|blackedraw|vrinasia|wankzvr|badoinkvr|czechvr|sexlikereal|vrporn|vrbangers|realjamvr|povr|javhd|caribbeancom|1pondo|hentai|nsfw|gets banged|getting banged|banged by|banged on|fucked|blowjob|handjob|footjob|creampie|cumshot|gangbang|bukkake|deepthroat|milf|stepmom|stepsis|stepsister|threesome|foursome|cuckold|pawg|dildo|pussy|cunt)\b/gi;
+// Release tags often touch a quality or year on either side. Keep one vocabulary for all of these boundaries.
+const _VERA_ADULT_WORDS = "xxx|porn|porno|pornography|pornographic|pornographie|pornografia|pornstar|pornstars|pornhub|xvideos|xhamster|xnxx|redtube|youporn|spankbang|onlyfans|chaturbate|camgirl|brazzers|bangbros|naughtyamerica|realitykings|evilangel|blackedraw|vrinasia|wankzvr|badoinkvr|czechvr|sexlikereal|vrporn|pornvr|vrxxx|xxxvr|vrbangers|realjamvr|povr|javhd|caribbeancom|1pondo|hentai|nsfw|gets banged|getting banged|banged by|banged on|fucked|blowjob|handjob|footjob|creampie|cumshot|gangbang|bukkake|deepthroat|milf|stepmom|stepsis|stepsister|threesome|foursome|cuckold|pawg|dildo|pussy|cunt";
+const _VERA_RELEASE_TAG = "[48]k|uhd|fhd|hdtv|hdr10|hdr|hd|webdl|webrip|web|bluray|bdrip|dvdrip|remux|x26[45]|hevc|(?:8|10|12)bit";
+const _VERA_RELEASE_RE = new RegExp("(?:" + _VERA_RELEASE_TAG + "|[0-9]{4}|[0-9]{3}[pi])", "i");
+const _VERA_MIXED_FOLDER_RE = /^[a-z0-9]+$/i;
+const _VERA_TOKEN_RE = new RegExp("([0-9])(?:" + _VERA_ADULT_WORDS + ")(?=[0-9])", "gi");
+const _VERA_ADULT_STREAM_RE = new RegExp("(?:\\b|(?<=\\d)|(?<=\\d[pi])|(?<=" + _VERA_RELEASE_TAG + "))(?:" +
+  _VERA_ADULT_WORDS + ")(?=\\b|\\d|" + _VERA_RELEASE_TAG + ")", "gi");
 // (P0-A #1: "LR 180" with a space too; "ou" only joined, since "ou 180" is ordinary French)
-const _VERA_VR_STREAM_RE = /(?:^|[\s._\-\[(])(?:(?:lr|rl|tb|sbs|dh)[ _-]?180|ou[_-]?180|180[ _-]?(?:lr|rl|tb|sbs|dh)|180[_-]?ou|fisheye(?:190|200)|mkx200|vr180)(?=$|[\s._\-\])])/i;
-// (P0-A #1) A marker glued to the quality or a number ("XXX2160p", "porn1080p"): the marker word is group 1
-const _VERA_ADULT_GLUED_RE = /\b(xxx|porno?)(?=\d)/gi;
+const _VERA_VR_STREAM_RE = /(?:^|[\s._\-\[(])(?:(?:lr|rl|tb|sbs|dh)[ ._-]?180°?|ou[._-]?180°?|180°?[ ._-]?(?:lr|rl|tb|sbs|dh)|180°?[._-]?ou|fisheye(?:190|200)|mkx200|vr[ ._-]?(?:180|360)°?)(?=$|[\s._\-\])]|(?:\d{3,4}[pi]|[48]k)\b)/i;
 // Site names glued to a release name ("www.1TamilMV.mx - Arrival (2016)"): not words before the film's title.
 const _VERA_SITE_TOKEN = /^(?:www\.)?[a-z0-9-]+\.(?:com|net|org|to|mx|cc|xyz|me|io|tv|in|ws|cafe|lol|re|se|nu|info|biz|club|site|pro|li|ms|ag|vip|onl|link|ru|st)(?=\s|$)/i;
-const _VERA_VR_TITLE_RE = /(?:^|[\s._\-\[(])(?:vr180|vr360|virtual reality)(?=$|[\s._\-\])])/i;
+const _VERA_VR_TITLE_RE = /(?:^|[\s._\-\[(])(?:vr[ ._-]?(?:180|360)°?|virtual reality)(?=$|[\s._\-\])])/i;
+const _VERA_SPLIT_MARKER_RE = /\b(?:only fans|sex like real|vr in asia|x x x|p o r n|x videos|x hamster)(?=[^a-z]|$)/g;
+const _VERA_INVISIBLE_RE = /[\u200B-\u200D\u2060\uFEFF]/g;
 const _VERA_TITLE_CUT = /(?:^|[\s._\-[\]()])(?:s\d{1,2}[ ._-]?e\d{1,3}|\d{1,2}x\d{2,3}|season[ ._-]?\d{1,2}|(?:19|20)\d\d|2160p|1440p|1080[pi]|720p|576p|480p|360p|4k|uhd|blu-?ray|bd-?rip|br-?rip|web-?dl|web-?rip|web|hd-?tv|hd-?rip|dvd-?rip|remux|x26[45]|h\.?26[45]|hevc)(?=$|[\s._\-[\]()])|\[|\(/i;
 const _VERA_MOVIE_EP_TAG = /(?:^|[^a-z0-9])(?:[st]\d{1,2}[ ._-]?e(?:p(?:isode)?[ ._-]*)?\d{1,4}|\d{1,2}x\d{2,3}|season[ ._-]?\d{1,2}[ ._-]+(?:episode|ep)[ ._-]?\d{1,3})(?![a-z0-9])/i;
 const _VERA_FILM_TAG = /^(?:(?:19|20)\d\d|\d{3,4}[pi]|4k|uhd|fhd|hd|sd|\d{3,4}x\d{3,4}|blu ?ray|bluray|bd ?rip|br ?rip|bdremux|web|webdl|webrip|dl|rip|hdtv|hdrip|dvdrip|dvd|remux|amzn|nf|dsnp|atvp|hmax|ma|max|x26[45]|h26[45]|h|26[45]|hevc|avc|av1|xvid|divx|10bit|8bit|aac|ac3|eac3|ddp?\d*|dts|hd|truehd|atmos|flac|opus|hdr\d*|dv|dovi|sdr|imax|hybrid|multi|dual|dubbed|subs?|extended|uncut|unrated|remastered|restored|directors|director s|theatrical|final|cut|edition|version|open|matte|criterion|anniversary|special|collectors|proper|repack|internal|limited|complete|eng|english|ita|fre|french|ger|german|spa|spanish|rus|pol|hin|jpn|kor|chi|cz|sk|hun|ukr|lat|latino)$/;
@@ -7716,8 +7725,12 @@ function veraMovieHasYearMismatch(entries, meta, state = null, video = null, opt
 // The localized names a title's streams may use: the caller's copy, else (for an episode) the search module's saved ones
 function _veraAliasesOf(meta, videoId, { given = null, isMovie = false, aliasAdapter = null } = {}) {
   const own = given || (meta.veraAliases && typeof meta.veraAliases === "object" ? meta.veraAliases : null);
+  if (isMovie) {
+    const shows = [own?.shows, meta.originalTitle, meta.original_title, meta.origTitle, meta.alternativeTitles].flatMap(_veraStrs);
+    return { ...own, shows: [...new Set(shows)] };
+  }
   if (own) return own;
-  if (isMovie || !meta.id || !videoId || !aliasAdapter || typeof aliasAdapter.cachedEpisodeAliases !== "function") return {};
+  if (!meta.id || !videoId || !aliasAdapter || typeof aliasAdapter.cachedEpisodeAliases !== "function") return {};
   const ep = Array.isArray(meta.videos) ? meta.videos.find((v) => v && v.id === videoId) : null;
   return (ep && ep.season > 0 && aliasAdapter.cachedEpisodeAliases(meta.id, ep.season, meta.videos)) || {};
 }
@@ -7727,7 +7740,7 @@ const _veraStrs = (a) => (Array.isArray(a) ? a : typeof a === "string" ? [a] : [
 // (AdultSafetySpec.lean Section 9, forEpisode) The title's own words, which are no marker in a file name: its names,
 // and the wanted episode's own title, for that episode only and only on a title known to be clean ("MILF Island").
 // One rule for the stream list and for the last check before Play.
-function _veraTitleOwnNorm(meta, { videoId = "", names = [], aliases = null, aliasAdapter = null } = {}) {
+function _veraTitleOwnNames(meta, { videoId = "", names = [], aliases = null, aliasAdapter = null } = {}) {
   const isMovie = meta.type === "movie";
   const known = _veraAliasesOf(meta, videoId, { given: aliases, isMovie, aliasAdapter: aliasAdapter || _defaultAliasAdapter() });
   const own = [meta.name, ...names, ..._veraStrs(known.shows)];
@@ -7737,7 +7750,21 @@ function _veraTitleOwnNorm(meta, { videoId = "", names = [], aliases = null, ali
     const eps = known.episodes && typeof known.episodes === "object" ? known.episodes : {};
     if (ep && known.aligned !== false && Object.prototype.hasOwnProperty.call(eps, videoId)) own.push(..._veraStrs(eps[videoId]));
   }
-  return own.filter((t) => typeof t === "string" && t.trim()).map(_veraNormText).join("");
+  return own.filter((t) => typeof t === "string" && t.trim());
+}
+
+// Fold known split spellings in both the release and its title, so X.X.X still matches xXx.
+function _veraMarkerWords(text) {
+  return _veraNormText(text.replace(_VERA_INVISIBLE_RE, "")).replace(_VERA_SPLIT_MARKER_RE, (word) => word.replace(/ /g, ""));
+}
+
+function _veraTitleOwnNorm(meta, opts) {
+  return _veraTitleOwnNames(meta, opts).map(_veraMarkerWords).join("");
+}
+
+// A redirect discovered by the native player gets the same title and episode exceptions as the picker.
+function veraAdultTitleOf(meta, videoId) {
+  return meta ? _veraTitleOwnNames(meta, { videoId }).join("\n") : "";
 }
 
 // Drop streams whose name clearly contradicts the requested episode or movie from both picking and display,
@@ -7899,7 +7926,8 @@ function veraOnlyThisEpisode(items, state, video, opts) {
       const { at, len } = filmPlace(f);
       const st = (x && x.st) || {};
       const fn = String((st.behaviorHints && st.behaviorHints.filename) || "").trim().split(/[\\/]/).pop();
-      const releaseName = (!!fn && !_VERA_GENERIC_FILE.test(fn)) || videoExt.test(file);
+      const releaseName = (!!fn && !_VERA_GENERIC_FILE.test(fn)) || videoExt.test(file) ||
+        (hasMatchingYear && /\b(?:\d{3,4}[pi]|[48]k|uhd|blu ?ray|webrip|web dl|x26[45]|hevc)\b/i.test(f));
       if (at < 0) {
         const lead = untilTag(f.trim().split(" ").filter(Boolean)).slice(0, 14);
         return { offTitle: !nameless, head: lead, tail: [] };
@@ -7936,17 +7964,20 @@ function veraOnlyThisEpisode(items, state, video, opts) {
       if (frag && filmVerdict && filmId) {
         try { aiBad = filmVerdict({ filmId, fragment: frag }) === "bad"; } catch (_) { aiBad = false; }
       }
+      const offTitle = place ? place.offTitle : !nameless;
       if (x && x.d && typeof x.d === "object") {
         x.d.veraFilmFrag = frag;
-        if (place ? place.offTitle : !nameless) x.d.offTitle = true;
+        if (offTitle) x.d.offTitle = true;
+        else delete x.d.offTitle;
         const yearConfirmed = veraYearConfirmsIdentity(acceptedYears, namesakeYears, fileYears);
         x.d.hasNamesake = hasNamesake;
         x.d.idConfirmed = hasNamesake && yearConfirmed;
       }
-      return [x, aiBad];
+      return [x, aiBad, offTitle];
     });
     const notBad = judgedFilms.filter(([, bad]) => !bad).map(([x]) => x);
-    const keep = notBad.length || allowAiEmpty ? notBad : kept;
+    // Even the last-resort fallback may never restore an unrelated release the checker rejected.
+    const keep = notBad.length || allowAiEmpty ? notBad : judgedFilms.filter(([, , off]) => !off).map(([x]) => x);
     veraFilterTrace({ id: String((video && video.videoId) || meta.id || "").slice(0, 60), total, kept: keep.length,
       dropped: { film: items.length - kept.length, adult: adultDropped, aiBad: kept.length - keep.length },
       offTitle: judgedFilms.filter(([x]) => x && x.d && x.d.offTitle).length, unplaced: judgedFilms.filter(([x]) => x && x.d && x.d.veraFilmFrag).length }, logFn);
@@ -8315,29 +8346,39 @@ function veraOnlyThisEpisode(items, state, video, opts) {
   if (keep.length < items.length) items.splice(0, items.length, ...keep);
 }
 
-// (P0-A #1) The text a stream's adult and VR-180 markers are read from: its file name with folders, name, title,
-// description and the file name at the end of its link (decoded; never the host, query or anything else of it).
+// (P0-A #1, #14) Check folders too, including external player destinations. Strip the authority, query and
+// fragment before decoding. Paths can also contain private data: never log this text or send it to AI.
 function veraAdultStreamText(st) {
   if (!st || typeof st !== "object") return "";
-  // (P0-A #14: an external link's file name too)
-  const urlName = (u) => {
+  const urlPath = (u) => {
     if (typeof u !== "string" || !u) return "";
-    const path = u.split(/[?#]/)[0].replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]*/i, "");
-    return path.split("/").filter(Boolean).pop() || "";
+    return u.trim().split(/[?#]/, 1)[0].replace(/\\/g, "/").replace(/^(?:[a-z][a-z0-9+.-]*:)?\/\/[^/]*/i, "");
   };
-  return [st.behaviorHints && st.behaviorHints.filename, st.name, st.title, st.description, urlName(st.url), urlName(st.externalUrl)]
-    .filter((s) => typeof s === "string" && s.trim()).map(veraPercentDecoded).join("\n").normalize("NFKC");
+  const ext = st.deepLinks?.externalPlayer;
+  const paths = [st.url, st.externalUrl, ext?.web, ext?.href, ext?.download, ext?.streaming, ext?.playlist,
+    st.rarUrls, st.zipUrls, st["7zipUrls"], st.tgzUrls, st.tarUrls, st.nzbUrls, st.nzbUrl].flat().map(urlPath);
+  const decode = (s) => veraPercentDecoded(veraPercentDecoded(s).normalize("NFKC")).normalize("NFKC");
+  // A compact mixed ID in an intermediate folder can contain accidental digit-bounded words.
+  // Never discard the file itself, a literal marker folder, a resolution or a year.
+  const folder = (s, i, parts) => i < parts.length - 1 && _VERA_MIXED_FOLDER_RE.test(s) && !_VERA_RELEASE_RE.test(s)
+    ? s.replace(_VERA_TOKEN_RE, (match, digit, at) => /[a-z]/i.test(s.slice(0, at)) ? digit + " " : match) : s;
+  const names = paths.map((s) => decode(s).replace(/\\/g, "/").split("/").filter(Boolean).map(folder).join("/"));
+  // A subtitle credit naming the band is not a description of the video. Keep checking every other line.
+  const description = typeof st.description === "string"
+    ? decode(st.description).replace(/^[ \t]*pussy[ ._-]+riot[ ._-]+(?:fan[ ._-]*)?sub(?:title)?s?(?:[ ._-]+(?:group|team))?[ \t]*$/gim, "") : "";
+  return [st.behaviorHints?.filename, st.name, st.title, ext?.fileName, st.fileMustInclude, st.behaviorHints?.fileMustInclude].flat()
+    .filter((s) => typeof s === "string" && s.trim()).map(decode).concat(names, description).join("\n").trim();
 }
 
 function _veraAdultMarkerIn(st, { allowedNorm = "", titleIsAdult = false, titleIsVr = false } = {}) {
-  const text = veraAdultStreamText(st);
+  if (!titleIsAdult && veraAdultTitleMarked(st)) return true;
+  const text = veraAdultStreamText(st).replace(_VERA_INVISIBLE_RE, "");
   if (!text) return false;
   if (!titleIsVr && text.split(/\r?\n|[\\/]/).some((l) => _VERA_VR_STREAM_RE.test(l.replace(_VERA_VIDEO_EXT, " ")))) return true;
   if (titleIsAdult) return false;
-  const f = _veraNormText(text.replace(_VERA_VIDEO_EXT, " "));
+  const f = _veraMarkerWords(text.replace(_VERA_VIDEO_EXT, " "));
   const own = (word) => allowedNorm.includes(" " + String(word).toLowerCase() + " ");
-  if ([...f.matchAll(_VERA_ADULT_STREAM_RE)].some((m) => !own(m[0]))) return true;
-  return [...f.matchAll(_VERA_ADULT_GLUED_RE)].some((m) => !own(m[1]));
+  return [...f.matchAll(_VERA_ADULT_STREAM_RE)].some((m) => !own(m[0]));
 }
 
 // (P0-A) Whether a stream carries a porn or VR-180 marker that isn't its title's own (the title's name and aliases
@@ -8365,11 +8406,9 @@ function veraReadyMeta(state) {
   return c && c.type === "Ready" && c.content && typeof c.content === "object" && !Array.isArray(c.content) ? c.content : null;
 }
 
-// (P0-A #12, PickerSpec §9 as core.js filmPool) The copies an automatic retry or stand-in may use: when a playable copy
-// that names the title is listed, copies that don't (offTitle) are left for manual choice only
-function veraNamedPool(list, playable = null) {
-  const named = list.filter((x) => !(x && x.d && x.d.offTitle));
-  return named.length < list.length && named.some((x) => !playable || playable(x.d)) ? named : list;
+// Keep off-title streams out of automatic retries and stand-ins.
+function veraNamedPool(list) {
+  return list.filter((x) => !x?.d?.offTitle);
 }
 
 // (P0-A #8, #12) A listed item as it would play now: the shared verdict under the viewer's setting now, not the
@@ -8424,20 +8463,40 @@ async function veraAdultTitleLookup(type, metaId) {
 // meta: the caller's copy of the title (used only when it's the link's title); else, when the verdict needs it, the
 // title is looked up. An unreadable link is "unavailable". { verdict, st, meta }
 // The viewer's 18+ setting is read as each verdict is given, after what was waited for (AdultSafetySpec Section 11).
-async function veraPlayerLinkVerdict(link, { meta = null, lookup = veraAdultTitleLookup, allowAdult } = {}) {
+async function veraPlayerLinkVerdict(link, { meta = null, lookup = veraAdultTitleLookup, allowAdult, destinations = [] } = {}) {
   const allow = () => allowAdult !== false && veraAdultOptIn(); // (false: as with 18+ off)
   const route = veraPlayerLinkRoute(link);
   const st = route ? await veraPlayerLinkStream(link) : null;
   if (!st) return { verdict: "unavailable", st: null, meta: null };
   let m = meta && typeof meta === "object" && (!route.metaId || !meta.id || meta.id === route.metaId) ? meta : null;
+  // A direct player route keeps the transport URL but loses the manifest. Read the installed source again.
+  if (route.transport && typeof core === "function") {
+    const ctx = await core().getState("ctx").catch(() => null);
+    if (!ctx && /^https?:/i.test(route.transport)) return { verdict: "unavailable", st, meta: m };
+    const sources = ctx?.profile?.addons;
+    if (Array.isArray(sources) && sources.some((a) => a?.transportUrl === route.transport && veraAdultTitleMarked(a.manifest))) {
+      st.adult = true;
+    }
+  }
   const videoId = route.videoId;
-  let verdict = veraStreamAdultVerdict(st, m, { allowAdult: allow(), videoId });
+  const check = () => {
+    const opts = { allowAdult: allow(), videoId };
+    if (!opts.allowAdult && st.behaviorHints?.veraStoredAdult === true) return "deny";
+    const original = veraStreamAdultVerdict(st, m, opts);
+    if (original !== "allow") return original;
+    for (const url of destinations) {
+      const target = veraStreamAdultVerdict({ url }, m, opts);
+      if (target !== "allow") return target;
+    }
+    return "allow";
+  };
+  let verdict = check();
   // (a marker may be the title's own word: looked up before a refusal too. AdultSafetySpec lookedUp)
   if (verdict !== "allow" && !m && typeof lookup === "function") {
     m = await Promise.resolve().then(() => lookup(route.type, route.metaId)).catch(() => null);
-    verdict = veraStreamAdultVerdict(st, m, { allowAdult: allow(), videoId });
+    verdict = check();
   }
-  veraAdultPass(link, verdict);
+  veraAdultPass(link, verdict, true);
   return { verdict, st, meta: m };
 }
 
@@ -8477,22 +8536,27 @@ function _veraRowLinks(st) {
 // neither isn't checked yet (its title's details not loaded, or it arrived after this check): never Best match,
 // never offered. External rows are checked like the rest, by their labels and destinations.
 function veraStreamRowCheck(state, opts = null) {
+  const adult = veraAdultOptIn();
   const selected = state?.selected;
   const videoId = selected?.streamPath?.id;
   const type = selected?.metaPath?.type;
   const items = (state?.streams || []).flatMap((group) =>
     group?.content?.type === "Ready" && Array.isArray(group.content.content)
-      ? group.content.content.filter((st) => st && typeof st === "object" && !st.ytId && _veraRowLinks(st).length).map((st) => ({ st }))
+      ? group.content.content.filter((st) => st && typeof st === "object" && !st.ytId && _veraRowLinks(st).length).map((st) => ({ st: veraAdultTitleMarked(group.addon?.manifest) ? { ...st, adult: true } : st }))
       : []);
   const kept = items.slice();
   veraOnlyThisEpisode(kept, state, { videoId, type }, opts);
   const meta = veraReadyMeta(state);
   const safe = new Set(kept.flatMap(({ st }) => _veraRowLinks(st)));
   const wrong = new Set(items.flatMap(({ st }) => _veraRowLinks(st)).filter((href) => !safe.has(href)));
-  const notAllowed = new Set();
-  const allowed = new Set();
-  for (const { st } of kept) for (const href of _veraRowLinks(st)) (veraStreamAdultVerdict(st, meta, { videoId }) === "allow" ? allowed : notAllowed).add(href);
-  return { wrong, ok: new Set([...allowed].filter((href) => !notAllowed.has(href))) };
+  // A desktop anchor identifies only the destination. A flagged listing must veto it even when another
+  // listing of the same link has a clean label. Include the rows already dropped by the episode filter.
+  for (const { st } of items) {
+    if (veraStreamAdultVerdict(st, meta, { videoId }) !== "allow") {
+      for (const href of _veraRowLinks(st)) wrong.add(href);
+    }
+  }
+  return { wrong, ok: new Set([...safe].filter((href) => !wrong.has(href))), current: () => adult === veraAdultOptIn() };
 }
 
 function veraWrongStreamLinks(state, opts = null) {
@@ -8534,7 +8598,7 @@ function veraNormalizeStreams(rawEntries, {
     const transportUrl = entry.transportUrl || (addonObj && addonObj.transportUrl) || "";
     const addonKey = entry.addonKey != null && entry.addonKey !== "" ? String(entry.addonKey) : transportUrl;
     items.push({
-      st,
+      st: veraAdultTitleMarked(entry.providerManifest || addonObj?.manifest) ? { ...st, adult: true } : st,
       addon,
       ...(transportUrl ? { transportUrl } : {}),
       ...(addonKey ? { addonKey } : {}),
@@ -8563,7 +8627,7 @@ function veraNormalizeStreams(rawEntries, {
 }
 /* VERA:END vera/picker/normalize.js */
 /* VERA:BEGIN vera/picker/route-health.js */
-// Stream route health (remembered resume routes, permanent/transient failures) and HTTP link prober.
+// Stream route health (remembered resume routes, failed links and how long they're skipped) and HTTP link prober.
 // Directly importable as an ES module and synced into dxbi.plugin.js via `node vera/sync-modules.mjs`.
 function createRouteHealth(deps = {}) {
   const getStore = typeof deps.getStore === "function"
@@ -8592,6 +8656,11 @@ function createRouteHealth(deps = {}) {
     : (metaId, entry) => {
         if (typeof quickPlay !== "undefined" && quickPlay && typeof quickPlay.remember === "function") quickPlay.remember(metaId, entry);
       };
+  const rememberHeard = typeof deps.rememberHeard === "function"
+    ? deps.rememberHeard
+    : (metaId, lang) => {
+        if (typeof quickPlay !== "undefined" && quickPlay && typeof quickPlay.rememberHeard === "function") quickPlay.rememberHeard(metaId, lang);
+      };
   const getLog = typeof deps.log === "function"
     ? () => deps.log
     : () => (typeof log === "function" ? log : null);
@@ -8603,12 +8672,34 @@ function createRouteHealth(deps = {}) {
     prev: null,
     resumed: new Map(),
     routeAddons: new Map(),
+    // viewer|video -> the links that failed since the app started, as savedFails has them (StreamRetrySpec.lean, section 7)
     failedRoutes: new Map(),
     // (routes that lost their connection, timed out or got a server's 5xx before they played 10 s: skipped for
     // TRANSIENT_MS, in memory only, so a fallback doesn't go straight back to them; never saved)
     transientRoutes: new Map(),
     TRANSIENT_MS: 5 * 60000,
     FAILED_KEEP: 5,
+    // How long a link that failed is skipped: "gone" (the server said 403, 404 or 410) may be back tomorrow; "broken" (the
+    // file, or this device's decoder) as long as veraPick.FAIL_EXPIRE_MS. One that doesn't say, as those older versions
+    // saved, gets the short one: a broken file tried once more costs a moment, a good copy skipped costs every play.
+    GONE_MS: 86400000,
+    BROKEN_MS: 30 * 86400000,
+    failLimit(kind) { return kind === "broken" ? this.BROKEN_MS : this.GONE_MS; },
+    // (failHeld: a clock set back may leave a time ahead of now. That holds too, but not when it's further than the limit)
+    failHolds(f) { return f.t > 0 && Math.abs(nowFn() - f.t) < this.failLimit(f.kind); },
+    deadline(f) { return f.t + this.failLimit(f.kind); },
+    keepLongest(list, limit) {
+      if (list.length <= limit) return list;
+      const kept = new Set([...list].sort((a, b) => this.deadline(a) - this.deadline(b)).slice(-limit));
+      return list.filter((f) => kept.has(f));
+    },
+    // A repeat renews the deadline or keeps the later one, including when the clock was set back.
+    failAgain(list, route, kind) {
+      const prior = list.filter((f) => f.route === route && this.failHolds(f));
+      const nextKind = prior.some((f) => f.kind === "broken") ? "broken" : kind || "";
+      const t = Math.max(nowFn(), ...prior.map((f) => this.deadline(f) - this.failLimit(nextKind)));
+      return [...list.filter((f) => f.route !== route), { route, t, kind: nextKind }];
+    },
 
     key: (link) => String(link || "").replace(/^#/, "").split("?")[0],
     route(link) {
@@ -8653,44 +8744,64 @@ function createRouteHealth(deps = {}) {
       if ((link && this.isFailedRoute(videoId, link, viewerId)) || this.savedFailed(m).length) return "failedRoute";
       return "withheld";
     },
-    savedFailed(m) {
+    // The failed links saved with a title that are still skipped, oldest first: [{ route, t, kind }]. failedRoutes and
+    // failedRoute are all that older versions know; failedTimes has { t, kind } for each. A link without counts from the
+    // title's own t (savedFails in StreamRetrySpec.lean); every write here gives it that time, so no later play extends it.
+    savedFails(m) {
       const out = [];
       if (!m || typeof m !== "object") return out;
+      const times = m.failedTimes && typeof m.failedTimes === "object" ? m.failedTimes : {};
       const add = (r) => {
         const route = typeof r === "string" ? this.route(r) : null;
         if (!route) return;
-        const at = out.indexOf(route);
+        const at = out.findIndex((f) => f.route === route);
         if (at >= 0) out.splice(at, 1);
-        out.push(route);
+        const own = Object.hasOwn(times, route) && times[route] && Number(times[route].t) > 0 ? times[route] : null;
+        const f = { route, t: Number(own ? own.t : m.t) || 0, kind: (own && own.kind) || "" };
+        if (this.failHolds(f)) out.push(f);
       };
       if (Array.isArray(m.failedRoutes)) m.failedRoutes.forEach(add);
-      if (typeof m.failedRoute === "string" && !out.includes(this.route(m.failedRoute))) add(m.failedRoute);
-      return out.slice(-this.FAILED_KEEP);
+      if (typeof m.failedRoute === "string" && !out.some((f) => f.route === this.route(m.failedRoute))) add(m.failedRoute);
+      return this.keepLongest(out, this.FAILED_KEEP);
     },
+    savedFailed(m) { return this.savedFails(m).map((f) => f.route); },
     failedFields(list) {
-      const routes = (Array.isArray(list) ? list : []).slice(-this.FAILED_KEEP);
-      return routes.length ? { failedRoutes: routes, failedRoute: routes[routes.length - 1] } : {};
+      const fails = this.keepLongest(list, this.FAILED_KEEP);
+      if (!fails.length) return {};
+      return {
+        failedRoutes: fails.map((f) => f.route),
+        failedRoute: fails[fails.length - 1].route,
+        failedTimes: Object.fromEntries(fails.map((f) => [f.route, f.kind ? { t: f.t, kind: f.kind } : { t: f.t }])),
+      };
     },
     withFailed(m, list) {
-      const { failedRoute: _r, failedRoutes: _rs, ...rest } = m && typeof m === "object" ? m : {};
+      const { failedRoute: _r, failedRoutes: _rs, failedTimes: _ts, ...rest } = m && typeof m === "object" ? m : {};
       return { ...rest, ...this.failedFields(list) };
     },
     _failKey(videoId, viewerId) {
       const who = viewerId || getViewer();
       return `${who}|${videoId}`;
     },
-    recordFailedRoute(videoId, hash, viewerId) {
-      const route = this.route(hash);
-      if (!videoId || !route) return;
+    // The failed links of this run that are still skipped; the others are dropped here
+    _runFails(videoId, viewerId) {
       const fk = this._failKey(videoId, viewerId);
-      let set = this.failedRoutes.get(fk);
-      if (!set) {
-        set = new Set();
-        this.failedRoutes.set(fk, set);
-        if (this.failedRoutes.size > 64) this.failedRoutes.delete(this.failedRoutes.keys().next().value);
-      }
-      set.add(route);
-      if (set.size > 16) set.delete(set.values().next().value);
+      const list = this.failedRoutes.get(fk);
+      if (!list) return [];
+      const held = list.filter((f) => this.failHolds(f));
+      if (!held.length) this.failedRoutes.delete(fk);
+      else if (held.length < list.length) this.failedRoutes.set(fk, held);
+      return held;
+    },
+    // Renew once for both stores, using any prior entry that survived either cap.
+    recordFailedRoute(videoId, hash, viewerId, kind, saved = []) {
+      const route = this.route(hash);
+      if (!videoId || !route) return saved;
+      const fk = this._failKey(videoId, viewerId);
+      const run = this._runFails(videoId, viewerId);
+      const failed = this.failAgain([...saved, ...run.filter((f) => f.route === route)], route, kind);
+      this.failedRoutes.set(fk, this.keepLongest([...run.filter((f) => f.route !== route), failed.at(-1)], 16));
+      if (this.failedRoutes.size > 64) this.failedRoutes.delete(this.failedRoutes.keys().next().value);
+      return failed;
     },
     recordTransientRoute(videoId, hash, viewerId) {
       const route = this.route(hash);
@@ -8706,26 +8817,30 @@ function createRouteHealth(deps = {}) {
       routes.set(route, nowFn() + this.TRANSIENT_MS);
       if (routes.size > 16) routes.delete(routes.keys().next().value);
     },
-    isFailedRoute(videoId, hash, viewerId) {
-      const route = this.route(hash);
-      if (!videoId || !route) return false;
+    isFailedRoute(videoId, hash, viewerId) { return this.failedNow(videoId, viewerId)(hash); },
+    // The same for many links of one title at once: what's saved is read a single time, at the first link that needs it
+    failedNow(videoId, viewerId) {
       const fk = this._failKey(videoId, viewerId);
-      const set = this.failedRoutes.get(fk);
-      if (set && set.has(route)) return true;
-      const brief = this.transientRoutes.get(fk);
-      if (brief && brief.has(route)) {
-        if (brief.get(route) > nowFn()) return true;
-        brief.delete(route);
-        if (!brief.size) this.transientRoutes.delete(fk);
-      }
-      return this.savedFailed(this.all(viewerId)[videoId]).includes(route);
+      let saved = null;
+      return (hash) => {
+        const route = this.route(hash);
+        if (!videoId || !route) return false;
+        if (this._runFails(videoId, viewerId).some((f) => f.route === route)) return true;
+        const brief = this.transientRoutes.get(fk);
+        if (brief && brief.has(route)) {
+          if (brief.get(route) > nowFn()) return true;
+          brief.delete(route);
+          if (!brief.size) this.transientRoutes.delete(fk);
+        }
+        saved ??= this.savedFailed(this.all(viewerId)[videoId]);
+        return saved.includes(route);
+      };
     },
     isTransientRoute(videoId, hash, viewerId) {
       const route = this.route(hash);
       if (!videoId || !route) return false;
       const fk = this._failKey(videoId, viewerId);
-      const set = this.failedRoutes.get(fk);
-      if (set && set.has(route)) return false;
+      if (this._runFails(videoId, viewerId).some((f) => f.route === route)) return false;
       if (this.savedFailed(this.all(viewerId)[videoId]).includes(route)) return false;
       const brief = this.transientRoutes.get(fk);
       return !!(brief && brief.has(route) && brief.get(route) > nowFn());
@@ -8741,36 +8856,29 @@ function createRouteHealth(deps = {}) {
       const ok = list.filter((x) => !this.isFailedRoute(videoId, x && x.st && x.st.deepLinks && x.st.deepLinks.player, viewerId));
       return ok.length ? ok : list;
     },
-    invalidateRoute(videoId, hash, viewerId) {
+    invalidateRoute(videoId, hash, viewerId, kind) {
       const route = this.route(hash);
       if (!videoId || !route) return;
-      this.recordFailedRoute(videoId, route, viewerId);
       const all = this.all(viewerId);
       const m = all[videoId];
+      const failed = this.recordFailedRoute(videoId, route, viewerId, kind, this.savedFails(m));
       const key = this.key(route);
       if (!m) {
-        all[videoId] = { route: null, routeCleared: true, ...this.failedFields([route]), t: nowFn() };
+        all[videoId] = { route: null, routeCleared: true, ...this.failedFields(failed), t: nowFn() };
         this._saveAll(viewerId, all);
         return;
       }
-      const saved = this.savedFailed(m);
-      const failed = saved.filter((r) => r !== route);
       if (m.route ? this.route(m.route) !== route && m.route !== key : (m.key && m.key !== key)) {
-        if (saved.includes(route)) return;
-        all[videoId] = this.withFailed(m, [...failed, route]);
+        all[videoId] = this.withFailed(m, failed);
         this._saveAll(viewerId, all);
         return;
       }
-      all[videoId] = { ...this.withFailed(m, [...failed, route]), route: null, routeCleared: true };
+      all[videoId] = { ...this.withFailed(m, failed), route: null, routeCleared: true };
       this._saveAll(viewerId, all);
     },
     failedRouteOf(videoId, viewerId) {
-      const set = videoId ? this.failedRoutes.get(this._failKey(videoId, viewerId)) : null;
-      if (set && set.size) {
-        let last = null;
-        for (const r of set) last = r;
-        if (last) return last;
-      }
+      const now = videoId ? this._runFails(videoId, viewerId) : [];
+      if (now.length) return now[now.length - 1].route;
       const saved = videoId ? this.savedFailed(this.all(viewerId)[videoId]) : [];
       return saved.length ? saved[saved.length - 1] : null;
     },
@@ -8898,18 +9006,16 @@ function createRouteHealth(deps = {}) {
       } catch (_) { /* a diagnostic never stands in the way */ }
       if (played) {
         const fk = this._failKey(p.videoId, targetViewer);
-        const failedSet = this.failedRoutes.get(fk);
-        if (failedSet && validRoute) {
-          failedSet.delete(validRoute);
-          if (!failedSet.size) this.failedRoutes.delete(fk);
-        }
+        const others = this._runFails(p.videoId, targetViewer).filter((f) => f.route !== validRoute);
+        if (others.length) this.failedRoutes.set(fk, others);
+        else this.failedRoutes.delete(fk);
         const brief = this.transientRoutes.get(fk);
         if (brief && validRoute) {
           brief.delete(validRoute);
           if (!brief.size) this.transientRoutes.delete(fk);
         }
         const before = all[p.videoId];
-        const otherFailed = this.savedFailed(before).filter((r) => r !== validRoute);
+        const otherFailed = this.savedFails(before).filter((f) => f.route !== validRoute);
         all[p.videoId] = {
           key: link,
           route: !isMultiEp ? validRoute : null,
@@ -8920,27 +9026,32 @@ function createRouteHealth(deps = {}) {
           ...this.failedFields(otherFailed),
           t: nowFn(),
         };
-        if (p.manual && !p.film && p.metaId && (!targetViewer || targetViewer === curViewer)) {
-          rememberQuickPlay(p.metaId, { infoHash: p.item.hint.infoHash, filename: p.item.hint.filename, bingeGroup: p.item.hint.bingeGroup, res: p.item.d.res, provider: p.item.d.provider, langs: p.item.d.langs });
+        // (what was heard, when the player says so: sound from another copy, which the file's name knows nothing of.
+        // Else what the file's name says; the picker reads both the same way. BorrowAudioSpec.lean, choiceAfter)
+        const heard = o && typeof o.heard === "string" ? o.heard.trim() : "";
+        if ((p.manual || heard) && !p.film && p.metaId && (!targetViewer || targetViewer === curViewer)) {
+          // (a stream that started by itself is nobody's choice, but the sound picked under it is: only that changes)
+          if (!p.manual) rememberHeard(p.metaId, heard);
+          else rememberQuickPlay(p.metaId, { infoHash: p.item.hint.infoHash, filename: p.item.hint.filename, bingeGroup: p.item.hint.bingeGroup, res: p.item.d.res, provider: p.item.d.provider, langs: heard ? [heard] : p.item.d.langs });
         }
       } else if (failed && o && o.transient) {
         if (validRoute) this.recordTransientRoute(p.videoId, validRoute, targetViewer);
         return fromResumed ? null : { videoId: p.videoId, manual: p.manual };
       } else if (failed && o && o.linkFailed && validRoute) {
-        this.invalidateRoute(p.videoId, validRoute, targetViewer);
+        this.invalidateRoute(p.videoId, validRoute, targetViewer, o.kind);
         return fromResumed ? null : { videoId: p.videoId, manual: p.manual };
       } else if (failed) {
-        if (validRoute) this.recordFailedRoute(p.videoId, validRoute, targetViewer);
         const kept = all[p.videoId];
-        const keptFailed = this.savedFailed(kept).filter((r) => r !== validRoute);
+        const keptFailed = this.savedFails(kept);
+        const nowFailed = validRoute ? this.recordFailedRoute(p.videoId, validRoute, targetViewer, o && o.kind, keptFailed) : keptFailed;
         if (this.same(kept, p.item)) {
-          if (validRoute || keptFailed.length) {
-            all[p.videoId] = { route: null, routeCleared: true, ...this.failedFields(validRoute ? [...keptFailed, validRoute] : keptFailed), t: nowFn() };
+          if (nowFailed.length) {
+            all[p.videoId] = { route: null, routeCleared: true, ...this.failedFields(nowFailed), t: nowFn() };
           } else delete all[p.videoId];
         } else if (validRoute && !kept) {
-          all[p.videoId] = { route: null, routeCleared: true, ...this.failedFields([validRoute]), t: nowFn() };
-        } else if (validRoute && !this.savedFailed(kept).includes(validRoute)) {
-          all[p.videoId] = this.withFailed(kept, [...keptFailed, validRoute]);
+          all[p.videoId] = { route: null, routeCleared: true, ...this.failedFields(nowFailed), t: nowFn() };
+        } else if (validRoute) {
+          all[p.videoId] = this.withFailed(kept, nowFailed);
         } else {
           return fromResumed ? null : { videoId: p.videoId, manual: p.manual };
         }
@@ -10828,6 +10939,7 @@ function createStreamPipeline(deps = {}) {
       ? g.content.content.map((st) => ({
           st,
           addon: (g.addon && g.addon.manifest && g.addon.manifest.name) || "",
+          ...(g.addon?.manifest ? { providerManifest: g.addon.manifest } : {}),
           addonKey: (g.addon && g.addon.transportUrl) || `group:${gi}`,
         }))
       : []));
@@ -14429,7 +14541,7 @@ const partyRules = {
     // (REV 132) replace: the detail page takes the place of the page open now (Play Next's player) in history,
     // so Back from the next episode doesn't open the last one again; popstate as navigate() sends it.
     // mayOpen: asked just before the page opens ([stillWanted] can ask for that page itself, so not yet)
-    async function findStream(media, stillWanted, { replace = false, timeoutMs = 25000, mayOpen = null } = {}) {
+    async function findStream(media, stillWanted, { replace = false, timeoutMs = 25000, mayOpen = null, nextEpisode = false } = {}) {
       if (typeof restrict !== "undefined" && restrict && typeof restrict.kidsAge === "function" && restrict.kidsAge() && !restrict.unlocked) {
         const kidsOk = await restrict.decide(media.type, media.metaId).catch(() => false);
         if (!kidsOk || (mayOpen && !mayOpen())) return null; // Vera: (not for the next viewer either)
@@ -14519,7 +14631,8 @@ const partyRules = {
             const metaState = s && s.metaItem && s.metaItem.content && s.metaItem.content.type;
             const verdicts = ready.map(({ st }) => veraStreamAdultVerdict(st, veraMeta, { videoId: media.videoId }));
             const metaAwaited = !veraMeta && metaState !== "Err" && verdicts.some((v) => v !== "allow");
-            const withHints = ready.filter((_, i) => verdicts[i] === "allow").map((x) => ({ ...x, hint: streamHints(x.st) }));
+            const withHints = ready.filter(({ st }, i) => verdicts[i] === "allow" &&
+              (!nextEpisode || !veraLast.isFailedRoute(media.videoId, st.deepLinks.player))).map((x) => ({ ...x, hint: streamHints(x.st) }));
             const exact = withHints.find((x) => h.infoHash && x.hint.infoHash === h.infoHash) ||
               withHints.find((x) => h.filename && x.hint.filename === h.filename);
             if (exact) return { link: exact.st.deepLinks.player, fallback: false };
@@ -14574,7 +14687,11 @@ const partyRules = {
       const pool = veraPick.eligible(veraStreamRules.keep(items), options);
       const near = [(x) => h.bingeGroup && x.hint.bingeGroup === h.bingeGroup, (x) => h.quality && x.hint.quality === h.quality, () => true]
         .map((same) => pool.filter(same)).find((list) => list.length);
-      const choice = near ? veraPick.choose(near, null, options) : null;
+      // (the language heard in the episode before is weighed as Play weighs it, not first of all: vera/playback/up-next.js.
+      // From the whole list: [pool] has only the viewer's own languages left when a copy has one)
+      const choice = h.heard
+        ? veraPick.choose(items, { bingeGroup: h.bingeGroup, res: parseInt(h.quality, 10) || 0, langs: [h.heard] }, options)
+        : near ? veraPick.choose(near, null, options) : null;
       return choice && choice.item;
     }
 
@@ -15488,6 +15605,12 @@ const partyRules = {
   .dxe-news li { margin: 0 0 .7rem; list-style: inherit; overflow: visible; font: 500 .92rem/1.55 Inter, system-ui, sans-serif !important; }
   .dxe-news b { color: #fff; font-weight: 700 !important; }
   .dxe-news.is-items { padding: .2rem 1.4rem; list-style: none; }
+  .dxe-news.is-grouped { padding: .2rem 1.4rem; list-style: none; }
+  .dxe-news-heading { margin: 1rem 0 .45rem; color: #fff; font: 600 .92rem/1.35 Inter, system-ui, sans-serif !important; }
+  .dxe-news-heading:first-child { margin-top: .1rem; }
+  .dxe-news-list { margin: 0 0 .4rem; padding: 0 0 0 1.2rem; list-style: disc; }
+  .dxe-news-list li { margin: 0 0 .45rem; }
+  .dxe-news-list.is-items { padding-left: 0; list-style: none; }
   .dxe-news-item { margin: 0 0 1rem !important; list-style: none !important; }
   .dxe-news-title { color: #fff; font: 600 .95rem/1.35 Inter, system-ui, sans-serif !important; margin: 0 0 .2rem; }
   .dxe-news-body { color: rgba(255,255,255,.72); font: 400 .88rem/1.5 Inter, system-ui, sans-serif !important; }
@@ -22127,12 +22250,12 @@ const syncPack = {
           const addons = ctx && ctx.profile && Array.isArray(ctx.profile.addons) ? ctx.profile.addons : [];
           for (const a of addons) {
             const m = a && a.manifest;
-            if (!m || m.id === from || m.id === "com.linvo.cinemeta" || typeof a.transportUrl !== "string" || !this.serves(m, id)) continue;
+            if (!m || veraAdultTitleMarked(m) || m.id === from || m.id === "com.linvo.cinemeta" || typeof a.transportUrl !== "string" || !this.serves(m, id)) continue;
             const url = metadataSource.url(a, "meta", "series", id); // (keeps the addon's query and configuration)
             if (!url) continue;
             const r = await fetch(url, { signal: AbortSignal.timeout(10000) }).catch(() => null);
             const j = r && r.ok ? await r.json().catch(() => null) : null;
-            const videos = j && j.meta && Array.isArray(j.meta.videos) ? j.meta.videos : [];
+            const videos = j && j.meta && !veraAdultTitleMarked(j.meta) && Array.isArray(j.meta.videos) ? j.meta.videos : [];
             const pics = new Map(), counts = new Map();
             for (const v of videos) {
               if (!v || typeof v.id !== "string") continue;
@@ -23489,7 +23612,7 @@ const syncPack = {
   // ---------------------------------------------------------------------------
 
   // (Vera: never to dx.bi's report relay; vera/sync/log-client.js sends them)
-  const VERA_LOG_VERSION = "2.38.633";
+  const VERA_LOG_VERSION = "2.38.634";
 /* VERA:BEGIN vera/sync/log-redact.js */
 // Shared by the page and Worker. Redact before shortening any diagnostic.
 const VERA_LOG_SECRET_FIELD = /(?:authorization|cookie|key|token|secret|password|passphrase|passwd|credentials?|config)$|^(?:pass|pwd|pw)$/i;
@@ -35494,7 +35617,7 @@ function createDesktopTitle(assets) {
         function available(row) {
             if (!row?.isConnected || !row.getClientRects().length || row.hasAttribute("data-vera-wrong-stream")) return false;
             // (P0-A #13, #14: only a row streamRows checked and allowed for this viewer, external rows included)
-            if (!row.hasAttribute("data-vera-checked")) return false;
+            if (!row.hasAttribute("data-vera-checked") || (row._veraChecked && !row._veraChecked(row))) return false;
             const url = row.getAttribute("href") || row.querySelector("a[href]")?.getAttribute("href");
             if (!url?.includes("#/player/")) return true;
             try {
@@ -35575,7 +35698,7 @@ function createDesktopTitle(assets) {
                 const name = row.querySelector(dpage.NAME)?.textContent?.trim();
                 const text = row.querySelector(dpage.DESC)?.textContent?.trim().split("\n")[0];
                 return option("source:" + i, "play", name || "Stream " + (i + 1), text, row.hasAttribute("data-dx-best"));
-            }).join("") || "<p>" + esc(dpage.streamPanel()?.innerText?.trim().slice(0, 200) || "Looking for streams…") + "</p>";
+            }).join("") || "<p>No verified streams yet.</p>";
             if (target.innerHTML !== html) target.innerHTML = html;
             if (restore?.startsWith("source:")) focus(restore);
         }
@@ -36486,14 +36609,7 @@ function createWhatsNew({ api, doc, route, esc, ensureStyle, wait, report }) {
         return esc(text).replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>").replace(/`([^`]+)`/g, "$1");
     }
 
-    function listHtml(notes) {
-        const items = [];
-        for (const raw of String(notes).split(/\r?\n/)) {
-            const line = raw.trim();
-            if (!line) continue;
-            if (/^[-*]\s+/.test(line)) items.push(line.replace(/^[-*]\s+/, ""));
-            else if (items.length) items[items.length - 1] += " " + line;
-        }
+    function renderItems(items) {
         let allTitled = items.length > 0;
         const html = items.map((t) => {
             const m = /^\*\*([^*]+)\*\*\s*(?:[—–:]|--)\s*(.+)$/.exec(t);
@@ -36506,6 +36622,43 @@ function createWhatsNew({ api, doc, route, esc, ensureStyle, wait, report }) {
             return `<li>${inline(t)}</li>`;
         }).join("");
         return { html, allTitled };
+    }
+
+    function bodyHtml(notes) {
+        const groups = [];
+        let current = null;
+        for (const raw of String(notes).split(/\r?\n/)) {
+            const line = raw.trim();
+            if (!line) continue;
+            const heading = /^#{1,4}\s+(.+)$/.exec(line);
+            if (heading) {
+                current = { heading: heading[1].trim(), items: [] };
+                groups.push(current);
+                continue;
+            }
+            if (/^[-*]\s+/.test(line)) {
+                if (!current) {
+                    current = { heading: null, items: [] };
+                    groups.push(current);
+                }
+                current.items.push(line.replace(/^[-*]\s+/, ""));
+            } else if (current && current.items.length) {
+                current.items[current.items.length - 1] += " " + line;
+            }
+        }
+        const nonEmpty = groups.filter((g) => g.items.length > 0);
+        const hasHeadings = nonEmpty.some((g) => g.heading !== null);
+        if (!hasHeadings) {
+            const allItems = nonEmpty.flatMap((g) => g.items);
+            const { html, allTitled } = renderItems(allItems);
+            return `<ul class="dxe-news${allTitled ? " is-items" : ""}">${html}</ul>`;
+        }
+        const inner = nonEmpty.map((g) => {
+            const { html, allTitled } = renderItems(g.items);
+            const titleHtml = g.heading ? `<h4 class="dxe-news-heading">${esc(g.heading)}</h4>` : "";
+            return `${titleHtml}<ul class="dxe-news-list${allTitled ? " is-items" : ""}">${html}</ul>`;
+        }).join("");
+        return `<div class="dxe-news is-grouped">${inner}</div>`;
     }
 
     function close() {
@@ -36543,13 +36696,13 @@ function createWhatsNew({ api, doc, route, esc, ensureStyle, wait, report }) {
         ensureStyle();
         close();
         hadFocus = doc.activeElement;
-        const { html, allTitled } = listHtml(notes);
+        const body = bodyHtml(notes);
         el = doc.createElement("div");
         el.className = "dxe-modal";
         el.innerHTML = `
         <div class="dxe-sheet" role="dialog" aria-modal="true" aria-label="What's new in Vera ${esc(version)}">
           <div class="dxe-head"><b>What's new in Vera ${esc(version)}</b></div>
-          <ul class="dxe-news${allTitled ? " is-items" : ""}">${html}</ul>
+          ${body}
           <div class="dxe-foot"><span class="dxe-spacer"></span><button class="dxe-btn is-primary" data-act="close">Got it</button></div>
         </div>`;
         for (const type of KEYS) doc.addEventListener(type, onKey, true);
@@ -36710,7 +36863,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
     }
 
     function sections(m, ui) {
-      if (!m) return { top: `<section class="vt-head vt-wait" data-sec="top"><div class="vt-loading">${ui && ui.failed ? "This title couldn't be loaded." : "Loading…"}</div></section>` };
+      if (!m) return { top: `<section class="vt-head vt-wait" data-sec="top"><div class="vt-loading">${ui && ui.blocked ? "This title isn't available on this profile." : ui && ui.failed ? "This title couldn't be loaded." : "Loading…"}</div></section>` };
       const out = {
         top: sectionTop(m), seasons: sectionSeasons(m, ui), eps: sectionEpisodes(m, ui),
         brands: sectionBrands(m), cast: sectionCast(m), vids: sectionVideos(m), col: sectionCollection(m), mlt: sectionLike(m),
@@ -37008,7 +37161,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         const entry = this.window(anchor, head + foot, "vt-castinfo");
         if (typeof veraSearch !== "undefined" && veraSearch && typeof veraSearch.personInfo === "function" && (typeof apiKey === "function" ? apiKey("tmdbKey") : (conf().tmdbKey || "").trim())) {
           veraSearch.personInfo(p.id, p.name).then((d) => {
-            if (!d || this.heldPerson !== p) return;
+            if (!d || this.heldPerson !== p || (!T.adultOn() && veraAdultTitleMarked(d))) return;
             const facts = [d.department, d.birthday ? `Born ${d.birthday}` : "", d.place].filter(Boolean).join(" · ");
             entry.update(head + (facts ? `<p>${esc(facts)}</p>` : "") + (d.bio ? `<p class="vt-bio" tabindex="0">${esc(d.bio.length > 520 ? d.bio.slice(0, 518) + "…" : d.bio)}</p>` : "") + foot, "[data-autofocus]");
           }).catch(() => {});
@@ -37245,6 +37398,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       type: "",
       id: "",
       snap: null,
+      adultOn: false,
       extra: {},
       overrides: {},
       model: null,
@@ -37281,7 +37435,10 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         if (!want) { if (this.root || this.key) this.teardown(); return; }
         const key = `${want.type}:${want.id}`;
         const curSig = typeof T.viewerSig === "function" ? T.viewerSig() : "";
-        if (this.key === key && this.root && this.root.isConnected && (!curSig || this.viewerSig === curSig)) return;
+        if (this.key === key && this.root && this.root.isConnected && (!curSig || this.viewerSig === curSig)) {
+          if (this.adultOn === T.adultOn()) return;
+          if (!T.adultOn()) T.closeAllModals();
+        }
         if (this.root || this.key) this.teardown();
         this.mount(want);
       },
@@ -37300,7 +37457,22 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         return this.model;
       },
 
+      // Keep the overlay mounted over Stremio, with Back available. A late mark
+      // invalidates all earlier extras for this title, even if another source disagrees.
+      blockTitle() {
+        this.ui.blocked = true;
+        this.shown = null;
+        this.ui.row = "top";
+        this.ui.col = 0;
+        this.pendingStreams = this.heldPerson = this.model = this.snap = null;
+        this.extra = {};
+        T.closeAllModals();
+        this.paint();
+      },
+
       rebuild() {
+        if (this.ui.blocked || (!T.adultOn() && [this.snap && this.snap.meta, this.extra.info, this.extra.tmdb,
+          this.extra.catalog, this.extra.more].some(veraAdultTitleMarked))) return this.blockTitle();
         if (!this.snap || !this.snap.meta) { this.model = null; this.paint(); return; }
         const now = Date.now();
         const live = {};
@@ -37329,6 +37501,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
 
       mount(want) {
         this.key = `${want.type}:${want.id}`;
+        this.adultOn = T.adultOn();
         this.viewerSig = typeof T.viewerSig === "function" ? T.viewerSig() : "";
         this.type = want.type;
         this.id = want.id;
@@ -37444,7 +37617,8 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       },
 
       tick() {
-        if (!this.root) return;
+        if (!this.root || this.ui.blocked) return;
+        if (this.adultOn !== T.adultOn()) return this.ensure();
         if (this._tickInFlight) { this._tickPending = true; return; }
         clearTimeout(this.tickTimer);
         clearTimeout(this._tickThrottle);
@@ -37459,6 +37633,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           if (content && content.type === "Err") this.ui.failed = true;
           const meta = readyMeta(state);
           if (meta) {
+            if (!T.adultOn() && veraAdultTitleMarked(meta)) return this.blockTitle();
             const sig = this.signature(meta, state.libraryItem);
             const first = !this.snap;
             if (sig !== this.sig || first) {
@@ -37466,11 +37641,12 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
               this.snap = { type: this.type, id: this.id, meta, lib: state.libraryItem || null };
               this.rebuild();
             }
-            if (first) this.fetchExtras(meta);
+            if (first && !this.ui.blocked) this.fetchExtras(meta);
           } else if (this.ui.failed) this.paint();
         }).catch((err) => say("tv2 title read", err && err.message)).finally(() => {
           if (token !== this.token) return;
           this._tickInFlight = false;
+          if (this.ui.blocked) return;
           if (this._tickPending) {
             this._tickPending = false;
             this.tick();
@@ -37494,7 +37670,13 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
 
       fetchExtras(meta) {
         const token = this.token, type = this.type, id = this.id;
-        const put = (k) => (v) => { if (token === this.token && v) { this.extra[k] = v; this.scheduleRebuild(); } };
+        const current = () => token === this.token && !this.ui.blocked && this.adultOn === T.adultOn();
+        const put = (k) => (v) => {
+          if (!current() || !v) return;
+          if (!T.adultOn() && veraAdultTitleMarked(v)) return this.blockTitle();
+          this.extra[k] = v;
+          this.scheduleRebuild();
+        };
         const soft = (p) => Promise.resolve(p).catch(() => null);
         this.extra.reviewsOff = conf().reviews === false;
         const info = typeof getInfo === "function" ? soft(getInfo(type, id)) : Promise.resolve(null);
@@ -37507,7 +37689,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         const hasCatalog = typeof veraCatalog !== "undefined" && veraCatalog && typeof veraCatalog.fetchTitleIntel === "function";
         if (hasTmdb || hasCatalog) {
           this.extrasDone = imdbId().then((tt) => {
-            if (!tt) return null;
+            if (!tt || !current()) return null;
             const media = type === "movie" ? "movie" : "tv";
             const catPromise = hasCatalog
               ? soft(veraCatalog.fetchTitleIntel(media, tt, { timeoutMs: 2200 }).then((c) => (c && (!c.media || c.media === media) ? c : null)))
@@ -37536,7 +37718,8 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
               }
               const found = await soft(veraSearch.tmdbFind(tt));
               const hit = ((type === "movie" ? found && found.movie_results : found && found.tv_results) || [])[0];
-              if (!hit || !hit.id || Number(hit.id) === catTmdbId) return null;
+              if (!current() || !hit || !hit.id || Number(hit.id) === catTmdbId) return null;
+              if (!T.adultOn() && veraAdultTitleMarked(hit)) return hit;
               return soft(veraSearch.get(`${media}/${hit.id}`, { append_to_response: append }));
             })().then(put("tmdb"));
             return Promise.all([catDone, details, more]);
@@ -38456,7 +38639,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         const c = typeof core === "function" ? core() : null;
         const dsc = c && c.getState ? await c.getState("discover") : null;
         const metas = dsc && dsc.catalog && dsc.catalog.content && Array.isArray(dsc.catalog.content.content)
-          ? dsc.catalog.content.content
+          ? (veraAdultTitleMarked(dsc.catalog.addon?.manifest) ? dsc.catalog.content.content.map((m) => ({ ...m, adult: true })) : dsc.catalog.content.content)
           : [];
         if (metas.length) {
           const filtered = filterLocalItems(metas.map(normalizeItem).filter(Boolean));
@@ -40755,7 +40938,10 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           const extra = parseCatalogExtras(c);
           if (!extra.some((e) => e.name === "search")) continue;
           if (extra.some((e) => e.isRequired && e.name !== "search")) continue;
+          const adult = veraAdultTitleMarked(manifest) || veraAdultTitleMarked(c);
+          if (adult && !veraAdultOptIn()) continue;
           all.push({
+            ...(adult ? { adult: true } : {}),
             addon: { id: addonId, name: addonName, transportUrl },
             catalog: { id: String(c.id), type: String(c.type), name: String(c.name || c.id) },
           });
@@ -41396,7 +41582,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
             return true;
           });
         }
-        return list;
+        return list.filter((x) => !x || x.adult !== true || veraAdultOptIn());
       }
 
       function hasUndecidedKidsVerdict(items) {
@@ -41841,7 +42027,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
             if (!stillValid(seq, vid, vSig)) return;
 
             if (fetched.state === "Ready") {
-              const rawItems = fetched.items;
+              const rawItems = ref.adult ? fetched.items.map((m) => ({ ...m, adult: true })) : fetched.items;
               const kept = await filterAllowed(rawItems);
               if (!stillValid(seq, vid, vSig)) return;
               const undecided = hasUndecidedKidsVerdict(rawItems);
@@ -45881,7 +46067,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           const transport = a.transportUrl.replace(/[?#].*$/, "").replace(/\/+$/, "");
           if (/\/stremio\/v1$/i.test(transport)) continue;
           const base = transport.replace(/\/manifest\.json$/i, "");
-          if (!servesMetaSeries(m)) continue;
+          if (veraAdultTitleMarked(m) || !servesMetaSeries(m)) continue;
           const res = (m.resources || []).find((r) => (typeof r === "string" ? r : r && r.name) === "meta");
           const prefixes = typeof res === "object" ? res.idPrefixes : m.idPrefixes;
           // (Vera, REV 127: the addon too, so its URL keeps a configured query such as ?token=)
@@ -49725,7 +49911,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
     if (!cached || Date.now() - cached.at > (cached.failed ? 10000 : META_TTL)) {
       const entry = { at: Date.now(), failed: false, promise: null };
       entry.promise = (async () => {
-        const addons = metadataSource.addons.filter((a) => (includeDefault || !metadataSource.isDefault(a)) && addonServes(a.manifest, "meta", type, id))
+        const addons = metadataSource.addons.filter((a) => !veraAdultTitleMarked(a.manifest) && (includeDefault || !metadataSource.isDefault(a)) && addonServes(a.manifest, "meta", type, id))
           .sort((a, b) => Number(metadataSource.isDefault(a)) - Number(metadataSource.isDefault(b)));
         for (const a of addons) {
           const url = metadataSource.url(a, "meta", type, id);
@@ -49787,8 +49973,10 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
     confidenceTimer: null,
 
     checkConfidence(route) {
-      if (this.confidenceRoute !== route) {
+      if (this.confidenceRoute !== route || (this.confidenceCurrent && !this.confidenceCurrent())) {
         this.confidenceRoute = route;
+        this.confidenceCurrent = null;
+        this.confidenceRow = null;
         this.confidenceRows = new Set();
         this.confidenceOk = new Set();
         this.pickHref = null;
@@ -49809,12 +49997,19 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       }
       this.confidenceBusy = true;
       this.confidenceChecked = Date.now();
+      // An addon can append another row with the same link or replace a label while the check is pending.
+      // Only the anchors and labels present at the start of this read can inherit its approval.
+      const signature = (el) => JSON.stringify([el.getAttribute("href") || el.querySelector("a[href]")?.getAttribute("href"),
+        el.querySelector(dpage.NAME)?.textContent, el.querySelector(dpage.DESC)?.textContent]);
+      const seen = new WeakMap(dpage.streamItems().map((el) => [el, signature(el)]));
       core().getState("meta_details").then(async (state) => {
         if (location.hash !== route) return;
         // (P0-A #13: only rows this check allowed can be Best match or offered; a failed check leaves new rows unchecked)
         const check = veraStreamRowCheck(state);
         this.confidenceRows = check.wrong;
         this.confidenceOk = check.ok;
+        this.confidenceCurrent = check.current;
+        this.confidenceRow = (el) => location.hash === route && check.current() && seen.get(el) === signature(el);
         const view = await this.veraListView(state).catch(() => null);
         if (location.hash !== route) return;
         this.pickHref = view ? view.pick : null;
@@ -49903,10 +50098,12 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         // (P0-A #14: an external row is known by its own link)
         const href = raw.includes("#/player/") ? raw.replace(/^[^#]*#/, "") : raw;
         // (M2: a row "Hide streams with" matches is out of the list, as Play leaves it out)
-        const wrong = this.confidenceRows.has(href) || !!(this.hiddenRows && this.hiddenRows.has(href));
+        const wrong = this.confidenceRows.has(href) || !!(this.hiddenRows && this.hiddenRows.has(href)) ||
+          !this.confidenceOk?.has(href) || !!(this.confidenceRow && !this.confidenceRow(el));
         if (el.hasAttribute("data-vera-wrong-stream") !== wrong) el.toggleAttribute("data-vera-wrong-stream", wrong);
         // (P0-A #13: checked and allowed for this viewer; until then a row is never Best match nor offered)
-        const checked = !wrong && !!(this.confidenceOk && this.confidenceOk.has(href));
+        const checked = !wrong;
+        el._veraChecked = checked ? this.confidenceRow : null;
         if (el.hasAttribute("data-vera-checked") !== checked) el.toggleAttribute("data-vera-checked", checked);
         if (wrong) continue;
         if (checked && this.pickHref && href === this.pickHref) picked = el;
@@ -50087,12 +50284,15 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       return e && this.fresh(e, now) ? e : null;
     },
 
-    remember(id, entry) {
+    remember(id, entry) { this.save(id, () => entry); },
+    // Only the language: the series and "Everywhere" each keep the rest of their own choice
+    rememberHeard(id, lang) { this.save(id, (before) => ({ ...(this.fresh(before) ? before : null), langs: [lang] })); },
+    save(id, entryAfter) {
       const saved = store.get(viewers.key("quickPlay"), {});
       const t = Date.now();
-      const series = { ...(saved.series || {}), [id]: { ...entry, t } };
+      const series = { ...(saved.series || {}), [id]: { ...entryAfter(saved.series && saved.series[id]), t } };
       const newest = Object.entries(series).sort((a, b) => b[1].t - a[1].t).slice(0, 200);
-      store.set(viewers.key("quickPlay"), { global: { ...entry, t }, series: Object.fromEntries(newest) });
+      store.set(viewers.key("quickPlay"), { global: { ...entryAfter(saved.global), t }, series: Object.fromEntries(newest) });
     },
 
     label: (d) => [QUALITY_LABEL[d.res], d.dv ? "Dolby Vision" : d.hdr ? "HDR" : "", streamRows.SOURCES[d.source]].filter(Boolean).join(" · "),
@@ -50506,7 +50706,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       const at = playerLinkOf(item && item.st && item.st.deepLinks && item.st.deepLinks.player);
       veraLast.track(at && at.videoId, at && at.metaId, !!at && at.type === "movie", item, false);
     },
-    // ...and one that wouldn't play: passed over for a few minutes, or for good once its link says the file is gone or
+    // ...and one that wouldn't play: passed over for a few minutes, or for a day once its link says the file is gone or
     // forbidden, as on the phone (isGoneLinkError). A key that ran out, a debrid clip saying "not ready yet", a busy
     // server or no answer can all come right again.
     veraRouteFailed(rec) {
@@ -50682,7 +50882,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
     async run(cur, next) {
       const group = cur.hints && cur.hints.bingeGroup;
       if (!group) return; // without a binge group Stremio asks which stream, so there's nothing to warm
-      if (String((next && next.id) || "").startsWith("yt_id:")) return;
+      if (!next?.id || String(next.id).startsWith("yt_id:")) return;
       const [ctx, player] = await Promise.all([
         core().getState("ctx"),
         core().getState("player").catch(() => null),
@@ -50700,18 +50900,21 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       };
       const metaBase = player && player.selected && player.selected.metaRequest && player.selected.metaRequest.base;
       const metaObj = player && player.metaItem && player.metaItem.type === "Ready" ? player.metaItem.content : null;
+      if (!metaObj || (cur.metaId && metaObj.id !== cur.metaId) || (player.nextVideo?.id && player.nextVideo.id !== next.id)) return;
       const nextVid = (metaObj && Array.isArray(metaObj.videos) ? metaObj.videos.find((v) => v && v.id === next.id) : null)
         || (player && player.nextVideo && player.nextVideo.id === next.id ? player.nextVideo : null);
       const embedded = Array.isArray(next && next.streams) && next.streams.length
         ? next.streams
         : (Array.isArray(nextVid && nextVid.streams) && nextVid.streams.length ? nextVid.streams : null);
+      const eligibleSource = (a) => !veraAdultTitleMarked(a?.manifest) || (veraAdultTitleMarked(metaObj) && veraAdultOptIn());
       let stream = null;
       if (embedded) {
+        if (!eligibleSource(player?.metaItem?.addon) || (metaBase && ctx?.profile?.addons?.some((a) => a?.transportUrl === metaBase && !eligibleSource(a)))) return;
         if (metaBase && setting(metaBase).hidden) return;
         stream = embedded.find((s) => s && s.behaviorHints && s.behaviorHints.bingeGroup === group) || null;
       } else {
         const addons = ((ctx && ctx.profile && ctx.profile.addons) || [])
-          .filter((a) => addonServes(a.manifest, "stream", cur.type, next.id) && !setting(a.transportUrl).hidden)
+          .filter((a) => eligibleSource(a) && addonServes(a.manifest, "stream", cur.type, next.id) && !setting(a.transportUrl).hidden)
           .sort((a, b) => setting(a.transportUrl).position - setting(b.transportUrl).position);
         const lists = await Promise.all(addons.map((a) => {
           const url = metadataSource.url(a, "stream", cur.type, next.id);
@@ -50723,7 +50926,10 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         }));
         stream = lists.flat().find((s) => s && s.behaviorHints && s.behaviorHints.bingeGroup === group) || null;
       }
-      if (!stream) return;
+      // Fallback preload skips the normal picker. A binge group alone cannot authorize a network request.
+      const eligible = () => veraStreamAdultVerdict(stream, metaObj, { videoId: next.id }) === "allow" &&
+        veraStreamMatchesVideo(stream, next.id, metaObj, cur.type);
+      if (!stream || !eligible()) return;
       if (typeof stream.infoHash === "string" && /^[0-9a-f]{40}$/i.test(stream.infoHash) && !stream.url) {
         // a torrent: have the streaming server find peers and fetch the start of the file
         const server = streamingServerUrl();
@@ -50736,7 +50942,8 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           body: JSON.stringify({ torrent: { infoHash: ih }, peerSearch: { sources, min: 40, max: 150 } }),
           signal: AbortSignal.timeout(120000),
         }).then((r) => r.ok).catch(() => false);
-        if (created && Number.isInteger(stream.fileIdx)) await this.warm(`${server}/${ih}/${stream.fileIdx}`, 8 << 20);
+        if (!created || !Number.isInteger(stream.fileIdx) || !eligible()) return;
+        await this.warm(`${server}/${ih}/${stream.fileIdx}`, 8 << 20);
         log("next episode preloaded (torrent)");
       } else if (typeof stream.url === "string" && /^https?:/.test(stream.url)) {
         // a debrid link: only when it's already cached, so nothing new gets added to the account
@@ -50752,7 +50959,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       const abort = new AbortController();
       const timer = setTimeout(() => abort.abort(), 60000);
       try {
-        const res = await fetch(url, { headers: { Range: `bytes=0-${bytes - 1}` }, signal: abort.signal });
+        const res = await fetch(url, { redirect: "error", headers: { Range: `bytes=0-${bytes - 1}` }, signal: abort.signal });
         const reader = res.body && res.body.getReader();
         let got = 0;
         while (reader && got < bytes) {
@@ -50945,7 +51152,10 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
   const veraNextCastOn = (opts) => !!(opts && opts.target === "Cast");
   const veraNextTickCast = (opts) => veraNextCastOn(opts) ||
     (!(opts && opts.target) && typeof window !== "undefined" && window.__dxbiTv && typeof window.__dxbiTv.activeTarget === "function" && window.__dxbiTv.activeTarget() === "Cast");
-  const veraNextReqKey = (key, playbackId, castOnly) => `${playbackId ? `${key}|${playbackId}` : key}${castOnly ? "|Cast" : ""}`;
+  const veraNextReqKey = (key, playbackId, castOnly, heard) =>
+    `${playbackId ? `${key}|${playbackId}` : key}${castOnly ? "|Cast" : ""}${heard ? `|audio=${encodeURIComponent(heard)}` : ""}`;
+  const veraNextHeard = (opts) => typeof opts?.heard === "string" ? opts.heard.trim() : "";
+  const veraNextLanguage = (item, heard) => (item.d.langs || []).some((lang) => veraPick.langMatch(lang, heard));
   const veraNextCheckCast = (r) => {
     if (!isCastableStream(r.item)) { veraNext.ready = null; veraNext.started = false; return false; }
     if (Array.isArray(r.spares)) r.spares = r.spares.filter(isCastableStream);
@@ -50991,10 +51201,14 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       if (veraNextCastOn(opts) && !veraNextCheckCast(r)) return null;
       // (picked for a TV, and the video goes on in the phone's player since: the phone plays more than that)
       if (r.castOnly && !veraNextCastOn(opts)) return null;
+      const heard = veraNextHeard(opts);
+      if (heard && heard !== r.heard && !veraNextLanguage(r.item, heard)) return null;
+      if (veraLast.isFailedRoute(r.videoId, r.hash)) return null;
       return r;
     },
     commit(r) {
       if (typeof veraNext === "undefined" || !r || veraNext.ready !== r || isGuestInParty()) return null;
+      if ((r.viewer != null && r.viewer !== veraNext.viewerId()) || veraLast.isFailedRoute(r.videoId, r.hash)) return null;
       veraNext.ready = null;
       if (IN_TV && typeof veraTvList !== "undefined" && veraTvList && r.tvItems) {
         const selected = { streamPath: { id: r.videoId }, metaPath: { id: r.metaId, type: r.type } };
@@ -51016,7 +51230,8 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         };
       }
       quickPlay.veraSparesVideoId = r.videoId;
-      quickPlay.spares = r.spares.slice(0, 1);
+      // (one that failed since the pick was made is no spare)
+      quickPlay.spares = r.spares.filter((x) => !veraLast.isFailedRoute(r.videoId, x.st.deepLinks.player)).slice(0, 1);
       veraLast.track(r.videoId, r.metaId, false, r.item, false); // (Vera: section 24)
       if (r.resolvedUrl && r.item && r.item.st && r.item.st.url && Date.now() - r.at < 15 * 60000 && typeof veraLink !== "undefined" && veraLink.rememberResolved) {
         veraLink.rememberResolved(r.item.st.url, r.resolvedUrl);
@@ -51036,7 +51251,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       if (currentRoute() !== "player" || parts.length < 8 || !routeType || routeType === "movie") return null;
       const ms = Math.max(1000, Math.min(Number(timeoutMs) || 8000, 15000));
       const deadlineAt = Date.now() + ms;
-      const promise = veraNext.start(location.hash.split("?")[0], { playbackId, onDemand: true, deadlineAt, ...(veraNextCastOn(opts) ? { target: "Cast" } : {}) });
+      const promise = veraNext.start(location.hash.split("?")[0], { playbackId, onDemand: true, deadlineAt, heard: veraNextHeard(opts), ...(veraNextCastOn(opts) ? { target: "Cast" } : {}) });
       let timer = null;
       try {
         await Promise.race([promise, new Promise((r) => { timer = setTimeout(r, ms); })]);
@@ -51077,7 +51292,8 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
     start(key, opts = {}) {
       const playbackId = (opts && opts.playbackId) || "";
       const castOnly = veraNextCastOn(opts);
-      const reqKey = veraNextReqKey(key, playbackId, castOnly);
+      const heard = veraNextHeard(opts);
+      const reqKey = veraNextReqKey(key, playbackId, castOnly, heard);
       const viewer = this.viewerId();
       if (this.inflight && this.inflight.key === reqKey && this.inflight.viewer === viewer) {
         if (opts && opts.onDemand && typeof this.inflight.accelerate === "function") {
@@ -51105,7 +51321,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       };
       const durSec = Number(opts && opts.durSec) || 0;
       const backoffMs = () => Math.min(30000, Math.max(5000, durSec > 0 ? (durSec * 1000) / 4 : 15000));
-      const promise = this.prepare(reqKey, viewer, { playbackId, accel, isRetry, ...(castOnly ? { target: "Cast" } : {}) }).then((ok) => {
+      const promise = this.prepare(reqKey, viewer, { playbackId, accel, isRetry, heard, ...(castOnly ? { target: "Cast" } : {}) }).then((ok) => {
         if (ok === false && this.key === reqKey && this.retries < 2) {
           this.retries++;
           this.started = false;
@@ -51129,6 +51345,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       const onTv = IN_TV && (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv");
       const playbackId = (opts && opts.playbackId) || "";
       const castOnly = !!(opts && opts.target === "Cast");
+      const heard = veraNextHeard(opts);
       const accel = (opts && opts.accel) || { onDemand: false, deadlineAt: 0, listen: () => () => {} };
       const stillLive = () => !this.gone && this.key === key && this.viewerId() === viewer;
       // (H2: who the next episode's list is for, before anything is awaited)
@@ -51165,7 +51382,6 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         torrents: serverUp || (IN_TV && settings.tvTorrents),
         desiredLangs: typeof veraDesiredLangs === "function" ? veraDesiredLangs(ctx && ctx.profile, veraMetaObj) : undefined,
       };
-      const baseTorrents = options.torrents;
       if (castOnly) options.torrents = false;
       const now = sel.stream || null;
       const h = watchParty.streamHints(now);
@@ -51209,6 +51425,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         return `${base}/stream/${encodeURIComponent(cur.type)}/${encodeURIComponent(next.id)}.json${query}`;
       };
       const allAddons = (ctx && ctx.profile && ctx.profile.addons) || [];
+      const allowedSource = (a) => !veraAdultTitleMarked(a?.manifest) || (veraAdultTitleMarked(veraMetaObj) && veraAdultOptIn());
       const nextVid = (veraMetaObj && Array.isArray(veraMetaObj.videos) ? veraMetaObj.videos.find((v) => v && v.id === next.id) : null) || nv;
       const embeddedStreams = Array.isArray(nextVid && nextVid.streams) && nextVid.streams.length
         ? nextVid.streams
@@ -51221,10 +51438,11 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         if (streamContentSetting(metaBase).hidden) return true;
         if (!embeddedStreams) return true;
         const metaAddon = allAddons.find((a) => a && a.transportUrl === metaBase) || { transportUrl: metaBase, manifest: { name: "" } };
+        if (!allowedSource(metaAddon)) return true;
         fetched = embeddedStreams.map((st) => ({ st, addon: metaAddon }));
       } else {
         const addonReqs = allAddons
-          .filter((a) => addonServes(a.manifest, "stream", cur.type, next.id) && !streamContentSetting(a.transportUrl).hidden)
+          .filter((a) => allowedSource(a) && addonServes(a.manifest, "stream", cur.type, next.id) && !streamContentSetting(a.transportUrl).hidden)
           .sort((a, b) => streamContentSetting(a.transportUrl).position - streamContentSetting(b.transportUrl).position)
           .map((a) => ({ a, streamUrl: buildStreamUrl(a) }))
           .filter((x) => !!x.streamUrl);
@@ -51281,9 +51499,28 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         }) : [];
       }
       if (!stillLive()) return true;
-      const items = normalize(fetched, true);
-      const hasRight = castOnly && items.some((x) => !(x.d && x.d.offTitle) && isUsableStream(x, baseTorrents));
-      const eligible = items.filter((x) => isEligible(x) && (!hasRight || !(x.d && x.d.offTitle)));
+      const link = async (it) => {
+        const encoded = await this.encodeStream(it.st);
+        if (typeof encoded !== "string" || !encoded) throw new Error("no stream link");
+        return `#/player/${encodeURIComponent(encoded)}/${encodeURIComponent(it.transportUrl)}/${encodeURIComponent(metaBase)}/${encodeURIComponent(cur.type)}/${encodeURIComponent(cur.metaId)}/${encodeURIComponent(next.id)}`;
+      };
+      const withLink = async (it) => ({ ...it, st: { ...it.st, deepLinks: { player: await link(it) } } });
+      const linked = new Map();
+      let eligible = normalize(fetched, true).filter((x) => isEligible(x) && !x.d?.offTitle);
+      // Encoding the entire list is only needed when this episode has a failed route to compare with.
+      if (eligible.length && (veraLast.failedRouteOf(next.id, viewer) || veraLast.hasTransientRoute(next.id, viewer))) {
+        const results = await Promise.allSettled(eligible.map(withLink));
+        if (!stillLive()) return true;
+        const failed = veraLast.failedNow(next.id, viewer);
+        eligible = eligible.filter((raw, i) => {
+          const result = results[i];
+          if (result.status !== "fulfilled") return false;
+          if (failed(result.value.st.deepLinks.player)) return false;
+          linked.set(raw, result.value);
+          return true;
+        });
+      }
+      const encode = (it) => linked.get(it) || withLink(it);
       if (hasEmbedded && !eligible.length) return true;
       // the stream playing now is the viewer's last choice (its file name is this episode's own, so it
       // isn't compared as a name: vera/picker/core.js compares its release group, given as "release")
@@ -51304,27 +51541,23 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
             bingeGroup: h.bingeGroup,
             ...(dn.res > 0 ? { res: dn.res } : {}),
             ...(dn.provider && dn.provider !== "Unknown" ? { provider: dn.provider } : {}),
-            langs: dn.langs,
+            langs: heard ? [heard] : dn.langs,
           }
-        : quickPlay.memory(cur.metaId);
+        : heard ? { ...quickPlay.memory(cur.metaId), langs: [heard] } : quickPlay.memory(cur.metaId);
       // (the quality the viewer tapped for this title on the TV, while that's what plays: castNextQuality in PickerSpec.lean)
       const veraAsked = quickPlay.veraCastQuality;
       if (veraAsked && castOnly && dn && veraAsked.metaId === cur.metaId && veraAsked.res === dn.res) Object.assign(options, { limit: veraAsked.res, _target: veraAsked.res });
       else if (veraAsked) quickPlay.veraCastQuality = null;
       const forTarget = (fn) => (castOnly && typeof veraPick.withCasting === "function" ? veraPick.withCasting(true, fn) : fn());
-      const pickPool = castOnly ? items.filter((x) => isCastableStream(x) && (!hasRight || !(x.d && x.d.offTitle))) : items;
-      const choice = eligible.length ? forTarget(() => veraPick.choose(pickPool, memory, { ...options, fallback: "best" })) : null;
+      const choice = eligible.length ? forTarget(() => veraPick.choose(eligible, memory, { ...options, fallback: "best" })) : null;
+      // (where the page itself plays the video: an app's own player never reads the page's cache, so a start fetched into
+      // it there is a megabyte for nothing)
+      const pagePlays = !IN_TV && (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "desktop");
       if (!choice) {
         // nothing Vera would start by itself: Stremio's own choice, warmed once (never repeated on retry or embedded shadowing)
-        if (!castOnly && !hasEmbedded && !opts.isRetry && settings.preloadNext && typeof prefetch !== "undefined" && prefetch.run) prefetch.run({ ...cur, hints: h }, next).catch(() => { /* as dx.bi */ });
+        if (pagePlays && !castOnly && !hasEmbedded && !opts.isRetry && settings.preloadNext && typeof prefetch !== "undefined" && prefetch.run) prefetch.run({ ...cur, hints: h }, next).catch(() => { /* as dx.bi */ });
         return !anyAddonFailed;
       }
-      const link = async (it) => {
-        const encoded = await this.encodeStream(it.st);
-        if (typeof encoded !== "string" || !encoded) throw new Error("no stream link");
-        return `#/player/${encodeURIComponent(encoded)}/${encodeURIComponent(it.transportUrl)}/${encodeURIComponent(metaBase)}/${encodeURIComponent(cur.type)}/${encodeURIComponent(cur.metaId)}/${encodeURIComponent(next.id)}`;
-      };
-      const withLink = async (it) => ({ ...it, st: { ...it.st, deepLinks: { player: await link(it) } } });
       const dedupeKeyOf = (x) => veraPick.dedupeKey(x) || (x && x.hint && x.hint.infoHash ? "ih:" + x.hint.infoHash : null);
       // (its link must answer with the file, else the next safe one from up to 6 deduplicated eligible candidates)
       const candidates = forTarget(() => veraStreamPicker.buildProbeCandidates(eligible, choice.item, options, { max: 6 }));
@@ -51337,16 +51570,16 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       const good = await veraStreamPicker.probeFirst(candidates, { bad, live: stillLive, budgetMs: probeBudgetMs, accel, info: probeInfo });
       if (!stillLive()) return true;
       if (!good) {
-        if (!castOnly && !hasEmbedded && !opts.isRetry && settings.preloadNext && typeof prefetch !== "undefined" && prefetch.run) prefetch.run({ ...cur, hints: h }, next).catch(() => { /* as dx.bi */ });
+        if (pagePlays && !castOnly && !hasEmbedded && !opts.isRetry && settings.preloadNext && typeof prefetch !== "undefined" && prefetch.run) prefetch.run({ ...cur, hints: h }, next).catch(() => { /* as dx.bi */ });
         // (REV 132: a passing outage, HTTP 429/5xx or no answer, is tried again like a failed addon)
         return !(anyAddonFailed || probeInfo.transient);
       }
       // Encode winner FIRST so an unencodable spare/pool item can never discard the winner
-      const item = await withLink(good);
+      const item = await encode(good);
       const spares = [];
       const rawSpares = forTarget(() => veraPick.spares(eligible.filter((x) => !bad.has(x)), good, options));
       for (const x of rawSpares) {
-        try { spares.push(await withLink(x)); } catch (_) { /* skip unencodable */ }
+        try { spares.push(await encode(x)); } catch (_) { /* skip unencodable */ }
       }
       // One playable pick per resolution tier [out] lacks, for Episode 2's Quality menu (until [more]() is false)
       const addTiers = async (out, seenRaw, more = () => true) => {
@@ -51358,7 +51591,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           const pick = forTarget(() => (veraPick.choose(usable.filter((x) => x.d && x.d.res === r), null, { torrents: options.torrents, desiredLangs: options.desiredLangs, fallback: "best" }) || {}).item);
           if (pick && !seenRaw.has(pick) && forTarget(() => veraPick.playable(pick.d))) {
             seenRaw.add(pick);
-            try { out.push(await withLink(pick)); } catch (_) { /* skip unencodable */ }
+            try { out.push(await encode(pick)); } catch (_) { /* skip unencodable */ }
           }
         }
         return out;
@@ -51379,14 +51612,14 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           if (out.length >= cap) break;
           if (seenRaw.has(x) || bad.has(x) || !addKey(x)) continue;
           seenRaw.add(x);
-          try { out.push(await withLink(x)); } catch (_) { /* skip unencodable */ }
+          try { out.push(await encode(x)); } catch (_) { /* skip unencodable */ }
         }
         // Ensure every distinct resolution tier has a playable pick for Episode 2's Quality menu
         return addTiers(out, seenRaw);
       };
       if (!stillLive()) return true;
       const resolvedUrl = typeof veraLink !== "undefined" && veraLink.resolved && good.st && good.st.url ? veraLink.resolved(good.st.url) : "";
-      const readyObj = { metaId: cur.metaId, type: cur.type, meta: veraMetaObj, fromVideoId: cur.videoId, videoId: next.id, viewer, playbackId, hash: item.st.deepLinks.player, item, spares, pool: onTv ? undefined : [item, ...spares], tvItems: onTv ? [item, ...spares] : undefined, options, resolvedUrl, castOnly, at: Date.now() };
+      const readyObj = { metaId: cur.metaId, type: cur.type, meta: veraMetaObj, fromVideoId: cur.videoId, videoId: next.id, viewer, playbackId, hash: item.st.deepLinks.player, item, spares, pool: onTv ? undefined : [item, ...spares], tvItems: onTv ? [item, ...spares] : undefined, options, resolvedUrl, castOnly, heard, at: Date.now() };
       if (accel.onDemand) {
         // (REV 132) Asked for now: no full 16-24 encode pool, but one pick per missing resolution tier while the
         // deadline allows, in the published pool itself so Episode 2's Quality menu keeps every tier.
@@ -51404,10 +51637,15 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         this.ready = readyObj;
       }
       log("next episode picked:", quickPlay.label(item.d));
+      // The viewer may have opted out while the links were being prepared or while the server found peers.
+      const mayWarm = () => stillLive() && settings.preloadNext &&
+        veraStreamAdultVerdict(item.st, veraMetaObj, { videoId: next.id }) === "allow" &&
+        (!resolvedUrl || veraStreamAdultVerdict({ url: resolvedUrl }, veraMetaObj, { videoId: next.id }) === "allow");
+      if (!mayWarm()) return true;
       // warm it (a cached debrid link only, so nothing new is added to the account)
-      if (settings.preloadNext && item.d.instant && !item.torrent && /^https?:/.test(String(item.st.url))) {
+      if (pagePlays && item.d.instant && !item.torrent && /^https?:/.test(String(item.st.url))) {
         prefetch.warm(item.st.url, 1 << 20).catch(() => { /* it plays all the same */ });
-      } else if (settings.preloadNext && item.torrent && serverUp && /^[0-9a-f]{40}$/i.test(item.st.infoHash)) {
+      } else if (item.torrent && serverUp && /^[0-9a-f]{40}$/i.test(item.st.infoHash)) {
         // a torrent: the streaming server finds peers and fetches the start of the file
         const serverUrl = streamingServerUrl();
         const ih = String(item.st.infoHash).toLowerCase();
@@ -51417,7 +51655,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           headers: { "content-type": "application/json" },
           body: JSON.stringify({ torrent: { infoHash: ih }, peerSearch: { sources, min: 40, max: 150 } }),
           signal: AbortSignal.timeout(120000),
-        }).then((r) => (r.ok && Number.isInteger(item.st.fileIdx) ? prefetch.warm(`${serverUrl}/${ih}/${item.st.fileIdx}`, 8 << 20) : null)).catch(() => { /* it plays all the same */ });
+        }).then((r) => (r.ok && Number.isInteger(item.st.fileIdx) && mayWarm() ? prefetch.warm(`${serverUrl}/${ih}/${item.st.fileIdx}`, 8 << 20) : null)).catch(() => { /* it plays all the same */ });
       }
       return true;
     },
@@ -52278,8 +52516,11 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       this.close();
     },
 
+    visibleList(on = veraAdultOptIn()) {
+      return on ? this.list : this.list.filter((x) => x.veraAdult !== "adult");
+    },
     entry(metaId, videoId) {
-      return this.list.find((x) => x.metaId === metaId && x.videoId === (videoId || metaId)) || null;
+      return this.visibleList().find((x) => x.metaId === metaId && x.videoId === (videoId || metaId)) || null;
     },
 
     percent: (x) => (x.size > 0 ? Math.min(100, Math.floor((x.received / x.size) * 100)) : 0),
@@ -52295,7 +52536,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
     async addonsFor(resource, type, id) {
       const ctx = await core().getState("ctx").catch(() => null);
       const addons = (ctx && ctx.profile && Array.isArray(ctx.profile.addons) ? ctx.profile.addons : []).filter((a) => a && a.manifest && typeof a.transportUrl === "string");
-      const matched = addons.filter((a) => addonServes(a.manifest, resource, type, id));
+      const matched = addons.filter((a) => (resource === "stream" || !veraAdultTitleMarked(a.manifest)) && addonServes(a.manifest, resource, type, id));
       if (resource !== "stream") return matched;
       const cs = ctx && ctx.contentSettings;
       const csItems = cs && (cs.items !== undefined ? cs.items : cs);
@@ -52320,7 +52561,8 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
     },
 
     async streams(type, videoId, meta = null, metaId = "") {
-      const addons = await this.addonsFor("stream", type, videoId);
+      const addons = (await this.addonsFor("stream", type, videoId)).filter((a) =>
+        !veraAdultTitleMarked(a.manifest) || (veraAdultTitleMarked(meta) && veraAdultOptIn()));
       const lists = await Promise.all(addons.map(async (addon) => {
         const url = metadataSource.url(addon, "stream", type, videoId);
         if (!url) return [];
@@ -52410,7 +52652,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       const s = await core().getState("meta_details").catch(() => null);
       const content = s && s.metaItem && s.metaItem.content;
       if (content && content.type === "Ready" && content.content && content.content.id === metaId) {
-        return { meta: content.content, transport: (s.metaItem.addon && s.metaItem.addon.transportUrl) || "" };
+        return { meta: veraAdultTitleMarked(s.metaItem.addon?.manifest) ? { ...content.content, adult: true } : content.content, transport: (s.metaItem.addon && s.metaItem.addon.transportUrl) || "" };
       }
       for (const addon of await this.addonsFor("meta", type, metaId)) {
         const url = metadataSource.url(addon, "meta", type, metaId);
@@ -52425,18 +52667,25 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
     // Is the link the video itself? A debrid service that doesn't have it ready answers with a short
     // clip saying so (e.g. a /videos/downloading_v3.mp4 placeholder), even for streams marked as cached.
     // "" when it looks fine (or can't be checked from here), else why not.
-    async check(st) {
+    async check(st, verdictOf) {
       if (!st || !st.url) return "";
+      let destination, disposition;
       const notReady = "Your debrid service doesn't have this one ready (it's fetching it now). Try again in a few minutes, or pick another stream.";
       try {
         const headers = { Range: "bytes=0-0", ...((st.behaviorHints && st.behaviorHints.proxyHeaders && st.behaviorHints.proxyHeaders.request) || {}) };
         const r = await fetch(st.url, { headers, signal: AbortSignal.timeout(15000) });
+        destination = r.url;
+        disposition = r.headers?.get?.("content-disposition");
         try { r.body && r.body.cancel(); } catch (_) { /* nothing to drop */ }
         if (/\/videos\/[a-z_]+_v\d+\.mp4(\?|$)/i.test(r.url)) return notReady;
         if (r.status === 401 || r.status === 403 || r.status === 404 || r.status === 410) return "That link doesn't work any more. Pick another stream.";
         const total = Number((/\/(\d+)\s*$/.exec(r.headers.get("content-range") || "") || [])[1]) || (r.status === 200 ? Number(r.headers.get("content-length")) : 0);
         if (total > 0 && total < 20e6) return notReady;
       } catch (_) { /* (another site's link the page isn't allowed to read: the download will tell) */ }
+      if (disposition || (destination && destination !== st.url)) {
+        const denied = veraAdultDenial(verdictOf({ url: destination, behaviorHints: { filename: disposition } }));
+        if (denied) return denied.message;
+      }
       return "";
     },
 
@@ -52456,7 +52705,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       if (item) {
         const veraDenied = veraAdultDenial(veraVerdictOf(item.st));
         if (veraDenied) return { error: veraDenied.message, veraDenied: veraDenied.veraDenied };
-        const problem = await this.check(item.st);
+        const problem = await this.check(item.st, veraVerdictOf);
         if (problem) return { error: problem };
       } else {
         // the pick, or the next best when its link turns out not to be ready (up to three tries)
@@ -52480,7 +52729,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           const next = this.pick(items, quality, torrents, desiredLangs, { videoId, metaId, isMovie: type === "movie" });
           if (!next) break;
           if (veraVerdictOf(next.st) !== "allow") { items = items.filter((x) => x !== next); continue; }
-          problem = await this.check(next.st);
+          problem = await this.check(next.st, veraVerdictOf);
           if (problem) items = items.filter((x) => x !== next);
           else item = next;
         }
@@ -52493,6 +52742,8 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       const subtitles = await this.subtitlesFor(type, videoId, st.subtitles).catch(() => []);
       const server = await core().getState("streaming_server").catch(() => null);
       const serverUrl = (server && server.selected && server.selected.transportUrl) || "http://127.0.0.1:11470";
+      const denied = veraAdultDenial(veraVerdictOf(st));
+      if (denied) return { error: denied.message, veraDenied: denied.veraDenied };
       return {
         spec: {
           type, metaId, videoId,
@@ -52515,6 +52766,8 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           size: item.d.size || 0,
           // (P0-A #7: what the download keeps about itself; offline with 18+ off only "clean" plays)
           veraAdult: veraAdultStored(veraAdultTitleClass(meta), veraStreamAdultMarked(st, meta, { videoId })),
+          veraAdultTitle: veraAdultTitleOf(meta, videoId),
+          veraAdultAllowed: veraAdultTitleClass(meta) === "adult" && veraAdultOptIn(),
           account: (typeof cloudSync !== "undefined" && typeof cloudSync.auth === "function" && cloudSync.auth()?.id) || "",
         },
       };
@@ -52535,7 +52788,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         if (todo.length > 1) this.toast(`Finding streams… ${i + 1} of ${todo.length}`, 0);
         else this.toast("Finding the stream…", 0);
         const r = await this.spec(type, metaId, todo[i], quality).catch((err) => ({ error: String((err && err.message) || err) }));
-        if (r.spec) {
+        if (r.spec && (r.spec.veraAdult === "clean" || veraAdultOptIn())) {
           const res = await api.add(r.spec).catch(() => ({ ok: false, error: "The app didn't take it." }));
           if (res && res.ok) added++;
           else problems.push(res && res.error);
@@ -52561,7 +52814,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       const item = { st, addon, torrent: !!st.infoHash && !st.url, hint: watchParty.streamHints(st), d: describeStream(String(st.name || ""), `${st.name || ""}\n${st.description || st.title || ""}`, { filename: st.behaviorHints && st.behaviorHints.filename }) };
       this.toast("Getting it ready…", 0);
       const r = await this.spec(path.type, path.id, path.videoId, "best", item).catch((err) => ({ error: String((err && err.message) || err) }));
-      const res = r.spec ? await api.add(r.spec).catch(() => null) : null;
+      const res = r.spec && (r.spec.veraAdult === "clean" || veraAdultOptIn()) ? await api.add(r.spec).catch(() => null) : null;
       this.picking = null;
       this.toast(res && res.ok ? "Downloading. See Downloads in your profile menu." : (res && res.error) || r.error || "Couldn't download that.", res && res.ok ? 3500 : 6000);
     },
@@ -52721,6 +52974,9 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
     ...(typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "desktop" ? {
     async play(x) {
       if (!x || !x.play) return;
+      const viewerNow = () => viewers.current?.()?.id;
+      const viewer = viewerNow();
+      const allowAdult = veraAdultOptIn();
       if (typeof viewers !== "undefined" && viewers.lockedNow && viewers.lockedNow()) return;
       if (typeof restrict !== "undefined" && restrict && restrict.kidsAge && restrict.kidsAge() && !restrict.unlocked) {
         const kidsOk = await restrict.decide(x.type, x.metaId).catch(() => false);
@@ -52729,10 +52985,17 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           return;
         }
       }
-      if (typeof veraAdultVerdict === "function") {
-        const allowAdult = typeof viewers !== "undefined" && typeof viewers.allowAdult === "function" && viewers.allowAdult() === true;
-        if (!allowAdult) {
-          const fakeStream = { title: x.name || "", behaviorHints: { filename: x.filename || "" } };
+      const fakeStream = { url: x.play.url, title: x.name || "", behaviorHints: { filename: x.filename || "" } };
+      if (allowAdult) {
+        // A saved adult flag alone cannot justify a mismatched file on an ordinary title.
+        if (veraStreamAdultMarked(fakeStream, null)) {
+          const meta = await veraAdultTitleLookup(x.type || "movie", x.metaId).catch(() => null);
+          if (veraStreamAdultVerdict(fakeStream, meta, { videoId: x.videoId }) !== "allow") {
+            await window.StremioEnhancedAPI?.showAlert?.("warning", "18+ blocked", "Couldn't verify this file for that title.", ["OK"]);
+            return;
+          }
+        }
+      } else {
           // (a download stored adult stays blocked; a clean one plays at once when offline, and online gets one
           // ~4 s lookup limit so a slow/dead addon never stalls Play on a saved file — if found adult within the
           // limit it is refused and persisted as "adult" via downloads.action("markAdult", id) so it stays blocked
@@ -52783,7 +53046,6 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
             await window.StremioEnhancedAPI?.showAlert?.("warning", "18+ blocked", msg, ["OK"]);
             return;
           }
-        }
       }
       const stream = {
         url: x.play.url,
@@ -52793,6 +53055,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         behaviorHints: { filename: x.filename || undefined, bingeGroup: `dxbi-download-${x.metaId}` },
       };
       const parts = [await this.encode(stream)];
+      if (viewerNow() !== viewer || veraAdultOptIn() !== allowAdult || viewers.lockedNow?.()) return;
       if (x.link && x.link.metaTransportUrl && x.type && x.metaId && x.videoId) {
         parts.push(x.link.streamTransportUrl || "https://vera.local/download", x.link.metaTransportUrl, x.type, x.metaId, x.videoId);
       }
@@ -52852,6 +53115,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
     ensure() {
       if (!this.api) return;
       this.start();
+      if (this.el && this.lastAdult !== veraAdultOptIn()) this.refreshPage(true);
       this.placeNav();
       if (this.pop && this.pop._hash !== location.hash) this.closePop();
       if (currentRoute() !== "detail") {
@@ -53099,8 +53363,8 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
 
     act(a, id) {
       const api = this.api;
-      const x = this.list.find((y) => y.id === id);
-      if (!api) return;
+      const x = this.visibleList().find((y) => y.id === id);
+      if (!api || (id && !x)) return;
       if (a === "play") return this.play(x);
       if (a === "page") return this.open();
       if (a === "folder") return api.action("openFolder", id);
@@ -53156,7 +53420,10 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       if (a === "pickFolder") { api.pickFolder().then((p) => { this.prefs = p; this.refreshPage(true); }).catch(() => { /* cancelled */ }); return; }
       if (a === "resetFolder") { this.savePrefs({ folder: this.prefs.defaultFolder }); return; }
       if (a === "openFolder") { api.action("openFolder"); return; }
-      if (a === "removeWatched") { api.action("removeWatched"); return; }
+      if (a === "removeWatched") {
+        for (const x of this.visibleList()) if (x.watchedAt && x.state === "done") api.action("remove", x.id);
+        return;
+      }
       // (deleting asks once: the button turns into "Delete?")
       if (a === "remove" && !b.classList.contains("is-sure")) {
         b.classList.add("is-sure");
@@ -53192,45 +53459,47 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
     refreshPage(full) {
       const sheet = this.el && this.el.querySelector(".dxd-page");
       if (!sheet) return;
-      const sig = `${this.tab}|${this.list.map((x) => `${x.id}:${x.state}:${!!x.watchedAt}:${x.poster}`).join(",")}`;
+      this.lastAdult = veraAdultOptIn();
+      const visible = this.visibleList(this.lastAdult);
+      const sig = `${this.tab}|${visible.map((x) => `${x.id}:${x.state}:${!!x.watchedAt}:${x.poster}`).join(",")}`;
       if (!full && sig === this.sig) {
         // only the numbers moved: change them in place (keeps hover and scroll)
-        for (const x of this.list) {
+        for (const x of visible) {
           const row = sheet.querySelector(`[data-row="${CSS.escape(x.id)}"]`);
           if (!row) continue;
           row.querySelector(".dxd-st").textContent = this.status(x);
           const bar = row.querySelector(".dxd-bar i");
           if (bar) bar.style.width = `${this.percent(x)}%`;
         }
-        this.paintTotals(sheet);
+        this.paintTotals(sheet, visible);
         return;
       }
       this.sig = sig;
       const scroll = sheet.querySelector(".dxd-body")?.scrollTop || 0;
-      const count = this.list.length;
+      const count = visible.length;
       sheet.innerHTML = `
         <div class="dxe-head"><b>Downloads<small>Films and episodes saved on this computer, to watch without internet</small></b><button class="dxe-btn" data-act="close">Close</button></div>
         <div class="dxd-tabs"><button data-tab="list" class="${this.tab === "list" ? "is-on" : ""}">Downloads${count ? ` (${count})` : ""}</button><button data-tab="settings" class="${this.tab === "settings" ? "is-on" : ""}">Settings</button></div>
-        <div class="dxd-body">${this.tab === "settings" ? this.settingsHtml() : this.listHtml()}</div>`;
+        <div class="dxd-body">${this.tab === "settings" ? this.settingsHtml() : this.listHtml(visible)}</div>`;
       sheet.querySelector(".dxd-body").scrollTop = scroll;
-      this.paintTotals(sheet);
+      this.paintTotals(sheet, visible);
     },
 
-    paintTotals(sheet) {
+    paintTotals(sheet, visible) {
       const el = sheet.querySelector(".dxd-total");
       if (!el) return;
-      const used = this.list.reduce((s, x) => s + (x.state === "done" ? x.size : x.received || 0), 0);
+      const used = visible.reduce((s, x) => s + (x.state === "done" ? x.size : x.received || 0), 0);
       const free = this.prefs && this.prefs.free > 0 ? ` · ${this.size(this.prefs.free)} free` : "";
       el.textContent = `${this.size(used) || "Nothing"} saved${free}`;
     },
 
-    listHtml() {
-      if (!this.list.length) {
+    listHtml(visible) {
+      if (!visible.length) {
         return `<div class="dxd-empty">${DL_ICONS.down}<b>No downloads yet</b><p>On a film, press Download. On a series, press ⬇ on an episode, or Download season. You choose the quality each time (or once, in Settings), or press ⬇ on any stream in the list to download exactly that one.</p></div>`;
       }
-      const watched = this.list.filter((x) => x.watchedAt && x.state === "done").length;
+      const watched = visible.filter((x) => x.watchedAt && x.state === "done").length;
       const groups = new Map();
-      for (const x of [...this.list].sort((a, b) => (a.season ?? 0) - (b.season ?? 0) || (a.number ?? 0) - (b.number ?? 0) || a.addedAt - b.addedAt)) {
+      for (const x of [...visible].sort((a, b) => (a.season ?? 0) - (b.season ?? 0) || (a.number ?? 0) - (b.number ?? 0) || a.addedAt - b.addedAt)) {
         if (!groups.has(x.metaId)) groups.set(x.metaId, []);
         groups.get(x.metaId).push(x);
       }
@@ -56471,15 +56740,16 @@ function createMoreLikeAi(deps = {}) {
       return this.blendMoreLike(pool, synthMap, target);
     },
 
-    moreCacheKey(target, { semanticOn = false, allowAdult = false } = {}) {
-      return `${target.type}:${target.tmdbId}:${client.cacheTag()}${semanticOn ? ":s" : ""}${allowAdult ? ":ad" : ""}`;
+    moreCacheKey(target, { semanticOn = false, allowAdult = false, poolTag = "" } = {}) {
+      const tag = typeof poolTag === "string" && poolTag ? `:${poolTag}` : "";
+      return `${target.type}:${target.tmdbId}:${client.cacheTag()}${semanticOn ? ":s" : ""}${allowAdult ? ":ad" : ""}${tag}`;
     },
 
     // The order the AI already gave for this title (null without one): asks nothing, so the page need not wait
-    cachedMoreLike(target, candidates, { semanticOn = false, allowAdult = false } = {}) {
+    cachedMoreLike(target, candidates, { semanticOn = false, allowAdult = false, poolTag = "" } = {}) {
       const rerankOn = typeof client.rerankEnabled === "function" ? client.rerankEnabled() : client.enabled();
       if (!rerankOn || !Array.isArray(candidates) || candidates.length <= 1) return null;
-      const cached = client.readStore("vera.moreLikeAi", 1).items[this.moreCacheKey(target, { semanticOn, allowAdult })];
+      const cached = client.readStore("vera.moreLikeAi", 1).items[this.moreCacheKey(target, { semanticOn, allowAdult, poolTag })];
       if (!cached || Date.now() - Number(cached.at || 0) > this.MORE_CACHE_TTL) return null;
       const head = candidates.slice(0, this.MORE_AI_POOL);
       const tail = candidates.slice(this.MORE_AI_POOL);
@@ -56495,7 +56765,7 @@ function createMoreLikeAi(deps = {}) {
       return null;
     },
 
-    async rerankMoreLike(target, candidates, { deadline = Date.now() + 8000, valid = () => true, genreNames = {}, tagFor = null, formatTagHint = null, taste = null, semanticOn = false, allowAdult = false, cacheWrite = true } = {}) {
+    async rerankMoreLike(target, candidates, { deadline = Date.now() + 8000, valid = () => true, genreNames = {}, tagFor = null, formatTagHint = null, taste = null, semanticOn = false, allowAdult = false, poolTag = "", cacheWrite = true } = {}) {
       const rerankOn = typeof client.rerankEnabled === "function" ? client.rerankEnabled() : client.enabled();
       if (!rerankOn || !Array.isArray(candidates) || candidates.length <= 1) {
         return { list: candidates, applied: false, aiFailed: false };
@@ -56504,8 +56774,8 @@ function createMoreLikeAi(deps = {}) {
       const model = client.model();
       const head = candidates.slice(0, this.MORE_AI_POOL);
       const tail = candidates.slice(this.MORE_AI_POOL);
-      const cacheKey = this.moreCacheKey(target, { semanticOn, allowAdult });
-      const cached = this.cachedMoreLike(target, candidates, { semanticOn, allowAdult });
+      const cacheKey = this.moreCacheKey(target, { semanticOn, allowAdult, poolTag });
+      const cached = this.cachedMoreLike(target, candidates, { semanticOn, allowAdult, poolTag });
       if (cached) return cached;
       if (!valid()) return { list: candidates, applied: false, aiFailed: false };
       // Reserve >= 5 s for IMDb resolution (up to 30 candidates), which follows in the same deadline
@@ -58189,12 +58459,15 @@ const searchTmdbImg = (path, size, opts) => (typeof tmdbImageUrl === "function"
   ? tmdbImageUrl(path, size, opts)
   : (path ? "https://image.tmdb.org/t/p/" + size + path : (opts && "empty" in opts ? opts.empty : null)));
 
+const searchMarked = (s, row) => typeof s.isAdultItem === "function" ? s.isAdultItem(row) : isAdultMetaRow(row);
+
 const veraSearchTmdb = {
   async poster(type, id, failed) {
     const kind = type === "movie" ? "movie" : "series";
     if (!/^tt\d+$/.test(id || "")) return { poster: null };
     const skip = new Set(Array.isArray(failed) ? failed : []);
-    const key = kind + ":" + id;
+    const allowAdult = this.allowAdult();
+    const key = kind + ":" + id + (allowAdult ? ":ad" : "");
     let s = this.posters.get(key);
     if (!s) {
       s = { list: [], step: 0, done: false, misses: 0, tmdbMissed: false, round: 0, busy: null };
@@ -58202,22 +58475,25 @@ const veraSearchTmdb = {
     }
     const round = s.round, started = Date.now();
     for (;;) {
+      if (s.adult && !(allowAdult && this.allowAdult())) return { poster: null };
       const hit = s.list.find((u) => !skip.has(u));
       if (hit) return { poster: hit };
       if (s.done) return { poster: null };
       if (s.round !== round) return { poster: null, retry: true };
       if (Date.now() - started > this.POSTER_BUDGET) return { poster: null, more: true };
-      if (!s.busy) s.busy = this.nextPoster(s, kind, id).finally(() => { s.busy = null; });
+      if (!s.busy) s.busy = this.nextPoster(s, kind, id, allowAdult).finally(() => { s.busy = null; });
       await s.busy;
     }
   },
 
-  async nextPoster(s, kind, id) {
+  async nextPoster(s, kind, id, startedOn) {
     if (s.step === 0) {
       s.step = 1;
       if (!apiKey("tmdbKey")) return;
       try {
-        const hit = this.found(await this.tmdbFind(id), kind).find((x) => x.poster_path);
+        const matches = this.found(await this.tmdbFind(id), kind);
+        if (matches.some((x) => searchMarked(this, x))) s.adult = true;
+        const hit = matches.find((x) => x.poster_path);
         if (hit) s.list.push(searchTmdbImg(hit.poster_path, "w342"));
       } catch (err) {
         s.misses++;
@@ -58257,11 +58533,14 @@ const veraSearchTmdb = {
       return;
     }
     s.step++;
+    const markedSource = searchMarked(this, a.manifest);
+    if (markedSource && !(startedOn && this.allowAdult())) return;
     const url = metadataSource.url(a, "meta", kind, id);
     if (!url) return;
     const r = await fetch(url, { signal: AbortSignal.timeout(10000) }).catch(() => null);
     const j = r && r.ok ? await r.json().catch(() => null) : null;
     if (!j) { s.misses++; return; }
+    if (markedSource || searchMarked(this, j.meta)) s.adult = true;
     const p = j.meta && j.meta.poster;
     if (typeof p === "string" && /^https:\/\//.test(p) && !/metahub\.space/.test(p) && !this.PLACEHOLDER.test(p) && !s.list.includes(p)) s.list.push(p);
   },
@@ -58367,14 +58646,16 @@ const veraSearchTmdb = {
 
   async logos(type, id) {
     if (!apiKey("tmdbKey") || !/^tt\d+$/.test(String(id || ""))) return { logos: [] };
-    const key = type + ":" + id;
+    const allowAdult = this.allowAdult();
+    const key = type + ":" + id + (allowAdult ? ":ad" : "");
     if (this.logosKept.has(key)) return { logos: this.logosKept.get(key) };
     try {
       const found = await this.get("find/" + id, { external_source: "imdb_id" });
       const tv = (found && found.tv_results) || [], movie = (found && found.movie_results) || [];
       const [kind, hit] = type === "series" ? (tv[0] ? ["tv", tv[0]] : ["movie", movie[0]]) : (movie[0] ? ["movie", movie[0]] : ["tv", tv[0]]);
-      if (!hit) return { logos: [] };
+      if (!hit || (searchMarked(this, hit) && !(allowAdult && this.allowAdult()))) return { logos: [] };
       const img = await this.get(kind + "/" + hit.id + "/images", { include_image_language: "en,null" });
+      if ((searchMarked(this, hit) || searchMarked(this, img)) && !(allowAdult && this.allowAdult())) return { logos: [] };
       const logos = ((img && img.logos) || [])
         .filter((l) => l && /\.png$/i.test(l.file_path || ""))
         .sort((a, b) => (a.iso_639_1 === "en" ? 0 : 1) - (b.iso_639_1 === "en" ? 0 : 1) || (b.vote_average || 0) - (a.vote_average || 0))
@@ -58528,12 +58809,18 @@ const veraSearchTmdb = {
 
   async personInfo(id, name) {
     if (!apiKey("tmdbKey")) return null;
+    const allowAdult = this.allowAdult();
     const pid = await this.resolvePersonId(id, name);
     if (!pid) return null;
-    if (this.personCache.has(pid)) return this.personCache.get(pid);
+    const visible = (p) => !searchMarked(this, p) || (allowAdult && this.allowAdult());
+    if (this.personCache.has(pid)) {
+      const person = this.personCache.get(pid);
+      return visible(person) ? person : null;
+    }
     const d = await this.get("person/" + pid).catch(() => null);
-    if (!d || !d.id) return null;
+    if (!d || !d.id || !visible(d)) return null;
     const out = {
+      ...(searchMarked(this, d) ? { adult: true } : {}),
       id: d.id,
       name: String(d.name || name || ""),
       department: String(d.known_for_department || ""),
@@ -58800,10 +59087,13 @@ const veraSearchLibrary = {
   },
 
   async metaItem(type, id, deadline, addons = null, still = () => true, good = () => true) {
+    const startedOn = this.allowAdult();
     for (const a of addons || (await this.metaAddons())) {
       if (!still()) return null;
       const m = a && a.manifest;
       if (!m || typeof a.transportUrl !== "string") continue;
+      const markedSource = this.isAdultItem(m);
+      if (markedSource && !(startedOn && this.allowAdult())) continue;
       const serves = typeof addonServes === "function" ? addonServes(m, "meta", type, id) : (() => {
         if (!Array.isArray(m.resources)) return false;
         const r = m.resources.find((x) => (typeof x === "string" ? x : x && x.name) === "meta");
@@ -58831,7 +59121,11 @@ const veraSearchLibrary = {
         if (!url) continue;
         const r = await fetch(url, { signal: AbortSignal.timeout(Math.min(8000, left)) });
         const meta = r.ok ? ((await r.json()) || {}).meta : null;
-        if (meta?.id === id && meta.type === type && good(meta)) return meta;
+        if (meta?.id !== id || meta.type !== type || !still()) continue;
+        const marked = markedSource || this.isAdultItem(meta);
+        if (marked && !(startedOn && this.allowAdult())) continue;
+        const item = marked ? { ...meta, adult: true } : meta;
+        if (good(item)) return item;
       } catch (_) { /* the next addon */ }
     }
     return null;
@@ -58860,7 +59154,13 @@ const veraSearchLibrary = {
     if (state.end && page > state.end) return { items: [], more: false };
     const skip = state.at[page] ?? (page - 1) * 100;
     const extras = cat.paging ? ["skip=" + skip] : [];
-    const genre = Object.keys(f.genres).find((k) => f.genres[k] === 1) || (cat.needsGenre && cat.genres.length ? cat.genres[0] : null);
+    // Saved filters and cached catalog options can predate the current Viewer's opt-out.
+    const startedOn = typeof this.allowAdult === "function" && this.allowAdult() === true;
+    const markedGenre = (g) => this.isAdultItem({ genres: [g] });
+    const genre = Object.keys(f.genres).find((k) => f.genres[k] === 1)
+      || (cat.needsGenre ? cat.genres.find((g) => startedOn || !markedGenre(g)) : null);
+    const markedPage = cat.adult === true || (!!genre && markedGenre(genre));
+    if ((!genre && cat.needsGenre) || (markedPage && !startedOn)) return { items: [], more: false };
     if (genre) extras.push("genre=" + encodeURIComponent(genre));
     u.pathname += (extras.length ? "/" + extras.join("&") : "") + ".json";
     let r;
@@ -58872,7 +59172,9 @@ const veraSearchLibrary = {
     if (!r.ok) throw new Error("Catalog request failed");
     let items = (await r.json()).metas || [];
     if (typeof this.audienceTag === "function" && this.audienceTag() !== policy) return { items: [], more: false };
-    const allowAdult = typeof this.allowAdult === "function" && this.allowAdult() === true;
+    const allowAdult = startedOn && this.allowAdult() === true;
+    if (markedPage && !allowAdult) return { items: [], more: false };
+    if (markedPage) items = items.map((t) => ({ ...t, adult: true }));
     const earlier = new Set(Object.entries(state.pages).filter(([p]) => Number(p) < page).flatMap(([, ids]) => [...ids]));
     const count = items.length;
     const mine = new Set();
@@ -59018,7 +59320,7 @@ const veraSearchLibrary = {
       if (!row || typeof row !== "object") return false;
       if (row.adult === true || row.isAdult === true) return true;
       if (row.behaviorHints && typeof row.behaviorHints === "object" && row.behaviorHints.adult === true) return true;
-      if (Array.isArray(row.genres) && row.genres.some((g) => /^(?:adult|hentai|porn|xxx)$/i.test(String(g || "").trim()))) return true;
+      if ([row.genres, row.genre].flat().some((g) => /^(?:adult|hentai|porn|porno|pornography|pornographic|xxx|nsfw)$/i.test(String(g?.name || g || "").trim()))) return true;
       return /^(?:xxx|rx)$/i.test(String(row.certification || row.rated || "").trim());
     },
     audienceTag() {
@@ -59109,8 +59411,9 @@ const veraSearchLibrary = {
       return [films, { ...f, type: "series", genres, anyGenres: any, length: "any" }];
     },
     async config(type = "movie", includeGenres = true) {
+      const startedOn = this.allowAdult();
       const ctx = await core().getState("ctx");
-      const catalogs = [];
+      const sources = [];
       for (const a of ctx?.profile?.addons || [])
         for (const c of a.manifest?.catalogs || []) {
           // (Anime is in Series, as Search has it; "*": every catalog, for a Home row's own, whatever its type)
@@ -59118,7 +59421,8 @@ const veraSearchLibrary = {
           if (type !== "*" && (type === "all" ? kind !== "movie" && kind !== "series" : kind !== (type === "movie" ? "movie" : "series"))) continue;
           if ((c.extra || []).some((e) => e.isRequired && e.name !== "genre"))
             continue;
-          catalogs.push({
+          sources.push({
+            ...(this.isAdultItem(a.manifest) || this.isAdultItem(c) ? { adult: true } : {}),
             key: a.transportUrl + "|" + c.type + "|" + c.id,
             name: c.name || c.id,
             addon: a.manifest.name,
@@ -59139,13 +59443,17 @@ const veraSearchLibrary = {
         : null;
       if (includeGenres && apiKey("tmdbKey")) this.tmdbFailedAt = tmdbGenres ? 0 : Date.now();
       const tmdb = !!apiKey("tmdbKey") && (!includeGenres || !!tmdbGenres);
-      const genres = tmdbGenres || [
+      const allowAdult = startedOn && this.allowAdult();
+      const catalogs = sources.filter((c) => allowAdult || !c.adult);
+      const keepGenre = (g) => allowAdult || !this.isAdultItem({ genres: [g] });
+      for (const c of catalogs) c.genres = Array.isArray(c.genres) ? c.genres.filter(keepGenre) : [];
+      const genres = tmdbGenres?.filter(keepGenre) || [
             ...new Set(
               catalogs.filter((c) => c.official).flatMap((c) => c.genres),
             ),
           ].map((name) => ({ id: name, name }));
       // (keyed: whether a TMDB key is set at all, so a phone can tell a missing key from TMDB failing a moment)
-      return { tmdb, keyed: !!apiKey("tmdbKey"), genres, catalogs, prefs: this.prefs() };
+      return { tmdb, keyed: !!apiKey("tmdbKey"), genres, catalogs: catalogs.filter((c) => !c.needsGenre || c.genres.length), prefs: this.prefs() };
     },
     // Talk (10767), News (10763) and Soap (10766) fill TMDB's series lists; hidden by default (REV 174).
     TV_NOISE_GENRES: ["10767", "10763", "10766"],
@@ -59407,7 +59715,7 @@ const veraSearchLibrary = {
     PLACEHOLDER: /missing|placeholder|no[-_]?(poster|image|img|art)|default[-_]?poster/i,
     POSTER_BUDGET: 6000,
     async poster(type, id, failed) { return veraSearchTmdb.poster.call(this, type, id, failed); },
-    async nextPoster(s, kind, id) { return veraSearchTmdb.nextPoster.call(this, s, kind, id); },
+    async nextPoster(s, kind, id, startedOn) { return veraSearchTmdb.nextPoster.call(this, s, kind, id, startedOn); },
     findCache: new Map(),
     langCache: new Map(),
     tmdbFind(id) {
@@ -63459,7 +63767,7 @@ function createTags(deps = {}) {
       };
       for (const a of addons || []) {
         const m = a && a.manifest;
-        if (!m || typeof a.transportUrl !== "string" || !/^https?:\/\//i.test(a.transportUrl)) continue;
+        if (!m || isAdultMetaRow(m) || typeof a.transportUrl !== "string" || !/^https?:\/\//i.test(a.transportUrl)) continue;
         if (/cinemeta/i.test(String(m.id || "") + " " + String(m.name || ""))) continue;
         if (!servesImdb(m)) continue;
         try {
@@ -67527,7 +67835,7 @@ function createSavedAnswers(deps = {}) {
   const host = resolveHost(deps.host);
   const PREFIX = "vera.more:";
   const INDEX = "vera.moreSaved"; // (each saved key and when: { key: at })
-  const VERSION = 1;
+  const VERSION = 2; // Earlier answers may contain trailers from a marked parent.
 
   function readJson(key) {
     try {
@@ -67690,7 +67998,7 @@ function createMoreLike(deps = {}) {
       const rawTvdbKey = hasTmdbKey && tvdb ? String(tvdb.key() || "").trim() : "";
       const hasTvdb = !!rawTvdbKey;
       const tvdbFp = keyFingerprint(rawTvdbKey);
-      const allowAdult = !!(host.viewer.allowAdult && host.viewer.allowAdult());
+      const allowAdult = audienceOf().allowAdult;
       const adTag = allowAdult ? ":ad" : "";
       const key = hasTmdbKey
         ? type + ":" + id + (aiTag ? ":" + aiTag : "") + (wantSemantic ? ":s" : "") + (hasTvdb ? ":tvdb" : "") + adTag
@@ -67767,10 +68075,7 @@ function createMoreLike(deps = {}) {
         : () => true;
       const active = () => searchActive() && audienceOf().key === startAudience.key;
       return this.moreCache.get(key).p.then(async ({ complete, aiFailed, refine, ...answer }) => {
-        if (!active()) {
-          const { collection: _drop, ...clean } = answer;
-          return { ...clean, like: [] };
-        }
+        if (!active()) return { tmdb: answer.tmdb, like: [], videos: [] };
         const allowAdultNow = audienceOf().allowAdult;
         const safeLike = Array.isArray(answer.like)
           ? answer.like.filter((x) => allowAdultNow || !isAdultMetaRow(x))
@@ -67797,17 +68102,11 @@ function createMoreLike(deps = {}) {
           hasLike ? keepWithDeadline(safeLike, type) : Promise.resolve([]),
           hasCol ? keepWithDeadline(safeColItems) : Promise.resolve([]),
         ]);
-        if (!active()) {
-          const { collection: _drop, ...clean } = answer;
-          return { ...clean, like: [] };
-        }
+        if (!active()) return { tmdb: answer.tmdb, like: [], videos: [] };
         const visibleCollection = hasCol ? this.filterCollectionForViewer(answer.collection, keptColItems) : null;
         const kept = this.excludeFromMoreLike(visibleCollection, id, keptLike);
         const known = kept.length ? await veraSearch.libraryFlags().catch(() => new Map()) : new Map();
-        if (!active()) {
-          const { collection: _drop, ...clean } = answer;
-          return { ...clean, like: [] };
-        }
+        if (!active()) return { tmdb: answer.tmdb, like: [], videos: [] };
         // RecSys v3: per-viewer personalization overlay runs AFTER the shared cache lookup so
         // profile A's hidden/disliked titles or taste never leak into profile B's cached results.
         const nowAudience = audienceOf();
@@ -67858,10 +68157,7 @@ function createMoreLike(deps = {}) {
             first.push(x);
           }
         }
-        if (!active()) {
-          const { collection: _drop, ...clean } = answer;
-          return { ...clean, like: [] };
-        }
+        if (!active()) return { tmdb: answer.tmdb, like: [], videos: [] };
         const finalAllowAdult = audienceOf().allowAdult;
         const like = [...first, ...later, ...viewerKept.filter(seen)]
           .filter((x) => finalAllowAdult || !isAdultMetaRow(x))
@@ -67902,6 +68198,7 @@ function createMoreLike(deps = {}) {
           }).catch(() => null);
         }
       }
+      const restricted = () => ({ tmdb: true, like: [], videos: [], complete: false, adult: true });
       const runForId = async (tmdbId) => {
         const [like, videos] = await Promise.all([
           this.moreLike(type, media, tmdbId, valid, until, {
@@ -67910,8 +68207,9 @@ function createMoreLike(deps = {}) {
             ...(catFranchiseP ? { catFranchiseP } : {}),
             ...(idMapP ? { idMapP } : {}),
           }).catch(() => null),
-          this.moreVideos(media, tmdbId).catch(() => null),
+          this.moreVideos(media, tmdbId, allowAdult).catch(() => null),
         ]);
+        if (like && like.restricted) return restricted();
         const res = {
           tmdb: true,
           like: like ? like.list : [],
@@ -67938,7 +68236,7 @@ function createMoreLike(deps = {}) {
       let fromCat = null;
       if (cachedTmdbId > 0) {
         fromCat = await runForId(cachedTmdbId);
-        if (!valid() || fromCat.complete || fromCat.like.length || fromCat.videos.length || fromCat.collection) return fromCat;
+        if (!valid() || fromCat.adult || fromCat.complete || fromCat.like.length || fromCat.videos.length || fromCat.collection) return fromCat;
       }
       let found;
       try {
@@ -67948,6 +68246,7 @@ function createMoreLike(deps = {}) {
       }
       if (!valid()) return { tmdb: true, like: [], videos: [], complete: false };
       const hit = ((type === "movie" ? found && found.movie_results : found && found.tv_results) || [])[0];
+      if (!allowAdult && isAdultMetaRow(hit)) return restricted();
       if (!hit || !hit.id) return { tmdb: true, like: [], videos: [], complete: true };
       if (cachedTmdbId > 0 && Number(hit.id) === cachedTmdbId) return fromCat;
       return runForId(hit.id);
@@ -68035,6 +68334,7 @@ function createMoreLike(deps = {}) {
           })());
 
       const d = await dP;
+      if (!allowAdult && isAdultMetaRow(d)) return { list: [], complete: false, restricted: true };
       if (!valid()) return { list: [], collection: null, complete: false };
       const genres = (d.genres || []).map((g) => g && g.id).filter(Boolean);
       const m = this.MORE_VOTES[type];
@@ -68044,15 +68344,39 @@ function createMoreLike(deps = {}) {
       const isAnime = d.original_language === "ja" && genres.includes(16);
       const detailRecsOk = !!d && d.success !== false &&
         [d.recommendations, d.similar].every((s) => s && s.success !== false && Array.isArray(s.results));
+      const words = ((d.keywords && (d.keywords.keywords || d.keywords.results)) || []).filter((k) => k && k.id).slice(0, this.MORE_KEYWORDS);
+      const makers = type === "movie"
+        ? [((d.credits && d.credits.crew) || []).find((c) => c && c.job === "Director")].filter((c) => c && c.id)
+        : (d.created_by || []).filter((c) => c && c.id).slice(0, 2);
+      const studio = (d.production_companies || []).find((c) => c && c.id);
+      const network = type === "series" ? (d.networks || []).find((c) => c && c.id) : null;
+      const detailAiMetaOk = !!d.credits && d.credits.success !== false && Array.isArray(d.credits.crew) &&
+        !!d.keywords && d.keywords.success !== false && Array.isArray(type === "movie" ? d.keywords.keywords : d.keywords.results);
+      const buildAiTarget = () => ({
+        type,
+        tmdbId,
+        name: String(d.title || d.name || ""),
+        year: String(d.release_date || d.first_air_date || "").slice(0, 4),
+        genres: (d.genres || []).map((g) => g && g.name).filter(Boolean),
+        lang: d.original_language || "",
+        makers: makers.map((mk) => mk && mk.name).filter(Boolean),
+        cast: ((d.credits && d.credits.cast) || []).slice(0, 5).map((c) => c && c.name).filter(Boolean),
+        studio: (studio && studio.name) || "",
+        network: (network && network.name) || "",
+        keywords: words.map((w) => w && w.name).filter(Boolean),
+        tagline: d.tagline || "",
+        overview: d.overview || "",
+      });
 
       // C2 Fast Path (`CatalogStaticSpec.catalogFastPathAllowed`):
       // Blend static Layer 2 + Layer 3 catalog neighbors with TMDB `recommendations` + `similar` already
       // returned in `d`, skipping the 16x keyword discover, studio, network, and credits fan-out.
       // Resolves TMDB-only recs via `/s/v1/ids.json` in ~0.01 ms with a single parallel `/external_ids`
-      // fallback only for missing titles.
+      // fallback only for missing titles. When AI reranking is on, layers cached AI order synchronously
+      // or schedules background `refine()` on top of C2 (`CatalogStaticSpec.fastPathAiRefineAllowed`).
       let preAwaitedNb = null;
       let preAwaitedFr = null;
-      if (canPrestartStaticNb && !wantAi && detailRecsOk && genres.length > 0) {
+      if (canPrestartStaticNb && detailRecsOk && genres.length > 0) {
         const nbRes = await catNeighborsP;
         if (!valid()) return { list: [], collection: null, complete: false };
         preAwaitedNb = nbRes;
@@ -68167,123 +68491,172 @@ function createMoreLike(deps = {}) {
                   return { x: c.x, imdbId: c.imdbId, score, why: c.why, catWhy: c.catWhy || null, own: [(c.why.collection || c.why.remake) && "collection", c.why.maker && "maker"].filter(Boolean) };
                 }).filter(Boolean).sort((a, b) => b.score - a.score);
                 const count = {};
-                const chosen = [];
-                const extraBuffer = 6;
-                for (const c of scored) {
-                  if (c.own.some((g) => (count[g] || 0) >= this.MORE_SAME * 2)) continue;
+                let fastRanked = scored.filter((c) => {
+                  if (c.own.some((g) => (count[g] || 0) >= this.MORE_SAME * 2)) return false;
                   c.own.forEach((g) => { count[g] = (count[g] || 0) + 1; });
-                  chosen.push(c);
-                  if (chosen.length >= this.MORE_KEPT + extraBuffer) break;
-                }
-                if (chosen.length >= this.FAST_CATALOG_MIN) {
+                  return true;
+                });
+                if (fastRanked.length >= this.FAST_CATALOG_MIN) {
+                  let aiTarget = null;
+                  let aiOpts = null;
+                  let usedCachedAi = false;
+                  const plainFast = fastRanked;
+                  if (wantAi && aiRerankOn() && fastRanked.length > 1) {
+                    aiTarget = buildAiTarget();
+                    aiOpts = { semanticOn: wantSemantic && !catalogFailed, allowAdult, poolTag: "c2" };
+                    const known = typeof veraAi.cachedMoreLike === "function"
+                      ? veraAi.cachedMoreLike(aiTarget, fastRanked, aiOpts)
+                      : null;
+                    if (known) {
+                      fastRanked = known.list;
+                      usedCachedAi = true;
+                    }
+                  }
+                  const extraBuffer = 6;
+                  const resolveFastRow = async (order, rowValid, imdbDeadline) => {
+                    const chosen = order.slice(0, this.MORE_KEPT + extraBuffer);
+                    const needsMap = chosen.some((c) => !c.imdbId);
+                    if (needsMap && idMapP) {
+                      const mapWait = Math.max(0, Math.min(400, imdbDeadline - Date.now()));
+                      if (mapWait > 0) {
+                        let mapTimer;
+                        await Promise.race([
+                          idMapP,
+                          new Promise((resolve) => {
+                            mapTimer = setTimeout(resolve, mapWait);
+                            if (mapTimer && typeof mapTimer.unref === "function") mapTimer.unref();
+                          }),
+                        ]).finally(() => { clearTimeout(mapTimer); });
+                      }
+                      if (!rowValid()) return { list: [], ok: false, aborted: true };
+                    }
+                    let timedOut = false;
+                    let imdbExpired = false, imdbDone = false, imdbDropped = false, imdbTimer;
+                    const imdbValid = () => {
+                      if (rowValid() && !imdbExpired && Date.now() < imdbDeadline) return true;
+                      if (!imdbDone) imdbDropped = true;
+                      return false;
+                    };
+                    const resolved = new Array(chosen.length).fill(null);
+                    const failedAt = new Array(chosen.length).fill(false);
+                    const pending = [];
+                    chosen.forEach((c, i) => {
+                      if (c.imdbId) {
+                        resolved[i] = c.imdbId;
+                        return;
+                      }
+                      const fromMap = veraCatalog && typeof veraCatalog.lookupStaticImdbId === "function"
+                        ? veraCatalog.lookupStaticImdbId(media, c.x.id)
+                        : null;
+                      if (fromMap && /^tt\d+$/.test(fromMap)) {
+                        c.imdbId = fromMap;
+                        resolved[i] = fromMap;
+                      } else if (imdbValid()) {
+                        pending.push(
+                          veraSearch.imdb(media, c.x.id, imdbValid)
+                            .then((tt) => {
+                              if (/^tt\d+$/.test(tt || "")) c.imdbId = tt;
+                              resolved[i] = tt;
+                            })
+                            .catch(() => { failedAt[i] = true; }),
+                        );
+                      } else {
+                        failedAt[i] = true;
+                      }
+                    });
+                    if (pending.length) {
+                      const waitMs = Math.max(0, imdbDeadline - Date.now());
+                      await Promise.race([
+                        Promise.all(pending),
+                        new Promise((resolve) => {
+                          imdbTimer = setTimeout(() => {
+                            imdbExpired = true;
+                            timedOut = true;
+                            resolve();
+                          }, waitMs);
+                          if (imdbTimer && typeof imdbTimer.unref === "function") imdbTimer.unref();
+                        }),
+                      ]).finally(() => { clearTimeout(imdbTimer); imdbExpired = true; });
+                      imdbDone = true;
+                      if (imdbDropped || Date.now() >= imdbDeadline) timedOut = true;
+                    }
+                    if (!rowValid()) return { list: [], ok: false, aborted: true };
+                    const seenTt = new Set();
+                    const list = [];
+                    let anyIncludedFailed = false;
+                    for (let i = 0; i < chosen.length && list.length < this.MORE_KEPT; i++) {
+                      if (failedAt[i]) { anyIncludedFailed = true; continue; }
+                      const tt = resolved[i];
+                      if (!/^tt\d+$/.test(tt || "")) {
+                        if (timedOut) anyIncludedFailed = true;
+                        continue;
+                      }
+                      if (excludedImdbIds.has(tt) || seenTt.has(tt)) continue;
+                      seenTt.add(tt);
+                      const c = chosen[i];
+                      const x = c.x;
+                      const reason = (c.why.collection || c.why.remake) ? "Same universe"
+                        : (Array.isArray(c.catWhy) && c.catWhy.length) ? String(c.catWhy.slice(0, 2).join(" · ")).slice(0, 38)
+                        : c.why.semantic ? "Similar story and mood" : "";
+                      list.push({
+                        id: tt,
+                        type,
+                        name: String(x.title || x.name || ""),
+                        year: String(x.release_date || x.first_air_date || "").slice(0, 4) || null,
+                        poster: tmdbImageUrl(x.poster_path, "w342"),
+                        own: c.own,
+                        _m: {
+                          s: 1 - 0.5 * (list.length / Math.max(1, Math.min(this.MORE_KEPT, chosen.length) - 1)),
+                          g: Array.isArray(x.genre_ids) ? x.genre_ids.slice(0, 6) : [],
+                          l: x.original_language || "",
+                          v: Number(x.vote_average) || 0,
+                          n: Number(x.vote_count) || 0,
+                          p: Number(x.popularity) || 0,
+                        },
+                        ...(reason ? { reason } : {}),
+                      });
+                    }
+                    const ok = !anyIncludedFailed && (list.length >= this.MORE_KEPT || !timedOut);
+                    return { list, ok, aborted: false };
+                  };
                   // Reserve budget for the full path in case C2 fails to resolve >= FAST_CATALOG_MIN IDs.
                   const reserveMs = Math.min(5000, Math.floor(this.MORE_DEADLINE * 0.42));
                   const softMargin = Math.min(500, Math.floor(this.MORE_DEADLINE * 0.1));
-                  const imdbDeadline = Math.max(Date.now() + 300, Math.min(until - softMargin, until - reserveMs));
-                  const needsMap = chosen.some((c) => !c.imdbId);
-                  if (needsMap && idMapP) {
-                    const mapWait = Math.max(0, Math.min(400, imdbDeadline - Date.now()));
-                    if (mapWait > 0) {
-                      let mapTimer;
-                      await Promise.race([
-                        idMapP,
-                        new Promise((resolve) => {
-                          mapTimer = setTimeout(resolve, mapWait);
-                          if (mapTimer && typeof mapTimer.unref === "function") mapTimer.unref();
-                        }),
-                      ]).finally(() => { clearTimeout(mapTimer); });
+                  const initDeadline = Math.max(Date.now() + 300, Math.min(until - softMargin, until - reserveMs));
+                  const initRow = await resolveFastRow(fastRanked, valid, initDeadline);
+                  if (initRow.aborted || !valid()) return { list: [], collection: null, complete: false };
+                  if (initRow.list.length >= this.FAST_CATALOG_MIN) {
+                    const held = settingsHeld();
+                    const fastComplete = initRow.ok && held && (!wantAi || detailAiMetaOk);
+                    let refine = null;
+                    if (wantAi && aiRerankOn() && !usedCachedAi && fastComplete && aiTarget && plainFast.length > 1) {
+                      const tasteArgs = veraRecs && typeof veraRecs.viewerTaste === "function" ? veraRecs.viewerTaste() : {};
+                      const askAi = (aiUntil, aiValid) => veraAi.rerankMoreLike(aiTarget, plainFast, {
+                        ...tasteArgs, ...aiOpts, deadline: aiUntil, valid: aiValid, cacheWrite: true,
+                      });
+                      refine = async () => {
+                        const aiUntil = Date.now() + this.MORE_DEADLINE;
+                        const aiValid = () => Date.now() < aiUntil && settingsHeld();
+                        if (!aiValid()) return null;
+                        const res = await askAi(aiUntil, aiValid);
+                        if (!res || !res.applied || !aiValid()) return null;
+                        const better = await resolveFastRow(res.list, aiValid, aiUntil - softMargin);
+                        return !better.aborted && better.ok && better.list.length >= this.FAST_CATALOG_MIN && aiValid()
+                          ? better.list
+                          : null;
+                      };
                     }
-                    if (!valid()) return { list: [], collection: null, complete: false };
-                  }
-                  let timedOut = false;
-                  let imdbExpired = false, imdbDone = false, imdbDropped = false, imdbTimer;
-                  const imdbValid = () => {
-                    if (valid() && !imdbExpired && Date.now() < imdbDeadline) return true;
-                    if (!imdbDone) imdbDropped = true;
-                    return false;
-                  };
-                  const resolved = new Array(chosen.length).fill(null);
-                  const failedAt = new Array(chosen.length).fill(false);
-                  const pending = [];
-                  chosen.forEach((c, i) => {
-                    if (c.imdbId) {
-                      resolved[i] = c.imdbId;
-                      return;
-                    }
-                    const fromMap = veraCatalog && typeof veraCatalog.lookupStaticImdbId === "function"
-                      ? veraCatalog.lookupStaticImdbId(media, c.x.id)
-                      : null;
-                    if (fromMap && /^tt\d+$/.test(fromMap)) {
-                      resolved[i] = fromMap;
-                    } else if (imdbValid()) {
-                      pending.push(
-                        veraSearch.imdb(media, c.x.id, imdbValid)
-                          .then((tt) => { resolved[i] = tt; })
-                          .catch(() => { failedAt[i] = true; }),
-                      );
-                    } else {
-                      failedAt[i] = true;
-                    }
-                  });
-                  if (pending.length) {
-                    const waitMs = Math.max(0, imdbDeadline - Date.now());
-                    await Promise.race([
-                      Promise.all(pending),
-                      new Promise((resolve) => {
-                        imdbTimer = setTimeout(() => {
-                          imdbExpired = true;
-                          timedOut = true;
-                          resolve();
-                        }, waitMs);
-                        if (imdbTimer && typeof imdbTimer.unref === "function") imdbTimer.unref();
-                      }),
-                    ]).finally(() => { clearTimeout(imdbTimer); imdbExpired = true; });
-                    imdbDone = true;
-                    if (imdbDropped || Date.now() >= imdbDeadline) timedOut = true;
-                  }
-                  if (!valid()) return { list: [], collection: null, complete: false };
-                  const seenTt = new Set();
-                  const list = [];
-                  let anyIncludedFailed = false;
-                  for (let i = 0; i < chosen.length && list.length < this.MORE_KEPT; i++) {
-                    if (failedAt[i]) { anyIncludedFailed = true; continue; }
-                    const tt = resolved[i];
-                    if (!/^tt\d+$/.test(tt || "")) {
-                      if (timedOut) anyIncludedFailed = true;
-                      continue;
-                    }
-                    if (excludedImdbIds.has(tt) || seenTt.has(tt)) continue;
-                    seenTt.add(tt);
-                    const c = chosen[i];
-                    const x = c.x;
-                    const reason = (c.why.collection || c.why.remake) ? "Same universe"
-                      : (Array.isArray(c.catWhy) && c.catWhy.length) ? String(c.catWhy.slice(0, 2).join(" · ")).slice(0, 38)
-                      : c.why.semantic ? "Similar story and mood" : "";
-                    list.push({
-                      id: tt,
-                      type,
-                      name: String(x.title || x.name || ""),
-                      year: String(x.release_date || x.first_air_date || "").slice(0, 4) || null,
-                      poster: tmdbImageUrl(x.poster_path, "w342"),
-                      own: c.own,
-                      _m: {
-                        s: 1 - 0.5 * (list.length / Math.max(1, Math.min(this.MORE_KEPT, chosen.length) - 1)),
-                        g: Array.isArray(x.genre_ids) ? x.genre_ids.slice(0, 6) : [],
-                        l: x.original_language || "",
-                        v: Number(x.vote_average) || 0,
-                        n: Number(x.vote_count) || 0,
-                        p: Number(x.popularity) || 0,
-                      },
-                      ...(reason ? { reason } : {}),
-                    });
-                  }
-                  const ok = !anyIncludedFailed && (list.length >= this.MORE_KEPT || !timedOut);
-                  if (list.length >= this.FAST_CATALOG_MIN) {
-                    return { list, collection: builtCollection, complete: ok && settingsHeld(), aiFailed: false };
+                    return {
+                      list: initRow.list,
+                      collection: builtCollection,
+                      complete: fastComplete,
+                      aiFailed: false,
+                      ...(refine ? { refine } : {}),
+                    };
                   }
                   // If too little budget remains for the full path, return partial C2 results marked incomplete.
-                  if (list.length > 0 && until - Date.now() < 1500) {
-                    return { list, collection: builtCollection, complete: false, aiFailed: false };
+                  if (initRow.list.length > 0 && until - Date.now() < 1500) {
+                    return { list: initRow.list, collection: builtCollection, complete: false, aiFailed: false };
                   }
                 }
               }
@@ -68292,15 +68665,7 @@ function createMoreLike(deps = {}) {
         }
       }
 
-      const words = ((d.keywords && (d.keywords.keywords || d.keywords.results)) || []).filter((k) => k && k.id).slice(0, this.MORE_KEYWORDS);
-      const makers = type === "movie"
-        ? [((d.credits && d.credits.crew) || []).find((c) => c && c.job === "Director")].filter((c) => c && c.id)
-        : (d.created_by || []).filter((c) => c && c.id).slice(0, 2);
-      const studio = (d.production_companies || []).find((c) => c && c.id);
-      const network = type === "series" ? (d.networks || []).find((c) => c && c.id) : null;
-      let complete = detailRecsOk &&
-        !!d.credits && d.credits.success !== false && Array.isArray(d.credits.crew) &&
-        !!d.keywords && d.keywords.success !== false && Array.isArray(type === "movie" ? d.keywords.keywords : d.keywords.results);
+      let complete = detailRecsOk && detailAiMetaOk;
       const soft = (p) => p.catch(() => ((complete = false), null));
 
       const resolveCollectionInner = async (colValid, colUntil, onTmdbReady = null) => {
@@ -68920,21 +69285,7 @@ function createMoreLike(deps = {}) {
       if (!settingsHeld()) complete = false;
       let askAi = null;
       if (wantAi && aiRerankOn() && ranked.length > 1) {
-        const target = {
-          type,
-          tmdbId,
-          name: String(d.title || d.name || ""),
-          year: String(d.release_date || d.first_air_date || "").slice(0, 4),
-          genres: (d.genres || []).map((g) => g && g.name).filter(Boolean),
-          lang: d.original_language || "",
-          makers: makers.map((mk) => mk && mk.name).filter(Boolean),
-          cast: ((d.credits && d.credits.cast) || []).slice(0, 5).map((c) => c && c.name).filter(Boolean),
-          studio: (studio && studio.name) || "",
-          network: (network && network.name) || "",
-          keywords: words.map((w) => w && w.name).filter(Boolean),
-          tagline: d.tagline || "",
-          overview: d.overview || "",
-        };
+        const target = buildAiTarget();
         const aiOpts = { semanticOn: wantSemantic && !catalogFailed, allowAdult };
         const known = typeof veraAi.cachedMoreLike === "function" ? veraAi.cachedMoreLike(target, ranked, aiOpts) : null;
         if (known) ranked = known.list;
@@ -69074,15 +69425,17 @@ function createMoreLike(deps = {}) {
       });
       return { list: row.list, collection: builtCollection, complete, aiFailed: false, ...(refine ? { refine } : {}) };
     },
-    async moreVideos(media, tmdbId) {
+    async moreVideos(media, tmdbId, allowAdult = audienceOf().allowAdult) {
       const r = await veraSearch.get(media + "/" + tmdbId + "/videos", { include_video_language: "en,null" });
+      const showAdult = allowAdult && audienceOf().allowAdult;
+      if (!showAdult && isAdultMetaRow(r)) return [];
       const rank = (t) => {
         const i = this.VIDEO_ORDER.indexOf(t);
         return i < 0 ? this.VIDEO_ORDER.length : i;
       };
       const seen = new Set();
       return ((r && r.results) || [])
-        .filter((v) => v && v.site === "YouTube" && /^[\w-]{6,20}$/.test(String(v.key || "")))
+        .filter((v) => v && (showAdult || !isAdultMetaRow(v)) && v.site === "YouTube" && /^[\w-]{6,20}$/.test(String(v.key || "")))
         .sort((a, b) => rank(a.type) - rank(b.type) || (b.official === true) - (a.official === true) || String(b.published_at || "").localeCompare(String(a.published_at || "")))
         .filter((v) => !seen.has(v.key) && seen.add(v.key)) // (one video listed twice: once)
         .slice(0, 20)
@@ -70770,7 +71123,7 @@ function createMoodState(deps = {}) {
       const raw = Array.isArray(res && res.results) ? res.results : [];
       const picked = [];
       for (const t of raw) {
-        if (!t || !t.id || (t.media_type !== "movie" && t.media_type !== "tv") || (t.adult && !allowAdult)) continue;
+        if (!t || !t.id || (t.media_type !== "movie" && t.media_type !== "tv") || (isAdultMetaRow(t) && !allowAdult)) continue;
         const gids = Array.isArray(t.genre_ids) ? t.genre_ids.map(Number) : [];
         if (effKids && sources && gids.some((g) => sources.isKidsBanned(t.media_type, g))) continue;
         picked.push({ t, media: t.media_type, gids });
@@ -70791,10 +71144,11 @@ function createMoodState(deps = {}) {
           year: String(t.release_date || t.first_air_date || "").slice(0, 4),
           poster: tmdbImageUrl(t.poster_path, "w185"),
           genreIds: gids.slice(0, 5),
-          ...(t.adult ? { adult: true } : {}),
+          ...(isAdultMetaRow(t) ? { adult: true } : {}),
         };
       }));
-      return { items: resolved.filter(Boolean) };
+      const allowNow = allowAdult && this._adultContentOn();
+      return { items: resolved.filter((t) => t && (allowNow || !t.adult)) };
     },
 
     async _resolvePromptSeeds(queries, kids = false, deadline = Date.now() + 2500) {
@@ -70806,7 +71160,7 @@ function createMoodState(deps = {}) {
         const r = await withDeadline(veraSearch.get("search/multi", { query: q, include_adult: allowAdult, page: 1 }), deadline, null);
         const hits = Array.isArray(r && r.results) ? r.results : [];
         const best = hits.find((t) => {
-          if (!t || !t.id || (t.media_type !== "movie" && t.media_type !== "tv") || (t.adult && !allowAdult)) return false;
+          if (!t || !t.id || (t.media_type !== "movie" && t.media_type !== "tv") || (isAdultMetaRow(t) && !allowAdult)) return false;
           const gids = Array.isArray(t.genre_ids) ? t.genre_ids.map(Number).filter((n) => Number.isInteger(n) && n > 0) : [];
           if (kids) {
             if (!gids.length) return false;
@@ -70827,11 +71181,11 @@ function createMoodState(deps = {}) {
             title: String(best.title || best.name || q).slice(0, 60),
             genreIds: Array.isArray(best.genre_ids) ? best.genre_ids.map(Number).filter((n) => Number.isInteger(n) && n > 0).slice(0, 5) : [],
             year: String(best.release_date || best.first_air_date || "").slice(0, 4),
-            ...(best.adult ? { adult: true } : {}),
+            ...(isAdultMetaRow(best) ? { adult: true } : {}),
           });
         }
       }
-      return out;
+      return allowAdult && this._adultContentOn() ? out : out.filter((t) => !t.adult);
     },
 
     _invalidateMoodCaches(moodId) {
@@ -73950,6 +74304,10 @@ function createMoods(deps = {}) {
         const s = r.spec;
         // (Vera: whether subtitles start, as the setting is now; asked again when it plays: veraSubtitleStart)
         const { start, ...veraStart } = await this.veraSubtitleStart(s.subtitles.map((x) => x.lang));
+        if (s.veraAdult !== "clean" && !veraAdultOptIn()) {
+          const denied = veraAdultDenial(s.veraAdult === "adult" ? "deny" : "unavailable");
+          return { error: denied.message, veraDenied: denied.veraDenied };
+        }
         return {
           stream: {
             url: s.url,
@@ -73973,6 +74331,8 @@ function createMoods(deps = {}) {
             quality: s.quality, provider: s.provider, filename: s.filename, size: s.size,
             // (P0-A #7: kept by Downloads.kt; "legacy" when the title couldn't be checked)
             veraAdult: s.veraAdult || "legacy",
+            veraAdultTitle: s.veraAdultTitle || "",
+            veraAdultAllowed: s.veraAdultAllowed === true && veraAdultOptIn(),
           },
         };
       },
@@ -74723,7 +75083,9 @@ function createMoods(deps = {}) {
         // viewer's setting now. The title from the open page when it's this one, else looked up)
         const savedStream = (d) => ({ url: d.url, name: "Vera", behaviorHints: { filename: d.filename || undefined } });
         let titleMeta = openPath && openPath.id === saved.metaId && openMeta ? veraReadyMeta({ metaItem: openMeta }) : null;
-        const verdictOf = (d) => veraStreamAdultVerdict(savedStream(d), titleMeta, { videoId: d.videoId });
+        // An addon's current answer can lose the flag this file was saved with.
+        const verdictOf = (d) => d.veraAdult === "adult" && !veraAdultOptIn() ? "deny"
+          : veraStreamAdultVerdict(savedStream(d), titleMeta, { videoId: d.videoId });
         // (looked up too for a download with no class yet, so a legacy one is classified while connected, and before a
         // refusal: the marker may be the title's own word, unless it was saved as adult. AdultSafetySpec lookedUp)
         const legacy = saved.veraAdult !== "clean" && saved.veraAdult !== "adult";
@@ -74731,6 +75093,7 @@ function createMoods(deps = {}) {
         // (its title can't be looked up: what it was saved as decides. AdultSafetySpec savedOnline)
         const firstVerdict = saved.veraAdult === "clean" && verdictOf(saved) === "deny" && veraAdultTitleClass(titleMeta) === "unknown" ? "unavailable" : verdictOf(saved);
         const found = veraAdultFound(veraAdultTitleClass(titleMeta), veraStreamAdultMarked(savedStream(saved), titleMeta, { videoId: saved.videoId }));
+        const storedAdult = (d) => d.veraAdult === "adult" || (d === saved && found === "adult") || veraAdultTitleClass(titleMeta) === "adult";
         const withClass = (answer) => (!found ? answer : typeof answer === "string" ? { link: answer, veraAdult: found } : { ...(answer || {}), veraAdult: found });
         if (firstVerdict !== "allow") {
           quickPlay.spares = []; veraLast.pending = null;
@@ -74753,7 +75116,7 @@ function createMoods(deps = {}) {
             const prefixes = isFull ? r.idPrefixes : m.idPrefixes;
             return !Array.isArray(prefixes) || !prefixes.length || prefixes.some((p) => typeof p === "string" && String(saved.metaId).startsWith(p));
           };
-          const addon = addons.find((a) => a && a.manifest && a.transportUrl && serves(a));
+          const addon = addons.find((a) => a && a.manifest && a.transportUrl && !veraAdultTitleMarked(a.manifest) && serves(a));
           metaBase = addon ? addon.transportUrl : null;
         }
         if (!metaBase) return withClass(null);
@@ -74763,7 +75126,8 @@ function createMoods(deps = {}) {
             name: "Vera",
             title: "Downloaded" + (d.quality ? " · " + d.quality : ""),
             subtitles: (Array.isArray(d.subtitles) ? d.subtitles : []).filter((s) => s && s.url).map((s, i) => ({ id: "vera-saved-" + i, url: s.url, lang: s.lang || "und" })),
-            behaviorHints: { filename: d.filename || undefined, bingeGroup: "vera-saved-" + d.metaId },
+            behaviorHints: { filename: d.filename || undefined, bingeGroup: "vera-saved-" + d.metaId,
+              ...(storedAdult(d) ? { veraStoredAdult: true } : {}) },
           };
           const parts = [await downloads.encode(stream), metaBase, metaBase, d.type, d.metaId, d.videoId || d.metaId];
           return "#/player/" + parts.map((p) => encodeURIComponent(p)).join("/");
@@ -74792,13 +75156,15 @@ function createMoods(deps = {}) {
           quickPlay.spares = []; veraLast.pending = null;
           return withClass(veraAdultDenial(verdictNow));
         }
+        const stopped = chain.findIndex((d) => verdictOf(d) !== "allow");
+        if (stopped > 0) links.length = stopped;
         veraAdultPass(links[0], verdictNow);
         const after = {};
         links.forEach((l, i) => {
           after[l] = links[i + 1] ? {
             link: links[i + 1], title: chain[i + 1].subtitle || "Next episode",
             // (what the app saved about it, for Play Next when its title can't be looked up: AdultSafetySpec savedOutcome)
-            ...(chain[i + 1].veraAdult === "clean" || chain[i + 1].veraAdult === "adult" ? { veraAdult: chain[i + 1].veraAdult } : {}),
+            ...(storedAdult(chain[i + 1]) ? { veraAdult: "adult" } : chain[i + 1].veraAdult === "clean" ? { veraAdult: "clean" } : {}),
           } : {};
         });
         window.__veraSaved = after;
@@ -75466,8 +75832,7 @@ function createMoods(deps = {}) {
         // (and the best one in each quality Play offers there: castQualityPick in PickerSpec.lean)
         const veraCastQualities = [];
         if (veraCasting) {
-          const hasRightFilm = items.some((x) => !(x.d && x.d.offTitle) && isUsableStream(x, baseOptions.torrents) && (typeof veraPick.decodes !== "function" || veraPick.decodes(x.d)));
-          const castableItems = items.filter((x) => veraCastable(x) && (!hasRightFilm || !(x.d && x.d.offTitle)));
+          const castableItems = items.filter((x) => veraCastable(x) && !x.d?.offTitle);
           if (castableItems.length === items.length && items.length > 0) {
             veraCastSel = sel;
           } else if (castableItems.length > 0) {
@@ -76829,8 +77194,7 @@ function createMoods(deps = {}) {
       const torrents = !!ps.options.torrents;
       // (P0-A #12: Play's backup rules, veraNamedPool, over copies the viewer may play now)
       const veraMeta = veraReadyMeta(ps.state);
-      const veraPlayable = typeof veraPick !== "undefined" && typeof veraPick.playable === "function" ? (d) => veraPick.playable(d) : null;
-      const listed = veraNamedPool(ps.items.filter((x) => isUsableStream(x, torrents) && veraItemAdultVerdict(x, veraMeta, { videoId }) === "allow"), veraPlayable);
+      const listed = veraNamedPool(ps.items.filter((x) => isUsableStream(x, torrents) && veraItemAdultVerdict(x, veraMeta, { videoId }) === "allow"));
       if (!listed.length) return [];
       const within = listed.filter((x) => x.d.res <= ps.options.limit);
       const lowest = Math.min(...listed.map((x) => x.d.res));
@@ -76888,22 +77252,25 @@ function createMoods(deps = {}) {
     },
     // (P0-A #6, #8, AdultSafetySpec playAnswer) One player link checked now against its own title (looked up when no
     // page holds it): "allow" | "deny" | "unavailable"; only "allow" plays. sameVideo: for a link Vera didn't pick
-    // itself (Stremio's next episode), its file must be that episode's too, else "unavailable"
-    veraLinkVerdict: async (link, { sameVideo = false, meta } = {}) => {
+    // itself (Stremio's next episode), its file must match and its route must be healthy, else "unavailable"
+    veraLinkVerdict: async (link, { sameVideo = false, meta, destinations } = {}) => {
       try {
-        const r = await veraPlayerLinkVerdict(link, { meta: meta?.id ? meta : phoneStreams ? veraReadyMeta(phoneStreams.state) : null });
+        const r = await veraPlayerLinkVerdict(link, { destinations, meta: meta?.id ? meta : phoneStreams ? veraReadyMeta(phoneStreams.state) : null });
         if (r.verdict !== "allow" || !sameVideo) return r.verdict;
         const route = veraPlayerLinkRoute(link), videoId = route.videoId || route.metaId;
+        if (veraLast.isFailedRoute(videoId, link)) return "unavailable";
         if (veraStreamMatchesVideo(r.st, videoId, r.meta, route.type)) return "allow";
         // (a later season's file may carry its number in the whole show: only the title's own list can tell)
         const details = r.meta || !/^(?:tt\d+|tmdb:\d+):(?:[2-9]|\d\d+):\d+$/.test(videoId) ? null : await veraAdultTitleLookup(route.type, route.metaId);
-        return details && veraStreamMatchesVideo(r.st, videoId, details, route.type) ? "allow" : "unavailable";
+        return details && veraStreamMatchesVideo(r.st, videoId, details, route.type) &&
+          !veraLast.isFailedRoute(videoId, link) ? "allow" : "unavailable";
       }
       catch (_) { return "unavailable"; }
     },
     // (what a start asks: veraAdultStartVerdict)
     veraLinkHolds: (link) => veraAdultPassHolds(link),
     veraAdultOn: () => veraAdultOptIn(),
+    veraAdultTitleOf: (meta, videoId) => veraAdultTitleOf(meta, videoId),
     veraIsKids: () => !!(typeof restrict !== "undefined" && restrict && typeof restrict.kidsAge === "function" && restrict.kidsAge() && !restrict.unlocked),
     veraKidsAllowed: async (type, id) => {
       try {
@@ -76945,9 +77312,8 @@ function createMoods(deps = {}) {
       if (veraItemAdultVerdict(item, veraMeta, { videoId }) !== "allow") return null;
       if (castOnly && exact && !castOk(item)) return null;
       const forTarget = (fn) => (castOnly && typeof veraPick !== "undefined" && typeof veraPick.withCasting === "function" ? veraPick.withCasting(true, fn) : fn());
-      const veraPlayable = typeof veraPick !== "undefined" && typeof veraPick.playable === "function" ? (d) => forTarget(() => veraPick.playable(d)) : null;
       // (which copies name the title is asked of all of them, also those a TV can't play)
-      const veraNamed = veraNamedPool(ps.items.filter((x) => isUsableStream(x, ps.options.torrents) && veraItemAdultVerdict(x, veraMeta, { videoId }) === "allow"), veraPlayable);
+      const veraNamed = veraNamedPool(ps.items.filter((x) => isUsableStream(x, ps.options.torrents) && veraItemAdultVerdict(x, veraMeta, { videoId }) === "allow"));
       if (exact && item.d && item.d.offTitle && !veraNamed.includes(item)) return null;
       if (typeof veraLink === "undefined") return castOnly && !castOk(item) ? null : link;
       // (picked for its language in the player's Audio menu: phone.veraAudioFrom)
@@ -77124,7 +77490,7 @@ function createMoods(deps = {}) {
     try {
       if (!await veraStremio.settle()) return false;
       // (each switch counts, there and back too: the answer may be the other viewer's. The core's own, and Vera's)
-      const now = () => `${viewers.current().id} ${veraStremio.coreTurn} ${viewers.veraTurn || 0}`;
+      const now = () => `${viewers.current().id} ${veraStremio.coreTurn} ${viewers.veraTurn || 0} ${typeof veraAdultOptIn === "function" && veraAdultOptIn()}`;
       const before = now();
       if (await veraExternalVerdict(asked) !== "allow" || !await veraStremio.settle()) return false;
       return now() === before && !veraExternalBarred() ? "allow" : false;
@@ -77141,7 +77507,7 @@ function createMoods(deps = {}) {
       if (veraExternalBarred()) return false;
       const targetHash = typeof hash === "string" && /^#\/player\//.test(hash) ? hash : (typeof location !== "undefined" && /^#\/player\//.test(location.hash) ? location.hash : "");
       if (targetHash && typeof veraPlayerLinkVerdict === "function") {
-        const ans = await veraPlayerLinkVerdict(targetHash, { meta: typeof phoneStreams !== "undefined" && phoneStreams ? veraReadyMeta(phoneStreams.state) : null });
+        const ans = await veraPlayerLinkVerdict(targetHash, { destinations: [String(url || "")], meta: typeof phoneStreams !== "undefined" && phoneStreams ? veraReadyMeta(phoneStreams.state) : null });
         return ans && ans.verdict === "allow" ? "allow" : false;
       }
       const t = typeof restrict !== "undefined" && typeof restrict.titleOnScreen === "function" ? restrict.titleOnScreen() : null;

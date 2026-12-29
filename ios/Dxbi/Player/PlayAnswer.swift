@@ -188,6 +188,8 @@ enum PlayAnswer: Equatable {
     /** Saved download outcome (`AdultSafetySpec.savedOutcome`). */
     static func savedOutcome(adultOn: Bool, stored: Stored, answer: PlayAnswer) -> Saved {
         switch answer {
+        case .link where stored == .adult && !adultOn:
+            return .block(deniedMessage)
         case .link(let l):
             return .playOnline(l)
         case .denied(let unavailable, let message) where !unavailable:

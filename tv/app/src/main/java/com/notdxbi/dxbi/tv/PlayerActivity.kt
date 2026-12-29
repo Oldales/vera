@@ -63,10 +63,18 @@ import com.notdxbi.dxbi.tv.playback.PARTY_WAIT_MS
 import com.notdxbi.dxbi.tv.playback.VeraMediaType
 import com.notdxbi.dxbi.tv.playback.VeraPlayTiming
 import com.notdxbi.dxbi.tv.playback.VeraQualities
+import com.notdxbi.dxbi.tv.playback.VeraSeekMode
 import com.notdxbi.dxbi.tv.playback.VeraStreamHeaderInterceptor
+import com.notdxbi.dxbi.tv.playback.VeraMediaGuard
+import com.notdxbi.dxbi.tv.phone.VeraPlayAnswer
 import com.notdxbi.dxbi.tv.playback.VeraSubtitleClean
+import com.notdxbi.dxbi.tv.playback.VeraChapter
+import com.notdxbi.dxbi.tv.playback.VeraChapters
 import com.notdxbi.dxbi.tv.playback.VeraExtractors
+import com.notdxbi.dxbi.tv.playback.VeraLateSubs
 import com.notdxbi.dxbi.tv.playback.VeraOwnText
+import com.notdxbi.dxbi.tv.playback.VeraTextSwitch
+import com.notdxbi.dxbi.tv.playback.VeraTrackSelector
 import com.notdxbi.dxbi.tv.playback.VeraFrameClock
 import com.notdxbi.dxbi.tv.playback.VeraSignLines
 import com.notdxbi.dxbi.tv.playback.VeraSignStage
@@ -75,8 +83,11 @@ import com.notdxbi.dxbi.tv.playback.VeraSubtitles
 import com.notdxbi.dxbi.tv.playback.VeraLeadOutput
 import com.notdxbi.dxbi.tv.playback.VeraSubtitleFile
 import com.notdxbi.dxbi.tv.playback.VeraSubtitleLead
+import com.notdxbi.dxbi.tv.playback.veraBlamesConnection
 import com.notdxbi.dxbi.tv.playback.veraHttpStatus
+import com.notdxbi.dxbi.tv.playback.veraJump
 import com.notdxbi.dxbi.tv.playback.veraKeepScreenOn
+import com.notdxbi.dxbi.tv.playback.veraStep
 
 /**
  * The native player: plays the stream Stremio picked (MKV, HEVC, HDR and surround sound included,
@@ -175,16 +186,16 @@ class PlayerActivity : AppCompatActivity() {
             // parts it has no times for. Stremio's ("source": "stremio") come last whichever answers first:
             // TheIntroDB's or AniSkip's, coming after them, take their place (VeraSkipGaps.kt's order)
             "skips" -> {
-                val fromGaps = c.optString("source") == "stremio"
+                val source = if (c.optString("source") == "stremio") VeraSkipSource.STREMIO else VeraSkipSource.PRIMARY
                 val list = c.optJSONArray("list")
                 val incoming = if (list == null) emptyList() else (0 until list.length()).mapNotNull { i ->
                     val o = list.optJSONObject(i) ?: return@mapNotNull null
                     Segment(o.optString("type"), o.optDouble("start", 0.0), if (o.isNull("end")) -1.0 else o.optDouble("end", -1.0))
                 }
-                veraMergeSkips(segments, veraGapTypes, incoming, fromGaps)?.let { (merged, types) ->
+                veraMergeSkips(segments, veraSkipSources, incoming, source)?.let { (merged, types) ->
                     segments = merged
-                    if (fromGaps) veraGapTypes += types else veraGapTypes -= types
-                    val dur = exo.duration
+                    for (t in types) veraSkipSources[t] = source
+                    val dur = player?.duration ?: C.TIME_UNSET
                     if (dur != C.TIME_UNSET && dur > 0L) pushValidSkips(dur)
                     // (Vera, REV 128: the page's Play Next gets the credits start now, not at the next progress)
                     if (incoming.any { it.type == "credits" }) report()
@@ -249,7 +260,9 @@ class PlayerActivity : AppCompatActivity() {
     private var subtitleSource: androidx.media3.datasource.DataSource.Factory? = null
     /** How much later than its file says a subtitle shows at [videoMs] */
     private fun subtitlesLateMs(videoMs: Long): Long = subtitleDelayMs + (subtitleLead?.let { videoMs - it.at(videoMs * 1000) / 1000 } ?: 0)
-    private val refreshSubtitles = Runnable { player?.let { it.seekTo(it.currentPosition) } }
+    /** What draws the subtitles, one for each player */
+    private val texts = java.util.concurrent.CopyOnWriteArrayList<DelayedText>()
+    private val refreshSubtitles = Runnable { if (texts.any { it.needsSeek }) player?.let { it.seekTo(it.currentPosition) } }
     // Up next: what's after this episode, how long the card counts down (0: never), the card's state
     private var hasNext = false
     private var nextTitle = ""
@@ -292,7 +305,7 @@ class PlayerActivity : AppCompatActivity() {
             val cleanOutput = VeraLeadOutput({ cueGroup -> output.onCues(layer?.show(cueGroup) ?: cueGroup) }, { onScreen.post(it) }) { subtitleLead }
             val own = ArrayList<Renderer>()
             super.buildTextRenderers(context, cleanOutput, outputLooper, extensionRendererMode, own)
-            own.mapTo(out) { DelayedText(it, signStage, output = cleanOutput) { subtitleDelayMs * 1000 } }
+            for (renderer in own) out += DelayedText(renderer, signStage, output = cleanOutput) { subtitleDelayMs * 1000 }.also(texts::add)
         }
 
         // Vera (REV 77): on a phone, Dolby Digital Plus and its Atmos form go to the FFmpeg decoder: the phone's own failed
@@ -333,8 +346,13 @@ class PlayerActivity : AppCompatActivity() {
     @Volatile private var resolvedHintUrl: String? = null
     private var detectedMimeType: String? = null
     private var pausedWhileProbing = false
+    /** The subtitle files Media3 has as tracks of the video: none when [textSwitch] turns them on */
     private var currentSubtitles: List<MediaItem.SubtitleConfiguration> = emptyList()
+    /** The other ones: those that came later, and with [textSwitch] all there are */
     private var lateSubtitles: List<LateSubtitle> = emptyList()
+    private val lateSubs = VeraLateSubs()
+    /** Turns a subtitle file on while the video plays on; null for HLS and DASH, whose tracks Vera doesn't hand out */
+    private var textSwitch: VeraTextSwitch? = null
     private val externalSubtitleUrls: MutableSet<String> =
         java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap())
 
@@ -355,13 +373,19 @@ class PlayerActivity : AppCompatActivity() {
     // Vera (REV 131): silent unsupported video track (e.g. VC-1, MPEG-2) caught on track selection
     private var unsupportedVideoReported = false
     private var unsupportedVideoMime: String? = null
-    // Vera: the parts whose times are Stremio's skip gaps (VeraSkipGaps.kt), which TheIntroDB's or AniSkip's replace
-    private val veraGapTypes = mutableSetOf<String>()
+    // Vera: skip source rank per part (PRIMARY > STREMIO > CHAPTERS; ChaptersSpec.lean)
+    private val veraSkipSources = mutableMapOf<String, VeraSkipSource>()
+    private var chapters: List<VeraChapter> = emptyList()
+    private var lastPushedChapters: List<VeraChapter>? = null
+    private var appliedChapterDuration = -1L
+    private var veraExtractorsRef: VeraExtractors? = null
     private var autoSkip = "off"
     // Vera (REV 140): Skip credits is opt-in (Settings → Episodes → Skip credits button); the credits still mark the
     // bar, start Up next and count the episode watched, and Skip automatically's "all" still skips them
     private var skipCredits = false
     private val autoSkipped = mutableSetOf<Segment>()
+    /** Vera: those skipped, by the button or not: the jump can land a little before their end */
+    private val skippedParts = mutableSetOf<Segment>()
     private var showing: Segment? = null
     private lateinit var skipButton: TextView
     // A torrent played on the TV itself: how it's going, while the picture waits for it
@@ -504,6 +528,8 @@ class PlayerActivity : AppCompatActivity() {
                 Segment(type, o.optDouble("start", 0.0), if (o.isNull("end")) -1.0 else o.optDouble("end", -1.0))
             }
         } ?: emptyList()
+        veraSkipSources.clear()
+        for (s in segments) veraSkipSources[s.type] = VeraSkipSource.PRIMARY
         autoSkip = stream.optString("autoSkip", "off")
         skipCredits = stream.optBoolean("skipCredits", false)
         showClock = stream.optBoolean("clock", true)
@@ -522,6 +548,11 @@ class PlayerActivity : AppCompatActivity() {
             return
         }
         canonicalUrl = url
+        val guard = VeraMediaGuard(stream)
+        if (!guard.permits(stream)) {
+            finishWith(error = VeraPlayAnswer.DENIED_MESSAGE)
+            return
+        }
 
         // Addons can ask for headers on their links (Stremio's proxyHeaders)
         val headers = mutableMapOf<String, String>()
@@ -582,6 +613,10 @@ class PlayerActivity : AppCompatActivity() {
                         return@runOnUiThread
                     }
                     val probedResolved = res.resolvedUrl?.takeIf { it.isNotEmpty() }
+                    if (!guard.permits(probedResolved)) {
+                        finishWith(error = VeraPlayAnswer.DENIED_MESSAGE)
+                        return@runOnUiThread
+                    }
                     if (probedResolved != null && resolvedHintUrl == null) {
                         val u0 = url.toHttpUrlOrNull()
                         val u1 = probedResolved.toHttpUrlOrNull()
@@ -639,6 +674,7 @@ class PlayerActivity : AppCompatActivity() {
             // a torrent's first bytes wait for its details and first pieces to come from peers
             .readTimeout(if (torrent) 150L else 30L, TimeUnit.SECONDS)
             .followRedirects(true)
+            .addNetworkInterceptor(VeraMediaGuard(stream))
             .addNetworkInterceptor(streamHeaderInterceptor)
             // Vera (REV 88, phone): shorter waits and fresh connections for a stream (VeraPlayback.kt)
             .let { extras?.http(it) ?: it.build() }
@@ -666,7 +702,12 @@ class PlayerActivity : AppCompatActivity() {
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
 
         subtitleSource = dataSource
-        val veraExtractors = VeraExtractors(signStage?.let { it::font }, extras?.listener)
+        val veraExtractors = VeraExtractors(signStage?.let { it::font }, extras?.listener, onChapters = { found ->
+            runOnUiThread {
+                if (closed || isFinishing || isDestroyed) return@runOnUiThread
+                onChapters(found)
+            }
+        }).also { veraExtractorsRef = it }
         val veraSources = DefaultMediaSourceFactory(dataSource, veraExtractors)
             .setSubtitleParserFactory(VeraSubtitleClean.parserFactory(signs = true, lines = signLines.takeIf { signStage != null }))
         if (resolvedHintUrl != null) {
@@ -679,8 +720,21 @@ class PlayerActivity : AppCompatActivity() {
                 }
             })
         }
-        val ownText = VeraOwnText(veraSources, veraExtractors) { runOnUiThread { extras?.reloading() } }
+        val am = getSystemService(android.app.ActivityManager::class.java)
+        val lowRam = am?.isLowRamDevice == true
+        val audioBudget = VeraOwnText.defaultAudioBudget(tv = !phone, lowRam = lowRam)
+        val activeAudioBudget = VeraOwnText.defaultActiveAudioBudget(tv = !phone, lowRam = lowRam)
+        val ownText = VeraOwnText(
+            veraSources,
+            veraExtractors,
+            audioBudgetBytes = audioBudget,
+            activeAudioBudgetBytes = activeAudioBudget,
+            requireMultipleAudio = !phone,
+            lateSubs = lateSubs,
+            delayUs = { subtitleDelayMs * 1000 },
+        ) { runOnUiThread { extras?.reloading() } }
         val exo = ExoPlayer.Builder(this, renderers)
+            .setTrackSelector(VeraTrackSelector(this))
             .setMediaSourceFactory(extras?.sources(ownText) ?: ownText)
             // Vera (REV 88, phone): a stream's buffers, and its retries for its own link (VeraPlayback.kt)
             .also { extras?.player(it, veraSources) }
@@ -712,7 +766,7 @@ class PlayerActivity : AppCompatActivity() {
             // (Vera: the remote's controls get the stream for Quality and the remembered choices, VeraPlayerPrefs;
             // a phone's PhoneControls come from extras and keep their own)
             ?: PlayerControls(this, playerView, exo, sound, zoom, ::shiftSubtitles, accent, clock.takeIf { showClock }, next != null, ::seek, { PlaybackBus.listener?.onPartyLeave() }, { go -> finishWith(next = go) },
-                stream = stream, onUserSubtitleAction = { initialAutoTextPending = false; pendingSelectSubId = null }) { sub ->
+                stream = stream, onUserSubtitleAction = host::userSubtitleAction, standbyFormat = host::standbyFormat) { sub ->
                 attachLateSubtitlesAndSelect(sub, lateSubtitles)
             }
         replacedPlayer = PlaybackBus.player?.takeIf { it !== this && !it.isClosing }
@@ -752,12 +806,30 @@ class PlayerActivity : AppCompatActivity() {
             .apply { val audio = listOfNotNull(audioLanguage, stream.optString("audioLanguage2").ifEmpty { null }); if (audio.isNotEmpty()) setPreferredAudioLanguages(*audio.toTypedArray()) }
             .build()
 
+        val address = MediaItem.Builder()
+            .setUri(Uri.parse(url))
+            .apply { detectedMimeType?.let { setMimeType(it) } }
+            .build()
+        if (VeraOwnText.hosts(address)) textSwitch = VeraTextSwitch(
+            exo, lateSubs,
+            read = { sub -> host.readSubtitles(SubtitleFile(VeraSubtitles.lateId(sub), sub.url, sub.lang.ifEmpty { null }, sub.label.ifEmpty { null }), toShow = true) },
+            background = subtitleReader,
+            main = { task -> runOnUiThread { if (!closed && !isFinishing && !isDestroyed) task.run() } },
+            // (any message does: Media3 draws after each)
+            drawNow = { exo.createMessage { _, _ -> }.send() },
+            // (one the player picked by itself: another may do)
+            failed = { sub -> if (!controls.lateSubtitleFailed(sub)) host.flash("Couldn't load subtitles", 2500) },
+        )
         val subtitles = mutableListOf<MediaItem.SubtitleConfiguration>()
+        val files = mutableListOf<LateSubtitle>()
         stream.optJSONArray("subtitles")?.let { list ->
             for (i in 0 until list.length()) {
                 val s = list.optJSONObject(i) ?: continue
                 val subUrl = s.optString("url").takeIf { it.isNotEmpty() } ?: continue
-                subtitles += MediaItem.SubtitleConfiguration.Builder(Uri.parse(subUrl))
+                if (textSwitch != null) {
+                    val lang = s.optString("lang")
+                    files += LateSubtitle(subUrl, lang, s.optString("label").ifEmpty { lang }, s.optString("source", "addon"), start = s.optBoolean("start"))
+                } else subtitles += MediaItem.SubtitleConfiguration.Builder(Uri.parse(subUrl))
                     .setId(extras?.subtitleId(s.optString("source", "addon"), i))
                     .setMimeType(VeraSubtitleClean.subtitleMime(subUrl))
                     .setLanguage(s.optString("lang").ifEmpty { null })
@@ -768,17 +840,21 @@ class PlayerActivity : AppCompatActivity() {
         }
         currentSubtitles = subtitles.toList()
         initialAutoTextPending = subtitles.any { it.selectionFlags and C.SELECTION_FLAG_DEFAULT != 0 }
+        if (files.isNotEmpty()) {
+            // (PlayerTrackController turns the one to start with on, once it knows the video's own)
+            lateSubtitles = files.distinctBy { it.url }
+            controls.lateSubtitlesUpdated(lateSubtitles)
+        }
 
-        val item = MediaItem.Builder()
-            .setUri(Uri.parse(url))
-            .apply { detectedMimeType?.let { setMimeType(it) } }
-            .setSubtitleConfigurations(subtitles)
-            .build()
-        exo.setMediaItem(item, startMs.coerceAtLeast(0L))
+        exo.setMediaItem(address.buildUpon().setSubtitleConfigurations(subtitles).build(), startMs.coerceAtLeast(0L))
         exo.addListener(object : Player.Listener {
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 if (playWhenReady) partyPausedAt = 0L
                 keepScreen()
+            }
+
+            override fun onEvents(player: Player, events: Player.Events) {
+                ownText.playing = player.playWhenReady && player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
             }
 
             override fun onPlaybackStateChanged(state: Int) {
@@ -800,8 +876,8 @@ class PlayerActivity : AppCompatActivity() {
                 handler.postDelayed(reportAfterSeek, 400)
             }
 
-            // A subtitle switched on mid-line only shows from its next line: a seek to where we are
-            // brings the current one up straight away
+            // A subtitle of Media3's own switched on mid-line only shows from its next line: a seek to where we are
+            // brings the current one up straight away (Vera's own start with that one: no seek for them, ever)
             override fun onTracksChanged(tracks: Tracks) {
                 if (!unsupportedVideoReported && !exo.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_VIDEO)) {
                     val videoGroups = tracks.groups.filter { g ->
@@ -855,11 +931,12 @@ class PlayerActivity : AppCompatActivity() {
                     }
                 }
                 val text = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }.flatMap { g -> (0 until g.length).filter { g.isTrackSelected(it) }.map { i -> g.getTrackFormat(i).id } }
-                if (text.isNotEmpty() && text != lastText) {
-                    val ready = ownText.tookReady() // (Vera: its current line shows already)
+                if (textSwitch != null) {
+                    // (nothing to do)
+                } else if (text.isNotEmpty() && text != lastText) {
                     if (skipNextTextSeek) skipNextTextSeek = false
                     else if (initialAutoTextPending || !veraRendered) initialAutoTextPending = false
-                    else if (!ready) exo.seekTo(exo.currentPosition)
+                    else exo.seekTo(exo.currentPosition)
                 } else if (skipNextTextSeek && text.isNotEmpty()) {
                     skipNextTextSeek = false
                 }
@@ -897,7 +974,7 @@ class PlayerActivity : AppCompatActivity() {
                 lastError = (if (torrent) TorrentEngine.failed() else null) ?: describe(error)
                 // A phone: a format this player can't handle may play in another app. Handed on, it
                 // closes without an error (the page would otherwise move on to another stream)
-                val retryCode = if (extras?.bandwidthFailed() == true && hasVeraSpare(stream)) "ERROR_CODE_IO_VERA_BANDWIDTH" else error.errorCodeName.takeIf { error.errorCode in VERA_TRY_NEXT }
+                val retryCode = if (extras?.bandwidthFailed() == true && veraBlamesConnection(error.errorCode) && hasVeraSpare(stream)) "ERROR_CODE_IO_VERA_BANDWIDTH" else error.errorCodeName.takeIf { error.errorCode in VERA_TRY_NEXT }
                 // Give Vera's untried streams the first chance before stopping for a choice.
                 if (!torrent && cantHandle(error) && !hasVeraSpare(stream) &&
                     Phone.offerOtherApp(this@PlayerActivity, stream, lastError ?: "") { elsewhere ->
@@ -932,6 +1009,7 @@ class PlayerActivity : AppCompatActivity() {
         notifyFirstDraw()
         exo.prepare()
         exo.playWhenReady = !pausedWhileProbing
+        extras?.prepared()
         // (Vera, REV 128: the watch party's sync starts with the player, not with the page's next "party")
         if (party) {
             handler.removeCallbacks(partyTick)
@@ -1000,12 +1078,53 @@ class PlayerActivity : AppCompatActivity() {
 
     private fun pushValidSkips(durationMs: Long) {
         if (durationMs <= 0L || durationMs == C.TIME_UNSET || !::controls.isInitialized) return
+        if (chapters.isNotEmpty() && appliedChapterDuration != durationMs) {
+            appliedChapterDuration = durationMs
+            val derived = VeraChapters.toSegments(chapters, durationMs)
+            if (derived.isNotEmpty()) veraMergeSkips(segments, veraSkipSources, derived, VeraSkipSource.CHAPTERS)?.let { (merged, types) ->
+                segments = merged
+                for (t in types) veraSkipSources[t] = VeraSkipSource.CHAPTERS
+            }
+        }
+        val uiChapters = VeraChapters.forUi(chapters, durationMs)
+        if (uiChapters != lastPushedChapters) {
+            lastPushedChapters = uiChapters
+            controls.chaptersUpdated(uiChapters, durationMs)
+        }
         val valid = validSegments(durationMs)
         if (valid != lastPushedSkips) {
             lastPushedSkips = valid
             controls.skipsUpdated(valid)
         }
     }
+
+    private fun onChapters(found: List<VeraChapter>) {
+        chapters = found
+        appliedChapterDuration = -1L
+        val dur = player?.duration ?: C.TIME_UNSET
+        if (dur != C.TIME_UNSET && dur > 0L) pushValidSkips(dur)
+    }
+
+    private fun clearChapters() {
+        veraExtractorsRef?.resetChapters()
+        chapters = emptyList()
+        lastPushedChapters = null
+        appliedChapterDuration = -1L
+        val chTypes = veraSkipSources.filterValues { it == VeraSkipSource.CHAPTERS }.keys.toSet()
+        if (chTypes.isNotEmpty()) {
+            segments = segments.filter { it.type !in chTypes }
+            chTypes.forEach { veraSkipSources.remove(it) }
+        }
+        lastPushedSkips = null
+        if (::controls.isInitialized) {
+            controls.chaptersUpdated(emptyList(), 0L)
+            val dur = player?.duration ?: C.TIME_UNSET
+            if (dur != C.TIME_UNSET && dur > 0L) pushValidSkips(dur) else controls.skipsUpdated(emptyList())
+        }
+    }
+
+    /** Credits confirmed by Stremio or primary sources (chapter-only Credits never drive Up Next or watched-on-close). */
+    private fun creditsForUpNext(durationMs: Long): Double = veraCreditsStart(segments, veraSkipSources, durationMs)
 
     private fun isOpenEndedCredits(s: Segment, durationMs: Long): Boolean =
         s.type == "credits" && (s.end < 0 || segmentEnd(s, durationMs) >= durationMs - 3000)
@@ -1026,13 +1145,12 @@ class PlayerActivity : AppCompatActivity() {
         // (the up next card takes over from Skip credits; guests never get an open-ended credits pill)
         val inside = if (upNextShowing) null else valid.firstOrNull {
             now >= (it.start * 1000).toLong() &&
-                now < segmentEnd(it, duration) - 1000 &&
+                !VeraSeekMode.partOver(now, segmentEnd(it, duration), skipped = it in skippedParts) &&
                 !(guestInParty && isOpenEndedCredits(it, duration)) &&
                 !(it.type == "credits" && upNextSeconds > 0 && upNextDismissed)
         }
         val auto = !guestInParty && inside != null &&
-            (autoSkip == "all" || (autoSkip == "intro" && inside.type != "credits")) &&
-            (!isOpenEndedCredits(inside, duration) || creditsArmed)
+            veraAutoSkips(autoSkip, inside.type, veraSkipSources[inside.type], isOpenEndedCredits(inside, duration), creditsArmed)
         if (inside != null && auto && inside !in autoSkipped) {
             autoSkipped += inside
             doSkip(inside, manual = false)
@@ -1073,8 +1191,7 @@ class PlayerActivity : AppCompatActivity() {
         // Vera (REV 129): shorts from 30 s up get the card too (a 7 min Bluey, an 11 min cartoon)
         if (upNextSeconds <= 0 || exo.duration == C.TIME_UNSET || exo.duration < 30_000) return
         val duration = exo.duration
-        val valid = validSegments(duration)
-        val credits = valid.filter { it.type == "credits" }.minByOrNull { it.start }?.let { (it.start * 1000).toLong() }
+        val credits = creditsForUpNext(duration).takeIf { it > 0.0 }?.let { (it * 1000).toLong() }
         // Vera: 10 s into the credits (with time for the countdown before the end), else the
         // Next episode card setting (Off: no card; the next episode still starts at the end).
         // REV 131: continuous fallback window smoothly scaling from countdown on shorts up to veraCardMs.
@@ -1174,9 +1291,10 @@ class PlayerActivity : AppCompatActivity() {
         if (byMs != 0L) {
             subtitleDelayMs += byMs
             subtitleLayer?.moved()
-            // lines already passed only come back from a seek; once, after the last press
+            textSwitch?.shifted()
+            // lines Media3 has passed only come back from a seek; once, after the last press
             handler.removeCallbacks(refreshSubtitles)
-            if (subtitleLead == null) handler.postDelayed(refreshSubtitles, 600)
+            if (subtitleLead == null && texts.any { it.needsSeek }) handler.postDelayed(refreshSubtitles, 600)
         }
         return subtitlesLateMs(player?.currentPosition ?: 0)
     }
@@ -1207,13 +1325,14 @@ class PlayerActivity : AppCompatActivity() {
             finishWith(ended = true, next = goNext)
             return
         }
-        exo.seekTo(target)
+        skippedParts += s
+        exo.veraJump(target, VeraSeekMode.PART_MS)
         playerView.requestFocus()
     }
 
     private fun seek(direction: Int) {
         val exo = player ?: return
-        if (direction > 0) exo.seekForward() else exo.seekBack()
+        exo.veraStep(direction)
         seekFlash.text = if (direction > 0) "+10 s   ${clock(exo.currentPosition)}" else "−10 s   ${clock(exo.currentPosition)}"
         seekFlash.visibility = View.VISIBLE
         handler.removeCallbacks(hideFlash)
@@ -1231,7 +1350,7 @@ class PlayerActivity : AppCompatActivity() {
         }
         val duration = exo.duration.takeIf { it != C.TIME_UNSET } ?: 0L
         // (Vera, REV 128: where the credits start, seconds, when they're in the second half: Play Next's earlier trigger)
-        val creditsAtSec = if (duration > 0L) validSegments(duration).filter { it.type == "credits" && it.start > 0.0 }.minByOrNull { it.start }?.start ?: 0.0 else 0.0
+        val creditsAtSec = creditsForUpNext(duration)
         if (extras?.keep(exo.currentPosition, duration, ended = false) != true) PlaybackBus.listener?.onProgress(exo.currentPosition, duration, !exo.isPlaying, veraPlaybackId, creditsAtSec, isSeek)
     }
 
@@ -1464,7 +1583,7 @@ class PlayerActivity : AppCompatActivity() {
         val posNow = positionMs ?: exo?.currentPosition ?: 0L
         // (Vera: where this player's credits start, its own skip times', told with the close: closed past them is
         // finished, marked watched, but not "ended": a Quality pick in the credits still switches, and no Player Ended)
-        val creditsAt = if (error != null || duration <= 0L) 0.0 else validSegments(duration).filter { it.type == "credits" && it.start > 0.0 }.minByOrNull { it.start }?.start ?: 0.0
+        val creditsAt = if (error != null || duration <= 0L) 0.0 else creditsForUpNext(duration)
         val position = if (ended) duration else posNow
         // (Vera, REV 140: brought back to 0:00 after it played: the page tells Stremio, whose place is where it got to)
         val atZero = !ended && error == null && veraFailed == null && positionMs == null && exo != null && veraRendered && posNow <= 0L
@@ -1506,7 +1625,9 @@ class PlayerActivity : AppCompatActivity() {
             transitionLabel != null -> PlaybackBus.beginFallbackCover(transitionLabel) ?: 0
             else -> 0
         }
+        if (goingNext) VeraPlayTiming.nextClosed() // (the next episode's wait starts here)
         val dispatched = finishClosed(position, duration, ended, error, goNext, veraFailed, creditsAt, nextToken, atZero)
+        if (goingNext && !dispatched) VeraPlayTiming.untimed()
         if (canHoldInPlayer && dispatched) {
             if (BuildConfig.PHONE_UI) playerView.setKeepContentOnPlayerReset(true)
             if (torrent) TorrentEngine.close()
@@ -1537,7 +1658,7 @@ class PlayerActivity : AppCompatActivity() {
         if (veraFailed != null && !veraRendered) VeraPlayTiming.failingOver() // (REV 104: the spare stream's wait is this play's)
         extras?.closing(position, duration) // Vera (REV 88)
         if (extras?.keep(position, duration, ended, creditsAt, closing = true, atZero = atZero) == true) return false
-        return PlaybackBus.closed(position, duration, ended, error, next, veraPlaybackId, veraFailed, veraRendered, veraLogCode, creditsAt, nextToken, atZero)
+        return PlaybackBus.closed(position, duration, ended, error, next, veraPlaybackId, veraFailed, veraRendered, veraLogCode, creditsAt, nextToken, atZero, veraHeard = extras?.heard)
     }
 
     // Vera (REV 88, phone): a closed player lets go of its buffer at once, before the next one (Next, Quality, a spare
@@ -1666,7 +1787,7 @@ class PlayerActivity : AppCompatActivity() {
         override fun activeExternalSubtitle(): SelectedSubtitle? {
             val (track, on) = subtitleFileOn() ?: return null
             // (the one that shows, when Vera chose another)
-            val led = subtitleLead?.takeIf { it.track == track }?.id
+            val led = subtitleLead?.takeIf { it.isFor(track) }?.id
             val shows = if (led == null) on else subtitleFiles().firstOrNull { it.id == led } ?: on
             return SelectedSubtitle(url = shows.url, lang = shows.lang, label = shows.label)
         }
@@ -1683,6 +1804,11 @@ class PlayerActivity : AppCompatActivity() {
                 .firstNotNullOfOrNull { g ->
                     (0 until g.length).firstOrNull { g.isTrackSelected(it) }?.let { g.getTrackFormat(it).id }
                 } ?: return null
+            lateSubs.subtitleIn(selectedId)?.let { sub ->
+                // (by the file's own name: its slot gets other files)
+                val id = VeraSubtitles.lateId(sub)
+                return id to SubtitleFile(id, sub.url, sub.lang.ifEmpty { null }, sub.label.ifEmpty { null })
+            }
             val sub = currentSubtitles.firstOrNull { cfg ->
                 val sid = cfg.id
                 sid != null && (selectedId == sid || selectedId.endsWith(":$sid"))
@@ -1720,7 +1846,7 @@ class PlayerActivity : AppCompatActivity() {
             // (whoever goes on looks for Stremio's own times again)
             return veraStreamNow(
                 stream, attached + lateSubtitles, if (hasNext) JSONObject().put("title", nextTitle).put("thumbnail", nextArt) else null,
-                segments.filter { it.type !in veraGapTypes },
+                segments.filter { veraSkipSources[it.type] != VeraSkipSource.STREMIO && veraSkipSources[it.type] != VeraSkipSource.CHAPTERS },
             )
         }
 
@@ -1738,22 +1864,34 @@ class PlayerActivity : AppCompatActivity() {
             this@PlayerActivity.reload(currentSubtitles, choose)
         }
 
+        override fun standbyFormat(id: String): androidx.media3.common.Format? =
+            lateSubs.formatFor(id) ?: extras?.standbyFormat(id)
+
         override fun userSubtitleAction() {
             initialAutoTextPending = false
             pendingSelectSubId = null
+            textSwitch?.cancel()
         }
     }
 
     private fun attachLateSubtitlesAndSelect(chosen: LateSubtitle, all: List<LateSubtitle>) {
         if (player == null) return
         val list = if (all.isNotEmpty()) all else lateSubtitles
+        val candidates = (list + chosen).distinctBy { it.url }
+        for (s in candidates) VeraStreamHeaderInterceptor.recordSubtitleUrl(externalSubtitleUrls, s.url)
+        val switch = textSwitch ?: return attachLateSubtitlesByReload(chosen, candidates)
+        // (all of them stay to choose from)
+        if (lateSubtitles.none { it.url == chosen.url }) lateSubtitles = candidates
+        switch.show(chosen)
+    }
+
+    private fun attachLateSubtitlesByReload(chosen: LateSubtitle, candidates: List<LateSubtitle>) {
+        if (player == null) return
         val merged = ArrayList(currentSubtitles)
         val existingUrls = merged.map { it.uri.toString() }.toMutableSet()
         var chosenId: String? = null
         fun idFor(s: LateSubtitle) = "${s.source}:late:${s.url.hashCode()}"
-        val candidates = (list + chosen).distinctBy { it.url }
         for (s in candidates) {
-            VeraStreamHeaderInterceptor.recordSubtitleUrl(externalSubtitleUrls, s.url)
             val sid = idFor(s)
             if (s.url == chosen.url) chosenId = sid
             if (!existingUrls.add(s.url)) continue
@@ -1786,6 +1924,7 @@ class PlayerActivity : AppCompatActivity() {
             .apply { detectedMimeType?.let { setMimeType(it) } }
             .setSubtitleConfigurations(subtitles)
             .build()
+        clearChapters()
         extras?.reloading() // (Vera: the wait that follows isn't a stall, nor a sign of a slow connection)
         exo.setMediaItem(item, pos)
         choose(exo)
@@ -1925,6 +2064,8 @@ class PlayerActivity : AppCompatActivity() {
         if (::controls.isInitialized) controls.release()
         if (::zoom.isInitialized) zoom.release()
         extras?.release()
+        textSwitch?.cancel()
+        lateSubs.clear()
         player?.release()
         player = null
         signStage?.release()
@@ -2061,5 +2202,9 @@ class PlayerActivity : AppCompatActivity() {
         )
         private const val PROGRESS_INTERVAL_MS = 5000L
         private const val SEEK_STEP_MS = 10_000L
+        // (as many as there are at once: a server that doesn't answer mustn't hold up the next pick)
+        private val subtitleReader = java.util.concurrent.Executors.newCachedThreadPool { task ->
+            Thread(task, "vera-subtitle").apply { isDaemon = true }
+        }
     }
 }

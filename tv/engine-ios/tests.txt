@@ -6,6 +6,7 @@ phone/AddonFilesTest.kt
 phone/CatalogAgePipelineTest.kt
 phone/DetailsResumeControllerTest.kt
 phone/VeraHomeLimitsTest.kt
+phone/VeraMediaDestinationTest.kt
 phone/VeraNavTest.kt
 phone/VeraPlayAnswerTest.kt
 phone/net/CoalescedCacheTest.kt

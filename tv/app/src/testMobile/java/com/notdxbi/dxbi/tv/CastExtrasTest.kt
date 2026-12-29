@@ -8,6 +8,7 @@ import com.notdxbi.dxbi.tv.playback.CastChoice
 import com.notdxbi.dxbi.tv.playback.CastFit
 import com.notdxbi.dxbi.tv.playback.CastSubtitleList
 import com.notdxbi.dxbi.tv.playback.SubtitleFromTv
+import com.notdxbi.dxbi.tv.playback.VeraSubtitles
 import com.notdxbi.dxbi.tv.playback.subtitleFromTv
 import com.notdxbi.dxbi.tv.playback.CastTiming
 import com.notdxbi.dxbi.tv.playback.SyncTiming
@@ -55,7 +56,7 @@ class CastExtrasTest {
         assertEquals(listOf("stream", "addon", "addon"), (0..2).map { back.getJSONArray("subtitles").getJSONObject(it).optString("source", "addon") })
         assertEquals("the player looks for the others itself", listOf("intro", "credits"), (0 until back.getJSONArray("skips").length()).map { back.getJSONArray("skips").getJSONObject(it).getString("type") })
         assertEquals("S1 · E2", back.getJSONObject("next").getString("title"))
-        assertEquals(SubtitleFromTv("addon:1"), subtitleFromTv(back))
+        assertEquals(SubtitleFromTv("addon:1", VeraSubtitles.lateId(late)), subtitleFromTv(back))
         assertEquals(SubtitleFromTv(null), subtitleFromTv(there.forPhone(toTv, 0, CastChoice(null), 1)))
         // Vera shows another file for the one that was chosen, and the viewer moved it: the phone gets what the TV had there
         val fitted = CastChoice("https://s.example/2.srt", 250, fit = CastFit("https://s.example/1.srt", SyncTiming(1.04, 2.0)))

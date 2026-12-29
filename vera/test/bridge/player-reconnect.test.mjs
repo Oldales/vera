@@ -85,7 +85,8 @@ describe("REV 88: what the problem log says of a streamed playback", () => {
 describe("REV 88: the phone player's values (VeraPlayback.kt)", () => {
   test("buffers: 50/90/1/3 s, a share of the heap, 10 s behind except 4K and remux", () => {
     assert.match(playback, /\.setBufferDurationsMs\(50_000, 90_000, 1_000, 3_000\)/);
-    assert.match(playback, /\.setBackBuffer\(if \(heavy\) 0 else 10_000, true\)/);
+    assert.match(playback, /return veraLoadControl\(bytes, backMs = if \(heavy\) 0 else 10_000\)/);
+    assert.match(playback, /\.setBackBuffer\(backMs, true\)/);
     assert.match(playback, /contains\("2160p"\) \|\| REMUX_REGEX\.containsMatchIn\(/);
     assert.match(playback, /val REMUX_REGEX = Regex\("remux\\\\b", RegexOption\.IGNORE_CASE\)/);
     assert.match(playback, /isLowRamDevice != false \|\| heap < 384L \* MIB\) C\.LENGTH_UNSET/);
@@ -143,7 +144,7 @@ describe("REV 88: the patched apps", { skip: !root && "VERA_ANDROID_BUILD not se
 
   test("the player hooks wire both phone and TV through VeraPlayback", () => {
     const player = main("PlayerActivity.kt");
-    assert.match(player, /\.followRedirects\(true\)\n(?:\s*\.addNetworkInterceptor\(streamHeaderInterceptor\)\n)?[^\n]*\n\s+\.let \{ extras\?\.http\(it\) \?: it\.build\(\) \}/);
+    assert.match(player, /\.followRedirects\(true\)\n\s+\.addNetworkInterceptor\(VeraMediaGuard\(stream\)\)\n\s+\.addNetworkInterceptor\(streamHeaderInterceptor\)\n[^\n]*\n\s+\.let \{ extras\?\.http\(it\) \?: it\.build\(\) \}/);
     assert.match(player, /\.setMediaSourceFactory\(extras\?\.sources\(ownText\) \?: ownText\)\n[^\n]*\n\s+\.also \{ extras\?\.player\(it, veraSources\) \}/);
     assert.match(player, /override fun onPlayerError\(error: PlaybackException\) \{\n[^\n]*\n[^\n]*\n\s+if \(extras\?\.failed\(error\) \{ veraPlayerFailed\(it\) \} == true\) return\n\s+veraPlayerFailed\(error\)/);
     assert.match(player, /stats = extras\?\.failureStats\(\)\)/);
@@ -188,7 +189,7 @@ describe("REV 88: the patched apps", { skip: !root && "VERA_ANDROID_BUILD not se
     assert.match(main("Bridge.kt"), /@JavascriptInterface\n\s+fun veraNetBudget\(token: String\): String = if \(!allowed\(token\)\) "\{\}" else Phone\.netBudget\(activity\)/);
     assert.match(read("mobile/java/com/notdxbi/dxbi/tv/Phone.kt"), /fun netBudget\(context: Context\): String = VeraNetSpeed\.budgetJson\(context\)/);
     assert.match(read("tv/java/com/notdxbi/dxbi/tv/Phone.kt"), /fun netBudget\(context: Context\): String = VeraNetSpeed\.budgetJson\(context\)/);
-    assert.match(main("PlayerActivity.kt"), /extras\?\.bandwidthFailed\(\) == true && hasVeraSpare\(stream\)\) "ERROR_CODE_IO_VERA_BANDWIDTH"/);
+    assert.match(main("PlayerActivity.kt"), /extras\?\.bandwidthFailed\(\) == true && veraBlamesConnection\(error\.errorCode\) && hasVeraSpare\(stream\)\) "ERROR_CODE_IO_VERA_BANDWIDTH"/);
     assert.ok(read("main/java/com/notdxbi/dxbi/tv/playback/VeraNetSpeed.kt").includes("internal object VeraNetSpeed"));
     assert.match(read("main/java/com/notdxbi/dxbi/tv/phone/ui/settings/VeraSettingsCatalog.kt"), /"veraMaxRate", "veraAdaptiveRate", "veraHdrScreen"[\s\S]{0,200}Group\("Torrents"[^\n]*\n\s*Group\("Reset", listOf\("go\.forgetSpeeds", "go\.forgetFails"\)\)\),/);
 

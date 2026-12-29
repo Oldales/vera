@@ -34,9 +34,12 @@ class BorrowStopped : IOException("stopped")
  * all of them; one that sends just the first is refused. Never asks a host more often than [BorrowPace] allows.
  */
 class BorrowLink(
-    private val http: OkHttpClient, private val url: String, private val agent: String,
+    client: OkHttpClient.Builder, private val url: String, private val agent: String,
+    guard: VeraMediaGuard, private val onBlocked: () -> Unit,
     private val pace: (String) -> BorrowPace = BorrowPace::of,
 ) : BorrowBytes {
+    // A later range can redirect again, even after a successful first read.
+    private val http = client.addNetworkInterceptor(guard).build()
     override var size = -1L
         private set
     private val lock = Object()
@@ -76,6 +79,9 @@ class BorrowLink(
         while (true) {
             try {
                 return once(pieces)
+            } catch (e: VeraMediaGuard.Blocked) {
+                onBlocked()
+                throw BorrowRefused("blocked audio copy")
             } catch (e: BorrowRefused) {
                 throw e
             } catch (e: IOException) {

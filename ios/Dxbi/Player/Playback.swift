@@ -288,7 +288,7 @@ final class Playback: Identifiable, PlayLaneActive {
         switch payload.string("_veraSheet") {
         case "main": fixtureInitialSheet = .main
         case "subtitles": fixtureInitialSheet = .subtitles
-        case "subtitlesAll": fixtureInitialSheet = .subtitlesAll
+        case "subtitlesMore": fixtureInitialSheet = .subtitlesMore
         case "audio": fixtureInitialSheet = .audio
         case "speed": fixtureInitialSheet = .speed
         case "quality": fixtureInitialSheet = .quality
@@ -822,14 +822,19 @@ final class Playback: Identifiable, PlayLaneActive {
         let address = resolved == nil ? payload.string("url") : payload.string("resolvedUrl")
         let from = resolved ?? url
         let headers = NetGuard.headers(NetGuard.sanitize(payload.object("headers")), from: url, to: from)
-        guard !headers.isEmpty else { return load(address) }
+        let policy = MediaDestination(payload)
+        guard policy.permits(url), policy.permits(from) else { return cantOpen() }
         opening = Task { [weak self] in
-            var target = NetGuard.Target(url: from, headers: [:])
+            let target: NetGuard.Target
             do {
-                target = try await NetGuard.follow(from, headers: headers)
+                // mpv follows redirects itself even when there are no custom headers.
+                target = try await NetGuard.follow(from, headers: headers, permits: { policy.permits($0) },
+                    ask: NetGuard.mediaAsk { policy.permitsName($0) })
             } catch {
-                // (mpv may still play it, but with nothing to give away)
-                print("[dx.bi] the stream opens without its headers: \(error.localizedDescription)")
+                guard let self, !self.closing, !Task.isCancelled else { return }
+                self.finish(ended: false, error: error as? NetGuard.Stop == .blockedMedia
+                    ? PlayAnswer.deniedMessage : "its address can't be checked")
+                return
             }
             guard let self, !self.closing, !Task.isCancelled else { return }
             self.load(target.url == from ? address : target.url.absoluteString, headers: target.headers)
@@ -1457,14 +1462,7 @@ final class Playback: Identifiable, PlayLaneActive {
             show("Subtitles off")
             return
         }
-        let all = rankedSubtitles
-        let same = lastTurnedOffSubtitleId.flatMap { id in all.first { $0.trackId == id } }
-        guard let pick = same ?? PlayerControlsModel.ccPick(
-            all,
-            saved: PlayerControlsModel.SavedSubtitles.parse(prefs.subtitleChoice),
-            settingsLanguage: payload.text("subtitleLanguage") ?? payload.string("subtitleMenuLanguage"),
-            langs: preferredSubtitleLanguages
-        ) else {
+        guard let pick = subtitleToTurnOn(PlayerControlsModel.ccPick) else {
             show("No subtitles found")
             return
         }
@@ -1472,19 +1470,55 @@ final class Playback: Identifiable, PlayLaneActive {
         show("Subtitles on")
     }
 
+    /** The switch in the Subtitles menu, which shows by itself that they're on or off. [first]: the one to show when none is in the
+     *  viewer's languages */
+    func switchSubtitles(_ on: Bool, first: Int?) {
+        if !on {
+            pickSubtitle(nil)
+        } else if let pick = subtitleToTurnOn(PlayerControlsModel.ccMatch) {
+            pickSubtitle(pick.trackId, isAuto: autoSubtitles)
+        } else if let first {
+            pickSubtitle(first)
+        }
+    }
+
+    private typealias SubtitlePick = ([PlayerControlsModel.RankedSubtitle], PlayerControlsModel.SavedSubtitles?, String, [String]) -> PlayerControlsModel.RankedSubtitle?
+
+    /** What was on before, else what fits the viewer best, by [pick] */
+    private func subtitleToTurnOn(_ pick: SubtitlePick) -> PlayerControlsModel.RankedSubtitle? {
+        let all = rankedSubtitles
+        return lastTurnedOffSubtitleId.flatMap { id in all.first { $0.trackId == id } } ?? pick(
+            all,
+            PlayerControlsModel.SavedSubtitles.parse(prefs.subtitleChoice),
+            payload.text("subtitleLanguage") ?? payload.string("subtitleMenuLanguage"),
+            preferredSubtitleLanguages
+        )
+    }
+
     var audioTracks: [MPV.Track] { tracks.filter { $0.type == "audio" } }
     var subtitleTracks: [MPV.Track] { tracks.filter { $0.type == "sub" } }
     var subtitlesOn: Bool { subtitleTracks.contains(where: \.selected) }
 
-    var preferredSubtitleLanguages: [String] {
+    private var preferredSubtitleLanguages: [String] {
+        PlayerControlsModel.preferredLanguages([PlayerControlsModel.SavedSubtitles.parse(prefs.subtitleChoice)?.lang] + subtitleMenuLanguages)
+    }
+
+    /** The viewer's languages for the Subtitles menu: by their settings, never by the last pick, or its rows would move */
+    var subtitleMenuLanguages: [String] {
         PlayerControlsModel.preferredLanguages([
-            PlayerControlsModel.SavedSubtitles.parse(prefs.subtitleChoice)?.lang,
             payload.text("subtitleLanguage"),
             payload.text("subtitleMenuLanguage"),
             payload.text("subtitleLanguage2"),
             payload.text("audioLanguage"),
             Locale.current.language.languageCode?.identifier,
         ])
+    }
+
+    /** The same for audio: the audio language, the one the title was made in, the phone's, then those the video has */
+    var audioMenuLanguages: [String] {
+        PlayerControlsModel.preferredLanguages(
+            [payload.text("audioLanguage"), payload.text("originalLanguage"), Locale.current.language.languageCode?.identifier] + audioTracks.map(\.lang)
+        )
     }
 
     var rankedSubtitles: [PlayerControlsModel.RankedSubtitle] { ranked(tracks) }

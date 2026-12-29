@@ -79,6 +79,10 @@ final class Downloads: NSObject {
 
     /** The ones of whoever is signed in */
     var items: [Item] { all.filter { owns($0) } }
+    // Retain ownership and queue accounting across a Viewer change. Recheck visibility on every UI read.
+    var visibleItems: [Item] {
+        stremio?.libraryCachedAllowAdult == true ? items : items.filter { $0.adultClass != .adult }
+    }
 
     /** Downloads -> Settings (quality, auto-delete watched, Wi-Fi only) */
     var settings: DownloadSettings = DownloadSettings.load()
@@ -426,7 +430,7 @@ final class Downloads: NSObject {
         let values = try? Self.folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeTotalCapacityKey])
         let free = values?.volumeAvailableCapacityForImportantUsage ?? 0
         let total = Int64(values?.volumeTotalCapacity ?? 0)
-        return DownloadStorageSummary.build(items: items, freeBytes: free, totalCapacityBytes: total)
+        return DownloadStorageSummary.build(items: visibleItems, freeBytes: free, totalCapacityBytes: total)
     }
 
     func applyAutoDelete(nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) {
@@ -571,7 +575,12 @@ final class Downloads: NSObject {
             // and to http too, and never asks
             let target: NetGuard.Target
             do {
-                target = try await NetGuard.follow(url, headers: NetGuard.sanitize(payload.object("headers")))
+                let policy = MediaDestination(payload)
+                if let resolved = NetGuard.webURL(payload.text("resolvedUrl")), !policy.permits(resolved) {
+                    throw NetGuard.Stop.blockedMedia
+                }
+                target = try await NetGuard.follow(url, headers: NetGuard.sanitize(payload.object("headers")), permits: { policy.permits($0) },
+                    ask: NetGuard.mediaAsk { policy.permitsName($0) })
             } catch {
                 guard !Task.isCancelled, Self.canCommitLaunch(
                     ownerAccount: ownerAccount,
@@ -589,7 +598,9 @@ final class Downloads: NSObject {
                     preparingTokens[id] = nil
                 }
                 update(id) { $0.state = .failed }
-                say("\(item.title) couldn't be downloaded: \(error.localizedDescription)")
+                if visibleItems.contains(where: { $0.id == item.id }) {
+                    say("\(item.title) couldn't be downloaded: \(error.localizedDescription)")
+                }
                 pumpQueue()
                 return
             }
@@ -783,19 +794,19 @@ final class Downloads: NSObject {
     }
 
     func removeWatched() {
-        for item in items where item.state == .done && item.watched {
+        for item in visibleItems where item.state == .done && item.watched {
             remove(item)
         }
     }
 
     func removeGroup(_ groupKey: String) {
-        for item in items where item.groupKey == groupKey {
+        for item in visibleItems where item.groupKey == groupKey {
             remove(item)
         }
     }
 
     func removeAllOwned() {
-        for item in items {
+        for item in visibleItems {
             remove(item)
         }
     }
@@ -945,7 +956,13 @@ extension Downloads: URLSessionDownloadDelegate {
         let suggested = downloadTask.response?.suggestedFilename
         let name = "video.\(SavedDownload.ending([suggested, original?.lastPathComponent]))"
         // (a video that came over http from an https address or a non-2xx HTTP response isn't moved onto disk)
-        let safe = original.flatMap { from in downloadTask.response?.url.map { !NetGuard.isDowngrade(from: from, to: $0) } } ?? true
+        let destination = downloadTask.response?.url
+        let safe = MainActor.assumeIsolated {
+            guard let item = items.first(where: { $0.id == id }), let original, let destination,
+                  !NetGuard.isDowngrade(from: original, to: destination) else { return false }
+            let policy = MediaDestination(item.payload)
+            return policy.permits(destination) && (suggested.map(policy.permitsName) ?? true)
+        }
         let statusCode = (downloadTask.response as? HTTPURLResponse)?.statusCode
         let ok = Self.commitDownloadedFile(from: location, to: Self.folder(id), name: name, safe: safe, statusCode: statusCode)
         MainActor.assumeIsolated {
@@ -960,7 +977,7 @@ extension Downloads: URLSessionDownloadDelegate {
                     if $0.payload.text("filename") == nil, let named = suggested.flatMap(SavedDownload.mediaName) { $0.payload["filename"] = named }
                 }
             }
-            if let item = items.first(where: { $0.id == id }) { say(ok ? "Downloaded \(item.title)" : "\(item.title) couldn't be downloaded") }
+            if let item = visibleItems.first(where: { $0.id == id }) { say(ok ? "Downloaded \(item.title)" : "\(item.title) couldn't be downloaded") }
             pumpQueue()
         }
     }

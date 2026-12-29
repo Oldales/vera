@@ -9,10 +9,13 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.drawable.Icon
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.Rational
 import android.widget.FrameLayout
 import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.exoplayer.ExoPlayer
@@ -23,10 +26,13 @@ import com.notdxbi.dxbi.tv.playback.BorrowTrack
 import com.notdxbi.dxbi.tv.playback.BorrowedAudio
 import com.notdxbi.dxbi.tv.playback.CallAudioFocus
 import com.notdxbi.dxbi.tv.playback.CastMediaSpec
+import com.notdxbi.dxbi.tv.playback.CastWithPicture
 import com.notdxbi.dxbi.tv.playback.SubtitleSync
 import com.notdxbi.dxbi.tv.playback.VeraPlayback
 import com.notdxbi.dxbi.tv.playback.VeraPlayerPrefs
 import com.notdxbi.dxbi.tv.playback.VeraSkipTimes
+import com.notdxbi.dxbi.tv.playback.VeraStandbySlots
+import com.notdxbi.dxbi.tv.playback.veraStep
 
 /**
  * The phone app's part of [PlayerActivity]: controls laid out like a streaming app's and worked by
@@ -53,7 +59,11 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
     private var listening = false
     // Vera: the stream handed to a Chromecast from the player (see started)
     private var castHandOff = false
-    private var castListener: com.google.android.gms.cast.framework.SessionManagerListener<com.google.android.gms.cast.framework.CastSession>? = null
+    /** Cast isn't there yet: calls off hearing about it */
+    private var stopCastWait: (() -> Unit)? = null
+    private var stopCastListener: (() -> Unit)? = null
+    /** Cast's start waits until the first picture shows: calls it off */
+    private var stopCastStart: (() -> Unit)? = null
 
     private fun handOff() {
         val exo = exo ?: return
@@ -61,7 +71,11 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
         // (the sound it plays now, surer than what the file's name says; with several in the file, the TV may start another)
         // (the TV plays the video's own, not one borrowed from another copy)
         val heard = borrowed.ownFormat(exo.audioFormat)
-        val several = exo.currentTracks.groups.count { it.type == androidx.media3.common.C.TRACK_TYPE_AUDIO && it.mediaTrackGroup.id != BorrowTrack.ID } > 1
+        val several = exo.currentTracks.groups.count {
+            it.type == androidx.media3.common.C.TRACK_TYPE_AUDIO &&
+                it.mediaTrackGroup.id != BorrowTrack.ID &&
+                !VeraStandbySlots.isBorrowSlot(it.mediaTrackGroup.id)
+        } > 1
         val sound = com.notdxbi.dxbi.tv.playback.CastSound.ofTrack(heard?.sampleMimeType, heard?.channelCount ?: 0).takeIf { !several || com.notdxbi.dxbi.tv.playback.CastSound.risky(it) }.orEmpty()
         Cast.takeOver(
             activity,
@@ -101,6 +115,9 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
     // video's progress stands
     override var elsewhere = false
         private set
+    /** It went there: what was heard last is the file's own sound */
+    private var wentElsewhere = false
+    override val heard: String? get() = if (wentElsewhere) null else borrowed.heard
     private val otherApp = ExternalPlayer.launcher(activity) { r ->
         elsewhere = false
         if (r.positionMs > 0) host.finishWith(ended = r.ended, positionMs = r.positionMs, durationMs = r.durationMs) else host.finishWith()
@@ -109,7 +126,7 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
     override val isLocal: Boolean get() = offlineId != null || veraSavedId != null
 
     override fun dataSource(online: DataSource.Factory): DataSource.Factory =
-        if (offlineId != null || veraSavedId != null) Downloads.playback(activity) else veraPlayback.dataSource(online)
+        if (offlineId != null || veraSavedId != null) Downloads.playback(activity, stream) else veraPlayback.dataSource(online)
 
     override fun controls(exo: ExoPlayer, sound: SoundMode, zoom: PictureZoom, accent: Int, hasNext: Boolean, showClock: Boolean): Controls =
         PhoneControls(
@@ -118,7 +135,7 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
             hasNext = hasNext,
             showClock = showClock,
             // (Vera: casting from the player, for a stream a TV can reach)
-            canCast = offlineId == null && veraSavedId == null && CastMediaSpec.refusalReason(stream) == null && Cast.context(activity) != null,
+            canCast = (!isLocal && CastMediaSpec.refusalReason(stream) == null).let { can -> { can && Cast.ready } },
             seek = host::seek,
             flash = host::flash,
             leaveParty = host::leaveParty,
@@ -129,6 +146,7 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
             onPlay = { callFocus?.play() },
             onAttachLateSubtitle = { picked, all -> host.attachLateSubtitlesAndSelect(picked.lang, picked.label, picked.url, all) },
             onUserSubtitleAction = host::userSubtitleAction,
+            standbyFormat = host::standbyFormat,
         )
 
     override fun started(exo: ExoPlayer, controls: Controls) {
@@ -146,7 +164,9 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
         session = MediaSession.Builder(activity, exo).setId("dxbi-player-${System.identityHashCode(this)}").build()
         // Vera: a Chromecast chosen with the player's Cast button: the stream carries on there from this
         // second, and this player closes without reporting (the cast reports from then on)
-        Cast.context(activity)?.sessionManager?.let { manager ->
+        // (Cast's first start takes 0.15 to 0.25 s: [prepared] has it sent once the first picture shows, and the video doesn't wait)
+        if (!isLocal) stopCastWait = Cast.whenReady(activity) { cast ->
+            val manager = cast.sessionManager
             val listener = object : com.google.android.gms.cast.framework.SessionManagerListener<com.google.android.gms.cast.framework.CastSession> {
                 override fun onSessionStarted(s: com.google.android.gms.cast.framework.CastSession, id: String) = handOff()
                 override fun onSessionStarting(s: com.google.android.gms.cast.framework.CastSession) {}
@@ -159,7 +179,7 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
                 override fun onSessionSuspended(s: com.google.android.gms.cast.framework.CastSession, reason: Int) {}
             }
             manager.addSessionManagerListener(listener, com.google.android.gms.cast.framework.CastSession::class.java)
-            castListener = listener
+            stopCastListener = { manager.removeSessionManagerListener(listener, com.google.android.gms.cast.framework.CastSession::class.java) }
         }
         // taps, double taps, slides and pinches (the remote still works the same everywhere)
         val touch = PlayerGestures(activity, host.playerView, exo, controls, (controls as PhoneControls).speed, host::seek, host::flash).also { gestures = it }
@@ -176,11 +196,27 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
         changed()
     }
 
+    override fun prepared() {
+        if (isLocal) return
+        val exo = exo ?: return
+        val main = Handler(Looper.getMainLooper())
+        val cast = CastWithPicture({ late, ms -> main.postDelayed(late, ms) }, main::removeCallbacks) { Cast.start(activity) }
+        val listener = object : Player.Listener {
+            override fun onRenderedFirstFrame() = cast.picture()
+        }
+        exo.addListener(listener)
+        stopCastStart = {
+            cast.close()
+            exo.removeListener(listener)
+        }
+    }
+
     override fun subtitleId(source: String, index: Int) = "$source:$index"
 
     override fun http(builder: okhttp3.OkHttpClient.Builder) = veraPlayback.http(builder)
     override fun player(builder: ExoPlayer.Builder, sources: androidx.media3.exoplayer.source.DefaultMediaSourceFactory) = veraPlayback.player(builder, sources)
     override fun sources(own: androidx.media3.exoplayer.source.MediaSource.Factory) = borrowed.sources(own)
+    override fun standbyFormat(id: String) = borrowed.slotFormat(id)
     override fun failed(error: androidx.media3.common.PlaybackException, close: (androidx.media3.common.PlaybackException) -> Unit): Boolean {
         val waits = veraPlayback.failed(error, close)
         // (a link that no longer plays may come from a kept answer: the next look at the streams asks again)
@@ -202,6 +238,7 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
         try {
             otherApp.launch(chooser)
             elsewhere = true
+            wentElsewhere = true
         } catch (_: Exception) {
             ExternalPlayer.noApp(activity)
         }
@@ -231,8 +268,8 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
             when (intent.getStringExtra("do")) {
                 "play" -> callFocus?.play()
                 "pause" -> exo?.pause()
-                "back" -> exo?.seekBack()
-                "forward" -> exo?.seekForward()
+                "back" -> exo?.veraStep(-1)
+                "forward" -> exo?.veraStep(+1)
             }
         }
     }
@@ -287,8 +324,12 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
         callFocus?.release()
         callFocus = null
         veraSkipTimes.stop()
-        castListener?.let { l -> Cast.context(activity)?.sessionManager?.removeSessionManagerListener(l, com.google.android.gms.cast.framework.CastSession::class.java) }
-        castListener = null
+        stopCastStart?.invoke()
+        stopCastStart = null
+        stopCastWait?.invoke()
+        stopCastWait = null
+        stopCastListener?.invoke()
+        stopCastListener = null
         gestures?.release()
         if (listening) runCatching { activity.unregisterReceiver(pipButtons) }
         listening = false

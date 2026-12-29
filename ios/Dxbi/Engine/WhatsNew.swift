@@ -11,6 +11,12 @@ enum WhatsNew {
         var id: String { version }
     }
 
+    enum Entry: Equatable {
+        case heading(String)
+        case item(title: String, body: String)
+        case bullet(String)
+    }
+
     struct Step: Equatable {
         var shows: Bool
         /** What to save: at once when nothing shows, else when the sheet is on screen */
@@ -22,9 +28,17 @@ enum WhatsNew {
         return Step(shows: hasNotes && updated, newest: max(seen ?? current, current))
     }
 
-    /** X.Y.Z as one number, without a beta's build number, so a version's notes show once; nil: no version */
-    static func order(_ version: String) -> Int? {
-        let parts = version.split(separator: ".", omittingEmptySubsequences: false).prefix(3).map { part in
+    /**
+     * Ordering number for What's new: X.Y.Z on release builds (so a release shows its notes once),
+     * or the monotonically increasing 4th-segment beta build number on Vera Beta. nil: no version.
+     */
+    static func order(_ version: String, includeBetaBuild: Bool = false) -> Int? {
+        let rawParts = version.split(separator: ".", omittingEmptySubsequences: false)
+        if includeBetaBuild, rawParts.count >= 4 {
+            let buildStr = rawParts[3].prefix { $0.isASCII && $0.isNumber }
+            if (1...9).contains(buildStr.count), let build = Int(buildStr) { return build }
+        }
+        let parts = rawParts.prefix(3).map { part in
             part.prefix { $0.isASCII && $0.isNumber }
         }
         guard parts.count == 3, parts.allSatisfy({ (1...6).contains($0.count) }),
@@ -32,11 +46,31 @@ enum WhatsNew {
         return (major * 1_000_000 + minor) * 1_000_000 + patch
     }
 
-    /** The bullets of `Updates.releaseNotes`, one line each */
+    /** The category headings (`#### ...`) and bullets (`- ...`) of `Updates.releaseNotes`, one entry each */
     static func lines(_ notes: String?) -> [String] {
-        (notes ?? "").components(separatedBy: "\n").compactMap { line in
+        (notes ?? "").components(separatedBy: "\n").compactMap { raw in
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("#### ") {
+                let heading = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+                return heading.isEmpty ? nil : "#### \(heading)"
+            }
             guard line.hasPrefix("- ") else { return nil }
-            return String(line.dropFirst(2))
+            let text = String(line.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+            return text.isEmpty ? nil : text
+        }
+    }
+
+    /** Parses `lines` into structured headings, legacy titled items, and compact inline bullets */
+    static func entries(_ lines: [String]) -> [Entry] {
+        lines.compactMap { line in
+            if line.hasPrefix("#### ") {
+                let title = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+                return title.isEmpty ? nil : .heading(title)
+            }
+            if let item = splitItem(line) {
+                return .item(title: item.title, body: item.body)
+            }
+            return .bullet(line)
         }
     }
 

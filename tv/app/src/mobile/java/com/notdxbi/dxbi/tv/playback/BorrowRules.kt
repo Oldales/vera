@@ -41,7 +41,7 @@ object BorrowRules {
 
     private val LATIN = Regex("""latin|\blat[ao]m\b|m[eé]xic|\b419\b""", RegexOption.IGNORE_CASE)
     private val BRAZIL = Regex("""bra[sz]il""", RegexOption.IGNORE_CASE)
-    private val DESCRIBED = Regex("""comment|coment|kommentar|descri|\bAD\b""", RegexOption.IGNORE_CASE)
+    private fun described(label: String?) = VeraLanguageMenu.described(label)
 
     /** Whether a track is the kind of the language its region names; null when the track doesn't say */
     private fun region(track: BorrowSpoken): String? {
@@ -60,7 +60,7 @@ object BorrowRules {
     fun track(tracks: List<BorrowSpoken>, want: BorrowLanguage): Int =
         tracks.indices.filter { i ->
             val t = tracks[i]
-            t.plays && !t.commentary && !DESCRIBED.containsMatchIn(t.label.orEmpty()) && VeraSubtitleStart.spoken(t.lang) == VeraSubtitleStart.spoken(want.code)
+            t.plays && !t.commentary && !described(t.label) && VeraSubtitleStart.spoken(t.lang) == VeraSubtitleStart.spoken(want.code)
         }.minByOrNull { i -> when (region(tracks[i])) { want.region -> 0; null -> 1; else -> 2 } } ?: -1
 
     /** None of a file's tracks is in this language in a kind the phone plays, whatever its name says */
@@ -115,6 +115,10 @@ class BorrowTurns {
         sound = Sound.OWN
         return true
     }
+
+    /** The current borrowed copy must be selected and have played some sound on that selection. */
+    fun heard(has: BorrowLanguage?, activeSlot: String?, selectedSlot: String?, played: Boolean): String? =
+        has?.name?.takeIf { sound == Sound.BORROWED && played && activeSlot != null && activeSlot == selectedSlot }
 
     companion object {
         /** What a language that was remembered may do on its own: never change what plays */

@@ -27,6 +27,23 @@ theorem lends_allowed (c : Copy) (h : lends c = true) : c.verdict = .allow := by
 
 theorem never_starts_a_download (c : Copy) (h : c.ready = false) : lends c = false := by simp [lends, h]
 
+/-- Each hop of a range request has to pass both the destination and the response filename check.
+    Once blocked, a copy joins the exclusions for a whole-video switch as well as losing its sound. -/
+def permitted (hops : List (Bool × Bool)) : Bool := hops.all fun h => h.1 && h.2
+
+def mayUse (eligible : Bool) (hops : List (Bool × Bool)) : Bool := eligible && permitted hops
+
+theorem blocked_hop_excluded (eligible : Bool) (before after : List (Bool × Bool)) (path file : Bool)
+    (blocked : path = false ∨ file = false) :
+    mayUse eligible (before ++ (path, file) :: after) = false := by
+  rcases blocked with h | h <;> simp [mayUse, permitted, h]
+
+theorem blocked_title_not_restored (hops : List (Bool × Bool)) : mayUse false hops = false := rfl
+
+/-- A Viewer may turn 18+ off while a borrowed track is being loaded. -/
+def stillAllowed (marked enabled : Bool) := !marked || enabled
+theorem revoked_while_loading : stillAllowed true false = false := rfl
+
 /-! ## 2. What opening one found -/
 
 /-- Milliseconds. 23 of 23 web releases whose lengths were this close lined up as they are; of those further apart, half
@@ -328,5 +345,71 @@ theorem own_always_works (p : Player) : (step p .pickOwn).sound = .own ∧ ∀ a
 def byItself (a : Answer) : Answer := match a with | .switch => .stay | a => a
 
 theorem never_switches_by_itself (a : Answer) : byItself a ≠ .switch := by cases a <;> simp [byItself]
+
+/-! What the series remembers for the next pick (`rememberQuickPlay` in `vera/picker/route-health.js`) is the language that was
+  heard at the end. The player tells one only when another copy's sound plays then, on this player; else the page goes by
+  the file's name, as it does without borrowing. -/
+
+/-- It takes the current borrowed slot actually selected by the player, with sound that advanced on it. -/
+def heard (p : Player) (lang active selected : Option Nat) (played elsewhere : Bool) : Option Nat :=
+  match p.sound, active with
+  | .borrowed _, some slot => if selected == some slot && played && !elsewhere then lang else none
+  | _, _ => none
+
+def keptLanguages (told : Option Nat) (file : List Nat) : List Nat := match told with | some l => [l] | none => file
+
+theorem selected_and_played (p : Player) (lang slot selected : Option Nat) (played : Bool) (l : Nat)
+    (h : heard p lang slot selected played false = some l) :
+    ∃ n, slot = some n ∧ selected = some n ∧ played = true ∧ lang = some l := by
+  cases hs : p.sound <;> cases slot <;> simp_all [heard]
+theorem switching_isnt_heard (p : Player) (lang : Option Nat) (turn oldSlot newSlot : Nat)
+    (h : p.sound = .borrowed turn) (different : oldSlot ≠ newSlot) :
+    heard p lang (some newSlot) (some oldSlot) true false = none := by
+  simp [heard, h, different]
+
+theorem lost_isnt_kept (p : Player) (lang slot selected : Option Nat) (t : Nat) (played : Bool) (file : List Nat)
+    (h : p.sound = .borrowed t) :
+    keptLanguages (heard (step p (.lost t)) lang slot selected played false) file = file ∧
+    keptLanguages (heard (step p .pickOwn) lang slot selected played false) file = file := by
+  cases slot <;> simp [heard, step, h, keptLanguages]
+
+/-- The languages the series' choice has after a close. A stream the viewer picked brings its own; one that started by itself
+    (Play Next, a resume) changes only what the player told, and nothing when it told nothing. -/
+def choiceAfter (picked : Bool) (told : Option Nat) (file old : List Nat) : List Nat :=
+  if picked then keptLanguages told file else keptLanguages told old
+
+theorem heard_is_kept_however_it_started (picked : Bool) (l : Nat) (file old : List Nat) :
+    choiceAfter picked (some l) file old = [l] := by
+  cases picked <;> rfl
+theorem automatic_start_alone_changes_nothing (file old : List Nat) : choiceAfter false none file old = old := rfl
+
+/-- With a known heard language, a prepared pick must explicitly match it or have been picked with it. -/
+def reuseNext (heard picked : Option Nat) (fits : Bool) : Bool :=
+  heard.isNone || heard == picked || fits
+
+theorem keep_matching_next (l : Nat) (picked : Option Nat) : reuseNext (some l) picked true = true := by
+  simp [reuseNext]
+
+theorem redo_mismatched_next (l : Nat) (picked : Option Nat) (h : picked ≠ some l) :
+    reuseNext (some l) picked false = false := by
+  simp [reuseNext, Ne.symm h]
+
+/-! ## 7. How much is there before it plays
+
+  Milliseconds of sound. The track serves the player once it has `startMs` ahead of it (`BorrowTrack.START_US`), and the
+  player only turns to it with `readyMs` there (`BorrowedAudio.READY_US`). Until then the video plays on with its own. -/
+
+def startMs : Nat := 2000
+def readyMs : Nat := 3500
+
+def serves (place loaded : Nat) : Bool := decide (startMs ≤ loaded - place)
+
+/-- The video may go on for a second and a half before the player takes the sound, and that still starts without a wait. -/
+theorem ready_starts_at_once (place loaded moved : Nat) (h : readyMs ≤ loaded - place) (hm : moved ≤ 1500) :
+    serves (place + moved) loaded = true := by
+  simp only [serves, decide_eq_true_eq]
+  unfold readyMs at h
+  unfold startMs
+  omega
 
 end BorrowAudio

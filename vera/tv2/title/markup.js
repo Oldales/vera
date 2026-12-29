@@ -119,7 +119,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
     }
 
     function sections(m, ui) {
-      if (!m) return { top: `<section class="vt-head vt-wait" data-sec="top"><div class="vt-loading">${ui && ui.failed ? "This title couldn't be loaded." : "Loading…"}</div></section>` };
+      if (!m) return { top: `<section class="vt-head vt-wait" data-sec="top"><div class="vt-loading">${ui && ui.blocked ? "This title isn't available on this profile." : ui && ui.failed ? "This title couldn't be loaded." : "Loading…"}</div></section>` };
       const out = {
         top: sectionTop(m), seasons: sectionSeasons(m, ui), eps: sectionEpisodes(m, ui),
         brands: sectionBrands(m), cast: sectionCast(m), vids: sectionVideos(m), col: sectionCollection(m), mlt: sectionLike(m),

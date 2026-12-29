@@ -179,8 +179,7 @@
       const torrents = !!ps.options.torrents;
       // (P0-A #12: Play's backup rules, veraNamedPool, over copies the viewer may play now)
       const veraMeta = veraReadyMeta(ps.state);
-      const veraPlayable = typeof veraPick !== "undefined" && typeof veraPick.playable === "function" ? (d) => veraPick.playable(d) : null;
-      const listed = veraNamedPool(ps.items.filter((x) => isUsableStream(x, torrents) && veraItemAdultVerdict(x, veraMeta, { videoId }) === "allow"), veraPlayable);
+      const listed = veraNamedPool(ps.items.filter((x) => isUsableStream(x, torrents) && veraItemAdultVerdict(x, veraMeta, { videoId }) === "allow"));
       if (!listed.length) return [];
       const within = listed.filter((x) => x.d.res <= ps.options.limit);
       const lowest = Math.min(...listed.map((x) => x.d.res));
@@ -238,22 +237,25 @@
     },
     // (P0-A #6, #8, AdultSafetySpec playAnswer) One player link checked now against its own title (looked up when no
     // page holds it): "allow" | "deny" | "unavailable"; only "allow" plays. sameVideo: for a link Vera didn't pick
-    // itself (Stremio's next episode), its file must be that episode's too, else "unavailable"
-    veraLinkVerdict: async (link, { sameVideo = false, meta } = {}) => {
+    // itself (Stremio's next episode), its file must match and its route must be healthy, else "unavailable"
+    veraLinkVerdict: async (link, { sameVideo = false, meta, destinations } = {}) => {
       try {
-        const r = await veraPlayerLinkVerdict(link, { meta: meta?.id ? meta : phoneStreams ? veraReadyMeta(phoneStreams.state) : null });
+        const r = await veraPlayerLinkVerdict(link, { destinations, meta: meta?.id ? meta : phoneStreams ? veraReadyMeta(phoneStreams.state) : null });
         if (r.verdict !== "allow" || !sameVideo) return r.verdict;
         const route = veraPlayerLinkRoute(link), videoId = route.videoId || route.metaId;
+        if (veraLast.isFailedRoute(videoId, link)) return "unavailable";
         if (veraStreamMatchesVideo(r.st, videoId, r.meta, route.type)) return "allow";
         // (a later season's file may carry its number in the whole show: only the title's own list can tell)
         const details = r.meta || !/^(?:tt\d+|tmdb:\d+):(?:[2-9]|\d\d+):\d+$/.test(videoId) ? null : await veraAdultTitleLookup(route.type, route.metaId);
-        return details && veraStreamMatchesVideo(r.st, videoId, details, route.type) ? "allow" : "unavailable";
+        return details && veraStreamMatchesVideo(r.st, videoId, details, route.type) &&
+          !veraLast.isFailedRoute(videoId, link) ? "allow" : "unavailable";
       }
       catch (_) { return "unavailable"; }
     },
     // (what a start asks: veraAdultStartVerdict)
     veraLinkHolds: (link) => veraAdultPassHolds(link),
     veraAdultOn: () => veraAdultOptIn(),
+    veraAdultTitleOf: (meta, videoId) => veraAdultTitleOf(meta, videoId),
     veraIsKids: () => !!(typeof restrict !== "undefined" && restrict && typeof restrict.kidsAge === "function" && restrict.kidsAge() && !restrict.unlocked),
     veraKidsAllowed: async (type, id) => {
       try {
@@ -295,9 +297,8 @@
       if (veraItemAdultVerdict(item, veraMeta, { videoId }) !== "allow") return null;
       if (castOnly && exact && !castOk(item)) return null;
       const forTarget = (fn) => (castOnly && typeof veraPick !== "undefined" && typeof veraPick.withCasting === "function" ? veraPick.withCasting(true, fn) : fn());
-      const veraPlayable = typeof veraPick !== "undefined" && typeof veraPick.playable === "function" ? (d) => forTarget(() => veraPick.playable(d)) : null;
       // (which copies name the title is asked of all of them, also those a TV can't play)
-      const veraNamed = veraNamedPool(ps.items.filter((x) => isUsableStream(x, ps.options.torrents) && veraItemAdultVerdict(x, veraMeta, { videoId }) === "allow"), veraPlayable);
+      const veraNamed = veraNamedPool(ps.items.filter((x) => isUsableStream(x, ps.options.torrents) && veraItemAdultVerdict(x, veraMeta, { videoId }) === "allow"));
       if (exact && item.d && item.d.offTitle && !veraNamed.includes(item)) return null;
       if (typeof veraLink === "undefined") return castOnly && !castOk(item) ? null : link;
       // (picked for its language in the player's Audio menu: phone.veraAudioFrom)

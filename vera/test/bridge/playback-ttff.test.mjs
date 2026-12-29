@@ -69,6 +69,7 @@ describe("REV 101 playback TTFF improvements", () => {
       addEventListener() {},
       __veraOnCoreEvent: transport.onCoreEvent,
       __dxbi: {
+        veraLinkVerdict: async () => "allow",
         settings: { autoSkip: "off", tmdbKey: "k", upNext: "10" },
         phone: { viewers: () => ({ current: "v1", accent: "#E50914" }) },
         veraViewer: () => "v1",
@@ -201,6 +202,7 @@ describe("REV 101 playback TTFF improvements", () => {
       addEventListener() {},
       __veraOnCoreEvent: transport.onCoreEvent,
       __dxbi: {
+        veraLinkVerdict: async () => "allow",
         settings: { autoSkip: "off", tmdbKey: "", upNext: "10" },
         phone: { viewers: () => ({ current: "v1", accent: "#E50914" }) },
         veraViewer: () => "v1",
@@ -358,7 +360,13 @@ describe("REV 101 playback TTFF improvements", () => {
     assert.match(playerActivityKt, /"subtitles" ->/);
     assert.match(playerActivityKt, /controls\.skipsUpdated\(valid\)/);
     assert.match(playerActivityKt, /controls\.lateSubtitlesUpdated\(lateSubtitles\)/);
-    assert.match(playerActivityKt, /if \(skipNextTextSeek\) skipNextTextSeek = false\s+else if \(initialAutoTextPending \|\| !veraRendered\) initialAutoTextPending = false\s+else if \(!ready\) exo\.seekTo\(exo\.currentPosition\)/);
+    // (a seek for subtitles only where Vera doesn't serve them: HLS and DASH)
+    assert.match(playerActivityKt, /if \(textSwitch != null\) \{\s+\/\/[^\n]*\s+\} else if \(text\.isNotEmpty\(\) && text != lastText\) \{\s+if \(skipNextTextSeek\) skipNextTextSeek = false\s+else if \(initialAutoTextPending \|\| !veraRendered\) initialAutoTextPending = false\s+else exo\.seekTo\(exo\.currentPosition\)/);
+    assert.match(playerActivityKt, /refreshSubtitles = Runnable \{ if \(texts\.any \{ it\.needsSeek \}\)/);
+    // (a subtitle picked by hand drops the one on its way, on a TV as on the phone)
+    assert.match(playerActivityKt, /override fun userSubtitleAction\(\) \{[^}]*textSwitch\?\.cancel\(\)\s+\}/);
+    assert.match(playerActivityKt, /\?: PlayerControls\([\s\S]{0,400}?onUserSubtitleAction = host::userSubtitleAction,/);
+    assert.match(read("tv/app/src/mobile/java/com/notdxbi/dxbi/tv/PhonePlayer.kt"), /onUserSubtitleAction = host::userSubtitleAction,/);
     assert.match(veraPlaybackKt, /host\.consumeResolvedHint\(url\) != null/);
     assert.match(phoneControlsKt, /override fun lateSubtitlesUpdated\(/);
     const trackControllerKt = read("tv/app/src/main/java/com/notdxbi/dxbi/tv/playback/PlayerTrackController.kt");
@@ -396,10 +404,11 @@ describe("REV 101 playback TTFF improvements", () => {
     assert.match(playerActivityKt, /internal val isClosing: Boolean get\(\) = closed/);
     assert.match(playerActivityKt, /internal fun matchesPlaybackId\(pid: String\): Boolean/);
 
-    assert.match(veraHttpKt, /private val safeProbeDns\b/);
-    assert.match(veraHttpKt, /if \(isLoopbackHost\(hostname\)\) throw UnknownHostException/);
-    assert.match(veraHttpKt, /addr\.isLoopbackAddress \|\| addr\.isAnyLocalAddress \|\| addr\.isLinkLocalAddress/);
-    assert.match(veraHttpKt, /\.dns\(safeProbeDns\)/);
+    assert.match(veraHttpKt, /if \(guarded && isLoopbackHost\(hostname\)\) throw UnknownHostException/);
+    assert.match(veraHttpKt, /if \(guarded && addrs\.any\(::isThisDevice\)\) throw UnknownHostException/);
+    assert.match(veraHttpKt, /address\.isLoopbackAddress \|\| address\.isAnyLocalAddress \|\| address\.isLinkLocalAddress/);
+    // (names are guarded, and so are connections the player already has: VeraWarmProbeTest)
+    assert.match(veraHttpKt, /val probeBaseClient: OkHttpClient by lazy \{\s+probeLoopbackClient\.newBuilder\(\)\s+\.dns\(StreamDns\(guarded = true\)\)\s+\.addNetworkInterceptor\(localGuard\)/);
     assert.match(veraHttpKt, /\.put\("total", total\)/);
     assert.match(veraHttpKt, /\.put\("type", type\)/);
     assert.match(veraHttpKt, /\.put\("start", start\)/);

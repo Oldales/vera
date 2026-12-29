@@ -42,7 +42,7 @@ export function renderReleaseNotes(releaseNotes: string): string {
             closeList();
             continue;
         }
-        const heading = /^(#{1,3})\s+(.*)$/.exec(line);
+        const heading = /^(#{1,4})\s+(.*)$/.exec(line);
         if (heading) {
             flushPara();
             closeList();

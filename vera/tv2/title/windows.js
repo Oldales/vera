@@ -192,7 +192,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         const entry = this.window(anchor, head + foot, "vt-castinfo");
         if (typeof veraSearch !== "undefined" && veraSearch && typeof veraSearch.personInfo === "function" && (typeof apiKey === "function" ? apiKey("tmdbKey") : (conf().tmdbKey || "").trim())) {
           veraSearch.personInfo(p.id, p.name).then((d) => {
-            if (!d || this.heldPerson !== p) return;
+            if (!d || this.heldPerson !== p || (!T.adultOn() && veraAdultTitleMarked(d))) return;
             const facts = [d.department, d.birthday ? `Born ${d.birthday}` : "", d.place].filter(Boolean).join(" · ");
             entry.update(head + (facts ? `<p>${esc(facts)}</p>` : "") + (d.bio ? `<p class="vt-bio" tabindex="0">${esc(d.bio.length > 520 ? d.bio.slice(0, 518) + "…" : d.bio)}</p>` : "") + foot, "[data-autofocus]");
           }).catch(() => {});

@@ -81,7 +81,11 @@ class BorrowedAudio(
 
     private val moves = object : Player.Listener {
         override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
-            tracks.groups.firstOrNull { it.type == C.TRACK_TYPE_AUDIO && it.isSelected && it.mediaTrackGroup.id != BorrowTrack.ID }?.let { g ->
+            tracks.groups.firstOrNull {
+                it.type == C.TRACK_TYPE_AUDIO && it.isSelected &&
+                    it.mediaTrackGroup.id != BorrowTrack.ID &&
+                    !VeraStandbySlots.isBorrowSlot(it.mediaTrackGroup.id)
+            }?.let { g ->
                 own = TrackSelectionOverride(g.mediaTrackGroup, (0 until g.length).first(g::isTrackSelected))
             }
         }
@@ -115,12 +119,26 @@ class BorrowedAudio(
         track = null
     }
 
+    /** The language heard now, when it's another copy's: what the series goes on in ([BorrowTurns.heard]) */
+    val heard: String?
+        get() {
+            val player = exo ?: return null
+            val current = track ?: return null
+            val selectedSlot = player.currentTracks.groups.firstOrNull {
+                it.type == C.TRACK_TYPE_AUDIO && it.isSelected
+            }?.mediaTrackGroup?.id
+            return turns.heard(has, sources?.activeSlotId, selectedSlot, current.playedAt(player.currentPosition * 1000))
+        }
+
+    /** Real display format for the active standby borrow slot (null for inactive standby slots). */
+    fun slotFormat(slotId: String?): Format? = slotId?.let { sources?.formatFor(it) }
+
     /** The own sound's format, whatever plays now: a TV or another app plays that */
-    fun ownFormat(playing: Format?): Format? = if (playing?.id == BorrowTrack.ID) own?.let { it.mediaTrackGroup.getFormat(it.trackIndices[0]) } else playing
+    fun ownFormat(playing: Format?): Format? = if (playing?.id == BorrowTrack.ID || VeraStandbySlots.isBorrowSlot(playing?.id)) own?.let { it.mediaTrackGroup.getFormat(it.trackIndices[0]) } else playing
 
     /** The video's sound tracks, without the borrowed one */
     private fun spoken(): List<BorrowSpoken> = exo?.currentTracks?.groups.orEmpty()
-        .filter { it.type == C.TRACK_TYPE_AUDIO && it.mediaTrackGroup.id != BorrowTrack.ID }
+        .filter { it.type == C.TRACK_TYPE_AUDIO && it.mediaTrackGroup.id != BorrowTrack.ID && !VeraStandbySlots.isBorrowSlot(it.mediaTrackGroup.id) }
         .flatMap { g -> (0 until g.length).filter(g::isTrackSupported).map { spoken(g.getTrackFormat(it), plays = true) } }
 
     private fun spoken(f: Format, plays: Boolean) = BorrowSpoken(
@@ -162,6 +180,7 @@ class BorrowedAudio(
 
     /** The viewer chose the borrowed one in the list again */
     fun pickAgain() {
+        if (!stillAllowed()) return
         val language = has ?: return
         stop()
         trackTurn = turns.pick()
@@ -192,9 +211,12 @@ class BorrowedAudio(
 
     private class Copy(val url: String, val headers: Map<String, String>)
 
+    private fun stillAllowed(): Boolean = !stream.optBoolean("veraAdultAllowed") ||
+        VeraSaved.stremio?.veraAdultOn(stream.optString("viewer")) == true
+
     /** The video goes on as it is until the other sound is there */
     fun pick(language: BorrowLanguage, byItself: Boolean = false) {
-        if (!possible || getting == language) return
+        if (!possible || getting == language || !stillAllowed()) return
         stop()
         val turn = turns.pick()
         getting = language
@@ -208,11 +230,13 @@ class BorrowedAudio(
             var link = from?.optString("link").orEmpty()
             val without = java.util.Collections.synchronizedSet(LinkedHashSet<String>())
             val found = withTimeoutOrNull(ALL_MS) { copies.firstNotNullOfOrNull { copy -> withTimeoutOrNull(COPY_MS) { borrow(copy, language, without) } } }
-            // (a name can say more than its file has: that one isn't played instead either)
+            // A copy refused at a redirect or found to lack the language cannot be the video fallback.
             if (found == null && link.isNotEmpty() && without.isNotEmpty() && !byItself) {
                 link = (page("phone.veraAudioFrom", language.name, JSONArray(without.toList())) as? JSONObject)?.optString("link").orEmpty()
             }
-            val answer = (if (found != null) BorrowTurns.Answer.BORROW else if (link.isNotEmpty()) BorrowTurns.Answer.SWITCH else BorrowTurns.Answer.STAY)
+            val allowed = stillAllowed()
+            if (!allowed) found?.close()
+            val answer = (if (!allowed) BorrowTurns.Answer.STAY else if (found != null) BorrowTurns.Answer.BORROW else if (link.isNotEmpty()) BorrowTurns.Answer.SWITCH else BorrowTurns.Answer.STAY)
                 .let { if (byItself) BorrowTurns.byItself(it) else it }
             if (!turns.found(turn, answer)) return@launch
             getting = null
@@ -237,12 +261,13 @@ class BorrowedAudio(
     /** [copy]'s sound with some of it loaded from where the video is; null when it can't be used */
     private suspend fun borrow(copy: Copy, language: BorrowLanguage, without: MutableSet<String>): BorrowTrack? {
         val exo = exo ?: return null
+        if (!stillAllowed()) return null
         val videoMs = exo.duration
         val agent = "dxbi-tv/${BuildConfigVersion.name(host.activity)}"
         val place = copy.url.toHttpUrlOrNull() ?: return null // (and no error later says the link in the log)
         val http = VeraHttp.streamClientBuilder().connectTimeout(8, TimeUnit.SECONDS).readTimeout(12, TimeUnit.SECONDS)
-            .addNetworkInterceptor(VeraStreamHeaderInterceptor(place, copy.headers, agent)).build()
-        val link = BorrowLink(http, copy.url, agent)
+            .addNetworkInterceptor(VeraStreamHeaderInterceptor(place, copy.headers, agent))
+        val link = BorrowLink(http, copy.url, agent, VeraMediaGuard(stream), onBlocked = { without += copy.url })
         var made: BorrowTrack? = null
         var kept = false
         try {
@@ -297,15 +322,24 @@ class BorrowedAudio(
 
     private fun play(new: BorrowTrack, language: BorrowLanguage, turn: Int) {
         val sources = sources ?: return new.close()
+        val exo = exo ?: return new.close()
         val old = track
         track = new
         trying = null
         trackTurn = turn
         starvedMs = 0
-        sources.track = new
         has = language
         remember(language)
-        host.reload { exo -> choose(exo, TrackSelectionOverride(new.group, 0)) }
+        val useFfmpeg = sources.hasFfmpeg && new.format.sampleMimeType in FFMPEG_COMPILED
+        val slotGroup = sources.activate(new, useFfmpeg)
+        val liveGroup = exo.currentTracks.groups
+            .firstOrNull { it.type == C.TRACK_TYPE_AUDIO && it.mediaTrackGroup.id == slotGroup.id }
+            ?.mediaTrackGroup
+        if (liveGroup != null) {
+            choose(exo, TrackSelectionOverride(liveGroup, 0))
+        } else {
+            host.reload { choose(it, TrackSelectionOverride(slotGroup, 0)) }
+        }
         old?.close()
         host.flash("${language.name} audio", 2000)
     }
@@ -335,25 +369,31 @@ class BorrowedAudio(
         val language = has
         which.close()
         track = null
-        sources?.track = null
+        sources?.clear()
         has = null
         starvedMs = 0
         if (!turns.lost(trackTurn)) return
-        // (a video with no sound this phone plays: made anew without this one, which the player would wait for)
-        if (own != null) choose(exo, own) else host.reload { choose(it, null) }
+        // With VeraTrackSelector masking standby slots, clearing the override cleanly falls back to the video's own without a reload.
+        choose(exo, own)
         host.flash("${language?.name ?: "The"} audio stopped loading" + if (own != null) ". Back to the video's own" else "", 4000)
     }
 
-    private companion object {
+    internal companion object {
         const val TAG = "VeraBorrow"
         const val TICK_MS = 500L
         const val STARVED_MS = 10_000L
         const val COPY_MS = 20_000L
         const val ALL_MS = 45_000L
-        /** The player starts again with this much there */
-        const val READY_US = 8_000_000L
+        /** The player turns to it with this much there: 1.5 s more than it starts with, as the video goes on until then */
+        const val READY_US = BorrowTrack.START_US + 1_500_000L
         /** Every Android phone has these */
         val PHONES_PLAY = setOf(MimeTypes.AUDIO_AAC, MimeTypes.AUDIO_MPEG, MimeTypes.AUDIO_FLAC, MimeTypes.AUDIO_OPUS, MimeTypes.AUDIO_VORBIS)
+        /** Decoders compiled into Jellyfin's `media3-ffmpeg-decoder` (`libffmpegJNI.so`); Opus & Vorbis use MediaCodec slots. */
+        val FFMPEG_COMPILED = setOf(
+            MimeTypes.AUDIO_AAC, MimeTypes.AUDIO_MPEG, MimeTypes.AUDIO_MPEG_L1, MimeTypes.AUDIO_MPEG_L2,
+            MimeTypes.AUDIO_AC3, MimeTypes.AUDIO_E_AC3, MimeTypes.AUDIO_E_AC3_JOC,
+            MimeTypes.AUDIO_DTS, MimeTypes.AUDIO_DTS_HD, MimeTypes.AUDIO_FLAC, MimeTypes.AUDIO_ALAC,
+        )
         /** Too large to be worth it, or cut differently in a file than a decoder takes it */
         val NOT_ALONE = setOf(MimeTypes.AUDIO_TRUEHD, MimeTypes.AUDIO_RAW, MimeTypes.AUDIO_AC4)
     }

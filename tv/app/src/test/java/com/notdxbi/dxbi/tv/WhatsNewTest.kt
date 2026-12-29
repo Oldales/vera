@@ -67,23 +67,58 @@ class WhatsNewTest {
     }
 
     @Test
-    fun versionsAreComparedByNumberAndABetaCountsAsItsVersion() {
+    fun versionsAreComparedByNumberAndBetaBuildsCanOrderPerBuild() {
         assertTrue(order("2.38.1000") > order("2.38.999"))
         assertTrue(order("2.39.1") > order("2.38.9999"))
         assertTrue(order("3.0.0") > order("2.99.99"))
         assertEquals(v623, order("2.38.623.41"))
         assertEquals(v623, order("2.38.623-preview"))
+        assertEquals(340L, Updates.whatsNewOrder("2.38.633.340", includeBetaBuild = true))
+        assertEquals(341L, Updates.whatsNewOrder("2.38.633.341", includeBetaBuild = true))
+        assertTrue(
+            Updates.whatsNewStep(
+                seen = Updates.whatsNewOrder("2.38.633.340", includeBetaBuild = true),
+                current = Updates.whatsNewOrder("2.38.633.341", includeBetaBuild = true)!!,
+                wasHere = true,
+                hasNotes = true,
+            ).shows,
+        )
         assertNull(Updates.whatsNewOrder("0"))
         assertNull(Updates.whatsNewOrder(""))
         assertNull(Updates.whatsNewOrder(null))
     }
 
     @Test
-    fun tvNotesArePlainLinesCutToFitTheDialog() {
+    fun tvNotesRenderCategoryHeadingsAndAvoidDanglingHeadingsOnTruncation() {
         assertEquals("", Updates.formatTvNotes("  \n ", maxBullets = 8, maxChars = 700))
         assertEquals(
             "• Faster startup\n• Fixed a bug",
             Updates.formatTvNotes("- **Faster** startup\n- Fixed a [bug](https://example.com)", maxBullets = 8, maxChars = 700),
+        )
+        val grouped = """
+            #### New
+            - **Player:** Faster seek.
+
+            #### Fixed
+            - **Subtitles:** Fixed timing drift.
+            - **Casting:** Fixed volume keys.
+        """.trimIndent()
+        assertEquals(
+            "New\n• Player: Faster seek.\n\nFixed\n• Subtitles: Fixed timing drift.\n• Casting: Fixed volume keys.",
+            Updates.formatTvNotes(grouped, maxBullets = 8, maxChars = 700),
+        )
+        val exact = Updates.formatTvNotes(grouped, maxBullets = 8, maxChars = 700)
+        assertEquals(
+            exact,
+            Updates.formatTvNotes(grouped, maxBullets = 8, maxChars = exact.length),
+        )
+        assertEquals(
+            "New\n• Player: Faster seek.\n\nFixed\n• Subtitles: Fixed timing drift.\n• …",
+            Updates.formatTvNotes(grouped, maxBullets = 8, maxChars = exact.length - 1),
+        )
+        assertEquals(
+            "New\n• Player: Faster seek.\n• …",
+            Updates.formatTvNotes(grouped, maxBullets = 1, maxChars = 700),
         )
         val many = (1..12).joinToString("\n") { "- Improvement number $it" }
         assertEquals(9, Updates.formatTvNotes(many, maxBullets = 8, maxChars = 700).lines().size)

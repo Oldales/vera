@@ -1,5 +1,6 @@
 // Playback payload construction, audio/accent enrichment, resume carry/restore, late skips/subtitles, and late next checks.
 import { veraMadeIn } from "../../playback/subtitle-start.js";
+import { veraAdultTitleMarked } from "../../core/adult-safety.js";
 
 // Stream summary for problem logs: never includes host/URL.
 export function describeStream(stream, url, torrent, headers) {
@@ -244,6 +245,8 @@ export function createPayloadHelper({
       background: meta.background || meta.poster || "",
       poster: meta.poster || "",
       veraAdult,
+      veraAdultTitle: api.streams.adultTitle(titleMeta, videoId),
+      veraAdultAllowed: veraAdultTitleMarked(titleMeta) && api.streams.adultOn(),
     };
     if (!playback.veraNext.length) playback.veraNext = playback.qualities.map((item) => item.link);
     if (pending.resume) playback.veraResume = veraCarryResume(pending.resume);
@@ -314,6 +317,7 @@ export function createPayloadHelper({
     veraSubtitleLanguage2,
     subCounts,
     stillPlaying,
+    subtitlesMs = 12000,
   }) {
     if (!nativeSkips && api.diagnostics.hasTvSkipGaps() && videoId) {
       startTvSkipPoll(playback, hash, videoId, viewer);
@@ -354,6 +358,9 @@ export function createPayloadHelper({
         try {
           const next = await playerState();
           if (!next || !stillPlaying()) return;
+          // (started ahead of Stremio's core: it may still have the episode before, and that one's subtitles)
+          const has = next.selected?.streamRequest?.path?.id;
+          if (videoId && has && String(has) !== String(videoId)) return;
           const fresh = (next.subtitles || []).filter((s) => s && s.url && !sentUrls.has(s.url));
           if (!fresh.length) return;
           const picked = await pickSubtitles(fresh.map((s) => ({ ...s, source: "addon" })), subtitleLanguage, veraSubtitleLanguage2, subCounts);
@@ -380,7 +387,7 @@ export function createPayloadHelper({
       try {
         offSubs = subscribe(onSubState);
         subTimer = setTimeout(flushSubs, 250);
-        subStopTimer = setTimeout(stopSubs, 12000);
+        subStopTimer = setTimeout(stopSubs, subtitlesMs);
       } catch (_) {
         stopSubs();
       }

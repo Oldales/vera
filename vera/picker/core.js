@@ -397,13 +397,10 @@ export function createStreamPicker(deps = {}) {
       }
       return bestItem;
     },
-    // PickerSpec §9. Keep weaker names available for manual selection. A playable match
-    // wins before language, cache, preferences and quality, even if it later fails. (REV 229: whatever its sound while
-    // casting, film_pool_right_film: a sound the TV can't play never lets another film in.)
-    filmPool(list, torrents) {
+    // PickerSpec film_pool_solo. A missing alias may need a manual selection.
+    filmPool(list) {
       if (!list.some((x) => x?.d?.offTitle)) return list;
-      const named = list.filter((x) => !x?.d?.offTitle);
-      return named.some((x) => isUsableStream(x, torrents) && this.decodes(x.d)) ? named : list;
+      return list.filter((x) => !x?.d?.offTitle);
     },
     // items: [{ hint, d, torrent }]. memory: what this viewer chose last. Returns { item, how } or null.
     choose(items, memory, rawOpts = {}) {
@@ -417,7 +414,7 @@ export function createStreamPicker(deps = {}) {
       const langHits = (list) => (spoken.length
         ? list.filter((x) => (x.d.langs || []).some((l) => spoken.some((s) => this.langMatch(l, s))))
         : []);
-      items = this.filmPool(veraStreamRules.keep(items), torrents);
+      items = this.filmPool(veraStreamRules.keep(items));
       // (REV 144, PickerSpec.lean's heardPool and memory_pick_heard)
       const ownLangs = this.desiredLangs(veraBase);
       const foreign = spoken.filter((l) => !ownLangs.some((w) => this.langMatch(l, w)));
@@ -1049,7 +1046,7 @@ export function createStreamPicker(deps = {}) {
       let usable = (list || []).filter((x) => isUsableStream(x, torrents));
       const decoded = usable.filter((x) => this.decodes(x.d));
       if (decoded.length) usable = decoded;
-      usable = this.filmPool(usable, torrents);
+      usable = this.filmPool(usable);
       const playable = usable.filter((x) => this.playable(x.d));
       if (playable.length) usable = playable;
       const tiers = usable.map((x) => this.langFit(x.d, opts).tier);
@@ -1267,7 +1264,7 @@ export function createStreamPicker(deps = {}) {
       }
       // The download fallback may relax word preferences, never an explicit Wrong video rule.
       const blockedFiles = veraStreamRules.blockedFiles();
-      const usable = veraPick.filmPool(kept.length ? kept : base.filter((x) => !veraStreamRules.hidden(x, blockedFiles)), useTorrents);
+      const usable = veraPick.filmPool(kept.length ? kept : base.filter((x) => !veraStreamRules.hidden(x, blockedFiles)));
       const opts = veraPick.rankOpts({ ...baseOpts, _target: 0 });
       if (mode === "download-small") {
         let pool = usable;
@@ -1332,7 +1329,7 @@ export function createStreamPicker(deps = {}) {
 
     const opts = veraPick.rankOpts(baseOpts);
     const effMemory = isMovie ? null : memory;
-    const automatic = veraPick.filmPool(shown, useTorrents);
+    const automatic = veraPick.filmPool(shown);
     const candidates = automatic === shown ? healthy : healthy.filter((x) => !x.d.offTitle);
     let choice = candidates.length ? veraPick.choose(candidates, effMemory, opts) : null;
 

@@ -99,6 +99,14 @@ export function isGoneLinkError(code, err) {
   return /\b(?:403|404|410)\b|FORBIDDEN|NOT FOUND|\bGONE\b/.test(text);
 }
 
+// What a failed close says about its link, which decides how long it's skipped (route-health.js failLimit): "gone" (403, 404
+// or 410), "broken" (the file, or the decoder that couldn't play it), or "" when it doesn't say.
+export function failureKind(code, err) {
+  if (isResumeLinkError(code, err)) return isGoneLinkError(code, err) ? "gone" : "";
+  const broken = /ERROR_CODE_(?:DECOD|AUDIO_TRACK|PARSING)|FORMAT|CODEC|DECOD|AUDIO[ _-]TRACK|EXTRACTOR|CONTAINER|MANIFEST|MALFORMED/i;
+  return broken.test(String(code || err?.message || err || "")) ? "broken" : "";
+}
+
 export function classifyFailure({ code, message, isPhone = true, resumed = false } = {}) {
   const linkError = isResumeLinkError(code, message);
   const decoderFailure = isDecoderFailure(code, message, resumed);
@@ -122,7 +130,8 @@ export function classifyCloseOutcome({ error, veraFailed, veraResumed, veraRende
   const played10 = (!error || lateDrop) && !!veraRendered && playedMs >= 10000;
   const closeFailed = !!error && !lateDrop;
   const closeTransient = closeFailed && transient;
-  return { linkError, transient, lateDrop, played10, closeFailed, closeTransient };
+  const kind = closeFailed && !transient ? failureKind(veraFailed, error) : "";
+  return { linkError, transient, lateDrop, played10, closeFailed, closeTransient, kind };
 }
 
 // Vera (REV 140): finished, as a close counts it (marked watched, Continue Watching moves on): played to the end; at
@@ -264,6 +273,7 @@ export function createPlaybackSession({ now = () => Date.now(), spareZeroTtlMs =
     resume = null,
     switched,
     manual,
+    next,
     activeHandoff,
   } = {}) {
     const tok = Number(nextToken) || 0;
@@ -290,6 +300,8 @@ export function createPlaybackSession({ now = () => Date.now(), spareZeroTtlMs =
       fromStart: !cleanResume && !!fromStart,
       resume: cleanResume,
       manual,
+      // (Play Next: { toldAt, prepared }, when the page heard of the close and what next-prepared.js kept for this link)
+      ...(next ? { next } : {}),
     };
     if (switched !== undefined) switchedAt = switched;
     return { armed: true, reason: null, replaced, launch: armedLaunch };
@@ -318,6 +330,7 @@ export function createPlaybackSession({ now = () => Date.now(), spareZeroTtlMs =
         resume,
         startZero,
         manual: launch.manual,
+        ...(launch.next ? { next: launch.next } : {}),
       };
     }
     const discarded = discardLaunch();
