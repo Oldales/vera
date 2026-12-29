@@ -124,8 +124,6 @@ class SeekPreviewController(
     @Volatile private var snapBorrowBusy = false
     private var draggingSlot: Int? = null
     private var activeBatchCenter: Int? = null
-    private var lastDiskScanMs = 0L
-    private var diskKnownSlots: Set<Int> = emptySet()
 
     // Telemetry (local logcat only, no URLs or titles)
     private var decodeCount = 0
@@ -522,14 +520,14 @@ class SeekPreviewController(
         }
     }
 
-    private fun cachedSlotsForBatch(): Set<Int> {
+    private fun ramAndInFlightSlots(): Set<Int> {
         val c = cache ?: return emptySet()
-        val now = System.nanoTime() / 1_000_000L
-        if (now - lastDiskScanMs > 5_000L) {
-            diskKnownSlots = c.cachedSlots()
-            lastDiskScanMs = now
-        }
-        return HashSet<Int>(diskKnownSlots).apply { addAll(inFlightSlots) }
+        return HashSet<Int>(c.ramSlots()).apply { addAll(inFlightSlots) }
+    }
+
+    private fun warmDiskSlotIfPresent(c: SeekPreviewCache, slot: Int): Boolean {
+        if (isAdultTitle || c.has(slot)) return false
+        return c.get(slot, allowDisk = true) != null
     }
 
     private fun processBatch(mode: SeekPreviewMode, targetSlot: Int) {
@@ -539,6 +537,30 @@ class SeekPreviewController(
         val activeLink = link ?: return
         if (closed || !available) return
         if (!stillAllowed()) return revoke()
+
+        // Always warm disk-cached slots into RAM first (zero network, works even while video buffers).
+        val ramKnown = ramAndInFlightSlots()
+        val slots = if (mode == SeekPreviewMode.DRAG) {
+            SeekPreviewRules.nextDragBatch(targetSlot, totalSlots, ramKnown)
+        } else {
+            SeekPreviewRules.nextIdleBatch(totalSlots, ramKnown)
+        }
+        if (slots.isEmpty()) return
+
+        val needNetwork = ArrayList<Pair<Int, SeekKeyframe>>()
+        var warmedAny = false
+        for (slot in slots) {
+            if (closed || !stillAllowed()) return
+            if (c.has(slot)) continue
+            if (warmDiskSlotIfPresent(c, slot)) {
+                warmedAny = true
+                continue
+            }
+            val kf = m.keyframeForSlot(slot) ?: continue
+            needNetwork += slot to kf
+        }
+        if (warmedAny) main.post { if (!closed && stillAllowed()) generation++ }
+        if (needNetwork.isEmpty()) return
 
         val env = currentEnv(activeLink.left)
         val donor = SeekPreviewDonor(
@@ -551,31 +573,6 @@ class SeekPreviewController(
             adultAllowed = stillAllowed(),
         )
         if (!SeekPreviewRules.canFetch(mode, env, durationMs, donor)) return
-
-        val known = cachedSlotsForBatch()
-        val slots = if (mode == SeekPreviewMode.DRAG) {
-            SeekPreviewRules.nextDragBatch(targetSlot, totalSlots, known)
-        } else {
-            SeekPreviewRules.nextIdleBatch(totalSlots, known)
-        }
-        if (slots.isEmpty()) return
-
-        // Warm any requested slots already on disk into RAM first (zero network)
-        val needNetwork = ArrayList<Pair<Int, SeekKeyframe>>()
-        var warmedAny = false
-        for (slot in slots) {
-            if (closed || !stillAllowed()) return
-            if (c.has(slot)) continue
-            val fromDisk = c.get(slot, allowDisk = !isAdultTitle)
-            if (fromDisk != null) {
-                warmedAny = true
-                continue
-            }
-            val kf = m.keyframeForSlot(slot) ?: continue
-            needNetwork += slot to kf
-        }
-        if (warmedAny) main.post { if (!closed && stillAllowed()) generation++ }
-        if (needNetwork.isEmpty()) return
 
         // If user dragged far while preparing, let the newer batch run
         if (mode == SeekPreviewMode.DRAG && draggingSlot != null && abs(draggingSlot!! - targetSlot) > SeekPreviewRules.COARSE_STEP_SLOTS) {
@@ -647,7 +644,6 @@ class SeekPreviewController(
                     return revoke()
                 }
                 c.put(slot, bmp, isAdultTitle = isAdultTitle, stillAllowed = stillAllowed())
-                diskKnownSlots = diskKnownSlots + slot
                 main.post { if (!closed && stillAllowed()) generation++ }
                 if (mode == SeekPreviewMode.IDLE) {
                     try { Thread.sleep(IDLE_DECODE_YIELD_MS) } catch (_: InterruptedException) { break }
