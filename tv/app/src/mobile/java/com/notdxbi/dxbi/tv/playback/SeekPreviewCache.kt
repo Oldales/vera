@@ -49,6 +49,9 @@ class SeekPreviewCache(
 
     fun has(slot: Int): Boolean = synchronized(ram) { ram.get(slot)?.let { !it.isRecycled } == true }
 
+    /** Pure in-memory slot keys (safe for UI thread; never touches disk). */
+    fun ramSlots(): Set<Int> = synchronized(ram) { ram.snapshot().keys.toSet() }
+
     fun cachedSlots(): Set<Int> {
         val out = HashSet<Int>()
         synchronized(ram) {

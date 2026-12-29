@@ -69,7 +69,7 @@ class SeekPreviewDecoder(
             inBuf.clear()
             if (annexB.size > inBuf.remaining()) return null
             inBuf.put(annexB)
-            c.queueInputBuffer(inIdx, 0, annexB.size, 0L, MediaCodec.BUFFER_FLAG_SYNC_FRAME)
+            c.queueInputBuffer(inIdx, 0, annexB.size, 0L, MediaCodec.BUFFER_FLAG_KEY_FRAME)
 
             // Queue EOS immediately so software codecs flush their reorder buffer for this single IDR frame.
             val eosIdx = c.dequeueInputBuffer(INPUT_TIMEOUT_US)

@@ -83,6 +83,13 @@ class SeekPreviewRulesTest {
         assertFalse(SeekPreviewRules.canFetch(SeekPreviewMode.DRAG, e, 3_600_000L, d.copy(eightBitSdr = false)))
         assertFalse(SeekPreviewRules.canFetch(SeekPreviewMode.DRAG, e, 3_600_000L, d.copy(ready = false)))
         assertFalse(SeekPreviewRules.canFetch(SeekPreviewMode.DRAG, e, 3_600_000L, d.copy(adultAllowed = false)))
+
+        assertNull(SeekPreviewRules.envBlockReason(e))
+        assertEquals("video buffering", SeekPreviewRules.envBlockReason(e.copy(videoBuffering = true)))
+        assertEquals("borrow busy", SeekPreviewRules.envBlockReason(e.copy(borrowPriming = true)))
+        assertEquals("vpn", SeekPreviewRules.envBlockReason(e.copy(vpn = true)))
+        assertEquals("metered", SeekPreviewRules.envBlockReason(e.copy(metered = true)))
+        assertEquals("setting off", SeekPreviewRules.envBlockReason(e.copy(enabled = false)))
     }
 
     @Test

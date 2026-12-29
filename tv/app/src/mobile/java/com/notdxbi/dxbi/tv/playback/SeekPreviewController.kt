@@ -161,7 +161,8 @@ class SeekPreviewController(
                     bufferSinceMs = -1L
                     recentSeek = false
                     link?.again()
-                    wakeIdle()
+                    if (!started && firstFrameSeen && !closed && !revoked) scheduleStart()
+                    else wakeIdle()
                 }
                 else -> bufferSinceMs = -1L
             }
@@ -179,7 +180,8 @@ class SeekPreviewController(
                     revoke()
                     break
                 }
-                if (available && draggingSlot == null) wakeIdle()
+                if (!started && firstFrameSeen && !closed && !revoked) scheduleStart()
+                else if (available && draggingSlot == null) wakeIdle()
             }
         }
     }
@@ -228,10 +230,7 @@ class SeekPreviewController(
         return SeekPreviewFrame.Loading
     }
 
-    private fun ramCachedSlots(): Set<Int> {
-        val c = cache ?: return emptySet()
-        return c.cachedSlots().filterTo(HashSet()) { c.has(it) }
-    }
+    private fun ramCachedSlots(): Set<Int> = cache?.ramSlots().orEmpty()
 
     fun onTrimMemory() {
         cache?.clearRam()
@@ -323,8 +322,12 @@ class SeekPreviewController(
         scope.launch {
             delay(SETTLE_AFTER_FIRST_FRAME_MS)
             if (closed || !stillAllowed()) return@launch
-            if (!SeekPreviewRules.envAllowed(currentEnv(SeekPreviewRules.FULL_BUCKET))) {
-                Log.i(TAG, "disabled by environment rules")
+            val block = SeekPreviewRules.envBlockReason(currentEnv(SeekPreviewRules.FULL_BUCKET))
+            if (block != null) {
+                if (block == "video buffering" || block == "borrow busy") {
+                    started = false
+                }
+                Log.i(TAG, "disabled: $block")
                 return@launch
             }
             val candidates = fetchCandidates()
@@ -339,16 +342,22 @@ class SeekPreviewController(
     }
 
     private suspend fun fetchCandidates(): List<SeekCandidateCopy> {
-        val app = VeraSaved.stremio ?: return emptyList()
+        val app = VeraSaved.stremio ?: run { Log.i(TAG, "bridge not ready"); return emptyList() }
         val what = JSONObject()
             .put("type", stream.optString("metaType"))
             .put("metaId", stream.optString("veraTitle"))
             .put("videoId", stream.optString("videoId"))
             .put("hash", stream.optString("hash"))
-        val raw = runCatching {
+        val raw = try {
             if (viewerId.isEmpty()) app.veraCall("phone.veraSeekPreviewCopies", what)
             else app.veraCallForViewer(viewerId, "phone.veraSeekPreviewCopies", what)
-        }.getOrNull() as? JSONArray ?: return emptyList()
+        } catch (e: Exception) {
+            Log.w(TAG, "veraSeekPreviewCopies failed: ${e.message}")
+            return emptyList()
+        } as? JSONArray ?: run {
+            Log.i(TAG, "veraSeekPreviewCopies returned non-array")
+            return emptyList()
+        }
         val out = ArrayList<SeekCandidateCopy>(raw.length())
         for (i in 0 until raw.length()) {
             val obj = raw.optJSONObject(i) ?: continue
@@ -396,8 +405,11 @@ class SeekPreviewController(
             if (copy.url in blockedUrls) continue
             val candidateLink = makeLink(copy) ?: continue
             try {
-                if (!SeekPreviewRules.envAllowed(currentEnv(candidateLink.left))) {
+                val block = SeekPreviewRules.envBlockReason(currentEnv(candidateLink.left))
+                if (block != null) {
+                    Log.i(TAG, "open paused: $block")
                     candidateLink.close()
+                    if (block == "video buffering" || block == "borrow busy") started = false
                     return
                 }
                 val parsed = SeekPreviewIndex.open(candidateLink)
@@ -630,6 +642,7 @@ class SeekPreviewController(
             // Cancelled cleanly by a faster drag or buffering event
         } catch (e: BorrowRefused) {
             Log.i(TAG, "preview stopped: ${e.message}")
+            c.clearRam()
             main.post { available = false; generation++ }
         } catch (e: IOException) {
             Log.i(TAG, "preview read failed: ${e.message}")

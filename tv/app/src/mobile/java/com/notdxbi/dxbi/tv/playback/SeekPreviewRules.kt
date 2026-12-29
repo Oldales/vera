@@ -94,23 +94,24 @@ object SeekPreviewRules {
 
     fun maySpendPace(mode: SeekPreviewMode, paceLeft: Long): Boolean = paceLeft >= floorFor(mode)
 
-    fun envAllowed(env: SeekPreviewEnv): Boolean {
-        val speedOk = env.speedMbps == null || (env.speedMbps.isFinite() && env.speedMbps >= MIN_SPEED_MBPS)
-        return env.enabled &&
-            env.wifiOrEthernet &&
-            !env.metered &&
-            !env.vpn &&
-            speedOk &&
-            !env.hadBandwidthStall &&
-            !env.lowRam &&
-            env.maxHeapBytes >= MIN_HEAP_BYTES &&
-            env.cpuCores >= MIN_CORES &&
-            env.streaming &&
-            !env.localFile &&
-            !env.videoBuffering &&
-            !env.borrowPriming &&
-            !env.borrowStarving
+    fun envBlockReason(env: SeekPreviewEnv): String? {
+        if (!env.enabled) return "setting off"
+        if (!env.wifiOrEthernet) return "not wifi/ethernet"
+        if (env.metered) return "metered"
+        if (env.vpn) return "vpn"
+        if (env.speedMbps != null && (!env.speedMbps.isFinite() || env.speedMbps < MIN_SPEED_MBPS)) return "slow line (${env.speedMbps})"
+        if (env.hadBandwidthStall) return "bandwidth stall"
+        if (env.lowRam) return "low ram"
+        if (env.maxHeapBytes < MIN_HEAP_BYTES) return "small heap (${env.maxHeapBytes / (1024 * 1024)} MB)"
+        if (env.cpuCores < MIN_CORES) return "few cores (${env.cpuCores})"
+        if (!env.streaming) return "not streaming"
+        if (env.localFile) return "local file"
+        if (env.videoBuffering) return "video buffering"
+        if (env.borrowPriming || env.borrowStarving) return "borrow busy"
+        return null
     }
+
+    fun envAllowed(env: SeekPreviewEnv): Boolean = envBlockReason(env) == null
 
     fun donorEligible(videoMs: Long, donor: SeekPreviewDonor): Boolean =
         (BorrowRules.sameLength(videoMs, donor.durationMs) || donor.hasCopyMap) &&

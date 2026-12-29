@@ -1335,7 +1335,7 @@ class PhoneControls(
                 val curDrag = dragging
                 if (!spAvail) {
                     lastDrag.frame = com.notdxbi.dxbi.tv.playback.SeekPreviewFrame.None
-                } else if (curDrag != null && sp != null && duration > 0L) {
+                } else if (curDrag != null && duration > 0L) {
                     val dragMs = (duration * curDrag).toLong()
                     lastDrag.f = curDrag
                     lastDrag.time = clock(dragMs)
