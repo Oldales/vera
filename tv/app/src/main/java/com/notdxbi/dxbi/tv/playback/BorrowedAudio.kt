@@ -49,17 +49,17 @@ class BorrowedAudio(
     /** The player waits for this sound, not for the video's connection */
     private val onWait: () -> Unit,
     /** A copy that was opened has text subtitles too ([BorrowedSubtitles.remember]). Off the main thread. */
-    private val onSubtitles: (BorrowCopySpec, Any, BorrowLink) -> Unit = { _, _, _ -> },
+    private val onSubtitles: (BorrowCopySpec, BorrowTextIndex, BorrowLink) -> Unit = { _, _, _ -> },
     /** [working] changed */
     private val onWorking: () -> Unit = {},
-    /** Device-class memory and concurrency limits (`BorrowRules.limits`). */
-    private val limits: BorrowLimits = BorrowLimits(),
+    /** What it may take of this device's memory */
+    private val limits: BorrowLimits,
     /** Current measured line speed in bps (0 when unknown); gates sequential single-piece fallback. */
     private val lineBps: () -> Long = { 0L },
     /** Current film average bitrate in bps (0 when unknown); gates sequential single-piece fallback. */
     private val filmBps: () -> Long = { 0L },
 ) {
-    /** Called on the main thread when [languages], [looking], [getting], [failed], or [has] changes (for View menus like TV's `PlayerControls`). */
+    /** [languages], [looking], [getting], [failed] or [has] changed: for a menu that isn't Compose, the TV's. Main thread. */
     var onStateChanged: (() -> Unit)? = null
     /** What the menu shows under More languages; null until it was looked up */
     var languages by mutableStateOf<List<BorrowLanguage>?>(null)
@@ -319,7 +319,7 @@ class BorrowedAudio(
                     videoHost = vHost,
                     stillAllowed = ::stillAllowed,
                     openOne = { copy, registerCancel, addStats -> openCandidate(copy, exoNow.duration, language, without, if (maySkip) skipped else null, registerCancel, addStats) },
-                    maxCopies = limits.maxParallelOpens,
+                    atOnce = limits.copiesAtOnce,
                 )
             var openOutcome = openAll(copies, maySkip = copies.size > 1)
             // (what's remembered only saves work: with nothing else there, those left out are tried after all)
@@ -414,9 +414,6 @@ class BorrowedAudio(
         }
     }
 
-    private fun lowRam(): Boolean =
-        (host.activity.getSystemService(android.app.ActivityManager::class.java))?.isLowRamDevice == true
-
     private fun wholeBps(of: BorrowOpened?): Long =
         if (of?.sequentialOnly == true) BorrowRules.totalBitrateBps(of.link?.size ?: 0L, of.file.durationMs) else 0L
 
@@ -486,14 +483,14 @@ class BorrowedAudio(
         var kept = false
         try {
             val reader = if (opened.sequentialOnly) {
-                opened.file.sequentialReader(opened.trackIndex, link) ?: run { opened.closeLink(); return null }
+                opened.file.sequentialReader(opened.trackIndex, link, limits.lotBytes) ?: run { opened.closeLink(); return null }
             } else {
-                opened.file.reader(opened.trackIndex, link)
+                opened.file.reader(opened.trackIndex, link, limits.lotBytes)
             }
             val created = BorrowTrack(
                 reader, opened.format, listener, link,
                 lost = { e -> host.activity.runOnUiThread { made?.let { lost(it, e, link.lastHttpCode) } } },
-                maxBehindBytes = BorrowTrack.behindBudgetBytes(lowRam()),
+                maxBehindBytes = limits.behindBytes,
             )
             made = created
             trying = created
@@ -540,7 +537,7 @@ class BorrowedAudio(
             file = spareItem.file,
             trackIndex = spareItem.trackIndex,
             format = spareItem.format,
-            cost = spareItem.file.cost(spareItem.trackIndex),
+            cost = spareItem.file.cost(spareItem.trackIndex, limits.lotBytes),
             host = spareItem.host,
             ledUrl = spareItem.ledUrl,
             lastDispositions = spareItem.lastDispositions,
@@ -560,7 +557,7 @@ class BorrowedAudio(
         skipped: MutableSet<BorrowCopySpec>?,
         lacks: () -> Unit,
     ): BorrowOpened? {
-        val file = BorrowFile.open(link, maxMp4IndexBytes = limits.maxMp4IndexBytes, maxMkvPartBytes = limits.maxMkvPartBytes)
+        val file = BorrowFile.open(link, limits, if (limits.lotBytes == null) null else { of -> BorrowRules.track(of.map { spoken(it, plays(it)) }, language) })
         file.subtitles?.let { if (stillAllowed()) onSubtitles(copy, it, link) }
         val spoken = file.sounds.map { spoken(it, plays(it)) }
         val at = BorrowRules.track(spoken, language)
@@ -604,7 +601,7 @@ class BorrowedAudio(
             totalBps = totalBps,
         )
         if (!BorrowRules.fits(videoMs, found)) return null
-        val cost = file.cost(at)
+        val cost = file.cost(at, limits.lotBytes)
         return BorrowOpened(
             copy = copy,
             file = file,
@@ -747,14 +744,14 @@ class BorrowedAudio(
         var kept = false
         try {
             val reader = if (promoted.sequentialOnly) {
-                promoted.file.sequentialReader(promoted.trackIndex, link) ?: return null
+                promoted.file.sequentialReader(promoted.trackIndex, link, limits.lotBytes) ?: return null
             } else {
-                promoted.file.reader(promoted.trackIndex, link)
+                promoted.file.reader(promoted.trackIndex, link, limits.lotBytes)
             }
             val created = BorrowTrack(
                 reader, promoted.format, listener, link,
                 lost = { e -> host.activity.runOnUiThread { made?.let { lost(it, e, link.lastHttpCode) } } },
-                maxBehindBytes = BorrowTrack.behindBudgetBytes(lowRam()),
+                maxBehindBytes = limits.behindBytes,
             )
             made = created
             trying = created
@@ -823,7 +820,7 @@ class BorrowedAudio(
         const val FAILOVER_WAIT_MS = 6_000L
         /** The player turns to it with this much there: 1.5 s more than it starts with, as the video goes on until then */
         const val READY_US = BorrowRules.READY_MS * 1000
-        /** Every Android phone has these */
+        /** Every Android phone and TV has these */
         val PHONES_PLAY = setOf(MimeTypes.AUDIO_AAC, MimeTypes.AUDIO_MPEG, MimeTypes.AUDIO_FLAC, MimeTypes.AUDIO_OPUS, MimeTypes.AUDIO_VORBIS)
         /** Decoders compiled into Jellyfin's `media3-ffmpeg-decoder` (`libffmpegJNI.so`); Opus & Vorbis use MediaCodec slots. */
         val FFMPEG_COMPILED = setOf(

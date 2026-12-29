@@ -69,6 +69,7 @@ import com.notdxbi.dxbi.tv.playback.VeraMediaGuard
 import com.notdxbi.dxbi.tv.phone.VeraPlayAnswer
 import com.notdxbi.dxbi.tv.playback.VeraSubtitleClean
 import com.notdxbi.dxbi.tv.playback.VeraDolbyVision
+import com.notdxbi.dxbi.tv.playback.VeraAudioRenderers
 import com.notdxbi.dxbi.tv.playback.VeraChapter
 import com.notdxbi.dxbi.tv.playback.VeraChapters
 import com.notdxbi.dxbi.tv.playback.VeraExtractors
@@ -321,13 +322,10 @@ class PlayerActivity : AppCompatActivity() {
                 if (mimeType == MimeTypes.AUDIO_E_AC3 || mimeType == MimeTypes.AUDIO_E_AC3_JOC) emptyList()
                 else mediaCodecSelector.getDecoderInfos(mimeType, secure, tunneling)
             }
-            val own = ArrayList<Renderer>()
+            // (Media3's own with the same settings, but it leaves the slots of borrowed sound to FFmpeg)
+            val own = VeraAudioRenderers { VeraMediaCodecAudioRenderer(context, codecAdapterFactory, selector, enableDecoderFallback, eventHandler, eventListener, audioSink) }
             super.buildAudioRenderers(context, extensionRendererMode, selector, enableDecoderFallback, audioSink, eventHandler, eventListener, own)
-            for (renderer in own) {
-                out += if (renderer is androidx.media3.exoplayer.audio.MediaCodecAudioRenderer) {
-                    VeraMediaCodecAudioRenderer(context, codecAdapterFactory, selector, enableDecoderFallback, eventHandler, eventListener, audioSink)
-                } else renderer
-            }
+            out += own
         }
 
         override fun buildAudioSink(context: android.content.Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink =

@@ -10,17 +10,18 @@ import java.nio.ByteBuffer
 /** An MP4's index says where every bit of sound is: they're fetched a hundred at a time */
 @OptIn(UnstableApi::class)
 class BorrowMp4 private constructor(
-    private val bytes: BorrowBytes, durationMs: Long, private val tracks: List<Table>, sounds: List<Format>, all: Boolean,
+    private val bytes: BorrowBytes, durationMs: Long, private val tracks: List<Table?>, sounds: List<Format>, all: Boolean,
     private val totalTracks: Int = sounds.size,
 ) : BorrowFile(durationMs, sounds, all) {
 
     /** Where each sample is, how long, and when it plays */
     internal class Table(val at: LongArray, val length: IntArray, val timeUs: LongArray)
 
-    override fun reader(sound: Int): BorrowReader = Reader(bytes, tracks[sound])
-    override fun reader(sound: Int, bytes: BorrowBytes): BorrowReader = Reader(bytes, tracks[sound])
+    override fun reader(sound: Int): BorrowReader = reader(sound, bytes)
+    override fun reader(sound: Int, bytes: BorrowBytes, lotBytes: Long?): BorrowReader =
+        Reader(bytes, tracks[sound] ?: throw BorrowRefused("another of its sounds was asked for"), lotBytes)
 
-    override fun cost(sound: Int): BorrowCost? {
+    override fun cost(sound: Int, lotBytes: Long?): BorrowCost? {
         val table = tracks.getOrNull(sound) ?: return null
         val format = sounds.getOrNull(sound) ?: return null
         var mergedChunks = 0
@@ -58,8 +59,16 @@ class BorrowMp4 private constructor(
         )
     }
 
-    internal class Reader(private val bytes: BorrowBytes, private val table: Table) : BorrowReader {
+    internal class Reader(private val bytes: BorrowBytes, private val table: Table, lotBytes: Long? = null) : BorrowReader {
         private var next = 0
+        /** Nothing more is read with this much ahead, and so much in one go */
+        private val mostMs: Long
+        private val lotUs: Long
+        init {
+            val second = table.length.sumOf { it.toLong() } * 1_000_000 / (table.timeUs.last() - table.timeUs.first()).coerceAtLeast(1_000_000)
+            mostMs = if (lotBytes == null) MOST_MS else (lotBytes * 1000 / second.coerceAtLeast(1)).coerceIn(LEAST_MS, MOST_MS)
+            lotUs = if (lotBytes == null) LOT_US else minOf(LOT_US, mostMs * 1000 / 4)
+        }
         override val ended get() = next >= table.at.size
 
         override fun seek(timeUs: Long) {
@@ -68,7 +77,7 @@ class BorrowMp4 private constructor(
         }
 
         override fun read(aheadMs: Long): List<BorrowSample>? {
-            if (ended || aheadMs >= MOST_MS) return null
+            if (ended || aheadMs >= mostMs) return null
             val pieces = ArrayList<BorrowPiece>()
             val from = next
             var to = next
@@ -83,7 +92,7 @@ class BorrowMp4 private constructor(
                     pieces += BorrowPiece(at, table.length[to])
                 }
                 to++
-                if (table.timeUs[to - 1] - table.timeUs[from] > LOT_US) break
+                if (table.timeUs[to - 1] - table.timeUs[from] > lotUs) break
             }
             val got = bytes.read(pieces)
             var piece = 0
@@ -105,9 +114,8 @@ class BorrowMp4 private constructor(
         private const val MOST_BYTES = 2 shl 20
         private const val LOT_US = 60_000_000L
         private const val MOST_MS = 120_000L
-        internal const val MOST_INDEX = 24L shl 20
-        /** For all its tracks: eleven hours of AAC. Sound that isn't compressed has a sample for each sound wave's point */
-        private const val MOST_SAMPLES = 2_000_000
+        /** On a TV: at least this much sound ahead, however much a second of it takes */
+        private const val LEAST_MS = 20_000L
 
         private class Box(val type: String, val from: Int, val to: Int, val start: Int)
 
@@ -128,7 +136,7 @@ class BorrowMp4 private constructor(
 
         private fun type(b: ByteBuffer, at: Int) = String(CharArray(4) { (b.get(at + it).toInt() and 0xff).toChar() })
 
-        internal fun open(bytes: BorrowBytes, head: ByteArray, maxIndexBytes: Long = MOST_INDEX): BorrowMp4 {
+        internal fun open(bytes: BorrowBytes, head: ByteArray, limits: BorrowLimits, pick: ((List<Format>) -> Int)?): BorrowMp4 {
             // (the index is before the picture and sound, or after)
             var at = 0L
             val look = BorrowLook(bytes, head)
@@ -141,17 +149,19 @@ class BorrowMp4 private constructor(
                 var size = b.getInt(0).toLong() and 0xffffffffL
                 if (size == 1L) size = b.getLong(8)
                 if (type(b, 4) == "moov") {
-                    if (size < 16 || size > maxIndexBytes) throw BorrowRefused("its index is too large")
+                    if (size < 16 || size > limits.mp4IndexBytes) throw BorrowRefused("its index is too large")
                     moov = look.at(at, size.toInt())
                     break
                 }
                 if (size < 8) throw BorrowRefused("no index")
                 at += size
             }
-            return synchronized(INDEX) { read(bytes, ftyp, moov) }
+            return synchronized(INDEX) { read(bytes, ftyp, moov, limits.mp4Samples, pick) }
         }
 
-        private fun read(bytes: BorrowBytes, ftyp: ByteArray, moov: ByteArray): BorrowMp4 {
+        /** [most]: samples of all its tracks (two million: eleven hours of AAC; sound that isn't compressed has one for each point of
+         *  its wave), or with [pick] of each */
+        private fun read(bytes: BorrowBytes, ftyp: ByteArray, moov: ByteArray, most: Int, pick: ((List<Format>) -> Int)?): BorrowMp4 {
             val b = ByteBuffer.wrap(moov)
             if (b.getInt(0) == 1) throw BorrowRefused("its index is too large")
             val top = boxes(b, 8, moov.size)
@@ -159,7 +169,8 @@ class BorrowMp4 private constructor(
             val long = b.get(mvhd.from).toInt() == 1
             val scale = (b.getInt(mvhd.from + if (long) 20 else 12).toLong() and 0xffffffffL).coerceAtLeast(1)
             val length = if (long) b.getLong(mvhd.from + 24) else b.getInt(mvhd.from + 16).toLong() and 0xffffffffL
-            val tables = ArrayList<Table>()
+            val tables = ArrayList<Table?>()
+            val later = ArrayList<(() -> Table?)>()
             val formats = ArrayList<Format>()
             var spoken = 0
             val traks = top.filter { it.type == "trak" }
@@ -169,15 +180,22 @@ class BorrowMp4 private constructor(
                 if (type(b, hdlr.from + 8) != "soun") continue
                 spoken++
                 val stbl = find("mdia", "minf", "stbl")?.let { boxes(b, it.from, it.to).associateBy(Box::type) } ?: continue
-                val table = try { table(b, stbl, find("mdia", "mdhd") ?: continue, find("edts", "elst"), scale, MOST_SAMPLES - tables.sumOf { it.at.size }) } catch (_: IndexOutOfBoundsException) { null } ?: continue
+                val mdhd = find("mdia", "mdhd") ?: continue
+                val elst = find("edts", "elst")
+                fun table(most: Int) = try { table(b, stbl, mdhd, elst, scale, most) } catch (_: IndexOutOfBoundsException) { null }
+                val table = if (pick == null) table(most - tables.sumOf { it?.at?.size ?: 0 }) ?: continue else null
+                // (the player's own reader takes them all apart too)
+                if (pick != null && stbl["stsz"]?.takeIf { it.from + 12 <= it.to }?.let { b.getInt(it.from + 8) in 1..most } != true) continue
                 // (its kind and language, by the player's own reader: a file with this one track)
                 val one = ByteBuffer.allocate(ftyp.size + 8 + (mvhd.to - mvhd.start) + (trak.to - trak.start))
                 one.put(ftyp).putInt(one.capacity() - ftyp.size).put("moov".toByteArray()).put(moov, mvhd.start, mvhd.to - mvhd.start).put(moov, trak.start, trak.to - trak.start)
                 val format = formats(Mp4Extractor(SubtitleParser.Factory.UNSUPPORTED, 0), one.array()).singleOrNull()?.second ?: continue
                 if (format.drmInitData != null) continue
                 tables += table
+                later += { table(most) }
                 formats += format
             }
+            pick?.invoke(formats)?.takeIf { it >= 0 }?.let { tables[it] = later[it]() ?: throw BorrowRefused("it doesn't say where its sound is") }
             return BorrowMp4(bytes, length * 1000 / scale, tables, formats, all = formats.size == spoken, totalTracks = traks.size)
         }
 

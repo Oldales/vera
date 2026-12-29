@@ -1275,13 +1275,12 @@ theorem a_losing_film_gets_the_line (w : FilmWatch) (looks : List (Nat × Nat)) 
   rw [losing_look_keeps_the_clock _ now buf hl]
   simp [(losing_run_keeps_the_clock looks w h).1, ht]
 
-/-! ## 9. Android TV: FFmpeg slot routing, memory caps, and web-TV gating
+/-! ## 9. Android TV: who decodes it, and its memory
 
   On Android TV, `DefaultAudioSink.supportsFormat` reports HDMI passthrough (AC-3, E-AC-3, Atmos, DTS) before
   `MediaCodecSelector` is consulted. So blocking a MIME type in the selector does not stop `MediaCodecAudioRenderer` from
   claiming a standby FFmpeg slot (`BORROW_FF_IDS`). Version 1 masks `BORROW_FF_IDS` off `MediaCodecAudioRenderer` directly,
-  leaving the TV's own tracks untouched. Weak TV boxes (1–2 GB) cap concurrent opens, index sizes, and kept sound; boxes
-  without room alongside the film's buffer do not offer borrowing. The released web TV app (`nativeTv = false`) never does. -/
+  leaving the TV's own tracks untouched. In the web TV app nothing of it is made (`TvPlayerHooks.borrowed` is null). -/
 
 inductive AudioRenderer | mediacodec | ffmpeg | none deriving DecidableEq
 
@@ -1310,49 +1309,121 @@ theorem ff_slot_picks_ffmpeg_when_available (sinkSupports codecSupports : Bool) 
 theorem own_track_keeps_mediacodec (sinkSupports codecSupports : Bool) :
     mediaCodecSupport false sinkSupports codecSupports = if sinkSupports || codecSupports then 4 else 0 := rfl
 
-/-- Memory limits in MiB (and concurrent open count) for borrowed audio. -/
+/-! ### A TV's memory
+
+  `BorrowRules.tvLimits` and `tvHeld`, in KiB. A box is small when it has little memory (`tvWeak`) or its app gets less than 384 MiB.
+  What is counted is what the code can hold at once at its worst: the language that plays goes on while another one's copies are opened. -/
+
+def mib : Nat := 1024
+
 structure TvCaps where
-  maxParallelOpens : Nat
-  maxMp4IndexMiB : Nat
-  maxMkvPartMiB : Nat
-  maxBehindMiB : Nat
-  allowed : Bool
+  atOnce : Nat
+  mp4Index : Nat
+  mkvPart : Nat
+  /-- samples of one track of an MP4 -/
+  samples : Nat
+  lot : Nat
+  behind : Nat
+  room : Nat
   deriving DecidableEq
 
-/-- Mirrors `BorrowRules.limits(tv, lowRam, maxHeapBytes)`. `maxBehindMiB = 0` means time-bounded only (phone). -/
-def tvCaps (tv weak : Bool) (maxHeapMiB videoBufferMiB : Nat) : TvCaps :=
-  if !tv then ⟨4, 24, 16, 0, true⟩
-  else
-    let room := decide (videoBufferMiB + 48 ≤ maxHeapMiB)
-    if weak then ⟨2, 8, 8, 4, room⟩
-    else ⟨if maxHeapMiB < 256 then 2 else 4, 8, 8, 12, room⟩
+def smallBox (weak : Bool) (heap : Nat) : Bool := weak || decide (heap < 384 * mib)
 
-theorem weak_tv_open_peak_bounded (maxHeapMiB videoBufferMiB : Nat) :
-    let c := tvCaps true true maxHeapMiB videoBufferMiB
-    c.maxParallelOpens * max c.maxMp4IndexMiB c.maxMkvPartMiB ≤ 16 := by
-  simp [tvCaps]
+/-- `behindBudgetBytes` says 3 MiB for just the boxes that are small here. -/
+def tvCaps (small : Bool) : TvCaps :=
+  if small then ⟨2, 8 * mib, 3 * mib, 450000, 8 * mib, 3 * mib, 72 * mib⟩
+  else ⟨4, 8 * mib, 3 * mib, 1000000, 16 * mib, 12 * mib, 160 * mib⟩
 
-theorem weak_tv_total_with_behind_bounded (maxHeapMiB videoBufferMiB : Nat) :
-    let c := tvCaps true true maxHeapMiB videoBufferMiB
-    c.maxParallelOpens * max c.maxMp4IndexMiB c.maxMkvPartMiB + c.maxBehindMiB ≤ 20 := by
-  simp [tvCaps]
+/-- A track's table of an MP4: 20 bytes a sample (where, how long, when). -/
+def table (c : TvCaps) : Nat := c.samples * 20 / 1024
 
-theorem normal_tv_index_capped (maxHeapMiB videoBufferMiB : Nat) :
-    let c := tvCaps true false maxHeapMiB videoBufferMiB
-    c.maxMp4IndexMiB ≤ 8 ∧ c.maxMkvPartMiB ≤ 8 := by
-  simp [tvCaps]
+/-- Taking an MP4's index apart: a file with one track for the player's own reader, and either that reader's 24 bytes a sample or our
+  20. -/
+def takeMp4 (c : TvCaps) : Nat := c.mp4Index + c.samples * 24 / 1024
 
-theorem no_room_not_offered (weak : Bool) (maxHeapMiB videoBufferMiB : Nat) (h : maxHeapMiB < videoBufferMiB + 48) :
-    (tvCaps true weak maxHeapMiB videoBufferMiB).allowed = false := by
-  have hn : ¬ videoBufferMiB + 48 ≤ maxHeapMiB := by omega
-  cases weak <;> simp [tvCaps, hn]
+/-- Taking an MKV's list apart, on top of the list: each place takes at least 17 bytes there, 32 as a part of it, 80 while they're put in
+  order and 16 at the end. -/
+def takeMkv (c : TvCaps) : Nat := c.mkvPart * 128 / 17
 
-def tvPossible (nativeTv streaming allowed : Bool) : Bool := nativeTv && streaming && allowed
+/-- Every copy that may be held has its index there (the last ones as they came), and one at a time is taken apart (`INDEX`). -/
+def opening (c : TvCaps) : Nat :=
+  (c.atOnce - 1) * max c.mp4Index c.mkvPart + max (c.mp4Index + takeMp4 c) (c.mkvPart + takeMkv c)
 
-def pickIfPossible (possible : Bool) (p : Player) : Player := if possible then step p .pick else p
+/-- The most sound ahead: more is loaded below half a lot, a lot at a time, and the last stretch isn't cut (`BorrowTvLotsTest`). -/
+def tvAhead (c : TvCaps) : Nat := c.lot + c.lot / 2 + mib
 
-theorem web_tv_never_borrows (streaming allowed : Bool) (p : Player) (h : p.sound = .own) :
-    tvPossible false streaming allowed = false ∧ (pickIfPossible (tvPossible false streaming allowed) p).sound = .own := by
-  simp [tvPossible, pickIfPossible, h]
+/-- The sound there is: ahead, what's behind with the slack of `trimSlackBytes`, a round on its way (a quarter of a lot, as
+  it came and cut in pieces), and the tables of the copy and its spare. -/
+def playing (c : TvCaps) : Nat := tvAhead c + (c.behind + 256) + 2 * (c.lot / 4) + 2 * table c
+
+def tvWorst (c : TvCaps) : Nat := opening c + playing c
+
+theorem tv_worst_fits (small : Bool) : tvWorst (tvCaps small) ≤ (tvCaps small).room := by
+  cases small <;> decide
+
+/-- `room` of `tvLimits`: [held] is the film's buffer, its own sound kept aside, the pictures and the app. -/
+def tvRoom (small : Bool) (heap held : Nat) : Bool := decide (held + (tvCaps small).room ≤ heap)
+
+/-- Where it's offered, all of it fits beside the film at once. -/
+theorem offered_only_with_room (small : Bool) (heap held : Nat) (h : tvRoom small heap held = true) :
+    held + tvWorst (tvCaps small) ≤ heap := by
+  have := tv_worst_fits small
+  simp [tvRoom] at h
+  omega
+
+/-- `tvHeld`: `veraTvBufferBytes`, the two budgets of `VeraOwnText` and `pictureMemory`. -/
+def tvHeld (lowRam weak : Bool) (heap : Nat) : Nat :=
+  max (32 * mib) (min (heap / 4) (if lowRam then 64 * mib else 96 * mib)) +
+    (if lowRam then 0 else min (12 * mib) (heap / 16) + min (16 * mib) (heap / 12)) +
+    (if weak then min (40 * mib) (heap / 8) else min (80 * mib) (heap / 6)) + 20 * mib
+
+/-- An app with 192 MiB on a weak box has it, one with 128 doesn't, and every box that isn't small does. -/
+theorem weak_192 (lowRam : Bool) : tvRoom true (192 * mib) (tvHeld lowRam true (192 * mib)) = true := by cases lowRam <;> decide
+theorem weak_128 (lowRam : Bool) : tvRoom true (128 * mib) (tvHeld lowRam true (128 * mib)) = false := by cases lowRam <;> decide
+theorem large_always (heap : Nat) (h : smallBox false heap = false) : tvRoom false heap (tvHeld false false heap) = true := by
+  have big : 384 * 1024 ≤ heap := by
+    have := of_decide_eq_false (by simpa [smallBox] using h : decide (heap < 384 * mib) = false)
+    simp only [mib] at this
+    omega
+  simp [tvRoom, tvHeld, tvCaps, mib]
+  omega
+
+/-! Which copies get their turn (`BorrowPool`): `fits` says for each whether it's one that can be used. At most `atOnce` are held, and one
+  that's no good makes room for the next, so a good copy is never passed over because two bad ones came first. -/
+
+/-- How many are opened: from the front, until `atOnce` of them fit. -/
+def opened : Nat → List Bool → Nat
+  | 0, _ => 0
+  | _, [] => 0
+  | n + 1, true :: rest => opened n rest + 1
+  | n + 1, false :: rest => opened (n + 1) rest + 1
+
+theorem held_at_most (atOnce : Nat) (fits : List Bool) : ((fits.take (opened atOnce fits)).filter id).length ≤ atOnce := by
+  induction fits generalizing atOnce with
+  | nil => cases atOnce <;> simp [opened]
+  | cons f rest ih =>
+    cases atOnce with
+    | zero => simp [opened]
+    | succ n =>
+      cases f
+      · simpa [opened] using ih (n + 1)
+      · simpa [opened] using ih n
+
+theorem bad_ones_dont_hide_a_good_one (atOnce : Nat) (h : 0 < atOnce) (bad : Nat) (rest : List Bool) :
+    bad < opened atOnce (List.replicate bad false ++ true :: rest) := by
+  obtain ⟨n, rfl⟩ : ∃ n, atOnce = n + 1 := ⟨atOnce - 1, by omega⟩
+  induction bad with
+  | zero => simp [opened]
+  | succ k ih => simpa [List.replicate_succ, opened] using ih
+
+/-! Who hears the sound output: each renderer says so as it's made, and the last one is heard. -/
+
+def heardBy (made : List AudioRenderer) : Option AudioRenderer := made.getLast?
+
+/-- Ours is made where Media3 made its own, before FFmpeg's: the same one is heard as without it. -/
+theorem same_one_hears : heardBy [.mediacodec, .mediacodec, .ffmpeg] = heardBy [.mediacodec, .ffmpeg] := rfl
+
+/-- Made after them all, it would have been another one. -/
+theorem made_last_changes_it : heardBy [.mediacodec, .ffmpeg, .mediacodec] ≠ heardBy [.mediacodec, .ffmpeg] := by decide
 
 end BorrowAudio

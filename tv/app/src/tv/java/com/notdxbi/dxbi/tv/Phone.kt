@@ -1,5 +1,6 @@
 package com.notdxbi.dxbi.tv
 
+import android.app.ActivityManager
 import android.content.Context
 import android.os.Build
 import android.os.Handler
@@ -55,7 +56,7 @@ object Phone {
     /** The screens' way into the page (null while the page is what shows) */
     private var engine: Engine? = null
     private var page: TvPageLoad? = null
-    /** Live [Stremio] instance while native TV screens are attached (null on released web TV). */
+    /** The account of the screens ([TvApp] puts it here): the player over them asks it who watches. Null on the web TV app. */
     @Volatile
     internal var stremio: Stremio? = null
 
@@ -89,7 +90,7 @@ object Phone {
     }
 
     /** Pictures kept in memory: less on the many TVs with 1.5 to 2 GB, where Android takes the page's memory back first */
-    private fun pictureMemory(context: Context): Long {
+    internal fun pictureMemory(context: Context): Long {
         val heap = Runtime.getRuntime().maxMemory()
         return if (tvWeak(context)) minOf(40L * 1024 * 1024, heap / 8) else minOf(80L * 1024 * 1024, heap / 6)
     }
@@ -217,13 +218,20 @@ object Phone {
 private class TvPlayerHooks(private val host: PlayerHost, stream: JSONObject) : PlayerHooks {
     private val veraPlayback by lazy { VeraPlayback(host, stream, saved = false, tv = true) }
     private val prefs by lazy { VeraPlayerPrefs(host.activity, stream.optString("viewer"), stream.optString("veraTitle").ifEmpty { stream.optString("metaId") }) }
-    private val borrowLimits by lazy { BorrowRules.limits(tv = true, lowRam = tvWeak(host.activity), maxHeapBytes = Runtime.getRuntime().maxMemory()) }
+    private val borrowLimits by lazy {
+        val heap = Runtime.getRuntime().maxMemory()
+        val lowRam = host.activity.getSystemService(ActivityManager::class.java)?.isLowRamDevice != false
+        BorrowRules.tvLimits(tvWeak(host.activity), heap, BorrowRules.tvHeld(lowRam, heap, Phone.pictureMemory(host.activity)))
+    }
+    /** Languages the video doesn't have, from another copy: only over native screens, whose page knows the copies */
     private val borrowedAudio: BorrowedAudio by lazy {
         BorrowedAudio(
             host, stream, prefs, listener = null,
-            possible = BorrowRules.tvPossible(BuildConfig.NATIVE_TV, veraPlayback.streaming, borrowLimits.allowed),
+            possible = veraPlayback.streaming && borrowLimits.room,
             onWait = veraPlayback::reloading,
             limits = borrowLimits,
+            lineBps = veraPlayback::lineBps,
+            filmBps = veraPlayback::filmBps,
         )
     }
     private var session: MediaSession? = null

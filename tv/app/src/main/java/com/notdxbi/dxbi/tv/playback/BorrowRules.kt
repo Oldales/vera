@@ -47,13 +47,22 @@ data class BorrowCandidate<T>(
 /** Result of choosing a winner and optional spare from fitting candidates */
 data class BorrowChoice<T>(val winner: T, val spare: T?, val allOverCapFallback: Boolean)
 
-/** Memory and concurrency limits for borrowed audio (`BorrowAudioSpec.lean`, section 9). */
+/**
+ * What borrowed sound may take of the app's memory (`BorrowAudioSpec.lean`, section 9). As it stands here it's the phone's;
+ * [BorrowRules.tvLimits] has a TV's, whose app gets much less.
+ */
 data class BorrowLimits(
-    val maxParallelOpens: Int = BorrowRules.MOST_COPIES,
-    val maxMp4IndexBytes: Long = 24L shl 20,
-    val maxMkvPartBytes: Long = 16L shl 20,
-    val maxBehindBytes: Long = Long.MAX_VALUE,
-    val allowed: Boolean = true,
+    /** Copies whose index is held while one is chosen: another is only opened once one of them was no good */
+    val copiesAtOnce: Int = BorrowRules.MOST_COPIES,
+    val mp4IndexBytes: Long = 24L shl 20,
+    /** An MKV's list of places, or any other part of its header */
+    val mkvPartBytes: Long = 16L shl 20,
+    val mp4Samples: Int = 2_000_000,
+    /** How much sound is loaded in one go, on top of half as much; null: as on the phone. With it only the chosen track's index is kept. */
+    val lotBytes: Long? = null,
+    val behindBytes: Long = BorrowTrack.DEFAULT_BEHIND_BYTES,
+    /** false: there's no room beside the film, so nothing is offered */
+    val room: Boolean = true,
 )
 
 /**
@@ -102,40 +111,35 @@ object BorrowRules {
     /** Parts of a file looked at on the way there: most come with a request that was made anyway */
     const val MOST_OPEN_STEPS = 40
     const val MAX_REQ_PER_SEC = 1.0
-    /** Headroom reserved alongside the TV's own video buffer before offering borrowed audio. */
-    const val TV_MIN_HEADROOM_BYTES = 48L shl 20
-    const val TV_MAX_MP4_INDEX_BYTES = 8L shl 20
-    const val TV_MAX_MKV_PART_BYTES = 8L shl 20
-    const val TV_WEAK_BEHIND_BYTES = 4L shl 20
-    const val TV_NORMAL_BEHIND_BYTES = 12L shl 20
 
-    /** Caps for borrowed audio by device class (`BorrowAudioSpec.lean`, section 9). */
-    fun limits(tv: Boolean, lowRam: Boolean, maxHeapBytes: Long): BorrowLimits {
-        if (!tv) return BorrowLimits()
-        val videoBufferBytes = veraTvBufferBytes(lowRam, maxHeapBytes).toLong()
-        val allowed = maxHeapBytes >= videoBufferBytes + TV_MIN_HEADROOM_BYTES
-        return if (lowRam) {
-            BorrowLimits(
-                maxParallelOpens = 2,
-                maxMp4IndexBytes = TV_MAX_MP4_INDEX_BYTES,
-                maxMkvPartBytes = TV_MAX_MKV_PART_BYTES,
-                maxBehindBytes = TV_WEAK_BEHIND_BYTES,
-                allowed = allowed,
-            )
-        } else {
-            BorrowLimits(
-                maxParallelOpens = if (maxHeapBytes < 256L shl 20) 2 else MOST_COPIES,
-                maxMp4IndexBytes = TV_MAX_MP4_INDEX_BYTES,
-                maxMkvPartBytes = TV_MAX_MKV_PART_BYTES,
-                maxBehindBytes = TV_NORMAL_BEHIND_BYTES,
-                allowed = allowed,
-            )
-        }
+    /** What a TV's borrowed sound can take at its worst: one plays while another language's copies are opened (`tvWorst`) */
+    const val TV_SMALL_ROOM = 72L shl 20
+    const val TV_ROOM = 160L shl 20
+    /** The app itself, without what's counted: an estimate */
+    const val TV_APP_BYTES = 20L shl 20
+
+    /**
+     * [weak]: a box with little memory (`tvWeak`). [heap]: the most this app may take. [held]: what the film's buffer, its own
+     * sound kept aside and the pictures may take of that ([tvHeld]).
+     */
+    fun tvLimits(weak: Boolean, heap: Long, held: Long): BorrowLimits {
+        val small = weak || heap < 384L shl 20
+        return BorrowLimits(
+            copiesAtOnce = if (small) 2 else MOST_COPIES,
+            mp4IndexBytes = 8L shl 20,
+            mkvPartBytes = 3L shl 20,
+            mp4Samples = if (small) 450_000 else 1_000_000,
+            lotBytes = if (small) 8L shl 20 else 16L shl 20,
+            behindBytes = BorrowTrack.behindBudgetBytes(weak, heap),
+            room = heap - held >= if (small) TV_SMALL_ROOM else TV_ROOM,
+        )
     }
 
-    /** Whether TV borrowing is enabled: native TV Beta only, streaming progressive file, with heap headroom. */
-    fun tvPossible(nativeTv: Boolean, streaming: Boolean, allowed: Boolean): Boolean =
-        nativeTv && streaming && allowed
+    /** [lowRam]: Android calls it a low-memory device, which is what the film's buffer and its kept sound go by. [pictures]: the
+     *  screens' picture memory. */
+    fun tvHeld(lowRam: Boolean, heap: Long, pictures: Long): Long = veraTvBufferBytes(lowRam, heap).toLong() + pictures + TV_APP_BYTES +
+        VeraOwnText.defaultAudioBudget(tv = true, lowRam = lowRam, maxHeapBytes = heap) +
+        VeraOwnText.defaultActiveAudioBudget(tv = true, lowRam = lowRam, maxHeapBytes = heap)
 
     /** Small MKVs on single-piece hosts may be read sequentially up to this total bitrate (5 Mb/s). */
     const val SMALL_MKV_MAX_BPS = 5_000_000L

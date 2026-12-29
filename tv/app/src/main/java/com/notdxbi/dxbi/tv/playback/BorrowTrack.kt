@@ -18,7 +18,7 @@ import java.io.IOException
 @OptIn(UnstableApi::class)
 class BorrowTrack(
     private val reader: BorrowReader, format: Format, private val listener: VeraSoundListener?, private val link: BorrowLink?,
-    private val maxBehindBytes: Long,
+    private val maxBehindBytes: Long = DEFAULT_BEHIND_BYTES,
     private val lost: (IOException) -> Unit,
 ) {
     val format: Format = format.buildUpon().setId(ID).setSelectionFlags(0).build()
@@ -238,9 +238,7 @@ class BorrowTrack(
         if (!told) lost(e)
     }
 
-    internal fun retainedBehindBytes(): Long = synchronized(lock) { (0 until at).sumOf { samples[it].data.size.toLong() } }
-
-    internal fun take(more: List<BorrowSample>) {
+    private fun take(more: List<BorrowSample>) {
         for (s in more) if (s.timeUs >= from - NEAR_US) samples += s
         trimBehindLocked()
     }
@@ -334,7 +332,7 @@ class BorrowTrack(
     companion object {
         /** The track's id in the player's lists */
         const val ID = "vera:borrowed"
-        /** Size-based behind buffer (12 MiB normal, 3 MiB low-RAM) counting real heap overhead. */
+        /** What's kept behind the player, on phone and TV (12 MiB, 3 MiB with little memory), counting real heap overhead. */
         const val DEFAULT_BEHIND_BYTES = 12L shl 20
         const val LOW_RAM_BEHIND_BYTES = 3L shl 20
         /** Conservative per-sample overhead on 64-bit ART (BorrowSample + ByteArray header + ArrayList slot). */
@@ -344,7 +342,7 @@ class BorrowTrack(
         fun sampleBytes(dataSize: Int): Long =
             ((dataSize.coerceAtLeast(0).toLong() + 7L) and 7L.inv()) + SAMPLE_OVERHEAD_BYTES
 
-        /** [heap]: the most memory the app may take. With little of it the video's buffer is the small one too (`VeraPlayback`). */
+        /** [lowRam]: on a TV `tvWeak`. [heap]: the most memory the app may take. With little of it the video's buffer is the small one too (`VeraPlayback`). */
         fun behindBudgetBytes(lowRam: Boolean, heap: Long = Runtime.getRuntime().maxMemory()): Long =
             if (lowRam || heap < 384L shl 20) LOW_RAM_BEHIND_BYTES else DEFAULT_BEHIND_BYTES
 

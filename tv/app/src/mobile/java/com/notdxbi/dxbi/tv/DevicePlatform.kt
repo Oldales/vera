@@ -8,6 +8,7 @@ import com.notdxbi.dxbi.tv.phone.StreamOption
 import com.notdxbi.dxbi.tv.phone.ui.library.VeraSaved
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraAppIcon
 import com.notdxbi.dxbi.tv.playback.BorrowSubtitleMkv
+import com.notdxbi.dxbi.tv.playback.BorrowTextIndex
 import com.notdxbi.dxbi.tv.playback.CastMediaSpec
 import com.notdxbi.dxbi.tv.playback.SeekPreviewCache
 import org.json.JSONObject
@@ -54,5 +55,5 @@ internal object DevicePlatform : VeraPlatform {
     override fun indexBorrowSubtitles(
         body: Long, first: Long, fileSize: Long, scale: Long,
         tracks: ByteArray, cues: ByteArray, durationMs: Long, attachmentsAt: Long,
-    ): Any? = BorrowSubtitleMkv.indexOrNull(body, first, fileSize, scale, tracks, cues, durationMs, attachmentsAt)
+    ): BorrowTextIndex? = BorrowSubtitleMkv.indexOrNull(body, first, fileSize, scale, tracks, cues, durationMs, attachmentsAt)
 }

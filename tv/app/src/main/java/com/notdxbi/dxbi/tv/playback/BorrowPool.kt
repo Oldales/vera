@@ -5,6 +5,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -70,7 +71,8 @@ internal class BorrowOpenOutcome(
 /**
  * Opens up to [BorrowRules.MOST_COPIES] candidate headers concurrently, waits up to [settleMs] after the
  * first fitting copy that sends pieces arrives (capped by [openMs] total), ranks the winner and optional spare, and closes
- * every loser (plus the spare's socket) immediately.
+ * every loser (plus the spare's socket) immediately. No more than [atOnce] are opened or held open at a time: one that's no good
+ * makes room for the next.
  */
 internal object BorrowPool {
     /** For a service that takes its time to answer: with a first copy open it's [SETTLE_MS] */
@@ -86,10 +88,10 @@ internal object BorrowPool {
         openOne: suspend (copy: BorrowCopySpec, registerCancel: (() -> Unit) -> Unit, addStats: (Int, Long) -> Unit) -> BorrowOpened?,
         openMs: Long = OPEN_MS,
         settleMs: Long = SETTLE_MS,
-        maxCopies: Int = BorrowRules.MOST_COPIES,
+        atOnce: Int = BorrowRules.MOST_COPIES,
         nowMs: () -> Long = { System.nanoTime() / 1_000_000 },
     ): BorrowOpenOutcome {
-        val list = copies.take(maxCopies.coerceIn(1, BorrowRules.MOST_COPIES))
+        val list = copies.take(BorrowRules.MOST_COPIES)
         if (list.isEmpty() || !stillAllowed()) {
             return BorrowOpenOutcome(null, null, 0L, 0, 0L, 0, 0, false)
         }
@@ -108,6 +110,7 @@ internal object BorrowPool {
         var handedOff = false
 
         try {
+            val room = Semaphore(atOnce.coerceAtLeast(1))
             supervisorScope {
                 val jobs = list.mapIndexed { idx, copy ->
                     async {
@@ -119,6 +122,7 @@ internal object BorrowPool {
                                 totalBytes.addAndGet(b)
                             }
                         }
+                        room.acquire()
                         try {
                             got = openOne(copy, { stop ->
                                 val alreadyCancelled = synchronized(cancelLock) {
@@ -129,7 +133,7 @@ internal object BorrowPool {
                             got?.let { addStats(it.requests, it.bytes) }
                         } finally {
                             val stop = synchronized(cancelLock) { cancels[idx].also { cancels[idx] = null } }
-                            if (got == null) stop?.invoke()
+                            if (got == null) { stop?.invoke(); room.release() }
                             // (also when it threw: the others aren't kept waiting for it)
                             results.trySend(Result(idx, got))
                         }
@@ -140,7 +144,8 @@ internal object BorrowPool {
                     var received = 0
                     var settleDeadlineMs = Long.MAX_VALUE
                     val hardDeadlineMs = nowMs() + openMs
-                    while (received < list.size) {
+                    // (those still waiting for room won't get it once as many fit as may be held)
+                    while (received < list.size && collected.size < atOnce) {
                         val now = nowMs()
                         val remaining = minOf(hardDeadlineMs, settleDeadlineMs) - now
                         if (remaining <= 0L) break

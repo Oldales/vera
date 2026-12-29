@@ -96,4 +96,22 @@ class BorrowFfRoutingTest {
             assertEquals(MimeTypes.AUDIO_AAC, g.getFormat(0).sampleMimeType)
         }
     }
+
+    /** Media3 makes its own renderer, then FFmpeg's, and each tells the sound output to report to it: the last one is heard. Ours is
+     *  made in the place of the first, so that stays FFmpeg's (`same_one_hears` in the spec). */
+    @Test
+    fun oursIsMadeBeforeTheOnesAfterIt() {
+        fun renderer(name: String) = java.lang.reflect.Proxy.newProxyInstance(javaClass.classLoader, arrayOf(androidx.media3.exoplayer.Renderer::class.java)) { _, m, _ ->
+            when (m.name) { "toString", "getName" -> name; else -> null }
+        } as androidx.media3.exoplayer.Renderer
+        val unsafe = Class.forName("sun.misc.Unsafe").getDeclaredField("theUnsafe").apply { isAccessible = true }.get(null) as sun.misc.Unsafe
+        val medias = unsafe.allocateInstance(androidx.media3.exoplayer.audio.MediaCodecAudioRenderer::class.java) as androidx.media3.exoplayer.Renderer
+        val made = ArrayList<String>()
+        val own = VeraAudioRenderers { made += "ours"; renderer("ours") }
+        own.add(medias) // (as DefaultRenderersFactory.buildAudioRenderers does: at the end, then the extensions by their place)
+        made += "ffmpeg"
+        own.add(1, renderer("ffmpeg"))
+        assertEquals(listOf("ours", "ffmpeg"), made)
+        assertEquals(listOf("ours", "ffmpeg"), own.map { it.toString() })
+    }
 }

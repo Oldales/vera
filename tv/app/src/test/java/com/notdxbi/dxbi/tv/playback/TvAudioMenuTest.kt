@@ -99,4 +99,16 @@ class TvAudioMenuTest {
         assertNotEquals(getting, failed)
         assertNotEquals(idle1, opened)
     }
+
+    /** With a language's versions open the remote is on one of them: the one it picked stays the same row while it's got, plays and is lost */
+    @Test
+    fun aPickedVersionKeepsItsRow() {
+        val spanish = BorrowLanguage("Spanish", "spa")
+        val before = TvAudioMenu.versionId(AudioVersion.Elsewhere(spanish), has = null)
+        val plays = AudioVersion.Track(track(BorrowTrack.ID, "spa", selected = true), borrowed = true)
+        assertEquals(before, TvAudioMenu.versionId(plays, has = spanish))
+        // (another one's row is another one's)
+        assertNotEquals(before, TvAudioMenu.versionId(AudioVersion.Elsewhere(BorrowLanguage("French", "fra")), has = spanish))
+        assertEquals("0:1", TvAudioMenu.versionId(AudioVersion.Track(track("0:1", "spa"), borrowed = false), has = spanish))
+    }
 }

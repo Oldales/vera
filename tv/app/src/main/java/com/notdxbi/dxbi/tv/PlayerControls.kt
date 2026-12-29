@@ -142,7 +142,10 @@ class PlayerControls(
     private var languages = LanguageMenu(emptyList())
     private var openLanguage: String? = null
     private var lastTrackSignature: String? = null
-    private var drawingTracks = false
+    /** The language a version's row belongs to, by their keys: the remote goes there when that row is gone */
+    private val rowLanguage = HashMap<String, String>()
+    /** (posted: one press can change several things at once, and rows aren't replaced while one of them is being pressed) */
+    private val borrowChanged = Runnable { if (panelOpen && (trackPage == TrackPage.AUDIO || trackPage == TrackPage.MORE_AUDIO)) redrawTracks() }
     /** The subtitle just asked for ("": whichever the switch brings back). The player says it's on only a moment later, or
      *  seconds later when it has to be loaded, and an HLS video is made anew for it, without the addons' at first. Till then the menu
      *  shows it as on, among the rows it had ([shownSubtitles]). */
@@ -250,7 +253,8 @@ class PlayerControls(
         prefs.zoom?.let { zoom.set(it) }
         exo.addListener(trackListener)
         borrowed?.onStateChanged = {
-            if (!drawingTracks && panelOpen && (trackPage == TrackPage.AUDIO || trackPage == TrackPage.MORE_AUDIO)) redrawTracks()
+            handler.removeCallbacks(borrowChanged)
+            handler.post(borrowChanged)
         }
         tracks.restoreIfReady()
     }
@@ -395,6 +399,7 @@ class PlayerControls(
         trackPage = null
         lastTrackSignature = null
         rowKeys.clear()
+        rowLanguage.clear()
         panelRows.removeAllViews()
         panel.visibility = View.VISIBLE
     }
@@ -555,38 +560,25 @@ class PlayerControls(
         languages = LanguageMenu(if (page == TrackPage.AUDIO) tracks.audioMenuLanguages() else tracks.subtitleMenuLanguages())
         openLanguage = null
         lastTrackSignature = null
-        if (page == TrackPage.AUDIO && borrowed?.possible == true) {
-            drawingTracks = true
-            try { borrowed.look() } finally { drawingTracks = false }
-        }
+        if (page == TrackPage.AUDIO) borrowed?.look()
         showTracks(page)
     }
 
     private fun showTracks(page: TrackPage, focus: String? = null) {
-        if (page == TrackPage.AUDIO || page == TrackPage.MORE_AUDIO) {
-            val sig = currentAudioSignature(page)
-            if (trackPage == page && sig == lastTrackSignature && panelRows.childCount > 0) return
-            openPanel(opener ?: return, page.title)
-            trackPage = page
-            drawingTracks = true
-            try { audioRows(page) } finally { drawingTracks = false }
-            lastTrackSignature = sig
-            rowKeys[focus]?.requestFocus() ?: focusFirst()
-            return
-        }
+        // (the same rows again would only say themselves twice to a screen reader)
+        val looks = if (page == TrackPage.AUDIO || page == TrackPage.MORE_AUDIO) currentAudioSignature(page) else null
+        if (looks != null && trackPage == page && looks == lastTrackSignature) return
+        // (of a version that's gone, its language: read before the rows are)
+        val near = focus?.let(rowLanguage::get)
         openPanel(opener ?: return, page.title)
         trackPage = page
-        drawingTracks = true
-        try {
-            when (page) {
-                TrackPage.SUBTITLES, TrackPage.MORE_SUBTITLES -> subtitleRows(page)
-                TrackPage.TIMING -> timingRows()
-                TrackPage.AUDIO, TrackPage.MORE_AUDIO -> Unit
-            }
-        } finally {
-            drawingTracks = false
+        lastTrackSignature = looks
+        when (page) {
+            TrackPage.SUBTITLES, TrackPage.MORE_SUBTITLES -> subtitleRows(page)
+            TrackPage.AUDIO, TrackPage.MORE_AUDIO -> audioRows(page)
+            TrackPage.TIMING -> timingRows()
         }
-        rowKeys[focus]?.requestFocus() ?: focusFirst()
+        (rowKeys[focus] ?: rowKeys[near])?.requestFocus() ?: focusFirst()
     }
 
     /** The open page as things are now, the remote where it was */
@@ -665,18 +657,14 @@ class PlayerControls(
     private fun audioRows(page: TrackPage) {
         val all = currentAudioLanguages()
         val looking = borrowed?.looking == true
-        if (looking) note(TvAudioMenu.LOOKING)
-        if (all.isEmpty()) {
-            if (!looking) row(TvAudioMenu.EMPTY, false) {}
-            return
-        }
+        if (all.isEmpty() && !looking) { row(TvAudioMenu.EMPTY, false) {}; return }
         val getting = borrowed?.getting
         val failed = borrowed?.failed.orEmpty()
         languageRows(
             all, page, TrackPage.MORE_AUDIO,
             plays = { it is AudioVersion.Track && it.option.isSelected },
             can = { it !is AudioVersion.Track || it.option.isSupported },
-            id = TvAudioMenu::versionId,
+            id = { TvAudioMenu.versionId(it, borrowed?.has) },
             getting = getting != null,
             failed = { it is AudioVersion.Elsewhere && it.language in failed },
             value = { TvAudioMenu.statusText(it, getting, failed) },
@@ -689,6 +677,8 @@ class PlayerControls(
                 is AudioVersion.Elsewhere -> borrowed?.pick(v.language)
             }
         }
+        // (last: that's where they come, so no row moves when it's gone)
+        if (looking) note(TvAudioMenu.LOOKING)
     }
 
     private fun timingRows() {
@@ -748,7 +738,9 @@ class PlayerControls(
             if (open) language.versions.forEachIndexed { i, v ->
                 val chosen = plays(v.of)
                 val vStatus = value(v.of)
-                trackRow(v.title, "version ${id(v.of) ?: i}", on = chosen, value = vStatus, detail = v.detail, version = true, can = can(v.of)) {
+                val key = "version ${id(v.of) ?: i}"
+                rowLanguage[key] = TvAudioMenu.languageKey(language.key)
+                trackRow(v.title, key, on = chosen, value = vStatus, detail = v.detail, version = true, can = can(v.of)) {
                     if ((!chosen || getting) && can(v.of)) pick(v.of)
                 }
             }
@@ -880,7 +872,7 @@ class PlayerControls(
     }
 }
 
-/** Pure model/state rules for the TV Audio menu in [PlayerControls], matching phone menu text and focus keys. */
+/** What the TV's Audio menu ([PlayerControls]) says, in the phone's words, and how its rows are named. Pure. */
 internal object TvAudioMenu {
     const val LOOKING = "Looking for more languages…"
     const val GETTING = "Getting it…"
@@ -913,10 +905,14 @@ internal object TvAudioMenu {
         else -> ""
     }
 
-    fun versionId(version: AudioVersion): String? = when (version) {
-        is AudioVersion.Track -> version.option.id
-        is AudioVersion.Elsewhere -> "elsewhere:${version.language.code}:${version.language.region}"
+    /** Names a version's row. Another copy's keeps its name when it comes to play and when it's lost, so the remote stays on it.
+     *  [has]: the language that's borrowed now. */
+    fun versionId(version: AudioVersion, has: BorrowLanguage?): String? = when (version) {
+        is AudioVersion.Track -> if (version.borrowed && has != null) elsewhere(has) else version.option.id
+        is AudioVersion.Elsewhere -> elsewhere(version.language)
     }
+
+    private fun elsewhere(l: BorrowLanguage) = "elsewhere:${l.code}:${l.region}"
 
     fun languageKey(key: String): String = "language $key"
 
@@ -934,7 +930,7 @@ internal object TvAudioMenu {
             for (v in l.versions) {
                 val selected = v.of is AudioVersion.Track && v.of.option.isSelected
                 val supported = v.of !is AudioVersion.Track || v.of.option.isSupported
-                append(versionId(v.of).orEmpty()).append('=')
+                append(versionId(v.of, null).orEmpty()).append('=').append(v.title).append('/').append(v.detail).append('/')
                     .append(selected).append('/').append(supported).append('/')
                     .append(statusText(v.of, getting, failed)).append(',')
             }

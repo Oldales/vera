@@ -16,6 +16,9 @@ import androidx.media3.extractor.TrackOutput
 /** A bit of sound as the file has it */
 class BorrowSample(val timeUs: Long, val data: ByteArray)
 
+/** What an MKV's index says of its text subtitles. Only the phone reads it (`BorrowSubtitleIndex`), so shared code just hands it on. */
+interface BorrowTextIndex
+
 /** One sound track of a file, read without the picture. One thread. */
 interface BorrowReader {
     /** The next sound is from here on (a little before) */
@@ -68,26 +71,24 @@ internal class BorrowLook(private val bytes: BorrowBytes, private val head: Byte
 @OptIn(UnstableApi::class)
 abstract class BorrowFile(val durationMs: Long, val sounds: List<Format>, val all: Boolean) {
     abstract fun reader(sound: Int): BorrowReader
-    /** Reads track [sound] over [bytes] instead of the connection used during [open] (needed for spare failover). */
-    open fun reader(sound: Int, bytes: BorrowBytes): BorrowReader = reader(sound)
+    /** Reads track [sound] over [bytes] instead of the connection used during [open] (needed for spare failover). [lotBytes]:
+     *  [BorrowLimits.lotBytes]. */
+    open fun reader(sound: Int, bytes: BorrowBytes, lotBytes: Long? = null): BorrowReader = reader(sound)
     /** Sequential single-range reader for small MKVs on single-piece hosts; null if unsupported (e.g. MP4). */
-    open fun sequentialReader(sound: Int, bytes: BorrowBytes): BorrowReader? = null
-    /** Estimated steady-state request cost for borrowing track [sound]; null if unknown */
-    open fun cost(sound: Int): BorrowCost? = null
-    /** Its text subtitles, which its index says all of: they cost no request. Only an MKV's (phone: `BorrowSubtitleIndex`). */
-    open val subtitles: Any? = null
+    open fun sequentialReader(sound: Int, bytes: BorrowBytes, lotBytes: Long? = null): BorrowReader? = null
+    /** Estimated steady-state request cost for borrowing track [sound], [lotBytes] at a time; null if unknown */
+    open fun cost(sound: Int, lotBytes: Long? = null): BorrowCost? = null
+    /** Its text subtitles, which its index says all of: they cost no request. Only an MKV's, on the phone. */
+    open val subtitles: BorrowTextIndex? = null
 
     companion object {
-        /** Throws [BorrowRefused] for a file its sound can't be read from on its own */
-        fun open(
-            bytes: BorrowBytes,
-            maxMp4IndexBytes: Long = BorrowMp4.MOST_INDEX,
-            maxMkvPartBytes: Long = BorrowMkv.MOST_PART,
-        ): BorrowFile {
+        /** Throws [BorrowRefused] for a file its sound can't be read from on its own. [pick]: the one track that will be read, or -1;
+         *  only that one's index is kept then. */
+        fun open(bytes: BorrowBytes, limits: BorrowLimits = BorrowLimits(), pick: ((List<Format>) -> Int)? = null): BorrowFile {
             val head = bytes.read(0, HEAD)
             return when {
-                head.size > 12 && String(head, 4, 4, Charsets.ISO_8859_1) == "ftyp" -> BorrowMp4.open(bytes, head, maxMp4IndexBytes)
-                head.size > 12 && head[0] == 0x1A.toByte() && head[1] == 0x45.toByte() && head[2] == 0xDF.toByte() -> BorrowMkv.open(bytes, head, maxMkvPartBytes)
+                head.size > 12 && String(head, 4, 4, Charsets.ISO_8859_1) == "ftyp" -> BorrowMp4.open(bytes, head, limits, pick)
+                head.size > 12 && head[0] == 0x1A.toByte() && head[1] == 0x45.toByte() && head[2] == 0xDF.toByte() -> BorrowMkv.open(bytes, head, limits.mkvPartBytes)
                 else -> throw BorrowRefused("neither MKV nor MP4")
             }
         }

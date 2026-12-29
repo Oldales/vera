@@ -25,6 +25,7 @@ import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import com.notdxbi.dxbi.tv.phone.ui.library.VeraSaved
+import com.notdxbi.dxbi.tv.playback.BorrowLimits
 import com.notdxbi.dxbi.tv.playback.BorrowSubtitleIndex
 import com.notdxbi.dxbi.tv.playback.BorrowSubtitlePlayer
 import com.notdxbi.dxbi.tv.playback.BorrowSubtitleRules
@@ -159,6 +160,7 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
             filmBps = veraPlayback::filmBps,
             onSubtitles = { copy, index, link -> (index as? BorrowSubtitleIndex)?.let { borrowedSubs.remember(copy, it, link.size, link.ledUrl, link.lastDispositions) } },
             onWorking = ::subtitlesWait,
+            limits = BorrowLimits(behindBytes = BorrowTrack.behindBudgetBytes(activity.getSystemService(android.app.ActivityManager::class.java)?.isLowRamDevice == true)),
         )
     }
     // Vera: and the text subtitles in one

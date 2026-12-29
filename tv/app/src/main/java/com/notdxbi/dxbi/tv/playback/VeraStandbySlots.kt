@@ -9,6 +9,7 @@ import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.TrackGroup
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.RendererCapabilities
 import androidx.media3.exoplayer.audio.AudioRendererEventListener
 import androidx.media3.exoplayer.audio.AudioSink
@@ -138,6 +139,16 @@ object VeraStandbySlots {
         val rendererCount: Int
         fun groupIds(rendererIndex: Int): List<String?>
     }
+}
+
+/**
+ * Where Media3 puts the audio renderers it makes: its [MediaCodecAudioRenderer] is replaced by [ours] at once, before it makes the
+ * next one. Each renderer tells the sound output as it's made that it wants to hear from it, and the last one is heard, so one made
+ * after the others would take that from FFmpeg's.
+ */
+@OptIn(UnstableApi::class)
+internal class VeraAudioRenderers(private val ours: () -> Renderer) : ArrayList<Renderer>() {
+    override fun add(element: Renderer): Boolean = super.add(if (element is MediaCodecAudioRenderer) ours() else element)
 }
 
 /**
