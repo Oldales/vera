@@ -31,11 +31,14 @@ import com.notdxbi.dxbi.tv.playback.LanguageMenu
 import com.notdxbi.dxbi.tv.playback.MenuLanguage
 import com.notdxbi.dxbi.tv.playback.PlayerTrackController
 import com.notdxbi.dxbi.tv.playback.SubtitleChoice
+import com.notdxbi.dxbi.tv.playback.VeraChapter
+import com.notdxbi.dxbi.tv.playback.VeraChapters
 import com.notdxbi.dxbi.tv.playback.VeraLanguageMenu
 import com.notdxbi.dxbi.tv.playback.VeraPlaySpeed
 import com.notdxbi.dxbi.tv.playback.VeraPlayerPrefs
 import com.notdxbi.dxbi.tv.playback.VeraQualities
 import com.notdxbi.dxbi.tv.playback.VeraQuality
+import com.notdxbi.dxbi.tv.playback.VeraSeekMode
 import com.notdxbi.dxbi.tv.playback.createExoTrackController
 import com.notdxbi.dxbi.tv.playback.veraJump
 
@@ -57,6 +60,7 @@ interface Controls {
     fun party(on: Boolean, code: String, people: List<String>)
     fun fit(widthDp: Int, upright: Boolean)
     fun skipsUpdated(list: List<Segment>) {}
+    fun chaptersUpdated(list: List<VeraChapter>, durationMs: Long) {}
     fun lateSubtitlesUpdated(list: List<LateSubtitle>) {}
     /** This one couldn't be had; true when another was turned on instead */
     fun lateSubtitleFailed(sub: LateSubtitle): Boolean = false
@@ -162,7 +166,8 @@ class PlayerControls(
         }
     }
 
-    private val buttons = listOf(R.id.ctl_play, R.id.ctl_rewind, R.id.ctl_forward, R.id.ctl_next, R.id.ctl_stats, R.id.ctl_picture, R.id.ctl_speed, R.id.ctl_subtitles, R.id.ctl_audio, R.id.ctl_quality, R.id.ctl_party)
+    private var chapters: List<VeraChapter> = emptyList()
+    private val buttons = listOf(R.id.ctl_play, R.id.ctl_rewind, R.id.ctl_forward, R.id.ctl_next, R.id.ctl_chapters, R.id.ctl_stats, R.id.ctl_picture, R.id.ctl_speed, R.id.ctl_subtitles, R.id.ctl_audio, R.id.ctl_quality, R.id.ctl_party)
         .map { activity.findViewById<View>(it) }
 
     // (Vera, REV 128: setHasNext changes it while playing)
@@ -189,6 +194,7 @@ class PlayerControls(
         click(R.id.ctl_forward) { seek(+1); paint() }
         click(R.id.ctl_next) { if (nextAvailable) leave(true) }
         activity.findViewById<View>(R.id.ctl_next).visibility = if (hasNext) View.VISIBLE else View.GONE
+        click(R.id.ctl_chapters) { showChapters(it) }
         click(R.id.ctl_stats) { showStats(it) }
         click(R.id.ctl_picture) { showPicture(it) }
         click(R.id.ctl_speed) { showSpeed(it) }
@@ -695,6 +701,32 @@ class PlayerControls(
         View(activity).apply { setBackgroundColor(Color.argb(30, 255, 255, 255)) },
         LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)).apply { setMargins(dp(12), dp(6), dp(12), dp(6)) },
     )
+
+    override fun chaptersUpdated(list: List<VeraChapter>, durationMs: Long) {
+        chapters = list
+        line.chapterMarks = VeraChapters.cutFractions(list, durationMs)
+        val button = activity.findViewById<View>(R.id.ctl_chapters)
+        val show = list.isNotEmpty()
+        val hadFocus = button.hasFocus()
+        val visibility = if (show) View.VISIBLE else View.GONE
+        if (button.visibility != visibility) {
+            button.visibility = visibility
+            if (hadFocus && !show) play.requestFocus()
+            activity.refit()
+        }
+    }
+
+    private fun showChapters(from: View) {
+        openPanel(from, "Chapters")
+        val active = VeraChapters.indexAt(chapters, exo.currentPosition)
+        for ((i, ch) in chapters.withIndex()) {
+            row(VeraChapters.displayTitle(ch, i), i == active, detail = time(ch.startMs), key = "ch$i") {
+                exo.veraJump(ch.startMs, VeraSeekMode.PART_MS)
+                paint()
+            }
+        }
+        focusFirst()
+    }
 
     private fun showStats(from: View) {
         openPanel(from, "Stream stats")
