@@ -1,6 +1,7 @@
 package com.notdxbi.dxbi.tv
 
 import android.content.Context
+import com.notdxbi.dxbi.tv.phone.Stremio
 import com.notdxbi.dxbi.tv.phone.StreamOption
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraNotice
 import org.json.JSONObject
@@ -28,4 +29,6 @@ internal object DevicePlatform : VeraPlatform {
     override fun appIcon(context: Context) = "default"
 
     override fun signedOut(context: Context) = Unit
+
+    override fun stremio(): Stremio? = Phone.stremio
 }

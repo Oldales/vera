@@ -6,9 +6,22 @@ import androidx.media3.common.Format
 import androidx.media3.common.TrackGroup
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.decoder.DecoderInputBuffer
+import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.FormatHolder
 import androidx.media3.exoplayer.source.SampleStream
 import java.io.IOException
+
+/** Sound as its file has it, from before a place to after another */
+class BorrowWindow(val format: Format, val samples: List<BorrowSample>)
+
+/** Writes down whether a borrowed sound is in time, and does nothing with it. Main thread. */
+interface BorrowCheck {
+    /** [first]: the id of the video's sound that played last. [laterMs]: what the viewer moved the borrowed one by. */
+    fun tick(exo: ExoPlayer, track: BorrowTrack, first: String?, laterMs: Long, tickMs: Long)
+    /** That sound doesn't play any more */
+    fun over()
+    fun close()
+}
 
 /**
  * The sound of another copy, loaded ahead on a thread of its own for the player to read ([Stream]). It loads while the player
@@ -384,7 +397,7 @@ class BorrowTrack(
     companion object {
         /** The track's id in the player's lists */
         const val ID = "vera:borrowed"
-        /** Size-based behind buffer (12 MiB normal, 3 MiB low-RAM) counting real heap overhead. */
+        /** What's kept behind the player, on phone and TV (12 MiB, 3 MiB with little memory), counting real heap overhead. */
         const val DEFAULT_BEHIND_BYTES = 12L shl 20
         const val LOW_RAM_BEHIND_BYTES = 3L shl 20
         /** Conservative per-sample overhead on 64-bit ART (BorrowSample + ByteArray header + ArrayList slot). */
@@ -394,7 +407,7 @@ class BorrowTrack(
         fun sampleBytes(dataSize: Int): Long =
             ((dataSize.coerceAtLeast(0).toLong() + 7L) and 7L.inv()) + SAMPLE_OVERHEAD_BYTES
 
-        /** [heap]: the most memory the app may take. With little of it the video's buffer is the small one too (`VeraPlayback`). */
+        /** [lowRam]: on a TV `tvWeak`. [heap]: the most memory the app may take. With little of it the video's buffer is the small one too (`VeraPlayback`). */
         fun behindBudgetBytes(lowRam: Boolean, heap: Long = Runtime.getRuntime().maxMemory()): Long =
             if (lowRam || heap < 384L shl 20) LOW_RAM_BEHIND_BYTES else DEFAULT_BEHIND_BYTES
 

@@ -311,9 +311,17 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   The TV player draws its open menu again after each pick and each change of tracks (`redrawTracks`), and finds the remote's row by its key.
   The iPhone has the same rules in Swift (`ios/Dxbi/Player/LanguageMenu.swift`, `LanguageMenuTests.swift`): change both.
   A part of the sheet that reads the player and is given nothing that changes has to read `changes` itself, or Compose leaves it as it was (the subtitle switch stayed off).
-- **Audio from another copy** (phone only, `BorrowAudioSpec.lean`, how it works in [tv/README.md](tv/README.md)):
-  `BorrowedAudio.kt` decides, `BorrowPool.kt` opens up to four copies side by side, `BorrowRules.kt` has the pure rules (which one
-  plays, which is the spare), `BorrowTrack.kt` loads. A copy that isn't the winner is closed at once; of the spare only the index
+- **Audio from another copy** (phone and native TV beta; shared in `src/main/.../playback/`, `BorrowAudioSpec.lean`, how it works in [tv/README.md](tv/README.md)):
+  `BorrowedAudio.kt` decides, `BorrowPool.kt` opens up to four copies side by side (on a small TV two are held at a time, and a bad one makes room for the next), `BorrowRules.kt` has the pure rules (which one
+  plays, which is the spare), `BorrowTrack.kt` loads. On Android TV `VeraMediaCodecAudioRenderer` (`VeraStandbySlots.kt`) keeps
+  `BORROW_FF_IDS` off `MediaCodecAudioRenderer` so HDMI passthrough never steals a standby slot, while the TV's own tracks stay untouched.
+  It takes the place of Media3's as that is made (`VeraAudioRenderers`): each audio renderer makes itself the sound output's listener, and the
+  last one made stays it, so one made after FFmpeg's would silence that.
+  What a TV may hold is `BorrowLimits` (`tvLimits`, `tvHeld`), added up in the proof: anything new that keeps bytes needs its place there.
+  `DevicePlatform.stremio()` returns `VeraSaved.stremio` on phone and `Phone.stremio` on native TV (`null` on web TV).
+  `DevicePlatform.indexBorrowSubtitles(...)` stays phone-only so `BorrowSubtitles.kt` remains in `src/mobile/`.
+  `PlayerControls.kt` draws `TvAudioMenu` again only when what it shows changed. A row's key must stay the same while its sound is looked for,
+  comes and goes (`versionId`), or the ring jumps to the top. A copy that isn't the winner is closed at once; of the spare only the index
   is kept, with the file's length, since its link can lead to another file by then. When the sound is lost, what's loaded plays on
   (`stop`, not `close`) while the spare gets ready, once, after 18+, the viewer and the place it led to are asked again.
   A host that is gone never says so: `BorrowRules.givenUp` goes by the clock, not by the player, which says READY and BUFFERING in turns while its sound has run out.
@@ -362,6 +370,7 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   nothing is moved twice. The player resets its line of sound after `BorrowSource` said which sound it reads, and flushes it whenever its clock begins
   again: `onReset` may not forget the sound, `onFlush` starts at nothing. The number on the screen says nothing about what is heard: record the
   sound inside Android (scrcpy's `--audio-source=output`), as the emulator's own recorder is often silent. The offset belongs to two files (`BorrowTiming.files`), so another copy starts at 0.
+  The TV has neither: its `soundShift` is null, and only `PhonePlayer` hands `BorrowedAudio` a `BorrowCheck`.
   `BorrowSyncCheck` only writes numbers down (`borrow-sync.jsonl`): nothing may read them to move or choose a sound, and a line may hold nothing that
   could tell which film it was. `BorrowSyncMatch`'s numbers come from a prototype on 122 pairs: don't tune them on one film.
 - **The dialogue's edge** is a hairline and a soft shade, parts of the text's size (`VeraSubtitleEdge.kt`); Media3's own

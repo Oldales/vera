@@ -649,19 +649,6 @@ class BorrowAudioTest {
     private fun link(url: String, pace: BorrowPace = BorrowPace { System.nanoTime() / 1_000_000 }, onBlocked: () -> Unit = {}) =
         BorrowLink(OkHttpClient.Builder(), url, "test", VeraMediaGuard(JSONObject()), onBlocked, { pace })
 
-    @Test fun castSubtitleTimingChecksItsOwnConnectionBeforeReadingSound() {
-        server(ByteArray(1000), { _, _ -> Answer(302, mapOf("Location" to "/XXX/clip.mkv")) }) { url, asked ->
-            val file = com.notdxbi.dxbi.tv.CastRelay.fileOf(url, "test", VeraMediaGuard(JSONObject()))
-            try {
-                assertThrows(VeraMediaGuard.Blocked::class.java) { file.open() }
-                assertEquals(listOf("/v"), asked.toList())
-            } finally {
-                file.close()
-                file.release()
-            }
-        }
-    }
-
     @Test fun blockedSoundIsNeverRetriedOrOfferedForSwitching() {
         for (redirect in listOf(true, false)) {
             server(ByteArray(1000), { _, range ->

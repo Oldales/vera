@@ -101,7 +101,7 @@ It is off on a connection that counts its data, since the phone gets about as mu
 the file. It stops for the rest of the cast when the TV has to wait for the video twice while the phone reads it too. A phone with its screen off is
 kept awake for it while the video plays.
 
-## Audio From Another Copy (phone player)
+## Audio From Another Copy (phone player and native TV beta)
 
 The player's *Audio* menu also lists the languages the video doesn't have and other streams of the same title say they do. The picture
 stays and only the sound comes from the other file when the two fit; otherwise the player switches files.
@@ -182,8 +182,23 @@ index doesn't name can't be read this way. Numbers go to logcat as `VeraBorrowSu
 are, and the median distance between a dub and the original sound was 10 ms. Of the pairs with other lengths half didn't, which is why those switch. Reading only the
 sound took 3 to 17% of the file, least in large ones.
 
+**Android TV (native TV beta).** The same rules, in the player's *Audio* menu. The film's own sound stays as it was: only the slots for
+borrowed sound are kept from the TV's decoders and its HDMI output (`VeraMediaCodecAudioRenderer`), and FFmpeg decodes those. A TV app
+gets little memory, so `BorrowRules.tvLimits` sets what borrowing may take, all of it at once (`BorrowAudioSpec.lean`, section 9):
+
+| | copies held while choosing | an index | loaded in one go | kept of what was heard | room it needs beside the film |
+|---|---|---|---|---|---|
+| 1–2 GB boxes, or under 384 MiB for the app | 2 | MP4 8 MiB and 450,000 samples, MKV 3 MiB | 8 MiB | 3 MiB | 72 MiB |
+| other TVs | 4 | MP4 8 MiB and a million samples, MKV 3 MiB | 16 MiB | 12 MiB | 160 MiB |
+
+Without that room (an app that gets 128 MiB) it isn't offered. With 192 MiB it just fits. A smaller lot means fewer places of an MKV
+read side by side, so more requests: the estimate a copy is chosen by counts that (`BorrowTvLotsTest`). The web TV app never borrows.
+When no copy can lend its sound, a phone goes on with one of those copies as the video. A TV does so too, but never with one that's
+gone (its server can't be reached, or answers 404): the film plays on, and the menu says *Couldn't get it*.
+There's no *Timing* on TV yet, so `BorrowShift` isn't in its line of sound, and nothing is measured there (`BorrowSyncCheck` is the phone's).
+
 **What it can't do.** Streams in parts (HLS, DASH), torrents and downloads have no single file to compare. TrueHD, PCM and AC-4 aren't
-borrowed. A language is only offered when the stream's name says it. While casting, or in another app, the file's own sound plays.
+borrowed. A language is only offered when the stream's name says it. While casting, or in another app, the file's own sound plays. On TV, borrowed sound is decoded by Vera rather than passed through to an HDMI receiver, and subtitles from another copy are phone-only.
 
 ### Seek previews (phone player)
 

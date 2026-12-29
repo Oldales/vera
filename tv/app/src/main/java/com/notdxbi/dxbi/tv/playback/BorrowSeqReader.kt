@@ -12,6 +12,8 @@ internal class BorrowSeqReader(
     private val timesUs: LongArray,
     private val scale: Long,
     private val fileSize: Long,
+    /** [BorrowLimits.lotBytes]: with that much ahead it waits, however little time that is */
+    private val lotBytes: Long? = null,
 ) : BorrowReader {
     private var walk: BorrowMkv.Walk? = null
     private var stream: BorrowStream? = null
@@ -21,6 +23,8 @@ internal class BorrowSeqReader(
     private var ended_ = false
     private var count = 0L
     private var size = 0L
+    private var firstUs = -1L
+    private var lastUs = -1L
 
     override val ended: Boolean get() = ended_
 
@@ -53,7 +57,7 @@ internal class BorrowSeqReader(
             rest()
             return emptyList()
         }
-        paused = BorrowRules.seqNextPaused(paused, aheadMs, filmBufMs)
+        paused = BorrowRules.seqNextPaused(paused, aheadMs, filmBufMs) || lotBytes != null && aheadBytes(aheadMs) >= lotBytes
         if (paused) {
             rest()
             return null
@@ -141,9 +145,13 @@ internal class BorrowSeqReader(
         for (s in out) {
             count++
             size += s.data.size
+            if (firstUs < 0) firstUs = s.timeUs
+            lastUs = maxOf(lastUs, s.timeUs)
         }
         return out
     }
+
+    private fun aheadBytes(aheadMs: Long): Long = if (lastUs - firstUs < 2_000_000) 0 else size * 1000 / (lastUs - firstUs) * aheadMs
 
     private fun look(): Int {
         val each = if (count == 0L) 0 else (size / count).toInt()

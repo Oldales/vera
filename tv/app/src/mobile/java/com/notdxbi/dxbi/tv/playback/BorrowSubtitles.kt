@@ -159,7 +159,7 @@ class BorrowSubtitleTrack(
 data class BorrowAttachment(val name: String, val mime: String, val at: Long, val size: Long)
 
 /** What an MKV's front and index say of its subtitles. [attachmentsAt]: -1 when it has none. */
-class BorrowSubtitleIndex(val durationMs: Long, val fileSize: Long, val scale: Long, val tracks: List<BorrowSubtitleTrack>, val attachmentsAt: Long)
+class BorrowSubtitleIndex(val durationMs: Long, val fileSize: Long, val scale: Long, val tracks: List<BorrowSubtitleTrack>, val attachmentsAt: Long) : BorrowTextIndex
 
 /**
  * An MKV's text subtitles without its video: where each line is comes from the file's index, and only those places are read. A

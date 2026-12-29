@@ -7,6 +7,7 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.extractor.mkv.MatroskaExtractor
 import androidx.media3.extractor.text.SubtitleParser
+import com.notdxbi.dxbi.tv.DevicePlatform
 
 /**
  * An MKV's index only says where its keyframes are. From each, the blocks follow each other, and only the head of one says
@@ -21,7 +22,7 @@ class BorrowMkv private constructor(
     private val tracks: List<Track>, private val starts: LongArray, private val timesUs: LongArray, private val scale: Long,
     all: Boolean, private val allTracks: List<TrackMeta> = emptyList(),
     private val fileSize: Long = bytes.size,
-    override val subtitles: BorrowSubtitleIndex? = null,
+    override val subtitles: BorrowTextIndex? = null,
 ) : BorrowFile(durationMs, sounds, all) {
 
     /** [lasts]: how long one of several sounds in a block is, in nanoseconds. [before]: bytes every one of them begins with. */
@@ -37,11 +38,11 @@ class BorrowMkv private constructor(
     )
 
     override fun reader(sound: Int): BorrowReader = Reader(bytes, tracks[sound])
-    override fun reader(sound: Int, bytes: BorrowBytes): BorrowReader = Reader(bytes, tracks[sound])
-    override fun sequentialReader(sound: Int, bytes: BorrowBytes): BorrowReader =
-        BorrowSeqReader(bytes, tracks[sound], starts, timesUs, scale, fileSize)
+    override fun reader(sound: Int, bytes: BorrowBytes, lotBytes: Long?): BorrowReader = Reader(bytes, tracks[sound], lotBytes)
+    override fun sequentialReader(sound: Int, bytes: BorrowBytes, lotBytes: Long?): BorrowReader =
+        BorrowSeqReader(bytes, tracks[sound], starts, timesUs, scale, fileSize, lotBytes)
 
-    override fun cost(sound: Int): BorrowCost? {
+    override fun cost(sound: Int, lotBytes: Long?): BorrowCost? {
         val target = tracks.getOrNull(sound) ?: return null
         val format = sounds.getOrNull(sound) ?: return null
         val durationSec = (durationMs / 1000.0).coerceAtLeast(0.001)
@@ -85,7 +86,9 @@ class BorrowMkv private constructor(
             anyNeighborLaced -> 50.0
             else -> 42.0
         }
-        val lanes = if (durationSec < 60.0) minOf(baseLanes, cueCount.toDouble()) else baseLanes
+        var lanes = if (durationSec < 60.0) minOf(baseLanes, cueCount.toDouble()) else baseLanes
+        // (a TV loads less in one go, so fewer places of the index are read side by side: BorrowTvLotsTest)
+        if (lotBytes != null) lanes = minOf(lanes, LANES_PER_PLACE * lotBytes * 8 / targetBitrateBps.coerceAtLeast(1) / gopSec)
         val estReqPerSec = stepBlocksPerSec / lanes.coerceAtLeast(1.0)
         return BorrowCost(
             isMp4 = false,
@@ -267,7 +270,7 @@ class BorrowMkv private constructor(
         fun close() = stream.close()
     }
 
-    private inner class Reader(private val source: BorrowBytes, private val track: Track) : BorrowReader {
+    private inner class Reader(private val source: BorrowBytes, private val track: Track, private val lotBytes: Long? = null) : BorrowReader {
         /** In the file's order, one after the other: also several between two places the index names */
         private val walks = ArrayDeque<Walk>()
         private var next = 0
@@ -312,8 +315,9 @@ class BorrowMkv private constructor(
         }
 
         private fun lotMs(): Long {
-            val second = if (spanUs < 2_000_000) 80_000 else (size * 1_000_000 / spanUs).coerceAtLeast(1)
-            return (LOT_BYTES * 1000 / second).coerceIn(60_000, 600_000)
+            val known = spanUs >= 2_000_000
+            val second = if (known) (size * 1_000_000 / spanUs).coerceAtLeast(1) else if (lotBytes == null) 80_000 else UNKNOWN_SECOND
+            return if (lotBytes == null) (LOT_BYTES * 1000 / second).coerceIn(60_000, 600_000) else (lotBytes * 1000 / second).coerceIn(20_000, 600_000)
         }
 
         override fun read(aheadMs: Long): List<BorrowSample>? = read(aheadMs, Long.MAX_VALUE)
@@ -387,7 +391,7 @@ class BorrowMkv private constructor(
         private fun round(windowMs: Long) {
             val until = maxOf(timesUs[walks.first().index], soughtUs, lastUs) + windowMs * 1000
             val look = look()
-            var bytesLeft = ROUND
+            var bytesLeft = if (lotBytes == null) ROUND else minOf(ROUND, lotBytes / 4)
             val pieces = ArrayList<BorrowPiece>()
             val whose = ArrayList<Walk>()
             fun ask(walk: Walk, piece: BorrowPiece) { pieces += piece; whose += walk; bytesLeft -= piece.length }
@@ -451,8 +455,10 @@ class BorrowMkv private constructor(
         /** The most one round asks for */
         private const val ROUND = 4L shl 20
         private const val MOST_BLOCK = 1 shl 20
-        private const val MOST_PART = 16 shl 20
         private const val LOT_BYTES = 24L shl 20
+        /** On a TV, what a second of sound may take before that's known: as much as DTS and a bit */
+        private const val UNKNOWN_SECOND = 250_000L
+        private const val LANES_PER_PLACE = 0.8
         private const val BEFORE_US = 700_000L
 
         /** An id with its length mark, and how many bytes it takes; null when it isn't all there */
@@ -497,7 +503,7 @@ class BorrowMkv private constructor(
             return out
         }
 
-        internal fun open(bytes: BorrowBytes, start: ByteArray): BorrowMkv {
+        internal fun open(bytes: BorrowBytes, start: ByteArray, maxPartBytes: Long): BorrowMkv {
             val look = BorrowLook(bytes, start)
             fun at(place: Long, length: Int): ByteArray = look.at(place, length)
 
@@ -514,7 +520,7 @@ class BorrowMkv private constructor(
             var place = body
             var first = -1L
             fun whole(place: Long, head: Int, size: Long): ByteArray {
-                if (size > MOST_PART) throw BorrowRefused("its index is too large")
+                if (size > maxPartBytes) throw BorrowRefused("its index is too large")
                 return at(place + head, size.toInt())
             }
             while (first < 0) {
@@ -553,7 +559,13 @@ class BorrowMkv private constructor(
                 val size = size(h, id.second)?.takeIf { it.first != UNKNOWN } ?: throw BorrowRefused("no index")
                 cues = whole(cuesAt, id.second + size.second, size.first)
             }
+            return synchronized(INDEX) { read(bytes, start, top, body, first, info, tracks, cues, attachmentsAt) }
+        }
 
+        private fun read(
+            bytes: BorrowBytes, start: ByteArray, top: Int, body: Long, first: Long,
+            info: ByteArray, tracks: ByteArray, cues: ByteArray, attachmentsAt: Long,
+        ): BorrowMkv {
             val facts = parts(info, 0, info.size)
             val scale = facts.firstOrNull { it.id == 0x2AD7B1L }?.let { uint(info, it.from, it.to - it.from) } ?: 1_000_000L
             val lasts = facts.firstOrNull { it.id == 0x4489L }?.let { float(info, it) } ?: throw BorrowRefused("it doesn't say how long it is")
@@ -605,7 +617,7 @@ class BorrowMkv private constructor(
                 sounds += if (roles == 0) format else format.buildUpon().setRoleFlags(format.roleFlags or roles).build()
             }
             val durationMs = (lasts * scale / 1_000_000).toLong()
-            val subtitles = BorrowSubtitleMkv.indexOrNull(body, first, bytes.size, scale, tracks, cues, durationMs, attachmentsAt)
+            val subtitles = DevicePlatform.indexBorrowSubtitles(body, first, bytes.size, scale, tracks, cues, durationMs, attachmentsAt)
             return BorrowMkv(bytes, durationMs, sounds, known, times.keys.toLongArray(), timesUs, scale, all = sounds.size == spoken, allTracks = allTracks, fileSize = bytes.size, subtitles = subtitles)
         }
 

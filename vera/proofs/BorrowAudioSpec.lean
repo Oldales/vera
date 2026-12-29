@@ -159,6 +159,25 @@ theorem stays_only_without_any (l : List Instead) (h : switchTo l = none) : ∀ 
   have := List.find?_eq_none.mp h c hc
   simpa [maySwitch] using this
 
+/-- On TV the film isn't given up for a copy that was just seen to be gone either: its server can't be reached, or says the file isn't
+    there. With only such copies the film goes on in its own sound, and the menu says it couldn't be had. -/
+def switchToTv (l : List (Instead × Bool)) : Option (Instead × Bool) := l.find? fun c => maySwitch c.1 && !c.2
+
+theorem tv_never_switches_to_one_thats_gone (l : List (Instead × Bool)) (c : Instead × Bool) (h : switchToTv l = some c) :
+    c.2 = false ∧ maySwitch c.1 = true := by
+  have := List.find?_some h
+  simp at this
+  exact ⟨this.2, this.1⟩
+
+theorem tv_stays_when_all_are_gone (video : Nat) (found : List Found) (l : List (Instead × Bool))
+    (none_lends : firstFit video found = none) (h : ∀ c ∈ l, c.2 = true) :
+    answer video found (switchToTv l).isSome = .stay := by
+  have : switchToTv l = none := by
+    simp only [switchToTv, List.find?_eq_none]
+    intro c hc
+    simp [h c hc]
+  simp [answer, none_lends, this]
+
 /-! ## 3. How often a host is asked
 
   A bucket of `most` requests that fills by one a second. Times in milliseconds, the bucket in thousandths of a request. -/
@@ -1286,5 +1305,156 @@ theorem a_losing_film_gets_the_line (w : FilmWatch) (looks : List (Nat × Nat)) 
     (filmStep (some (filmRun w looks)) now buf).2 = true := by
   rw [losing_look_keeps_the_clock _ now buf hl]
   simp [(losing_run_keeps_the_clock looks w h).1, ht]
+
+/-! ## 9. Android TV: who decodes it, and its memory
+
+  On Android TV, `DefaultAudioSink.supportsFormat` reports HDMI passthrough (AC-3, E-AC-3, Atmos, DTS) before
+  `MediaCodecSelector` is consulted. So blocking a MIME type in the selector does not stop `MediaCodecAudioRenderer` from
+  claiming a standby FFmpeg slot (`BORROW_FF_IDS`). Version 1 masks `BORROW_FF_IDS` off `MediaCodecAudioRenderer` directly,
+  leaving the TV's own tracks untouched. In the web TV app nothing of it is made (`TvPlayerHooks.borrowed` is null). -/
+
+inductive AudioRenderer | mediacodec | ffmpeg | none deriving DecidableEq
+
+/-- `FORMAT_HANDLED` is 4, `FORMAT_UNSUPPORTED_TYPE` is 0. -/
+def mediaCodecSupport (isBorrowFfSlot sinkSupports codecSupports : Bool) : Nat :=
+  if isBorrowFfSlot then 0 else if sinkSupports || codecSupports then 4 else 0
+
+def ffmpegSupport (ffmpegCompiled pcmSinkSupports : Bool) : Nat :=
+  if ffmpegCompiled && pcmSinkSupports then 4 else 0
+
+/-- `MappingTrackSelector.findRenderer` with `EXTENSION_RENDERER_MODE_ON` (`MediaCodecAudioRenderer` precedes `FfmpegAudioRenderer`). -/
+def pickRenderer (mc ff : Nat) : AudioRenderer :=
+  if mc ≥ ff && mc > 0 then .mediacodec else if ff > mc then .ffmpeg else .none
+
+/-- `BORROW_FF_IDS` can never be stolen by `MediaCodecAudioRenderer`, even when the sink says yes to everything. -/
+theorem ff_slot_never_on_mediacodec (sinkSupports codecSupports ffmpegCompiled pcmSinkSupports : Bool) :
+    pickRenderer (mediaCodecSupport true sinkSupports codecSupports) (ffmpegSupport ffmpegCompiled pcmSinkSupports) ≠ .mediacodec := by
+  cases ffmpegCompiled <;> cases pcmSinkSupports <;> simp [mediaCodecSupport, ffmpegSupport, pickRenderer]
+
+/-- Whenever FFmpeg supports the slot's dummy format and PCM output, `BORROW_FF_IDS` binds to `FfmpegAudioRenderer`. -/
+theorem ff_slot_picks_ffmpeg_when_available (sinkSupports codecSupports : Bool) :
+    pickRenderer (mediaCodecSupport true sinkSupports codecSupports) (ffmpegSupport true true) = .ffmpeg := by
+  simp [mediaCodecSupport, ffmpegSupport, pickRenderer]
+
+/-- The TV's own audio tracks (passthrough and hardware decoders) keep the exact same MediaCodec support as before. -/
+theorem own_track_keeps_mediacodec (sinkSupports codecSupports : Bool) :
+    mediaCodecSupport false sinkSupports codecSupports = if sinkSupports || codecSupports then 4 else 0 := rfl
+
+/-! ### A TV's memory
+
+  `BorrowRules.tvLimits` and `tvHeld`, in KiB. A box is small when it has little memory (`tvWeak`) or its app gets less than 384 MiB.
+  What is counted is what the code can hold at once at its worst: the language that plays goes on while another one's copies are opened. -/
+
+def mib : Nat := 1024
+
+structure TvCaps where
+  atOnce : Nat
+  mp4Index : Nat
+  mkvPart : Nat
+  /-- samples of one track of an MP4 -/
+  samples : Nat
+  lot : Nat
+  behind : Nat
+  room : Nat
+  deriving DecidableEq
+
+def smallBox (weak : Bool) (heap : Nat) : Bool := weak || decide (heap < 384 * mib)
+
+/-- `behindBudgetBytes` says 3 MiB for just the boxes that are small here. -/
+def tvCaps (small : Bool) : TvCaps :=
+  if small then ⟨2, 8 * mib, 3 * mib, 450000, 8 * mib, 3 * mib, 72 * mib⟩
+  else ⟨4, 8 * mib, 3 * mib, 1000000, 16 * mib, 12 * mib, 160 * mib⟩
+
+/-- A track's table of an MP4: 20 bytes a sample (where, how long, when). -/
+def table (c : TvCaps) : Nat := c.samples * 20 / 1024
+
+/-- Taking an MP4's index apart: a file with one track for the player's own reader, and either that reader's 24 bytes a sample or our
+  20. -/
+def takeMp4 (c : TvCaps) : Nat := c.mp4Index + c.samples * 24 / 1024
+
+/-- Taking an MKV's list apart, on top of the list: each place takes at least 17 bytes there, 32 as a part of it, 80 while they're put in
+  order and 16 at the end. -/
+def takeMkv (c : TvCaps) : Nat := c.mkvPart * 128 / 17
+
+/-- Every copy that may be held has its index there (the last ones as they came), and one at a time is taken apart (`INDEX`). -/
+def opening (c : TvCaps) : Nat :=
+  (c.atOnce - 1) * max c.mp4Index c.mkvPart + max (c.mp4Index + takeMp4 c) (c.mkvPart + takeMkv c)
+
+/-- The most sound ahead: more is loaded below half a lot, a lot at a time, and the last stretch isn't cut (`BorrowTvLotsTest`). -/
+def tvAhead (c : TvCaps) : Nat := c.lot + c.lot / 2 + mib
+
+/-- The sound there is: ahead, what's behind with the slack of `trimSlackBytes`, a round on its way (a quarter of a lot, as
+  it came and cut in pieces), and the tables of the copy and its spare. -/
+def playing (c : TvCaps) : Nat := tvAhead c + (c.behind + 256) + 2 * (c.lot / 4) + 2 * table c
+
+def tvWorst (c : TvCaps) : Nat := opening c + playing c
+
+theorem tv_worst_fits (small : Bool) : tvWorst (tvCaps small) ≤ (tvCaps small).room := by
+  cases small <;> decide
+
+/-- `room` of `tvLimits`: [held] is the film's buffer, its own sound kept aside, the pictures and the app. -/
+def tvRoom (small : Bool) (heap held : Nat) : Bool := decide (held + (tvCaps small).room ≤ heap)
+
+/-- Where it's offered, all of it fits beside the film at once. -/
+theorem offered_only_with_room (small : Bool) (heap held : Nat) (h : tvRoom small heap held = true) :
+    held + tvWorst (tvCaps small) ≤ heap := by
+  have := tv_worst_fits small
+  simp [tvRoom] at h
+  omega
+
+/-- `tvHeld`: `veraTvBufferBytes`, the two budgets of `VeraOwnText` and `pictureMemory`. -/
+def tvHeld (lowRam weak : Bool) (heap : Nat) : Nat :=
+  max (32 * mib) (min (heap / 4) (if lowRam then 64 * mib else 96 * mib)) +
+    (if lowRam then 0 else min (12 * mib) (heap / 16) + min (16 * mib) (heap / 12)) +
+    (if weak then min (40 * mib) (heap / 8) else min (80 * mib) (heap / 6)) + 20 * mib
+
+/-- An app with 192 MiB on a weak box has it, one with 128 doesn't, and every box that isn't small does. -/
+theorem weak_192 (lowRam : Bool) : tvRoom true (192 * mib) (tvHeld lowRam true (192 * mib)) = true := by cases lowRam <;> decide
+theorem weak_128 (lowRam : Bool) : tvRoom true (128 * mib) (tvHeld lowRam true (128 * mib)) = false := by cases lowRam <;> decide
+theorem large_always (heap : Nat) (h : smallBox false heap = false) : tvRoom false heap (tvHeld false false heap) = true := by
+  have big : 384 * 1024 ≤ heap := by
+    have := of_decide_eq_false (by simpa [smallBox] using h : decide (heap < 384 * mib) = false)
+    simp only [mib] at this
+    omega
+  simp [tvRoom, tvHeld, tvCaps, mib]
+  omega
+
+/-! Which copies get their turn (`BorrowPool`): `fits` says for each whether it's one that can be used. At most `atOnce` are held, and one
+  that's no good makes room for the next, so a good copy is never passed over because two bad ones came first. -/
+
+/-- How many are opened: from the front, until `atOnce` of them fit. -/
+def opened : Nat → List Bool → Nat
+  | 0, _ => 0
+  | _, [] => 0
+  | n + 1, true :: rest => opened n rest + 1
+  | n + 1, false :: rest => opened (n + 1) rest + 1
+
+theorem held_at_most (atOnce : Nat) (fits : List Bool) : ((fits.take (opened atOnce fits)).filter id).length ≤ atOnce := by
+  induction fits generalizing atOnce with
+  | nil => cases atOnce <;> simp [opened]
+  | cons f rest ih =>
+    cases atOnce with
+    | zero => simp [opened]
+    | succ n =>
+      cases f
+      · simpa [opened] using ih (n + 1)
+      · simpa [opened] using ih n
+
+theorem bad_ones_dont_hide_a_good_one (atOnce : Nat) (h : 0 < atOnce) (bad : Nat) (rest : List Bool) :
+    bad < opened atOnce (List.replicate bad false ++ true :: rest) := by
+  obtain ⟨n, rfl⟩ : ∃ n, atOnce = n + 1 := ⟨atOnce - 1, by omega⟩
+  induction bad with
+  | zero => simp [opened]
+  | succ k ih => simpa [List.replicate_succ, opened] using ih
+
+/-! Who hears the sound output: each renderer says so as it's made, and the last one is heard. -/
+
+def heardBy (made : List AudioRenderer) : Option AudioRenderer := made.getLast?
+
+/-- Ours is made where Media3 made its own, before FFmpeg's: the same one is heard as without it. -/
+theorem same_one_hears : heardBy [.mediacodec, .mediacodec, .ffmpeg] = heardBy [.mediacodec, .ffmpeg] := rfl
+
+/-- Made after them all, it would have been another one. -/
+theorem made_last_changes_it : heardBy [.mediacodec, .ffmpeg, .mediacodec] ≠ heardBy [.mediacodec, .ffmpeg] := by decide
 
 end BorrowAudio

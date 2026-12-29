@@ -17,9 +17,6 @@ import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.roundToLong
 
-/** Sound as its file has it, from before a place to after another */
-class BorrowWindow(val format: Format, val samples: List<BorrowSample>)
-
 /**
  * Measures whether a borrowed sound is in time with the video's own, and only writes it down ([BorrowSyncLog]): nothing reads that
  * to move or choose a sound. Once a minute it takes 20 s of both that are loaded anyway, so it makes no request, and compares them
@@ -27,7 +24,7 @@ class BorrowWindow(val format: Format, val samples: List<BorrowSample>)
  * ([adult]) nor on a phone with little memory. [tick], [over] and [close]: main thread.
  */
 @OptIn(UnstableApi::class)
-internal class BorrowSyncCheck(context: Context, adult: Boolean, private val own: () -> VeraAudioTracks?) {
+internal class BorrowSyncCheck(context: Context, adult: Boolean, private val own: () -> VeraAudioTracks?) : BorrowCheck {
     private val on = !adult && context.getSystemService(ActivityManager::class.java)?.isLowRamDevice != true
     private val file = if (on) BorrowSyncLog.file(context) else null
     private val since = BorrowSyncLog.cleared
@@ -46,8 +43,7 @@ internal class BorrowSyncCheck(context: Context, adult: Boolean, private val own
     private var laterMs = 0L
     private var forms = ""
 
-    /** [first]: the id of the video's sound that played last. [laterMs]: what the viewer moved the borrowed one by. */
-    fun tick(exo: ExoPlayer, track: BorrowTrack, first: String?, laterMs: Long, tickMs: Long) {
+    override fun tick(exo: ExoPlayer, track: BorrowTrack, first: String?, laterMs: Long, tickMs: Long) {
         if (thread == null || closed) return
         if (track !== this.track) {
             over()
@@ -74,7 +70,7 @@ internal class BorrowSyncCheck(context: Context, adult: Boolean, private val own
     }
 
     /** That sound doesn't play any more: what was found is written down */
-    fun over() {
+    override fun over() {
         stop = true
         if (track != null && (lot.isNotEmpty() || foreign || take.bare > 0)) write()
         track = null
@@ -82,7 +78,7 @@ internal class BorrowSyncCheck(context: Context, adult: Boolean, private val own
         take = BorrowSyncTake()
     }
 
-    fun close() {
+    override fun close() {
         over()
         closed = true
         thread?.shutdown()

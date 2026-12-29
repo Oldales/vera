@@ -48,6 +48,24 @@ data class BorrowCandidate<T>(
 data class BorrowChoice<T>(val winner: T, val spare: T?, val allOverCapFallback: Boolean)
 
 /**
+ * What borrowed sound may take of the app's memory (`BorrowAudioSpec.lean`, section 9). As it stands here it's the phone's;
+ * [BorrowRules.tvLimits] has a TV's, whose app gets much less.
+ */
+data class BorrowLimits(
+    /** Copies whose index is held while one is chosen: another is only opened once one of them was no good */
+    val copiesAtOnce: Int = BorrowRules.MOST_COPIES,
+    val mp4IndexBytes: Long = 24L shl 20,
+    /** An MKV's list of places, or any other part of its header */
+    val mkvPartBytes: Long = 16L shl 20,
+    val mp4Samples: Int = 2_000_000,
+    /** How much sound is loaded in one go, on top of half as much; null: as on the phone. With it only the chosen track's index is kept. */
+    val lotBytes: Long? = null,
+    val behindBytes: Long = BorrowTrack.DEFAULT_BEHIND_BYTES,
+    /** false: there's no room beside the film, so nothing is offered */
+    val room: Boolean = true,
+)
+
+/**
  * When the player borrows the sound of another copy, when it plays another copy instead, how often a host may be asked, and
  * what is read next. Pure, as proved in `vera/proofs/BorrowAudioSpec.lean`.
  */
@@ -95,6 +113,36 @@ object BorrowRules {
     /** Parts of a file looked at on the way there: most come with a request that was made anyway */
     const val MOST_OPEN_STEPS = 40
     const val MAX_REQ_PER_SEC = 1.0
+
+    /** What a TV's borrowed sound can take at its worst: one plays while another language's copies are opened (`tvWorst`) */
+    const val TV_SMALL_ROOM = 72L shl 20
+    const val TV_ROOM = 160L shl 20
+    /** The app itself, without what's counted: an estimate */
+    const val TV_APP_BYTES = 20L shl 20
+
+    /**
+     * [weak]: a box with little memory (`tvWeak`). [heap]: the most this app may take. [held]: what the film's buffer, its own
+     * sound kept aside and the pictures may take of that ([tvHeld]).
+     */
+    fun tvLimits(weak: Boolean, heap: Long, held: Long): BorrowLimits {
+        val small = weak || heap < 384L shl 20
+        return BorrowLimits(
+            copiesAtOnce = if (small) 2 else MOST_COPIES,
+            mp4IndexBytes = 8L shl 20,
+            mkvPartBytes = 3L shl 20,
+            mp4Samples = if (small) 450_000 else 1_000_000,
+            lotBytes = if (small) 8L shl 20 else 16L shl 20,
+            behindBytes = BorrowTrack.behindBudgetBytes(weak, heap),
+            room = heap - held >= if (small) TV_SMALL_ROOM else TV_ROOM,
+        )
+    }
+
+    /** [lowRam]: Android calls it a low-memory device, which is what the film's buffer and its kept sound go by. [pictures]: the
+     *  screens' picture memory. */
+    fun tvHeld(lowRam: Boolean, heap: Long, pictures: Long): Long = veraTvBufferBytes(lowRam, heap).toLong() + pictures + TV_APP_BYTES +
+        VeraOwnText.defaultAudioBudget(tv = true, lowRam = lowRam, maxHeapBytes = heap) +
+        VeraOwnText.defaultActiveAudioBudget(tv = true, lowRam = lowRam, maxHeapBytes = heap)
+
     /** Small MKVs on single-piece hosts may be read sequentially up to this total bitrate (5 Mb/s). */
     const val SMALL_MKV_MAX_BPS = 5_000_000L
     /** A file read whole stops with this much sound ahead and goes on below [SEQ_RESUME_MS]: one request for every 15 s of sound */
@@ -200,6 +248,13 @@ object BorrowRules {
         val asGood = rest.takeWhile { rankKey(it).take(3) == rankKey(rest.first()).take(3) }
         val spare = asGood.firstOrNull { sameServiceKey(it.host) != winnerKey } ?: rest.firstOrNull()
         return BorrowChoice(winner.item, spare?.item, candidates.all { overCap(it.cost) && !it.sequentialOnly })
+    }
+
+    /** Its server can't be reached, or says the file isn't there: it can't be played either. [code]: the last answer's, 0 for none.
+     *  One that's busy or slow may still play. */
+    fun gone(e: java.io.IOException, code: Int): Boolean = when (e) {
+        is java.net.ConnectException, is java.net.NoRouteToHostException, is java.net.UnknownHostException -> true
+        else -> code in 400..499 && code != 408 && code != 416 && code != 429
     }
 
     /** Promoting a spare requires a live 18+ verdict, matching viewer, and permitted destination/filename. */

@@ -69,10 +69,12 @@ import com.notdxbi.dxbi.tv.playback.VeraMediaGuard
 import com.notdxbi.dxbi.tv.phone.VeraPlayAnswer
 import com.notdxbi.dxbi.tv.playback.VeraSubtitleClean
 import com.notdxbi.dxbi.tv.playback.VeraDolbyVision
+import com.notdxbi.dxbi.tv.playback.VeraAudioRenderers
 import com.notdxbi.dxbi.tv.playback.VeraChapter
 import com.notdxbi.dxbi.tv.playback.VeraChapters
 import com.notdxbi.dxbi.tv.playback.VeraExtractors
 import com.notdxbi.dxbi.tv.playback.VeraLateSubs
+import com.notdxbi.dxbi.tv.playback.VeraMediaCodecAudioRenderer
 import com.notdxbi.dxbi.tv.playback.VeraOwnText
 import com.notdxbi.dxbi.tv.playback.VeraTextSwitch
 import com.notdxbi.dxbi.tv.playback.VeraTrackSelector
@@ -320,7 +322,10 @@ class PlayerActivity : AppCompatActivity() {
                 if (mimeType == MimeTypes.AUDIO_E_AC3 || mimeType == MimeTypes.AUDIO_E_AC3_JOC) emptyList()
                 else mediaCodecSelector.getDecoderInfos(mimeType, secure, tunneling)
             }
-            super.buildAudioRenderers(context, extensionRendererMode, selector, enableDecoderFallback, audioSink, eventHandler, eventListener, out)
+            // (Media3's own with the same settings, but it leaves the slots of borrowed sound to FFmpeg)
+            val own = VeraAudioRenderers { VeraMediaCodecAudioRenderer(context, codecAdapterFactory, selector, enableDecoderFallback, eventHandler, eventListener, audioSink) }
+            super.buildAudioRenderers(context, extensionRendererMode, selector, enableDecoderFallback, audioSink, eventHandler, eventListener, own)
+            out += own
         }
 
         override fun buildAudioSink(context: android.content.Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink =
@@ -772,7 +777,7 @@ class PlayerActivity : AppCompatActivity() {
             // (Vera: the remote's controls get the stream for Quality and the remembered choices, VeraPlayerPrefs;
             // a phone's PhoneControls come from extras and keep their own)
             ?: PlayerControls(this, playerView, exo, sound, zoom, ::shiftSubtitles, accent, clock.takeIf { showClock }, next != null, ::seek, { PlaybackBus.listener?.onPartyLeave() }, { go -> finishWith(next = go) },
-                stream = stream, onUserSubtitleAction = host::userSubtitleAction, standbyFormat = host::standbyFormat) { sub ->
+                stream = stream, onUserSubtitleAction = host::userSubtitleAction, standbyFormat = host::standbyFormat, borrowed = extras?.borrowed) { sub ->
                 attachLateSubtitlesAndSelect(sub, lateSubtitles)
             }
         replacedPlayer = PlaybackBus.player?.takeIf { it !== this && !it.isClosing }

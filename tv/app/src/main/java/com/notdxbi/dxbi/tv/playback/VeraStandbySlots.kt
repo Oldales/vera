@@ -1,6 +1,7 @@
 package com.notdxbi.dxbi.tv.playback
 
 import android.content.Context
+import android.os.Handler
 import android.util.Pair
 import androidx.annotation.OptIn
 import androidx.media3.common.C
@@ -8,7 +9,13 @@ import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.TrackGroup
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.RendererCapabilities
+import androidx.media3.exoplayer.audio.AudioRendererEventListener
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.MediaCodecAudioRenderer
+import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.trackselection.ExoTrackSelection
 
@@ -33,6 +40,20 @@ object VeraStandbySlots {
     fun isStandbyId(id: String?): Boolean = id != null && id.startsWith(PREFIX)
     fun isTextSlot(id: String?): Boolean = id != null && id.startsWith(TEXT_PREFIX)
     fun isBorrowSlot(id: String?): Boolean = id != null && id.startsWith(BORROW_PREFIX)
+    fun isBorrowFfSlot(id: String?): Boolean = id != null && id.startsWith(BORROW_FF_PREFIX)
+
+    /**
+     * `MediaCodecAudioRenderer` checks `audioSink.supportsFormat` (HDMI passthrough on TV) before consulting
+     * `MediaCodecSelector`, so FFmpeg standby slots must be rejected at the renderer level (`BorrowAudioSpec.lean`).
+     */
+    fun allowsMediaCodec(formatId: String?): Boolean = !isBorrowFfSlot(formatId)
+
+    /**
+     * Returns `FORMAT_UNSUPPORTED_TYPE` for `BORROW_FF_IDS` before `MediaCodecAudioRenderer` can inspect
+     * `audioSink.supportsFormat`; leaves all other tracks (including TV passthrough) untouched.
+     */
+    internal fun mediaCodecSupport(formatId: String?, base: () -> Int): Int =
+        if (!allowsMediaCodec(formatId)) RendererCapabilities.create(C.FORMAT_UNSUPPORTED_TYPE) else base()
 
     /** Alternates between the two slots in [pair] so every activation yields a distinct TrackGroup. */
     fun nextSlot(currentId: String?, pair: List<String>): String =
@@ -118,6 +139,35 @@ object VeraStandbySlots {
         val rendererCount: Int
         fun groupIds(rendererIndex: Int): List<String?>
     }
+}
+
+/**
+ * Where Media3 puts the audio renderers it makes: its [MediaCodecAudioRenderer] is replaced by [ours] at once, before it makes the
+ * next one. Each renderer tells the sound output as it's made that it wants to hear from it, and the last one is heard, so one made
+ * after the others would take that from FFmpeg's.
+ */
+@OptIn(UnstableApi::class)
+internal class VeraAudioRenderers(private val ours: () -> Renderer) : ArrayList<Renderer>() {
+    override fun add(element: Renderer): Boolean = super.add(if (element is MediaCodecAudioRenderer) ours() else element)
+}
+
+/**
+ * [MediaCodecAudioRenderer] that never claims [VeraStandbySlots.BORROW_FF_IDS], ensuring borrowed audio
+ * always binds to `FfmpegAudioRenderer` even on TVs whose HDMI sink advertises Dolby/DTS passthrough.
+ * The TV's own tracks delegate straight to `super.supportsFormat`.
+ */
+@OptIn(UnstableApi::class)
+internal open class VeraMediaCodecAudioRenderer(
+    context: Context,
+    codecAdapterFactory: MediaCodecAdapter.Factory,
+    mediaCodecSelector: MediaCodecSelector,
+    enableDecoderFallback: Boolean,
+    eventHandler: Handler?,
+    eventListener: AudioRendererEventListener?,
+    audioSink: AudioSink,
+) : MediaCodecAudioRenderer(context, codecAdapterFactory, mediaCodecSelector, enableDecoderFallback, eventHandler, eventListener, audioSink) {
+    override fun supportsFormat(mediaCodecSelector: MediaCodecSelector, format: Format): Int =
+        VeraStandbySlots.mediaCodecSupport(format.id) { super.supportsFormat(mediaCodecSelector, format) }
 }
 
 /**
