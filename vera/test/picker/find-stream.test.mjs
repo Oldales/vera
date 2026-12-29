@@ -60,6 +60,23 @@ describe("findStream's stand-in", () => {
     const other = st("Breaking.Bad.S01E03.1080p.mkv", { behaviorHints: { filename: "Breaking.Bad.S01E03.1080p.mkv", bingeGroup: "g1" } });
     assert.equal(await file(BAD, [other, st(GOOD)], { bingeGroup: "g1" }), GOOD);
   });
+  test("the language heard before is weighed as Play weighs it: the same release in it, else the picker's own choice", async () => {
+    const copy = (lang, res, group, rate = "") => {
+      const name = `Breaking.Bad.S01E02.${lang}.${res}.WEB.x264-${group}.mkv`;
+      return st(name, { name: `Addon\n${res}`, description: `${name}${rate}`, behaviorHints: { filename: name, bingeGroup: group } });
+    };
+    const name = (x) => x.behaviorHints.filename;
+    const same = copy("FRENCH", "1080p", "AAA"), other = copy("FRENCH", "1080p", "BBB"), both = copy("FRENCH.ENGLISH", "1080p", "BBB"), english = copy("ENGLISH", "1080p", "AAA");
+    const hints = { quality: "1080p", bingeGroup: "AAA", heard: "French" };
+    // (the show's own language, English, is the viewer's too: a copy with both doesn't push out the same release in French)
+    for (const list of [[same, both], [both, same]]) assert.equal(await file(BAD, list, hints), name(same));
+    for (const list of [[same, other], [other, same]]) assert.equal(await file(BAD, list, hints), name(same));
+    assert.equal(await file(BAD, [english, both], hints), name(both));
+    assert.equal(await file(BAD, [english], hints), name(english));
+    // (over the viewer's speed limit: not for its language)
+    const slow = copy("ENGLISH", "1080p", "CCC", " 6 Mbps"), fast = copy("FRENCH", "1080p", "DDD", " 45 Mbps");
+    assert.equal(await file(BAD, [fast, slow], hints, { settings: { veraMaxRate: "10" } }), name(slow));
+  });
   test("within the viewer's own Highest quality to pick", async () => {
     const low = st("Breaking.Bad.S01E02.720p.WEB.mkv", { name: "Addon\n720p" });
     assert.equal(await file(BAD, [st(GOOD), low], HOST, { settings: { quickPlayQuality: "720" } }), "Breaking.Bad.S01E02.720p.WEB.mkv");
@@ -92,7 +109,7 @@ describe("Play Next when findStream has nothing", () => {
     const played = `#/player/${encodeURIComponent(name)}/a/b/series/${BAD.id}/${encodeURIComponent(videoId)}`;
     const dx = vm.runInNewContext(`({ ${verdictSrc} })`, {
       ...adultCtx({ veraPlayerLinkVerdict: async () => ({ verdict: "allow", st: st(name), meta }), veraAdultTitleLookup: lookup }),
-      veraPlayerLinkRoute, veraStreamMatchesVideo, phoneStreams: null,
+      veraPlayerLinkRoute, veraStreamMatchesVideo, phoneStreams: null, veraLast: { isFailedRoute: () => false },
     });
     const win = { __dxbi: { veraLinkVerdict: dx.veraLinkVerdict, findStream: async () => null, streamHints: () => ({}) } };
     const { nextLinkFor } = createRetryCloseController({ api: { ...createPluginAdapter({ win }), viewer: { current: () => "A" } }, isPhone: true, nextLink, isAiredNext, win });

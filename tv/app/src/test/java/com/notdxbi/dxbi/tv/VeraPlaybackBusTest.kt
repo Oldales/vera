@@ -441,6 +441,18 @@ class VeraPlaybackBusTest {
     }
 
     @Test
+    fun aCloseTellsTheLanguageHeardOnlyWhenItIsKnown() {
+        start("p1")
+        assertTrue(PlaybackBus.closed(60_000, 100_000, false, null, playbackId = "p1", veraHeard = "French"))
+        assertEquals("French", JSONObject(requireNotNull(PlaybackBus.takePendingClose())).getString("veraHeard"))
+        for (unknown in listOf(null, "")) {
+            start("p2")
+            assertTrue(PlaybackBus.closed(60_000, 100_000, false, null, playbackId = "p2", veraHeard = unknown))
+            assertFalse(JSONObject(requireNotNull(PlaybackBus.takePendingClose())).has("veraHeard"))
+        }
+    }
+
+    @Test
     fun onProgressForwardsExplicitSeekFlagAndDefaultsToFalse() {
         val seen = mutableListOf<Pair<Long, Boolean>>()
         PlaybackBus.listener = object : PlaybackBus.Listener {

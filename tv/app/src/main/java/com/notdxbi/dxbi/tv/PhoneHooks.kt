@@ -22,6 +22,50 @@ data class Segment(
     val end: Double,
 )
 
+/** Where skip times came from: higher [rank] always beats lower, regardless of arrival order (ChaptersSpec.lean). */
+enum class VeraSkipSource(val rank: Int) {
+    CHAPTERS(1),
+    STREMIO(2),
+    PRIMARY(3),
+}
+
+/**
+ * Vera: skip times merged by [VeraSkipSource] rank: per part (intro, recap, credits), higher rank always replaces
+ * lower and equal rank keeps the first source that arrived. Returns the new list and the parts taken from [incoming];
+ * null when nothing changes.
+ */
+internal fun veraMergeSkips(
+    have: List<Segment>,
+    sources: Map<String, VeraSkipSource>,
+    incoming: List<Segment>,
+    source: VeraSkipSource,
+): Pair<List<Segment>, Set<String>>? {
+    val allowed = setOf("intro", "recap", "credits")
+    val haveTypes = have.mapTo(HashSet()) { it.type }
+    val more = ArrayList<Segment>()
+    val seenIncoming = HashSet<String>()
+    for (seg in incoming) {
+        if (seg.type !in allowed || !seenIncoming.add(seg.type)) continue
+        val curRank = sources[seg.type]?.rank ?: if (seg.type in haveTypes) VeraSkipSource.PRIMARY.rank else 0
+        if (source.rank > curRank) more += seg
+    }
+    if (more.isEmpty()) return null
+    val types = more.mapTo(HashSet()) { it.type }
+    return (have.filter { it.type !in types } + more).sortedBy { it.start } to types
+}
+
+/** Vera: where the credits start, seconds, for Up Next and "watched"; 0 when not known, or only from a chapter's name (ChaptersSpec.lean) */
+internal fun veraCreditsStart(segments: List<Segment>, sources: Map<String, VeraSkipSource>, durationMs: Long): Double =
+    if (sources["credits"] == VeraSkipSource.CHAPTERS) 0.0
+    else veraValidSegments(segments, durationMs).filter { it.type == "credits" && it.start > 0.0 }.minOfOrNull { it.start } ?: 0.0
+
+/**
+ * Vera: whether a part of this [type] is skipped by itself ([mode]: Settings → Skip automatically). Skipping one that [runsToEnd]
+ * closes the video as watched: for that it has to be [armed] (played from before it), and never on a chapter's name alone (ChaptersSpec.lean).
+ */
+internal fun veraAutoSkips(mode: String, type: String, source: VeraSkipSource?, runsToEnd: Boolean, armed: Boolean): Boolean =
+    (mode == "all" || (mode == "intro" && type != "credits")) && (!runsToEnd || (armed && source != VeraSkipSource.CHAPTERS))
+
 /**
  * Vera: skip times that came after the player opened, merged in: per part (intro, recap, credits) the first times
  * it got stay, except Stremio's skip gaps ([gapTypes], the parts that came [fromGaps]), which TheIntroDB's or
@@ -29,11 +73,9 @@ data class Segment(
  * [incoming]; null when nothing changes.
  */
 internal fun veraMergeSkips(have: List<Segment>, gapTypes: Set<String>, incoming: List<Segment>, fromGaps: Boolean): Pair<List<Segment>, Set<String>>? {
-    val kept = have.map { it.type }.filter { fromGaps || it !in gapTypes }.toMutableSet()
-    val more = incoming.filter { it.type in setOf("intro", "recap", "credits") && kept.add(it.type) }
-    if (more.isEmpty()) return null
-    val types = more.map { it.type }.toSet()
-    return (have.filter { it.type !in types } + more).sortedBy { it.start } to types
+    val sources = have.associate { it.type to if (it.type in gapTypes) VeraSkipSource.STREMIO else VeraSkipSource.PRIMARY }
+    val source = if (fromGaps) VeraSkipSource.STREMIO else VeraSkipSource.PRIMARY
+    return veraMergeSkips(have, sources, incoming, source)
 }
 
 /**
@@ -191,6 +233,8 @@ interface PlayerHooks {
     fun sources(own: androidx.media3.exoplayer.source.MediaSource.Factory): androidx.media3.exoplayer.source.MediaSource.Factory = own
     /** Real display format for an active borrowed-audio standby slot; null for inactive slots. */
     fun standbyFormat(id: String): androidx.media3.common.Format? = null
+    /** Vera: the language of the sound that plays, when it isn't the video's own; else null */
+    val heard: String? get() = null
     /** True when the hook deals with [error] itself; [close] closes as the player would have */
     fun failed(error: androidx.media3.common.PlaybackException, close: (androidx.media3.common.PlaybackException) -> Unit): Boolean = false
     fun failureStats(): Map<String, Any>? = null

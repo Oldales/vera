@@ -173,7 +173,7 @@ function qualityApi(w, meta, items, { probe = null } = {}) {
 function playNext(w, meta, link, { veraSavedTo = null, listedMeta = meta } = {}) {
   const dx = qualityApi(w, listedMeta || ARRIVAL, []).api;
   if (!listedMeta) dx.__noPage = true;
-  const win = { __dxbi: { veraLinkVerdict: listedMeta ? dx.veraLinkVerdict : vm.runInNewContext(`({ ${between(plugin, "    veraLinkVerdict: async (link", "    veraTraitsOfLabel:")} }).veraLinkVerdict`, { ...adultCtx(), phoneStreams: null }) } };
+  const win = { __dxbi: { veraLinkVerdict: listedMeta ? dx.veraLinkVerdict : vm.runInNewContext(`({ ${between(plugin, "    veraLinkVerdict: async (link", "    veraTraitsOfLabel:")} }).veraLinkVerdict`, { ...adultCtx(), phoneStreams: null, veraLast: { isFailedRoute: () => false } }) } };
   const adapter = createPluginAdapter({ win });
   const api = {
     viewer: { current: () => w.current },
@@ -671,11 +671,15 @@ describe("#6 Play Next and Watch Party matching", () => {
       const { nextLinkFor } = createRetryCloseController({ api: { ...createPluginAdapter({ win }), viewer: { current: () => "A" } }, isPhone: true, nextLink, isAiredNext, win });
       return nextLinkFor({ selected: { metaRequest: { path: { type: "series", id: show.id } } }, nextVideo: { id: "tt7000001:1:2", released: "2020-01-01T00:00:00Z", deepLinks: { player: link } } });
     };
+    let cooling = false;
     const verdict = vm.runInNewContext(`({ ${between(plugin, "    veraLinkVerdict: async (link", "    veraTraitsOfLabel:")} }).veraLinkVerdict`, {
       ...adultCtx(), phoneStreams: { state: { metaItem: { content: { type: "Ready", content: show } } } },
+      veraLast: { isFailedRoute: (videoId) => cooling && videoId === "tt7000001:1:2" },
     });
     assert.equal(await run(make("Show.S01E02.mkv"), verdict), make("Show.S01E02.mkv"));
     assert.equal(await run(make("Show.S01E02.XXX.mkv"), verdict), null);
+    cooling = true;
+    assert.equal(await run(make("Show.S01E02.mkv"), verdict), null, "the core fallback also skips a cooling route");
     assert.equal(await run(make("Show.S01E02.mkv"), undefined), null, "an older plugin without the check: never played");
   });
 });

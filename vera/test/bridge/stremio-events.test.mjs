@@ -156,7 +156,7 @@ test("the phone's engine hands Stremio's core events to the plugin, and the app 
 test("the phone's player takes skip times that come later, and its player starts Stremio's", { skip: !engineFile || !existsSync(engineFile) }, () => {
   const kt = 'tv/app/src/main/java/com/notdxbi/dxbi/tv/PlayerActivity.kt';
   const activity = readFileSync(join(android, kt), 'utf8');
-  assert.ok(activity.includes('"skips" -> {') && activity.includes('veraMergeSkips(segments, veraGapTypes, incoming, fromGaps)'));
+  assert.ok(activity.includes('"skips" -> {') && activity.includes('veraMergeSkips(segments, veraSkipSources, incoming, source)'));
   const phone = readFileSync(join(android, 'tv/app/src/mobile/java/com/notdxbi/dxbi/tv/PhonePlayer.kt'), 'utf8');
   assert.ok(phone.includes('veraSkipTimes.start()') && phone.includes('veraSkipTimes.stop()'));
   const times = readFileSync(join(android, 'tv/app/src/mobile/java/com/notdxbi/dxbi/tv/playback/VeraSkipTimes.kt'), 'utf8');

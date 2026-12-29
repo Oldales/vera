@@ -73,6 +73,7 @@ class VeraMkvFrameTimeTest {
         val extractor = VeraMkv(
             parsers = DefaultSubtitleParserFactory(),
             onFont = { name, data -> fonts += name to data },
+            onChapters = null,
             onFrameTime = { track, ns -> frameTimes += track to ns },
         )
         runMkv(extractor, buildMkv())
@@ -87,6 +88,7 @@ class VeraMkvFrameTimeTest {
         val extractor = VeraMkv(
             parsers = DefaultSubtitleParserFactory(),
             onFont = null,
+            onChapters = null,
             onFrameTime = { track, ns -> frameTimes += track to ns },
         )
         runMkv(extractor, buildMkv())
