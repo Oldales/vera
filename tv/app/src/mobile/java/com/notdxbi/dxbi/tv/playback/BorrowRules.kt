@@ -1,6 +1,7 @@
 package com.notdxbi.dxbi.tv.playback
 
 import java.util.concurrent.ConcurrentHashMap
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /** A language the video doesn't have and another copy says it does (vera/playback/borrow-audio.js) */
 data class BorrowLanguage(val name: String, val code: String, val region: String = "")
@@ -29,6 +30,8 @@ data class BorrowCandidate<T>(
     val host: String,
     val sameHostAsVideo: Boolean,
     val channels: Int,
+    /** [BorrowRules.regionRank] of its track */
+    val region: Int = 0,
 )
 
 /** Result of choosing a winner and optional spare from fitting candidates */
@@ -60,9 +63,11 @@ object BorrowRules {
     /** A non-seek discontinuity only cancels priming if it moves the position at least this far */
     const val JUMP_MS = 500L
     const val SIDE_BY_SIDE = 100
-    /** Parallel open limits: 4 copies * (1 HEAD + 12 header steps + 1 probe) = 56 < 60 requests */
     const val MOST_COPIES = 4
-    const val MAX_OPEN_STEPS = 12
+    /** Requests to find one copy's index, after its first and before the one that tries several pieces: 4 * (1 + 12 + 1) = 56 for all */
+    const val MOST_OPEN_ASKS = 12
+    /** Parts of a file looked at on the way there: most come with a request that was made anyway */
+    const val MOST_OPEN_STEPS = 40
     const val MAX_REQ_PER_SEC = 1.0
 
     fun sameLength(videoMs: Long, copyMs: Long) = videoMs > 0 && copyMs > 0 && kotlin.math.abs(videoMs - copyMs) <= CLOSE_MS
@@ -87,8 +92,11 @@ object BorrowRules {
     /** Bucket estimated cost to 0.1 req/s so small noise does not flip host/channel preference */
     fun costBucket(estReqPerSec: Double): Int = kotlin.math.round(estReqPerSec.coerceAtLeast(0.0) * 10.0).toInt()
 
-    private fun <T> rankKey(c: BorrowCandidate<T>, overCap: Boolean) = listOf(
-        if (overCap) 1 else 0,
+    private fun overCap(cost: BorrowCost?) = cost != null && cost.estimatedReqPerSec > MAX_REQ_PER_SEC
+
+    private fun <T> rankKey(c: BorrowCandidate<T>) = listOf(
+        if (c.region >= 2) 1 else 0,
+        if (overCap(c.cost)) 1 else 0,
         if (c.cost?.isMp4 == true) 0 else 1,
         c.cost?.let { costBucket(it.estimatedReqPerSec) } ?: 10,
         if (c.sameHostAsVideo) 1 else 0,
@@ -96,56 +104,45 @@ object BorrowRules {
     )
 
     private fun <T> compareCandidates(a: BorrowCandidate<T>, b: BorrowCandidate<T>): Int {
-        val ka = rankKey(a, a.cost != null && a.cost.estimatedReqPerSec > MAX_REQ_PER_SEC)
-        val kb = rankKey(b, b.cost != null && b.cost.estimatedReqPerSec > MAX_REQ_PER_SEC)
+        val ka = rankKey(a)
+        val kb = rankKey(b)
         for (i in ka.indices) if (ka[i] != kb[i]) return ka[i] - kb[i]
-        // Exact cost tiebreak within the same bucket when all copies are over cap
         val ca = a.cost?.estimatedReqPerSec ?: Double.MAX_VALUE
         val cb = b.cost?.estimatedReqPerSec ?: Double.MAX_VALUE
         return ca.compareTo(cb)
     }
 
     /**
-     * Ranks fitting candidates: safe cost (<= 1.0 req/s) first, MP4 before MKV, lower 0.1 req/s bucket,
-     * different host from the playing video, more channels. If every copy exceeds 1.0 req/s, falls back
-     * to the cheapest fitting copy instead of leaving the viewer without sound.
+     * One that says it's another region's kind of the language comes last. Then one that costs at most a request a second,
+     * MP4 before MKV, the lower tenth of a request, another host than the video's, more channels, the exact cost, and the
+     * page's own order. None is left out: a dear one is better than no sound.
      */
     fun <T> rank(candidates: List<BorrowCandidate<T>>): List<BorrowCandidate<T>> =
         candidates.sortedWith { a, b -> compareCandidates(a, b) }
 
-    /** Picks winner (#1) and optional spare (#2, preferring a different service/host from winner when available). */
+    /** The first is played. The spare is the best one on another service, unless it's dear or another region's and there's one that isn't. */
     fun <T> selectPair(candidates: List<BorrowCandidate<T>>): BorrowChoice<T>? {
         if (candidates.isEmpty()) return null
-        val safe = candidates.filter { it.cost == null || it.cost.estimatedReqPerSec <= MAX_REQ_PER_SEC }
-        val allOverCap = safe.isEmpty()
-        val ordered = rank(if (allOverCap) candidates else safe)
+        val ordered = rank(candidates)
         val winner = ordered.first()
         val winnerKey = sameServiceKey(winner.host)
         val rest = ordered.drop(1)
-        val spare = rest.firstOrNull { sameServiceKey(it.host) != winnerKey } ?: rest.firstOrNull()
-        return BorrowChoice(winner.item, spare?.item, allOverCap)
+        val asGood = rest.takeWhile { rankKey(it).take(2) == rankKey(rest.first()).take(2) }
+        val spare = asGood.firstOrNull { sameServiceKey(it.host) != winnerKey } ?: rest.firstOrNull()
+        return BorrowChoice(winner.item, spare?.item, candidates.all { overCap(it.cost) })
     }
 
     /** Promoting a spare requires a live 18+ verdict, matching viewer, and permitted destination/filename. */
     fun promoteSpare(stillAllowed: Boolean, viewerMatches: Boolean, hopPermitted: Boolean): Boolean =
         stillAllowed && viewerMatches && hopPermitted
 
-    private val MULTI_SUFFIXES = setOf("co.uk", "org.uk", "com.au", "net.au", "co.jp", "co.nz", "com.br", "com.mx")
-    private val TENANT_SUFFIXES = setOf("workers.dev", "pages.dev", "github.io", "cloudfront.net", "amazonaws.com", "azurewebsites.net", "appspot.com")
-    private val IPV4 = Regex("""^\d{1,3}(?:\.\d{1,3}){3}$""")
-
-    /** Maps sibling subdomains of one host/debrid service (e.g. store-01.tb-cdn.st) to one pace bucket. */
+    /**
+     * The names of one service are one host: it counts by who asks, not by the name asked. OkHttp's own list of public suffixes
+     * says where a service's name begins, also under one that many share (`a.workers.dev`, two homes on `duckdns.org`).
+     */
     fun sameServiceKey(host: String): String {
         val h = host.trim().trimEnd('.').lowercase(java.util.Locale.ROOT)
-        if (h.isEmpty() || h == "localhost" || ':' in h || IPV4.matches(h)) return h
-        val parts = h.split('.')
-        if (parts.size <= 2) return h
-        val lastTwo = "${parts[parts.size - 2]}.${parts[parts.size - 1]}"
-        return if (lastTwo in MULTI_SUFFIXES || lastTwo in TENANT_SUFFIXES) {
-            parts.takeLast(3).joinToString(".")
-        } else {
-            lastTwo
-        }
+        return "http://$h/".toHttpUrlOrNull()?.topPrivateDomain() ?: h
     }
 
     fun isJump(oldMs: Long, newMs: Long, seek: Boolean): Boolean =
@@ -204,13 +201,16 @@ object BorrowRules {
         }
     }
 
+    /** 0: the kind of the language that was asked for, 1: it doesn't say, 2: another one */
+    fun regionRank(track: BorrowSpoken, want: BorrowLanguage): Int = when (region(track)) { want.region -> 0; null -> 1; else -> 2 }
+
     /** The track to borrow, the right kind of the language first, then more channels, then track order; -1 when none */
     fun track(tracks: List<BorrowSpoken>, want: BorrowLanguage): Int =
         tracks.indices.filter { i ->
             val t = tracks[i]
             t.plays && !t.commentary && !described(t.label) && VeraSubtitleStart.spoken(t.lang) == VeraSubtitleStart.spoken(want.code)
         }.minWithOrNull(compareBy(
-            { i -> when (region(tracks[i])) { want.region -> 0; null -> 1; else -> 2 } },
+            { i -> regionRank(tracks[i], want) },
             { i -> channelRank(tracks[i].channels) },
             { it },
         )) ?: -1

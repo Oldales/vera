@@ -1,7 +1,6 @@
 package com.notdxbi.dxbi.tv.playback
 
 import androidx.media3.common.Format
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
@@ -25,6 +24,8 @@ internal class BorrowOpened(
     val requests: Int,
     val bytes: Long,
     @Volatile var link: BorrowLink?,
+    /** [BorrowRules.regionRank] of its track */
+    val region: Int = 0,
 ) {
     /** Drops any open HTTP socket while retaining only the parsed index and guard facts. */
     fun closeLink() {
@@ -42,6 +43,8 @@ internal class BorrowSpare(
     val host: String,
     val ledUrl: String?,
     val lastDispositions: List<String>,
+    /** How long its file was: the index is only good for that one */
+    val size: Long,
 )
 
 internal class BorrowOpenOutcome(
@@ -61,7 +64,8 @@ internal class BorrowOpenOutcome(
  * every loser (plus the spare's socket) immediately.
  */
 internal object BorrowPool {
-    const val OPEN_MS = 10_000L
+    /** For a service that takes its time to answer: with a first copy open it's [SETTLE_MS] */
+    const val OPEN_MS = 15_000L
     const val SETTLE_MS = 2_000L
 
     private data class Result(val index: Int, val opened: BorrowOpened?)
@@ -80,11 +84,11 @@ internal object BorrowPool {
             return BorrowOpenOutcome(null, null, 0L, 0, 0L, 0, 0, false)
         }
         val startedAt = nowMs()
-        val results = Channel<Result>(Channel.UNLIMITED)
+        val results = Channel<Result>(Channel.UNLIMITED) { it.opened?.closeLink() } // (one that came as the wait ended)
         val cancels = Array<(() -> Unit)?>(list.size) { null }
         val cancelLock = Any()
         var cancelledAll = false
-        val collected = ArrayList<BorrowOpened>()
+        val collected = java.util.TreeMap<Int, BorrowOpened>() // (in the page's order, whoever came first)
         val totalRequests = java.util.concurrent.atomic.AtomicInteger(0)
         val totalBytes = java.util.concurrent.atomic.AtomicLong(0L)
         var winner: BorrowOpened? = null
@@ -112,21 +116,12 @@ internal object BorrowPool {
                                 }
                                 if (alreadyCancelled) stop()
                             }, addStats)
-                            if (got != null) {
-                                addStats(got.requests, got.bytes)
-                                results.trySend(Result(idx, got))
-                                got = null
-                            } else {
-                                results.trySend(Result(idx, null))
-                            }
-                        } catch (e: CancellationException) {
-                            got?.closeLink()
-                            got = null
-                            results.trySend(Result(idx, null))
-                            throw e
+                            got?.let { addStats(it.requests, it.bytes) }
                         } finally {
-                            synchronized(cancelLock) { cancels[idx] = null }
-                            got?.closeLink()
+                            val stop = synchronized(cancelLock) { cancels[idx].also { cancels[idx] = null } }
+                            if (got == null) stop?.invoke()
+                            // (also when it threw: the others aren't kept waiting for it)
+                            results.trySend(Result(idx, got))
                         }
                     }
                 }
@@ -143,7 +138,7 @@ internal object BorrowPool {
                         received++
                         val item = res.opened
                         if (item != null) {
-                            collected += item
+                            collected[res.index] = item
                             if (settleDeadlineMs == Long.MAX_VALUE) {
                                 settleDeadlineMs = nowMs() + settleMs
                             }
@@ -157,7 +152,8 @@ internal object BorrowPool {
                         }
                         toStop.forEach { it() }
                         jobs.forEach { it.cancel() }
-                        // Drain any item that finished right as cancellation fired so no socket leaks.
+                        // Each one is through before the last look: none is left open that came a moment too late.
+                        jobs.forEach { it.join() }
                         while (true) {
                             val late = results.tryReceive().getOrNull() ?: break
                             late.opened?.closeLink()
@@ -169,24 +165,23 @@ internal object BorrowPool {
             val allowedNow = stillAllowed()
             if (allowedNow && collected.isNotEmpty()) {
                 val videoKey = BorrowRules.sameServiceKey(videoHost)
-                val candidates = collected.map { o ->
+                val candidates = collected.values.map { o ->
                     BorrowCandidate(
                         item = o,
                         cost = o.cost,
                         host = o.host,
                         sameHostAsVideo = videoKey.isNotEmpty() && BorrowRules.sameServiceKey(o.host) == videoKey,
                         channels = o.format.channelCount.coerceAtLeast(0),
+                        region = o.region,
                     )
                 }
-                refusedOverCap = collected.count { it.cost != null && it.cost.estimatedReqPerSec > BorrowRules.MAX_REQ_PER_SEC }
+                refusedOverCap = collected.values.count { !BorrowRules.underCap(true, it.cost) }
                 val choice = BorrowRules.selectPair(candidates)
                 if (choice != null) {
                     winner = choice.winner
                     allRefusedFallback = choice.allOverCapFallback
                     val spareItem = choice.spare
                     if (spareItem != null) {
-                        // Close the spare's socket immediately: keep only its parsed index and guard facts.
-                        spareItem.closeLink()
                         spare = BorrowSpare(
                             copy = spareItem.copy,
                             file = spareItem.file,
@@ -195,21 +190,17 @@ internal object BorrowPool {
                             host = spareItem.host,
                             ledUrl = spareItem.ledUrl,
                             lastDispositions = spareItem.lastDispositions,
+                            size = spareItem.link?.size ?: -1L,
                         )
                     }
-                    // Close and drop every loser immediately.
-                    for (item in collected) {
-                        if (item !== winner && item !== spareItem) item.closeLink()
-                    }
+                    // Only the winner stays open. Of the spare there's just the index.
+                    for (item in collected.values) if (item !== winner) item.closeLink()
                     handedOff = true
                 }
             }
         } finally {
             if (!handedOff) {
-                withContext(NonCancellable) {
-                    for (item in collected) item.closeLink()
-                    winner?.closeLink()
-                }
+                for (item in collected.values) item.closeLink()
                 winner = null
                 spare = null
             }

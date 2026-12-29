@@ -1,5 +1,6 @@
 package com.notdxbi.dxbi.tv.playback
 
+import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
 import java.io.ByteArrayOutputStream
@@ -14,6 +15,9 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.OkHttpClient
@@ -54,6 +58,9 @@ class BorrowParallelTest {
         cueCount: Int,
         durationSec: Int = 300,
         voidParts: Int = 0,
+        voidSize: Int = 16,
+        channels: List<Int> = emptyList(),
+        flagged: Pair<Int, Long>? = null,
     ): ByteArray {
         val info = part(0x1549A966, num(0x2AD7B1, 1_000_000) + part(0x4489, ByteBuffer.allocate(8).putDouble(durationSec * 1000.0).array()))
         val trackList = ByteArrayOutputStream()
@@ -72,13 +79,14 @@ class BorrowParallelTest {
                     0xAE,
                     num(0xD7, tn) + num(0x73C5, tn) + num(0x83, 2) + str(0x86, "A_AC3") +
                         num(0x23E383, 32_000_000L) + num(0x9C, flagLacing) + str(0x22B59C, "spa") +
-                        part(0xE1, part(0xB5, ByteBuffer.allocate(8).putDouble(48_000.0).array()) + num(0x9F, 6)),
+                        (flagged?.takeIf { it.first == i }?.let { num(it.second, 1) } ?: ByteArray(0)) +
+                        part(0xE1, part(0xB5, ByteBuffer.allocate(8).putDouble(48_000.0).array()) + num(0x9F, channels.getOrElse(i) { 6 }.toLong())),
                 ),
             )
         }
         val tracks = part(0x1654AE6B, trackList.toByteArray())
         val voids = ByteArrayOutputStream()
-        repeat(voidParts) { voids.write(part(0xEC, ByteArray(16))) }
+        repeat(voidParts) { voids.write(part(0xEC, ByteArray(voidSize))) }
         val clusterBody = num(0xE7, 0) + part(0xA3, byteArrayOf(0x81.toByte(), 0, 0, 0x80.toByte()) + ByteArray(64))
         val cluster = part(0x1F43B675, clusterBody)
         fun buildCues(firstAt: Long): ByteArray {
@@ -166,8 +174,17 @@ class BorrowParallelTest {
         assertEquals("tb-cdn.st", BorrowRules.sameServiceKey("STORE-02.TB-CDN.ST"))
         assertEquals("127.0.0.1", BorrowRules.sameServiceKey("127.0.0.1"))
         assertEquals("localhost", BorrowRules.sameServiceKey("localhost"))
-        assertEquals("a.workers.dev", BorrowRules.sameServiceKey("a.workers.dev"))
+        assertEquals("tb-cdn.st", BorrowRules.sameServiceKey("tb-cdn.st"))
+        assertEquals("::1", BorrowRules.sameServiceKey("::1"))
+        assertEquals("", BorrowRules.sameServiceKey(""))
+        assertEquals("a.workers.dev", BorrowRules.sameServiceKey("cdn.a.workers.dev"))
         assertEquals("b.workers.dev", BorrowRules.sameServiceKey("b.workers.dev"))
+        // (names that many share, each a service of its own)
+        for ((one, two) in listOf("one.duckdns.org" to "two.duckdns.org", "one.s3.amazonaws.com" to "two.s3.amazonaws.com", "one.com.tr" to "two.com.tr")) {
+            assertFalse(one, BorrowRules.sameServiceKey(one) == BorrowRules.sameServiceKey(two))
+            assertFalse(one, BorrowPace.of(one) === BorrowPace.of(two))
+        }
+        assertTrue(BorrowPace.of("store-01.tb-cdn.st") === BorrowPace.of("store-02.tb-cdn.st"))
         assertEquals("example.co.uk", BorrowRules.sameServiceKey("cdn1.example.co.uk"))
     }
 
@@ -190,12 +207,164 @@ class BorrowParallelTest {
     }
 
     @Test
-    fun openCapsTopLevelStepsAtTwelve() {
-        // 50 Void boxes before Info/Tracks exceeds MAX_OPEN_STEPS (12) and must be refused cleanly.
-        val bytes = MemoryBytes(syntheticMkv(audioTracks = 1, flagLacing = 1, cueCount = 10, voidParts = 50))
-        val thrown = runCatching { BorrowFile.open(bytes) }.exceptionOrNull()
-        assertTrue("expected BorrowRefused, got $thrown", thrown is BorrowRefused)
-        assertTrue("reads capped: ${bytes.reads}", bytes.reads <= BorrowRules.MAX_OPEN_STEPS + 2)
+    fun partsThatCameAlongCostNoRequest() {
+        // Fourteen parts in front of the index, as a file with chapters, tags and covers has: all in the first request.
+        val bytes = MemoryBytes(syntheticMkv(audioTracks = 1, flagLacing = 1, cueCount = 10, voidParts = 14))
+        assertEquals(1, BorrowFile.open(bytes).sounds.size)
+        assertEquals(1, bytes.reads)
+    }
+
+    @Test
+    fun anIndexFarApartIsLookedForTwelveTimesAtMost() {
+        // Each part is behind a stretch longer than what comes along with a request.
+        fun far(parts: Int) = MemoryBytes(syntheticMkv(audioTracks = 1, flagLacing = 1, cueCount = 10, voidParts = parts, voidSize = 150_000))
+        val few = far(9)
+        assertEquals(1, BorrowFile.open(few).sounds.size)
+        assertTrue("${few.reads}", few.reads <= 1 + BorrowRules.MOST_OPEN_ASKS)
+        val many = far(30)
+        assertTrue(runCatching { BorrowFile.open(many) }.exceptionOrNull() is BorrowRefused)
+        assertEquals(1 + BorrowRules.MOST_OPEN_ASKS, many.reads)
+        val endless = MemoryBytes(syntheticMkv(audioTracks = 1, flagLacing = 1, cueCount = 10, voidParts = 50))
+        assertTrue(runCatching { BorrowFile.open(endless) }.exceptionOrNull() is BorrowRefused)
+    }
+
+    /** A commentary in 5.1 that says so only in the file's own flag, in front of or behind the dialogue in stereo */
+    @Test
+    fun aCommentaryIsntChosenForItsChannels() {
+        for (flag in listOf(0x55AFL, 0x55ACL)) {
+            val file = BorrowFile.open(MemoryBytes(syntheticMkv(audioTracks = 2, flagLacing = 1, cueCount = 10, channels = listOf(2, 6), flagged = 1 to flag)))
+            val roles = file.sounds.map { it.roleFlags and (C.ROLE_FLAG_COMMENTARY or C.ROLE_FLAG_DESCRIBES_VIDEO) != 0 }
+            assertEquals(listOf(false, true), roles)
+            val spoken = file.sounds.mapIndexed { i, f -> BorrowSpoken(f.language, f.label, plays = true, commentary = roles[i], channels = f.channelCount) }
+            assertEquals(0, BorrowRules.track(spoken, BorrowLanguage("Spanish", "spa")))
+        }
+    }
+
+    @Test
+    fun anotherRegionsKindComesLastHoweverGoodItIs() {
+        val wrong = BorrowCandidate("wrong", cost(true, 0.1), "a.example.com", false, 6, region = 2)
+        val dear = BorrowCandidate("dear", cost(false, 3.0), "a.example.com", true, 2, region = 0)
+        val unsaid = BorrowCandidate("unsaid", cost(false, 0.5), "a.example.com", true, 2, region = 1)
+        assertEquals(listOf("unsaid", "dear", "wrong"), BorrowRules.rank(listOf(wrong, dear, unsaid)).map { it.item })
+        assertEquals("dear", BorrowRules.selectPair(listOf(wrong, dear))!!.winner)
+    }
+
+    /** One good copy and one that costs too much: that one still waits as the spare */
+    @Test
+    fun aDearCopyIsStillASpare() {
+        val good = BorrowCandidate("good", cost(false, 0.5), "a.example.com", false, 2)
+        val dear = BorrowCandidate("dear", cost(false, 3.0), "b.example.org", false, 2)
+        val choice = BorrowRules.selectPair(listOf(dear, good))!!
+        assertEquals("good", choice.winner)
+        assertEquals("dear", choice.spare)
+        assertFalse(choice.allOverCapFallback)
+        // (another service doesn't make up for the price)
+        val sibling = BorrowCandidate("sibling", cost(false, 0.6), "c.example.com", false, 2)
+        assertEquals("sibling", BorrowRules.selectPair(listOf(dear, sibling, good))!!.spare)
+    }
+
+    /** The spare's index is from another time: when its link leads to something else now, none of that is played */
+    @Test
+    fun aLinkWithAnotherFileThanBeforeIsRefused() {
+        val body = ByteArray(16)
+        val server = ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"))
+        val t = thread(isDaemon = true) {
+            runCatching {
+                repeat(2) {
+                    server.accept().use { s ->
+                        val r = s.getInputStream().bufferedReader(Charsets.ISO_8859_1)
+                        while (!r.readLine().isNullOrEmpty()) Unit
+                        s.getOutputStream().write("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-15/5000\r\nContent-Length: 16\r\nConnection: close\r\n\r\n".toByteArray() + body)
+                        s.getOutputStream().flush()
+                    }
+                }
+            }
+        }
+        fun link(expects: Long) = BorrowLink(OkHttpClient.Builder(), "http://127.0.0.1:${server.localPort}/v", "test", VeraMediaGuard(JSONObject()), {}, { BorrowPace { 0 } }, expects)
+        try {
+            link(5000).let { assertEquals(16, it.read(0, 16).size); it.close() }
+            link(4000).let { l -> assertTrue(runCatching { l.read(0, 16) }.exceptionOrNull() is BorrowRefused); l.close() }
+        } finally {
+            server.close()
+            t.join(1000)
+        }
+    }
+
+    /** Losing its link doesn't take away what's loaded: that plays on while the spare gets ready */
+    @Test
+    fun whatWasLoadedPlaysOnAfterItsLinkIsLost() {
+        val lost = CountDownLatch(1)
+        val all = List(301) { BorrowSample(it * 20_000L, byteArrayOf(1)) }
+        val track = BorrowTrack(object : BorrowReader {
+            var given = false
+            override val ended = false
+            override fun seek(timeUs: Long) {}
+            override fun read(aheadMs: Long): List<BorrowSample> = if (given) throw BorrowRefused("the link answered 429") else all.also { given = true }
+        }, format(2), null, null) { lost.countDown() }
+        track.start()
+        track.go(0)
+        assertTrue(lost.await(5, TimeUnit.SECONDS))
+        assertTrue(track.over)
+        val stream = track.Stream()
+        assertTrue("it still has six seconds", stream.isReady)
+        assertFalse(track.starving)
+        assertEquals(6_000_000L, track.aheadUs(0))
+        stream.skipData(6_000_000L)
+        val holder = androidx.media3.exoplayer.FormatHolder()
+        val buffer = androidx.media3.decoder.DecoderInputBuffer(androidx.media3.decoder.DecoderInputBuffer.BUFFER_REPLACEMENT_MODE_NORMAL)
+        repeat(2) { stream.readData(holder, buffer, 0) }
+        assertFalse("then it's out", stream.isReady)
+        assertTrue(track.starving)
+        track.close()
+        assertTrue(track.isClosed)
+    }
+
+    /** One of four throws what nobody expects: the others don't wait for it, and nothing stays open */
+    @Test
+    fun anErrorInOneOfFourLeavesTheOthers() = runBlocking<Unit> {
+        val file = BorrowFile.open(MemoryBytes(resource("two.mp4")))
+        val link = BorrowLink(OkHttpClient.Builder(), "http://127.0.0.1:9/w", "test", VeraMediaGuard(JSONObject()), {})
+        val outcome = BorrowPool.openParallel(
+            copies = listOf(BorrowCopySpec("http://a.example.com/1", emptyMap()), BorrowCopySpec("http://b.example.com/2", emptyMap())),
+            videoHost = "v.example.net", stillAllowed = { true }, settleMs = 3_000,
+            openOne = { copy, _, _ ->
+                if (copy.url.endsWith("1")) throw OutOfMemoryError("made up")
+                BorrowOpened(copy, file, 0, format(2), cost(true, 0.1), "b.example.com", copy.url, emptyList(), 2, 500, link)
+            },
+        )
+        assertNotNull(outcome.winner)
+        assertTrue("${outcome.openWallMs}", outcome.openWallMs < 1_500)
+        outcome.winner!!.closeLink()
+    }
+
+    /** The viewer picks something else in the two seconds of waiting: what's open and what's on its way is closed */
+    @Test
+    fun aCancelWhileItWaitsClosesEverything() = runBlocking<Unit> {
+        val file = BorrowFile.open(MemoryBytes(resource("two.mp4")))
+        fun link() = BorrowLink(OkHttpClient.Builder(), "http://127.0.0.1:9/w", "test", VeraMediaGuard(JSONObject()), {})
+        val open = link()
+        val coming = link()
+        val job = launch(Dispatchers.Default) {
+            BorrowPool.openParallel(
+                copies = listOf(BorrowCopySpec("http://a.example.com/1", emptyMap()), BorrowCopySpec("http://b.example.com/2", emptyMap())),
+                videoHost = "v.example.net", stillAllowed = { true }, settleMs = 60_000,
+                openOne = { copy, stop, _ ->
+                    if (copy.url.endsWith("2")) { stop { coming.close() }; delay(60_000) }
+                    BorrowOpened(copy, file, 0, format(2), cost(true, 0.1), "a.example.com", copy.url, emptyList(), 2, 500, open)
+                },
+            )
+        }
+        delay(300)
+        open.pause(1)
+        coming.pause(1)
+        job.cancelAndJoin()
+        for (l in listOf(open, coming)) assertTrue(runCatching { l.pause(1) }.exceptionOrNull() is BorrowStopped)
+    }
+
+    @Test
+    fun whatAConnectionSaysOfItselfIsntLogged() {
+        assertEquals("UnknownHostException", BorrowLog.words(java.net.UnknownHostException("Unable to resolve host \"store-01.example.com\"")))
+        assertEquals("the link answered 404", BorrowLog.words(BorrowRefused("the link answered 404")))
     }
 
     @Test

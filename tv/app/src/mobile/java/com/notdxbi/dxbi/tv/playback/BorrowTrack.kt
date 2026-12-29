@@ -12,7 +12,8 @@ import java.io.IOException
 
 /**
  * The sound of another copy, loaded ahead on a thread of its own for the player to read ([Stream]). It loads while the player
- * plays it, or once [prime] was called. [lost]: it can't go on (called once, on its own thread).
+ * plays it, or once [prime] was called. [lost]: it can't go on (called once, on its own thread). What's loaded by then still
+ * plays, until [close].
  */
 @OptIn(UnstableApi::class)
 class BorrowTrack(
@@ -42,6 +43,7 @@ class BorrowTrack(
     private var begun = false
     private var ended = false
     private var closed = false
+    private var stopped = false
     /** It jumped or ran out: the player gets no more until there's a bit again, or it would start and stop */
     private var dry = true
 
@@ -50,12 +52,20 @@ class BorrowTrack(
     fun start() = thread.start()
 
     fun close() {
-        synchronized(lock) { closed = true; samples.clear(); at = 0; lock.notifyAll() }
+        synchronized(lock) { closed = true; samples.clear(); at = 0 }
+        stop()
+    }
+
+    /** No more is loaded. What's there still plays. */
+    fun stop() {
+        synchronized(lock) { stopped = true; lock.notifyAll() }
         link?.close()
     }
 
     /** It was closed, or can't go on */
-    val over: Boolean get() = synchronized(lock) { closed }
+    val over: Boolean get() = synchronized(lock) { stopped }
+
+    val isClosed: Boolean get() = synchronized(lock) { closed }
 
     /** Loads from here on, before the player asks for it */
     fun prime(timeUs: Long) = prime(timeUs, Long.MAX_VALUE)
@@ -150,7 +160,7 @@ class BorrowTrack(
 
     private fun load() {
         try {
-            while (!closed()) step()
+            while (!over) step()
         } catch (e: BorrowRefused) {
             fail(e)
         } catch (e: RuntimeException) { // (a file nobody has tried before: its sound is one that can't be had)
@@ -160,8 +170,6 @@ class BorrowTrack(
         }
     }
 
-    private fun closed() = synchronized(lock) { closed }
-
     private fun step() {
         val reset: Boolean
         val reading: Boolean
@@ -169,8 +177,8 @@ class BorrowTrack(
         val filmBuf: Long
         val to: Long?
         synchronized(lock) {
-            while (!closed && !wanted && !resetReader) lock.wait()
-            if (closed) return
+            while (!stopped && !wanted && !resetReader) lock.wait()
+            if (stopped) return
             reset = resetReader
             resetReader = false
             reading = wanted
@@ -188,7 +196,7 @@ class BorrowTrack(
             to?.let { reader.seek(it); listener?.jumped() }
             val more = reader.read(ahead / 1000, filmBuf)
             synchronized(lock) {
-                if (closed || jump != null) return
+                if (stopped || jump != null) return
                 if (more != null) take(more)
                 tell()
                 ended = reader.ended
@@ -199,7 +207,7 @@ class BorrowTrack(
         } catch (e: BorrowRefused) {
             throw e
         } catch (e: IOException) { // (the connection: whoever waits for the sound decides when it takes too long)
-            synchronized(lock) { if (!closed && !resetReader) lock.wait(AGAIN_MS) }
+            synchronized(lock) { if (!stopped && !resetReader) lock.wait(AGAIN_MS) }
         }
     }
 
@@ -210,8 +218,9 @@ class BorrowTrack(
     }
 
     private fun fail(e: IOException) {
-        close()
-        lost(e)
+        val told = synchronized(lock) { stopped }
+        stop()
+        if (!told) lost(e)
     }
 
     private fun take(more: List<BorrowSample>) {

@@ -1,6 +1,7 @@
 package com.notdxbi.dxbi.tv.playback
 
 import androidx.annotation.OptIn
+import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
@@ -493,9 +494,8 @@ class BorrowMkv private constructor(
         }
 
         internal fun open(bytes: BorrowBytes, start: ByteArray): BorrowMkv {
-            fun at(place: Long, length: Int): ByteArray =
-                if (place + length <= start.size) start.copyOfRange(place.toInt(), place.toInt() + length)
-                else bytes.read(place, minOf(length.toLong(), bytes.size - place).toInt().also { if (it <= 0) throw BorrowRefused("it ends too soon") })
+            val look = BorrowLook(bytes, start)
+            fun at(place: Long, length: Int): ByteArray = look.at(place, length)
 
             val top = id(start, 0)?.let { id -> size(start, id.second)?.let { id.second + it.second + it.first } }?.takeIf { it in 1..4096 }?.toInt()
                 ?: throw BorrowRefused("no header")
@@ -507,14 +507,13 @@ class BorrowMkv private constructor(
             var cues: ByteArray? = null
             var cuesAt = -1L
             var place = body
-            var steps = 0
             var first = -1L
             fun whole(place: Long, head: Int, size: Long): ByteArray {
                 if (size > MOST_PART) throw BorrowRefused("its index is too large")
                 return at(place + head, size.toInt())
             }
             while (first < 0) {
-                if (++steps > BorrowRules.MAX_OPEN_STEPS || place >= bytes.size) throw BorrowRefused("no picture")
+                look.step("no picture")
                 val h = at(place, 12)
                 val id = id(h, 0) ?: throw BorrowRefused("a part is broken")
                 val size = size(h, id.second) ?: throw BorrowRefused("a part is broken")
@@ -538,7 +537,7 @@ class BorrowMkv private constructor(
             }
             if (info == null || tracks == null) throw BorrowRefused("no tracks")
             if (cues == null) {
-                if (cuesAt < 0 || ++steps > BorrowRules.MAX_OPEN_STEPS) throw BorrowRefused("no index")
+                if (cuesAt < 0) throw BorrowRefused("no index")
                 val h = at(cuesAt, 12)
                 val id = id(h, 0)?.takeIf { it.first == CUES } ?: throw BorrowRefused("no index")
                 val size = size(h, id.second)?.takeIf { it.first != UNKNOWN } ?: throw BorrowRefused("no index")
@@ -591,7 +590,9 @@ class BorrowMkv private constructor(
                 val coding = say.firstOrNull { it.id == 0x6D80L }
                 val before = if (coding == null) null else before(tracks, coding) ?: continue
                 known += Track(number, defaultDurationNs.takeIf { it > 0L } ?: lasts(format), before)
-                sounds += format
+                // (what the file says of the track itself: the player's own reader leaves it out)
+                val roles = (if (number(0x55AF) == 1L) C.ROLE_FLAG_COMMENTARY else 0) or (if (number(0x55AC) == 1L) C.ROLE_FLAG_DESCRIBES_VIDEO else 0)
+                sounds += if (roles == 0) format else format.buildUpon().setRoleFlags(format.roleFlags or roles).build()
             }
             return BorrowMkv(bytes, (lasts * scale / 1_000_000).toLong(), sounds, known, times.keys.toLongArray(), timesUs, scale, all = sounds.size == spoken, allTracks = allTracks, fileSize = bytes.size)
         }

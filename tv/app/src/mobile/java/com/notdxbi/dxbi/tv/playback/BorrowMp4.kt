@@ -131,24 +131,24 @@ class BorrowMp4 private constructor(
         internal fun open(bytes: BorrowBytes, head: ByteArray): BorrowMp4 {
             // (the index is before the picture and sound, or after)
             var at = 0L
-            var steps = 0
+            val look = BorrowLook(bytes, head)
             val ftyp = ByteBuffer.wrap(head).getInt(0).coerceIn(8, 4096).let { head.copyOf(minOf(it, head.size)) }
             val moov: ByteArray
             while (true) {
-                if (at >= bytes.size || ++steps > BorrowRules.MAX_OPEN_STEPS) throw BorrowRefused("no index")
-                val b = if (at + 16 <= head.size) ByteBuffer.wrap(head, at.toInt(), 16).slice() else ByteBuffer.wrap(bytes.read(at, 16))
+                look.step("no index")
+                val b = ByteBuffer.wrap(look.at(at, 16))
                 if (b.remaining() < 16) throw BorrowRefused("no index")
                 var size = b.getInt(0).toLong() and 0xffffffffL
                 if (size == 1L) size = b.getLong(8)
                 if (type(b, 4) == "moov") {
                     if (size < 16 || size > MOST_INDEX) throw BorrowRefused("its index is too large")
-                    moov = if (at + size <= head.size) head.copyOfRange(at.toInt(), (at + size).toInt()) else bytes.read(at, size.toInt())
+                    moov = look.at(at, size.toInt())
                     break
                 }
                 if (size < 8) throw BorrowRefused("no index")
                 at += size
             }
-            return read(bytes, ftyp, moov)
+            return synchronized(INDEX) { read(bytes, ftyp, moov) }
         }
 
         private fun read(bytes: BorrowBytes, ftyp: ByteArray, moov: ByteArray): BorrowMp4 {

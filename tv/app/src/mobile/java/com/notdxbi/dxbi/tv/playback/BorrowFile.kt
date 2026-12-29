@@ -33,6 +33,37 @@ interface BorrowReader {
     val ended: Boolean
 }
 
+/**
+ * Looks for a file's index. [head] is there already. A place further on comes with what follows it, so small parts one after the
+ * other are one request, and after [BorrowRules.MOST_OPEN_ASKS] of them the file is refused.
+ */
+internal class BorrowLook(private val bytes: BorrowBytes, private val head: ByteArray) {
+    private var near = ByteArray(0)
+    private var nearAt = 0L
+    private var asks = 0
+    private var steps = 0
+
+    /** Another part of the file is looked at */
+    fun step(why: String) { if (++steps > BorrowRules.MOST_OPEN_STEPS) throw BorrowRefused(why) }
+
+    /** Less than [length] when the file ends first */
+    fun at(place: Long, length: Int): ByteArray {
+        if (place < 0 || place >= bytes.size) throw BorrowRefused("it ends too soon")
+        val end = minOf(place + length, bytes.size)
+        if (end <= head.size) return head.copyOfRange(place.toInt(), end.toInt())
+        if (place < nearAt || end > nearAt + near.size) {
+            if (++asks > BorrowRules.MOST_OPEN_ASKS) throw BorrowRefused("its index is too far")
+            near = bytes.read(place, minOf(maxOf(length, NEAR).toLong(), bytes.size - place).toInt())
+            nearAt = place
+        }
+        val from = (place - nearAt).toInt()
+        val size = (end - place).toInt()
+        return if (from == 0 && size == near.size) near else near.copyOfRange(from, from + size)
+    }
+
+    private companion object { const val NEAR = 4096 }
+}
+
 /** What a file has: [open] reads only what says so. [all]: there's no other sound track in it, one that can't be read here. */
 @OptIn(UnstableApi::class)
 abstract class BorrowFile(val durationMs: Long, val sounds: List<Format>, val all: Boolean) {
@@ -54,6 +85,9 @@ abstract class BorrowFile(val durationMs: Long, val sounds: List<Format>, val al
         }
 
         const val HEAD = 128 * 1024
+
+        /** One index is taken apart at a time: a large one takes several times its size for a moment */
+        internal val INDEX = Any()
 
         /** The sound tracks the player's own reader finds in [header], a file with nothing after its header */
         internal fun formats(reader: Extractor, header: ByteArray): List<Pair<Int, Format>> {
