@@ -32,7 +32,6 @@ import com.notdxbi.dxbi.tv.playback.VeraPlayback
 import com.notdxbi.dxbi.tv.playback.VeraPlayerPrefs
 import com.notdxbi.dxbi.tv.playback.VeraSkipTimes
 import com.notdxbi.dxbi.tv.playback.VeraStandbySlots
-import com.notdxbi.dxbi.tv.playback.veraStep
 
 /**
  * The phone app's part of [PlayerActivity]: controls laid out like a streaming app's and worked by
@@ -268,8 +267,8 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
             when (intent.getStringExtra("do")) {
                 "play" -> callFocus?.play()
                 "pause" -> exo?.pause()
-                "back" -> exo?.veraStep(-1)
-                "forward" -> exo?.veraStep(+1)
+                "back" -> host.seek(-1)
+                "forward" -> host.seek(+1)
             }
         }
     }

@@ -6,6 +6,11 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Subtitles on jump back (Android phone, tablet & TV):** with subtitles off, jumping back 10 seconds shows them until you're
+  past the place you jumped from, for two minutes of the video at most. They're in one of your own languages (the one you
+  turned off before, if any), never signs only or a commentary, and the video never loads again for them. Your saved
+  choice stays as it is; picking one in the menu keeps it on. Not on live channels or while casting. Settings → Player →
+  *Subtitles on jump back* turns it off (`ReplaySubtitles.kt`, `PlayerTrackController.kt`, `ReplaySubtitlesSpec.lean`).
 - **Chapters from MKV files (Android phone, tablet & TV):** when an MKV file carries chapters before its first cluster,
   Vera reads them with no extra network request (also on Android 7 / TV without libass, skipping font attachment bytes
   instead of keeping them in memory). Phone and TV cut the seek bar at chapter boundaries and offer a *Chapters* list
