@@ -29,9 +29,11 @@ export function createRouteHealth(deps = {}) {
     : (metaId, entry) => {
         if (typeof quickPlay !== "undefined" && quickPlay && typeof quickPlay.remember === "function") quickPlay.remember(metaId, entry);
       };
-  const quickPlayMemory = typeof deps.quickPlayMemory === "function"
-    ? deps.quickPlayMemory
-    : (metaId) => (typeof quickPlay !== "undefined" && quickPlay && typeof quickPlay.memory === "function" ? quickPlay.memory(metaId) : null);
+  const rememberHeard = typeof deps.rememberHeard === "function"
+    ? deps.rememberHeard
+    : (metaId, lang) => {
+        if (typeof quickPlay !== "undefined" && quickPlay && typeof quickPlay.rememberHeard === "function") quickPlay.rememberHeard(metaId, lang);
+      };
   const getLog = typeof deps.log === "function"
     ? () => deps.log
     : () => (typeof log === "function" ? log : null);
@@ -402,7 +404,7 @@ export function createRouteHealth(deps = {}) {
         const heard = o && typeof o.heard === "string" ? o.heard.trim() : "";
         if ((p.manual || heard) && !p.film && p.metaId && (!targetViewer || targetViewer === curViewer)) {
           // (a stream that started by itself is nobody's choice, but the sound picked under it is: only that changes)
-          if (!p.manual) rememberQuickPlay(p.metaId, { ...quickPlayMemory(p.metaId), langs: [heard] });
+          if (!p.manual) rememberHeard(p.metaId, heard);
           else rememberQuickPlay(p.metaId, { infoHash: p.item.hint.infoHash, filename: p.item.hint.filename, bingeGroup: p.item.hint.bingeGroup, res: p.item.d.res, provider: p.item.d.provider, langs: heard ? [heard] : p.item.d.langs });
         }
       } else if (failed && o && o.transient) {

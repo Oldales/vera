@@ -23,11 +23,11 @@ const ENGLISH_4K = "Quiet.Harbour.S01E0N.2160p.WEB-DL.H265-AAA.mkv";
 const SAYS_ENGLISH = "Quiet.Harbour.S01E0N.ENGLISH.2160p.WEB-DL.H265-AAA.mkv";
 const FRENCH_1080 = "Quiet.Harbour.S01E0N.FRENCH.1080p.WEB-DL.H264-BBB.mkv";
 
-function plugin({ viewer = "viewer1" } = {}) {
+function plugin({ viewer = "viewer1", memory = "series" } = {}) {
   const saved = new Map();
   const who = { id: viewer };
   const ctx = {
-    settings: { veraMaxRate: "0", veraAdaptiveRate: false, veraHdrScreen: "yes", quickPlayMemory: "series" },
+    settings: { veraMaxRate: "0", veraAdaptiveRate: false, veraHdrScreen: "yes", quickPlayMemory: memory },
     window: {},
     store: { get: (k, d) => (saved.has(k) ? JSON.parse(saved.get(k)) : d), set: (k, v) => saved.set(k, JSON.stringify(v)) },
     viewers: { key: (k) => `${who.id}.${k}`, current: () => who },
@@ -40,7 +40,7 @@ function plugin({ viewer = "viewer1" } = {}) {
     return { st, addon: "Addon", torrent: false, hint: { filename, infoHash: null, bingeGroup: `addon|${/\d+p/.exec(filename)[0]}` }, d: api.describeStream(st.name, `${st.name}\n${filename}`) };
   };
   return {
-    ...api, who, item,
+    ...api, who, item, saved: () => JSON.parse(saved.get(`${who.id}.quickPlay`)),
     memory: () => api.quickPlay.memory(SHOW),
     /** Episode 1, tapped in the list, closed after a while as the page tells it */
     watched(file, opts) {
@@ -121,6 +121,16 @@ describe("the next episode goes on in the language that was heard", () => {
     fresh.who.id = "viewer2";
     fresh.veraLast.closed(true, false, { heard: "French" });
     assert.equal(fresh.memory(), null);
+  });
+
+  test("with one choice for everything, another show's file isn't saved under this one", () => {
+    const p = plugin({ memory: "global" }), other = "tt99999904";
+    p.watched(SAYS_ENGLISH);
+    p.veraLast.track(`${other}:1:1`, other, false, p.item(ENGLISH_4K, 1), false);
+    p.veraLast.closed(true, false, { heard: "French" });
+    const { global, series } = p.saved();
+    assert.deepEqual({ ...series[other], t: 0 }, { langs: ["French"], t: 0 });
+    assert.deepEqual([series[SHOW].langs, global.langs, global.filename], [["English"], ["French"], SAYS_ENGLISH.replace("0N", "01")]);
   });
 
   test("another viewer by the time it closes: nothing is written for either", () => {

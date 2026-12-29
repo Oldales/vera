@@ -8656,9 +8656,11 @@ function createRouteHealth(deps = {}) {
     : (metaId, entry) => {
         if (typeof quickPlay !== "undefined" && quickPlay && typeof quickPlay.remember === "function") quickPlay.remember(metaId, entry);
       };
-  const quickPlayMemory = typeof deps.quickPlayMemory === "function"
-    ? deps.quickPlayMemory
-    : (metaId) => (typeof quickPlay !== "undefined" && quickPlay && typeof quickPlay.memory === "function" ? quickPlay.memory(metaId) : null);
+  const rememberHeard = typeof deps.rememberHeard === "function"
+    ? deps.rememberHeard
+    : (metaId, lang) => {
+        if (typeof quickPlay !== "undefined" && quickPlay && typeof quickPlay.rememberHeard === "function") quickPlay.rememberHeard(metaId, lang);
+      };
   const getLog = typeof deps.log === "function"
     ? () => deps.log
     : () => (typeof log === "function" ? log : null);
@@ -9029,7 +9031,7 @@ function createRouteHealth(deps = {}) {
         const heard = o && typeof o.heard === "string" ? o.heard.trim() : "";
         if ((p.manual || heard) && !p.film && p.metaId && (!targetViewer || targetViewer === curViewer)) {
           // (a stream that started by itself is nobody's choice, but the sound picked under it is: only that changes)
-          if (!p.manual) rememberQuickPlay(p.metaId, { ...quickPlayMemory(p.metaId), langs: [heard] });
+          if (!p.manual) rememberHeard(p.metaId, heard);
           else rememberQuickPlay(p.metaId, { infoHash: p.item.hint.infoHash, filename: p.item.hint.filename, bingeGroup: p.item.hint.bingeGroup, res: p.item.d.res, provider: p.item.d.provider, langs: heard ? [heard] : p.item.d.langs });
         }
       } else if (failed && o && o.transient) {
@@ -50282,12 +50284,15 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       return e && this.fresh(e, now) ? e : null;
     },
 
-    remember(id, entry) {
+    remember(id, entry) { this.save(id, () => entry); },
+    // Only the language: the series and "Everywhere" each keep the rest of their own choice
+    rememberHeard(id, lang) { this.save(id, (before) => ({ ...(this.fresh(before) ? before : null), langs: [lang] })); },
+    save(id, entryAfter) {
       const saved = store.get(viewers.key("quickPlay"), {});
       const t = Date.now();
-      const series = { ...(saved.series || {}), [id]: { ...entry, t } };
+      const series = { ...(saved.series || {}), [id]: { ...entryAfter(saved.series && saved.series[id]), t } };
       const newest = Object.entries(series).sort((a, b) => b[1].t - a[1].t).slice(0, 200);
-      store.set(viewers.key("quickPlay"), { global: { ...entry, t }, series: Object.fromEntries(newest) });
+      store.set(viewers.key("quickPlay"), { global: { ...entryAfter(saved.global), t }, series: Object.fromEntries(newest) });
     },
 
     label: (d) => [QUALITY_LABEL[d.res], d.dv ? "Dolby Vision" : d.hdr ? "HDR" : "", streamRows.SOURCES[d.source]].filter(Boolean).join(" · "),
