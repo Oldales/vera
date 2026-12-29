@@ -1358,7 +1358,7 @@ class PlayerTrackControllerTest {
         c.onLateSubtitlesUpdated(listOf(LateSubtitle("https://subs/en.srt", "en", "English")))
 
         c.replayJump(60_000, 50_000, true, false, { true }) { _, _ -> error("already attached") }
-        c.replayJump(50_000, 40_000, true, false, { true }, null)
+        c.replayJump(50_000, 40_000, true, false, { true }, showLate = null)
         c.replayPosition(59_999)
         assertEquals(listOf(en), player.selectedSubtitles)
         assertTrue(c.subtitlesOn())
@@ -1476,10 +1476,10 @@ class PlayerTrackControllerTest {
         val prefs = FakePrefs(subtitles = "off")
         val c = controller(player, prefs)
         c.onTracksChanged()
-        c.replayJump(60_000, 50_000, true, false, { true }, null)
+        c.replayJump(60_000, 50_000, true, false, { true }, showLate = null)
         c.pickSubtitle(fr)
         c.replayPosition(60_000)
-        c.replayJump(80_000, 70_000, true, false, { true }, null)
+        c.replayJump(80_000, 70_000, true, false, { true }, showLate = null)
         c.replayPosition(80_000)
         assertFalse(c.replayingSubtitles)
         assertEquals(listOf(en, fr), player.selectedSubtitles)
@@ -1495,7 +1495,7 @@ class PlayerTrackControllerTest {
         val c = controller(player, FakePrefs(subtitles = "off"))
         c.onTracksChanged()
         c.onLateSubtitlesUpdated(listOf(en))
-        c.replayJump(60_000, 50_000, true, false, { true }, null)
+        c.replayJump(60_000, 50_000, true, false, { true }, showLate = null)
         assertFalse(c.replayingSubtitles)
 
         var request: Long? = null
