@@ -406,7 +406,7 @@ const VERA_LOG_OPERATIONS = new Set([
   "phone.veraContinueDismiss", "phone.veraDecide", "phone.veraForYouSignal", "phone.veraFreshen", "phone.veraHide",
   "phone.veraIllustrated", "phone.veraKnownAges", "phone.veraLastLink", "phone.veraLibrarySearch", "phone.veraLibraryCategories", "phone.veraSaveLibraryCategories", "phone.veraLocked",
   "phone.veraMoodCreate", "phone.veraMoodDelete", "phone.veraMoodFavorite", "phone.veraMoodPin",
-  "phone.veraAdultContent", "phone.veraAudioElsewhere", "phone.veraAudioFrom", "phone.veraMoodRestore", "phone.veraMoodRows", "phone.veraMoodSearchConsent", "phone.veraMoodSeeds",
+  "phone.veraAdultContent", "phone.veraAudioElsewhere", "phone.veraAudioFrom", "phone.veraSeekPreviewCopies", "phone.veraMoodRestore", "phone.veraMoodRows", "phone.veraMoodSearchConsent", "phone.veraMoodSeeds",
   "phone.veraMoodSuggestions",
   "phone.veraMoodUpdate", "phone.veraMoodsState", "phone.veraMore", "phone.veraNewForYou",
   "phone.veraPinCheck", "phone.veraPinRight", "phone.veraProfiles", "phone.veraRemoveProfile", "phone.veraSaveLayout",

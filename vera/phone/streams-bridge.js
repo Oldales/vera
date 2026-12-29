@@ -289,6 +289,12 @@
         quickPlay.veraAudioWish = link ? { link: veraAudioKey(link), name, viewer: list.viewer, lacking } : null;
         return { copies: veraAudioCopies(list.items, name, list.opts), link: link && !link.startsWith("#") ? "#" + link : link };
       },
+      // Small 8-bit SDR copies (<= 720p, <= 5 Mb/s) for seek previews (vera/playback/seek-preview.js).
+      async veraSeekPreviewCopies(what) {
+        const list = await this.veraAudioList(what);
+        if (!list) return [];
+        return veraSeekPreviewCopies(list.items, list.opts);
+      },
       // Playing one of those: like Just press Play, the next best are kept in case it won't play.
       // A library file: its stream from the library addon, played as this episode (so its progress
       // and Continue Watching are the show's)

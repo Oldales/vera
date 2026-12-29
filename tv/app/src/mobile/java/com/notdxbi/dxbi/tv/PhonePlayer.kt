@@ -111,6 +111,17 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
         BorrowedAudio(host, stream, prefs, sync, possible = offlineId == null && veraSavedId == null && veraPlayback.streaming, onWait = veraPlayback::reloading)
     }
 
+    // Vera: zero-server seek previews (C2) from a small 8-bit SDR copy on Wi-Fi
+    private val seekPreviews by lazy {
+        com.notdxbi.dxbi.tv.playback.SeekPreviewController(
+            context = activity,
+            stream = stream,
+            isStreaming = veraPlayback.streaming,
+            isLocal = isLocal,
+            borrowBusy = { borrowed.busy },
+        )
+    }
+
     // Carrying on in another app (VLC, mpv…) from where this one is: where it got to is where this
     // video's progress stands
     override var elsewhere = false
@@ -147,6 +158,7 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
             onAttachLateSubtitle = { picked, all -> host.attachLateSubtitlesAndSelect(picked.lang, picked.label, picked.url, all) },
             onUserSubtitleAction = host::userSubtitleAction,
             standbyFormat = host::standbyFormat,
+            seekPreviews = seekPreviews,
         )
 
     override fun started(exo: ExoPlayer, controls: Controls) {
@@ -158,6 +170,7 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
         veraPlayback.started(exo)
         sync.start(exo)
         borrowed.start(exo)
+        seekPreviews.start(exo)
         // headphone buttons, Bluetooth and the small window's controls reach the player
         // (an id of its own: Up Next opens the next player before this one is gone, and two sessions
         // with one id crash the app)
@@ -321,6 +334,7 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
         veraPlayback.release()
         sync.release()
         borrowed.release()
+        seekPreviews.release()
         callFocus?.release()
         callFocus = null
         veraSkipTimes.stop()

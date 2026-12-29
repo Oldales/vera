@@ -167,6 +167,7 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
     var gestureOn by remember { mutableStateOf(VeraGestures.state(context)) }
     // (the player's gestures guide: seen on this phone, or waiting for the next video)
     var guideSeen by remember { mutableStateOf(VeraGestures.guideSeen(context)) }
+    var seekPreviewsOn by remember { mutableStateOf(com.notdxbi.dxbi.tv.playback.SeekPreviewPrefs.on(context)) }
     val veraTheme by VeraLook.theme
     val veraAccentKey by Dx.veraAccentKey
     val veraPremium by VeraLook.premium
@@ -190,6 +191,7 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
 
     fun own(key: String): Setting? = when {
         key == "playIn" -> Setting(key, "select", "Play videos in", "Vera's player, or another app on this phone (VLC, mpv, MX Player…).", "", listOf(false to "Vera's player", true to "Another app (ask which)"), other)
+        key == "player.seekPreviews" -> Setting(key, "toggle", "Seek previews", "A small picture above your finger while dragging on Wi-Fi.", "", emptyList(), seekPreviewsOn)
         key.startsWith("gesture.") -> VeraGestures.ALL.firstOrNull { it.key == key.removePrefix("gesture.") }?.let { g ->
             Setting(key, "toggle", if (g.key == "resumeSame") "Continue Watching: same stream" else g.label, g.description, "", emptyList(), gestureOn[g.key] == true)
         }
@@ -251,6 +253,11 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
     fun pick(s: Setting, v: Any?) {
         when {
             s.key == "playIn" -> stremio.setPlayInOtherApp(v == true)
+            s.key == "player.seekPreviews" -> {
+                val on = v == true
+                com.notdxbi.dxbi.tv.playback.SeekPreviewPrefs.set(context, on)
+                seekPreviewsOn = on
+            }
             s.key == "look.theme" -> (v as? String)?.let { id ->
                 VeraLook.choose(id)
                 // (a Stremio theme is that profile's in Stremio too; Vera's black is Vera's alone)

@@ -35,8 +35,8 @@ internal val SECTIONS = listOf(
         Group("Choosing a stream", listOf("quickPlayQuality", "veraTargetRes", "veraMaxRate", "veraAdaptiveRate", "veraHdrScreen", "veraStreamPrefer", "veraStreamHide")),
         Group("Torrents", listOf("tvTorrents", "go.server")),
         Group("Reset", listOf("go.forgetSpeeds", "go.forgetFails"))),
-    Section("Player", VeraUiIcons.PlayCircle, "Where videos play, gestures, clock",
-        Group(null, listOf("playIn", "playerClock")),
+    Section("Player", VeraUiIcons.PlayCircle, "Where videos play, seek previews, gestures, clock",
+        Group(null, listOf("playIn", "playerClock", "player.seekPreviews")),
         Group("Gestures", listOf("gesture.brightness", "gesture.volume", "gesture.doubleTap", "gesture.seek", "gesture.hold", "gesture.pinch", "go.gestureGuide"))),
     Section("Episodes", VeraUiIcons.SkipNext, "Up next, skipping, anime filler",
         Group("Up next", listOf("upNext", "veraUpNextCard")),
@@ -102,6 +102,7 @@ internal val SHORT = mapOf(
     "gesture.resumeSame" to "Plays the stream you used last time",
     "tvTorrents" to "Off: debrid or a streaming server plays them",
     "playerClock" to "The time, and when the video ends",
+    "player.seekPreviews" to "A small picture above your finger while dragging on Wi-Fi",
     "skipButtons" to "Skip Intro and Next Episode buttons",
     "veraSkipCredits" to "Off: the credits play on, Up next still shows",
     "fillerGuide" to "Marks filler in long anime and dims it",
@@ -132,6 +133,7 @@ internal val LONG = mapOf(
     "veraAiBillboard" to "With OpenRouter and TMDB keys, AI curates the Home billboard for your taste and leans toward standout recent stream-ready releases (skipped for kids profiles; Top rated stays on acclaimed classics).",
     "veraAiPosterCheck" to "With an OpenRouter key, AI looks at the billboard's textless posters from TMDB and skips ones that still have a title or logo printed on them.",
     "veraOriginalAudio" to "Anime, and films and shows from Japan or South Korea, play in Japanese or Korean when the file has it, then in your audio language.",
+    "player.seekPreviews" to "Shows a small picture above your finger as you drag the seek bar, using a small copy on Wi-Fi so playback isn't slowed down. Never runs on mobile data, metered networks or VPNs, and never saves pictures of 18+ titles to storage.",
 )
 
 /** Settings that only work with another one on: the other's key, and what the row says meanwhile */

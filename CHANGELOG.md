@@ -6,6 +6,7 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Seek previews (Android phone and tablet):** dragging the seek bar now shows a small picture above your finger (with the time and chapter or part name underneath) on Wi-Fi using a small, cached, 8-bit copy — or the video itself when it's small — decoded in the background without taking the hardware decoder from playback. Stays off on mobile data, metered connections, VPNs, slow networks, and low-RAM devices, never saves pictures of 18+ titles to storage, and falls back to the plain time pill whenever no copy fits. Toggle in Settings → Player → *Seek previews* (on by default).
 - **Audio from another copy (Android phone and tablet)** — The player keeps loading sound from where the picture is and favors small parallel range reads over full-file streaming so switching languages starts sooner without starving the video.
 - **Chapters from MKV files (Android phone, tablet & TV):** when an MKV file carries chapters before its first cluster,
   Vera reads them with no extra network request (also on Android 7 / TV without libass, skipping font attachment bytes
