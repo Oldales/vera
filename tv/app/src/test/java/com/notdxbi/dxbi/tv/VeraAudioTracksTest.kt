@@ -153,6 +153,29 @@ class VeraAudioTracksTest {
         assertEquals("buffered position clamps to active audio frontier", 8 * S, period.bufferedPositionUs)
     }
 
+    /** What the check of a borrowed sound takes (BorrowSyncCheck.kt): nothing that plays or is kept may change by it */
+    @Test
+    fun `a window is only given when all of it is there, and looking changes nothing`() {
+        val audio = VeraAudioTracks(inactiveMost = 1024).apply {
+            has("2", enAudioFormat)
+            has("3", jpAudioFormat)
+            for (t in 5..9) {
+                add("2", t * S, C.BUFFER_FLAG_KEY_FRAME, ByteArray(9))
+                add("3", t * S, C.BUFFER_FLAG_KEY_FRAME, ByteArray(3))
+            }
+        }
+        fun times(first: String?, from: Long, to: Long, plays: (Format) -> Boolean = { true }) =
+            audio.window(first, from, to, plays)?.let { (f, all) -> f.id to all.map { it.timeUs } }
+        assertEquals("2" to listOf(6 * S, 7 * S, 8 * S), times("2", 6 * S + 1, 8 * S))
+        assertEquals("the smallest, when the first isn't known", "3" to listOf(5 * S, 6 * S), times(null, 5 * S, 6 * S))
+        assertEquals("one that can be read", "3" to listOf(5 * S), times("2", 5 * S, 5 * S) { it.id == "3" })
+        assertNull("before what's loaded", times("2", 4 * S, 6 * S))
+        assertNull("after it", times("2", 8 * S, 9 * S + 1))
+        assertEquals(true, audio.open("2", 5 * S))
+        times("2", 5 * S, 9 * S)
+        assertEquals("the player still gets all of it", 5 * S, audio.next("2")!!.timeUs)
+    }
+
     @Test
     fun `TrueHD open backs up to latest major sync keyframe and Opus backs up 80 ms`() {
         val audio = VeraAudioTracks(inactiveMost = 4096).apply {

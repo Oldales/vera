@@ -29,6 +29,7 @@ import com.notdxbi.dxbi.tv.playback.BorrowLimits
 import com.notdxbi.dxbi.tv.playback.BorrowSubtitleIndex
 import com.notdxbi.dxbi.tv.playback.BorrowSubtitlePlayer
 import com.notdxbi.dxbi.tv.playback.BorrowSubtitleRules
+import com.notdxbi.dxbi.tv.playback.BorrowSyncCheck
 import com.notdxbi.dxbi.tv.playback.BorrowTrack
 import com.notdxbi.dxbi.tv.playback.BorrowedAudio
 import com.notdxbi.dxbi.tv.playback.BorrowedSubtitles
@@ -40,6 +41,7 @@ import com.notdxbi.dxbi.tv.playback.PreparedSwitchOffer
 import com.notdxbi.dxbi.tv.playback.SubtitleSync
 import com.notdxbi.dxbi.tv.playback.VeraDolbyVision
 import com.notdxbi.dxbi.tv.playback.VeraFileFacts
+import com.notdxbi.dxbi.tv.playback.VeraOwnText
 import com.notdxbi.dxbi.tv.playback.VeraPlayback
 import com.notdxbi.dxbi.tv.playback.VeraPlayerPrefs
 import com.notdxbi.dxbi.tv.playback.VeraQualityChoice
@@ -161,8 +163,11 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
             onSubtitles = { copy, index, link -> (index as? BorrowSubtitleIndex)?.let { borrowedSubs.remember(copy, it, link.size, link.ledUrl, link.lastDispositions) } },
             onWorking = ::subtitlesWait,
             limits = BorrowLimits(behindBytes = BorrowTrack.behindBudgetBytes(activity.getSystemService(android.app.ActivityManager::class.java)?.isLowRamDevice == true)),
+            makeCheck = { BorrowSyncCheck(activity, adult = !VeraFileFacts.mayRecord(stream)) { film?.sound } },
         )
     }
+    /** The video's own files, whose sound the borrowed one is compared with */
+    private var film: VeraOwnText? = null
     // Vera: and the text subtitles in one
     private val borrowedSubs: BorrowedSubtitles by lazy {
         BorrowedSubtitles(
@@ -312,7 +317,10 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
 
     override fun http(builder: okhttp3.OkHttpClient.Builder) = veraPlayback.http(builder)
     override fun player(builder: ExoPlayer.Builder, sources: androidx.media3.exoplayer.source.DefaultMediaSourceFactory) = veraPlayback.player(builder, sources)
-    override fun sources(own: androidx.media3.exoplayer.source.MediaSource.Factory) = borrowed.sources(own)
+    override fun sources(own: androidx.media3.exoplayer.source.MediaSource.Factory): androidx.media3.exoplayer.source.MediaSource.Factory {
+        film = own as? VeraOwnText
+        return borrowed.sources(own)
+    }
     override fun standbyFormat(id: String) = borrowed.slotFormat(id)
     override fun isBorrowedSubtitle(url: String): Boolean = BorrowSubtitleRules.isBorrowedUrl(url)
     override fun isBorrowedSubtitleLoaded(url: String): Boolean = borrowedSubs.isLoaded(url)
@@ -320,6 +328,7 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
         borrowedSubs.read(url, signStage, signLines)
     override fun borrowedSubtitlePicked(url: String?) = borrowedSubs.picked(url)
     override fun borrowedSubtitleFailed(url: String) = url in borrowedSubs.failed
+    override val soundShift get() = borrowed.shift
     override fun failed(error: androidx.media3.common.PlaybackException, close: (androidx.media3.common.PlaybackException) -> Unit): Boolean {
         val waits = veraPlayback.failed(error, close)
         // (a link that no longer plays may come from a kept answer: the next look at the streams asks again)

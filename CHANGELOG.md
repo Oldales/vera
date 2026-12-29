@@ -9,7 +9,7 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 - **Audio from another copy (native Android TV beta):** the TV player's *Audio* menu also lists languages only another copy has, with
   the phone's rules and words, and the video doesn't load again. Vera decodes that sound itself, so it plays on any box; the TV's own
   Dolby and DTS tracks go to the receiver or the TV's decoder as before. It takes a set part of the app's memory, and isn't offered on
-  a box without room for that beside the film. The released web TV app is unchanged (`BorrowAudioSpec.lean`, `VeraStandbySlots.kt`,
+  a box without room for that beside the film. Moving it earlier or later is on the phone only for now. The released web TV app is unchanged (`BorrowAudioSpec.lean`, `VeraStandbySlots.kt`,
   `BorrowRules.kt`, `PlayerControls.kt`).
 
 - **A button for a slow start that works (Android phone and tablet):**
@@ -66,6 +66,13 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   the chapter under it. It needs Wi-Fi and a small, cached copy of the same video (or a video that is small itself); without one the bar
   works as before. The film comes first: nothing is loaded while it buffers. The pictures are kept on the phone (24 MB at most, none of 18+
   titles) and go when you sign out, delete your data or turn the setting off: Settings → Player → *Seek previews*.
+- **Sound from another copy, earlier or later (Android phone and tablet)** — While a borrowed language plays, *Audio* has a *Timing* row with − and +:
+  50 ms a step, up to 5 seconds either way. It's heard within a second, the picture goes on and nothing is loaded again
+  (`BorrowShift.kt`, `BorrowTiming.kt`, `BorrowTrack.kt`, `BorrowSyncSpec.lean`). Kept for the profile, the video, the language and
+  the file the sound came from; Reset forgets it. A spare that takes over from the same file goes on with it.
+  Vera also measures whether a borrowed sound is in time, from what is loaded anyway, and writes numbers to a small file on the
+  phone. Nothing is moved by it or sent anywhere, and nothing is written for 18+ titles (`BorrowSyncCheck.kt`, `BorrowSyncMatch.kt`,
+  `VeraAudioTracks.kt`, [tv/README.md](tv/README.md)).
 - **Audio from another copy (Android phone and tablet)** — The player keeps loading sound from where the picture is and favors small parallel range reads over full-file streaming so switching languages starts sooner without starving the video.
 - **Chapters from MKV files (Android phone, tablet & TV):** when an MKV file carries chapters before its first cluster,
   Vera reads them with no extra network request (also on Android 7 / TV without libass, skipping font attachment bytes

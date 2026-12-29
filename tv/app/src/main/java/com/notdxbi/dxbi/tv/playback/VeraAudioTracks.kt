@@ -92,6 +92,21 @@ internal class VeraAudioTracks(
     fun trackCount(): Int = tracks.size
 
     @Synchronized
+    fun formats(): List<Format> = tracks.values.map { it.format }
+
+    /**
+     * The sound from [fromUs] to [toUs] of a track that has all of it now, [first] before others, then the smallest. It only
+     * looks: what plays and what's kept stays as it is.
+     */
+    @Synchronized
+    fun window(first: String?, fromUs: Long, toUs: Long, plays: (Format) -> Boolean): Pair<Format, List<Sample>>? {
+        val track = tracks.entries.filter { (_, t) ->
+            t.whole && t.expectFromUs == null && t.samples.isNotEmpty() && t.samples.firstKey() <= fromUs && t.lastTimeUs >= toUs && plays(t.format)
+        }.minWithOrNull(compareBy({ it.key != first }, { it.value.bytes }))?.value ?: return null
+        return track.format to track.samples.subMap(track.samples.floorKey(fromUs)!!, true, toUs, true).values.flatten()
+    }
+
+    @Synchronized
     fun formatOf(id: String): Format? = tracks[id]?.format
 
     /**

@@ -46,6 +46,8 @@ comes from or is endorsed by dx.bi, without permission. Give your fork its own n
 - [Anime4K](https://github.com/bloc97/Anime4K) shaders by bloc97, MIT licence: see
   [LICENSE-ANIME4K](LICENSE-ANIME4K).
 - The sharpening shader follows AMD FidelityFX CAS (MIT).
+- Comparing two sounds by how twelve bands get louder (`BorrowSyncMatch.kt`) follows
+  [Harbor](https://github.com/HarborCommunity/Harbor), MIT licence: see [LICENSE-HARBOR](LICENSE-HARBOR).
 - Fonts (SIL Open Font License 1.1, licence text next to them in `tv/app/src/main/res/raw/`):
   [Anton](https://github.com/googlefonts/AntonFont) (`ofl_anton.txt`),
   [Bricolage Grotesque](https://github.com/ateliertriay/bricolage) (`ofl_bricolage_grotesque.txt`),

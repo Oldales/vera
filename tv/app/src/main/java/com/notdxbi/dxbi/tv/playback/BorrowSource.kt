@@ -34,6 +34,9 @@ class BorrowSource(
 
     private val slots = HashMap<String, BorrowTrack>(4)
 
+    /** Moves the borrowed sound the player reads */
+    val shift = BorrowShift()
+
     @Volatile
     var track: BorrowTrack? = null
 
@@ -73,7 +76,7 @@ class BorrowSource(
 
     private inner class Source(source: MediaSource) : WrappingMediaSource(source) {
         override fun createPeriod(id: MediaSource.MediaPeriodId, allocator: Allocator, startPositionUs: Long): MediaPeriod =
-            Period(super.createPeriod(id, allocator, startPositionUs), standbyGroups, ::activeFor)
+            Period(super.createPeriod(id, allocator, startPositionUs), standbyGroups, ::activeFor) { shift.track = it }
 
         override fun releasePeriod(mediaPeriod: MediaPeriod) {
             (mediaPeriod as Period).leave()
@@ -85,6 +88,8 @@ class BorrowSource(
         val inner: MediaPeriod,
         private val standbyGroups: List<TrackGroup>,
         private val activeFor: (String) -> BorrowTrack?,
+        /** The borrowed sound the player reads from now on, on its own thread; null: none */
+        private val reads: (BorrowTrack?) -> Unit = {},
     ) : MediaPeriod by inner {
         private val groups by lazy {
             val own = inner.trackGroups
@@ -141,6 +146,7 @@ class BorrowSource(
                 playingTrack = null
                 playingSlotId = null
             }
+            reads(playingTrack)
             return at
         }
 
@@ -148,6 +154,7 @@ class BorrowSource(
             playingTrack?.rest()
             playingTrack = null
             playingSlotId = null
+            reads(null)
         }
 
         override fun seekToUs(positionUs: Long): Long = inner.seekToUs(positionUs).also { playingTrack?.seek(it) }

@@ -51,6 +51,7 @@ When you use **Share your setup**:
 
 - Remote problem logging is **off by default** in Vera (`veraProblemLog = false`).
 - `vera-sync-public` disables remote problem logging (`ENABLE_REMOTE_LOG = "false"`) and responds with a terminal HTTP `403`, causing clients to drop any queued log uploads instead of retrying.
+- The Android phone app keeps a small file on the phone about sound borrowed from another copy: whether it was in time, as numbers, without the title, link, file or profile. It's never sent, holds 200 lines at most, says nothing about 18+ titles, and goes when you sign out or use **Delete my data** on that phone.
 - If you self-host `tools/profile-sync` and explicitly set `ENABLE_REMOTE_LOG = "true"` and enable problem logging in Settings, redacted diagnostic entries are retained for 30 days and pruned automatically by the hourly cron.
 
 ## 5. Deleting Your Data, Retention & Idle-Account Cleanup
