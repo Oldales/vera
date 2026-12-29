@@ -16,6 +16,16 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
     Section 10). The formats that failed on a device are tried once more after this update, since its list of decoders changed.
   - While casting nothing changes for what is picked for a TV. A Profile 7 video this phone showed as HDR10 goes to the TV only through
     the phone, never from its own link; when the phone can't send it, Vera says so and the phone plays on (`CastRun.kt`, `CastLoadSpec.lean`).
+- **Play goes back to the better copy once its link works again (Android phone, tablet & TV, iPhone & iPad):** a link that
+  failed once was skipped for that title for ever, so Play stayed on a worse copy. A link the server refused (403, 404, 410) is now
+  skipped for a day, a broken file or one the decoder can't play for 30 days. Play Next skips them too, and failing again renews the wait.
+  Resuming stays on the copy that was playing. Links already skipped from before count from the title's last play, for a day. A dropped
+  connection still clears after 5 minutes. A file that can't be read is no longer taken for a slow connection
+  (`veraBlamesConnection` in `PlaybackHealthEngine.kt`, `vera/picker/route-health.js`, `failureKind` in
+  `vera/bridge/playback-session.js`, `StreamRetrySpec.lean` section 7).
+- **The next episode follows the language you heard (Android phone and tablet):** when borrowed sound played through the
+  end, Vera looks for the next episode in that language. Sound that stopped loading or hadn't started yet doesn't count.
+  Your saved audio preference still applies when the next copy needs to borrow its sound.
 
 - **Calmer Subtitles and Audio menus in the player (Android phone, tablet & TV, iPhone & iPad) and while casting:** both list languages now, each once, yours first
   and the rest under *More languages*. A tap plays the language's best version; a tap on the one that plays opens its

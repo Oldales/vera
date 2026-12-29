@@ -724,6 +724,7 @@ export function createPlaybackHandoff({
       if (!PHONE && active && active.playbackId === c.playbackId) active.veraNativePlayedMs = c.veraNativePlayedMs;
       if (c.creditsAt > 0 && active && active.playbackId === c.playbackId) active.veraPlayerCreditsAt = c.creditsAt;
       if (active && active.playbackId === c.playbackId) active.veraAtZero = c.veraAtZero === true;
+      if (active && active.playbackId === c.playbackId) active.veraHeard = typeof c.veraHeard === "string" ? c.veraHeard : "";
       const veraResumed = active?.playbackId === c.playbackId
         ? active.veraResume || session.takePendingResume(c.hash) || veraRestoreResume(active, c)
         : null;

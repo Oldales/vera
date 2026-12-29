@@ -119,6 +119,17 @@ class BorrowedAudio(
         track = null
     }
 
+    /** The language heard now, when it's another copy's: what the series goes on in ([BorrowTurns.heard]) */
+    val heard: String?
+        get() {
+            val player = exo ?: return null
+            val current = track ?: return null
+            val selectedSlot = player.currentTracks.groups.firstOrNull {
+                it.type == C.TRACK_TYPE_AUDIO && it.isSelected
+            }?.mediaTrackGroup?.id
+            return turns.heard(has, sources?.activeSlotId, selectedSlot, current.playedAt(player.currentPosition * 1000))
+        }
+
     /** Real display format for the active standby borrow slot (null for inactive standby slots). */
     fun slotFormat(slotId: String?): Format? = slotId?.let { sources?.formatFor(it) }
 

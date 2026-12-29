@@ -80,6 +80,15 @@ const HOST_METHODS = Object.freeze({
 });
 
 /**
+ * Fields of a close (takePendingClose) that only some hosts send: the page must work without them.
+ * veraHeard: the language of the sound that played at the end when it came from another copy, by the name streams go by
+ * ("French", "Portuguese (Brazil)"). Left out when it was the video's own, or isn't known.
+ */
+const CLOSE_OPTIONAL_FIELDS = Object.freeze({
+  veraHeard: Object.freeze({ android: true, ios: false }),
+});
+
+/**
  * RPC ops accepted by window.__dxbiEngine.handle({ id, op, args, at }).
  */
 const ENGINE_OPS = Object.freeze([
