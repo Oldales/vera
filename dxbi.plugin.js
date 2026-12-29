@@ -1167,7 +1167,7 @@ function selectBrandPills(type, networks, companies, { anime = false, originCoun
     { key: "partyActivity", type: "toggle", label: "Watch party: chat & activity in the player", description: "Messages, reactions and who paused or skipped, shown briefly over the video.", defaultValue: DEFAULTS.partyActivity },
     { key: "partySounds", type: "toggle", label: "Watch party: sounds", description: "Soft chimes when people join, leave or send a message.", defaultValue: DEFAULTS.partySounds },
     { key: "splash", type: "toggle", label: "Intro animation", description: "Plays once each time the app starts.", defaultValue: DEFAULTS.splash },
-    { key: "veraProblemLog", type: "toggle", label: "Send problem logs to Vera", description: "Sends failed streams, crashes and errors to your sync server, with the profile and the film or episode it happened in. Never links or keys. Deleted after 30 days. Off by default.", defaultValue: DEFAULTS.veraProblemLog },
+    { key: "veraProblemLog", type: "toggle", label: "Send problem logs to Vera", description: "Sends crashes, failed streams, errors and how long things take to your sync server, with the profile's name, the film or episode (18+ too) and the addon. Never links or keys. Deleted after 30 days. Off by default.", defaultValue: DEFAULTS.veraProblemLog },
     { key: "profileSync", type: "toggle", label: "Keep viewers and settings the same on every device", description: "Your viewers, each one's library, hidden titles and Home, and your non-secret settings follow your Stremio account through your configured sync server (API keys stay local until encrypted API-key sync is set up). Your login key is only used to verify your account and is never saved. The parental PIN stays on each device.", defaultValue: DEFAULTS.profileSync },
     { key: "uiSounds", type: "toggle", label: "Interface sounds", description: "Soft sounds for tabs, opening titles, previews, My List, player controls and keyboard navigation.", defaultValue: DEFAULTS.uiSounds },
     {
@@ -24604,20 +24604,22 @@ function veraLogText(kind, code, details) {
     const quietUntil = { ordinary: 0, timing: 0 };
     const ORDINARY_GAP = 600000;
     // (the server's day is full for a kind of entry: they wait here for the next one, so a full log costs a device one
-    // request a kind and day, not one every few minutes. Within two hours after it, or every device would come at once.
-    // Kept across restarts. ProblemLogSpec.lean)
+    // request a kind and day, not one every few minutes. By the server's clock, and within two hours after its midnight, or
+    // every device would come at once. Kept for this server across restarts, and shared by open tabs. ProblemLogSpec.lean)
     const fullKey = "vera.problemLogFull", DAY = 86400000;
     let fullUntil = {};
     function loadFull() {
       try {
-        const saved = JSON.parse(localStorage.getItem(fullKey) || "null") || {};
-        fullUntil = Object.fromEntries(lanes.filter(lane => saved[lane] > Date.now() && saved[lane] < Date.now() + 2 * DAY)
-          .map(lane => [lane, saved[lane]]));
-      } catch { fullUntil = {}; }
+        const saved = JSON.parse(localStorage.getItem(fullKey) || "null");
+        const until = saved?.at === endpoint() ? saved.until || {} : {}, now = Date.now();
+        fullUntil = Object.fromEntries(lanes.filter(lane => until[lane] > now && until[lane] < now + 2 * DAY).map(lane => [lane, until[lane]]));
+      } catch { /* storage may be blocked: this page's own */ }
     }
-    function dayIsFull(lane) {
-      fullUntil[lane] = (Math.floor(Date.now() / DAY) + 1) * DAY + Math.floor(Math.random() * 7200000);
-      try { localStorage.setItem(fullKey, JSON.stringify(fullUntil)); } catch { /* storage may be blocked */ }
+    function dayIsFull(lane, serverNow) {
+      loadFull();
+      const now = Number.isFinite(serverNow) ? serverNow : Date.now();
+      fullUntil[lane] = Date.now() + (Math.floor(now / DAY) + 1) * DAY - now + Math.floor(Math.random() * 7200000);
+      try { localStorage.setItem(fullKey, JSON.stringify({ at: endpoint(), until: fullUntil })); } catch { /* storage may be blocked */ }
     }
     // (what the server answered for each entry last sent: a report told apart accepted from refused, REV 65 review)
     const outcomes = new Map();
@@ -25176,8 +25178,8 @@ function veraLogText(kind, code, details) {
       const current = auth();
       return current?.id === session.id && current?.key === session.key;
     };
-    // (a login belongs to one account for good, so the server is asked once a login, not at every start: that was a
-    // request a start. Kept as the account and a short code made from the login's key, not the key)
+    // (a login belongs to one account for good, so a server is asked once a login, not at every start: that was a
+    // request a start. Kept as the server, the account and a short code made from the login's key, not the key)
     const verifiedKey = "vera.problemVerified";
     function codeOf(key) {
       let a = 0xdeadbeef, b = 0x41c6ce57;
@@ -25188,7 +25190,7 @@ function veraLogText(kind, code, details) {
       return (a >>> 0).toString(36) + "-" + (b >>> 0).toString(36);
     }
     function keepVerified(session) {
-      verifiedNative = session ? { id: session.id, code: codeOf(session.key) } : null;
+      verifiedNative = session ? { at: endpoint(), id: session.id, code: codeOf(session.key) } : null;
       try {
         if (verifiedNative) localStorage.setItem(verifiedKey, JSON.stringify(verifiedNative));
         else localStorage.removeItem(verifiedKey);
@@ -25197,10 +25199,11 @@ function veraLogText(kind, code, details) {
     function loadVerified() {
       try {
         const saved = JSON.parse(localStorage.getItem(verifiedKey) || "null");
-        if (typeof saved?.id === "string" && typeof saved.code === "string") verifiedNative = { id: saved.id, code: saved.code };
+        if (saved && typeof saved === "object") verifiedNative = saved;
       } catch { /* none */ }
     }
-    const isVerified = session => !!session && verifiedNative?.id === session.id && verifiedNative.code === codeOf(session.key);
+    const isVerified = session => !!session && verifiedNative?.at === endpoint() && verifiedNative.id === session.id &&
+      verifiedNative.code === codeOf(session.key);
     const needsNativeCheck = session => enabled() && session && window.__veraPendingProblems && !isVerified(session);
     // (what the native app kept is asked for once as the page starts, without a request)
     let nativeAsked = null;
@@ -25376,11 +25379,16 @@ function veraLogText(kind, code, details) {
         const middle = Math.floor(entries.length / 2);
         // Finish both halves even if one contains a singleton too large for the server.
         const left = await deliver(session, entries.slice(0, middle), controller);
+        if (left === "full") return left;
         const right = await deliver(session, entries.slice(middle), controller);
-        return left === "full" || right === "full" ? "full" : left && right;
+        return right === "full" ? right : left && right;
       }
       // (kept for the next day, whatever the answer calls them)
-      if (response.answer?.full === true && !entries.some(isReport)) return "full";
+      if (response.answer?.full === true) {
+        if (entries.some(isReport)) outcomes.set(entries[0].event, response.status);
+        dayIsFull(laneOf(entries[0]), response.answer.now);
+        return "full";
+      }
       if (!response.ok || !Array.isArray(response.answer.results)) {
         lastStatus = response.status;
         for (const e of entries) outcomes.set(e.event, response.status);
@@ -25413,6 +25421,7 @@ function veraLogText(kind, code, details) {
     }
     async function flush() {
       if (!started || busy) return;
+      loadFull();
       tellNative();
       if (enabled()) drainStaged();
       // (with the switch off, what the desktop app staged meanwhile goes too, round 6 review)
@@ -25465,9 +25474,8 @@ function veraLogText(kind, code, details) {
         save(all.map(e => e.account === session.id && sent.has(e.event) ? { ...e, sending: true } : e));
         if (!entries.length) return;
         if (reportDraft?.account === session.id && sent.has(reportDraft.event)) reportDraft.dispatched = true;
-        const done = await deliver(session, entries);
-        if (!done) throw new Error("Problem log batch incomplete");
-        if (done === "full") dayIsFull(lane);
+        // ("full": they wait for the next day, which isn't a failure to try again soon)
+        if (!(await deliver(session, entries))) throw new Error("Problem log batch incomplete");
         if (lane in quietUntil) quietUntil[lane] = Date.now() + ORDINARY_GAP;
         retries[lane] = { retryAt: Date.now() + (group.length > entries.length ? 4000 : 55000) };
         saveRetry();
