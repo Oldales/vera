@@ -20,7 +20,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.EOFException
 import java.util.Locale
 
 class VeraChaptersTest {
@@ -31,6 +30,7 @@ class VeraChaptersTest {
         val seeks: List<Long>,
         val endedCleanly: Boolean,
         val error: Throwable? = null,
+        val samples: Int = 0,
     )
 
     private fun fixtureBytes(name: String): ByteArray =
@@ -41,12 +41,13 @@ class VeraChaptersTest {
         name: String,
         withFonts: Boolean = false,
         locale: Locale = Locale.ENGLISH,
-        stopAtFirstClusterSeek: Boolean = false,
+        damage: (ByteArray) -> Unit = {},
     ): ParseResult {
         val prev = Locale.getDefault()
         Locale.setDefault(locale)
         try {
-            val bytes = fixtureBytes(name)
+            val bytes = fixtureBytes(name).also(damage)
+            var samples = 0
             val fonts = ArrayList<Pair<String, ByteArray>>()
             val chapters = ArrayList<VeraChapter>()
             val seeks = ArrayList<Long>()
@@ -64,7 +65,7 @@ class VeraChaptersTest {
                 override fun sampleData(data: ParsableByteArray, length: Int, sampleDataPart: Int) {
                     data.skipBytes(length)
                 }
-                override fun sampleMetadata(timeUs: Long, flags: Int, size: Int, offset: Int, cryptoData: TrackOutput.CryptoData?) {}
+                override fun sampleMetadata(timeUs: Long, flags: Int, size: Int, offset: Int, cryptoData: TrackOutput.CryptoData?) { samples++ }
             }
             val out = object : ExtractorOutput {
                 override fun track(id: Int, type: Int): TrackOutput = track
@@ -86,16 +87,13 @@ class VeraChaptersTest {
                     when (extractor.read(input, pos)) {
                         Extractor.RESULT_SEEK -> {
                             seeks += pos.position
-                            if (stopAtFirstClusterSeek) break
                             at = pos.position.toInt().coerceIn(0, bytes.size)
                             input = DefaultExtractorInput(reader, pos.position, bytes.size.toLong())
                         }
-                        Extractor.RESULT_END_OF_INPUT -> return ParseResult(chapters, fonts, seeks, endedCleanly = true)
+                        Extractor.RESULT_END_OF_INPUT -> return ParseResult(chapters, fonts, seeks, endedCleanly = true, samples = samples)
                     }
                 }
-                return ParseResult(chapters, fonts, seeks, endedCleanly = true)
-            } catch (e: EOFException) {
-                return ParseResult(chapters, fonts, seeks, endedCleanly = false, error = e)
+                return ParseResult(chapters, fonts, seeks, endedCleanly = true, samples = samples)
             } catch (e: Throwable) {
                 return ParseResult(chapters, fonts, seeks, endedCleanly = false, error = e)
             }
@@ -205,6 +203,31 @@ class VeraChaptersTest {
         res.error?.let { err ->
             assertFalse("unexpected crash type: ${err.javaClass.name}", err is NullPointerException || err is IndexOutOfBoundsException || err is OutOfMemoryError)
         }
+    }
+
+    /** Media3 skips a part it doesn't know by its length: whatever is wrong inside one, the video plays as it did before */
+    @Test
+    fun damageInsideTheChaptersCostsTheChaptersNeverTheVideo() {
+        val whole = runMkv("chapters_basic.mkv")
+        assertTrue(whole.samples > 10)
+        val wrong = ArrayList<String>()
+        fun damaged(what: String, at: Int, vararg bytes: Int) {
+            val res = runMkv("chapters_basic.mkv") { file -> bytes.forEachIndexed { i, b -> file[at + i] = b.toByte() } }
+            if (!res.endedCleanly || res.samples != whole.samples || res.chapters.isNotEmpty())
+                wrong += "$what: ${res.samples} of ${whole.samples} samples, ${res.chapters.size} chapters, ${res.error}"
+        }
+        damaged("a time of nine bytes", 486, 0x89)
+        damaged("a name that runs on into the video", 611, 0x44, 0x00)
+        damaged("a name of 256 MB", 611, 0x1F, 0xFF, 0xFF, 0xFE)
+        damaged("an id that is none", 479, 0x00)
+        assertEquals("", wrong.joinToString("\n"))
+    }
+
+    /** "Opening" is also what discs call a film's first scene */
+    @Test
+    fun aLongOpeningIsTheFilmAndNoIntro() {
+        val film = listOf(VeraChapter(0L, 540_000L, "Opening"), VeraChapter(540_000L, 7_200_000L, "The Rest"))
+        assertTrue(VeraChapters.toSegments(film, 7_200_000L).isEmpty())
     }
 
     @Test
