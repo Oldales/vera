@@ -63,6 +63,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -150,6 +151,9 @@ import com.notdxbi.dxbi.tv.phone.ui.shared.veraStepOut
 import org.json.JSONObject
 import com.notdxbi.dxbi.tv.playback.BorrowTrack
 import com.notdxbi.dxbi.tv.playback.BorrowedAudio
+import com.notdxbi.dxbi.tv.playback.VeraChapter
+import com.notdxbi.dxbi.tv.playback.VeraChapters
+import com.notdxbi.dxbi.tv.playback.VeraSeekMode
 import com.notdxbi.dxbi.tv.playback.PlayerTrackController
 import com.notdxbi.dxbi.tv.playback.VeraGestures
 import com.notdxbi.dxbi.tv.playback.VeraPlaySpeed
@@ -211,7 +215,7 @@ class PhoneControls(
     private val standbyFormat: (String) -> androidx.media3.common.Format? = { null },
 ) : Controls {
 
-    private enum class Page { Main, Subtitles, SubtitlesMore, SubtitleStyle, Audio, AudioMore, Sound, Speed, Quality, Picture, Party, Info }
+    private enum class Page { Main, Chapters, Subtitles, SubtitlesMore, SubtitleStyle, Audio, AudioMore, Sound, Speed, Quality, Picture, Party, Info }
 
     /** Quality: the other streams for this episode (the page's list, best match first). Picking one closes
      * this player and the page plays it from this second (PlaybackBus.veraSwitch, dxbi-tv.js) */
@@ -331,6 +335,7 @@ class PhoneControls(
     )
     private var skipOverlay by mutableStateOf<SkipOverlay?>(null)
     private var upNextOverlay by mutableStateOf<UpNextOverlay?>(null)
+    private var chapters by mutableStateOf<List<VeraChapter>>(emptyList())
 
     override val drawsOverlays: Boolean = true
 
@@ -344,6 +349,11 @@ class PhoneControls(
 
     override fun skipsUpdated(list: List<Segment>) {
         parts = list.map { Part(it.type, it.start, it.end) }.sortedBy { it.start }
+    }
+
+    override fun chaptersUpdated(list: List<VeraChapter>, durationMs: Long) {
+        chapters = list
+        if (list.isEmpty() && page == Page.Chapters) page = Page.Main
     }
 
     override fun lateSubtitlesUpdated(list: List<LateSubtitle>) {
@@ -875,14 +885,15 @@ class PhoneControls(
         }
     }
 
-    // which part of the episode it's in: "Intro", "Recap", "Credits", else "Episode" in landscape (films: nothing)
+    // which part of the episode it's in: "Intro", "Recap", "Credits", else the chapter's name, else "Episode" in landscape (films: nothing)
     private fun partLabel(positionS: Double, durationS: Double, sideways: Boolean): String {
         val p = parts.firstOrNull { positionS >= it.start && positionS < (if (it.end < 0) durationS else it.end) }
         return when (p?.type) {
             "intro" -> "Intro"
             "recap" -> "Recap"
             "credits" -> "Credits"
-            else -> if (episodic && sideways) "Episode" else ""
+            else -> VeraChapters.chapterAt(chapters, (positionS * 1000.0).toLong())?.title?.takeIf { it.isNotEmpty() }
+                ?: if (episodic && sideways) "Episode" else ""
         }
     }
 
@@ -1226,8 +1237,12 @@ class PhoneControls(
             // are one cut (an intro ending a few seconds before a recap starts), so no sliver or hole is left
             val minStep = if (w > 0.dp) 12.dp / w else 0f
             val cuts = mutableListOf(0f)
-            if (duration > 0) parts.flatMap { p -> listOf((p.start * 1000 / duration).toFloat(), if (p.end < 0) 1f else (p.end * 1000 / duration).toFloat()) }
-                .map { it.coerceIn(0f, 1f) }.sorted().forEach { c -> if (c - cuts.last() >= minStep && 1f - c >= minStep) cuts += c }
+            if (duration > 0) {
+                val partPts = parts.flatMap { p -> listOf((p.start * 1000 / duration).toFloat(), if (p.end < 0) 1f else (p.end * 1000 / duration).toFloat()) }
+                val chapterPts = VeraChapters.cutFractions(chapters, duration).toList()
+                (partPts + chapterPts)
+                    .map { it.coerceIn(0f, 1f) }.sorted().forEach { c -> if (c - cuts.last() >= minStep && 1f - c >= minStep) cuts += c }
+            }
             cuts += 1f
             val cutsNow by androidx.compose.runtime.rememberUpdatedState(cuts)
             fun segOf(fraction: Float): Int {
@@ -1275,13 +1290,36 @@ class PhoneControls(
                 }
                 Box(Modifier.offset(x = w * played - 10.dp, y = lineY - 10.dp).size(20.dp).graphicsLayer { scaleX = thumb.value / 20.dp; scaleY = scaleX }.clip(CircleShape).background(tint))
                 dragging?.let { f ->
-                    Text(
-                        clock((duration * f).toLong()),
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 15.sp,
-                        modifier = Modifier.offset(x = (w * f - 28.dp).coerceIn(0.dp, w - 64.dp), y = (-30).dp).clip(RoundedCornerShape(6.dp)).background(Color.Black.copy(alpha = 0.7f)).padding(horizontal = 8.dp, vertical = 3.dp),
-                    )
+                    val dragMs = (duration * f).toLong()
+                    val chTitle = VeraChapters.chapterAt(chapters, dragMs)?.title.orEmpty()
+                    if (chTitle.isEmpty()) {
+                        Text(
+                            clock(dragMs),
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp,
+                            modifier = Modifier.offset(x = (w * f - 28.dp).coerceIn(0.dp, w - 64.dp), y = (-30).dp).clip(RoundedCornerShape(6.dp)).background(Color.Black.copy(alpha = 0.7f)).padding(horizontal = 8.dp, vertical = 3.dp),
+                        )
+                    } else {
+                        var pillW by remember { mutableStateOf(96.dp) }
+                        val density = LocalDensity.current
+                        Text(
+                            "${clock(dragMs)} · $chTitle",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = TextStyle(fontFeatureSettings = "tnum"),
+                            modifier = Modifier
+                                .widthIn(max = (w - 16.dp).coerceAtLeast(64.dp))
+                                .onSizeChanged { pillW = with(density) { it.width.toDp() } }
+                                .offset(x = (w * f - pillW / 2).coerceIn(0.dp, (w - pillW).coerceAtLeast(0.dp)), y = (-32).dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Color.Black.copy(alpha = 0.7f))
+                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                        )
+                    }
                 }
             }
         }
@@ -1304,11 +1342,14 @@ class PhoneControls(
                 if (p == Page.Audio && borrowed.looking) VeraCinemaArc(Modifier.padding(end = 18.dp).semantics { contentDescription = "Looking for more languages" }, size = 16.dp, color = VeraTokens.TextSecondary)
             }
             if (p == Page.Audio && borrowed.possible) LaunchedEffect(Unit) { borrowed.look() }
-            LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false), contentPadding = PaddingValues(bottom = if (p == Page.Subtitles || p == Page.Audio) 4.dp else 0.dp)) {
+            // (a film can have fifty chapters: the list opens at the one that plays)
+            val list = rememberLazyListState(if (p == Page.Chapters) (VeraChapters.indexAt(chapters, exo.currentPosition) - 2).coerceAtLeast(0) else 0)
+            LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false), state = list, contentPadding = PaddingValues(bottom = if (p == Page.Subtitles || p == Page.Audio) 4.dp else 0.dp)) {
                 // (a pick, or the player taking it, asks for the rows again: the tick moves to the new choice)
                 @Suppress("UNUSED_EXPRESSION") changes
                 when (p) {
                     Page.Main -> mainRows()
+                    Page.Chapters -> chaptersRows()
                     Page.Subtitles -> subtitleRows(more = false)
                     Page.SubtitlesMore -> subtitleRows(more = true)
                     Page.SubtitleStyle -> subtitleStyleRows()
@@ -1329,6 +1370,7 @@ class PhoneControls(
 
     private fun titleOf(p: Page) = when (p) {
         Page.Main -> ""
+        Page.Chapters -> "Chapters"
         Page.Subtitles -> "Subtitles"
         Page.SubtitleStyle -> "Size and timing"
         Page.SubtitlesMore, Page.AudioMore -> "More languages"
@@ -1370,6 +1412,7 @@ class PhoneControls(
     }
 
     private fun androidx.compose.foundation.lazy.LazyListScope.mainRows() {
+        if (chapters.isNotEmpty()) item { Row1(VeraUiIcons.Chapters, "Chapters", "${chapters.size}") { page = Page.Chapters } }
         item { Row1(VeraUiIcons.Subtitles, "Subtitles", subtitleSummary()) { languages(Page.Subtitles) } }
         item { Row1(VeraUiIcons.AudioTrack, "Audio", listOf(audioSummary(), sound.mode.label.takeIf { it != "Normal" } ?: "").filter { it.isNotEmpty() }.joinToString(" · ")) { languages(Page.Audio) } }
         item { Row1(VeraUiIcons.Speed, "Speed", if (partyCode != null) "Normal" else speedText(exo.playbackParameters.speed)) { page = Page.Speed } }
@@ -1602,6 +1645,19 @@ class PhoneControls(
             Text(label, color = VeraTokens.TextPrimary, fontSize = 14.sp, modifier = Modifier.weight(1f))
             Text(value, color = VeraTokens.TextSecondary, fontSize = 13.sp)
             Icon(VeraUiIcons.ChevronRight, contentDescription = null, tint = VeraTokens.TextTertiary, modifier = Modifier.size(20.dp))
+        }
+    }
+
+    private fun androidx.compose.foundation.lazy.LazyListScope.chaptersRows() {
+        val active = VeraChapters.indexAt(chapters, exo.currentPosition)
+        items(chapters.size, key = { "ch-${chapters[it].startMs}" }) { i ->
+            val ch = chapters[i]
+            Pick(null, VeraChapters.displayTitle(ch, i), clock(ch.startMs), i == active) {
+                exo.veraJump(ch.startMs, VeraSeekMode.PART_MS)
+                page = null
+                now = System.currentTimeMillis()
+                poke()
+            }
         }
     }
 

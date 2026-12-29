@@ -1473,4 +1473,22 @@ object VeraUiIcons {
             }
         }
     }
+
+    val Chapters: ImageVector by lazy {
+        strokeIcon("Chapters") {
+            s {
+                moveTo(8.5f, 6.5f)
+                lineTo(19.5f, 6.5f)
+                moveTo(8.5f, 12f)
+                lineTo(19.5f, 12f)
+                moveTo(8.5f, 17.5f)
+                lineTo(19.5f, 17.5f)
+            }
+            f {
+                circle(4.8f, 6.5f, 1.15f)
+                circle(4.8f, 12f, 1.15f)
+                circle(4.8f, 17.5f, 1.15f)
+            }
+        }
+    }
 }

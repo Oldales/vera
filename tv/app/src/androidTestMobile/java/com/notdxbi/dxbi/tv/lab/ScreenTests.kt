@@ -686,6 +686,16 @@ class ScreenTests : ScreenCase() {
         shot("player-next")
     }
 
+    @Test
+    fun playerChapters() {
+        play(startMs = 45_000, file = "chapters.mkv")
+        waitForVideo()
+        press("Settings") { shows("Chapters", 0) }
+        tap("Chapters")
+        waitFor("Prologue")
+        shot("player-chapters")
+    }
+
     /** The cast screens are the ones the cast lab has (src/castLab, LabFrames.kt), with a TV that isn't there */
     @Test
     fun cast() {
@@ -738,11 +748,15 @@ class ScreenTests : ScreenCase() {
         }
     }
 
-    private fun play(startMs: Long, guideSeen: Boolean = true) {
+    private fun play(startMs: Long, guideSeen: Boolean = true, file: String? = null) {
         open()
         waitForHome()
         if (guideSeen) VeraGestures.guideDone(app)
         val stream = app.assets.open("android-player.json").use { JSONObject(it.reader().readText()) }.put("startMs", startMs)
+        if (file != null) {
+            stream.put("url", "https://lab.invalid/file/$file")
+            stream.put("skips", org.json.JSONArray())
+        }
         instrumentation.runOnMainSync { PlayerActivity.start(app, stream.toString()) }
     }
 
