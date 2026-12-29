@@ -35,93 +35,62 @@ internal object VeraSlowStart {
     /** Kept behind the picture, when that takes under a quarter of the buffer's memory */
     const val BACK_MS = 10_000
 
-    // A2 (PreparedSwitchSpec.lean): startup offer classification before frame 1
+    // What the loading screen offers, and why (PreparedSwitchSpec.lean, replayed by VeraPreparedSwitchTest)
     const val KNOWN_SLOW_AGE_MS = 2_000L
     const val ZERO_BYTES_AGE_MS = 6_000L
-    const val FRESH_WIFI_MAX_AGE_MS = 30L * 60L * 1000L
+    /** A speed measured longer ago may be another Wi-Fi's: the app doesn't know their names */
+    const val FRESH_MS = 30L * 60L * 1000L
     const val KNOWN_SLOW_PERCENT = 40L
     const val OBS_FAST_PERCENT = 65L
-    const val MAX_PROBES_PER_OFFER = 3
     const val MAX_PROBES_PER_PLAYBACK = 6
 
-    enum class StartupReason { NONE, KNOWN_SLOW, ZERO_BYTES, SLOW_SERVER, SLOW_START }
-    enum class StartupOfferKind { NONE, LIGHTER_FIT, LIGHTEST_FALLBACK, ANOTHER_SOURCE }
-    data class StartupDecision(val reason: StartupReason, val kind: StartupOfferKind)
+    /** [KNOWN_SLOW], [SLOW_START]: a lighter copy helps. [ZERO_BYTES], [SLOW_SERVER]: the same quality from another server */
+    enum class StartupReason(val key: String, val source: Boolean) {
+        NONE("", false), KNOWN_SLOW("known_slow", false), ZERO_BYTES("zero_bytes", true), SLOW_SERVER("slow_server", true), SLOW_START("slow_start", false)
+    }
 
-    fun knownFreshStrict(sameHandleInSession: Boolean, ageMs: Long): Boolean =
-        sameHandleInSession || ageMs <= FRESH_WIFI_MAX_AGE_MS
+    fun fresh(known: VeraRawNetSpeed): Boolean = known.sameHandleInSession || known.ageMs <= FRESH_MS
 
     fun lineCarries(fileMbps: Double, knownMbps: Double): Boolean {
-        val fl = veraTenths(fileMbps)
-        val kn = veraTenths(knownMbps)
-        return fl > 0L && kn > 0L && fl * 9L <= kn * 10L
+        val file = veraTenths(fileMbps)
+        val line = veraTenths(knownMbps)
+        return file > 0L && line > 0L && file * 9L <= line * 10L
     }
 
+    /** What came in says the connection isn't slow, whatever was measured before */
     fun observedFast(flow: VeraStartFlow, fileMbps: Double): Boolean {
-        val fl = veraTenths(fileMbps)
-        if (fl <= 0L) return false
-        val best = veraTenths(flow.bestMbps)
-        val steady = veraTenths(flow.steadyMbps)
-        return (best > 0L && best * 100L >= fl * OBS_FAST_PERCENT) ||
-            (flow.steadyMs >= 1_000L && steady * 100L >= fl * OBS_FAST_PERCENT)
+        val file = veraTenths(fileMbps)
+        return file > 0L && (veraTenths(flow.bestMbps) * 100L >= file * OBS_FAST_PERCENT ||
+            flow.steadyMs >= 1_000L && veraTenths(flow.steadyMbps) * 100L >= file * OBS_FAST_PERCENT)
     }
 
-    /** Exact model of PreparedSwitchSpec.lean's `classifyReason` + `offerFor`. */
+    /** (classify in the proof) [started], [online], [waiting], [dismissed], [fileMbps]: as for [tooSlow]. [hidden]: nothing could be shown now */
     fun classifyStartup(
         ageMs: Long,
         started: Boolean,
         online: Boolean,
         waiting: Boolean,
         dismissed: Boolean,
-        inPip: Boolean,
-        curtainTimedOut: Boolean,
+        hidden: Boolean,
         fileMbps: Double,
         flow: VeraStartFlow,
         known: VeraRawNetSpeed?,
         sourceTries: Int,
         hasAltSource: Boolean,
         hasLighter: Boolean,
-        hasFittingLighter: Boolean,
-    ): StartupDecision {
+    ): StartupReason {
         val file = veraTenths(fileMbps)
-        if (started || !online || waiting || dismissed || inPip || curtainTimedOut || file <= 0L) {
-            return StartupDecision(StartupReason.NONE, StartupOfferKind.NONE)
-        }
-        val knownTenths = known?.takeIf { it.mbps > 0.0 && it.mbps.isFinite() }?.let { veraTenths(it.mbps) } ?: 0L
-        val reason = when {
-            ageMs >= KNOWN_SLOW_AGE_MS &&
-                known != null && knownTenths > 0L &&
-                knownFreshStrict(known.sameHandleInSession, known.ageMs) &&
-                knownTenths * 100L < file * KNOWN_SLOW_PERCENT &&
-                !observedFast(flow, fileMbps) &&
-                hasLighter -> StartupReason.KNOWN_SLOW
-            ageMs >= ZERO_BYTES_AGE_MS &&
-                flow.flowMs == 0L &&
-                sourceTries == 0 &&
-                hasAltSource -> StartupReason.ZERO_BYTES
-            ageMs >= FROM_AGE_MS &&
-                flow.flowMs >= FROM_FLOW_MS &&
-                tooSlow(ageMs, false, true, false, false, fileMbps, flow) &&
-                known != null && knownTenths > 0L &&
-                lineCarries(fileMbps, known.mbps) &&
-                sourceTries == 0 &&
-                hasAltSource -> StartupReason.SLOW_SERVER
-            ageMs >= FROM_AGE_MS &&
-                flow.flowMs >= FROM_FLOW_MS &&
-                tooSlow(ageMs, false, true, false, false, fileMbps, flow) &&
-                hasLighter -> StartupReason.SLOW_START
+        if (started || !online || waiting || dismissed || hidden || file <= 0L) return StartupReason.NONE
+        val line = known?.takeIf { it.mbps > 0.0 && it.mbps.isFinite() && fresh(it) }?.mbps ?: 0.0
+        val slow = tooSlow(ageMs, started, online, waiting, dismissed, fileMbps, flow)
+        return when {
+            hasLighter && ageMs >= KNOWN_SLOW_AGE_MS && line > 0.0 && veraTenths(line) * 100L < file * KNOWN_SLOW_PERCENT &&
+                !observedFast(flow, fileMbps) -> StartupReason.KNOWN_SLOW
+            hasAltSource && sourceTries == 0 && ageMs >= ZERO_BYTES_AGE_MS && flow.flowMs == 0L -> StartupReason.ZERO_BYTES
+            hasAltSource && sourceTries == 0 && slow && lineCarries(fileMbps, line) -> StartupReason.SLOW_SERVER
+            hasLighter && slow -> StartupReason.SLOW_START
             else -> StartupReason.NONE
         }
-        val kind = when (reason) {
-            StartupReason.NONE -> StartupOfferKind.NONE
-            StartupReason.ZERO_BYTES, StartupReason.SLOW_SERVER -> StartupOfferKind.ANOTHER_SOURCE
-            StartupReason.KNOWN_SLOW, StartupReason.SLOW_START -> when {
-                hasFittingLighter -> StartupOfferKind.LIGHTER_FIT
-                hasLighter -> StartupOfferKind.LIGHTEST_FALLBACK
-                else -> StartupOfferKind.NONE
-            }
-        }
-        return StartupDecision(reason, kind)
     }
 
     /** The speed an offer goes by: the steady one once there's a second of it, else the best second */

@@ -202,7 +202,7 @@ internal object VeraNetSpeed {
         core.peek(bucket, handle, System.currentTimeMillis())
     }
 
-    /** Read-only raw learned speed on [bucket] for [handle] (below the 6 Mbit/s floor), with age and whether this session already observed [handle]. */
+    /** What was measured on [bucket] itself, for the loading screen's offers: [VeraNetSpeedCore.peekRaw] */
     @Synchronized
     fun peekRawFor(context: Context, bucket: String, handle: Long?): VeraRawNetSpeed? = guarded(context, "peekRawFor", null) {
         ensureLoaded(context)
@@ -252,7 +252,10 @@ internal fun veraEffectiveCap(manual: Double, adaptiveOn: Boolean, budgetCap: Do
 
 internal data class VeraNetBudget(val cap: Double, val bucket: String, val mbps: Double)
 
-/** Read-only raw speed estimate for startup offer decisions (A2: PreparedSwitchSpec.lean). */
+/**
+ * A measured speed, for the loading screen's offers (PreparedSwitchSpec.lean). [sameHandleInSession]: it was measured since the
+ * app started, on this very Wi-Fi or cable. Not said of mobile data or a VPN: those stay "the same network" from one place to another
+ */
 internal data class VeraRawNetSpeed(val mbps: Double, val ageMs: Long, val sameHandleInSession: Boolean)
 
 /** A network's name in a sentence */
@@ -298,6 +301,8 @@ internal fun veraRoundDiv(x: Long, d: Long): Long {
 internal class VeraNetSpeedCore {
     private val samples = LinkedHashMap<String, VeraNetSample>()
     private val lastHandle = HashMap<String, Long>()
+    /** The network each speed was last measured on, in this run ([lastHandle] is also set by only asking for a budget) */
+    private val measuredOn = HashMap<String, Long>()
 
     fun load(initial: Map<String, VeraNetSample>) {
         samples.clear()
@@ -312,6 +317,7 @@ internal class VeraNetSpeedCore {
     fun clear() {
         samples.clear()
         lastHandle.clear()
+        measuredOn.clear()
     }
 
     /** NetBudgetSpec.lean's `healthy` */
@@ -323,8 +329,13 @@ internal class VeraNetSpeedCore {
         checkHandleReset(bucket, handle)
         val prior = freshSample(bucket, nowMs)
         val next = if (prior == null) measured else ewma(prior.tenths, measured)
-        samples[bucket] = VeraNetSample(next, nowMs)
+        keep(bucket, handle, next, nowMs)
         return true
+    }
+
+    private fun keep(bucket: String, handle: Long?, tenths: Long, nowMs: Long) {
+        samples[bucket] = VeraNetSample(tenths, nowMs)
+        if (handle != null) measuredOn[bucket] = handle else measuredOn.remove(bucket)
     }
 
     /**
@@ -340,7 +351,7 @@ internal class VeraNetSpeedCore {
         val need = clampV((fl * 100 + headroom - 1) / headroom)
         checkHandleReset(bucket, handle)
         val prior = freshSample(bucket, nowMs)
-        samples[bucket] = VeraNetSample(if (prior == null) need else maxOf(prior.tenths, need), nowMs)
+        keep(bucket, handle, if (prior == null) need else maxOf(prior.tenths, need), nowMs)
         return true
     }
 
@@ -365,7 +376,7 @@ internal class VeraNetSpeedCore {
             val floor = if (line == null) 0L else minOf(prior.tenths, clampV(line))
             maxOf(drop(prior.tenths, target), floor)
         }
-        samples[bucket] = VeraNetSample(next, nowMs)
+        keep(bucket, handle, next, nowMs)
         return true
     }
 
@@ -398,15 +409,15 @@ internal class VeraNetSpeedCore {
         return budgetOf(bucket, s)
     }
 
-    /** Read-only raw estimate (never floored at 6 Mbit/s, never drops samples). */
+    /** The estimate itself, without the budget's 6 Mbit/s floor; changes nothing. */
     fun peekRaw(bucket: String, handle: Long?, nowMs: Long): VeraRawNetSpeed? {
         if (bucket !in BUCKETS) return null
         val prev = lastHandle[bucket]
         if (handle != null && prev != null && prev != handle) return null
         val s = samples[bucket] ?: return null
         if (stale(s, nowMs)) return null
-        val ageMs = (nowMs - s.atMs).coerceAtLeast(0L)
-        return VeraRawNetSpeed(mbps = s.mbps, ageMs = ageMs, sameHandleInSession = handle != null && prev == handle)
+        val here = handle != null && measuredOn[bucket] == handle && (bucket == "wifi" || bucket == "ethernet")
+        return VeraRawNetSpeed(mbps = s.mbps, ageMs = (nowMs - s.atMs).coerceAtLeast(0L), sameHandleInSession = here)
     }
 
     private fun budgetOf(bucket: String, s: VeraNetSample): VeraNetBudget {

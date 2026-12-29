@@ -49,8 +49,11 @@ export function createPlaybackHandoff({
   const native = host.native;
   const bridge = host.raw;
   const PHONE = host.capabilities.phone;
-  // Same-file mirror retries are enabled on Android (phone, tablet, TV) only; iPhone keeps existing retry behavior.
-  const mirrorsEnabled = !host.capabilities.serverUp && !!(host.capabilities.nativeFetch || host.capabilities.resumeFallback);
+  // The same file on another server when a link fails (StreamRetrySpec.lean, section 8): Android's native screens, phone and
+  // TV. Not the iPhone (serverUp), nor the web TV app, which goes on as it did.
+  const mirrorsEnabled = (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ !== "tv") &&
+    !host.capabilities.serverUp && host.capabilities.nativeFetch;
+  if (window.__dxbiTv) window.__dxbiTv.sameFileMirrors = mirrorsEnabled; // (up-next.js keeps the next episode's too)
   const core = hub.core;
   const api = plugin || createPluginAdapter({ win: window });
   const dismissTorrentPrompt = (owner) => {

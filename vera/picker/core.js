@@ -784,20 +784,29 @@ export function createStreamPicker(deps = {}) {
       }
       return null;
     },
-    // Same-file mirror identity: exact infoHash (lowercased) + fileIdx only. Never groups by release name or filename.
+    // The very same file (StreamRetrySpec.lean, section 8, sameFile): its torrent's hash, its number and its name. The hash
+    // alone is a whole season pack's, and Stremio's core drops an http link's own infoHash and fileIdx: what is left is the 40
+    // hex digits streamHints finds in the address, with no number, and only where an addon writes them there. So without a
+    // name there's no telling. A file= rule goes by that name too ("Wrong video").
     mirrorKey(x) {
       if (!x || x.torrent) return null;
       const h = x.hint || {};
-      const ih = typeof h.infoHash === "string" ? h.infoHash.trim().toLowerCase() : "";
-      if (!ih) return null;
-      return "ih:" + ih + (Number.isInteger(h.fileIdx) ? ":" + h.fileIdx : "");
+      const ih = String(h.infoHash || "").trim().toLowerCase();
+      const name = String(x.st?.behaviorHints?.filename || h.filename || "").trim().toLowerCase();
+      if (!/^[0-9a-f]{40}$/.test(ih) || /^(.)\1*$/.test(ih) || !name) return null;
+      return `ih:${ih}:${Number.isInteger(h.fileIdx) ? h.fileIdx : ""}:${name}`;
+    },
+    // (sizesAgree: two stated sizes over 1% apart are two files, whatever else is the same)
+    mirrorSizesAgree(a, b) {
+      const [x, y] = [a, b].map((i) => Number(i?.st?.behaviorHints?.videoSize) || 0);
+      return !(x > 0 && y > 0) || 100 * Math.abs(x - y) <= Math.max(x, y);
     },
     mirrorHost(x) {
       const url = x && x.st && x.st.url;
       if (typeof url !== "string" || !/^https?:\/\//i.test(url)) return "";
       try { return new URL(url).host.toLowerCase(); } catch (_) { return ""; }
     },
-    // Same-file HTTP(S) mirrors on a different host, capped at 3 (one best copy per distinct host, instant first).
+    // The same file at other hosts, 3 at most: the best copy of each host, those that start at once first.
     mirrors(items, picked, options = {}) {
       if (!picked || picked.torrent) return [];
       const pk = this.mirrorKey(picked);
@@ -808,15 +817,15 @@ export function createStreamPicker(deps = {}) {
       if (!cap) return [];
       const castOnly = !!(opts.casting || this.casting);
       const castOk = typeof opts.isCastable === "function" ? opts.isCastable : null;
-      const pool = veraStreamRules.keep(Array.isArray(items) ? items : []).filter((x) => {
+      const pool = veraStreamRules.keep((Array.isArray(items) ? items : []).filter((x) => {
         if (!x || x === picked || x.torrent) return false;
         if (!isUsableStream(x, false) || (x.d && x.d.offTitle)) return false;
-        if (this.mirrorKey(x) !== pk) return false;
+        if (this.mirrorKey(x) !== pk || !this.mirrorSizesAgree(picked, x)) return false;
         const mh = this.mirrorHost(x);
         if (!mh || mh === ph) return false;
         if (castOnly && castOk && !castOk(x)) return false;
         return true;
-      });
+      }));
       if (!pool.length) return [];
       const instant = pool.filter((x) => x.d && x.d.instant);
       const rest = pool.filter((x) => !(x.d && x.d.instant));

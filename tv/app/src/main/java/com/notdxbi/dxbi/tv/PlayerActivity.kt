@@ -85,6 +85,7 @@ import com.notdxbi.dxbi.tv.playback.VeraSubtitleFile
 import com.notdxbi.dxbi.tv.playback.VeraSubtitleLead
 import com.notdxbi.dxbi.tv.playback.veraBlamesConnection
 import com.notdxbi.dxbi.tv.playback.veraHttpStatus
+import com.notdxbi.dxbi.tv.playback.VeraGestures
 import com.notdxbi.dxbi.tv.playback.veraJump
 import com.notdxbi.dxbi.tv.playback.veraKeepScreenOn
 import com.notdxbi.dxbi.tv.playback.veraStep
@@ -353,6 +354,7 @@ class PlayerActivity : AppCompatActivity() {
     private val lateSubs = VeraLateSubs()
     /** Turns a subtitle file on while the video plays on; null for HLS and DASH, whose tracks Vera doesn't hand out */
     private var textSwitch: VeraTextSwitch? = null
+    private var keptText: ((String?) -> Boolean)? = null
     private val externalSubtitleUrls: MutableSet<String> =
         java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap())
 
@@ -418,6 +420,7 @@ class PlayerActivity : AppCompatActivity() {
     }
     private val checkSkip = object : Runnable {
         override fun run() {
+            player?.let { controls.tracks.replayPosition(it.currentPosition) }
             updateSkip()
             updateUpNext()
             if (upNextShowing && ::controls.isInitialized && !controls.drawsOverlays && ::upNextCard.isInitialized) {
@@ -732,7 +735,9 @@ class PlayerActivity : AppCompatActivity() {
             requireMultipleAudio = !phone,
             lateSubs = lateSubs,
             delayUs = { subtitleDelayMs * 1000 },
+            mayReloadText = { !controls.tracks.replayingSubtitles },
         ) { runOnUiThread { extras?.reloading() } }
+        keptText = ownText::keepsText
         val exo = ExoPlayer.Builder(this, renderers)
             .setTrackSelector(VeraTrackSelector(this))
             .setMediaSourceFactory(extras?.sources(ownText) ?: ownText)
@@ -870,6 +875,9 @@ class PlayerActivity : AppCompatActivity() {
             // Vera (REV 128/141): a seek tells the page where it is now (live ActionPlayer::Seek + Play Next's trigger),
             // once the seeking settles
             override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+                if (reason == Player.DISCONTINUITY_REASON_SEEK || reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT) {
+                    controls.tracks.replayPosition(newPosition.positionMs)
+                }
                 if (reason != Player.DISCONTINUITY_REASON_SEEK) return
                 pendingSeekReport = true
                 handler.removeCallbacks(reportAfterSeek)
@@ -932,11 +940,12 @@ class PlayerActivity : AppCompatActivity() {
                 }
                 val text = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }.flatMap { g -> (0 until g.length).filter { g.isTrackSelected(it) }.map { i -> g.getTrackFormat(i).id } }
                 if (textSwitch != null) {
-                    // (nothing to do)
+                    // (Vera's tracks draw in place)
                 } else if (text.isNotEmpty() && text != lastText) {
                     if (skipNextTextSeek) skipNextTextSeek = false
                     else if (initialAutoTextPending || !veraRendered) initialAutoTextPending = false
-                    else exo.seekTo(exo.currentPosition)
+                    // A replay on HLS/DASH selects the track before the jump, which already seeks.
+                    else if (!controls.tracks.replayingSubtitles) exo.seekTo(exo.currentPosition)
                 } else if (skipNextTextSeek && text.isNotEmpty()) {
                     skipNextTextSeek = false
                 }
@@ -974,7 +983,9 @@ class PlayerActivity : AppCompatActivity() {
                 lastError = (if (torrent) TorrentEngine.failed() else null) ?: describe(error)
                 // A phone: a format this player can't handle may play in another app. Handed on, it
                 // closes without an error (the page would otherwise move on to another stream)
-                val retryCode = if (extras?.bandwidthFailed() == true && veraBlamesConnection(error.errorCode) && hasVeraSpare(stream)) "ERROR_CODE_IO_VERA_BANDWIDTH" else error.errorCodeName.takeIf { error.errorCode in VERA_TRY_NEXT }
+                val retryCode = if (extras?.bandwidthFailed() == true && veraBlamesConnection(error.errorCode) && hasVeraSpare(stream) &&
+                    !veraServerSaidNo(stream, error.errorCode, error.cause, veraOnline())) "ERROR_CODE_IO_VERA_BANDWIDTH"
+                    else error.errorCodeName.takeIf { error.errorCode in VERA_TRY_NEXT || veraServerGone(stream, error.errorCode, error.cause, veraOnline()) }
                 // Give Vera's untried streams the first chance before stopping for a choice.
                 if (!torrent && cantHandle(error) && !hasVeraSpare(stream) &&
                     Phone.offerOtherApp(this@PlayerActivity, stream, lastError ?: "") { elsewhere ->
@@ -1332,7 +1343,33 @@ class PlayerActivity : AppCompatActivity() {
 
     private fun seek(direction: Int) {
         val exo = player ?: return
-        exo.veraStep(direction)
+        exo.veraStep(direction) { fromMs, toMs ->
+            val tracks = controls.tracks
+            if (direction < 0) {
+                val switch = textSwitch
+                tracks.replayJump(
+                    fromMs, toMs,
+                    // (a live stream's places move along with it: it would never be past this one)
+                    enabled = !exo.isCurrentMediaItemDynamic && !exo.isCurrentMediaItemLive && VeraGestures.on(this, VeraGestures.REPLAY_SUBS.key),
+                    selectionPending = switch?.loading == true ||
+                        exo.trackSelectionParameters.overrides.values.any { it.type == C.TRACK_TYPE_TEXT },
+                    canShowAttached = { choice ->
+                        val raw = exo.currentTracks.groups[choice.groupIndex].getTrackFormat(choice.trackIndex).id
+                        switch == null || keptText?.invoke(choice.id) == true || lateSubs.subtitleIn(raw) != null
+                    },
+                    showLate = switch?.let { available ->
+                        { sub, ticket ->
+                            // Cached files also check the position, so ask after the jump is applied.
+                            handler.post { available.show(sub) { tracks.canShowReplay(ticket, exo.currentPosition) } }
+                            Unit
+                        }
+                    },
+                )
+            } else {
+                tracks.replayPosition(toMs)
+            }
+        }
+        if (inPip) return
         seekFlash.text = if (direction > 0) "+10 s   ${clock(exo.currentPosition)}" else "−10 s   ${clock(exo.currentPosition)}"
         seekFlash.visibility = View.VISIBLE
         handler.removeCallbacks(hideFlash)
@@ -1797,7 +1834,12 @@ class PlayerActivity : AppCompatActivity() {
             currentSubtitles.mapNotNull { sub -> sub.id?.let { SubtitleFile(it, sub.uri.toString(), sub.language, sub.label) } } +
                 lateSubtitles.map { SubtitleFile(VeraSubtitles.lateId(it), it.url, it.lang.ifEmpty { null }, it.label.ifEmpty { null }) }
 
-        override fun subtitleFileOn(): Pair<String, SubtitleFile>? {
+        // (a replay's isn't the viewer's choice: nothing syncs it, and a TV isn't handed it)
+        override fun subtitleFileOn() = if (controls.tracks.replayingSubtitles) null else fileOn()
+
+        override fun subtitleFileReplayed() = if (controls.tracks.replayingSubtitles) fileOn() else null
+
+        private fun fileOn(): Pair<String, SubtitleFile>? {
             val exo = player ?: return null
             if (exo.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)) return null
             val selectedId = exo.currentTracks.groups
@@ -1860,8 +1902,8 @@ class PlayerActivity : AppCompatActivity() {
         }
 
         override fun reload(choose: (ExoPlayer) -> Unit) {
-            // (the subtitles on now show again without a seek of their own)
-            if (player?.currentTracks?.groups?.any { it.type == C.TRACK_TYPE_TEXT && it.isSelected } == true) skipNextTextSeek = true
+            // (the subtitles on now show again without a seek of their own; a replay's don't come back)
+            if (!controls.tracks.replayingSubtitles && player?.currentTracks?.groups?.any { it.type == C.TRACK_TYPE_TEXT && it.isSelected } == true) skipNextTextSeek = true
             this@PlayerActivity.reload(currentSubtitles, choose)
         }
 
@@ -1918,6 +1960,10 @@ class PlayerActivity : AppCompatActivity() {
     private fun reload(subtitles: List<MediaItem.SubtitleConfiguration>, choose: (ExoPlayer) -> Unit) {
         val exo = player ?: return
         val targetUrl = canonicalUrl.ifEmpty { return }
+        if (controls.tracks.replayingSubtitles) {
+            textSwitch?.cancel()
+            controls.tracks.stopReplay()
+        }
         val pos = exo.currentPosition
         val play = exo.playWhenReady
         val item = MediaItem.Builder()
@@ -2120,6 +2166,12 @@ class PlayerActivity : AppCompatActivity() {
 
     private fun hasVeraSpare(stream: JSONObject): Boolean = veraHasSpare(stream)
 
+    /** The device has working internet, as Android itself checked: a network alone isn't enough */
+    private fun veraOnline(): Boolean {
+        val cm = getSystemService(android.net.ConnectivityManager::class.java) ?: return false
+        return cm.getNetworkCapabilities(cm.activeNetwork)?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+    }
+
     /** Errors about the file itself (its format or codecs), not the connection: another player may manage */
     private fun cantHandle(error: PlaybackException): Boolean = error.errorCode in setOf(
         PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
@@ -2181,42 +2233,40 @@ class PlayerActivity : AppCompatActivity() {
                 false
             }
         }
-        private val VERA_MIRROR_ERRORS = setOf(
-            PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
-            PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND,
-            PlaybackException.ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE,
-            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
-            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
-        )
-
-        private fun veraTriedKeys(stream: JSONObject): Set<String> {
+        private fun hasUntried(stream: JSONObject, list: String): Boolean {
+            val candidates = stream.optJSONArray(list) ?: return false
             val tried = mutableSetOf(stream.optString("hash").substringBefore('?'))
             stream.optJSONArray("veraTried")?.let { links ->
                 for (i in 0 until links.length()) tried.add(links.optString(i).substringBefore('?'))
             }
-            return tried
-        }
-
-        internal fun veraHasSpare(stream: JSONObject): Boolean {
-            val candidates = stream.optJSONArray("veraNext") ?: return false
-            val tried = veraTriedKeys(stream)
             return (0 until candidates.length()).any { i ->
                 val link = candidates.optString(i)
                 link.startsWith("#/player/") && link.substringBefore('?') !in tried
             }
         }
 
-        internal fun veraHasMirror(stream: JSONObject): Boolean {
-            val candidates = stream.optJSONArray("veraMirrors") ?: return false
-            val tried = veraTriedKeys(stream)
-            return (0 until candidates.length()).any { i ->
-                val link = candidates.optString(i)
-                link.startsWith("#/player/") && link.substringBefore('?') !in tried
-            }
-        }
+        internal fun veraHasSpare(stream: JSONObject): Boolean = hasUntried(stream, "veraNext")
 
-        internal fun veraHasRetryCandidate(stream: JSONObject, errorCode: Int): Boolean =
-            veraHasSpare(stream) || (errorCode in VERA_MIRROR_ERRORS && veraHasMirror(stream))
+        /**
+         * Only this stream's server can't be reached: the device is online and the same file is on another one, which the page
+         * tries next (StreamRetrySpec.lean, section 8, androidRetryCode). Not when Vera itself stopped the request (18+).
+         */
+        internal fun veraServerGone(stream: JSONObject, code: Int, cause: Throwable?, online: Boolean): Boolean =
+            (code == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+                code == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT) &&
+                online && hasUntried(stream, "veraMirrors") &&
+                generateSequence(cause) { it.cause }.take(10).none { it is VeraMediaGuard.Blocked }
+
+        /**
+         * The server itself said no (its answer, or a refused connection) and the same file is on another one. A server that
+         * goes away halfway leaves the player without video first, which looks like a slow line (serverSaidNo there).
+         */
+        internal fun veraServerSaidNo(stream: JSONObject, code: Int, cause: Throwable?, online: Boolean): Boolean = when (code) {
+            PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS, PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND,
+            PlaybackException.ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE -> online && hasUntried(stream, "veraMirrors")
+            else -> veraServerGone(stream, code, cause, online) &&
+                generateSequence(cause) { it.cause }.take(10).any { it is java.net.ConnectException }
+        }
 
         // A lost network connection would fail every stream in the same way.
         private val VERA_TRY_NEXT = setOf(

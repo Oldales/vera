@@ -156,6 +156,13 @@ class SubtitleSync(
         possible = turnedOn != null
         listens = on && (turnedOn != null || !begun)
         if (turnedOn == null) {
+            // (after a jump back, one that was in time before shows in time again; nothing is worked out for it)
+            val replayed = host.subtitleFileReplayed()
+            val had = showed
+            if (replayed != null && had != null && replayed.second.id == asked?.id) {
+                if (lead?.track != replayed.first) lead(VeraSubtitleLead(replayed.first, had.id, had.file, had.speed, had.shift))
+                return
+            }
             // (off, or the video's own)
             if (lead != null) lead(null)
             return

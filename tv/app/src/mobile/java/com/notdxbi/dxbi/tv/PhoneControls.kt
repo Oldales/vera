@@ -265,7 +265,7 @@ class PhoneControls(
     private var partyCode by mutableStateOf<String?>(null)
     // the gestures guide: shown the first time a video plays on this phone with a gesture on
     private var guide by mutableStateOf(
-        !VeraGestures.guideSeen(activity) && VeraGestures.ALL.any { it.key != "resumeSame" && VeraGestures.on(activity, it.key) }
+        !VeraGestures.guideSeen(activity) && VeraGestures.ALL.any { it.key != "resumeSame" && it != VeraGestures.REPLAY_SUBS && VeraGestures.on(activity, it.key) }
     )
     private var guideResumes = false
     private var partyPeople by mutableStateOf<List<String>>(emptyList())
@@ -276,7 +276,7 @@ class PhoneControls(
     private val prefs = VeraPlayerPrefs(activity, stream.optString("viewer"), stream.optString("veraTitle").ifEmpty { stream.optString("metaId") })
     // (a watch party plays at normal speed for everyone, whatever this viewer saved)
     internal val speed = VeraPlaySpeed(stream.optBoolean("party"), { prefs.speed }, { prefs.speed = it }, { exo.setPlaybackSpeed(it) })
-    private val tracks = createExoTrackController(
+    override val tracks = createExoTrackController(
         exo = exo,
         prefs = prefs,
         stream = stream,
@@ -1562,7 +1562,8 @@ class PhoneControls(
         if (all.isEmpty()) item { Text("No subtitles found", color = VeraTokens.TextSecondary, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp)) }
         languageRows(
             all, subtitleMenu, more, Page.SubtitlesMore,
-            plays = { on && showing(it) },
+            // (what a jump back shows wasn't picked, so it still can be)
+            plays = { on && !tracks.replayingSubtitles && showing(it) },
             enabled = { true },
             getting = false,
             status = { null },

@@ -71,7 +71,8 @@ internal class VeraPlayback(
     private val stream: JSONObject,
     saved: Boolean,
     private val tv: Boolean = false,
-    private val prepareSwitch: (suspend (kind: String, reason: VeraSlowStart.StartupReason, measuredMbps: Double, network: String, playbackProbesUsed: Int) -> Pair<PreparedSwitchOffer?, Int>?)? = null,
+    /** Asks the page for a copy that answers, before a button for it shows (phone); with how many it asked */
+    private val prepareSwitch: (suspend (PlaybackHealthEngine.Effect.PrepareSwitch) -> Pair<PreparedSwitchOffer?, Int>)? = null,
 ) {
     private val activity get() = host.activity
     private val url = stream.optString("url")
@@ -160,15 +161,12 @@ internal class VeraPlayback(
                 }
                 is PlaybackHealthEngine.Effect.ShowTvDowngradeToast -> host.flash(veraTvDowngradeToast(effect.choice), 5500L)
                 is PlaybackHealthEngine.Effect.PrepareSwitch -> {
-                    val fn = prepareSwitch ?: continue
+                    val ask = prepareSwitch ?: continue
                     scope.launch {
-                        val answer = runCatching {
-                            withTimeoutOrNull(7_000L) {
-                                fn(effect.kind, effect.reason, effect.measuredMbps, effect.network, effect.playbackProbesUsed)
-                            }
-                        }.getOrNull()
-                        if (closed) return@launch
-                        health.onPrepareSwitchResult(effect.reason, answer?.first, answer?.second ?: 0)
+                        // (the page takes 6 s at most)
+                        val (offer, probes) = withTimeoutOrNull(8_000L) { ask(effect) } ?: (null to 0)
+                        android.util.Log.i("VeraPlayback", "start: ${effect.reason.key}, ${if (offer == null) "no copy answered" else "offers ${offer.choice.res}p"}, asked $probes")
+                        health.onPrepareSwitchResult(effect.reason, offer, probes)
                     }
                 }
                 is PlaybackHealthEngine.Effect.RecordStall,
@@ -448,8 +446,8 @@ internal class VeraPlayback(
         val ui = health.acceptedOfferUi()
         PlaybackBus.veraSwitch = target.link
         PlaybackBus.veraSwitchLabel = ui?.switchLabel ?: veraDowngradeTier(target)
-        PlaybackBus.veraSwitchMaxMbps = if (ui?.isSource == true) 0.0 else health.offerBudgetMbps
-        PlaybackBus.veraSwitchSlowStart = if (ui != null) ui.fromStart && !ui.isSource else health.offerFromStart
+        PlaybackBus.veraSwitchMaxMbps = health.offerBudgetMbps
+        PlaybackBus.veraSwitchSlowStart = health.offerFromStart && ui?.isSource != true
         PlaybackBus.veraSwitchSource = ui?.isSource == true
         PlaybackBus.veraSwitchExact = ui?.exact == true
         host.finishWith()
@@ -1173,63 +1171,39 @@ private fun veraDowngradeRate(choice: VeraQualityChoice): String =
 internal fun veraDowngradeAction(choice: VeraQualityChoice, sameResolution: Boolean = false): String =
     "Switch to ${if (sameResolution) "a lighter " else ""}${veraDowngradeTier(choice)}${veraDowngradeRate(choice)}"
 
-/** A2 wording table for both loading-screen and mid-playback offers (Vera's short, honest copy). */
+internal fun veraTvDowngradeToast(choice: VeraQualityChoice): String =
+    "Slow connection · Open Quality to switch to ${veraDowngradeTier(choice)}${veraDowngradeRate(choice)}"
+
+/**
+ * What an offer says. [reason] NONE: one after stops, whose copy wasn't asked, so another may stand in for it.
+ * [lightest]: it doesn't fit the connection either, but none is lighter. The loading screen puts "Switching to" before the label.
+ */
 internal fun veraOfferUi(
     choice: VeraQualityChoice,
     reason: VeraSlowStart.StartupReason,
-    lightestFallback: Boolean = false,
+    lightest: Boolean = false,
     sameRes: Boolean = false,
-): SwitchOfferUi = when (reason) {
-    VeraSlowStart.StartupReason.ZERO_BYTES -> SwitchOfferUi(
+): SwitchOfferUi {
+    val tier = veraDowngradeTier(choice)
+    return SwitchOfferUi(
         choice = choice,
-        headline = "Taking a while",
-        text = "Try another source",
-        switchLabel = "Trying another source…",
-        isSource = true,
-        fromStart = true,
-        exact = true,
+        headline = when {
+            reason == VeraSlowStart.StartupReason.ZERO_BYTES -> "Taking a while"
+            reason == VeraSlowStart.StartupReason.SLOW_SERVER -> "Slow source"
+            lightest -> "Lightest available"
+            else -> "Slow connection"
+        },
+        text = when {
+            reason.source -> "Try another source"
+            lightest -> "$tier${veraDowngradeRate(choice)}, may still pause"
+            else -> veraDowngradeAction(choice, sameRes)
+        },
+        switchLabel = if (reason.source) "another source" else if (sameRes) "a lighter $tier" else tier,
+        isSource = reason.source,
+        fromStart = reason != VeraSlowStart.StartupReason.NONE,
+        exact = reason != VeraSlowStart.StartupReason.NONE,
+        reason = reason,
     )
-    VeraSlowStart.StartupReason.SLOW_SERVER -> SwitchOfferUi(
-        choice = choice,
-        headline = "Slow source",
-        text = "Try another source",
-        switchLabel = "Trying another source…",
-        isSource = true,
-        fromStart = true,
-        exact = true,
-    )
-    VeraSlowStart.StartupReason.KNOWN_SLOW,
-    VeraSlowStart.StartupReason.SLOW_START,
-    VeraSlowStart.StartupReason.NONE -> if (lightestFallback) {
-        SwitchOfferUi(
-            choice = choice,
-            headline = "Lightest available",
-            text = "${veraDowngradeTier(choice)}${veraDowngradeRate(choice)}, may still pause",
-            switchLabel = "Switching to ${veraDowngradeTier(choice)}…",
-            isSource = false,
-            fromStart = reason != VeraSlowStart.StartupReason.NONE,
-            lightestFallback = true,
-            exact = true,
-        )
-    } else {
-        SwitchOfferUi(
-            choice = choice,
-            headline = "Slow connection",
-            text = veraDowngradeAction(choice, sameRes),
-            switchLabel = if (sameRes) "Switching to lighter ${veraDowngradeTier(choice)}…" else "Switching to ${veraDowngradeTier(choice)}…",
-            isSource = false,
-            fromStart = reason != VeraSlowStart.StartupReason.NONE,
-            lightestFallback = false,
-            exact = true,
-        )
-    }
-}
-
-internal fun veraTvDowngradeToast(choice: VeraQualityChoice, lightestFallback: Boolean = false, reason: VeraSlowStart.StartupReason = VeraSlowStart.StartupReason.NONE): String = when (reason) {
-    VeraSlowStart.StartupReason.ZERO_BYTES -> "Taking a while · Try another source in Quality"
-    VeraSlowStart.StartupReason.SLOW_SERVER -> "Slow source · Try another source in Quality"
-    else -> if (lightestFallback) "Lightest available: ${veraDowngradeTier(choice)}${veraDowngradeRate(choice)}, may still pause"
-    else "Slow connection · Open Quality to switch to ${veraDowngradeTier(choice)}${veraDowngradeRate(choice)}"
 }
 
 /** (REV 143) The response header the stream client's network interceptor adds: its socket's network epoch */

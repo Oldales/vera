@@ -21,18 +21,23 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaSession
 import kotlinx.coroutines.launch
+import org.json.JSONArray
 import org.json.JSONObject
+import com.notdxbi.dxbi.tv.phone.ui.library.VeraSaved
 import com.notdxbi.dxbi.tv.playback.BorrowTrack
 import com.notdxbi.dxbi.tv.playback.BorrowedAudio
 import com.notdxbi.dxbi.tv.playback.CallAudioFocus
 import com.notdxbi.dxbi.tv.playback.CastMediaSpec
 import com.notdxbi.dxbi.tv.playback.CastWithPicture
+import com.notdxbi.dxbi.tv.playback.PlaybackHealthEngine
+import com.notdxbi.dxbi.tv.playback.PreparedSwitchOffer
 import com.notdxbi.dxbi.tv.playback.SubtitleSync
 import com.notdxbi.dxbi.tv.playback.VeraPlayback
 import com.notdxbi.dxbi.tv.playback.VeraPlayerPrefs
+import com.notdxbi.dxbi.tv.playback.VeraQualityChoice
 import com.notdxbi.dxbi.tv.playback.VeraSkipTimes
+import com.notdxbi.dxbi.tv.playback.VeraSlowStart
 import com.notdxbi.dxbi.tv.playback.VeraStandbySlots
-import com.notdxbi.dxbi.tv.playback.veraStep
 
 /**
  * The phone app's part of [PlayerActivity]: controls laid out like a streaming app's and worked by
@@ -106,58 +111,23 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
         VeraPlayback(host, stream, saved = veraSavedId != null, prepareSwitch = ::prepareSwitchOffer)
     }
 
-    private suspend fun prepareSwitchOffer(
-        kind: String,
-        reason: com.notdxbi.dxbi.tv.playback.VeraSlowStart.StartupReason,
-        measuredMbps: Double,
-        network: String,
-        playbackProbesUsed: Int,
-    ): Pair<com.notdxbi.dxbi.tv.playback.PreparedSwitchOffer?, Int>? {
-        val app = com.notdxbi.dxbi.tv.phone.ui.library.VeraSaved.stremio ?: return null
-        val what = JSONObject()
-            .put("type", stream.optString("metaType"))
-            .put("metaId", stream.optString("veraTitle"))
-            .put("videoId", stream.optString("videoId"))
-            .put("hash", stream.optString("hash"))
-        val reasonKey = when (reason) {
-            com.notdxbi.dxbi.tv.playback.VeraSlowStart.StartupReason.KNOWN_SLOW -> "known_slow"
-            com.notdxbi.dxbi.tv.playback.VeraSlowStart.StartupReason.ZERO_BYTES -> "zero_bytes"
-            com.notdxbi.dxbi.tv.playback.VeraSlowStart.StartupReason.SLOW_SERVER -> "slow_server"
-            else -> "slow_start"
-        }
-        val tried = org.json.JSONArray()
-        stream.optJSONArray("veraTried")?.let { arr ->
-            for (i in 0 until arr.length()) arr.optString(i).takeIf { it.isNotEmpty() }?.let(tried::put)
-        }
-        val opts = JSONObject()
-            .put("currentLink", stream.optString("hash"))
-            .put("reason", reasonKey)
-            .put("measuredMbps", measuredMbps)
-            .put("network", network)
-            .put("playbackId", stream.optString("playbackId"))
-            .put("playbackProbesUsed", playbackProbesUsed)
-            .put("tried", tried)
+    private suspend fun prepareSwitchOffer(ask: PlaybackHealthEngine.Effect.PrepareSwitch): Pair<PreparedSwitchOffer?, Int> {
+        val app = VeraSaved.stremio ?: return null to 0
+        val what = JSONObject().put("videoId", stream.optString("videoId")).put("hash", stream.optString("hash"))
+        val how = JSONObject()
+            .put("reason", ask.reason.key)
+            .put("measuredMbps", ask.measuredMbps)
+            .put("percent", VeraSlowStart.headroomPercent(ask.network))
+            .put("playbackProbesUsed", ask.playbackProbesUsed)
+            .put("tried", stream.optJSONArray("veraTried") ?: JSONArray())
+        val kind = if (ask.reason.source) "source" else "lighter"
         val who = stream.optString("viewer")
-        val reply = (if (who.isEmpty()) app.veraCall("phone.veraPrepareSwitch", what, kind, opts)
-            else app.veraCallForViewer(who, "phone.veraPrepareSwitch", what, kind, opts)) as? JSONObject ?: return null
-        val probesUsed = reply.optInt("probesUsed", 0)
-        val picked = reply.optJSONObject("picked") ?: return (null to probesUsed)
-        val link = picked.optString("link").takeIf { it.isNotEmpty() } ?: return (null to probesUsed)
-        val choice = com.notdxbi.dxbi.tv.playback.VeraQualityChoice(
-            link = link,
-            label = picked.optString("label"),
-            res = picked.optInt("res", 0),
-            mbps = picked.optDouble("mbps", 0.0).takeIf { it.isFinite() && it > 0.0 } ?: 0.0,
-            current = false,
-        )
-        val offer = com.notdxbi.dxbi.tv.playback.PreparedSwitchOffer(
-            choice = choice,
-            reason = reason,
-            lightestFallback = picked.optBoolean("lightestFallback", false),
-            sameRes = picked.optBoolean("sameRes", false),
-            differentHost = picked.optBoolean("differentHost", false),
-        )
-        return offer to probesUsed
+        val answer = (if (who.isEmpty()) app.veraCall("phone.veraPrepareSwitch", what, kind, how)
+            else app.veraCallForViewer(who, "phone.veraPrepareSwitch", what, kind, how)) as? JSONObject ?: return null to 0
+        val probes = answer.optInt("probesUsed")
+        val picked = answer.optJSONObject("picked") ?: return null to probes
+        val choice = VeraQualityChoice(picked.getString("link"), picked.optString("label"), picked.optInt("res"), picked.optDouble("mbps", 0.0), current = false)
+        return PreparedSwitchOffer(choice, picked.optBoolean("lightestFallback"), picked.optBoolean("sameRes")) to probes
     }
 
     private val veraSavedId = if (offlineId != null) null else stream.optString("url").takeIf { it.isNotEmpty() }?.let { u -> Downloads.items.value.firstOrNull { it.done && it.stream.optString("url") == u }?.id }
@@ -325,8 +295,8 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
             when (intent.getStringExtra("do")) {
                 "play" -> callFocus?.play()
                 "pause" -> exo?.pause()
-                "back" -> exo?.veraStep(-1)
-                "forward" -> exo?.veraStep(+1)
+                "back" -> host.seek(-1)
+                "forward" -> host.seek(+1)
             }
         }
     }

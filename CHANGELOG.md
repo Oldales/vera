@@ -6,30 +6,35 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
-- **When a link's server fails, Vera tries the same file on another server first (Android phone, tablet & TV):** if the
-  same file (`infoHash` and file index) is available over HTTP(S) on a different host, Vera keeps up to three mirrors on a
-  list of their own without taking room from distinct backups, and tries them first after a server or connection error.
-  Broken files, decoder failures, slow connections, and streams you picked by hand keep their previous behavior. A mirror
-  that fails marks only its own link. iPhone, Windows, and the web TV app keep their previous retry order.
+- **A button for a slow start that works (Android phone and tablet):**
+  - When a server sends nothing for 6 seconds, or is slow on a connection just measured fast enough, the loading screen offers
+    *Try another source*: the same quality from another server, the very same file first. That's offered once. If the next one
+    starts slowly too, it offers a lighter copy instead.
+  - On a network just measured far too slow for the video, the lighter copy is offered after 2 seconds instead of 5. A speed
+    from before the app was opened, or on mobile data or a VPN, only counts for half an hour.
+  - Vera asks a copy for its first bytes before it shows a button for it, one copy after the other: 3 at most for a button and
+    6 for a start, and only copies that are ready to play. No answer, no button. The button plays the copy it asked, after
+    another 18+ check, and your own choice for the title stays.
+  - When nothing is light enough: *Lightest available: 720p (3 Mbit/s), may still pause*. The button goes when the video
+    begins.
+  - Another copy's sound that carries over to the next video waits until that video has 15 seconds loaded, or has played for
+    half a minute, so the two don't slow each other down.
+    (`PreparedSwitchSpec.lean`, `BorrowAudioSpec.lean`, `VeraSlowStart.kt`, `PlaybackHealthEngine.kt`, `route-health.js`)
 
-- **Prepared switches and another source while loading (Android phone and tablet):**
-  - If a stream sends nothing for 6 seconds while online, or sends too slowly on a connection known to be fast enough, Vera
-    checks another host in the same quality (same-file mirrors first) and offers *Try another source*. If it still starts
-    slowly after one try, Vera stops trying other sources and offers a lighter copy instead so it never loops.
-  - If your connection is freshly known to be too slow for the video (same network seen this run or under 30 minutes old,
-    under 40% of the video's rate, and no fast bytes arriving), Vera offers a lighter copy after about 2 seconds.
-  - Before any loading-screen button appears, Vera checks the candidate with a 512-byte range request sequentially (no
-    parallel requests, at most 3 checks per offer and 6 per playback, reusing 60-second results). Dead candidates show no
-    button. The button starts the exact copy it names, is checked again for 18+ and redirects on tap, and leaves your own
-    choice for the title unchanged.
-  - When nothing fits the measured speed, the button says *Lightest available: &lt;tier&gt; (&lt;rate&gt;), may still pause*.
-    The button hides on the 40-second timeout screen and clears as soon as video starts.
-  - Borrowed sound waits after a switch until the video knows its length, is playing, and has 15 seconds buffered ahead,
-    so it doesn't compete with the new video for the connection.
-    (`PreparedSwitchSpec.lean`, `BorrowAudioSpec.lean`, `VeraSlowStart.kt`, `VeraNetSpeed.kt`, `PlaybackHealthEngine.kt`,
-    `VeraPlayback.kt`, `PhoneControls.kt`, `BorrowedAudio.kt`, `vera/picker/route-health.js`,
-    `vera/phone/streams-bridge.js`).
+- **When a link's server fails, Vera tries the same file on another server first (Android phone and tablet, and the native
+  TV screens):** when a server refuses a link, no longer has the file or can't be reached, Vera asks up to three other
+  servers that have the very same file (same torrent hash and file name) and goes on where the video was with
+  the first that answers. That takes 4 seconds at most, three times per Play; then a different copy follows as before.
+  Stremio passes an http link on without its torrent hash, so this only works with addons that write the hash in the link.
+  Broken files, decoder failures, slow connections and streams you picked by hand go as they did, and nothing is tried
+  while the device itself is offline. Only the link that failed is remembered as failed. iPhone, Windows, casting and the
+  web TV app are unchanged.
 
+- **Subtitles on jump back (Android phone, tablet & TV):** with subtitles off, jumping back 10 seconds shows them until you're
+  past the place you jumped from, for two minutes of the video at most. They're in one of your own languages (the one you
+  turned off before, if any), never signs only or a commentary, and the video never loads again for them. Your saved
+  choice stays as it is; picking one in the menu keeps it on. Not on live channels or while casting. Settings → Player →
+  *Subtitles on jump back* turns it off (`ReplaySubtitles.kt`, `PlayerTrackController.kt`, `ReplaySubtitlesSpec.lean`).
 - **Chapters from MKV files (Android phone, tablet & TV):** when an MKV file carries chapters before its first cluster,
   Vera reads them with no extra network request (also on Android 7 / TV without libass, skipping font attachment bytes
   instead of keeping them in memory). Phone and TV cut the seek bar at chapter boundaries and offer a *Chapters* list

@@ -75,7 +75,9 @@ class BorrowedAudio(
     /** The video's own sound that played last: it's back when the other is lost */
     private var own: TrackSelectionOverride? = null
     private var starvedMs = 0L
+    /** The last episode's sound was looked for, or the viewer has chosen since */
     private var started = false
+    private var playedMs = 0L
     @Volatile
     private var lengthMismatch = false
 
@@ -90,10 +92,6 @@ class BorrowedAudio(
             }?.let { g ->
                 own = TrackSelectionOverride(g.mediaTrackGroup, (0 until g.length).first(g::isTrackSelected))
             }
-        }
-
-        override fun onPlaybackStateChanged(state: Int) {
-            // A2: automatic borrowed-audio resume waits in watch() until duration is known and buffer is healthy.
         }
     }
 
@@ -172,6 +170,7 @@ class BorrowedAudio(
 
     /** The viewer chose one of the video's own */
     fun pickOwn() {
+        started = true
         turns.pickOwn()
         stop()
         prefs.borrowed = null
@@ -216,6 +215,7 @@ class BorrowedAudio(
     /** The video goes on as it is until the other sound is there */
     fun pick(language: BorrowLanguage, byItself: Boolean = false) {
         if (!possible || getting == language || !stillAllowed()) return
+        started = true
         stop()
         val turn = turns.pick()
         getting = language
@@ -361,10 +361,11 @@ class BorrowedAudio(
     /** The picture has enough and the sound hasn't: for a while that's a wait, then the video goes on with its own */
     private fun watch() {
         val exo = exo ?: return
-        if (!started && exo.playbackState == Player.STATE_READY) {
-            val videoMs = if (exo.duration != C.TIME_UNSET) exo.duration else 0L
-            val aheadMs = (exo.bufferedPosition - exo.currentPosition).coerceAtLeast(0L)
-            if (BorrowRules.mayAutoBorrow(videoMs, aheadMs, exo.isPlaying)) {
+        if (!started) {
+            if (exo.isPlaying) playedMs += TICK_MS
+            val at = exo.currentPosition
+            // (a length not known yet is below 0)
+            if (BorrowRules.mayResume(exo.duration, exo.bufferedPosition - at, exo.duration - at, exo.isLoading, exo.isPlaying, playedMs)) {
                 started = true
                 again()
             }

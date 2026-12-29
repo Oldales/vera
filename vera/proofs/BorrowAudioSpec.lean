@@ -412,26 +412,32 @@ theorem ready_starts_at_once (place loaded moved : Nat) (h : readyMs ≤ loaded 
   unfold startMs
   omega
 
-/-! ## 8. Automatic resume after a switch (A2)
+/-! ## 8. When the last episode's borrowed sound is looked for
 
-  After switching video streams, the new player must know its duration and hold at least `resumeBufferMs` (15 s)
-  of video buffered ahead while playing before `again()` starts borrowing sound across the same connection. -/
+  Not while the film itself still has little there: both would wait. Milliseconds. `left`: of the film, from where it is.
+  `loading`: false when the film's buffer is full, or all of it is there. `played`: since it started. -/
 
 def resumeBufferMs : Nat := 15000
+def resumeWaitMs : Nat := 30000
 
-def mayAutoBorrow (videoMs aheadMs : Nat) (isPlaying : Bool) : Bool :=
-  decide (0 < videoMs) && decide (resumeBufferMs ≤ aheadMs) && isPlaying
+def mayResume (video ahead left : Nat) (loading playing : Bool) (played : Nat) : Bool :=
+  decide (0 < video) && playing && (decide (min resumeBufferMs left ≤ ahead) || !loading || decide (resumeWaitMs ≤ played))
 
-theorem autoBorrow_waits_for_duration_and_buffer (videoMs aheadMs : Nat) (isPlaying : Bool)
-    (h : videoMs = 0 ∨ aheadMs < resumeBufferMs) :
-    mayAutoBorrow videoMs aheadMs isPlaying = false := by
-  rcases h with hv | ha
-  · simp [mayAutoBorrow, hv]
-  · have hlt : ¬ resumeBufferMs ≤ aheadMs := by omega
-    simp [mayAutoBorrow, hlt]
+/-- The length is what tells a copy that lines up from one that doesn't (`sameLength`). -/
+theorem not_before_the_length (ahead left : Nat) (loading playing : Bool) (played : Nat) :
+    mayResume 0 ahead left loading playing played = false := by simp [mayResume]
 
-theorem autoBorrow_never_switches_video (a : Answer) :
-    byItself a ≠ .switch := by
-  cases a <;> simp [byItself]
+theorem film_first (video ahead left played : Nat) (playing : Bool) (h : ahead < min resumeBufferMs left) (hp : played < resumeWaitMs) :
+    mayResume video ahead left true playing played = false := by
+  simp [mayResume, Nat.not_le.mpr h, Nat.not_le.mpr hp]
+
+/-- It always comes: a short film, the end of one, a small phone's full buffer, a line that never gets far ahead. -/
+theorem always_comes (video ahead left played : Nat) (loading : Bool) (hv : 0 < video)
+    (h : left ≤ ahead ∨ loading = false ∨ resumeWaitMs ≤ played) : mayResume video ahead left loading true played = true := by
+  rcases h with h | h | h
+  · have : min resumeBufferMs left ≤ ahead := by omega
+    simp [mayResume, hv, this]
+  · simp [mayResume, hv, h]
+  · simp [mayResume, hv, h]
 
 end BorrowAudio

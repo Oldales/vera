@@ -78,5 +78,9 @@ fun ExoPlayer.veraJump(toMs: Long, mostMs: Long = VeraSeekMode.ANYWHERE) =
     VeraSeekMode.jump(currentPosition, toMs, lengthMs, mostMs, ::setSeekParameters, ::seekTo)
 
 /** ±10 s */
-fun ExoPlayer.veraStep(direction: Int) =
-    veraJump(VeraSeekMode.stepTo(currentPosition, if (direction > 0) seekForwardIncrement else -seekBackIncrement, lengthMs))
+fun ExoPlayer.veraStep(direction: Int, beforeSeek: (Long, Long) -> Unit = { _, _ -> }) {
+    val fromMs = currentPosition
+    val toMs = VeraSeekMode.stepTo(fromMs, if (direction > 0) seekForwardIncrement else -seekBackIncrement, lengthMs)
+    beforeSeek(fromMs, toMs)
+    veraJump(toMs)
+}
