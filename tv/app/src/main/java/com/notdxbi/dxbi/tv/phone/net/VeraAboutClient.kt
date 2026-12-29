@@ -630,7 +630,10 @@ class VeraAboutClient(
 
         // Two-step About: when TMDB already answered and we are about to wait on TVDB, TVMaze, or AniList,
         // wait briefly (up to 350 ms) for `catalogAhead` so a title marked adult only in the catalog never
-        // flashes before being withheld when 18+ is off; if `catalogAhead` is still pending, skip early emit.
+        // flashes before being withheld when 18+ is off; if `catalogAhead` takes longer, emit as soon as
+        // it completes (unless final About has already finished).
+        val finalReached = AtomicBoolean(false)
+        var lateEarlyJob: kotlinx.coroutines.Job? = null
         if (ahead?.info != null && (willRunTvdb || willRunTvMaze || willRunAniListEarly)) {
             if (catalogAhead != null && !catalogAhead.isCompleted) {
                 withTimeoutOrNull(350L) { runCatching { catalogAhead.await() } }
@@ -665,10 +668,66 @@ class VeraAboutClient(
                     cast = cast,
                     movieRelease = movieRelease,
                     includeHeroPosters = !willRunTvdb || !weakPoster,
+                    tvdbPending = willRunTvdb,
                 )
                 publishEarly(cacheKey, fetchId, earlyOut)
+            } else {
+                // Snapshot pre-enrichment state before TVDB / TVMaze / AniList mutate lists so a slow
+                // catalog shard can still emit an early About safely once it settles.
+                val snapCreators = creators.toList()
+                val snapStatus = status
+                val snapReleased = released
+                val snapCountry = country
+                val snapTmdbPosters = tmdbPosters.toList()
+                val snapPosterText = JSONObject(posterText.toString())
+                val snapLogo = logo
+                val snapSeasonPosters = LinkedHashMap(seasonPosters)
+                val snapAnime = anime
+                val snapNetworks = networks.toList()
+                val snapCompanies = companies.toList()
+                val snapCast = cast.toList()
+                lateEarlyJob = workScope.launch {
+                    val catRes = try {
+                        catalogAhead.await()
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                        return@launch
+                    }
+                    if (finalReached.get()) return@launch
+                    val earlyOut = buildEarlyAboutSnapshot(
+                        type = type,
+                        meta = meta,
+                        ahead = ahead,
+                        completedCatTitle = catRes.title,
+                        writers = writers,
+                        creators = snapCreators,
+                        status = snapStatus,
+                        released = snapReleased,
+                        country = snapCountry,
+                        awards = awards,
+                        tmdbPosters = snapTmdbPosters,
+                        posterText = snapPosterText,
+                        logo = snapLogo,
+                        tmdbScore = tmdbScore,
+                        certification = certification,
+                        seasonPosters = snapSeasonPosters,
+                        anime = snapAnime,
+                        networks = snapNetworks,
+                        companies = snapCompanies,
+                        tmdbOriginCountries = tmdbOriginCountries,
+                        directorItems = directorItems,
+                        creatorItems = creatorItems,
+                        cast = snapCast,
+                        movieRelease = movieRelease,
+                        includeHeroPosters = !willRunTvdb || !weakPoster,
+                        tvdbPending = willRunTvdb,
+                    )
+                    if (!finalReached.get()) publishEarly(cacheKey, fetchId, earlyOut)
+                }
             }
         }
+        try {
 
         val d = if (willRunTvdb) tvdbAhead!!.await() else null
         if (d != null) {
@@ -796,6 +855,15 @@ class VeraAboutClient(
             }
         }
 
+        // Stop any pending late early-About emit right after TVDB and TVMaze finish when AniList isn't
+        // pending, so an early snapshot never fires right beside the final answer. When AniList is still
+        // running (`putMainStudioFirst`), keep `lateEarlyJob` alive until AniList completes below.
+        val willAwaitAniList = anime && companies.size > 1 && searchName != null
+        if (!willAwaitAniList) {
+            finalReached.set(true)
+            lateEarlyJob?.cancel()
+        }
+
         // Fill still-missing metadata from Vera Catalog `/v1/title/:id` without overriding TMDB/TVDB/TVMaze rich data.
         // Skip blocking up to 350 ms on a still-in-flight static shard when TMDB already filled every catalog fallback
         // field (the underlying DETACHED_SHARED catalog fetch still finishes warming titleCache for More Like This).
@@ -890,6 +958,8 @@ class VeraAboutClient(
         } else {
             aniStudiosAhead?.cancel()
         }
+        finalReached.set(true)
+        lateEarlyJob?.cancel()
 
         val originCountries = tmdbOriginCountries.ifEmpty {
             country?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
@@ -946,6 +1016,10 @@ class VeraAboutClient(
             return AboutOutcome(out, cacheInRecent = false)
         }
         return AboutOutcome(out, cacheInRecent = keep)
+        } finally {
+            finalReached.set(true)
+            lateEarlyJob?.cancel()
+        }
     }
 
     private fun buildEarlyAboutSnapshot(
@@ -974,11 +1048,17 @@ class VeraAboutClient(
         cast: List<JSONObject>,
         movieRelease: VeraTitleMetadata.ReleaseInfo?,
         includeHeroPosters: Boolean,
+        tvdbPending: Boolean,
     ): JSONObject {
+        // When TVDB is still pending, only send wide TMDB posters (the exact prefix of the final
+        // `wide ++ tvdb ++ narrow` list) and mark them provisional (`PrefetchQueueSpec.provisional_wide_prefix_is_first_in_full`).
         val earlyHeroPosters = if (includeHeroPosters) {
-            (tmdbPosters.filter { it.width >= 1000.0 } + tmdbPosters.filter { it.width < 1000.0 })
-                .distinctBy { it.url }
-                .take(HERO_POSTERS_MAX)
+            val raw = if (tvdbPending) {
+                tmdbPosters.filter { it.width >= 1000.0 }
+            } else {
+                tmdbPosters.filter { it.width >= 1000.0 } + tmdbPosters.filter { it.width < 1000.0 }
+            }
+            raw.distinctBy { it.url }.take(HERO_POSTERS_MAX)
         } else emptyList()
         val earlyOrigins = tmdbOriginCountries.ifEmpty {
             country?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
@@ -995,6 +1075,7 @@ class VeraAboutClient(
             .put("awards", awards ?: JSONObject.NULL)
             .put("heroPoster", earlyHeroPosters.firstOrNull()?.url ?: JSONObject.NULL)
             .put("heroPosters", JSONArray(earlyHeroPosters.map { JSONObject().put("url", it.url).put("thumb", it.thumb) }))
+            .put("heroProvisional", tvdbPending)
             .put("withoutTmdb", false)
             .put("posterText", JSONObject(posterText.toString()))
             .put("logo", logo ?: JSONObject.NULL)

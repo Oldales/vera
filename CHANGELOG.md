@@ -6,6 +6,21 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Faster title-page prefetch, provisional hero picks, coalesced TMDB More-Like-This+Videos bundle, and startup `ids.json` warm:**
+  - `VeraPrefetchQueue` tracks the completed level (`PrefetchQueueSpec.lean`), so pressing a card that already finished
+    `Seen` on Wi-Fi runs once more at `Pressed` to warm addon meta, static shards, and the coalesced TMDB bundle.
+  - Early About marks TMDB posters `heroProvisional` while TVDB is pending (sending wide posters only), and
+    `VeraHeroPick` caches a provisional pick only when compared and confirmed distinct (never locking in a matching
+    poster for 30 days ahead of TVDB); slow catalog shards still emit early About when they settle before TVDB or
+    AniList while preserving the 18+ guard (`VeraAboutClient.kt`, `VeraHeroRules.kt`, `VeraHeroImage.kt`,
+    `VeraFilmPage.kt`, `VeraTitlePrefetch.kt`).
+  - `VeraTmdbClient.moreDetailBundle` (`REF_COUNTED`, `cancelInFlight = false`) coalesces More Like This, `videosFor`,
+    and `videosRaw` into one TMDB request (`append_to_response=keywords,credits,recommendations,similar,videos`),
+    falling back to `/videos` if absent or `success: false`; `videosRaw` reads the static ID table for default-audience
+    viewers on Android and iOS; and Android Home pre-warms `/s/v1/ids.json` once after settling on unmetered
+    connections (`CatalogStaticSpec.lean`, `VeraTmdbClient.kt`, `VeraMoreLikeEngine.kt`, `Stremio.kt`,
+    `HomeScreen.kt`, `tv/engine-ios/.../Title.kt`).
+
 - **Faster anime and series title pages (Android phone, tablet & TV, iPhone & iPad, desktop):**
   - **Two-step About & progressive series details:** About emits TMDB metadata and posters early without waiting on TVDB,
     TVMaze, or AniList (reusing early snapshots for prefetch joiners and keeping hero art steady when TMDB has < 2 wide

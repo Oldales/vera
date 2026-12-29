@@ -21,12 +21,15 @@ import com.notdxbi.dxbi.tv.phone.net.VeraPreload
 import com.notdxbi.dxbi.tv.phone.net.VeraStreamsAhead
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import com.notdxbi.dxbi.tv.phone.ui.veraGridPoster
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * A title's page made ready while its card is on screen (README, REV 112): its About (the textless poster, logo,
@@ -45,7 +48,6 @@ internal object VeraTitlePrefetch {
     @Volatile private var defaultAudienceCheck: () -> Boolean = { false }
     private val titles = HashMap<String, Title>()
     private var settledAddons: List<AddonDescriptor> = emptyList()
-    private val pressedMeta = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val queue = VeraPrefetchQueue(CoroutineScope(SupervisorJob() + Dispatchers.IO), work = ::fetch)
 
     private fun key(t: Title) = "${t.type}:${t.id}"
@@ -80,10 +82,6 @@ internal object VeraTitlePrefetch {
         if (!eligible(t) || VeraPreload.now(context) == VeraPreload.Off) return
         val k = key(t)
         synchronized(titles) { titles.putIfAbsent(k, t) }
-        if (level == VeraPrefetchLevel.Pressed) {
-            pressedMeta.add(k)
-            if (pressedMeta.size > 64) pressedMeta.retainAll { queue.state(it) != null || it == k }
-        }
         queue.want(k, level)
     }
 
@@ -96,7 +94,6 @@ internal object VeraTitlePrefetch {
     /** Another profile or account: nothing carries over */
     fun clear() {
         queue.clear()
-        pressedMeta.clear()
         synchronized(titles) {
             titles.clear()
             settledAddons = emptyList()
@@ -105,19 +102,27 @@ internal object VeraTitlePrefetch {
 
     private fun metered(context: Context): Boolean = VeraPreload.now(context) != VeraPreload.Full
 
-    private suspend fun fetch(key: String, likely: Boolean): Boolean {
+    private suspend fun fetch(key: String, level: VeraPrefetchLevel, likely: Boolean): Boolean {
         val context = app ?: return true
         val (t, addonsSnap) = synchronized(titles) { titles[key] to settledAddons }
         if (t == null) return true
         val onMetered = metered(context)
         val allowPictures = likely || !onMetered
+        val pressed = level == VeraPrefetchLevel.Pressed
         // Keep mobile-data prefetch light (Pressed is also finger-down at the start of a scroll):
         // warm addon meta on Likely always, and on Pressed only when unmetered.
-        val pressed = pressedMeta.remove(key)
         val wantMeta = (likely || (pressed && !onMetered)) && addonsSnap.isNotEmpty()
         val net = veraNet(context)
-        // Run About, likely/unmetered-pressed Meta (episodes/seasons), and Wikidata review warm in parallel instead of serially.
+        val defaultAud = defaultAudienceCheck()
+        val media = if (t.type == "movie") "movie" else "tv"
+        val wantHeavyUnmetered = (pressed || likely) && !onMetered && defaultAud
+        val loader = SingletonImageLoader.get(context)
+        val card = veraGridPoster(t.art)
+        val heroKey = VeraHeroPick.key(t.type, t.id, card)
+        // Run About, likely/unmetered-pressed Meta (episodes/seasons), reviews, static shard warms, and
+        // coalesced More-Like-This TMDB bundle warm in parallel instead of waiting for full About to finish.
         val about = coroutineScope {
+            val outerScope = this
             val metaJob = if (wantMeta) launch {
                 try { net.addons.fetchMeta(addonsSnap, t.type, t.id) }
                 catch (ce: kotlinx.coroutines.CancellationException) { throw ce }
@@ -128,25 +133,125 @@ internal object VeraTitlePrefetch {
                 catch (ce: kotlinx.coroutines.CancellationException) { throw ce }
                 catch (_: Exception) { /* best effort */ }
             } else null
+            val warmedStaticNb = AtomicBoolean(false)
+            val warmedBundle = AtomicBoolean(false)
+            val staticWarmJob = if (wantHeavyUnmetered) launch {
+                if (net.catalog.staticEnabled()) {
+                    launch {
+                        try { net.catalog.warmStaticFranchise(t.id) }
+                        catch (ce: kotlinx.coroutines.CancellationException) { throw ce }
+                        catch (_: Exception) {}
+                    }
+                }
+                var tid = net.catalog.resolveCachedTmdbId(t.id, media)
+                    ?: (if (net.catalog.staticEnabled()) net.catalog.resolveCachedOrDiskStaticTmdbId(media, t.id) else null)
+                    ?: net.tmdb.cachedTmdbIdForImdb(t.id, media)
+                if (tid == null && net.catalog.staticEnabled()) {
+                    try { net.catalog.ensureStaticIdMap() }
+                    catch (ce: kotlinx.coroutines.CancellationException) { throw ce }
+                    catch (_: Exception) {}
+                    tid = net.catalog.resolveCachedOrDiskStaticTmdbId(media, t.id)
+                }
+                if (tid != null) {
+                    if (net.catalog.staticEnabled() && warmedStaticNb.compareAndSet(false, true)) {
+                        launch {
+                            try { net.catalog.warmStaticNeighbors(media, tid, limit = 18) }
+                            catch (ce: kotlinx.coroutines.CancellationException) { throw ce }
+                            catch (_: Exception) {}
+                        }
+                    }
+                    if (warmedBundle.compareAndSet(false, true)) {
+                        launch {
+                            try { net.moreLike.warmMoreBundle(t.type, t.id, defaultAudience = true) }
+                            catch (ce: kotlinx.coroutines.CancellationException) { throw ce }
+                            catch (_: Exception) {}
+                        }
+                    }
+                }
+            } else null
+
+            val earlyFired = AtomicBoolean(false)
+            val earlyArtJob = AtomicReference<Job?>(null)
             val aboutDeferred = async {
                 VeraAboutCache[t.type, t.id] ?: run {
-                    val o = net.about.about(t.type, t.id, defaultAudience = defaultAudienceCheck())
+                    val o = net.about.about(t.type, t.id, defaultAudience = defaultAud) { earlyJson ->
+                        if (!allowPictures || !earlyFired.compareAndSet(false, true)) return@about
+                        val earlyAbout = VeraAbout.from(earlyJson) ?: return@about
+                        val job = outerScope.launch {
+                            val earlyLogo = t.logo ?: earlyAbout.logo
+                            if (earlyLogo != null) {
+                                launch {
+                                    try {
+                                        loader.execute(
+                                            ImageRequest.Builder(context).data(earlyLogo).size(96).memoryCachePolicy(CachePolicy.DISABLED).build(),
+                                        )
+                                        VeraTitleInk.prepare(context, t, earlyLogo)
+                                    } catch (ce: kotlinx.coroutines.CancellationException) { throw ce } catch (_: Exception) {}
+                                }
+                            }
+                            if (earlyAbout.heroPosters.isNotEmpty()) {
+                                val hero = VeraHeroPick.ready(
+                                    context,
+                                    heroKey,
+                                    card,
+                                    earlyAbout.heroPosters,
+                                    ahead = pressed && !onMetered,
+                                    provisional = earlyAbout.heroProvisional,
+                                )
+                                if (hero != null) {
+                                    launch {
+                                        try { VeraDetailBlur.extract(context, hero) }
+                                        catch (ce: kotlinx.coroutines.CancellationException) { throw ce }
+                                        catch (_: Exception) {}
+                                    }
+                                    launch {
+                                        try { VeraHeroFrame.face(context, hero) }
+                                        catch (ce: kotlinx.coroutines.CancellationException) { throw ce }
+                                        catch (_: Exception) {}
+                                    }
+                                }
+                            }
+                        }
+                        earlyArtJob.set(job)
+                    }
                     // (an answer made without TMDB, as it was too slow, isn't kept: the page asks again for the full one)
                     VeraAbout.from(o)?.also { if (o?.optBoolean("withoutTmdb") != true) VeraAboutCache[t.type, t.id] = it }
                 }
             }
             val resolvedAbout = aboutDeferred.await()
+            if (wantHeavyUnmetered) {
+                val tid = net.catalog.resolveCachedTmdbId(t.id, media)
+                    ?: net.tmdb.cachedTmdbIdForImdb(t.id, media)
+                if (tid != null) {
+                    if (net.catalog.staticEnabled() && warmedStaticNb.compareAndSet(false, true)) {
+                        launch {
+                            try { net.catalog.warmStaticNeighbors(media, tid, limit = 18) }
+                            catch (ce: kotlinx.coroutines.CancellationException) { throw ce }
+                            catch (_: Exception) {}
+                        }
+                    }
+                    if (warmedBundle.compareAndSet(false, true)) {
+                        launch {
+                            try { net.moreLike.warmMoreBundle(t.type, t.id, defaultAudience = true) }
+                            catch (ce: kotlinx.coroutines.CancellationException) { throw ce }
+                            catch (_: Exception) {}
+                        }
+                    }
+                }
+            }
             if (resolvedAbout == null) {
+                earlyArtJob.get()?.join()
                 metaJob?.join()
                 reviewsJob?.join()
+                staticWarmJob?.join()
                 return@coroutineScope null
             }
             if (!allowPictures) {
                 metaJob?.join()
+                staticWarmJob?.join()
                 return@coroutineScope resolvedAbout
             }
             // The logo, and the hero poster with its ambient palette and face framing, while meta/reviews finish.
-            val loader = SingletonImageLoader.get(context)
             val logoUrl = t.logo ?: resolvedAbout.logo
             if (logoUrl != null) {
                 launch {
@@ -158,28 +263,10 @@ internal object VeraTitlePrefetch {
                     } catch (ce: kotlinx.coroutines.CancellationException) { throw ce } catch (_: Exception) {}
                 }
             }
-            // Warm free static catalog neighbor + franchise shards on press/likely when unmetered and on the
-            // default audience (`CatalogStaticSpec.staticPrefetchAllowed`). Uses static-only entry points so
-            // prefetch never falls back to the dynamic Worker (0 Worker invocations).
-            if ((pressed || likely) && !onMetered && net.catalog.staticEnabled() && defaultAudienceCheck()) {
-                val media = if (t.type == "movie") "movie" else "tv"
-                launch {
-                    try { net.catalog.warmStaticFranchise(t.id) }
-                    catch (ce: kotlinx.coroutines.CancellationException) { throw ce }
-                    catch (_: Exception) {}
-                }
-                val tid = net.catalog.cachedTmdbId(t.id, media)
-                if (tid != null) {
-                    launch {
-                        try { net.catalog.warmStaticNeighbors(media, tid, limit = 18) }
-                        catch (ce: kotlinx.coroutines.CancellationException) { throw ce }
-                        catch (_: Exception) {}
-                    }
-                }
-            }
-            val card = veraGridPoster(t.art)
+            // Finish any in-flight early hero job before starting the final one so early never overtakes final.
+            earlyArtJob.get()?.join()
             // (a finger on it: the likeliest poster is downloaded while they're compared)
-            val hero = VeraHeroPick.ready(context, VeraHeroPick.key(t.type, t.id, card), card, resolvedAbout.heroPosters, ahead = pressed && !onMetered)
+            val hero = VeraHeroPick.ready(context, heroKey, card, resolvedAbout.heroPosters, ahead = pressed && !onMetered)
             if (hero != null) {
                 launch {
                     // Hero is now on disk: extract dual ambient palette and face crop concurrently so Detail opens with both ready.

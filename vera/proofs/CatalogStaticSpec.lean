@@ -690,4 +690,25 @@ theorem c2_fallback_with_preawaited_catalog_collection_never_drops_it
     (resolveC2Fallback (resolveCollectionWithBudget true budgetEnough liveCol) partialPicks status fullPicks fullComplete).hasCollection = true := by
   cases status <;> rfl
 
+/-- Startup pre-warm of `/s/v1/ids.json` is allowed ONLY for the default audience, with static hosting enabled,
+    and on an unmetered / full-preload connection. -/
+def staticIdMapWarmAllowed (a : Audience) (staticEnabled : Bool) (unmetered : Bool) : Bool :=
+  staticIdMapAllowed a staticEnabled && unmetered
+
+theorem static_id_map_warm_requires_default_unmetered (a : Audience) (staticEnabled unmetered : Bool)
+    (h : staticIdMapWarmAllowed a staticEnabled unmetered = true) :
+    staticAllowed .neighbors a = true ∧ staticEnabled = true ∧ unmetered = true := by
+  simp [staticIdMapWarmAllowed, staticIdMapAllowed] at h
+  exact ⟨h.1.1, h.1.2, h.2⟩
+
+theorem static_id_map_warm_never_restricted (a : Audience) (staticEnabled unmetered : Bool)
+    (h : a.kidsSafe = true ∨ a.maxAge.isSome = true ∨ a.includeAdult = true) :
+    staticIdMapWarmAllowed a staticEnabled unmetered = false := by
+  have hna := restricted_never_static_neighbors a h
+  simp [staticIdMapWarmAllowed, staticIdMapAllowed, hna]
+
+theorem static_id_map_warm_never_metered (a : Audience) (staticEnabled : Bool) :
+    staticIdMapWarmAllowed a staticEnabled false = false := by
+  simp [staticIdMapWarmAllowed]
+
 end CatalogStaticSpec

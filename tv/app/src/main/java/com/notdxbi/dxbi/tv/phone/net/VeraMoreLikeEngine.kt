@@ -41,6 +41,18 @@ internal interface MoreLikeTmdbPort {
         path: String,
         params: Map<String, String> = emptyMap(),
     ): VeraTmdbClient.TmdbFetchResult
+    suspend fun moreDetailBundle(
+        auth: VeraTmdbClient.AuthSnapshot,
+        media: String,
+        tmdbId: Int,
+    ): VeraTmdbClient.TmdbFetchResult = fetchJson(
+        auth = auth,
+        path = "$media/$tmdbId",
+        params = mapOf(
+            "append_to_response" to "keywords,credits,recommendations,similar,videos",
+            "include_video_language" to "en,null",
+        ),
+    )
     suspend fun resolveImdbExternalId(
         auth: VeraTmdbClient.AuthSnapshot,
         media: String,
@@ -103,6 +115,11 @@ class VeraMoreLikeEngine internal constructor(
                 path: String,
                 params: Map<String, String>,
             ) = tmdb.fetchTmdbJson(auth.token, path, params, policy = VeraHttp.VeraCachePolicy(1800, 0))
+            override suspend fun moreDetailBundle(
+                auth: VeraTmdbClient.AuthSnapshot,
+                media: String,
+                tmdbId: Int,
+            ) = tmdb.moreDetailBundle(auth, media, tmdbId)
             override suspend fun resolveImdbExternalId(
                 auth: VeraTmdbClient.AuthSnapshot,
                 media: String,
@@ -234,29 +251,66 @@ class VeraMoreLikeEngine internal constructor(
     }
 
     /**
-     * Trailers & Extras alone, for a page that shows them before the slower More Like This work is done.
-     * [moreRaw] shares the same request. Null when they couldn't be read (no key, no answer).
+     * Best-effort pre-warm of the coalesced TMDB More Like This + Videos bundle on `Pressed`/`Likely`
+     * prefetches when the TMDB ID is already known from RAM/disk/static IDs (0 `/find`, 0 Worker calls).
      */
-    suspend fun videosRaw(type: String, id: String, includeAdult: Boolean = false): List<MoreVideoRaw>? {
+    suspend fun warmMoreBundle(type: String, id: String, defaultAudience: Boolean = false) {
+        if (!defaultAudience) return
+        val clean = id.trim()
+        if (!IMDB_ID_RE.matches(clean) || (type != "movie" && type != "series")) return
+        val auth = tmdbPort.authState() ?: return
+        val media = if (type == "movie") "movie" else "tv"
+        val tid = catalogPort?.resolveCachedTmdbId(clean, media)
+            ?: (if (catalogPort?.isStaticEnabled() == true) catalogPort.resolveCachedOrDiskStaticTmdbId(media, clean) else null)
+            ?: tmdbPort.cachedTmdbIdForImdb(clean, media)
+            ?: return
+        tmdbPort.moreDetailBundle(auth, media, tid)
+    }
+
+    /**
+     * Trailers & Extras alone, for a page that shows them before the slower More Like This work is done.
+     * [moreRaw] shares the same coalesced TMDB bundle request. Null when they couldn't be read (no key, no answer).
+     */
+    suspend fun videosRaw(
+        type: String,
+        id: String,
+        includeAdult: Boolean = false,
+        defaultAudience: Boolean = false,
+    ): List<MoreVideoRaw>? {
         val clean = id.trim()
         if (!IMDB_ID_RE.matches(clean) || (type != "movie" && type != "series")) return null
         val auth = tmdbPort.authState() ?: return null
         val media = if (type == "movie") "movie" else "tv"
         return withTimeoutOrNull(moreDeadlineMs) {
-            val catalogId = catalogPort?.resolveCachedTmdbId(clean, media) ?: tmdbPort.cachedTmdbIdForImdb(clean, media)
+            val catalogId = catalogPort?.resolveCachedTmdbId(clean, media)
+                ?: (if (defaultAudience && catalogPort?.isStaticEnabled() == true) catalogPort.resolveCachedOrDiskStaticTmdbId(media, clean) else null)
+                ?: tmdbPort.cachedTmdbIdForImdb(clean, media)
             // A catalog ID can outlive the viewer and all the details that identified its parent.
-            // A bare pointer cannot authorize the separate videos endpoint after an opt-out.
-            val checkedId = if (catalogId == null || includeAdult) catalogId else {
+            // Check RAM `videoCache` first when parent safety is already known; otherwise verify id + adult
+            // flag and read bundled videos in ONE coalesced `moreDetailBundle` call.
+            var checkedId: Int? = null
+            var fromCatalog: List<MoreVideoRaw>? = null
+            if (catalogId != null) {
                 val key = "$media/$catalogId"
-                val marked = markedParents.get(key) ?: run {
-                    val details = tmdbPort.fetchJson(auth, key, emptyMap())
-                    val parent = details.json?.takeIf { details.ok && it.optInt("id", 0) == catalogId }
-                    parent?.let { titleMarkedAdult(it).also { mark -> markedParents.put(key, mark) } }
+                val cachedMark = markedParents.get(key)
+                if (!includeAdult && cachedMark == true) return@withTimeoutOrNull emptyList()
+                val safeToReadCache = includeAdult || cachedMark == false
+                if (safeToReadCache) {
+                    videoCache.get("$key:${auth.fp}:$includeAdult")?.let { return@withTimeoutOrNull it }
                 }
-                if (marked == true) return@withTimeoutOrNull emptyList()
-                catalogId.takeIf { marked == false }
+                val bundleRes = tmdbPort.moreDetailBundle(auth, media, catalogId)
+                val parent = bundleRes.json?.takeIf { bundleRes.ok && it.optInt("id", 0) == catalogId }
+                if (parent != null) {
+                    val marked = titleMarkedAdult(parent)
+                    markedParents.put(key, marked)
+                    if (!includeAdult && marked) return@withTimeoutOrNull emptyList()
+                    checkedId = catalogId
+                    fromCatalog = videosFor(auth, media, catalogId, includeAdult, CompletableDeferred(bundleRes))
+                } else if (safeToReadCache) {
+                    checkedId = catalogId
+                    fromCatalog = videosFor(auth, media, catalogId, includeAdult)
+                }
             }
-            val fromCatalog = checkedId?.let { videosFor(auth, media, it, includeAdult) }
             if (!fromCatalog.isNullOrEmpty()) return@withTimeoutOrNull fromCatalog
             // No catalog id, or one that may be stale or deleted on TMDB: ask `/find`, as moreFresh does.
             val (foundId, findOk) = findTmdbId(type, clean, includeAdult)
@@ -264,7 +318,13 @@ class VeraMoreLikeEngine internal constructor(
                 !findOk -> fromCatalog
                 foundId == null -> emptyList()
                 foundId == checkedId -> fromCatalog
-                else -> videosFor(auth, media, foundId, includeAdult)
+                else -> {
+                    val foundKey = "$media/$foundId"
+                    if (!includeAdult && markedParents.get(foundKey) == true) return@withTimeoutOrNull emptyList()
+                    videoCache.get("$foundKey:${auth.fp}:$includeAdult")?.let { return@withTimeoutOrNull it }
+                    val bundleDef = async { tmdbPort.moreDetailBundle(auth, media, foundId) }
+                    videosFor(auth, media, foundId, includeAdult, bundleDef)
+                }
             }
         }
     }
@@ -274,6 +334,7 @@ class VeraMoreLikeEngine internal constructor(
         media: String,
         tmdbId: Int,
         includeAdult: Boolean,
+        bundleDef: Deferred<VeraTmdbClient.TmdbFetchResult>? = null,
     ): List<MoreVideoRaw>? {
         val key = "$media/$tmdbId"
         if (!includeAdult && markedParents.get(key) == true) return emptyList()
@@ -281,7 +342,13 @@ class VeraMoreLikeEngine internal constructor(
             key = "$key:${auth.fp}:$includeAdult",
             fromCached = { it },
             extractCacheValue = { it },
-        ) { moreVideos(auth, media, tmdbId, includeAdult) }
+        ) {
+            val bundled = bundleDef?.let { def ->
+                val res = def.await()
+                if (res.ok && res.json != null) parseVideosFromBundle(res.json, includeAdult) else null
+            }
+            bundled ?: moreVideos(auth, media, tmdbId, includeAdult)
+        }
         return if (!includeAdult && markedParents.get(key) == true) emptyList() else videos
     }
 
@@ -459,6 +526,7 @@ class VeraMoreLikeEngine internal constructor(
                 ?: (if (canPrestartStatic) catalogPort?.resolveCachedOrDiskStaticTmdbId(media, clean) else null)
                 ?: tmdbPort.cachedTmdbIdForImdb(clean, media)
             suspend fun runForId(tmdbId: Int): MoreRaw = coroutineScope {
+                val bundleDef = async { tmdbPort.moreDetailBundle(auth, media, tmdbId) }
                 val likeDef = async {
                     moreLike(
                         auth,
@@ -472,9 +540,10 @@ class VeraMoreLikeEngine internal constructor(
                         includeAdult = includeAdult,
                         prestartedFranchise = prestartedFranchise,
                         prestartedIdMap = prestartedIdMap,
+                        prestartedDetail = bundleDef,
                     )
                 }
-                val videosDef = async { videosFor(auth, media, tmdbId, includeAdult) }
+                val videosDef = async { videosFor(auth, media, tmdbId, includeAdult, bundleDef) }
                 val likeRes = likeDef.await()
                 val videosSoftMarginMs = minOf(250L, moreDeadlineMs / 20L)
                 val videosWaitMs = (deadlineMs - videosSoftMarginMs - System.currentTimeMillis()).coerceAtLeast(1L)
@@ -539,20 +608,15 @@ class VeraMoreLikeEngine internal constructor(
         includeAdult: Boolean = false,
         prestartedFranchise: Deferred<Pair<VeraFranchiseResolver.CollectionResolveResult, Boolean>>? = null,
         prestartedIdMap: Deferred<Boolean>? = null,
+        prestartedDetail: Deferred<VeraTmdbClient.TmdbFetchResult>? = null,
     ): MoreLikeOutcome? = coroutineScope {
         val allowAdult = includeAdult && !kidsSafe && maxAge == null
         val defaultAudience = !kidsSafe && maxAge == null && !allowAdult
         val wantSemantic = settings().veraVectorMoreLike
         val imgBase = tmdbPort.imageBase.trimEnd('/')
         val today = VeraCollectionRules.localTodayIso(clock())
-        // Start TMDB `$media/$tmdbId` detail immediately at t=0 in parallel with static `nb` + ID map.
-        val detailDef = async {
-            tmdbPort.fetchJson(
-                auth = auth,
-                path = "$media/$tmdbId",
-                params = mapOf("append_to_response" to "keywords,credits,recommendations,similar"),
-            )
-        }
+        // Start TMDB `$media/$tmdbId` detail+videos bundle immediately at t=0 in parallel with static `nb` + ID map.
+        val detailDef = prestartedDetail ?: async { tmdbPort.moreDetailBundle(auth, media, tmdbId) }
         // Start static-hosted default-audience neighbor fetch + ID map in parallel so static assets
         // never wait on TMDB details (`CatalogStaticSpec.prestartStaticAllowed`).
         val canUseStaticFast = defaultAudience && catalogPort?.isStaticEnabled() == true
@@ -1610,21 +1674,16 @@ class VeraMoreLikeEngine internal constructor(
         return null
     }
 
-    private suspend fun moreVideos(
-        auth: VeraTmdbClient.AuthSnapshot,
-        media: String,
-        tmdbId: Int,
-        includeAdult: Boolean,
-    ): List<MoreVideoRaw>? {
-        val res = tmdbPort.fetchJson(
-            auth = auth,
-            path = "$media/$tmdbId/videos",
-            params = mapOf("include_video_language" to "en,null"),
-        )
-        val results = if (res.ok) res.json?.optJSONArray("results") else null
-        if (!res.ok || res.json == null) return null
-        if (results == null || (!includeAdult && titleMarkedAdult(res.json))) return emptyList()
+    private fun parseVideosFromBundle(bundle: JSONObject, includeAdult: Boolean): List<MoreVideoRaw>? {
+        if (!includeAdult && titleMarkedAdult(bundle)) return emptyList()
+        val videosObj = bundle.optJSONObject("videos") ?: return null
+        if (!videosObj.optBoolean("success", true)) return null
+        val results = videosObj.optJSONArray("results") ?: return null
+        if (!includeAdult && titleMarkedAdult(videosObj)) return emptyList()
+        return parseVideoResults(results, includeAdult)
+    }
 
+    private fun parseVideoResults(results: JSONArray, includeAdult: Boolean): List<MoreVideoRaw> {
         val filtered = ArrayList<JSONObject>()
         for (i in 0 until results.length()) {
             val v = results.optJSONObject(i) ?: continue
@@ -1651,6 +1710,23 @@ class VeraMoreLikeEngine internal constructor(
             if (out.size >= 20) break
         }
         return out
+    }
+
+    private suspend fun moreVideos(
+        auth: VeraTmdbClient.AuthSnapshot,
+        media: String,
+        tmdbId: Int,
+        includeAdult: Boolean,
+    ): List<MoreVideoRaw>? {
+        val res = tmdbPort.fetchJson(
+            auth = auth,
+            path = "$media/$tmdbId/videos",
+            params = mapOf("include_video_language" to "en,null"),
+        )
+        val results = if (res.ok) res.json?.optJSONArray("results") else null
+        if (!res.ok || res.json == null) return null
+        if (results == null || (!includeAdult && titleMarkedAdult(res.json))) return emptyList()
+        return parseVideoResults(results, includeAdult)
     }
 
     private data class SavedDiskHit(val raw: MoreRaw, val stale: Boolean)

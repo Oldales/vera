@@ -75,13 +75,19 @@ internal object VeraHeroPick {
         }
     }
 
-    private class Pick(val url: String, val decided: Boolean)
+    private class Pick(val url: String?, val decided: Boolean)
 
-    suspend fun choose(context: Context, key: String, card: String?, candidates: List<VeraHeroCandidate>): String? {
+    suspend fun choose(
+        context: Context,
+        key: String,
+        card: String?,
+        candidates: List<VeraHeroCandidate>,
+        provisional: Boolean = false,
+    ): String? {
         if (candidates.isEmpty()) return null
         cached(key)?.let { c ->
             if (candidates.any { it.url == c }) return c
-            chosen.remove(key)
+            if (!provisional) chosen.remove(key)
         }
         val diskKey = "pick:$key"
         val saved = withContext(Dispatchers.IO) { disk(context).getString(diskKey) }
@@ -91,12 +97,15 @@ internal object VeraHeroPick {
         }
         return chosen.getOrFetchMapped(
             key,
-            flightKey = key to candidates.map { it.url },
+            flightKey = Triple(key, candidates.map { it.url }, provisional),
             fromCached = { Pick(it, true) },
-            extractCacheValue = { p -> p.url.takeIf { p.decided } },
+            extractCacheValue = { p -> p.url?.takeIf { p.decided } },
         ) {
-            compare(context, card, candidates).also { p ->
-                if (p.decided) withContext(Dispatchers.IO) { disk(context).put(diskKey, p.url, DISK_TTL_MS) }
+            compare(context, card, candidates, provisional).also { p ->
+                val url = p.url
+                if (p.decided && url != null && (!provisional || chosen.get(key) == null)) {
+                    withContext(Dispatchers.IO) { disk(context).put(diskKey, url, DISK_TTL_MS) }
+                }
             }
         }.url
     }
@@ -112,11 +121,12 @@ internal object VeraHeroPick {
         card: String?,
         candidates: List<VeraHeroCandidate>,
         ahead: Boolean,
+        provisional: Boolean = false,
         onLost: (String) -> Unit = {},
     ): String? = coroutineScope {
         val likeliest = veraFirstDistinctHeroCandidate(card, candidates)?.url?.takeIf { ahead && cached(key) == null }
         val early = likeliest?.let { launch { fetch(context, it) } }
-        val pick = choose(context, key, card, candidates)
+        val pick = choose(context, key, card, candidates, provisional = provisional)
         if (pick != likeliest) early?.cancel()
         if (pick != null && !fetch(context, pick)) onLost(pick)
         pick
@@ -133,11 +143,12 @@ internal object VeraHeroPick {
         card: String?,
         candidates: List<VeraHeroCandidate>,
         ahead: Boolean,
+        provisional: Boolean = false,
         onLost: (String) -> Unit = {},
     ): String? = coroutineScope {
         val likeliest = veraFirstDistinctHeroCandidate(card, candidates)?.url?.takeIf { ahead && cached(key) == null }
         val early = likeliest?.let { async { fetch(context, it) } }
-        val pick = choose(context, key, card, candidates)
+        val pick = choose(context, key, card, candidates, provisional = provisional)
         if (pick != likeliest) {
             early?.cancel()
         } else if (pick != null && early != null && !early.await()) {
@@ -153,22 +164,31 @@ internal object VeraHeroPick {
         ) is SuccessResult
     }
 
-    private suspend fun compare(context: Context, card: String?, candidates: List<VeraHeroCandidate>): Pick {
+    private suspend fun compare(
+        context: Context,
+        card: String?,
+        candidates: List<VeraHeroCandidate>,
+        provisional: Boolean = false,
+    ): Pick {
         // (kept only when it was really decided: a picture that didn't load, on a bad connection, leaves the choice
         // to be made again next time instead of keeping the fallback for the session)
         var decided = true
         val normCard = veraGridPoster(card) ?: card
         val distinct = if (normCard == null) candidates else candidates.filterNot { veraSameTmdbImage(normCard, it.url) }
-        val pick = if (normCard == null || candidates.size == 1 || distinct.isEmpty()) candidates.first().url
+        if (provisional && (normCard == null || distinct.isEmpty())) {
+            // Provisional (wide-TMDB-only while TVDB loads): never fall back to an unverified poster.
+            return Pick(null, decided = false)
+        }
+        val pick: String? = if (!provisional && (normCard == null || candidates.size == 1 || distinct.isEmpty())) candidates.first().url
         else coroutineScope {
-            val cardDeferred = async { signatureOf(context, normCard) }
+            val cardDeferred = async { signatureOf(context, normCard!!) }
             val eagerCount = minOf(3, distinct.size)
             val eagerDeferred = distinct.take(eagerCount).map { c -> async { signatureOf(context, c.thumb) } }
             val cardSig = cardDeferred.await()
             if (cardSig == null) {
                 eagerDeferred.forEach { it.cancel() }
                 decided = false
-                distinct.first().url
+                if (provisional) null else distinct.first().url
             } else {
                 var chosenUrl: String? = null
                 for (i in 0 until eagerCount) {
@@ -190,10 +210,17 @@ internal object VeraHeroPick {
                         }
                     }
                 }
-                chosenUrl ?: candidates.first().url
+                val choice = veraResolveHeroChoice(
+                    firstDistinctUrl = chosenUrl,
+                    fallbackUrl = candidates.first().url,
+                    allPriorCompared = decided,
+                    provisional = provisional,
+                )
+                decided = choice.decided
+                choice.url
             }
         }
-        return Pick(pick, decided)
+        return Pick(pick, decided && pick != null)
     }
 
     private suspend fun signatureOf(context: Context, url: String): FloatArray? = try {
