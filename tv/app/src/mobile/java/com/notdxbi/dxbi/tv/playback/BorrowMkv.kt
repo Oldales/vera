@@ -580,7 +580,7 @@ class BorrowMkv private constructor(
                 fun number(id: Long) = say.firstOrNull { it.id == id }?.let { uint(tracks, it.from, it.to - it.from) }
                 val type = number(0x83) ?: 0L
                 val number = number(0xD7) ?: continue
-                val codecId = say.firstOrNull { it.id == 0x86 }?.let { String(tracks, it.from, it.to - it.from, Charsets.ISO_8859_1) }.orEmpty()
+                val codecId = say.firstOrNull { it.id == 0x86L }?.let { String(tracks, it.from, it.to - it.from, Charsets.ISO_8859_1) }.orEmpty()
                 val defaultDurationNs = number(0x23E383) ?: 0L
                 // Matroska spec: FlagLacing (0x9C) defaults to 1 when omitted.
                 val flagLacing = number(0x9C) ?: 1L
