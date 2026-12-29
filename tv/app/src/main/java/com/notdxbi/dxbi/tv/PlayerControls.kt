@@ -250,10 +250,16 @@ class PlayerControls(
         val row = activity.findViewById<ViewGroup>(R.id.controls_row)
         val titles = activity.findViewById<View>(R.id.controls_title)
         row.setPadding(0, if (upright) dp(46) else 0, 0, 0)
-        // (controls_row is a horizontal LinearLayout so the title uses the remaining space between left/right icons without overlap)
-        titles.visibility = if (upright) View.GONE else View.VISIBLE
-        if (titles.layoutParams is android.widget.FrameLayout.LayoutParams) {
-            titles.layoutParams = (titles.layoutParams as android.widget.FrameLayout.LayoutParams).apply { gravity = if (upright) Gravity.TOP or Gravity.CENTER_HORIZONTAL else Gravity.CENTER; topMargin = if (upright) dp(-44) else 0 }
+        // (in the middle; with the Chapters button the right side is wider, and it keeps to the room between the buttons)
+        val between = !upright && chapters.isNotEmpty()
+        val step = size + dp(if (upright) 2 else 4)
+        val before = buttons.take(4).count { it.visibility != View.GONE }
+        titles.layoutParams = (titles.layoutParams as android.widget.FrameLayout.LayoutParams).apply {
+            gravity = if (upright) Gravity.TOP or Gravity.CENTER_HORIZONTAL else if (between) Gravity.START or Gravity.CENTER_VERTICAL else Gravity.CENTER
+            topMargin = if (upright) dp(-44) else 0
+            width = if (between) ViewGroup.LayoutParams.MATCH_PARENT else ViewGroup.LayoutParams.WRAP_CONTENT
+            marginStart = if (between) before * step else 0
+            marginEnd = if (between) (shown - before) * step else 0
         }
         val side = dp(if (upright) 12 else 56)
         // (the seek bar gets the room when it's narrow)

@@ -92,6 +92,27 @@ class VeraSkipMergeTest {
         assertEquals(mapOf("intro" to VeraSkipSource.STREMIO, "credits" to VeraSkipSource.PRIMARY), src3)
     }
 
+    /** A chapter named "Credits" says where to draw and what the button skips, not when an episode is over */
+    @Test
+    fun creditsOfAChapterNeverStartUpNextOrEndTheEpisode() {
+        val credits = listOf(Segment("credits", 1320.0, -1.0))
+        val dur = 1_440_000L
+        assertEquals(0.0, veraCreditsStart(credits, mapOf("credits" to VeraSkipSource.CHAPTERS), dur), 0.0)
+        assertEquals(1320.0, veraCreditsStart(credits, mapOf("credits" to VeraSkipSource.STREMIO), dur), 0.0)
+        assertEquals(1320.0, veraCreditsStart(credits, mapOf("credits" to VeraSkipSource.PRIMARY), dur), 0.0)
+        assertEquals(0.0, veraCreditsStart(credits, mapOf("credits" to VeraSkipSource.PRIMARY), 0L), 0.0)
+
+        for (mode in listOf("all", "intro", "off"))
+            assertFalse(mode, veraAutoSkips(mode, "credits", VeraSkipSource.CHAPTERS, runsToEnd = true, armed = true))
+        assertTrue(veraAutoSkips("all", "credits", VeraSkipSource.CHAPTERS, runsToEnd = false, armed = false))
+        assertTrue(veraAutoSkips("intro", "intro", VeraSkipSource.CHAPTERS, runsToEnd = false, armed = false))
+        // (every other source as before)
+        assertTrue(veraAutoSkips("all", "credits", VeraSkipSource.PRIMARY, runsToEnd = true, armed = true))
+        assertFalse(veraAutoSkips("all", "credits", VeraSkipSource.PRIMARY, runsToEnd = true, armed = false))
+        assertFalse(veraAutoSkips("intro", "credits", VeraSkipSource.PRIMARY, runsToEnd = false, armed = true))
+        assertFalse(veraAutoSkips("off", "intro", VeraSkipSource.PRIMARY, runsToEnd = false, armed = true))
+    }
+
     @Test
     fun veraValidSegmentRejectsBogusAndAcceptsValidSegments() {
         val dur682 = 682_000L // 11:22 episode (e.g. MAD)

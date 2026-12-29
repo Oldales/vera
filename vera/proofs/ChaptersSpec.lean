@@ -2,7 +2,8 @@
    (VeraChapters.kt, PhoneHooks.kt, PlayerActivity.kt).
    1. Skip-source precedence: PRIMARY (TheIntroDB / AniSkip) > STREMIO > CHAPTERS, whatever order they arrive in.
    2. A chapter-derived Credits segment may show the Skip credits button (when that setting is on) and auto-skip
-      only when Skip automatically is "all", but never starts Up Next earlier than the fallback window.
+      only when Skip automatically is "all", but never starts Up Next earlier than the fallback window. Credits
+      that run to the end aren't skipped by themselves: that skip ends the episode, which counts it as watched.
    3. Strict chapter-name matching: only explicit intro / recap / credits names count; generic or ambiguous
       names ("Chapter 02", "Prologue", "Epilogue", "Scene 1", ...) never do.
    4. Cleaning the chapter list: hidden, disabled, negative-start, and inverted-end chapters are dropped,
@@ -95,17 +96,43 @@ inductive AutoSkipMode where
   | off | intro | all
   deriving DecidableEq, Repr
 
-/-- Matches PlayerActivity.updateSkip: `all` covers everything, `intro` covers intro & recap, `off` covers nothing. -/
-def canAutoSkip (mode : AutoSkipMode) (kind : SkipType) (guestInParty : Bool) : Bool :=
-  !guestInParty &&
-    match mode with
+/-- `veraAutoSkips`: `all` covers everything, `intro` covers intro & recap, `off` covers nothing. A skip to the end of
+    the video closes it as watched: for that the credits have to be `armed` (played from before them) and not the file's word alone. -/
+def canAutoSkip (mode : AutoSkipMode) (src : SkipSource) (kind : SkipType) (runsToEnd armed : Bool) : Bool :=
+  (match mode with
     | .all => true
     | .intro => kind != .credits
-    | .off => false
+    | .off => false) &&
+  (!runsToEnd || (armed && src != .chapters))
 
-theorem chapter_credits_respect_auto_skip (mode : AutoSkipMode) (guest : Bool) :
-    canAutoSkip mode .credits guest = true → mode = .all ∧ guest = false := by
-  cases mode <;> cases guest <;> simp [canAutoSkip]
+theorem credits_skipped_only_on_all (mode : AutoSkipMode) (src : SkipSource) (toEnd armed : Bool)
+    (h : canAutoSkip mode src .credits toEnd armed = true) : mode = .all := by
+  cases mode <;> simp_all [canAutoSkip]
+
+/-- Whatever the setting, a chapter never ends the episode by itself -/
+theorem chapters_never_end_the_episode (mode : AutoSkipMode) (kind : SkipType) (armed : Bool) :
+    canAutoSkip mode .chapters kind true armed = false := by
+  simp [canAutoSkip]
+
+/-- For every other source, and for a part that stops before the end, nothing changed -/
+theorem other_sources_as_before (mode : AutoSkipMode) (src : SkipSource) (kind : SkipType) (toEnd armed : Bool)
+    (h : src ≠ .chapters ∨ toEnd = false) :
+    canAutoSkip mode src kind toEnd armed = (canAutoSkip mode .primary kind false armed && (!toEnd || armed)) := by
+  cases src <;> cases toEnd <;> cases mode <;> cases kind <;> cases armed <;> first | rfl | simp_all
+
+/-- `toSegments`: discs call a film's first scene "Opening" too, so a chapter longer than an intro gets is none -/
+def longestIntroSec : Int := 180
+
+def chapterIsPart (s : Seg) : Bool :=
+  s.kind == .credits || s.endSec - s.startSec ≤ longestIntroSec
+
+theorem long_opening_is_no_intro (s : Seg) (hk : s.kind = .intro) (hl : s.endSec - s.startSec > longestIntroSec) :
+    chapterIsPart s = false := by
+  simp only [chapterIsPart, hk, Bool.or_eq_false_iff, decide_eq_false_iff_not]
+  exact ⟨by decide, by omega⟩
+
+theorem credits_have_no_longest (s : Seg) (hk : s.kind = .credits) : chapterIsPart s = true := by
+  simp [chapterIsPart, hk]
 
 /-! ## 3. Strict chapter-name classification -/
 

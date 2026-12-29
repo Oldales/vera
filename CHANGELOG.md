@@ -13,8 +13,9 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   chapters or a single chapter covering the whole video look unchanged. Explicitly named *Intro*, *Recap* and *Credits*
   chapters can supply skip times as a last choice behind TheIntroDB / AniSkip and Stremio's own times, whatever order
   they arrive in; generic names (*Chapter 02*, *Prologue*, *Epilogue*) never do. A chapter named *Credits* may show the
-  Skip credits button (when that setting is on) and auto-skip only when *Skip automatically* covers it, without starting
-  Up Next earlier or marking an episode watched early (`VeraChapters.kt`, `VeraMkv.kt`, `PhoneHooks.kt`,
+  Skip credits button (when that setting is on), but never starts Up Next earlier, and credits that run to the end are
+  never skipped by themselves: that would mark the episode watched. A long *Opening* (over 3 minutes) is a film's first
+  scene, not an intro. Damaged chapters are left out and the video plays as before (`VeraChapters.kt`, `VeraMkv.kt`, `PhoneHooks.kt`,
   `PlayerActivity.kt`, `PlayerControls.kt`, `SeekLine.kt`, `PhoneControls.kt`, `ChaptersSpec.lean`).
 - **Play goes back to the better copy once its link works again (Android phone, tablet & TV, iPhone & iPad):** a link that
   failed once was skipped for that title for ever, so Play stayed on a worse copy. A link the server refused (403, 404, 410) is now

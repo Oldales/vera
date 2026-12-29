@@ -702,12 +702,12 @@ class PlayerActivity : AppCompatActivity() {
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
 
         subtitleSource = dataSource
-        val veraExtractors = VeraExtractors(signStage?.let { it::font }, extras?.listener) { found ->
+        val veraExtractors = VeraExtractors(signStage?.let { it::font }, extras?.listener, onChapters = { found ->
             runOnUiThread {
                 if (closed || isFinishing || isDestroyed) return@runOnUiThread
                 onChapters(found)
             }
-        }.also { veraExtractorsRef = it }
+        }).also { veraExtractorsRef = it }
         val veraSources = DefaultMediaSourceFactory(dataSource, veraExtractors)
             .setSubtitleParserFactory(VeraSubtitleClean.parserFactory(signs = true, lines = signLines.takeIf { signStage != null }))
         if (resolvedHintUrl != null) {
@@ -1124,9 +1124,7 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     /** Credits confirmed by Stremio or primary sources (chapter-only Credits never drive Up Next or watched-on-close). */
-    private fun creditsForUpNext(durationMs: Long): Double =
-        if (durationMs <= 0L || veraSkipSources["credits"] == VeraSkipSource.CHAPTERS) 0.0
-        else validSegments(durationMs).filter { it.type == "credits" && it.start > 0.0 }.minByOrNull { it.start }?.start ?: 0.0
+    private fun creditsForUpNext(durationMs: Long): Double = veraCreditsStart(segments, veraSkipSources, durationMs)
 
     private fun isOpenEndedCredits(s: Segment, durationMs: Long): Boolean =
         s.type == "credits" && (s.end < 0 || segmentEnd(s, durationMs) >= durationMs - 3000)
@@ -1152,8 +1150,7 @@ class PlayerActivity : AppCompatActivity() {
                 !(it.type == "credits" && upNextSeconds > 0 && upNextDismissed)
         }
         val auto = !guestInParty && inside != null &&
-            (autoSkip == "all" || (autoSkip == "intro" && inside.type != "credits")) &&
-            (!isOpenEndedCredits(inside, duration) || creditsArmed)
+            veraAutoSkips(autoSkip, inside.type, veraSkipSources[inside.type], isOpenEndedCredits(inside, duration), creditsArmed)
         if (inside != null && auto && inside !in autoSkipped) {
             autoSkipped += inside
             doSkip(inside, manual = false)
@@ -1194,7 +1191,6 @@ class PlayerActivity : AppCompatActivity() {
         // Vera (REV 129): shorts from 30 s up get the card too (a 7 min Bluey, an 11 min cartoon)
         if (upNextSeconds <= 0 || exo.duration == C.TIME_UNSET || exo.duration < 30_000) return
         val duration = exo.duration
-        val valid = validSegments(duration)
         val credits = creditsForUpNext(duration).takeIf { it > 0.0 }?.let { (it * 1000).toLong() }
         // Vera: 10 s into the credits (with time for the countdown before the end), else the
         // Next episode card setting (Off: no card; the next episode still starts at the end).

@@ -54,6 +54,18 @@ internal fun veraMergeSkips(
     return (have.filter { it.type !in types } + more).sortedBy { it.start } to types
 }
 
+/** Vera: where the credits start, seconds, for Up Next and "watched"; 0 when not known, or only from a chapter's name (ChaptersSpec.lean) */
+internal fun veraCreditsStart(segments: List<Segment>, sources: Map<String, VeraSkipSource>, durationMs: Long): Double =
+    if (sources["credits"] == VeraSkipSource.CHAPTERS) 0.0
+    else veraValidSegments(segments, durationMs).filter { it.type == "credits" && it.start > 0.0 }.minOfOrNull { it.start } ?: 0.0
+
+/**
+ * Vera: whether a part of this [type] is skipped by itself ([mode]: Settings → Skip automatically). Skipping one that [runsToEnd]
+ * closes the video as watched: for that it has to be [armed] (played from before it), and never on a chapter's name alone (ChaptersSpec.lean).
+ */
+internal fun veraAutoSkips(mode: String, type: String, source: VeraSkipSource?, runsToEnd: Boolean, armed: Boolean): Boolean =
+    (mode == "all" || (mode == "intro" && type != "credits")) && (!runsToEnd || (armed && source != VeraSkipSource.CHAPTERS))
+
 /**
  * Vera: skip times that came after the player opened, merged in: per part (intro, recap, credits) the first times
  * it got stay, except Stremio's skip gaps ([gapTypes], the parts that came [fromGaps]), which TheIntroDB's or

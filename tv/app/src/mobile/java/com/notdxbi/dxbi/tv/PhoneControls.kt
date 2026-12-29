@@ -63,6 +63,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -1341,7 +1342,9 @@ class PhoneControls(
                 if (p == Page.Audio && borrowed.looking) VeraCinemaArc(Modifier.padding(end = 18.dp).semantics { contentDescription = "Looking for more languages" }, size = 16.dp, color = VeraTokens.TextSecondary)
             }
             if (p == Page.Audio && borrowed.possible) LaunchedEffect(Unit) { borrowed.look() }
-            LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false), contentPadding = PaddingValues(bottom = if (p == Page.Subtitles || p == Page.Audio) 4.dp else 0.dp)) {
+            // (a film can have fifty chapters: the list opens at the one that plays)
+            val list = rememberLazyListState(if (p == Page.Chapters) (VeraChapters.indexAt(chapters, exo.currentPosition) - 2).coerceAtLeast(0) else 0)
+            LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false), state = list, contentPadding = PaddingValues(bottom = if (p == Page.Subtitles || p == Page.Audio) 4.dp else 0.dp)) {
                 // (a pick, or the player taking it, asks for the rows again: the tick moves to the new choice)
                 @Suppress("UNUSED_EXPRESSION") changes
                 when (p) {

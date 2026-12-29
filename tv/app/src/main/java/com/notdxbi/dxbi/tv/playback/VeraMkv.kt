@@ -92,77 +92,30 @@ internal class VeraMkv(
     private var data: ByteArray? = null
     private var held = 0L
 
-    // Chapter parsing state (only read before the first Cluster; never triggers extra seeks).
+    // (only the chapters before the video itself are read: those after it would take a request of their own)
     private var seenCluster = false
-    private var inChapters = false
-    private var chaptersEmitted = false
-    private var inEdition = false
-    private var editionDefault = false
-    private var editionHidden = false
-    private var editionOrdered = false
-    private val editionAtoms = ArrayList<VeraChapters.RawChapter>()
-    private val editions = ArrayList<VeraChapters.RawEdition>()
-    private var atomDepth = 0
-    private var atomStartMs = -1L
-    private var atomEndMs = -1L
-    private var atomHidden = false
-    private var atomEnabled = true
-    private var atomHasSegmentUid = false
-    private val atomDisplays = ArrayList<Pair<String, String>>()
-    private var inDisplay = false
-    private var chapString = ""
-    private var chapLang = ""
-    private var chapLangBcp47 = ""
+    private var chaptersRead = false
 
-    override fun getElementType(id: Int): Int = when (id) {
-        ATTACHMENTS, FILE,
-        CHAPTERS, EDITION_ENTRY, CHAPTER_ATOM, CHAPTER_DISPLAY -> EbmlProcessor.ELEMENT_TYPE_MASTER
-        EDITION_FLAG_DEFAULT, EDITION_FLAG_HIDDEN, EDITION_FLAG_ORDERED,
-        CHAPTER_TIME_START, CHAPTER_TIME_END, CHAPTER_FLAG_HIDDEN, CHAPTER_FLAG_ENABLED -> EbmlProcessor.ELEMENT_TYPE_UNSIGNED_INT
-        FILE_NAME, FILE_TYPE,
-        CHAP_STRING, CHAP_LANG, CHAP_LANG_BCP47 -> EbmlProcessor.ELEMENT_TYPE_STRING
-        FILE_DATA, CHAPTER_SEGMENT_UID -> EbmlProcessor.ELEMENT_TYPE_BINARY
+    override fun getElementType(id: Int): Int = when {
+        // (who wants no fonts has Media3 pass over all of them at once)
+        onFont != null && (id == ATTACHMENTS || id == FILE) -> EbmlProcessor.ELEMENT_TYPE_MASTER
+        onFont != null && (id == FILE_NAME || id == FILE_TYPE) -> EbmlProcessor.ELEMENT_TYPE_STRING
+        onFont != null && id == FILE_DATA -> EbmlProcessor.ELEMENT_TYPE_BINARY
+        // (in one piece, for VeraChapters.read: read by Media3 one by one, a damaged one would end the video)
+        onChapters != null && id == CHAPTERS -> EbmlProcessor.ELEMENT_TYPE_BINARY
         else -> super.getElementType(id)
     }
 
-    override fun isLevel1Element(id: Int): Boolean =
-        id == ATTACHMENTS || id == CHAPTERS || super.isLevel1Element(id)
+    override fun isLevel1Element(id: Int): Boolean = id == ATTACHMENTS || id == CHAPTERS || super.isLevel1Element(id)
 
     override fun startMasterElement(id: Int, contentPosition: Long, contentSize: Long) {
         when (id) {
             ATTACHMENTS -> Unit
             FILE -> clear()
-            CLUSTER -> {
-                seenCluster = true
+            else -> {
+                if (id == CLUSTER) seenCluster = true
                 super.startMasterElement(id, contentPosition, contentSize)
             }
-            CHAPTERS -> {
-                if (onChapters != null && !seenCluster && !chaptersEmitted) {
-                    inChapters = true
-                    editions.clear()
-                    inEdition = false
-                    atomDepth = 0
-                    inDisplay = false
-                }
-            }
-            EDITION_ENTRY -> if (inChapters && editions.size < MAX_EDITIONS) {
-                inEdition = true
-                editionDefault = false
-                editionHidden = false
-                editionOrdered = false
-                editionAtoms.clear()
-            }
-            CHAPTER_ATOM -> if (inEdition) {
-                atomDepth++
-                if (atomDepth == 1) clearAtom()
-            }
-            CHAPTER_DISPLAY -> if (inEdition && atomDepth == 1 && atomDisplays.size < MAX_DISPLAYS) {
-                inDisplay = true
-                chapString = ""
-                chapLang = ""
-                chapLangBcp47 = ""
-            }
-            else -> super.startMasterElement(id, contentPosition, contentSize)
         }
     }
 
@@ -170,59 +123,10 @@ internal class VeraMkv(
         when (id) {
             ATTACHMENTS -> Unit
             FILE -> {
-                val cb = onFont
-                if (cb != null) data?.takeIf { isFont(name, type) }?.let { cb(name, it) }
+                data?.takeIf { isFont(name, type) }?.let { onFont?.invoke(name, it) }
                 clear()
             }
-            CHAPTERS -> if (inChapters) {
-                inChapters = false
-                inEdition = false
-                atomDepth = 0
-                inDisplay = false
-                chaptersEmitted = true
-                val picked = VeraChapters.pickEdition(editions)
-                editions.clear()
-                if (picked.isNotEmpty()) onChapters?.invoke(picked)
-            }
-            EDITION_ENTRY -> if (inEdition) {
-                editions += VeraChapters.RawEdition(editionDefault, editionHidden, editionOrdered, editionAtoms.toList())
-                editionAtoms.clear()
-                inEdition = false
-                atomDepth = 0
-                inDisplay = false
-            }
-            CHAPTER_ATOM -> if (inEdition && atomDepth > 0) {
-                if (atomDepth == 1) {
-                    if (!atomHasSegmentUid && atomStartMs >= 0L && editionAtoms.size < MAX_ATOMS) {
-                        val title = VeraChapters.pickDisplay(atomDisplays, Locale.getDefault().language)
-                        editionAtoms += VeraChapters.RawChapter(atomStartMs, atomEndMs, atomHidden, atomEnabled, title)
-                    }
-                    clearAtom()
-                }
-                atomDepth--
-            }
-            CHAPTER_DISPLAY -> if (inDisplay) {
-                val raw = chapString
-                if (raw.isNotEmpty()) {
-                    val lang = chapLangBcp47.ifEmpty { chapLang.ifEmpty { "eng" } }
-                    atomDisplays += lang to raw
-                }
-                inDisplay = false
-            }
             else -> super.endMasterElement(id)
-        }
-    }
-
-    override fun integerElement(id: Int, value: Long) {
-        when (id) {
-            EDITION_FLAG_DEFAULT -> if (inEdition && atomDepth == 0) editionDefault = value != 0L
-            EDITION_FLAG_HIDDEN -> if (inEdition && atomDepth == 0) editionHidden = value != 0L
-            EDITION_FLAG_ORDERED -> if (inEdition && atomDepth == 0) editionOrdered = value != 0L
-            CHAPTER_TIME_START -> if (inEdition && atomDepth == 1) atomStartMs = if (value >= 0L) value / 1_000_000L else -1L
-            CHAPTER_TIME_END -> if (inEdition && atomDepth == 1) atomEndMs = if (value >= 0L) value / 1_000_000L else -1L
-            CHAPTER_FLAG_HIDDEN -> if (inEdition && atomDepth == 1) atomHidden = value != 0L
-            CHAPTER_FLAG_ENABLED -> if (inEdition && atomDepth == 1) atomEnabled = value != 0L
-            else -> super.integerElement(id, value)
         }
     }
 
@@ -230,21 +134,19 @@ internal class VeraMkv(
         when (id) {
             FILE_NAME -> name = value
             FILE_TYPE -> type = value
-            CHAP_STRING -> if (inDisplay) chapString = if (value.length > MAX_RAW_STRING) value.substring(0, MAX_RAW_STRING) else value
-            CHAP_LANG -> if (inDisplay) chapLang = value.take(16)
-            CHAP_LANG_BCP47 -> if (inDisplay) chapLangBcp47 = value.take(32)
             else -> super.stringElement(id, value)
         }
     }
 
     override fun binaryElement(id: Int, contentSize: Int, input: ExtractorInput) {
-        if (id == CHAPTER_SEGMENT_UID) {
-            if (inEdition && atomDepth == 1) atomHasSegmentUid = true
-            return input.skipFully(contentSize)
+        if (id == CHAPTERS) {
+            if (seenCluster || chaptersRead || contentSize !in 0..MOST_CHAPTERS) return input.skipFully(contentSize)
+            val part = ByteArray(contentSize).also { input.readFully(it, 0, contentSize) }
+            chaptersRead = true
+            VeraChapters.read(part, Locale.getDefault().language).takeIf { it.isNotEmpty() }?.let { onChapters?.invoke(it) }
+            return
         }
         if (id != FILE_DATA) return super.binaryElement(id, contentSize, input)
-        // Without a font consumer (Android 7 / no libass), skip attachment bytes without holding them in memory.
-        if (onFont == null) return input.skipFully(contentSize)
         // (a cover, or a font too many: read past. The type mostly comes first)
         if (contentSize > most || held + contentSize > mostInAll || type.isNotEmpty() && !isFont(name, type)) return input.skipFully(contentSize)
         data = ByteArray(contentSize).also { input.readFully(it, 0, contentSize) }
@@ -257,16 +159,6 @@ internal class VeraMkv(
         data = null
     }
 
-    private fun clearAtom() {
-        atomStartMs = -1L
-        atomEndMs = -1L
-        atomHidden = false
-        atomEnabled = true
-        atomHasSegmentUid = false
-        atomDisplays.clear()
-        inDisplay = false
-    }
-
     companion object {
         private const val CLUSTER = 0x1F43B675
         private const val ATTACHMENTS = 0x1941A469
@@ -275,24 +167,8 @@ internal class VeraMkv(
         private const val FILE_TYPE = 0x4660
         private const val FILE_DATA = 0x465C
         private const val CHAPTERS = 0x1043A770
-        private const val EDITION_ENTRY = 0x45B9
-        private const val EDITION_FLAG_HIDDEN = 0x45BD
-        private const val EDITION_FLAG_DEFAULT = 0x45DB
-        private const val EDITION_FLAG_ORDERED = 0x45DD
-        private const val CHAPTER_ATOM = 0xB6
-        private const val CHAPTER_TIME_START = 0x91
-        private const val CHAPTER_TIME_END = 0x92
-        private const val CHAPTER_FLAG_HIDDEN = 0x98
-        private const val CHAPTER_FLAG_ENABLED = 0x4598
-        private const val CHAPTER_SEGMENT_UID = 0x6E67
-        private const val CHAPTER_DISPLAY = 0x80
-        private const val CHAP_STRING = 0x85
-        private const val CHAP_LANG = 0x437C
-        private const val CHAP_LANG_BCP47 = 0x437D
-        private const val MAX_EDITIONS = 32
-        private const val MAX_ATOMS = 500
-        private const val MAX_DISPLAYS = 32
-        private const val MAX_RAW_STRING = 256
+        /** Hundreds of chapters in ten languages are under 1 MB */
+        private const val MOST_CHAPTERS = 4 shl 20
         /** A Chinese or Japanese font is 10 to 20 MB */
         private const val MOST = 32 shl 20
         /** It's all in memory for a moment, next to the video's buffer */
