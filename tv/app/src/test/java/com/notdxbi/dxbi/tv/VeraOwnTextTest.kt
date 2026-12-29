@@ -300,6 +300,23 @@ class VeraOwnTextTest {
         }
     }
 
+    @Test
+    fun `own track ids match kept tracks with or without external subtitle prefix`() {
+        val tracks = VeraTextTracks(most = 4096)
+        tracks.has("2")
+        val extractors = VeraExtractors(null).also { it.tracks = tracks }
+        val sources = fake<MediaSource.Factory> { _, _ -> error("unused") }
+        val own = VeraOwnText(sources, extractors) {}
+
+        assertEquals("2", VeraOwnText.ownTrackId("2", files = false))
+        assertEquals("2", VeraOwnText.ownTrackId("0:2", files = true))
+        assertNull(VeraOwnText.ownTrackId("2", files = true))
+        assertTrue(own.keepsText("2"))
+        assertFalse(own.keepsText("0:2"))
+        assertFalse(own.keepsText("3"))
+        assertFalse(own.keepsText(null))
+    }
+
     private companion object {
         const val S = 1_000_000L
         const val CUES = "application/x-media3-cues"

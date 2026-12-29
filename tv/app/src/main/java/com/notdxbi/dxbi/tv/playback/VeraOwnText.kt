@@ -137,8 +137,12 @@ class VeraOwnText(
     @Volatile
     var playing = false
 
+    @Volatile
+    private var files = false
+
     /** The replay can only show an own track whose lines the extractor is keeping. */
-    internal fun keepsText(id: String?): Boolean = id != null && extractors.tracks?.keeps(id) == true
+    internal fun keepsText(rawId: String?): Boolean =
+        rawId?.let { ownTrackId(it, files) }?.let { extractors.tracks?.keeps(it) } == true
 
     override fun createMediaSource(item: MediaItem): MediaSource {
         val source = sources.createMediaSource(item)
@@ -152,6 +156,7 @@ class VeraOwnText(
             val audio = if (audioBudgetBytes > 0) VeraAudioTracks(audioBudgetBytes, activeAudioBudgetBytes) else null
             extractors.tracks = tracks
             extractors.audio = audio
+            this@VeraOwnText.files = files
             return Period(
                 inner = super.createPeriod(id, allocator, startPositionUs),
                 tracks = tracks,
@@ -287,7 +292,7 @@ class VeraOwnText(
                         streamResetFlags[i] = true
                         continue
                     }
-                    val id = rawId.let { if (!files) it else if (it.startsWith(OWN)) it.removePrefix(OWN) else null }
+                    val id = ownTrackId(rawId, files)
                     if (id == null) continue
                     val whole = tracks.open(id, textUs)
                     if (whole != null) {
@@ -299,7 +304,7 @@ class VeraOwnText(
                 } else if (useOwnAudio && isAudio(picked)) {
                     val rawId = format.id.orEmpty()
                     if (VeraStandbySlots.isStandbyId(rawId)) continue
-                    val id = rawId.let { if (!files) it else if (it.startsWith(OWN)) it.removePrefix(OWN) else null }
+                    val id = ownTrackId(rawId, files)
                     if (id.isNullOrEmpty()) continue
                     val covered = audio.open(id, positionUs, expectSeek = !first || positionUs > 0L)
                     if (covered != null) {
@@ -541,6 +546,9 @@ class VeraOwnText(
 
     companion object {
         private const val OWN = "0:"
+
+        internal fun ownTrackId(rawId: String, files: Boolean): String? =
+            if (!files) rawId else if (rawId.startsWith(OWN)) rawId.removePrefix(OWN) else null
         private const val NOWHERE = -86_400_000_000L // (a day before the video)
         private const val MOST = 24 shl 20
         private const val AUDIO_PHONE_MOST = 32 shl 20
