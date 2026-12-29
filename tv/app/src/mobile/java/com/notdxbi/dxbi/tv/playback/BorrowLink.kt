@@ -53,13 +53,15 @@ class BorrowLink(
     private val pace: (String) -> BorrowPace = BorrowPace::of,
     /** How long the file is, when its index was read over another link. A host can answer the same link with something else. */
     expects: Long = -1L,
+    /** Keeps at least this much host allowance untouched (borrowed subtitles leave [BorrowPace.RESERVE] for audio). */
+    private val reserve: Long = 0L,
 ) : BorrowBytes {
     // Count each hop against the host that receives it, then check the destination after any wait.
     private val http = client.addNetworkInterceptor { chain ->
         val request = chain.request()
         val host = pace(request.url.host)
         while (true) {
-            val wait = synchronized(lock) { check(); host.ask() }
+            val wait = synchronized(lock) { check(); host.ask(reserve) }
             if (wait == 0L) break
             pause(wait)
         }

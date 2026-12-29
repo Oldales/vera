@@ -97,7 +97,7 @@ class VeraLateSubs {
             .setId(VeraSubtitles.lateId(sub))
             .setSampleMimeType(MimeTypes.APPLICATION_MEDIA3_CUES)
             // (as Media3 says it of a file it reads itself: signs are only looked for in an ASS file)
-            .setCodecs(VeraSubtitleClean.subtitleMime(sub.url))
+            .setCodecs(sub.mimeType ?: VeraSubtitleClean.subtitleMime(sub.url))
             .setLanguage(sub.lang.ifEmpty { null })
             .setLabel(sub.label.ifEmpty { sub.lang.ifEmpty { null } })
             .build()

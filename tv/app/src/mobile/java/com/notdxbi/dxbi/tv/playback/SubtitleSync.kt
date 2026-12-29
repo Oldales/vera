@@ -186,7 +186,9 @@ class SubtitleSync(
         }
         if (new || pick) says = SyncSays.LISTENING
         quiet = if (hears) 0 else if (exo.isPlaying) quiet + 1 else quiet
-        val others = host.subtitleFiles().filter { it.id != file.id && it.url != file.url && sameTongue(it.lang, file.lang) }.distinctBy { it.url }
+        val others = host.subtitleFiles().filter {
+            it.id != file.id && it.url != file.url && !it.url.startsWith(BorrowSubtitleRules.SCHEME) && sameTongue(it.lang, file.lang)
+        }.distinctBy { it.url }
         val at = exo.currentPosition / 1000.0
         val turn = turn
         val began = began

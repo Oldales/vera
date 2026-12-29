@@ -213,6 +213,7 @@ class PhoneControls(
     private val onAttachLateSubtitle: (LateSubtitle, List<LateSubtitle>) -> Unit = { _, _ -> },
     private val onUserSubtitleAction: () -> Unit = {},
     private val standbyFormat: (String) -> androidx.media3.common.Format? = { null },
+    private val borrowedSubs: com.notdxbi.dxbi.tv.playback.BorrowedSubtitles? = null,
 ) : Controls {
 
     private enum class Page { Main, Chapters, Subtitles, SubtitlesMore, SubtitleStyle, Audio, AudioMore, Sound, Speed, Quality, Picture, Party, Info }
@@ -1338,9 +1339,11 @@ class PhoneControls(
                     Spacer(Modifier.width(12.dp))
                     Text(titleOf(p), color = VeraTokens.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                 }
+                if (p == Page.Subtitles && borrowedSubs?.looking == true) VeraCinemaArc(Modifier.padding(end = 6.dp).semantics { contentDescription = "Looking for subtitles from other copies" }, size = 16.dp, color = VeraTokens.TextSecondary)
                 if (p == Page.Subtitles) SubtitleSwitch()
                 if (p == Page.Audio && borrowed.looking) VeraCinemaArc(Modifier.padding(end = 18.dp).semantics { contentDescription = "Looking for more languages" }, size = 16.dp, color = VeraTokens.TextSecondary)
             }
+            if (p == Page.Subtitles && borrowedSubs?.possible == true) LaunchedEffect(Unit) { borrowedSubs.look() }
             if (p == Page.Audio && borrowed.possible) LaunchedEffect(Unit) { borrowed.look() }
             // (a film can have fifty chapters: the list opens at the one that plays)
             val list = rememberLazyListState(if (p == Page.Chapters) (VeraChapters.indexAt(chapters, exo.currentPosition) - 2).coerceAtLeast(0) else 0)
@@ -1435,7 +1438,11 @@ class PhoneControls(
 
     // Subtitles and Audio: one row a language, whatever file or copy it's from (VeraLanguageMenu)
 
-    private fun subtitleLanguages() = VeraLanguageMenu.subtitles(tracks.subtitleChoices(), subtitleMenu.wanted)
+    private fun subtitleLanguages() = VeraLanguageMenu.subtitles(
+        tracks.subtitleChoices(),
+        subtitleMenu.wanted,
+        rank = { c -> com.notdxbi.dxbi.tv.playback.BorrowSubtitleRules.menuRank(c.source, c.late?.sameLength == true) },
+    )
 
     /** The version at the top of the menu: the viewer's first language, at its best */
     private fun firstSubtitle(all: List<MenuLanguage<SubtitleChoice>>) =
@@ -1467,7 +1474,14 @@ class PhoneControls(
             plays = { on && showing(it) },
             enabled = { true },
             getting = false,
-            status = { null },
+            status = { c ->
+                val u = c.url ?: return@languageRows null
+                when {
+                    borrowedSubs?.getting?.contains(u) == true -> VersionStatus.GETTING
+                    borrowedSubs?.failed?.contains(u) == true -> VersionStatus.FAILED
+                    else -> null
+                }
+            },
         ) { c -> pickSubtitle(c, isAutoPick = c === first) }
     }
 

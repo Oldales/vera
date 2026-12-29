@@ -83,14 +83,20 @@ object VeraLanguageMenu {
 
     // ---- Subtitles
 
-    /** A whole one before signs only, then the one known to fit this video [best], the file's own, the stream's and the
-     *  addons'. [from]: where one is from, in words */
-    fun <T : VeraSubtitleInfo> subtitles(all: List<T>, wanted: List<String>, best: (T) -> Boolean = { false }, from: (T) -> String = ::source): List<MenuLanguage<T>> {
+    /** A whole one before signs only, then the one known to fit this video [best], then by [rank] (by default: file,
+     *  stream, addon, other copy). [from]: where one is from, in words */
+    fun <T : VeraSubtitleInfo> subtitles(
+        all: List<T>,
+        wanted: List<String>,
+        best: (T) -> Boolean = { false },
+        from: (T) -> String = ::source,
+        rank: (T) -> Int = { it.source * 2 },
+    ): List<MenuLanguage<T>> {
         val key = keys(wanted + all.mapNotNull { it.lang })
         return languages(all.groupBy { key(it.lang, it.label) }, { it.lang }, { it.label }) { key, c ->
             val signs = VeraSubtitles.isSigns(c)
             val title = extra(key, c.lang, c.label) ?: if (signs) "Signs only" else region(c.lang)
-            Sorted(MenuVersion(c, title ?: from(c), if (title != null) from(c) else ""), if (signs) 1 else 0, if (best(c)) -1 else c.source)
+            Sorted(MenuVersion(c, title ?: from(c), if (title != null) from(c) else ""), if (signs) 1 else 0, if (best(c)) -1 else rank(c))
         }
     }
 

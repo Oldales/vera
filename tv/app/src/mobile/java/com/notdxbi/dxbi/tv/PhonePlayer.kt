@@ -22,8 +22,10 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaSession
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import com.notdxbi.dxbi.tv.playback.BorrowSubtitleRules
 import com.notdxbi.dxbi.tv.playback.BorrowTrack
 import com.notdxbi.dxbi.tv.playback.BorrowedAudio
+import com.notdxbi.dxbi.tv.playback.BorrowedSubtitles
 import com.notdxbi.dxbi.tv.playback.CallAudioFocus
 import com.notdxbi.dxbi.tv.playback.CastMediaSpec
 import com.notdxbi.dxbi.tv.playback.CastWithPicture
@@ -108,7 +110,26 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
 
     // Vera: languages the video doesn't have, from another copy
     private val borrowed by lazy {
-        BorrowedAudio(host, stream, prefs, sync, possible = offlineId == null && veraSavedId == null && veraPlayback.streaming, onWait = veraPlayback::reloading)
+        BorrowedAudio(
+            host, stream, prefs, sync,
+            possible = offlineId == null && veraSavedId == null && veraPlayback.streaming,
+            onWait = veraPlayback::reloading,
+            onOpenedSubtitles = { url, headers, index, size, ledUrl, lastDisp ->
+                borrowedSubs.rememberFromAudio(url, headers, index, size, ledUrl, lastDisp)
+            },
+        )
+    }
+    // Vera: subtitles and fonts borrowed from another MKV copy (lazy, on Subtitles menu open)
+    private val borrowedSubs by lazy {
+        BorrowedSubtitles(
+            host, stream,
+            possible = offlineId == null && veraSavedId == null && veraPlayback.streaming,
+            isBusy = {
+                exo?.playbackState == Player.STATE_BUFFERING || borrowed.getting != null
+            },
+            videoDurationMs = { exo?.duration?.takeIf { it > 0L } ?: 0L },
+            onFound = host::addLateSubtitles,
+        )
     }
 
     // Carrying on in another app (VLC, mpv…) from where this one is: where it got to is where this
@@ -147,6 +168,7 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
             onAttachLateSubtitle = { picked, all -> host.attachLateSubtitlesAndSelect(picked.lang, picked.label, picked.url, all) },
             onUserSubtitleAction = host::userSubtitleAction,
             standbyFormat = host::standbyFormat,
+            borrowedSubs = borrowedSubs,
         )
 
     override fun started(exo: ExoPlayer, controls: Controls) {
@@ -217,6 +239,16 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
     override fun player(builder: ExoPlayer.Builder, sources: androidx.media3.exoplayer.source.DefaultMediaSourceFactory) = veraPlayback.player(builder, sources)
     override fun sources(own: androidx.media3.exoplayer.source.MediaSource.Factory) = borrowed.sources(own)
     override fun standbyFormat(id: String) = borrowed.slotFormat(id)
+    override fun isBorrowedSubtitle(url: String): Boolean = BorrowSubtitleRules.isBorrowedUrl(url)
+    override fun isBorrowedSubtitleLoaded(url: String): Boolean = borrowedSubs.isLoaded(url)
+    override fun readBorrowedSubtitle(
+        url: String,
+        toShow: Boolean,
+        signStage: com.notdxbi.dxbi.tv.playback.VeraSignStage?,
+        signLines: com.notdxbi.dxbi.tv.playback.VeraSignLines,
+    ) = borrowedSubs.read(url, toShow, signStage, signLines)
+    override fun onBorrowedSubtitleFailed(url: String) = borrowedSubs.markFailed(url)
+    override fun onBorrowedSubtitleShown(url: String) = borrowedSubs.markShown(url)
     override fun failed(error: androidx.media3.common.PlaybackException, close: (androidx.media3.common.PlaybackException) -> Unit): Boolean {
         val waits = veraPlayback.failed(error, close)
         // (a link that no longer plays may come from a kept answer: the next look at the streams asks again)
@@ -321,6 +353,7 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
         veraPlayback.release()
         sync.release()
         borrowed.release()
+        borrowedSubs.release()
         callFocus?.release()
         callFocus = null
         veraSkipTimes.stop()

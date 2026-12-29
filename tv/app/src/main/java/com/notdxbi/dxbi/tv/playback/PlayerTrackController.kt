@@ -68,7 +68,7 @@ data class TrackPrefs(
  */
 data class SavedSubtitles(val off: Boolean, val lang: String = "", val source: Int? = null, val signs: Boolean = false) {
     companion object {
-        private val KINDS = listOf("file", "stream", "addon") // VeraSubtitles.IN_FILE, WITH_STREAM, FROM_ADDON
+        private val KINDS = listOf("file", "stream", "addon", "copy") // VeraSubtitles.IN_FILE, WITH_STREAM, FROM_ADDON, FROM_OTHER_COPY
 
         fun parse(value: String?): SavedSubtitles? = when {
             value == null -> null
@@ -375,9 +375,12 @@ class PlayerTrackController(
         return snap.subtitles + late
     }
 
-    /** Those to pick from without asking: once the viewer has acted, all of them */
+    /** Those to pick from without asking: once the viewer has acted, all of them (never auto-pick another copy's track). */
     private fun autoChoices(snap: TrackSnapshot): List<SubtitleChoice> =
-        subtitleChoices(snap).filter { subsTouched || !it.isLate || it.id !in failedLate }
+        subtitleChoices(snap).filter {
+            (subsTouched || it.source != VeraSubtitles.FROM_OTHER_COPY) &&
+                (subsTouched || !it.isLate || it.id !in failedLate)
+        }
 
     private fun bestSubtitle(choices: List<SubtitleChoice>, language: String?, automatic: Boolean): SubtitleChoice? {
         val wanted = language?.takeIf { it.isNotEmpty() } ?: subtitleLanguage.takeIf { it.isNotEmpty() }

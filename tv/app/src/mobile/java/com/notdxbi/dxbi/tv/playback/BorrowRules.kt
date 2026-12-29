@@ -294,9 +294,14 @@ class BorrowPace(private val nowMs: () -> Long) {
 
     /** 0: go ahead, it's counted. Else how long to wait before asking again. */
     @Synchronized
-    fun ask(): Long {
+    fun ask(): Long = ask(0L)
+
+    /** Like [ask], keeping at least [reserve] thousandths untouched for higher-priority callers. */
+    @Synchronized
+    fun ask(reserve: Long): Long {
         fill()
-        if (left < ONE) return ONE - left
+        val need = reserve + ONE
+        if (left < need) return need - left
         left -= ONE
         return 0
     }

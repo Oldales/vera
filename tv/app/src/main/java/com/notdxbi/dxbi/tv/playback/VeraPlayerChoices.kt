@@ -93,19 +93,25 @@ object VeraSubtitles {
     const val IN_FILE = 0
     const val WITH_STREAM = 1
     const val FROM_ADDON = 2
-    val SOURCE_NAMES = listOf("In the file", "With this stream", "From a subtitle addon")
+    const val FROM_OTHER_COPY = 3
+    val SOURCE_NAMES = listOf("In the file", "With this stream", "From a subtitle addon", "From another copy")
 
     /** Where a subtitle came from, by the id the player gave its file (PlayerHooks.subtitleId: "stream:3",
      *  "addon:7"; one that came later: "addon:late:…"); the video's own tracks have none of these */
     fun sourceOf(id: String?) = when {
         id == null -> IN_FILE
+        id.contains("copy:") -> FROM_OTHER_COPY
         id.contains("stream:") -> WITH_STREAM
         id.contains("addon:") -> FROM_ADDON
         else -> IN_FILE
     }
 
-    /** Where a subtitle that came after the player opened is from (its "source": "stream" or an addon's) */
-    fun lateSource(source: String) = if (source == "stream") WITH_STREAM else FROM_ADDON
+    /** Where a subtitle that came after the player opened is from (its "source": "stream", "copy" or an addon's) */
+    fun lateSource(source: String) = when (source) {
+        "stream" -> WITH_STREAM
+        "copy" -> FROM_OTHER_COPY
+        else -> FROM_ADDON
+    }
 
     /** The id PlayerActivity gives a subtitle that came later, once it's added to the video */
     fun lateId(sub: LateSubtitle) = "${sub.source}:late:${sub.url.hashCode()}"

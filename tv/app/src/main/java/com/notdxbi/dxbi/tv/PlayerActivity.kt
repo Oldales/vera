@@ -818,7 +818,14 @@ class PlayerActivity : AppCompatActivity() {
             // (any message does: Media3 draws after each)
             drawNow = { exo.createMessage { _, _ -> }.send() },
             // (one the player picked by itself: another may do)
-            failed = { sub -> if (!controls.lateSubtitleFailed(sub)) host.flash("Couldn't load subtitles", 2500) },
+            failed = { sub ->
+                if (extras?.isBorrowedSubtitle(sub.url) == true) {
+                    extras?.onBorrowedSubtitleFailed(sub.url)
+                    host.flash("Couldn't load subtitles from another copy", 3500)
+                } else if (!controls.lateSubtitleFailed(sub)) {
+                    host.flash("Couldn't load subtitles", 2500)
+                }
+            },
         )
         val subtitles = mutableListOf<MediaItem.SubtitleConfiguration>()
         val files = mutableListOf<LateSubtitle>()
@@ -1789,12 +1796,15 @@ class PlayerActivity : AppCompatActivity() {
             // (the one that shows, when Vera chose another)
             val led = subtitleLead?.takeIf { it.isFor(track) }?.id
             val shows = if (led == null) on else subtitleFiles().firstOrNull { it.id == led } ?: on
+            if (extras?.isBorrowedSubtitle(shows.url) == true) return null
             return SelectedSubtitle(url = shows.url, lang = shows.lang, label = shows.label)
         }
 
         override fun subtitleFiles(): List<SubtitleFile> =
             currentSubtitles.mapNotNull { sub -> sub.id?.let { SubtitleFile(it, sub.uri.toString(), sub.language, sub.label) } } +
-                lateSubtitles.map { SubtitleFile(VeraSubtitles.lateId(it), it.url, it.lang.ifEmpty { null }, it.label.ifEmpty { null }) }
+                lateSubtitles
+                    .filterNot { extras?.isBorrowedSubtitle(it.url) == true && extras?.isBorrowedSubtitleLoaded(it.url) != true }
+                    .map { SubtitleFile(VeraSubtitles.lateId(it), it.url, it.lang.ifEmpty { null }, it.label.ifEmpty { null }) }
 
         override fun subtitleFileOn(): Pair<String, SubtitleFile>? {
             val exo = player ?: return null
@@ -1805,6 +1815,7 @@ class PlayerActivity : AppCompatActivity() {
                     (0 until g.length).firstOrNull { g.isTrackSelected(it) }?.let { g.getTrackFormat(it).id }
                 } ?: return null
             lateSubs.subtitleIn(selectedId)?.let { sub ->
+                if (sub.sameLength && extras?.isBorrowedSubtitle(sub.url) == true) return null
                 // (by the file's own name: its slot gets other files)
                 val id = VeraSubtitles.lateId(sub)
                 return id to SubtitleFile(id, sub.url, sub.lang.ifEmpty { null }, sub.label.ifEmpty { null })
@@ -1817,6 +1828,9 @@ class PlayerActivity : AppCompatActivity() {
         }
 
         override fun readSubtitles(file: SubtitleFile, toShow: Boolean): VeraSubtitleFile? {
+            if (extras?.isBorrowedSubtitle(file.url) == true) {
+                return extras?.readBorrowedSubtitle(file.url, toShow, signStage, signLines)
+            }
             val from = subtitleSource ?: return null
             VeraStreamHeaderInterceptor.recordSubtitleUrl(externalSubtitleUrls, file.url)
             return try {
@@ -1867,6 +1881,16 @@ class PlayerActivity : AppCompatActivity() {
         override fun standbyFormat(id: String): androidx.media3.common.Format? =
             lateSubs.formatFor(id) ?: extras?.standbyFormat(id)
 
+        override fun addLateSubtitles(more: List<LateSubtitle>) {
+            if (more.isEmpty() || textSwitch == null) return
+            val have = lateSubtitles.map { it.url }.toMutableSet()
+            val added = more.filter { have.add(it.url) }
+            if (added.isNotEmpty()) {
+                lateSubtitles = lateSubtitles + added
+                if (::controls.isInitialized) controls.lateSubtitlesUpdated(lateSubtitles)
+            }
+        }
+
         override fun userSubtitleAction() {
             initialAutoTextPending = false
             pendingSelectSubId = null
@@ -1878,8 +1902,17 @@ class PlayerActivity : AppCompatActivity() {
         if (player == null) return
         val list = if (all.isNotEmpty()) all else lateSubtitles
         val candidates = (list + chosen).distinctBy { it.url }
-        for (s in candidates) VeraStreamHeaderInterceptor.recordSubtitleUrl(externalSubtitleUrls, s.url)
-        val switch = textSwitch ?: return attachLateSubtitlesByReload(chosen, candidates)
+        for (s in candidates) {
+            if (extras?.isBorrowedSubtitle(s.url) != true) VeraStreamHeaderInterceptor.recordSubtitleUrl(externalSubtitleUrls, s.url)
+        }
+        val switch = textSwitch ?: run {
+            if (extras?.isBorrowedSubtitle(chosen.url) == true) {
+                extras?.onBorrowedSubtitleFailed(chosen.url)
+                host.flash("Couldn't load subtitles from another copy", 3500)
+                return
+            }
+            return attachLateSubtitlesByReload(chosen, candidates)
+        }
         // (all of them stay to choose from)
         if (lateSubtitles.none { it.url == chosen.url }) lateSubtitles = candidates
         switch.show(chosen)

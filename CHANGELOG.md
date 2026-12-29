@@ -6,6 +6,12 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Subtitles and fonts from another copy (Android phone and tablet):** when you open the Subtitles menu, Vera checks up
+  to two cached MKV copies (plus any already opened for borrowed audio) and lists their indexed text subtitles (SRT, ASS/SSA,
+  WebVTT) as *From another copy*. Tapping one shows it without reloading the video, loading any fonts an ASS track needs
+  into libass before it appears. Same-length copies play as timed; different-length copies rank below addon subtitles and
+  are timed automatically. Unindexed tracks, picture subtitles, MP4 donors, uncached copies, and blocked redirects are
+  refused cleanly. Nothing is fetched before the Subtitles menu opens, and nothing is written to disk.
 - **Audio from another copy (Android phone and tablet)** — The player keeps loading sound from where the picture is and favors small parallel range reads over full-file streaming so switching languages starts sooner without starving the video.
 - **Chapters from MKV files (Android phone, tablet & TV):** when an MKV file carries chapters before its first cluster,
   Vera reads them with no extra network request (also on Android 7 / TV without libass, skipping font attachment bytes

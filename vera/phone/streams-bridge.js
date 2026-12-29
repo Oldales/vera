@@ -289,6 +289,13 @@
         quickPlay.veraAudioWish = link ? { link: veraAudioKey(link), name, viewer: list.viewer, lacking } : null;
         return { copies: veraAudioCopies(list.items, name, list.opts), link: link && !link.startsWith("#") ? "#" + link : link };
       },
+      // MKV copies that may lend text subtitles ({ url, headers, key }), ranked best first. Reuses veraAudioList so 18+,
+      // viewer match, episode match, CAM, clip, offTitle, and cached-only rules match borrowed audio exactly.
+      async veraSubtitleCopies(what) {
+        const list = await this.veraAudioList(what);
+        if (!list || list.viewer !== window.__dxbi?.veraViewer?.()) return [];
+        return veraSubtitleCopies(list.items, list.opts);
+      },
       // Playing one of those: like Just press Play, the next best are kept in case it won't play.
       // A library file: its stream from the library addon, played as this episode (so its progress
       // and Continue Watching are the show's)

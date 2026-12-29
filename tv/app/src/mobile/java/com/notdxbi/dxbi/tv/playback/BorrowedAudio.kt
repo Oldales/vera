@@ -48,6 +48,8 @@ class BorrowedAudio(
     val possible: Boolean,
     /** The player waits for this sound, not for the video's connection */
     private val onWait: () -> Unit,
+    /** Called when an MKV header is opened so borrowed subtitles can reuse its index with 0 extra requests. */
+    private val onOpenedSubtitles: ((url: String, headers: Map<String, String>, index: BorrowSubtitleIndex, size: Long, ledUrl: String?, lastDispositions: List<String>) -> Unit)? = null,
 ) {
     /** What the menu shows under More languages; null until it was looked up */
     var languages by mutableStateOf<List<BorrowLanguage>?>(null)
@@ -460,6 +462,9 @@ class BorrowedAudio(
     /** Off the main thread */
     private fun open(copy: BorrowCopySpec, link: BorrowLink, videoMs: Long, language: BorrowLanguage, lacks: () -> Unit): BorrowOpened? {
         val file = BorrowFile.open(link)
+        file.subtitleIndex?.let { subIdx ->
+            if (stillAllowed()) onOpenedSubtitles?.invoke(copy.url, copy.headers, subIdx, link.size, link.ledUrl, link.lastDispositions)
+        }
         val spoken = file.sounds.map { spoken(it, plays(it)) }
         val at = BorrowRules.track(spoken, language)
         if (file.all && BorrowRules.lacks(file.sounds.map { spoken(it, it.sampleMimeType in NOT_ALONE || plays(it)) }, language)) lacks()
