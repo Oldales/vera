@@ -6,14 +6,12 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
-- **Small MKVs from single-piece servers, faster jumps back, and remembered file facts (Android phone and tablet):**
-  servers that only send one file piece at a time can now lend sound from small MKVs (up to 5 Mb/s) as a last resort behind
-  every multi-piece copy, only when your connection has clear room for both files, pausing at 30 s ahead and cancelling before
-  each jump (never MP4, unknown size, or rate-limit/refusal errors). Jumping back within recently heard borrowed sound now
-  needs no request within a 12 MiB buffer (3 MiB on low-RAM devices), accounting for small Opus frame overhead. Vera also keeps
-  device-only technical facts about clean files you played (length, sound formats, Dolby Vision profile, size, range support) in
-  no-backup storage to skip known dead ends; never synced, never logged, nothing stored for 18+ or unchecked titles, and cleared
-  on sign-out, account switch, or *Delete my data*.
+- **More copies can lend their sound, and jumping back in it is instant (Android phone and tablet):** a small MKV (up to 5 Mb/s)
+  on a server that sends one piece at a time can now lend its sound too. It's a last resort, and only when your connection has
+  room for it and the film; if that changes while you watch, the film goes on with its own sound. Going back in borrowed sound
+  you just heard needs nothing from the internet: the last 12 MB of it stay on the phone, 3 MB on one with little memory. Vera also
+  remembers a few facts about the files you played (length, sound tracks, Dolby Vision profile, size, how their server sends them),
+  on the phone only, never for an 18+ or unchecked title, until you sign out, change accounts or use *Delete my data*.
 - **Audio from another copy (Android phone and tablet)** — The player keeps loading sound from where the picture is and favors small parallel range reads over full-file streaming so switching languages starts sooner without starving the video.
 - **Chapters from MKV files (Android phone, tablet & TV):** when an MKV file carries chapters before its first cluster,
   Vera reads them with no extra network request (also on Android 7 / TV without libass, skipping font attachment bytes
