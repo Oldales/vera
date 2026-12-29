@@ -419,4 +419,13 @@ def saysNone (waited said ownHas copyHas : Bool) : Bool := waited && !said && !o
 theorem never_next_to_one_in_the_menu (w s o : Bool) : saysNone w s o true = false := by simp [saysNone]
 theorem said_when_there_is_none : saysNone true false false false = true := rfl
 
+/-! ## 10. Rows that come in move the others, as the sheet stands on the screen's bottom edge. A finger on its way then meets
+    another row than it was meant for, so for a moment a tap there does nothing. -/
+
+def settleMs : Nat := 600
+def tapCounts (now moved : Nat) : Bool := decide (moved + settleMs ≤ now)
+
+theorem not_while_they_move (moved d : Nat) (h : d < settleMs) : tapCounts (moved + d) moved = false := by simp [tapCounts]; omega
+theorem always_again (moved d : Nat) (h : settleMs ≤ d) : tapCounts (moved + d) moved = true := by simp [tapCounts]; omega
+
 end BorrowSubtitle

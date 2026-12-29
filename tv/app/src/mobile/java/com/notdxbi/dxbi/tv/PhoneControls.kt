@@ -360,7 +360,9 @@ class PhoneControls(
 
     override fun lateSubtitlesUpdated(list: List<LateSubtitle>) {
         val had = tracks.subtitleChoices().mapNotNullTo(HashSet()) { it.url }
-        if (openLanguage != null) cameLate = cameLate + list.map { it.url }.filter { it !in had }
+        val new = list.map { it.url }.filter { it !in had }
+        if (openLanguage != null) cameLate = cameLate + new
+        if (new.isNotEmpty()) subtitleRowsMovedAt = android.os.SystemClock.uptimeMillis()
         tracks.onLateSubtitlesUpdated(list)
     }
 
@@ -539,6 +541,7 @@ class PhoneControls(
     private var openLanguage by mutableStateOf<String?>(null)
     /** Subtitles that came in while a language was open in this menu */
     private var cameLate by mutableStateOf(emptySet<String>())
+    private var subtitleRowsMovedAt = -com.notdxbi.dxbi.tv.playback.BorrowSubtitleRules.SETTLE_ROWS_MS
 
     /** Subtitles or Audio, from the first page */
     private fun languages(p: Page) {
@@ -1494,6 +1497,7 @@ class PhoneControls(
                     else -> null
                 }
             },
+            counts = { com.notdxbi.dxbi.tv.playback.BorrowSubtitleRules.tapCounts(android.os.SystemClock.uptimeMillis(), subtitleRowsMovedAt) },
         ) { c -> pickSubtitle(c, isAutoPick = c === first) }
     }
 
@@ -1517,10 +1521,11 @@ class PhoneControls(
     }
 
     /** A page of languages: the menu's own, or with [more] those under More languages. [menu] and [openLanguage] are the
-     *  same on both, so going from one to the other changes nothing the viewer did */
+     *  same on both, so going from one to the other changes nothing the viewer did. [counts]: false while rows are moving. */
     private fun <T> androidx.compose.foundation.lazy.LazyListScope.languageRows(
         all: List<MenuLanguage<T>>, menu: LanguageMenu, more: Boolean, morePage: Page,
-        plays: (T) -> Boolean, enabled: (T) -> Boolean, getting: Boolean, status: (T) -> VersionStatus?, pick: (T) -> Unit,
+        plays: (T) -> Boolean, enabled: (T) -> Boolean, getting: Boolean, status: (T) -> VersionStatus?,
+        counts: () -> Boolean = { true }, pick: (T) -> Unit,
     ) {
         val playing = all.firstOrNull { l -> l.versions.any { plays(it.of) } }?.key
         menu.look(all, playing)
@@ -1532,9 +1537,9 @@ class PhoneControls(
                 language, on, open = openLanguage == language.key, enabled = can,
                 status = language.versions.mapNotNull { status(it.of) }.let { said -> VersionStatus.GETTING.takeIf { it in said } ?: VersionStatus.FAILED.takeIf { it in said && !on } },
                 plays = plays, versionEnabled = enabled, versionStatus = status,
-                onVersion = { v -> if (!plays(v) || getting) pick(v) },
+                onVersion = { v -> if (counts() && (!plays(v) || getting)) pick(v) },
             ) {
-                when (VeraLanguageMenu.tap(on, getting, language.versions.size)) {
+                if (counts()) when (VeraLanguageMenu.tap(on, getting, language.versions.size)) {
                     VeraLanguageMenu.Tap.PLAY -> { openLanguage = null; menu.look(all, language.key); pick(best) }
                     VeraLanguageMenu.Tap.KEEP -> language.versions.first { plays(it.of) }.let { pick(it.of) }
                     VeraLanguageMenu.Tap.VERSIONS -> openLanguage = if (openLanguage == language.key) null else language.key
@@ -1544,7 +1549,7 @@ class PhoneControls(
         }
         val under = menu.more(all).size
         if (!more && under > 0) item(key = "more languages") {
-            Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).veraPress(0.982f).clickable { menu.sort(all); page = morePage }.padding(start = 48.dp, end = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).veraPress(0.982f).clickable { if (counts()) { menu.sort(all); page = morePage } }.padding(start = 48.dp, end = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("More languages", color = VeraTokens.TextPrimary, fontSize = 14.sp, modifier = Modifier.weight(1f))
                 Text("$under", color = VeraTokens.TextSecondary, fontSize = 13.sp)
                 Icon(VeraUiIcons.ChevronRight, contentDescription = null, tint = VeraTokens.TextTertiary, modifier = Modifier.size(20.dp))

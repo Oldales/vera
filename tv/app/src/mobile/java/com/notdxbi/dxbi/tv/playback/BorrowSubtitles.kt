@@ -17,6 +17,10 @@ object BorrowSubtitleRules {
     /** One of those is begun again when the menu closed on it */
     const val MAX_STARTS = 3
 
+    /** Rows that came in moved the others: a tap this soon after was meant for another one */
+    const val SETTLE_ROWS_MS = 600L
+    fun tapCounts(nowMs: Long, movedMs: Long): Boolean = nowMs - movedMs >= SETTLE_ROWS_MS
+
     // Whole within these, or refused: never a part of a file as if it were all
     const val MOST_BLOCK = 1 shl 20
     const val MOST_RAW = 16 shl 20

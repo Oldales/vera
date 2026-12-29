@@ -221,6 +221,10 @@ class BorrowSubtitlesMkvTest {
 
     // ---- What may be offered
 
+    @Test fun `a tap right after rows moved does nothing, and later ones do`() {
+        assertEquals(listOf(false, false, true, true), listOf(0L, 599L, 600L, 90_000L).map { BorrowSubtitleRules.tapCounts(5_000 + it, 5_000) })
+    }
+
     @Test fun `lengths`() {
         val film = 5_400_000L
         assertTrue(BorrowSubtitleRules.offersLength(film, film + 500, autoSync = false))
