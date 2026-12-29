@@ -502,6 +502,26 @@ describe("a failed link's time (StreamRetrySpec section 7)", { skip }, () => {
     assert.deepEqual(broken.picks(), over);
   });
 
+  test("a repeat after a clock rollback keeps the later deadline across restart", () => {
+    const w = world().fails(GOOD, ...KINDS[1].slice(1, 3)).plays(BACKUP).after(-HOUR);
+    w.fails(GOOD, ...KINDS[1].slice(1, 3)).plays(BACKUP);
+    w.restart();
+    w.after(DAY);
+    assert.deepEqual(w.picks(), waits, "the original deadline is still an hour away");
+    w.after(HOUR);
+    assert.deepEqual(w.picks(), over);
+  });
+
+  test("a broken route survives five newer short failures across restart", () => {
+    const w = world().fails(GOOD, ...KINDS[3].slice(1, 3)).plays(BACKUP).after(HOUR);
+    for (let i = 1; i <= 5; i++) w.last().invalidateRoute(ID, `#/player/other${i}`, "", "gone");
+    w.restart();
+    assert.deepEqual(w.picks(), waits);
+    assert.equal(w.record().failedRoutes.length, 5);
+    assert.ok(w.record().failedRoutes.includes(GOOD), "the old-format list still has the longer cooldown");
+    assert.equal(w.record().failedRoute, "#/player/other5");
+  });
+
   test("the backup played every hour doesn't put it off, saved by this version or an older one", () => {
     const old = { key: "/player/backup", route: BACKUP, filename: "Quiet.Harbour.720p.WEB-DL.mkv", addon: "AIOStreams", failedRoutes: [GOOD], failedRoute: GOOD, t: START };
     for (const w of [world().fails(GOOD, ...KINDS[1].slice(1, 3)).plays(BACKUP), world({ record: old })]) {

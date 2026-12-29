@@ -55,10 +55,18 @@ export function createRouteHealth(deps = {}) {
     failLimit(kind) { return kind === "broken" ? this.BROKEN_MS : this.GONE_MS; },
     // (failHeld: a clock set back may leave a time ahead of now. That holds too, but not when it's further than the limit)
     failHolds(f) { return f.t > 0 && Math.abs(nowFn() - f.t) < this.failLimit(f.kind); },
-    // [list] with [route] failed now: the newest last. A broken file stays one when its link then fails another way.
+    deadline(f) { return f.t + this.failLimit(f.kind); },
+    keepLongest(list, limit) {
+      if (list.length <= limit) return list;
+      const kept = new Set([...list].sort((a, b) => this.deadline(a) - this.deadline(b)).slice(-limit));
+      return list.filter((f) => kept.has(f));
+    },
+    // A repeat renews the deadline or keeps the later one, including when the clock was set back.
     failAgain(list, route, kind) {
-      const broken = list.some((f) => f.route === route && f.kind === "broken" && this.failHolds(f));
-      return [...list.filter((f) => f.route !== route), { route, t: nowFn(), kind: broken ? "broken" : kind || "" }];
+      const prior = list.filter((f) => f.route === route && this.failHolds(f));
+      const nextKind = prior.some((f) => f.kind === "broken") ? "broken" : kind || "";
+      const t = Math.max(nowFn(), ...prior.map((f) => this.deadline(f) - this.failLimit(nextKind)));
+      return [...list.filter((f) => f.route !== route), { route, t, kind: nextKind }];
     },
 
     key: (link) => String(link || "").replace(/^#/, "").split("?")[0],
@@ -122,11 +130,11 @@ export function createRouteHealth(deps = {}) {
       };
       if (Array.isArray(m.failedRoutes)) m.failedRoutes.forEach(add);
       if (typeof m.failedRoute === "string" && !out.some((f) => f.route === this.route(m.failedRoute))) add(m.failedRoute);
-      return out.slice(-this.FAILED_KEEP);
+      return this.keepLongest(out, this.FAILED_KEEP);
     },
     savedFailed(m) { return this.savedFails(m).map((f) => f.route); },
     failedFields(list) {
-      const fails = (Array.isArray(list) ? list : []).slice(-this.FAILED_KEEP);
+      const fails = this.keepLongest(list, this.FAILED_KEEP);
       if (!fails.length) return {};
       return {
         failedRoutes: fails.map((f) => f.route),
@@ -152,13 +160,16 @@ export function createRouteHealth(deps = {}) {
       else if (held.length < list.length) this.failedRoutes.set(fk, held);
       return held;
     },
-    // [kind]: "gone", "broken" or "" (failureKind in vera/bridge/playback-session.js)
-    recordFailedRoute(videoId, hash, viewerId, kind) {
+    // Renew once for both stores, using any prior entry that survived either cap.
+    recordFailedRoute(videoId, hash, viewerId, kind, saved = []) {
       const route = this.route(hash);
-      if (!videoId || !route) return;
+      if (!videoId || !route) return saved;
       const fk = this._failKey(videoId, viewerId);
-      this.failedRoutes.set(fk, this.failAgain(this._runFails(videoId, viewerId), route, kind).slice(-16));
+      const run = this._runFails(videoId, viewerId);
+      const failed = this.failAgain([...saved, ...run.filter((f) => f.route === route)], route, kind);
+      this.failedRoutes.set(fk, this.keepLongest([...run.filter((f) => f.route !== route), failed.at(-1)], 16));
       if (this.failedRoutes.size > 64) this.failedRoutes.delete(this.failedRoutes.keys().next().value);
+      return failed;
     },
     recordTransientRoute(videoId, hash, viewerId) {
       const route = this.route(hash);
@@ -210,16 +221,15 @@ export function createRouteHealth(deps = {}) {
     invalidateRoute(videoId, hash, viewerId, kind) {
       const route = this.route(hash);
       if (!videoId || !route) return;
-      this.recordFailedRoute(videoId, route, viewerId, kind);
       const all = this.all(viewerId);
       const m = all[videoId];
+      const failed = this.recordFailedRoute(videoId, route, viewerId, kind, this.savedFails(m));
       const key = this.key(route);
       if (!m) {
-        all[videoId] = { route: null, routeCleared: true, ...this.failedFields(this.failAgain([], route, kind)), t: nowFn() };
+        all[videoId] = { route: null, routeCleared: true, ...this.failedFields(failed), t: nowFn() };
         this._saveAll(viewerId, all);
         return;
       }
-      const failed = this.failAgain(this.savedFails(m), route, kind);
       if (m.route ? this.route(m.route) !== route && m.route !== key : (m.key && m.key !== key)) {
         all[videoId] = this.withFailed(m, failed);
         this._saveAll(viewerId, all);
@@ -391,11 +401,9 @@ export function createRouteHealth(deps = {}) {
         this.invalidateRoute(p.videoId, validRoute, targetViewer, o.kind);
         return fromResumed ? null : { videoId: p.videoId, manual: p.manual };
       } else if (failed) {
-        const kind = o && o.kind;
-        if (validRoute) this.recordFailedRoute(p.videoId, validRoute, targetViewer, kind);
         const kept = all[p.videoId];
         const keptFailed = this.savedFails(kept);
-        const nowFailed = validRoute ? this.failAgain(keptFailed, validRoute, kind) : keptFailed;
+        const nowFailed = validRoute ? this.recordFailedRoute(p.videoId, validRoute, targetViewer, o && o.kind, keptFailed) : keptFailed;
         if (this.same(kept, p.item)) {
           if (nowFailed.length) {
             all[p.videoId] = { route: null, routeCleared: true, ...this.failedFields(nowFailed), t: nowFn() };

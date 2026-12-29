@@ -92,7 +92,7 @@ describe("Play Next when findStream has nothing", () => {
     const played = `#/player/${encodeURIComponent(name)}/a/b/series/${BAD.id}/${encodeURIComponent(videoId)}`;
     const dx = vm.runInNewContext(`({ ${verdictSrc} })`, {
       ...adultCtx({ veraPlayerLinkVerdict: async () => ({ verdict: "allow", st: st(name), meta }), veraAdultTitleLookup: lookup }),
-      veraPlayerLinkRoute, veraStreamMatchesVideo, phoneStreams: null,
+      veraPlayerLinkRoute, veraStreamMatchesVideo, phoneStreams: null, veraLast: { isFailedRoute: () => false },
     });
     const win = { __dxbi: { veraLinkVerdict: dx.veraLinkVerdict, findStream: async () => null, streamHints: () => ({}) } };
     const { nextLinkFor } = createRetryCloseController({ api: { ...createPluginAdapter({ win }), viewer: { current: () => "A" } }, isPhone: true, nextLink, isAiredNext, win });

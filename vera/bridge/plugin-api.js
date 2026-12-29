@@ -237,16 +237,18 @@
     },
     // (P0-A #6, #8, AdultSafetySpec playAnswer) One player link checked now against its own title (looked up when no
     // page holds it): "allow" | "deny" | "unavailable"; only "allow" plays. sameVideo: for a link Vera didn't pick
-    // itself (Stremio's next episode), its file must be that episode's too, else "unavailable"
+    // itself (Stremio's next episode), its file must match and its route must be healthy, else "unavailable"
     veraLinkVerdict: async (link, { sameVideo = false, meta, destinations } = {}) => {
       try {
         const r = await veraPlayerLinkVerdict(link, { destinations, meta: meta?.id ? meta : phoneStreams ? veraReadyMeta(phoneStreams.state) : null });
         if (r.verdict !== "allow" || !sameVideo) return r.verdict;
         const route = veraPlayerLinkRoute(link), videoId = route.videoId || route.metaId;
+        if (veraLast.isFailedRoute(videoId, link)) return "unavailable";
         if (veraStreamMatchesVideo(r.st, videoId, r.meta, route.type)) return "allow";
         // (a later season's file may carry its number in the whole show: only the title's own list can tell)
         const details = r.meta || !/^(?:tt\d+|tmdb:\d+):(?:[2-9]|\d\d+):\d+$/.test(videoId) ? null : await veraAdultTitleLookup(route.type, route.metaId);
-        return details && veraStreamMatchesVideo(r.st, videoId, details, route.type) ? "allow" : "unavailable";
+        return details && veraStreamMatchesVideo(r.st, videoId, details, route.type) &&
+          !veraLast.isFailedRoute(videoId, link) ? "allow" : "unavailable";
       }
       catch (_) { return "unavailable"; }
     },

@@ -119,9 +119,10 @@ stays and only the sound comes from the other file when the two fit; otherwise t
    without reloading the video or flushing the video buffer. Switching back to the video's own audio reads straight from
    `VeraAudioTracks` (`AudioKeptSpec.lean`) with no reload either.
 5. After 10 seconds without sound, or when the link is refused, the video goes on with its own sound and says so.
-6. The language is kept for that series or film, per profile. The next episode without it borrows it by itself, but never
-   switches files by itself. When the viewer picked the stream themselves, the close also tells the page which borrowed
-   language played at the end (`veraHeard`), and the series goes on in that one instead of the language of the video's file.
+6. The audio preference is kept for that series or film, per profile. The next episode without it can borrow it again.
+   Play Next keeps a prepared copy when it already matches the borrowed sound heard at close, or looks for a matching
+   copy then. The close only reports sound from the active, selected borrowed slot after playback advanced on it.
+   Losing a borrowed copy leaves the viewer's audio preference in place.
 
 **How often a host is asked.** TorBox locks a home address out for an hour at about 300 requests a minute, whatever their size.
 `BorrowPace` therefore allows one host 150 at once and then one a second. Never test against a real host without it.

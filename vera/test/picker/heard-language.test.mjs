@@ -72,10 +72,11 @@ describe("the next episode goes on in the language that was heard", () => {
     });
   }
 
-  test("no French copy of the next episode: the same English release, whose sound the player borrows again", () => {
+  test("no French copy of the next episode: keep French in memory and pick the same English release", () => {
     const p = plugin();
     p.watched(ENGLISH_4K, { heard: "French" });
     const items = [p.item(ENGLISH_4K, 2), p.item(ENGLISH_4K.replace("2160p", "720p"), 2)];
+    assert.deepEqual([...p.memory().langs], ["French"]);
     const got = p.veraStreamPicker.selectStreams({ items, videoId: `${SHOW}:1:2`, metaId: SHOW, options: { torrents: true, desiredLangs: ["fra"] }, memory: p.memory(), hints: { useLastStream: true } });
     assert.equal(got.item.hint.filename, EN2);
   });
@@ -141,6 +142,17 @@ describe("the page passes on what the player heard", () => {
       await h.close(a, { timeMs: 600000, veraRendered: true, ...fields });
       assert.equal(JSON.stringify(played), JSON.stringify([[true, false, ...opts]]), JSON.stringify(fields));
     }
+  });
+
+  test("the native close passes the language to Play Next even for an automatic pick", async () => {
+    let heard;
+    const h = pagePlayback({ type: "series", dx: { phone: {
+      veraNextPeek: (_id, opts) => { heard = opts.heard; return { hash: "#/player/next" }; },
+      veraNextCommit: () => "#/player/next",
+    } } });
+    const a = await h.play("#/player/a");
+    await h.close(a, { timeMs: 600000, veraRendered: true, next: true, veraHeard: "French" });
+    assert.equal(heard, "French");
   });
 
   test("a stream that failed tells no language", async () => {

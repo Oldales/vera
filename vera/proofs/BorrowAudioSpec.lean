@@ -350,37 +350,39 @@ theorem never_switches_by_itself (a : Answer) : byItself a ≠ .switch := by cas
   heard at the end. The player tells one only when another copy's sound plays then, on this player; else the page goes by
   the file's name, as it does without borrowing. -/
 
-/-- `BorrowTurns.heard`, told with the close. `lent t`: the language turn `t` got. `ownOn`: the player has one of the video's
-    own tracks on. `elsewhere`: another app went on with the video, with the file's own sound. -/
-def heard (p : Player) (lent : Nat → Nat) (ownOn elsewhere : Bool) : Option Nat :=
-  if ownOn || elsewhere then none else match p.sound with | .borrowed t => some (lent t) | _ => none
+/-- It takes the current borrowed slot actually selected by the player, with sound that advanced on it. -/
+def heard (p : Player) (lang active selected : Option Nat) (played elsewhere : Bool) : Option Nat :=
+  match p.sound, active with
+  | .borrowed _, some slot => if selected == some slot && played && !elsewhere then lang else none
+  | _, _ => none
 
-/-- The languages kept with the choice. `file`: what the file's name says. -/
 def keptLanguages (told : Option Nat) (file : List Nat) : List Nat := match told with | some l => [l] | none => file
 
-/-- A language is only told when that copy's sound plays: never made up. -/
-theorem heard_plays (p : Player) (lent : Nat → Nat) (o e : Bool) (l : Nat) (h : heard p lent o e = some l) :
-    ∃ t, p.sound = .borrowed t ∧ l = lent t := by
-  unfold heard at h
-  split at h
-  · simp at h
-  · split at h
-    · rename_i t ht; exact ⟨t, ht, (Option.some.inj h).symm⟩
-    · simp at h
+theorem selected_and_played (p : Player) (lang slot selected : Option Nat) (played : Bool) (l : Nat)
+    (h : heard p lang slot selected played false = some l) :
+    ∃ n, slot = some n ∧ selected = some n ∧ played = true ∧ lang = some l := by
+  cases hs : p.sound <;> cases slot <;> simp_all [heard]
+theorem switching_isnt_heard (p : Player) (lang : Option Nat) (turn oldSlot newSlot : Nat)
+    (h : p.sound = .borrowed turn) (different : oldSlot ≠ newSlot) :
+    heard p lang (some newSlot) (some oldSlot) true false = none := by
+  simp [heard, h, different]
 
-/-- Sound that plays from another copy is what's kept, whatever the file's name says. -/
-theorem borrowed_is_kept (p : Player) (lent : Nat → Nat) (t : Nat) (file : List Nat) (h : p.sound = .borrowed t) :
-    keptLanguages (heard p lent false false) file = [lent t] := by simp [heard, h, keptLanguages]
+theorem lost_isnt_kept (p : Player) (lang slot selected : Option Nat) (t : Nat) (played : Bool) (file : List Nat)
+    (h : p.sound = .borrowed t) :
+    keptLanguages (heard (step p (.lost t)) lang slot selected played false) file = file ∧
+    keptLanguages (heard (step p .pickOwn) lang slot selected played false) file = file := by
+  cases slot <;> simp [heard, step, h, keptLanguages]
 
-/-- Lost or switched off before the end, the file's name counts again. -/
-theorem lost_isnt_kept (p : Player) (lent : Nat → Nat) (t : Nat) (o e : Bool) (file : List Nat) (h : p.sound = .borrowed t) :
-    keptLanguages (heard (step p (.lost t)) lent o e) file = file ∧
-    keptLanguages (heard (step p .pickOwn) lent o e) file = file := by
-  cases o <;> cases e <;> simp [heard, step, h, keptLanguages]
+/-- With a known heard language, a prepared pick must explicitly match it or have been picked with it. -/
+def reuseNext (heard picked : Option Nat) (fits : Bool) : Bool :=
+  heard.isNone || heard == picked || fits
 
-/-- Another language on its way isn't heard yet: the one that plays is kept. -/
-theorem on_its_way_isnt_kept (p : Player) (lent : Nat → Nat) (o e : Bool) : heard (step p .pick) lent o e = heard p lent o e := by
-  cases o <;> cases e <;> cases hs : p.sound <;> simp [heard, step, hs]
+theorem keep_matching_next (l : Nat) (picked : Option Nat) : reuseNext (some l) picked true = true := by
+  simp [reuseNext]
+
+theorem redo_mismatched_next (l : Nat) (picked : Option Nat) (h : picked ≠ some l) :
+    reuseNext (some l) picked false = false := by
+  simp [reuseNext, Ne.symm h]
 
 /-! ## 7. How much is there before it plays
 
