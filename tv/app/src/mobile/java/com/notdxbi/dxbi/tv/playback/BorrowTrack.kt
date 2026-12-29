@@ -37,6 +37,8 @@ class BorrowTrack(
     private var jump: Long? = null
     private var wanted = false
     private var resetReader = false
+    private var playingFromUs = Long.MAX_VALUE
+    private var firstReadUs = Long.MAX_VALUE
     private var begun = false
     private var ended = false
     private var closed = false
@@ -63,9 +65,15 @@ class BorrowTrack(
         go(timeUs)
     }
 
+    /** The player has advanced through sound read from this selection. */
+    fun playedAt(timeUs: Long): Boolean = synchronized(lock) {
+        !closed && timeUs > maxOf(playingFromUs, firstReadUs)
+    }
+
     /** The player plays another track for now */
     fun rest() = synchronized(lock) {
         wanted = false
+        firstReadUs = Long.MAX_VALUE
         resetRead()
     }
 
@@ -98,6 +106,8 @@ class BorrowTrack(
             if (closed) return
             wanted = true
             place = timeUs
+            playingFromUs = timeUs
+            firstReadUs = Long.MAX_VALUE
             // (it's on its way there)
             if (!seeking && samples.isEmpty() && !ended && kotlin.math.abs(timeUs - from) < NEAR_US && (jump != null || begun)) {
                 lock.notifyAll()
@@ -248,7 +258,10 @@ class BorrowTrack(
                     buffer.ensureSpaceForWrite(s.data.size)
                     buffer.data!!.put(s.data)
                 }
-                if (flags and SampleStream.FLAG_PEEK == 0) at++
+                if (flags and SampleStream.FLAG_PEEK == 0) {
+                    if (flags and SampleStream.FLAG_OMIT_SAMPLE_DATA == 0) firstReadUs = minOf(firstReadUs, s.timeUs)
+                    at++
+                }
                 return C.RESULT_BUFFER_READ
             }
         }

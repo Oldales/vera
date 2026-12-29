@@ -7,6 +7,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
+import androidx.media3.common.PlaybackException
 import com.notdxbi.dxbi.tv.playback.NetSpeedLearner
 import com.notdxbi.dxbi.tv.playback.PlaybackHealthEngine
 import com.notdxbi.dxbi.tv.playback.PlaybackState
@@ -18,6 +19,7 @@ import com.notdxbi.dxbi.tv.playback.VeraNetSpeedCore
 import com.notdxbi.dxbi.tv.playback.VeraQualityChoice
 import com.notdxbi.dxbi.tv.playback.VeraStallVerdict
 import com.notdxbi.dxbi.tv.playback.VeraThroughput
+import com.notdxbi.dxbi.tv.playback.veraBlamesConnection
 
 /**
  * Pure-JVM end-to-end simulation tests for [PlaybackHealthEngine] and [RetryEpisodeTracker],
@@ -666,6 +668,22 @@ class PlaybackHealthEngineTest {
     // -----------------------------------------------------------------------------------------------
     // 7. gaveUpOnBandwidth(), trouble(), stats(), and closing outcomes
     // -----------------------------------------------------------------------------------------------
+
+    // A broken file, or one the decoder can't play, isn't the connection's doing (StreamRetrySpec.lean, withSlowConnection)
+    @Test
+    fun aSlowConnectionIsNotBlamedForAFileThatDoesNotPlay() {
+        listOf(
+            PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED, PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
+            PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED, PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED,
+            PlaybackException.ERROR_CODE_DECODER_INIT_FAILED, PlaybackException.ERROR_CODE_DECODING_FAILED,
+            PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES, PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED,
+        ).forEach { assertFalse(PlaybackException.getErrorCodeName(it), veraBlamesConnection(it)) }
+        listOf(
+            PlaybackException.ERROR_CODE_UNSPECIFIED, PlaybackException.ERROR_CODE_TIMEOUT, PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED, PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+            PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
+        ).forEach { assertTrue(PlaybackException.getErrorCodeName(it), veraBlamesConnection(it)) }
+    }
 
     @Test
     fun gaveUpOnBandwidthTroubleAndStatsReportAccurateDiagnostics() {

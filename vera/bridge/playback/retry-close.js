@@ -101,16 +101,16 @@ export function createRetryCloseController({
     return check ? !!check(st) : true;
   };
 
-  async function nextLinkFor(state, stillWanted = () => true, { closeTarget } = {}) {
+  async function nextLinkFor(state, stillWanted = () => true, { closeTarget, heard } = {}) {
     const castOnly = closeTarget === "Cast";
     const sel = state && state.selected;
     const mp = sel && sel.metaRequest && sel.metaRequest.path;
     if (!isAiredNext(state?.nextVideo)) return null;
     if (api.streams.hasFindStream() && mp && state.nextVideo) {
       const h = api.streams.hints(sel.stream);
-      const media = { type: mp.type, metaId: mp.id, videoId: state.nextVideo.id, hints: { bingeGroup: h.bingeGroup, quality: h.quality } };
+      const media = { type: mp.type, metaId: mp.id, videoId: state.nextVideo.id, hints: { bingeGroup: h.bingeGroup, quality: h.quality, ...(heard ? { heard } : {}) } };
       const findOpts = castOnly ? { replace: true, timeoutMs: 8000, target: "Cast" } : { replace: true, timeoutMs: 8000 };
-      const found = await api.streams.findStream(media, stillWanted, findOpts).catch(() => null);
+      const found = await api.streams.findStream(media, stillWanted, { ...findOpts, nextEpisode: true }).catch(() => null);
       if (!stillWanted()) return null;
       if (found && found.link) {
         const foundLink = found.link.startsWith("#") ? found.link : `#${found.link}`;
@@ -242,14 +242,20 @@ export function createRetryCloseController({
     const outcome = classifyCloseOutcome({ error, veraFailed, veraResumed, veraRendered, playedMs: veraPlayedMs });
     let veraWas = null;
     if (api.streams.hasPlayed() && !veraSwitch) {
+      // (kind: how long the link is skipped. heard: the language of the sound that played, when it wasn't the video's own)
+      const more = {
+        ...(outcome.closeTransient ? { transient: true } : {}),
+        ...(outcome.kind ? { kind: outcome.kind } : {}),
+        ...(outcome.played10 && closing.veraHeard ? { heard: closing.veraHeard } : {}),
+      };
       veraWas = veraResumed
         ? api.streams.played(outcome.played10, outcome.closeFailed, {
             playbackId: closing.playbackId,
             viewer: closing.viewer,
             linkFailed: !!(outcome.closeFailed && outcome.linkError && !outcome.transient),
-            ...(outcome.closeTransient ? { transient: true } : {}),
+            ...more,
           })
-        : api.streams.played(outcome.played10, outcome.closeFailed, ...(outcome.closeTransient ? [{ transient: true }] : []));
+        : api.streams.played(outcome.played10, outcome.closeFailed, ...(Object.keys(more).length ? [more] : []));
     }
     return { veraWas, outcome };
   }
@@ -349,7 +355,8 @@ export function createRetryCloseController({
       link = null;
     } else {
       let veraPicked = null;
-      const nextOpts = castOnly ? { force: true, target: "Cast" } : { force: true };
+      const nextOpts = castOnly ? { force: true, target: "Cast" }
+        : { force: true, ...(closing.veraHeard ? { heard: closing.veraHeard.trim() } : {}) };
       if (api.nextUp.hasPeek(PHONE)) {
         veraNextCandidate = api.nextUp.peek(PHONE, playbackId, nextOpts);
         if (!veraNextCandidate) {
@@ -358,7 +365,7 @@ export function createRetryCloseController({
         }
         if (veraNextCandidate && veraNextCandidate.hash) veraPicked = veraNextCandidate.hash;
       } else {
-        veraPicked = castOnly ? null : api.nextUp.link(PHONE);
+        veraPicked = castOnly ? null : api.nextUp.link(PHONE, nextOpts);
         if (!veraPicked) {
           veraPicked = await api.nextUp.linkAsync(PHONE, 8000, nextOpts).catch(() => null);
           if (!current()) return { aborted: true };
@@ -373,11 +380,11 @@ export function createRetryCloseController({
         const mp = ps && ps.selected && ps.selected.metaRequest && ps.selected.metaRequest.path;
         const nvId = ps && ps.nextVideo && ps.nextVideo.id;
         nextTarget = mp && mp.type && mp.id && nvId ? { type: String(mp.type), metaId: String(mp.id), videoId: String(nvId) } : null;
-        const stillWanted = () => session.isActive(closing) && closing.viewer === veraViewerAt() && !closing.veraNextCancelled &&
+        const stillWanted = () => session.isActive(closing) && mayWrite(closing) && !closing.veraNextCancelled &&
           (loc.hash === hash || (nextTarget ? matchesNextDetail(loc.hash, nextTarget) : false));
         findingNext = true;
         session.setFindingNext(closing, (h) => (nextTarget ? matchesNextDetail(h, nextTarget) : false));
-        link = await nextLinkFor(ps, stillWanted, { closeTarget });
+        link = await nextLinkFor(ps, stillWanted, { closeTarget, heard: nextOpts.heard });
         session.setFindingNext(closing, null);
       }
     }
@@ -603,7 +610,7 @@ export function createRetryCloseController({
       let { link, veraNextCandidate } = nextRes;
       const { findingNext, nextTarget } = nextRes;
       const stillCurrent = findingNext
-        ? (session.isActive(closing) && closing.viewer === veraViewerAt() && (loc.hash === hash || (nextTarget ? matchesNextDetail(loc.hash, nextTarget) : false)))
+        ? (session.isActive(closing) && mayWrite(closing) && (loc.hash === hash || (nextTarget ? matchesNextDetail(loc.hash, nextTarget) : false)))
         : current();
       if (!stillCurrent) return;
       const nextCancelled = cancelled();

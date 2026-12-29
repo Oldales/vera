@@ -703,6 +703,54 @@ def byItself (a : Answer) : Answer := match a with | .switch => .stay | a => a
 
 theorem never_switches_by_itself (a : Answer) : byItself a ≠ .switch := by cases a <;> simp [byItself]
 
+/-! What the series remembers for the next pick (`rememberQuickPlay` in `vera/picker/route-health.js`) is the language that was
+  heard at the end. The player tells one only when another copy's sound plays then, on this player; else the page goes by
+  the file's name, as it does without borrowing. -/
+
+/-- It takes the current borrowed slot actually selected by the player, with sound that advanced on it. -/
+def heard (p : Player) (lang active selected : Option Nat) (played elsewhere : Bool) : Option Nat :=
+  match p.sound, active with
+  | .borrowed _, some slot => if selected == some slot && played && !elsewhere then lang else none
+  | _, _ => none
+
+def keptLanguages (told : Option Nat) (file : List Nat) : List Nat := match told with | some l => [l] | none => file
+
+theorem selected_and_played (p : Player) (lang slot selected : Option Nat) (played : Bool) (l : Nat)
+    (h : heard p lang slot selected played false = some l) :
+    ∃ n, slot = some n ∧ selected = some n ∧ played = true ∧ lang = some l := by
+  cases hs : p.sound <;> cases slot <;> simp_all [heard]
+theorem switching_isnt_heard (p : Player) (lang : Option Nat) (turn oldSlot newSlot : Nat)
+    (h : p.sound = .borrowed turn) (different : oldSlot ≠ newSlot) :
+    heard p lang (some newSlot) (some oldSlot) true false = none := by
+  simp [heard, h, different]
+
+theorem lost_isnt_kept (p : Player) (lang slot selected : Option Nat) (t : Nat) (played : Bool) (file : List Nat)
+    (h : p.sound = .borrowed t) :
+    keptLanguages (heard (step p (.lost t)) lang slot selected played false) file = file ∧
+    keptLanguages (heard (step p .pickOwn) lang slot selected played false) file = file := by
+  cases slot <;> simp [heard, step, h, keptLanguages]
+
+/-- The languages the series' choice has after a close. A stream the viewer picked brings its own; one that started by itself
+    (Play Next, a resume) changes only what the player told, and nothing when it told nothing. -/
+def choiceAfter (picked : Bool) (told : Option Nat) (file old : List Nat) : List Nat :=
+  if picked then keptLanguages told file else keptLanguages told old
+
+theorem heard_is_kept_however_it_started (picked : Bool) (l : Nat) (file old : List Nat) :
+    choiceAfter picked (some l) file old = [l] := by
+  cases picked <;> rfl
+theorem automatic_start_alone_changes_nothing (file old : List Nat) : choiceAfter false none file old = old := rfl
+
+/-- With a known heard language, a prepared pick must explicitly match it or have been picked with it. -/
+def reuseNext (heard picked : Option Nat) (fits : Bool) : Bool :=
+  heard.isNone || heard == picked || fits
+
+theorem keep_matching_next (l : Nat) (picked : Option Nat) : reuseNext (some l) picked true = true := by
+  simp [reuseNext]
+
+theorem redo_mismatched_next (l : Nat) (picked : Option Nat) (h : picked ≠ some l) :
+    reuseNext (some l) picked false = false := by
+  simp [reuseNext, Ne.symm h]
+
 /-! ## 7. How much is there before it plays
 
   Milliseconds of sound. The track serves the player once it has `startMs` ahead of it (`BorrowTrack.START_US`), and the
