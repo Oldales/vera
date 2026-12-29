@@ -91,6 +91,8 @@ class BorrowedAudio(
     /** The video's own sound that played last: it's back when the other is lost */
     private var own: TrackSelectionOverride? = null
     private var starvedMs = 0L
+    /** [track] gets ready to be heard again, and the video's own sound plays until then */
+    private var returning = false
     /** The last episode's sound was looked for, or the viewer has chosen since */
     private var started = false
     private var playedMs = 0L
@@ -123,7 +125,7 @@ class BorrowedAudio(
             val seek = reason == Player.DISCONTINUITY_REASON_SEEK || reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT
             if (!BorrowRules.isJump(old.positionMs, new.positionMs, seek)) return
             filmWatch.reset()
-            trying?.seek(new.positionMs * 1000)
+            (if (returning) track else trying)?.seek(new.positionMs * 1000)
         }
     }
 
@@ -211,21 +213,62 @@ class BorrowedAudio(
         prefs.borrowed = null
     }
 
-    /** The viewer chose the borrowed one in the list again */
-    fun pickAgain() {
+    /**
+     * The viewer chose the borrowed one in the list again. [select] has the player read it: at once when it plays already or enough of it
+     * is there, else the video goes on with its own sound until then, as with a first pick (`turnsNow` in the proof).
+     */
+    fun pickAgain(select: () -> Unit) {
         if (!stillAllowed()) return
         val language = has ?: return
-        // (it was just lost, and the spare is on its way)
-        if (failoverJob?.isActive == true) return
+        val which = track ?: return
+        val exo = exo ?: return
+        // (it was just lost, and the spare is on its way; or it's getting ready already)
+        if (failoverJob?.isActive == true || returning) return
+        val plays = turns.sound == BorrowTurns.Sound.BORROWED
         stop()
-        trackTurn = turns.pick()
-        turns.found(trackTurn, BorrowTurns.Answer.BORROW)
+        val turn = turns.pick()
+        trackTurn = turn
         remember(language)
+        fun ready(): Boolean {
+            val at = exo.currentPosition * 1000
+            which.follow(at, buffered(exo))
+            return BorrowRules.turnsNow(plays, which.aheadUs(at) / 1000)
+        }
+        if (!plays) which.prime(exo.currentPosition * 1000, buffered(exo))
+        if (ready()) {
+            turns.found(turn, BorrowTurns.Answer.BORROW)
+            return select()
+        }
+        returning = true
+        getting = language
+        failed -= language
+        onWorking()
+        asking = scope.launch {
+            val began = now()
+            while (!which.over && stillAllowed() && now() - began < PRIME_MS && !ready()) delay(150)
+            val there = !which.over && stillAllowed() && ready()
+            asking = null
+            returning = false
+            getting = null
+            onWorking()
+            if (there) {
+                turns.found(turn, BorrowTurns.Answer.BORROW)
+                select()
+            } else {
+                // (its copy is gone: looked for as if it was never there)
+                turns.found(turn, BorrowTurns.Answer.STAY)
+                if (track === which) drop()
+                pick(language)
+            }
+        }
     }
 
     private fun stop() {
         asking?.cancel()
         asking = null
+        // (the player never came to read it, so nobody else says it may rest)
+        if (returning) track?.rest()
+        returning = false
         val failing = failoverJob?.isActive == true
         failoverJob?.cancel()
         failoverJob = null
@@ -668,7 +711,7 @@ class BorrowedAudio(
         }
         // (while the spare is on its way it has a time of its own)
         val which = track ?: return
-        if (failoverJob?.isActive == true) return
+        if (failoverJob?.isActive == true || returning) return
         // (a file read whole takes much of the line, which can have become slower since it was measured: the film comes first)
         if (wholeBps == 0L || !exo.playWhenReady || turns.sound != BorrowTurns.Sound.BORROWED) filmWatch.reset()
         else if (filmWatch.loses(now(), buffered(exo))) return lost(which, IOException("the line isn't enough for both"))

@@ -74,6 +74,8 @@ object BorrowRules {
     const val ENOUGH_MS = FRONT_MS + 5_000L
     /** The player turns to borrowed sound with this much there. A thin film's low-token stream opens again below it. */
     const val READY_MS = 3_500L
+    /** A borrowed sound picked again, with [aheadMs] of it there for where the video is */
+    fun turnsNow(plays: Boolean, aheadMs: Long): Boolean = plays || aheadMs >= READY_MS
     /** When the film has little buffered, a low-token stream stops once sound is ready plus a small margin */
     const val READY_MARGIN_MS = 5_500L
     /** Below this much video buffered, the film must not share half the line for long */

@@ -508,6 +508,18 @@ def heardIn : List Move → Nat
   | .heard ms :: rest => ms + heardIn rest
   | _ :: rest => heardIn rest
 
+/-- A borrowed sound picked again after the video's own played for a while: whether the player turns to it at once. Else the
+    video's own plays until it does, as with a first pick. -/
+def turnsNow (plays : Bool) (aheadMs : Nat) : Bool := plays || decide (readyMs ≤ aheadMs)
+
+/-- So the picture never waits for a sound that isn't there: what it turns to plays already, or has its first seconds. -/
+theorem again_never_stops_the_film (plays : Bool) (aheadMs : Nat) (h : turnsNow plays aheadMs = true) :
+    plays = true ∨ readyMs ≤ aheadMs := by simpa [turnsNow] using h
+
+/-- One that has it all there comes at once, and one that has nothing never does. -/
+theorem again_at_once (aheadMs : Nat) (h : readyMs ≤ aheadMs) : turnsNow false aheadMs = true := by simp [turnsNow, h]
+theorem again_waits_for_sound : turnsNow false 0 = false := by decide
+
 /-- What was already heard toward the next open -/
 def toward (front gap : Nat) (f : Front) : Nat := if f.streams then 0 else front + gap - f.ahead
 
