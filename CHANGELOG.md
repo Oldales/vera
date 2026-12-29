@@ -24,7 +24,8 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
     a file with its times out of order, or one that takes too much memory, no longer closes Vera (`BorrowTrack.kt`); Dialogue boost and
     Night mode follow a change in the number of channels at the right moment (`SoundMode.kt`).
 - **Vera Beta says what closed it (Android phone and tablet):** the next start shows where in the app it happened, to copy and send
-  (`VeraExit.kt`, `VeraCrashNote.kt`). Only in the beta, only on the phone: nothing is sent. Each beta's run on GitHub
+  (`VeraExit.kt`, `VeraCrashNote.kt`). For a crash below the app's own code it reads the thread that crashed out of Android's own
+  record (`VeraTombstone.kt`). Only in the beta, only on the phone: nothing is sent. Each beta's run on GitHub
   keeps the names to read it with for 30 days (`vera-beta-mobile-names`, for R8's `retrace`).
 
 - **Audio from another copy (native Android TV beta):** the TV player's *Audio* menu also lists languages only another copy has, with

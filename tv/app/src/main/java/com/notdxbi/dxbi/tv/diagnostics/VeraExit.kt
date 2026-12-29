@@ -19,7 +19,7 @@ internal object VeraExit {
 
     @androidx.annotation.RequiresApi(Build.VERSION_CODES.R)
     private fun exits(context: Context): List<ApplicationExitInfo> =
-        context.getSystemService(ActivityManager::class.java)?.getHistoricalProcessExitReasons(context.packageName, 0, 8).orEmpty()
+        context.getSystemService(ActivityManager::class.java)?.getHistoricalProcessExitReasons(context.packageName, 0, 0).orEmpty()
             .filter { it.processName == context.packageName }
 
     @androidx.annotation.RequiresApi(Build.VERSION_CODES.R)
@@ -43,36 +43,39 @@ internal object VeraExit {
         e.javaClass.name + e.stackTrace.take(18).joinToString("") { "\n  ${it.className}.${it.methodName}:${it.lineNumber}" }
     }
 
-    /** What the last crash was, once; null: there was none since the last time this was asked. Off the main thread. */
+    /** What the last crashes were, once, the newest first; null: there was none since the last time this was asked. Off the main thread. */
     fun news(context: Context): String? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
         val prefs = context.getSharedPreferences(SEEN, Context.MODE_PRIVATE)
-        val last = exits(context).firstOrNull(::crashed) ?: return null
-        if (last.timestamp <= prefs.getLong("seen", 0)) return null
-        prefs.edit().putLong("seen", last.timestamp).apply()
+        val since = prefs.getLong(SHOWN, 0)
+        val new = exits(context).filter { it.timestamp > since && crashed(it) }.sortedByDescending { it.timestamp }.take(3)
+        if (new.isEmpty()) return null
+        prefs.edit().putLong(SHOWN, new.first().timestamp).apply()
+        // (only the last error is kept)
+        val kept = new.firstOrNull { it.reason == ApplicationExitInfo.REASON_CRASH }
+        return new.joinToString("\n") { told(context, it, it === kept) }
+    }
+
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.R)
+    private fun told(context: Context, exit: ApplicationExitInfo, kept: Boolean): String {
         val more = try {
-            if (last.reason == ApplicationExitInfo.REASON_CRASH) File(context.filesDir, CRASH).takeIf { it.exists() }?.readText()
-            else last.traceInputStream?.use { words(it.readBytes().copyOf(MOST)) }
+            when (exit.reason) {
+                ApplicationExitInfo.REASON_CRASH -> if (kept) File(context.filesDir, CRASH).takeIf { it.exists() }?.readText() else null
+                ApplicationExitInfo.REASON_CRASH_NATIVE -> exit.traceInputStream?.use { VeraTombstone.read(it.readBytes()) ?: "its trace couldn't be read" } ?: "the phone has no trace of it"
+                ApplicationExitInfo.REASON_ANR -> exit.traceInputStream?.use { mainThread(it.bufferedReader().lineSequence()) }
+                else -> null
+            }
         } catch (e: IOException) {
             "its trace couldn't be read (${e.javaClass.simpleName})"
         }
-        return "Reason ${last.reason}, status ${last.status}, memory ${last.pss / 1024} MB\n${last.description.orEmpty()}\n${more.orEmpty()}".take(6000)
+        val time = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.ROOT).format(java.util.Date(exit.timestamp))
+        return "$time, reason ${exit.reason}, status ${exit.status}, memory ${exit.pss / 1024} MB, Android ${Build.VERSION.SDK_INT}\n${exit.description.orEmpty()}\n${more.orEmpty()}".take(9000)
     }
 
-    /** The words in a native crash's trace: its signal, libraries and functions. The rest of that file is numbers. */
-    fun words(trace: ByteArray): String {
-        val out = StringBuilder()
-        val word = StringBuilder()
-        var had = ""
-        for (b in trace) {
-            val c = b.toInt()
-            if (c in 32..126) { word.append(c.toChar()); continue }
-            val w = word.toString()
-            word.clear()
-            if (w.length >= 6 && w != had && out.length < 5000 && "://" !in w) { out.append(w).append('\n'); had = w }
-        }
-        return out.toString()
-    }
+    /** Where the main thread was when Vera stopped answering */
+    fun mainThread(lines: Sequence<String>): String =
+        lines.dropWhile { !it.startsWith("\"main\"") }.takeWhile { it.isNotBlank() }.filter { "://" !in it }.take(45).joinToString("\n")
 
-    private const val MOST = 48 * 1024
+    /** (a new name: the first notes left out the thread that crashed, so those crashes are told once more) */
+    private const val SHOWN = "shown"
 }
