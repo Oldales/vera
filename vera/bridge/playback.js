@@ -49,6 +49,11 @@ export function createPlaybackHandoff({
   const native = host.native;
   const bridge = host.raw;
   const PHONE = host.capabilities.phone;
+  // The same file on another server when a link fails (StreamRetrySpec.lean, section 8): Android's native screens, phone and
+  // TV. Not the iPhone (serverUp), nor the web TV app, which goes on as it did.
+  const mirrorsEnabled = (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ !== "tv") &&
+    !host.capabilities.serverUp && host.capabilities.nativeFetch;
+  if (window.__dxbiTv) window.__dxbiTv.sameFileMirrors = mirrorsEnabled; // (up-next.js keeps the next episode's too)
   const core = hub.core;
   const api = plugin || createPluginAdapter({ win: window });
   const dismissTorrentPrompt = (owner) => {
@@ -208,6 +213,7 @@ export function createPlaybackHandoff({
     playerState,
     pickSubtitles,
     isPhone: PHONE,
+    mirrorsEnabled,
     loc: location,
     doc: document,
     nav: navigator,
@@ -254,6 +260,7 @@ export function createPlaybackHandoff({
     playerState,
     pluginName: PLUGIN_FILENAME,
     isPhone: PHONE,
+    mirrorsEnabled,
     loc: location,
     hist: { back: goBack },
     win: window,
@@ -319,6 +326,7 @@ export function createPlaybackHandoff({
     note,
     toast,
     isPhone: PHONE,
+    mirrorsEnabled,
     stopPartyPoll,
     discardNextRoute,
     startHandoff,
@@ -807,6 +815,7 @@ export function createPlaybackHandoff({
       ...veraInfo,
       hasNextSent: !!info.next,
       veraNext: info.veraNext?.length ? info.veraNext : (info.qualities || []).map((item) => item.link),
+      ...(Array.isArray(info.veraMirrors) && info.veraMirrors.length ? { veraMirrors: info.veraMirrors.slice(0, 3) } : {}),
       veraTried: info.veraTried || [],
       started: Date.now(),
       resumed: true,
