@@ -133,7 +133,7 @@ internal val LONG = mapOf(
     "veraAiBillboard" to "With OpenRouter and TMDB keys, AI curates the Home billboard for your taste and leans toward standout recent stream-ready releases (skipped for kids profiles; Top rated stays on acclaimed classics).",
     "veraAiPosterCheck" to "With an OpenRouter key, AI looks at the billboard's textless posters from TMDB and skips ones that still have a title or logo printed on them.",
     "veraOriginalAudio" to "Anime, and films and shows from Japan or South Korea, play in Japanese or Korean when the file has it, then in your audio language.",
-    "player.seekPreviews" to "Shows a small picture above your finger as you drag the seek bar, using a small copy on Wi-Fi so playback isn't slowed down. Never runs on mobile data, metered networks or VPNs, and never saves pictures of 18+ titles to storage.",
+    "player.seekPreviews" to "Shows a small picture of that moment above your finger as you drag the seek bar. Only on Wi-Fi, and only when there's a small copy of the same video. The pictures stay on this phone, none of 18+ titles. Off deletes them.",
 )
 
 /** Settings that only work with another one on: the other's key, and what the row says meanwhile */

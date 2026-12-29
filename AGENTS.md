@@ -320,7 +320,11 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   (`restAt`). A film that isn't loading (`isLoading`) needs no line. The loader releases any open stream after a seek, track change, hopping fallback, or enough sound.
   `BorrowSource` must not lower the buffered position: Media3 calls a player stuck that has under 500 ms and loads nothing.
   The track holds back its own readiness instead.
-- **Seek previews (phone only, `SeekPreviewSpec.lean`, `SeekPreview*.kt`, `vera/playback/seek-preview.js`):** dragging the seek bar shows a small picture (`160×90` upright, `192×108` sideways) above the thumb with the time and chapter/part name beneath it, decoded one keyframe at a time by a persistent **software-only** `MediaCodec` decoder on a low-priority thread from a same-length, cached, 8-bit SDR H.264/HEVC copy (<= 720p, <= 5 Mb/s) or the film itself when small. Pauses while buffering or while borrowed audio is busy, stays off on mobile data, metered networks, VPNs, slow lines (< 15 Mb/s), and low-RAM devices, enforces stricter `BorrowPace` floors (`80` idle, `40` drag), never writes 18+ frames to disk, and never seeks until release. Toggle: Settings → Player → *Seek previews* (`player.seekPreviews`, default on).
+- **Seek previews (phone only, `SeekPreviewSpec.lean`, `SeekPreview*.kt`, `vera/playback/seek-preview.js`, how it works in
+  [tv/README.md](tv/README.md)):** single keyframes of a small copy of the same length (or the film itself), read over `BorrowLink` and decoded in software.
+  `SeekPreviewRules.envBlockReason` says when nothing may be read, also while a read is under way (`guardRead`). Only a copy that says it's cached
+  is opened, since nobody asked for it. No picture and none coming means the plain time, never an empty box (`mayWait`).
+  The saved pictures show what someone watched: `SeekPreviewCache.clearAll` and `clearViewer` go with every way to delete data.
 - **The dialogue's edge** is a hairline and a soft shade, parts of the text's size (`VeraSubtitleEdge.kt`); Media3's own
   is a hard 2dp whatever the size.
 - **Casting:** Google Cast's first start takes 0.15–0.25 s, so a title page starts it once drawn, mostly in the

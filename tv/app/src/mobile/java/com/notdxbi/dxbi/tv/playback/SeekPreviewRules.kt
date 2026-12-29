@@ -8,6 +8,8 @@ enum class SeekPreviewMode { IDLE, DRAG }
 /** Current playback, network, and device conditions governing whether C2 may fetch or decode frames. */
 data class SeekPreviewEnv(
     val enabled: Boolean,
+    /** Not in the background, and not the small window */
+    val onScreen: Boolean,
     val wifiOrEthernet: Boolean,
     val metered: Boolean,
     val vpn: Boolean,
@@ -80,6 +82,12 @@ object SeekPreviewRules {
     const val ADAPTIVE_W_MIN = 24 * 1024
     const val ADAPTIVE_W_MAX = 128 * 1024
     const val MOST_FRAME_BYTES = 1024 * 1024
+    /** What one request asks for at most: it's all in memory at once, twice for a moment */
+    const val MOST_BATCH_BYTES = 4 * 1024 * 1024
+    /** The empty tile makes way for the plain time after this long */
+    const val MOST_WAIT_MS = 2_000L
+    /** This many pictures that couldn't be read, and none that could: this copy won't do */
+    const val MOST_FAILED = 6
 
     const val PORTRAIT_CARD_W = 160f
     const val PORTRAIT_CARD_H = 90f
@@ -97,6 +105,7 @@ object SeekPreviewRules {
 
     fun envBlockReason(env: SeekPreviewEnv): String? {
         if (!env.enabled) return "setting off"
+        if (!env.onScreen) return "not on screen"
         if (!env.wifiOrEthernet) return "not wifi/ethernet"
         if (env.metered) return "metered"
         if (env.vpn) return "vpn"
@@ -132,10 +141,12 @@ object SeekPreviewRules {
             maySpendPace(mode, env.paceLeft) &&
             (mode == SeekPreviewMode.DRAG || env.bufferedMs >= IDLE_BUFFER_MS)
 
-    /** Adult (18+) titles are RAM-only and never persisted to disk; revoked viewers also block writes. */
-    fun mayWriteDisk(isAdultTitle: Boolean, stillAllowed: Boolean): Boolean = !isAdultTitle && stillAllowed
+    /** Pictures of an 18+ title stay in memory. [cleared]: the saved ones were deleted since this player opened. */
+    fun mayWriteDisk(adult: Boolean, stillAllowed: Boolean, viewerKnown: Boolean, cleared: Boolean): Boolean =
+        !adult && stillAllowed && viewerKnown && !cleared
 
-    fun mayShowFrame(stillAllowed: Boolean): Boolean = stillAllowed
+    /** The empty tile: only while a picture of this drag is on its way, and not for long */
+    fun mayWait(coming: Boolean, waitedMs: Long): Boolean = coming && waitedMs < MOST_WAIT_MS
 
     fun totalSlots(durationMs: Long): Int =
         if (durationMs <= 0L) 0 else ((durationMs + SLOT_MS - 1L) / SLOT_MS).toInt().coerceAtLeast(1)
@@ -168,6 +179,12 @@ object SeekPreviewRules {
             .sortedWith(compareBy({ abs(it - center) }, { it }))
             .take(maxCount)
     }
+
+    /**
+     * Whether a drag asks for [batch] now. With the finger's own picture there, a few more at the edge can wait: one request for
+     * every ten seconds the finger moves would empty the host's allowance in one drag.
+     */
+    fun worthAsking(targetSlot: Int, batch: List<Int>): Boolean = targetSlot in batch || batch.size >= DRAG_WINDOW_RADIUS
 
     /** Picks up to [maxCount] uncached coarse 60 s anchor slots across the whole film. */
     fun nextIdleBatch(
@@ -241,13 +258,18 @@ object SeekPreviewRules {
             isEightBitSdrColour(colourPrimaries, transferCharacteristics)
     }
 
-    /** Preview card size in dp matching video aspect clamped to 4:3..2.39:1. */
-    fun cardSizeDp(aspect: Float, sideways: Boolean): Pair<Float, Float> {
+    /** A picture's size in memory: [THUMB_WIDTH] on its longer side */
+    fun pictureSize(aspect: Float): Pair<Int, Int> =
+        if (aspect >= 1f) THUMB_WIDTH to (THUMB_WIDTH / aspect).toInt().coerceAtLeast(16)
+        else (THUMB_WIDTH * aspect).toInt().coerceAtLeast(16) to THUMB_WIDTH
+
+    /** Preview card size in dp matching video aspect clamped to 4:3..2.39:1, smaller where the window has no room for it. */
+    fun cardSizeDp(aspect: Float, sideways: Boolean, mostW: Float = Float.MAX_VALUE, mostH: Float = Float.MAX_VALUE): Pair<Float, Float> {
         val safe = (if (aspect.isFinite() && aspect > 0f) aspect else 16f / 9f).coerceIn(MIN_ASPECT, MAX_ASPECT)
         val baseH = if (sideways) LANDSCAPE_CARD_H else PORTRAIT_CARD_H
         val baseW = if (sideways) LANDSCAPE_CARD_W else PORTRAIT_CARD_W
-        val w = baseH * safe
-        return if (w <= baseW * 1.18f) w to baseH else (baseW * 1.18f) to ((baseW * 1.18f) / safe)
+        val w = minOf(baseH * safe, baseW * 1.18f, mostW.coerceAtLeast(1f), mostH.coerceAtLeast(1f) * safe)
+        return w to w / safe
     }
 
     /** Horizontal clamping inside the seek bar width (0..containerW - cardW). */

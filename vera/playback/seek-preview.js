@@ -40,13 +40,15 @@ function veraSeekHdrSafe(x) {
   return true;
 }
 
-function veraSeekEligible(x, opts, marked) {
+// Nobody asked for these copies: one that doesn't say it's cached could start a download at the debrid service, so it's left alone
+// (SeekPreviewSpec `mayOpen`). The one that plays is open already.
+function veraSeekEligible(x, opts, self) {
   if (!x || !x.d || !veraSeekLink(x)) return false;
   if (x.torrent) return false;
   const d = x.d;
   if (d.source === "CAM" || d.pending || d.clip || d.offTitle) return false;
   if (!opts.allowed || !opts.allowed(x)) return false;
-  if (!d.instant && marked) return false;
+  if (!d.instant && !self) return false;
   const url = x.st && x.st.url;
   if (typeof url !== "string" || !/^https?:\/\//i.test(url)) return false;
   if (/\.(?:m3u8|mpd)(?:[?#]|$)/i.test(url)) return false;
@@ -68,13 +70,13 @@ export function veraSeekPreviewCopies(items, opts = {}) {
   const all = Array.isArray(items) ? items : [];
   const now = all.find((x) => veraSeekKey(veraSeekLink(x)) === here);
   const source = (now && now.d && now.d.source) || "WEB";
-  const marked = all.some((x) => x && x.d && x.d.instant);
+  const isSelf = (x) => !!here && veraSeekKey(veraSeekLink(x)) === here;
   const seen = new Set();
 
   return all
-    .filter((x) => veraSeekEligible(x, opts, marked))
+    .filter((x) => veraSeekEligible(x, opts, isSelf(x)))
     .map((x) => {
-      const self = !!here && veraSeekKey(veraSeekLink(x)) === here;
+      const self = isSelf(x);
       const codec = veraSeekCodecOf(x);
       return {
         x,

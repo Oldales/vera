@@ -83,10 +83,14 @@ describe("Seek preview donor selection", () => {
     assert.deepEqual(out, []);
   });
 
-  test("never picks an uncached copy when the list marks cached streams", () => {
+  test("never opens a copy that doesn't say it's cached, also when no copy in the list does", () => {
     const now = copy({ res: 2160, rate: 24, instant: true });
     const uncached = copy({ res: 480, rate: 1.2, instant: false });
     assert.deepEqual(veraSeekPreviewCopies([now, uncached], opts(now)), []);
+    now.d.instant = false;
+    assert.deepEqual(veraSeekPreviewCopies([now, uncached], opts(now)), []);
+    // The one that plays is open already
+    assert.deepEqual(veraSeekPreviewCopies([uncached], opts(uncached)).map((x) => x.self), [true]);
   });
 
   test("preserves each donor's own request headers and is capped at 4", () => {

@@ -342,13 +342,15 @@ function veraSeekHdrSafe(x) {
   return true;
 }
 
-function veraSeekEligible(x, opts, marked) {
+// Nobody asked for these copies: one that doesn't say it's cached could start a download at the debrid service, so it's left alone
+// (SeekPreviewSpec `mayOpen`). The one that plays is open already.
+function veraSeekEligible(x, opts, self) {
   if (!x || !x.d || !veraSeekLink(x)) return false;
   if (x.torrent) return false;
   const d = x.d;
   if (d.source === "CAM" || d.pending || d.clip || d.offTitle) return false;
   if (!opts.allowed || !opts.allowed(x)) return false;
-  if (!d.instant && marked) return false;
+  if (!d.instant && !self) return false;
   const url = x.st && x.st.url;
   if (typeof url !== "string" || !/^https?:\/\//i.test(url)) return false;
   if (/\.(?:m3u8|mpd)(?:[?#]|$)/i.test(url)) return false;
@@ -370,13 +372,13 @@ function veraSeekPreviewCopies(items, opts = {}) {
   const all = Array.isArray(items) ? items : [];
   const now = all.find((x) => veraSeekKey(veraSeekLink(x)) === here);
   const source = (now && now.d && now.d.source) || "WEB";
-  const marked = all.some((x) => x && x.d && x.d.instant);
+  const isSelf = (x) => !!here && veraSeekKey(veraSeekLink(x)) === here;
   const seen = new Set();
 
   return all
-    .filter((x) => veraSeekEligible(x, opts, marked))
+    .filter((x) => veraSeekEligible(x, opts, isSelf(x)))
     .map((x) => {
-      const self = !!here && veraSeekKey(veraSeekLink(x)) === here;
+      const self = isSelf(x);
       const codec = veraSeekCodecOf(x);
       return {
         x,
@@ -76072,7 +76074,7 @@ function createMoods(deps = {}) {
           const here = veraAudioKey(hash);
           const items = all.filter((x) => kept.has(x) || veraAudioKey(x.st?.deepLinks?.player) === here);
           return {
-            items, viewer, videoId, options,
+            items, viewer, videoId, options, adult: veraAdultTitleMarked(meta),
             opts: {
               playing: hash, torrents: !!options.torrents, desired: Array.isArray(options.desiredLangs) ? options.desiredLangs : [],
               allowed: (x) => veraItemAdultVerdict(x, meta, { videoId }) === "allow",
@@ -76136,11 +76138,11 @@ function createMoods(deps = {}) {
         quickPlay.veraAudioWish = link ? { link: veraAudioKey(link), name, viewer: list.viewer, lacking } : null;
         return { copies: veraAudioCopies(list.items, name, list.opts), link: link && !link.startsWith("#") ? "#" + link : link };
       },
-      // Small 8-bit SDR copies (<= 720p, <= 5 Mb/s) for seek previews (vera/playback/seek-preview.js).
+      // Small copies for the pictures over the seek bar (vera/playback/seek-preview.js), and whether the title is marked 18+ by
+      // now: the player keeps no pictures of one. Null when there is no list to answer from.
       async veraSeekPreviewCopies(what) {
         const list = await this.veraAudioList(what);
-        if (!list) return [];
-        return veraSeekPreviewCopies(list.items, list.opts);
+        return list && { copies: veraSeekPreviewCopies(list.items, list.opts), adult: list.adult };
       },
       // Playing one of those: like Just press Play, the next best are kept in case it won't play.
       // A library file: its stream from the library addon, played as this episode (so its progress

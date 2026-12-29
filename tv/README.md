@@ -147,6 +147,19 @@ sound took 3 to 17% of the file, least in large ones.
 **What it can't do.** Streams in parts (HLS, DASH), torrents and downloads have no single file to compare. TrueHD, PCM and AC-4 aren't
 borrowed. A language is only offered when the stream's name says it. While casting, or in another app, the file's own sound plays.
 
-### Seek previews (phone player, C2)
+### Seek previews (phone player)
 
-While dragging the seek bar on Wi-Fi or Ethernet, the phone player shows a small picture above your finger (`160×90` upright, `192×108` sideways) with the time and chapter or part name underneath. Frames come from a same-length, cached, 8-bit SDR H.264/HEVC copy (≤ 720p, ≤ 5 Mb/s) — or the playing video itself when small — indexed via `SeekPreviewIndex` (MP4 `stss`/`stsz`, MKV `Cues` with adaptive 24–128 KB window) and decoded one keyframe at a time on a background thread with a persistent **software-only** `MediaCodec` decoder (`c2.android.*` / `OMX.google.*`). Idle coarse anchors fetch every 60 s only when the host bucket has ≥ 80/150 requests left and ≥ 30 s video buffered; dragging prioritizes the 9 slots nearest the finger down to a floor of 40/150. Disk cache (`cacheDir/vera_seek_thumbs/<viewerHash>/`) stores WebP stills up to 24 MB LRU across titles and is disabled completely for 18+ titles (RAM-only, cleared on close). Toggle: Settings → Player → *Seek previews* (on by default).
+Dragging the seek bar shows a small picture above the finger (160×90 dp upright, 192×108 sideways, smaller in a small window), with the time and the
+chapter or part under it.
+
+**Where they come from.** The page lists up to four small copies (`vera/playback/seek-preview.js`): 720p and 5 Mbit/s at most, 8-bit, no HDR, marked as
+cached, or the film itself when it's that small. The first one whose length is within half a second of the film's is used. `SeekPreviewIndex` reads its
+list of keyframes (MP4 `stss`, MKV Cues), and refuses turned videos, files in several cuts and anything the video's own header says is
+HDR or larger. One software decoder on a slow background thread makes the pictures; it's given back after 20 seconds without work and off the screen.
+
+**What is loaded.** While nobody drags: one picture a minute, each once, with 30 seconds of film buffered and 80 of the host's 150 requests left. A drag asks
+for up to nine places around the finger, down to 40 requests left. Nothing on mobile data, a metered line, a VPN, under 15 Mbit/s, after the film
+stalled, while it buffers, or while borrowed sound gets ready: a read under way stops too.
+
+**What is kept.** 8 MB in memory, 24 MB in the app's cache (`vera_seek_thumbs`), per viewer, nothing of 18+ titles. Signing out, Delete my data, deleting a
+profile and turning the setting off delete them.

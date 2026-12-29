@@ -152,6 +152,9 @@ import org.json.JSONObject
 import com.notdxbi.dxbi.tv.playback.BorrowTrack
 import com.notdxbi.dxbi.tv.playback.BorrowedAudio
 import com.notdxbi.dxbi.tv.playback.VeraChapter
+import com.notdxbi.dxbi.tv.playback.SeekPreviewCard
+import com.notdxbi.dxbi.tv.playback.SeekPreviewController
+import com.notdxbi.dxbi.tv.playback.SeekPreviewFrame
 import com.notdxbi.dxbi.tv.playback.VeraChapters
 import com.notdxbi.dxbi.tv.playback.VeraSeekMode
 import com.notdxbi.dxbi.tv.playback.PlayerTrackController
@@ -213,7 +216,7 @@ class PhoneControls(
     private val onAttachLateSubtitle: (LateSubtitle, List<LateSubtitle>) -> Unit = { _, _ -> },
     private val onUserSubtitleAction: () -> Unit = {},
     private val standbyFormat: (String) -> androidx.media3.common.Format? = { null },
-    private val seekPreviews: com.notdxbi.dxbi.tv.playback.SeekPreviewController? = null,
+    private val seekPreviews: SeekPreviewController? = null,
 ) : Controls {
 
     private enum class Page { Main, Chapters, Subtitles, SubtitlesMore, SubtitleStyle, Audio, AudioMore, Sound, Speed, Quality, Picture, Party, Info }
@@ -337,7 +340,16 @@ class PhoneControls(
     private var skipOverlay by mutableStateOf<SkipOverlay?>(null)
     private var upNextOverlay by mutableStateOf<UpNextOverlay?>(null)
     private var chapters by mutableStateOf<List<VeraChapter>>(emptyList())
-    private var seekPreviewDragging by mutableStateOf(false)
+    /** Where the finger on the seek bar is, in the video */
+    private var seekDragMs by mutableStateOf<Long?>(null)
+
+    /** What shows above the finger. None: the plain time, and everything else stays where it is. */
+    private fun seekPreview(): SeekPreviewFrame {
+        val sp = seekPreviews ?: return SeekPreviewFrame.None
+        val at = seekDragMs ?: return SeekPreviewFrame.None
+        @Suppress("UNUSED_EXPRESSION") sp.generation // (read, so that a new picture shows)
+        return sp.frameAt(at)
+    }
 
     override val drawsOverlays: Boolean = true
 
@@ -718,7 +730,7 @@ class PhoneControls(
                     // shading so white controls read over any picture (draws only: touches go through to the video)
                     Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to Color.Black.copy(alpha = 0.72f), 0.24f to Color.Transparent, 0.6f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.85f))))
                     TopBar(Modifier.align(Alignment.TopCenter))
-                    val hideForPreview = seekPreviewDragging && seekPreviews?.available == true
+                    val hideForPreview = seekPreview() != SeekPreviewFrame.None
                     val chromeDragAlpha by animateFloatAsState(
                         targetValue = if (hideForPreview) 0f else 1f,
                         animationSpec = if (calm) snap() else tween(if (hideForPreview) VeraMotion.Dur.Exit else VeraMotion.Dur.Ui, easing = if (hideForPreview) VeraMotion.Accelerate else VeraMotion.EaseOut),
@@ -914,7 +926,7 @@ class PhoneControls(
             // Vera (REV 129): [time] [· part · ends]  [Next] | [CC] [Upright/Sideways]; 48 dp to tap each, and on a
             // 360 dp phone at 1.3x text the time itself never shortens (only the part and end time do)
             val calm = VeraCalm.current()
-            val hideRowForPreview = seekPreviewDragging && seekPreviews?.available == true
+            val hideRowForPreview = seekPreview() != SeekPreviewFrame.None
             val rowDragAlpha by animateFloatAsState(
                 targetValue = if (hideRowForPreview) 0f else 1f,
                 animationSpec = if (calm) snap() else tween(if (hideRowForPreview) VeraMotion.Dur.Exit else VeraMotion.Dur.Ui, easing = if (hideRowForPreview) VeraMotion.Accelerate else VeraMotion.EaseOut),
@@ -1273,41 +1285,45 @@ class PhoneControls(
                     }
                     .pointerInput(duration) {
                         var lastSeg = -1
-                        detectHorizontalDragGestures(
+                        fun over() {
+                            dragging = null
+                            if (seekDragMs != null) {
+                                seekDragMs = null
+                                seekPreviews?.onDragEnd()
+                            }
+                            lastSeg = -1
+                        }
+                        // (the bar can go away under the finger, for the small window say, and then nobody says the drag ended)
+                        try { detectHorizontalDragGestures(
                             onDragStart = { o ->
                                 val f = (o.x / size.width).coerceIn(0f, 1f)
                                 dragging = f
-                                seekPreviewDragging = true
                                 seekPreviews?.onDragStart((duration * f).toLong())
+                                seekDragMs = (duration * f).toLong()
                                 lastSeg = segOf(f)
                                 handler.removeCallbacks(autoHide)
                             },
                             onDragEnd = {
                                 dragging?.let { exo.veraJump((duration * it).toLong()) }
-                                dragging = null
-                                seekPreviewDragging = false
-                                seekPreviews?.onDragEnd()
-                                lastSeg = -1
+                                over()
                                 now = System.currentTimeMillis()
                                 poke()
                             },
                             onDragCancel = {
-                                dragging = null
-                                seekPreviewDragging = false
-                                seekPreviews?.onDragEnd()
-                                lastSeg = -1
+                                over()
                                 poke()
                             },
                         ) { change, _ ->
                             val f = (change.position.x / size.width).coerceIn(0f, 1f)
                             dragging = f
                             seekPreviews?.onDragMove((duration * f).toLong())
+                            seekDragMs = (duration * f).toLong()
                             val seg = segOf(f)
                             if (seg != lastSeg) {
                                 lastSeg = seg
                                 com.notdxbi.dxbi.tv.phone.ui.shared.VeraHaptics.tick(view)
                             }
-                        }
+                        } } finally { over() }
                     },
             ) {
                 for ((a, b) in cuts.zipWithNext()) {
@@ -1321,41 +1337,39 @@ class PhoneControls(
                     }
                 }
                 Box(Modifier.offset(x = w * played - 10.dp, y = lineY - 10.dp).size(20.dp).graphicsLayer { scaleX = thumb.value / 20.dp; scaleY = scaleX }.clip(CircleShape).background(tint))
-                val sp = seekPreviews
-                val spAvail = sp?.available == true
-                @Suppress("UNUSED_EXPRESSION") sp?.generation
-                val lastDrag = remember {
-                    object {
-                        var f = 0f
-                        var time = ""
-                        var part = ""
-                        var frame: com.notdxbi.dxbi.tv.playback.SeekPreviewFrame = com.notdxbi.dxbi.tv.playback.SeekPreviewFrame.None
-                    }
-                }
                 val curDrag = dragging
-                if (!spAvail) {
-                    lastDrag.frame = com.notdxbi.dxbi.tv.playback.SeekPreviewFrame.None
-                } else if (curDrag != null && duration > 0L) {
-                    val dragMs = (duration * curDrag).toLong()
-                    lastDrag.f = curDrag
-                    lastDrag.time = clock(dragMs)
-                    lastDrag.part = partLabel(dragMs / 1000.0, duration / 1000.0, sideways)
-                    lastDrag.frame = sp.frameAt(dragMs)
-                }
-                if (sp != null && spAvail && lastDrag.frame != com.notdxbi.dxbi.tv.playback.SeekPreviewFrame.None) {
-                    com.notdxbi.dxbi.tv.playback.SeekPreviewCard(
-                        frame = lastDrag.frame,
-                        timeText = lastDrag.time,
-                        partOrChapter = lastDrag.part,
+                val preview = seekPreview()
+                seekPreviews?.let { sp ->
+                    // (it fades out with what it showed last)
+                    val last = remember {
+                        object {
+                            var f = 0f
+                            var time = ""
+                            var part = ""
+                            var frame: SeekPreviewFrame = SeekPreviewFrame.None
+                        }
+                    }
+                    if (curDrag != null && preview != SeekPreviewFrame.None) {
+                        val dragMs = (duration * curDrag).toLong()
+                        last.f = curDrag
+                        last.time = clock(dragMs)
+                        last.part = partLabel(dragMs / 1000.0, duration / 1000.0, sideways)
+                        last.frame = preview
+                    }
+                    if (!sp.available) last.frame = SeekPreviewFrame.None
+                    SeekPreviewCard(
+                        frame = last.frame,
+                        timeText = last.time,
+                        partOrChapter = last.part,
                         containerWidth = w,
-                        fraction = lastDrag.f,
+                        fraction = last.f,
                         aspect = sp.aspect,
                         sideways = sideways,
-                        thumbTopY = lineY - 10.dp,
-                        visible = curDrag != null,
+                        bottomY = lineY - 24.dp,
+                        visible = curDrag != null && preview != SeekPreviewFrame.None,
                     )
                 }
-                if (curDrag != null && !spAvail) {
+                if (curDrag != null && preview == SeekPreviewFrame.None) {
                     val dragMs = (duration * curDrag).toLong()
                     val chTitle = VeraChapters.chapterAt(chapters, dragMs)?.title.orEmpty()
                     if (chTitle.isEmpty()) {

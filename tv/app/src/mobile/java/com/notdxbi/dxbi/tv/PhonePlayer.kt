@@ -111,10 +111,10 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
         BorrowedAudio(host, stream, prefs, sync, possible = offlineId == null && veraSavedId == null && veraPlayback.streaming, onWait = veraPlayback::reloading)
     }
 
-    // Vera: zero-server seek previews (C2) from a small 8-bit SDR copy on Wi-Fi
+    // Vera: small pictures over the seek bar, from a small copy
     private val seekPreviews by lazy {
         com.notdxbi.dxbi.tv.playback.SeekPreviewController(
-            context = activity,
+            activity = activity,
             stream = stream,
             isStreaming = veraPlayback.streaming,
             isLocal = isLocal,
@@ -322,6 +322,9 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         pipParams()?.let { runCatching { activity.setPictureInPictureParams(it) } }
     }
+
+    override fun onActivityStart(exo: ExoPlayer) = seekPreviews.onActivityStart()
+    override fun onActivityStop() = seekPreviews.onActivityStop()
 
     override fun leaving() {
         // (before Android 12 the app asks for the small window itself)

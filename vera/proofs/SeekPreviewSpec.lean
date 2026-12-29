@@ -61,6 +61,8 @@ def sameLength (videoMs copyMs : Nat) : Bool :=
 
 structure Env where
   enabled : Bool
+  /-- The player is on the screen: not in the background, not the small window -/
+  onScreen : Bool
   wifiOrEthernet : Bool
   metered : Bool
   vpn : Bool
@@ -86,7 +88,7 @@ structure Donor where
   rateTenths : Nat
   eightBitSdr : Bool
   codecSupported : Bool
-  ready : Bool          -- cached at debrid service (never start an uncached download)
+  ready : Bool          -- `mayOpen`: known to be cached, or the film itself
   offTitle : Bool
   clip : Bool
   cam : Bool
@@ -99,6 +101,7 @@ def speedOk : Option Nat → Bool
 
 def envAllowed (e : Env) : Bool :=
   e.enabled &&
+  e.onScreen &&
   e.wifiOrEthernet &&
   !e.metered &&
   !e.vpn &&
@@ -132,6 +135,20 @@ def canFetch (mode : Mode) (e : Env) (videoMs : Nat) (d : Donor) : Bool :=
   match mode with
   | .idle => decide (idleBufferMs ≤ e.bufferedMs)
   | .drag => true
+
+theorem c2_off_when_not_on_screen (mode : Mode) (e : Env) (v : Nat) (d : Donor) (h : e.onScreen = false) :
+    canFetch mode e v d = false := by
+  simp [canFetch, envAllowed, h]
+
+/-- Nobody asked for these copies, so one that doesn't say it's cached is left alone, also when no copy in the list says so.
+    (Borrowed sound, which the viewer picks, takes one then.) -/
+def mayOpen (saysCached itself : Bool) : Bool := saysCached || itself
+
+theorem c2_unsaid_cache_is_not_opened : mayOpen false false = false := rfl
+
+/-- A film whose length isn't known yet has no copy of the same length. -/
+theorem c2_unknown_length_never_matches (copyMs : Nat) : sameLength 0 copyMs = false := by
+  simp [sameLength]
 
 theorem c2_off_when_metered (mode : Mode) (e : Env) (v : Nat) (d : Donor) (h : e.metered = true) :
     canFetch mode e v d = false := by
@@ -191,18 +208,25 @@ theorem c2_idle_waits_for_buffer (e : Env) (v : Nat) (d : Donor) (h : e.buffered
 
 /-! ## 3. 18+ and viewer isolation -/
 
-def mayWriteDisk (isAdultTitle stillAllowed : Bool) : Bool :=
-  !isAdultTitle && stillAllowed
+/-- [adult]: marked when it started or by the time the copies were asked for. [cleared]: the viewer's pictures were deleted
+    (signing out, Delete my data) since this player opened. -/
+def mayWriteDisk (adult stillAllowed viewerKnown cleared : Bool) : Bool :=
+  !adult && stillAllowed && viewerKnown && !cleared
 
 def mayShowFrame (stillAllowed : Bool) : Bool :=
   stillAllowed
 
-theorem c2_adult_never_on_disk (stillAllowed : Bool) :
-    mayWriteDisk true stillAllowed = false := rfl
+theorem c2_adult_never_on_disk (stillAllowed viewerKnown cleared : Bool) :
+    mayWriteDisk true stillAllowed viewerKnown cleared = false := by simp [mayWriteDisk]
 
-theorem c2_revoked_blocks_disk (isAdultTitle : Bool) :
-    mayWriteDisk isAdultTitle false = false := by
-  cases isAdultTitle <;> rfl
+theorem c2_revoked_blocks_disk (adult viewerKnown cleared : Bool) :
+    mayWriteDisk adult false viewerKnown cleared = false := by simp [mayWriteDisk]
+
+theorem c2_unknown_viewer_never_on_disk (adult stillAllowed cleared : Bool) :
+    mayWriteDisk adult stillAllowed false cleared = false := by simp [mayWriteDisk]
+
+theorem c2_nothing_comes_back_after_clearing (adult stillAllowed viewerKnown : Bool) :
+    mayWriteDisk adult stillAllowed viewerKnown true = false := by simp [mayWriteDisk]
 
 theorem c2_revoked_blocks_display :
     mayShowFrame false = false := rfl
@@ -321,5 +345,51 @@ theorem c2_window_bounded (bytes : Nat) :
     minWindowBytes ≤ clampWindow bytes ∧ clampWindow bytes ≤ maxWindowBytes := by
   unfold clampWindow minWindowBytes maxWindowBytes
   omega
+
+/-! ## 8. Never an empty box for long -/
+
+def mostWaitMs : Nat := 2000
+
+inductive Shown | picture | tile | timePill deriving DecidableEq
+
+/-- What's above the finger. [coming]: a request for this drag went out and hasn't ended. -/
+def shown (hasPicture coming : Bool) (waitedMs : Nat) : Shown :=
+  if hasPicture then .picture
+  else if coming && decide (waitedMs < mostWaitMs) then .tile
+  else .timePill
+
+theorem c2_no_tile_without_a_request (hasPicture : Bool) (ms : Nat) : shown hasPicture false ms ≠ .tile := by
+  cases hasPicture <;> simp [shown]
+
+theorem c2_tile_ends (hasPicture coming : Bool) (ms : Nat) (h : mostWaitMs ≤ ms) : shown hasPicture coming ms ≠ .tile := by
+  cases hasPicture <;> simp [shown, Nat.not_lt.mpr h]
+
+/-! ## 9. Each picture is fetched once while nobody drags -/
+
+/-- The pictures fetched ahead, in order. One counts as known once it was tried, also when it failed or left the memory. -/
+def ahead : List Nat → List Nat → List Nat
+  | [], _ => []
+  | s :: rest, known => if s ∈ known then ahead rest known else s :: ahead rest (s :: known)
+
+theorem ahead_skips_known : ∀ (slots known : List Nat) (s : Nat), s ∈ known → s ∉ ahead slots known
+  | [], _, _, _ => by simp [ahead]
+  | x :: rest, known, s, h => by
+    unfold ahead
+    split
+    · exact ahead_skips_known rest known s h
+    · rename_i hx
+      intro hm
+      rcases List.mem_cons.mp hm with rfl | hm
+      · exact hx h
+      · exact ahead_skips_known rest (x :: known) s (List.mem_cons_of_mem x h) hm
+
+theorem c2_ahead_once : ∀ (slots known : List Nat), (ahead slots known).Nodup
+  | [], _ => by simp [ahead]
+  | x :: rest, known => by
+    unfold ahead
+    split
+    · exact c2_ahead_once rest known
+    · exact List.nodup_cons.mpr
+        ⟨ahead_skips_known rest (x :: known) x List.mem_cons_self, c2_ahead_once rest (x :: known)⟩
 
 end SeekPreview

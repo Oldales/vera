@@ -66,6 +66,7 @@ New things come to Android phones and tablets first.
 | Downloads | ✓ | | ✓ | ✓ |
 | Subtitles that sync themselves | ✓ | | | |
 | Sound from another copy | ✓ | | | |
+| Pictures while you drag the seek bar | ✓ | | | |
 | Casting | ✓ | | | |
 | Dressing up Lumi | ✓ | | | ✓ |
 

@@ -1,7 +1,6 @@
 package com.notdxbi.dxbi.tv.playback
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -14,15 +13,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredHeight
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.requiredWidth
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -34,13 +30,15 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -48,11 +46,8 @@ import com.notdxbi.dxbi.tv.phone.ui.shared.VeraCalm
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraMotion
 
 /**
- * Projection Darkroom seek preview card (`D:/vera-playback-plan/c1c2/seek-preview.html`):
- * - Solid `#121215` matte frame + 1dp `rgba(255,255,255,0.16)` hairline (zero glow, zero shimmer).
- * - Static `#16161B` placeholder tile when decoding (`CLS = 0`).
- * - Timestamp pill directly beneath (`6dp` gap), `tabular-nums`, `#F4F4F6`, plus `· <chapter/part>` in `#C8C8D0`.
- * - Positioned `14dp` above the enlarged `20dp` seek thumb, clamped horizontally within the SeekBar container.
+ * The picture above the finger, the time (and the chapter or part) under it. [bottomY]: where it ends, over the thumb; it grows upwards from there with large text.
+ * It never sits on the seek bar's own height, so the bar is laid out as it is without it.
  */
 @Composable
 fun SeekPreviewCard(
@@ -63,19 +58,16 @@ fun SeekPreviewCard(
     fraction: Float,
     aspect: Float,
     sideways: Boolean,
-    thumbTopY: Dp,
+    bottomY: Dp,
     visible: Boolean,
 ) {
     val calm = VeraCalm.current()
-    val (rawW, rawH) = SeekPreviewRules.cardSizeDp(aspect, sideways)
+    // (a split screen can be lower than the card, the time and the bar under it)
+    val room = LocalConfiguration.current.screenHeightDp - 150f
+    val (rawW, rawH) = SeekPreviewRules.cardSizeDp(aspect, sideways, mostW = containerWidth.value, mostH = room.coerceAtLeast(48f))
     val cardW = rawW.dp
     val cardH = rawH.dp
     val leftDp = SeekPreviewRules.cardLeftDp(containerWidth.value, fraction, cardW.value).dp
-    val pillH = 24.dp
-    val gapCardToPill = 6.dp
-    val gapPillToThumb = 14.dp
-    val totalH = cardH + gapCardToPill + pillH
-    val topY = thumbTopY - gapPillToThumb - totalH
 
     val enter = if (calm) fadeIn(tween(VeraMotion.Dur.Calm))
     else fadeIn(tween(VeraMotion.Dur.Ui, easing = VeraMotion.EaseOut)) +
@@ -85,13 +77,13 @@ fun SeekPreviewCard(
         scaleOut(tween(VeraMotion.Dur.Exit, easing = VeraMotion.Accelerate), targetScale = 0.98f)
 
     AnimatedVisibility(
-        visible = visible && frame != SeekPreviewFrame.None,
+        visible = visible,
         enter = enter,
         exit = exit,
-        modifier = Modifier
-            .wrapContentSize(align = Alignment.TopStart, unbounded = true)
-            .offset(x = leftDp, y = topY)
-            .clearAndSetSemantics {},
+        modifier = Modifier.layout { card, _ ->
+            val placed = card.measure(Constraints())
+            layout(0, 0) { placed.placeRelative(leftDp.roundToPx(), bottomY.roundToPx() - placed.height) }
+        },
     ) {
         val shape = RoundedCornerShape(8.dp)
         Column(
@@ -104,7 +96,7 @@ fun SeekPreviewCard(
                     .shadow(elevation = 14.dp, shape = shape, ambientColor = Color.Black, spotColor = Color.Black)
                     .clip(shape)
                     .background(Color(0xFF121215))
-                    .border(1.dp, Color.White.copy(alpha = 0.16f), shape),
+                    .border(1.dp, Color.White.copy(alpha = 0.14f), shape),
                 contentAlignment = Alignment.Center,
             ) {
                 val bmp = when (frame) {
@@ -112,7 +104,7 @@ fun SeekPreviewCard(
                     is SeekPreviewFrame.Nearest -> frame.bitmap
                     else -> null
                 }
-                if (bmp != null && !bmp.isRecycled) {
+                if (bmp != null) {
                     Image(
                         bitmap = bmp.asImageBitmap(),
                         contentDescription = null,
@@ -130,16 +122,16 @@ fun SeekPreviewCard(
                     Box(modifier = Modifier.fillMaxSize().background(Color(0xFF16161B)))
                 }
             }
-            Spacer(Modifier.requiredHeight(gapCardToPill))
+            Spacer(Modifier.requiredHeight(6.dp))
             val pillShape = RoundedCornerShape(6.dp)
             Box(
                 modifier = Modifier
-                    .requiredHeight(pillH)
+                    .heightIn(min = 24.dp)
                     .widthIn(max = cardW)
                     .clip(pillShape)
                     .background(Color(0xE0121216))
                     .border(1.dp, Color.White.copy(alpha = 0.10f), pillShape)
-                    .padding(horizontal = 10.dp),
+                    .padding(horizontal = 10.dp, vertical = 3.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(

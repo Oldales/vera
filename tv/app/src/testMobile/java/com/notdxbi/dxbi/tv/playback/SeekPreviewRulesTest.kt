@@ -12,6 +12,7 @@ class SeekPreviewRulesTest {
         bufferedMs: Long = 60_000L,
     ) = SeekPreviewEnv(
         enabled = true,
+        onScreen = true,
         wifiOrEthernet = true,
         metered = false,
         vpn = false,
@@ -62,6 +63,8 @@ class SeekPreviewRulesTest {
         val d = goodDonor()
         val e = goodEnv()
         assertFalse(SeekPreviewRules.canFetch(SeekPreviewMode.DRAG, e.copy(enabled = false), 3_600_000L, d))
+        assertFalse(SeekPreviewRules.canFetch(SeekPreviewMode.DRAG, e.copy(onScreen = false), 3_600_000L, d))
+        assertFalse("a film whose length isn't known", SeekPreviewRules.canFetch(SeekPreviewMode.DRAG, e, 0L, d))
         assertFalse(SeekPreviewRules.canFetch(SeekPreviewMode.DRAG, e.copy(wifiOrEthernet = false), 3_600_000L, d))
         assertFalse(SeekPreviewRules.canFetch(SeekPreviewMode.DRAG, e.copy(metered = true), 3_600_000L, d))
         assertFalse(SeekPreviewRules.canFetch(SeekPreviewMode.DRAG, e.copy(vpn = true), 3_600_000L, d))
@@ -106,10 +109,47 @@ class SeekPreviewRulesTest {
 
     @Test
     fun adultTitlesNeverPersistToDisk() {
-        assertFalse(SeekPreviewRules.mayWriteDisk(isAdultTitle = true, stillAllowed = true))
-        assertFalse(SeekPreviewRules.mayWriteDisk(isAdultTitle = false, stillAllowed = false))
-        assertTrue(SeekPreviewRules.mayWriteDisk(isAdultTitle = false, stillAllowed = true))
-        assertFalse(SeekPreviewRules.mayShowFrame(stillAllowed = false))
+        fun may(adult: Boolean = false, allowed: Boolean = true, viewer: Boolean = true, cleared: Boolean = false) =
+            SeekPreviewRules.mayWriteDisk(adult, allowed, viewer, cleared)
+        assertTrue(may())
+        assertFalse(may(adult = true))
+        assertFalse(may(allowed = false))
+        assertFalse(may(viewer = false))
+        assertFalse(may(cleared = true))
+    }
+
+    @Test
+    fun theEmptyTileNeedsARequestAndEnds() {
+        assertTrue(SeekPreviewRules.mayWait(coming = true, waitedMs = 0))
+        assertTrue(SeekPreviewRules.mayWait(coming = true, waitedMs = 1_999))
+        assertFalse(SeekPreviewRules.mayWait(coming = true, waitedMs = 2_000))
+        assertFalse(SeekPreviewRules.mayWait(coming = false, waitedMs = 0))
+    }
+
+    /** One slow drag over a two-hour film passes 720 places. Asking at each would take all the host allows. */
+    @Test
+    fun aSlowDragAsksForSeveralPlacesAtOnce() {
+        val known = HashSet<Int>()
+        var requests = 0
+        for (slot in 0 until 720) {
+            val batch = SeekPreviewRules.nextDragBatch(slot, 720, known)
+            if (!SeekPreviewRules.worthAsking(slot, batch)) continue
+            requests++
+            known += batch
+            assertTrue(slot in known)
+        }
+        assertTrue("$requests requests", requests <= 180)
+    }
+
+    @Test
+    fun oddWindowsAndShapesKeepTheCardInside() {
+        val (w, h) = SeekPreviewRules.cardSizeDp(16f / 9f, sideways = false, mostW = 120f)
+        assertEquals(120f, w, 0.01f)
+        assertEquals(67.5f, h, 0.01f)
+        val (_, low) = SeekPreviewRules.cardSizeDp(16f / 9f, sideways = true, mostW = 600f, mostH = 60f)
+        assertEquals(60f, low, 0.01f)
+        assertEquals(320 to 180, SeekPreviewRules.pictureSize(16f / 9f))
+        assertEquals(180 to 320, SeekPreviewRules.pictureSize(9f / 16f))
     }
 
     @Test

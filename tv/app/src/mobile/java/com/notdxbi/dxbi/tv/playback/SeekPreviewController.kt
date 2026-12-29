@@ -1,7 +1,10 @@
 package com.notdxbi.dxbi.tv.playback
 
+import android.app.Activity
 import android.app.ActivityManager
+import android.content.ComponentCallbacks2
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.net.ConnectivityManager
 import android.os.Handler
@@ -26,12 +29,13 @@ import java.io.IOException
 import java.util.Collections
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-import org.json.JSONArray
 import org.json.JSONObject
 
 /** Device-local preference for Settings > Player > Seek previews (on by default). */
@@ -63,27 +67,25 @@ private data class SeekCandidateCopy(
 )
 
 /**
- * Coordinates zero-server seek previews (C2) for the phone player:
- * - Waits until first frame renders and checks all hard off-switches (Wi-Fi/Ethernet, unmetered, no VPN,
- *   >= 15 Mb/s if known, non-low-RAM, >= 256 MB heap, >= 4 cores, streaming non-local file, setting on).
- * - Fetches candidate 8-bit SDR <= 720p <= 5 Mb/s copies through `phone.veraSeekPreviewCopies` (live 18+
- *   verdict + viewer check + cached-only).
- * - Uses a dedicated low-priority `HandlerThread("VeraSeekDecode")` and a single persistent software
- *   `MediaCodec` decoder so hardware 4K playback never stalls or loses its decoder.
- * - Strictly yields to the film and Borrow Audio (`IDLE_FLOOR = 80`, `DRAG_FLOOR = 40`, pauses while
- *   buffering or while borrowed sound is busy).
- * - Never writes adult (18+) frames to disk; revoking 18+ wipes memory and stops previews immediately.
- * - Never seeks ExoPlayer.
+ * The small pictures over the seek bar: finds a small copy of the film (or the film itself, when it's small), reads single keyframes
+ * of it over [BorrowLink], decodes them with a software decoder on a thread of its own, and keeps them in [SeekPreviewCache].
+ *
+ * The film comes first. Nothing is asked while [SeekPreviewRules.envBlockReason] has a reason not to, and what is under way is
+ * dropped as soon as there is one ([guardRead]). Off the screen (background, small window) it rests and has no decoder. It never moves the video.
+ *
+ * Main thread: what the seek bar calls, and the fields without a note. The worker has [decoder] and does all reading.
  */
 @OptIn(UnstableApi::class)
 class SeekPreviewController(
-    private val context: Context,
+    private val activity: Activity,
     private val stream: JSONObject,
     private val isStreaming: Boolean,
     private val isLocal: Boolean,
     private val borrowBusy: () -> Boolean,
-) {
-    /** True once an eligible, same-length 8-bit SDR donor copy is indexed and ready. */
+) : ComponentCallbacks2 {
+    private val context = activity.applicationContext
+
+    /** A copy of the same length is open: pictures can come */
     var available by mutableStateOf(false)
         private set
 
@@ -97,33 +99,59 @@ class SeekPreviewController(
 
     private val main = Handler(Looper.getMainLooper())
     private val scope = MainScope()
-    private val isAdultTitle = stream.optBoolean("veraAdultAllowed")
+    /** Marked 18+ when it started, or by the time the copies were asked for */
+    @Volatile private var adult = stream.optBoolean("veraAdultAllowed")
     private val viewerId = stream.optString("viewer")
     private val blockedUrls = Collections.synchronizedSet(HashSet<String>())
-    private val inFlightSlots = Collections.synchronizedSet(HashSet<Int>())
-    private val seenFrameSizes = ArrayDeque<Int>(64)
+    /** [SeekPreviewCache.clearings] now: what's deleted from here on isn't written again */
+    private val clearings = SeekPreviewCache.clearings
 
     private var exo: ExoPlayer? = null
     private var worker: HandlerThread? = null
-    private var workerHandler: Handler? = null
-    private var link: BorrowLink? = null
-    private var media: SeekPreviewMedia? = null
-    private var decoder: SeekPreviewDecoder? = null
-    private var cache: SeekPreviewCache? = null
-    private var durationMs = 0L
-    private var totalSlots = 0
+    @Volatile private var workerHandler: Handler? = null
+    @Volatile private var link: BorrowLink? = null
+    /** One that is being tried */
+    @Volatile private var opening: BorrowLink? = null
+    @Volatile private var media: SeekPreviewMedia? = null
+    @Volatile private var decoder: SeekPreviewDecoder? = null
+    @Volatile private var cache: SeekPreviewCache? = null
+    private var candidates: List<SeekCandidateCopy>? = null
+    @Volatile private var durationMs = 0L
+    @Volatile private var totalSlots = 0
     private var firstFrameSeen = false
+    /** Looking for a copy, or done with that */
     private var started = false
-    private var closed = false
-    private var revoked = false
-    private var hadBandwidthStall = false
+    @Volatile private var closed = false
+    @Volatile private var revoked = false
+    @Volatile private var onScreen = true
+    @Volatile private var hadBandwidthStall = false
     private var bufferSinceMs = -1L
     private var recentSeek = false
+    @Volatile private var saidWhyNot: String? = null
     @Volatile private var snapBuffering = false
     @Volatile private var snapBufferedMs = 0L
     @Volatile private var snapBorrowBusy = false
-    private var draggingSlot: Int? = null
-    private var activeBatchCenter: Int? = null
+    @Volatile private var draggingSlot: Int? = null
+    /** Reading for nobody's finger: a drag needn't wait for it */
+    @Volatile private var readingAhead = false
+    @Volatile private var activeBatchCenter: Int? = null
+    @Volatile private var usedMs = 0L
+
+    /** Main: a request for this drag is out, and since when there was nothing to show */
+    private var coming = false
+    private var waitingSinceMs = 0L
+
+    // The worker's own
+    /** Fetched ahead once, whether it worked or not: not again while nobody drags (`ahead` in the spec) */
+    private val tried = HashSet<Int>()
+    /** No picture can be had there */
+    private val failed = HashSet<Int>()
+    private var unreadable = 0
+    /** In a row */
+    private var brokenReads = 0
+    private val seenFrameSizes = ArrayDeque<Int>(64)
+    private val dragRun = Runnable { draggingSlot?.let { fetch(SeekPreviewMode.DRAG, it) } }
+    private val idleRun = Runnable { if (draggingSlot == null) fetch(SeekPreviewMode.IDLE, -1) }
 
     // Telemetry (local logcat only, no URLs or titles)
     private var decodeCount = 0
@@ -134,7 +162,7 @@ class SeekPreviewController(
         override fun onRenderedFirstFrame() {
             if (!firstFrameSeen && !closed) {
                 firstFrameSeen = true
-                scheduleStart()
+                look()
             }
         }
 
@@ -150,21 +178,18 @@ class SeekPreviewController(
             when (state) {
                 Player.STATE_BUFFERING -> {
                     if (firstFrameSeen && !recentSeek && exo?.playWhenReady == true && bufferSinceMs < 0L) {
-                        bufferSinceMs = System.nanoTime() / 1_000_000L
+                        bufferSinceMs = now()
                     }
-                    // Interrupt any background batch while the film buffers
-                    link?.hurry()
+                    stopReading()
                 }
                 Player.STATE_READY -> {
                     if (bufferSinceMs >= 0L) {
-                        val waitedMs = System.nanoTime() / 1_000_000L - bufferSinceMs
+                        val waitedMs = now() - bufferSinceMs
                         if (waitedMs >= STALL_THRESHOLD_MS && !recentSeek) hadBandwidthStall = true
                     }
                     bufferSinceMs = -1L
                     recentSeek = false
-                    link?.again()
-                    if (!started && firstFrameSeen && !closed && !revoked) scheduleStart()
-                    else wakeIdle()
+                    look()
                 }
                 else -> bufferSinceMs = -1L
             }
@@ -179,75 +204,97 @@ class SeekPreviewController(
     }
 
     fun start(player: ExoPlayer) {
-        if (closed) return
+        if (closed || exo != null) return
         exo = player
         syncPlayerSnapshot()
         player.addListener(playerListener)
+        activity.registerComponentCallbacks(this)
         scope.launch {
-            while (!closed) {
+            while (true) {
                 delay(IDLE_TICK_MS)
-                syncPlayerSnapshot()
-                if (!stillAllowed()) {
-                    revoke()
-                    break
-                }
-                if (!started && firstFrameSeen && !closed && !revoked) scheduleStart()
-                else if (available && draggingSlot == null) wakeIdle()
+                look()
             }
         }
     }
 
+    /** Every few seconds, and when the film plays again: whether there's something to do, or to stop */
+    private fun look() {
+        if (closed || revoked) return
+        syncPlayerSnapshot()
+        val shown = !stopped && !activity.isInPictureInPictureMode
+        if (shown != onScreen) {
+            onScreen = shown
+            if (!shown) stopReading()
+        }
+        if (!stillAllowed()) {
+            // (before anything was opened there's nothing to take back: the viewer may only not be known yet)
+            if (cache != null || opening != null) revoke()
+            return
+        }
+        // (a player that already showed its first picture when we came says it by playing)
+        if (exo?.playbackState == Player.STATE_READY && (exo?.currentPosition ?: 0) > 0) firstFrameSeen = true
+        if (!onScreen || now() - usedMs > DECODER_REST_MS && draggingSlot == null) workerHandler?.post { decoder?.release() }
+        if (!onScreen) return
+        if (!started && firstFrameSeen) scheduleStart() else if (available) wakeIdle()
+    }
+
+    private var stopped = false
+    fun onActivityStop() { stopped = true; look() }
+    fun onActivityStart() { stopped = false; look() }
+
+    private fun stopReading() {
+        link?.hurry()
+        opening?.close()
+    }
+
     fun onDragStart(targetMs: Long) {
         if (closed || !available) return
-        if (!stillAllowed()) return revoke()
+        coming = false
+        waitingSinceMs = now()
         syncPlayerSnapshot()
-        val slot = SeekPreviewRules.slotOfMs(targetMs, totalSlots)
-        draggingSlot = slot
-        requestDrag(slot)
+        draggingSlot = SeekPreviewRules.slotOfMs(targetMs, totalSlots)
+        if (readingAhead) link?.hurry()
+        requestDrag()
     }
 
     fun onDragMove(targetMs: Long) {
         if (closed || !available) return
-        if (!stillAllowed()) return revoke()
-        syncPlayerSnapshot()
         val slot = SeekPreviewRules.slotOfMs(targetMs, totalSlots)
         if (draggingSlot == slot) return
+        syncPlayerSnapshot()
         draggingSlot = slot
         val center = activeBatchCenter
-        if (center != null && abs(slot - center) > SeekPreviewRules.COARSE_STEP_SLOTS) {
-            link?.hurry()
-        }
-        requestDrag(slot)
+        if (center != null && abs(slot - center) > SeekPreviewRules.COARSE_STEP_SLOTS) link?.hurry()
+        requestDrag()
     }
 
     fun onDragEnd() {
         draggingSlot = null
-        activeBatchCenter = null
-        wakeIdle()
+        coming = false
+        if (available && !closed) wakeIdle()
     }
 
-    /** UI-thread RAM-only lookup. Never blocks on disk I/O or network. */
+    /** What to show for [targetMs], from memory alone. [SeekPreviewFrame.None]: the plain time, as without previews. */
     fun frameAt(targetMs: Long): SeekPreviewFrame {
-        if (closed || !available || totalSlots <= 0) return SeekPreviewFrame.None
-        if (!stillAllowed()) {
-            revoke()
-            return SeekPreviewFrame.None
-        }
-        val c = cache ?: return SeekPreviewFrame.None
+        val c = cache
+        if (c == null || closed || !available || totalSlots <= 0 || !stillAllowed()) return SeekPreviewFrame.None
         val slot = SeekPreviewRules.slotOfMs(targetMs, totalSlots)
-        c.get(slot, allowDisk = false)?.let { return SeekPreviewFrame.Exact(it) }
-        val near = SeekPreviewRules.nearestCached(slot, ramCachedSlots())
-        if (near != null) {
-            c.get(near, allowDisk = false)?.let { return SeekPreviewFrame.Nearest(it) }
+        c.get(slot, allowDisk = false)?.let { waitingSinceMs = now(); return SeekPreviewFrame.Exact(it) }
+        SeekPreviewRules.nearestCached(slot, c.ramSlots())?.let { near ->
+            c.get(near, allowDisk = false)?.let { waitingSinceMs = now(); return SeekPreviewFrame.Nearest(it) }
         }
-        return SeekPreviewFrame.Loading
+        return if (SeekPreviewRules.mayWait(coming, now() - waitingSinceMs)) SeekPreviewFrame.Loading else SeekPreviewFrame.None
     }
 
-    private fun ramCachedSlots(): Set<Int> = cache?.ramSlots().orEmpty()
+    @Suppress("OVERRIDE_DEPRECATION")
+    override fun onLowMemory() = forgetPictures()
+    override fun onConfigurationChanged(newConfig: Configuration) = Unit
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) { if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) forgetPictures() }
 
-    fun onTrimMemory() {
+    private fun forgetPictures() {
         cache?.clearRam()
-        main.post { generation++ }
+        generation++
     }
 
     fun release() {
@@ -256,30 +303,26 @@ class SeekPreviewController(
         available = false
         scope.cancel()
         main.removeCallbacksAndMessages(null)
+        activity.unregisterComponentCallbacks(this)
         exo?.removeListener(playerListener)
         exo = null
-        val oldLink = link
-        link = null
-        val finalReqs = oldLink?.requestCount ?: 0
-        val finalBytes = oldLink?.byteCount ?: 0L
-        oldLink?.close()
-        val h = workerHandler
+        link?.close()
+        opening?.close()
         val t = worker
-        workerHandler = null
+        val h = workerHandler
         worker = null
-        if (h != null) {
-            h.post {
-                decoder?.release()
-                decoder = null
-                if (isAdultTitle || revoked) cache?.clearRam()
-                logSummary(finalReqs, finalBytes)
-                t?.quitSafely()
-            }
-        } else {
-            if (isAdultTitle || revoked) cache?.clearRam()
+        workerHandler = null
+        h?.removeCallbacksAndMessages(null)
+        h?.post {
+            link?.close() // (one that opened just now)
+            decoder?.release()
+            cache?.clearRam()
+            logSummary(link?.requestCount ?: 0, link?.byteCount ?: 0L)
             t?.quitSafely()
         }
     }
+
+    private fun now() = System.nanoTime() / 1_000_000L
 
     private fun viewerMatches(): Boolean =
         viewerId.isEmpty() || VeraSaved.stremio?.viewer?.value?.id == viewerId
@@ -287,19 +330,29 @@ class SeekPreviewController(
     private fun stillAllowed(): Boolean {
         if (closed || revoked) return false
         if (!viewerMatches()) return false
-        if (isAdultTitle && VeraSaved.stremio?.veraAdultOn(viewerId) != true) return false
+        if (adult && VeraSaved.stremio?.veraAdultOn(viewerId) != true) return false
         return true
     }
 
+    /** Another viewer, or 18+ went off: nothing of it stays. From any thread. */
     private fun revoke() {
         if (revoked) return
         revoked = true
-        available = false
-        cache?.clearRam()
         link?.close()
-        link = null
-        main.post { generation++ }
+        opening?.close()
+        cache?.clearRam()
+        workerHandler?.post { decoder?.release() }
+        main.post { available = false; generation++ }
         Log.i(TAG, "revoked: cleared preview state and RAM cache")
+    }
+
+    /** It won't work with this copy, or the host said no */
+    private fun giveUp(why: String) {
+        Log.i(TAG, "preview stopped: $why")
+        link?.close()
+        cache?.clearRam()
+        decoder?.release()
+        main.post { available = false; generation++ }
     }
 
     private fun currentEnv(paceLeft: Long): SeekPreviewEnv {
@@ -310,6 +363,7 @@ class SeekPreviewController(
         val am = context.getSystemService(ActivityManager::class.java)
         return SeekPreviewEnv(
             enabled = SeekPreviewPrefs.on(context),
+            onScreen = onScreen,
             wifiOrEthernet = bucket == "wifi" || bucket == "ethernet",
             metered = metered,
             vpn = bucket == "vpn",
@@ -333,44 +387,51 @@ class SeekPreviewController(
         started = true
         scope.launch {
             delay(SETTLE_AFTER_FIRST_FRAME_MS)
-            if (closed || !stillAllowed()) return@launch
-            syncPlayerSnapshot()
-            val block = SeekPreviewRules.envBlockReason(currentEnv(SeekPreviewRules.FULL_BUCKET))
-            if (block != null) {
-                if (block == "video buffering" || block == "borrow busy") {
-                    started = false
-                }
-                Log.i(TAG, "disabled: $block")
-                return@launch
-            }
-            val candidates = fetchCandidates()
-            if (candidates.isEmpty() || closed || !stillAllowed()) {
-                Log.i(TAG, "no eligible small copy found")
-                return@launch
-            }
-            val videoMs = exo?.duration?.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
-            ensureWorker()
-            workerHandler?.post { openFirstEligible(candidates, videoMs) }
+            if (!open()) started = false // (the next [look] tries again)
         }
     }
 
-    private suspend fun fetchCandidates(): List<SeekCandidateCopy> {
-        val app = VeraSaved.stremio ?: run { Log.i(TAG, "bridge not ready"); return emptyList() }
+    /** False: not now */
+    private suspend fun open(): Boolean {
+        if (!stillAllowed()) return false
+        syncPlayerSnapshot()
+        val env = withContext(Dispatchers.Default) { currentEnv(SeekPreviewRules.FULL_BUCKET) }
+        SeekPreviewRules.envBlockReason(env)?.let { why ->
+            if (why != saidWhyNot) Log.i(TAG, "not now: $why")
+            saidWhyNot = why
+            return false
+        }
+        val videoMs = exo?.duration?.takeIf { it != C.TIME_UNSET && it > 0L } ?: return false
+        val copies = candidates ?: (fetchCandidates() ?: return false).also { candidates = it }
+        if (copies.isEmpty()) {
+            Log.i(TAG, "no small copy")
+            return true
+        }
+        ensureWorker()
+        workerHandler?.post { openFirstEligible(copies, videoMs) }
+        return true
+    }
+
+    /** Null: the page didn't say */
+    private suspend fun fetchCandidates(): List<SeekCandidateCopy>? {
+        val app = VeraSaved.stremio ?: return null
         val what = JSONObject()
             .put("type", stream.optString("metaType"))
             .put("metaId", stream.optString("veraTitle"))
             .put("videoId", stream.optString("videoId"))
             .put("hash", stream.optString("hash"))
-        val raw = try {
+        val said = try {
             if (viewerId.isEmpty()) app.veraCall("phone.veraSeekPreviewCopies", what)
             else app.veraCallForViewer(viewerId, "phone.veraSeekPreviewCopies", what)
         } catch (e: Exception) {
-            Log.w(TAG, "veraSeekPreviewCopies failed: ${e.message}")
-            return emptyList()
-        } as? JSONArray ?: run {
-            Log.i(TAG, "veraSeekPreviewCopies returned non-array")
-            return emptyList()
-        }
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            Log.w(TAG, "the copies weren't told: ${BorrowLog.words(e)}")
+            null
+        } as? JSONObject
+        val raw = said?.optJSONArray("copies") ?: return null
+        // (its mark can come after the video started)
+        if (said.optBoolean("adult")) adult = true
+        if (!stillAllowed()) return null
         val out = ArrayList<SeekCandidateCopy>(raw.length())
         for (i in 0 until raw.length()) {
             val obj = raw.optJSONObject(i) ?: continue
@@ -412,255 +473,270 @@ class SeekPreviewController(
     }
 
     private fun openFirstEligible(candidates: List<SeekCandidateCopy>, videoMs: Long) {
-        if (closed || !stillAllowed()) return
         for (copy in candidates) {
             if (closed || !stillAllowed()) return
             if (copy.url in blockedUrls) continue
             val candidateLink = makeLink(copy) ?: continue
+            val block = SeekPreviewRules.envBlockReason(currentEnv(candidateLink.left))
+                ?: "low allowance".takeIf { !SeekPreviewRules.maySpendPace(SeekPreviewMode.IDLE, candidateLink.left) }
+            if (block != null) return tryAgainLater(block)
+            opening = candidateLink
+            guardRead { opening?.close() }
+            var kept = false
             try {
-                val block = SeekPreviewRules.envBlockReason(currentEnv(candidateLink.left))
-                if (block != null) {
-                    Log.i(TAG, "open paused: $block")
-                    candidateLink.close()
-                    if (block == "video buffering" || block == "borrow busy") started = false
-                    return
-                }
-                val parsed = SeekPreviewIndex.open(candidateLink)
-                if (!stillAllowed()) {
-                    candidateLink.close()
-                    revoke()
-                    return
-                }
-                val lenOk = videoMs <= 0L || copy.self || BorrowRules.sameLength(videoMs, parsed.durationMs)
-                if (!lenOk) {
-                    Log.i(TAG, "skipping donor with mismatched duration (${parsed.durationMs} vs $videoMs)")
-                    candidateLink.close()
-                    continue
-                }
-                val donor = SeekPreviewDonor(
-                    durationMs = parsed.durationMs,
-                    hasCopyMap = false,
-                    res = parsed.height,
-                    rateMbps = parsed.actualRateMbps,
-                    eightBitSdr = true,
-                    codecSupported = true,
-                    ready = true,
-                    adultAllowed = stillAllowed(),
-                )
-                val targetDur = if (videoMs > 0L) videoMs else parsed.durationMs
-                if (!SeekPreviewRules.donorEligible(targetDur, donor)) {
-                    candidateLink.close()
-                    continue
-                }
-                val dec = SeekPreviewDecoder(parsed)
-                if (!dec.open()) {
-                    dec.release()
-                    candidateLink.close()
-                    continue
-                }
-                val filmKey = "${stream.optString("veraTitle")}|${stream.optString("videoId")}|${parsed.durationMs}|${parsed.fileSize}|${parsed.width}x${parsed.height}"
-                val thumbCache = SeekPreviewCache(
-                    cacheRoot = SeekPreviewCache.rootDir(context.cacheDir),
-                    viewerId = viewerId,
-                    filmKey = filmKey,
-                    diskEnabled = !isAdultTitle,
-                )
-                link = candidateLink
-                media = parsed
-                decoder = dec
-                cache = thumbCache
-                durationMs = targetDur
-                totalSlots = SeekPreviewRules.totalSlots(targetDur)
-                main.post {
-                    if (!closed && stillAllowed()) {
-                        aspect = parsed.aspect
-                        available = true
-                        generation++
-                        wakeIdle()
-                    }
-                }
-                Log.i(
-                    TAG,
-                    "ready: ${if (parsed.isMp4) "mp4" else "mkv"} ${parsed.codec.mime} ${parsed.width}x${parsed.height} " +
-                        "${"%.2f".format(java.util.Locale.ROOT, parsed.actualRateMbps)} Mb/s, ${parsed.keyframes.size} keyframes, self=${copy.self}",
-                )
-                return
-            } catch (e: BorrowRefused) {
-                Log.i(TAG, "donor refused: ${e.message}")
-                candidateLink.close()
+                kept = use(copy, candidateLink, SeekPreviewIndex.open(candidateLink), videoMs)
+                if (kept) return
             } catch (e: BorrowStopped) {
-                candidateLink.close()
                 if (closed || !stillAllowed()) return
+                return tryAgainLater("the film needs the line")
             } catch (e: IOException) {
-                Log.i(TAG, "donor open failed: ${e.message}")
-                candidateLink.close()
-            } catch (e: RuntimeException) {
-                Log.w(TAG, "donor open error", e)
-                candidateLink.close()
+                Log.i(TAG, "not this copy: ${BorrowLog.words(e)}")
+            } catch (e: RuntimeException) { // (a damaged index: a number points outside it)
+                Log.i(TAG, "not this copy: ${BorrowLog.words(e)}")
+            } catch (e: OutOfMemoryError) { // (an index too large for this phone)
+                Log.w(TAG, "not this copy: ${BorrowLog.words(e)}")
+            } finally {
+                opening = null
+                reading++ // (nobody watches it any more)
+                if (!kept) candidateLink.close()
             }
         }
-        Log.i(TAG, "no candidate opened cleanly")
+        Log.i(TAG, "no small copy could be used")
     }
 
-    private fun requestDrag(slot: Int) {
-        val h = workerHandler ?: return
-        h.post {
-            link?.again()
-            processBatch(SeekPreviewMode.DRAG, slot)
+    private fun tryAgainLater(why: String) {
+        Log.i(TAG, "opening waits: $why")
+        main.post { started = false }
+    }
+
+    /** Whether pictures come from this copy from now on */
+    private fun use(copy: SeekCandidateCopy, from: BorrowLink, parsed: SeekPreviewMedia, videoMs: Long): Boolean {
+        if (!stillAllowed()) { revoke(); return false }
+        if (!SeekPreviewRules.donorEligible(videoMs, facts(parsed))) {
+            Log.i(TAG, "not this copy: ${parsed.durationMs} ms, the film has $videoMs")
+            return false
         }
+        val dec = SeekPreviewDecoder(parsed)
+        if (!dec.open()) return false
+        usedMs = now()
+        link = from
+        media = parsed
+        decoder = dec
+        durationMs = videoMs
+        totalSlots = SeekPreviewRules.totalSlots(videoMs)
+        cache = SeekPreviewCache(
+            cacheRoot = SeekPreviewCache.rootDir(context.cacheDir),
+            viewerId = viewerId,
+            title = "${stream.optString("veraTitle")}|${stream.optString("videoId")}",
+            copy = "${parsed.durationMs}|${parsed.fileSize}|${parsed.width}x${parsed.height}",
+            diskEnabled = !adult,
+            since = clearings,
+        )
+        main.post {
+            if (!closed && stillAllowed()) {
+                aspect = parsed.aspect
+                available = true
+                generation++
+                wakeIdle()
+            }
+        }
+        Log.i(
+            TAG,
+            "ready: ${if (parsed.isMp4) "mp4" else "mkv"} ${parsed.codec.mime} ${parsed.width}x${parsed.height} " +
+                "${"%.2f".format(java.util.Locale.ROOT, parsed.actualRateMbps)} Mb/s, ${parsed.keyframes.size} keyframes, self=${copy.self}",
+        )
+        return true
+    }
+
+    /** What [SeekPreviewIndex.open] let through is 8-bit SDR in a codec it knows */
+    private fun facts(m: SeekPreviewMedia) = SeekPreviewDonor(
+        durationMs = m.durationMs, res = m.height, rateMbps = m.actualRateMbps, eightBitSdr = true, codecSupported = true, adultAllowed = stillAllowed(),
+    )
+
+    /** While the worker reads: [stop] as soon as the film, the network or the viewer says so */
+    private fun guardRead(stop: () -> Unit) {
+        reading++
+        val mine = reading
+        scope.launch {
+            while (reading == mine && !closed) {
+                syncPlayerSnapshot()
+                if (!stillAllowed()) return@launch revoke()
+                val why = withContext(Dispatchers.Default) { SeekPreviewRules.envBlockReason(currentEnv(SeekPreviewRules.FULL_BUCKET)) }
+                if (why != null && reading == mine) return@launch stop()
+                delay(WATCH_MS)
+            }
+        }
+    }
+
+    /** Goes up with each read, and when it's over */
+    @Volatile private var reading = 0
+
+    private fun requestDrag() {
+        val h = workerHandler ?: return
+        h.removeCallbacks(dragRun) // (only the finger's place now counts)
+        h.post(dragRun)
     }
 
     private fun wakeIdle() {
         val h = workerHandler ?: return
-        if (draggingSlot != null || !available || closed) return
-        h.post {
-            if (draggingSlot == null && available && !closed) {
-                processBatch(SeekPreviewMode.IDLE, targetSlot = -1)
-            }
+        if (draggingSlot != null || !onScreen) return
+        h.removeCallbacks(idleRun)
+        h.post(idleRun)
+    }
+
+    /** The worker: a drag's request went out, or there is none any more */
+    private fun tellComing(now: Boolean) {
+        main.post {
+            if (closed || coming == now || now && draggingSlot == null) return@post
+            coming = now
+            generation++
+            if (now) main.postDelayed({ if (!closed) generation++ }, SeekPreviewRules.MOST_WAIT_MS + 20)
         }
     }
 
-    private fun ramAndInFlightSlots(): Set<Int> {
-        val c = cache ?: return emptySet()
-        return HashSet<Int>(c.ramSlots()).apply { addAll(inFlightSlots) }
+    private fun fetch(mode: SeekPreviewMode, targetSlot: Int) {
+        try {
+            fetchBatch(mode, targetSlot)
+        } finally {
+            readingAhead = false
+            activeBatchCenter = null
+            reading++
+        }
+        // (a finger that moved on has its own request waiting)
+        if (mode != SeekPreviewMode.DRAG || draggingSlot != targetSlot) return
+        tellComing(false)
+        // Held back or stopped, and the finger rests there: again in a moment, since it won't ask itself
+        if (!closed && available && targetSlot !in failed && cache?.ramSlots()?.contains(targetSlot) == false) workerHandler?.postDelayed(dragRun, DRAG_AGAIN_MS)
     }
 
-    private fun warmDiskSlotIfPresent(c: SeekPreviewCache, slot: Int): Boolean {
-        if (isAdultTitle || c.has(slot)) return false
-        return c.get(slot, allowDisk = true) != null
-    }
-
-    private fun processBatch(mode: SeekPreviewMode, targetSlot: Int) {
+    private fun fetchBatch(mode: SeekPreviewMode, targetSlot: Int) {
         val m = media ?: return
         val dec = decoder ?: return
         val c = cache ?: return
-        val activeLink = link ?: return
-        if (closed || !available) return
+        val from = link ?: return
+        if (closed || !available || !onScreen) return
         if (!stillAllowed()) return revoke()
+        val drag = mode == SeekPreviewMode.DRAG
 
-        // Always warm disk-cached slots into RAM first (zero network, works even while video buffers).
-        val ramKnown = ramAndInFlightSlots()
-        val slots = if (mode == SeekPreviewMode.DRAG) {
-            SeekPreviewRules.nextDragBatch(targetSlot, totalSlots, ramKnown)
-        } else {
-            SeekPreviewRules.nextIdleBatch(totalSlots, ramKnown)
+        // Those saved on the phone first: they cost no request, also while the film buffers
+        val known = c.ramSlots() + failed
+        var slots = if (drag) SeekPreviewRules.nextDragBatch(targetSlot, totalSlots, known) else SeekPreviewRules.nextIdleBatch(totalSlots, known + tried)
+        slots = slots.filter { slot ->
+            if (!drag) tried += slot
+            val saved = c.get(slot) != null
+            if (saved) showNew()
+            !saved
         }
-        if (slots.isEmpty()) return
+        if (drag && !SeekPreviewRules.worthAsking(targetSlot, slots)) return
 
-        val needNetwork = ArrayList<Pair<Int, SeekKeyframe>>()
-        var warmedAny = false
-        for (slot in slots) {
-            if (closed || !stillAllowed()) return
-            if (c.has(slot)) continue
-            if (warmDiskSlotIfPresent(c, slot)) {
-                warmedAny = true
-                continue
-            }
-            val kf = m.keyframeForSlot(slot) ?: continue
-            needNetwork += slot to kf
-        }
-        if (warmedAny) main.post { if (!closed && stillAllowed()) generation++ }
-        if (needNetwork.isEmpty()) return
-
-        val env = currentEnv(activeLink.left)
-        val donor = SeekPreviewDonor(
-            durationMs = m.durationMs,
-            res = m.height,
-            rateMbps = m.actualRateMbps,
-            eightBitSdr = true,
-            codecSupported = true,
-            ready = true,
-            adultAllowed = stillAllowed(),
-        )
-        if (!SeekPreviewRules.canFetch(mode, env, durationMs, donor)) return
-
-        // If user dragged far while preparing, let the newer batch run
-        if (mode == SeekPreviewMode.DRAG && draggingSlot != null && abs(draggingSlot!! - targetSlot) > SeekPreviewRules.COARSE_STEP_SLOTS) {
+        from.again() // (before the look at the film: a stop that comes after it counts)
+        val env = currentEnv(from.left)
+        if (!SeekPreviewRules.canFetch(mode, env, durationMs, facts(m))) {
+            tried -= slots.toSet()
+            sayHeldBack(mode, SeekPreviewRules.envBlockReason(env) ?: "${from.left / SeekPreviewRules.ONE_REQ} requests left, ${env.bufferedMs} ms of film")
             return
         }
-        if (mode == SeekPreviewMode.DRAG) activeBatchCenter = targetSlot
 
-        // BorrowBytes.read expects pieces in file order, non-overlapping.
-        val sorted = needNetwork.sortedBy { it.second.offset }
-        val mkvWindow = SeekPreviewRules.adaptiveWindow(seenFrameSizes.toList(), m.is720p)
-        val pieces = ArrayList<BorrowPiece>(sorted.size)
-        val slotForPiece = ArrayList<Pair<Int, SeekKeyframe>>(sorted.size)
-        var lastEnd = -1L
-        for (item in sorted) {
-            val kf = item.second
-            val start = kf.offset
-            if (start < lastEnd || start >= activeLink.size && activeLink.size > 0) continue
-            val len = if (m.isMp4 && kf.length > 0) kf.length else mkvWindow
-            val clampedLen = if (activeLink.size > 0) minOf(len.toLong(), activeLink.size - start).toInt() else len
-            if (clampedLen <= 0) continue
-            pieces += BorrowPiece(start, clampedLen)
-            slotForPiece += item
-            lastEnd = start + clampedLen
-            inFlightSlots += item.first
+        // One keyframe can be the nearest to several places. In the file's order, none over another.
+        val wanted = LinkedHashMap<SeekKeyframe, MutableList<Int>>()
+        for (slot in slots) {
+            val kf = m.keyframeForSlot(slot)
+            if (kf == null || kf.offset !in 0 until m.fileSize) failed += slot else wanted.getOrPut(kf) { ArrayList() } += slot
         }
+        val window = SeekPreviewRules.adaptiveWindow(seenFrameSizes.toList(), m.is720p)
+        fun length(kf: SeekKeyframe) = minOf((if (m.isMp4) kf.length else window).toLong(), m.roomAt(kf)).toInt()
+        var sum = 0
+        val now = wanted.keys.takeWhile { kf -> (sum == 0 || sum + length(kf) <= SeekPreviewRules.MOST_BATCH_BYTES).also { sum += length(kf) } }
+        val pieces = ArrayList<BorrowPiece>()
+        val asked = ArrayList<SeekKeyframe>()
+        for (kf in now.sortedBy { it.offset }) {
+            if (pieces.isNotEmpty() && kf.offset < pieces.last().end) continue
+            pieces += BorrowPiece(kf.offset, length(kf))
+            asked += kf
+        }
+        // (what isn't in this request comes in a later one)
+        tried -= (wanted.keys - asked.toSet()).flatMap { wanted.getValue(it) }.toSet()
         if (pieces.isEmpty()) return
 
-        try {
-            if (!stillAllowed()) return revoke()
-            val blobs = activeLink.read(pieces)
-            if (!stillAllowed()) return revoke()
-            for (i in blobs.indices) {
-                if (closed || !stillAllowed()) return
-                if (mode == SeekPreviewMode.IDLE && draggingSlot != null) break
-                val (slot, kf) = slotForPiece[i]
-                val rawSample = if (m.isMp4) {
-                    blobs[i]
-                } else {
-                    when (val res = SeekPreviewIndex.extractMkvVideoFrame(blobs[i], m.trackNumber)) {
-                        is MkvFrameResult.Ready -> res.payload
-                        is MkvFrameResult.NeedMore -> {
-                            val totalNeed = res.neededBytes.coerceAtMost(SeekPreviewRules.MOST_FRAME_BYTES)
-                            if (totalNeed <= blobs[i].size) continue
-                            if (!stillAllowed()) return revoke()
-                            if (!SeekPreviewRules.maySpendPace(mode, activeLink.left)) continue
-                            val extra = activeLink.read(kf.offset + blobs[i].size, totalNeed - blobs[i].size)
-                            when (val retry = SeekPreviewIndex.extractMkvVideoFrame(blobs[i] + extra, m.trackNumber)) {
-                                is MkvFrameResult.Ready -> retry.payload
-                                else -> continue
-                            }
-                        }
-                        MkvFrameResult.Missing -> continue
-                    }
-                }
-                if (rawSample.isEmpty()) continue
-                if (!m.isMp4) {
-                    if (seenFrameSizes.size >= 64) seenFrameSizes.removeFirst()
-                    seenFrameSizes.addLast(rawSample.size)
-                }
-                val annexB = SeekPreviewIndex.lengthPrefixedToAnnexB(rawSample, m.nalLenSize, m.contentStripPrefix) ?: continue
-                if (!stillAllowed()) return revoke()
-                val bmp = dec.decode(annexB) ?: continue
-                val ms = dec.lastDecodeMs
-                decodeCount++
-                totalDecodeMs += ms
-                if (ms > maxDecodeMs) maxDecodeMs = ms
-                if (!stillAllowed()) {
-                    bmp.recycle()
-                    return revoke()
-                }
-                c.put(slot, bmp, isAdultTitle = isAdultTitle, stillAllowed = stillAllowed())
-                main.post { if (!closed && stillAllowed()) generation++ }
-                if (mode == SeekPreviewMode.IDLE) {
-                    try { Thread.sleep(IDLE_DECODE_YIELD_MS) } catch (_: InterruptedException) { break }
-                }
-            }
-        } catch (_: BorrowStopped) {
-            // Cancelled cleanly by a faster drag or buffering event
-        } catch (e: BorrowRefused) {
-            Log.i(TAG, "preview stopped: ${e.message}")
-            c.clearRam()
-            main.post { available = false; generation++ }
-        } catch (e: IOException) {
-            Log.i(TAG, "preview read failed: ${e.message}")
-        } finally {
-            for ((slot, _) in slotForPiece) inFlightSlots -= slot
-            if (mode == SeekPreviewMode.DRAG && activeBatchCenter == targetSlot) activeBatchCenter = null
+        if (drag) {
+            activeBatchCenter = targetSlot
+            tellComing(true)
+        } else {
+            readingAhead = true
+            if (draggingSlot != null) { tried -= slots.toSet(); return }
         }
+        guardRead { link?.hurry() }
+        var savedAny = false
+        val left = asked.toMutableSet()
+        try {
+            val blobs = from.read(pieces)
+            readingAhead = false
+            brokenReads = 0
+            // The one under the finger first
+            for (i in asked.indices.sortedBy { i -> if (drag) wanted.getValue(asked[i]).minOf { abs(it - targetSlot) } else i }) {
+                if (closed || !onScreen) break
+                if (!stillAllowed()) { revoke(); break }
+                val finger = draggingSlot
+                if (!drag && finger != null || drag && finger != null && abs(finger - targetSlot) > SeekPreviewRules.COARSE_STEP_SLOTS) break
+                val places = wanted.getValue(asked[i])
+                val sample = sampleOf(m, asked[i], blobs[i], from, mode)
+                val bmp = sample?.let { SeekPreviewIndex.lengthPrefixedToAnnexB(it, m.nalLenSize, m.contentStripPrefix) }?.let(dec::decode)
+                usedMs = now()
+                left -= asked[i]
+                if (!stillAllowed()) { revoke(); break }
+                if (bmp == null) {
+                    failed += places
+                    if (decodeCount == 0 && ++unreadable >= SeekPreviewRules.MOST_FAILED) return giveUp("no picture could be read")
+                    continue
+                }
+                decodeCount++
+                totalDecodeMs += dec.lastDecodeMs
+                maxDecodeMs = maxOf(maxDecodeMs, dec.lastDecodeMs)
+                for (slot in places) c.put(slot, bmp)
+                showNew()
+                for (slot in places) c.save(slot, bmp, stillAllowed())
+                savedAny = true
+                if (!drag) Thread.sleep(IDLE_DECODE_YIELD_MS)
+            }
+        } catch (e: BorrowStopped) {
+            // The film, or a finger that moved on, wanted it to stop
+        } catch (e: BorrowRefused) {
+            giveUp(BorrowLog.words(e))
+        } catch (e: IOException) {
+            Log.i(TAG, "pictures couldn't be read: ${BorrowLog.words(e)}")
+            if (++brokenReads >= MOST_BROKEN_READS) giveUp("the link doesn't answer")
+        } catch (e: OutOfMemoryError) {
+            giveUp(BorrowLog.words(e))
+        }
+        // (those that weren't got to are asked for again)
+        tried -= left.flatMap { wanted.getValue(it) }.toSet()
+        if (savedAny) c.trimDisk()
+    }
+
+    private fun sayHeldBack(mode: SeekPreviewMode, why: String) {
+        val now = "$mode: $why"
+        if (now != saidWhyNot) Log.i(TAG, "not now: $now")
+        saidWhyNot = now
+    }
+
+    private fun showNew() {
+        main.post { if (!closed) generation++ }
+    }
+
+    /** The keyframe's bytes. An MKV doesn't say how long it is: when it's longer than was guessed, the rest is asked for. */
+    private fun sampleOf(m: SeekPreviewMedia, kf: SeekKeyframe, blob: ByteArray, from: BorrowLink, mode: SeekPreviewMode): ByteArray? {
+        if (m.isMp4) return blob
+        var found = SeekPreviewIndex.extractMkvVideoFrame(blob, m.trackNumber)
+        if (found is MkvFrameResult.NeedMore) {
+            val more = minOf(found.neededBytes.toLong(), m.fileSize - kf.offset, SeekPreviewRules.MOST_FRAME_BYTES.toLong()).toInt() - blob.size
+            if (more <= 0) return null
+            if (!SeekPreviewRules.maySpendPace(mode, from.left)) throw BorrowStopped() // (later, when the host allows more)
+            found = SeekPreviewIndex.extractMkvVideoFrame(blob + from.read(kf.offset + blob.size, more), m.trackNumber)
+        }
+        val payload = (found as? MkvFrameResult.Ready)?.payload ?: return null
+        if (seenFrameSizes.size >= 64) seenFrameSizes.removeFirst()
+        seenFrameSizes.addLast(payload.size)
+        return payload
     }
 
     private fun logSummary(reqs: Int, bytes: Long) {
@@ -679,5 +755,11 @@ class SeekPreviewController(
         const val IDLE_TICK_MS = 3_000L
         const val IDLE_DECODE_YIELD_MS = 10L
         const val STALL_THRESHOLD_MS = 2_000L
+        const val MOST_BROKEN_READS = 3
+        const val DRAG_AGAIN_MS = 500L
+        /** How often a read looks whether it should stop */
+        const val WATCH_MS = 250L
+        /** A decoder nobody used for this long is given back */
+        const val DECODER_REST_MS = 20_000L
     }
 }

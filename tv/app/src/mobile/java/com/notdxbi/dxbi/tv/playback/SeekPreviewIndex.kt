@@ -1,5 +1,9 @@
 package com.notdxbi.dxbi.tv.playback
 
+import androidx.annotation.OptIn
+import androidx.media3.common.C
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.container.NalUnitUtil
 import java.nio.ByteBuffer
 import java.util.TreeMap
 import kotlin.math.abs
@@ -30,14 +34,23 @@ class SeekPreviewMedia(
     val nalLenSize: Int,
     val trackNumber: Long = 0L,
     val contentStripPrefix: ByteArray? = null,
+    /** The shape it's shown in, also when its pixels aren't square */
+    val aspect: Float = if (width > 0 && height > 0) width.toFloat() / height else 16f / 9f,
     val keyframes: List<SeekKeyframe>,
 ) {
+    private val starts = keyframes.map { it.offset }.distinct().sorted()
+
+    /** How many bytes a keyframe can take: up to where the next one starts (in an MKV: its Cluster), or the file ends */
+    fun roomAt(kf: SeekKeyframe): Long {
+        val i = starts.binarySearch(kf.offset + 1).let { if (it < 0) -it - 1 else it }
+        return (starts.getOrNull(i) ?: fileSize) - kf.offset
+    }
+
     val is720p: Boolean get() = height > 540 || width > 960
-    val aspect: Float get() = if (width > 0 && height > 0) width.toFloat() / height.toFloat() else 16f / 9f
     val actualRateMbps: Double
         get() = if (fileSize > 0L && durationMs > 0L) (fileSize * 8.0) / (durationMs / 1000.0) / 1_000_000.0 else 0.0
 
-    /** Finds the keyframe closest to [slotIndex] * 10 s (returns null if the nearest keyframe is > 15 s away). */
+    /** Finds the keyframe closest to [slotIndex] * 10 s (null when none is within 10 s). */
     fun keyframeForSlot(slotIndex: Int): SeekKeyframe? {
         if (keyframes.isEmpty()) return null
         val targetUs = SeekPreviewRules.slotTimeMs(slotIndex) * 1_000L
@@ -56,7 +69,7 @@ class SeekPreviewMedia(
     }
 
     private companion object {
-        const val MAX_KEYFRAME_DRIFT_US = 15_000_000L
+        const val MAX_KEYFRAME_DRIFT_US = 10_000_000L
     }
 }
 
@@ -70,9 +83,13 @@ sealed class MkvFrameResult {
  * Standalone read-only MP4/MKV keyframe indexer for C2 seek previews over [BorrowBytes].
  * Does not touch `BorrowMkv.Walk`/`BorrowMkv.Reader` or `BorrowMp4` internals.
  */
+@OptIn(UnstableApi::class)
 object SeekPreviewIndex {
     private const val HEAD = 128 * 1024
-    private const val MAX_INDEX_BYTES = 24L shl 20
+    /** Three hours at 24 pictures a second with sound take about 6 MB */
+    private const val MAX_INDEX_BYTES = 16L shl 20
+    /** Parts of an index at one level: a file can say it has millions, each a few bytes */
+    private const val MAX_PARTS = 200_000
     private const val MAX_SAMPLES = 500_000
     private const val MAX_WIDTH = 1280
     private const val MAX_HEIGHT = 720
@@ -88,7 +105,7 @@ object SeekPreviewIndex {
     private const val EBML_GROUP = 0xA0L
     private const val EBML_BLOCK = 0xA1L
     private const val EBML_SIMPLE = 0xA3L
-    private const val EBML_TIME = 0xE7L
+    private const val EBML_REFERENCE = 0xFBL
     private const val EBML_UNKNOWN = -1L
 
     /** Opens an MP4 or MKV over [bytes] and extracts its 8-bit SDR H.264/HEVC keyframe index. */
@@ -102,6 +119,7 @@ object SeekPreviewIndex {
         if (media.width <= 0 || media.height <= 0 || media.width > MAX_WIDTH || media.height > MAX_HEIGHT) {
             throw BorrowRefused("video too large for preview (${media.width}x${media.height})")
         }
+        if (media.aspect !in 0.3f..3.5f) throw BorrowRefused("an odd shape (${media.aspect})")
         if (media.actualRateMbps > SeekPreviewRules.MAX_RATE_MBPS) {
             throw BorrowRefused("video bitrate too high for preview (${media.actualRateMbps} Mb/s)")
         }
@@ -117,14 +135,16 @@ object SeekPreviewIndex {
     data class CodecConfig(
         val csd0: ByteArray,
         val nalLenSize: Int,
-        val width: Int? = null,
-        val height: Int? = null,
+        /** What the decoder will make, whatever the container says */
+        val width: Int,
+        val height: Int,
+        /** How wide a pixel is for its height */
+        val pixel: Float,
         val eightBitSdr: Boolean,
     )
 
     fun parseAvcConfig(avcC: ByteArray, colourPrimaries: Int? = null, transfer: Int? = null): CodecConfig? {
         if (avcC.size < 7 || avcC[0].toInt() != 1) return null
-        val profileIdc = avcC[1].toInt() and 0xFF
         val nalLenSize = (avcC[4].toInt() and 0x03) + 1
         val numSps = avcC[5].toInt() and 0x1F
         var p = 6
@@ -149,56 +169,31 @@ object SeekPreviewIndex {
             p += len
         }
         if (spsList.isEmpty() || ppsList.isEmpty()) return null
-        val spsInfo = parseAvcSps(spsList.first())
+        val sps = spsList.first()
+        val said = readSps { NalUnitUtil.parseSpsNalUnit(sps, 0, sps.size) } ?: return null
         val ok = SeekPreviewRules.isEightBitSdrAvc(
-            profileIdc = spsInfo?.profileIdc ?: profileIdc,
-            bitDepthLumaMinus8 = spsInfo?.bitDepthLumaMinus8 ?: 0,
-            bitDepthChromaMinus8 = spsInfo?.bitDepthChromaMinus8 ?: 0,
-            colourPrimaries = colourPrimaries ?: spsInfo?.colourPrimaries,
-            transferCharacteristics = transfer ?: spsInfo?.transfer,
-        )
+            profileIdc = said.profileIdc,
+            bitDepthLumaMinus8 = said.bitDepthLumaMinus8,
+            bitDepthChromaMinus8 = said.bitDepthChromaMinus8,
+            colourPrimaries = colourPrimaries,
+            transferCharacteristics = transfer,
+        ) && isSdr(said.colorSpace, said.colorTransfer)
         return CodecConfig(
             csd0 = joinAnnexB(spsList + ppsList),
             nalLenSize = nalLenSize,
+            width = said.width,
+            height = said.height,
+            pixel = said.pixelWidthHeightRatio,
             eightBitSdr = ok,
         )
     }
 
-    private data class SpsBits(
-        val profileIdc: Int,
-        val bitDepthLumaMinus8: Int,
-        val bitDepthChromaMinus8: Int,
-        val colourPrimaries: Int?,
-        val transfer: Int?,
-    )
+    /** Media3's own reading of it. A damaged one makes it throw. */
+    private fun <T> readSps(read: () -> T): T? = try { read() } catch (e: RuntimeException) { null }
 
-    private fun parseAvcSps(nal: ByteArray): SpsBits? {
-        if (nal.size < 4) return null
-        // Strip emulation prevention bytes (00 00 03 -> 00 00) starting after NAL header byte
-        val rbsp = stripEmulation(nal, 1)
-        val br = BitReader(rbsp)
-        val profileIdc = br.readBits(8) ?: return null
-        br.skip(8) ?: return null // constraint flags
-        br.skip(8) ?: return null // level_idc
-        br.readUe() ?: return null // seq_parameter_set_id
-        var lumaMinus8 = 0
-        var chromaMinus8 = 0
-        if (profileIdc in HIGH_AVC_PROFILES) {
-            val chromaFormatIdc = br.readUe() ?: return null
-            if (chromaFormatIdc == 3) br.skip(1) ?: return null
-            lumaMinus8 = br.readUe() ?: return null
-            chromaMinus8 = br.readUe() ?: return null
-            br.skip(1) // qpprime_y_zero_transform_bypass_flag
-            val scalingPresent = br.readBits(1) ?: return null
-            if (scalingPresent == 1) {
-                // Skip remaining scaling lists safely without guessing bit positions -> return without VUI
-                return SpsBits(profileIdc, lumaMinus8, chromaMinus8, null, null)
-            }
-        }
-        return SpsBits(profileIdc, lumaMinus8, chromaMinus8, null, null)
-    }
-
-    private val HIGH_AVC_PROFILES = setOf(100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 139, 134, 135)
+    /** What the video says itself: the container often leaves it out */
+    private fun isSdr(space: Int, transfer: Int) =
+        space != C.COLOR_SPACE_BT2020 && transfer != C.COLOR_TRANSFER_ST2084 && transfer != C.COLOR_TRANSFER_HLG
 
     fun parseHevcConfig(hvcC: ByteArray, colourPrimaries: Int? = null, transfer: Int? = null): CodecConfig? {
         if (hvcC.size < 23 || hvcC[0].toInt() != 1) return null
@@ -231,16 +226,20 @@ object SeekPreviewIndex {
             }
         }
         if (sps.isEmpty() || pps.isEmpty()) return null
+        val said = readSps { NalUnitUtil.parseH265SpsNalUnit(sps.first(), 0, sps.first().size, null) } ?: return null
         val ok = SeekPreviewRules.isEightBitSdrHevc(
             generalProfileIdc = generalProfileIdc,
-            bitDepthLumaMinus8 = bitDepthLumaMinus8,
-            bitDepthChromaMinus8 = bitDepthChromaMinus8,
+            bitDepthLumaMinus8 = maxOf(bitDepthLumaMinus8, said.bitDepthLumaMinus8),
+            bitDepthChromaMinus8 = maxOf(bitDepthChromaMinus8, said.bitDepthChromaMinus8),
             colourPrimaries = colourPrimaries,
             transferCharacteristics = transfer,
-        )
+        ) && isSdr(said.colorSpace, said.colorTransfer)
         return CodecConfig(
             csd0 = joinAnnexB(vps + sps + pps),
             nalLenSize = nalLenSize,
+            width = said.width,
+            height = said.height,
+            pixel = said.pixelWidthHeightRatio,
             eightBitSdr = ok,
         )
     }
@@ -291,55 +290,6 @@ object SeekPreviewIndex {
         return out
     }
 
-    private fun stripEmulation(data: ByteArray, from: Int): ByteArray {
-        val out = ArrayList<Byte>(data.size)
-        var zeros = 0
-        for (i in from until data.size) {
-            val v = data[i].toInt() and 0xFF
-            if (zeros == 2 && v == 3) {
-                zeros = 0
-                continue
-            }
-            out += data[i]
-            zeros = if (v == 0) zeros + 1 else 0
-        }
-        return out.toByteArray()
-    }
-
-    private class BitReader(private val data: ByteArray) {
-        private var bitPos = 0
-
-        fun readBits(count: Int): Int? {
-            if (bitPos + count > data.size * 8) return null
-            var v = 0
-            repeat(count) {
-                val b = data[bitPos ushr 3].toInt() and 0xFF
-                val shift = 7 - (bitPos and 7)
-                v = (v shl 1) or ((b ushr shift) and 1)
-                bitPos++
-            }
-            return v
-        }
-
-        fun skip(count: Int): Unit? {
-            if (bitPos + count > data.size * 8) return null
-            bitPos += count
-            return Unit
-        }
-
-        fun readUe(): Int? {
-            var zeros = 0
-            while (true) {
-                val bit = readBits(1) ?: return null
-                if (bit == 1) break
-                if (++zeros > 16) return null
-            }
-            if (zeros == 0) return 0
-            val suffix = readBits(zeros) ?: return null
-            return ((1 shl zeros) - 1) + suffix
-        }
-    }
-
     // -----------------------------------------------------------------------------------------------
     // MP4 parsing (stss + stsz + stsc + stco/co64 + stts + colr + avcC/hvcC)
 
@@ -358,6 +308,7 @@ object SeekPreviewIndex {
             }
             if (size == 0L) size = (to - at).toLong()
             if (size < head || at + size > to) throw BorrowRefused("a box is broken")
+            if (out.size >= MAX_PARTS) throw BorrowRefused("too many boxes")
             out += Box(fourCc(b, at + 4), at + head, (at + size).toInt())
             at += size.toInt()
         }
@@ -412,8 +363,10 @@ object SeekPreviewIndex {
                 else -> throw BorrowRefused("unsupported video codec ${entry.type}")
             }
             if (entry.to - entry.from < 78) continue
-            val width = b.getShort(entry.from + 24).toInt() and 0xFFFF
-            val height = b.getShort(entry.from + 26).toInt() and 0xFFFF
+            // (a phone's own video lies on its side, with a note to turn it)
+            val tkhd = find("tkhd") ?: continue
+            val turn = tkhd.from + if (b.get(tkhd.from).toInt() == 1) 52 else 40
+            if (b.getInt(turn) <= 0 || b.getInt(turn + 4) != 0) throw BorrowRefused("a turned video")
             val childBoxes = mp4Boxes(b, entry.from + 78, entry.to)
             if (childBoxes.any { it.type == "dvcC" || it.type == "dvvC" || it.type == "sinf" }) {
                 throw BorrowRefused("dolby vision or encrypted video")
@@ -439,11 +392,14 @@ object SeekPreviewIndex {
 
             val mdhd = find("mdia", "mdhd") ?: continue
             val keyframes = parseMp4Keyframes(b, stbl, mdhd, find("edts", "elst"), movieScale)
+            val pixel = childBoxes.firstOrNull { it.type == "pasp" && it.to - it.from >= 8 }?.let { b.getInt(it.from).toFloat() / b.getInt(it.from + 4) }
+                ?.takeIf { it.isFinite() && it > 0f } ?: cfg.pixel
             return SeekPreviewMedia(
                 isMp4 = true,
                 codec = codec,
-                width = width,
-                height = height,
+                width = cfg.width,
+                height = cfg.height,
+                aspect = cfg.width * pixel / cfg.height,
                 durationMs = durationMs,
                 fileSize = bytes.size,
                 csd0 = cfg.csd0,
@@ -465,7 +421,7 @@ object SeekPreviewIndex {
         val stsz = stbl["stsz"]?.from ?: throw BorrowRefused("MP4 missing stsz")
         val each = b.getInt(stsz + 4)
         val count = b.getInt(stsz + 8)
-        if (count <= 0 || count > MAX_SAMPLES) throw BorrowRefused("invalid MP4 sample count")
+        if (count <= 0 || count > MAX_SAMPLES || each == 0 && stsz + 12 + 4 * count > b.capacity()) throw BorrowRefused("invalid MP4 sample count")
         val lengths = IntArray(count) { if (each != 0) each else b.getInt(stsz + 12 + 4 * it) }
 
         val far = stbl["co64"]
@@ -500,7 +456,9 @@ object SeekPreviewIndex {
                 val e = elst.from + 8 + step * i
                 val lasts = if (wide) b.getLong(e) else b.getInt(e).toLong() and 0xFFFFFFFFL
                 val from = if (wide) b.getLong(e + 8) else b.getInt(e + 4).toLong()
-                if (from == -1L) shiftUs += lasts * 1_000_000L / movieScale else { shiftUs -= from * 1_000_000L / scale; break }
+                if (from == -1L) { shiftUs += lasts * 1_000_000L / movieScale; continue }
+                if (i + 1 < entries) throw BorrowRefused("a video in several cuts") // (its times aren't the file's)
+                shiftUs -= from * 1_000_000L / scale
             }
         }
         val stts = stbl["stts"]?.from ?: throw BorrowRefused("MP4 missing stts")
@@ -517,7 +475,7 @@ object SeekPreviewIndex {
         if (sample < count) throw BorrowRefused("incomplete stts table")
 
         val syncCount = b.getInt(stss.from + 4)
-        if (syncCount <= 0 || stss.from + 8 + 4 * syncCount > stss.to) throw BorrowRefused("invalid stss")
+        if (syncCount <= 0 || syncCount > count || stss.from + 8 + 4 * syncCount > stss.to) throw BorrowRefused("invalid stss")
         val out = ArrayList<SeekKeyframe>(syncCount)
         for (i in 0 until syncCount) {
             val idx = b.getInt(stss.from + 8 + 4 * i) - 1
@@ -566,6 +524,7 @@ object SeekPreviewIndex {
             val start = at + id.second + size.second
             val end = if (size.first == EBML_UNKNOWN) to.toLong() else start + size.first
             if (end > to) throw BorrowRefused("broken EBML element")
+            if (out.size >= MAX_PARTS) throw BorrowRefused("too many EBML elements")
             out += EbmlPart(id.first, start, end.toInt())
             at = end.toInt()
         }
@@ -615,7 +574,7 @@ object SeekPreviewIndex {
                         val what = say.firstOrNull { it.id == 0x53ABL } ?: continue
                         val where = say.firstOrNull { it.id == 0x53ACL } ?: continue
                         if (ebmlUint(b, what.from, what.to - what.from) == EBML_CUES) {
-                            cuesAt = body + ebmlUint(b, where.from, where.to - where.from)
+                            cuesAt = (body + ebmlUint(b, where.from, where.to - where.from)).takeIf { it in body until bytes.size } ?: -1L
                         }
                     }
                 }
@@ -651,8 +610,6 @@ object SeekPreviewIndex {
             }
             val videoPart = say.firstOrNull { it.id == 0xE0L } ?: throw BorrowRefused("MKV missing Video element")
             val vParts = ebmlParts(tracks, videoPart.from, videoPart.to)
-            val width = vParts.firstOrNull { it.id == 0xB0L }?.let { ebmlUint(tracks, it.from, it.to - it.from).toInt() } ?: 0
-            val height = vParts.firstOrNull { it.id == 0xBAL }?.let { ebmlUint(tracks, it.from, it.to - it.from).toInt() } ?: 0
             var primaries: Int? = null
             var transfer: Int? = null
             vParts.firstOrNull { it.id == 0x55B0L }?.let { col ->
@@ -698,11 +655,16 @@ object SeekPreviewIndex {
                     }
                 }
             }
+            // (the size it's shown in; in other units than pixels it still says the shape)
+            fun size(id: Long) = vParts.firstOrNull { it.id == id }?.let { ebmlUint(tracks, it.from, it.to - it.from) }?.takeIf { it > 0 }?.toFloat()
+            val showsW = size(0x54B0L)
+            val showsH = size(0x54BAL)
             chosen = SeekPreviewMedia(
                 isMp4 = false,
                 codec = codec,
-                width = width,
-                height = height,
+                width = cfg.width,
+                height = cfg.height,
+                aspect = if (showsW != null && showsH != null) showsW / showsH else cfg.width * cfg.pixel / cfg.height,
                 durationMs = durationMs,
                 fileSize = bytes.size,
                 csd0 = cfg.csd0,
@@ -728,11 +690,20 @@ object SeekPreviewIndex {
     }
 
     /**
-     * Extracts the first keyframe block payload for [trackNumber] starting from the Cluster bytes in [data].
-     * Returns [MkvFrameResult.NeedMore] when the fetched window cut off the block before its end.
+     * The first keyframe of [trackNumber] from the Cluster that starts [data] on. [MkvFrameResult.NeedMore] when [data] ends before it does.
+     * [data] is whatever a stranger's file holds: a broken one is [MkvFrameResult.Missing].
      */
-    fun extractMkvVideoFrame(data: ByteArray, trackNumber: Long): MkvFrameResult {
+    fun extractMkvVideoFrame(data: ByteArray, trackNumber: Long): MkvFrameResult = try {
+        extract(data, trackNumber)
+    } catch (e: BorrowRefused) {
+        MkvFrameResult.Missing
+    } catch (e: IndexOutOfBoundsException) {
+        MkvFrameResult.Missing
+    }
+
+    private fun extract(data: ByteArray, trackNumber: Long): MkvFrameResult {
         var p = 0
+        var groupEnd = -1L
         var clusterEnd = data.size
         val topId = ebmlId(data, p) ?: return MkvFrameResult.Missing
         if (topId.first == EBML_CLUSTER) {
@@ -746,13 +717,16 @@ object SeekPreviewIndex {
             val id = ebmlId(data, p) ?: return MkvFrameResult.Missing
             val sz = ebmlSize(data, p + id.second) ?: return MkvFrameResult.Missing
             val headLen = id.second + sz.second
+            if (sz.first == EBML_UNKNOWN) return MkvFrameResult.Missing
+            val whole = headLen + sz.first
+            if (whole > Int.MAX_VALUE / 2) return MkvFrameResult.Missing
             if (id.first == EBML_GROUP) {
+                groupEnd = p + whole
                 p += headLen
                 continue
             }
-            if (sz.first == EBML_UNKNOWN) return MkvFrameResult.Missing
-            val whole = headLen + sz.first
             if (id.first == EBML_SIMPLE || id.first == EBML_BLOCK) {
+                if (sz.first < 5) return MkvFrameResult.Missing // (track, time and flags alone are four)
                 if (p + headLen + 4 > data.size) {
                     return if (whole <= SeekPreviewRules.MOST_FRAME_BYTES) MkvFrameResult.NeedMore(p + whole.toInt()) else MkvFrameResult.Missing
                 }
@@ -770,6 +744,14 @@ object SeekPreviewIndex {
                     if (id.first == EBML_SIMPLE && (flags and 0x80) == 0) {
                         p = blockEnd.toInt()
                         continue
+                    }
+                    if (id.first == EBML_BLOCK) {
+                        // (a block in a group says it's no keyframe by naming the one it needs, after it)
+                        if (groupEnd > data.size) return if (groupEnd <= SeekPreviewRules.MOST_FRAME_BYTES) MkvFrameResult.NeedMore(groupEnd.toInt()) else MkvFrameResult.Missing
+                        if (ebmlParts(data, blockEnd.toInt(), groupEnd.toInt()).any { it.id == EBML_REFERENCE }) {
+                            p = groupEnd.toInt()
+                            continue
+                        }
                     }
                     val payload = data.copyOfRange(payloadStart, blockEnd.toInt())
                     return MkvFrameResult.Ready(payload, blockEnd.toInt())
