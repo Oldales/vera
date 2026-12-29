@@ -12,6 +12,24 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   Broken files, decoder failures, slow connections, and streams you picked by hand keep their previous behavior. A mirror
   that fails marks only its own link. iPhone, Windows, and the web TV app keep their previous retry order.
 
+- **Prepared switches and another source while loading (Android phone and tablet):**
+  - If a stream sends nothing for 6 seconds while online, or sends too slowly on a connection known to be fast enough, Vera
+    checks another host in the same quality (same-file mirrors first) and offers *Try another source*. If it still starts
+    slowly after one try, Vera stops trying other sources and offers a lighter copy instead so it never loops.
+  - If your connection is freshly known to be too slow for the video (same network seen this run or under 30 minutes old,
+    under 40% of the video's rate, and no fast bytes arriving), Vera offers a lighter copy after about 2 seconds.
+  - Before any loading-screen button appears, Vera checks the candidate with a 512-byte range request sequentially (no
+    parallel requests, at most 3 checks per offer and 6 per playback, reusing 60-second results). Dead candidates show no
+    button. The button starts the exact copy it names, is checked again for 18+ and redirects on tap, and leaves your own
+    choice for the title unchanged.
+  - When nothing fits the measured speed, the button says *Lightest available: &lt;tier&gt; (&lt;rate&gt;), may still pause*.
+    The button hides on the 40-second timeout screen and clears as soon as video starts.
+  - Borrowed sound waits after a switch until the video knows its length, is playing, and has 15 seconds buffered ahead,
+    so it doesn't compete with the new video for the connection.
+    (`PreparedSwitchSpec.lean`, `BorrowAudioSpec.lean`, `VeraSlowStart.kt`, `VeraNetSpeed.kt`, `PlaybackHealthEngine.kt`,
+    `VeraPlayback.kt`, `PhoneControls.kt`, `BorrowedAudio.kt`, `vera/picker/route-health.js`,
+    `vera/phone/streams-bridge.js`).
+
 - **Chapters from MKV files (Android phone, tablet & TV):** when an MKV file carries chapters before its first cluster,
   Vera reads them with no extra network request (also on Android 7 / TV without libass, skipping font attachment bytes
   instead of keeping them in memory). Phone and TV cut the seek bar at chapter boundaries and offer a *Chapters* list
