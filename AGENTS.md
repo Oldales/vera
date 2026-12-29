@@ -173,7 +173,7 @@ Always check a phone change in the running app: some crashes only show up there.
 ## Proofs first (Lean 4)
 
 Ordering, eligibility, parity and state-machine rules are specified in `vera/proofs/*.lean` (`PickerSpec`,
-`AdultSafetySpec`, `SeriesMergeSpec`, `PartySpec`, `ProfileIsolationSpec`, `DeleteDataSpec`, `ViewerSafetySpec`, `SubtitleAutoSpec`, `SubtitleSignSpec`, `SubtitleReadSpec`, `SubtitleStageSpec`, `SubtitleKeptSpec`, `AudioKeptSpec`, `SubtitleSyncSpec`, `BorrowAudioSpec`, `SeekSpec`, `ChaptersSpec`,
+`AdultSafetySpec`, `SeriesMergeSpec`, `PartySpec`, `ProfileIsolationSpec`, `DeleteDataSpec`, `ViewerSafetySpec`, `SubtitleAutoSpec`, `SubtitleSignSpec`, `SubtitleReadSpec`, `SubtitleStageSpec`, `SubtitleKeptSpec`, `AudioKeptSpec`, `SubtitleSyncSpec`, `ReplaySubtitlesSpec`, `BorrowAudioSpec`, `SeekSpec`, `ChaptersSpec`,
 `RecommendationSpec`, `MoreLikeCacheSpec`, `CalmFadeSpec`, `TvHomeFocusSpec`, `CatalogScoringSpec`, `UpdateSheetSpec`, `UpdateInstallSpec`,
 `WhatsNewSpec`, `ReleaseNotesSpec`, `RefreshReminderSpec`, `SetupWizardSpec`, `LanguageMenuSpec`, `TvNavSpec`, `TvHomeSpec`, `TvSearchSpec`, `TvSettingsSpec`, `CastRelaySpec`, `PageHistorySpec`, `NextEpisodePreloadSpec`, `EngineLockSpec`, `EngineHttpSpec`, `SyncPaceSpec`, `SyncQuotaSpec`, `CatalogStaticSpec`, `SyncPruneSpec`, `SyncStoreSpec`, `StreamRetrySpec`, …). Change the proof before the code, and keep each file clean:
 `lean vera/proofs/<File>.lean` with zero `sorry`s, errors or warnings.
@@ -304,6 +304,10 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   `BorrowPace`: TorBox locks the address out at about 300 a minute, so try changes on a local server, not on real links.
   `BorrowSource` must not lower the buffered position: Media3 calls a player stuck that has under 500 ms and loads nothing.
   The track holds back its own readiness instead.
+- **Subtitles on jump back** (`ReplaySubtitles.kt`, `PlayerTrackController.replayJump`, `ReplaySubtitlesSpec.lean`): only the ±10 s
+  step starts one, and it ends at a place in the video. Nothing in it may save a choice or load the video again
+  (`mayReloadText`). `subtitleFileOn` leaves a replay's file out, so sync and casting don't take it for the viewer's
+  choice. A file that comes late asks `canShowReplay` before it shows.
 - **The dialogue's edge** is a hairline and a soft shade, parts of the text's size (`VeraSubtitleEdge.kt`); Media3's own
   is a hard 2dp whatever the size.
 - **Casting:** Google Cast's first start takes 0.15–0.25 s, so a title page starts it once drawn, mostly in the

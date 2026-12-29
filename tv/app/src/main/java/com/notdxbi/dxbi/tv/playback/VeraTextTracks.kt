@@ -126,6 +126,9 @@ internal class VeraTextTracks(
         }
     }
 
+    @Synchronized
+    fun keeps(id: String): Boolean = tracks[id]?.whole == true
+
     /** Turns [id] on at [now]. False when some of its lines are missing (the video has to load again), null when they don't
      *  come here at all. */
     @Synchronized
