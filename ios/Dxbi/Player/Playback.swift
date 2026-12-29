@@ -123,6 +123,7 @@ final class Playback: Identifiable, PlayLaneActive {
         didSet {
             mpv.gravity(fit.gravity)
             prefs.fitRaw = fit.rawValue
+            applySubtitleMargin()
         }
     }
     var zoom: PlayerControlsModel.PictureZoom = .off {
@@ -132,11 +133,19 @@ final class Playback: Identifiable, PlayLaneActive {
             blackBars = PlayerControlsModel.BlackBars()
             heardBars = nil
             hearBars()
+            applySubtitleMargin()
         }
     }
     var zoomChoices: [PlayerControlsModel.PictureZoom] { PlayerControlsModel.PictureZoom.choices(canMeasure: mpv.canMeasureBars) }
     /** Remove black bars: what is off the screen now */
-    private(set) var blackBars = PlayerControlsModel.BlackBars()
+    private(set) var blackBars = PlayerControlsModel.BlackBars() {
+        didSet { applySubtitleMargin() }
+    }
+    /** The screen the picture is on */
+    @ObservationIgnored var screenSize = CGSize.zero {
+        didSet { applySubtitleMargin() }
+    }
+    @ObservationIgnored private var controlsBar = (visible: false, sideways: false)
     @ObservationIgnored private var heardBars: PlayerControlsModel.MeasuredBars?
     var soundMode: PlayerControlsModel.SoundMode = .normal {
         didSet {
@@ -377,10 +386,18 @@ final class Playback: Identifiable, PlayLaneActive {
 
     /** Lifts live mpv captions above the transport bar while controls are showing (`PhoneControls.kt:383`). */
     func setControlsBarVisible(_ barVisible: Bool, sideways: Bool) {
+        controlsBar = (barVisible, sideways)
+        applySubtitleMargin()
+    }
+
+    private func applySubtitleMargin() {
         #if DEBUG && targetEnvironment(simulator)
         if isFixturePlayback { return }
         #endif
-        mpv.subtitleMarginY(PlayerControlsModel.subtitleMarginY(controlsVisible: barVisible, sideways: sideways))
+        let margin = PlayerControlsModel.subtitleMarginY(controlsVisible: controlsBar.visible, sideways: controlsBar.sideways)
+        // (what Remove black bars cuts below is part of the picture they're in)
+        let lift = zoom == .auto ? blackBars.subtitleLift(shown: fit.shown(aspect: blackBars.aspect, on: screenSize), on: screenSize) : 0
+        mpv.subtitleMarginY(margin + lift)
     }
 
     private func start() {

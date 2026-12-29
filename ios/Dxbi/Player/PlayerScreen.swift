@@ -75,6 +75,8 @@ struct PlayerScreen: View {
                         .scaleEffect(playback.pictureScale(on: screen.size))
                         .animation(VeraMotion.calm(reduceMotion, VeraMotion.out(VeraMotion.ui)), value: playback.zoom)
                         .animation(VeraMotion.calm(reduceMotion, VeraMotion.out(VeraMotion.ui)), value: playback.blackBars)
+                        .onAppear { playback.screenSize = screen.size }
+                        .onChange(of: screen.size) { _, size in playback.screenSize = size }
                 }
                 .clipped()
                 .ignoresSafeArea()

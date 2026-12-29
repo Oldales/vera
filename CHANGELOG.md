@@ -9,7 +9,8 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 - **Night mode, a full Dialogue boost and Remove black bars (iPhone and iPad):** the player's Audio menu has *Night mode*, and
   *Dialogue boost* now evens out loud and quiet speech too: both use the Windows app's own filters. *Remove black bars* in
   Picture enlarges a film whose bars are part of the video until the picture reaches the screen's edges, up to twice the size. When
-  the picture opens up (IMAX scenes) it shows in full at once; wider bars have to stay 4 seconds first. It's only offered
+  the picture opens up (IMAX scenes) it shows in full at once; wider bars have to stay 4 seconds first. Subtitles move
+  up by what is cut below the picture, except styled (ASS) and picture ones, which keep the file's place. It's only offered
   when the player can measure the bars. The video layer's clock now runs by itself, as the new mpv build stamps its frames with it,
   and picture in picture gets its place from that clock. Needs Vera's own build of MPVKit
   ([Oldales/MPVKit](https://github.com/Oldales/MPVKit)), which adds the sound filters and the measuring

@@ -3,7 +3,7 @@ import Network
 import XCTest
 @testable import Dxbi
 
-/** Verifies MPVKit 1.1.1-av1 (mpv 0.42 + FFmpeg 9.1), avfoundation output, HLS, and real GnuTLS CA verification. */
+/** Verifies MPVKit 1.1.1-av1-vera1 (mpv 0.42 + FFmpeg 9.1), avfoundation output, HLS, and real GnuTLS CA verification. */
 final class MPVTests: XCTestCase {
 
     private func makeWrongCAFile(from caPath: String) throws -> URL {
@@ -100,7 +100,7 @@ final class MPVTests: XCTestCase {
 
         XCTAssertEqual(player.initOptionErrors, [], "mpv rejected startup options: \(player.initOptionErrors)")
         let version = try XCTUnwrap(player.optionValue("mpv-version"))
-        XCTAssertTrue(version.contains("0.42"), "Expected mpv 0.42.x from MPVKit 1.1.1-av1, got: \(version)")
+        XCTAssertTrue(version.contains("0.42"), "Expected mpv 0.42.x from MPVKit 1.1.1-av1-vera1, got: \(version)")
         XCTAssertEqual(player.optionValue("vo"), "avfoundation")
         XCTAssertEqual(player.optionValue("tls-verify"), "yes")
         XCTAssertEqual(player.optionValue("tls-ca-file"), caPath)

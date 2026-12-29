@@ -215,6 +215,16 @@ enum PlayerControlsModel {
             let down = Double(screen.height) / (Double(shown.height) * (1 - 2 * upright))
             return min(max(min(across, down), 1), 2)
         }
+
+        /**
+         * How much higher subtitles go (in mpv's 720ths of the picture's height): they're drawn into the picture, so the part
+         * that's off the screen below would take them along
+         */
+        func subtitleLift(shown: CGSize, on screen: CGSize) -> Int {
+            let drawn = Double(shown.height) * scale(shown: shown, on: screen)
+            guard drawn > Double(screen.height) else { return 0 }
+            return Int(((drawn - Double(screen.height)) * 360 / drawn).rounded(.up))
+        }
     }
 
     // MARK: - Subtitle size presets (Android PhoneControls.kt S / M / L / XL)

@@ -638,6 +638,30 @@ theorem only_bars_leave_the_screen (vw vh sw sh s u : Nat) (h : 1000 < barScale 
 /-- A 2.39:1 film in a 16:9 file on a 19.5:9 phone: 1.22 times as large, from edge to edge. -/
 theorem wide_film_on_a_phone : barScale 2167 1000 1778 1000 0 128 = 1218 := by decide
 
+/-- Subtitles are drawn into the picture, so what is cut below would take them along. Their margin (in 720ths of the
+    picture's height) grows by that part, rounded up. `drawn`: the picture's height on the screen, made larger. -/
+def subtitleLift (viewH drawn : Nat) : Nat :=
+  ((drawn - viewH) * 360 + (drawn - 1)) / drawn
+
+/-- The lift is at least what is cut below (half of what doesn't fit), so a line keeps its own margin above the edge. -/
+theorem lifted_subtitles_stay_on_the_screen (viewH drawn : Nat) (h : 0 < drawn) :
+    (drawn - viewH) * 360 ≤ subtitleLift viewH drawn * drawn := by
+  unfold subtitleLift
+  have hm := Nat.mod_lt ((drawn - viewH) * 360 + (drawn - 1)) h
+  have hd := Nat.div_add_mod ((drawn - viewH) * 360 + (drawn - 1)) drawn
+  rw [Nat.mul_comm] at hd
+  omega
+
+theorem uncut_picture_leaves_subtitles_alone (viewH drawn : Nat) (h : drawn ≤ viewH) (hd : 0 < drawn) :
+    subtitleLift viewH drawn = 0 := by
+  unfold subtitleLift
+  have : drawn - viewH = 0 := by omega
+  rw [this, Nat.zero_mul, Nat.zero_add]
+  exact Nat.div_eq_of_lt (by omega)
+
+/-- The film above on the phone: without it, the usual margin of 22 is all off the screen. -/
+theorem wide_film_lift : subtitleLift 1000 1218 = 65 := by decide
+
 /-! ## Section 10: The layer's clock and picture in picture (ms)
 
     The clock runs with the phone's and is never set: mpv stamps each frame with it (MPVKit's `vo_avfoundation`), so a jump

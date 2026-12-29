@@ -223,6 +223,25 @@ final class PlayerControlsTests: XCTestCase {
         XCTAssertEqual(PlayerControlsModel.BlackBars().scale(shown: phone, on: phone), 1)
     }
 
+    /** Subtitles are drawn into the picture: what's cut below it lifts them */
+    func testSubtitlesStayOnTheScreenWhenBlackBarsGo() throws {
+        func lift(_ raw: String, _ fit: Playback.Fit, on screen: CGSize) throws -> Int {
+            var cut = PlayerControlsModel.BlackBars()
+            cut.hear(try bars(raw), now: 0)
+            return cut.subtitleLift(shown: fit.shown(aspect: cut.aspect, on: screen), on: screen)
+        }
+        let phone = CGSize(width: 852, height: 393)
+        // 2.39:1 in a 16:9 file, 1.219 times as large: 9% of the picture is below the edge
+        XCTAssertEqual(try lift("138 138 0 0 1920 1080", .fit, on: phone), 65)
+        // filling the screen cuts the same without being enlarged
+        XCTAssertEqual(try lift("138 138 0 0 1920 1080", .fill, on: phone), 65)
+        // nothing below the edge
+        XCTAssertEqual(try lift("138 138 0 0 1920 1080", .fit, on: CGSize(width: 393, height: 852)), 0)
+        XCTAssertEqual(try lift("0 0 0 0 1920 1080", .fit, on: phone), 0)
+        XCTAssertEqual(PlayerControlsModel.BlackBars().subtitleLift(shown: phone, on: phone), 0)
+        XCTAssertEqual(PlayerControlsModel.BlackBars().subtitleLift(shown: .zero, on: .zero), 0)
+    }
+
     func testRemoveBlackBarsIsOfferedWhereItCanBeMeasured() {
         XCTAssertEqual(PlayerControlsModel.PictureZoom.choices(canMeasure: true).map(\.label), ["Off", "Remove black bars", "110%", "125%", "133%"])
         XCTAssertFalse(PlayerControlsModel.PictureZoom.choices(canMeasure: false).contains(.auto))
