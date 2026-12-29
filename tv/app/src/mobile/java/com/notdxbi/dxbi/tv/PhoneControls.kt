@@ -1650,7 +1650,8 @@ class PhoneControls(
     private fun pickAudio(v: AudioVersion) {
         when (v) {
             is AudioVersion.Track -> {
-                if (v.borrowed) borrowed.pickAgain() else borrowed.pickOwn()
+                if (v.borrowed) return borrowed.pickAgain { tracks.pickAudio(v.option) }
+                borrowed.pickOwn()
                 tracks.pickAudio(v.option)
             }
             is AudioVersion.Elsewhere -> borrowed.pick(v.language)
@@ -1689,7 +1690,7 @@ class PhoneControls(
             enabled = { it !is AudioVersion.Track || it.option.isSupported },
             getting = borrowed.getting != null,
             status = {
-                when ((it as? AudioVersion.Elsewhere)?.language) {
+                when (if (it is AudioVersion.Track && it.borrowed) borrowed.has else (it as? AudioVersion.Elsewhere)?.language) {
                     null -> null
                     borrowed.getting -> VersionStatus.GETTING
                     in borrowed.failed -> VersionStatus.FAILED

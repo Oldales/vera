@@ -961,6 +961,42 @@ class BorrowAudioTest {
         track.close()
     }
 
+    /** `again_never_stops_the_film`: the video's own sound played for a while, and what was loaded lies behind the video now */
+    @Test fun pickedAgainItWaitsForItsSound() {
+        val open = java.util.concurrent.atomic.AtomicBoolean(true)
+        val reader = object : BorrowReader {
+            var from = 0L
+            override val ended = false
+            val seeks = CopyOnWriteArrayList<Long>()
+            override fun seek(timeUs: Long) { from = timeUs; seeks += timeUs }
+            override fun read(aheadMs: Long): List<BorrowSample>? {
+                if (aheadMs >= 15_000 || !open.get()) return null
+                return List(50) { BorrowSample(from + it * 20_000, byteArrayOf(1)) }.also { from += 1_000_000 }
+            }
+        }
+        val track = BorrowTrack(reader, format, null, null) { throw it }
+        fun now(atUs: Long) = BorrowRules.turnsNow(false, track.aheadUs(atUs) / 1000)
+        track.start()
+        track.prime(0)
+        wait("15 seconds") { track.aheadUs(0) >= 15_000_000 }
+        track.rest()
+        // soon again: it's still there
+        track.prime(5_000_000)
+        assertTrue(now(5_000_000))
+        track.rest()
+        open.set(false)
+        track.prime(40_000_000)
+        assertFalse("nothing for here yet", now(40_000_000))
+        assertTrue("one that plays already has nothing to wait for", BorrowRules.turnsNow(true, 0))
+        open.set(true)
+        track.follow(40_200_000)
+        wait("its sound") { now(40_200_000) }
+        assertEquals("asked for once, from where the video is", 40_000_000L, reader.seeks.last())
+        track.go(40_400_000)
+        assertEquals(40_400_000L, read(track.Stream()))
+        track.close()
+    }
+
     /** `hurries_until_ready` in the proof: nobody reads the sound yet, and the video goes on */
     @Test fun whatIsAheadIsMeasuredFromTheVideo() {
         val asked = CopyOnWriteArrayList<Long>()
