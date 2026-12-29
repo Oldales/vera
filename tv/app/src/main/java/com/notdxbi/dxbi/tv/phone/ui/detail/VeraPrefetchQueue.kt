@@ -26,7 +26,7 @@ internal class VeraPrefetchQueue(
     private val parallel: Int = 3,
     private val graceMs: Long = 10_000L,
     private val clock: () -> Long = System::currentTimeMillis,
-    private val work: suspend (key: String, likely: Boolean) -> Boolean,
+    private val work: suspend (key: String, level: VeraPrefetchLevel, likely: Boolean) -> Boolean,
 ) {
     private class Want(val key: String) {
         var level = VeraPrefetchLevel.Seen
@@ -38,11 +38,14 @@ internal class VeraPrefetchQueue(
         var likely = false
         var tried: VeraPrefetchLevel? = null
         var triedLikely = false
-        var complete = false
+        /** Highest level that completed full work for this title (PrefetchQueueSpec.canRunLevel). */
+        var completedLevel: VeraPrefetchLevel? = null
+        var completedLikely = false
         /** Going in the place kept for a finger */
         var extra = false
+        val satisfied get() = completedLevel != null && level <= completedLevel!! && (!likely || completedLikely)
         // (a title starts only while it's on screen, or under a finger: typing goes through titles in a blink)
-        val pending get() = asked && job == null && !complete && (tried == null || level > tried!! || (likely && !triedLikely)) &&
+        val pending get() = asked && job == null && !satisfied && (tried == null || level > tried!! || (likely && !triedLikely)) &&
             (onScreen > 0 || level == VeraPrefetchLevel.Pressed)
     }
 
@@ -117,8 +120,8 @@ internal class VeraPrefetchQueue(
         val w = wants[key] ?: return null
         when {
             w.job != null -> "fetching"
-            w.complete -> "done"
             w.pending -> "queued"
+            w.satisfied -> "done"
             else -> "idle"
         }
     }
@@ -170,14 +173,15 @@ internal class VeraPrefetchQueue(
                     before.triedLikely = false
                 }
             }
+            val runLevel = w.level
             val likely = w.likely
-            w.tried = w.level
+            w.tried = runLevel
             w.triedLikely = likely
             running++
             val ok = BooleanArray(1)
             val job = scope.launch(start = CoroutineStart.LAZY) {
                 try {
-                    ok[0] = work(w.key, likely)
+                    ok[0] = work(w.key, runLevel, likely)
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (_: Exception) {
@@ -189,7 +193,11 @@ internal class VeraPrefetchQueue(
                 synchronized(lock) {
                     running--
                     if (w.job === job) w.job = null
-                    if (ok[0]) w.complete = true
+                    if (ok[0]) {
+                        val prev = w.completedLevel
+                        if (prev == null || runLevel > prev) w.completedLevel = runLevel
+                        if (likely) w.completedLikely = true
+                    }
                     next()
                 }.go()
             }

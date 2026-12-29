@@ -1,6 +1,9 @@
 package com.notdxbi.dxbi.tv.phone.net
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -423,5 +426,121 @@ class VeraFranchiseAndMoreLikePortsTest {
         val snapKids = RulesSnapshot.fromJson(JSONObject().put("viewerId", "v2").put("kidsAge", 12).put("adultContent", true))
         assertTrue(snapAdult?.adultContent == true)
         assertFalse(snapKids?.adultContent == true)
+    }
+
+    /**
+     * Asks TVDB and AniList for one anime's collection. Each fake answers only once the other has been asked: asked one after
+     * the other they would never finish, and the timeout fails the test.
+     */
+    private suspend fun askTogether(
+        tvdb: () -> Pair<VeraCollectionRules.CollectionRaw?, Boolean>,
+        anilist: suspend () -> Pair<JSONObject?, Boolean>,
+    ): Pair<VeraFranchiseResolver.CollectionResolveResult, Boolean> {
+        val tvdbAsked = CompletableDeferred<Unit>()
+        val anilistAsked = CompletableDeferred<Unit>()
+        val resolver = VeraFranchiseResolver(
+            catalogPort = null,
+            tvdbPort = object : FranchiseTvdbPort {
+                override fun isConfigured(): Boolean = true
+                override suspend fun fetchCollection(
+                    type: String,
+                    imdbId: String,
+                    currentName: String,
+                    currentDate: String?,
+                    currentPoster: String?,
+                    todayIso: String,
+                    timeoutMs: Long,
+                    officialOnly: Boolean,
+                ): Pair<VeraCollectionRules.CollectionRaw?, Boolean> {
+                    tvdbAsked.complete(Unit)
+                    anilistAsked.await()
+                    return tvdb()
+                }
+            },
+            anilistPort = object : FranchiseAnilistPort {
+                override suspend fun queryRelations(searchTitle: String, timeoutMs: Int): Pair<JSONObject?, Boolean> {
+                    anilistAsked.complete(Unit)
+                    tvdbAsked.await()
+                    return anilist()
+                }
+            },
+            imageBase = "https://img.fake/t/p",
+        )
+        val complete = AtomicBoolean(true)
+        val res = withTimeout(4_000L) {
+            resolver.resolveCollection(
+                tmdbPort = fakeTmdbFranchisePort(
+                    searchHits = mapOf(
+                        "tv:Frieren: Season 2" to JSONObject(
+                            """{"results":[{"id":209868,"name":"Frieren: Season 2","first_air_date":"2026-01-16","poster_path":"/f2.jpg"}]}""",
+                        ),
+                    ),
+                    imdbByTmdb = mapOf("tv:209868" to "tt9900002"),
+                ),
+                type = "series",
+                tmdbId = 209867,
+                imdbId = "tt22248376",
+                details = JSONObject().put("name", "Frieren: Beyond Journey's End").put("first_air_date", "2023-09-29"),
+                collectionId = null,
+                fallbackColName = null,
+                isAnime = true,
+                today = "2026-12-14",
+                colDeadlineMs = System.currentTimeMillis() + 60_000L,
+                completeFlag = complete,
+            )
+        }
+        return res to complete.get()
+    }
+
+    private val frierenTvdb = VeraCollectionRules.CollectionRaw(
+        name = "Frieren TVDB List",
+        items = listOf(
+            VeraCollectionRules.CollectionItemRaw("tt22248376", "series", "Frieren: Beyond Journey's End", "2023", "2023-09-29", null, current = true, upcoming = false),
+            VeraCollectionRules.CollectionItemRaw("tt9900002", "series", "Frieren: Season 2", "2026", "2026-01-16", null, current = false, upcoming = false),
+        ),
+    )
+
+    private val frierenAnilist = JSONObject(
+        """{"data":{"Media":{"id":1,"title":{"english":"Frieren: Beyond Journey's End"},"startDate":{"year":2023,"month":9,"day":29},"format":"TV","relations":{"edges":[{"relationType":"SEQUEL","node":{"id":2,"title":{"english":"Frieren: Season 2"},"startDate":{"year":2026,"month":1,"day":16},"format":"TV","isAdult":false}}]}}}}""",
+    )
+
+    @Test
+    fun animeAsksTvdbAndAnilistTogetherAndTvdbWins() = runBlocking {
+        val (both, bothComplete) = askTogether({ frierenTvdb to true }, { frierenAnilist to true })
+        assertEquals("Frieren TVDB List", both.collection?.name)
+        assertTrue(bothComplete)
+
+        val (anilistFails, failsComplete) = askTogether({ frierenTvdb to true }, { null to false })
+        assertEquals("Frieren TVDB List", anilistFails.collection?.name)
+        assertTrue("an AniList failure says nothing when TVDB has the list", failsComplete)
+
+        val (tvdbPartial, partialComplete) = askTogether({ frierenTvdb to false }, { frierenAnilist to true })
+        assertEquals("Frieren TVDB List", tvdbPartial.collection?.name)
+        assertFalse("a partial TVDB collection must NOT count as complete", partialComplete)
+
+        val (anilistThrows, throwsComplete) = askTogether({ frierenTvdb to true }, { throw IllegalStateException("AniList down") })
+        assertEquals("Frieren TVDB List", anilistThrows.collection?.name)
+        assertTrue(throwsComplete)
+
+        // TVDB's list doesn't wait for an AniList that never answers.
+        val (anilistHangs, hangsComplete) = askTogether({ frierenTvdb to true }, { awaitCancellation() })
+        assertEquals("Frieren TVDB List", anilistHangs.collection?.name)
+        assertTrue(hangsComplete)
+    }
+
+    @Test
+    fun animeFallsBackToTheAnilistAnswerAskedNextToTvdb() = runBlocking {
+        val (anilistOnly, onlyComplete) = askTogether({ null to true }, { frierenAnilist to true })
+        assertEquals("Frieren Collection", anilistOnly.collection?.name)
+        assertEquals(listOf("tt22248376", "tt9900002"), anilistOnly.collection?.items?.map { it.id })
+        assertTrue(onlyComplete)
+
+        val (tvdbFails, tvdbFailsComplete) = askTogether({ null to false }, { frierenAnilist to true })
+        assertEquals("Frieren Collection", tvdbFails.collection?.name)
+        assertFalse("TVDB may have had a better list", tvdbFailsComplete)
+
+        val (neither, neitherComplete) = askTogether({ null to true }, { throw IllegalStateException("AniList down") })
+        assertNull(neither.collection)
+        assertFalse(neitherComplete)
     }
 }

@@ -19,9 +19,18 @@ class LabTmdb(private val data: LabData) {
             val none = JSONArray()
             JSONObject().put("movie_results", if (film(title)) found else none).put("tv_results", if (film(title)) none else found)
         }
-        path.first() == "person" -> people.getOrNull(path[1].toInt() - PERSON)?.let { if (path.size == 2) person(it) else credits(it) }
+        path.first() == "person" -> {
+            val name = path.getOrNull(1)?.toIntOrNull()?.let { people.getOrNull(it - PERSON) }
+            when {
+                name != null -> if (path.size == 2) person(name) else credits(name)
+                path.size > 2 -> JSONObject().put("cast", JSONArray()).put("crew", JSONArray())
+                else -> null
+            }
+        }
         path.first() == "search" && path[1] == "person" -> results(people.filter { it.contains(query, ignoreCase = true) }.map(::person))
         path.first() == "search" -> results(data.titles("all").filter { it.optString("name").contains(query, ignoreCase = true) }.map(::row))
+        path.first() == "discover" && path.size == 2 -> results(data.titles(if (path[1] == "movie") "movie" else "series").map(::row))
+        path.first() == "collection" && path.size == 2 -> collection(path[1])
         path.first() in setOf("movie", "tv") && path.size == 2 -> data.title("tt${path[1]}")?.let(::detail)
         path.first() in setOf("movie", "tv") && path.getOrNull(2) == "external_ids" -> JSONObject().put("imdb_id", "tt${path[1]}")
         path.first() in setOf("movie", "tv") && path.getOrNull(2) == "images" -> data.title("tt${path[1]}")?.let(::images)
@@ -59,6 +68,10 @@ class LabTmdb(private val data: LabData) {
             .put("release_dates", results(listOf(JSONObject().put("iso_3166_1", "US").put("release_dates", JSONArray().put(JSONObject().put("certification", "PG-13").put("type", 3).put("release_date", "2025-03-14T00:00:00.000Z"))))))
             .put("content_ratings", results(listOf(JSONObject().put("iso_3166_1", "US").put("rating", "TV-14"))))
         more?.let { for (key in it.keys()) if (key != "roles" && key != "reviews") detail.put(key, it.get(key)) }
+        val media = if (film(title)) "movie" else "tv"
+        val videosUrl = "https://api.themoviedb.org/3/$media/${number(title)}/videos"
+        val videosObj = (data.web.opt(videosUrl) as? JSONObject) ?: JSONObject().put("results", JSONArray())
+        detail.put("videos", videosObj)
         return detail
     }
 
@@ -79,6 +92,19 @@ class LabTmdb(private val data: LabData) {
     private fun credits(name: String): JSONObject {
         val inThem = data.titles("all").filter { name in it.optJSONArray("cast").strings() }.ifEmpty { data.titles("all").take(4) }
         return JSONObject().put("cast", JSONArray(inThem.map(::row))).put("crew", JSONArray())
+    }
+
+    private fun collection(id: String): JSONObject? {
+        val col = extra.optJSONObject("collection:$id") ?: return null
+        val parts = JSONArray()
+        for (p in col.list("parts")) {
+            val part = JSONObject(p.toString())
+            if (!part.has("poster_path") && !part.optBoolean("upcoming", false)) {
+                part.put("poster_path", picture("poster", part.optString("title")))
+            }
+            parts.put(part)
+        }
+        return JSONObject().put("id", id.toIntOrNull() ?: 0).put("name", col.optString("name")).put("parts", parts)
     }
 
     companion object {

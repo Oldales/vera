@@ -67,6 +67,49 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
     Section 10). The formats that failed on a device are tried once more after this update, since its list of decoders changed.
   - While casting nothing changes for what is picked for a TV. A Profile 7 video this phone showed as HDR10 goes to the TV only through
     the phone, never from its own link; when the phone can't send it, Vera says so and the phone plays on (`CastRun.kt`, `CastLoadSpec.lean`).
+
+- **Faster title-page prefetch, provisional hero picks, coalesced TMDB More-Like-This+Videos bundle, and startup `ids.json` warm:**
+  - `VeraPrefetchQueue` tracks the completed level (`PrefetchQueueSpec.lean`), so pressing a card that already finished
+    `Seen` on Wi-Fi runs once more at `Pressed` to warm addon meta, static shards, and the coalesced TMDB bundle.
+  - Early About marks TMDB posters `heroProvisional` while TVDB is pending (sending wide posters only), and
+    `VeraHeroPick` caches a provisional pick only when compared and confirmed distinct (never locking in a matching
+    poster for 30 days ahead of TVDB); slow catalog shards still emit early About when they settle before TVDB or
+    AniList while preserving the 18+ guard (`VeraAboutClient.kt`, `VeraHeroRules.kt`, `VeraHeroImage.kt`,
+    `VeraFilmPage.kt`, `VeraTitlePrefetch.kt`).
+  - `VeraTmdbClient.moreDetailBundle` (`REF_COUNTED`, `cancelInFlight = false`) coalesces More Like This, `videosFor`,
+    and `videosRaw` into one TMDB request (`append_to_response=keywords,credits,recommendations,similar,videos`),
+    falling back to `/videos` if absent or `success: false`; `videosRaw` reads the static ID table for default-audience
+    viewers on Android and iOS; and Android Home pre-warms `/s/v1/ids.json` once after settling on unmetered
+    connections (`CatalogStaticSpec.lean`, `VeraTmdbClient.kt`, `VeraMoreLikeEngine.kt`, `Stremio.kt`,
+    `HomeScreen.kt`, `tv/engine-ios/.../Title.kt`).
+
+- **Faster anime and series title pages (Android phone, tablet & TV, iPhone & iPad, desktop):**
+  - **Two-step About & progressive series details:** About emits TMDB metadata and posters early without waiting on TVDB,
+    TVMaze, or AniList (reusing early snapshots for prefetch joiners and keeping hero art steady when TMDB has < 2 wide
+    posters); AniList studio lookups are cached for 7 days with 429 cooldown and never block disk caching; TVDB starts
+    eagerly on static anime hits; and cold series opens render the first fast addon immediately while merging slower
+    addons and repaired episode pictures in the background (`VeraAboutClient.kt`, `VeraAddonClient.kt`, `VeraFilmPage.kt`,
+    `Stremio.kt`, `tv/engine-ios/.../Title.kt`).
+  - **Decoupled C2 & parallel anime collections:** More Like This separates candidate assembly from live collection
+    lookups so standalone anime and series with static neighbors skip 16× TMDB discover fan-out while still checking
+    collections; TVDB and AniList franchise lookups run in parallel (TVDB keeps priority); already-resolved collections
+    survive slow `/external_ids`, discover, or `/videos` waits; and static shard RAM caches hold 64 entries
+    (`VeraMoreLikeEngine.kt`, `VeraFranchiseResolver.kt`, `VeraCatalogClient.kt`, `vera/reco/more-like.js`,
+    `vera/reco/catalog.js`, `CatalogStaticSpec.lean`).
+  - **Native More Like This when AI reranking is off (Android & iOS):** skips the 6.5 s hidden-page detour for default
+    semantic More Like This, using `VeraMoreLikeEngine` directly with a 7-day disk cache (`MoreLikeCacheSpec.lean`),
+    `:s` cache-key isolation, and one bounded `phone.veraMoreOverlay` RPC (1.2 s) for dismissed titles (with disk
+    fallback across cold starts), taste/language ordering, and watched marks (`VeraMoreAnswer.kt`, `vera/search/library.js`,
+    `VeraDiskCache.kt`).
+  - **Static `mainStudios` & `franchiseChecked` AniList skipping (catalog builder + apps):** full catalog builds emit
+    primary-first `mainStudios` and `franchiseChecked` (for non-adult anime evaluated with AniList data and zero
+    unresolved AniList relations, excluding crossovers and `PARENT`-unlinked side titles) into static `t` shards with
+    zero D1 schema changes; `VeraAboutClient` consumes static `mainStudios` before asking AniList, and More Like This
+    skips live AniList collection lookups when `FranchiseEvidence.STATIC_MISS` + `franchiseChecked` + Layer 2 neighbors
+    hold (`CatalogStaticSpec.lean`), while still running live TVDB (when configured) and series `created_by` sibling
+    checks (`tools/catalog-builder/{build,snapshot-writer,static-assets}.mjs`,
+    `tools/catalog-builder/sources/{anime,franchise-graph}.mjs`, `tools/catalog-shared/scoring.mjs`).
+
 - **When a link's server fails, Vera tries the same file on another server first (Android phone and tablet, and the native
   TV screens):** when a server refuses a link, no longer has the file or can't be reached, Vera asks up to three other
   servers that have the very same file (same torrent hash and file name) and goes on where the video was with

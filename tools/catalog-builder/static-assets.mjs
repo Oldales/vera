@@ -36,6 +36,7 @@ import {
   matchesAudienceMeta,
 } from "../catalog-worker/query-builder.js";
 import { formatFranchiseStub } from "../catalog-worker/handlers/franchise.js";
+import { ANIME_STUDIOS_FILE, FRANCHISE_CHECKED_FILE, MAX_ANIME_STUDIOS } from "./snapshot-writer.mjs";
 
 export const STATIC_VERSION = 1;
 export const TV_NOISE_CSV = "10767,10763,10766";
@@ -118,6 +119,36 @@ function loadShardedDir(dir) {
     for (const [k, v] of Object.entries(parsed)) out.set(k, v);
   }
   return out;
+}
+
+/** Main studios by catalog id. R2 directories made before this file existed simply have none. */
+export function loadAnimeStudios(r2Dir) {
+  const out = new Map();
+  const file = r2Dir ? join(r2Dir, ANIME_STUDIOS_FILE) : "";
+  if (!file || !existsSync(file)) return out;
+  const parsed = JSON.parse(readFileSync(file, "utf8"));
+  if (!parsed || typeof parsed !== "object") return out;
+  for (const [id, raw] of Object.entries(parsed)) {
+    if (!Array.isArray(raw)) continue;
+    const studios = raw.filter((s) => typeof s === "string").map((s) => s.trim()).filter(Boolean).slice(0, MAX_ANIME_STUDIOS);
+    if (studios.length) out.set(id, studios);
+  }
+  return out;
+}
+
+/**
+ * Non-adult anime catalog ids whose AniList relations were evaluated in a complete full build with zero
+ * unresolved edges (live AniList may be skipped on a static `frt` miss; live TVDB still runs when configured).
+ * Absent in older R2 directories so pre-deploy shards never skip live AniList; a corrupt file stops the build.
+ */
+export function loadFranchiseChecked(r2Dir) {
+  const file = r2Dir ? join(r2Dir, FRANCHISE_CHECKED_FILE) : "";
+  if (!file || !existsSync(file)) return new Set();
+  const parsed = JSON.parse(readFileSync(file, "utf8"));
+  if (!Array.isArray(parsed) || parsed.some((id) => typeof id !== "string")) {
+    throw new Error(`${file} is not a list of catalog ids`);
+  }
+  return new Set(parsed);
 }
 
 function indexNeighborPointers(list, selfPk) {
@@ -277,6 +308,10 @@ export function buildStaticCatalogAssets({
     }
 
     // 1. Title intelligence shards (`s/v1/t/<000..fff>.json`) — 1:1 with `handleTitle`, keyed by catalogId + imdbId.
+    // Two additions that save the apps live requests: `mainStudios` on anime, and `franchiseChecked` on non-adult anime
+    // whose AniList relations had zero unresolved edges (`CatalogStaticSpec.liveAnimeCollectionSkipAllowed`; live TVDB still runs).
+    const animeStudios = loadAnimeStudios(r2Dir);
+    const franchiseChecked = loadFranchiseChecked(r2Dir);
     const titleBuckets = new Map();
     const seenImdb = new Set();
     const putTitle = (key, payload) => {
@@ -308,6 +343,9 @@ export function buildStaticCatalogAssets({
         if (namesakes.length >= 10) break;
       }
       item.namesakes = namesakes;
+      const mainStudios = Number(r.is_anime) === 1 && Number(r.is_adult) === 0 ? animeStudios.get(r.id) : null;
+      if (mainStudios) item.mainStudios = mainStudios;
+      if (Number(r.is_anime) === 1 && Number(r.is_adult) === 0 && franchiseChecked.has(r.id)) item.franchiseChecked = true;
       putTitle(r.id, item);
       if (r.imdb_id && /^tt\d{5,12}$/.test(r.imdb_id) && !seenImdb.has(r.imdb_id)) {
         seenImdb.add(r.imdb_id);

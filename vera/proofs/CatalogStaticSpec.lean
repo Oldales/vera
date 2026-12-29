@@ -499,4 +499,216 @@ theorem tmdb_col_alias_never_skips_frt (hasCachedCid : Bool) :
     directFranchiseTry hasCachedCid true = false := by
   simp [directFranchiseTry]
 
+/-- Decoupled C2 candidate eligibility: candidate generation skips TMDB keyword-discover, studio,
+    and network fan-out whenever static catalog + TMDB detail yield at least `FAST_CATALOG_MIN`
+    eligible picks, independent of whether the franchise collection still needs a live lookup. -/
+def catalogFastPathCandidatesAllowed
+    (a : Audience)
+    (staticEnabled : Bool)
+    (detailOk : Bool)
+    (hasGenres : Bool)
+    (catOk : Bool)
+    (hasCatalogNeighbors : Bool)
+    (validCount : Nat) : Bool :=
+  staticAllowed .neighbors a
+    && staticEnabled
+    && detailOk
+    && hasGenres
+    && catOk
+    && hasCatalogNeighbors
+    && decide (validCount ≥ FAST_CATALOG_MIN)
+
+theorem decoupled_c2_never_for_restricted (a : Audience)
+    (staticEnabled detailOk hasGenres catOk hasCatNb : Bool) (n : Nat)
+    (h : a.kidsSafe = true ∨ a.maxAge.isSome = true ∨ a.includeAdult = true) :
+    catalogFastPathCandidatesAllowed a staticEnabled detailOk hasGenres catOk hasCatNb n = false := by
+  have hna := restricted_never_static_neighbors a h
+  simp [catalogFastPathCandidatesAllowed, hna]
+
+theorem decoupled_c2_never_when_under_min (a : Audience)
+    (staticEnabled detailOk hasGenres catOk hasCatNb : Bool) (n : Nat)
+    (h : n < FAST_CATALOG_MIN) :
+    catalogFastPathCandidatesAllowed a staticEnabled detailOk hasGenres catOk hasCatNb n = false := by
+  have hge : ¬ (n ≥ FAST_CATALOG_MIN) := Nat.not_le.mpr h
+  simp [catalogFastPathCandidatesAllowed, hge]
+
+/-- Parallel TVDB + AniList anime collection resolution: TVDB keeps strict priority over AniList,
+    and an AniList failure never invalidates completeness when TVDB already produced a collection. -/
+structure ParallelAnimeColResult where
+  hasCollection : Bool
+  fromTvdb : Bool
+  complete : Bool
+  deriving DecidableEq, Repr
+
+def resolveParallelAnimeCollection
+    (tvdbFound : Bool) (tvdbFailed : Bool)
+    (aniFound : Bool) (aniFailed : Bool) : ParallelAnimeColResult :=
+  if tvdbFound then
+    { hasCollection := true, fromTvdb := true, complete := !tvdbFailed }
+  else if aniFound then
+    { hasCollection := true, fromTvdb := false, complete := !tvdbFailed }
+  else
+    { hasCollection := false, fromTvdb := false, complete := !tvdbFailed && !aniFailed }
+
+theorem parallel_anime_tvdb_wins_over_anilist (tvdbFailed aniFound aniFailed : Bool) :
+    let r := resolveParallelAnimeCollection true tvdbFailed aniFound aniFailed
+    r.hasCollection = true ∧ r.fromTvdb = true ∧ r.complete = !tvdbFailed := by
+  simp [resolveParallelAnimeCollection]
+
+theorem parallel_anime_anilist_failure_does_not_taint_tvdb :
+    (resolveParallelAnimeCollection true false false true).complete = true := by
+  rfl
+
+theorem parallel_anime_tvdb_partial_marks_incomplete (aniFound aniFailed : Bool) :
+    (resolveParallelAnimeCollection true true aniFound aniFailed).complete = false := by
+  rfl
+
+theorem parallel_anime_both_miss_anilist_fail_marks_incomplete (tvdbFailed : Bool) :
+    (resolveParallelAnimeCollection false tvdbFailed false true).complete = false := by
+  cases tvdbFailed <;> rfl
+
+/-- Typed static franchise evidence distinguishing a confirmed `frt` static miss from ambiguous
+    failures, Worker 404s, or unbuildable franchises (Step 5). -/
+inductive FranchiseEvidence where
+  | built
+  | staticMiss
+  | unbuildable
+  | notFoundByWorker
+  | unavailable
+  deriving DecidableEq, Repr
+
+/-- Skipping live AniList collection lookups on a static `frt` miss is allowed ONLY when:
+    - typed `staticMiss` (never `built`, `unbuildable`, `notFoundByWorker`, or `unavailable`),
+    - `franchiseChecked = true` from the static `t` shard (a builder-supplied input bit emitted on
+      complete full builds for non-adult anime whose AniList relations had zero unresolved edges —
+      absent on pre-deploy shards, daily partial additions, crossovers, and unresolved relations),
+    - non-empty Layer 2 neighbors (`hasL2Neighbors = true`),
+    - no TMDB movie `belongs_to_collection` (`hasTmdbMovieCollection = false`).
+    Live TVDB still runs whenever a TVDB key is configured (because the builder indexes only official
+    TVDB lists while live TVDB also checks unofficial franchise lists), and series creator sibling
+    expansion (`created_by`) remains independent. -/
+def liveAnimeCollectionSkipAllowed
+    (ev : FranchiseEvidence)
+    (franchiseChecked : Bool)
+    (hasL2Neighbors : Bool)
+    (hasTmdbMovieCollection : Bool) : Bool :=
+  match ev with
+  | .staticMiss => franchiseChecked && hasL2Neighbors && !hasTmdbMovieCollection
+  | _ => false
+
+/-- Live TVDB collection lookups are never skipped when a TVDB key is configured, because the static
+    catalog builder only indexes official TVDB lists while live TVDB also checks unofficial fan lists. -/
+def liveTvdbSkipAllowed (hasTvdbKey : Bool) : Bool :=
+  !hasTvdbKey
+
+theorem tvdb_key_never_skips_live_tvdb :
+    liveTvdbSkipAllowed true = false := by
+  rfl
+
+theorem non_static_miss_never_skips_live_anime_collection
+    (ev : FranchiseEvidence) (h : ev ≠ .staticMiss)
+    (franchiseChecked hasL2Neighbors hasTmdbMovieCollection : Bool) :
+    liveAnimeCollectionSkipAllowed ev franchiseChecked hasL2Neighbors hasTmdbMovieCollection = false := by
+  cases ev <;> simp_all [liveAnimeCollectionSkipAllowed]
+
+theorem unchecked_title_never_skips_live_anime_collection
+    (ev : FranchiseEvidence) (hasL2Neighbors hasTmdbMovieCollection : Bool) :
+    liveAnimeCollectionSkipAllowed ev false hasL2Neighbors hasTmdbMovieCollection = false := by
+  cases ev <;> rfl
+
+theorem no_l2_neighbors_never_skips_live_anime_collection
+    (ev : FranchiseEvidence) (franchiseChecked hasTmdbMovieCollection : Bool) :
+    liveAnimeCollectionSkipAllowed ev franchiseChecked false hasTmdbMovieCollection = false := by
+  cases ev <;> simp [liveAnimeCollectionSkipAllowed]
+
+theorem tmdb_movie_collection_never_skips_live_collection
+    (ev : FranchiseEvidence) (franchiseChecked hasL2Neighbors : Bool) :
+    liveAnimeCollectionSkipAllowed ev franchiseChecked hasL2Neighbors true = false := by
+  cases ev <;> simp [liveAnimeCollectionSkipAllowed]
+
+theorem static_miss_with_full_proof_allows_skip :
+    liveAnimeCollectionSkipAllowed .staticMiss true true false = true := by
+  rfl
+
+/-- Outcome of a C2 fallback when fewer than `FAST_CATALOG_MIN` candidates remain beside a resolved
+    collection: if the bounded discover fallback finishes before the soft deadline, its merged result
+    is returned; if it times out, the already-resolved collection and partial C2 picks are preserved
+    with `complete = false` rather than letting the outer deadline wipe them out. -/
+inductive FallbackStatus where
+  | completed
+  | timedOut
+  deriving DecidableEq, Repr
+
+structure C2FallbackResult where
+  hasCollection : Bool
+  pickCount : Nat
+  complete : Bool
+  deriving DecidableEq, Repr
+
+def resolveC2Fallback
+    (hadCollection : Bool)
+    (partialPicks : Nat)
+    (status : FallbackStatus)
+    (fullPicks : Nat)
+    (fullComplete : Bool) : C2FallbackResult :=
+  match status with
+  | .completed => { hasCollection := hadCollection, pickCount := fullPicks, complete := fullComplete }
+  | .timedOut => { hasCollection := hadCollection, pickCount := partialPicks, complete := false }
+
+theorem c2_fallback_timeout_preserves_resolved_collection
+    (partialPicks fullPicks : Nat) (fullComplete : Bool) :
+    (resolveC2Fallback true partialPicks .timedOut fullPicks fullComplete).hasCollection = true := by
+  rfl
+
+theorem c2_fallback_timeout_marks_incomplete
+    (hadCol : Bool) (partialPicks fullPicks : Nat) (fullComplete : Bool) :
+    (resolveC2Fallback hadCol partialPicks .timedOut fullPicks fullComplete).complete = false := by
+  rfl
+
+theorem c2_fallback_timeout_preserves_partial_picks
+    (hadCol : Bool) (partialPicks fullPicks : Nat) (fullComplete : Bool) :
+    (resolveC2Fallback hadCol partialPicks .timedOut fullPicks fullComplete).pickCount = partialPicks := by
+  rfl
+
+/-- Reusing an already-resolved static catalog collection MUST happen before checking the live-collection
+    time budget, so an already-resolved catalog collection survives regardless of remaining budget. -/
+def resolveCollectionWithBudget
+    (preAwaitedCatalogCol : Bool)
+    (budgetEnough : Bool)
+    (liveCol : Bool) : Bool :=
+  if preAwaitedCatalogCol then true
+  else if budgetEnough then liveCol
+  else false
+
+theorem preawaited_catalog_collection_survives_any_budget
+    (budgetEnough liveCol : Bool) :
+    resolveCollectionWithBudget true budgetEnough liveCol = true := by
+  rfl
+
+theorem c2_fallback_with_preawaited_catalog_collection_never_drops_it
+    (budgetEnough liveCol : Bool) (partialPicks fullPicks : Nat) (status : FallbackStatus) (fullComplete : Bool) :
+    (resolveC2Fallback (resolveCollectionWithBudget true budgetEnough liveCol) partialPicks status fullPicks fullComplete).hasCollection = true := by
+  cases status <;> rfl
+
+/-- Startup pre-warm of `/s/v1/ids.json` is allowed ONLY for the default audience, with static hosting enabled,
+    and on an unmetered / full-preload connection. -/
+def staticIdMapWarmAllowed (a : Audience) (staticEnabled : Bool) (unmetered : Bool) : Bool :=
+  staticIdMapAllowed a staticEnabled && unmetered
+
+theorem static_id_map_warm_requires_default_unmetered (a : Audience) (staticEnabled unmetered : Bool)
+    (h : staticIdMapWarmAllowed a staticEnabled unmetered = true) :
+    staticAllowed .neighbors a = true ∧ staticEnabled = true ∧ unmetered = true := by
+  simp [staticIdMapWarmAllowed, staticIdMapAllowed] at h
+  exact ⟨h.1.1, h.1.2, h.2⟩
+
+theorem static_id_map_warm_never_restricted (a : Audience) (staticEnabled unmetered : Bool)
+    (h : a.kidsSafe = true ∨ a.maxAge.isSome = true ∨ a.includeAdult = true) :
+    staticIdMapWarmAllowed a staticEnabled unmetered = false := by
+  have hna := restricted_never_static_neighbors a h
+  simp [staticIdMapWarmAllowed, staticIdMapAllowed, hna]
+
+theorem static_id_map_warm_never_metered (a : Audience) (staticEnabled : Bool) :
+    staticIdMapWarmAllowed a staticEnabled false = false := by
+  simp [staticIdMapWarmAllowed]
+
 end CatalogStaticSpec

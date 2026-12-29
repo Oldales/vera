@@ -5,6 +5,7 @@
     "tt99999902": {
       "roles": ["Captain Ines Vale", "Tomas Reyes", "Mission Control", "The Pilot"],
       "production_companies": [{"id": 501, "name": "Night Ferry Pictures", "logo_path": null, "origin_country": "GB"}],
+      "belongs_to_collection": {"id": 999901, "name": "The Orbit Collection"},
       "reviews": [
         {
           "author": "nightshift",
@@ -12,6 +13,14 @@
           "author_details": {"rating": 9},
           "created_at": "2025-03-20T10:00:00.000Z"
         }
+      ]
+    },
+    "collection:999901": {
+      "name": "The Orbit Collection",
+      "parts": [
+        {"id": 99999907, "title": "A Quiet Harvest", "release_date": "2020-05-01"},
+        {"id": 99999902, "title": "The Long Orbit", "release_date": "2025-03-14"},
+        {"id": 99999998, "title": "The Short Way Down", "release_date": "2027-06-01", "upcoming": true}
       ]
     },
     "tt99999911": {
@@ -63,7 +72,11 @@
     "https://img.youtube.com/vi/madeUpKey01/": "drawn:wide:Official Trailer",
     "https://img.youtube.com/vi/madeUpKey02/": "drawn:wide:Building the Ship",
     "https://img.youtube.com/vi/madeUpKey03/": "drawn:wide:Season 2 Trailer",
-    "https://api.themoviedb.org/3/tv/99999911/videos": {"results": []},
+    "https://api.themoviedb.org/3/tv/99999911/videos": {
+      "results": [
+        {"key": "madeUpKey03", "site": "YouTube", "name": "Season 2 Trailer", "type": "Trailer", "official": true, "iso_639_1": "en"}
+      ]
+    },
     "https://api.themoviedb.org/3/movie/99999902/videos": {
       "results": [
         {"key": "madeUpKey01", "site": "YouTube", "name": "Official Trailer", "type": "Trailer", "official": true, "iso_639_1": "en"},

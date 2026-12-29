@@ -483,6 +483,8 @@ class VeraAddonClient(
         var sourceAddonId: String? = null
         // (series, REV 205: the other addons' answers, install order, that fill the kept answer's blank episode fields)
         var others: List<Pair<AddonDescriptor, JSONObject>> = emptyList()
+        var pendingSeriesJobs: List<Deferred<JSONObject?>>? = null
+        var pendingSeriesAnswers: java.util.concurrent.atomic.AtomicReferenceArray<JSONObject?>? = null
         val prefetched = HashMap<String, Deferred<JSONObject?>>()
 
         fun readMeta(addon: AddonDescriptor, body: String): JSONObject? {
@@ -540,14 +542,22 @@ class VeraAddonClient(
                 sourceAddonId = won.first.id
                 rawMeta = won.second
                 if (type == "series") {
-                    // (join, not await: a fetch cancelled by clearMemory() just counts as no answer)
-                    withTimeoutOrNull(SERIES_WAIT_MS) { jobs.forEach { it.join() } }
-                    val got = candidates.indices.mapNotNull { i -> answers.get(i)?.let { candidates[i].first to it } }
-                    if (got.isNotEmpty()) {
-                        val best = VeraSeriesMerge.pickMost(got.map { VeraSeriesMerge.episodeCount(it.second) })
-                        sourceAddonId = got[best].first.id
-                        rawMeta = got[best].second
-                        others = got.filterIndexed { i, _ -> i != best }
+                    val progressive = repairAsyncScope != null && onRepaired != null && jobs.any { !it.isCompleted }
+                    if (progressive) {
+                        // Emit the first series addon immediately instead of stalling up to SERIES_WAIT_MS (2 s)
+                        // on slower secondary addons; merge + picture repair run asynchronously in repairAsyncScope.
+                        pendingSeriesJobs = jobs
+                        pendingSeriesAnswers = answers
+                    } else {
+                        // (join, not await: a fetch cancelled by clearMemory() just counts as no answer)
+                        withTimeoutOrNull(SERIES_WAIT_MS) { jobs.forEach { it.join() } }
+                        val got = candidates.indices.mapNotNull { i -> answers.get(i)?.let { candidates[i].first to it } }
+                        if (got.isNotEmpty()) {
+                            val best = VeraSeriesMerge.pickMost(got.map { VeraSeriesMerge.episodeCount(it.second) })
+                            sourceAddonId = got[best].first.id
+                            rawMeta = got[best].second
+                            others = got.filterIndexed { i, _ -> i != best }
+                        }
                     }
                 }
             }
@@ -556,6 +566,63 @@ class VeraAddonClient(
         if (rawMeta == null) return NativeMetaResult(Load.Err, null, null, false)
 
         val normalized = normalizeMetaJson(rawMeta, type, id)
+        if (pendingSeriesJobs != null && pendingSeriesAnswers != null && repairAsyncScope != null && onRepaired != null) {
+            val firstSourceId = sourceAddonId
+            val waitJobs = pendingSeriesJobs
+            val waitAnswers = pendingSeriesAnswers
+            repairAsyncScope.launch {
+                withTimeoutOrNull(SERIES_WAIT_MS) { waitJobs.forEach { it.join() } }
+                val got = candidates.indices.mapNotNull { i -> waitAnswers.get(i)?.let { candidates[i].first to it } }
+                var bestSourceId = firstSourceId
+                var merged = withContext(Dispatchers.Default) { JSONObject(normalized.toString()) }
+                var mergedOthers = false
+                if (got.isNotEmpty()) {
+                    val best = VeraSeriesMerge.pickMost(got.map { VeraSeriesMerge.episodeCount(it.second) })
+                    bestSourceId = got[best].first.id
+                    val bestOthers = got.filterIndexed { i, _ -> i != best }
+                    if (bestSourceId != firstSourceId || bestOthers.isNotEmpty()) {
+                        merged = normalizeMetaJson(got[best].second, type, id)
+                        if (bestOthers.isNotEmpty()) {
+                            mergeSeriesAnswers(
+                                bestSourceId,
+                                merged,
+                                bestOthers.map { (a, m) -> a.id to normalizeMetaJson(m, type, id) },
+                                mergedParent,
+                            )
+                            mergedOthers = true
+                        }
+                    }
+                }
+                val outcome = if (IMDB_ID_RE.matches(id)) {
+                    repairSeriesPictures(addons, id, bestSourceId, merged, forceNetwork, prefetched)
+                } else {
+                    RepairOutcome(repaired = false, definite = true)
+                }
+                val finalRes = NativeMetaResult(
+                    state = Load.Ready,
+                    metaJson = merged,
+                    sourceAddonId = bestSourceId,
+                    repairedThumbnails = outcome.repaired,
+                )
+                if (outcome.definite) {
+                    synchronized(metaCacheLock) {
+                        if (metaCacheGen.get() == genAtStart) {
+                            metaCache[metaCacheKey] = CachedMetaResult(System.currentTimeMillis(), ttlMs, finalRes, repairDone = true)
+                        }
+                    }
+                }
+                if (bestSourceId != firstSourceId || mergedOthers || outcome.repaired) {
+                    currentCoroutineContext().ensureActive()
+                    onRepaired(finalRes)
+                }
+            }
+            return NativeMetaResult(
+                state = Load.Ready,
+                metaJson = normalized,
+                sourceAddonId = sourceAddonId,
+                repairedThumbnails = false,
+            )
+        }
         if (type == "series" && others.isNotEmpty()) {
             mergeSeriesAnswers(
                 sourceAddonId,

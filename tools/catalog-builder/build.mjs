@@ -34,6 +34,7 @@ import {
   carryPendingTitles,
   loadPrevHashes,
   stampAndFinalizeRecords,
+  MAX_ANIME_STUDIOS,
   writeCatalogSnapshotAndOutputs,
 } from "./snapshot-writer.mjs";
 
@@ -390,6 +391,8 @@ async function wireFranchises({
     return {
       franchiseBlobs: new Map(),
       franchiseByTitleBlobs: new Map(),
+      unresolvedIds: new Set(),
+      allSourcesRead: false,
       tvdbDegraded: true,
       franchiseStats: {
         franchises: 0,
@@ -430,6 +433,13 @@ async function wireFranchises({
   return {
     franchiseBlobs: builtFr.franchiseBlobs,
     franchiseByTitleBlobs: builtFr.franchiseByTitleBlobs,
+    unresolvedIds: builtFr.unresolvedIds,
+    // (only mark AniList-checked when the build had clean TVDB/Wikidata sources too, with zero tolerated TVDB drops)
+    allSourcesRead: !!opts.fixtures || (
+      !!tvdbApiKey
+      && !(tvdbResult.stats && (tvdbResult.stats.failedLists > 0 || tvdbResult.stats.failedEntities > 0))
+      && !(wikidata && wikidata.franchisesFailed)
+    ),
     tvdbDegraded: false,
     franchiseStats: {
       ...builtFr.stats,
@@ -465,6 +475,8 @@ export async function runCatalogBuild(rawOpts = {}) {
     const collections = new Map();
     const episodeBlobs = new Map();
     const pendingAnimeRelations = [];
+    const animeStudiosMap = new Map(); // catalog id -> main studios, main season's first (non-adult anime, full builds)
+    const franchiseCheckable = []; // non-adult catalog ids whose AniList relations all have a place in the catalog
 
     const prevLookupStmt = prevDb ? prevDb.prepare("SELECT * FROM titles WHERE pk = ?") : null;
     const prevTagsStmt = prevDb ? prevDb.prepare("SELECT tag, source, weight FROM title_tags WHERE title_pk = ?") : null;
@@ -522,10 +534,26 @@ export async function runCatalogBuild(rawOpts = {}) {
         episodeBlobs.set(rec.id, episodeCurvesByImdb.get(rec.imdb_id));
       }
 
+      if (!isPartialBuild && anime && Number(rec.is_adult) === 0 && Array.isArray(anime.studios) && anime.studios.length) {
+        animeStudiosMap.set(rec.id, anime.studios.slice(0, MAX_ANIME_STUDIOS));
+      }
+
+      // Only non-adult anime with AniList data and zero unresolved AniList relations (including PARENT/crossovers)
+      // are eligible for `franchiseChecked` (which gates skipping live AniList only; live TVDB still runs).
+      if (!isPartialBuild && Number(rec.is_adult) === 0 && Number(rec.is_anime) === 1 && anime && !anime.hasUnresolvedAnimeRelation) {
+        franchiseCheckable.push(rec.id);
+      }
+
       const d1AnimeRels = anime && Array.isArray(anime.relations) ? anime.relations : [];
       const frAnimeRels = anime && Array.isArray(anime.franchiseRelations) ? anime.franchiseRelations : d1AnimeRels;
-      if (!isPartialBuild && (d1AnimeRels.length || frAnimeRels.length)) {
-        pendingAnimeRelations.push({ fromPk: rec.pk, relations: d1AnimeRels, franchiseRelations: frAnimeRels });
+      const parentAnimeRels = anime && Array.isArray(anime.parentRelations) ? anime.parentRelations : [];
+      if (!isPartialBuild && (d1AnimeRels.length || frAnimeRels.length || parentAnimeRels.length)) {
+        pendingAnimeRelations.push({
+          fromPk: rec.pk,
+          relations: d1AnimeRels,
+          franchiseRelations: frAnimeRels,
+          parentRelations: parentAnimeRels,
+        });
       }
     }
     uniqueTmdb.clear();
@@ -544,8 +572,10 @@ export async function runCatalogBuild(rawOpts = {}) {
     let franchiseByTitleBlobs = new Map();
     let franchiseStats = { franchises: 0, byTitleEntries: 0, stubs: 0, tvdbLoaded: 0, tvdbFailed: false, tvdbDegraded: false, tmdbCollectionExtras: 0 };
     let tvdbDegraded = false;
+    let franchiseCheckedIds = null;
     if (!isPartialBuild) {
-      ({ franchiseBlobs, franchiseByTitleBlobs, franchiseStats, tvdbDegraded } = await wireFranchises({
+      let unresolvedIds, allSourcesRead;
+      ({ franchiseBlobs, franchiseByTitleBlobs, franchiseStats, tvdbDegraded, unresolvedIds, allSourcesRead } = await wireFranchises({
         opts,
         cache,
         prevDb,
@@ -558,6 +588,12 @@ export async function runCatalogBuild(rawOpts = {}) {
         wikidata,
         nowMs,
       }));
+      if (allSourcesRead) {
+        franchiseCheckedIds = franchiseCheckable.filter((id) => !unresolvedIds.has(id));
+        console.log(`[catalog-builder] franchise-checked: ${franchiseCheckedIds.length} anime ids`);
+      } else {
+        console.log("[catalog-builder] franchise-checked: withheld (incomplete TVDB/Wikidata sources)");
+      }
     }
 
     for (const entry of pendingAnimeRelations) {
@@ -597,6 +633,8 @@ export async function runCatalogBuild(rawOpts = {}) {
       episodeBlobs,
       franchiseBlobs,
       franchiseByTitleBlobs,
+      animeStudiosMap,
+      franchiseCheckedIds,
       hydrateFailures,
       carriedPending,
       franchiseStats,
