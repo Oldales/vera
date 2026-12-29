@@ -195,7 +195,7 @@ class BorrowParallelTest {
     }
 
     @Test
-    fun parallelOpenSettlesFastAndClosesLosersAndSpareSocket() = runBlocking {
+    fun parallelOpenSettlesFastAndClosesLosersAndSpareSocket() = runBlocking<Unit> {
         val fastBytes = resource("two.mp4")
         val slowClosed = CountDownLatch(1)
         val slowStarted = CountDownLatch(1)
@@ -270,7 +270,7 @@ class BorrowParallelTest {
     }
 
     @Test
-    fun liveGuardRevocationBlocksSpareAndParallelSelection() = runBlocking {
+    fun liveGuardRevocationBlocksSpareAndParallelSelection() = runBlocking<Unit> {
         val allowed = AtomicBoolean(true)
         val guard = VeraMediaGuard(JSONObject().put("veraAdultAllowed", true), stillAllowed = { allowed.get() })
         assertTrue(guard.permits("https://cdn.example.com/movie.mkv"))
@@ -303,7 +303,7 @@ class BorrowParallelTest {
     }
 
     @Test
-    fun blockedCopyInParallelAddsToWithout() = runBlocking {
+    fun blockedCopyInParallelAddsToWithout() = runBlocking<Unit> {
         val without = Collections.synchronizedSet(LinkedHashSet<String>())
         val goodFile = BorrowFile.open(MemoryBytes(resource("two.mp4")))
         val server = ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"))
