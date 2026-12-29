@@ -349,7 +349,10 @@ export function createRetryCloseController({
       const askLink = async (link, mirror) => {
         try {
           if (api.streams.hasQualityLink()) {
-            return await api.streams.qualityLink(link, { exact: true, ...(castOnly ? { target: "Cast" } : {}), ...(mirror ? { mirror: true } : {}) });
+            if (mirror) return await api.streams.qualityLink(link, { exact: true, mirror: true, ...(castOnly ? { target: "Cast" } : {}) });
+            return castOnly
+              ? await api.streams.qualityLink(link, { exact: true, target: "Cast" })
+              : await api.streams.qualityLink(link, { exact: true });
           }
           return (await linkAllowed(link)) && (!castOnly || await linkCastable(link)) ? link : null;
         } catch (_) { return null; }
