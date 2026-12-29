@@ -70,7 +70,9 @@ internal object VeraSoundShape {
             val adds = bits(at, bit + 16, 2) == 1
             if (from > 0 && !adds) break
             val mode = bits(at, bit + 36, 3)
-            var frame = (bits(at, bit + 32, 4).toLong() shl 4) or (mode.toLong() shl 1) or bits(at, bit + 39, 1).toLong()
+            // (its rate; the two bits after it are half of one only when it says 3, else how long the frame is)
+            val rate = bits(at, bit + 32, 2)
+            var frame = ((if (rate == 3) bits(at, bit + 32, 4) else rate shl 2).toLong() shl 4) or (mode.toLong() shl 1) or bits(at, bit + 39, 1).toLong()
             if (from == 0) shape = KNOWN or frame
             else {
                 // (after the version, how loud speech is and maybe how much to press it together: which speakers it's for)

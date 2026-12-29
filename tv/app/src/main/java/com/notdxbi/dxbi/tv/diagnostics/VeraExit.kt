@@ -61,7 +61,7 @@ internal object VeraExit {
         val more = try {
             when (exit.reason) {
                 ApplicationExitInfo.REASON_CRASH -> if (kept) File(context.filesDir, CRASH).takeIf { it.exists() }?.readText() else null
-                ApplicationExitInfo.REASON_CRASH_NATIVE -> exit.traceInputStream?.use { VeraTombstone.read(it.readBytes()) ?: "its trace couldn't be read" } ?: "the phone has no trace of it"
+                ApplicationExitInfo.REASON_CRASH_NATIVE -> exit.traceInputStream?.use { VeraTombstone.read(upTo(it, MOST)) ?: "its trace couldn't be read" } ?: "the phone has no trace of it"
                 ApplicationExitInfo.REASON_ANR -> exit.traceInputStream?.use { mainThread(it.bufferedReader().lineSequence()) }
                 else -> null
             }
@@ -72,9 +72,19 @@ internal object VeraExit {
         return "$time, reason ${exit.reason}, status ${exit.status}, memory ${exit.pss / 1024} MB, Android ${Build.VERSION.SDK_INT}\n${exit.description.orEmpty()}\n${more.orEmpty()}".take(9000)
     }
 
+    /** (such a file is 1 MB or so; one that's cut off isn't read) */
+    private fun upTo(from: java.io.InputStream, most: Int): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        val piece = ByteArray(64 * 1024)
+        while (out.size() < most) out.write(piece, 0, from.read(piece).takeIf { it > 0 } ?: break)
+        return out.toByteArray()
+    }
+
     /** Where the main thread was when Vera stopped answering */
     fun mainThread(lines: Sequence<String>): String =
         lines.dropWhile { !it.startsWith("\"main\"") }.takeWhile { it.isNotBlank() }.filter { "://" !in it }.take(45).joinToString("\n")
+
+    private const val MOST = 16 * 1024 * 1024
 
     /** (a new name: the first notes left out the thread that crashed, so those crashes are told once more) */
     private const val SHOWN = "shown"

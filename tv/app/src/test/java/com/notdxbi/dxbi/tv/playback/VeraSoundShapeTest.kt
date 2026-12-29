@@ -33,6 +33,13 @@ class VeraSoundShapeTest {
     }
 
     @Test
+    fun aShorterFrameIsTheSameShape() {
+        val six = eac3["5.1"]!!
+        val short = six.copyOf().also { it[4] = 0x0F } // (one block instead of six: bits 34 and 35)
+        assertEquals(VeraSoundShape.of(MimeTypes.AUDIO_E_AC3, six), VeraSoundShape.of(MimeTypes.AUDIO_E_AC3, short))
+    }
+
+    @Test
     fun framesThatAddChannelsCount() {
         // 5.1 in a frame of 32 bytes, then one that adds speakers to it (type 1, channel map 0x0200)
         val first = hex("0b77000f3f87c00020f8200002004000", 32)
