@@ -149,6 +149,26 @@ stays and only the sound comes from the other file when the two fit; otherwise t
    copy then. The close only reports sound from the active, selected borrowed slot after playback advanced on it.
    Losing a borrowed copy leaves the viewer's audio preference in place.
 
+**Earlier and later.** While borrowed sound plays, the *Audio* menu has *Timing* with − and +, 50 ms a step and 5 s at the most (`BorrowTiming`).
+`BorrowShift` does it on decoded sound, first in the player's own line of sound: it puts in silence to have it later and leaves out
+sound to have it earlier, to the sample, with 5 ms of fade. The player's clock counts what comes out, so the picture isn't touched, nothing is
+asked for again and the decoder goes on. It's heard once the sound the phone had already queued has played, within a second. Earlier needs
+sound that is loaded: with less than 2 s left after it, it waits. At a start or a jump the timing goes into the sound's own times instead
+(`BorrowTrack.go`), and only what lies before the file's beginning is silence. The timing is kept per profile, video and language, with the
+copy's size, its track and the video's length: another file is off by another amount, so there it starts at 0. A spare from the same file goes on
+with it.
+
+**Whether it's in time** is measured and only written down (`BorrowSyncCheck`): 10 s after a borrowed sound starts and then once a minute,
+20 s of the video's own sound and, once they're loaded too, the same 20 s of the copy's are decoded on a thread of the lowest priority. `BorrowSyncMatch` compares where twelve bands
+get louder, 1.5 s either way. Three windows out of five over at least two minutes have to agree within 30 ms; otherwise the reason is written down:
+`few`, `near` (too close together), `unclear`, `apart` (they disagree), `quiet`, `outside` (further off than it looks), `form` (a kind of sound it can't
+read) or `notloaded` (a very large file's own sound isn't kept once it's off). It makes no request, stops when the video has to wait, and is off
+on phones with little memory and for 18+ titles. Most films further than 1.5 s off say `unclear`, not `outside`: only a match right at the edge shows the direction.
+
+The file holds numbers only, no title, link, host, file name, profile, place or day: 200 lines at most. Signing out and *Delete my data* remove it. To get it off a phone:
+`adb pull /sdcard/Android/data/com.oldales.vera/files/borrow-sync.jsonl` (another build has another app ID). `copyLaterMs` is how much later the copy
+has the same sound, `viewerMs` what the viewer set, and `leftMs` the two together: near 0 when it's right.
+
 **How often a host is asked.** TorBox locks a home address out for an hour at about 300 requests a minute, whatever their size.
 `BorrowPace` therefore allows one host 150 at once and then one a second. Never test against a real host without it.
 

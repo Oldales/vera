@@ -76,9 +76,18 @@ class BorrowedAudio(
     var has by mutableStateOf<BorrowLanguage?>(null)
         private set
 
+    /** How much later or earlier the viewer has it */
+    val timing = BorrowTiming(prefs, stream.optString("videoId").ifEmpty { stream.optString("metaId") }, ::stillAllowed)
+    /** Moves the sound that plays, in the player's own line of sound */
+    val shift: BorrowShift? get() = sources?.shift
+
     private val scope = MainScope()
     private val turns = BorrowTurns()
     private var sources: BorrowSource? = null
+    private var film: VeraOwnText? = null
+    /** Only writes down whether it's in time */
+    private val checks = lazy { BorrowSyncCheck(host.activity, adult = !VeraFileFacts.mayRecord(stream)) { film?.sound } }
+    private val check by checks
     private var exo: ExoPlayer? = null
     private var asking: Job? = null
     private var failoverJob: Job? = null
@@ -108,7 +117,7 @@ class BorrowedAudio(
     private val factIds = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val factsGen = VeraFileFacts.captureGeneration()
 
-    fun sources(all: MediaSource.Factory): MediaSource.Factory = if (possible) BorrowSource(all).also { sources = it } else all
+    fun sources(all: MediaSource.Factory): MediaSource.Factory = if (possible) BorrowSource(all).also { sources = it; film = all as? VeraOwnText } else all
 
     private val moves = object : Player.Listener {
         override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
@@ -146,6 +155,7 @@ class BorrowedAudio(
         exo = null
         stop()
         scope.cancel()
+        if (checks.isInitialized()) check.close()
         track?.close()
         track = null
         spare = null
@@ -363,13 +373,13 @@ class BorrowedAudio(
             // (the last copy has what's left of [ALL_MS])
             fun left() = minOf(PRIME_MS, ALL_MS - (now() - openStartMs))
             if (chosen != null) {
-                found = primeOpened(chosen, left())
+                found = primeOpened(chosen, language, left())
                 if (found == null && keptSpare != null) {
                     val promoted = promoteSpareLink(keptSpare, without)
                     keptSpare = null
                     if (promoted != null) {
                         chosen = promoted
-                        found = primeOpened(promoted, left())
+                        found = primeOpened(promoted, language, left())
                     }
                 }
             }
@@ -507,7 +517,7 @@ class BorrowedAudio(
     }
 
     /** Primes an already-opened winner to [READY_US]; returns null if it fails or times out. */
-    private suspend fun primeOpened(opened: BorrowOpened, mostMs: Long): BorrowTrack? {
+    private suspend fun primeOpened(opened: BorrowOpened, language: BorrowLanguage, mostMs: Long): BorrowTrack? {
         val exo = exo ?: run { opened.closeLink(); return null }
         val link = opened.link ?: return null
         if (!stillAllowed()) { opened.closeLink(); return null }
@@ -520,12 +530,13 @@ class BorrowedAudio(
                 opened.file.reader(opened.trackIndex, link)
             }
             val created = BorrowTrack(
-                reader, opened.format, listener, link,
+                reader, opened.format, listener, link, files = BorrowTiming.files(link.size, opened.trackIndex, exo.duration),
                 lost = { e -> host.activity.runOnUiThread { made?.let { lost(it, e, link.lastHttpCode) } } },
                 maxBehindBytes = BorrowTrack.behindBudgetBytes(lowRam()),
             )
             made = created
             trying = created
+            created.move(timing.begin(language, created.files) * 1000)
             created.start()
             val ok = withTimeoutOrNull(mostMs) {
                 var at = exo.currentPosition
@@ -669,6 +680,8 @@ class BorrowedAudio(
         starvedMs = 0
         has = language
         remember(language)
+        if (exo.duration > 0) new.filmUs = exo.duration * 1000
+        timing.plays(new, language)
         val useFfmpeg = sources.hasFfmpeg && new.format.sampleMimeType in FFMPEG_COMPILED
         val slotGroup = sources.activate(new, useFfmpeg)
         val liveGroup = exo.currentTracks.groups
@@ -711,6 +724,8 @@ class BorrowedAudio(
         }
         // (while the spare is on its way it has a time of its own)
         val which = track ?: return
+        if (turns.sound == BorrowTurns.Sound.BORROWED) check.tick(exo, which, own?.let { it.mediaTrackGroup.getFormat(it.trackIndices[0]).id?.substringAfterLast(':') }, timing.laterMs, TICK_MS)
+        else if (checks.isInitialized()) check.over()
         if (failoverJob?.isActive == true || returning) return
         // (a file read whole takes much of the line, which can have become slower since it was measured: the film comes first)
         if (wholeBps == 0L || !exo.playWhenReady || turns.sound != BorrowTurns.Sound.BORROWED) filmWatch.reset()
@@ -747,7 +762,7 @@ class BorrowedAudio(
         failoverJob = scope.launch {
             val began = now()
             var brief = false
-            val created = failover(exo, which, promoted) { choose(exo, own); brief = true }
+            val created = failover(exo, which, language, promoted) { choose(exo, own); brief = true }
             if (created == null) {
                 failoverJob = null
                 return@launch finishLost(exo, which, language, reason)
@@ -766,7 +781,7 @@ class BorrowedAudio(
     private fun now() = System.nanoTime() / 1_000_000
 
     /** The spare, with enough loaded to turn to it; null when it can't. [own]: the video's own sound plays until then. */
-    private suspend fun failover(exo: ExoPlayer, which: BorrowTrack, promoted: BorrowOpened, own: () -> Unit): BorrowTrack? {
+    private suspend fun failover(exo: ExoPlayer, which: BorrowTrack, language: BorrowLanguage, promoted: BorrowOpened, own: () -> Unit): BorrowTrack? {
         val link = promoted.link ?: return null
         val began = now()
         var silentAt = 0L
@@ -780,12 +795,14 @@ class BorrowedAudio(
                 promoted.file.reader(promoted.trackIndex, link)
             }
             val created = BorrowTrack(
-                reader, promoted.format, listener, link,
+                reader, promoted.format, listener, link, files = BorrowTiming.files(link.size, promoted.trackIndex, exo.duration),
                 lost = { e -> host.activity.runOnUiThread { made?.let { lost(it, e, link.lastHttpCode) } } },
                 maxBehindBytes = BorrowTrack.behindBudgetBytes(lowRam()),
             )
             made = created
             trying = created
+            // (the same file on another host is off by as much. Another file isn't.)
+            created.move(if (which.files.isNotEmpty() && which.files == created.files) which.laterUs else timing.begin(language, created.files) * 1000)
             created.start()
             var at = exo.currentPosition
             created.prime(at * 1000, buffered(exo))
@@ -821,6 +838,8 @@ class BorrowedAudio(
         spare = null
         which.close()
         wholeBps = 0
+        if (checks.isInitialized()) check.over()
+        timing.over()
         sources?.clear()
         has = null
         starvedMs = 0

@@ -151,6 +151,9 @@ class VeraOwnText(
     internal fun keepsText(rawId: String?): Boolean =
         rawId?.let { ownTrackId(it, files) }?.let { extractors.tracks?.keeps(it) } == true
 
+    /** The sound tracks of the video that loads now */
+    internal val sound: VeraAudioTracks? get() = extractors.audio
+
     override fun createMediaSource(item: MediaItem): MediaSource {
         val source = sources.createMediaSource(item)
         if (!hosts(item)) return PartsSource(source)
