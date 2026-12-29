@@ -1702,6 +1702,11 @@ class PhoneControls(
                 }
             },
         ) { v -> pickAudio(v) }
+        // (last: that's where they come, so no row moves when it's gone. While it looks, the arc at the top says so.)
+        val note = if (more || borrowed.looking) "" else borrowed.note()
+        if (note.isNotEmpty()) item(key = "other copies") {
+            Text(note, color = VeraTokens.TextTertiary, fontSize = 12.sp, modifier = Modifier.padding(start = 48.dp, end = 18.dp, top = 6.dp, bottom = 10.dp))
+        }
     }
 
     /** A page of languages: the menu's own, or with [more] those under More languages. [menu] and [openLanguage] are the

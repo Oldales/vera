@@ -214,6 +214,8 @@ const VERA_AUDIO_NAMES = {
   Greek: ["ell"], Romanian: ["ron"], Bulgarian: ["bul"], Serbian: ["srp"], Croatian: ["hrv"], Slovenian: ["slv"], Hebrew: ["heb"],
   Arabic: ["ara"], Thai: ["tha"], Vietnamese: ["vie"], Indonesian: ["ind"], Malay: ["msa"], Filipino: ["fil"], Persian: ["fas"],
   Lithuanian: ["lit"], Latvian: ["lav"], Estonian: ["est"],
+  Tamil: ["tam"], Telugu: ["tel"], Malayalam: ["mal"], Kannada: ["kan"], Bengali: ["ben"], Marathi: ["mar"], Punjabi: ["pan"],
+  Gujarati: ["guj"], Urdu: ["urd"],
 };
 const MOST_COPIES = 4;
 const MOST_SUBTITLE_COPIES = 8;
@@ -5543,6 +5545,9 @@ function selectBrandPills(type, networks, companies, { anime = false, originCoun
     [/\b(?:german|deutsch)\b/i, "German"], [/\b(?:spanish|castellano|espa[nñ]ol)\b/i, "Spanish"], [/\blatino\b/i, "Spanish (Latino)"],
     [/\brussian\b/i, "Russian"], [/\bhindi\b/i, "Hindi"], [/\bjapanese\b/i, "Japanese"], [/\bkorean\b/i, "Korean"],
     [/\bportugu[eê]se?\b/i, "Portuguese"], [/\bpolish\b/i, "Polish"], [/\bturkish\b/i, "Turkish"], [/\barabic\b/i, "Arabic"],
+    // (many Indian releases name their subtitles the same way: those say nothing of the sound)
+    ...["Tamil", "Telugu", "Malayalam", "Kannada", "Bengali", "Marathi", "Punjabi", "Gujarati", "Urdu"]
+      .map((name) => [new RegExp(`\\b${name}\\b(?![\\s._-]*(?:e?subs?|subtitles?|subbed)\\b)`, "i"), name]),
   ];
   const QUALITY_LABEL = { 2160: "4K", 1440: "1440p", 1080: "1080p", 720: "720p", 480: "SD", 0: "Unknown" };
   const SOURCE_RANK = { Remux: 4, BluRay: 3, WEB: 2, HDTV: 1, Other: 0, CAM: -10 };
@@ -6110,6 +6115,15 @@ const VERA_LANG_MAP = {
   th: "Thai", tha: "Thai", thai: "Thai",
   vi: "Vietnamese", vie: "Vietnamese", vietnamese: "Vietnamese",
   id: "Indonesian", ind: "Indonesian", indonesian: "Indonesian",
+  ta: "Tamil", tam: "Tamil", tamil: "Tamil",
+  te: "Telugu", tel: "Telugu", telugu: "Telugu",
+  ml: "Malayalam", mal: "Malayalam", malayalam: "Malayalam",
+  kn: "Kannada", kan: "Kannada", kannada: "Kannada",
+  bn: "Bengali", ben: "Bengali", bengali: "Bengali",
+  mr: "Marathi", mar: "Marathi", marathi: "Marathi",
+  pa: "Punjabi", pan: "Punjabi", punjabi: "Punjabi",
+  gu: "Gujarati", guj: "Gujarati", gujarati: "Gujarati",
+  ur: "Urdu", urd: "Urdu", urdu: "Urdu",
 };
 
 function veraDesiredLangs(profile, meta, opts = null) {
@@ -76424,10 +76438,10 @@ function createMoods(deps = {}) {
         if (items.length) quickPlay.veraAudioKept = { items, state, options, videoId, viewer };
         return of(items, state, options);
       },
-      // [{ name, code, region }]: what other copies speak
+      // [{ name, code, region }]: what other copies speak; null when there was no list to look in
       async veraAudioElsewhere(what) {
         const list = await this.veraAudioList(what);
-        return list ? veraAudioLanguages(list.items, list.opts) : [];
+        return list ? veraAudioLanguages(list.items, list.opts) : null;
       },
       // One of them, picked: the copies whose sound to try ({ url, headers }) and the player link to go on with when none
       // can be used. Asked at the tap, so that the 18+ setting is the one now. [without]: those opened that don't have it.

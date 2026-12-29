@@ -319,4 +319,36 @@ example : (look (opening [1, 2, 3, 4, 5, 6] [4, 9, 2] [6]) [1, 2, 3, 4, 5, 6, 9]
 /-- The language that plays is turned off: it keeps its row, and a later pick comes after it. -/
 example : (look (look (opening [1, 2, 3, 4, 5, 6] [4] [6]) [1, 2, 3, 4, 5, 6] [4] []) [1, 2, 3, 4, 5, 6] [4] [5]).main = [4, 6, 5] := by decide
 
+/-! ## What the Audio menu says of other copies
+
+A film that has all its languages itself shows no *More languages*, and nothing said whether Vera had looked. -/
+
+inductive Note where | nothing | looking | missed | none
+deriving Repr, DecidableEq
+
+/-- `found`: how many languages of other copies are on the menu; `none` when there was no list to look in. -/
+def note (possible looking : Bool) (found : Option Nat) : Note :=
+  if !possible then .nothing
+  else if looking then .looking
+  else match found with
+    | .none => .missed
+    | some 0 => .none
+    | some _ => .nothing
+
+/-- The menu is only silent about other copies when it shows a language of one, or can't borrow at all. -/
+theorem silent_only_with_rows (looking : Bool) (found : Option Nat) (h : note true looking found = .nothing) :
+    ∃ n, found = some (n + 1) := by
+  cases looking <;> rcases found with _ | _ | n <;> simp_all [note]
+
+/-- It says there are none only after a look that had a list. -/
+theorem none_is_known (possible looking : Bool) (found : Option Nat) (h : note possible looking found = .none) :
+    looking = false ∧ found = some 0 := by
+  cases possible <;> cases looking <;> rcases found with _ | _ | n <;> simp_all [note]
+
+/-- Whether opening the menu looks again: not once something was found. -/
+def looks (looking : Bool) (found : Option Nat) : Bool := !looking && (found.getD 0 == 0)
+
+theorem a_miss_is_looked_for_again (found : Option Nat) (h : note true false found ≠ .nothing) : looks false found = true := by
+  rcases found with _ | _ | n <;> simp_all [note, looks]
+
 end LanguageMenu

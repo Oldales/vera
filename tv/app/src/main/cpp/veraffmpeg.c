@@ -12,6 +12,7 @@
 #include <dlfcn.h>
 #include <jni.h>
 #include <stdint.h>
+#include <string.h>
 
 #include "libavcodec/avcodec.h"
 #include "libavutil/opt.h"
@@ -92,6 +93,7 @@ static SwrContext *converter_for(AVCodecContext *context, const AVFrame *frame) 
 }
 
 static int is_whole(const AVFrame *frame) {
+  if (frame->format < 0) return 0;
   int planes = p_av_sample_fmt_is_planar(frame->format) ? frame->ch_layout.nb_channels : 1;
   if (planes < 1 || !frame->extended_data) return 0;
   for (int i = 0; i < planes; i++)

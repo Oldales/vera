@@ -155,7 +155,7 @@ describe("The page's answers to the player", () => {
   test("another title's page that's open isn't loaded over", async () => {
     const now = copy(["English"]);
     const h = harness([now], { open: { selected: { metaPath: { id: "tt2", type: "movie" } }, streams: [] }, shown: false });
-    assert.deepEqual(plain(await h.phone.veraAudioElsewhere(what(now))), []);
+    assert.equal(await h.phone.veraAudioElsewhere(what(now)), null, "nothing was looked in, which isn't the same as finding none");
     assert.equal(h.loads.length, 0);
   });
 

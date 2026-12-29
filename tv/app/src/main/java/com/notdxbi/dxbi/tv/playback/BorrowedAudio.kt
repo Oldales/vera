@@ -217,9 +217,14 @@ class BorrowedAudio(
         return if (who.isEmpty()) app.veraCall(method, what, *more) else app.veraCallForViewer(who, method, what, *more)
     }
 
-    /** Once: the Audio menu opened */
+    /** What the menu says when it has none of [others] to show */
+    fun note(): String = BorrowNote.of(possible, looking, found())
+
+    private fun found(): Int? = languages?.let { others().size + if (has != null) 1 else 0 }
+
+    /** The Audio menu opened */
     fun look() {
-        if (!possible || looking || languages != null) return
+        if (!possible || !BorrowNote.looks(looking, found())) return
         looking = true
         stateChanged()
         scope.launch {
