@@ -173,7 +173,7 @@ Always check a phone change in the running app: some crashes only show up there.
 ## Proofs first (Lean 4)
 
 Ordering, eligibility, parity and state-machine rules are specified in `vera/proofs/*.lean` (`PickerSpec`,
-`AdultSafetySpec`, `SeriesMergeSpec`, `PartySpec`, `ProfileIsolationSpec`, `DeleteDataSpec`, `ViewerSafetySpec`, `SubtitleAutoSpec`, `SubtitleSignSpec`, `SubtitleReadSpec`, `SubtitleStageSpec`, `SubtitleKeptSpec`, `AudioKeptSpec`, `SubtitleSyncSpec`, `ReplaySubtitlesSpec`, `BorrowAudioSpec`, `BorrowSyncSpec`, `SeekPreviewSpec`, `BorrowSubtitleSpec`, `SeekSpec`, `ChaptersSpec`,
+`AdultSafetySpec`, `SeriesMergeSpec`, `PartySpec`, `ProfileIsolationSpec`, `DeleteDataSpec`, `ViewerSafetySpec`, `SubtitleAutoSpec`, `SubtitleSignSpec`, `SubtitleReadSpec`, `SubtitleStageSpec`, `SubtitleKeptSpec`, `AudioKeptSpec`, `SubtitleSyncSpec`, `ReplaySubtitlesSpec`, `BorrowAudioSpec`, `SoundShapeSpec`, `BorrowSyncSpec`, `SeekPreviewSpec`, `BorrowSubtitleSpec`, `SeekSpec`, `ChaptersSpec`,
 `RecommendationSpec`, `MoreLikeCacheSpec`, `CalmFadeSpec`, `TvHomeFocusSpec`, `CatalogScoringSpec`, `UpdateSheetSpec`, `UpdateInstallSpec`,
 `WhatsNewSpec`, `ReleaseNotesSpec`, `RefreshReminderSpec`, `SetupWizardSpec`, `LanguageMenuSpec`, `SlowStartSpec`, `PreparedSwitchSpec`, `TvNavSpec`, `TvHomeSpec`, `TvSearchSpec`, `TvSettingsSpec`, `CastRelaySpec`, `PageHistorySpec`, `NextEpisodePreloadSpec`, `EngineLockSpec`, `EngineHttpSpec`, `SyncPaceSpec`, `SyncQuotaSpec`, `CatalogStaticSpec`, `SyncPruneSpec`, `SyncStoreSpec`, `StreamRetrySpec`, …). Change the proof before the code, and keep each file clean:
 `lean vera/proofs/<File>.lean` with zero `sorry`s, errors or warnings.
@@ -311,6 +311,10 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   The TV player draws its open menu again after each pick and each change of tracks (`redrawTracks`), and finds the remote's row by its key.
   The iPhone has the same rules in Swift (`ios/Dxbi/Player/LanguageMenu.swift`, `LanguageMenuTests.swift`): change both.
   A part of the sheet that reads the player and is given nothing that changes has to read `changes` itself, or Compose leaves it as it was (the subtitle switch stayed off).
+- **Sound that changes its channels on the way** (`VeraSoundShape.kt`, `SoundShapeSpec.lean`): Media3's FFmpeg decoder sets itself up
+  for the first sound only, and with fewer or more channels later it reads from nowhere: a native crash (`swri_audio_convert`), also in Media3's newest.
+  So `VeraShapedRenderer` gives each shape a new decoder, and `CastFfmpegDecoder` does the same. Use one of the two, never `FfmpegAudioDecoder` alone.
+  AAC, FLAC and TrueHD don't say their shape in each sample, so those aren't covered.
 - **Audio from another copy** (phone and native TV beta; shared in `src/main/.../playback/`, `BorrowAudioSpec.lean`, how it works in [tv/README.md](tv/README.md)):
   `BorrowedAudio.kt` decides, `BorrowPool.kt` opens up to four copies side by side (on a small TV two are held at a time, and a bad one makes room for the next), `BorrowRules.kt` has the pure rules (which one
   plays, which is the spare), `BorrowTrack.kt` loads. On Android TV `VeraMediaCodecAudioRenderer` (`VeraStandbySlots.kt`) keeps
