@@ -12,7 +12,7 @@ import java.util.TreeMap
  *
  * Memory is strictly bounded for **both** active and inactive tracks:
  *  - Inactive tracks are trimmed to [INACTIVE_BEHIND] (2 s) behind playback and capped collectively at [inactiveMost]
- *    (evicting the largest inactive track when exceeded).
+ *    (evicting the largest inactive track when exceeded, the one left last after all others: `mayGoNow` in the proof).
  *  - The one the viewer left for sound from another copy ([home]) is the one they go back to, and often the largest: it's
  *    never evicted. It is trimmed like an inactive track, and [activeMost] holds for it as if it still played.
  *  - The active track is trimmed to [BEHIND] (12 s) behind playback and throttles `continueLoading` once its **ahead**
@@ -64,6 +64,8 @@ internal class VeraAudioTracks(
     private val tracks = HashMap<String, Track>()
     /** Closed last, while none of them plays */
     private var home: Track? = null
+    /** Closed last, also with another one on */
+    private var left: Track? = null
     /** Of those that neither play nor are [home] */
     private var inactiveBytes = 0
     private var lastPassedUs: Long = C.TIME_UNSET
@@ -75,6 +77,7 @@ internal class VeraAudioTracks(
     fun disable() {
         disabled = true
         home = null
+        left = null
         for (track in tracks.values) {
             track.remove(track.samples) { true }
             track.clearUnread(keepActive = false)
@@ -228,6 +231,7 @@ internal class VeraAudioTracks(
             track.clearUnread(keepActive = false)
             track.resetDelivered()
             track.expectFromUs = null
+            left = track
             // (with another of the video's own on already, this one isn't what they go back to)
             if (home == null && tracks.values.none { it.unread != null }) home = track
             else inactiveBytes += track.bytes
@@ -325,7 +329,7 @@ internal class VeraAudioTracks(
             trimInactiveBehind(lastPassedUs)
         }
         while (inactiveBytes > inactiveMost) {
-            val biggest = tracks.values.filter { it.spare && it.bytes > 0 }.maxByOrNull { it.bytes } ?: break
+            val biggest = tracks.values.filter { it.spare && it.bytes > 0 && (it !== left || it.bytes > inactiveMost) }.maxByOrNull { it.bytes } ?: break
             biggest.whole = false
             biggest.remove(biggest.samples) { true }
             biggest.lastTimeUs = C.TIME_UNSET

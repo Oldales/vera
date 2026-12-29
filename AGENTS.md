@@ -258,7 +258,7 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   unselected track for the part that is loaded. `VeraOwnText.kt` therefore serves both the video's own embedded subtitles
   (`VeraTextTracks.kt`, `SubtitleKeptSpec.lean`) and its own progressive audio tracks (`VeraAudioTracks.kt`, `AudioKeptSpec.lean`,
   tapped alongside `SubtitleSync` in `VeraSoundTap.kt`) directly from bounded memory caps without cancelling the HTTP connection
-  or flushing buffered video: inactive audio tracks trim to 2 s behind playback under a 32 MiB phone / 12 MiB non-low-RAM TV cap,
+  or flushing buffered video: inactive audio tracks trim to 2 s behind playback under a cap of 64 MiB on a phone (32 when the app gets less than 480 MiB) / 12 MiB on a non-low-RAM TV, the one left last dropped last,
   and the active audio track pauses `continueLoading` once ahead (unread) bytes reach 24 MiB phone / 16 MiB TV with ≥10 s ahead
   (single-audio TV files pass through to Media3 directly). Only when a track was evicted over its cap (or an in-buffer seek lands
   outside retained audio) does the video reload (`onReload()`). Reload-free standby track slots (`VeraStandbySlots.kt` +

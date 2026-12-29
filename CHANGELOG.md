@@ -9,7 +9,8 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 - **Sound from another copy, back and forth without a stop (Android phone and tablet):**
   - Going back to the video's own sound no longer loads the video again when that sound is large (Atmos, DTS-HD). Vera keeps the sound
     tracks that are off in at most 32 MB and dropped the largest first, which was mostly the very one you go back to. That one now
-    stays, within the limit it has while it plays (`VeraAudioTracks.kt`, `AudioKeptSpec.lean`).
+    stays, within the limit it has while it plays (`VeraAudioTracks.kt`, `AudioKeptSpec.lean`). The same between the video's own
+    sounds: a phone that has the memory for it keeps 64 MB of them, and the one you left last is dropped last.
   - It comes sooner: 0.8 instead of 2 seconds are waited for a better copy once one fits, and a language that carries over is looked for
     with 5 seconds of the video loaded instead of 15 (`BorrowPool.kt`, `BorrowRules.kt`, `BorrowAudioSpec.lean`).
   - When no copy could be reached, Vera tries once more by itself before it says that a language couldn't be had

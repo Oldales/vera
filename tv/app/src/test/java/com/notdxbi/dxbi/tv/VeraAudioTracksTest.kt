@@ -202,6 +202,37 @@ class VeraAudioTracksTest {
     }
 
     @Test
+    fun `the track left last goes after the others, unless it is too large by itself`() {
+        fun leaves(english: Int): VeraAudioTracks = VeraAudioTracks(inactiveMost = 100, activeMost = 1000).apply {
+            has("2", enAudioFormat); has("3", jpAudioFormat); has("5", trueHdFormat)
+            begin(0)
+            open("2", 0, expectSeek = false)
+            add("2", 0, C.BUFFER_FLAG_KEY_FRAME, ByteArray(english)); add("3", 0, C.BUFFER_FLAG_KEY_FRAME, ByteArray(10)); add("5", 0, C.BUFFER_FLAG_KEY_FRAME, ByteArray(50))
+            // (from English to the video's own Japanese: together with "5" that's over the budget)
+            open("3", 0); close("2")
+        }
+        leaves(80).run {
+            assertEquals("the smaller one went", false, open("5", 0))
+            close("5")
+            assertEquals(true, open("2", 0))
+        }
+        leaves(120).run {
+            assertEquals("nothing would save it", false, open("2", 0))
+            assertEquals(true, open("5", 0))
+        }
+    }
+
+    @Test
+    fun `a phone with much memory keeps more sound`() {
+        val mib = 1L shl 20
+        assertEquals((64 * mib).toInt(), VeraOwnText.defaultAudioBudget(maxHeapBytes = 512 * mib))
+        assertEquals((32 * mib).toInt(), VeraOwnText.defaultAudioBudget(maxHeapBytes = 384 * mib))
+        assertEquals((256 * mib / 12).toInt(), VeraOwnText.defaultAudioBudget(maxHeapBytes = 256 * mib))
+        assertEquals((12 * mib).toInt(), VeraOwnText.defaultAudioBudget(lowRam = true, maxHeapBytes = 512 * mib))
+        assertEquals((12 * mib).toInt(), VeraOwnText.defaultAudioBudget(tv = true, maxHeapBytes = 512 * mib))
+    }
+
+    @Test
     fun `eviction drops largest inactive track, never active track, and evicted track triggers reload`() {
         val audio = VeraAudioTracks(inactiveMost = 100, activeMost = 4096).apply {
             has("2", enAudioFormat)

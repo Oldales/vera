@@ -268,6 +268,46 @@ theorem evictOne_le_bytes (home : Option Nat) (ts : List (Nat × Track)) :
       · rw [totalBytes_cons, totalBytes_cons]
         omega
 
+/-- The own track that was left last, also with another of the video's own on, goes after all others: it's the likeliest to be
+    turned on again. Unless it's over the whole budget by itself: then dropping the others wouldn't save it. -/
+def mayGoNow (most left id : Nat) (t : Track) : Bool := id != left || most < t.bytes
+
+private theorem totalBytes_none (ts : List (Nat × Track)) (h : ∀ p ∈ ts, p.2.bytes = 0) : totalBytes ts = 0 := by
+  induction ts with
+  | nil => simp [totalBytes]
+  | cons hd tl ih =>
+      rw [totalBytes_cons, h hd (by simp), ih (fun p hp => h p (by simp [hp]))]
+
+/-- **Over the budget there's always one to drop before it**: with nothing else left that has bytes, what's kept fits. -/
+theorem left_last_still_bounds (most left : Nat) (ts : List (Nat × Track)) (hIds : (ts.map (·.1)).Nodup)
+    (hNone : ∀ p ∈ ts, mayGoNow most left p.1 p.2 = true → p.2.bytes = 0) : totalBytes ts ≤ most := by
+  induction ts with
+  | nil => simp [totalBytes]
+  | cons hd tl ih =>
+      rw [totalBytes_cons]
+      simp only [List.map_cons, List.nodup_cons] at hIds
+      have hTail := ih hIds.2 (fun p hp => hNone p (by simp [hp]))
+      by_cases hz : hd.2.bytes = 0
+      · omega
+      · have hNot : mayGoNow most left hd.1 hd.2 = false := by
+          cases hm : mayGoNow most left hd.1 hd.2 with
+          | false => rfl
+          | true => exact absurd (hNone hd (by simp) hm) hz
+        simp [mayGoNow] at hNot
+        have hRest : totalBytes tl = 0 := by
+          apply totalBytes_none
+          intro p hp
+          apply hNone p (by simp [hp])
+          have hne : p.1 ≠ left := by
+            intro he
+            exact hIds.1 (by rw [hNot.1, ← he]; exact List.mem_map_of_mem hp)
+          simp [mayGoNow, hne]
+        omega
+
+/-- **The one left last stays while it fits**. -/
+theorem left_last_stays (most left : Nat) (t : Track) (h : t.bytes ≤ most) : mayGoNow most left left t = false := by
+  simp [mayGoNow]; omega
+
 /-! ## 3. In-buffer seek soundness (`covers`) & bounded active loading -/
 
 /-- Whether a track can serve a seek/open to `target` without reloading:
@@ -535,6 +575,8 @@ end AudioKept
 #print axioms AudioKept.evictOne_preserves_active
 #print axioms AudioKept.evictOne_preserves_home
 #print axioms AudioKept.evictOne_le_bytes
+#print axioms AudioKept.left_last_still_bounds
+#print axioms AudioKept.left_last_stays
 #print axioms AudioKept.evicted_never_covers
 #print axioms AudioKept.empty_never_covers
 #print axioms AudioKept.behind_floor_forces_reload
