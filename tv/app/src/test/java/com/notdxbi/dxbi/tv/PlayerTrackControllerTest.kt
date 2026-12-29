@@ -1397,8 +1397,8 @@ class PlayerTrackControllerTest {
             c.onTracksChanged()
             c.onLateSubtitlesUpdated(listOf(copy))
             val show = { late: LateSubtitle, _: Long -> got = late }
-            if (loaded == null) c.replayJump(60_000, 50_000, true, false, { true }, show)
-            else c.replayJump(60_000, 50_000, true, false, { true }, show, hasLate = { loaded })
+            if (loaded == null) c.replayJump(60_000, 50_000, true, false, { true }, showLate = show)
+            else c.replayJump(60_000, 50_000, true, false, { true }, hasLate = { loaded }, showLate = show)
             assertEquals(got != null, c.replayingSubtitles)
             return got
         }

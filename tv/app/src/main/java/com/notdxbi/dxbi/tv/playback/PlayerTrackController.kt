@@ -342,8 +342,8 @@ class PlayerTrackController(
         enabled: Boolean,
         selectionPending: Boolean,
         canShowAttached: (SubtitleChoice) -> Boolean,
-        showLate: ((LateSubtitle, Long) -> Unit)?,
         hasLate: (LateSubtitle) -> Boolean = { VeraSubtitles.lateSource(it.source) != VeraSubtitles.FROM_OTHER_COPY },
+        showLate: ((LateSubtitle, Long) -> Unit)?,
     ) {
         if (!enabled || toMs >= fromMs) return
         val snap = player.snapshot()
