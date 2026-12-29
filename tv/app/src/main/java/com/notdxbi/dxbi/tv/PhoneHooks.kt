@@ -176,6 +176,8 @@ interface PlayerHost {
     fun subtitleFiles(): List<SubtitleFile> = emptyList()
     /** The one turned on, with its track's id (its own, when it's in a slot); null for the video's own or none. A [lead] doesn't change it. */
     fun subtitleFileOn(): Pair<String, SubtitleFile>? = null
+    /** The same for one that shows only for a moment after a jump back, which [subtitleFileOn] leaves out */
+    fun subtitleFileReplayed(): Pair<String, SubtitleFile>? = null
     /** [file] as the player shows it; null when it can't be had. Blocks. [toShow]: else only its words matter. */
     fun readSubtitles(file: SubtitleFile, toShow: Boolean): VeraSubtitleFile? = null
     /** Shows this instead of the track it's for (VeraSubtitleLead.kt) */

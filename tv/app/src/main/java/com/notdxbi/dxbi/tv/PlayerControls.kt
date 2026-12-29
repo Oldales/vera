@@ -44,6 +44,7 @@ import com.notdxbi.dxbi.tv.playback.veraJump
 
 /** What the player needs from its controls: the remote's ([PlayerControls]) or a phone's ([PhoneControls]) */
 interface Controls {
+    val tracks: PlayerTrackController
     val visible: Boolean
     val panelOpen: Boolean
     fun show()
@@ -147,7 +148,7 @@ class PlayerControls(
     private val prefs = VeraPlayerPrefs(activity, stream.optString("viewer"), stream.optString("veraTitle").ifEmpty { stream.optString("metaId") })
     // (after the saved choices: a watch party plays at normal speed for everyone)
     private val speed = VeraPlaySpeed(stream.optBoolean("party"), { prefs.speed }, { prefs.speed = it }, { exo.setPlaybackSpeed(it) })
-    private val tracks = createExoTrackController(
+    override val tracks = createExoTrackController(
         exo = exo,
         prefs = prefs,
         stream = stream,
@@ -592,7 +593,7 @@ class PlayerControls(
             // (none in the viewer's languages: on is on, so the first on the menu)
             else if (tracks.toggleSubtitles() == PlayerTrackController.ToggleSubtitleResult.NONE_AVAILABLE) languages.main(all).firstOrNull()?.let { tracks.pickSubtitle(it.versions.first().of) }
         }
-        languageRows(all, page, TrackPage.MORE_SUBTITLES, plays = { if (listed) it.id == asked else on && it.isSelected }, can = { true }, id = { it.id }) {
+        languageRows(all, page, TrackPage.MORE_SUBTITLES, plays = { if (listed) it.id == asked else on && !tracks.replayingSubtitles && it.isSelected }, can = { true }, id = { it.id }) {
             // (first: an HLS video is made anew at once, and the menu drawn with it)
             ask(it.id)
             askedThenOff = null

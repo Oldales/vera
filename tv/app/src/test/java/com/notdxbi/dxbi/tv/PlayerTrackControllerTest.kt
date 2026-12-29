@@ -99,6 +99,7 @@ class PlayerTrackControllerTest {
 
         override fun selectSubtitle(choice: SubtitleChoice) {
             selectedSubtitles += choice
+            allowed = true
             currentSnapshot = currentSnapshot.copy(
                 subtitlesOn = true,
                 subtitles = currentSnapshot.subtitles.map {
@@ -109,10 +110,20 @@ class PlayerTrackControllerTest {
 
         override fun disableSubtitles() {
             disableSubtitlesCount++
+            allowed = false
             currentSnapshot = currentSnapshot.copy(
                 subtitlesOn = false,
                 subtitles = currentSnapshot.subtitles.map { it.copy(isSelected = false) },
             )
+        }
+
+        var allowed = false
+        override fun subtitlesAllowed(): Boolean = allowed
+        /** The player's own thread hasn't let go of the one that was turned off yet */
+        var slow = false
+        override fun allowSubtitles(): Boolean {
+            if (!slow) allowed = true
+            return !slow
         }
 
         override fun attachLateSubtitle(choice: SubtitleChoice, allLate: List<LateSubtitle>) {
@@ -1319,6 +1330,151 @@ class PlayerTrackControllerTest {
         c.pickAudio(supported)
         assertEquals(listOf(supported), player.selectedAudio)
         assertEquals("fr", prefs.audioLanguage)
+    }
+
+    @Test
+    fun replayPrefersAttachedAndKeepsTheSavedOffChoice() {
+        val en = attachedSub(0, "en")
+        val prefs = FakePrefs(subtitles = "off|on:fr|addon")
+        val player = FakePlayer(TrackSnapshot(emptyList(), listOf(en), subtitlesOn = false))
+        val c = controller(player, prefs)
+        c.onTracksChanged()
+        c.onLateSubtitlesUpdated(listOf(LateSubtitle("https://subs/en.srt", "en", "English")))
+
+        c.replayJump(60_000, 50_000, true, false, { true }) { _, _ -> error("already attached") }
+        c.replayJump(50_000, 40_000, true, false, { true }, null)
+        c.replayPosition(59_999)
+        assertEquals(listOf(en), player.selectedSubtitles)
+        assertTrue(c.subtitlesOn())
+
+        c.replayPosition(60_000)
+        assertFalse(c.subtitlesOn())
+        assertEquals("off|on:fr|addon", prefs.subtitles)
+        assertEquals(0, player.userSubtitleActionCount)
+    }
+
+    private fun PlayerTrackController.jumpBack() =
+        replayJump(60_000, 50_000, enabled = true, selectionPending = false, canShowAttached = { true }, showLate = null)
+
+    @Test
+    fun offDuringAReplayKeepsWhatTheTitleRemembered() {
+        for (off in listOf<(PlayerTrackController) -> Unit>({ it.disableSubtitles() }, { it.toggleSubtitles() })) {
+            val player = FakePlayer(TrackSnapshot(emptyList(), listOf(attachedSub(0, "en")), subtitlesOn = false))
+            val prefs = FakePrefs(subtitles = "off|on:fr|addon")
+            val c = controller(player, prefs)
+            c.onTracksChanged()
+            c.jumpBack()
+            assertTrue(c.subtitlesOn())
+            off(c)
+            assertFalse(c.subtitlesOn())
+            assertFalse(c.replayingSubtitles)
+            assertEquals("off|on:fr|addon", prefs.subtitles)
+        }
+    }
+
+    @Test
+    fun aReplayIsInTheViewersLanguageOrNotAtAll() {
+        fun shown(vararg subs: SubtitleChoice, saved: String? = "off", language: String = "en"): SubtitleChoice? {
+            val player = FakePlayer(TrackSnapshot(emptyList(), subs.toList(), subtitlesOn = false))
+            val c = controller(player, FakePrefs(subtitles = saved), subtitleMenuLanguage = language)
+            c.onTracksChanged()
+            c.jumpBack()
+            assertEquals(c.replayingSubtitles, player.selectedSubtitles.isNotEmpty())
+            return player.selectedSubtitles.singleOrNull()
+        }
+        val sv = attachedSub(0, "sv")
+        val en = attachedSub(1, "en")
+        val fr = attachedSub(2, "fr")
+        assertNull("another language", shown(sv))
+        assertNull("nobody knows which", shown(attachedSub(0, null)))
+        assertNull("signs only", shown(attachedSub(0, "en", "Signs & Songs")))
+        assertNull("signs only, also for who had those on", shown(attachedSub(0, "en", isForced = true), saved = "off|on:en|file|signs"))
+        assertNull("a commentary", shown(attachedSub(0, "en", "Director's Commentary")))
+        assertNull(shown(attachedSub(0, "en").copy(isCommentary = true)))
+        assertEquals(en, shown(sv, en, fr))
+        assertEquals("what the title remembers first", fr, shown(sv, en, fr, saved = "off|on:fr|file"))
+        assertEquals("the device's, when it's all there is", en, shown(sv, en, language = "de"))
+    }
+
+    @Test
+    fun aReplayTakesTheVeryOneTheViewerTurnedOff() {
+        val sdh = attachedSub(1, "en", "SDH")
+        val player = FakePlayer(TrackSnapshot(emptyList(), listOf(attachedSub(0, "en"), sdh), subtitlesOn = false))
+        val c = controller(player, FakePrefs(subtitles = "off"))
+        c.onTracksChanged()
+        c.pickSubtitle(sdh)
+        c.disableSubtitles()
+        c.jumpBack()
+        assertEquals(sdh, player.selectedSubtitles.last())
+        assertEquals(2, player.selectedSubtitles.size)
+    }
+
+    @Test
+    fun afterAReplayThePlayerMayDoWhatItMightBefore() {
+        for (allowed in listOf(true, false)) {
+            val player = FakePlayer(TrackSnapshot(emptyList(), listOf(attachedSub(0, "en")), subtitlesOn = false))
+            val c = controller(player)
+            c.onTracksChanged()
+            player.allowed = allowed
+            player.slow = true
+            c.jumpBack()
+            c.replayPosition(60_000)
+            assertFalse(c.subtitlesOn())
+            assertFalse("not while the replay's own could still pass for the viewer's", player.allowed)
+            // (another jump back at that very moment)
+            c.jumpBack()
+            c.replayPosition(60_000)
+            player.slow = false
+            c.onTracksChanged()
+            assertEquals(allowed, player.allowed)
+            c.disableSubtitles()
+            c.onTracksChanged()
+            assertFalse("the viewer's Off stays", player.allowed)
+        }
+    }
+
+    @Test
+    fun replayLeavesOnTracksAndManualChoiceAlone() {
+        val en = attachedSub(0, "en")
+        val fr = attachedSub(1, "fr")
+        val player = FakePlayer(TrackSnapshot(emptyList(), listOf(en, fr), subtitlesOn = false))
+        val prefs = FakePrefs(subtitles = "off")
+        val c = controller(player, prefs)
+        c.onTracksChanged()
+        c.replayJump(60_000, 50_000, true, false, { true }, null)
+        c.pickSubtitle(fr)
+        c.replayPosition(60_000)
+        c.replayJump(80_000, 70_000, true, false, { true }, null)
+        c.replayPosition(80_000)
+        assertFalse(c.replayingSubtitles)
+        assertEquals(listOf(en, fr), player.selectedSubtitles)
+        assertEquals(fr.id, c.selectedSubtitle()?.id)
+        assertEquals("on:fr|file", prefs.subtitles)
+    }
+
+    @Test
+    fun lateReplayChecksPositionAndCannotAttachByReload() {
+        val signs = attachedSub(0, "en", "Signs & Songs")
+        val en = LateSubtitle("https://subs/en.srt", "en", "English")
+        val player = FakePlayer(TrackSnapshot(emptyList(), listOf(signs), subtitlesOn = false))
+        val c = controller(player, FakePrefs(subtitles = "off"))
+        c.onTracksChanged()
+        c.onLateSubtitlesUpdated(listOf(en))
+        c.replayJump(60_000, 50_000, true, false, { true }, null)
+        assertFalse(c.replayingSubtitles)
+
+        var request: Long? = null
+        c.replayJump(60_000, 50_000, true, false, { true }) { file, ticket ->
+            assertEquals(en, file)
+            request = ticket
+        }
+        val ticket = checkNotNull(request)
+        assertTrue(c.canShowReplay(ticket, 59_999))
+        assertFalse(c.canShowReplay(ticket, 60_000))
+        c.release()
+        assertFalse(c.canShowReplay(ticket, 50_000))
+        assertTrue(player.selectedSubtitles.isEmpty())
+        assertTrue(player.attachedLate.isEmpty())
     }
 
     @Test

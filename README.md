@@ -33,6 +33,7 @@
 
 ## Also in there
 
+- **"What did they say?"** Jump back 10 seconds and the subtitles come on for that bit, then go away again. *(Android phone and TV)*
 - **A Home you arrange yourself.** Put the rows in your order, hide the ones you never open, and add one for a mood. Every profile gets its own.
 - **Moods**, for when "I don't know, something cozy" is the whole plan. Or type your own: "90s heist, no horror".
 - **Your phone as the TV's remote.** Pick 4K, 1080p or 720p, fix the subtitles from the couch, and move the film from phone to TV and back without losing your place. *(Android phone)*
