@@ -96,6 +96,8 @@ internal fun VeraDetailPlayActionRow(
     playLabelAlpha: Float,
     onPlay: () -> Unit,
     onRestart: () -> Unit,
+    combined: Boolean = VeraLook.combinedRating.value,
+    restartAccent: Boolean = VeraLook.restartAccent.value,
 ) {
     Row(
         Modifier.padding(pad).padding(start = com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace.gutter, end = com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace.gutter, top = topPad),
@@ -103,8 +105,11 @@ internal fun VeraDetailPlayActionRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         RatedPlayButton(rating, Modifier.weight(1f), effectivePlayLabel, ready, playBusy,
-            isResuming, effectiveResumeProgress, playLabelAlpha, onPlay)
+            isResuming, effectiveResumeProgress, playLabelAlpha, onPlay, combined = combined)
         if (isResuming) {
+            val restartFill = if (restartAccent) Dx.Accent else VeraTokens.Surface3
+            val restartInk = if (restartAccent) VeraTokens.OnAccent else Color.White
+            val restartBorder = if (restartAccent) Color.Transparent else VeraTokens.Divider
             val restartTouch = remember { MutableInteractionSource() }
             Box(
                 Modifier
@@ -117,12 +122,12 @@ internal fun VeraDetailPlayActionRow(
                     Modifier
                         .size(38.dp)
                         .clip(CircleShape)
-                        .background(VeraTokens.Surface3)
-                        .border(1.dp, VeraTokens.Divider, CircleShape)
-                        .indication(restartTouch, androidx.compose.material3.ripple()),
+                        .background(restartFill)
+                        .border(1.dp, restartBorder, CircleShape)
+                        .indication(restartTouch, androidx.compose.material3.ripple(color = restartInk)),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(VeraUiIcons.Replay, contentDescription = "Restart from beginning", tint = Color.White, modifier = Modifier.size(19.dp))
+                    Icon(VeraUiIcons.Replay, contentDescription = "Restart from beginning", tint = restartInk, modifier = Modifier.size(19.dp))
                 }
             }
         }
@@ -470,8 +475,8 @@ internal fun RatedPlayButton(
             contentAlignment = Alignment.Center,
         ) {
             Row(
-                Modifier.fillMaxWidth().heightIn(min = 38.dp).clearAndSetSemantics {}.clip(CircleShape).background(VeraTokens.LightSurface)
-                    .indication(playTouch, androidx.compose.material3.ripple(color = VeraTokens.OnLight))
+                Modifier.fillMaxWidth().heightIn(min = 38.dp).clearAndSetSemantics {}.clip(CircleShape).background(Dx.Accent)
+                    .indication(playTouch, androidx.compose.material3.ripple(color = VeraTokens.OnAccent))
                     .padding(horizontal = if (rating?.showing == true) VeraSpace.sm else VeraSpace.lg, vertical = VeraSpace.sm),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center,
@@ -480,8 +485,8 @@ internal fun RatedPlayButton(
                     val curtainOpen = VeraStarting.text.collectAsState().value != null
                     if (playBusy && !curtainOpen) {
                         VeraCinemaArc(
-                            color = VeraTokens.OnLight,
-                            trackColor = VeraTokens.OnLight.copy(alpha = 0.22f),
+                            color = VeraTokens.OnAccent,
+                            trackColor = VeraTokens.OnAccent.copy(alpha = 0.22f),
                             strokeWidth = 2.dp,
                             size = 16.dp,
                         )
@@ -489,19 +494,19 @@ internal fun RatedPlayButton(
                     } else if (isResuming && effectiveResumeProgress > 0.01f) {
                         CircularProgressIndicator(
                             progress = { effectiveResumeProgress.coerceIn(0.05f, 0.98f) },
-                            color = VeraTokens.OnLight,
-                            trackColor = VeraTokens.OnLight.copy(alpha = 0.22f),
+                            color = VeraTokens.OnAccent,
+                            trackColor = VeraTokens.OnAccent.copy(alpha = 0.22f),
                             strokeWidth = 2.2.dp,
                             modifier = Modifier.size(16.dp),
                         )
                         Spacer(Modifier.width(VeraSpace.sm))
                     } else {
-                        Icon(VeraUiIcons.Play, contentDescription = null, tint = VeraTokens.OnLight, modifier = Modifier.size(22.dp))
+                        Icon(VeraUiIcons.Play, contentDescription = null, tint = VeraTokens.OnAccent, modifier = Modifier.size(22.dp))
                         Spacer(Modifier.width(VeraSpace.sm))
                     }
                     Text(
                         if (rating?.showing == true && isResuming) effectivePlayLabel.substringBefore(" · ") else effectivePlayLabel,
-                        color = VeraTokens.OnLight,
+                        color = VeraTokens.OnAccent,
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
