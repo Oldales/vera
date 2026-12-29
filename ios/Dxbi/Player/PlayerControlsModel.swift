@@ -13,8 +13,11 @@ enum PlayerControlsModel {
     enum SheetPage: Hashable, Equatable {
         case main
         case subtitles
-        case subtitlesAll
+        case subtitlesMore
+        case subtitleStyle
         case audio
+        case audioMore
+        case sound
         case speed
         case quality
         case picture
@@ -27,8 +30,10 @@ enum PlayerControlsModel {
             switch self {
             case .main: return ""
             case .subtitles: return "Subtitles"
-            case .subtitlesAll: return "All subtitles"
+            case .subtitlesMore, .audioMore: return "More languages"
+            case .subtitleStyle: return "Size and timing"
             case .audio: return "Audio"
+            case .sound: return "Sound"
             case .speed: return "Speed"
             case .quality: return "Quality"
             case .picture: return "Picture"
@@ -42,7 +47,7 @@ enum PlayerControlsModel {
         var depth: Int {
             switch self {
             case .main: return 0
-            case .subtitlesAll: return 2
+            case .subtitlesMore, .subtitleStyle, .audioMore, .sound: return 2
             default: return 1
             }
         }
@@ -50,7 +55,8 @@ enum PlayerControlsModel {
         var parent: SheetPage? {
             switch self {
             case .main: return nil
-            case .subtitlesAll: return .subtitles
+            case .subtitlesMore, .subtitleStyle: return .subtitles
+            case .audioMore, .sound: return .audio
             default: return .main
             }
         }
@@ -422,30 +428,6 @@ enum PlayerControlsModel {
         return "Subtitles"
     }
 
-    static func subtitleDetail(lang: String?, label: String?, source: SubtitleSource) -> String {
-        let name = languageDisplayName(lang, fallback: label)
-        var extra: String?
-        if let raw = label?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
-            let stripped: String
-            if raw.lowercased().hasPrefix(name.lowercased()) {
-                stripped = String(raw.dropFirst(name.count))
-            } else {
-                stripped = raw
-            }
-            let trimChars = CharacterSet(charactersIn: " ·-(),")
-            let cleaned = stripped.trimmingCharacters(in: trimChars)
-            if !cleaned.isEmpty,
-               !cleaned.allSatisfy(\.isNumber),
-               cleaned.caseInsensitiveCompare(name) != .orderedSame {
-                extra = cleaned.prefix(1).uppercased() + cleaned.dropFirst()
-            }
-        }
-        var parts: [String] = []
-        if let extra { parts.append(extra) }
-        parts.append(source.displayName)
-        return parts.joined(separator: " · ")
-    }
-
     private static let signsPattern = try? NSRegularExpression(pattern: #"\b(signs?|songs?|forced)\b|\bs\s*&\s*s\b"#, options: .caseInsensitive)
     private static let fullPattern = try? NSRegularExpression(pattern: #"\b(full|dialog(ue)?s?)\b"#, options: .caseInsensitive)
 
@@ -503,46 +485,6 @@ enum PlayerControlsModel {
             let ra = langRank(a, langs: langs), rb = langRank(b, langs: langs)
             if ra != rb { return ra < rb }
             return (deduped.firstIndex(of: a) ?? 0) < (deduped.firstIndex(of: b) ?? 0)
-        }
-    }
-
-    struct SubtitleLanguageGroup: Identifiable, Equatable {
-        struct Entry: Identifiable, Equatable {
-            let subtitle: RankedSubtitle
-            let suffix: String
-            var id: Int { subtitle.trackId }
-        }
-        let language: String
-        let entries: [Entry]
-        var id: String { language }
-    }
-
-    /** Every subtitle grouped by language (viewer's preferred first), then by source, numbering duplicates (`" 2"`). */
-    static func subtitlesByLanguage(_ all: [RankedSubtitle], langs: [String]) -> [SubtitleLanguageGroup] {
-        var grouped: [String: [RankedSubtitle]] = [:]
-        for sub in all {
-            let heading = (!sub.lang.isEmpty ? localizedLanguageName(sub.lang) : nil) ?? "Other"
-            grouped[heading, default: []].append(sub)
-        }
-        let sortedGroups = grouped.sorted { a, b in
-            let ra = a.value.first.map { langRank($0, langs: langs) } ?? langs.count
-            let rb = b.value.first.map { langRank($0, langs: langs) } ?? langs.count
-            if ra != rb { return ra < rb }
-            return a.key.localizedCaseInsensitiveCompare(b.key) == .orderedAscending
-        }
-        return sortedGroups.map { heading, items in
-            var seen: [String: Int] = [:]
-            let ordered = items.sorted { a, b in
-                if a.source != b.source { return a.source < b.source }
-                return a.trackId < b.trackId
-            }
-            let entries = ordered.map { sub -> SubtitleLanguageGroup.Entry in
-                let key = "\(languageDisplayName(sub.lang, fallback: sub.title))|\(subtitleDetail(lang: sub.lang, label: sub.title, source: sub.source))"
-                let n = (seen[key] ?? 0) + 1
-                seen[key] = n
-                return SubtitleLanguageGroup.Entry(subtitle: sub, suffix: n > 1 ? " \(n)" : "")
-            }
-            return SubtitleLanguageGroup(language: heading, entries: entries)
         }
     }
 
@@ -761,6 +703,11 @@ enum PlayerControlsModel {
 
     /** What the CC button turns on (Android's `ccPick`): the title's language, then the settings' one, then any */
     static func ccPick(_ all: [RankedSubtitle], saved: SavedSubtitles?, settingsLanguage: String, langs: [String]) -> RankedSubtitle? {
+        ccMatch(all, saved: saved, settingsLanguage: settingsLanguage, langs: langs) ?? topSubtitles(all, langs: langs, maxCount: 1).first ?? all.first
+    }
+
+    /** The same, but nil when none is in a language of the viewer's: the menu's switch then turns on its first row */
+    static func ccMatch(_ all: [RankedSubtitle], saved: SavedSubtitles?, settingsLanguage: String, langs: [String]) -> RankedSubtitle? {
         if let saved, !saved.lang.isEmpty,
            let kept = rankedForSaved(all, saved: saved, target: saved.lang).first(where: { $0.fit > 1 }) {
             return kept.sub
@@ -769,7 +716,7 @@ enum PlayerControlsModel {
            let mine = rankedForSaved(all, saved: saved, target: settingsLanguage).first(where: { $0.fit > 0 }) {
             return mine.sub
         }
-        return topSubtitles(all, langs: langs, maxCount: 1).first ?? all.first
+        return topSubtitles(all.filter { langRank($0, langs: langs) < langs.count }, langs: langs, maxCount: 1).first
     }
 
     // MARK: - The same sound and subtitles after a reconnect
