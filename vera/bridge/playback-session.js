@@ -211,6 +211,14 @@ export function parseDetailRoute(hash) {
     : null;
 }
 
+// The player closed for a stream a slow connection was offered (Android: PlaybackBus.veraSwitchMaxMbps, veraSwitchSlowStart):
+// the most that may play instead, in Mbit/s, and whether the loading screen offered it. null: a pick from the Quality menu.
+export function veraOfferOf(close) {
+  const maxMbps = Number(close?.veraSwitchMaxMbps);
+  const offer = { maxMbps: maxMbps > 0 && Number.isFinite(maxMbps) ? maxMbps : 0, slowStart: close?.veraSwitchSlowStart === true };
+  return close?.veraSwitch && (offer.maxMbps || offer.slowStart) ? offer : null;
+}
+
 /** Where the stream that takes [closing]'s place goes on: where that one got to; 0 when it was at 0:00 on purpose
  *  (Restart, or it played and was brought back there); where it was to start when it never got going. -1: not known
  *  (PlaybackProgressSpec.lean, retryStart). */

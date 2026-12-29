@@ -101,14 +101,15 @@ export function createRetryCloseController({
     return check ? !!check(st) : true;
   };
 
-  async function nextLinkFor(state, stillWanted = () => true, { closeTarget, heard } = {}) {
+  async function nextLinkFor(state, stillWanted = () => true, { closeTarget, heard, lent = false } = {}) {
     const castOnly = closeTarget === "Cast";
     const sel = state && state.selected;
     const mp = sel && sel.metaRequest && sel.metaRequest.path;
     if (!isAiredNext(state?.nextVideo)) return null;
     if (api.streams.hasFindStream() && mp && state.nextVideo) {
+      // (lent: a slow start's switch, which the next episode doesn't go by)
       const h = api.streams.hints(sel.stream);
-      const media = { type: mp.type, metaId: mp.id, videoId: state.nextVideo.id, hints: { bingeGroup: h.bingeGroup, quality: h.quality, ...(heard ? { heard } : {}) } };
+      const media = { type: mp.type, metaId: mp.id, videoId: state.nextVideo.id, hints: { ...(lent ? {} : { bingeGroup: h.bingeGroup, quality: h.quality }), ...(heard ? { heard } : {}) } };
       const findOpts = castOnly ? { replace: true, timeoutMs: 8000, target: "Cast" } : { replace: true, timeoutMs: 8000 };
       const found = await api.streams.findStream(media, stillWanted, { ...findOpts, nextEpisode: true }).catch(() => null);
       if (!stillWanted()) return null;
@@ -262,16 +263,18 @@ export function createRetryCloseController({
 
   // Step 2 of closeHandoff: validate Quality switch or run automatic stream retry (plus external-player offer).
   // [ownPick]: a stream the viewer tapped, which no other one replaces (PlaybackProgressSpec.lean, afterFailure).
-  async function resolveQualityOrRetry({ closing, ended, error, veraSwitch, veraResumed, veraFailed, retrying, ownPick, tok, current, cancelled, endTransition, closeTarget }) {
+  // [offer]: the switch is one a slow connection was offered (veraOfferOf), not a pick from the Quality menu.
+  async function resolveQualityOrRetry({ closing, ended, error, veraSwitch, offer, veraResumed, veraFailed, retrying, ownPick, tok, current, cancelled, endTransition, closeTarget }) {
     const castOnly = closeTarget === "Cast";
+    const offered = offer ? { ...(offer.maxMbps > 0 ? { maxMbps: offer.maxMbps } : {}), ...(offer.slowStart ? { lend: true } : {}) } : null;
     let veraTo = veraSwitch && !error && !ended && /^#\/player\//.test(veraSwitch) ? veraSwitch : null;
     if (veraTo && !cancelled()) {
       try {
         if (api.streams.hasQualityLink()) {
           veraTo = veraResumed
-            ? await api.streams.qualityLink(veraSwitch, { resumedPlaybackId: closing.playbackId, current: () => current() && !cancelled(), ...(castOnly ? { target: "Cast" } : {}) })
-            : castOnly
-              ? await api.streams.qualityLink(veraSwitch, { target: "Cast" })
+            ? await api.streams.qualityLink(veraSwitch, { resumedPlaybackId: closing.playbackId, current: () => current() && !cancelled(), ...(castOnly ? { target: "Cast" } : {}), ...offered })
+            : castOnly || offered
+              ? await api.streams.qualityLink(veraSwitch, { ...(castOnly ? { target: "Cast" } : {}), ...offered })
               : await api.streams.qualityLink(veraSwitch);
         } else {
           veraTo = (await linkAllowed(veraSwitch)) && (!castOnly || await linkCastable(veraSwitch)) ? veraSwitch : null;
@@ -342,7 +345,7 @@ export function createRetryCloseController({
   }
 
   // Step 4 of closeHandoff: resolve Play Next link (saved download -> pre-prepared peek/link -> findStream fallback).
-  async function resolveNextEpisode({ closing, hash, playbackId, veraSavedTo, allowNext, current, cancelled, closeTarget }) {
+  async function resolveNextEpisode({ closing, veraWas, hash, playbackId, veraSavedTo, allowNext, current, cancelled, closeTarget }) {
     const castOnly = closeTarget === "Cast";
     let link = null;
     let veraNextCandidate = null;
@@ -384,7 +387,7 @@ export function createRetryCloseController({
           (loc.hash === hash || (nextTarget ? matchesNextDetail(loc.hash, nextTarget) : false));
         findingNext = true;
         session.setFindingNext(closing, (h) => (nextTarget ? matchesNextDetail(h, nextTarget) : false));
-        link = await nextLinkFor(ps, stillWanted, { closeTarget, heard: nextOpts.heard });
+        link = await nextLinkFor(ps, stillWanted, { closeTarget, heard: nextOpts.heard, lent: !!veraWas?.lent });
         session.setFindingNext(closing, null);
       }
     }
@@ -446,7 +449,7 @@ export function createRetryCloseController({
     if (error) toast(`This stream couldn't play: ${error}. Try another one.`, 7000);
   }
 
-  async function closeHandoff(timeMs, durationMs, ended, error, next, veraSwitch, veraResumed, hash, playbackId, veraFailed, veraRendered, veraLogCode, nextToken = 0, veraTarget) {
+  async function closeHandoff(timeMs, durationMs, ended, error, next, veraSwitch, veraResumed, hash, playbackId, veraFailed, veraRendered, veraLogCode, nextToken = 0, veraTarget, offer = null) {
     const tok = Number(nextToken) || 0;
     // (where it played last, not where it began: a cast picked up on the phone goes on there)
     const isCastClose = veraTarget === "Cast";
@@ -542,7 +545,7 @@ export function createRetryCloseController({
       }
       if (timeMs > 0 && !error) tv.onProgress(timeMs, durationMs, true, playbackId);
 
-      const qr = await resolveQualityOrRetry({ closing, ended, error, veraSwitch, veraResumed, veraFailed, retrying, ownPick, tok, current, cancelled, endTransition, closeTarget });
+      const qr = await resolveQualityOrRetry({ closing, ended, error, veraSwitch, offer, veraResumed, veraFailed, retrying, ownPick, tok, current, cancelled, endTransition, closeTarget });
       if (qr.aborted) return;
       if (qr.veraTo && /^#\/player\//.test(qr.veraTo) && !cancelled() && (!retrying || online())) {
         replaceWith(qr.veraTo, {
@@ -551,6 +554,9 @@ export function createRetryCloseController({
           viewer: closing.viewer,
           // (not known where it was to start: where it closed, 0:00)
           ...(retrying ? goesOn(goesOnAt < 0 ? timeMs : goesOnAt) : {}),
+          // (it never got going: where it was to start, like a retry)
+          ...(!retrying && offer?.slowStart ? { slowStart: true, ms: goesOnAt < 0 ? timeMs : goesOnAt, fromZero: goesOnAt === 0 } : {}),
+          ...(!retrying && offer?.maxMbps > 0 ? { maxMbps: offer.maxMbps } : {}),
           retry: retrying ? closing : null,
           tried: closing.veraTried || [],
           ...(!PHONE && closing.resumed ? { restarted: true } : {}),
@@ -605,7 +611,7 @@ export function createRetryCloseController({
       }
       const guestInParty = api.party.isGuest();
       const allowNext = !!next && !guestInParty && !cancelled();
-      const nextRes = await resolveNextEpisode({ closing, hash, playbackId, veraSavedTo, allowNext, current, cancelled, closeTarget });
+      const nextRes = await resolveNextEpisode({ closing, veraWas, hash, playbackId, veraSavedTo, allowNext, current, cancelled, closeTarget });
       if (nextRes.aborted) return;
       let { link, veraNextCandidate } = nextRes;
       const { findingNext, nextTarget } = nextRes;

@@ -549,19 +549,23 @@
       // isn't compared as a name: vera/picker/core.js compares its release group, given as "release")
       const curVid = veraMetaObj && Array.isArray(veraMetaObj.videos) ? veraMetaObj.videos.find((v) => v.id === cur.videoId) : null;
       const curRt = typeof veraRuntimeSec === "function" ? veraRuntimeSec(veraMetaObj, curVid, cur.type) : {};
-      const dn = now
+      // (a lighter stream the slow start asked for isn't their choice: the one they had is. SlowStartSpec.lean, section 6)
+      const lent = now && typeof veraLast !== "undefined" && veraLast.lentFrom ? veraLast.lentFrom(cur.videoId) : null;
+      const like = lent ? lent.item.st : now;
+      const lh = lent ? watchParty.streamHints(like) : h;
+      const dn = like
         ? describeStream(
-            String(now.name || ""),
-            `${now.name || ""}\n${now.description || now.title || ""}${h.filename ? `\n${h.filename}` : ""}`,
-            { filename: h.filename, ...curRt },
+            String(like.name || ""),
+            `${like.name || ""}\n${like.description || like.title || ""}${lh.filename ? `\n${lh.filename}` : ""}`,
+            { filename: lh.filename, ...curRt },
           )
         : null;
-      const memory = now
+      const memory = like
         ? {
-            infoHash: h.infoHash,
+            infoHash: lh.infoHash,
             filename: null,
-            release: h.filename,
-            bingeGroup: h.bingeGroup,
+            release: lh.filename,
+            bingeGroup: lh.bingeGroup,
             ...(dn.res > 0 ? { res: dn.res } : {}),
             ...(dn.provider && dn.provider !== "Unknown" ? { provider: dn.provider } : {}),
             langs: heard ? [heard] : dn.langs,

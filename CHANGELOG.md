@@ -17,6 +17,20 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   end, Vera looks for the next episode in that language. Sound that stopped loading or hadn't started yet doesn't count.
   Your saved audio preference still applies when the next copy needs to borrow its sound.
 
+- **Slow connections (Android phone and tablet; the longer waits and the buffer on Android TV too):**
+  - A video that is far too heavy for the connection says so on the loading screen after 5 to 9 seconds, with a lighter copy one tap
+    away. Before, that took a first picture and several stops. The button names the quality and bitrate you'd get. It doesn't
+    show when nothing is arriving, when the video's bitrate isn't known, while offline, or once you've said no.
+  - The offer can be a lighter copy of the same resolution, not only a lower one. Vera measures the line and offers the best
+    copy that takes at most 70% of it (60% on mobile data and VPN). If that copy's link is dead, nothing heavier takes its place.
+  - The switch is for this video only: the next episode, and this one next time, go by the copy you had picked.
+  - The loading screen stays up through a switch instead of starting over.
+  - After a stop on a connection slower than the video, it goes on with 12 seconds loaded instead of 3, and waits 15 seconds
+    at most. So there are fewer, longer stops. On a fast enough connection nothing changes.
+  - The last 10 seconds stay loaded for jumping back unless they'd take a quarter of the buffer's memory. That went by the
+    release's name before; now it goes by its bitrate when that's known
+    (`VeraSlowStart.kt`, `VeraLoadControl.kt`, `PlaybackHealthEngine.kt`, `PhoneControls.kt`, `veraLighterStreams` in
+    `vera/bridge/plugin-api.js`, `SlowStartSpec.lean`). Measured on an emulator only, not yet on a phone.
 - **Calmer Subtitles and Audio menus in the player (Android phone, tablet & TV, iPhone & iPad) and while casting:** both list languages now, each once, yours first
   and the rest under *More languages*. A tap plays the language's best version; a tap on the one that plays opens its
   versions (SDH, 5.1, an addon's). Subtitles go on and off with a switch next to the menu's name instead of an *Off* row, *Size and

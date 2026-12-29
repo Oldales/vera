@@ -102,6 +102,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.dismiss
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -296,8 +297,12 @@ class PhoneControls(
     private val initialHandoff = VeraStarting.takeHandoff()
     private val curtainBackdrop: String? = initialHandoff.backdropUrl?.takeIf { it.isNotBlank() }
         ?: stream.optString("background").ifBlank { stream.optString("poster").ifBlank { null } }
-    private val curtainStatus: String = initialHandoff.statusText?.takeIf { it.isNotBlank() }
-        ?: line2.ifBlank { "Starting stream…" }
+    private var curtainStatus by mutableStateOf(initialHandoff.statusText?.takeIf { it.isNotBlank() }
+        ?: line2.ifBlank { "Starting stream…" })
+    /** Another stream comes before this one showed a picture: the loading screen stays, and that player goes on with it */
+    private var curtainHeld by mutableStateOf(false)
+    /** Where the loading screen's words end, from the top in px */
+    private var curtainWordsEnd by androidx.compose.runtime.mutableIntStateOf(0)
     private val curtainLumiStage: com.notdxbi.dxbi.tv.phone.ui.shared.LumiStagePhysics =
         initialHandoff.lumiStage ?: com.notdxbi.dxbi.tv.phone.ui.shared.LumiStagePhysics.forStyle(
             com.notdxbi.dxbi.tv.phone.ui.shared.VeraLook.startScreenStyle.value,
@@ -329,6 +334,14 @@ class PhoneControls(
         val onPlay: () -> Unit,
         val onDismiss: () -> Unit,
     )
+    /** The offer to switch to a lighter stream on a slow connection (VeraPlayback) */
+    private class LighterOffer(val text: String, val onSwitch: () -> Unit, val onDismiss: () -> Unit)
+    private var lighterOffer by mutableStateOf<LighterOffer?>(null)
+
+    override fun lighterOffer(text: String?, onSwitch: () -> Unit, onDismiss: () -> Unit) {
+        lighterOffer = text?.let { LighterOffer(it, onSwitch, onDismiss) }
+    }
+
     private var skipOverlay by mutableStateOf<SkipOverlay?>(null)
     private var upNextOverlay by mutableStateOf<UpNextOverlay?>(null)
 
@@ -514,7 +527,19 @@ class PhoneControls(
         skipOverlay = null
         upNextOverlay = null
         isBuffering = false
-        transitionLabel = label
+        lighterOffer = null
+        // (still on the loading screen: it stays as it is and only says what comes, rather than Lumi leaving for a
+        // spinner and coming back with the next player)
+        if (!firstFrameRendered && !curtainTimedOut) {
+            curtainHeld = true
+            // (no words: the other player is there already)
+            if (label.isNotBlank()) {
+                curtainStatus = label
+                VeraStarting.carry(curtainBackdrop, label, curtainLumiStage)
+            }
+        } else {
+            transitionLabel = label
+        }
         return true
     }
 
@@ -593,8 +618,8 @@ class PhoneControls(
         LaunchedEffect(barVisible, bottomBarHeightPx) { syncSubtitleLift(animate = true) }
 
         // Carry over the 40s timeout ceiling into the player's pre-first-frame curtain so a stalled torrent is never a dead end.
-        LaunchedEffect(firstFrameRendered, curtainTimedOut, curtainStartMs) {
-            if (firstFrameRendered || curtainTimedOut) return@LaunchedEffect
+        LaunchedEffect(firstFrameRendered, curtainTimedOut, curtainStartMs, curtainHeld) {
+            if (firstFrameRendered || curtainTimedOut || curtainHeld) return@LaunchedEffect
             while (!firstFrameRendered) {
                 if (android.os.SystemClock.elapsedRealtime() - curtainStartMs >= VeraStarting.TIMEOUT_MS) {
                     curtainTimedOut = true
@@ -651,8 +676,10 @@ class PhoneControls(
                     apertureIntensity = veraStageBeamIntensity(curtainStatus),
                     calm = calm,
                     timedOut = curtainTimedOut,
-                    onBack = { leave(false) },
+                    // (this player has closed already while the next one is on its way: Back gives that one up)
+                    onBack = { if (curtainHeld) activity.onBackPressedDispatcher.onBackPressed() else leave(false) },
                     stagePhysics = curtainLumiStage,
+                    onWordsEnd = { curtainWordsEnd = it },
                     exit = { if (lumiLeaves) leaving?.value ?: 0f else 0f },
                     onRetry = {
                         curtainTimedOut = false
@@ -727,6 +754,7 @@ class PhoneControls(
                     VeraCinemaArc(size = if (barVisible) 34.dp else 28.dp, strokeWidth = 2.2.dp, color = Color(accent))
                 }
             }
+            LighterOfferOverlay(sideways)
             SkipPillOverlay(sideways, Modifier.align(Alignment.BottomEnd))
             UpNextCardOverlay(sideways, Modifier.align(if (sideways) Alignment.BottomEnd else Alignment.BottomCenter))
             val open = page
@@ -957,6 +985,74 @@ class PhoneControls(
                 }
             }
             SeekBar(duration)
+        }
+    }
+
+    /**
+     * The offer to switch to a lighter stream. On the loading screen it's under the title's words upright, and in the bottom
+     * left corner sideways, where Lumi (in the middle) doesn't come. Over the video it's in that corner too, above the bar
+     * and clear of Skip. The "taking too long" screen has buttons of its own: not there.
+     */
+    @Composable
+    private fun androidx.compose.foundation.layout.BoxScope.LighterOfferOverlay(sideways: Boolean) {
+        val calm = VeraCalm.current()
+        val current = lighterOffer
+        val last = remember { arrayOf<LighterOffer?>(null) }
+        if (current != null) last[0] = current
+        val show = current != null && !locked && page == null && !guide && transitionLabel == null && !curtainHeld && !curtainTimedOut
+        val underWords = !firstFrameRendered && !sideways
+        val lift by animateDpAsState(
+            targetValue = (if (shown && firstFrameRendered) 88.dp else if (sideways) 22.dp else 26.dp) + if (!sideways && skipOverlay != null) 54.dp else 0.dp,
+            animationSpec = if (calm) snap() else VeraMotion.fluid(),
+            label = "offer lift",
+        )
+        val enter = if (calm) androidx.compose.animation.EnterTransition.None else fadeIn(tween(VeraMotion.Dur.Ui, easing = VeraMotion.EaseOut)) + slideInVertically(tween(VeraMotion.Dur.Ui, easing = VeraMotion.EaseOut)) { it / 4 }
+        val exit = if (calm) androidx.compose.animation.ExitTransition.None else fadeOut(tween(VeraMotion.Dur.Exit, easing = VeraMotion.Accelerate))
+        AnimatedVisibility(
+            visible = show && underWords,
+            modifier = Modifier.align(Alignment.TopCenter)
+                .offset { androidx.compose.ui.unit.IntOffset(0, curtainWordsEnd + 16.dp.roundToPx()) }
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                .padding(horizontal = 16.dp),
+            enter = enter, exit = exit,
+        ) { last[0]?.let { LighterOfferPill(it, enabled = show) } }
+        AnimatedVisibility(
+            visible = show && !underWords && upNextOverlay == null,
+            modifier = Modifier.align(Alignment.BottomStart)
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
+                .padding(start = if (sideways) 20.dp else 16.dp, end = 16.dp, bottom = lift),
+            enter = enter, exit = exit,
+        ) { last[0]?.let { LighterOfferPill(it, enabled = show) } }
+    }
+
+    @Composable
+    private fun LighterOfferPill(offer: LighterOffer, enabled: Boolean) {
+        val view = LocalView.current
+        val shape = RoundedCornerShape(26.dp)
+        Row(
+            Modifier.widthIn(max = 360.dp).heightIn(min = 52.dp).shadow(8.dp, shape).clip(shape)
+                .background(VeraTokens.CinemaGlass).border(1.dp, veraCinemaRimBrush, shape)
+                .semantics { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(
+                Modifier.weight(1f, fill = false).heightIn(min = 52.dp)
+                    .clickable(enabled = enabled, role = Role.Button) {
+                        VeraHaptics.tick(view)
+                        offer.onSwitch()
+                    }
+                    .padding(start = 20.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Text("Slow connection", color = VeraTokens.Video.Secondary, fontSize = 12.sp, lineHeight = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(offer.text, color = Color.White, fontSize = 14.sp, lineHeight = 19.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+            Box(
+                Modifier.size(48.dp).veraPress(0.9f).clip(CircleShape).clickable(enabled = enabled, role = Role.Button) { offer.onDismiss() },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(VeraUiIcons.Close, contentDescription = "Not now", tint = VeraTokens.Video.Secondary, modifier = Modifier.size(18.dp))
+            }
         }
     }
 

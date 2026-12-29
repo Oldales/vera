@@ -10,6 +10,7 @@ import android.text.StaticLayout
 import android.text.TextPaint
 import android.util.Log
 import com.notdxbi.dxbi.tv.lab.LabData.Companion.list
+import com.notdxbi.dxbi.tv.playback.CONN_EPOCH_HEADER
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Interceptor
@@ -17,7 +18,13 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
+import okhttp3.ResponseBody
 import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
+import okio.BufferedSource
+import okio.Source
+import okio.Timeout
+import okio.buffer
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -29,6 +36,10 @@ class LabWeb(private val file: (String) -> ByteArray, private val data: () -> La
         val request = chain.request()
         val url = request.url
         if (url.host == HOST && url.pathSegments.first() == "file") return part(request, file(url.pathSegments.last()))
+        if (url.host == HOST && url.pathSegments.first() == "slow") {
+            // (on the first network, 0, which a real socket says itself: the player measures nothing of an answer without it)
+            return Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK").header(CONN_EPOCH_HEADER, "0").body(SlowVideo()).build()
+        }
         // (a picture of someone else's, as a trailer's: the file names a drawn one for its address)
         val at = (data().web.answer(url.toString()) as? String)?.toHttpUrl() ?: url
         val drawn = when {
@@ -55,6 +66,34 @@ class LabWeb(private val file: (String) -> ByteArray, private val data: () -> La
         if (from == null) return answer.code(200).message("OK").body(file.toResponseBody(type)).build()
         return answer.code(206).message("Partial Content").header("Content-Range", "bytes $from-$to/${file.size}")
             .body(file.copyOfRange(from, to + 1).toResponseBody(type)).build()
+    }
+
+    /**
+     * A video on a slow line, about 2 Mbit/s: its start says that 20 MB come before the first picture, so it goes on loading.
+     * They have the name of a part Media3 reads whole ("mvhd"): it jumps over one it does not know, and nothing would come in.
+     */
+    private class SlowVideo : ResponseBody() {
+        private val head = Buffer().writeInt(16).writeUtf8("ftypisom").writeInt(0).writeInt(SIZE - 16).writeUtf8("moov").writeInt(SIZE - 24).writeUtf8("mvhd")
+        private var left = SIZE.toLong()
+        private val source = object : Source {
+            override fun read(sink: Buffer, byteCount: Long): Long {
+                if (left <= 0L) return -1L
+                Thread.sleep(40)
+                val n = minOf(byteCount, 10_000L, left)
+                if (head.size > 0L) head.read(sink, minOf(n, head.size)).also { left -= it; return it }
+                sink.write(ByteArray(n.toInt()))
+                left -= n
+                return n
+            }
+            override fun timeout() = Timeout.NONE
+            override fun close() = Unit
+        }.buffer()
+
+        override fun contentType() = "video/mp4".toMediaType()
+        override fun contentLength() = SIZE.toLong()
+        override fun source(): BufferedSource = source
+
+        private companion object { const val SIZE = 20_000_000 }
     }
 
     private fun text(url: HttpUrl): String? {

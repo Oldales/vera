@@ -207,7 +207,8 @@ internal enum class PlaybackState {
  *
  * Owns stall tracking, [VeraStallGate], 15 s healthy lockout (`veraHealthyOk`), 120 s smooth played
  * proof (`PLAYED_PROOF_MS`), offline wait / once-per-60s reopen cooldown / give-up deadline,
- * 60 s late-subtitle reload exemption (`onReloading`), downgrade pill/toast selection & auto-hide,
+ * 60 s late-subtitle reload exemption (`onReloading`), the offer to switch to a lighter stream (on the loading screen,
+ * [VeraSlowStart], and after stops) & its auto-hide,
  * and problem-log stats.
  *
  * Emits immutable [UiState] snapshots and discrete [Effect] commands executed by [VeraPlayback].
@@ -216,6 +217,8 @@ internal class PlaybackHealthEngine(
     val streaming: Boolean = true,
     private val throughput: VeraThroughput = VeraThroughput(),
     private val qualities: List<VeraQualityChoice> = emptyList(),
+    /** The page's list for an offer to switch: every copy one could name, in the picker's order (phone) */
+    private val lighter: List<VeraQualityChoice> = emptyList(),
     private val initialFileMbps: Double = 0.0,
     private val tv: Boolean = false,
     private val learner: NetSpeedLearner,
@@ -318,7 +321,8 @@ internal class PlaybackHealthEngine(
     private var networkSet = false
     private var started = false
     private var closed = false
-    var durationMs: Long = -1L
+    /** (read on the player's own thread too: [fileMbps], for how long a stop waits) */
+    @Volatile var durationMs: Long = -1L
 
     private var reopened = false
     private var reopening = false
@@ -367,6 +371,11 @@ internal class PlaybackHealthEngine(
     private var downgradeDismissed = false
     private var downgradeChoice: VeraQualityChoice? = null
     private var smoothSince = 0L
+    /** The offer's: the most a stream may weigh on this connection, and whether the loading screen made it */
+    var offerBudgetMbps = 0.0
+        private set
+    var offerFromStart = false
+        private set
     // Vera: when the player last rebuilt its video at the same place (reloading), until it's ready again
     var reloadAt: Long = 0L
 
@@ -610,6 +619,7 @@ internal class PlaybackHealthEngine(
             if (smoothSince == 0L) smoothSince = now
             else if (now - smoothSince >= DOWNGRADE_HIDE_SMOOTH_MS) downgradeReady = false
         }
+        noteSlowStart(now, loading = playingSince == 0L && playedMs == 0L && buffering)
         maybeRecordHealthy(now, forceClosing = false, effects = effects)
         maybeRecordPlayed(now, effects = effects)
 
@@ -680,13 +690,36 @@ internal class PlaybackHealthEngine(
             smoothSince = 0L
         }
         if (!downgradeDismissed && stallCountedBw && (bandwidthStalls >= 2 || stallAgeMs >= BW_SINGLE_STALL_MS)) {
-            val candidate = veraPickDowngrade(qualities, f, rate)
-            if (candidate != null) {
-                downgradeChoice = candidate
-                downgradeReady = true
-            }
+            val candidate = veraPickDowngrade(qualities, f, rate, network, lighter)
+            if (candidate != null) offer(candidate, rate, fromStart = false)
         }
     }
+
+    private fun offer(choice: VeraQualityChoice, measuredMbps: Double, fromStart: Boolean) {
+        downgradeChoice = choice
+        offerBudgetMbps = VeraSlowStart.budgetMbps(measuredMbps, network)
+        offerFromStart = fromStart
+        downgradeReady = true
+    }
+
+    /**
+     * The slow start's offer, once: the connection is far too slow for this file and a lighter one fits it
+     * (SlowStartSpec.lean). It tells the learner nothing and counts as no stop: the video hasn't played yet ([loading], with
+     * or without its first picture), and this may be the server's start. Not on a TV, whose one notice is kept for real stops.
+     */
+    private fun noteSlowStart(now: Long, loading: Boolean) {
+        if (tv || !streaming || downgradeReady) return
+        val flow = throughput.startFlow()
+        val file = fileMbps()
+        if (!VeraSlowStart.tooSlow(now - startedAt, !loading, online, waiting, downgradeDismissed, file, flow)) return
+        val measured = VeraSlowStart.measuredMbps(flow)
+        val choice = VeraSlowStart.offer(lighter, file, measured, network) ?: return
+        offer(choice, measured, fromStart = true)
+    }
+
+    /** Whether [choice] is another copy in the resolution that plays */
+    fun sameResolution(choice: VeraQualityChoice): Boolean =
+        choice.res > 0 && qualities.any { it.current && it.res == choice.res }
 
     /**
      * (REV 143) Tells the learner of this buffering episode's stall, through [stallGate]: the first one the learner

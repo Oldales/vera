@@ -155,6 +155,7 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
         // Vera: what this profile last watched on this phone, behind Edit profile
         com.notdxbi.dxbi.tv.phone.ui.settings.VeraLastArt.played(activity, stream)
         veraSkipTimes.start()
+        veraPlayback.controls = controls
         veraPlayback.started(exo)
         sync.start(exo)
         borrowed.start(exo)

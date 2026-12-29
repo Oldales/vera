@@ -28,8 +28,8 @@ import androidx.media3.datasource.DataSourceException
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
-import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.LoadControl
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
@@ -38,6 +38,7 @@ import okhttp3.OkHttpClient
 import org.json.JSONObject
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import com.notdxbi.dxbi.tv.Controls
 import com.notdxbi.dxbi.tv.PlaybackBus
 import com.notdxbi.dxbi.tv.PlayerHost
 import com.notdxbi.dxbi.tv.diagnostics.VeraCrashLog
@@ -50,7 +51,9 @@ import com.notdxbi.dxbi.tv.diagnostics.veraNativeTraits
  * - a lost or stalled connection is retried for up to a minute, from the byte it had got to, while what's buffered plays on;
  *   with no network at all, "Waiting for the connection…" for up to two minutes; then once more from a fresh request, and
  *   only then the player closes as before;
- * - 90 seconds buffered ahead (within a share of the app's memory), 10 seconds kept behind for a 1080p release;
+ * - 90 seconds buffered ahead (within a share of the app's memory), 10 seconds kept behind when they take under a quarter
+ *   of it; a stop on a connection slower than the file waits for more, so there are fewer (VeraLoadControl);
+ * - a lighter stream offered when the connection is far too slow, on the loading screen already (VeraSlowStart), or after stops;
  * - how the playback went, for the problem log: one entry when it started slowly, stalled or had to reconnect, and a count
  *   of the day's streamed playbacks.
  *
@@ -103,7 +106,10 @@ internal class VeraPlayback(
     private val health = PlaybackHealthEngine(
         streaming = streaming,
         throughput = throughput,
-        qualities = parseQualityChoices(stream),
+        qualities = parseQualityChoices(stream, "qualities"),
+        // (the page's list for an offer to switch: in the picker's order, copies of the same resolution included.
+        // The TV's Quality menu, where its toast points, only has the rows above)
+        lighter = if (tv) emptyList() else parseQualityChoices(stream, "veraLighter"),
         initialFileMbps = parseInitialFileMbps(stream),
         tv = tv,
         learner = learner,
@@ -285,7 +291,7 @@ internal class VeraPlayback(
         builder.setLoadControl(loadControl())
     }
 
-    private fun loadControl(): DefaultLoadControl {
+    private fun loadControl(): LoadControl {
         val am = activity.getSystemService(ActivityManager::class.java)
         val heap = Runtime.getRuntime().maxMemory()
         // (the buffer is the app's own memory: a share of it, the player's own size on a phone with little)
@@ -293,11 +299,16 @@ internal class VeraPlayback(
             veraTvBufferBytes(am?.isLowRamDevice != false, heap)
         } else if (am?.isLowRamDevice != false || heap < 384L * MIB) C.LENGTH_UNSET
             else (heap * 0.32).toLong().coerceIn(144L * MIB, 192L * MIB).toInt()
-        // (10 s kept behind, so "back 10 s" doesn't load again; none for a 4K or remux release, whose 10 s would take the
-        // room the buffer ahead needs. Media3 reads this once, when the player is built)
+        // (10 s kept behind, so "back 10 s" doesn't load again, unless that would take the room the buffer ahead needs.
+        // Media3 reads this once, when the player is built)
         val release = stream.optString("veraRelease")
         val heavy = veraNativeTraits(release).split(", ").contains("2160p") || REMUX_REGEX.containsMatchIn(release)
-        return veraLoadControl(bytes, backMs = if (heavy) 0 else 10_000)
+        val backMs = VeraSlowStart.backMs(bytes.toLong(), health.fileMbps(), heavy)
+        return VeraLoadControl(veraLoadControl(bytes, backMs), fresh = stream.optBoolean("veraSlowStart")) {
+            // (on the player's thread: slower than the file, by the last minute's bursts, else the last 10 s; unknown: no)
+            val now = SystemClock.elapsedRealtime()
+            VeraNetSpeedCore.belowFile(throughput.lineMbps(now) ?: throughput.recentMbps(now), health.fileMbps())
+        }
     }
 
     fun started(exo: ExoPlayer) {
@@ -400,52 +411,20 @@ internal class VeraPlayback(
         Triple(box, line, close)
     }
 
-    // REV 92: one-tap downgrade pill shown after repeated or sustained bandwidth-bound stalls when a lighter quality exists
-    private var downgradeBoxBuilt = false
-    private val downgradePill by lazy {
-        downgradeBoxBuilt = true
-        val density = activity.resources.displayMetrics.density
-        val action = TextView(activity).apply {
-            setTextColor(Color.WHITE)
-            textSize = 14f
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-            val hp = (16 * density).toInt()
-            val vp = (10 * density).toInt()
-            setPadding(hp, vp, (10 * density).toInt(), vp)
-            setOnClickListener {
-                val target = health.onDowngradeAccepted() ?: return@setOnClickListener
-                PlaybackBus.veraSwitch = target.link
-                PlaybackBus.veraSwitchLabel = target.label
-                host.finishWith()
-            }
-        }
-        val dismiss = TextView(activity).apply {
-            text = "✕"
-            setTextColor(0xCCFFFFFF.toInt())
-            textSize = 14f
-            val p = (10 * density).toInt()
-            setPadding(p, p, (14 * density).toInt(), p)
-            setOnClickListener { renderDowngrade(health.onDowngradeDismissed().downgradeChoice) }
-        }
-        val box = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = GradientDrawable().apply {
-                cornerRadius = 22 * density
-                setColor(0xD916161B.toInt())
-                setStroke((1 * density).toInt().coerceAtLeast(1), 0x33FFFFFF)
-            }
-            addView(action)
-            addView(dismiss)
-            visibility = View.GONE
-        }
-        val lp = FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL,
-        ).apply { bottomMargin = (56 * density).toInt() }
-        activity.findViewById<ViewGroup>(android.R.id.content).addView(box, lp)
-        Pair(box, action)
+    /**
+     * The phone's controls, which draw the offer to switch to a lighter stream (REV 92): on the loading screen when the
+     * connection is far too slow, or after stops
+     */
+    var controls: Controls? = null
+    private var offered: VeraQualityChoice? = null
+
+    private fun acceptDowngrade() {
+        val target = health.onDowngradeAccepted() ?: return
+        PlaybackBus.veraSwitch = target.link
+        PlaybackBus.veraSwitchLabel = veraDowngradeTier(target)
+        PlaybackBus.veraSwitchMaxMbps = health.offerBudgetMbps
+        PlaybackBus.veraSwitchSlowStart = health.offerFromStart
+        host.finishWith()
     }
 
     private fun renderUi(ui: PlaybackHealthEngine.UiState) {
@@ -460,14 +439,13 @@ internal class VeraPlayback(
     }
 
     private fun renderDowngrade(target: VeraQualityChoice?) {
-        if (tv) return
-        if (target != null) {
-            val (box, action) = downgradePill
-            action.text = veraDowngradeLabel(target)
-            box.visibility = View.VISIBLE
-        } else if (downgradeBoxBuilt) {
-            downgradePill.first.visibility = View.GONE
-        }
+        if (tv || target == offered) return
+        offered = target
+        controls?.lighterOffer(
+            target?.let { veraDowngradeAction(it, health.sameResolution(it)) },
+            onSwitch = ::acceptDowngrade,
+            onDismiss = { renderDowngrade(health.onDowngradeDismissed().downgradeChoice) },
+        )
     }
 
     /** REV 92: true when this playback gave up while online because wire throughput was below the file's bitrate */
@@ -586,7 +564,8 @@ internal class VeraPlayback(
         if (listening) runCatching { activity.getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(callback) }
         listening = false
         if (labelBuilt) label.first.visibility = View.GONE
-        if (downgradeBoxBuilt) downgradePill.first.visibility = View.GONE
+        renderDowngrade(null)
+        controls = null
         pending = null
     }
 
@@ -616,8 +595,8 @@ internal class VeraPlayback(
             return 0.0
         }
 
-        fun parseQualityChoices(stream: JSONObject): List<VeraQualityChoice> {
-            val qs = stream.optJSONArray("qualities") ?: return emptyList()
+        fun parseQualityChoices(stream: JSONObject, key: String): List<VeraQualityChoice> {
+            val qs = stream.optJSONArray(key) ?: return emptyList()
             val out = ArrayList<VeraQualityChoice>(qs.length())
             for (i in 0 until qs.length()) {
                 val q = qs.optJSONObject(i) ?: continue
@@ -799,6 +778,16 @@ internal class VeraThroughput {
     private var epoch = 0
     // (REV 143: each network epoch's start, System.nanoTime, and handle)
     private val nets = ArrayList<Pair<Long, Long?>>(4)
+    // (since the video began to load, on this network: what a slow start is told by. A connection's own clock is
+    // [connFlowMs]; [secondMs] and [secondBytes] are the second being filled)
+    private var flowMs = 0L
+    private var bestSecond = 0.0
+    private var steadyMs = 0L
+    private var steadyBytes = 0L
+    private var connReadEnd = -1L
+    private var connFlowMs = 0L
+    private var secondMs = 0L
+    private var secondBytes = 0L
     private val ringSec = LongArray(RING_BUCKETS) { -1L }
     private val ringBytes = LongArray(RING_BUCKETS)
 
@@ -817,6 +806,7 @@ internal class VeraThroughput {
         if (firstTtfb < 0 && ttfbMs >= 0) firstTtfb = ttfbMs
         flushBurst(prevReadEnd)
         resetBurst()
+        resetConnection()
         return epoch
     }
 
@@ -825,6 +815,7 @@ internal class VeraThroughput {
         if (openedIn != epoch) return
         flushBurst(prevReadEnd)
         resetBurst()
+        resetConnection()
     }
 
     @Synchronized
@@ -837,6 +828,7 @@ internal class VeraThroughput {
             ringBytes[idx] = 0L
         }
         ringBytes[idx] += bytes.toLong()
+        noteFlow(startMs, endMs, bytes)
 
         if (prevReadEnd >= 0 && startMs - prevReadEnd > IDLE_RESET_MS) {
             flushBurst(prevReadEnd)
@@ -861,6 +853,45 @@ internal class VeraThroughput {
             burstBytes = 0L
         }
     }
+
+    /**
+     * One read, for [startFlow]. Only time in which data came counts: not the pause before a read (the player had
+     * enough), and at most [MAX_READ_MS] of one that waited (a silent server isn't a slow connection).
+     */
+    private fun noteFlow(startMs: Long, endMs: Long, bytes: Int) {
+        val from = if (connReadEnd >= 0 && startMs - connReadEnd <= IDLE_RESET_MS) connReadEnd else startMs
+        val ms = (endMs - from).coerceIn(0L, MAX_READ_MS)
+        connReadEnd = endMs
+        flowMs += ms
+        if (connFlowMs >= 1_000L) {
+            steadyMs += ms
+            steadyBytes += bytes.toLong()
+        }
+        connFlowMs += ms
+        secondMs += ms
+        secondBytes += bytes.toLong()
+        if (secondMs >= 1_000L) {
+            bestSecond = maxOf(bestSecond, (secondBytes * 8.0) / (secondMs * 1000.0))
+            secondMs = 0L
+            secondBytes = 0L
+        }
+    }
+
+    private fun resetConnection() {
+        connReadEnd = -1L
+        connFlowMs = 0L
+        secondMs = 0L
+        secondBytes = 0L
+    }
+
+    /** What came in since the video began to load, on the current network (VeraSlowStart.tooSlow) */
+    @Synchronized
+    fun startFlow(): VeraStartFlow = VeraStartFlow(
+        flowMs = flowMs,
+        bestMbps = bestSecond,
+        steadyMs = steadyMs,
+        steadyMbps = if (steadyMs > 0L) (steadyBytes * 8.0) / (steadyMs * 1000.0) else 0.0,
+    )
 
     /** The whole playback's (the problem log's downMbps) */
     @Synchronized
@@ -948,6 +979,11 @@ internal class VeraThroughput {
         while (nets.size < epoch) nets += (if (nets.isEmpty()) Long.MIN_VALUE else atNs) to null
         nets += atNs to handle
         resetBurst()
+        resetConnection()
+        flowMs = 0L
+        bestSecond = 0.0
+        steadyMs = 0L
+        steadyBytes = 0L
         ringSec.fill(-1L)
         ringBytes.fill(0L)
         netSamples.clear()
@@ -969,6 +1005,7 @@ internal class VeraThroughput {
         const val MIN_BURST_MS = 500L
         const val MAX_SAMPLES = 32
         const val RING_BUCKETS = 15
+        const val MAX_READ_MS = 500L
     }
 }
 
@@ -1053,40 +1090,36 @@ internal data class VeraQualityChoice(
     val current: Boolean,
 )
 
+/**
+ * The stream offered after stops: the first of [lighter] (the page's list, in the picker's order) that fits what was
+ * measured on this [network], else the best row of the Quality menu ([choices]) that does. When nothing fits, the
+ * lightest one still beats what stops now (SlowStartSpec.lean's stallOffer; the loading screen's: [VeraSlowStart.offer]).
+ */
 internal fun veraPickDowngrade(
     choices: List<VeraQualityChoice>,
     currentFileMbps: Double,
     measuredMbps: Double,
+    network: String,
+    lighter: List<VeraQualityChoice> = emptyList(),
 ): VeraQualityChoice? {
     val currentRes = choices.firstOrNull { it.current && it.res > 0 }?.res ?: Int.MAX_VALUE
-    val lighter = choices.filter { c ->
-        if (c.current || c.link.isEmpty()) return@filter false
+    fun saves(c: VeraQualityChoice): Boolean {
+        if (c.current || c.link.isEmpty()) return false
         val lowerRes = currentRes < Int.MAX_VALUE && c.res in 1 until currentRes
         val lowerRate = currentFileMbps > 0.0 && c.mbps > 0.0 && c.mbps <= currentFileMbps * 0.75
         val notHeavier = !(currentFileMbps > 0.0 && c.mbps > 0.0 && c.mbps > currentFileMbps * 0.85)
-        (lowerRes || lowerRate) && notHeavier
+        return (lowerRes || lowerRate) && notHeavier
     }
-    if (lighter.isEmpty()) return null
+    val copies = lighter.filter(::saves)
+    val rows = choices.filter(::saves)
+    val best = compareByDescending<VeraQualityChoice> { it.res }.thenByDescending { it.mbps }
     if (measuredMbps > 0.0) {
-        val fitting = lighter.filter { it.mbps > 0.0 && it.mbps <= measuredMbps * 0.85 }
-        if (fitting.isNotEmpty()) {
-            return fitting.sortedWith(compareByDescending<VeraQualityChoice> { it.res }.thenByDescending { it.mbps }).first()
-        }
-        val known = lighter.filter { it.mbps > 0.0 }
-        if (known.isNotEmpty()) return known.minByOrNull { it.mbps }
+        VeraSlowStart.offer(copies, currentFileMbps, measuredMbps, network)?.let { return it }
+        rows.filter { VeraSlowStart.fits(it.mbps, measuredMbps, network) }.minWithOrNull(best)?.let { return it }
+        (copies + rows).filter { it.mbps > 0.0 }.minByOrNull { it.mbps }?.let { return it }
     }
-    return lighter.sortedWith(compareByDescending<VeraQualityChoice> { it.res }.thenByDescending { it.mbps }).first()
+    return rows.minWithOrNull(best) ?: copies.firstOrNull()
 }
-
-/** A stream's buffer, on phones and TVs: it starts with a second there, and after a wait with three. [bytes] comes before time. */
-@OptIn(UnstableApi::class)
-internal fun veraLoadControl(bytes: Int, backMs: Int): DefaultLoadControl =
-    DefaultLoadControl.Builder()
-        .setBufferDurationsMs(50_000, 90_000, 1_000, 3_000)
-        .setBackBuffer(backMs, true)
-        .setTargetBufferBytes(bytes)
-        .setPrioritizeTimeOverSizeThresholds(false)
-        .build()
 
 /** TV heap-aware Media3 target buffer size (no Android dependencies, tested by VeraThroughputTest). */
 internal fun veraTvBufferBytes(lowRam: Boolean, heapBytes: Long): Int {
@@ -1094,26 +1127,23 @@ internal fun veraTvBufferBytes(lowRam: Boolean, heapBytes: Long): Int {
     return minOf((heapBytes * 0.25).toLong(), if (lowRam) 64L * mib else 96L * mib).coerceAtLeast(32L * mib).toInt()
 }
 
-private fun veraDowngradeTierAndRate(choice: VeraQualityChoice): Pair<String, String> {
-    val tier = when {
-        choice.res >= 2160 -> "4K"
-        choice.res > 0 -> "${choice.res}p"
-        choice.label.isNotBlank() -> choice.label.substringBefore(" · ").trim()
-        else -> "lighter quality"
-    }
-    val rate = if (choice.mbps >= 1.0) " (${kotlin.math.round(choice.mbps).toInt()} Mbit/s)" else ""
-    return tier to rate
+/** "4K", "1080p", or what the page calls it */
+internal fun veraDowngradeTier(choice: VeraQualityChoice): String = when {
+    choice.res >= 2160 -> "4K"
+    choice.res > 0 -> "${choice.res}p"
+    choice.label.isNotBlank() -> choice.label.substringBefore(" · ").trim()
+    else -> "lighter quality"
 }
 
-internal fun veraDowngradeLabel(choice: VeraQualityChoice): String {
-    val (tier, rate) = veraDowngradeTierAndRate(choice)
-    return "Slow connection · Switch to $tier$rate"
-}
+private fun veraDowngradeRate(choice: VeraQualityChoice): String =
+    if (choice.mbps >= 1.0) " (${kotlin.math.round(choice.mbps).toInt()} Mbit/s)" else ""
 
-internal fun veraTvDowngradeToast(choice: VeraQualityChoice): String {
-    val (tier, rate) = veraDowngradeTierAndRate(choice)
-    return "Slow connection · Open Quality to switch to $tier$rate"
-}
+/** [sameResolution]: another copy in what plays already, only lighter */
+internal fun veraDowngradeAction(choice: VeraQualityChoice, sameResolution: Boolean = false): String =
+    "Switch to ${if (sameResolution) "a lighter " else ""}${veraDowngradeTier(choice)}${veraDowngradeRate(choice)}"
+
+internal fun veraTvDowngradeToast(choice: VeraQualityChoice): String =
+    "Slow connection · Open Quality to switch to ${veraDowngradeTier(choice)}${veraDowngradeRate(choice)}"
 
 /** (REV 143) The response header the stream client's network interceptor adds: its socket's network epoch */
 internal const val CONN_EPOCH_HEADER = "X-Vera-Conn-Epoch"

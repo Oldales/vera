@@ -345,11 +345,23 @@ export function createRouteHealth(deps = {}) {
     again(item) {
       const p = this.prev;
       this.prev = null;
-      if (p) this.track(p.videoId, p.metaId, p.film, item, false);
+      if (!p) return;
+      this.track(p.videoId, p.metaId, p.film, item, false);
+      if (p.lent && this.pending) this.pending.lent = p.lent;
     },
     switched(item, playbackId) {
       const p = playbackId ? this.resumed.get(playbackId) : this.pending;
-      if (p && item && p.gen === this.accountGen) this.pending = { ...p, item };
+      if (p && item && p.gen === this.accountGen) this.pending = { ...p, item, lent: null };
+    },
+    // (SlowStartSpec.lean, section 6: a switch the connection asked for, not the viewer. [item] plays now, and what they
+    // had chosen stays what the next episode goes by. Not known here: nothing is kept, nor blamed on the stream left)
+    lend(item, playbackId) {
+      const p = playbackId ? this.resumed.get(playbackId) : this.pending;
+      this.pending = p && item && p.gen === this.accountGen ? { ...p, item, manual: false, lent: p.lent || { item: p.item } } : null;
+    },
+    lentFrom(videoId) {
+      const p = this.pending;
+      return (p && p.lent && p.videoId === videoId && p.gen === this.accountGen && p.lent) || null;
     },
     closed(played, failed, opts) {
       const o = opts && typeof opts === "object" ? opts : null;
@@ -367,6 +379,12 @@ export function createRouteHealth(deps = {}) {
       const curViewer = getViewer();
       const targetViewer = p.viewer || (o && o.viewer) || curViewer;
       if (o && o.viewer && p.viewer && o.viewer !== p.viewer) return null;
+      if (played && p.lent) {
+        // (nothing of the stream itself is kept, but the sound picked under it is their choice: SlowStartSpec.lean, section 6)
+        const lang = o && typeof o.heard === "string" ? o.heard.trim() : "";
+        if (lang && !p.film && p.metaId && (!targetViewer || targetViewer === curViewer)) rememberHeard(p.metaId, lang);
+        return fromResumed ? null : { videoId: p.videoId, manual: p.manual, lent: true };
+      }
       const all = this.all(targetViewer);
       const rawRoute = p.item && p.item.st && p.item.st.deepLinks ? p.item.st.deepLinks.player : "";
       const link = this.key(rawRoute);

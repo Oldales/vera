@@ -74,6 +74,21 @@ object PlaybackBus {
     @Volatile
     var veraSwitchLabel: String? = null
 
+    /** Vera: an offer's pick (a slow connection), not the viewer's from the menu: the most what plays instead may weigh, in Mbit/s; 0: no limit */
+    @Volatile
+    var veraSwitchMaxMbps: Double = 0.0
+
+    /** Vera: that offer was the loading screen's: the switch is for this playback only (the page's veraLast.lend) */
+    @Volatile
+    var veraSwitchSlowStart: Boolean = false
+
+    private fun clearSwitch() {
+        veraSwitch = null
+        veraSwitchLabel = null
+        veraSwitchMaxMbps = 0.0
+        veraSwitchSlowStart = false
+    }
+
     internal var clock: () -> Long = { SystemClock.elapsedRealtime() }
 
     private class MainHandlerScheduler : CoordinatorScheduler {
@@ -196,8 +211,7 @@ object PlaybackBus {
         playedMs = 0L
         activePlayback = json
         pendingClose = null
-        veraSwitch = null
-        veraSwitchLabel = null
+        clearSwitch()
         val newPid = try { JSONObject(json).optString("playbackId") } catch (_: Exception) { "" }
         synchronized(this) {
             val now = clock()
@@ -221,6 +235,10 @@ object PlaybackBus {
             .put("ended", ended)
             .put("next", next)
             .put("veraSwitch", veraSwitch ?: JSONObject.NULL)
+            .apply {
+                if (veraSwitch != null && veraSwitchMaxMbps > 0.0 && veraSwitchMaxMbps.isFinite()) put("veraSwitchMaxMbps", veraSwitchMaxMbps)
+                if (veraSwitch != null && veraSwitchSlowStart) put("veraSwitchSlowStart", true)
+            }
             .put("veraFailed", veraFailed ?: JSONObject.NULL)
             .put("veraRendered", veraRendered)
             .apply { if (!BuildConfig.PHONE_UI) put("veraNativePlayedMs", playedMs) }
@@ -259,8 +277,7 @@ object PlaybackBus {
             .apply { if (!veraHeard.isNullOrEmpty()) put("veraHeard", veraHeard) }
             .toString()
         activePlayback = null
-        veraSwitch = null
-        veraSwitchLabel = null
+        clearSwitch()
         synchronized(this) {
             pendingControls.clear()
             queuedClose = null
@@ -464,8 +481,7 @@ object PlaybackBus {
             listener = null
             activePlayback = null
             pendingClose = null
-            veraSwitch = null
-            veraSwitchLabel = null
+            clearSwitch()
             pendingControls.clear()
             queuedClose = null
             playingAt = null

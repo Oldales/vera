@@ -1390,6 +1390,7 @@ class PlayerActivity : AppCompatActivity() {
         awaitingNextToken = 0
         awaitingTransitionLabel = ""
         nextLaunch = null
+        com.notdxbi.dxbi.tv.phone.ui.shared.VeraStarting.dropCarried()
         if (tok > 0) PlaybackBus.cancelTransition(tok)
         if (launch != null) PlaybackBus.cancelHandoff(launch.token)
         if (!isFinishing && !isDestroyed) finish()

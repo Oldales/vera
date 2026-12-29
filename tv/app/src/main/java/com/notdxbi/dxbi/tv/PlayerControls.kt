@@ -70,6 +70,8 @@ interface Controls {
     fun onFirstFrameRendered() {}
     /** Shows a phone-styled darkroom transition scrim over the frozen last frame when switching episodes/streams. Returns true if handled. */
     fun showTransitionOverlay(label: String): Boolean = false
+    /** Vera (phone): the offer to switch to a lighter stream, on the loading screen too; null takes it away */
+    fun lighterOffer(text: String?, onSwitch: () -> Unit, onDismiss: () -> Unit) {}
 }
 
 /**

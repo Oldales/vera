@@ -166,6 +166,40 @@
         };
       }).filter(Boolean);
     },
+    // Vera: the lighter streams a slow connection can be offered (SlowStartSpec.lean, section 2: records and thin), copies
+    // of the resolution that plays included. In the picker's order, without its own guess of the connection, each lighter
+    // than all before it: so the first one that fits is the best that does, whatever the speed turns out to be.
+    veraLighterStreams: (videoId, playing) => {
+      const ps = phoneStreams;
+      const sel = ps && ps.state && ps.state.selected;
+      if (!ps || !videoId || !sel || !sel.streamPath || sel.streamPath.id !== videoId) return [];
+      const hash = (link) => (String(link).startsWith("#") ? String(link) : `#${link}`);
+      const key = (link) => String(link || "").split("?")[0];
+      const now = ps.items.find((x) => key(hash(x.st.deepLinks.player)) === key(playing));
+      if (!now) return [];
+      // (18+ and the title's name as for Quality's stand-ins, veraQualityLink; none in a worse language, and only what
+      // can start as soon as this one)
+      const veraMeta = veraReadyMeta(ps.state);
+      const tier = (x) => veraPick.langFit(x.d, ps.options).tier;
+      const could = veraNamedPool(ps.items.filter((x) => isUsableStream(x, false) && veraItemAdultVerdict(x, veraMeta, { videoId }) === "allow"))
+        .filter((x) => x !== now && x.d.rate > 0 && x.d.res > 0 && !(now.d.res > 0 && x.d.res > now.d.res) &&
+          !x.d.offTitle && (!x.d.multiEp || now.d.multiEp) && (x.d.instant || !now.d.instant) && veraPick.playable(x.d) && tier(x) >= tier(now));
+      const within = could.filter((x) => x.d.res <= ps.options.limit);
+      const pool = veraLast.healthyPool(within.length ? within : could, videoId);
+      const tenths = (x) => Math.round(x.d.rate * 10);
+      let below = now.d.rate > 0 ? tenths(now) : Infinity;
+      let last = below;
+      const records = veraPick.order(pool, { ...ps.options, _net: 0 }).filter((x) => {
+        const lighter = tenths(x) > 0 && tenths(x) < below;
+        if (lighter) below = tenths(x);
+        return lighter;
+      });
+      return records.filter((x, i) => {
+        const keep = i === records.length - 1 || tenths(x) * 100 <= last * 85;
+        if (keep) last = tenths(x);
+        return keep;
+      }).map((x) => ({ link: hash(x.st.deepLinks.player), label: quickPlay.label(x.d), res: x.d.res, mbps: tenths(x) / 10 }));
+    },
     // Vera: the episode's streams in Best match's order, for the player to go on to when one can't play on this
     // phone (REV 56; the Quality list has one per resolution, and the stream that worked for the owner was the
     // fifth): ready-to-play and decodable ones first, the kinds that failed here before last (veraPick.failsHere).
@@ -278,7 +312,9 @@
     // the same quality this device can play whose link answers with the file; null when every one was
     // checked and none answers; as picked when it isn't known here or the check can't run.
     // (REV 132) exact: that stream alone (an automatic retry already has its own order), and not kept as chosen
-    veraQualityLink: async (link, { exact = false, resumedPlaybackId, current, target } = {}) => {
+    // maxMbps: an offer on a slow connection, whose stand-ins may weigh no more (SlowStartSpec.lean, section 3) and may be
+    // of a lower quality too. lend: the loading screen's offer, for this playback only (veraLast.lend)
+    veraQualityLink: async (link, { exact = false, resumedPlaybackId, current, target, maxMbps = 0, lend = false } = {}) => {
       const castOnly = target === "Cast";
       const castOk = (x) => (typeof isCastableStream === "function" ? isCastableStream(x) : false);
       const ps = phoneStreams;
@@ -288,6 +324,10 @@
       // name the title is never an automatic retry nor a same-quality stand-in)
       const veraMeta = ps ? veraReadyMeta(ps.state) : null;
       const item = ps ? ps.items.find((x) => key(hash(x.st.deepLinks.player)) === key(link)) : null;
+      // (said before anything is waited for: a close or a failure meanwhile isn't the stream's they left. One offered after
+      // that, for stops in the stream lent to them, is for this playback only as well)
+      const lends = lend || (maxMbps > 0 && !!veraLast.lentFrom?.(ps?.state?.selected?.streamPath?.id));
+      if (lends) veraLast.lend(item, resumedPlaybackId);
       if (!item) {
         const checked = await veraPlayerLinkVerdict(link, { meta: veraMeta });
         if (checked.verdict !== "allow") return null;
@@ -304,11 +344,14 @@
       // (picked for its language in the player's Audio menu: phone.veraAudioFrom)
       const asked = quickPlay.veraAudioWish;
       const wish = asked && asked.link === key(link).replace(/^#/, "") && asked.viewer === window.__dxbi?.veraViewer?.() ? asked.name : "";
-      const samePool = veraNamed.filter((x) => (!wish || ((x.d.langs || []).includes(wish) && !asked.lacking(x))) && x !== item && x.d.res === item.d.res && forTarget(() => veraPick.playable(x.d)) && !(x.d && x.d.offTitle) && (!castOnly || castOk(x)));
+      const cap = maxMbps > 0 ? Math.max(maxMbps, item.d.rate || 0) : 0;
+      const standsIn = (x) => (cap ? x.d.rate > 0 && x.d.rate <= cap && x.d.res <= item.d.res : x.d.res === item.d.res);
+      const samePool = veraNamed.filter((x) => (!wish || ((x.d.langs || []).includes(wish) && !asked.lacking(x))) && x !== item && standsIn(x) && forTarget(() => veraPick.playable(x.d)) && !(x.d && x.d.offTitle) && (!castOnly || castOk(x)));
       const orderOpts = castOnly ? { ...ps.options, torrents: false } : ps.options;
       const same = forTarget(() => (typeof veraPick !== "undefined" && typeof veraPick.order === "function"
         ? veraPick.order(samePool, orderOpts)
         : samePool.sort((a, b) => veraPick.rank(b.d) - veraPick.rank(a.d))));
+      if (cap) same.sort((a, b) => (b.d.res === item.d.res) - (a.d.res === item.d.res));
       const candidates = exact ? [item] : [...(castOnly && !castOk(item) ? [] : [item]), ...same];
       if (!candidates.length) return null;
       const good = await veraStreamPicker.probeFirst(candidates, { budgetMs: 8000 });
@@ -318,7 +361,10 @@
         veraAdultPass(good.st.deepLinks.player, verdict);
         if (verdict !== "allow") return null;
       }
-      if (good && !exact && (!current || current())) veraLast.switched(good, resumedPlaybackId); // (Vera: section 24)
+      if (good && !exact && (!current || current())) {
+        if (!lends) veraLast.switched(good, resumedPlaybackId); // (Vera: section 24)
+        else if (good !== item) veraLast.lend(good, resumedPlaybackId);
+      }
       return good ? hash(good.st.deepLinks.player) : null;
     },
     } : {}),
