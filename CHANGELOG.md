@@ -6,6 +6,12 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **When a link's server fails, Vera tries the same file on another server first (Android phone, tablet & TV):** if the
+  same file (`infoHash` and file index) is available over HTTP(S) on a different host, Vera keeps up to three mirrors on a
+  list of their own without taking room from distinct backups, and tries them first after a server or connection error.
+  Broken files, decoder failures, slow connections, and streams you picked by hand keep their previous behavior. A mirror
+  that fails marks only its own link. iPhone, Windows, and the web TV app keep their previous retry order.
+
 - **Play goes back to the better copy once its link works again (Android phone, tablet & TV, iPhone & iPad):** a link that
   failed once was skipped for that title for ever, so Play stayed on a worse copy. A link the server refused (403, 404, 410) is now
   skipped for a day, a broken file or one the decoder can't play for 30 days. Play Next skips them too, and failing again renews the wait.

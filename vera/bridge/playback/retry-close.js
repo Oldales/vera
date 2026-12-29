@@ -4,6 +4,7 @@ import {
   VERA_OFFER_ELSEWHERE,
   classifyCloseOutcome,
   isDecoderFailure,
+  isMirrorRetryCode,
   matchesNextDetail,
   narrowRetryFailure,
   orderRetryStreams,
@@ -15,17 +16,25 @@ import {
 } from "../playback-session.js";
 import { createCoreWaiter, linkedStream } from "./stream-resolve.js";
 
+function parseMirrorHttpStatus(error) {
+  const m = /\bHTTP\s*(\d{3})\b/i.exec(String(error || ""));
+  return m ? Number(m[1]) : 0;
+}
+
 // Speculative 500 ms pre-fetch hedge on the next candidate while strictly preserving
 // PickerSpec priority order and tried-set semantics.
-export async function veraRetryStream(playback, check, current) {
+export async function veraRetryStream(playback, check, current, { failureCode = "", mirrorsEnabled = false } = {}) {
   const key = (link) => link.split("?")[0];
-  const tried = new Set([...playback.veraTried, key(playback.hash)]);
+  const tried = new Set([...(playback.veraTried || []), key(playback.hash)]);
+  const useMirrors = !!(mirrorsEnabled && isMirrorRetryCode(failureCode) && Array.isArray(playback.veraMirrors) && playback.veraMirrors.length);
+  const mirrorSet = useMirrors ? new Set(playback.veraMirrors.map(key)) : new Set();
   const ordered = orderRetryStreams(playback.veraNext, {
     traitsByLink: playback.veraNextTraits,
     failedTraits: playback.veraFailedTraits,
     ratesByLink: playback.veraNextRates,
     maxRetryMbps: playback.veraMaxRetryMbps,
     tried,
+    ...(useMirrors ? { mirrors: playback.veraMirrors, failureCode } : {}),
   });
   const hedged = new Map();
   for (let i = 0; i < ordered.length; i++) {
@@ -51,11 +60,13 @@ export async function veraRetryStream(playback, check, current) {
     if (checked && key(checked) === key(link)) {
       hedged.clear();
       playback.veraTried = [...tried];
+      playback.veraUsedMirror = mirrorSet.has(key(link));
       return checked;
     }
   }
   hedged.clear();
   playback.veraTried = [...tried];
+  playback.veraUsedMirror = false;
   return null;
 }
 
@@ -70,6 +81,7 @@ export function createRetryCloseController({
   note,
   toast,
   isPhone: PHONE,
+  mirrorsEnabled = false,
   stopPartyPoll,
   discardNextRoute,
   startHandoff,
@@ -240,6 +252,9 @@ export function createRetryCloseController({
     const veraSince = closing.playingSince && Date.now() - closing.playingSince < 15000 ? Date.now() - closing.playingSince : 0;
     const veraPlayedMs = Math.max((closing.veraPlayedMs || 0) + veraSince, !PHONE ? closing.veraNativePlayedMs || 0 : 0);
     const outcome = classifyCloseOutcome({ error, veraFailed, veraResumed, veraRendered, playedMs: veraPlayedMs });
+    if (mirrorsEnabled && closing.veraLogMirror) {
+      note(`[vera:mirrors] ${JSON.stringify({ event: "retry", usedMirror: true, mirrorSucceeded: !error, httpStatus: parseMirrorHttpStatus(error), mirrorCount: Number(closing.veraLogMirrorCount) || 0 })}`);
+    }
     let veraWas = null;
     if (api.streams.hasPlayed() && !veraSwitch) {
       // (kind: how long the link is skipped. heard: the language of the sound that played, when it wasn't the video's own)
@@ -284,8 +299,17 @@ export function createRetryCloseController({
     if (veraResumed && veraSwitch) api.streams.played(false, false, { playbackId: closing.playbackId, viewer: closing.viewer });
     if (!current()) return { aborted: true, veraTo: null };
     if (retrying && !cancelled() && online()) {
+      const mirrorKeys = mirrorsEnabled && isMirrorRetryCode(veraFailed) && Array.isArray(closing.veraMirrors)
+        ? new Set(closing.veraMirrors.map((l) => String(l || "").split("?")[0]))
+        : new Set();
       veraTo = ownPick ? null : await veraRetryStream(closing, async (link) => {
         try {
+          if (mirrorKeys.has(String(link || "").split("?")[0]) && api.viewer.isKids()) {
+            const parts = String(link || "").split("?")[0].split("/");
+            const rType = parts[5] ? (() => { try { return decodeURIComponent(parts[5]); } catch (_) { return parts[5]; } })() : "";
+            const rId = parts[6] ? (() => { try { return decodeURIComponent(parts[6]); } catch (_) { return parts[6]; } })() : "";
+            if (!rType || !rId || !(await api.viewer.kidsAllowed(rType, rId))) return null;
+          }
           if (api.streams.hasQualityLink()) {
             return castOnly
               ? await api.streams.qualityLink(link, { exact: true, target: "Cast" })
@@ -293,16 +317,19 @@ export function createRetryCloseController({
           }
           return (await linkAllowed(link)) && (!castOnly || await linkCastable(link)) ? link : null;
         } catch (_) { return null; }
-      }, () => current() && !cancelled() && online());
+      }, () => current() && !cancelled() && online(), { failureCode: veraFailed, mirrorsEnabled });
       if (!current()) return { aborted: true, veraTo: null };
+      if (mirrorKeys.size) {
+        note(`[vera:mirrors] ${JSON.stringify({ event: "retry", usedMirror: !!closing.veraUsedMirror, mirrorAttempted: true, httpStatus: parseMirrorHttpStatus(error), mirrorCount: mirrorKeys.size })}`);
+      }
       const retryCancelled = cancelled() || !online();
       if (veraTo && !retryCancelled) {
         api.streams.retried(veraTo);
-        toast(`That stream couldn't play on ${PHONE ? "this phone" : "this TV"}. Trying the next one…`, 4000);
+        toast(closing.veraUsedMirror ? "Trying the same file on another server…" : `That stream couldn't play on ${PHONE ? "this phone" : "this TV"}. Trying the next one…`, 4000);
       } else if (!retryCancelled && !veraResumed && VERA_OFFER_ELSEWHERE.has(veraFailed) && !closing.torrent && !(api.viewer && typeof api.viewer.isKids === "function" && api.viewer.isKids())) {
         if (tok) endTransition();
         try {
-          const { veraNextTraits: _nt, veraFailedTraits: _ft, veraNextRates: _nr, veraMaxRetryMbps: _mr, ...veraOffer } = closing;
+          const { veraNextTraits: _nt, veraFailedTraits: _ft, veraNextRates: _nr, veraMaxRetryMbps: _mr, veraMirrorMap: _mm, veraMirrors: _ms, veraUsedMirror: _um, veraLogMirror: _lm, veraLogMirrorCount: _lmc, ...veraOffer } = closing;
           native.veraOfferOtherApp(JSON.stringify(veraOffer), error || "this phone can't play its format");
         } catch (_) { /* error stays as reported */ }
       }
@@ -517,7 +544,8 @@ export function createRetryCloseController({
       note(`player closed at ${Math.round(timeMs / 1000)}/${Math.round(durationMs / 1000)} s${ended ? ", ended" : ""}${next ? ", next" : ""}${error ? `, error: ${error}` : ""}`);
 
       const canResumeFallback = veraResumed && api.engine.hasResumeFailed();
-      const retrying = !canResumeFallback && !!veraFailed && closing.veraNext?.length > 0;
+      const mirrorEligible = !!(mirrorsEnabled && !canResumeFallback && isMirrorRetryCode(veraFailed) && Array.isArray(closing.veraMirrors) && closing.veraMirrors.length > 0);
+      const retrying = !canResumeFallback && !!veraFailed && (closing.veraNext?.length > 0 || mirrorEligible);
       const { veraWas, outcome } = recordCloseOutcome({ closing, error, veraSwitch, veraResumed, veraFailed, veraRendered, retrying });
       // (a stream the viewer tapped: the app opens its list again instead of playing another one. The older TV page has no
       // such list, and there Continue Watching counts as tapped too: it goes on by itself)
@@ -553,6 +581,7 @@ export function createRetryCloseController({
           ...(retrying ? goesOn(goesOnAt < 0 ? timeMs : goesOnAt) : {}),
           retry: retrying ? closing : null,
           tried: closing.veraTried || [],
+          ...(retrying && closing.veraUsedMirror ? { usedMirror: true, mirrorCount: Array.isArray(closing.veraMirrors) ? closing.veraMirrors.length : 0 } : {}),
           ...(!PHONE && closing.resumed ? { restarted: true } : {}),
         });
         return;

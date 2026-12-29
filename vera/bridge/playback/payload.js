@@ -53,6 +53,7 @@ export function createPayloadHelper({
   playerState,
   pickSubtitles,
   isPhone,
+  mirrorsEnabled = false,
   loc,
   doc,
   nav,
@@ -249,16 +250,32 @@ export function createPayloadHelper({
       veraAdultAllowed: veraAdultTitleMarked(titleMeta) && api.streams.adultOn(),
     };
     if (!playback.veraNext.length) playback.veraNext = playback.qualities.map((item) => item.link);
+    const activeMirrorKey = String(hash || "").split("?")[0];
+    const mirrorTarget = pending.target === "Cast" ? { target: "Cast" } : undefined;
+    const veraMirrorMap = mirrorsEnabled && !torrent
+      ? (switched?.retry?.veraMirrorMap ?? api.streams.mirrorMap(videoId, [hash, ...(playback.veraNext || [])], mirrorTarget))
+      : {};
+    const veraMirrors = mirrorsEnabled && !torrent
+      ? (() => {
+          const direct = api.streams.mirrors(videoId, hash, { ...(mirrorTarget || {}), log: !switched?.retry && !pending.manual });
+          if (direct.length) return direct.slice(0, 3);
+          const fallback = veraMirrorMap && veraMirrorMap[activeMirrorKey];
+          return Array.isArray(fallback) ? fallback.slice(0, 3) : [];
+        })()
+      : [];
+    if (veraMirrors.length) playback.veraMirrors = veraMirrors;
     if (pending.resume) playback.veraResume = veraCarryResume(pending.resume);
     const nextHandoff = {
       ...playback,
       started: Date.now(),
       ...(!isPhone && switched?.restarted ? { resumed: true } : {}),
-      // JS-only retry traits & bitrates kept off playback so native.play / Intent / Downloads stay small.
+      // JS-only retry traits, bitrates & mirror map kept off playback so native.play / Intent / Downloads stay small.
       veraNextTraits: switched?.retry?.veraNextTraits ?? api.streams.traits(videoId, playback.veraNext),
       veraFailedTraits: switched?.retry?.veraFailedTraits || null,
       veraNextRates: switched?.retry?.veraNextRates ?? api.streams.rates(videoId, [...(playback.veraNext || []), playback.hash]),
       veraMaxRetryMbps: switched?.retry?.veraMaxRetryMbps || 0,
+      ...(mirrorsEnabled && veraMirrorMap && Object.keys(veraMirrorMap).length ? { veraMirrorMap } : {}),
+      ...(switched?.usedMirror ? { veraLogMirror: true, veraLogMirrorCount: Number(switched.mirrorCount) || 0 } : {}),
       creditsAt: credits && credits.start > 0 ? credits.start : 0,
       requestToken: pending.requestToken,
       veraResume: pending.resume,

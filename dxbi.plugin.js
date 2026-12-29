@@ -6531,6 +6531,72 @@ function createStreamPicker(deps = {}) {
       }
       return null;
     },
+    // Same-file mirror identity: exact infoHash (lowercased) + fileIdx only. Never groups by release name or filename.
+    mirrorKey(x) {
+      if (!x || x.torrent) return null;
+      const h = x.hint || {};
+      const ih = typeof h.infoHash === "string" ? h.infoHash.trim().toLowerCase() : "";
+      if (!ih) return null;
+      return "ih:" + ih + (Number.isInteger(h.fileIdx) ? ":" + h.fileIdx : "");
+    },
+    mirrorHost(x) {
+      const url = x && x.st && x.st.url;
+      if (typeof url !== "string" || !/^https?:\/\//i.test(url)) return "";
+      try { return new URL(url).host.toLowerCase(); } catch (_) { return ""; }
+    },
+    // Same-file HTTP(S) mirrors on a different host, capped at 3 (one best copy per distinct host, instant first).
+    mirrors(items, picked, options = {}) {
+      if (!picked || picked.torrent) return [];
+      const pk = this.mirrorKey(picked);
+      const ph = this.mirrorHost(picked);
+      if (!pk || !ph) return [];
+      const opts = options || {};
+      const cap = Math.min(3, Math.max(0, Number.isInteger(opts.max) ? opts.max : 3));
+      if (!cap) return [];
+      const castOnly = !!(opts.casting || this.casting);
+      const castOk = typeof opts.isCastable === "function" ? opts.isCastable : null;
+      const pool = veraStreamRules.keep(Array.isArray(items) ? items : []).filter((x) => {
+        if (!x || x === picked || x.torrent) return false;
+        if (!isUsableStream(x, false) || (x.d && x.d.offTitle)) return false;
+        if (this.mirrorKey(x) !== pk) return false;
+        const mh = this.mirrorHost(x);
+        if (!mh || mh === ph) return false;
+        if (castOnly && castOk && !castOk(x)) return false;
+        return true;
+      });
+      if (!pool.length) return [];
+      const instant = pool.filter((x) => x.d && x.d.instant);
+      const rest = pool.filter((x) => !(x.d && x.d.instant));
+      const rankOpts = { ...opts, torrents: false, limit: Infinity };
+      const ranked = [...this.order(instant, rankOpts), ...this.order(rest, rankOpts)];
+      const out = [];
+      const seenHosts = new Set([ph]);
+      for (const x of ranked) {
+        const mh = this.mirrorHost(x);
+        if (!mh || seenHosts.has(mh)) continue;
+        seenHosts.add(mh);
+        out.push(x);
+        if (out.length >= cap) break;
+      }
+      return out;
+    },
+    // Device-only diagnostic counts (numbers and booleans only: never URLs, hashes, titles, or addon names).
+    mirrorStats(items, picked, mirrorList) {
+      const pk = this.mirrorKey(picked);
+      const ph = this.mirrorHost(picked);
+      const copies = pk ? (Array.isArray(items) ? items : []).filter((x) => x && !x.torrent && this.mirrorKey(x) === pk && this.mirrorHost(x)) : [];
+      const hosts = new Set(copies.map((x) => this.mirrorHost(x)).filter(Boolean));
+      if (ph) hosts.add(ph);
+      const count = Array.isArray(mirrorList) ? mirrorList.length : 0;
+      return {
+        res: Number(picked && picked.d && picked.d.res) || 0,
+        instant: !!(picked && picked.d && picked.d.instant),
+        totalCopies: copies.length,
+        distinctHosts: hosts.size,
+        mirrorCount: count,
+        hostsDiff: count > 0,
+      };
+    },
     trustedGroup(x) {
       const d = x && x.d && typeof x.d === "object" ? x.d : null;
       if (d && typeof d.trustedGroup === "boolean") return d.trustedGroup;
@@ -51596,6 +51662,16 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         }
         return out;
       };
+      const addMirrors = async (out, seenRaw) => {
+        if (typeof veraPick.mirrors !== "function") return out;
+        const mirrors = forTarget(() => veraPick.mirrors(eligible.filter((x) => !bad.has(x)), good, { ...options, torrents: false, casting: castOnly, isCastable: isCastableStream, max: 2 }));
+        for (const x of mirrors) {
+          if (seenRaw.has(x)) continue;
+          seenRaw.add(x);
+          try { out.push(await encode(x)); } catch (_) { /* skip unencodable */ }
+        }
+        return out;
+      };
       const buildPool = async (cap) => {
         const out = [item, ...spares];
         const seenRaw = new Set([good, ...rawSpares]);
@@ -51615,7 +51691,9 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           try { out.push(await encode(x)); } catch (_) { /* skip unencodable */ }
         }
         // Ensure every distinct resolution tier has a playable pick for Episode 2's Quality menu
-        return addTiers(out, seenRaw);
+        await addTiers(out, seenRaw);
+        // Reserve up to 2 same-file mirror slots outside the cap so Play Next doesn't drop them
+        return addMirrors(out, seenRaw);
       };
       if (!stillLive()) return true;
       const resolvedUrl = typeof veraLink !== "undefined" && veraLink.resolved && good.st && good.st.url ? veraLink.resolved(good.st.url) : "";
@@ -51623,8 +51701,10 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       if (accel.onDemand) {
         // (REV 132) Asked for now: no full 16-24 encode pool, but one pick per missing resolution tier while the
         // deadline allows, in the published pool itself so Episode 2's Quality menu keeps every tier.
-        const quick = await addTiers([item, ...spares], new Set([good, ...rawSpares]),
+        const quickSeen = new Set([good, ...rawSpares]);
+        const quick = await addTiers([item, ...spares], quickSeen,
           () => !(accel.deadlineAt > 0) || accel.deadlineAt - Date.now() > 600);
+        await addMirrors(quick, quickSeen);
         if (!stillLive()) return true;
         if (onTv) readyObj.tvItems = quick;
         else readyObj.pool = quick;
@@ -77335,6 +77415,65 @@ function createMoods(deps = {}) {
       }
       if (good && !exact && (!current || current())) veraLast.switched(good, resumedPlaybackId); // (Vera: section 24)
       return good ? hash(good.st.deepLinks.player) : null;
+    },
+    // Same-file HTTP(S) mirrors on a different host for an active stream (max 3), separate from veraStreamOrder/spares.
+    // Checks usability, non-torrent, non-offTitle, live 18+ verdict, Kids hidden check, and route health (never marks infoHash failed).
+    veraStreamMirrors: (videoId, playingLink, { target, log: emitLog = false } = {}) => {
+      const ps = phoneStreams;
+      const sel = ps && ps.state && ps.state.selected;
+      if (!ps || !videoId || !sel || !sel.streamPath || sel.streamPath.id !== videoId) return [];
+      if (typeof veraPick === "undefined" || typeof veraPick.mirrors !== "function") return [];
+      const hash = (l) => (String(l).startsWith("#") ? String(l) : `#${l}`);
+      const key = (l) => String(l || "").split("?")[0];
+      const norm = key(hash(playingLink));
+      const picked = ps.items.find((x) => x && x.st && x.st.deepLinks && key(hash(x.st.deepLinks.player)) === norm);
+      if (!picked || picked.torrent) return [];
+      if (typeof restrict !== "undefined" && restrict && typeof restrict.kidsAge === "function" && restrict.kidsAge() && !restrict.unlocked) {
+        const mp = sel.metaPath;
+        if (mp && typeof restrict.isHidden === "function" && restrict.isHidden(mp.type, mp.id)) return [];
+      }
+      const veraMeta = veraReadyMeta(ps.state);
+      const isDead = typeof veraLast !== "undefined" && typeof veraLast.isFailedRoute === "function"
+        ? (x) => veraLast.isFailedRoute(videoId, x && x.st && x.st.deepLinks && x.st.deepLinks.player)
+        : () => false;
+      const allowed = veraNamedPool(ps.items.filter((x) => isUsableStream(x, false) && veraItemAdultVerdict(x, veraMeta, { videoId }) === "allow"));
+      const healthy = allowed.filter((x) => !isDead(x));
+      const castOk = (x) => (typeof isCastableStream === "function" ? isCastableStream(x) : false);
+      const found = veraPick.mirrors(healthy, picked, { ...ps.options, torrents: false, casting: target === "Cast", isCastable: castOk, max: 3 });
+      if (emitLog && typeof log === "function" && typeof veraPick.mirrorStats === "function") {
+        try { log("[vera:mirrors]", { event: "eligible", ...veraPick.mirrorStats(ps.items, picked, found) }); } catch (_) { /* diagnostic only */ }
+      }
+      return found.slice(0, 3).map((x) => hash(x.st.deepLinks.player));
+    },
+    veraStreamMirrorMap: (videoId, links, { target } = {}) => {
+      const ps = phoneStreams;
+      const sel = ps && ps.state && ps.state.selected;
+      if (!ps || !videoId || !sel || !sel.streamPath || sel.streamPath.id !== videoId) return {};
+      if (typeof veraPick === "undefined" || typeof veraPick.mirrors !== "function") return {};
+      if (typeof restrict !== "undefined" && restrict && typeof restrict.kidsAge === "function" && restrict.kidsAge() && !restrict.unlocked) {
+        const mp = sel.metaPath;
+        if (mp && typeof restrict.isHidden === "function" && restrict.isHidden(mp.type, mp.id)) return {};
+      }
+      const hash = (l) => (String(l).startsWith("#") ? String(l) : `#${l}`);
+      const key = (l) => String(l || "").split("?")[0];
+      const veraMeta = veraReadyMeta(ps.state);
+      const isDead = typeof veraLast !== "undefined" && typeof veraLast.isFailedRoute === "function"
+        ? (x) => veraLast.isFailedRoute(videoId, x && x.st && x.st.deepLinks && x.st.deepLinks.player)
+        : () => false;
+      const allowed = veraNamedPool(ps.items.filter((x) => isUsableStream(x, false) && veraItemAdultVerdict(x, veraMeta, { videoId }) === "allow"));
+      const healthy = allowed.filter((x) => !isDead(x));
+      const castOk = (x) => (typeof isCastableStream === "function" ? isCastableStream(x) : false);
+      const want = Array.isArray(links) ? links : [];
+      const out = {};
+      for (const rawLink of want) {
+        const norm = key(hash(rawLink));
+        if (!norm || Object.hasOwn(out, norm)) continue;
+        const picked = ps.items.find((x) => x && x.st && x.st.deepLinks && key(hash(x.st.deepLinks.player)) === norm);
+        if (!picked || picked.torrent) continue;
+        const found = veraPick.mirrors(healthy, picked, { ...ps.options, torrents: false, casting: target === "Cast", isCastable: castOk, max: 3 });
+        if (found.length) out[norm] = found.slice(0, 3).map((x) => hash(x.st.deepLinks.player));
+      }
+      return out;
     },
     } : {}),
     saveYear: () => { if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ !== "mobile") { stats.flush(); if (!stats.data) stats.load(); statsPanel.saveYear(); } },
