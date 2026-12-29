@@ -159,14 +159,22 @@ class BorrowMkv private constructor(
     /** The file whole from where the first walk is, for as long as sound is needed at once */
     private class Front(private val stream: BorrowStream) {
         private var held = ByteArray(0)
+        private var ended = false
         private val from get() = stream.at - held.size
 
         /** Extend the buffer without keeping bytes that the next walk has already passed. */
         fun more(at: Long) {
             val have = from(at)
+            if (ended) throw BorrowRefused("it ends too soon")
             val skip = (at - stream.at).coerceAtLeast(0)
             val b = stream.read()
-            if (b.isEmpty()) throw BorrowRefused("it ends too soon")
+            if (b.isEmpty()) {
+                ended = true
+                // A previous chunk can already hold the final bytes of the file when the next cue widens.
+                if (have.isEmpty()) throw BorrowRefused("it ends too soon")
+                held = have
+                return
+            }
             held = when {
                 skip == 0L -> have + b
                 skip < b.size -> b.copyOfRange(skip.toInt(), b.size)
@@ -192,6 +200,8 @@ class BorrowMkv private constructor(
         private val walks = ArrayDeque<Walk>()
         private var next = 0
         private var front: Front? = null
+        private var streamStartedMs = -1L
+        private var thinCapped = false
         /** What came so far: how long one sound is, and how much a second takes */
         private var count = 0L
         private var size = 0L
@@ -205,6 +215,7 @@ class BorrowMkv private constructor(
             var to = timesUs.binarySearch(timeUs - BEFORE_US).let { if (it >= 0) it else -it - 2 }.coerceAtLeast(0)
             while (to > 0 && starts[to] == starts[to - 1]) to--
             rest()
+            thinCapped = false
             // Walks beyond a proposed hop are speculative until their predecessor reaches that boundary.
             walks.clear()
             next = to
@@ -214,6 +225,7 @@ class BorrowMkv private constructor(
         override fun rest() {
             front?.close()
             front = null
+            streamStartedMs = -1L
         }
 
         private fun walk(i: Int) = Walk(i, starts[i], if (i + 1 < starts.size) starts[i + 1] else bytes.size, track, scale)
@@ -229,9 +241,22 @@ class BorrowMkv private constructor(
             return (LOT_BYTES * 1000 / second).coerceIn(60_000, 600_000)
         }
 
-        override fun read(aheadMs: Long): List<BorrowSample>? {
+        override fun read(aheadMs: Long): List<BorrowSample>? = read(aheadMs, Long.MAX_VALUE)
+
+        override fun read(aheadMs: Long, filmBufMs: Long): List<BorrowSample>? {
             walks.firstOrNull()?.broken?.let { throw it }
-            when (BorrowRules.next(aheadMs, lotMs() / 2, bytes.left, walks.size, next < starts.size, front != null)) {
+            if (filmBufMs >= BorrowRules.FILM_LOW_MS) thinCapped = false
+            val nowMs = System.nanoTime() / 1_000_000
+            val streamMs = when {
+                thinCapped -> BorrowRules.MAX_STREAM_MS
+                front != null && streamStartedMs >= 0 -> (nowMs - streamStartedMs).coerceAtLeast(0)
+                else -> 0L
+            }
+            if (front != null && filmBufMs < BorrowRules.FILM_LOW_MS && streamMs >= BorrowRules.MAX_STREAM_MS) {
+                thinCapped = true
+                rest()
+            }
+            when (BorrowRules.next(aheadMs, lotMs() / 2, bytes.left, walks.size, next < starts.size, front != null, filmBufMs, streamMs)) {
                 BorrowRules.Read.REST -> { rest(); return null }
                 BorrowRules.Read.WIDEN -> {
                     val until = timesUs[next] + lotMs() * 1000
@@ -263,7 +288,10 @@ class BorrowMkv private constructor(
         /** The stream goes on, and whichever walks it comes by */
         private fun whole() {
             val at = walks.first().at
-            val front = front ?: Front(bytes.stream(at)).also { front = it }
+            val front = front ?: Front(bytes.stream(at)).also {
+                front = it
+                streamStartedMs = System.nanoTime() / 1_000_000
+            }
             front.more(at)
             val look = look()
             var i = 0

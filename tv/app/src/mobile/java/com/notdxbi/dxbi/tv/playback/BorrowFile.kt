@@ -25,6 +25,8 @@ interface BorrowReader {
      * before (it can be none yet), or null when there's enough for now.
      */
     fun read(aheadMs: Long): List<BorrowSample>?
+    /** Like [read], telling how much video the player has buffered ahead. */
+    fun read(aheadMs: Long, filmBufMs: Long): List<BorrowSample>? = read(aheadMs)
     /** Nobody needs more for now: nothing is left open */
     fun rest() {}
     /** It gave the last sound of the file */

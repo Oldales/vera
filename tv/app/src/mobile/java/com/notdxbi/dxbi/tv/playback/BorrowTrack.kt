@@ -32,6 +32,8 @@ class BorrowTrack(
     private var from = 0L
     /** Where the video is, as far as it was told ([follow]) */
     private var place = 0L
+    /** How much video the player has buffered ahead, in milliseconds */
+    private var filmBufMs = Long.MAX_VALUE
     private var jump: Long? = null
     private var wanted = false
     private var resetReader = false
@@ -54,7 +56,12 @@ class BorrowTrack(
     val over: Boolean get() = synchronized(lock) { closed }
 
     /** Loads from here on, before the player asks for it */
-    fun prime(timeUs: Long) = go(timeUs)
+    fun prime(timeUs: Long) = prime(timeUs, Long.MAX_VALUE)
+
+    fun prime(timeUs: Long, filmBufMs: Long) {
+        synchronized(lock) { this.filmBufMs = filmBufMs }
+        go(timeUs)
+    }
 
     /** The player plays another track for now */
     fun rest() = synchronized(lock) {
@@ -73,7 +80,12 @@ class BorrowTrack(
      * The video is here now. While the sound is only being loaded nobody reads it, so this alone says how much of it is still
      * ahead. It changes nothing else: [prime] would stop what's being asked for.
      */
-    fun follow(timeUs: Long) = synchronized(lock) { place = timeUs }
+    fun follow(timeUs: Long) = follow(timeUs, Long.MAX_VALUE)
+
+    fun follow(timeUs: Long, filmBufMs: Long) = synchronized(lock) {
+        place = timeUs
+        this.filmBufMs = filmBufMs
+    }
 
     /** The player reads from here on */
     fun go(timeUs: Long) = go(timeUs, seeking = false)
@@ -144,6 +156,7 @@ class BorrowTrack(
         val reset: Boolean
         val reading: Boolean
         val ahead: Long
+        val filmBuf: Long
         val to: Long?
         synchronized(lock) {
             while (!closed && !wanted && !resetReader) lock.wait()
@@ -157,12 +170,13 @@ class BorrowTrack(
                 link?.again()
             }
             ahead = ahead()
+            filmBuf = filmBufMs
         }
         if (reset) reader.rest()
         if (!reading) return
         try {
             to?.let { reader.seek(it); listener?.jumped() }
-            val more = reader.read(ahead / 1000)
+            val more = reader.read(ahead / 1000, filmBuf)
             synchronized(lock) {
                 if (closed || jump != null) return
                 if (more != null) take(more)

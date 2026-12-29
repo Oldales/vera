@@ -225,40 +225,129 @@ theorem under_the_limit (first : Nat) (before minute : List Tick) (hf : first �
 /-! ## 4. What is read next
 
   An MKV has no index of its sound, so a reader steps from block to block; to make that worth a request, many places in the
-  file are read side by side. Whenever little sound is ahead of the picture, the file is read whole from there instead, out of
-  one answer that stays open (a stream) until there's enough. -/
+  file are read side by side (hopping). With cluster lengths, hopping fetches tens of seconds in ~25–40 small requests (~2–3%
+  of the file's bytes), so whenever the host has request allowance (`reserve ≤ left`) the reader hops from the start and
+  leaves the line to the film. Whole-file streaming is only for low request tokens (`left < reserve`), and when the film has
+  little buffered (`filmBufMs < filmLowMs`) a stream stops at `readyMarginMs` or after `maxStreamMs`. -/
 
 def frontMs : Nat := 15000
-/-- A stream goes on until there's this much, or it would be opened again a moment later. -/
+/-- A low-token stream goes on until there's this much when the film has enough buffered. -/
 def enoughMs : Nat := frontMs + 5000
-/-- Less than this ahead, and the file is read whole. `streams`: a stream is open. -/
-def limit (streams : Bool) : Nat := if streams then enoughMs else frontMs
+/-- When the film has little buffered, a low-token stream stops once sound is ready plus a small margin. -/
+def readyMarginMs : Nat := 5500
+/-- Below this much video buffered, the film must not share half the line for long. -/
+def filmLowMs : Nat := 10000
+/-- Longest a thin-buffer film may be made to share a low-token whole-file stream. -/
+def maxStreamMs : Nat := 8000
 def sideBySide : Nat := 100
-/-- Kept back for the next stretch when it's needed at once. -/
+/-- Kept back for whole-file streaming when the host is nearly out of requests. -/
 def reserve : Nat := 20 * one
+/-- A non-seek discontinuity only restarts loading if it moves the position at least this far. -/
+def jumpMs : Nat := 500
+
+def isJump (oldMs newMs : Int) (seek : Bool) : Bool :=
+  decide (0 ≤ newMs) && (seek || decide (oldMs < 0) || decide (jumpMs ≤ (newMs - oldMs).natAbs))
+
+theorem same_pos_internal_not_jump (pos : Nat) : isJump pos pos false = false := by
+  simp [isJump, jumpMs]
+
+theorem real_seek_always_jumps (oldMs newMs : Nat) : isJump oldMs newMs true = true := by
+  simp [isJump]
+
+/-- Less than this ahead, a low-token link may stream whole. -/
+def limit (streams : Bool) (filmBufMs : Nat) : Nat :=
+  if filmBufMs < filmLowMs then readyMarginMs
+  else if streams then enoughMs else frontMs
+
+/-- Whether the rule allows opening or continuing a whole-file stream. -/
+def mayStream (ahead left filmBufMs streamMs : Nat) (streams : Bool) : Bool :=
+  decide (left < reserve) &&
+  decide (ahead < limit streams filmBufMs) &&
+  (decide (filmLowMs ≤ filmBufMs) || decide (streamMs < maxStreamMs))
 
 inductive Read | whole | round (places : Nat) | widen | rest deriving DecidableEq
 
 /-- `ahead`: sound without a gap from where the video is. `open_`: places begun and not finished. `low`: how little ahead
-    starts a new lot. -/
-def next (ahead low left open_ : Nat) (more streams : Bool) : Read :=
-  if ahead < limit streams then
+    starts a new lot. `filmBufMs`: video buffered ahead. `streamMs`: elapsed time of the current stream (or capped). -/
+def next (ahead low left open_ : Nat) (more streams : Bool) (filmBufMs streamMs : Nat) : Read :=
+  if mayStream ahead left filmBufMs streamMs streams then
     (if open_ = 0 ∧ !more then .rest else if open_ = 0 then .widen else .whole) else
   if open_ > 0 then (if left < reserve then .rest else .round (min open_ sideBySide)) else
   if more ∧ ahead < low then .widen else .rest
 
-theorem front_le (streams : Bool) : frontMs ≤ limit streams := by
+theorem hops_when_tokens_allow (ahead low left open_ : Nat) (more streams : Bool) (filmBufMs streamMs : Nat)
+    (hl : reserve ≤ left) (ho : 0 < open_) :
+    next ahead low left open_ more streams filmBufMs streamMs = .round (min open_ sideBySide) := by
+  have hnot : ¬ left < reserve := by omega
+  simp [next, mayStream, hnot, ho]
+
+theorem streams_only_when_low_and_short (ahead low left open_ : Nat) (more streams : Bool) (filmBufMs streamMs : Nat)
+    (h : next ahead low left open_ more streams filmBufMs streamMs = .whole) :
+    left < reserve ∧ ahead < limit streams filmBufMs ∧ (filmLowMs ≤ filmBufMs ∨ streamMs < maxStreamMs) := by
+  unfold next at h
+  split at h
+  · rename_i hm
+    simp [mayStream] at hm
+    exact ⟨hm.1.1, hm.1.2, hm.2⟩
+  · split at h
+    · split at h <;> cases h
+    · split at h <;> cases h
+
+theorem thin_film_bounded (ahead low left open_ : Nat) (more streams : Bool) (filmBufMs streamMs : Nat)
+    (hfilm : filmBufMs < filmLowMs) (htime : maxStreamMs ≤ streamMs) :
+    next ahead low left open_ more streams filmBufMs streamMs ≠ .whole := by
+  intro hw
+  have h := (streams_only_when_low_and_short _ _ _ _ _ _ _ _ hw).2.2
+  omega
+
+theorem thin_film_stops_at_margin (ahead low left open_ : Nat) (more streams : Bool) (filmBufMs streamMs : Nat)
+    (hfilm : filmBufMs < filmLowMs) (ha : readyMarginMs ≤ ahead) :
+    next ahead low left open_ more streams filmBufMs streamMs ≠ .whole := by
+  intro hw
+  have h := (streams_only_when_low_and_short _ _ _ _ _ _ _ _ hw).2.1
+  simp [limit, hfilm] at h
+  omega
+
+/-- Once a thin-buffer film has shared for `maxStreamMs`, the decision is always hopping (when tokens allow) or resting/done. -/
+theorem stream_ends_in_hop_or_done (ahead low left open_ : Nat) (more streams : Bool) (filmBufMs streamMs : Nat)
+    (hfilm : filmBufMs < filmLowMs) (htime : maxStreamMs ≤ streamMs) :
+    match next ahead low left open_ more streams filmBufMs streamMs with
+    | .whole => False
+    | .round n => 0 < n ∧ n ≤ sideBySide ∧ reserve ≤ left
+    | .widen => more = true ∧ open_ = 0
+    | .rest => True := by
+  have hm : mayStream ahead left filmBufMs streamMs streams = false := by
+    have h1 : ¬ filmLowMs ≤ filmBufMs := by omega
+    have h2 : ¬ streamMs < maxStreamMs := by omega
+    simp [mayStream, h1, h2]
+  simp only [next, hm, Bool.false_eq_true, ite_false]
+  by_cases ho : open_ > 0
+  · rw [ite_eq_left ho]
+    by_cases hr : left < reserve
+    · rw [ite_eq_left hr]; trivial
+    · rw [ite_eq_right hr]; dsimp only [sideBySide]; exact ⟨by omega, by omega, by omega⟩
+  · rw [ite_eq_right ho]
+    by_cases hma : more = true ∧ ahead < low
+    · rw [ite_eq_left hma]; exact ⟨hma.1, by omega⟩
+    · rw [ite_eq_right hma]; trivial
+
+theorem front_le (streams : Bool) (filmBufMs : Nat) (hf : filmLowMs ≤ filmBufMs) : frontMs ≤ limit streams filmBufMs := by
+  have hn : ¬ filmBufMs < filmLowMs := by omega
   cases streams
-  · exact Nat.le_refl _
-  · exact Nat.le_add_right _ _
+  · show frontMs ≤ (if filmBufMs < filmLowMs then readyMarginMs else frontMs)
+    rw [ite_eq_right hn]; exact Nat.le_refl _
+  · show frontMs ≤ (if filmBufMs < filmLowMs then readyMarginMs else enoughMs)
+    rw [ite_eq_right hn]; exact Nat.le_add_right _ _
 
-theorem urgent_reads_whole (ahead low left open_ : Nat) (more streams : Bool) (h : ahead < frontMs) (ho : 0 < open_) :
-    next ahead low left open_ more streams = .whole := by
+theorem urgent_reads_whole (ahead low left open_ : Nat) (more streams : Bool) (filmBufMs streamMs : Nat)
+    (hl : left < reserve) (hf : filmLowMs ≤ filmBufMs) (h : ahead < frontMs) (ho : 0 < open_) :
+    next ahead low left open_ more streams filmBufMs streamMs = .whole := by
   have h1 : open_ ≠ 0 := by omega
-  have h2 := Nat.lt_of_lt_of_le h (front_le streams)
-  simp [next, h1, h2]
+  have h2 := Nat.lt_of_lt_of_le h (front_le streams filmBufMs hf)
+  simp [next, mayStream, hl, h1, h2, hf]
 
-theorem round_is_small (ahead low left open_ n : Nat) (more streams : Bool) (h : next ahead low left open_ more streams = .round n) :
+theorem round_is_small (ahead low left open_ n : Nat) (more streams : Bool) (filmBufMs streamMs : Nat)
+    (h : next ahead low left open_ more streams filmBufMs streamMs = .round n) :
     0 < n ∧ n ≤ 100 ∧ reserve ≤ left := by
   unfold next at h
   split at h
@@ -271,12 +360,14 @@ theorem round_is_small (ahead low left open_ n : Nat) (more streams : Bool) (h :
       · cases h; simp only [sideBySide]; refine ⟨?_, ?_, ?_⟩ <;> omega
     · split at h <;> cases h
 
-/-- With sound still to come and little of it ahead, it never rests. -/
-theorem never_idle_when_short (ahead low left open_ : Nat) (more streams : Bool) (h : ahead < frontMs) (hm : 0 < open_ ∨ more = true) :
-    next ahead low left open_ more streams ≠ .rest := by
-  have h2 := Nat.lt_of_lt_of_le h (front_le streams)
-  unfold next
-  rw [ite_eq_left h2]
+/-- With sound still to come, it never rests when either tokens allow hopping an open walk or a low-token stream is allowed. -/
+theorem never_idle_when_short (ahead low left open_ : Nat) (more streams : Bool) (filmBufMs streamMs : Nat)
+    (hl : left < reserve) (hf : filmLowMs ≤ filmBufMs) (h : ahead < frontMs) (hm : 0 < open_ ∨ more = true) :
+    next ahead low left open_ more streams filmBufMs streamMs ≠ .rest := by
+  have h2 := Nat.lt_of_lt_of_le h (front_le streams filmBufMs hf)
+  have hms : mayStream ahead left filmBufMs streamMs streams = true := by
+    simp [mayStream, hl, h2, hf]
+  simp only [next, hms, ite_true]
   split
   · rename_i hc
     cases hm with
@@ -295,28 +386,40 @@ def ahead (last first place : Nat) : Nat := last - max first place
 theorem never_more_than_the_player_has (last first place : Nat) : ahead last first place ≤ last - place := by
   unfold ahead; omega
 
-/-- As long as the player can't turn to the sound yet (`readyMs`, section 7), it's read as fast as it comes. -/
-theorem hurries_until_ready (last first place low left open_ : Nat) (more streams : Bool) (h : last - place < 3500) (ho : 0 < open_) :
-    next (ahead last first place) low left open_ more streams = .whole := by
-  apply urgent_reads_whole _ _ _ _ _ _ _ ho
+/-- On a low-token link with a full film buffer, sound is streamed until ready (`readyMs`, section 7). -/
+theorem hurries_until_ready (last first place low left open_ : Nat) (more streams : Bool) (filmBufMs streamMs : Nat)
+    (hl : left < reserve) (hf : filmLowMs ≤ filmBufMs) (h : last - place < 3500) (ho : 0 < open_) :
+    next (ahead last first place) low left open_ more streams filmBufMs streamMs = .whole := by
+  apply urgent_reads_whole _ _ _ _ _ _ _ _ hl hf _ ho
   have := never_more_than_the_player_has last first place
   unfold frontMs
   omega
 
-/-- Measured from the first one it stopped hurrying: here the player has a second. -/
-theorem from_the_first_it_did_not : next (ahead 20000 0 0) 60000 full 3 true false ≠ .whole ∧
-    next (ahead 20000 0 19000) 60000 full 3 true false = .whole := by
-  constructor
-  · have h : ¬ ahead 20000 0 0 < limit false := by show ¬ 20000 - max 0 0 < 15000; omega
-    have r : ¬ full < reserve := by show ¬ 150 * 1000 < 20 * 1000; omega
-    rw [next, ite_eq_right h, ite_eq_left (by omega), ite_eq_right r]
+/-- Measured from the first one it stopped hurrying; with tokens available it hops instead of streaming. -/
+theorem from_the_first_it_did_not :
+    next (ahead 20000 0 0) 60000 0 3 true false filmLowMs 0 ≠ .whole ∧
+    next (ahead 20000 0 19000) 60000 0 3 true false filmLowMs 0 = .whole ∧
+    next (ahead 20000 0 19000) 60000 full 3 true false filmLowMs 0 = .round 3 := by
+  refine ⟨?_, ?_, ?_⟩
+  · have hm : mayStream (ahead 20000 0 0) 0 filmLowMs 0 false = false := by
+      have h : ¬ ahead 20000 0 0 < limit false filmLowMs := by
+        show ¬ 20000 - max 0 0 < (if filmLowMs < filmLowMs then readyMarginMs else frontMs)
+        rw [ite_eq_right (Nat.lt_irrefl _)]; unfold frontMs; omega
+      simp [mayStream, h]
+    simp only [next, hm, Bool.false_eq_true, ite_false]
+    have hr : 0 < reserve := by unfold reserve one; omega
+    have h3 : (3 : Nat) > 0 := by omega
+    rw [ite_eq_left h3, ite_eq_left hr]
     exact Read.noConfusion
-  · exact hurries_until_ready _ _ _ _ _ _ _ _ (by omega) (by omega)
+  · exact hurries_until_ready _ _ _ _ _ _ _ _ _ _ (by simp [reserve, one]) (Nat.le_refl _) (by omega) (by omega)
+  · exact hops_when_tokens_allow _ _ _ _ _ _ _ _ (by unfold full most reserve one; omega) (by omega)
 
-/-! ### How often a stream is opened
+/-! ### How often a stream is opened (low-token, full-buffer case)
 
   An open counts as a request like any other (section 3). It also takes a new connection, so it shouldn't happen every moment:
-  this model counts buffer-driven opens during uninterrupted loading. Seeks, track changes and HTTP retries are outside it. -/
+  this model counts buffer-driven opens during uninterrupted loading when `left < reserve` and `filmLowMs ≤ filmBufMs`. -/
+
+def limitLow (streams : Bool) : Nat := if streams then enoughMs else frontMs
 
 structure Front where
   ahead : Nat
@@ -330,7 +433,7 @@ inductive Move
 
 def move (f : Front) : Move → Front
   | .look =>
-    if f.ahead < limit f.streams then ⟨f.ahead, true, f.opens + (if f.streams then 0 else 1)⟩
+    if f.ahead < limitLow f.streams then ⟨f.ahead, true, f.opens + (if f.streams then 0 else 1)⟩
     else ⟨f.ahead, false, f.opens⟩
   | .heard ms => { f with ahead := f.ahead - ms }
   | .loaded ms => { f with ahead := f.ahead + ms }
@@ -360,7 +463,7 @@ theorem opens_bound : ∀ (l : List Move) (f : Front), (moves f l).opens * 5000 
     have off : ∀ (enough ms heard : Nat), o * 5000 + (enough - (a + ms)) + heard ≤ o * 5000 + (enough - a) + heard := by omega
     cases m with
     | look =>
-      by_cases c : a < limit s
+      by_cases c : a < limitLow s
       · rw [show move ⟨a, s, o⟩ .look = ⟨a, true, o + (if s then 0 else 1)⟩ from ite_eq_left c]
         cases s
         · exact opened frontMs enoughMs (heardIn rest) rfl c
@@ -407,6 +510,17 @@ def beginBody : Body → Body
 
 theorem stop_prevents_reuse (b : Body) : beginBody (stopBody b) ≠ .reading ↔ b ≠ .waiting := by
   cases b <;> decide
+
+/-- A buffered tail that arrived with EOF is drained once instead of failing immediately, and fails if it cannot finish. -/
+inductive FrontEnd | ok | drain | refused deriving DecidableEq
+
+def frontMore (ended hasHeld gotEmpty : Bool) : FrontEnd :=
+  if ended then .refused
+  else if gotEmpty then (if hasHeld then .drain else .refused)
+  else .ok
+
+theorem buffered_tail_drained_once : frontMore false true true = .drain ∧ frontMore true true true = .refused := by
+  decide
 
 theorem restart_releases_first (b : Body) : loaderReset (stopBody b) = .waiting := by
   cases b <;> rfl

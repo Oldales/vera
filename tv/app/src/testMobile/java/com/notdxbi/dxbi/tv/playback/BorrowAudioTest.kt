@@ -183,17 +183,31 @@ class BorrowAudioTest {
 
     @Test fun whatIsReadNext() {
         val full = BorrowPace.FULL
+        // With request allowance, hop from the start — never open a whole-file stream.
+        assertEquals(BorrowRules.Read.ROUND, BorrowRules.next(0, 60_000, full, 3, true, false))
+        assertEquals(BorrowRules.Read.ROUND, BorrowRules.next(0, 60_000, BorrowPace.RESERVE, 3, true, true, 0, 0))
+        assertEquals(BorrowRules.Read.WIDEN, BorrowRules.next(0, 60_000, full, 0, true, false))
+        // Low request allowance allows streaming; full film buffer keeps the 15 s / 20 s hysteresis.
         assertEquals(BorrowRules.Read.WHOLE, BorrowRules.next(14_999, 60_000, 0, 3, true, false))
         assertEquals(BorrowRules.Read.WIDEN, BorrowRules.next(0, 60_000, 0, 0, true, false))
-        assertEquals(BorrowRules.Read.ROUND, BorrowRules.next(15_000, 60_000, full, 3, true, false))
         assertEquals("what's left is kept for when it's needed at once", BorrowRules.Read.REST, BorrowRules.next(15_000, 60_000, BorrowPace.RESERVE - 1, 3, true, false))
         assertEquals(BorrowRules.Read.WIDEN, BorrowRules.next(59_000, 60_000, full, 0, true, false))
         assertEquals(BorrowRules.Read.REST, BorrowRules.next(60_000, 60_000, full, 0, true, false))
         assertEquals(BorrowRules.Read.REST, BorrowRules.next(0, 60_000, full, 0, false, false))
-        // a stream goes on until there's enough, and isn't opened again a moment later
         assertEquals(BorrowRules.Read.WHOLE, BorrowRules.next(BorrowRules.ENOUGH_MS - 1, 60_000, 0, 3, true, true))
         assertEquals(BorrowRules.Read.ROUND, BorrowRules.next(BorrowRules.ENOUGH_MS, 60_000, full, 3, true, true))
         assertEquals(5_000L, BorrowRules.ENOUGH_MS - BorrowRules.FRONT_MS)
+        // A thin-buffer film stops streaming at READY_MARGIN_MS or MAX_STREAM_MS.
+        assertEquals(BorrowRules.Read.WHOLE, BorrowRules.next(BorrowRules.READY_MARGIN_MS - 1, 60_000, 0, 3, true, true, BorrowRules.FILM_LOW_MS - 1, BorrowRules.MAX_STREAM_MS - 1))
+        assertEquals(BorrowRules.Read.REST, BorrowRules.next(BorrowRules.READY_MARGIN_MS, 60_000, 0, 3, true, true, BorrowRules.FILM_LOW_MS - 1, 0))
+        assertEquals(BorrowRules.Read.REST, BorrowRules.next(0, 60_000, 0, 3, true, true, BorrowRules.FILM_LOW_MS - 1, BorrowRules.MAX_STREAM_MS))
+        // Non-seek discontinuities only cancel priming when they move the position.
+        assertFalse(BorrowRules.isJump(10_000, 10_000, seek = false))
+        assertFalse(BorrowRules.isJump(10_000, 10_300, seek = false))
+        assertTrue(BorrowRules.isJump(10_000, 10_500, seek = false))
+        assertTrue(BorrowRules.isJump(10_000, 10_000, seek = true))
+        assertTrue(BorrowRules.isJump(-1, 5_000, seek = false))
+        assertFalse(BorrowRules.isJump(10_000, -1, seek = true))
     }
 
     @Test fun aHostIsNeverAskedOver210TimesAMinute() {
@@ -337,7 +351,7 @@ class BorrowAudioTest {
 
     @Test fun aSeekWithLongKeyframeGapsStartsAtTheCue() {
         val film = Film(clusters = 24, gap = 12, picture = 110_000, says = { c, n -> n.takeIf { c != 8 } })
-        val bytes = Bytes(film.bytes)
+        val bytes = Bytes(film.bytes, left = 0)
         val sound = BorrowFile.open(bytes).reader(0)
         repeat(4) { sound.read(20_000) } // (some later walks may already have started)
         for ((timeUs, cue) in listOf(5_600_000L to 0, 7_000_000L to 12, 300_000L to 0)) {
@@ -347,6 +361,27 @@ class BorrowAudioTest {
             assertEquals(listOf(film.at[cue]), bytes.streams.drop(opens))
             assertEquals(0, bytes.open)
         }
+    }
+
+    @Test fun normalRequestsHopInsteadOfStreaming() {
+        val film = Film()
+        val bytes = Bytes(film.bytes, left = BorrowPace.FULL)
+        val sound = BorrowFile.open(bytes).reader(0)
+        val opening = bytes.asked.size
+        same(film.sounds, all(sound, ahead = 0))
+        assertEquals("never streams while request allowance remains", 0, bytes.streams.size)
+        assertTrue(bytes.asked.size > opening)
+    }
+
+    @Test fun lastCueAlreadyBufferedAtEofStillFinishes() {
+        // 102 cues > SIDE_BY_SIDE (100); the last 2 cues total ~5 KB, already read inside the prior 64 KB chunk.
+        val film = Film(clusters = 102, gap = 1, blocks = 1, picture = 2000, sound = 500)
+        val tail = film.bytes.size - film.at[100]
+        assertTrue("tail should be < 64 KB, was $tail", tail < 64 * 1024)
+        val bytes = Bytes(film.bytes, left = 0, stretch = 64 * 1024)
+        val sound = BorrowFile.open(bytes).reader(0)
+        same(film.sounds, all(sound, ahead = 0))
+        assertEquals(0, bytes.open)
     }
 
     @Test fun anMkvWithoutCuesStillCannotBeBorrowed() {
@@ -387,10 +422,10 @@ class BorrowAudioTest {
         }
     }
 
-    /** `next` in the proof: one stream for what's needed at once, closed when there's enough */
+    /** `next` in the proof: with low request tokens, one stream for what's needed at once, closed when there's enough */
     @Test fun whatIsNeededAtOnceComesInOneStream() {
         val film = Film()
-        val bytes = Bytes(film.bytes)
+        val bytes = Bytes(film.bytes, left = 0)
         val sound = BorrowFile.open(bytes).reader(0)
         val opening = bytes.asked.size
         sound.seek(10_000_000)
@@ -400,10 +435,12 @@ class BorrowAudioTest {
         assertEquals(1, bytes.streams.size)
         assertEquals(opening, bytes.asked.size)
         assertEquals(1, bytes.open)
+        bytes.left = BorrowPace.FULL
         got += sound.read(BorrowRules.ENOUGH_MS)!!
         assertEquals("there's enough: it's closed", 0, bytes.open)
         // the next ones are found side by side meanwhile, and a stream passes by what's there already
         repeat(5) { got += sound.read(BorrowRules.ENOUGH_MS)!! }
+        bytes.left = 0
         while (!sound.ended) got += sound.read(0).orEmpty()
         assertEquals(2, bytes.streams.size)
         assertEquals(0, bytes.open)
@@ -414,6 +451,60 @@ class BorrowAudioTest {
         assertEquals(1, bytes.open)
         sound.rest()
         assertEquals("the player plays another track", 0, bytes.open)
+    }
+
+    @Test fun aStreamFileSizeChangeAndCrossHostRedirectAreEnforced() {
+        val all = ByteArray(200_000) { it.toByte() }
+        var n = 0
+        server(all, { _, _ ->
+            when (++n) {
+                1 -> null
+                2 -> pieces(all, "bytes=0-199999").let { Answer(206, it.headers + ("Connection" to "close"), it.body, sends = 70_000) }
+                else -> Answer(206, mapOf("Content-Range" to "bytes 70000-199999/250000"), all.copyOfRange(70_000, 200_000))
+            }
+        }) { url, _ ->
+            val link = link(url)
+            link.read(0, 10)
+            val s = link.stream(0)
+            assertThrows(BorrowRefused::class.java) { while (s.at < 200_000) if (s.read().isEmpty()) break }
+        }
+        val paces = HashMap<String, BorrowPace>()
+        fun paceOf(host: String) = paces.getOrPut(host) { BorrowPace { 0L } }
+        ServerSocket(0, 50, InetAddress.getByName("127.0.0.1")).use { ss ->
+            val port = ss.localPort
+            val stop = java.util.concurrent.atomic.AtomicBoolean(false)
+            val t = thread(isDaemon = true) {
+                while (!stop.get()) {
+                    try {
+                        ss.accept().use { sock ->
+                            val r = sock.getInputStream().bufferedReader(Charsets.ISO_8859_1)
+                            val first = r.readLine() ?: return@use
+                            val path = first.split(" ")[1]
+                            while (r.readLine()?.isNotEmpty() == true) Unit
+                            val resp = when (path) {
+                                "/a" -> "HTTP/1.1 302 Found\r\nLocation: http://localhost:$port/b\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                                "/b" -> "HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                                else -> "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            }
+                            sock.getOutputStream().apply { write(resp.toByteArray()); flush() }
+                        }
+                    } catch (_: Exception) {}
+                }
+            }
+            try {
+                val link = BorrowLink(
+                    OkHttpClient.Builder().readTimeout(5, java.util.concurrent.TimeUnit.SECONDS),
+                    "http://127.0.0.1:$port/a", "test", VeraMediaGuard(org.json.JSONObject()), {}, ::paceOf,
+                )
+                assertThrows(BorrowRefused::class.java) { link.stream(0).read() }
+                assertEquals(BorrowPace.FULL - BorrowPace.ONE, paceOf("127.0.0.1").left())
+                assertEquals(BorrowPace.FULL - BorrowPace.ONE, paceOf("localhost").left())
+            } finally {
+                stop.set(true)
+                runCatching { ss.close() }
+                t.join(500)
+            }
+        }
     }
 
     @Test fun aLinkWithNoRequestsLeftIsNotAsked() {

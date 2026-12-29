@@ -302,9 +302,13 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
 - **Audio from another copy** (phone only, `BorrowAudioSpec.lean`, how it works in [tv/README.md](tv/README.md)):
   `BorrowedAudio.kt` decides, `BorrowRules.kt` has the pure rules, `BorrowTrack.kt` loads. Every request goes through
   `BorrowPace`, including redirects and reopened responses. Use a local Range server for measurements.
-  The loader reads the current picture position through `follow`. Only initial loading calls `prime`, and Media3 discontinuities
-  call `seek`. MKV cluster lengths can create parallel walks. A later walk's samples wait for the preceding walk to reach that
-  boundary. Urgent reads stream one response, and the loader releases it after a seek, track change, or enough sound.
+  The loader reads the current picture position and buffered video duration through `follow`. Only initial loading calls
+  `prime`, and Media3 discontinuities call `seek` only for real seeks, seek adjustments, or moves of at least 500 ms.
+  MKV cluster lengths can create parallel walks. A later walk's samples wait for the preceding walk to reach that boundary.
+  When the host has request allowance (`left >= RESERVE`), the reader hops from the start so it does not compete with the film
+  for half the line. Whole-file streaming is only for low request allowance (`left < RESERVE`), and when the film has less
+  than 10 s buffered a stream stops at 5.5 s ahead or 8 s elapsed. A buffered tail that arrived with EOF is drained once
+  before refusing. The loader releases any open stream after a seek, track change, hopping fallback, or enough sound.
   `BorrowSource` must not lower the buffered position: Media3 calls a player stuck that has under 500 ms and loads nothing.
   The track holds back its own readiness instead.
 - **The dialogue's edge** is a hairline and a soft shade, parts of the text's size (`VeraSubtitleEdge.kt`); Media3's own

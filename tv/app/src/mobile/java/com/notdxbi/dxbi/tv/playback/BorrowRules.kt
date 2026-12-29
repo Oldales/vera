@@ -18,24 +18,48 @@ data class BorrowFound(val opened: Boolean, val spoken: Boolean, val lengthMs: L
 object BorrowRules {
     /** Copies whose lengths are this close lined up as they are, every one of 23; of the others half didn't */
     const val CLOSE_MS = 500L
-    /** With less sound than this ahead, the file is read whole from there, in one answer that stays open (a [BorrowStream]) */
+    /** With less sound than this ahead, a low-token link may read the file whole in one answer (a [BorrowStream]) */
     const val FRONT_MS = 15_000L
-    /** It stays open until there's this much, or it would be asked for again a moment later */
+    /** A low-token stream stays open until there's this much when the film has enough buffered */
     const val ENOUGH_MS = FRONT_MS + 5_000L
+    /** When the film has little buffered, a low-token stream stops once sound is ready plus a small margin */
+    const val READY_MARGIN_MS = 5_500L
+    /** Below this much video buffered, the film must not share half the line for long */
+    const val FILM_LOW_MS = 10_000L
+    /** Longest a thin-buffer film may be made to share a low-token whole-file stream */
+    const val MAX_STREAM_MS = 8_000L
+    /** A non-seek discontinuity only cancels priming if it moves the position at least this far */
+    const val JUMP_MS = 500L
     const val SIDE_BY_SIDE = 100
 
     fun sameLength(videoMs: Long, copyMs: Long) = videoMs > 0 && copyMs > 0 && kotlin.math.abs(videoMs - copyMs) <= CLOSE_MS
 
     fun fits(videoMs: Long, found: BorrowFound) = found.opened && found.spoken && sameLength(videoMs, found.lengthMs) && found.pieces
 
+    fun isJump(oldMs: Long, newMs: Long, seek: Boolean): Boolean =
+        newMs >= 0 && (seek || oldMs < 0 || kotlin.math.abs(newMs - oldMs) >= JUMP_MS)
+
+    fun limit(streams: Boolean, filmBufMs: Long): Long =
+        if (filmBufMs < FILM_LOW_MS) READY_MARGIN_MS
+        else if (streams) ENOUGH_MS else FRONT_MS
+
+    fun mayStream(aheadMs: Long, left: Long, filmBufMs: Long, streamMs: Long, streams: Boolean): Boolean =
+        left < BorrowPace.RESERVE &&
+            aheadMs < limit(streams, filmBufMs) &&
+            (filmBufMs >= FILM_LOW_MS || streamMs < MAX_STREAM_MS)
+
     enum class Read { WHOLE, ROUND, WIDEN, REST }
 
     /**
      * [aheadMs]: sound without a gap from where the video is. [open]: places in the file begun and not finished. [lowMs]: how
      * little ahead starts a new lot. [left]: requests the host may still be sent now, in thousandths. [streams]: a stream is open.
+     * [filmBufMs]: how much video the player has buffered ahead. [streamMs]: elapsed time of the current stream (or capped).
      */
-    fun next(aheadMs: Long, lowMs: Long, left: Long, open: Int, more: Boolean, streams: Boolean): Read = when {
-        aheadMs < (if (streams) ENOUGH_MS else FRONT_MS) -> if (open > 0) Read.WHOLE else if (more) Read.WIDEN else Read.REST
+    fun next(
+        aheadMs: Long, lowMs: Long, left: Long, open: Int, more: Boolean, streams: Boolean,
+        filmBufMs: Long = Long.MAX_VALUE, streamMs: Long = 0L,
+    ): Read = when {
+        mayStream(aheadMs, left, filmBufMs, streamMs, streams) -> if (open > 0) Read.WHOLE else if (more) Read.WIDEN else Read.REST
         open > 0 -> if (left < BorrowPace.RESERVE) Read.REST else Read.ROUND
         more && aheadMs < lowMs -> Read.WIDEN
         else -> Read.REST
