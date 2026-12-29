@@ -45,6 +45,33 @@ internal fun veraSameTmdbImage(a: String?, b: String?): Boolean {
 internal fun veraFirstDistinctHeroCandidate(card: String?, candidates: List<VeraHeroCandidate>): VeraHeroCandidate? =
     candidates.firstOrNull { !veraSameTmdbImage(card, it.url) } ?: candidates.firstOrNull()
 
+/** Pure decision outcome for [veraResolveHeroChoice]. */
+internal data class VeraHeroChoice(val url: String?, val decided: Boolean)
+
+/**
+ * Pure hero-candidate selection rule (`PrefetchQueueSpec.provisional_wide_prefix_is_first_in_full`):
+ * - When [provisional] is true (wide-TMDB-only list while TVDB is still pending), only a candidate
+ *   actually compared and found distinct (`!sameArt`) may win and be cached; if all wide candidates
+ *   matched the card (or any earlier comparison failed), returns `VeraHeroChoice(null, decided = false)`
+ *   so nothing is cached to disk and TVDB posters get their turn.
+ * - When [provisional] is false (final list), falls back to the first candidate if all matched.
+ */
+internal fun veraResolveHeroChoice(
+    firstDistinctUrl: String?,
+    fallbackUrl: String?,
+    allPriorCompared: Boolean,
+    provisional: Boolean,
+): VeraHeroChoice = if (provisional) {
+    if (firstDistinctUrl != null && allPriorCompared) {
+        VeraHeroChoice(firstDistinctUrl, decided = true)
+    } else {
+        VeraHeroChoice(null, decided = false)
+    }
+} else {
+    val picked = firstDistinctUrl ?: fallbackUrl
+    VeraHeroChoice(picked, decided = allPriorCompared && picked != null)
+}
+
 /** Whether a TMDB poster has words on it (its title, mostly), as About's TMDB images say; null: not known */
 internal fun veraPosterWorded(url: String?, about: VeraAbout?): Boolean? {
     val file = veraTmdbImageFile(url) ?: return null

@@ -68,6 +68,10 @@ class LabTmdb(private val data: LabData) {
             .put("release_dates", results(listOf(JSONObject().put("iso_3166_1", "US").put("release_dates", JSONArray().put(JSONObject().put("certification", "PG-13").put("type", 3).put("release_date", "2025-03-14T00:00:00.000Z"))))))
             .put("content_ratings", results(listOf(JSONObject().put("iso_3166_1", "US").put("rating", "TV-14"))))
         more?.let { for (key in it.keys()) if (key != "roles" && key != "reviews") detail.put(key, it.get(key)) }
+        val media = if (film(title)) "movie" else "tv"
+        val videosUrl = "https://api.themoviedb.org/3/$media/${number(title)}/videos"
+        val videosObj = (data.web.opt(videosUrl) as? JSONObject) ?: JSONObject().put("results", JSONArray())
+        detail.put("videos", videosObj)
         return detail
     }
 

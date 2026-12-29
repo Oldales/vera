@@ -16,6 +16,7 @@ import com.notdxbi.dxbi.tv.phone.ui.detail.veraHeroBias
 import com.notdxbi.dxbi.tv.phone.ui.detail.veraHeroFaceFrom
 import com.notdxbi.dxbi.tv.phone.ui.detail.veraHeroPortrait
 import com.notdxbi.dxbi.tv.phone.ui.detail.veraPosterWorded
+import com.notdxbi.dxbi.tv.phone.ui.detail.veraResolveHeroChoice
 import com.notdxbi.dxbi.tv.phone.ui.detail.veraSameTmdbImage
 
 /** The title page's hero (VeraHero.kt): its frame chosen at entry, the art under it, and posters with words */
@@ -120,5 +121,52 @@ class VeraHeroTest {
         assertFalse(veraSameTmdbImage("https://images.metahub.space/poster/medium/tt0000001/img", c1.url))
         assertEquals(c2, veraFirstDistinctHeroCandidate("https://image.tmdb.org/t/p/w342/card.jpg", listOf(c1, c2)))
         assertEquals(c1, veraFirstDistinctHeroCandidate("https://image.tmdb.org/t/p/w342/card.jpg", listOf(c1)))
+    }
+
+    @Test
+    fun provisionalHeroChoiceCachesOnlyConfirmedDistinctWideCandidateAndNeverLocksFallback() {
+        // Confirmed distinct wide candidate wins provisionally and is safe to cache (same first-distinct as full list).
+        val win = veraResolveHeroChoice(
+            firstDistinctUrl = "https://img/wide2.jpg",
+            fallbackUrl = "https://img/wide1.jpg",
+            allPriorCompared = true,
+            provisional = true,
+        )
+        assertEquals("https://img/wide2.jpg", win.url)
+        assertTrue(win.decided)
+
+        // All wide posters matched the card -> provisional returns null + decided=false (never locks in fallback or saves to 30-day disk).
+        val allMatched = veraResolveHeroChoice(
+            firstDistinctUrl = null,
+            fallbackUrl = "https://img/wide1.jpg",
+            allPriorCompared = true,
+            provisional = true,
+        )
+        assertNull(allMatched.url)
+        assertFalse(allMatched.decided)
+
+        // Earlier wide candidate failed to decode before a later wide candidate matched -> provisional stays undecided.
+        val decodeFailed = veraResolveHeroChoice(
+            firstDistinctUrl = "https://img/wide2.jpg",
+            fallbackUrl = "https://img/wide1.jpg",
+            allPriorCompared = false,
+            provisional = true,
+        )
+        assertNull(decodeFailed.url)
+        assertFalse(decodeFailed.decided)
+
+        // Final (non-provisional) list falls back to first candidate when all posters match the card.
+        val finalFallback = veraResolveHeroChoice(
+            firstDistinctUrl = null,
+            fallbackUrl = "https://img/wide1.jpg",
+            allPriorCompared = true,
+            provisional = false,
+        )
+        assertEquals("https://img/wide1.jpg", finalFallback.url)
+        assertTrue(finalFallback.decided)
+
+        // VeraAbout parses heroProvisional accurately (default false).
+        assertTrue(VeraAbout.from(JSONObject().put("heroProvisional", true))!!.heroProvisional)
+        assertFalse(VeraAbout.from(JSONObject())!!.heroProvisional)
     }
 }

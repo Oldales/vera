@@ -2851,7 +2851,28 @@ class Stremio(
     /** Vera: a title's trailers and extras on their own, ready well before [veraMore]'s recommendations */
     suspend fun veraVideos(viewerId: String?, type: String, id: String): List<VeraMoreLikeEngine.MoreVideoRaw>? {
         if (viewerId.isNullOrEmpty() || viewer.value?.id != viewerId) return null
-        return discoveryForViewer { net.moreLike.videosRaw(type.trim(), id.trim(), it) }
+        val defaultAud = isDefaultAudience()
+        return discoveryForViewer { net.moreLike.videosRaw(type.trim(), id.trim(), it, defaultAudience = defaultAud) }
+    }
+
+    /**
+     * Quietly pre-warms static `/s/v1/ids.json` once Home settles and viewer rules are ready, so the first title
+     * tap resolves its TMDB ID from RAM without a `/find` round trip (`CatalogStaticSpec.staticIdMapWarmAllowed`).
+     */
+    suspend fun veraWarmStaticIdMapIfAllowed(who: String) {
+        if (who.isEmpty() || viewer.value?.id != who) return
+        // Wait for the hidden page's rules for this viewer if cold start was slower than Home's 2.5 s delay.
+        rulesSnapshot.first { it != null && it.viewerId == who }
+        if (viewer.value?.id != who || !isDefaultAudience()) return
+        if (com.notdxbi.dxbi.tv.phone.net.VeraPreload.now(app) != com.notdxbi.dxbi.tv.phone.net.VeraPreload.Full) return
+        if (!net.catalog.staticEnabled()) return
+        try {
+            net.catalog.ensureStaticIdMap()
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            // Best-effort warm; cold opens fall back to `/find` or lazy warm.
+        }
     }
 
     /** More Like This, the title's collection and its videos (VeraMoreAnswer.kt, shared with the iPhone app) */
