@@ -74,7 +74,7 @@ class BorrowedAudio(
     private var failoverJob: Job? = null
     private var track: BorrowTrack? = null
     private var trackTurn = 0
-    /** One spare index kept for failover (no thread, no open connection) */
+    /** Belongs to [track]: takes over when that one is lost, once. Only an index: no thread, nothing open. */
     private var spare: BorrowSpare? = null
     /** Loading, and not played yet */
     private var trying: BorrowTrack? = null
@@ -123,12 +123,13 @@ class BorrowedAudio(
     }
 
     fun release() {
-        stop()
-        scope.cancel()
         exo?.removeListener(moves)
         exo = null
+        stop()
+        scope.cancel()
         track?.close()
         track = null
+        spare = null
     }
 
     /** The language heard now, when it's another copy's: what the series goes on in ([BorrowTurns.heard]) */
@@ -196,6 +197,8 @@ class BorrowedAudio(
     fun pickAgain() {
         if (!stillAllowed()) return
         val language = has ?: return
+        // (it was just lost, and the spare is on its way)
+        if (failoverJob?.isActive == true) return
         stop()
         trackTurn = turns.pick()
         turns.found(trackTurn, BorrowTurns.Answer.BORROW)
@@ -205,13 +208,15 @@ class BorrowedAudio(
     private fun stop() {
         asking?.cancel()
         asking = null
+        val failing = failoverJob?.isActive == true
         failoverJob?.cancel()
         failoverJob = null
         trying?.close()
         trying = null
-        spare = null
         getting = null
         starvedMs = 0
+        // (its sound was lost already, and now nothing takes over)
+        if (failing) drop()
     }
 
     private fun remember(language: BorrowLanguage) {
@@ -241,12 +246,12 @@ class BorrowedAudio(
 
     private fun guardFor(): VeraMediaGuard = VeraMediaGuard(stream, ::stillAllowed)
 
-    private fun makeLink(copy: BorrowCopySpec, without: MutableSet<String>): BorrowLink? {
+    private fun makeLink(copy: BorrowCopySpec, without: MutableSet<String>, expects: Long = -1L): BorrowLink? {
         val agent = "dxbi-tv/${BuildConfigVersion.name(host.activity)}"
         val place = copy.url.toHttpUrlOrNull() ?: return null
         val http = VeraHttp.streamClientBuilder().connectTimeout(8, TimeUnit.SECONDS).readTimeout(12, TimeUnit.SECONDS)
             .addNetworkInterceptor(VeraStreamHeaderInterceptor(place, copy.headers, agent))
-        return BorrowLink(http, copy.url, agent, guardFor(), onBlocked = { without += copy.url })
+        return BorrowLink(http, copy.url, agent, guardFor(), onBlocked = { without += copy.url }, expects = expects)
     }
 
     /** The video goes on as it is until the other sound is there */
@@ -279,20 +284,21 @@ class BorrowedAudio(
             var chosen = openOutcome.winner
             var keptSpare = openOutcome.spare
             var found: BorrowTrack? = null
-            val primeStartMs = System.nanoTime() / 1_000_000
+            val primeStartMs = now()
+            // (the last copy has what's left of [ALL_MS])
+            fun left() = minOf(PRIME_MS, ALL_MS - openOutcome.openWallMs - (now() - primeStartMs))
             if (chosen != null) {
-                found = primeOpened(chosen)
+                found = primeOpened(chosen, left())
                 if (found == null && keptSpare != null) {
-                    val s = keptSpare!!
+                    val promoted = promoteSpareLink(keptSpare, without)
                     keptSpare = null
-                    val promoted = promoteSpareLink(s, without)
                     if (promoted != null) {
                         chosen = promoted
-                        found = primeOpened(promoted)
+                        found = primeOpened(promoted, left())
                     }
                 }
             }
-            val primeWallMs = (System.nanoTime() / 1_000_000 - primeStartMs).coerceAtLeast(0L)
+            val primeWallMs = now() - primeStartMs
             // A copy refused at a redirect or found to lack the language cannot be the video fallback.
             if (found == null && link.isNotEmpty() && without.isNotEmpty() && !byItself) {
                 link = (page("phone.veraAudioFrom", language.name, JSONArray(without.toList())) as? JSONObject)?.optString("link").orEmpty()
@@ -324,7 +330,7 @@ class BorrowedAudio(
                 winnerGopSec = winnerCost?.avgCueGapSec ?: 0.0,
                 winnerBitrateBps = winnerCost?.bitrateBps ?: 0L,
                 sparePresent = keptSpare != null,
-                spareSameHostAsWinner = keptSpare != null && chosen != null && BorrowRules.sameServiceKey(keptSpare!!.host) == BorrowRules.sameServiceKey(chosen.host),
+                spareSameHostAsWinner = keptSpare != null && chosen != null && BorrowRules.sameServiceKey(keptSpare.host) == BorrowRules.sameServiceKey(chosen.host),
                 openWallMs = openOutcome.openWallMs,
                 primeWallMs = primeWallMs,
                 openRequests = openOutcome.openRequests,
@@ -336,8 +342,8 @@ class BorrowedAudio(
             getting = null
             when (answer) {
                 BorrowTurns.Answer.BORROW -> {
-                    spare = keptSpare
-                    play(found!!, language, turn)
+                    asking = null // (done with looking: from here on its spare may take over)
+                    play(found!!, language, turn, keptSpare)
                 }
                 BorrowTurns.Answer.SWITCH -> {
                     remember(language)
@@ -377,11 +383,14 @@ class BorrowedAudio(
             if (opened != null) kept = true
             opened
         } catch (e: IOException) {
-            Log.i(TAG, "not this copy: ${e.message}")
+            Log.i(TAG, "not this copy: ${BorrowLog.words(e)}")
             null
         } catch (e: RuntimeException) {
             if (e is kotlinx.coroutines.CancellationException) throw e
-            Log.w(TAG, "not this copy", e)
+            Log.w(TAG, "not this copy: ${BorrowLog.words(e)}")
+            null
+        } catch (e: OutOfMemoryError) { // (an index too large for this phone: another copy's can be smaller)
+            Log.w(TAG, "not this copy: ${BorrowLog.words(e)}")
             null
         } finally {
             addStats(link.requestCount, link.byteCount)
@@ -390,7 +399,7 @@ class BorrowedAudio(
     }
 
     /** Primes an already-opened winner to [READY_US]; returns null if it fails or times out. */
-    private suspend fun primeOpened(opened: BorrowOpened): BorrowTrack? {
+    private suspend fun primeOpened(opened: BorrowOpened, mostMs: Long): BorrowTrack? {
         val exo = exo ?: run { opened.closeLink(); return null }
         val link = opened.link ?: return null
         if (!stillAllowed()) { opened.closeLink(); return null }
@@ -403,7 +412,7 @@ class BorrowedAudio(
             made = created
             trying = created
             created.start()
-            val ok = withTimeoutOrNull(PRIME_MS) {
+            val ok = withTimeoutOrNull(mostMs) {
                 var at = exo.currentPosition
                 created.prime(at * 1000, buffered(exo))
                 while (created.aheadUs(at * 1000) < READY_US) {
@@ -418,7 +427,7 @@ class BorrowedAudio(
             kept = true
             return created
         } catch (e: IOException) {
-            Log.i(TAG, "prime failed: ${e.message}")
+            Log.i(TAG, "prime failed: ${BorrowLog.words(e)}")
             return null
         } finally {
             if (!kept) {
@@ -434,7 +443,7 @@ class BorrowedAudio(
             guard.permits(spareItem.ledUrl) &&
             spareItem.lastDispositions.all(guard::permitsDisposition)
         if (!BorrowRules.promoteSpare(stillAllowed(), viewerMatches(), hopOk)) return null
-        val link = makeLink(spareItem.copy, without) ?: return null
+        val link = makeLink(spareItem.copy, without, expects = spareItem.size) ?: return null
         return BorrowOpened(
             copy = spareItem.copy,
             file = spareItem.file,
@@ -453,7 +462,8 @@ class BorrowedAudio(
     /** Off the main thread */
     private fun open(copy: BorrowCopySpec, link: BorrowLink, videoMs: Long, language: BorrowLanguage, lacks: () -> Unit): BorrowOpened? {
         val file = BorrowFile.open(link)
-        val at = BorrowRules.track(file.sounds.map { spoken(it, plays(it)) }, language)
+        val spoken = file.sounds.map { spoken(it, plays(it)) }
+        val at = BorrowRules.track(spoken, language)
         if (file.all && BorrowRules.lacks(file.sounds.map { spoken(it, it.sampleMimeType in NOT_ALONE || plays(it)) }, language)) lacks()
         val same = BorrowRules.sameLength(videoMs, file.durationMs)
         // (whether it sends several pieces at once)
@@ -473,6 +483,7 @@ class BorrowedAudio(
             requests = link.requestCount,
             bytes = link.byteCount,
             link = link,
+            region = BorrowRules.regionRank(spoken[at], language),
         )
     }
 
@@ -480,11 +491,13 @@ class BorrowedAudio(
 
     // ---- Playing it
 
-    private fun play(new: BorrowTrack, language: BorrowLanguage, turn: Int) {
+    /** [next]: its spare. [quiet]: the viewer heard no break, so there's nothing to say. */
+    private fun play(new: BorrowTrack, language: BorrowLanguage, turn: Int, next: BorrowSpare?, quiet: Boolean = false) {
         val sources = sources ?: return new.close()
         val exo = exo ?: return new.close()
         val old = track
         track = new
+        spare = next
         trying = null
         trackTurn = turn
         starvedMs = 0
@@ -501,7 +514,9 @@ class BorrowedAudio(
             host.reload { choose(it, TrackSelectionOverride(slotGroup, 0)) }
         }
         old?.close()
-        host.flash("${language.name} audio", 2000)
+        if (!quiet) host.flash("${language.name} audio", 2000)
+        // (it was lost in between, when it wasn't the one that plays yet)
+        if (new.over) lost(new, IOException("lost at once"))
     }
 
     private fun choose(exo: ExoPlayer, sound: TrackSelectionOverride?) {
@@ -519,89 +534,111 @@ class BorrowedAudio(
     private fun watch() {
         val exo = exo ?: return
         track?.follow(exo.currentPosition * 1000, buffered(exo))
-        val waits = track?.starving == true && exo.playbackState == Player.STATE_BUFFERING && exo.playWhenReady && exo.totalBufferedDuration >= 2000
+        // (while the spare is on its way it has a time of its own)
+        val waits = failoverJob?.isActive != true && track?.starving == true && exo.playbackState == Player.STATE_BUFFERING && exo.playWhenReady && exo.totalBufferedDuration >= 2000
         // (not the video's connection)
         if (waits && starvedMs == 0L) onWait()
         starvedMs = if (waits) starvedMs + TICK_MS else 0
         if (starvedMs >= STARVED_MS) track?.let { lost(it, IOException("its sound doesn't keep up")) }
     }
 
+    /**
+     * The sound that plays can't go on. What's loaded of it plays while the spare gets ready, so mostly nothing is heard of it. When
+     * that runs out first, the video goes on with its own sound until the spare is there.
+     */
     private fun lost(which: BorrowTrack, e: IOException, httpCode: Int = 0) {
         val exo = exo ?: return
-        if (which !== track) return
+        if (which !== track || failoverJob?.isActive == true) return
         val reason = BorrowLog.reasonOf(httpCode, e.message)
         val language = has
-        val keptSpare = spare
+        val next = spare
         spare = null
-        if (keptSpare != null && language != null && turns.sound == BorrowTurns.Sound.BORROWED) {
-            val without = Collections.synchronizedSet(LinkedHashSet<String>())
-            val promoted = promoteSpareLink(keptSpare, without)
-            if (promoted != null) {
-                val activeTurn = trackTurn
-                which.close()
-                starvedMs = 0
-                failoverJob?.cancel()
-                failoverJob = scope.launch {
-                    val began = System.nanoTime() / 1_000_000
-                    val link = promoted.link ?: return@launch
-                    var nextTrack: BorrowTrack? = null
-                    var ok = false
-                    var swappedOwn = false
-                    try {
-                        val created = BorrowTrack(promoted.file.reader(promoted.trackIndex, link), promoted.format, listener, link) { err ->
-                            host.activity.runOnUiThread { nextTrack?.let { lost(it, err, link.lastHttpCode) } }
-                        }
-                        nextTrack = created
-                        trying = created
-                        created.start()
-                        var at = exo.currentPosition
-                        created.prime(at * 1000, buffered(exo))
-                        while (created.aheadUs(at * 1000) < READY_US) {
-                            val elapsed = System.nanoTime() / 1_000_000 - began
-                            if (created.over || elapsed >= FAILOVER_WAIT_MS || !stillAllowed()) break
-                            if (!swappedOwn && elapsed >= FAILOVER_SILENT_MS && own != null) {
-                                choose(exo, own)
-                                swappedOwn = true
-                            }
-                            delay(150)
-                            at = exo.currentPosition
-                            created.follow(at * 1000, buffered(exo))
-                        }
-                        ok = !created.over && created.aheadUs(exo.currentPosition * 1000) >= READY_US && stillAllowed()
-                        if (ok && turns.sound == BorrowTurns.Sound.BORROWED && track === which && trackTurn == activeTurn) {
-                            lastLog?.copy(failoverReason = reason, outcome = "failover")?.let {
-                                lastLog = it
-                                BorrowLog.record(it)
-                            }
-                            play(created, language, activeTurn)
-                            return@launch
-                        }
-                    } finally {
-                        if (!ok) {
-                            if (trying === nextTrack) trying = null
-                            nextTrack?.close() ?: promoted.closeLink()
-                        }
-                    }
-                    // Spare couldn't take over: fall back to the video's own sound.
-                    finishLost(exo, which, language, reason)
+        // (another language is being looked for: that one comes, or the video's own)
+        val promoted = if (next == null || language == null || turns.sound != BorrowTurns.Sound.BORROWED || asking?.isActive == true) null
+            else promoteSpareLink(next, LinkedHashSet())
+        if (promoted == null || language == null) return finishLost(exo, which, language, reason)
+        which.stop()
+        starvedMs = 0
+        failoverJob = scope.launch {
+            val began = now()
+            var brief = false
+            val created = failover(exo, which, promoted) { choose(exo, own); brief = true }
+            if (created == null) {
+                failoverJob = null
+                return@launch finishLost(exo, which, language, reason)
+            }
+            lastLog?.copy(failoverReason = reason, outcome = "failover", primeWallMs = now() - began, sparePresent = false)?.let {
+                lastLog = it
+                BorrowLog.record(it)
+            }
+            failoverJob = null
+            play(created, language, trackTurn, next = null, quiet = !brief)
+        }
+    }
+
+    private fun now() = System.nanoTime() / 1_000_000
+
+    /** The spare, with enough loaded to turn to it; null when it can't. [own]: the video's own sound plays until then. */
+    private suspend fun failover(exo: ExoPlayer, which: BorrowTrack, promoted: BorrowOpened, own: () -> Unit): BorrowTrack? {
+        val link = promoted.link ?: return null
+        val began = now()
+        var silentAt = 0L
+        var swapped = false
+        var made: BorrowTrack? = null
+        var kept = false
+        try {
+            val created = BorrowTrack(promoted.file.reader(promoted.trackIndex, link), promoted.format, listener, link) { e ->
+                host.activity.runOnUiThread { made?.let { lost(it, e, link.lastHttpCode) } }
+            }
+            made = created
+            trying = created
+            created.start()
+            var at = exo.currentPosition
+            created.prime(at * 1000, buffered(exo))
+            while (created.aheadUs(at * 1000) < READY_US) {
+                if (created.over || !stillAllowed() || now() - began >= PRIME_MS) return null
+                if (!swapped && which.starving) {
+                    if (silentAt == 0L) silentAt = now()
+                    val silent = now() - silentAt
+                    if (silent >= FAILOVER_SILENT_MS && this.own != null) {
+                        own()
+                        swapped = true
+                    } else if (silent >= FAILOVER_WAIT_MS) return null
                 }
-                return
+                delay(150)
+                at = exo.currentPosition
+                created.follow(at * 1000, buffered(exo))
+            }
+            if (!stillAllowed()) return null
+            kept = true
+            return created
+        } finally {
+            if (!kept) {
+                if (trying === made) trying = null
+                made?.close() ?: promoted.closeLink()
             }
         }
+    }
+
+    /** There's no borrowed sound any more: the video goes on with its own */
+    private fun drop(): Boolean {
+        val which = track ?: return false
+        track = null
+        spare = null
         which.close()
-        finishLost(exo, which, language, reason)
+        sources?.clear()
+        has = null
+        starvedMs = 0
+        if (!turns.lost(trackTurn)) return false
+        // With VeraTrackSelector masking standby slots, clearing the override cleanly falls back to the video's own without a reload.
+        exo?.let { choose(it, own) }
+        return true
     }
 
     private fun finishLost(exo: ExoPlayer, which: BorrowTrack, language: BorrowLanguage?, reason: String) {
         if (which !== track) return
-        track = null
-        sources?.clear()
-        has = null
-        starvedMs = 0
-        lastLog?.copy(failoverReason = reason, outcome = "stay")?.let { BorrowLog.record(it) }
-        if (!turns.lost(trackTurn)) return
-        // With VeraTrackSelector masking standby slots, clearing the override cleanly falls back to the video's own without a reload.
-        choose(exo, own)
+        lastLog?.copy(failoverReason = reason, outcome = "stay", sparePresent = false)?.let { BorrowLog.record(it) }
+        if (!drop()) return
         host.flash("${language?.name ?: "The"} audio stopped loading" + if (own != null) ". Back to the video's own" else "", 4000)
     }
 
@@ -609,8 +646,13 @@ class BorrowedAudio(
         const val TAG = BorrowLog.TAG
         const val TICK_MS = 500L
         const val STARVED_MS = 10_000L
-        const val PRIME_MS = 15_000L
+        /** For one copy's first sound: a host that answers in 140 ms can take 15 s */
+        const val PRIME_MS = 20_000L
+        /** For all of them */
+        const val ALL_MS = 45_000L
+        /** The spare isn't there and what was loaded ran out: after this the video's own sound plays meanwhile */
         const val FAILOVER_SILENT_MS = 1_500L
+        /** A video without sound of its own waits this long */
         const val FAILOVER_WAIT_MS = 6_000L
         /** The player turns to it with this much there: 1.5 s more than it starts with, as the video goes on until then */
         const val READY_US = BorrowRules.READY_MS * 1000

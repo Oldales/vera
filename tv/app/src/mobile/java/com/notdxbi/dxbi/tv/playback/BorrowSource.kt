@@ -66,7 +66,7 @@ class BorrowSource(
 
     @Synchronized
     internal fun activeFor(slotId: String): BorrowTrack? =
-        slots[slotId]?.takeIf { !it.over }
+        slots[slotId]?.takeIf { !it.isClosed }
 
     override fun createMediaSource(item: MediaItem): MediaSource =
         Source(sources.createMediaSource(item))

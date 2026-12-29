@@ -51,6 +51,8 @@ class BorrowLink(
     client: OkHttpClient.Builder, private val url: String, private val agent: String,
     guard: VeraMediaGuard, private val onBlocked: () -> Unit,
     private val pace: (String) -> BorrowPace = BorrowPace::of,
+    /** How long the file is, when its index was read over another link. A host can answer the same link with something else. */
+    expects: Long = -1L,
 ) : BorrowBytes {
     // Count each hop against the host that receives it, then check the destination after any wait.
     private val http = client.addNetworkInterceptor { chain ->
@@ -63,7 +65,7 @@ class BorrowLink(
         }
         chain.proceed(request)
     }.addNetworkInterceptor(guard).build()
-    override var size = -1L
+    override var size = expects
         private set
     private val lock = Object()
     /** Those under way: a stream's for as long as it's open */
@@ -234,11 +236,11 @@ class BorrowLink(
         val type = body.contentType()
         val most = pieces.sumOf { it.length.toLong() } + pieces.size * 1024L + 64 * 1024
         if (body.contentLength() > most) throw BorrowRefused("the link sent more than it was asked for")
-        val all = body.source().let { source ->
+        val all = (if (body.contentLength() >= 0) exactly(body.source(), body.contentLength().toInt()) else body.source().let { source ->
             source.request(most + 1)
             if (source.buffer.size > most) throw BorrowRefused("the link sent more than it was asked for")
-            source.readByteArray().also { received.addAndGet(it.size.toLong()) }
-        }
+            source.readByteArray()
+        }).also { received.addAndGet(it.size.toLong()) }
         val parts = if (type?.type == "multipart") parts(all, type.parameter("boundary") ?: throw BorrowRefused("no boundary"))
             else listOf((range(answer.header("Content-Range")) ?: throw BorrowRefused("no Content-Range")) to (0 to all.size))
         return pieces.map { piece ->
@@ -248,8 +250,20 @@ class BorrowLink(
             val from = place.first + (piece.at - range.first)
             val to = from + (end - piece.at)
             if (to > place.second || end > range.last + 1) throw IOException("a piece was cut off")
-            all.copyOfRange(from.toInt(), to.toInt())
+            if (from == 0L && to == all.size.toLong()) all else all.copyOfRange(from.toInt(), to.toInt())
         }
+    }
+
+    /** Straight into its place: an index can be 24 MB, four are opened at once, and a buffer in between would double it */
+    private fun exactly(source: okio.BufferedSource, length: Int): ByteArray {
+        val all = ByteArray(length)
+        var at = 0
+        while (at < length) {
+            val n = source.read(all, at, length - at)
+            if (n < 0) throw IOException("the link's answer was cut off")
+            at += n
+        }
+        return all
     }
 
     /** `bytes 10-19/200`: which bytes, and the file's size */

@@ -108,7 +108,15 @@ stays and only the sound comes from the other file when the two fit; otherwise t
 
 1. The page names the languages and up to four copies to try (`vera/playback/borrow-audio.js`), from the streams it has
    already found and may play: the 18+ check, Wrong video, hidden streams and "not cached" all hold here too.
-2. Up to four copies open their headers side by side (`BorrowPool`, capped at 12 stepping reads each so all four stay under 60 requests). `BorrowLink` opens a copy and `BorrowFile` reads its tracks and index (`BorrowMkv`, `BorrowMp4`). Wait ends 2 s after the first fitting copy arrives, and the others are closed immediately. It fits when it has the language (region match first, then more channels), is as long as the video within 500 ms, and its host sends several pieces of a file in one answer. Copies are ranked by safe request cost (<= 1.0 req/s, falling back to the cheapest when every copy exceeds it), MP4 before MKV, lower 0.1 req/s bucket, different host from the video, and more channels; MKV cost accounts for `FlagLacing` and was fitted against the real cluster-hopping reader. A copy that turns out not to have the language, whatever its name says, isn't switched to either. The second best stays as an index-only spare (no thread, no open socket, preferring a different service/host from the winner) and takes over at most once after a fresh 18+, viewer, and destination check (`VeraMediaGuard`). Sibling subdomains of one service share a single `BorrowPace` bucket (`BorrowRules.sameServiceKey`). Redacted numeric open/failover timings are written locally to logcat tag `VeraBorrow` (`BorrowLog`) and never uploaded.
+2. `BorrowPool` opens them side by side, only as far as their tracks and index (`BorrowLink`, `BorrowFile`, `BorrowMkv`,
+   `BorrowMp4`), with at most 14 requests each, and waits 2 s after the first that fits. One fits when it has the language, is as
+   long as the video within 500 ms, and its host sends several pieces of a file in one answer. A copy that turns out not to have
+   the language, whatever its name says, isn't switched to either. Of those that fit, one that says it's another region's kind of the
+   language comes last. Then the cheapest for its host plays: at most a request a second, MP4 before MKV, fewer requests, another
+   service than the video's, more channels. The expected requests are an estimate from the file's header, set by what the reader
+   really needed for test files. The others are closed. Of the second best the index is kept: when the sound is lost, that copy
+   takes over, once, after a fresh 18+ and viewer check, while what was loaded plays on. All names of one service share one
+   allowance (`BorrowPace`). Times and numbers go to logcat as `VeraBorrow`, on the device only.
 3. `BorrowTrack` measures what's loaded from the current picture and tracks how much video is buffered, even before the
    player starts using the new sound. MP4 indexes each sound sample. For MKV, the reader starts at a cue and uses cluster
    lengths to read block headers at up to 100 places in one request (hopping), releasing samples in file order after checking

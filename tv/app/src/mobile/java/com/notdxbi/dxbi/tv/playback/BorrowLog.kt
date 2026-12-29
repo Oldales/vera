@@ -79,6 +79,9 @@ internal object BorrowLog {
 
     fun clear() = synchronized(ring) { ring.clear() }
 
+    /** Why a copy wasn't used. What a connection says of itself can name the host. */
+    fun words(e: Throwable): String = if (e is BorrowRefused) e.message.orEmpty() else e.javaClass.simpleName
+
     fun reasonOf(httpCode: Int, message: String?): String {
         val m = message.orEmpty()
         return when {

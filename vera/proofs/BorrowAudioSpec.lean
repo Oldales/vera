@@ -798,212 +798,214 @@ theorem lost_isnt_kept (p : Player) (lang slot selected : Option Nat) (t : Nat) 
     keptLanguages (heard (step p .pickOwn) lang slot selected played false) file = file := by
   cases slot <;> simp [heard, step, h, keptLanguages]
 
-/-! ## 7. Parallel open, cost ranking, spare donor, and open budget (B2)
+/-! ## 7. Four copies at once, and a spare
 
-  Up to four candidate copies open their headers side by side without buffering sound yet. Opening stops after
-  `maxOpenSteps` header reads per copy so all four together stay well below a host's burst allowance. A copy whose
-  estimated request rate exceeds 1.0 req/s (1000 thousandths) is refused when stepping (`pieces = true`), unless
-  every fitting copy would be refused, in which case the cheapest fitting copy is kept instead of leaving the viewer
-  without sound. Losers are closed and dropped immediately; one spare index (never a thread or open socket) is kept
-  for failover and may be promoted at most once after a fresh 18+, viewer, and destination check. -/
+  Up to four copies are opened side by side, only as far as their index. The wait ends two seconds after the first that fits,
+  the cheapest is played, and of the next best the index is kept. When the one that plays is lost, that one takes over, once. -/
 
 def mostCopies : Nat := 4
-def maxOpenSteps : Nat := 12
-def maxReqMilli : Nat := 1000
+def mostOpenAsks : Nat := 12
 
-/-- Each copy does at most `1` initial HEAD read + `maxOpenSteps` header/index steps + `1` multipart probe. -/
-theorem open_budget_bounded : mostCopies * (maxOpenSteps + 2) = 56 ∧ mostCopies * (maxOpenSteps + 2) < most := by
-  decide
+/-- `BorrowLook`: what a file's index is looked for in. [there]: the place came with a request that was made already. After the
+    last one that's allowed the file is refused (`none`). -/
+def asksFor : List Bool → Nat → Option Nat
+  | [], asked => some asked
+  | true :: rest, asked => asksFor rest asked
+  | false :: rest, asked => if asked + 1 > mostOpenAsks then none else asksFor rest (asked + 1)
 
-inductive Container | mp4 | mkv deriving DecidableEq
+theorem asks_bounded : ∀ (l : List Bool) (asked n : Nat), asked ≤ mostOpenAsks → asksFor l asked = some n → n ≤ mostOpenAsks
+  | [], asked, n, h, e => by simp [asksFor] at e; omega
+  | true :: rest, asked, n, h, e => asks_bounded rest asked n h (by simpa [asksFor] using e)
+  | false :: rest, asked, n, _, e => by
+    simp only [asksFor] at e
+    split at e
+    · cases e
+    · rename_i h'; exact asks_bounded rest (asked + 1) n (by omega) e
+
+/-- However many parts a file has: what's there already costs nothing, so it isn't refused for them. -/
+theorem parts_that_are_there_are_free (l : List Bool) (h : ∀ x ∈ l, x = true) (asked : Nat) : asksFor l asked = some asked := by
+  induction l with
+  | nil => rfl
+  | cons x rest ih =>
+    have hx := h x (by simp)
+    subst hx
+    exact ih (fun y hy => h y (by simp [hy]))
+
+/-- One request before that and one after it, for each of four: under 60, and well under what a host is sent at once. -/
+theorem open_budget (a b c d : Nat) (ha : a ≤ mostOpenAsks) (hb : b ≤ mostOpenAsks) (hc : c ≤ mostOpenAsks) (hd : d ≤ mostOpenAsks) :
+    (1 + a + 1) + (1 + b + 1) + (1 + c + 1) + (1 + d + 1) < 60 ∧ 60 < most := by
+  simp only [mostOpenAsks, most] at *; omega
+
+/-! Which one plays -/
 
 structure Candidate where
-  opened : Bool
-  spoken : Bool
-  lengthMs : Nat
-  pieces : Bool
-  estReqMilli : Nat       -- estimated steady-state requests per second, in thousandths
-  container : Container
-  diffHost : Bool         -- true when on a different host than the playing video
-  channels : Nat          -- target track channel count (0 = unknown)
+  region : Nat            -- 0: the kind of the language that was asked for, 1: it doesn't say, 2: another one
+  milli : Option Nat      -- requests a second it's expected to need, in thousandths
+  mp4 : Bool
+  sameHost : Bool         -- as the video
+  channels : Nat          -- 0: it doesn't say
   deriving DecidableEq
 
-def underCap (c : Candidate) : Bool := !c.pieces || decide (c.estReqMilli ≤ maxReqMilli)
+def dear (c : Candidate) : Bool := match c.milli with | some m => decide (1000 < m) | none => false
 
-def baseFits (videoMs : Nat) (c : Candidate) : Bool :=
-  c.opened && c.spoken && sameLength videoMs c.lengthMs && c.pieces
+def channelRank (n : Nat) : Nat := if n ≥ 6 then 0 else if n ≥ 3 then 1 else if n = 2 then 2 else if n = 1 then 3 else 4
 
-/-- Cost-gated eligibility used before the all-refused fallback. -/
-def fitsCost (videoMs : Nat) (c : Candidate) : Bool :=
-  baseFits videoMs c && underCap c
+/-- Everything but the channels. -/
+def front (c : Candidate) : List Nat :=
+  [if c.region ≥ 2 then 1 else 0, if dear c then 1 else 0, if c.mp4 then 0 else 1,
+   match c.milli with | some m => (m + 50) / 100 | none => 10, if c.sameHost then 1 else 0]
 
-theorem refuses_over_one_req_per_sec (videoMs : Nat) (c : Candidate)
-    (hp : c.pieces = true) (h : maxReqMilli < c.estReqMilli) :
-    fitsCost videoMs c = false := by
-  have hnot : ¬ c.estReqMilli ≤ maxReqMilli := by omega
-  simp [fitsCost, underCap, hp, hnot]
+def key (c : Candidate) : List Nat := front c ++ [channelRank c.channels]
 
-/-- Keeps copies within the 1.0 req/s cap; when every fitting copy exceeds it, falls back to all fitting copies. -/
-def eligiblePool (videoMs : Nat) (cs : List Candidate) : List Candidate :=
-  let safe := cs.filter (fitsCost videoMs)
-  if safe.isEmpty then cs.filter (baseFits videoMs) else safe
+def less : List Nat → List Nat → Bool
+  | a :: as, b :: bs => if a = b then less as bs else decide (a < b)
+  | _, _ => false
 
-theorem all_refused_falls_back_to_cheapest (videoMs : Nat) (cs : List Candidate)
-    (h : ∃ c ∈ cs, baseFits videoMs c = true) :
-    eligiblePool videoMs cs ≠ [] := by
-  unfold eligiblePool
-  dsimp only
-  split
-  · obtain ⟨c, hmem, hb⟩ := h
-    intro hemp
-    have : c ∈ cs.filter (baseFits videoMs) := List.mem_filter.mpr ⟨hmem, hb⟩
-    rw [hemp] at this
-    cases this
-  · rename_i hne
-    intro hemp
-    simp [hemp] at hne
+/-- The best of a list, the earlier one of two that are alike. -/
+def best : Candidate → List Candidate → Candidate
+  | c, [] => c
+  | c, d :: rest => best (if less (key d) (key c) then d else c) rest
 
-def containerRank : Container → Nat
-  | .mp4 => 0
-  | .mkv => 1
+theorem best_is_one_of_them : ∀ (l : List Candidate) (c : Candidate), best c l = c ∨ best c l ∈ l
+  | [], _ => .inl rfl
+  | d :: rest, c => by
+    simp only [best]
+    split
+    · cases best_is_one_of_them rest d with
+      | inl h => right; simp [h]
+      | inr h => right; simp [h]
+    · cases best_is_one_of_them rest c with
+      | inl h => left; exact h
+      | inr h => right; simp [h]
 
-def costBucket (estReqMilli : Nat) : Nat := estReqMilli / 100
+/-- A copy that says it speaks another region's kind never comes before one that doesn't, whatever else it has. -/
+theorem right_region_first (a b : Candidate) (ha : a.region < 2) (hb : b.region ≥ 2) :
+    less (key a) (key b) = true ∧ less (key b) (key a) = false := by
+  have h : ¬ a.region ≥ 2 := by omega
+  simp [key, front, less, hb, h]
 
-def hostRank (diffHost : Bool) : Nat := if diffHost then 0 else 1
+/-- One that costs more than a request a second only plays when there's no other of its kind. -/
+theorem dear_after_cheap (a b : Candidate) (hr : (a.region ≥ 2) = (b.region ≥ 2)) (ha : dear a = false) (hb : dear b = true) :
+    less (key a) (key b) = true ∧ less (key b) (key a) = false := by
+  simp [key, front, less, hr, ha, hb]
 
-def channelRank (channels : Nat) : Nat :=
-  if channels ≥ 6 then 0
-  else if channels ≥ 3 then 1
-  else if channels == 2 then 2
-  else if channels == 1 then 3
-  else 4
+theorem less_before_the_rest : ∀ (l r x y : List Nat), less l r = true → less (l ++ x) (r ++ y) = true
+  | [], _, _, _, h => by simp [less] at h
+  | _ :: _, [], _, _, h => by simp [less] at h
+  | a :: l, b :: r, x, y, h => by
+    simp only [List.cons_append, less] at h ⊢
+    split at h
+    · rename_i e; rw [ite_eq_left e]; exact less_before_the_rest l r x y h
+    · rename_i e; rw [ite_eq_right e]; exact h
 
-/-- Lexicographic ranking: safe cost first, MP4 before MKV, lower 0.1 req/s bucket, different host, more channels. -/
-def rankBetter (a b : Candidate) : Bool :=
-  let ua := if underCap a then 0 else 1
-  let ub := if underCap b then 0 else 1
-  if ua != ub then ua < ub
-  else if containerRank a.container != containerRank b.container then containerRank a.container < containerRank b.container
-  else if costBucket a.estReqMilli != costBucket b.estReqMilli then costBucket a.estReqMilli < costBucket b.estReqMilli
-  else if hostRank a.diffHost != hostRank b.diffHost then hostRank a.diffHost < hostRank b.diffHost
-  else channelRank a.channels < channelRank b.channels
+/-- More channels never outweigh anything else. -/
+theorem channels_last (a b : Candidate) (h : less (front a) (front b) = true) : less (key a) (key b) = true :=
+  less_before_the_rest _ _ _ _ h
 
-theorem rank_prefers_safe_over_overcap (a b : Candidate)
-    (ha : underCap a = true) (hb : underCap b = false) :
-    rankBetter a b = true ∧ rankBetter b a = false := by
-  simp [rankBetter, ha, hb]
+/-- The order within one file: the region, then the channels. -/
+def trackBetter (regA chA regB chB : Nat) : Bool := less [regA, channelRank chA] [regB, channelRank chB]
 
-theorem rank_prefers_mp4_over_mkv (a b : Candidate)
-    (hu : underCap a = underCap b) (ha : a.container = .mp4) (hb : b.container = .mkv) :
-    rankBetter a b = true ∧ rankBetter b a = false := by
-  simp [rankBetter, hu, ha, hb, containerRank]
+theorem track_region_first (regA chA regB chB : Nat) (h : regA < regB) : trackBetter regA chA regB chB = true := by
+  have : regA ≠ regB := by omega
+  simp [trackBetter, less, h, this]
 
-theorem rank_prefers_diff_host_and_channels (a b : Candidate)
-    (hu : underCap a = underCap b) (hc : a.container = b.container)
-    (hb : costBucket a.estReqMilli = costBucket b.estReqMilli) :
-    (a.diffHost = true → b.diffHost = false → rankBetter a b = true) ∧
-    (a.diffHost = b.diffHost → channelRank a.channels < channelRank b.channels → rankBetter a b = true) := by
-  constructor
-  · intro ha hbb; simp [rankBetter, hu, hc, hb, ha, hbb, hostRank]
-  · intro hd hch; simp [rankBetter, hu, hc, hb, hd, hch]
+/-- The spare: [good] are the ones as cheap and as right as the best that's left, [others] all that's left. [other]: on another
+    service than the one that plays. -/
+def spareOf (other : Candidate → Bool) (good others : List Candidate) : Option Candidate := (good.find? other).or others.head?
 
-/-- Track selection within a copy: region rank first (0 exact, 1 unspecified, 2 mismatch), then channel count. -/
-def trackBetter (regA chA regB chB : Nat) : Bool :=
-  if regA != regB then regA < regB else channelRank chA < channelRank chB
+/-- Whenever a second copy fits there's a spare, a dear one too, and it's one that was opened. -/
+theorem always_a_spare (other : Candidate → Bool) (good others : List Candidate) (h : others ≠ []) : (spareOf other good others).isSome = true := by
+  cases others with
+  | nil => exact absurd rfl h
+  | cons x rest => cases hf : good.find? other <;> simp [spareOf, hf]
 
-theorem track_prefers_region_then_channels (regA chA regB chB : Nat) :
-    (regA < regB → trackBetter regA chA regB chB = true) ∧
-    (regA = regB → channelRank chA < channelRank chB → trackBetter regA chA regB chB = true) := by
-  constructor
-  · intro h; simp [trackBetter, h]; omega
-  · intro he hch; simp [trackBetter, he, hch]
+theorem spare_was_opened (other : Candidate → Bool) (good others : List Candidate) (hg : ∀ c ∈ good, c ∈ others) (c : Candidate)
+    (h : spareOf other good others = some c) : c ∈ others := by
+  unfold spareOf at h
+  cases hf : good.find? other with
+  | some d =>
+    simp [hf] at h; subst h
+    exact hg d (List.mem_of_find?_eq_some hf)
+  | none =>
+    simp [hf] at h
+    cases others with
+    | nil => simp at h
+    | cons x rest => simp at h; simp [h]
 
-/-- Closing every opened copy whose index is neither the winner nor the kept spare. -/
-def closeLosers (winner spare : Option Nat) (opened : List (Nat × Bool)) : List (Nat × Bool) :=
-  opened.map fun (idx, closed) =>
-    if some idx == winner || some idx == spare then (idx, closed) else (idx, true)
+/-- The index that was kept is only good for the file it came from: the link has to say that length again. -/
+def sameFile (expects told : Nat) : Bool := decide (expects = told)
 
-theorem parallel_losers_all_closed (winner spare : Option Nat) (opened : List (Nat × Bool)) (idx : Nat) (closed : Bool)
-    (hmem : (idx, closed) ∈ closeLosers winner spare opened)
-    (hnw : some idx ≠ winner) (hns : some idx ≠ spare) :
-    closed = true := by
-  unfold closeLosers at hmem
-  obtain ⟨⟨i, c⟩, _, heq⟩ := List.mem_map.mp hmem
-  dsimp only at heq
-  by_cases hc : (some i == winner || some i == spare) = true
-  · rw [ite_eq_left hc] at heq
-    cases heq
-    simp only [Bool.or_eq_true, beq_iff_eq] at hc
-    rcases hc with h1 | h2
-    · exact absurd h1 hnw
-    · exact absurd h2 hns
-  · rw [ite_eq_right hc] at heq
-    cases heq
-    rfl
+theorem another_file_is_refused (expects told : Nat) (h : expects ≠ told) : sameFile expects told = false := by simp [sameFile, h]
 
-/-- Fresh guard + single-use spare failover state. -/
-structure SpareState where
+/-! Taking over -/
+
+structure Spared where
   player : Player
-  spare : Option Nat
+  spare : Bool
+  failing : Bool := false     -- the one that played was lost, the spare gets ready
   deriving DecidableEq
 
-def promoteSpare (s : SpareState) (turn : Nat) (stillAllowed viewerMatches hopPermitted : Bool) : Option SpareState :=
-  match s.spare with
-  | none => none
-  | some _ =>
-    if s.player.playing && s.player.sound == .borrowed turn && stillAllowed && viewerMatches && hopPermitted then
-      some { player := s.player, spare := none }
-    else none
+/-- No borrowed sound any more. -/
+def drop (s : Spared) : Spared :=
+  { player := match s.player.sound with | .borrowed t => step s.player (.lost t) | _ => s.player, spare := false }
 
-theorem spare_requires_fresh_allow_and_viewer (s next : SpareState) (turn : Nat)
-    (stillAllowed viewerMatches hopPermitted : Bool)
-    (h : promoteSpare s turn stillAllowed viewerMatches hopPermitted = some next) :
-    stillAllowed = true ∧ viewerMatches = true ∧ hopPermitted = true := by
-  unfold promoteSpare at h
-  cases hs : s.spare with
-  | none => simp [hs] at h
-  | some _ =>
-    simp only [hs] at h
-    split at h
-    · rename_i hc
-      simp only [Bool.and_eq_true, beq_iff_eq] at hc
-      exact ⟨hc.1.1.2, hc.1.2, hc.2⟩
-    · cases h
+/-- [looking]: another language is on its way. [allowed]: 18+, the viewer, and where the spare led and what it's called, asked now. -/
+def lose (s : Spared) (looking allowed : Bool) : Spared :=
+  if s.failing then s else
+  match s.player.sound with
+  | .borrowed _ => if s.spare && !looking && allowed then { s with spare := false, failing := true } else drop s
+  | _ => drop s
 
-theorem spare_used_at_most_once (s next : SpareState) (turn : Nat)
-    (stillAllowed viewerMatches hopPermitted : Bool)
-    (h : promoteSpare s turn stillAllowed viewerMatches hopPermitted = some next) :
-    next.spare = none := by
-  unfold promoteSpare at h
-  cases hs : s.spare with
-  | none => simp [hs] at h
-  | some _ =>
-    simp only [hs] at h
-    split at h
-    · cases h; rfl
-    · cases h
+/-- [ok]: the spare has enough loaded. [allowed]: 18+ and the viewer, asked again after that wait. -/
+def arrive (s : Spared) (ok allowed : Bool) : Spared :=
+  if !s.failing then s else if ok && allowed then { s with failing := false } else drop s
 
-theorem spare_never_switches_video (s next : SpareState) (turn : Nat)
-    (stillAllowed viewerMatches hopPermitted : Bool)
-    (hp : s.player.playing = true) (hm : s.player.moved = false)
-    (h : promoteSpare s turn stillAllowed viewerMatches hopPermitted = some next) :
-    next.player.playing = true ∧ next.player.moved = false := by
-  unfold promoteSpare at h
-  cases hs : s.spare with
-  | none => simp [hs] at h
-  | some _ =>
-    simp only [hs] at h
-    split at h
-    · cases h; exact ⟨hp, hm⟩
-    · cases h
+/-- The viewer picks something else. What was on its way is closed. -/
+def leave (s : Spared) (e : Event) : Spared :=
+  let d := if s.failing then drop s else s
+  { d with player := step d.player e }
 
-/-- A blocked copy joins `without` regardless of which parallel slot opened it. -/
-def recordBlocked (url : Nat) (without : List Nat) (blocked : Bool) : List Nat :=
-  if blocked then url :: without else without
+theorem drop_is_own (s : Spared) (t : Nat) (h : s.player.sound = .borrowed t) :
+    (drop s).player.sound = .own ∧ (drop s).spare = false ∧ (drop s).failing = false := by
+  simp [drop, h, step]
 
-theorem blocked_copy_excluded_across_parallel (url : Nat) (without : List Nat) :
-    url ∈ recordBlocked url without true := by
-  simp [recordBlocked]
+/-- A spare that isn't allowed when it's needed, or no longer is when it's ready, is never heard. -/
+theorem spare_needs_a_fresh_yes (s : Spared) (looking ok : Bool) (t : Nat) (h : s.player.sound = .borrowed t) :
+    (s.failing = false → (lose s looking false).player.sound = .own) ∧ (s.failing = true → (arrive s ok false).player.sound = .own) := by
+  constructor
+  · intro hf; simp [lose, hf, h, (drop_is_own s t h).1]
+  · intro hf; simp [arrive, hf, (drop_is_own s t h).1]
+
+/-- It takes over once: losing it as well ends with the video's own sound. There's no going round. -/
+theorem no_second_spare (s : Spared) (t : Nat) (l1 l2 a1 a2 : Bool) (h : s.player.sound = .borrowed t) (hf : s.failing = false) :
+    (lose (arrive (lose s l1 a1) true true) l2 a2).player.sound = .own := by
+  by_cases hc : (s.spare && !l1 && a1) = true
+  · simp [lose, hf, h, hc, arrive, drop, step]
+  · simp [lose, hf, h, hc, arrive, drop, step]
+
+/-- Whatever the viewer picks meanwhile, nothing goes on getting ready behind it. -/
+theorem leaving_stops_it (s : Spared) (e : Event) : (leave s e).failing = false := by
+  unfold leave
+  cases hf : s.failing <;> simp [hf, drop]
+
+/-- None of it ends the video. -/
+theorem spare_goes_on (s : Spared) (looking allowed ok fresh : Bool) (h : s.player.playing = true) :
+    (lose s looking allowed).player.playing = true ∧ (arrive s ok fresh).player.playing = true := by
+  have hd : (drop s).player.playing = true := by
+    cases hs : s.player.sound <;> simp [drop, hs, step, h]
+  constructor
+  · unfold lose; split
+    · exact h
+    · split
+      · split
+        · exact h
+        · exact hd
+      · exact hd
+  · unfold arrive; split
+    · exact h
+    · split
+      · exact h
+      · exact hd
 
 /-- The languages the series' choice has after a close. A stream the viewer picked brings its own; one that started by itself
     (Play Next, a resume) changes only what the player told, and nothing when it told nothing. -/
