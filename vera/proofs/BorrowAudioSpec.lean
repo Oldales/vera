@@ -412,4 +412,26 @@ theorem ready_starts_at_once (place loaded moved : Nat) (h : readyMs ≤ loaded 
   unfold startMs
   omega
 
+/-! ## 8. Automatic resume after a switch (A2)
+
+  After switching video streams, the new player must know its duration and hold at least `resumeBufferMs` (15 s)
+  of video buffered ahead while playing before `again()` starts borrowing sound across the same connection. -/
+
+def resumeBufferMs : Nat := 15000
+
+def mayAutoBorrow (videoMs aheadMs : Nat) (isPlaying : Bool) : Bool :=
+  decide (0 < videoMs) && decide (resumeBufferMs ≤ aheadMs) && isPlaying
+
+theorem autoBorrow_waits_for_duration_and_buffer (videoMs aheadMs : Nat) (isPlaying : Bool)
+    (h : videoMs = 0 ∨ aheadMs < resumeBufferMs) :
+    mayAutoBorrow videoMs aheadMs isPlaying = false := by
+  rcases h with hv | ha
+  · simp [mayAutoBorrow, hv]
+  · have hlt : ¬ resumeBufferMs ≤ aheadMs := by omega
+    simp [mayAutoBorrow, hlt]
+
+theorem autoBorrow_never_switches_video (a : Answer) :
+    byItself a ≠ .switch := by
+  cases a <;> simp [byItself]
+
 end BorrowAudio

@@ -732,3 +732,174 @@ export function createLinkProber(deps = {}) {
     },
   };
 }
+
+// A2: prepared switches before frame 1 (PreparedSwitchSpec.lean).
+// Reuses veraLink's 60 s caches; probes sequentially (no 600 ms hedge) with hard caps of 3 per offer / 6 per playback.
+export const PREPARED_SWITCH_MS = 60000;
+export const MAX_SWITCH_PROBES_PER_OFFER = 3;
+export const MAX_SWITCH_PROBES_PER_PLAYBACK = 6;
+
+export function veraUrlHost(url) {
+  if (typeof url !== "string" || !/^https?:\/\//i.test(url)) return "";
+  try {
+    return new URL(url).hostname.toLowerCase();
+  } catch (_) {
+    const m = /^https?:\/\/([^/:?#]+)/i.exec(url);
+    return m ? m[1].toLowerCase() : "";
+  }
+}
+
+export function veraSourceKey(item, resolvedUrl = "") {
+  const finalHost = veraUrlHost(resolvedUrl);
+  const initHost = veraUrlHost(item && item.st && item.st.url);
+  const addon = String((item && item.addon) || "").trim().toLowerCase();
+  return { finalHost, initHost, host: finalHost || initHost, addon };
+}
+
+/**
+ * 1: different resolved CDN host (Tier 1)
+ * 2: different initial host (Tier 2)
+ * 3: same proxy host, different addon (Tier 3, only when allowSameProxy is true — zero-bytes case)
+ * 0: not an alternate source
+ */
+export function veraCompareSource(curItem, curResolved, candItem, candResolved, allowSameProxy = false) {
+  const cur = veraSourceKey(curItem, curResolved);
+  const cand = veraSourceKey(candItem, candResolved);
+  if (cand.finalHost && cur.finalHost && cand.finalHost !== cur.finalHost) return 1;
+  if (cand.finalHost && cur.host && cand.finalHost !== cur.host && !cur.finalHost) return 1;
+  if (cur.initHost && cand.initHost && cur.initHost !== cand.initHost) return 2;
+  if (cur.host && cand.host && cur.host !== cand.host) return 2;
+  if (allowSameProxy && cur.addon && cand.addon && cur.addon !== cand.addon) return 3;
+  return 0;
+}
+
+/**
+ * Ranks alternate-source candidates for "Try another source":
+ *   1. E2 same-file mirror on another host first
+ *   2. Tier 1 > Tier 2 > Tier 3
+ *   3. Same bitrate band (±25%) ahead of large bitrate jumps
+ *   4. Picker order
+ */
+export function rankSourceCandidates(
+  items,
+  currentItem,
+  {
+    tried = [],
+    resolvedOf = () => "",
+    mirrorKeyOf = () => "",
+    allowSameProxy = false,
+    orderFn = (list) => list,
+  } = {},
+) {
+  if (!currentItem || !Array.isArray(items) || !items.length) return [];
+  const key = (link) => String(link || "").split("?")[0];
+  const norm = (link) => (String(link || "").startsWith("#") ? String(link || "") : `#${link}`);
+  const curLink = currentItem.st && currentItem.st.deepLinks && currentItem.st.deepLinks.player;
+  const curKey = curLink ? key(norm(curLink)) : "";
+  const seen = new Set((Array.isArray(tried) ? tried : []).map((l) => key(norm(l))));
+  if (curKey) seen.add(curKey);
+  const curUrl = (currentItem.st && currentItem.st.url) || "";
+  const curResolved = resolvedOf(curUrl) || "";
+  const curRes = (currentItem.d && currentItem.d.res) || 0;
+  const curRate = (currentItem.d && currentItem.d.rate) || 0;
+  const curMirror = mirrorKeyOf(currentItem) || "";
+
+  const ordered = orderFn(items.slice());
+  const ranked = [];
+  for (let idx = 0; idx < ordered.length; idx++) {
+    const x = ordered[idx];
+    if (!x || x === currentItem || !x.st || !x.st.deepLinks || !x.st.deepLinks.player) continue;
+    if (x.d && x.d.offTitle) continue;
+    const xKey = key(norm(x.st.deepLinks.player));
+    if (!xKey || seen.has(xKey)) continue;
+    const sameMirror = !!(curMirror && mirrorKeyOf(x) === curMirror);
+    const xRes = (x.d && x.d.res) || 0;
+    if (!sameMirror && curRes > 0 && xRes !== curRes) continue;
+    const xResolved = resolvedOf(x.st.url || "") || "";
+    const tier = veraCompareSource(currentItem, curResolved, x, xResolved, allowSameProxy);
+    if (!tier) continue;
+    const xRate = (x.d && x.d.rate) || 0;
+    const nearRate = curRate > 0 && xRate > 0 && xRate >= curRate * 0.75 && xRate <= curRate * 1.25;
+    ranked.push({ item: x, sameMirror, tier, nearRate, idx, resolvedUrl: xResolved });
+  }
+  ranked.sort((a, b) =>
+    (b.sameMirror ? 1 : 0) - (a.sameMirror ? 1 : 0) ||
+    a.tier - b.tier ||
+    (b.nearRate ? 1 : 0) - (a.nearRate ? 1 : 0) ||
+    a.idx - b.idx,
+  );
+  return ranked.map((r) => r.item);
+}
+
+/** PreparedSwitchSpec.lean `usable`: 60 s TTL, same playbackId, viewer, adultOn, and ownership. */
+export function preparedSwitchUsable(entry, now) {
+  return !!entry && !!now && !!entry.playbackId &&
+    entry.playbackId === now.playbackId &&
+    entry.viewer === now.viewer &&
+    entry.adultOn === now.adultOn &&
+    now.own === true &&
+    now.clock < entry.at + PREPARED_SWITCH_MS;
+}
+
+/**
+ * Sequentially probes up to 3 candidates (and at most 6 total per playback) without hedging.
+ * Calls checkAllowed(item) before probing AND after await; reuses <60 s prober.known hits without counting a new probe.
+ */
+export async function prepareSwitchCandidate({
+  candidates,
+  prober,
+  checkAllowed = () => "allow",
+  now = () => Date.now(),
+  maxOfferProbes = MAX_SWITCH_PROBES_PER_OFFER,
+  maxPlaybackProbes = MAX_SWITCH_PROBES_PER_PLAYBACK,
+  playbackProbesUsed = 0,
+  budgetMs = 8000,
+  perProbeMs = 5500,
+  isCurrent = () => true,
+  hostAllowed = () => true,
+  setTimeoutFn = (fn, ms) => (typeof setTimeout === "function" ? setTimeout(fn, ms) : null),
+  clearTimeoutFn = (id) => { if (typeof clearTimeout === "function") clearTimeout(id); },
+} = {}) {
+  const list = Array.isArray(candidates) ? candidates : [];
+  const deadline = budgetMs > 0 ? now() + budgetMs : Infinity;
+  let probesUsed = 0;
+  for (let i = 0; i < list.length; i++) {
+    if (!isCurrent()) return { picked: null, resolvedUrl: "", probesUsed, cached: false, aborted: true };
+    const item = list[i];
+    if (!item || !item.st || !item.st.deepLinks || !item.st.deepLinks.player) continue;
+    if (checkAllowed(item) !== "allow") continue;
+    const url = item.st.url || "";
+    const k = prober && prober.known && url ? prober.known.get(url) : null;
+    const hasFreshCache = !!(k && now() - k.at < PREPARED_SWITCH_MS);
+    if (!hasFreshCache) {
+      if (probesUsed >= maxOfferProbes || playbackProbesUsed + probesUsed >= maxPlaybackProbes) break;
+      if (now() >= deadline) break;
+      if (!hostAllowed(item)) continue;
+      probesUsed++;
+    }
+    const rem = Math.max(0, Math.min(perProbeMs, deadline - now()));
+    if (!hasFreshCache && rem <= 0) break;
+    let timer = null;
+    let why;
+    try {
+      const p = hasFreshCache ? k.answer : prober.prime(item);
+      why = rem < Infinity
+        ? await Promise.race([
+            p,
+            new Promise((r) => { timer = setTimeoutFn(() => r("timeout"), rem); }),
+          ])
+        : await p;
+    } catch (_) {
+      why = "dead (no answer)";
+    } finally {
+      if (timer != null) clearTimeoutFn(timer);
+    }
+    if (!isCurrent()) return { picked: null, resolvedUrl: "", probesUsed, cached: false, aborted: true };
+    if (why === "") {
+      if (checkAllowed(item) !== "allow") continue;
+      const resolvedUrl = prober && typeof prober.resolved === "function" ? (prober.resolved(url) || "") : "";
+      return { picked: item, resolvedUrl, probesUsed, cached: hasFreshCache, aborted: false, at: now() };
+    }
+  }
+  return { picked: null, resolvedUrl: "", probesUsed, cached: false, aborted: false };
+}

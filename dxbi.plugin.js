@@ -9425,6 +9425,177 @@ function createLinkProber(deps = {}) {
     },
   };
 }
+
+// A2: prepared switches before frame 1 (PreparedSwitchSpec.lean).
+// Reuses veraLink's 60 s caches; probes sequentially (no 600 ms hedge) with hard caps of 3 per offer / 6 per playback.
+const PREPARED_SWITCH_MS = 60000;
+const MAX_SWITCH_PROBES_PER_OFFER = 3;
+const MAX_SWITCH_PROBES_PER_PLAYBACK = 6;
+
+function veraUrlHost(url) {
+  if (typeof url !== "string" || !/^https?:\/\//i.test(url)) return "";
+  try {
+    return new URL(url).hostname.toLowerCase();
+  } catch (_) {
+    const m = /^https?:\/\/([^/:?#]+)/i.exec(url);
+    return m ? m[1].toLowerCase() : "";
+  }
+}
+
+function veraSourceKey(item, resolvedUrl = "") {
+  const finalHost = veraUrlHost(resolvedUrl);
+  const initHost = veraUrlHost(item && item.st && item.st.url);
+  const addon = String((item && item.addon) || "").trim().toLowerCase();
+  return { finalHost, initHost, host: finalHost || initHost, addon };
+}
+
+/**
+ * 1: different resolved CDN host (Tier 1)
+ * 2: different initial host (Tier 2)
+ * 3: same proxy host, different addon (Tier 3, only when allowSameProxy is true — zero-bytes case)
+ * 0: not an alternate source
+ */
+function veraCompareSource(curItem, curResolved, candItem, candResolved, allowSameProxy = false) {
+  const cur = veraSourceKey(curItem, curResolved);
+  const cand = veraSourceKey(candItem, candResolved);
+  if (cand.finalHost && cur.finalHost && cand.finalHost !== cur.finalHost) return 1;
+  if (cand.finalHost && cur.host && cand.finalHost !== cur.host && !cur.finalHost) return 1;
+  if (cur.initHost && cand.initHost && cur.initHost !== cand.initHost) return 2;
+  if (cur.host && cand.host && cur.host !== cand.host) return 2;
+  if (allowSameProxy && cur.addon && cand.addon && cur.addon !== cand.addon) return 3;
+  return 0;
+}
+
+/**
+ * Ranks alternate-source candidates for "Try another source":
+ *   1. E2 same-file mirror on another host first
+ *   2. Tier 1 > Tier 2 > Tier 3
+ *   3. Same bitrate band (±25%) ahead of large bitrate jumps
+ *   4. Picker order
+ */
+function rankSourceCandidates(
+  items,
+  currentItem,
+  {
+    tried = [],
+    resolvedOf = () => "",
+    mirrorKeyOf = () => "",
+    allowSameProxy = false,
+    orderFn = (list) => list,
+  } = {},
+) {
+  if (!currentItem || !Array.isArray(items) || !items.length) return [];
+  const key = (link) => String(link || "").split("?")[0];
+  const norm = (link) => (String(link || "").startsWith("#") ? String(link || "") : `#${link}`);
+  const curLink = currentItem.st && currentItem.st.deepLinks && currentItem.st.deepLinks.player;
+  const curKey = curLink ? key(norm(curLink)) : "";
+  const seen = new Set((Array.isArray(tried) ? tried : []).map((l) => key(norm(l))));
+  if (curKey) seen.add(curKey);
+  const curUrl = (currentItem.st && currentItem.st.url) || "";
+  const curResolved = resolvedOf(curUrl) || "";
+  const curRes = (currentItem.d && currentItem.d.res) || 0;
+  const curRate = (currentItem.d && currentItem.d.rate) || 0;
+  const curMirror = mirrorKeyOf(currentItem) || "";
+
+  const ordered = orderFn(items.slice());
+  const ranked = [];
+  for (let idx = 0; idx < ordered.length; idx++) {
+    const x = ordered[idx];
+    if (!x || x === currentItem || !x.st || !x.st.deepLinks || !x.st.deepLinks.player) continue;
+    if (x.d && x.d.offTitle) continue;
+    const xKey = key(norm(x.st.deepLinks.player));
+    if (!xKey || seen.has(xKey)) continue;
+    const sameMirror = !!(curMirror && mirrorKeyOf(x) === curMirror);
+    const xRes = (x.d && x.d.res) || 0;
+    if (!sameMirror && curRes > 0 && xRes !== curRes) continue;
+    const xResolved = resolvedOf(x.st.url || "") || "";
+    const tier = veraCompareSource(currentItem, curResolved, x, xResolved, allowSameProxy);
+    if (!tier) continue;
+    const xRate = (x.d && x.d.rate) || 0;
+    const nearRate = curRate > 0 && xRate > 0 && xRate >= curRate * 0.75 && xRate <= curRate * 1.25;
+    ranked.push({ item: x, sameMirror, tier, nearRate, idx, resolvedUrl: xResolved });
+  }
+  ranked.sort((a, b) =>
+    (b.sameMirror ? 1 : 0) - (a.sameMirror ? 1 : 0) ||
+    a.tier - b.tier ||
+    (b.nearRate ? 1 : 0) - (a.nearRate ? 1 : 0) ||
+    a.idx - b.idx,
+  );
+  return ranked.map((r) => r.item);
+}
+
+/** PreparedSwitchSpec.lean `usable`: 60 s TTL, same playbackId, viewer, adultOn, and ownership. */
+function preparedSwitchUsable(entry, now) {
+  return !!entry && !!now && !!entry.playbackId &&
+    entry.playbackId === now.playbackId &&
+    entry.viewer === now.viewer &&
+    entry.adultOn === now.adultOn &&
+    now.own === true &&
+    now.clock < entry.at + PREPARED_SWITCH_MS;
+}
+
+/**
+ * Sequentially probes up to 3 candidates (and at most 6 total per playback) without hedging.
+ * Calls checkAllowed(item) before probing AND after await; reuses <60 s prober.known hits without counting a new probe.
+ */
+async function prepareSwitchCandidate({
+  candidates,
+  prober,
+  checkAllowed = () => "allow",
+  now = () => Date.now(),
+  maxOfferProbes = MAX_SWITCH_PROBES_PER_OFFER,
+  maxPlaybackProbes = MAX_SWITCH_PROBES_PER_PLAYBACK,
+  playbackProbesUsed = 0,
+  budgetMs = 8000,
+  perProbeMs = 5500,
+  isCurrent = () => true,
+  hostAllowed = () => true,
+  setTimeoutFn = (fn, ms) => (typeof setTimeout === "function" ? setTimeout(fn, ms) : null),
+  clearTimeoutFn = (id) => { if (typeof clearTimeout === "function") clearTimeout(id); },
+} = {}) {
+  const list = Array.isArray(candidates) ? candidates : [];
+  const deadline = budgetMs > 0 ? now() + budgetMs : Infinity;
+  let probesUsed = 0;
+  for (let i = 0; i < list.length; i++) {
+    if (!isCurrent()) return { picked: null, resolvedUrl: "", probesUsed, cached: false, aborted: true };
+    const item = list[i];
+    if (!item || !item.st || !item.st.deepLinks || !item.st.deepLinks.player) continue;
+    if (checkAllowed(item) !== "allow") continue;
+    const url = item.st.url || "";
+    const k = prober && prober.known && url ? prober.known.get(url) : null;
+    const hasFreshCache = !!(k && now() - k.at < PREPARED_SWITCH_MS);
+    if (!hasFreshCache) {
+      if (probesUsed >= maxOfferProbes || playbackProbesUsed + probesUsed >= maxPlaybackProbes) break;
+      if (now() >= deadline) break;
+      if (!hostAllowed(item)) continue;
+      probesUsed++;
+    }
+    const rem = Math.max(0, Math.min(perProbeMs, deadline - now()));
+    if (!hasFreshCache && rem <= 0) break;
+    let timer = null;
+    let why;
+    try {
+      const p = hasFreshCache ? k.answer : prober.prime(item);
+      why = rem < Infinity
+        ? await Promise.race([
+            p,
+            new Promise((r) => { timer = setTimeoutFn(() => r("timeout"), rem); }),
+          ])
+        : await p;
+    } catch (_) {
+      why = "dead (no answer)";
+    } finally {
+      if (timer != null) clearTimeoutFn(timer);
+    }
+    if (!isCurrent()) return { picked: null, resolvedUrl: "", probesUsed, cached: false, aborted: true };
+    if (why === "") {
+      if (checkAllowed(item) !== "allow") continue;
+      const resolvedUrl = prober && typeof prober.resolved === "function" ? (prober.resolved(url) || "") : "";
+      return { picked: item, resolvedUrl, probesUsed, cached: hasFreshCache, aborted: false, at: now() };
+    }
+  }
+  return { picked: null, resolvedUrl: "", probesUsed, cached: false, aborted: false };
+}
 /* VERA:END vera/picker/route-health.js */
 /* VERA:BEGIN vera/picker/play-watch.js */
 // How a stream is doing in the computer's player, looked at once a second after a Play (vera/proofs/PlayWatchSpec.lean).
@@ -76134,6 +76305,113 @@ function createMoods(deps = {}) {
         quickPlay.veraAudioWish = link ? { link: veraAudioKey(link), name, viewer: list.viewer, lacking } : null;
         return { copies: veraAudioCopies(list.items, name, list.opts), link: link && !link.startsWith("#") ? "#" + link : link };
       },
+      // A2: prepare a switch candidate before showing any loading-screen offer.
+      // Checks usability, Kids hidden, and live 18+ verdict before probing and again after; probes sequentially (max 3/offer,
+      // max 6/playback, zero parallel hedge); reuses veraLink's 60 s cache; checks resolved destination before returning.
+      async veraPrepareSwitch(what, kind, opts = {}) {
+        const ps = phoneStreams;
+        const sel = ps && ps.state && ps.state.selected;
+        const videoId = (what && what.videoId) || (sel && sel.streamPath && sel.streamPath.id) || "";
+        if (!ps || !videoId || !sel || !sel.streamPath || sel.streamPath.id !== videoId) return null;
+        if (typeof veraLink === "undefined" || typeof prepareSwitchCandidate !== "function") return null;
+        const viewer = window.__dxbi?.veraViewer?.() || "";
+        const adultOn = veraAdultOptIn();
+        const mp = sel.metaPath;
+        const kidsBlocked = () => {
+          try {
+            return typeof restrict !== "undefined" && restrict && typeof restrict.kidsAge === "function" &&
+              restrict.kidsAge() && !restrict.unlocked && mp && typeof restrict.isHidden === "function" &&
+              !!restrict.isHidden(mp.type, mp.id);
+          } catch (_) { return true; }
+        };
+        if (kidsBlocked()) return null;
+        const hash = (l) => (String(l).startsWith("#") ? String(l) : `#${l}`);
+        const key = (l) => String(l || "").split("?")[0];
+        const currentLink = opts.currentLink || (what && what.hash) || "";
+        const curKey = key(hash(currentLink));
+        const nowItem = ps.items.find((x) => x && x.st && x.st.deepLinks && key(hash(x.st.deepLinks.player)) === curKey);
+        if (!nowItem || nowItem.torrent) return null;
+        const veraMeta = veraReadyMeta(ps.state);
+        const isCurrent = () => (window.__dxbi?.veraViewer?.() || "") === viewer && veraAdultOptIn() === adultOn && !kidsBlocked();
+        const checkAllowed = (x) => (isCurrent() ? veraItemAdultVerdict(x, veraMeta, { videoId }) : "deny");
+        const triedSet = new Set((Array.isArray(opts.tried) ? opts.tried : []).map((l) => key(hash(l))));
+        if (curKey) triedSet.add(curKey);
+        const isDead = typeof veraLast !== "undefined" && typeof veraLast.isFailedRoute === "function"
+          ? (x) => veraLast.isFailedRoute(videoId, x && x.st && x.st.deepLinks && x.st.deepLinks.player)
+          : () => false;
+        const allowed = veraNamedPool(ps.items.filter((x) =>
+          isUsableStream(x, false) && !isDead(x) && checkAllowed(x) === "allow" && !triedSet.has(key(hash(x.st.deepLinks.player))),
+        ));
+        let candidates = [];
+        let lightestFallback = false;
+        if (kind === "source") {
+          candidates = rankSourceCandidates(allowed.filter((x) => veraPick.playable(x.d)), nowItem, {
+            tried: [...triedSet],
+            resolvedOf: (u) => veraLink.resolved(u),
+            mirrorKeyOf: (x) => (typeof veraPick !== "undefined" && veraPick.mirrorKey ? veraPick.mirrorKey(x) : ""),
+            allowSameProxy: opts.reason === "zero_bytes",
+            orderFn: (l) => (typeof veraPick !== "undefined" && veraPick.order ? veraPick.order(l, { ...ps.options, torrents: false, _net: 0 }) : l),
+          }).slice(0, 6);
+        } else if (kind === "lighter") {
+          const tier = (x) => veraPick.langFit(x.d, ps.options).tier;
+          const lighterAll = allowed.filter((x) =>
+            x !== nowItem && x.d.rate > 0 && x.d.res > 0 &&
+            !(nowItem.d.res > 0 && x.d.res > nowItem.d.res) &&
+            !(nowItem.d.rate > 0 && x.d.rate >= nowItem.d.rate) &&
+            !x.d.offTitle && (!x.d.multiEp || nowItem.d.multiEp) &&
+            (x.d.instant || !nowItem.d.instant) && veraPick.playable(x.d) && tier(x) >= tier(nowItem),
+          );
+          const within = lighterAll.filter((x) => x.d.res <= ps.options.limit);
+          const pool = veraLast.healthyPool(within.length ? within : lighterAll, videoId);
+          const measured = Number(opts.measuredMbps) || 0;
+          const pct = opts.network === "wifi" || opts.network === "ethernet" ? 70 : 60;
+          const fit = (x) => measured > 0 && Math.round(x.d.rate * 10) * 100 <= Math.round(measured * 10) * pct;
+          const bestSort = (a, b) => (b.d.res - a.d.res) || (b.d.rate - a.d.rate);
+          const fitting = pool.filter(fit).sort(bestSort);
+          if (fitting.length) {
+            candidates = fitting.slice(0, 6);
+          } else if (pool.length) {
+            lightestFallback = true;
+            candidates = [pool.slice().sort((a, b) => a.d.rate - b.d.rate)[0]];
+          }
+        } else {
+          return null;
+        }
+        if (!candidates.length) return { picked: null, probesUsed: 0 };
+        const result = await prepareSwitchCandidate({
+          candidates,
+          prober: veraLink,
+          checkAllowed,
+          playbackProbesUsed: Number(opts.playbackProbesUsed) || 0,
+          maxOfferProbes: 3,
+          maxPlaybackProbes: 6,
+          budgetMs: 6000,
+          isCurrent,
+        });
+        if (!result.picked || !isCurrent()) return { picked: null, probesUsed: result.probesUsed };
+        const playerLink = hash(result.picked.st.deepLinks.player);
+        const dests = result.resolvedUrl ? [result.resolvedUrl] : [];
+        if (dests.length && typeof veraPlayerLinkVerdict === "function") {
+          const check = await veraPlayerLinkVerdict(playerLink, { meta: veraMeta, destinations: dests });
+          if (check.verdict !== "allow" || !isCurrent()) return { picked: null, probesUsed: result.probesUsed };
+        }
+        const curHost = veraSourceKey(nowItem, veraLink.resolved(nowItem.st.url || "")).host;
+        const candHost = veraSourceKey(result.picked, result.resolvedUrl).host;
+        const sameRes = !!(nowItem.d.res > 0 && result.picked.d.res === nowItem.d.res);
+        return {
+          picked: {
+            link: playerLink,
+            label: quickPlay.label(result.picked.d),
+            res: result.picked.d.res || 0,
+            mbps: result.picked.d.rate > 0 ? Math.round(result.picked.d.rate * 10) / 10 : 0,
+            sameRes,
+            differentHost: !!(curHost && candHost && curHost !== candHost),
+            lightestFallback,
+            at: result.at,
+          },
+          probesUsed: result.probesUsed,
+        };
+      },
       // Playing one of those: like Just press Play, the next best are kept in case it won't play.
       // A library file: its stream from the library addon, played as this episode (so its progress
       // and Continue Watching are the show's)
@@ -77483,8 +77761,16 @@ function createMoods(deps = {}) {
       // (18+ may have been switched off while the links were checked)
       if (good) {
         const verdict = veraItemAdultVerdict(good, veraMeta, { videoId });
-        veraAdultPass(good.st.deepLinks.player, verdict);
         if (verdict !== "allow") return none();
+        // (A2: when confirming a prepared offer, re-verify any resolved redirect destination too)
+        if (exact && lends && typeof veraLink !== "undefined" && typeof veraLink.resolved === "function") {
+          const dest = veraLink.resolved(good.st.url || "");
+          if (dest) {
+            const destCheck = await veraPlayerLinkVerdict(hash(good.st.deepLinks.player), { meta: veraMeta, destinations: [dest] });
+            if (destCheck.verdict !== "allow") return none();
+          }
+        }
+        veraAdultPass(good.st.deepLinks.player, verdict);
       }
       if (!good) return none();
       if (current && !current()) none(); // (whoever asked has gone on)

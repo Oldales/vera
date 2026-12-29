@@ -20,7 +20,12 @@ object BorrowRules {
     const val CLOSE_MS = 500L
     /** With less sound than this ahead, the next stretch of the file is read whole */
     const val FRONT_MS = 15_000L
+    /** Video buffered ahead required before automatic borrowed-audio resume starts (BorrowAudioSpec.lean section 8). */
+    const val RESUME_BUFFER_MS = 15_000L
     const val SIDE_BY_SIDE = 100
+
+    fun mayAutoBorrow(videoMs: Long, aheadMs: Long, isPlaying: Boolean): Boolean =
+        videoMs > 0L && aheadMs >= RESUME_BUFFER_MS && isPlaying
 
     fun sameLength(videoMs: Long, copyMs: Long) = videoMs > 0 && copyMs > 0 && kotlin.math.abs(videoMs - copyMs) <= CLOSE_MS
 

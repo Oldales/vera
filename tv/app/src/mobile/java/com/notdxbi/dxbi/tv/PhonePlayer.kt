@@ -102,7 +102,63 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
     // Vera: a finished download the page handed over (VeraSaved.kt): read from the phone, its time going to the
     // page as any stream's does; its own place and watched mark are kept too
     // Vera (REV 88): a stream from the internet's connection, buffers and log (VeraPlayback.kt)
-    private val veraPlayback by lazy { VeraPlayback(host, stream, saved = veraSavedId != null) }
+    private val veraPlayback by lazy {
+        VeraPlayback(host, stream, saved = veraSavedId != null, prepareSwitch = ::prepareSwitchOffer)
+    }
+
+    private suspend fun prepareSwitchOffer(
+        kind: String,
+        reason: com.notdxbi.dxbi.tv.playback.VeraSlowStart.StartupReason,
+        measuredMbps: Double,
+        network: String,
+        playbackProbesUsed: Int,
+    ): Pair<com.notdxbi.dxbi.tv.playback.PreparedSwitchOffer?, Int>? {
+        val app = com.notdxbi.dxbi.tv.phone.ui.library.VeraSaved.stremio ?: return null
+        val what = JSONObject()
+            .put("type", stream.optString("metaType"))
+            .put("metaId", stream.optString("veraTitle"))
+            .put("videoId", stream.optString("videoId"))
+            .put("hash", stream.optString("hash"))
+        val reasonKey = when (reason) {
+            com.notdxbi.dxbi.tv.playback.VeraSlowStart.StartupReason.KNOWN_SLOW -> "known_slow"
+            com.notdxbi.dxbi.tv.playback.VeraSlowStart.StartupReason.ZERO_BYTES -> "zero_bytes"
+            com.notdxbi.dxbi.tv.playback.VeraSlowStart.StartupReason.SLOW_SERVER -> "slow_server"
+            else -> "slow_start"
+        }
+        val tried = org.json.JSONArray()
+        stream.optJSONArray("veraTried")?.let { arr ->
+            for (i in 0 until arr.length()) arr.optString(i).takeIf { it.isNotEmpty() }?.let(tried::put)
+        }
+        val opts = JSONObject()
+            .put("currentLink", stream.optString("hash"))
+            .put("reason", reasonKey)
+            .put("measuredMbps", measuredMbps)
+            .put("network", network)
+            .put("playbackId", stream.optString("playbackId"))
+            .put("playbackProbesUsed", playbackProbesUsed)
+            .put("tried", tried)
+        val who = stream.optString("viewer")
+        val reply = (if (who.isEmpty()) app.veraCall("phone.veraPrepareSwitch", what, kind, opts)
+            else app.veraCallForViewer(who, "phone.veraPrepareSwitch", what, kind, opts)) as? JSONObject ?: return null
+        val probesUsed = reply.optInt("probesUsed", 0)
+        val picked = reply.optJSONObject("picked") ?: return (null to probesUsed)
+        val link = picked.optString("link").takeIf { it.isNotEmpty() } ?: return (null to probesUsed)
+        val choice = com.notdxbi.dxbi.tv.playback.VeraQualityChoice(
+            link = link,
+            label = picked.optString("label"),
+            res = picked.optInt("res", 0),
+            mbps = picked.optDouble("mbps", 0.0).takeIf { it.isFinite() && it > 0.0 } ?: 0.0,
+            current = false,
+        )
+        val offer = com.notdxbi.dxbi.tv.playback.PreparedSwitchOffer(
+            choice = choice,
+            reason = reason,
+            lightestFallback = picked.optBoolean("lightestFallback", false),
+            sameRes = picked.optBoolean("sameRes", false),
+            differentHost = picked.optBoolean("differentHost", false),
+        )
+        return offer to probesUsed
+    }
 
     private val veraSavedId = if (offlineId != null) null else stream.optString("url").takeIf { it.isNotEmpty() }?.let { u -> Downloads.items.value.firstOrNull { it.done && it.stream.optString("url") == u }?.id }
 

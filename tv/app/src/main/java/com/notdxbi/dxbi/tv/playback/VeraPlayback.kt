@@ -33,6 +33,12 @@ import androidx.media3.exoplayer.LoadControl
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import org.json.JSONObject
@@ -65,6 +71,7 @@ internal class VeraPlayback(
     private val stream: JSONObject,
     saved: Boolean,
     private val tv: Boolean = false,
+    private val prepareSwitch: (suspend (kind: String, reason: VeraSlowStart.StartupReason, measuredMbps: Double, network: String, playbackProbesUsed: Int) -> Pair<PreparedSwitchOffer?, Int>?)? = null,
 ) {
     private val activity get() = host.activity
     private val url = stream.optString("url")
@@ -77,6 +84,7 @@ internal class VeraPlayback(
         ) == null &&
         Uri.parse(url).let { (it.scheme == "http" || it.scheme == "https") && Util.inferContentType(it) == C.CONTENT_TYPE_OTHER }
     private val main = Handler(Looper.getMainLooper())
+    private val scope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
     private var exo: ExoPlayer? = null
     private var client: OkHttpClient? = null
     private var closed = false
@@ -99,6 +107,9 @@ internal class VeraPlayback(
         override fun recordPlayed(bucket: String, handle: Long?, fileMbps: Double) {
             VeraNetSpeed.recordPlayed(activity, bucket, handle, fileMbps)
         }
+
+        override fun peekRaw(bucket: String, handle: Long?): VeraRawNetSpeed? =
+            VeraNetSpeed.peekRawFor(activity, bucket, handle)
     }
 
     private val retryTracker = RetryEpisodeTracker(clock = { SystemClock.elapsedRealtime() })
@@ -112,6 +123,8 @@ internal class VeraPlayback(
         lighter = if (tv) emptyList() else parseQualityChoices(stream, "veraLighter"),
         initialFileMbps = parseInitialFileMbps(stream),
         tv = tv,
+        sourceTries = stream.optInt("veraSourceTries", 0),
+        prepareExternal = !tv && prepareSwitch != null,
         learner = learner,
         clock = { SystemClock.elapsedRealtime() },
         nanoClock = { System.nanoTime() },
@@ -146,6 +159,18 @@ internal class VeraPlayback(
                     pending = null
                 }
                 is PlaybackHealthEngine.Effect.ShowTvDowngradeToast -> host.flash(veraTvDowngradeToast(effect.choice), 5500L)
+                is PlaybackHealthEngine.Effect.PrepareSwitch -> {
+                    val fn = prepareSwitch ?: continue
+                    scope.launch {
+                        val answer = runCatching {
+                            withTimeoutOrNull(7_000L) {
+                                fn(effect.kind, effect.reason, effect.measuredMbps, effect.network, effect.playbackProbesUsed)
+                            }
+                        }.getOrNull()
+                        if (closed) return@launch
+                        health.onPrepareSwitchResult(effect.reason, answer?.first, answer?.second ?: 0)
+                    }
+                }
                 is PlaybackHealthEngine.Effect.RecordStall,
                 is PlaybackHealthEngine.Effect.RecordHealthy,
                 is PlaybackHealthEngine.Effect.RecordPlayed -> Unit
@@ -416,14 +441,17 @@ internal class VeraPlayback(
      * connection is far too slow, or after stops
      */
     var controls: Controls? = null
-    private var offered: VeraQualityChoice? = null
+    private var offered: SwitchOfferUi? = null
 
     private fun acceptDowngrade() {
         val target = health.onDowngradeAccepted() ?: return
+        val ui = health.acceptedOfferUi()
         PlaybackBus.veraSwitch = target.link
-        PlaybackBus.veraSwitchLabel = veraDowngradeTier(target)
-        PlaybackBus.veraSwitchMaxMbps = health.offerBudgetMbps
-        PlaybackBus.veraSwitchSlowStart = health.offerFromStart
+        PlaybackBus.veraSwitchLabel = ui?.switchLabel ?: veraDowngradeTier(target)
+        PlaybackBus.veraSwitchMaxMbps = if (ui?.isSource == true) 0.0 else health.offerBudgetMbps
+        PlaybackBus.veraSwitchSlowStart = if (ui != null) ui.fromStart && !ui.isSource else health.offerFromStart
+        PlaybackBus.veraSwitchSource = ui?.isSource == true
+        PlaybackBus.veraSwitchExact = ui?.exact == true
         host.finishWith()
     }
 
@@ -435,16 +463,17 @@ internal class VeraPlayback(
             if (text != null) line.text = text
             close.visibility = if (ui.showCloseButton) View.VISIBLE else View.GONE
         }
-        renderDowngrade(ui.downgradeChoice)
+        renderDowngrade(ui.offerUi)
     }
 
-    private fun renderDowngrade(target: VeraQualityChoice?) {
-        if (tv || target == offered) return
-        offered = target
+    private fun renderDowngrade(ui: SwitchOfferUi?) {
+        if (tv || ui == offered) return
+        offered = ui
         controls?.lighterOffer(
-            target?.let { veraDowngradeAction(it, health.sameResolution(it)) },
+            ui?.text,
             onSwitch = ::acceptDowngrade,
-            onDismiss = { renderDowngrade(health.onDowngradeDismissed().downgradeChoice) },
+            onDismiss = { renderDowngrade(health.onDowngradeDismissed().offerUi) },
+            headline = ui?.headline ?: "Slow connection",
         )
     }
 
@@ -467,6 +496,7 @@ internal class VeraPlayback(
                     bufferedPositionMs = exo.bufferedPosition,
                     durationMs = exo.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: -1L,
                     inPip = pip,
+                    curtainTimedOut = controls?.isCurtainTimedOut() == true,
                 ),
             )
             execute(res.effects)
@@ -559,6 +589,7 @@ internal class VeraPlayback(
         // (REV 104: closed before its first picture, its times go)
         VeraPlayTiming.ended(timing)
         health.onRelease()
+        scope.cancel()
         main.removeCallbacksAndMessages(null)
         exo?.removeListener(listener)
         if (listening) runCatching { activity.getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(callback) }
@@ -1142,8 +1173,64 @@ private fun veraDowngradeRate(choice: VeraQualityChoice): String =
 internal fun veraDowngradeAction(choice: VeraQualityChoice, sameResolution: Boolean = false): String =
     "Switch to ${if (sameResolution) "a lighter " else ""}${veraDowngradeTier(choice)}${veraDowngradeRate(choice)}"
 
-internal fun veraTvDowngradeToast(choice: VeraQualityChoice): String =
-    "Slow connection · Open Quality to switch to ${veraDowngradeTier(choice)}${veraDowngradeRate(choice)}"
+/** A2 wording table for both loading-screen and mid-playback offers (Vera's short, honest copy). */
+internal fun veraOfferUi(
+    choice: VeraQualityChoice,
+    reason: VeraSlowStart.StartupReason,
+    lightestFallback: Boolean = false,
+    sameRes: Boolean = false,
+): SwitchOfferUi = when (reason) {
+    VeraSlowStart.StartupReason.ZERO_BYTES -> SwitchOfferUi(
+        choice = choice,
+        headline = "Taking a while",
+        text = "Try another source",
+        switchLabel = "Trying another source…",
+        isSource = true,
+        fromStart = true,
+        exact = true,
+    )
+    VeraSlowStart.StartupReason.SLOW_SERVER -> SwitchOfferUi(
+        choice = choice,
+        headline = "Slow source",
+        text = "Try another source",
+        switchLabel = "Trying another source…",
+        isSource = true,
+        fromStart = true,
+        exact = true,
+    )
+    VeraSlowStart.StartupReason.KNOWN_SLOW,
+    VeraSlowStart.StartupReason.SLOW_START,
+    VeraSlowStart.StartupReason.NONE -> if (lightestFallback) {
+        SwitchOfferUi(
+            choice = choice,
+            headline = "Lightest available",
+            text = "${veraDowngradeTier(choice)}${veraDowngradeRate(choice)}, may still pause",
+            switchLabel = "Switching to ${veraDowngradeTier(choice)}…",
+            isSource = false,
+            fromStart = reason != VeraSlowStart.StartupReason.NONE,
+            lightestFallback = true,
+            exact = true,
+        )
+    } else {
+        SwitchOfferUi(
+            choice = choice,
+            headline = "Slow connection",
+            text = veraDowngradeAction(choice, sameRes),
+            switchLabel = if (sameRes) "Switching to lighter ${veraDowngradeTier(choice)}…" else "Switching to ${veraDowngradeTier(choice)}…",
+            isSource = false,
+            fromStart = reason != VeraSlowStart.StartupReason.NONE,
+            lightestFallback = false,
+            exact = true,
+        )
+    }
+}
+
+internal fun veraTvDowngradeToast(choice: VeraQualityChoice, lightestFallback: Boolean = false, reason: VeraSlowStart.StartupReason = VeraSlowStart.StartupReason.NONE): String = when (reason) {
+    VeraSlowStart.StartupReason.ZERO_BYTES -> "Taking a while · Try another source in Quality"
+    VeraSlowStart.StartupReason.SLOW_SERVER -> "Slow source · Try another source in Quality"
+    else -> if (lightestFallback) "Lightest available: ${veraDowngradeTier(choice)}${veraDowngradeRate(choice)}, may still pause"
+    else "Slow connection · Open Quality to switch to ${veraDowngradeTier(choice)}${veraDowngradeRate(choice)}"
+}
 
 /** (REV 143) The response header the stream client's network interceptor adds: its socket's network epoch */
 internal const val CONN_EPOCH_HEADER = "X-Vera-Conn-Epoch"

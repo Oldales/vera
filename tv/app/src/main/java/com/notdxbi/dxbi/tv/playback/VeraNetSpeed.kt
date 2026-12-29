@@ -202,6 +202,13 @@ internal object VeraNetSpeed {
         core.peek(bucket, handle, System.currentTimeMillis())
     }
 
+    /** Read-only raw learned speed on [bucket] for [handle] (below the 6 Mbit/s floor), with age and whether this session already observed [handle]. */
+    @Synchronized
+    fun peekRawFor(context: Context, bucket: String, handle: Long?): VeraRawNetSpeed? = guarded(context, "peekRawFor", null) {
+        ensureLoaded(context)
+        core.peekRaw(bucket, handle, System.currentTimeMillis())
+    }
+
     /** The next pick's budget (prefs.js veraPick.adaptiveCap through the bridge's veraNetBudget) */
     @Synchronized
     fun budgetJson(context: Context): String = guarded(context, "budget", "{}") {
@@ -244,6 +251,9 @@ internal fun veraEffectiveCap(manual: Double, adaptiveOn: Boolean, budgetCap: Do
 }
 
 internal data class VeraNetBudget(val cap: Double, val bucket: String, val mbps: Double)
+
+/** Read-only raw speed estimate for startup offer decisions (A2: PreparedSwitchSpec.lean). */
+internal data class VeraRawNetSpeed(val mbps: Double, val ageMs: Long, val sameHandleInSession: Boolean)
 
 /** A network's name in a sentence */
 private fun veraNetworkName(bucket: String) = when (bucket) {
@@ -386,6 +396,17 @@ internal class VeraNetSpeedCore {
         val s = samples[bucket] ?: return null
         if (stale(s, nowMs)) return null
         return budgetOf(bucket, s)
+    }
+
+    /** Read-only raw estimate (never floored at 6 Mbit/s, never drops samples). */
+    fun peekRaw(bucket: String, handle: Long?, nowMs: Long): VeraRawNetSpeed? {
+        if (bucket !in BUCKETS) return null
+        val prev = lastHandle[bucket]
+        if (handle != null && prev != null && prev != handle) return null
+        val s = samples[bucket] ?: return null
+        if (stale(s, nowMs)) return null
+        val ageMs = (nowMs - s.atMs).coerceAtLeast(0L)
+        return VeraRawNetSpeed(mbps = s.mbps, ageMs = ageMs, sameHandleInSession = handle != null && prev == handle)
     }
 
     private fun budgetOf(bucket: String, s: VeraNetSample): VeraNetBudget {

@@ -281,7 +281,13 @@ export function createRetryCloseController({
   // [offer]: the switch is one a slow connection was offered (veraOfferOf), not a pick from the Quality menu.
   async function resolveQualityOrRetry({ closing, ended, error, veraSwitch, offer, veraResumed, veraFailed, retrying, ownPick, tok, current, cancelled, endTransition, closeTarget }) {
     const castOnly = closeTarget === "Cast";
-    const offered = offer ? { ...(offer.maxMbps > 0 ? { maxMbps: offer.maxMbps } : {}), ...(offer.slowStart ? { lend: true } : {}) } : null;
+    const offered = offer
+      ? {
+          ...(offer.maxMbps > 0 ? { maxMbps: offer.maxMbps } : {}),
+          ...(offer.slowStart || offer.source ? { lend: true } : {}),
+          ...(offer.exact || offer.source ? { exact: true } : {}),
+        }
+      : null;
     let veraTo = veraSwitch && !error && !ended && /^#\/player\//.test(veraSwitch) ? veraSwitch : null;
     if (veraTo && !cancelled()) {
       try {
@@ -576,6 +582,10 @@ export function createRetryCloseController({
       const qr = await resolveQualityOrRetry({ closing, ended, error, veraSwitch, offer, veraResumed, veraFailed, retrying, ownPick, tok, current, cancelled, endTransition, closeTarget });
       if (qr.aborted) return;
       if (qr.veraTo && /^#\/player\//.test(qr.veraTo) && !cancelled() && (!retrying || online())) {
+        const sourceSwitch = !retrying && offer?.source === true;
+        const triedKeys = sourceSwitch
+          ? [...new Set([...(closing.veraTried || []), String(closing.hash || "").split("?")[0]].filter(Boolean))]
+          : (closing.veraTried || []);
         replaceWith(qr.veraTo, {
           hash: qr.veraTo,
           ms: timeMs,
@@ -584,9 +594,10 @@ export function createRetryCloseController({
           ...(retrying ? goesOn(goesOnAt < 0 ? timeMs : goesOnAt) : {}),
           // (it never got going: where it was to start, like a retry)
           ...(!retrying && offer?.slowStart ? { slowStart: true, ms: goesOnAt < 0 ? timeMs : goesOnAt, fromZero: goesOnAt === 0 } : {}),
+          ...(sourceSwitch ? { sourceTries: (Number(closing.veraSourceTries) || 0) + 1, ms: goesOnAt < 0 ? timeMs : goesOnAt, fromZero: goesOnAt === 0 } : {}),
           ...(!retrying && offer?.maxMbps > 0 ? { maxMbps: offer.maxMbps } : {}),
           retry: retrying ? closing : null,
-          tried: closing.veraTried || [],
+          tried: triedKeys,
           ...(retrying && closing.veraUsedMirror ? { usedMirror: true, mirrorCount: Array.isArray(closing.veraMirrors) ? closing.veraMirrors.length : 0 } : {}),
           ...(!PHONE && closing.resumed ? { restarted: true } : {}),
         });

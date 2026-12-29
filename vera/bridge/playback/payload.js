@@ -214,6 +214,7 @@ export function createPayloadHelper({
       qualities: api.streams.choices(videoId, hash),
       ...(veraLighter.length ? { veraLighter } : {}),
       ...(switched?.slowStart ? { veraSlowStart: true } : {}),
+      ...(switched?.sourceTries > 0 ? { veraSourceTries: switched.sourceTries } : {}),
       veraNext: switched?.retry?.veraNext ?? api.streams.order(videoId),
       ...(typeof pending.manual === "boolean" ? { veraManual: pending.manual } : {}),
       veraTried: switched?.retry?.veraTried || switched?.tried || [],

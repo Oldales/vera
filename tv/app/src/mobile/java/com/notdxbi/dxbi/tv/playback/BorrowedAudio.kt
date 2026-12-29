@@ -76,6 +76,8 @@ class BorrowedAudio(
     private var own: TrackSelectionOverride? = null
     private var starvedMs = 0L
     private var started = false
+    @Volatile
+    private var lengthMismatch = false
 
     fun sources(all: MediaSource.Factory): MediaSource.Factory = if (possible) BorrowSource(all).also { sources = it } else all
 
@@ -91,10 +93,7 @@ class BorrowedAudio(
         }
 
         override fun onPlaybackStateChanged(state: Int) {
-            if (state == Player.STATE_READY && !started) {
-                started = true
-                again()
-            }
+            // A2: automatic borrowed-audio resume waits in watch() until duration is known and buffer is healthy.
         }
     }
 
@@ -222,6 +221,7 @@ class BorrowedAudio(
         getting = language
         failed -= language
         asking = scope.launch {
+            lengthMismatch = false
             val from = page("phone.veraAudioFrom", language.name) as? JSONObject
             val copies = from?.optJSONArray("copies")?.let { l -> (0 until l.length()).map { l.getJSONObject(it) } }.orEmpty().map { c ->
                 val headers = c.optJSONObject("headers")
@@ -230,6 +230,7 @@ class BorrowedAudio(
             var link = from?.optString("link").orEmpty()
             val without = java.util.Collections.synchronizedSet(LinkedHashSet<String>())
             val found = withTimeoutOrNull(ALL_MS) { copies.firstNotNullOfOrNull { copy -> withTimeoutOrNull(COPY_MS) { borrow(copy, language, without) } } }
+            val mismatch = found == null && byItself && lengthMismatch
             // A copy refused at a redirect or found to lack the language cannot be the video fallback.
             if (found == null && link.isNotEmpty() && without.isNotEmpty() && !byItself) {
                 link = (page("phone.veraAudioFrom", language.name, JSONArray(without.toList())) as? JSONObject)?.optString("link").orEmpty()
@@ -252,7 +253,11 @@ class BorrowedAudio(
                 }
                 BorrowTurns.Answer.STAY -> {
                     failed += language
-                    host.flash("Couldn't get ${language.name} audio for this one", 3500)
+                    host.flash(
+                        if (mismatch) "${language.name} audio doesn't match this copy. Using its own."
+                        else "Couldn't get ${language.name} audio for this one",
+                        3500,
+                    )
                 }
             }
         }
@@ -307,6 +312,7 @@ class BorrowedAudio(
         val at = BorrowRules.track(file.sounds.map { spoken(it, plays(it)) }, language)
         if (file.all && BorrowRules.lacks(file.sounds.map { spoken(it, it.sampleMimeType in NOT_ALONE || plays(it)) }, language)) lacks()
         val same = BorrowRules.sameLength(videoMs, file.durationMs)
+        if (at >= 0 && videoMs > 0L && file.durationMs > 0L && !same) lengthMismatch = true
         // (whether it sends several pieces at once)
         val pieces = at >= 0 && same && link.read(listOf(BorrowPiece(0, 16), BorrowPiece(4096, 16))).size == 2
         Log.i(TAG, "a copy of ${file.durationMs} ms for $videoMs, sound $at of ${file.sounds.size}")
@@ -355,6 +361,14 @@ class BorrowedAudio(
     /** The picture has enough and the sound hasn't: for a while that's a wait, then the video goes on with its own */
     private fun watch() {
         val exo = exo ?: return
+        if (!started && exo.playbackState == Player.STATE_READY) {
+            val videoMs = if (exo.duration != C.TIME_UNSET) exo.duration else 0L
+            val aheadMs = (exo.bufferedPosition - exo.currentPosition).coerceAtLeast(0L)
+            if (BorrowRules.mayAutoBorrow(videoMs, aheadMs, exo.isPlaying)) {
+                started = true
+                again()
+            }
+        }
         val waits = track?.starving == true && exo.playbackState == Player.STATE_BUFFERING && exo.playWhenReady && exo.totalBufferedDuration >= 2000
         // (not the video's connection)
         if (waits && starvedMs == 0L) onWait()

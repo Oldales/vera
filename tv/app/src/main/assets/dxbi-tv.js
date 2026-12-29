@@ -1465,12 +1465,17 @@ function parseDetailRoute(hash) {
     : null;
 }
 
-// The player closed for a stream a slow connection was offered (Android: PlaybackBus.veraSwitchMaxMbps, veraSwitchSlowStart):
-// the most that may play instead, in Mbit/s, and whether the loading screen offered it. null: a pick from the Quality menu.
+// The player closed for a stream a slow connection was offered (Android: PlaybackBus.veraSwitchMaxMbps, veraSwitchSlowStart, veraSwitchSource):
+// the most that may play instead, in Mbit/s, whether the loading screen offered it, and whether it's an exact alternate source.
 function veraOfferOf(close) {
   const maxMbps = Number(close?.veraSwitchMaxMbps);
-  const offer = { maxMbps: maxMbps > 0 && Number.isFinite(maxMbps) ? maxMbps : 0, slowStart: close?.veraSwitchSlowStart === true };
-  return close?.veraSwitch && (offer.maxMbps || offer.slowStart) ? offer : null;
+  const offer = {
+    maxMbps: maxMbps > 0 && Number.isFinite(maxMbps) ? maxMbps : 0,
+    slowStart: close?.veraSwitchSlowStart === true,
+    ...(close?.veraSwitchSource === true ? { source: true } : {}),
+    ...(close?.veraSwitchExact === true ? { exact: true } : {}),
+  };
+  return close?.veraSwitch && (offer.maxMbps || offer.slowStart || offer.source || offer.exact) ? offer : null;
 }
 
 /** Where the stream that takes [closing]'s place goes on: where that one got to; 0 when it was at 0:00 on purpose
@@ -3326,6 +3331,7 @@ function createPayloadHelper({
       qualities: api.streams.choices(videoId, hash),
       ...(veraLighter.length ? { veraLighter } : {}),
       ...(switched?.slowStart ? { veraSlowStart: true } : {}),
+      ...(switched?.sourceTries > 0 ? { veraSourceTries: switched.sourceTries } : {}),
       veraNext: switched?.retry?.veraNext ?? api.streams.order(videoId),
       ...(typeof pending.manual === "boolean" ? { veraManual: pending.manual } : {}),
       veraTried: switched?.retry?.veraTried || switched?.tried || [],
@@ -4225,7 +4231,13 @@ function createRetryCloseController({
   // [offer]: the switch is one a slow connection was offered (veraOfferOf), not a pick from the Quality menu.
   async function resolveQualityOrRetry({ closing, ended, error, veraSwitch, offer, veraResumed, veraFailed, retrying, ownPick, tok, current, cancelled, endTransition, closeTarget }) {
     const castOnly = closeTarget === "Cast";
-    const offered = offer ? { ...(offer.maxMbps > 0 ? { maxMbps: offer.maxMbps } : {}), ...(offer.slowStart ? { lend: true } : {}) } : null;
+    const offered = offer
+      ? {
+          ...(offer.maxMbps > 0 ? { maxMbps: offer.maxMbps } : {}),
+          ...(offer.slowStart || offer.source ? { lend: true } : {}),
+          ...(offer.exact || offer.source ? { exact: true } : {}),
+        }
+      : null;
     let veraTo = veraSwitch && !error && !ended && /^#\/player\//.test(veraSwitch) ? veraSwitch : null;
     if (veraTo && !cancelled()) {
       try {
@@ -4520,6 +4532,10 @@ function createRetryCloseController({
       const qr = await resolveQualityOrRetry({ closing, ended, error, veraSwitch, offer, veraResumed, veraFailed, retrying, ownPick, tok, current, cancelled, endTransition, closeTarget });
       if (qr.aborted) return;
       if (qr.veraTo && /^#\/player\//.test(qr.veraTo) && !cancelled() && (!retrying || online())) {
+        const sourceSwitch = !retrying && offer?.source === true;
+        const triedKeys = sourceSwitch
+          ? [...new Set([...(closing.veraTried || []), String(closing.hash || "").split("?")[0]].filter(Boolean))]
+          : (closing.veraTried || []);
         replaceWith(qr.veraTo, {
           hash: qr.veraTo,
           ms: timeMs,
@@ -4528,9 +4544,10 @@ function createRetryCloseController({
           ...(retrying ? goesOn(goesOnAt < 0 ? timeMs : goesOnAt) : {}),
           // (it never got going: where it was to start, like a retry)
           ...(!retrying && offer?.slowStart ? { slowStart: true, ms: goesOnAt < 0 ? timeMs : goesOnAt, fromZero: goesOnAt === 0 } : {}),
+          ...(sourceSwitch ? { sourceTries: (Number(closing.veraSourceTries) || 0) + 1, ms: goesOnAt < 0 ? timeMs : goesOnAt, fromZero: goesOnAt === 0 } : {}),
           ...(!retrying && offer?.maxMbps > 0 ? { maxMbps: offer.maxMbps } : {}),
           retry: retrying ? closing : null,
-          tried: closing.veraTried || [],
+          tried: triedKeys,
           ...(retrying && closing.veraUsedMirror ? { usedMirror: true, mirrorCount: Array.isArray(closing.veraMirrors) ? closing.veraMirrors.length : 0 } : {}),
           ...(!PHONE && closing.resumed ? { restarted: true } : {}),
         });

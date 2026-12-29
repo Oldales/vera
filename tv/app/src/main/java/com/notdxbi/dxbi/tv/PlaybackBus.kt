@@ -82,11 +82,21 @@ object PlaybackBus {
     @Volatile
     var veraSwitchSlowStart: Boolean = false
 
+    /** Vera (A2): the offer was "Try another source" (same-quality alternate host, exact link, lent, increments sourceTries) */
+    @Volatile
+    var veraSwitchSource: Boolean = false
+
+    /** Vera (A2): play the exact prepared link without substituting another copy */
+    @Volatile
+    var veraSwitchExact: Boolean = false
+
     private fun clearSwitch() {
         veraSwitch = null
         veraSwitchLabel = null
         veraSwitchMaxMbps = 0.0
         veraSwitchSlowStart = false
+        veraSwitchSource = false
+        veraSwitchExact = false
     }
 
     internal var clock: () -> Long = { SystemClock.elapsedRealtime() }
@@ -238,6 +248,8 @@ object PlaybackBus {
             .apply {
                 if (veraSwitch != null && veraSwitchMaxMbps > 0.0 && veraSwitchMaxMbps.isFinite()) put("veraSwitchMaxMbps", veraSwitchMaxMbps)
                 if (veraSwitch != null && veraSwitchSlowStart) put("veraSwitchSlowStart", true)
+                if (veraSwitch != null && veraSwitchSource) put("veraSwitchSource", true)
+                if (veraSwitch != null && veraSwitchExact) put("veraSwitchExact", true)
             }
             .put("veraFailed", veraFailed ?: JSONObject.NULL)
             .put("veraRendered", veraRendered)

@@ -359,8 +359,16 @@
       // (18+ may have been switched off while the links were checked)
       if (good) {
         const verdict = veraItemAdultVerdict(good, veraMeta, { videoId });
-        veraAdultPass(good.st.deepLinks.player, verdict);
         if (verdict !== "allow") return none();
+        // (A2: when confirming a prepared offer, re-verify any resolved redirect destination too)
+        if (exact && lends && typeof veraLink !== "undefined" && typeof veraLink.resolved === "function") {
+          const dest = veraLink.resolved(good.st.url || "");
+          if (dest) {
+            const destCheck = await veraPlayerLinkVerdict(hash(good.st.deepLinks.player), { meta: veraMeta, destinations: [dest] });
+            if (destCheck.verdict !== "allow") return none();
+          }
+        }
+        veraAdultPass(good.st.deepLinks.player, verdict);
       }
       if (!good) return none();
       if (current && !current()) none(); // (whoever asked has gone on)

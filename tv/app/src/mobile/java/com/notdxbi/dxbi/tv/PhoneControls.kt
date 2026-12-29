@@ -338,13 +338,15 @@ class PhoneControls(
         val onPlay: () -> Unit,
         val onDismiss: () -> Unit,
     )
-    /** The offer to switch to a lighter stream on a slow connection (VeraPlayback) */
-    private class LighterOffer(val text: String, val onSwitch: () -> Unit, val onDismiss: () -> Unit)
+    /** The offer to switch to a lighter stream or another source (VeraPlayback) */
+    private class LighterOffer(val headline: String, val text: String, val onSwitch: () -> Unit, val onDismiss: () -> Unit)
     private var lighterOffer by mutableStateOf<LighterOffer?>(null)
 
-    override fun lighterOffer(text: String?, onSwitch: () -> Unit, onDismiss: () -> Unit) {
-        lighterOffer = text?.let { LighterOffer(it, onSwitch, onDismiss) }
+    override fun lighterOffer(text: String?, onSwitch: () -> Unit, onDismiss: () -> Unit, headline: String) {
+        lighterOffer = text?.let { LighterOffer(headline, it, onSwitch, onDismiss) }
     }
+
+    override fun isCurtainTimedOut(): Boolean = curtainTimedOut
 
     private var skipOverlay by mutableStateOf<SkipOverlay?>(null)
     private var upNextOverlay by mutableStateOf<UpNextOverlay?>(null)
@@ -1055,7 +1057,7 @@ class PhoneControls(
                     .padding(start = 20.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
                 verticalArrangement = Arrangement.Center,
             ) {
-                Text("Slow connection", color = VeraTokens.Video.Secondary, fontSize = 12.sp, lineHeight = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(offer.headline, color = VeraTokens.Video.Secondary, fontSize = 12.sp, lineHeight = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(offer.text, color = Color.White, fontSize = 14.sp, lineHeight = 19.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
             Box(
