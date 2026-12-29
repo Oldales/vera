@@ -276,6 +276,17 @@ class BorrowOffsetTest {
         assertEquals(rate / 2 + rate * 4 / 10, line.out.size - line.went)
     }
 
+    /** Sound can still be on its way through when the track already reads at the new place */
+    @Test fun afterAJumpNothingIsTakenBackBeforeTheClockBeginsAgain() {
+        val track = playing(10_000_000)
+        val line = Line(BorrowShift().also { it.track = track }).play()
+        track.move(500_000)
+        line.play(10)
+        track.seek(30_000_000)
+        line.play(40)
+        assertEquals(rate / 2, line.out.size - line.went)
+    }
+
     /** The player reads the borrowed sound, and only then resets the decoder and the line of sound of the video's own */
     @Test fun itStillMovesAfterTheTurnFromTheVideosOwn() {
         val shift = BorrowShift()
