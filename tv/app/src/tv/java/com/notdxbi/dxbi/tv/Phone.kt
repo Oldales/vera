@@ -270,7 +270,7 @@ private class TvPlayerHooks(private val host: PlayerHost, stream: JSONObject) : 
     override fun subtitleId(source: String, index: Int): String = "$source:$index"
     override fun http(builder: OkHttpClient.Builder): OkHttpClient = veraPlayback.http(builder)
     override fun player(builder: ExoPlayer.Builder, sources: DefaultMediaSourceFactory) = veraPlayback.player(builder, sources)
-    override fun failed(error: PlaybackException, close: (PlaybackException) -> Unit): Boolean = veraPlayback.failed(error, close)
+    override fun failed(error: PlaybackException, close: (PlaybackException) -> Unit): Boolean = borrowed?.failed(error) == true || veraPlayback.failed(error, close)
     override fun failureStats(): Map<String, Any>? = veraPlayback.withFailure()
     override fun bandwidthFailed(): Boolean = veraPlayback.gaveUpOnBandwidth()
     override fun closing(positionMs: Long, durationMs: Long) = veraPlayback.closing(positionMs, durationMs)

@@ -323,7 +323,9 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   `PlayerControls.kt` draws `TvAudioMenu` again only when what it shows changed. A row's key must stay the same while its sound is looked for,
   comes and goes (`versionId`), or the ring jumps to the top. A copy that isn't the winner is closed at once; of the spare only the index
   is kept, with the file's length, since its link can lead to another file by then. When the sound is lost, what's loaded plays on
-  (`stop`, not `close`) while the spare gets ready, once, after 18+, the viewer and the place it led to are asked again.
+  (`stop`, not `close`) while the spare gets ready, once, after 18+, the viewer and the place it led to are asked again. When the player
+  itself fails while a borrowed sound plays, `BorrowedAudio.failed` goes on with the video's own (`itsFault`); after a crash of the app
+  (`VeraExit.crashedSince`) it doesn't come back by itself (`comesBack`).
   A host that is gone never says so: `BorrowRules.givenUp` goes by the clock, not by the player, which says READY and BUFFERING in turns while its sound has run out.
   `VeraMediaGuard`'s `stillAllowed` is asked at every hop; only what's borrowed passes one. `BorrowLog.kt` writes numbers to logcat's
   `VeraBorrow`: never a connection's own message, which names the host. Every request goes through

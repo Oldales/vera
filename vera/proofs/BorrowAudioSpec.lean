@@ -1129,6 +1129,30 @@ theorem always_comes (video ahead left played : Nat) (loading : Bool) (hv : 0 < 
   · simp [mayResume, hv, h]
   · simp [mayResume, hv, h]
 
+/-! When the player goes down with it. Two ways: the player says it can't go on (`itsFault`), or the whole app closes
+  (`wentDown`, looked at the next time: it was marked as playing, and the app's last end was a crash). Either way the film has its own
+  sound to go on with, so a borrowed one costs the viewer their film once at most. -/
+
+/-- `renderer`: what failed is what plays a track, and `sound`: that track is a sound. `unexpected`: the player doesn't say what. -/
+def itsFault (borrowedPlays renderer sound unexpected : Bool) : Bool := borrowedPlays && ((renderer && sound) || unexpected)
+
+def wentDown (marked crashedSince : Bool) : Bool := marked && crashedSince
+
+def comesBack (saved has down : Bool) : Bool := saved && !has && !down
+
+/-- A film that fails with its own sound on, or for its picture, fails as it did before there was any borrowing. -/
+theorem films_own_failure_stays (r s u : Bool) : itsFault false r s u = false ∧ itsFault true true false false = false := by
+  simp [itsFault]
+
+/-- After `itsFault` the video's own sound plays, which is never at fault itself: there's no second round. -/
+theorem fails_with_it_once (p : Player) (t : Nat) (r s u : Bool) (h : p.sound = .borrowed t) :
+    itsFault (decide ((step p (.lost t)).sound ≠ .own)) r s u = false := by simp [itsFault, step, h]
+
+theorem not_back_after_a_crash (saved has : Bool) : comesBack saved has (wentDown true true) = false := by simp [comesBack, wentDown]
+
+/-- Closed by the viewer or by the phone, with the sound still marked: it comes back as ever. -/
+theorem back_after_any_other_end (marked : Bool) : comesBack true false (wentDown marked false) = true := by simp [comesBack, wentDown]
+
 /-! When it's given up (`BorrowRules.givenUp`). A host that says no is lost at once. One that can't be reached any more says
   nothing: it's asked again and again, so a clock decides. All in milliseconds; [silent] counts for as long as the sound has
   nothing to play, whatever state the player says it's in. -/

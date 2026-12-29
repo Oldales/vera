@@ -264,6 +264,12 @@ object BorrowRules {
     fun triesAgain(round: Int, found: Boolean, byItself: Boolean, link: Boolean, offered: Boolean, wire: Boolean): Boolean =
         round == 0 && !found && (byItself || !link) && (wire || !offered)
 
+    /** The player failed with it on, so the film goes on with its own sound (`itsFault` in the proof). [unexpected]: the player doesn't say what failed. */
+    fun itsFault(borrowedPlays: Boolean, renderer: Boolean, sound: Boolean, unexpected: Boolean): Boolean = borrowedPlays && (renderer && sound || unexpected)
+
+    /** The sound heard last comes back by itself, unless Vera closed on it: [marked] as playing, and [crashed] since (`comesBack`, `wentDown`) */
+    fun comesBack(saved: Boolean, has: Boolean, marked: Boolean, crashed: Boolean): Boolean = saved && !has && !(marked && crashed)
+
     /** Promoting a spare requires a live 18+ verdict, matching viewer, and permitted destination/filename. */
     fun promoteSpare(stillAllowed: Boolean, viewerMatches: Boolean, hopPermitted: Boolean): Boolean =
         stillAllowed && viewerMatches && hopPermitted

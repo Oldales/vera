@@ -28,6 +28,10 @@ class VeraPlayerPrefs(context: Context, viewer: String, title: String) {
     var borrowed: String?
         get() = get(forTitle + "borrowed")
         set(v) = put(forTitle + "borrowed", v)
+    /** Since when it has been playing (the clock, in milliseconds). Still there the next time: this player never closed the usual way. */
+    var borrowedSince: Long?
+        get() = get(forTitle + "borrowedSince")?.toLongOrNull()
+        set(v) = put(forTitle + "borrowedSince", v?.toString())
     /** How much later or earlier a borrowed language is in this film or episode, and for which files (BorrowTiming.kt) */
     fun borrowLater(video: String, language: String): String? = get("${everywhere}e:$video|later:$language")
     fun borrowLater(video: String, language: String, value: String?) = put("${everywhere}e:$video|later:$language", value)

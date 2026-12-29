@@ -8,16 +8,20 @@ import androidx.compose.runtime.setValue
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.decoder.ffmpeg.FfmpegLibrary
+import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.MediaSource
 import com.notdxbi.dxbi.tv.BuildConfigVersion
 import com.notdxbi.dxbi.tv.DevicePlatform
 import com.notdxbi.dxbi.tv.PlaybackBus
 import com.notdxbi.dxbi.tv.PlayerHost
+import com.notdxbi.dxbi.tv.diagnostics.VeraCrashLog
+import com.notdxbi.dxbi.tv.diagnostics.VeraExit
 import com.notdxbi.dxbi.tv.diagnostics.VeraHttp
 import java.io.IOException
 import java.util.Collections
@@ -162,6 +166,7 @@ class BorrowedAudio(
         exo = null
         stop()
         scope.cancel()
+        prefs.borrowedSince = null
         if (checks.isInitialized()) check?.close()
         track?.close()
         track = null
@@ -230,6 +235,7 @@ class BorrowedAudio(
         turns.pickOwn()
         stop()
         prefs.borrowed = null
+        prefs.borrowedSince = null
     }
 
     /**
@@ -312,7 +318,35 @@ class BorrowedAudio(
     private fun again() {
         val (name, code, region) = prefs.borrowed?.split('|')?.takeIf { it.size == 3 } ?: return
         val language = BorrowLanguage(name, code, region)
-        if (!BorrowRules.has(spoken(), language, stream.optString("originalLanguage"))) pick(language, byItself = true)
+        val since = prefs.borrowedSince
+        val crashed = since != null && VeraExit.crashedSince(host.activity, since)
+        if (BorrowRules.comesBack(saved = true, BorrowRules.has(spoken(), language, stream.optString("originalLanguage")), marked = since != null, crashed)) pick(language, byItself = true)
+        else if (crashed) {
+            Log.w(TAG, "the app closed on it the last time: it stays off")
+            prefs.borrowed = null
+            prefs.borrowedSince = null
+            host.flash("Vera closed with the ${language.name} audio on last time, so it's off now. You can pick it again under Audio", 6000)
+        }
+    }
+
+    /** The player can't go on. When that's this sound's doing the film does, with its own: true. */
+    fun failed(error: PlaybackException): Boolean {
+        val exo = exo ?: return false
+        val e = error as? ExoPlaybackException ?: return false
+        val mime = e.rendererFormat?.sampleMimeType
+        // (a sound output that fails doesn't always say for which track, but it's one of the sound's own codes)
+        val sound = MimeTypes.isAudio(mime) || error.errorCode in PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED..PlaybackException.ERROR_CODE_AUDIO_TRACK_OFFLOAD_INIT_FAILED
+        val plays = turns.sound == BorrowTurns.Sound.BORROWED && track != null
+        if (!BorrowRules.itsFault(plays, e.type == ExoPlaybackException.TYPE_RENDERER, sound, e.type == ExoPlaybackException.TYPE_UNEXPECTED)) return false
+        Log.w(TAG, "the player failed on ${track?.format?.sampleMimeType}: ${error.errorCodeName}", error)
+        VeraCrashLog.record(host.activity, "player", "failed", null, error.errorCode)
+        val name = has?.name ?: "borrowed"
+        stop()
+        drop()
+        prefs.borrowed = null
+        host.flash("The $name audio doesn't play on this device. Back to the video's own", 5000)
+        exo.prepare()
+        return true
     }
 
     private fun viewerMatches(): Boolean {
@@ -726,6 +760,7 @@ class BorrowedAudio(
         has = language
         stateChanged()
         remember(language)
+        prefs.borrowedSince = System.currentTimeMillis()
         if (exo.duration > 0) new.filmUs = exo.duration * 1000
         timing.plays(new, language)
         val useFfmpeg = sources.hasFfmpeg && new.format.sampleMimeType in FFMPEG_COMPILED
@@ -883,6 +918,7 @@ class BorrowedAudio(
         track = null
         spare = null
         which.close()
+        prefs.borrowedSince = null
         wholeBps = 0
         if (checks.isInitialized()) check?.over()
         timing.over()

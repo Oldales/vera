@@ -330,6 +330,7 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
     override fun borrowedSubtitleFailed(url: String) = url in borrowedSubs.failed
     override val soundShift get() = borrowed.shift
     override fun failed(error: androidx.media3.common.PlaybackException, close: (androidx.media3.common.PlaybackException) -> Unit): Boolean {
+        if (borrowed.failed(error)) return true
         val waits = veraPlayback.failed(error, close)
         // (a link that no longer plays may come from a kept answer: the next look at the streams asks again)
         if (!waits) com.notdxbi.dxbi.tv.phone.net.VeraStreamsAhead.clear()

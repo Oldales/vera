@@ -54,6 +54,7 @@ internal object VeraCrashLog {
                 // (REV 67: where in Vera's or dx.bi's own code, innermost first; a hash alone couldn't be followed.
                 // Best effort: nothing in collecting it may stop the crash being kept, REV 67 review)
                 val where = try { veraCrashWhere(error) } catch (_: Throwable) { null }
+                VeraExit.keep(context, error)
                 record(context, "crash", "native", error.javaClass.simpleName, site, where = where)
             } catch (_: Throwable) {
                 // (a diagnostic never replaces the crash it was about)
