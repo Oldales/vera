@@ -125,105 +125,113 @@ private class VeraMkv(
     override fun isLevel1Element(id: Int): Boolean =
         id == ATTACHMENTS || id == CHAPTERS || super.isLevel1Element(id)
 
-    override fun startMasterElement(id: Int, contentPosition: Long, contentSize: Long) = when (id) {
-        ATTACHMENTS -> Unit
-        FILE -> clear()
-        CLUSTER -> {
-            seenCluster = true
-            super.startMasterElement(id, contentPosition, contentSize)
+    override fun startMasterElement(id: Int, contentPosition: Long, contentSize: Long) {
+        when (id) {
+            ATTACHMENTS -> Unit
+            FILE -> clear()
+            CLUSTER -> {
+                seenCluster = true
+                super.startMasterElement(id, contentPosition, contentSize)
+            }
+            CHAPTERS -> {
+                if (onChapters != null && !seenCluster && !chaptersEmitted) {
+                    inChapters = true
+                    editions.clear()
+                    inEdition = false
+                    atomDepth = 0
+                    inDisplay = false
+                }
+            }
+            EDITION_ENTRY -> if (inChapters && editions.size < MAX_EDITIONS) {
+                inEdition = true
+                editionDefault = false
+                editionHidden = false
+                editionOrdered = false
+                editionAtoms.clear()
+            }
+            CHAPTER_ATOM -> if (inEdition) {
+                atomDepth++
+                if (atomDepth == 1) clearAtom()
+            }
+            CHAPTER_DISPLAY -> if (inEdition && atomDepth == 1 && atomDisplays.size < MAX_DISPLAYS) {
+                inDisplay = true
+                chapString = ""
+                chapLang = ""
+                chapLangBcp47 = ""
+            }
+            else -> super.startMasterElement(id, contentPosition, contentSize)
         }
-        CHAPTERS -> {
-            if (onChapters != null && !seenCluster && !chaptersEmitted) {
-                inChapters = true
+    }
+
+    override fun endMasterElement(id: Int) {
+        when (id) {
+            ATTACHMENTS -> Unit
+            FILE -> {
+                val cb = onFont
+                if (cb != null) data?.takeIf { isFont(name, type) }?.let { cb(name, it) }
+                clear()
+            }
+            CHAPTERS -> if (inChapters) {
+                inChapters = false
+                inEdition = false
+                atomDepth = 0
+                inDisplay = false
+                chaptersEmitted = true
+                val picked = VeraChapters.pickEdition(editions)
                 editions.clear()
+                if (picked.isNotEmpty()) onChapters?.invoke(picked)
+            }
+            EDITION_ENTRY -> if (inEdition) {
+                editions += VeraChapters.RawEdition(editionDefault, editionHidden, editionOrdered, editionAtoms.toList())
+                editionAtoms.clear()
                 inEdition = false
                 atomDepth = 0
                 inDisplay = false
             }
-        }
-        EDITION_ENTRY -> if (inChapters && editions.size < MAX_EDITIONS) {
-            inEdition = true
-            editionDefault = false
-            editionHidden = false
-            editionOrdered = false
-            editionAtoms.clear()
-        }
-        CHAPTER_ATOM -> if (inEdition) {
-            atomDepth++
-            if (atomDepth == 1) clearAtom()
-        }
-        CHAPTER_DISPLAY -> if (inEdition && atomDepth == 1 && atomDisplays.size < MAX_DISPLAYS) {
-            inDisplay = true
-            chapString = ""
-            chapLang = ""
-            chapLangBcp47 = ""
-        }
-        else -> super.startMasterElement(id, contentPosition, contentSize)
-    }
-
-    override fun endMasterElement(id: Int) = when (id) {
-        ATTACHMENTS -> Unit
-        FILE -> {
-            val cb = onFont
-            if (cb != null) data?.takeIf { isFont(name, type) }?.let { cb(name, it) }
-            clear()
-        }
-        CHAPTERS -> if (inChapters) {
-            inChapters = false
-            inEdition = false
-            atomDepth = 0
-            inDisplay = false
-            chaptersEmitted = true
-            val picked = VeraChapters.pickEdition(editions)
-            editions.clear()
-            if (picked.isNotEmpty()) onChapters?.invoke(picked)
-        } else Unit
-        EDITION_ENTRY -> if (inEdition) {
-            editions += VeraChapters.RawEdition(editionDefault, editionHidden, editionOrdered, editionAtoms.toList())
-            editionAtoms.clear()
-            inEdition = false
-            atomDepth = 0
-            inDisplay = false
-        } else Unit
-        CHAPTER_ATOM -> if (inEdition && atomDepth > 0) {
-            if (atomDepth == 1) {
-                if (!atomHasSegmentUid && atomStartMs >= 0L && editionAtoms.size < MAX_ATOMS) {
-                    val title = VeraChapters.pickDisplay(atomDisplays, Locale.getDefault().language)
-                    editionAtoms += VeraChapters.RawChapter(atomStartMs, atomEndMs, atomHidden, atomEnabled, title)
+            CHAPTER_ATOM -> if (inEdition && atomDepth > 0) {
+                if (atomDepth == 1) {
+                    if (!atomHasSegmentUid && atomStartMs >= 0L && editionAtoms.size < MAX_ATOMS) {
+                        val title = VeraChapters.pickDisplay(atomDisplays, Locale.getDefault().language)
+                        editionAtoms += VeraChapters.RawChapter(atomStartMs, atomEndMs, atomHidden, atomEnabled, title)
+                    }
+                    clearAtom()
                 }
-                clearAtom()
+                atomDepth--
             }
-            atomDepth--
-        } else Unit
-        CHAPTER_DISPLAY -> if (inDisplay) {
-            val raw = chapString
-            if (raw.isNotEmpty()) {
-                val lang = chapLangBcp47.ifEmpty { chapLang.ifEmpty { "eng" } }
-                atomDisplays += lang to raw
+            CHAPTER_DISPLAY -> if (inDisplay) {
+                val raw = chapString
+                if (raw.isNotEmpty()) {
+                    val lang = chapLangBcp47.ifEmpty { chapLang.ifEmpty { "eng" } }
+                    atomDisplays += lang to raw
+                }
+                inDisplay = false
             }
-            inDisplay = false
-        } else Unit
-        else -> super.endMasterElement(id)
+            else -> super.endMasterElement(id)
+        }
     }
 
-    override fun integerElement(id: Int, value: Long) = when (id) {
-        EDITION_FLAG_DEFAULT -> if (inEdition && atomDepth == 0) editionDefault = value != 0L else Unit
-        EDITION_FLAG_HIDDEN -> if (inEdition && atomDepth == 0) editionHidden = value != 0L else Unit
-        EDITION_FLAG_ORDERED -> if (inEdition && atomDepth == 0) editionOrdered = value != 0L else Unit
-        CHAPTER_TIME_START -> if (inEdition && atomDepth == 1) atomStartMs = if (value >= 0L) value / 1_000_000L else -1L else Unit
-        CHAPTER_TIME_END -> if (inEdition && atomDepth == 1) atomEndMs = if (value >= 0L) value / 1_000_000L else -1L else Unit
-        CHAPTER_FLAG_HIDDEN -> if (inEdition && atomDepth == 1) atomHidden = value != 0L else Unit
-        CHAPTER_FLAG_ENABLED -> if (inEdition && atomDepth == 1) atomEnabled = value != 0L else Unit
-        else -> super.integerElement(id, value)
+    override fun integerElement(id: Int, value: Long) {
+        when (id) {
+            EDITION_FLAG_DEFAULT -> if (inEdition && atomDepth == 0) editionDefault = value != 0L
+            EDITION_FLAG_HIDDEN -> if (inEdition && atomDepth == 0) editionHidden = value != 0L
+            EDITION_FLAG_ORDERED -> if (inEdition && atomDepth == 0) editionOrdered = value != 0L
+            CHAPTER_TIME_START -> if (inEdition && atomDepth == 1) atomStartMs = if (value >= 0L) value / 1_000_000L else -1L
+            CHAPTER_TIME_END -> if (inEdition && atomDepth == 1) atomEndMs = if (value >= 0L) value / 1_000_000L else -1L
+            CHAPTER_FLAG_HIDDEN -> if (inEdition && atomDepth == 1) atomHidden = value != 0L
+            CHAPTER_FLAG_ENABLED -> if (inEdition && atomDepth == 1) atomEnabled = value != 0L
+            else -> super.integerElement(id, value)
+        }
     }
 
-    override fun stringElement(id: Int, value: String) = when (id) {
-        FILE_NAME -> name = value
-        FILE_TYPE -> type = value
-        CHAP_STRING -> if (inDisplay) chapString = if (value.length > MAX_RAW_STRING) value.substring(0, MAX_RAW_STRING) else value else Unit
-        CHAP_LANG -> if (inDisplay) chapLang = value.take(16) else Unit
-        CHAP_LANG_BCP47 -> if (inDisplay) chapLangBcp47 = value.take(32) else Unit
-        else -> super.stringElement(id, value)
+    override fun stringElement(id: Int, value: String) {
+        when (id) {
+            FILE_NAME -> name = value
+            FILE_TYPE -> type = value
+            CHAP_STRING -> if (inDisplay) chapString = if (value.length > MAX_RAW_STRING) value.substring(0, MAX_RAW_STRING) else value
+            CHAP_LANG -> if (inDisplay) chapLang = value.take(16)
+            CHAP_LANG_BCP47 -> if (inDisplay) chapLangBcp47 = value.take(32)
+            else -> super.stringElement(id, value)
+        }
     }
 
     override fun binaryElement(id: Int, contentSize: Int, input: ExtractorInput) {
