@@ -341,7 +341,7 @@
       const copies = ps.items.filter((x) => veraPick.mirrorKey(x) === file && x !== picked &&
         veraItemAdultVerdict(x, veraMeta, { videoId }) === "allow" && !failed(x.st.deepLinks.player));
       const found = veraPick.mirrors(copies, picked, { ...ps.options, casting: target === "Cast", isCastable: isCastableStream });
-      if (emitLog) log("[vera:mirrors]", { event: "eligible", ...veraPick.mirrorStats(ps.items, picked, found) });
+      if (emitLog) log(`[vera:mirrors] ${JSON.stringify({ event: "eligible", ...veraPick.mirrorStats(ps.items, picked, found) })}`);
       return found.map((x) => hash(x.st.deepLinks.player));
     },
     } : {}),

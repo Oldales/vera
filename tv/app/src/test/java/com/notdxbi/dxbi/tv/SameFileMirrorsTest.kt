@@ -9,6 +9,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
+import java.net.ConnectException
+import java.net.SocketTimeoutException
 
 /** StreamRetrySpec.lean, section 8 (androidRetryCode): when the page hears that only this stream's server is gone */
 class SameFileMirrorsTest {
@@ -52,6 +54,26 @@ class SameFileMirrorsTest {
     fun `a request Vera stopped itself is no server's failure`() {
         val blocked = IOException("source error", VeraMediaGuard.Blocked())
         assertFalse(gone(stream(), failed, online = true, cause = blocked))
+    }
+
+    @Test
+    fun `a server that said no isn't a slow line, only with the same file elsewhere`() {
+        val refused = IOException("source error", ConnectException("connection refused"))
+        fun saidNo(stream: JSONObject, code: Int, cause: Throwable? = null, online: Boolean = true) =
+            PlayerActivity.veraServerSaidNo(stream, code, cause, online)
+        for (code in listOf(PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS, PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND,
+            PlaybackException.ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE)) {
+            assertTrue("$code", saidNo(stream(), code))
+            assertFalse("$code", saidNo(stream(mirrors = emptyList(), next = listOf("#/player/spare/c")), code))
+            assertFalse("$code", saidNo(stream(tried = listOf(mirror)), code))
+            assertFalse("$code", saidNo(stream(), code, online = false))
+        }
+        assertTrue(saidNo(stream(), failed, refused))
+        assertFalse(saidNo(stream(mirrors = emptyList()), failed, refused))
+        // (it only went quiet, or the line dropped: as slow as before)
+        assertFalse(saidNo(stream(), timedOut, SocketTimeoutException("timeout")))
+        assertFalse(saidNo(stream(), failed, IOException("unexpected end of stream")))
+        assertFalse(saidNo(stream(), PlaybackException.ERROR_CODE_DECODING_FAILED, refused))
     }
 
     @Test

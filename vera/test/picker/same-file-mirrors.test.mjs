@@ -78,6 +78,40 @@ function makePicker({ logLines = [], settings = {} } = {}) {
   });
 }
 
+describe("streams as Stremio's core hands them over: no infoHash or fileIdx on an http link", () => {
+  const plugin = readFileSync(join(repoRoot, "dxbi.plugin.js"), "utf8");
+  const from = plugin.indexOf("    function streamHints(stream) {");
+  const streamHints = vm.runInNewContext(`(${plugin.slice(from, plugin.indexOf("\n    }\n", from) + 6)})`);
+  const asInApp = (id, url, filename) => {
+    const x = mkItem({ id, url, filename });
+    return { ...x, hint: { ...streamHints(x.st) } };
+  };
+  const hash = HASH_A.toLowerCase(), name = "Show.S01E01.1080p.WEB-DL-GRP.mkv";
+
+  test("the hash in the address, with the file's name, finds the same file on another server", () => {
+    const { veraPick } = makePicker();
+    const picked = asInApp("a", `https://host-a.example/play/${hash}/1/v.mkv`, name);
+    const same = asInApp("b", `https://host-b.example/play/${hash.toUpperCase()}/1/v.mkv`, name);
+    const otherEpisode = asInApp("c", `https://host-c.example/play/${hash}/2/v.mkv`, "Show.S01E02.1080p.WEB-DL-GRP.mkv");
+    assert.equal(picked.hint.fileIdx, null);
+    assert.deepEqual([...veraPick.mirrors([picked, same, otherEpisode], picked)], [same]);
+  });
+
+  test("a key of 40 hex digits in every address of an addon makes no two files the same", () => {
+    const { veraPick } = makePicker();
+    const picked = asInApp("a", `https://host-a.example/${hash}/v/1`, name);
+    const other = asInApp("b", `https://host-b.example/${hash}/v/2`, "Show.S01E01.720p.WEB-DL-OTHER.mkv");
+    assert.deepEqual([...veraPick.mirrors([picked, other], picked)], []);
+  });
+
+  test("without a hash in the address there is no mirror, whatever the names", () => {
+    const { veraPick } = makePicker();
+    const picked = asInApp("a", "https://host-a.example/play/1/v.mkv", name);
+    const same = asInApp("b", "https://host-b.example/play/1/v.mkv", name);
+    assert.deepEqual([...veraPick.mirrors([picked, same], picked)], []);
+  });
+});
+
 describe("veraPick.mirrorKey & veraPick.mirrors (Step 1)", () => {
   test("groups exact infoHash (case-insensitive) + fileIdx on a different HTTP(S) host", () => {
     const { veraPick } = makePicker();
@@ -334,8 +368,9 @@ describe("veraStreamMirrors in plugin-api.js", () => {
     const list = [...api.veraStreamMirrors("tt99999901:1:1", p.st.deepLinks.player, { log: true })];
     assert.deepEqual(list, [m1.st.deepLinks.player], "excludes failed mirror m2, keeps healthy m1");
     assert.equal(logs.length, 1);
-    assert.equal(logs[0][0], "[vera:mirrors]");
-    assert.deepEqual({ ...logs[0][1] }, {
+    // (one line of text: an object is only "[object Object]" in the device's log)
+    assert.equal(logs[0].length, 1);
+    assert.deepEqual(JSON.parse(logs[0][0].replace("[vera:mirrors] ", "")), {
       event: "eligible",
       res: 1080,
       instant: true,
@@ -344,7 +379,7 @@ describe("veraStreamMirrors in plugin-api.js", () => {
       mirrorCount: 1,
       hostsDiff: true,
     });
-    assert.ok(!/host-|HostA|HostB|tt99999901|ABCDEF/i.test(JSON.stringify(logs[0][1])));
+    assert.ok(!/host-|HostA|HostB|tt99999901|ABCDEF/i.test(logs[0][0]));
 
     adultOn = false;
     assert.deepEqual([...api.veraStreamMirrors("tt99999901:1:1", p.st.deepLinks.player)], [], "18+ off removes mirrors");

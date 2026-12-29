@@ -974,7 +974,8 @@ class PlayerActivity : AppCompatActivity() {
                 lastError = (if (torrent) TorrentEngine.failed() else null) ?: describe(error)
                 // A phone: a format this player can't handle may play in another app. Handed on, it
                 // closes without an error (the page would otherwise move on to another stream)
-                val retryCode = if (extras?.bandwidthFailed() == true && veraBlamesConnection(error.errorCode) && hasVeraSpare(stream)) "ERROR_CODE_IO_VERA_BANDWIDTH"
+                val retryCode = if (extras?.bandwidthFailed() == true && veraBlamesConnection(error.errorCode) && hasVeraSpare(stream) &&
+                    !veraServerSaidNo(stream, error.errorCode, error.cause, veraOnline())) "ERROR_CODE_IO_VERA_BANDWIDTH"
                     else error.errorCodeName.takeIf { error.errorCode in VERA_TRY_NEXT || veraServerGone(stream, error.errorCode, error.cause, veraOnline()) }
                 // Give Vera's untried streams the first chance before stopping for a choice.
                 if (!torrent && cantHandle(error) && !hasVeraSpare(stream) &&
@@ -2210,6 +2211,17 @@ class PlayerActivity : AppCompatActivity() {
                 code == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT) &&
                 online && hasUntried(stream, "veraMirrors") &&
                 generateSequence(cause) { it.cause }.take(10).none { it is VeraMediaGuard.Blocked }
+
+        /**
+         * The server itself said no (its answer, or a refused connection) and the same file is on another one. A server that
+         * goes away halfway leaves the player without video first, which looks like a slow line (serverSaidNo there).
+         */
+        internal fun veraServerSaidNo(stream: JSONObject, code: Int, cause: Throwable?, online: Boolean): Boolean = when (code) {
+            PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS, PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND,
+            PlaybackException.ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE -> online && hasUntried(stream, "veraMirrors")
+            else -> veraServerGone(stream, code, cause, online) &&
+                generateSequence(cause) { it.cause }.take(10).any { it is java.net.ConnectException }
+        }
 
         // A lost network connection would fail every stream in the same way.
         private val VERA_TRY_NEXT = setOf(

@@ -8,8 +8,9 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 - **When a link's server fails, Vera tries the same file on another server first (Android phone and tablet, and the native
   TV screens):** when a server refuses a link, no longer has the file or can't be reached, Vera asks up to three other
-  servers that have the very same file (same torrent hash, file number and file name) and goes on where the video was with
+  servers that have the very same file (same torrent hash and file name) and goes on where the video was with
   the first that answers. That takes 4 seconds at most, three times per Play; then a different copy follows as before.
+  Stremio passes an http link on without its torrent hash, so this only works with addons that write the hash in the link.
   Broken files, decoder failures, slow connections and streams you picked by hand go as they did, and nothing is tried
   while the device itself is offline. Only the link that failed is remembered as failed. iPhone, Windows, casting and the
   web TV app are unchanged.

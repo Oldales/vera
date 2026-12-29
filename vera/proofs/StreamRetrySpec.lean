@@ -1212,6 +1212,34 @@ theorem broken_or_slow_skips_mirrors (enabled online hasSpare hasMirror blocked 
   cases online <;> cases hasSpare <;> cases k <;>
     simp_all [triesMirrors, androidRetryCode, classifyRetryCode, isMirrorCode, isFileFailure]
 
+/-- The server itself said no: it answered so, or it [refused] the connection. A server that only goes quiet looks like a slow
+    line, and counts as one. -/
+def serverSaidNo (refused : Bool) : FailureKind → Bool
+  | .httpStatus _ => true
+  | .fileNotFound => true
+  | .invalidContentType => true
+  | .networkConnectionFailed => refused
+  | _ => false
+
+/-- What the player reports. A server that goes away halfway leaves the player without video first, which looks like a slow
+    line (`withSlowConnection`): with the same file elsewhere, the server's own answer counts instead. -/
+def reported (slow hasSpare hasMirror refused : Bool) (k : FailureKind) : FailureKind :=
+  if hasMirror && serverSaidNo refused k then k else withSlowConnection slow hasSpare k
+
+theorem reported_without_a_mirror_as_before (slow hasSpare refused : Bool) (k : FailureKind) :
+    reported slow hasSpare false refused k = withSlowConnection slow hasSpare k := by
+  simp [reported]
+
+/-- However the video ran dry, a server that said no leads to the same file on another one. -/
+theorem lost_halfway_tries_mirrors (slow hasSpare refused : Bool) (k : FailureKind) (h : serverSaidNo refused k = true) :
+    triesMirrors true (reported slow hasSpare true refused k) true hasSpare true false = true := by
+  cases refused <;> cases k <;> simp_all [reported, serverSaidNo, triesMirrors, androidRetryCode, classifyRetryCode, isMirrorCode]
+
+/-- A line that is slow, with a server that never said no, still makes room for a smaller copy. -/
+theorem slow_line_still_skips_mirrors (k : FailureKind) (hasMirror refused : Bool) (hs : serverSaidNo refused k = false)
+    (h : isFileFailure k = false) : reported true true hasMirror refused k = .bandwidthStall := by
+  simp [reported, withSlowConnection, hs, h]
+
 /-- With no internet on the device itself, nothing is tried. -/
 theorem offline_tries_no_mirror (enabled : Bool) (k : FailureKind) (hasSpare hasMirror blocked : Bool) :
     triesMirrors enabled k false hasSpare hasMirror blocked = false := by

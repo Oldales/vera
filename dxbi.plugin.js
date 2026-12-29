@@ -6532,8 +6532,9 @@ function createStreamPicker(deps = {}) {
       return null;
     },
     // The very same file (StreamRetrySpec.lean, section 8, sameFile): its torrent's hash, its number and its name. The hash
-    // alone is a whole season pack's, not every addon gives the number, and streamHints takes any 40 hex digits in an
-    // address for a hash: so without a name there's no telling. A file= rule goes by that name too ("Wrong video").
+    // alone is a whole season pack's, and Stremio's core drops an http link's own infoHash and fileIdx: what is left is the 40
+    // hex digits streamHints finds in the address, with no number, and only where an addon writes them there. So without a
+    // name there's no telling. A file= rule goes by that name too ("Wrong video").
     mirrorKey(x) {
       if (!x || x.torrent) return null;
       const h = x.hint || {};
@@ -77447,7 +77448,7 @@ function createMoods(deps = {}) {
       const copies = ps.items.filter((x) => veraPick.mirrorKey(x) === file && x !== picked &&
         veraItemAdultVerdict(x, veraMeta, { videoId }) === "allow" && !failed(x.st.deepLinks.player));
       const found = veraPick.mirrors(copies, picked, { ...ps.options, casting: target === "Cast", isCastable: isCastableStream });
-      if (emitLog) log("[vera:mirrors]", { event: "eligible", ...veraPick.mirrorStats(ps.items, picked, found) });
+      if (emitLog) log(`[vera:mirrors] ${JSON.stringify({ event: "eligible", ...veraPick.mirrorStats(ps.items, picked, found) })}`);
       return found.map((x) => hash(x.st.deepLinks.player));
     },
     } : {}),
