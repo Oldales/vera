@@ -272,10 +272,10 @@
         if (items.length) quickPlay.veraAudioKept = { items, state, options, videoId, viewer };
         return of(items, state, options);
       },
-      // [{ name, code, region }]: what other copies speak
+      // [{ name, code, region }]: what other copies speak; null when there was no list to look in
       async veraAudioElsewhere(what) {
         const list = await this.veraAudioList(what);
-        return list ? veraAudioLanguages(list.items, list.opts) : [];
+        return list ? veraAudioLanguages(list.items, list.opts) : null;
       },
       // One of them, picked: the copies whose sound to try ({ url, headers }) and the player link to go on with when none
       // can be used. Asked at the tap, so that the 18+ setting is the one now. [without]: those opened that don't have it.
@@ -318,7 +318,7 @@
         // (a language they picked in the player's Audio menu: another copy has to speak it too, as in veraQualityLink)
         const asked = quickPlay.veraAudioWish;
         const wish = asked && asked.link === veraAudioKey(what.hash) && asked.viewer === viewer ? asked : null;
-        const speaks = (x) => !wish || ((x.d.langs || []).includes(wish.name) && !wish.lacking(x));
+        const speaks = (x) => !wish || (veraAudioSpeaks(x, wish.name) && !wish.lacking(x));
         let candidates;
         let lightest = false;
         if (isSource) {

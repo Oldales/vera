@@ -12,14 +12,26 @@ export const VERA_AUDIO_NAMES = {
   Greek: ["ell"], Romanian: ["ron"], Bulgarian: ["bul"], Serbian: ["srp"], Croatian: ["hrv"], Slovenian: ["slv"], Hebrew: ["heb"],
   Arabic: ["ara"], Thai: ["tha"], Vietnamese: ["vie"], Indonesian: ["ind"], Malay: ["msa"], Filipino: ["fil"], Persian: ["fas"],
   Lithuanian: ["lit"], Latvian: ["lav"], Estonian: ["est"],
+  Tamil: ["tam"], Telugu: ["tel"], Malayalam: ["mal"], Kannada: ["kan"], Bengali: ["ben"], Marathi: ["mar"], Punjabi: ["pan"],
+  Gujarati: ["guj"], Urdu: ["urd"],
 };
+// Those describeStream has no word for: read from the copy's own text here, so that the order of the streams stays as it is.
+// A name of subtitles says nothing about the sound.
+const VERA_AUDIO_WORDS = ["Tamil", "Telugu", "Malayalam", "Kannada", "Bengali", "Marathi", "Punjabi", "Gujarati", "Urdu"]
+  .map((name) => [name, new RegExp(`\\b${name}\\b(?![\\s._-]*(?:e?subs?|subtitles?|subbed)\\b)`, "i")]);
 const MOST_COPIES = 4;
 const MOST_SUBTITLE_COPIES = 8;
 const NON_MKV_EXT = /\.(?:mp4|m4v|mov|avi|webm|ts|m2ts|wmv|flv|mpg|mpeg)(?:[?#]|$)/i;
 const MKV_HINT = /\.mkv(?:[?#]|$)|\bmkv\b/i;
 const SUB_HINT = /\b(?:multi[\s._-]*subs?|subs?|subtitled?|ass|ssa|fansub|web[\s._-]*dl|nf|dsnp|atvp|amzn|hmax)\b/i;
 
-const veraAudioSpeaks = (x, name) => !!(x && x.d && Array.isArray(x.d.langs) && x.d.langs.includes(name));
+// What a copy says it speaks
+export function veraAudioSpoken(x) {
+  const st = (x && x.st) || {};
+  const text = [st.behaviorHints && st.behaviorHints.filename, st.name, st.title, st.description].filter((t) => typeof t === "string").join("\n");
+  return [...(x && x.d && Array.isArray(x.d.langs) ? x.d.langs : []), ...VERA_AUDIO_WORDS.filter(([, re]) => re.test(text)).map(([name]) => name)];
+}
+export const veraAudioSpeaks = (x, name) => veraAudioSpoken(x).includes(name);
 export const veraAudioKey = (link) => String(link || "").replace(/^#/, "").split("?")[0];
 const veraAudioLink = (x) => (x && x.st && x.st.deepLinks && x.st.deepLinks.player) || "";
 
@@ -44,7 +56,7 @@ export function veraAudioLanguages(items, opts) {
   const found = new Set();
   for (const x of items || []) {
     if (veraAudioKey(veraAudioLink(x)) === here || !veraAudioPlays(x, opts)) continue;
-    for (const name of x.d.langs || []) if (VERA_AUDIO_NAMES[name]) found.add(name);
+    for (const name of veraAudioSpoken(x)) if (VERA_AUDIO_NAMES[name]) found.add(name);
   }
   const rank = (name) => {
     const at = desired.findIndex((want) => name === want || name.startsWith(want + " ("));

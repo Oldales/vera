@@ -653,6 +653,7 @@ class PlayerControls(
         getting = borrowed?.getting,
         failed = borrowed?.failed.orEmpty(),
         has = borrowed?.has,
+        note = borrowed?.note().orEmpty(),
     )
 
     private fun audioRows(page: TrackPage) {
@@ -680,7 +681,7 @@ class PlayerControls(
             }
         }
         // (last: that's where they come, so no row moves when it's gone)
-        if (looking) note(TvAudioMenu.LOOKING)
+        if (page == TrackPage.AUDIO || looking) borrowed?.note()?.takeIf { it.isNotEmpty() }?.let(::note)
     }
 
     private fun timingRows() {
@@ -876,7 +877,7 @@ class PlayerControls(
 
 /** What the TV's Audio menu ([PlayerControls]) says, in the phone's words, and how its rows are named. Pure. */
 internal object TvAudioMenu {
-    const val LOOKING = "Looking for more languages…"
+    const val LOOKING = com.notdxbi.dxbi.tv.playback.BorrowNote.LOOKING
     const val GETTING = "Getting it…"
     const val FAILED = "Couldn't get it"
     const val EMPTY = "No other audio"
@@ -927,8 +928,9 @@ internal object TvAudioMenu {
         getting: BorrowLanguage?,
         failed: Set<BorrowLanguage>,
         has: BorrowLanguage? = null,
+        note: String = "",
     ): String = buildString {
-        append(pageName).append('|').append(openLanguage.orEmpty()).append('|').append(looking).append('|')
+        append(pageName).append('|').append(openLanguage.orEmpty()).append('|').append(looking).append('|').append(note).append('|')
         for (l in all) {
             append(l.key).append(':').append(l.name).append('[')
             for (v in l.versions) {

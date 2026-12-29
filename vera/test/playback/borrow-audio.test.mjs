@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
 import { veraSeekPreviewCopies } from "../../playback/seek-preview.js";
 import vm from "node:vm";
-import { veraAudioCopies, veraAudioKey, veraAudioLacking, veraAudioLanguages, veraAudioSwitch } from "../../playback/borrow-audio.js";
+import { veraAudioCopies, veraAudioKey, veraAudioLacking, veraAudioLanguages, veraAudioSpeaks, veraAudioSwitch } from "../../playback/borrow-audio.js";
 import { createStreamPicker } from "../../picker/index.js";
 import { adultCtx } from "../adult-globals.mjs";
 
@@ -35,6 +35,18 @@ describe("What the Audio menu lists", () => {
   test("a name that says no language, or only that there are several, is nothing to offer", () => {
     const now = copy(["English"]);
     assert.deepEqual(veraAudioLanguages([now, copy(["Multi audio"]), copy(["Dual audio"]), copy(["Not listed (usually English)"])], opts(now)), []);
+  });
+
+  test("Indian languages are read from the copy's own text, not from its subtitles", () => {
+    const now = copy(["Hindi"]);
+    const many = copy(["Hindi"], {}, { title: "Film.2022.1080p.WEB-DL.[Tamil + Telugu + Hindi + Malayalam + Kannada].mkv" });
+    const subs = copy(["English"], {}, { title: "Film 2022 1080p English, Urdu Subs, Bengali.ESub" });
+    const list = [now, many, subs];
+    assert.deepEqual(veraAudioLanguages(list, opts(now)).map((l) => l.code), ["eng", "hin", "kan", "mal", "tam", "tel"]);
+    assert.deepEqual(veraAudioCopies(list, "Tamil", opts(now)).map((c) => c.url), [many.st.url]);
+    assert.equal(veraAudioSwitch(list, "Tamil", { ...opts(now), choose: (l) => ({ item: l[0] }) }), many);
+    const named = copy(["Not listed (usually English)"], {}, { behaviorHints: { filename: "Film.2022.Telugu.1080p.mkv" } });
+    assert.ok(veraAudioSpeaks(named, "Telugu") && !veraAudioSpeaks(named, "Tamil"));
   });
 
   test("never from a copy that isn't ready, was filmed in a cinema, is a clip, is of another title, or isn't allowed", () => {
@@ -113,7 +125,7 @@ describe("The page's answers to the player", () => {
     const ctx = {
       ...adultCtx(), IN_TV: false, settings: { quickPlayQuality: "2160", quickPlayFallback: "best" },
       window: { __dxbi: { veraViewer: () => "v1" } }, location: { hash: "" }, quickPlay: {},
-      veraPick: picker.veraPick, veraDesiredLangs: () => ["English"], veraAudioCopies, veraAudioKey, veraAudioLacking, veraAudioLanguages, veraAudioSwitch, veraSeekPreviewCopies,
+      veraPick: picker.veraPick, veraDesiredLangs: () => ["English"], veraAudioCopies, veraAudioKey, veraAudioLacking, veraAudioLanguages, veraAudioSpeaks, veraAudioSwitch, veraSeekPreviewCopies,
       veraStreamPicker: { prepareStreams: () => items }, veraStreamRules: { keep: (l) => l.filter((x) => !hidden.has(x)) },
       core: () => ({
         getState: async (f) => (f === "meta_details" ? state : null),
@@ -155,7 +167,7 @@ describe("The page's answers to the player", () => {
   test("another title's page that's open isn't loaded over", async () => {
     const now = copy(["English"]);
     const h = harness([now], { open: { selected: { metaPath: { id: "tt2", type: "movie" } }, streams: [] }, shown: false });
-    assert.deepEqual(plain(await h.phone.veraAudioElsewhere(what(now))), []);
+    assert.equal(await h.phone.veraAudioElsewhere(what(now)), null, "nothing was looked in, which isn't the same as finding none");
     assert.equal(h.loads.length, 0);
   });
 

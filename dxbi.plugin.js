@@ -214,14 +214,26 @@ const VERA_AUDIO_NAMES = {
   Greek: ["ell"], Romanian: ["ron"], Bulgarian: ["bul"], Serbian: ["srp"], Croatian: ["hrv"], Slovenian: ["slv"], Hebrew: ["heb"],
   Arabic: ["ara"], Thai: ["tha"], Vietnamese: ["vie"], Indonesian: ["ind"], Malay: ["msa"], Filipino: ["fil"], Persian: ["fas"],
   Lithuanian: ["lit"], Latvian: ["lav"], Estonian: ["est"],
+  Tamil: ["tam"], Telugu: ["tel"], Malayalam: ["mal"], Kannada: ["kan"], Bengali: ["ben"], Marathi: ["mar"], Punjabi: ["pan"],
+  Gujarati: ["guj"], Urdu: ["urd"],
 };
+// Those describeStream has no word for: read from the copy's own text here, so that the order of the streams stays as it is.
+// A name of subtitles says nothing about the sound.
+const VERA_AUDIO_WORDS = ["Tamil", "Telugu", "Malayalam", "Kannada", "Bengali", "Marathi", "Punjabi", "Gujarati", "Urdu"]
+  .map((name) => [name, new RegExp(`\\b${name}\\b(?![\\s._-]*(?:e?subs?|subtitles?|subbed)\\b)`, "i")]);
 const MOST_COPIES = 4;
 const MOST_SUBTITLE_COPIES = 8;
 const NON_MKV_EXT = /\.(?:mp4|m4v|mov|avi|webm|ts|m2ts|wmv|flv|mpg|mpeg)(?:[?#]|$)/i;
 const MKV_HINT = /\.mkv(?:[?#]|$)|\bmkv\b/i;
 const SUB_HINT = /\b(?:multi[\s._-]*subs?|subs?|subtitled?|ass|ssa|fansub|web[\s._-]*dl|nf|dsnp|atvp|amzn|hmax)\b/i;
 
-const veraAudioSpeaks = (x, name) => !!(x && x.d && Array.isArray(x.d.langs) && x.d.langs.includes(name));
+// What a copy says it speaks
+function veraAudioSpoken(x) {
+  const st = (x && x.st) || {};
+  const text = [st.behaviorHints && st.behaviorHints.filename, st.name, st.title, st.description].filter((t) => typeof t === "string").join("\n");
+  return [...(x && x.d && Array.isArray(x.d.langs) ? x.d.langs : []), ...VERA_AUDIO_WORDS.filter(([, re]) => re.test(text)).map(([name]) => name)];
+}
+const veraAudioSpeaks = (x, name) => veraAudioSpoken(x).includes(name);
 const veraAudioKey = (link) => String(link || "").replace(/^#/, "").split("?")[0];
 const veraAudioLink = (x) => (x && x.st && x.st.deepLinks && x.st.deepLinks.player) || "";
 
@@ -246,7 +258,7 @@ function veraAudioLanguages(items, opts) {
   const found = new Set();
   for (const x of items || []) {
     if (veraAudioKey(veraAudioLink(x)) === here || !veraAudioPlays(x, opts)) continue;
-    for (const name of x.d.langs || []) if (VERA_AUDIO_NAMES[name]) found.add(name);
+    for (const name of veraAudioSpoken(x)) if (VERA_AUDIO_NAMES[name]) found.add(name);
   }
   const rank = (name) => {
     const at = desired.findIndex((want) => name === want || name.startsWith(want + " ("));
@@ -76424,10 +76436,10 @@ function createMoods(deps = {}) {
         if (items.length) quickPlay.veraAudioKept = { items, state, options, videoId, viewer };
         return of(items, state, options);
       },
-      // [{ name, code, region }]: what other copies speak
+      // [{ name, code, region }]: what other copies speak; null when there was no list to look in
       async veraAudioElsewhere(what) {
         const list = await this.veraAudioList(what);
-        return list ? veraAudioLanguages(list.items, list.opts) : [];
+        return list ? veraAudioLanguages(list.items, list.opts) : null;
       },
       // One of them, picked: the copies whose sound to try ({ url, headers }) and the player link to go on with when none
       // can be used. Asked at the tap, so that the 18+ setting is the one now. [without]: those opened that don't have it.
@@ -76470,7 +76482,7 @@ function createMoods(deps = {}) {
         // (a language they picked in the player's Audio menu: another copy has to speak it too, as in veraQualityLink)
         const asked = quickPlay.veraAudioWish;
         const wish = asked && asked.link === veraAudioKey(what.hash) && asked.viewer === viewer ? asked : null;
-        const speaks = (x) => !wish || ((x.d.langs || []).includes(wish.name) && !wish.lacking(x));
+        const speaks = (x) => !wish || (veraAudioSpeaks(x, wish.name) && !wish.lacking(x));
         let candidates;
         let lightest = false;
         if (isSource) {
@@ -77857,7 +77869,7 @@ function createMoods(deps = {}) {
       const wish = asked && asked.link === key(link).replace(/^#/, "") && asked.viewer === window.__dxbi?.veraViewer?.() ? asked.name : "";
       const cap = maxMbps > 0 ? Math.max(maxMbps, item.d.rate || 0) : 0;
       const standsIn = (x) => (cap ? x.d.rate > 0 && x.d.rate <= cap && x.d.res <= item.d.res : x.d.res === item.d.res);
-      const samePool = veraNamed.filter((x) => (!wish || ((x.d.langs || []).includes(wish) && !asked.lacking(x))) && x !== item && standsIn(x) && forTarget(() => veraPick.playable(x.d)) && !(x.d && x.d.offTitle) && (!castOnly || castOk(x)));
+      const samePool = veraNamed.filter((x) => (!wish || (veraAudioSpeaks(x, wish) && !asked.lacking(x))) && x !== item && standsIn(x) && forTarget(() => veraPick.playable(x.d)) && !(x.d && x.d.offTitle) && (!castOnly || castOk(x)));
       const orderOpts = castOnly ? { ...ps.options, torrents: false } : ps.options;
       const same = forTarget(() => (typeof veraPick !== "undefined" && typeof veraPick.order === "function"
         ? veraPick.order(samePool, orderOpts)
