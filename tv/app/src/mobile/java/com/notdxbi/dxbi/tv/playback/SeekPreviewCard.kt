@@ -17,8 +17,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredHeight
+import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -85,17 +89,18 @@ fun SeekPreviewCard(
         enter = enter,
         exit = exit,
         modifier = Modifier
+            .wrapContentSize(align = Alignment.TopStart, unbounded = true)
             .offset(x = leftDp, y = topY)
             .clearAndSetSemantics {},
     ) {
         val shape = RoundedCornerShape(8.dp)
         Column(
-            modifier = Modifier.widthIn(min = cardW, max = cardW),
+            modifier = Modifier.requiredWidth(cardW),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Box(
                 modifier = Modifier
-                    .size(width = cardW, height = cardH)
+                    .requiredSize(width = cardW, height = cardH)
                     .shadow(elevation = 14.dp, shape = shape, ambientColor = Color.Black, spotColor = Color.Black)
                     .clip(shape)
                     .background(Color(0xFF121215))
@@ -118,19 +123,19 @@ fun SeekPreviewCard(
                     Box(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
-                            .size(width = cardW, height = 28.dp)
+                            .requiredSize(width = cardW, height = 28.dp)
                             .background(Brush.verticalGradient(0f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.52f))),
                     )
                 } else {
                     Box(modifier = Modifier.fillMaxSize().background(Color(0xFF16161B)))
                 }
             }
-            Spacer(Modifier.height(gapCardToPill))
+            Spacer(Modifier.requiredHeight(gapCardToPill))
             val pillShape = RoundedCornerShape(6.dp)
             Box(
                 modifier = Modifier
-                    .height(pillH)
-                    .widthIn(max = cardW + 32.dp)
+                    .requiredHeight(pillH)
+                    .widthIn(max = cardW)
                     .clip(pillShape)
                     .background(Color(0xE0121216))
                     .border(1.dp, Color.White.copy(alpha = 0.10f), pillShape)

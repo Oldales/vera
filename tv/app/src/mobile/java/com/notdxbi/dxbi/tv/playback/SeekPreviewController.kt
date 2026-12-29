@@ -262,6 +262,8 @@ class SeekPreviewController(
         exo = null
         val oldLink = link
         link = null
+        val finalReqs = oldLink?.requestCount ?: 0
+        val finalBytes = oldLink?.byteCount ?: 0L
         oldLink?.close()
         val h = workerHandler
         val t = worker
@@ -272,7 +274,7 @@ class SeekPreviewController(
                 decoder?.release()
                 decoder = null
                 if (isAdultTitle || revoked) cache?.clearRam()
-                logSummary()
+                logSummary(finalReqs, finalBytes)
                 t?.quitSafely()
             }
         } else {
@@ -665,9 +667,7 @@ class SeekPreviewController(
         }
     }
 
-    private fun logSummary() {
-        val bytes = link?.byteCount ?: 0L
-        val reqs = link?.requestCount ?: 0
+    private fun logSummary(reqs: Int, bytes: Long) {
         val avgMs = if (decodeCount > 0) totalDecodeMs / decodeCount else 0L
         val diskBytes = cache?.diskBytesWritten ?: 0L
         val diskFrames = cache?.diskFramesWritten ?: 0
