@@ -43,6 +43,7 @@ class BorrowBehindBufferTest {
             what = stream.readData(holder, buf, 0)
         }
         assertEquals(C.RESULT_BUFFER_READ, what)
+        buf.flip()
         val out = ByteArray(buf.data!!.remaining())
         buf.data!!.get(out)
         return BorrowSample(buf.timeUs, out)

@@ -134,9 +134,13 @@ class BorrowSequentialMkvTest {
 
     private fun truthFromMatroska(bytes: ByteArray): List<BorrowSample> {
         val out = ArrayList<BorrowSample>()
+        var targetTrackId: Int? = null
         val ext = MatroskaExtractor(SubtitleParser.Factory.UNSUPPORTED, 0)
         ext.init(object : ExtractorOutput {
             override fun track(id: Int, type: Int): TrackOutput = object : TrackOutput {
+                init {
+                    if (type == C.TRACK_TYPE_AUDIO && targetTrackId == null) targetTrackId = id
+                }
                 val buf = ByteArrayOutputStream()
                 override fun format(format: Format) {}
                 override fun sampleData(input: DataReader, length: Int, allowEndOfInput: Boolean, part: Int): Int {
@@ -153,7 +157,7 @@ class BorrowSequentialMkvTest {
                 override fun sampleMetadata(timeUs: Long, flags: Int, size: Int, offset: Int, crypto: TrackOutput.CryptoData?) {
                     val data = buf.toByteArray()
                     buf.reset()
-                    if (type == C.TRACK_TYPE_AUDIO) out += BorrowSample(timeUs, data)
+                    if (type == C.TRACK_TYPE_AUDIO && id == targetTrackId) out += BorrowSample(timeUs, data)
                 }
             }
             override fun endTracks() {}
@@ -263,9 +267,13 @@ class BorrowSequentialMkvTest {
                     val from = spec[0].toIntOrNull() ?: 0
                     val to = spec.getOrNull(1)?.toIntOrNull()?.coerceAtMost(body.size - 1) ?: (body.size - 1)
                     val len = to - from + 1
-                    val send = if (n >= 2) maxOf(1, len / 2) else len
+                    val send = when {
+                        n == 1 -> len
+                        n == 2 -> maxOf(1, len / 2)
+                        else -> 0
+                    }
                     out.write("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes $from-$to/${body.size}\r\nContent-Length: $len\r\nConnection: close\r\n\r\n".toByteArray())
-                    out.write(body, from, send)
+                    if (send > 0) out.write(body, from, send)
                     out.flush()
                 }
                 else -> {
