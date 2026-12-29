@@ -250,7 +250,11 @@ class PlayerControls(
         val row = activity.findViewById<ViewGroup>(R.id.controls_row)
         val titles = activity.findViewById<View>(R.id.controls_title)
         row.setPadding(0, if (upright) dp(46) else 0, 0, 0)
-        titles.layoutParams = (titles.layoutParams as android.widget.FrameLayout.LayoutParams).apply { gravity = if (upright) Gravity.TOP or Gravity.CENTER_HORIZONTAL else Gravity.CENTER; topMargin = if (upright) dp(-44) else 0 }
+        // (controls_row is a horizontal LinearLayout so the title uses the remaining space between left/right icons without overlap)
+        titles.visibility = if (upright) View.GONE else View.VISIBLE
+        if (titles.layoutParams is android.widget.FrameLayout.LayoutParams) {
+            titles.layoutParams = (titles.layoutParams as android.widget.FrameLayout.LayoutParams).apply { gravity = if (upright) Gravity.TOP or Gravity.CENTER_HORIZONTAL else Gravity.CENTER; topMargin = if (upright) dp(-44) else 0 }
+        }
         val side = dp(if (upright) 12 else 56)
         // (the seek bar gets the room when it's narrow)
         for (id in listOf(R.id.time_now, R.id.time_left)) activity.findViewById<TextView>(id).minWidth = dp(if (upright) 44 else 72)
