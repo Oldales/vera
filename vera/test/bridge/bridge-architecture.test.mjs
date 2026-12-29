@@ -12,6 +12,7 @@ import {
   BRIDGE_VERSION,
   CORE_RESUME_SYNC_ACTIONS,
   ENGINE_OPS,
+  CLOSE_OPTIONAL_FIELDS,
   HOST_METHODS,
   NATIVE_TO_JS_CALLBACKS,
   VERA_FILTERED_DX_METHODS,
@@ -337,6 +338,17 @@ describe("Cross-platform Bridge Contract & Extracted Core/Party ES Modules", () 
       if (support.ios) {
         assert.match(pageSwift, new RegExp(`\\b${name}\\s*:`), `Page.swift DxbiTV shim missing ${name}`);
       }
+    }
+  });
+
+  test("contract CLOSE_OPTIONAL_FIELDS: the hosts that send each one, and the page reads it", () => {
+    const bus = read(androidRoot, "tv/app/src/main/java/com/notdxbi/dxbi/tv/PlaybackBus.kt");
+    const swift = readStremioSwift(iosRoot);
+    const page = read(repoRoot, "vera/bridge/playback.js");
+    for (const [name, support] of Object.entries(CLOSE_OPTIONAL_FIELDS)) {
+      assert.equal(bus.includes(`put("${name}"`), support.android, `PlaybackBus.kt and ${name}`);
+      assert.equal(swift.includes(`"${name}"`), support.ios, `the iPhone's close and ${name}`);
+      assert.ok(page.includes(`c.${name}`), `playback.js reads ${name}`);
     }
   });
 

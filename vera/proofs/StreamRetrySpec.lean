@@ -20,6 +20,8 @@ Proves:
    blank screen when superseded by a failing request.
 5. Direct player-link checks (`play(link:)`) keep denials distinct from failed checks and never
    play an unchecked link with 18+ off (`AdultSafetySpec`).
+6. A link that failed is skipped until its time is over, and never for ever, on every device
+   (`vera/picker/route-health.js`, section 7).
 -/
 
 namespace StreamRetry
@@ -102,6 +104,17 @@ def classifyRetryCode (kind : FailureKind) (online hasSpare : Bool) : Option Ret
     | .startupTimeout => none
     | .unknown => none
 
+/-- The player couldn't read the file or decode it: no faster connection changes that (`veraBlamesConnection` in
+`PlaybackHealthEngine.kt`: ExoPlayer's codes from 3000 up). -/
+def isFileFailure : FailureKind → Bool
+  | .containerMalformed | .containerUnsupported | .manifestMalformed | .manifestUnsupported => true
+  | .videoDecoderFailed | .videoFormatUnsupported | .videoOutputInitFailed | .audioTrackFailed => true
+  | _ => false
+
+/-- What a failure counts as when the connection was slower than the file: the connection's fault, unless it's the file's. -/
+def withSlowConnection (slow hasSpare : Bool) (k : FailureKind) : FailureKind :=
+  if slow && hasSpare && !isFileFailure k then .bandwidthStall else k
+
 /-- Whether a failure is a transient connection/timeout error eligible for inline reconnect or offline wait. -/
 def isTransientNetwork : FailureKind → Bool
   | .networkConnectionFailed => true
@@ -168,6 +181,16 @@ theorem http_never_decoder_code (s : Nat) (online hasSpare : Bool) (c : RetryCod
 theorem bandwidth_without_spare_no_retry_code (online : Bool) :
     classifyRetryCode .bandwidthStall online false = none := by
   cases online <;> simp [classifyRetryCode]
+
+/-- A broken file is told as one on a slow connection too, so it is skipped for a broken file's time (section 7). -/
+theorem broken_file_is_never_the_connections (k : FailureKind) (slow online hasSpare : Bool) (h : isFileFailure k = true) :
+    classifyRetryCode (withSlowConnection slow hasSpare k) online hasSpare = classifyRetryCode k online hasSpare := by
+  simp [withSlowConnection, h]
+
+/-- Any other failure on a slow connection still makes room for a smaller copy. -/
+theorem slow_connection_is_still_told (k : FailureKind) (h : isFileFailure k = false) :
+    classifyRetryCode (withSlowConnection true true k) true true = some .ioVeraBandwidth := by
+  simp [withSlowConnection, h, classifyRetryCode]
 
 /-- Untried spares always get first chance before stopping to offer an external player. -/
 theorem spares_always_beat_other_app
@@ -814,5 +837,269 @@ theorem explicit_false_and_zero_preserved :
       { veraManual := some false, startMs := some 0, veraFromZero := some false } ∧
     carryManualAndStart (some true) (some 0) (some true) =
       { veraManual := some true, startMs := some 0, veraFromZero := some true } := ⟨rfl, rfl⟩
+
+/-! ## Section 7: Links that failed, kept with a title (`vera/picker/route-health.js`)
+
+  A link that failed is kept with its title, with the time and what went wrong, and skipped until its time is over. Times are
+  milliseconds. Dropped connections aren't here: they are skipped for 5 minutes, in memory only. The list in memory follows
+  `failHeld` too, so a link is skipped while either list says so. -/
+
+inductive FailKind where
+  | gone      -- the server said 403, 404 or 410
+  | broken    -- a broken file, or one the decoder failed on
+  | unknown   -- it doesn't say: saved by an older version, or a route that couldn't be prepared
+  deriving DecidableEq, Repr
+
+def dayMs : Nat := 86400000
+
+def failLimit : FailKind → Nat
+  | .broken => 30 * dayMs
+  | _ => dayMs
+
+structure FailedLink where
+  route : Nat
+  time : Option Nat          -- none: saved by an older version
+  kind : FailKind
+  deriving DecidableEq, Repr
+
+/-- `|now - t| < limit`. A clock that was set back may leave a time a little ahead: that holds too, but only when it's less
+    than its limit ahead. No time at all holds nothing. -/
+def failHeld (now : Nat) (f : FailedLink) : Bool :=
+  match f.time with
+  | none => false
+  | some t => decide (now < t + failLimit f.kind) && decide (t < now + failLimit f.kind)
+
+/-- What is saved with a title. -/
+structure TitleRecord where
+  playing : Option Nat      -- the stream that played last
+  t : Option Nat            -- when it was saved; every play sets it
+  fails : List FailedLink   -- oldest first
+  deriving Repr
+
+/-- A failure saved without a time counts from the title's own. -/
+def withTime (t : Option Nat) (f : FailedLink) : FailedLink := { f with time := f.time.or t }
+
+/-- `savedFails`: those that still hold, each with a time of its own. -/
+def savedFails (now : Nat) (r : TitleRecord) : List FailedLink :=
+  (r.fails.map (withTime r.t)).filter (failHeld now)
+
+def isFailed (now : Nat) (r : TitleRecord) (route : Nat) : Bool :=
+  (savedFails now r).any (fun f => f.route == route)
+
+/-- `FAILED_KEEP` -/
+def failedKeep : Nat := 5
+def deadline (f : FailedLink) : Nat := f.time.getD 0 + failLimit f.kind
+
+/-- Keep the last deadlines. A tie prefers the more recent entry. -/
+def keepLongest (l : List FailedLink) : List FailedLink :=
+  (l.mergeSort (fun a b => decide (deadline a ≤ deadline b))).drop (l.length - failedKeep)
+
+theorem mem_keepLongest {f : FailedLink} {l : List FailedLink} (h : f ∈ keepLongest l) : f ∈ l :=
+  List.mem_mergeSort.mp (List.mem_of_mem_drop h)
+
+theorem keepLongest_length (l : List FailedLink) : (keepLongest l).length ≤ failedKeep := by
+  simp [keepLongest]; omega
+
+/-- Five fresh refusals leave room for a broken file that has longer to run. -/
+theorem broken_outlasts_five_refusals :
+    (⟨0, some 1, .broken⟩ : FailedLink) ∈
+      keepLongest (⟨0, some 1, .broken⟩ :: [1, 2, 3, 4, 5].map (fun r => ⟨r, some (dayMs + 1), .gone⟩)) := by
+  native_decide
+
+def without (route : Nat) (l : List FailedLink) : List FailedLink := l.filter (fun f => f.route != route)
+
+/-- Use the later deadline, represented by the timestamp and the new kind. -/
+def renewTime (now oldTime : Nat) (oldKind newKind : FailKind) : Nat :=
+  max now (oldTime + failLimit oldKind - failLimit newKind)
+
+def renewed (now route : Nat) (kind : FailKind) (old : Option FailedLink) : FailedLink :=
+  match old with
+  | none => ⟨route, some now, kind⟩
+  | some f =>
+    let k := if f.kind == .broken then .broken else kind
+    ⟨route, some (renewTime now (f.time.getD 0) f.kind k), k⟩
+
+/-- A future timestamp only contributes if it is still within its original window. -/
+def recordFail (now : Nat) (r : TitleRecord) (route : Nat) (kind : FailKind) : TitleRecord :=
+  let held := savedFails now r
+  { r with fails := keepLongest (without route held ++ [renewed now route kind (held.find? (fun f => f.route == route))]) }
+
+/-- A successful play keeps the other links' times. -/
+def recordPlay (now : Nat) (r : TitleRecord) (route : Nat) : TitleRecord :=
+  { playing := some route, t := some now, fails := keepLongest (without route (savedFails now r)) }
+
+theorem fail_limit_pos (k : FailKind) : 0 < failLimit k := by cases k <;> decide
+theorem fail_limit_day (k : FailKind) : dayMs ≤ failLimit k := by cases k <;> decide
+
+/-- Every failure ends at its limit. -/
+theorem failure_ends (now t route : Nat) (k : FailKind) (h : t + failLimit k ≤ now) :
+    failHeld now ⟨route, some t, k⟩ = false := by
+  simp only [failHeld, Bool.and_eq_false_iff, decide_eq_false_iff_not]; omega
+
+/-- One without any time doesn't hold. -/
+theorem failure_without_time_ends (now route : Nat) (k : FailKind) : failHeld now ⟨route, none, k⟩ = false := rfl
+
+/-- Whatever its time says, also one ahead of the clock: from any moment it holds, it's over within twice its limit. -/
+theorem failure_ends_whatever_its_time (now later : Nat) (f : FailedLink) (h : failHeld now f = true)
+    (hl : now + 2 * failLimit f.kind ≤ later) : failHeld later f = false := by
+  unfold failHeld at *
+  cases ha : f.time with
+  | none => rfl
+  | some t =>
+    simp only [ha, Bool.and_eq_true, decide_eq_true_eq] at h
+    simp only [Bool.and_eq_false_iff, decide_eq_false_iff_not]; omega
+
+theorem isFailed_iff (now : Nat) (r : TitleRecord) (x : Nat) :
+    isFailed now r x = true ↔ ∃ f ∈ r.fails, f.route = x ∧ failHeld now (withTime r.t f) = true := by
+  simp only [isFailed, savedFails, List.any_eq_true, List.mem_filter, List.mem_map, beq_iff_eq]
+  constructor
+  · rintro ⟨_, ⟨⟨f, hf, rfl⟩, hh⟩, hx⟩; exact ⟨f, hf, hx, hh⟩
+  · rintro ⟨f, hf, hx, hh⟩; exact ⟨_, ⟨⟨f, hf, rfl⟩, hh⟩, hx⟩
+
+theorem held_has_time {now : Nat} {f : FailedLink} (h : failHeld now f = true) : ∃ t, f.time = some t := by
+  unfold failHeld at h
+  cases ha : f.time with
+  | none => simp [ha] at h
+  | some t => exact ⟨t, rfl⟩
+
+/-- Once written back, a link has its own time, and the title's no longer counts for it. -/
+theorem withTime_saved {now : Nat} {r : TitleRecord} {f : FailedLink} (h : f ∈ savedFails now r) (t : Option Nat) :
+    withTime t f = f := by
+  simp only [savedFails, List.mem_filter] at h
+  obtain ⟨u, hu⟩ := held_has_time h.2
+  cases f; simp_all [withTime]
+
+/-- A play of another stream never makes a failure hold longer, though it sets the title's time. -/
+theorem play_never_extends (now later : Nat) (r : TitleRecord) (b x : Nat)
+    (h : isFailed later (recordPlay now r b) x = true) : isFailed later r x = true := by
+  rw [isFailed_iff] at h
+  obtain ⟨f, hf, hx, hh⟩ := h
+  have hs : f ∈ savedFails now r := (List.mem_filter.mp (mem_keepLongest hf)).1
+  rw [withTime_saved hs] at hh
+  simp only [savedFails, List.mem_filter, List.mem_map] at hs
+  obtain ⟨⟨g, hg, rfl⟩, _⟩ := hs
+  exact (isFailed_iff ..).mpr ⟨g, hg, hx, hh⟩
+
+/-- Nor does another link's failure. -/
+theorem other_failure_never_extends (now later : Nat) (r : TitleRecord) (a x : Nat) (k : FailKind) (hne : a ≠ x)
+    (h : isFailed later (recordFail now r a k) x = true) : isFailed later r x = true := by
+  rw [isFailed_iff] at h
+  obtain ⟨f, hf, hx, hh⟩ := h
+  rcases List.mem_append.mp (mem_keepLongest hf) with hm | hm
+  · have hs : f ∈ savedFails now r := (List.mem_filter.mp hm).1
+    have hh' : failHeld later (withTime r.t f) = true := hh
+    rw [withTime_saved hs] at hh'
+    simp only [savedFails, List.mem_filter, List.mem_map] at hs
+    obtain ⟨⟨g, hg, rfl⟩, _⟩ := hs
+    exact (isFailed_iff ..).mpr ⟨g, hg, hx, hh'⟩
+  · rw [List.mem_singleton] at hm
+    subst hm
+    have hr : ∀ o, (renewed now a k o).route = a := by intro o; cases o <;> rfl
+    exact (hne ((hr _).symm.trans hx)).elim
+
+/-- What else happens to a title while a link waits: other streams play, other links fail. -/
+inductive Meanwhile where
+  | play (now route : Nat)
+  | fail (now route : Nat) (kind : FailKind)
+
+def Meanwhile.apply (r : TitleRecord) : Meanwhile → TitleRecord
+  | .play now b => recordPlay now r b
+  | .fail now a k => recordFail now r a k
+
+def Meanwhile.notFailing (x : Nat) : Meanwhile → Prop
+  | .play _ _ => True
+  | .fail _ a _ => a ≠ x
+
+theorem meanwhile_never_extends (later x : Nat) : ∀ (es : List Meanwhile) (r : TitleRecord),
+    (∀ e ∈ es, e.notFailing x) → isFailed later (es.foldl Meanwhile.apply r) x = true → isFailed later r x = true := by
+  intro es
+  induction es with
+  | nil => intro r _ h; exact h
+  | cons e es ih =>
+    intro r he h
+    have h1 := ih (e.apply r) (fun e' m => he e' (List.mem_cons_of_mem _ m)) h
+    have h2 := he e List.mem_cons_self
+    cases e with
+    | play n b => exact play_never_extends n later r b x h1
+    | fail n a k => exact other_failure_never_extends n later r a x k h2 h1
+
+/-- Every failure ends at its limit, whatever is written meanwhile and however often: only failing again starts it over. Also
+    one saved by an older version, whose time is the title's as it was then. -/
+theorem every_failure_ends (later x : Nat) (es : List Meanwhile) (r : TitleRecord) (hes : ∀ e ∈ es, e.notFailing x)
+    (hr : ∀ f ∈ r.fails, f.route = x → ∀ t, f.time.or r.t = some t → t + failLimit f.kind ≤ later) :
+    isFailed later (es.foldl Meanwhile.apply r) x = false := by
+  cases hc : isFailed later (es.foldl Meanwhile.apply r) x with
+  | false => rfl
+  | true =>
+    obtain ⟨f, hf, hx, hh⟩ := (isFailed_iff ..).mp (meanwhile_never_extends later x es r hes hc)
+    obtain ⟨t, ht⟩ := held_has_time hh
+    have hle := hr f hf hx t ht
+    simp only [withTime] at ht
+    simp only [withTime, failHeld, ht, Bool.and_eq_true, decide_eq_true_eq] at hh
+    omega
+
+/-- For the same link, a repeat keeps at least the earlier deadline even if the clock moved back. -/
+theorem renewed_never_shortens (now oldTime : Nat) (oldKind newKind : FailKind) :
+    oldTime + failLimit oldKind ≤ renewTime now oldTime oldKind newKind + failLimit newKind := by
+  simp only [renewTime]; omega
+
+/-- The fresh wait starts at this failure, even when the previous deadline was earlier. -/
+theorem renewed_waits (now oldTime : Nat) (oldKind newKind : FailKind) :
+    now + failLimit newKind ≤ renewTime now oldTime oldKind newKind + failLimit newKind := by
+  simp only [renewTime]; omega
+
+/-- Renewal does not turn a held time into a timestamp too far ahead to be read. -/
+theorem renewed_future_bounded (now oldTime : Nat) (oldKind newKind : FailKind)
+    (held : oldTime < now + failLimit oldKind) (limit : failLimit oldKind ≤ failLimit newKind) :
+    renewTime now oldTime oldKind newKind < now + failLimit newKind := by
+  have := fail_limit_pos newKind
+  simp only [renewTime]; omega
+
+/-- Play and Play Next choose automatically from the healthy copies. The manual list can still show failed copies. -/
+def healthyPool (now : Nat) (r : TitleRecord) (listed : List Nat) : List Nat :=
+  listed.filter (fun x => !isFailed now r x)
+
+theorem never_early (now : Nat) (r : TitleRecord) (listed : List Nat) (x : Nat)
+    (hx : isFailed now r x = true) : x ∉ healthyPool now r listed := by
+  simp [healthyPool, hx]
+
+theorem none_healthy (now : Nat) (r : TitleRecord) (listed : List Nat)
+    (h : ∀ x ∈ listed, isFailed now r x = true) : healthyPool now r listed = [] := by
+  apply List.filter_eq_nil_iff.mpr
+  intro x hx
+  simp [h x hx]
+
+/-- `selectPlaybackStreams`: Best match among those, or the stream that played last. When starting over, that one only if it
+    ties with Best match (`headTie`). `fits`: within the viewer's limits. -/
+def startWith (best : List Nat → Option Nat) (ties : Nat → Nat → Bool) (fits : Nat → Bool)
+    (now : Nat) (r : TitleRecord) (listed : List Nat) (resuming : Bool) : Option Nat :=
+  let top := best (healthyPool now r listed)
+  match r.playing with
+  | some b =>
+    if listed.contains b && !isFailed now r b && fits b && (resuming || top.all (ties b)) then some b else top
+  | none => top
+
+/-- Resuming stays on the copy that was playing, also once the better one's time is over. -/
+theorem resuming_stays (best : List Nat → Option Nat) (ties : Nat → Nat → Bool) (fits : Nat → Bool)
+    (now played : Nat) (r : TitleRecord) (listed : List Nat) (b : Nat) (hb : b ∈ listed) (hf : fits b = true) :
+    startWith best ties fits now (recordPlay played r b) listed true = some b := by
+  have hn : isFailed now (recordPlay played r b) b = false := by
+    cases hc : isFailed now (recordPlay played r b) b with
+    | false => rfl
+    | true =>
+      obtain ⟨f, hm, hx, _⟩ := (isFailed_iff ..).mp hc
+      have := (List.mem_filter.mp (mem_keepLongest hm)).2
+      simp [hx] at this
+  show (if _ then _ else _) = _
+  simp [hn, hb, hf]
+
+/-- Starting over goes back to the better copy once its time is over. -/
+theorem starting_over_goes_back (best : List Nat → Option Nat) (ties : Nat → Nat → Bool) (fits : Nat → Bool)
+    (now : Nat) (r : TitleRecord) (listed : List Nat) (a b : Nat) (hp : r.playing = some b)
+    (ha : a ∈ listed) (hover : isFailed now r a = false)
+    (htop : ∀ l, a ∈ l → best l = some a) (hworse : ties b a = false) :
+    startWith best ties fits now r listed false = some a := by
+  have hin : a ∈ healthyPool now r listed := List.mem_filter.mpr ⟨ha, by simp [hover]⟩
+  simp [startWith, hp, htop _ hin, hworse]
 
 end StreamRetry
