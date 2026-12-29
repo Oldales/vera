@@ -217,23 +217,13 @@ const VERA_AUDIO_NAMES = {
   Tamil: ["tam"], Telugu: ["tel"], Malayalam: ["mal"], Kannada: ["kan"], Bengali: ["ben"], Marathi: ["mar"], Punjabi: ["pan"],
   Gujarati: ["guj"], Urdu: ["urd"],
 };
-// Those describeStream has no word for: read from the copy's own text here, so that the order of the streams stays as it is.
-// A name of subtitles says nothing about the sound.
-const VERA_AUDIO_WORDS = ["Tamil", "Telugu", "Malayalam", "Kannada", "Bengali", "Marathi", "Punjabi", "Gujarati", "Urdu"]
-  .map((name) => [name, new RegExp(`\\b${name}\\b(?![\\s._-]*(?:e?subs?|subtitles?|subbed)\\b)`, "i")]);
 const MOST_COPIES = 4;
 const MOST_SUBTITLE_COPIES = 8;
 const NON_MKV_EXT = /\.(?:mp4|m4v|mov|avi|webm|ts|m2ts|wmv|flv|mpg|mpeg)(?:[?#]|$)/i;
 const MKV_HINT = /\.mkv(?:[?#]|$)|\bmkv\b/i;
 const SUB_HINT = /\b(?:multi[\s._-]*subs?|subs?|subtitled?|ass|ssa|fansub|web[\s._-]*dl|nf|dsnp|atvp|amzn|hmax)\b/i;
 
-// What a copy says it speaks
-function veraAudioSpoken(x) {
-  const st = (x && x.st) || {};
-  const text = [st.behaviorHints && st.behaviorHints.filename, st.name, st.title, st.description].filter((t) => typeof t === "string").join("\n");
-  return [...(x && x.d && Array.isArray(x.d.langs) ? x.d.langs : []), ...VERA_AUDIO_WORDS.filter(([, re]) => re.test(text)).map(([name]) => name)];
-}
-const veraAudioSpeaks = (x, name) => veraAudioSpoken(x).includes(name);
+const veraAudioSpeaks = (x, name) => !!(x && x.d && Array.isArray(x.d.langs) && x.d.langs.includes(name));
 const veraAudioKey = (link) => String(link || "").replace(/^#/, "").split("?")[0];
 const veraAudioLink = (x) => (x && x.st && x.st.deepLinks && x.st.deepLinks.player) || "";
 
@@ -258,7 +248,7 @@ function veraAudioLanguages(items, opts) {
   const found = new Set();
   for (const x of items || []) {
     if (veraAudioKey(veraAudioLink(x)) === here || !veraAudioPlays(x, opts)) continue;
-    for (const name of veraAudioSpoken(x)) if (VERA_AUDIO_NAMES[name]) found.add(name);
+    for (const name of x.d.langs || []) if (VERA_AUDIO_NAMES[name]) found.add(name);
   }
   const rank = (name) => {
     const at = desired.findIndex((want) => name === want || name.startsWith(want + " ("));
@@ -5555,6 +5545,9 @@ function selectBrandPills(type, networks, companies, { anime = false, originCoun
     [/\b(?:german|deutsch)\b/i, "German"], [/\b(?:spanish|castellano|espa[nñ]ol)\b/i, "Spanish"], [/\blatino\b/i, "Spanish (Latino)"],
     [/\brussian\b/i, "Russian"], [/\bhindi\b/i, "Hindi"], [/\bjapanese\b/i, "Japanese"], [/\bkorean\b/i, "Korean"],
     [/\bportugu[eê]se?\b/i, "Portuguese"], [/\bpolish\b/i, "Polish"], [/\bturkish\b/i, "Turkish"], [/\barabic\b/i, "Arabic"],
+    // (many Indian releases name their subtitles the same way: those say nothing of the sound)
+    ...["Tamil", "Telugu", "Malayalam", "Kannada", "Bengali", "Marathi", "Punjabi", "Gujarati", "Urdu"]
+      .map((name) => [new RegExp(`\\b${name}\\b(?![\\s._-]*(?:e?subs?|subtitles?|subbed)\\b)`, "i"), name]),
   ];
   const QUALITY_LABEL = { 2160: "4K", 1440: "1440p", 1080: "1080p", 720: "720p", 480: "SD", 0: "Unknown" };
   const SOURCE_RANK = { Remux: 4, BluRay: 3, WEB: 2, HDTV: 1, Other: 0, CAM: -10 };
@@ -6122,6 +6115,15 @@ const VERA_LANG_MAP = {
   th: "Thai", tha: "Thai", thai: "Thai",
   vi: "Vietnamese", vie: "Vietnamese", vietnamese: "Vietnamese",
   id: "Indonesian", ind: "Indonesian", indonesian: "Indonesian",
+  ta: "Tamil", tam: "Tamil", tamil: "Tamil",
+  te: "Telugu", tel: "Telugu", telugu: "Telugu",
+  ml: "Malayalam", mal: "Malayalam", malayalam: "Malayalam",
+  kn: "Kannada", kan: "Kannada", kannada: "Kannada",
+  bn: "Bengali", ben: "Bengali", bengali: "Bengali",
+  mr: "Marathi", mar: "Marathi", marathi: "Marathi",
+  pa: "Punjabi", pan: "Punjabi", punjabi: "Punjabi",
+  gu: "Gujarati", guj: "Gujarati", gujarati: "Gujarati",
+  ur: "Urdu", urd: "Urdu", urdu: "Urdu",
 };
 
 function veraDesiredLangs(profile, meta, opts = null) {
@@ -76482,7 +76484,7 @@ function createMoods(deps = {}) {
         // (a language they picked in the player's Audio menu: another copy has to speak it too, as in veraQualityLink)
         const asked = quickPlay.veraAudioWish;
         const wish = asked && asked.link === veraAudioKey(what.hash) && asked.viewer === viewer ? asked : null;
-        const speaks = (x) => !wish || (veraAudioSpeaks(x, wish.name) && !wish.lacking(x));
+        const speaks = (x) => !wish || ((x.d.langs || []).includes(wish.name) && !wish.lacking(x));
         let candidates;
         let lightest = false;
         if (isSource) {
@@ -77869,7 +77871,7 @@ function createMoods(deps = {}) {
       const wish = asked && asked.link === key(link).replace(/^#/, "") && asked.viewer === window.__dxbi?.veraViewer?.() ? asked.name : "";
       const cap = maxMbps > 0 ? Math.max(maxMbps, item.d.rate || 0) : 0;
       const standsIn = (x) => (cap ? x.d.rate > 0 && x.d.rate <= cap && x.d.res <= item.d.res : x.d.res === item.d.res);
-      const samePool = veraNamed.filter((x) => (!wish || (veraAudioSpeaks(x, wish) && !asked.lacking(x))) && x !== item && standsIn(x) && forTarget(() => veraPick.playable(x.d)) && !(x.d && x.d.offTitle) && (!castOnly || castOk(x)));
+      const samePool = veraNamed.filter((x) => (!wish || ((x.d.langs || []).includes(wish) && !asked.lacking(x))) && x !== item && standsIn(x) && forTarget(() => veraPick.playable(x.d)) && !(x.d && x.d.offTitle) && (!castOnly || castOk(x)));
       const orderOpts = castOnly ? { ...ps.options, torrents: false } : ps.options;
       const same = forTarget(() => (typeof veraPick !== "undefined" && typeof veraPick.order === "function"
         ? veraPick.order(samePool, orderOpts)

@@ -318,7 +318,7 @@
         // (a language they picked in the player's Audio menu: another copy has to speak it too, as in veraQualityLink)
         const asked = quickPlay.veraAudioWish;
         const wish = asked && asked.link === veraAudioKey(what.hash) && asked.viewer === viewer ? asked : null;
-        const speaks = (x) => !wish || (veraAudioSpeaks(x, wish.name) && !wish.lacking(x));
+        const speaks = (x) => !wish || ((x.d.langs || []).includes(wish.name) && !wish.lacking(x));
         let candidates;
         let lightest = false;
         if (isSource) {
