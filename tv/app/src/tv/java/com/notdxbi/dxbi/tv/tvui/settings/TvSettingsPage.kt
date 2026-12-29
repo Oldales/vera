@@ -1,6 +1,7 @@
 package com.notdxbi.dxbi.tv.tvui.settings
 
 import android.content.Context
+import android.os.Build
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -172,7 +173,7 @@ internal fun TvSettingsPage(route: TvRoute) {
         if (lockState != false) return@LaunchedEffect
         readFailed = false
         try {
-            settings.read(TV_SETTINGS_LEAVE_OUT)
+            settings.read(tvSettingsLeaveOut(Build.VERSION.SDK_INT))
             if (settings.list.isNullOrEmpty()) readFailed = true
         } catch (e: Exception) {
             if (e is CancellationException) throw e
@@ -407,7 +408,11 @@ internal fun TvSettingsPage(route: TvRoute) {
         },
     )
 
-    val subtitle = if (activeSection.id == "about" && !showAccount) "Version, updates" else activeSection.subtitle
+    val subtitle = when {
+        activeSection.id == "about" && !showAccount -> "Version, updates"
+        activeSection.id == "player" && Build.VERSION.SDK_INT < 31 -> "Clock, film frame rate"
+        else -> activeSection.subtitle
+    }
 
     TvPlace(
         key = route,

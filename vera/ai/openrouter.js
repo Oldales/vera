@@ -31,7 +31,10 @@ export function createOpenRouterClient(deps = {}) {
   };
   const refreshSettings = typeof deps.refreshSettings === "function" ? deps.refreshSettings : () => {
     if (typeof API === "undefined" || !API || typeof API.registerSettings !== "function" || typeof SCHEMA === "undefined") return;
-    const items = SCHEMA.filter((o) => ((typeof IN_TV !== "undefined" && IN_TV) || !o.tvOnly) && (!o.phoneOnly || !!(typeof window !== "undefined" && window.__dxbiTv && window.__dxbiTv.deviceInfo && window.__dxbiTv.deviceInfo().phone))).map((o) => ({ ...o }));
+    const info = typeof window !== "undefined" && window.__dxbiTv && window.__dxbiTv.deviceInfo ? window.__dxbiTv.deviceInfo() : null;
+    const isPhone = !!(info && info.phone);
+    const sdk = Number((/\(SDK\s+(\d+)\)/.exec(String(info && info.android || "")) || [])[1]) || 0;
+    const items = SCHEMA.filter((o) => ((typeof IN_TV !== "undefined" && IN_TV) || !o.tvOnly) && (!o.phoneOnly || isPhone) && (!o.beforeApi31 || (!isPhone && sdk > 0 && sdk < 31))).map((o) => ({ ...o }));
     if (typeof PLUGIN_KEY !== "undefined" && typeof window !== "undefined" && window.StremioEnhancedAPI && typeof window.StremioEnhancedAPI.clearRegisteredSettings === "function") {
       Promise.resolve(window.StremioEnhancedAPI.clearRegisteredSettings(PLUGIN_KEY)).catch(() => {})
         .finally(() => Promise.resolve(API.registerSettings(items)).catch(() => {}));

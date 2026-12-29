@@ -305,6 +305,15 @@ class PlayerActivity : AppCompatActivity() {
             for (renderer in own) out += DelayedText(renderer, signStage, output = cleanOutput) { subtitleDelayMs * 1000 }.also(texts::add)
         }
 
+        // Vera (TV): picture and sound wait while the TV changes to the film's frame rate (VeraFilmDisplay)
+        override fun buildVideoRenderers(context: android.content.Context, extensionRendererMode: Int,
+            mediaCodecSelector: androidx.media3.exoplayer.mediacodec.MediaCodecSelector, enableDecoderFallback: Boolean, eventHandler: Handler,
+            eventListener: androidx.media3.exoplayer.video.VideoRendererEventListener, allowedVideoJoiningTimeMs: Long, out: ArrayList<Renderer>) {
+            val own = ArrayList<Renderer>()
+            super.buildVideoRenderers(context, extensionRendererMode, mediaCodecSelector, enableDecoderFallback, eventHandler, eventListener, allowedVideoJoiningTimeMs, own)
+            own.mapTo(out) { extras?.held(it) ?: it }
+        }
+
         // Vera (REV 77): on a phone, Dolby Digital Plus and its Atmos form go to the FFmpeg decoder: the phone's own failed
         // every Atmos stream on a test phone. Formats without a decoder here still pass through to a receiver.
         override fun buildAudioRenderers(context: android.content.Context, extensionRendererMode: Int,
@@ -315,7 +324,9 @@ class PlayerActivity : AppCompatActivity() {
                 if (mimeType == MimeTypes.AUDIO_E_AC3 || mimeType == MimeTypes.AUDIO_E_AC3_JOC) emptyList()
                 else mediaCodecSelector.getDecoderInfos(mimeType, secure, tunneling)
             }
-            super.buildAudioRenderers(context, extensionRendererMode, selector, enableDecoderFallback, audioSink, eventHandler, eventListener, out)
+            val own = ArrayList<Renderer>()
+            super.buildAudioRenderers(context, extensionRendererMode, selector, enableDecoderFallback, audioSink, eventHandler, eventListener, own)
+            own.mapTo(out) { extras?.held(it) ?: it }
         }
 
         override fun buildAudioSink(context: android.content.Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink =
@@ -693,7 +704,7 @@ class PlayerActivity : AppCompatActivity() {
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
 
         subtitleSource = dataSource
-        val veraExtractors = VeraExtractors(signStage?.let { it::font }, extras?.listener)
+        val veraExtractors = VeraExtractors(signStage?.let { it::font }, extras?.listener, onFrameTime = extras?.frameTime)
         val veraSources = DefaultMediaSourceFactory(dataSource, veraExtractors)
             .setSubtitleParserFactory(VeraSubtitleClean.parserFactory(signs = true, lines = signLines.takeIf { signStage != null }))
         if (resolvedHintUrl != null) {

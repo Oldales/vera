@@ -211,20 +211,30 @@ object Phone {
 private class TvPlayerHooks(private val host: PlayerHost, stream: JSONObject) : PlayerHooks {
     private val veraPlayback by lazy { VeraPlayback(host, stream, saved = false, tv = true) }
     private var session: MediaSession? = null
+    // (the TV's picture at the film's own frame rate)
+    private val film = com.notdxbi.dxbi.tv.playback.VeraFilmDisplay(host.activity, { host.playerView.findViewById(androidx.media3.ui.R.id.exo_shutter) }, stream.optBoolean("veraMatchRate"))
+    private var wasAway = false
 
+    override val frameTime get() = film.frameTime
+    override fun held(renderer: androidx.media3.exoplayer.Renderer) = film.held(renderer)
     override fun dataSource(online: DataSource.Factory): DataSource.Factory = veraPlayback.dataSource(online)
     override fun started(exo: ExoPlayer, controls: Controls) {
         veraPlayback.started(exo)
+        film.started(exo)
         if (host.activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
             ensureSession(exo)
         }
     }
 
     override fun onActivityStart(exo: ExoPlayer) {
+        if (wasAway) film.back()
+        wasAway = false
         ensureSession(exo)
     }
 
     override fun onActivityStop() {
+        wasAway = true
+        film.leave()
         session?.release()
         session = null
     }
@@ -247,6 +257,7 @@ private class TvPlayerHooks(private val host: PlayerHost, stream: JSONObject) : 
     override fun reloading() = veraPlayback.reloading()
     override val waiting: Boolean get() = veraPlayback.waiting
     override fun release() {
+        film.release()
         veraPlayback.release()
         session?.release()
         session = null

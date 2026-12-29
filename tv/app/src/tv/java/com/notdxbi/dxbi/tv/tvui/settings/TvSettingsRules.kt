@@ -129,6 +129,10 @@ internal val TV_SETTINGS_LEAVE_OUT: Set<String> = NOT_ON_PHONE + setOf(
     "soundVolume",
 )
 
+/** Settings excluded on this TV's Android version: Android 12+ has its own "Match content frame rate" setting. */
+internal fun tvSettingsLeaveOut(sdk: Int): Set<String> =
+    if (sdk >= 31) TV_SETTINGS_LEAVE_OUT + "veraMatchRate" else TV_SETTINGS_LEAVE_OUT
+
 /** Settings that require a signed-in Stremio account and are omitted for guests. */
 internal val TV_ACCOUNT_ONLY_KEYS: Set<String> = setOf(
     "profileSync",

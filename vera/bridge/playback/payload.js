@@ -204,6 +204,7 @@ export function createPayloadHelper({
           ? { title: nextTitle(state.nextVideo), thumbnail: state.nextVideo.thumbnail || "" } : null,
       upNext: api.nextUp.delay(),
       nextCardMs: ((v) => (v === "0" || v === 0 ? 0 : (Number(v) || 50) * 1000))(settings && settings.veraUpNextCard),
+      veraMatchRate: !!(settings && settings.veraMatchRate === true),
       ...(await veraAudioSoon),
       viewer: pending.viewer,
       veraTitle: (metaPath && metaPath.id) || "",

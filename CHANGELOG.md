@@ -6,6 +6,15 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Films play at their own frame rate on Android TV and Fire TV:** when the TV allows frame-rate switching, Vera asks the
+  window for a picture mode at the film's own rate (`preferredDisplayModeId`, same resolution and HDR) so 24 fps films don't
+  judder at 60 Hz. The player holds picture and sound until the TV switches (up to 3 s to change, 2 s to settle, 5 s at most),
+  keeps the mode across episodes of the same rate, and lets Android return to the home rate on close or background. On Android
+  12+ it follows the TV's own *Match content frame rate* setting (*Always*); on Android before 12 a new *Match the film's frame
+  rate* switch in TV Player settings (off by default, hidden on Android 12+ and on phones) enables it. The film's frame time is
+  read directly from MKV `DefaultDuration` before tracks are announced, while Media3's seamless-only default stays untouched
+  (`VeraFilmMode.kt`, `VeraFilmDisplay.kt`, `VeraMkv.kt`, `TvFrameRateSpec.lean`).
+
 - **Calmer Subtitles and Audio menus in the player (Android phone, tablet & TV, iPhone & iPad) and while casting:** both list languages now, each once, yours first
   and the rest under *More languages*. A tap plays the language's best version; a tap on the one that plays opens its
   versions (SDH, 5.1, an addon's). Subtitles go on and off with a switch next to the menu's name instead of an *Off* row, *Size and

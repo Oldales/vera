@@ -175,7 +175,7 @@ Always check a phone change in the running app: some crashes only show up there.
 Ordering, eligibility, parity and state-machine rules are specified in `vera/proofs/*.lean` (`PickerSpec`,
 `AdultSafetySpec`, `SeriesMergeSpec`, `PartySpec`, `ProfileIsolationSpec`, `DeleteDataSpec`, `ViewerSafetySpec`, `SubtitleAutoSpec`, `SubtitleSignSpec`, `SubtitleReadSpec`, `SubtitleStageSpec`, `SubtitleKeptSpec`, `AudioKeptSpec`, `SubtitleSyncSpec`, `BorrowAudioSpec`, `SeekSpec`,
 `RecommendationSpec`, `MoreLikeCacheSpec`, `CalmFadeSpec`, `TvHomeFocusSpec`, `CatalogScoringSpec`, `UpdateSheetSpec`, `UpdateInstallSpec`,
-`WhatsNewSpec`, `ReleaseNotesSpec`, `RefreshReminderSpec`, `SetupWizardSpec`, `LanguageMenuSpec`, `TvNavSpec`, `TvHomeSpec`, `TvSearchSpec`, `TvSettingsSpec`, `CastRelaySpec`, `PageHistorySpec`, `NextEpisodePreloadSpec`, `EngineLockSpec`, `EngineHttpSpec`, `SyncPaceSpec`, `SyncQuotaSpec`, `CatalogStaticSpec`, `SyncPruneSpec`, `SyncStoreSpec`, …). Change the proof before the code, and keep each file clean:
+`WhatsNewSpec`, `ReleaseNotesSpec`, `RefreshReminderSpec`, `SetupWizardSpec`, `LanguageMenuSpec`, `TvNavSpec`, `TvHomeSpec`, `TvSearchSpec`, `TvSettingsSpec`, `TvFrameRateSpec`, `CastRelaySpec`, `PageHistorySpec`, `NextEpisodePreloadSpec`, `EngineLockSpec`, `EngineHttpSpec`, `SyncPaceSpec`, `SyncQuotaSpec`, `CatalogStaticSpec`, `SyncPruneSpec`, `SyncStoreSpec`, …). Change the proof before the code, and keep each file clean:
 `lean vera/proofs/<File>.lean` with zero `sorry`s, errors or warnings.
 
 ## Stream safety
@@ -213,6 +213,14 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   at the saved episode. Nothing is written to the account.
 - **Calls:** phone playback during calls lives in `mobile/.../playback/CallAudioFocus.kt`; TV keeps the player's
   normal audio focus. Check with `CallAudioFocusTest` and `lean vera/proofs/CallAudioFocusSpec.lean`.
+- **TV frame-rate matching (Android TV & Fire TV only):** `tv/.../playback/VeraFilmMode.kt` and `VeraFilmDisplay.kt`
+  (`TvFrameRateSpec.lean`) ask the window for a matching same-resolution, HDR-preserving mode with `preferredDisplayModeId`
+  as soon as MKV `DefaultDuration` (`VeraMkv.kt`) or Media3 tracks name the rate, and hold picture/sound through
+  `VeraHeldRenderer` (audio skips `render()` during the wait; self-opening 8 s gate) until the TV settles (3 s change limit,
+  2 s settle, 5 s total). Keep Media3 at its default seamless-only strategy: never call `setVideoChangeFrameRateStrategy` with
+  `CHANGE_FRAME_RATE_ALWAYS`. Shared code only exposes no-op `PlayerHooks.frameTime` / `held(...)` hooks. On Android 12+ it
+  follows `matchContentFrameRateUserPreference` (`Always`); on Android before 12 it uses the device-local `veraMatchRate` TV
+  Player setting (off by default, hidden on Android 12+ and on phones).
 - **Subtitles on one spot:** Media3 draws each line on its own, over any other on its spot. `VeraSubtitleStack.kt` joins
   such lines into one block just before they're drawn (`PlayerActivity`'s `Renderers`, after `VeraSubtitleClean`), and
   remembers each line's row until it ends, for every format, in the file or from an addon (`SubtitleStackSpec.lean`).
