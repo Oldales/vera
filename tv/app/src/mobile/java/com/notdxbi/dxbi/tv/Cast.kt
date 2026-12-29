@@ -609,6 +609,7 @@ object Cast : CastActions {
         val untried = if (file && again) CastLoad.Own.UNTRIED else CastLoad.Own.KNOWN
         // (Dolby Vision that this phone shows without: only as the phone sends it, or not at all)
         val only = stream.optBoolean(ONLY_THROUGH_PHONE)
+        if (only && !file) return refuse(mine, "This Dolby Vision video can't be sent to the TV")
         val forLanguage = !only && !CastRelayPlan.look(said, asksLanguage = false)
         if (file && (only || CastRelayPlan.look(said, asksLanguage = languages.isNotEmpty() && !mine.fromPlayer)) && !looked) {
             if (!mine.waitsFor(CastComing.Need.SUBTITLES)) {

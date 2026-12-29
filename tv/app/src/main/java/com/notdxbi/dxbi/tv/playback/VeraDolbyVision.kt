@@ -72,7 +72,10 @@ internal object VeraDolbyVision {
     private fun displayShows(context: Context): Boolean? {
         val display = context.getSystemService(DisplayManager::class.java)?.getDisplay(Display.DEFAULT_DISPLAY) ?: return null
         @Suppress("DEPRECATION") // (what Media3 goes by)
-        return display.isHdr && display.hdrCapabilities?.supportedHdrTypes?.contains(Display.HdrCapabilities.HDR_TYPE_DOLBY_VISION) == true
+        val types = display.hdrCapabilities?.supportedHdrTypes
+        // (an HDR display that doesn't say which kinds)
+        if (display.isHdr && types == null) return null
+        return display.isHdr && Display.HdrCapabilities.HDR_TYPE_DOLBY_VISION in types!!
     }
 
     /** Those Media3 picks from. Null: Android couldn't say. */

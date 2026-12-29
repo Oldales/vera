@@ -5874,6 +5874,15 @@ function veraSoundOf(text) {
   return "";
 }
 
+// What a Dolby Vision stream's name says besides that, for decodesDv. A file's own name that says Dolby Vision is the only one
+// asked: a folder, a season pack or an addon's badge may tell of other files. Its last part, after the dash, is who made it.
+function veraBesideDv(text, fname) {
+  const file = fname.split(/[\\/]/).pop();
+  const own = /\b(?:dv|dovi|dolby[ ._-]?vision)\b/i.test(file) ? file.replace(/-[a-z0-9]+(?:\.[a-z0-9]{2,4})?$/i, "") : text;
+  const says = own.replace(/\bno[nt]?[ ._-]?hdr\w*|\bdvd[ ._-]?remux\b/gi, " ");
+  return { nameSaysHdr: /\b(?:hdr(?:10(?:p(?:lus)?)?)?|hlg)\b/i.test(says), nameSaysRemux: /\b(?:bd|uhd)?remux\b/i.test(says) };
+}
+
 // Extra stream traits read with optional filename + runtime metadata (REV 91):
 // - webRip: distinguishes re-encoded WEBRip from untouched WEB-DL while letting explicit filename WEB-DL override
 //   mislabeled addon badges (e.g. MediaFusion/Peerflix tagging AMZN.WEB-DL-NTb as WEBRip).
@@ -5894,9 +5903,7 @@ function veraExtra(text, size, source, res, extra) {
   const audioText = fname ? text + "\n" + fname : text;
   const losslessAudio = /\b(?:true[ .-]?hd|dts[ .-]?hd|dts[ .-]?(?:ma|x))\b/i.test(audioText);
   const info = veraRateInfo(text, size, ex ? { ...ex, res } : { res });
-  const nameSaysHdr = /\b(?:hdr(?:10(?:p(?:lus)?)?)?|hlg)\b/i.test(audioText);
-  const nameSaysRemux = /\b(?:bd|uhd)?remux\b/i.test(audioText);
-  return { rate: info.rate, rateEst: info.rateEst, webRip, losslessAudio, sound: veraSoundOf(audioText), clip: info.clip, nameSaysHdr, nameSaysRemux };
+  return { rate: info.rate, rateEst: info.rateEst, webRip, losslessAudio, sound: veraSoundOf(audioText), clip: info.clip, ...veraBesideDv(audioText, fname) };
 }
 
 // Map ISO audio language codes (Stremio profile settings) or language names to describeStream's canonical names

@@ -102,6 +102,25 @@ describe("Dolby Vision (PickerSpec.lean Section 10)", () => {
     assert.equal(says("4K DV", REMUX), true);
   });
 
+  test("only the file's own name is asked, when it says Dolby Vision", () => {
+    const ok = (file, card) => pick(NONE).decodes(stream(file, card).d);
+    // (a pack's folder, an addon's badge, who made it, a "no", a DVD: none of them is about this file's picture)
+    for (const [file, card] of [
+      [DV, `Film.2020.2160p.HDR.DV.Pack/\n${DV}`],
+      [DV, `Film.Collection.2160p.REMUX/\n${DV}`],
+      [DV, `4K HDR DV WEB-DL\n${DV}`],
+      [`Films.2160p.REMUX.HDR/${DV}`],
+      [DV.replace("-AAA", "-HDR")], [DV.replace("-AAA", "-REMUX")], [DV.replace("-AAA", "-HLG")],
+      [DV.replace("DV.", "DV.Non-HDR.")], [DV.replace("DV.", "DV.NoHDR10.")],
+      ["Film.2020.2160p.DVD.Remux.DV.H.265-AAA.mkv"],
+    ]) assert.equal(ok(file, card), false, `${file} | ${card}`);
+    // (a file that doesn't say it is Dolby Vision itself: then what's said about it counts)
+    assert.equal(ok("film-aaa.mkv", "4K DV HDR WEB-DL"), true);
+    assert.equal(ok("film-aaa.mkv", "4K DV WEB-DL"), false);
+    assert.equal(ok(`Films.2160p/${DVHDR}`), true);
+    assert.equal(ok(REMUX, `4K DV\n${REMUX}`), true);
+  });
+
   test("what the lists show and rank by is what it was", () => {
     const d = stream("Film.2160p.BDRemux.DV.HLG.mkv").d;
     assert.deepEqual([d.dv, d.hdr, d.source, d.nameSaysHdr, d.nameSaysRemux], [true, true, "BluRay", true, true]);

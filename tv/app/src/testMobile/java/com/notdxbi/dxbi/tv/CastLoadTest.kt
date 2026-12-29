@@ -84,6 +84,8 @@ class CastLoadTest {
         fun refused() = worked.reload(Working(subtitles = true, converted = true))!!.let { it to it.on(Event.REFUSED) }
         refused().let { (load, step) -> assertEquals(Step.GO_BACK, load.withoutLink(step, relay = true)) }
         refused().let { (load, step) -> assertEquals("its relay is gone", Step.FAILED, load.withoutLink(step, relay = false)) }
+        for (step in listOf(Step.DIRECT, Step.WITHOUT_SUBTITLES)) assertEquals("the link itself", Step.FAILED, phone.withoutLink(step, relay = true))
+        assertEquals("nothing went through the phone before", Step.FAILED, phone.withoutLink(Step.GO_BACK, relay = true))
         for (step in listOf(Step.NONE, Step.SAME_AGAIN, Step.ENDED, Step.STOPPED, Step.FAILED)) assertEquals(step, phone.withoutLink(step, relay = true))
     }
 

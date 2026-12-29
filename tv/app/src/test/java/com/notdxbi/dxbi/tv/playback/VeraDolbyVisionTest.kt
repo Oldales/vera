@@ -118,6 +118,14 @@ class VeraDolbyVisionTest {
     private val p7 by lazy { read("profile7.mkv", readers(shows7 = true)).video().formats.single() }
 
     @Test
+    fun `both ways to write Profile 7 count`() {
+        for (codecs in listOf("dvhe.07.06", "dvh1.07.06")) {
+            val plain = VeraDolbyVision.orPlain(p7.buildUpon().setCodecs(codecs).build()) { false }
+            assertEquals(codecs, MimeTypes.VIDEO_H265, plain.sampleMimeType)
+        }
+    }
+
+    @Test
     fun `what isn't an HDR10 picture, or can't be told, is left alone`() {
         fun left(format: Format) = assertSame(format, VeraDolbyVision.orPlain(format) { error("not asked") })
         for (codecs in listOf("dvhe.04.06", "dvhe.05.06", "dvhe.08.06", "dvav.09.02", "dav1.10.06", null)) left(p7.buildUpon().setCodecs(codecs).build())

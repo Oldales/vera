@@ -85,7 +85,11 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
             // (a file's own id for the track, whatever the player put before it)
             JSONObject(host.streamNow(stream).toString()).put("veraSoundTrack", heard?.id.orEmpty().substringAfterLast(':'))
                 .put(Cast.ONLY_THROUGH_PHONE, plain)
-                .apply { if (sound.isNotEmpty() || several) put("veraSound", sound) },
+                .apply {
+                    if (sound.isNotEmpty() || several) put("veraSound", sound)
+                    // (cast before the player has read the file: its name alone doesn't tell enough, so the file is looked into)
+                    else if (exo.currentTracks.isEmpty && optString("veraSound") == com.notdxbi.dxbi.tv.playback.CastSound.PLAIN) put("veraSound", "")
+                },
             exo.currentPosition,
             selectedSubtitle = host.activeExternalSubtitle(),
             subtitleDelayMs = host.shiftSubtitles(0),
