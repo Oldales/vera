@@ -1,7 +1,14 @@
 // Problem log storage: D1 row budgets (20 rows/entry, 250k daily total / 200k ordinary; 6k account / 4.8k ordinary; 20 reports/day).
 const LOG_AGE = 30 * 86400000;
 const LOG_ROWS_PER_ENTRY = 20;
-const LOG_DAILY_ROWS = 250000, LOG_ORDINARY_ROWS = 200000, LOG_ACCOUNT_ROWS = 6000, LOG_ACCOUNT_ORDINARY_ROWS = 4800;
+const LOG_DAILY_ROWS = 250000, LOG_ACCOUNT_ROWS = 6000, LOG_ACCOUNT_ORDINARY_ROWS = 4800;
+// LOG_DAILY_ROWS in the Worker's settings lowers the day's total (never raises it): on Cloudflare's free plan a day has
+// 100,000 written rows for everything, sync first. Four fifths of it is for ordinary entries, as with the usual total, and an
+// account gets a quarter of it at most (ProblemLogSpec.lean).
+const logDailyRows = env => {
+  const set = Number(env?.LOG_DAILY_ROWS || NaN);
+  return Number.isSafeInteger(set) && set >= 0 ? Math.min(set, LOG_DAILY_ROWS) : LOG_DAILY_ROWS;
+};
 const LOG_ACCOUNT_REPORT_ROWS = 20 * LOG_ROWS_PER_ENTRY;
 const LOG_REPORT_TEXT = 29000;
 const LOG_TIMINGS = 200;
@@ -105,9 +112,12 @@ async function keepLogs(request, env, account) {
     const ordinary = entries.some((entry, index) => keepable[index] && entry.kind !== "crash" && entry.kind !== "report");
     // Timings only run while half of the ordinary budget remains, leaving room for failures.
     const timings = ordinary && entries.some(entry => entry?.kind === "timing");
-    const scopes = [["", timings ? LOG_ORDINARY_ROWS / 2 : ordinary ? LOG_ORDINARY_ROWS : LOG_DAILY_ROWS],
+    const dailyRows = logDailyRows(env), ordinaryRows = Math.floor(dailyRows * 0.8);
+    const accountRows = Math.min(LOG_ACCOUNT_ROWS, Math.floor(dailyRows / 4));
+    const accountOrdinaryRows = Math.min(LOG_ACCOUNT_ORDINARY_ROWS, Math.floor(accountRows * 0.8));
+    const scopes = [["", timings ? Math.floor(ordinaryRows / 2) : ordinary ? ordinaryRows : dailyRows],
       singleReport ? ["report:" + account, LOG_ACCOUNT_REPORT_ROWS]
-        : [account, timings ? LOG_ACCOUNT_ORDINARY_ROWS / 2 : ordinary ? LOG_ACCOUNT_ORDINARY_ROWS : LOG_ACCOUNT_ROWS]];
+        : [account, timings ? Math.floor(accountOrdinaryRows / 2) : ordinary ? accountOrdinaryRows : accountRows]];
     let preSql = "SELECT 'sync' AS tag, NULL AS scope, 0 AS rows, NULL AS digest, NULL AS text FROM sync_accounts WHERE account = ? " +
       "UNION ALL SELECT 'spend', scope, rows, NULL, NULL FROM log_spend WHERE day = ? AND scope IN (?, ?)";
     const preArgs = [account, day, scopes[0][0], scopes[1][0]];
@@ -156,7 +166,11 @@ async function keepLogs(request, env, account) {
     const skipped = results.filter(r => r === "refused").length;
     if (!cost) return reply(request, 200, { ok: true, account, kept: 0, skipped, results });
     const spent = new Map(preRows.filter(r => r.tag === "spend").map(row => [row.scope, row.rows]));
-    const full = () => reply(request, 429, { error: singleReport && (spent.get(scopes[1][0]) || 0) + cost > scopes[1][1]
+    // full: nothing more of this kind today. The app waits for the next day (log-client.js, fullUntil), so a full log costs a
+    // device one request a kind, not one every few minutes. An app from before that tried again all day on a 429: what isn't a
+    // crash or a report is refused for good instead, and it drops it.
+    const full = () => ordinary ? reply(request, 200, { ok: true, account, kept: 0, skipped: entries.length, full: true, results: entries.map(() => "refused") })
+      : reply(request, 429, { ...(singleReport ? {} : { full: true }), error: singleReport && (spent.get(scopes[1][0]) || 0) + cost > scopes[1][1]
       ? "Vera's server takes 20 reports a day from an account."
       : singleReport ? "Try again in a minute or when the problem log has room." : "The problem log is full for today." });
     if (scopes.some(([scope, limit]) => (spent.get(scope) || 0) + cost > limit)) return await priorReport() || full();
