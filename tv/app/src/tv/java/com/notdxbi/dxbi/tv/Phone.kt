@@ -222,13 +222,19 @@ private class TvPlayerHooks(private val host: PlayerHost, stream: JSONObject) : 
         veraPlayback.started(exo)
         film.started(exo)
         if (host.activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            // (left and back again before there was a player)
+            filmBack()
             ensureSession(exo)
         }
     }
 
-    override fun onActivityStart(exo: ExoPlayer) {
+    private fun filmBack() {
         if (wasAway) film.back()
         wasAway = false
+    }
+
+    override fun onActivityStart(exo: ExoPlayer) {
+        filmBack()
         ensureSession(exo)
     }
 

@@ -31,7 +31,6 @@ class VeraFilmDisplayTest {
         private var pref: Int = 2,
         var currentModes: List<VeraMode> = emptyList(),
         var currentId: Int = 1,
-        var remapShown: (targetId: Int, currentId: Int) -> Int = { _, cur -> cur },
     ) : VeraFilmPort {
         override val displayId: Int = 0
         var clock: Long = 0L
@@ -55,8 +54,6 @@ class VeraFilmDisplayTest {
         override fun preference(): Int = pref
         override fun modes(homeId: Int): List<VeraMode> = currentModes
         override fun currentModeId(): Int = currentId
-        override fun shownModeId(targetId: Int): Int = remapShown(targetId, currentId)
-        override fun describe(id: Int): String = currentModes.firstOrNull { it.id == id }?.let { "${it.width}x${it.height}@${it.rate}" } ?: "mode $id"
         override fun preferredModeId(): Int = windowPref
         override fun setPreferredModeId(id: Int) {
             windowPref = id
@@ -85,9 +82,9 @@ class VeraFilmDisplayTest {
             queue.clear()
         }
         override fun log(message: String) { logs += message }
-        override fun setNoisy(enabled: Boolean) {
-            noisyEnabled = enabled
-            noisyChanges += enabled
+        override fun sound(changing: Boolean) {
+            noisyEnabled = !changing
+            noisyChanges += !changing
         }
         override fun setShutterVisible(visible: Boolean) { shutterVisible = visible }
 
@@ -109,16 +106,15 @@ class VeraFilmDisplayTest {
         }
     }
 
-    private fun core(port: FakePort, switch: Boolean = false, refused: MutableSet<Int> = mutableSetOf(), shared: VeraFilmShared = VeraFilmShared()) =
-        VeraFilmCore(port, switch, refused, shared)
+    private fun core(port: FakePort, switch: Boolean = false, shared: VeraFilmShared = VeraFilmShared()) = VeraFilmCore(port, switch, shared)
 
     @Test fun `display answers late and twice keeps settle anchored to first answer`() {
         val port = FakePort(currentModes = modes4k)
         val film = core(port)
         assertTrue(film.may)
         assertFalse(film.gate.open)
-        film.started()
-        assertFalse(port.noisyEnabled)
+        // (nothing is changed on the player before the TV is asked for something)
+        assertTrue(port.noisyChanges.isEmpty())
         film.onRenderedFirstFrame()
         assertEquals(true, port.shutterVisible)
 
@@ -127,6 +123,7 @@ class VeraFilmDisplayTest {
         port.advanceTo(0)
         assertEquals(8, port.windowPref)
         assertFalse(film.gate.open)
+        assertFalse(port.noisyEnabled)
 
         // Display answers at 900 ms, then answers a second time at 1500 ms
         port.advanceTo(900)
@@ -156,10 +153,8 @@ class VeraFilmDisplayTest {
 
     @Test fun `display never answers refuses at 3s and blacklists mode for next player`() {
         val port = FakePort(currentModes = modes4k)
-        val refused = mutableSetOf<Int>()
         val shared = VeraFilmShared()
-        val film = core(port, refused = refused, shared = shared)
-        film.started()
+        val film = core(port, shared = shared)
         film.frameTime!!(1, 41_708_333L)
         port.advanceTo(0)
         assertEquals(8, port.windowPref)
@@ -171,24 +166,35 @@ class VeraFilmDisplayTest {
         port.advanceTo(3000)
         assertTrue(film.gate.open)
         assertEquals(0, port.windowPref)
-        assertTrue(8 in refused)
+        assertTrue(8 in shared.refused)
         assertNull(shared.held)
         assertTrue(port.logs.any { it.contains("refused") })
         film.release()
 
         // Next player with same 23.976 skips the refused mode (picks 24 fps mode 7 instead)
         val port2 = FakePort(currentModes = modes4k).also { it.clock = 4000 }
-        val film2 = core(port2, refused = refused, shared = shared)
+        val film2 = core(port2, shared = shared)
         film2.frameTime!!(1, 41_708_333L)
         port2.advanceTo(4000)
         assertEquals(7, port2.windowPref)
+
+        // (that one doesn't come either: a TV that never changes isn't waited for a third time)
+        port2.advanceTo(7000)
+        assertTrue(film2.gate.open)
+        film2.release()
+        val port3 = FakePort(currentModes = modes4k).also { it.clock = 8000 }
+        val film3 = core(port3, shared = shared)
+        film3.frameTime!!(1, 40_000_000L)
+        port3.advanceTo(8000)
+        assertTrue(film3.gate.open)
+        assertEquals(0, port3.windowWrites)
+        assertTrue(port3.noisyChanges.isEmpty())
     }
 
     @Test fun `display that loses mode after 3s refuses immediately per refused_lets_go`() {
         val port = FakePort(currentModes = modes4k)
-        val refused = mutableSetOf<Int>()
-        val film = core(port, refused = refused)
-        film.started()
+        val shared = VeraFilmShared()
+        val film = core(port, shared = shared)
         film.frameTime!!(1, 41_708_333L)
         port.advanceTo(0)
 
@@ -203,13 +209,12 @@ class VeraFilmDisplayTest {
         port.advanceTo(4000)
         assertTrue(film.gate.open)
         assertEquals(0, port.windowPref)
-        assertTrue(8 in refused)
+        assertTrue(8 in shared.refused)
     }
 
     @Test fun `display that flaps within 3s and settles late finishes within 5s limit`() {
         val port = FakePort(currentModes = modes4k)
         val film = core(port)
-        film.started()
         film.frameTime!!(1, 41_708_333L)
         port.advanceTo(0)
 
@@ -224,52 +229,176 @@ class VeraFilmDisplayTest {
         assertEquals(8, port.windowPref)
     }
 
-    @Test fun `display reconnect assigning a new modeId with same size and rate is recognized`() {
-        val port = FakePort(
-            currentModes = modes4k,
-            remapShown = { targetId, cur -> if (targetId == 8 && cur == 99) 8 else cur },
-        )
+    /** The same modes under new numbers, as Android gives them to a TV that was off or unplugged */
+    private val renumbered = modes4k.map { it.copy(id = it.id + 100) }
+
+    @Test fun `a TV that comes back with new numbers for its modes is recognized`() {
+        val port = FakePort(currentModes = modes4k)
         val film = core(port)
-        film.started()
         film.frameTime!!(1, 41_708_333L)
-        port.advanceTo(0)
         port.advanceTo(400)
-        port.displayChangesTo(99)
+        port.currentModes = renumbered
+        port.displayChangesTo(108)
+        assertEquals(108, port.windowPref)
         port.advanceTo(2399)
         assertFalse(film.gate.open)
         port.advanceTo(2400)
         assertTrue(film.gate.open)
-        assertEquals(8, port.windowPref)
+        assertEquals(108, port.windowPref)
+
+        // Off for the night: other numbers again, and the film still asks for its own mode
+        film.leave()
+        assertEquals(0, port.windowPref)
+        port.currentModes = modes4k.map { it.copy(id = it.id + 200) }
+        port.displayChangesTo(201)
+        port.advanceTo(90_000)
+        film.back()
+        assertEquals(208, port.windowPref)
     }
 
-    @Test fun `background drops request immediately and coming back asks again without re-holding`() {
+    @Test fun `background drops the request, and coming back asks and waits again`() {
         val port = FakePort(currentModes = modes4k)
         val shared = VeraFilmShared()
         val film = core(port, shared = shared)
-        film.started()
         film.frameTime!!(1, 41_708_333L)
         port.advanceTo(0)
         assertEquals(8, port.windowPref)
 
-        port.advanceTo(200)
+        port.advanceTo(200); port.displayChangesTo(8)
+        port.advanceTo(300)
         film.leave()
         assertEquals(0, port.windowPref)
         assertTrue(film.gate.open)
         assertNull(shared.held)
 
-        port.advanceTo(1200)
+        port.advanceTo(1300)
         assertTrue(port.noisyEnabled)
+        port.advanceTo(1500); port.displayChangesTo(1)
 
+        // (sound that starts while HDMI is gone would fail the stream)
+        port.advanceTo(5000)
         film.back()
         assertEquals(8, port.windowPref)
-        assertTrue(film.gate.open)
+        assertFalse(film.gate.open)
+        assertFalse(port.noisyEnabled)
         assertEquals(1 to 8, shared.held)
+        port.advanceTo(5600); port.displayChangesTo(8)
+        port.advanceTo(7599)
+        assertFalse(film.gate.open)
+        port.advanceTo(7600)
+        assertTrue(film.gate.open)
+        port.advanceTo(8600)
+        assertTrue(port.noisyEnabled)
+    }
+
+    @Test fun `a TV too slow to wake up starts the film without its mode, and the next film asks again`() {
+        val port = FakePort(currentModes = modes4k)
+        val shared = VeraFilmShared()
+        val film = core(port, shared = shared)
+        film.frameTime!!(1, 41_708_333L)
+        port.advanceTo(500); port.displayChangesTo(8)
+        port.advanceTo(2500)
+        film.leave()
+        port.displayChangesTo(1)
+        port.advanceTo(9000)
+        film.back()
+        port.advanceTo(12_000)
+        assertTrue(film.gate.open)
+        assertEquals(0, port.windowPref)
+        assertTrue(shared.refused.isEmpty())
+    }
+
+    @Test fun `coming back to a film without a request waits for nothing`() {
+        val port = FakePort(currentModes = modes4k)
+        val film = core(port)
+        film.frameTime!!(1, 16_666_667L)
+        port.advanceTo(0)
+        film.leave()
+        port.currentId = 2
+        port.listener!!(0)
+        film.back()
+        assertTrue(film.gate.open)
+        assertEquals(0, port.windowWrites)
+        assertTrue(port.noisyChanges.isEmpty())
+    }
+
+    @Test fun `left before the rate is known, the film asks and waits on return`() {
+        val port = FakePort(currentModes = modes4k)
+        val film = core(port)
+        film.leave()
+        film.frameTime!!(1, 41_708_333L)
+        port.advanceTo(0)
+        assertEquals(0, port.windowPref)
+        assertTrue(film.gate.open)
+        film.back()
+        assertEquals(8, port.windowPref)
+        assertFalse(film.gate.open)
+    }
+
+    @Test fun `a second stream while the TV still changes keeps the request, so the TV changes once`() {
+        val shared = VeraFilmShared()
+        val p1 = FakePort(currentModes = modes4k)
+        val f1 = core(p1, shared = shared)
+        f1.frameTime!!(1, 41_708_333L)
+        p1.advanceTo(300)
+        f1.release()
+
+        // The TV hasn't changed yet
+        val p2 = FakePort(currentModes = modes4k).also { it.clock = 500 }
+        val f2 = core(p2, shared = shared)
+        assertEquals(8, p2.windowPref)
+        p2.advanceTo(900); p2.displayChangesTo(8)
+        f2.frameTime!!(1, 41_708_333L)
+        p2.advanceTo(1200)
+        // (it has the mode, but no picture yet)
+        assertFalse(f2.gate.open)
+        p2.advanceTo(2899)
+        assertFalse(f2.gate.open)
+        p2.advanceTo(2900)
+        assertTrue(f2.gate.open)
+        assertEquals(1, p2.windowWrites)
+        f2.release()
+
+        // Long after: the TV went home, and nothing is asked before the file says its rate
+        val p3 = FakePort(currentModes = modes4k).also { it.clock = 60_000 }
+        val f3 = core(p3, shared = shared)
+        assertEquals(0, p3.windowPref)
+        f3.release()
+    }
+
+    @Test fun `a gate that opened by itself still gives picture and sound back`() {
+        val port = FakePort(currentModes = modes4k)
+        val film = core(port)
+        film.onRenderedFirstFrame()
+        assertFalse(film.gate.lets())
+        // The main thread stands still for 9 s, then says the rate and goes on
+        port.clock = 9000
+        assertTrue(film.gate.lets())
+        film.onTracksChanged(Tracks(listOf(video(-1f))))
+        assertEquals(false, port.shutterVisible)
+        assertTrue(film.gate.open)
+    }
+
+    private fun video(rate: Float) = Tracks.Group(
+        TrackGroup(Format.Builder().setId("1").setSampleMimeType("video/avc").setFrameRate(rate).build()), false, intArrayOf(C.FORMAT_HANDLED), booleanArrayOf(true),
+    )
+
+    @Test fun `sound only, and a video without a rate, start at once`() {
+        val sound = Tracks.Group(TrackGroup(Format.Builder().setId("1").setSampleMimeType("audio/mp4a-latm").build()), false, intArrayOf(C.FORMAT_HANDLED), booleanArrayOf(true))
+        for (group in listOf(sound, video(-1f))) {
+            val port = FakePort(currentModes = modes4k)
+            val film = core(port)
+            film.onTracksChanged(Tracks.EMPTY)
+            assertFalse(film.gate.open)
+            film.onTracksChanged(Tracks(listOf(group)))
+            assertTrue(film.gate.open)
+            assertEquals(0, port.windowWrites)
+        }
     }
 
     @Test fun `release mid-wait cancels every timer, opens gate and ignores late display changes`() {
         val port = FakePort(currentModes = modes4k)
         val film = core(port)
-        film.started()
         film.frameTime!!(1, 41_708_333L)
         port.advanceTo(0)
         assertFalse(film.gate.open)
@@ -288,12 +417,10 @@ class VeraFilmDisplayTest {
 
     @Test fun `next episode same rate keeps mode without waiting, different switches straight, unknown clears old window`() {
         val shared = VeraFilmShared()
-        val refused = mutableSetOf<Int>()
 
         // Episode 1: 23.976 (mode 8)
         val p1 = FakePort(currentModes = modes4k)
-        val f1 = core(p1, refused = refused, shared = shared)
-        f1.started()
+        val f1 = core(p1, shared = shared)
         f1.frameTime!!(1, 41_708_333L)
         p1.advanceTo(0)
         p1.advanceTo(500); p1.displayChangesTo(8)
@@ -303,9 +430,8 @@ class VeraFilmDisplayTest {
 
         // Episode 2: same 23.976 -> requests 8 from init, no wait
         val p2 = FakePort(currentModes = modes4k, currentId = 8)
-        val f2 = core(p2, refused = refused, shared = shared)
+        val f2 = core(p2, shared = shared)
         assertEquals(8, p2.windowPref)
-        f2.started()
         f2.frameTime!!(1, 41_708_333L)
         p2.advanceTo(0)
         assertEquals(8, p2.windowPref)
@@ -314,9 +440,8 @@ class VeraFilmDisplayTest {
 
         // Episode 3: 25 fps (mode 6) -> straight from 8 to 6, home stays 1
         val p3 = FakePort(currentModes = modes4k, currentId = 8)
-        val f3 = core(p3, refused = refused, shared = shared)
+        val f3 = core(p3, shared = shared)
         assertEquals(8, p3.windowPref)
-        f3.started()
         f3.frameTime!!(1, 40_000_000L)
         p3.advanceTo(0)
         assertEquals(6, p3.windowPref)
@@ -329,8 +454,7 @@ class VeraFilmDisplayTest {
 
         // Episode 4: unknown rate -> clears Ep 3's window, waits for home (1) + 2s
         val p4 = FakePort(currentModes = modes4k, currentId = 6)
-        val f4 = core(p4, refused = refused, shared = shared)
-        f4.started()
+        val f4 = core(p4, shared = shared)
         f4.onTracksChanged(Tracks(listOf(Tracks.Group(TrackGroup(Format.Builder().setId("1").setSampleMimeType("video/avc").build()), false, intArrayOf(C.FORMAT_HANDLED), booleanArrayOf(true)))))
         assertEquals(0, p4.windowPref)
         assertEquals(0, p3.windowPref)
@@ -357,7 +481,6 @@ class VeraFilmDisplayTest {
             assertEquals(0, port.listenCalls)
             val renderer = fakeRenderer(C.TRACK_TYPE_AUDIO).first
             assertSame(renderer, film.held(renderer))
-            film.started()
             assertTrue(port.noisyChanges.isEmpty())
             film.release()
             assertEquals(0, port.unlistenCalls)
@@ -367,7 +490,6 @@ class VeraFilmDisplayTest {
     @Test fun `garbage default duration on track 1 does not suppress valid track 2`() {
         val port = FakePort(currentModes = modes4k)
         val film = core(port)
-        film.started()
         film.frameTime!!(1, 100L) // nonsense (< 4ms)
         port.advanceTo(0)
         assertEquals(0, port.windowPref)
@@ -376,25 +498,15 @@ class VeraFilmDisplayTest {
         assertEquals(8, port.windowPref)
     }
 
-    @Test fun `no-switch film restores audio becoming noisy 1s after opening, and never touches it when decided before start`() {
+    @Test fun `a film the TV already suits changes nothing on the player`() {
         val port = FakePort(currentModes = modes4k)
         val film = core(port)
-        film.started()
-        assertFalse(port.noisyEnabled)
         film.frameTime!!(1, 16_666_667L) // 60 fps, already at mode 1
         port.advanceTo(0)
         assertTrue(film.gate.open)
         assertEquals(0, port.windowPref)
-        port.advanceTo(1000)
-        assertTrue(port.noisyEnabled)
-
-        val port2 = FakePort(currentModes = modes4k)
-        val film2 = core(port2)
-        film2.frameTime!!(1, 16_666_667L)
-        port2.advanceTo(0)
-        film2.started()
-        assertTrue(film2.gate.open)
-        assertTrue(port2.noisyChanges.isEmpty())
+        port.advanceTo(5000)
+        assertTrue(port.noisyChanges.isEmpty())
     }
 
     @Test fun `start gate opens after 8s even when clock starts at 0`() {

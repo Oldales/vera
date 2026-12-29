@@ -275,23 +275,33 @@ structure Hold where
   /-- what it asks for again when the viewer comes back -/
   mine : Nat := 0
   decided : Bool := false
-  /-- when that was, and since when the TV has the mode -/
+  /-- when that was (or when the viewer came back), and since when the TV has the mode -/
   since : Nat := 0
   there : Option Nat := none
+  /-- when the TV was last seen to change: its picture takes a while to come back, whoever asked for it -/
+  moved : Option Nat := none
   /-- in the background: the choice waits until the viewer is back -/
   away : Bool := false
   /-- picture and sound may start -/
   free : Bool := false
   deriving DecidableEq, Repr
 
-/-- `carried`: the mode at home and the one asked for, from the player this one takes over from -/
-def opened (may : Bool) (shown : Nat) (carried : Option (Nat × Nat)) : Hold :=
+/-- `carried`: the mode at home and the one asked for, from the player this one takes over from. `moved`: when the TV may
+    just have changed for that one -/
+def opened (may : Bool) (shown : Nat) (carried : Option (Nat × Nat)) (moved : Option Nat := none) : Hold :=
   match may, carried with
   | false, _ => { may := false, home := shown, shown, ask := 0, decided := true, free := true }
-  | true, none => { may := true, home := shown, shown, ask := 0 }
-  | true, some (home, ask) => { may := true, home, shown, ask, mine := ask }
+  | true, none => { may := true, home := shown, shown, ask := 0, moved }
+  | true, some (home, ask) => { may := true, home, shown, ask, mine := ask, moved }
 
 def Hold.target (h : Hold) : Nat := if h.ask = 0 then h.home else h.ask
+
+/-- The TV has the mode, and had it long enough to show a picture again -/
+def Hold.right (h : Hold) (now : Nat) : Bool := h.target == h.shown && h.moved.all fun t => decide (t + settle ≤ now)
+
+/-- The wait begins, unless there is nothing to wait for -/
+def Hold.wait (h : Hold) (now : Nat) : Hold :=
+  { h with since := now, there := if h.target = h.shown then h.moved else none, free := h.away || h.right now }
 
 inductive Event where
   /-- the film's rate is known, or known to be unknown (0) -/
@@ -299,17 +309,16 @@ inductive Event where
   | display (mode now : Nat)
   | tick (now : Nat)
   | leave
-  | back
+  | back (now : Nat)
   | close
 
 def Hold.on (h : Hold) : Event → Hold
   | .decide pick now =>
     if h.decided then h
-    else
-      let n := { h with ask := if h.away then 0 else pick, mine := pick, decided := true, since := now, there := none }
-      { n with free := h.away || n.target == n.shown }
+    else { h with ask := if h.away then 0 else pick, mine := pick, decided := true }.wait now
   | .display mode now =>
-    { h with shown := mode, there := if mode = h.target then some (h.there.getD now) else none }
+    { h with shown := mode, there := if mode = h.target then some (h.there.getD now) else none,
+             moved := if mode = h.shown then h.moved else some now }
   | .tick now =>
     if h.free || !h.decided then h
     else if h.since + limit ≤ now then { h with free := true, ask := if h.there.isSome then h.ask else 0, mine := if h.there.isSome then h.mine else 0 }
@@ -317,7 +326,10 @@ def Hold.on (h : Hold) : Event → Hold
       | some t => if t + settle ≤ now then { h with free := true } else h
       | none => if h.since + change ≤ now then { h with free := true, ask := 0, mine := 0 } else h
   | .leave => { h with ask := 0, free := true, away := true }
-  | .back => { h with ask := h.mine, away := false }
+  | .back now =>
+    let n := { h with ask := h.mine, away := false }
+    -- (nothing to ask for, or not known yet: nothing to wait for)
+    if h.decided && h.mine != 0 then n.wait now else n
   | .close => { h with ask := 0, mine := 0, free := true, decided := true }
 
 def Hold.run (h : Hold) (es : List Event) : Hold := es.foldl Hold.on h
@@ -348,10 +360,9 @@ theorem always_goes_back (h : Hold) (es : List Event) : ((h.run es).on .close).a
 theorem home_kept (h : Hold) (es : List Event) : (h.run es).home = h.home := by
   have step : ∀ (h : Hold) (e : Event), (h.on e).home = h.home := by
     intro h e
-    cases e <;> simp only [Hold.on]
-    · split <;> rfl
-    · repeat' split
-      all_goals rfl
+    cases e <;> simp only [Hold.on, Hold.wait]
+    all_goals (repeat' split)
+    all_goals rfl
   induction es generalizing h with
   | nil => rfl
   | cons e es ih => exact (ih (h.on e)).trans (step h e)
@@ -366,14 +377,39 @@ theorem home_handed_on (h : Hold) (shown home ask : Nat) (hc : h.handOver = some
 theorem same_rate_no_flicker (h : Hold) (now : Nat) (ha : h.ask ≠ 0) (hs : h.shown = h.ask) :
     let next := opened true h.shown h.handOver
     next.ask = h.ask ∧ (next.on (.decide h.ask now)).ask = h.ask ∧ (next.on (.decide h.ask now)).free = true := by
-  simp [Hold.handOver, opened, Hold.on, Hold.target, ha, hs]
+  simp [Hold.handOver, opened, Hold.on, Hold.wait, Hold.right, Hold.target, ha, hs]
 
-/-- An unknown rate asks for nothing, and on a TV at home starts at once -/
+/-- Another stream of the film while the TV still changes for the first: the request stays, so the TV changes once -/
+theorem same_rate_in_mid_change (h : Hold) (now : Nat) (m : Option Nat) (ha : h.ask ≠ 0) (hs : h.shown ≠ h.ask) :
+    let next := opened true h.shown h.handOver m
+    next.ask = h.ask ∧ (next.on (.decide h.ask now)).ask = h.ask ∧ (next.on (.decide h.ask now)).free = false := by
+  have : ¬ h.ask = h.shown := fun e => hs e.symm
+  simp [Hold.handOver, opened, Hold.on, Hold.wait, Hold.right, Hold.target, ha, this]
+
+/-- An unknown rate asks for nothing, and on a TV at home that wasn't seen to change starts at once -/
 theorem unknown_asks_nothing (h : Hold) (now : Nat) (hd : h.decided = false) :
-    (h.on (.decide 0 now)).ask = 0 ∧ (h.shown = h.home → (h.on (.decide 0 now)).free = true) := by
-  simp only [Hold.on, hd, Hold.target]
+    (h.on (.decide 0 now)).ask = 0 ∧ (h.shown = h.home → h.moved = none → (h.on (.decide 0 now)).free = true) := by
+  simp only [Hold.on, hd, Hold.wait, Hold.right, Hold.target]
   refine ⟨by simp, ?_⟩
-  intro hs; simp [hs]
+  intro hs hm; simp [hs, hm]
+
+/-- Whenever the film starts with the right mode there, the TV has shown a picture for a while: a change that the TV was
+    seen to make is always waited out, also one asked for by the player before -/
+theorem never_into_the_black (h : Hold) (pick now t : Nat) (hd : h.decided = false) (ha : h.away = false)
+    (hm : h.moved = some t) (hf : (h.on (.decide pick now)).free = true) : t + settle ≤ now := by
+  simp only [Hold.on, hd, Hold.wait, Hold.right, Hold.target, ha, hm] at hf
+  simp at hf
+  exact hf.2
+
+/-- And that wait ends when the picture is back, not later -/
+theorem waits_out_the_rest (h : Hold) (now t : Nat) (hd : h.decided = true) (hm : h.moved = some t) (hs : h.target = h.shown) :
+    ((h.wait now).on (.tick (t + settle))).free = true := by
+  simp only [Hold.wait, Hold.on, hd, hs, hm]
+  split
+  · simp_all
+  · split
+    · rfl
+    · simp
 
 /-- The wait ends: five seconds at most -/
 theorem starts_in_time (h : Hold) (now : Nat) (hd : h.decided = true) (hl : h.since + limit ≤ now) : (h.on (.tick now)).free = true := by
@@ -409,12 +445,27 @@ theorem steady_while_playing (h : Hold) (hf : h.free = true) (hd : h.decided = t
     (h.on (.decide p n)).ask = h.ask ∧ (h.on (.display m n)).ask = h.ask ∧ (h.on (.tick n)).ask = h.ask := by
   simp [Hold.on, hf, hd]
 
+theorem back_asks (h : Hold) (n : Nat) : (h.on (.back n)).ask = h.mine := by
+  simp only [Hold.on, Hold.wait]; split <;> rfl
+
 /-- A rate that comes while the viewer is away asks for nothing until they are back -/
-theorem not_while_away (h : Hold) (p n : Nat) (hd : h.decided = false) :
-    ((h.on .leave).on (.decide p n)).ask = 0 ∧ (((h.on .leave).on (.decide p n)).on .back).ask = p := by simp [Hold.on, hd]
+theorem not_while_away (h : Hold) (p n b : Nat) (hd : h.decided = false) :
+    ((h.on .leave).on (.decide p n)).ask = 0 ∧ (((h.on .leave).on (.decide p n)).on (.back b)).ask = p := by
+  rw [back_asks]; simp [Hold.on, Hold.wait, hd]
 
 /-- Home and back: the same mode again -/
-theorem comes_back (h : Hold) (hm : h.mine = h.ask) : ((h.on .leave).on .back).ask = h.ask := by simp [Hold.on, hm]
+theorem comes_back (h : Hold) (n : Nat) (hm : h.mine = h.ask) : ((h.on .leave).on (.back n)).ask = h.ask := by
+  rw [back_asks]; simp [Hold.on, hm]
+
+/-- The TV went home meanwhile: the film goes on only when it has changed again -/
+theorem back_waits (h : Hold) (n : Nat) (hd : h.decided = true) (hm : h.mine ≠ 0) (hs : h.shown ≠ h.mine) :
+    (h.on (.back n)).free = false ∧ (h.on (.back n)).since = n := by
+  have : ¬ h.mine = h.shown := fun e => hs e.symm
+  simp [Hold.on, Hold.wait, Hold.right, Hold.target, hd, hm, this]
+
+/-- Nothing was asked for, so nobody waits -/
+theorem back_without_request (h : Hold) (n : Nat) (hm : h.mine = 0) : ((h.on .leave).on (.back n)).free = true := by
+  simp [Hold.on, hm]
 
 /-- A film: asked at 100 ms, the mode there at 900, the picture at 2900. Refused: at 3100 -/
 theorem a_film : ((opened true 1 none).run [.decide 8 100, .display 8 900, .tick 2899]).free = false ∧
@@ -426,5 +477,14 @@ theorem a_film : ((opened true 1 none).run [.decide 8 100, .display 8 900, .tick
 theorem then_unknown : let next := opened true 8 (some (1, 8))
     (next.on (.decide 0 0)).ask = 0 ∧ (next.on (.decide 0 0)).free = false ∧
       ((next.on (.decide 0 0)).run [.display 1 700, .tick 2700]).free = true := by decide
+
+/-- Home at 5000, the TV back at 60 Hz, back at 9000: the mode there at 9700, the picture at 11700 -/
+theorem home_and_back : let h := (opened true 1 none).run [.decide 8 100, .display 8 900, .tick 2900, .leave, .display 1 6000, .back 9000]
+    h.ask = 8 ∧ h.free = false ∧ (h.run [.display 8 9700, .tick 11699]).free = false ∧ (h.run [.display 8 9700, .tick 11700]).free = true := by
+  decide
+
+/-- The first stream fails 400 ms after the TV changed: the second waits for the picture, and asks for the same -/
+theorem spare_stream : let h := opened true 8 (some (1, 8)) (some 1000)
+    h.ask = 8 ∧ (h.run [.decide 8 1500]).free = false ∧ (h.run [.decide 8 1500, .tick 3000]).free = true := by decide
 
 end TvFrameRate

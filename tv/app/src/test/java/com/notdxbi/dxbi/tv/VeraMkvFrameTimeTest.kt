@@ -8,7 +8,9 @@ import androidx.media3.extractor.ExtractorOutput
 import androidx.media3.extractor.PositionHolder
 import androidx.media3.extractor.SeekMap
 import androidx.media3.extractor.TrackOutput
+import androidx.media3.extractor.mkv.MatroskaExtractor
 import androidx.media3.extractor.text.DefaultSubtitleParserFactory
+import com.notdxbi.dxbi.tv.playback.VeraExtractors
 import com.notdxbi.dxbi.tv.playback.VeraMkv
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -93,6 +95,16 @@ class VeraMkvFrameTimeTest {
         )
         runMkv(extractor, buildMkv())
         assertEquals(listOf(1 to 41_708_333L), frameTimes)
+    }
+
+    @Test fun `the player's readers tell the frame time with no fonts and no chapters wanted, and stay Media3's own without`() {
+        val frameTimes = mutableListOf<Pair<Int, Long>>()
+        fun reader(onFrameTime: ((Int, Long) -> Unit)?) = VeraExtractors(onFont = null, onFrameTime = onFrameTime)
+            .apply { setSubtitleParserFactory(DefaultSubtitleParserFactory()) }
+            .ours { arrayOf(MatroskaExtractor(DefaultSubtitleParserFactory())) }.single()
+        runMkv(reader { track, ns -> frameTimes += track to ns }, buildMkv())
+        assertEquals(listOf(1 to 41_708_333L), frameTimes)
+        assertEquals(MatroskaExtractor::class.java, reader(null).javaClass)
     }
 
     private fun runMkv(extractor: Extractor, bytes: ByteArray) {

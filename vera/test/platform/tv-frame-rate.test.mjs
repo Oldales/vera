@@ -32,6 +32,21 @@ test("VeraFilmDisplay lives only in the TV source set and nothing calls setVideo
   }
 });
 
+test("the player holds its picture and its sound, and hands the file's frame time on", () => {
+  const player = read("tv/app/src/main/java/com/notdxbi/dxbi/tv/PlayerActivity.kt");
+  for (const kind of ["Video", "Audio"]) {
+    const at = player.indexOf(`override fun build${kind}Renderers(`);
+    assert.ok(at > 0, `no build${kind}Renderers`);
+    const body = player.slice(at, player.indexOf("\n        }\n", at));
+    assert.match(body, /own\.mapTo\(out\) \{ extras\?\.held\(it\) \?: it \}/, `${kind} isn't held`);
+  }
+  assert.match(player, /VeraExtractors\([\s\S]{0,500}?onFrameTime = extras\?\.frameTime/);
+  // (the phone's hooks leave both alone, so nothing waits there)
+  for (const file of filesUnder("tv/app/src/mobile/java").filter((f) => f.endsWith(".kt"))) {
+    assert.doesNotMatch(read(file), /override (?:val frameTime|fun held)\b/, `${file} must not hold the player`);
+  }
+});
+
 test("veraMatchRate is device-local, off by default, TV before API 31 only, and passed in playback payload", () => {
   const plugin = read("dxbi.plugin.js");
   assert.match(plugin, /veraMatchRate: false,/);

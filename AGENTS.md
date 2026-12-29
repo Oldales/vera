@@ -213,14 +213,15 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   at the saved episode. Nothing is written to the account.
 - **Calls:** phone playback during calls lives in `mobile/.../playback/CallAudioFocus.kt`; TV keeps the player's
   normal audio focus. Check with `CallAudioFocusTest` and `lean vera/proofs/CallAudioFocusSpec.lean`.
-- **TV frame-rate matching (Android TV & Fire TV only):** `tv/.../playback/VeraFilmMode.kt` and `VeraFilmDisplay.kt`
-  (`TvFrameRateSpec.lean`) ask the window for a matching same-resolution, HDR-preserving mode with `preferredDisplayModeId`
-  as soon as MKV `DefaultDuration` (`VeraMkv.kt`) or Media3 tracks name the rate, and hold picture/sound through
-  `VeraHeldRenderer` (audio skips `render()` during the wait; self-opening 8 s gate) until the TV settles (3 s change limit,
-  2 s settle, 5 s total). Keep Media3 at its default seamless-only strategy: never call `setVideoChangeFrameRateStrategy` with
-  `CHANGE_FRAME_RATE_ALWAYS`. Shared code only exposes no-op `PlayerHooks.frameTime` / `held(...)` hooks. On Android 12+ it
-  follows `matchContentFrameRateUserPreference` (`Always`); on Android before 12 it uses the device-local `veraMatchRate` TV
-  Player setting (off by default, hidden on Android 12+ and on phones).
+- **The TV at the film's own frame rate** (TV only): `VeraFilmMode.kt` has the rules, `VeraFilmDisplay.kt` the player's side
+  (`TvFrameRateSpec.lean`). The window asks with `preferredDisplayModeId` as soon as the file says its rate: `VeraMkv.kt` tells an
+  MKV's before its tracks are known, other files give theirs with the tracks. Until the TV has the mode and shows a picture again,
+  `VeraHeldRenderer` says "not ready" and the sound does nothing at all: HDMI is gone meanwhile, a sound that starts then fails
+  and Vera would go on to another stream. The same wait comes after Home or sleep. While the TV changes, `sound(changing)` keeps Media3 from
+  pausing for "headphones pulled out" and has it choose the sound again, or Dolby through a receiver would stay plain stereo.
+  Mode numbers change when a TV reconnects: compare size and rate (`numberNow`). Never have Media3 ask
+  (`CHANGE_FRAME_RATE_ALWAYS`): it lets go at each pause, a black screen each time. Android's own setting decides since 12;
+  before that `veraMatchRate`, on this TV only. An emulator has one mode, so it never switches: only a TV over HDMI shows it.
 - **Subtitles on one spot:** Media3 draws each line on its own, over any other on its spot. `VeraSubtitleStack.kt` joins
   such lines into one block just before they're drawn (`PlayerActivity`'s `Renderers`, after `VeraSubtitleClean`), and
   remembers each line's row until it ends, for every format, in the file or from an addon (`SubtitleStackSpec.lean`).

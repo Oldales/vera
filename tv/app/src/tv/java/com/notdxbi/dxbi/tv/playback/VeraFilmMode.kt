@@ -56,9 +56,10 @@ internal object VeraFilmMode {
 
 /**
  * When a player asks for a mode, waits for it and lets it go (Hold in TvFrameRateSpec.lean). Main thread only; [now] in ms.
- * [carried]: the mode at home and the one asked for, from the player this one takes over from
+ * [carried]: the mode at home and the one asked for, from the player this one takes over from. [moved]: when the TV may just
+ * have changed for that one
  */
-internal class VeraModeHold(may: Boolean, shown: Int, carried: Pair<Int, Int>? = null) {
+internal class VeraModeHold(private val may: Boolean, shown: Int, carried: Pair<Int, Int>? = null, private var moved: Long? = null) {
     private val from = carried.takeIf { may }
     /** The mode the TV has without Vera */
     val home: Int = from?.first ?: shown
@@ -87,12 +88,18 @@ internal class VeraModeHold(may: Boolean, shown: Int, carried: Pair<Int, Int>? =
         ask = if (away) 0 else pick
         mine = pick
         decided = true
+        waitFrom(now)
+    }
+
+    /** Until the TV has the mode and shows a picture again, whoever asked for the change */
+    private fun waitFrom(now: Long) {
         since = now
-        there = null
-        free = away || target == shown
+        there = if (target == shown) moved else null
+        free = !may || away || target == shown && moved.let { it == null || it + SETTLE_MS <= now }
     }
 
     fun display(mode: Int, now: Long) {
+        if (mode != shown) moved = now
         shown = mode
         there = if (mode == target) there ?: now else null
     }
@@ -125,9 +132,11 @@ internal class VeraModeHold(may: Boolean, shown: Int, carried: Pair<Int, Int>? =
         away = true
     }
 
-    fun back() {
+    /** The TV went home meanwhile, so the film waits for it once more */
+    fun back(now: Long) {
         ask = mine
         away = false
+        if (decided && mine != 0) waitFrom(now)
     }
 
     /** To the next player, while this one's window still covers the screen */

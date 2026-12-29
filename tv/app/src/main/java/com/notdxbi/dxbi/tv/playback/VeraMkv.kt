@@ -65,7 +65,7 @@ class VeraExtractors(
     override fun createExtractors(): Array<Extractor> = ours { usual.createExtractors() }
     override fun createExtractors(uri: Uri, responseHeaders: Map<String, List<String>>): Array<Extractor> = ours { usual.createExtractors(uri, responseHeaders) }
 
-    private fun ours(create: () -> Array<Extractor>): Array<Extractor> {
+    internal fun ours(create: () -> Array<Extractor>): Array<Extractor> {
         val whole = parsers
         val tracks = tracks
         val audio = audio

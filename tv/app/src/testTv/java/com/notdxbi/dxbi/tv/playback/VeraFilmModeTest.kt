@@ -128,8 +128,9 @@ class VeraFilmModeTest {
         assertTrue(hold.free)
         assertEquals(0 to 8, hold.ask to hold.refused)
         hold.leave()
-        hold.back()
+        hold.back(5000)
         assertEquals(0, hold.ask)
+        assertTrue(hold.free)
     }
 
     @Test fun `a TV that keeps changing starts after five seconds`() {
@@ -170,14 +171,43 @@ class VeraFilmModeTest {
     @Test fun `the background lets go, and coming back asks again`() {
         val hold = VeraModeHold(true, 1).apply { decide(8, 0); display(8, 500); tick(2500); leave() }
         assertEquals(0, hold.ask)
-        hold.back()
+        // (the TV went home meanwhile, so the film waits for it once more)
+        hold.display(1, 6000)
+        hold.back(9000)
         assertEquals(8, hold.ask)
+        assertFalse(hold.free)
+        hold.display(8, 9700)
+        hold.tick(11_699)
+        assertFalse(hold.free)
+        hold.tick(11_700)
+        assertTrue(hold.free)
         // (a rate that comes meanwhile waits)
         val early = VeraModeHold(true, 1).apply { leave(); decide(8, 50) }
         assertEquals(0, early.ask)
         assertTrue(early.free)
-        early.back()
+        early.back(60)
         assertEquals(8, early.ask)
+        assertFalse(early.free)
+        // (gone so shortly that the TV never changed)
+        val short = VeraModeHold(true, 1).apply { decide(8, 0); display(8, 500); tick(2500); leave(); back(4000) }
+        assertTrue(short.free)
+    }
+
+    @Test fun `a mode that only just came is waited out, whoever asked for it`() {
+        val spare = VeraModeHold(true, 8, 1 to 8, moved = 1000)
+        assertEquals(8, spare.ask)
+        spare.decide(8, 1500)
+        assertFalse(spare.free)
+        assertEquals(3000L, spare.due())
+        spare.tick(2999)
+        assertFalse(spare.free)
+        spare.tick(3000)
+        assertTrue(spare.free)
+        // (seen to change before the film's rate was known)
+        val late = VeraModeHold(true, 1, 1 to 8).apply { display(8, 400); decide(8, 900) }
+        assertFalse(late.free)
+        assertEquals(2400L, late.due())
+        assertTrue(VeraModeHold(true, 1, 1 to 8).apply { display(8, 400); decide(8, 2400) }.free)
     }
 
     @Test fun `not allowed, nothing is asked and nothing waits`() {
@@ -187,7 +217,7 @@ class VeraFilmModeTest {
         hold.decide(8, 0); nothing()
         hold.display(8, 1); nothing()
         hold.leave(); nothing()
-        hold.back(); nothing()
+        hold.back(5); nothing()
         hold.tick(9999); nothing()
     }
 }

@@ -18,6 +18,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.ForwardingRenderer
 import androidx.media3.exoplayer.Renderer
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import java.lang.ref.WeakReference
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -26,6 +27,7 @@ import kotlin.math.roundToInt
 /** Closed while the TV changes its picture. Read on the player's thread; opens by itself after [MOST_MS], whatever happens */
 internal class VeraStartGate(open: Boolean, private val clock: () -> Long = SystemClock::elapsedRealtime) {
     @Volatile var open = open
+        private set
     @Volatile private var asked = -1L
 
     fun lets(): Boolean {
@@ -34,6 +36,13 @@ internal class VeraStartGate(open: Boolean, private val clock: () -> Long = Syst
         if (asked < 0L) asked = now
         if (now - asked >= MOST_MS) open = true
         return open
+    }
+
+    fun open() { open = true }
+
+    fun close() {
+        asked = -1L
+        open = false
     }
 
     companion object {
@@ -63,10 +72,9 @@ internal interface VeraFilmPort {
     val sdk: Int
     val displayId: Int
     fun preference(): Int
+    /** What the TV can show now, [VeraMode.hdr] and [VeraMode.free] as seen from mode [homeId] */
     fun modes(homeId: Int): List<VeraMode>
     fun currentModeId(): Int
-    fun shownModeId(targetId: Int): Int
-    fun describe(id: Int): String
     fun preferredModeId(): Int
     fun setPreferredModeId(id: Int)
     fun canTouchWindow(): Boolean
@@ -78,15 +86,22 @@ internal interface VeraFilmPort {
     fun removeCallbacks(action: Runnable)
     fun removeAllCallbacks()
     fun log(message: String)
-    fun setNoisy(enabled: Boolean)
+    /** HDMI sound comes and goes while the TV changes ([changing]) */
+    fun sound(changing: Boolean)
     fun setShutterVisible(visible: Boolean)
 }
 
-/** State shared between consecutive TV players in one process (handed over across Next episode) */
+/** State shared between consecutive TV players in one process (handed over across Next episode). Main thread */
 internal class VeraFilmShared {
-    /** The mode at home and the one a player on screen asks for. Main thread */
+    /** The mode at home and the one a player on screen asks for */
     var held: Pair<Int, Int>? = null
     var holder: WeakReference<VeraFilmCore>? = null
+    /** Until then the TV may still be on its way to [held]'s mode */
+    var until = 0L
+    /** Modes the TV was asked for and didn't show (Fire OS has a switch of its own): not waited for again until a restart */
+    val refused = mutableSetOf<Int>()
+    /** The TV did change when asked */
+    var came = false
 }
 
 /**
@@ -94,31 +109,33 @@ internal class VeraFilmShared {
  * can drive it with a display that answers late, never, twice or flaps.
  */
 @OptIn(UnstableApi::class)
-internal class VeraFilmCore(
-    private val port: VeraFilmPort,
-    switch: Boolean,
-    private val refused: MutableSet<Int>,
-    private val shared: VeraFilmShared,
-) {
-    val may: Boolean = VeraFilmMode.allowed(port.sdk, port.preference(), switch) && port.modes(port.currentModeId()).size > 1
-    private val hold = VeraModeHold(may, port.currentModeId(), shared.held.takeIf { port.currentModeId() == it?.second })
-    internal val gate = VeraStartGate(hold.free, port::now)
+internal class VeraFilmCore(private val port: VeraFilmPort, switch: Boolean, private val shared: VeraFilmShared) {
+    /** Every mode seen: a TV that was off comes back with new numbers for the same ones */
+    private val seen = HashMap<Int, VeraMode>()
+    val may: Boolean = VeraFilmMode.allowed(port.sdk, port.preference(), switch) && look(port.currentModeId()).size > 1
+    private val hold: VeraModeHold = port.currentModeId().let { now ->
+        val soon = port.now() < shared.until
+        val from = shared.held?.takeIf { now == it.second || soon }
+        VeraModeHold(may, now, from, port.now().takeIf { soon && now == from?.second })
+    }
+    internal val gate = VeraStartGate(!may, port::now)
     private val times = ConcurrentHashMap<Int, Long>()
     private val posted = AtomicBoolean(false)
-    private var drawn = false
+    /** Picture and sound are held. The gate's own eight seconds don't end this: what was changed for the wait is put back here */
+    private var waiting = may
+    /** They are held for a change of the TV's, not only until the film's rate is known */
+    private var changing = false
+    private var covered = false
     private var stopped = false
-    private var noisyOff = false
     private var askedAt = 0L
+    private var again = false
     private var cover: WeakReference<VeraFilmCore>? = null
 
     private val tick = Runnable {
         hold.tick(port.now())
         follow()
     }
-    private val noisyAgain = Runnable {
-        noisyOff = false
-        port.setNoisy(true)
-    }
+    private val soundAgain = Runnable { port.sound(changing = false) }
 
     /** An MKV's video track says how long its pictures last, on the loading thread: well before the player knows its tracks.
      *  Null when nothing is to be done with it, so that nothing is read */
@@ -139,42 +156,33 @@ internal class VeraFilmCore(
 
     fun held(renderer: Renderer): Renderer = if (may) VeraHeldRenderer(renderer, gate) else renderer
 
-    fun started() {
-        if (!may) return
-        // (a TV that goes silent as it changes looks to Android like headphones pulled out, which pauses the video)
-        if (!gate.open) {
-            noisyOff = true
-            port.setNoisy(false)
-        }
-        follow()
-    }
-
     fun onTracksChanged(tracks: Tracks) {
         if (stopped || hold.decided || tracks.isEmpty) return
         decide(filmOf(tracks))
     }
 
     fun onRenderedFirstFrame() {
-        if (stopped) return
-        drawn = true
-        if (!gate.open) port.setShutterVisible(true)
+        if (stopped || !waiting) return
+        covered = true
+        port.setShutterVisible(true)
     }
 
     internal fun onDisplayChanged(id: Int) {
         if (stopped || id != port.displayId) return
-        hold.display(port.shownModeId(hold.target), port.now())
+        hold.display(shown(), port.now())
         follow()
     }
 
     internal fun decide(film: Long?) {
         if (stopped || hold.decided) return
-        val all = port.modes(hold.home)
+        val all = look(hold.home)
         val home = all.firstOrNull { it.id == hold.home } ?: all.firstOrNull { it.id == port.currentModeId() }
-        val pick = if (home == null) null else VeraFilmMode.choose(film, home, all.filter { it.id !in refused })
+        // (two that never came, and none that did: this TV doesn't change, so no film waits for it again)
+        val never = shared.refused.size > 1 && !shared.came
+        val pick = if (home == null || never) null else VeraFilmMode.choose(film, home, all.filter { it.id !in shared.refused })
         askedAt = port.now()
         hold.decide(pick?.id ?: 0, askedAt)
-        request()
-        port.log("film ${film?.let { "%.3f".format(1e9 / it) } ?: "of unknown rate"}: ${pick?.let { "asks for ${port.describe(it.id)}" } ?: "asks for nothing"}, TV at ${port.describe(port.currentModeId())}")
+        port.log("film ${film?.let { "%.3f".format(1e9 / it) } ?: "of unknown rate"}: ${pick?.let { "asks for ${describe(it.id)}" } ?: "asks for nothing"}, TV at ${describe(port.currentModeId())}")
         follow()
     }
 
@@ -186,22 +194,67 @@ internal class VeraFilmCore(
             .distinct().singleOrNull()
     }
 
+    private fun look(homeId: Int): List<VeraMode> = port.modes(homeId).onEach { seen[it.id] = it }
+
+    private fun VeraMode.same(other: VeraMode) = width == other.width && height == other.height && rate == other.rate
+
+    /** The mode the TV has, by the number the film asked for it with */
+    private fun shown(): Int {
+        val now = port.currentModeId()
+        val target = seen[hold.target] ?: return now
+        return if (look(now).firstOrNull { it.id == now }?.same(target) == true) target.id else now
+    }
+
+    /** The number [id]'s mode has now; 0 when the TV no longer has it */
+    private fun numberNow(id: Int): Int {
+        if (id == 0) return 0
+        val all = look(port.currentModeId())
+        val mode = seen[id]
+        return if (mode == null || all.any { it.id == id }) id else all.firstOrNull { it.same(mode) }?.id ?: 0
+    }
+
+    private fun describe(id: Int): String = seen[id]?.let { "${it.width}x${it.height}@%.3f".format(it.rate / 1000.0) } ?: "mode $id"
+
     /** What the hold says now, on the window and at the gate */
     private fun follow() {
         if (stopped) return
         request()
         port.removeCallbacks(tick)
         hold.due()?.let { port.postDelayed(tick, (it - port.now()).coerceAtLeast(0)) }
-        if (!hold.free || !hold.decided || gate.open) return
-        if (hold.refused != 0) refused += hold.refused
-        port.log("TV at ${port.describe(port.currentModeId())} after ${port.now() - askedAt} ms${if (hold.refused != 0) ", refused ${port.describe(hold.refused)}" else ""}")
-        gate.open = true
-        if (drawn) port.setShutterVisible(false)
-        if (noisyOff) port.postDelayed(noisyAgain, NOISY_MS)
+        if (!hold.decided) return
+        if (hold.free) letStart() else makeWait()
+    }
+
+    private fun makeWait() {
+        if (changing) return
+        waiting = true
+        changing = true
+        gate.close()
+        if (hold.ask != 0) shared.until = askedAt + VeraModeHold.LIMIT_MS
+        port.removeCallbacks(soundAgain)
+        port.sound(changing = true)
+    }
+
+    private fun letStart() {
+        if (!waiting) return
+        waiting = false
+        if (changing) {
+            changing = false
+            shared.until = 0L
+            // (one that did come before stays worth asking for: a TV can be slow to wake up)
+            if (hold.refused != 0 && !again) shared.refused += hold.refused
+            if (hold.refused == 0 && hold.ask != 0) shared.came = true
+            port.log("TV at ${describe(port.currentModeId())} after ${port.now() - askedAt} ms${if (hold.refused != 0) ", refused ${describe(hold.refused)}" else ""}")
+            port.postDelayed(soundAgain, SOUND_MS)
+        }
+        gate.open()
+        if (covered) port.setShutterVisible(false)
+        covered = false
     }
 
     private fun request() {
-        if (port.canTouchWindow() && port.preferredModeId() != hold.ask) port.setPreferredModeId(hold.ask)
+        val ask = numberNow(hold.ask)
+        if (port.canTouchWindow() && port.preferredModeId() != ask) port.setPreferredModeId(ask)
         val next = hold.handOver()
         val last = shared.holder?.get()
         if (next != null) {
@@ -232,14 +285,17 @@ internal class VeraFilmCore(
     }
 
     fun leave() {
-        if (!may) return
+        if (!may || stopped) return
         hold.leave()
         follow()
     }
 
+    /** Picture and sound wait here too: sound that starts while HDMI is gone fails, and Vera would go on to another stream */
     fun back() {
-        if (!may) return
-        hold.back()
+        if (!may || stopped) return
+        askedAt = port.now()
+        again = hold.decided
+        hold.back(askedAt)
         follow()
     }
 
@@ -247,13 +303,13 @@ internal class VeraFilmCore(
     fun release() {
         if (stopped) return
         stopped = true
-        gate.open = true
+        gate.open()
         port.removeAllCallbacks()
         if (may) port.unlisten()
     }
 
     companion object {
-        internal const val NOISY_MS = 1_000L
+        internal const val SOUND_MS = 1_000L
     }
 }
 
@@ -295,17 +351,6 @@ internal class VeraFilmDisplay(private val activity: Activity, private val shutt
 
             override fun currentModeId(): Int = display.mode.modeId
 
-            /** (a TV that comes back after the change can have new numbers for the same modes) */
-            override fun shownModeId(targetId: Int): Int {
-                val mode = display.mode
-                val target = display.supportedModes.firstOrNull { it.modeId == targetId } ?: return mode.modeId
-                val same = mode.physicalWidth == target.physicalWidth && mode.physicalHeight == target.physicalHeight && rate(mode.refreshRate) == rate(target.refreshRate)
-                return if (same) target.modeId else mode.modeId
-            }
-
-            override fun describe(id: Int): String = display.supportedModes.firstOrNull { it.modeId == id }
-                ?.let { "${it.physicalWidth}x${it.physicalHeight}@%.3f".format(it.refreshRate) } ?: "mode $id"
-
             override fun preferredModeId(): Int = activity.window.attributes.preferredDisplayModeId
 
             override fun setPreferredModeId(id: Int) {
@@ -335,13 +380,20 @@ internal class VeraFilmDisplay(private val activity: Activity, private val shutt
             override fun removeCallbacks(action: Runnable) { main.removeCallbacks(action) }
             override fun removeAllCallbacks() { main.removeCallbacksAndMessages(null) }
             override fun log(message: String) { Log.i(TAG, message) }
-            override fun setNoisy(enabled: Boolean) { exo?.setHandleAudioBecomingNoisy(enabled) }
+            override fun sound(changing: Boolean) {
+                val exo = exo ?: return
+                // (a TV that goes silent as it changes looks to Android like headphones pulled out, which pauses the video)
+                exo.setHandleAudioBecomingNoisy(!changing)
+                // (and like one that takes no Dolby. The sound is chosen again when it's back, or the film would keep plain stereo)
+                (exo.trackSelectionParameters as? DefaultTrackSelector.Parameters)?.let {
+                    exo.trackSelectionParameters = it.buildUpon().setAllowInvalidateSelectionsOnRendererCapabilitiesChange(changing).build()
+                }
+            }
             override fun setShutterVisible(visible: Boolean) {
                 shutter()?.visibility = if (visible) View.VISIBLE else View.INVISIBLE
             }
         },
         switch = switch,
-        refused = refused,
         shared = shared,
     )
 
@@ -356,7 +408,6 @@ internal class VeraFilmDisplay(private val activity: Activity, private val shutt
             // (PlayerView opened its shutter just now, in this same call)
             override fun onRenderedFirstFrame() = core.onRenderedFirstFrame()
         })
-        core.started()
     }
 
     fun leave() = core.leave()
@@ -372,7 +423,5 @@ internal class VeraFilmDisplay(private val activity: Activity, private val shutt
     companion object {
         private const val TAG = "VeraFilm"
         private val shared = VeraFilmShared()
-        /** Modes the TV was asked for and didn't show (Fire OS has a switch of its own): not waited for again until a restart */
-        private val refused = mutableSetOf<Int>()
     }
 }

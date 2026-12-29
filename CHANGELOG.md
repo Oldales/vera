@@ -6,14 +6,13 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
-- **Films play at their own frame rate on Android TV and Fire TV:** when the TV allows frame-rate switching, Vera asks the
-  window for a picture mode at the film's own rate (`preferredDisplayModeId`, same resolution and HDR) so 24 fps films don't
-  judder at 60 Hz. The player holds picture and sound until the TV switches (up to 3 s to change, 2 s to settle, 5 s at most),
-  keeps the mode across episodes of the same rate, and lets Android return to the home rate on close or background. On Android
-  12+ it follows the TV's own *Match content frame rate* setting (*Always*); on Android before 12 a new *Match the film's frame
-  rate* switch in TV Player settings (off by default, hidden on Android 12+ and on phones) enables it. The film's frame time is
-  read directly from MKV `DefaultDuration` before tracks are announced, while Media3's seamless-only default stays untouched
-  (`VeraFilmMode.kt`, `VeraFilmDisplay.kt`, `VeraMkv.kt`, `TvFrameRateSpec.lean`).
+- **Films play at their own frame rate on Android TV and Fire TV:** a 24 fps film no longer judders at 60 Hz. The TV changes to
+  the film's rate, at the same resolution and with the HDR it had, before the first picture: the screen goes black for a moment,
+  and picture and sound wait for it (5 s at most). The next episode at the same rate starts without that, and the TV goes back
+  to its own rate when you leave. Coming back to a paused film asks the TV again, and the film waits for it again. It's only on when
+  the TV's *Match content frame rate* is on *Always* (Android 12 and newer). Older TVs and Fire TVs can't tell Vera that, so they get
+  a switch of their own: *Settings → Player → Match the film's frame rate*, off by default. A file that doesn't say its rate plays
+  as before (`VeraFilmMode.kt`, `VeraFilmDisplay.kt`, `VeraMkv.kt`, `TvFrameRateSpec.lean`).
 - **Chapters from MKV files (Android phone, tablet & TV):** when an MKV file carries chapters before its first cluster,
   Vera reads them with no extra network request (also on Android 7 / TV without libass, skipping font attachment bytes
   instead of keeping them in memory). Phone and TV cut the seek bar at chapter boundaries and offer a *Chapters* list
