@@ -119,6 +119,9 @@ class SeekPreviewController(
     private var hadBandwidthStall = false
     private var bufferSinceMs = -1L
     private var recentSeek = false
+    @Volatile private var snapBuffering = false
+    @Volatile private var snapBufferedMs = 0L
+    @Volatile private var snapBorrowBusy = false
     private var draggingSlot: Int? = null
     private var activeBatchCenter: Int? = null
     private var lastDiskScanMs = 0L
@@ -145,6 +148,7 @@ class SeekPreviewController(
         }
 
         override fun onPlaybackStateChanged(state: Int) {
+            syncPlayerSnapshot()
             when (state) {
                 Player.STATE_BUFFERING -> {
                     if (firstFrameSeen && !recentSeek && exo?.playWhenReady == true && bufferSinceMs < 0L) {
@@ -169,13 +173,22 @@ class SeekPreviewController(
         }
     }
 
+    private fun syncPlayerSnapshot() {
+        val player = exo ?: return
+        snapBuffering = player.playbackState == Player.STATE_BUFFERING
+        snapBufferedMs = if (player.isLoading) player.totalBufferedDuration else Long.MAX_VALUE
+        snapBorrowBusy = borrowBusy()
+    }
+
     fun start(player: ExoPlayer) {
         if (closed) return
         exo = player
+        syncPlayerSnapshot()
         player.addListener(playerListener)
         scope.launch {
             while (!closed) {
                 delay(IDLE_TICK_MS)
+                syncPlayerSnapshot()
                 if (!stillAllowed()) {
                     revoke()
                     break
@@ -189,6 +202,7 @@ class SeekPreviewController(
     fun onDragStart(targetMs: Long) {
         if (closed || !available) return
         if (!stillAllowed()) return revoke()
+        syncPlayerSnapshot()
         val slot = SeekPreviewRules.slotOfMs(targetMs, totalSlots)
         draggingSlot = slot
         requestDrag(slot)
@@ -197,6 +211,7 @@ class SeekPreviewController(
     fun onDragMove(targetMs: Long) {
         if (closed || !available) return
         if (!stillAllowed()) return revoke()
+        syncPlayerSnapshot()
         val slot = SeekPreviewRules.slotOfMs(targetMs, totalSlots)
         if (draggingSlot == slot) return
         draggingSlot = slot
@@ -293,9 +308,6 @@ class SeekPreviewController(
         val metered = cm?.isActiveNetworkMetered ?: true
         val speedMbps = VeraNetSpeed.peek(context)?.mbps
         val am = context.getSystemService(ActivityManager::class.java)
-        val player = exo
-        val buffering = player?.playbackState == Player.STATE_BUFFERING
-        val bufferedMs = if (player == null) 0L else if (player.isLoading) player.totalBufferedDuration else Long.MAX_VALUE
         return SeekPreviewEnv(
             enabled = SeekPreviewPrefs.on(context),
             wifiOrEthernet = bucket == "wifi" || bucket == "ethernet",
@@ -308,10 +320,10 @@ class SeekPreviewController(
             cpuCores = Runtime.getRuntime().availableProcessors(),
             streaming = isStreaming,
             localFile = isLocal,
-            videoBuffering = buffering,
-            borrowPriming = borrowBusy(),
+            videoBuffering = snapBuffering,
+            borrowPriming = snapBorrowBusy,
             borrowStarving = false,
-            bufferedMs = bufferedMs,
+            bufferedMs = snapBufferedMs,
             paceLeft = paceLeft,
         )
     }
@@ -322,6 +334,7 @@ class SeekPreviewController(
         scope.launch {
             delay(SETTLE_AFTER_FIRST_FRAME_MS)
             if (closed || !stillAllowed()) return@launch
+            syncPlayerSnapshot()
             val block = SeekPreviewRules.envBlockReason(currentEnv(SeekPreviewRules.FULL_BUCKET))
             if (block != null) {
                 if (block == "video buffering" || block == "borrow busy") {
