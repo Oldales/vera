@@ -18,8 +18,8 @@ import java.io.IOException
 @OptIn(UnstableApi::class)
 class BorrowTrack(
     private val reader: BorrowReader, format: Format, private val listener: VeraSoundListener?, private val link: BorrowLink?,
-    private val lost: (IOException) -> Unit,
     private val maxBehindBytes: Long = DEFAULT_BEHIND_BYTES,
+    private val lost: (IOException) -> Unit,
 ) {
     val format: Format = format.buildUpon().setId(ID).setSelectionFlags(0).build()
     val group = TrackGroup(ID, this.format)

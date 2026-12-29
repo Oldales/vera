@@ -72,7 +72,7 @@ class BorrowBehindBufferTest {
         val reader = FakeReader(all)
         val fmt = Format.Builder().setSampleMimeType(MimeTypes.AUDIO_AC3).build()
         val cap = BorrowTrack.LOW_RAM_BEHIND_BYTES
-        val track = BorrowTrack(reader, fmt, null, null, {}, maxBehindBytes = cap)
+        val track = BorrowTrack(reader, fmt, null, null, maxBehindBytes = cap, lost = {})
         track.start()
         try {
             track.prime(0)
@@ -104,7 +104,7 @@ class BorrowBehindBufferTest {
         val all = List(count) { i -> BorrowSample(i * 20_000L, ByteArray(frameSize) { (i and 0xFF).toByte() }) }
         val reader = FakeReader(all)
         val fmt = Format.Builder().setSampleMimeType(MimeTypes.AUDIO_OPUS).build()
-        val track = BorrowTrack(reader, fmt, null, null, {}, maxBehindBytes = BorrowTrack.DEFAULT_BEHIND_BYTES)
+        val track = BorrowTrack(reader, fmt, null, null, maxBehindBytes = BorrowTrack.DEFAULT_BEHIND_BYTES, lost = {})
         track.start()
         try {
             track.prime(0)
