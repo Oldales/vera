@@ -487,6 +487,22 @@ class PlayerTrackControllerTest {
     }
 
     @Test
+    fun anotherCopysSubtitlesArentPickedByThemselvesNorCalledMissing() {
+        for ((lang, notes) in listOf("en" to emptyList(), "fr" to listOf("en"))) {
+            val player = FakePlayer(TrackSnapshot(emptyList(), emptyList(), subtitlesOn = false, hasAnyTracks = true))
+            val clock = FakeClock(0L)
+            val scheduler = FakeScheduler()
+            val c = controller(player, FakePrefs(subtitles = "on:en"), clock = clock, scheduler = scheduler)
+            c.onTracksChanged()
+            c.onLateSubtitlesUpdated(listOf(LateSubtitle("borrow-sub://1/3", lang, "", source = "copy")))
+            clock.nowMs = 15_200L
+            scheduler.fire()
+            assertEquals(notes, player.noSubtitlesNotes)
+            assertTrue(player.attachedLate.isEmpty())
+        }
+    }
+
+    @Test
     fun savedSubtitlesOnNeverFallsBackToAnotherLanguageAndNotesOnceAfterWait() {
         val es = attachedSub(0, "es", "Spanish")
         val player = FakePlayer(TrackSnapshot(emptyList(), listOf(es), subtitlesOn = false))
@@ -1370,6 +1386,25 @@ class PlayerTrackControllerTest {
             assertFalse(c.replayingSubtitles)
             assertEquals("off|on:fr|addon", prefs.subtitles)
         }
+    }
+
+    @Test
+    fun aReplayNeverFetchesSubtitlesOfAnotherCopy() {
+        val copy = LateSubtitle("borrow-sub://1/3", "eng", "English", source = "copy")
+        fun shown(loaded: Boolean?): LateSubtitle? {
+            var got: LateSubtitle? = null
+            val c = controller(FakePlayer(TrackSnapshot(listOf(audio(0, "en")), emptyList(), subtitlesOn = false)), FakePrefs(subtitles = "off"))
+            c.onTracksChanged()
+            c.onLateSubtitlesUpdated(listOf(copy))
+            val show = { late: LateSubtitle, _: Long -> got = late }
+            if (loaded == null) c.replayJump(60_000, 50_000, true, false, { true }, show)
+            else c.replayJump(60_000, 50_000, true, false, { true }, show, hasLate = { loaded })
+            assertEquals(got != null, c.replayingSubtitles)
+            return got
+        }
+        assertNull(shown(null))
+        assertNull(shown(false))
+        assertEquals(copy, shown(true))
     }
 
     @Test

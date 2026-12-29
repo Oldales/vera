@@ -97,7 +97,7 @@ class VeraLateSubs {
             .setId(VeraSubtitles.lateId(sub))
             .setSampleMimeType(MimeTypes.APPLICATION_MEDIA3_CUES)
             // (as Media3 says it of a file it reads itself: signs are only looked for in an ASS file)
-            .setCodecs(VeraSubtitleClean.subtitleMime(sub.url))
+            .setCodecs(sub.mimeType ?: VeraSubtitleClean.subtitleMime(sub.url))
             .setLanguage(sub.lang.ifEmpty { null })
             .setLabel(sub.label.ifEmpty { sub.lang.ifEmpty { null } })
             .build()
@@ -105,6 +105,13 @@ class VeraLateSubs {
 
     @Synchronized
     internal fun cuesFor(slotId: String): List<VeraSubtitleFile.EncodedCue> = slots[slotId]?.cues.orEmpty()
+
+    /** Those are gone for good */
+    @Synchronized
+    fun forget(which: (LateSubtitle) -> Boolean) {
+        slots.values.removeAll { which(it.sub) }
+        if (activeSlotId !in slots) activeSlotId = null
+    }
 
     @Synchronized
     internal fun clear() {

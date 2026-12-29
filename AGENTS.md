@@ -173,7 +173,7 @@ Always check a phone change in the running app: some crashes only show up there.
 ## Proofs first (Lean 4)
 
 Ordering, eligibility, parity and state-machine rules are specified in `vera/proofs/*.lean` (`PickerSpec`,
-`AdultSafetySpec`, `SeriesMergeSpec`, `PartySpec`, `ProfileIsolationSpec`, `DeleteDataSpec`, `ViewerSafetySpec`, `SubtitleAutoSpec`, `SubtitleSignSpec`, `SubtitleReadSpec`, `SubtitleStageSpec`, `SubtitleKeptSpec`, `AudioKeptSpec`, `SubtitleSyncSpec`, `ReplaySubtitlesSpec`, `BorrowAudioSpec`, `SeekSpec`, `ChaptersSpec`,
+`AdultSafetySpec`, `SeriesMergeSpec`, `PartySpec`, `ProfileIsolationSpec`, `DeleteDataSpec`, `ViewerSafetySpec`, `SubtitleAutoSpec`, `SubtitleSignSpec`, `SubtitleReadSpec`, `SubtitleStageSpec`, `SubtitleKeptSpec`, `AudioKeptSpec`, `SubtitleSyncSpec`, `ReplaySubtitlesSpec`, `BorrowAudioSpec`, `BorrowSubtitleSpec`, `SeekSpec`, `ChaptersSpec`,
 `RecommendationSpec`, `MoreLikeCacheSpec`, `CalmFadeSpec`, `TvHomeFocusSpec`, `CatalogScoringSpec`, `UpdateSheetSpec`, `UpdateInstallSpec`,
 `WhatsNewSpec`, `ReleaseNotesSpec`, `RefreshReminderSpec`, `SetupWizardSpec`, `LanguageMenuSpec`, `SlowStartSpec`, `PreparedSwitchSpec`, `TvNavSpec`, `TvHomeSpec`, `TvSearchSpec`, `TvSettingsSpec`, `CastRelaySpec`, `PageHistorySpec`, `NextEpisodePreloadSpec`, `EngineLockSpec`, `EngineHttpSpec`, `SyncPaceSpec`, `SyncQuotaSpec`, `CatalogStaticSpec`, `SyncPruneSpec`, `SyncStoreSpec`, `StreamRetrySpec`, …). Change the proof before the code, and keep each file clean:
 `lean vera/proofs/<File>.lean` with zero `sorry`s, errors or warnings.
@@ -317,7 +317,7 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   is kept, with the file's length, since its link can lead to another file by then. When the sound is lost, what's loaded plays on
   (`stop`, not `close`) while the spare gets ready, once, after 18+, the viewer and the place it led to are asked again.
   A host that is gone never says so: `BorrowRules.givenUp` goes by the clock, not by the player, which says READY and BUFFERING in turns while its sound has run out.
-  `VeraMediaGuard`'s `stillAllowed` is asked at every hop; only borrowed sound passes one. `BorrowLog.kt` writes numbers to logcat's
+  `VeraMediaGuard`'s `stillAllowed` is asked at every hop; only what's borrowed passes one. `BorrowLog.kt` writes numbers to logcat's
   `VeraBorrow`: never a connection's own message, which names the host. Every request goes through
   `BorrowPace` (one for all names of a service), including redirects and reopened responses. Use a local Range server for measurements.
   The loader reads the current picture position and buffered video duration through `follow`. Only initial loading calls
@@ -336,6 +336,12 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   step starts one, and it ends at a place in the video. Nothing in it may save a choice or load the video again
   (`mayReloadText`). `subtitleFileOn` leaves a replay's file out, so sync and casting don't take it for the viewer's
   choice. A file that comes late asks `canShowReplay` before it shows.
+- **Subtitles from another copy** (phone only, `BorrowSubtitleSpec.lean`): `BorrowedSubtitles.kt` says when a copy is asked: only with the
+  Subtitles menu open, at most two copies nobody opened yet, and never while the film buffers or borrowed sound gets ready
+  (`BorrowPatience` stops a request halfway and sends it again). It reads the player on the main thread only. Its tracks have the
+  address `borrow-sub://<copy>/<track>`: no host or file name in it, and only one the viewer picked is ever fetched.
+  `BorrowSubtitles.kt` reads the MKV. Every size and count a file gives has its cap before memory is taken, summed too: a new
+  field that's read needs one. `BorrowSubtitlesMkvTest` compares its text with ffmpeg's of the same file (`testMobile/resources/borrow`).
 - **The dialogue's edge** is a hairline and a soft shade, parts of the text's size (`VeraSubtitleEdge.kt`); Media3's own
   is a hard 2dp whatever the size.
 - **Dolby Vision's Profile 7** (`VeraDolbyVision.kt`, `PickerSpec.lean` section 10): `VeraDolbyVisionTap` around the file's reader hands the

@@ -45,6 +45,11 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   turned off before, if any), never signs only or a commentary, and the video never loads again for them. Your saved
   choice stays as it is; picking one in the menu keeps it on. Not on live channels or while casting. Settings → Player →
   *Subtitles on jump back* turns it off (`ReplaySubtitles.kt`, `PlayerTrackController.kt`, `ReplaySubtitlesSpec.lean`).
+- **Subtitles from another copy (Android phone and tablet):** opening the Subtitles menu looks into at most two other
+  MKV copies of what plays, and lists the text subtitles they have (SRT, ASS, WebVTT). A tap shows one without the video
+  loading again, in the fonts that copy brings. The film and borrowed sound always load first, closing the menu stops the
+  look, and nothing is asked before it opens. A copy with a slightly different length is only listed while Auto-sync is on,
+  which then sets the timing. Copies that would have to be downloaded first are never opened.
 - **Audio from another copy (Android phone and tablet)** — The player keeps loading sound from where the picture is and favors small parallel range reads over full-file streaming so switching languages starts sooner without starving the video.
 - **Chapters from MKV files (Android phone, tablet & TV):** when an MKV file carries chapters before its first cluster,
   Vera reads them with no extra network request (also on Android 7 / TV without libass, skipping font attachment bytes

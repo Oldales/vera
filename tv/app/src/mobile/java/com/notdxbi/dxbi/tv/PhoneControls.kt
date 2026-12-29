@@ -70,6 +70,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -214,6 +215,7 @@ class PhoneControls(
     private val onAttachLateSubtitle: (LateSubtitle, List<LateSubtitle>) -> Unit = { _, _ -> },
     private val onUserSubtitleAction: () -> Unit = {},
     private val standbyFormat: (String) -> androidx.media3.common.Format? = { null },
+    private val borrowedSubs: com.notdxbi.dxbi.tv.playback.BorrowedSubtitles? = null,
 ) : Controls {
 
     private enum class Page { Main, Chapters, Subtitles, SubtitlesMore, SubtitleStyle, Audio, AudioMore, Sound, Speed, Quality, Picture, Party, Info }
@@ -372,6 +374,10 @@ class PhoneControls(
     }
 
     override fun lateSubtitlesUpdated(list: List<LateSubtitle>) {
+        val had = tracks.subtitleChoices().mapNotNullTo(HashSet()) { it.url }
+        val new = list.map { it.url }.filter { it !in had }
+        if (openLanguage != null) cameLate = cameLate + new
+        if (new.isNotEmpty()) subtitleRowsMovedAt = android.os.SystemClock.uptimeMillis()
         tracks.onLateSubtitlesUpdated(list)
     }
 
@@ -560,12 +566,16 @@ class PhoneControls(
     private var audioMenu by mutableStateOf(LanguageMenu(emptyList()))
     /** The language whose versions are open */
     private var openLanguage by mutableStateOf<String?>(null)
+    /** Subtitles that came in while a language was open in this menu */
+    private var cameLate by mutableStateOf(emptySet<String>())
+    private var subtitleRowsMovedAt = -com.notdxbi.dxbi.tv.playback.BorrowSubtitleRules.SETTLE_ROWS_MS
 
     /** Subtitles or Audio, from the first page */
     private fun languages(p: Page) {
         // (the other one can still be on its way out)
         if (p == Page.Audio) audioMenu = LanguageMenu(tracks.audioMenuLanguages()) else subtitleMenu = LanguageMenu(tracks.subtitleMenuLanguages())
         openLanguage = null
+        cameLate = emptySet()
         page = p
     }
 
@@ -770,6 +780,10 @@ class PhoneControls(
             SkipPillOverlay(sideways, Modifier.align(Alignment.BottomEnd))
             UpNextCardOverlay(sideways, Modifier.align(if (sideways) Alignment.BottomEnd else Alignment.BottomCenter))
             val open = page
+            if (open == Page.Subtitles || open == Page.SubtitlesMore) DisposableEffect(Unit) {
+                borrowedSubs?.menu(true)
+                onDispose { borrowedSubs?.menu(false) }
+            }
             val sheet = rememberVeraPulledSheet(open != null) { page = null; poke() }
             if (open != null || sheet.here) {
                 // the video darkens as the sheet comes up and clears with it; tapping beside the sheet closes it
@@ -1436,6 +1450,7 @@ class PhoneControls(
                     Spacer(Modifier.width(12.dp))
                     Text(titleOf(p), color = VeraTokens.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                 }
+                if (p == Page.Subtitles && borrowedSubs?.looking == true) VeraCinemaArc(Modifier.padding(end = 6.dp).semantics { contentDescription = "Looking for more subtitles" }, size = 16.dp, color = VeraTokens.TextSecondary)
                 if (p == Page.Subtitles) SubtitleSwitch()
                 if (p == Page.Audio && borrowed.looking) VeraCinemaArc(Modifier.padding(end = 18.dp).semantics { contentDescription = "Looking for more languages" }, size = 16.dp, color = VeraTokens.TextSecondary)
             }
@@ -1527,13 +1542,20 @@ class PhoneControls(
     private fun showing(c: SubtitleChoice): Boolean = sync.shows(c.id) ?: c.isSelected
 
     private fun pickSubtitle(c: SubtitleChoice, isAutoPick: Boolean) {
+        // (on its way: another tap doesn't begin it anew)
+        if (c.url != null && c.url == borrowedSubs?.getting) return
         sync.pick(c.id)
         tracks.pickSubtitle(c, isAutoPick)
     }
 
     // Subtitles and Audio: one row a language, whatever file or copy it's from (VeraLanguageMenu)
 
-    private fun subtitleLanguages() = VeraLanguageMenu.subtitles(tracks.subtitleChoices(), subtitleMenu.wanted)
+    private fun subtitleLanguages() = VeraLanguageMenu.subtitles(
+        tracks.subtitleChoices(),
+        subtitleMenu.wanted,
+        // (what comes in while a language's versions are open goes under them, not under the finger)
+        rank = { c -> if (c.url != null && c.url in cameLate) 9 else com.notdxbi.dxbi.tv.playback.BorrowSubtitleRules.menuRank(c.source, c.late?.sameLength == true) },
+    )
 
     /** The version at the top of the menu: the viewer's first language, at its best */
     private fun firstSubtitle(all: List<MenuLanguage<SubtitleChoice>>) =
@@ -1559,14 +1581,22 @@ class PhoneControls(
         val all = subtitleLanguages()
         val first = firstSubtitle(all)
         val on = tracks.subtitlesOn()
-        if (all.isEmpty()) item { Text("No subtitles found", color = VeraTokens.TextSecondary, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp)) }
+        if (all.isEmpty()) item { Text(if (borrowedSubs?.looking == true) "Looking for subtitles…" else "No subtitles found", color = VeraTokens.TextSecondary, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp)) }
         languageRows(
             all, subtitleMenu, more, Page.SubtitlesMore,
             // (what a jump back shows wasn't picked, so it still can be)
             plays = { on && !tracks.replayingSubtitles && showing(it) },
             enabled = { true },
             getting = false,
-            status = { null },
+            status = { c ->
+                val u = c.url ?: return@languageRows null
+                when {
+                    borrowedSubs?.getting == u -> VersionStatus.GETTING
+                    borrowedSubs != null && u in borrowedSubs.failed -> VersionStatus.FAILED
+                    else -> null
+                }
+            },
+            counts = { com.notdxbi.dxbi.tv.playback.BorrowSubtitleRules.tapCounts(android.os.SystemClock.uptimeMillis(), subtitleRowsMovedAt) },
         ) { c -> pickSubtitle(c, isAutoPick = c === first) }
     }
 
@@ -1590,10 +1620,11 @@ class PhoneControls(
     }
 
     /** A page of languages: the menu's own, or with [more] those under More languages. [menu] and [openLanguage] are the
-     *  same on both, so going from one to the other changes nothing the viewer did */
+     *  same on both, so going from one to the other changes nothing the viewer did. [counts]: false while rows are moving. */
     private fun <T> androidx.compose.foundation.lazy.LazyListScope.languageRows(
         all: List<MenuLanguage<T>>, menu: LanguageMenu, more: Boolean, morePage: Page,
-        plays: (T) -> Boolean, enabled: (T) -> Boolean, getting: Boolean, status: (T) -> VersionStatus?, pick: (T) -> Unit,
+        plays: (T) -> Boolean, enabled: (T) -> Boolean, getting: Boolean, status: (T) -> VersionStatus?,
+        counts: () -> Boolean = { true }, pick: (T) -> Unit,
     ) {
         val playing = all.firstOrNull { l -> l.versions.any { plays(it.of) } }?.key
         menu.look(all, playing)
@@ -1605,9 +1636,9 @@ class PhoneControls(
                 language, on, open = openLanguage == language.key, enabled = can,
                 status = language.versions.mapNotNull { status(it.of) }.let { said -> VersionStatus.GETTING.takeIf { it in said } ?: VersionStatus.FAILED.takeIf { it in said && !on } },
                 plays = plays, versionEnabled = enabled, versionStatus = status,
-                onVersion = { v -> if (!plays(v) || getting) pick(v) },
+                onVersion = { v -> if (counts() && (!plays(v) || getting)) pick(v) },
             ) {
-                when (VeraLanguageMenu.tap(on, getting, language.versions.size)) {
+                if (counts()) when (VeraLanguageMenu.tap(on, getting, language.versions.size)) {
                     VeraLanguageMenu.Tap.PLAY -> { openLanguage = null; menu.look(all, language.key); pick(best) }
                     VeraLanguageMenu.Tap.KEEP -> language.versions.first { plays(it.of) }.let { pick(it.of) }
                     VeraLanguageMenu.Tap.VERSIONS -> openLanguage = if (openLanguage == language.key) null else language.key
@@ -1617,7 +1648,7 @@ class PhoneControls(
         }
         val under = menu.more(all).size
         if (!more && under > 0) item(key = "more languages") {
-            Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).veraPress(0.982f).clickable { menu.sort(all); page = morePage }.padding(start = 48.dp, end = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).veraPress(0.982f).clickable { if (counts()) { menu.sort(all); page = morePage } }.padding(start = 48.dp, end = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("More languages", color = VeraTokens.TextPrimary, fontSize = 14.sp, modifier = Modifier.weight(1f))
                 Text("$under", color = VeraTokens.TextSecondary, fontSize = 13.sp)
                 Icon(VeraUiIcons.ChevronRight, contentDescription = null, tint = VeraTokens.TextTertiary, modifier = Modifier.size(20.dp))

@@ -69,7 +69,7 @@ data class TrackPrefs(
  */
 data class SavedSubtitles(val off: Boolean, val lang: String = "", val source: Int? = null, val signs: Boolean = false) {
     companion object {
-        private val KINDS = listOf("file", "stream", "addon") // VeraSubtitles.IN_FILE, WITH_STREAM, FROM_ADDON
+        private val KINDS = listOf("file", "stream", "addon", "copy") // VeraSubtitles.IN_FILE, WITH_STREAM, FROM_ADDON, FROM_OTHER_COPY
 
         fun parse(value: String?): SavedSubtitles? = when {
             value == null -> null
@@ -333,7 +333,8 @@ class PlayerTrackController(
     /**
      * The viewer jumped back: with subtitles off, one shows until the video is past [fromMs] again. Nothing is saved, and the
      * video never loads again for it. [canShowAttached]: a track of the video that shows without that; [showLate]: turns on a
-     * file next to it, null when only a reload could.
+     * file next to it, null when only a reload could. [hasLate]: false for one of another copy that isn't loaded, as only
+     * one the viewer picks is fetched.
      */
     fun replayJump(
         fromMs: Long,
@@ -342,11 +343,12 @@ class PlayerTrackController(
         selectionPending: Boolean,
         canShowAttached: (SubtitleChoice) -> Boolean,
         showLate: ((LateSubtitle, Long) -> Unit)?,
+        hasLate: (LateSubtitle) -> Boolean = { VeraSubtitles.lateSource(it.source) != VeraSubtitles.FROM_OTHER_COPY },
     ) {
         if (!enabled || toMs >= fromMs) return
         val snap = player.snapshot()
         val choice = if (!replay.active && !snap.subtitlesOn && !selectionPending && pendingLate == null
-        ) replayChoice(snap, canShowAttached, showLate != null) else null
+        ) replayChoice(snap, canShowAttached, showLate != null, hasLate) else null
         val ticket = replay.onJumpBack(fromMs, toMs, enabled, casting = false, subtitlesOn = snap.subtitlesOn, hasTrack = choice != null) ?: return
         checkNotNull(choice)
         allowedBeforeReplay = allowAgain || player.subtitlesAllowed()
@@ -381,11 +383,12 @@ class PlayerTrackController(
         snap: TrackSnapshot,
         canShowAttached: (SubtitleChoice) -> Boolean,
         canShowLate: Boolean,
+        hasLate: (LateSubtitle) -> Boolean,
     ): SubtitleChoice? {
         val saved = SavedSubtitles.parse(prefs.read().subtitles)
         val choices = subtitleChoices(snap).filter {
             !VeraSubtitles.isSigns(it) && !it.isCommentary && !isCommentaryLabel(it.label) &&
-                if (it.isLate) canShowLate && it.id !in failedLate else canShowAttached(it)
+                if (it.isLate) canShowLate && it.id !in failedLate && it.late?.let(hasLate) != false else canShowAttached(it)
         }
         return turnedOff?.let { id -> choices.firstOrNull { it.id == id } }
             // (within a language one that is there at once goes first, wherever the viewer last had theirs from)
@@ -466,9 +469,12 @@ class PlayerTrackController(
         return snap.subtitles + late
     }
 
-    /** Those to pick from without asking: once the viewer has acted, all of them */
+    /** Those to pick from without asking: once the viewer has acted, all of them (never auto-pick another copy's track). */
     private fun autoChoices(snap: TrackSnapshot): List<SubtitleChoice> =
-        subtitleChoices(snap).filter { subsTouched || !it.isLate || it.id !in failedLate }
+        subtitleChoices(snap).filter {
+            (subsTouched || it.source != VeraSubtitles.FROM_OTHER_COPY) &&
+                (subsTouched || !it.isLate || it.id !in failedLate)
+        }
 
     private fun bestSubtitle(choices: List<SubtitleChoice>, language: String?, automatic: Boolean): SubtitleChoice? {
         val wanted = language?.takeIf { it.isNotEmpty() } ?: subtitleLanguage.takeIf { it.isNotEmpty() }
@@ -626,7 +632,8 @@ class PlayerTrackController(
                     player.disableSubtitles()
                     player.onStateChanged()
                 }
-                if (waited && !noted) {
+                // (not while the menu has one from another copy: that only starts when the viewer picks it)
+                if (waited && !noted && subtitleChoices(initialSnap).none { it.source == VeraSubtitles.FROM_OTHER_COPY && VeraSubtitles.inLanguage(it, target) }) {
                     noted = true
                     player.onNoSubtitles(target)
                 }

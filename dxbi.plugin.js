@@ -216,6 +216,10 @@ const VERA_AUDIO_NAMES = {
   Lithuanian: ["lit"], Latvian: ["lav"], Estonian: ["est"],
 };
 const MOST_COPIES = 4;
+const MOST_SUBTITLE_COPIES = 8;
+const NON_MKV_EXT = /\.(?:mp4|m4v|mov|avi|webm|ts|m2ts|wmv|flv|mpg|mpeg)(?:[?#]|$)/i;
+const MKV_HINT = /\.mkv(?:[?#]|$)|\bmkv\b/i;
+const SUB_HINT = /\b(?:multi[\s._-]*subs?|subs?|subtitled?|ass|ssa|fansub|web[\s._-]*dl|nf|dsnp|atvp|amzn|hmax)\b/i;
 
 const veraAudioSpeaks = (x, name) => !!(x && x.d && Array.isArray(x.d.langs) && x.d.langs.includes(name));
 const veraAudioKey = (link) => String(link || "").replace(/^#/, "").split("?")[0];
@@ -297,6 +301,58 @@ function veraAudioSwitch(items, name, opts) {
   const list = same.length ? same : pool;
   const picked = list.length ? opts.choose(list) : null;
   return (picked && picked.item) || null;
+}
+
+// MKV copies eligible to lend indexed text subtitles and ASS fonts (BorrowSubtitleSpec.lean).
+// Excludes known non-MKV containers, uncached copies (when the list marks cached ones), torrents, HLS/DASH,
+// CAM/clip/offTitle releases, and anything failing the live 18+ verdict. Returns up to MOST_SUBTITLE_COPIES
+// ranked best first: the phone opens at most two that nobody opened yet. [opts.opened]: links it has already read the index
+// of (for their sound), which cost it nothing, so they go in front, also of the same file from another addon.
+function veraSubtitleCopies(items, opts) {
+  const here = veraAudioKey(opts.playing);
+  const now = (items || []).find((x) => veraAudioKey(veraAudioLink(x)) === here);
+  const source = now && now.d ? now.d.source : "WEB";
+  const marked = (items || []).some((x) => x && x.d && x.d.instant);
+  const links = Array.isArray(opts.opened) ? opts.opened : [];
+  const opened = (x) => links.includes(x.st.url);
+  const seen = new Set();
+  const isNotMkv = (x) => {
+    const url = (x.st && x.st.url) || "";
+    const file = (x.st && x.st.behaviorHints && x.st.behaviorHints.filename) || "";
+    if (MKV_HINT.test(file) || MKV_HINT.test(url)) return false;
+    return NON_MKV_EXT.test(file) || NON_MKV_EXT.test(url);
+  };
+  const labelText = (x) => [
+    x.st && x.st.behaviorHints && x.st.behaviorHints.filename,
+    x.st && x.st.title,
+    x.st && x.st.name,
+  ].filter(Boolean).join(" ");
+  const order = (x) => {
+    const text = labelText(x);
+    const d = x.d || {};
+    const size = d.rate > 16 ? 1 : d.rate >= 1 ? 0 : 2;
+    return [
+      opened(x) ? 0 : 1,
+      d.source === source ? 0 : 1,
+      SUB_HINT.test(text) ? 0 : 1,
+      MKV_HINT.test(text) || MKV_HINT.test(x.st.url || "") ? 0 : 1,
+      size,
+      d.lesser ? 1 : 0,
+      d.rate || 99,
+    ];
+  };
+  return (items || [])
+    .filter((x) => veraAudioKey(veraAudioLink(x)) !== here && veraAudioLends(x, opts, marked) && (opened(x) || !isNotMkv(x)))
+    .map((x) => ({ x, by: order(x) }))
+    .sort((a, b) => { for (let i = 0; i < a.by.length; i++) if (a.by[i] !== b.by[i]) return a.by[i] - b.by[i]; return 0; })
+    .filter(({ x }) => { const key = (opts.dedupe && opts.dedupe(x)) || x.st.url; if (seen.has(key)) return false; seen.add(key); return true; })
+    .slice(0, MOST_SUBTITLE_COPIES)
+    .map(({ x }) => {
+      const asks = x.st.behaviorHints && x.st.behaviorHints.proxyHeaders && x.st.behaviorHints.proxyHeaders.request;
+      const headers = {};
+      for (const [k, v] of Object.entries(asks && typeof asks === "object" ? asks : {})) if (v != null) headers[k] = String(v);
+      return { url: x.st.url, headers };
+    });
 }
 /* VERA:END vera/playback/borrow-audio.js */
 /* VERA:BEGIN vera/core/episodes.js */
@@ -24246,7 +24302,7 @@ const VERA_LOG_OPERATIONS = new Set([
   "phone.veraContinueDismiss", "phone.veraDecide", "phone.veraForYouSignal", "phone.veraFreshen", "phone.veraHide",
   "phone.veraIllustrated", "phone.veraKnownAges", "phone.veraLastLink", "phone.veraLibrarySearch", "phone.veraLibraryCategories", "phone.veraSaveLibraryCategories", "phone.veraLocked",
   "phone.veraMoodCreate", "phone.veraMoodDelete", "phone.veraMoodFavorite", "phone.veraMoodPin",
-  "phone.veraAdultContent", "phone.veraAudioElsewhere", "phone.veraAudioFrom", "phone.veraPrepareSwitch", "phone.veraMoodRestore", "phone.veraMoodRows", "phone.veraMoodSearchConsent", "phone.veraMoodSeeds",
+  "phone.veraAdultContent", "phone.veraAudioElsewhere", "phone.veraAudioFrom", "phone.veraSubtitleCopies", "phone.veraPrepareSwitch", "phone.veraMoodRestore", "phone.veraMoodRows", "phone.veraMoodSearchConsent", "phone.veraMoodSeeds",
   "phone.veraMoodSuggestions",
   "phone.veraMoodUpdate", "phone.veraMoodsState", "phone.veraMore", "phone.veraNewForYou",
   "phone.veraPinCheck", "phone.veraPinRight", "phone.veraProfiles", "phone.veraRemoveProfile", "phone.veraSaveLayout",
@@ -76330,6 +76386,13 @@ function createMoods(deps = {}) {
         if (last.verdict !== "allow" || !isCurrent()) return { picked: null, probesUsed };
         const mbps = Math.round(picked.d.rate * 10) / 10 || 0;
         return { picked: { link, label: quickPlay.label(picked.d), res: picked.d.res || 0, mbps, sameRes: picked.d.res > 0 && picked.d.res === now.d.res, lightestFallback: lightest }, probesUsed };
+      },
+      // MKV copies that may lend text subtitles ({ url, headers }), ranked best first, those in what.opened in front. Reuses veraAudioList so 18+,
+      // viewer match, episode match, CAM, clip, offTitle, and cached-only rules match borrowed audio exactly.
+      async veraSubtitleCopies(what) {
+        const list = await this.veraAudioList(what);
+        if (!list || list.viewer !== window.__dxbi?.veraViewer?.()) return [];
+        return veraSubtitleCopies(list.items, { ...list.opts, opened: what.opened });
       },
       // Playing one of those: like Just press Play, the next best are kept in case it won't play.
       // A library file: its stream from the library addon, played as this episode (so its progress
