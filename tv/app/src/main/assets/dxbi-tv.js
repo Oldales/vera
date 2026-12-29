@@ -80,6 +80,15 @@ const HOST_METHODS = Object.freeze({
 });
 
 /**
+ * Fields of a close (takePendingClose) that only some hosts send: the page must work without them.
+ * veraHeard: the language of the sound that played at the end when it came from another copy, by the name streams go by
+ * ("French", "Portuguese (Brazil)"). Left out when it was the video's own, or isn't known.
+ */
+const CLOSE_OPTIONAL_FIELDS = Object.freeze({
+  veraHeard: Object.freeze({ android: true, ios: false }),
+});
+
+/**
  * RPC ops accepted by window.__dxbiEngine.handle({ id, op, args, at }).
  */
 const ENGINE_OPS = Object.freeze([
@@ -1315,6 +1324,14 @@ function isGoneLinkError(code, err) {
   return /\b(?:403|404|410)\b|FORBIDDEN|NOT FOUND|\bGONE\b/.test(text);
 }
 
+// What a failed close says about its link, which decides how long it's skipped (route-health.js failLimit): "gone" (403, 404
+// or 410), "broken" (the file, or the decoder that couldn't play it), or "" when it doesn't say.
+function failureKind(code, err) {
+  if (isResumeLinkError(code, err)) return isGoneLinkError(code, err) ? "gone" : "";
+  const broken = /ERROR_CODE_(?:DECOD|AUDIO_TRACK|PARSING)|FORMAT|CODEC|DECOD|AUDIO[ _-]TRACK|EXTRACTOR|CONTAINER|MANIFEST|MALFORMED/i;
+  return broken.test(String(code || err?.message || err || "")) ? "broken" : "";
+}
+
 function classifyFailure({ code, message, isPhone = true, resumed = false } = {}) {
   const linkError = isResumeLinkError(code, message);
   const decoderFailure = isDecoderFailure(code, message, resumed);
@@ -1338,7 +1355,8 @@ function classifyCloseOutcome({ error, veraFailed, veraResumed, veraRendered, pl
   const played10 = (!error || lateDrop) && !!veraRendered && playedMs >= 10000;
   const closeFailed = !!error && !lateDrop;
   const closeTransient = closeFailed && transient;
-  return { linkError, transient, lateDrop, played10, closeFailed, closeTransient };
+  const kind = closeFailed && !transient ? failureKind(veraFailed, error) : "";
+  return { linkError, transient, lateDrop, played10, closeFailed, closeTransient, kind };
 }
 
 // Vera (REV 140): finished, as a close counts it (marked watched, Continue Watching moves on): played to the end; at
@@ -4099,14 +4117,20 @@ function createRetryCloseController({
     const outcome = classifyCloseOutcome({ error, veraFailed, veraResumed, veraRendered, playedMs: veraPlayedMs });
     let veraWas = null;
     if (api.streams.hasPlayed() && !veraSwitch) {
+      // (kind: how long the link is skipped. heard: the language of the sound that played, when it wasn't the video's own)
+      const more = {
+        ...(outcome.closeTransient ? { transient: true } : {}),
+        ...(outcome.kind ? { kind: outcome.kind } : {}),
+        ...(outcome.played10 && closing.veraHeard ? { heard: closing.veraHeard } : {}),
+      };
       veraWas = veraResumed
         ? api.streams.played(outcome.played10, outcome.closeFailed, {
             playbackId: closing.playbackId,
             viewer: closing.viewer,
             linkFailed: !!(outcome.closeFailed && outcome.linkError && !outcome.transient),
-            ...(outcome.closeTransient ? { transient: true } : {}),
+            ...more,
           })
-        : api.streams.played(outcome.played10, outcome.closeFailed, ...(outcome.closeTransient ? [{ transient: true }] : []));
+        : api.streams.played(outcome.played10, outcome.closeFailed, ...(Object.keys(more).length ? [more] : []));
     }
     return { veraWas, outcome };
   }
@@ -5230,6 +5254,7 @@ function createPlaybackHandoff({
       if (!PHONE && active && active.playbackId === c.playbackId) active.veraNativePlayedMs = c.veraNativePlayedMs;
       if (c.creditsAt > 0 && active && active.playbackId === c.playbackId) active.veraPlayerCreditsAt = c.creditsAt;
       if (active && active.playbackId === c.playbackId) active.veraAtZero = c.veraAtZero === true;
+      if (active && active.playbackId === c.playbackId) active.veraHeard = typeof c.veraHeard === "string" ? c.veraHeard : "";
       const veraResumed = active?.playbackId === c.playbackId
         ? active.veraResume || session.takePendingResume(c.hash) || veraRestoreResume(active, c)
         : null;

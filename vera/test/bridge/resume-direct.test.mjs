@@ -236,14 +236,17 @@ function closeFlow({ error = null, veraFailed = null, veraResumed = request, ren
 const closeHook = (opts) => closeFlow(opts).calls;
 
 test("the close hook tells gone links and decoder failures from transient connection trouble", () => {
-  for (const [error, veraFailed, veraResumed, linkFailed, transient] of [
+  // (kind: how long the link is skipped after it, route-health.js failLimit)
+  for (const [error, veraFailed, veraResumed, linkFailed, transient, kind] of [
     ["the server refused it", "ERROR_CODE_IO_BAD_HTTP_STATUS", request, false, true],
-    ["HTTP 403 Forbidden", null, request, true, false],
+    ["HTTP 403 Forbidden", null, request, true, false, "gone"],
+    ["the server refused it (HTTP 404)", "ERROR_CODE_IO_BAD_HTTP_STATUS", null, true, false, "gone"],
+    ["parsing container malformed", "ERROR_CODE_PARSING_CONTAINER_MALFORMED", null, false, false, "broken"],
     ["source timeout", null, request, false, true],
     ["source error while opening", null, request, false, true],
-    ["the file format isn't supported", null, request, false, false],
-    ["format error", "ERROR_CODE_DECODING_FORMAT_UNSUPPORTED", request, false, false],
-    ["audio track init failed", "ERROR_CODE_AUDIO_TRACK_INIT_FAILED", request, false, false],
+    ["the file format isn't supported", null, request, false, false, "broken"],
+    ["format error", "ERROR_CODE_DECODING_FORMAT_UNSUPPORTED", request, false, false, "broken"],
+    ["audio track init failed", "ERROR_CODE_AUDIO_TRACK_INIT_FAILED", request, false, false, "broken"],
     ["failed", null, null, false, false],
     ["the connection failed", "ERROR_CODE_IO_NETWORK_CONNECTION_FAILED", null, false, true],
     [null, null, request, false, false],
@@ -251,8 +254,9 @@ test("the close hook tells gone links and decoder failures from transient connec
     // (an error before it got going; a clean close after 20 s)
     const calls = closeHook({ error, veraFailed, veraResumed, playedMs: error ? 0 : 20000 });
     const args = [!error, !!error];
-    if (veraResumed) args.push({ playbackId: "p1", viewer: request.viewer, linkFailed, ...(transient ? { transient } : {}) });
+    if (veraResumed) args.push({ playbackId: "p1", viewer: request.viewer, linkFailed, ...(transient ? { transient } : {}), ...(kind ? { kind } : {}) });
     else if (transient) args.push({ transient });
+    else if (kind) args.push({ kind });
     assert.deepEqual(calls, [args], String(error));
   }
 });
@@ -273,7 +277,7 @@ test("a connection lost after 10 s of clean playback keeps the stream; a gone li
     ["io file not found", "ERROR_CODE_IO_FILE_NOT_FOUND"],
   ];
   const ok = { playbackId: "p1", viewer: request.viewer, linkFailed: false };
-  const dead = { ...ok, linkFailed: true };
+  const dead = { ...ok, linkFailed: true, kind: "gone" };
   const brief = { ...ok, transient: true };
   for (const [error, veraFailed] of drops) {
     // (a) half an hour in: an ordinary close, the route stays and isn't failed (resumed or not)
@@ -289,7 +293,7 @@ test("a connection lost after 10 s of clean playback keeps the stream; a gone li
   // (b) the server says the link is gone or forbidden: failed, however long it played
   for (const [error, veraFailed] of gone) {
     assert.deepEqual(closeHook({ error, veraFailed, playedMs: 30 * 60000 }), [[false, true, dead]], error);
-    assert.deepEqual(closeHook({ error, veraFailed, veraResumed: null, playedMs: 30 * 60000 }), [[false, true]], error);
+    assert.deepEqual(closeHook({ error, veraFailed, veraResumed: null, playedMs: 30 * 60000 }), [[false, true, { kind: "gone" }]], error);
   }
 });
 
@@ -1587,12 +1591,12 @@ test("a decoder error after 10 s fails the stream; a lost connection after 10 s 
     const { last, data } = savedThenResumed(clock);
     const { calls, notes, fallbacks } = closeFlow({ error, veraFailed, playedMs: 30 * 60000, release: releaseName,
       veraPlayed: (played, failed, opts) => last.closed(played, failed, opts) });
-    assert.deepEqual(calls, [[false, true, { playbackId: "p1", viewer: request.viewer, linkFailed: false }]], error);
+    assert.deepEqual(calls, [[false, true, { playbackId: "p1", viewer: request.viewer, linkFailed: false, kind: "broken" }]], error);
     assert.deepEqual(notes, [[releaseName, true]], `${error}: noted as failing`);
     assert.deepEqual(fallbacks, [[request.nextToken, request]], `${error}: not a transient fallback`);
     assert.equal(restarted(data).isFailedRoute(request.videoId, request.link), true, `${error}: saved as failed`);
     // (a pick: the same)
-    assert.deepEqual(closeHook({ error, veraFailed, veraResumed: null, playedMs: 30 * 60000 }), [[false, true]], error);
+    assert.deepEqual(closeHook({ error, veraFailed, veraResumed: null, playedMs: 30 * 60000 }), [[false, true, { kind: "broken" }]], error);
   }
   // (a lost connection after half an hour: kept, never noted as failing, and the fallback is transient)
   const clock = { now: Date.now() };

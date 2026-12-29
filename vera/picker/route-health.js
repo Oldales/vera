@@ -1,4 +1,4 @@
-// Stream route health (remembered resume routes, permanent/transient failures) and HTTP link prober.
+// Stream route health (remembered resume routes, failed links and how long they're skipped) and HTTP link prober.
 // Directly importable as an ES module and synced into dxbi.plugin.js via `node vera/sync-modules.mjs`.
 import { isUsableStream } from "./core.js";
 
@@ -40,12 +40,26 @@ export function createRouteHealth(deps = {}) {
     prev: null,
     resumed: new Map(),
     routeAddons: new Map(),
+    // viewer|video -> the links that failed since the app started, as savedFails has them (StreamRetrySpec.lean, section 7)
     failedRoutes: new Map(),
     // (routes that lost their connection, timed out or got a server's 5xx before they played 10 s: skipped for
     // TRANSIENT_MS, in memory only, so a fallback doesn't go straight back to them; never saved)
     transientRoutes: new Map(),
     TRANSIENT_MS: 5 * 60000,
     FAILED_KEEP: 5,
+    // How long a link that failed is skipped: "gone" (the server said 403, 404 or 410) may be back tomorrow; "broken" (the
+    // file, or this device's decoder) as long as veraPick.FAIL_EXPIRE_MS. One that doesn't say, as those older versions
+    // saved, gets the short one: a broken file tried once more costs a moment, a good copy skipped costs every play.
+    GONE_MS: 86400000,
+    BROKEN_MS: 30 * 86400000,
+    failLimit(kind) { return kind === "broken" ? this.BROKEN_MS : this.GONE_MS; },
+    // (failHeld: a clock set back may leave a time ahead of now. That holds too, but not when it's further than the limit)
+    failHolds(f) { return f.t > 0 && Math.abs(nowFn() - f.t) < this.failLimit(f.kind); },
+    // [list] with [route] failed now: the newest last. A broken file stays one when its link then fails another way.
+    failAgain(list, route, kind) {
+      const broken = list.some((f) => f.route === route && f.kind === "broken" && this.failHolds(f));
+      return [...list.filter((f) => f.route !== route), { route, t: nowFn(), kind: broken ? "broken" : kind || "" }];
+    },
 
     key: (link) => String(link || "").replace(/^#/, "").split("?")[0],
     route(link) {
@@ -90,44 +104,61 @@ export function createRouteHealth(deps = {}) {
       if ((link && this.isFailedRoute(videoId, link, viewerId)) || this.savedFailed(m).length) return "failedRoute";
       return "withheld";
     },
-    savedFailed(m) {
+    // The failed links saved with a title that are still skipped, oldest first: [{ route, t, kind }]. failedRoutes and
+    // failedRoute are all that older versions know; failedTimes has { t, kind } for each. A link without counts from the
+    // title's own t (savedFails in StreamRetrySpec.lean); every write here gives it that time, so no later play extends it.
+    savedFails(m) {
       const out = [];
       if (!m || typeof m !== "object") return out;
+      const times = m.failedTimes && typeof m.failedTimes === "object" ? m.failedTimes : {};
       const add = (r) => {
         const route = typeof r === "string" ? this.route(r) : null;
         if (!route) return;
-        const at = out.indexOf(route);
+        const at = out.findIndex((f) => f.route === route);
         if (at >= 0) out.splice(at, 1);
-        out.push(route);
+        const own = Object.hasOwn(times, route) && times[route] && Number(times[route].t) > 0 ? times[route] : null;
+        const f = { route, t: Number(own ? own.t : m.t) || 0, kind: (own && own.kind) || "" };
+        if (this.failHolds(f)) out.push(f);
       };
       if (Array.isArray(m.failedRoutes)) m.failedRoutes.forEach(add);
-      if (typeof m.failedRoute === "string" && !out.includes(this.route(m.failedRoute))) add(m.failedRoute);
+      if (typeof m.failedRoute === "string" && !out.some((f) => f.route === this.route(m.failedRoute))) add(m.failedRoute);
       return out.slice(-this.FAILED_KEEP);
     },
+    savedFailed(m) { return this.savedFails(m).map((f) => f.route); },
     failedFields(list) {
-      const routes = (Array.isArray(list) ? list : []).slice(-this.FAILED_KEEP);
-      return routes.length ? { failedRoutes: routes, failedRoute: routes[routes.length - 1] } : {};
+      const fails = (Array.isArray(list) ? list : []).slice(-this.FAILED_KEEP);
+      if (!fails.length) return {};
+      return {
+        failedRoutes: fails.map((f) => f.route),
+        failedRoute: fails[fails.length - 1].route,
+        failedTimes: Object.fromEntries(fails.map((f) => [f.route, f.kind ? { t: f.t, kind: f.kind } : { t: f.t }])),
+      };
     },
     withFailed(m, list) {
-      const { failedRoute: _r, failedRoutes: _rs, ...rest } = m && typeof m === "object" ? m : {};
+      const { failedRoute: _r, failedRoutes: _rs, failedTimes: _ts, ...rest } = m && typeof m === "object" ? m : {};
       return { ...rest, ...this.failedFields(list) };
     },
     _failKey(videoId, viewerId) {
       const who = viewerId || getViewer();
       return `${who}|${videoId}`;
     },
-    recordFailedRoute(videoId, hash, viewerId) {
+    // The failed links of this run that are still skipped; the others are dropped here
+    _runFails(videoId, viewerId) {
+      const fk = this._failKey(videoId, viewerId);
+      const list = this.failedRoutes.get(fk);
+      if (!list) return [];
+      const held = list.filter((f) => this.failHolds(f));
+      if (!held.length) this.failedRoutes.delete(fk);
+      else if (held.length < list.length) this.failedRoutes.set(fk, held);
+      return held;
+    },
+    // [kind]: "gone", "broken" or "" (failureKind in vera/bridge/playback-session.js)
+    recordFailedRoute(videoId, hash, viewerId, kind) {
       const route = this.route(hash);
       if (!videoId || !route) return;
       const fk = this._failKey(videoId, viewerId);
-      let set = this.failedRoutes.get(fk);
-      if (!set) {
-        set = new Set();
-        this.failedRoutes.set(fk, set);
-        if (this.failedRoutes.size > 64) this.failedRoutes.delete(this.failedRoutes.keys().next().value);
-      }
-      set.add(route);
-      if (set.size > 16) set.delete(set.values().next().value);
+      this.failedRoutes.set(fk, this.failAgain(this._runFails(videoId, viewerId), route, kind).slice(-16));
+      if (this.failedRoutes.size > 64) this.failedRoutes.delete(this.failedRoutes.keys().next().value);
     },
     recordTransientRoute(videoId, hash, viewerId) {
       const route = this.route(hash);
@@ -147,8 +178,7 @@ export function createRouteHealth(deps = {}) {
       const route = this.route(hash);
       if (!videoId || !route) return false;
       const fk = this._failKey(videoId, viewerId);
-      const set = this.failedRoutes.get(fk);
-      if (set && set.has(route)) return true;
+      if (this._runFails(videoId, viewerId).some((f) => f.route === route)) return true;
       const brief = this.transientRoutes.get(fk);
       if (brief && brief.has(route)) {
         if (brief.get(route) > nowFn()) return true;
@@ -161,8 +191,7 @@ export function createRouteHealth(deps = {}) {
       const route = this.route(hash);
       if (!videoId || !route) return false;
       const fk = this._failKey(videoId, viewerId);
-      const set = this.failedRoutes.get(fk);
-      if (set && set.has(route)) return false;
+      if (this._runFails(videoId, viewerId).some((f) => f.route === route)) return false;
       if (this.savedFailed(this.all(viewerId)[videoId]).includes(route)) return false;
       const brief = this.transientRoutes.get(fk);
       return !!(brief && brief.has(route) && brief.get(route) > nowFn());
@@ -178,36 +207,30 @@ export function createRouteHealth(deps = {}) {
       const ok = list.filter((x) => !this.isFailedRoute(videoId, x && x.st && x.st.deepLinks && x.st.deepLinks.player, viewerId));
       return ok.length ? ok : list;
     },
-    invalidateRoute(videoId, hash, viewerId) {
+    invalidateRoute(videoId, hash, viewerId, kind) {
       const route = this.route(hash);
       if (!videoId || !route) return;
-      this.recordFailedRoute(videoId, route, viewerId);
+      this.recordFailedRoute(videoId, route, viewerId, kind);
       const all = this.all(viewerId);
       const m = all[videoId];
       const key = this.key(route);
       if (!m) {
-        all[videoId] = { route: null, routeCleared: true, ...this.failedFields([route]), t: nowFn() };
+        all[videoId] = { route: null, routeCleared: true, ...this.failedFields(this.failAgain([], route, kind)), t: nowFn() };
         this._saveAll(viewerId, all);
         return;
       }
-      const saved = this.savedFailed(m);
-      const failed = saved.filter((r) => r !== route);
+      const failed = this.failAgain(this.savedFails(m), route, kind);
       if (m.route ? this.route(m.route) !== route && m.route !== key : (m.key && m.key !== key)) {
-        if (saved.includes(route)) return;
-        all[videoId] = this.withFailed(m, [...failed, route]);
+        all[videoId] = this.withFailed(m, failed);
         this._saveAll(viewerId, all);
         return;
       }
-      all[videoId] = { ...this.withFailed(m, [...failed, route]), route: null, routeCleared: true };
+      all[videoId] = { ...this.withFailed(m, failed), route: null, routeCleared: true };
       this._saveAll(viewerId, all);
     },
     failedRouteOf(videoId, viewerId) {
-      const set = videoId ? this.failedRoutes.get(this._failKey(videoId, viewerId)) : null;
-      if (set && set.size) {
-        let last = null;
-        for (const r of set) last = r;
-        if (last) return last;
-      }
+      const now = videoId ? this._runFails(videoId, viewerId) : [];
+      if (now.length) return now[now.length - 1].route;
       const saved = videoId ? this.savedFailed(this.all(viewerId)[videoId]) : [];
       return saved.length ? saved[saved.length - 1] : null;
     },
@@ -335,18 +358,16 @@ export function createRouteHealth(deps = {}) {
       } catch (_) { /* a diagnostic never stands in the way */ }
       if (played) {
         const fk = this._failKey(p.videoId, targetViewer);
-        const failedSet = this.failedRoutes.get(fk);
-        if (failedSet && validRoute) {
-          failedSet.delete(validRoute);
-          if (!failedSet.size) this.failedRoutes.delete(fk);
-        }
+        const others = this._runFails(p.videoId, targetViewer).filter((f) => f.route !== validRoute);
+        if (others.length) this.failedRoutes.set(fk, others);
+        else this.failedRoutes.delete(fk);
         const brief = this.transientRoutes.get(fk);
         if (brief && validRoute) {
           brief.delete(validRoute);
           if (!brief.size) this.transientRoutes.delete(fk);
         }
         const before = all[p.videoId];
-        const otherFailed = this.savedFailed(before).filter((r) => r !== validRoute);
+        const otherFailed = this.savedFails(before).filter((f) => f.route !== validRoute);
         all[p.videoId] = {
           key: link,
           route: !isMultiEp ? validRoute : null,
@@ -358,26 +379,31 @@ export function createRouteHealth(deps = {}) {
           t: nowFn(),
         };
         if (p.manual && !p.film && p.metaId && (!targetViewer || targetViewer === curViewer)) {
-          rememberQuickPlay(p.metaId, { infoHash: p.item.hint.infoHash, filename: p.item.hint.filename, bingeGroup: p.item.hint.bingeGroup, res: p.item.d.res, provider: p.item.d.provider, langs: p.item.d.langs });
+          // (what was heard, when the player says so: sound from another copy, which the file's name knows nothing of.
+          // Else what the file's name says; the picker reads both the same way. BorrowAudioSpec.lean, keptLanguages)
+          const heard = o && typeof o.heard === "string" ? o.heard.trim() : "";
+          rememberQuickPlay(p.metaId, { infoHash: p.item.hint.infoHash, filename: p.item.hint.filename, bingeGroup: p.item.hint.bingeGroup, res: p.item.d.res, provider: p.item.d.provider, langs: heard ? [heard] : p.item.d.langs });
         }
       } else if (failed && o && o.transient) {
         if (validRoute) this.recordTransientRoute(p.videoId, validRoute, targetViewer);
         return fromResumed ? null : { videoId: p.videoId, manual: p.manual };
       } else if (failed && o && o.linkFailed && validRoute) {
-        this.invalidateRoute(p.videoId, validRoute, targetViewer);
+        this.invalidateRoute(p.videoId, validRoute, targetViewer, o.kind);
         return fromResumed ? null : { videoId: p.videoId, manual: p.manual };
       } else if (failed) {
-        if (validRoute) this.recordFailedRoute(p.videoId, validRoute, targetViewer);
+        const kind = o && o.kind;
+        if (validRoute) this.recordFailedRoute(p.videoId, validRoute, targetViewer, kind);
         const kept = all[p.videoId];
-        const keptFailed = this.savedFailed(kept).filter((r) => r !== validRoute);
+        const keptFailed = this.savedFails(kept);
+        const nowFailed = validRoute ? this.failAgain(keptFailed, validRoute, kind) : keptFailed;
         if (this.same(kept, p.item)) {
-          if (validRoute || keptFailed.length) {
-            all[p.videoId] = { route: null, routeCleared: true, ...this.failedFields(validRoute ? [...keptFailed, validRoute] : keptFailed), t: nowFn() };
+          if (nowFailed.length) {
+            all[p.videoId] = { route: null, routeCleared: true, ...this.failedFields(nowFailed), t: nowFn() };
           } else delete all[p.videoId];
         } else if (validRoute && !kept) {
-          all[p.videoId] = { route: null, routeCleared: true, ...this.failedFields([validRoute]), t: nowFn() };
-        } else if (validRoute && !this.savedFailed(kept).includes(validRoute)) {
-          all[p.videoId] = this.withFailed(kept, [...keptFailed, validRoute]);
+          all[p.videoId] = { route: null, routeCleared: true, ...this.failedFields(nowFailed), t: nowFn() };
+        } else if (validRoute) {
+          all[p.videoId] = this.withFailed(kept, nowFailed);
         } else {
           return fromResumed ? null : { videoId: p.videoId, manual: p.manual };
         }

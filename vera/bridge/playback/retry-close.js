@@ -242,14 +242,20 @@ export function createRetryCloseController({
     const outcome = classifyCloseOutcome({ error, veraFailed, veraResumed, veraRendered, playedMs: veraPlayedMs });
     let veraWas = null;
     if (api.streams.hasPlayed() && !veraSwitch) {
+      // (kind: how long the link is skipped. heard: the language of the sound that played, when it wasn't the video's own)
+      const more = {
+        ...(outcome.closeTransient ? { transient: true } : {}),
+        ...(outcome.kind ? { kind: outcome.kind } : {}),
+        ...(outcome.played10 && closing.veraHeard ? { heard: closing.veraHeard } : {}),
+      };
       veraWas = veraResumed
         ? api.streams.played(outcome.played10, outcome.closeFailed, {
             playbackId: closing.playbackId,
             viewer: closing.viewer,
             linkFailed: !!(outcome.closeFailed && outcome.linkError && !outcome.transient),
-            ...(outcome.closeTransient ? { transient: true } : {}),
+            ...more,
           })
-        : api.streams.played(outcome.played10, outcome.closeFailed, ...(outcome.closeTransient ? [{ transient: true }] : []));
+        : api.streams.played(outcome.played10, outcome.closeFailed, ...(Object.keys(more).length ? [more] : []));
     }
     return { veraWas, outcome };
   }

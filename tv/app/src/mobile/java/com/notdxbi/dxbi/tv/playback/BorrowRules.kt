@@ -116,6 +116,12 @@ class BorrowTurns {
         return true
     }
 
+    /**
+     * The language of the sound that plays, by the name streams go by, when it comes from another copy: [has], what was
+     * borrowed. Null when it's the video's own, whose languages the page knows. [ownOn]: the player has an own track on.
+     */
+    fun heard(has: BorrowLanguage?, ownOn: Boolean): String? = has?.name?.takeIf { sound == Sound.BORROWED && !ownOn }
+
     companion object {
         /** What a language that was remembered may do on its own: never change what plays */
         fun byItself(answer: Answer) = if (answer == Answer.SWITCH) Answer.STAY else answer

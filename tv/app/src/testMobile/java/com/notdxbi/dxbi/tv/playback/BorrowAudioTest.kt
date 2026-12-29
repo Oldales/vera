@@ -179,6 +179,29 @@ class BorrowAudioTest {
         for (a in BorrowTurns.Answer.entries) assertTrue(BorrowTurns.byItself(a) != BorrowTurns.Answer.SWITCH)
     }
 
+    @Test fun onlySoundThatPlaysFromAnotherCopyIsToldAsHeard() {
+        val french = BorrowLanguage("French", "fra")
+        val latin = BorrowLanguage("Spanish (Latino)", "spa", "latin")
+        val t = BorrowTurns()
+        assertEquals("nothing borrowed", null, t.heard(null, ownOn = true))
+        val first = t.pick()
+        assertEquals("still on its way", null, t.heard(null, ownOn = true))
+        t.found(first, BorrowTurns.Answer.BORROW)
+        assertEquals("French", t.heard(french, ownOn = false))
+        assertEquals("the player hasn't turned to it yet", null, t.heard(french, ownOn = true))
+        val second = t.pick()
+        assertEquals("the next one isn't heard until it plays", "French", t.heard(french, ownOn = false))
+        t.found(second, BorrowTurns.Answer.BORROW)
+        assertEquals("Spanish (Latino)", t.heard(latin, ownOn = false))
+        t.pickOwn()
+        assertEquals("switched off: it's still there to choose, and not heard", null, t.heard(latin, ownOn = false))
+        val third = t.pick()
+        t.found(third, BorrowTurns.Answer.BORROW)
+        assertEquals("French", t.heard(french, ownOn = false))
+        assertTrue(t.lost(third))
+        assertEquals("lost before the end", null, t.heard(french, ownOn = false))
+    }
+
     // ---- Reading only the sound
 
     @Test fun anMkvsSoundIsTheSameAsTheWholeFiles() {

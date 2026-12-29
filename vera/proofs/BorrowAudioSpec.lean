@@ -346,6 +346,42 @@ def byItself (a : Answer) : Answer := match a with | .switch => .stay | a => a
 
 theorem never_switches_by_itself (a : Answer) : byItself a ≠ .switch := by cases a <;> simp [byItself]
 
+/-! What the series remembers for the next pick (`rememberQuickPlay` in `vera/picker/route-health.js`) is the language that was
+  heard at the end. The player tells one only when another copy's sound plays then, on this player; else the page goes by
+  the file's name, as it does without borrowing. -/
+
+/-- `BorrowTurns.heard`, told with the close. `lent t`: the language turn `t` got. `ownOn`: the player has one of the video's
+    own tracks on. `elsewhere`: another app went on with the video, with the file's own sound. -/
+def heard (p : Player) (lent : Nat → Nat) (ownOn elsewhere : Bool) : Option Nat :=
+  if ownOn || elsewhere then none else match p.sound with | .borrowed t => some (lent t) | _ => none
+
+/-- The languages kept with the choice. `file`: what the file's name says. -/
+def keptLanguages (told : Option Nat) (file : List Nat) : List Nat := match told with | some l => [l] | none => file
+
+/-- A language is only told when that copy's sound plays: never made up. -/
+theorem heard_plays (p : Player) (lent : Nat → Nat) (o e : Bool) (l : Nat) (h : heard p lent o e = some l) :
+    ∃ t, p.sound = .borrowed t ∧ l = lent t := by
+  unfold heard at h
+  split at h
+  · simp at h
+  · split at h
+    · rename_i t ht; exact ⟨t, ht, (Option.some.inj h).symm⟩
+    · simp at h
+
+/-- Sound that plays from another copy is what's kept, whatever the file's name says. -/
+theorem borrowed_is_kept (p : Player) (lent : Nat → Nat) (t : Nat) (file : List Nat) (h : p.sound = .borrowed t) :
+    keptLanguages (heard p lent false false) file = [lent t] := by simp [heard, h, keptLanguages]
+
+/-- Lost or switched off before the end, the file's name counts again. -/
+theorem lost_isnt_kept (p : Player) (lent : Nat → Nat) (t : Nat) (o e : Bool) (file : List Nat) (h : p.sound = .borrowed t) :
+    keptLanguages (heard (step p (.lost t)) lent o e) file = file ∧
+    keptLanguages (heard (step p .pickOwn) lent o e) file = file := by
+  cases o <;> cases e <;> simp [heard, step, h, keptLanguages]
+
+/-- Another language on its way isn't heard yet: the one that plays is kept. -/
+theorem on_its_way_isnt_kept (p : Player) (lent : Nat → Nat) (o e : Bool) : heard (step p .pick) lent o e = heard p lent o e := by
+  cases o <;> cases e <;> cases hs : p.sound <;> simp [heard, step, hs]
+
 /-! ## 7. How much is there before it plays
 
   Milliseconds of sound. The track serves the player once it has `startMs` ahead of it (`BorrowTrack.START_US`), and the

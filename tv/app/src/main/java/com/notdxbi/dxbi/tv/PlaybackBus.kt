@@ -209,7 +209,7 @@ object PlaybackBus {
     fun ownsPlayback(playbackId: String): Boolean =
         activePlayback != null && playbackId == activePlaybackId()
 
-    fun closed(positionMs: Long, durationMs: Long, ended: Boolean, error: String?, next: Boolean = false, playbackId: String? = null, veraFailed: String? = null, veraRendered: Boolean = false, veraLogCode: Int? = null, creditsAt: Double = 0.0, nextToken: Int = 0, veraAtZero: Boolean = false, veraTarget: String? = null): Boolean {
+    fun closed(positionMs: Long, durationMs: Long, ended: Boolean, error: String?, next: Boolean = false, playbackId: String? = null, veraFailed: String? = null, veraRendered: Boolean = false, veraLogCode: Int? = null, creditsAt: Double = 0.0, nextToken: Int = 0, veraAtZero: Boolean = false, veraTarget: String? = null, veraHeard: String? = null): Boolean {
         if (activePlayback == null) return false
         val stream = try { JSONObject(activePlayback ?: "{}") } catch (_: Exception) { JSONObject() }
         if (playbackId != null && playbackId != stream.optString("playbackId")) return false
@@ -255,6 +255,8 @@ object PlaybackBus {
             .apply { if (veraAtZero) put("veraAtZero", true) }
             // (Vera: "Cast" when it played on a TV last: what comes after it plays there too)
             .apply { if (veraTarget != null) put("veraTarget", veraTarget) }
+            // (Vera: the language heard at the end, when the sound came from another copy: CLOSE_OPTIONAL_FIELDS in contract.js)
+            .apply { if (!veraHeard.isNullOrEmpty()) put("veraHeard", veraHeard) }
             .toString()
         activePlayback = null
         veraSwitch = null
