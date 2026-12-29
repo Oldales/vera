@@ -15,7 +15,7 @@ Cloud Sync is on by default once you're signed in to Stremio; you can turn it of
 
 ### How your account is verified
 
-- Each `/sync`, `/share`, `/delete`, and (when enabled on self-hosted servers) `/log` request sends your Stremio session token, over HTTPS, in the `Authorization` header or at the start of the request's body (never in the address), so the sync server can verify your account identity live via `POST https://api.strem.io/api/getUser`.
+- Each `/sync`, `/share`, `/delete`, and (when you switched problem logs on) `/log` request sends your Stremio session token, over HTTPS, in the `Authorization` header or at the start of the request's body (never in the address), so the sync server can verify your account identity live via `POST https://api.strem.io/api/getUser`.
 - The sync server **never stores** your Stremio session token in its database or cache.
 - Because the sync server receives your Stremio session token in transit, **only configure a custom sync server URL that you run yourself or completely trust.**
 
@@ -49,9 +49,18 @@ When you use **Share your setup**:
 
 ## 4. Problem Logs (`/log`)
 
-- Remote problem logging is **off by default** in Vera (`veraProblemLog = false`).
-- `vera-sync-public` disables remote problem logging (`ENABLE_REMOTE_LOG = "false"`) and responds with a terminal HTTP `403`, causing clients to drop any queued log uploads instead of retrying.
-- If you self-host `tools/profile-sync` and explicitly set `ENABLE_REMOTE_LOG = "true"` and enable problem logging in Settings, redacted diagnostic entries are retained for 30 days and pruned automatically by the hourly cron.
+- Problem logs are **off by default** (`veraProblemLog = false`). They're only sent if you switch on **Send problem logs to Vera** in **Settings → Privacy & sync**, or send a problem report yourself. Switch it off and nothing more is sent.
+- `vera-sync-public` keeps the logs of people who switched them on (since 2026-12-29), so crashes and failed streams can be found and fixed. The people who run Vera's public server can read them.
+- **What every entry holds:** your Stremio account ID, a random ID for the device with its kind (such as "Android phone"), the Vera version, the time, and what happened, from a fixed list of codes, words and numbers. All but crashes of the app itself and timings also have the profile's name.
+- **What some entries hold as well:**
+  - *The title:* its public ID (such as an IMDb number, with season and episode) and the place in it, also for a title marked 18+. That's for playback problems, for what you mark as watched or not watched or remove from Continue Watching, and for watch parties (with your part in it and how many were there, not who).
+  - *Playback:* resolution, kind of stream, kind of network (such as Wi-Fi), speeds, waits and stalls, and on a phone how many videos played that day, for how many minutes.
+  - *Addons:* the name of an addon that failed, not its address.
+  - *Timings:* how long parts of Vera took, by the hour, without titles.
+- **A problem report you send yourself** also holds your own words, your device's model and Android version, which settings are on, your addons' names, how many titles and profiles you have, and what the player was doing. Vera shows it to you first.
+- **What's never in it:** links, addon addresses, keys, passwords, file names, what you searched for, or your Stremio session token. Links and keys are taken out of what you write in a report.
+- Entries are deleted after 30 days, or at once with **Delete my data**.
+- A server you host yourself keeps none unless you set `ENABLE_REMOTE_LOG = "true"` there. Without it the server answers with HTTP `403` and the apps drop what was waiting.
 
 ## 5. Deleting Your Data, Retention & Idle-Account Cleanup
 
@@ -65,7 +74,7 @@ When you use **Share your setup**:
 - **Encrypted setup envelopes:** deleted immediately when applied, or after 14 days if uncollected (or immediately when the link stops).
 - **Codes:** removed one day after they expire. **Wrong-code counts:** removed after about 2 to 3 hours.
 - **Links:** kept while active. A stopped link is removed 60 days after it stopped once cleaned up, or at most 90 days after stopping (14 days for legacy v1 migrated rows).
-- **Problem logs (when enabled on self-hosted servers):** pruned after 30 days.
+- **Problem logs (only if you switched them on):** pruned after 30 days.
 
 ## 6. Third-Party Services & Optional Features
 

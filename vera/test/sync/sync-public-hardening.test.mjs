@@ -536,7 +536,7 @@ describe("Step 4: Two-layer SYNC_ENDPOINT resolution, HTTPS validation & endpoin
 
 describe("Step 4: Public repo configuration, migrations, defaults & docs", () => {
   test("tools/profile-sync wrangler.toml, package.json, migrations/0001_initial.sql, and README.md are public-ready", () => {
-    const wrangler = readFileSync(join(root, "tools/profile-sync/wrangler.toml"), "utf8");
+    const wrangler = readFileSync(join(root, "tools/profile-sync/wrangler.toml"), "utf8").replace(/\r\n/g, "\n");
     assert.doesNotMatch(wrangler, /1f9b2bae-1f83-45d2-acd8-ea9d39c0b1dd/, "personal D1 database_id removed");
     assert.doesNotMatch(wrangler, /d1 create dxbi-sync/, "stale dxbi-sync comment fixed");
     assert.match(wrangler, /d1 create vera-sync/);
@@ -548,6 +548,11 @@ describe("Step 4: Public repo configuration, migrations, defaults & docs", () =>
     assert.match(wrangler, /\[env\.public\]/);
     assert.match(wrangler, /name = "vera-sync-public"/);
     assert.match(wrangler, /REQUIRE_ENCRYPTED_KEYS = "true"/);
+    // (a self-hosted Worker keeps no problem logs unless asked; the public one does, with a day's total that leaves sync its rows)
+    const [ownVars, publicVars] = ["[vars]", "[env.public.vars]"].map(name => wrangler.split(name + "\n")[1].split("\n[")[0]);
+    assert.match(ownVars, /ENABLE_REMOTE_LOG = "false"/);
+    assert.match(publicVars, /ENABLE_REMOTE_LOG = "true"/);
+    assert.match(publicVars, /LOG_DAILY_ROWS = "15000"/);
     assert.doesNotMatch(wrangler, /ALLOW_SHARE_CREDENTIALS/);
 
     const pkg = JSON.parse(readFileSync(join(root, "tools/profile-sync/package.json"), "utf8"));
