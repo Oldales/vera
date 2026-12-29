@@ -1464,7 +1464,8 @@ class PhoneControls(
         if (all.isEmpty()) item { Text("No subtitles found", color = VeraTokens.TextSecondary, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp)) }
         languageRows(
             all, subtitleMenu, more, Page.SubtitlesMore,
-            plays = { on && showing(it) },
+            // (what a jump back shows wasn't picked, so it still can be)
+            plays = { on && !tracks.replayingSubtitles && showing(it) },
             enabled = { true },
             getting = false,
             status = { null },

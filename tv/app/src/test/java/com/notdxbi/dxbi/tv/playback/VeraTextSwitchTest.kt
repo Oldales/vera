@@ -545,15 +545,55 @@ class VeraTextSwitchTest {
     }
 
     @Test
+    fun `a replay's file that comes too late is there for the next jump, and is asked for once at a time`() {
+        var jump = 1
+        off()
+        switch.show(late) { jump == 1 }
+        // (over, and another jump back while it is still on its way)
+        jump = 2
+        switch.show(late) { jump == 2 }
+        assertEquals("one is on its way already", 1, coming.size)
+        coming.removeFirst().run()
+        assertFalse("by the second jump's own place", C.TRACK_TYPE_TEXT in parameters.disabledTrackTypes)
+        assertEquals(late, slots.subtitleIn(slots.activeSlotId))
+
+        off()
+        switch.show(third) { jump == 2 }
+        jump = 3
+        coming.removeFirst().run()
+        assertTrue(C.TRACK_TYPE_TEXT in parameters.disabledTrackTypes)
+        switch.show(third) { jump == 3 }
+        assertTrue("nothing to wait for", coming.isEmpty())
+        assertEquals("each read once", listOf("b.srt", "c.srt"), reads)
+        assertEquals(third, slots.subtitleIn(slots.activeSlotId))
+    }
+
+    @Test
+    fun `the viewer's own pick of the file a replay waits for says when it fails`() {
+        off()
+        switch.show(late) { true }
+        assertFalse(switch.loading)
+        switch.show(late)
+        assertTrue(switch.loading)
+        broken = 9
+        coming.removeFirst().run()
+        assertEquals(0, failures)
+        coming.removeFirst().run()
+        assertEquals(1, failures)
+        assertTrue(C.TRACK_TYPE_TEXT in parameters.disabledTrackTypes)
+    }
+
+    @Test
     fun `what the player was told meanwhile stays`() {
-        for (other in listOf({ off() }, { choose(english) }, { switch.cancel() })) {
-            switch.show(late)
+        // (a file of its own each: one that was read shows at once the next time)
+        for ((file, other) in listOf(initial to { off() }, late to { choose(english) }, third to { switch.cancel() })) {
+            switch.show(file)
             other()
             coming.removeFirst().run()
             assertNull(slots.activeSlotId)
         }
         // (other sound has nothing to do with it)
-        switch.show(late)
+        switch.show(LateSubtitle("https://s.example/d.srt", "ita", "Italian"))
         parameters = parameters.buildUpon().setPreferredAudioLanguage("fr").build()
         coming.removeFirst().run()
         assertNotNull(slots.activeSlotId)

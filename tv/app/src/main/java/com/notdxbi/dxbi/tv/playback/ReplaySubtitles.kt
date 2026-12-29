@@ -1,6 +1,9 @@
 package com.notdxbi.dxbi.tv.playback
 
-/** A replay belongs to this player. Its deadline is a position in the video. */
+/**
+ * Vera: subtitles for a moment after a jump back ("What did they say?", `ReplaySubtitlesSpec.lean`). When they go again is a
+ * place in the video, not a time: a pause keeps them.
+ */
 internal class ReplaySubtitles {
     private data class Window(val returnAtMs: Long, val ticket: Long)
 
@@ -31,7 +34,10 @@ internal class ReplaySubtitles {
 
     fun onPosition(positionMs: Long): Boolean {
         val current = window ?: return false
-        return positionMs >= current.returnAtMs && clear()
+        if (positionMs >= current.returnAtMs) return clear()
+        // (far back, with the seek bar or a held remote, is another scene and not a line that was missed)
+        if (current.returnAtMs - positionMs > MOST_MS) window = current.copy(returnAtMs = positionMs + MOST_MS)
+        return false
     }
 
     fun accepts(ticket: Long, positionMs: Long): Boolean {
@@ -43,5 +49,10 @@ internal class ReplaySubtitles {
         if (window == null) return false
         window = null
         return true
+    }
+
+    companion object {
+        /** They never stay on for more of the video than this, however far back the viewer went */
+        const val MOST_MS = 120_000L
     }
 }

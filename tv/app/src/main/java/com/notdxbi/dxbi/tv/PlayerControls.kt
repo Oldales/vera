@@ -593,7 +593,7 @@ class PlayerControls(
             // (none in the viewer's languages: on is on, so the first on the menu)
             else if (tracks.toggleSubtitles() == PlayerTrackController.ToggleSubtitleResult.NONE_AVAILABLE) languages.main(all).firstOrNull()?.let { tracks.pickSubtitle(it.versions.first().of) }
         }
-        languageRows(all, page, TrackPage.MORE_SUBTITLES, plays = { if (listed) it.id == asked else on && it.isSelected }, can = { true }, id = { it.id }) {
+        languageRows(all, page, TrackPage.MORE_SUBTITLES, plays = { if (listed) it.id == asked else on && !tracks.replayingSubtitles && it.isSelected }, can = { true }, id = { it.id }) {
             // (first: an HLS video is made anew at once, and the menu drawn with it)
             ask(it.id)
             askedThenOff = null

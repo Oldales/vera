@@ -39,6 +39,7 @@ data class SubtitleChoice(
     val late: LateSubtitle? = null,
     /** The file marks it as the one to start with */
     val isDefault: Boolean = false,
+    val isCommentary: Boolean = false,
 ) : VeraSubtitleInfo {
     override val forced: Boolean get() = isForced
 }
@@ -114,6 +115,10 @@ interface TrackPlayerPort {
     fun selectAudio(option: AudioTrackOption)
     fun selectSubtitle(choice: SubtitleChoice)
     fun disableSubtitles()
+    /** Whether the player may turn on a subtitle by itself (one that is forced, say) */
+    fun subtitlesAllowed(): Boolean = false
+    /** It may again. False while the one that was turned off isn't gone yet: ask again when the tracks change. */
+    fun allowSubtitles(): Boolean = true
     fun attachLateSubtitle(choice: SubtitleChoice, allLate: List<LateSubtitle>)
     fun onUserSubtitleAction() {}
     fun onStateChanged() {}
@@ -188,6 +193,9 @@ class PlayerTrackController(
     private var audioRestored = false
     private var subsTouched = false
     private val replay = ReplaySubtitles()
+    private var allowedBeforeReplay = false
+    /** A replay is over, and the player may turn subtitles on by itself again once its subtitle is gone */
+    private var allowAgain = false
     val replayingSubtitles: Boolean get() = replay.active
     private var restoreStartMs: Long? = null
     /** Id of a late subtitle the player is still getting: no step until it shows. */
@@ -276,6 +284,7 @@ class PlayerTrackController(
         autoSubs = isAutoPick
         subsTouched = true
         val wasReplaying = replay.clear()
+        allowAgain = false
         player.onUserSubtitleAction()
         if (wasReplaying) player.disableSubtitles()
         applySubtitle(choice)
@@ -285,14 +294,16 @@ class PlayerTrackController(
 
     /** User turned subtitles Off from the menu; overrides delayed auto-restoration and remembers `"off"`. */
     fun disableSubtitles() {
-        replay.clear()
+        val replayed = replay.clear()
+        allowAgain = false
         subsTouched = true
         player.onUserSubtitleAction()
-        turnOff(player.snapshot())
+        turnOff(player.snapshot(), replayed)
     }
 
-    private fun turnOff(snap: TrackSnapshot) {
-        val shown = if (snap.subtitlesOn) snap.subtitles.firstOrNull { it.isSelected } else null
+    /** [replayed]: what shows is a replay's. The viewer never chose that one, so it isn't what the title remembers. */
+    private fun turnOff(snap: TrackSnapshot, replayed: Boolean) {
+        val shown = if (snap.subtitlesOn && !replayed) snap.subtitles.firstOrNull { it.isSelected } else null
         if (shown != null) turnedOff = shown.id
         player.disableSubtitles()
         prefs.saveSubtitles(SavedSubtitles.off(shown, prefs.read().subtitles))
@@ -301,24 +312,29 @@ class PlayerTrackController(
 
     /** Phone one-tap CC toggle: turns subtitles off if active, else picks the best available subtitle. */
     fun toggleSubtitles(): ToggleSubtitleResult {
-        replay.clear()
+        val replayed = replay.clear()
+        allowAgain = false
         subsTouched = true
         player.onUserSubtitleAction()
         val snap = player.snapshot()
         if (snap.subtitlesOn) {
-            turnOff(snap)
+            turnOff(snap, replayed)
             return ToggleSubtitleResult.TURNED_OFF
         }
         val saved = SavedSubtitles.parse(prefs.read().subtitles)?.takeIf { !it.off || it.lang.isNotEmpty() }
         val same = turnedOff?.let { id -> snap.subtitles.firstOrNull { it.id == id } }
-        val pick = same ?: ccPick(autoChoices(snap), saved) ?: return ToggleSubtitleResult.NONE_AVAILABLE
+        val pick = same ?: ccPick(snap, saved) ?: return ToggleSubtitleResult.NONE_AVAILABLE
         applySubtitle(pick)
         prefs.saveSubtitles(SavedSubtitles.on(pick))
         player.onStateChanged()
         return ToggleSubtitleResult.TURNED_ON
     }
 
-    /** Selects playback tracks only. The temporary window owns no viewer preferences. */
+    /**
+     * The viewer jumped back: with subtitles off, one shows until the video is past [fromMs] again. Nothing is saved, and the
+     * video never loads again for it. [canShowAttached]: a track of the video that shows without that; [showLate]: turns on a
+     * file next to it, null when only a reload could.
+     */
     fun replayJump(
         fromMs: Long,
         toMs: Long,
@@ -333,6 +349,8 @@ class PlayerTrackController(
         ) replayChoice(snap, canShowAttached, showLate != null) else null
         val ticket = replay.onJumpBack(fromMs, toMs, enabled, casting = false, subtitlesOn = snap.subtitlesOn, hasTrack = choice != null) ?: return
         checkNotNull(choice)
+        allowedBeforeReplay = allowAgain || player.subtitlesAllowed()
+        allowAgain = false
         val late = choice.late
         if (late == null) player.selectSubtitle(choice) else showLate?.invoke(late, ticket)
         player.onStateChanged()
@@ -343,7 +361,8 @@ class PlayerTrackController(
     fun replayPosition(positionMs: Long) {
         if (!replay.onPosition(positionMs)) return
         hideReplay()
-        restoreIfReady()
+        // (one that showed goes a moment later, and onTracksChanged goes on from there)
+        goOn()
     }
 
     fun stopReplay() {
@@ -352,18 +371,27 @@ class PlayerTrackController(
 
     private fun hideReplay() {
         player.disableSubtitles()
+        allowAgain = allowedBeforeReplay
         player.onStateChanged()
     }
 
+    /** The one the viewer turned off, else the best in one of their languages, most wanted first: never signs only, a
+     *  commentary or another language */
     private fun replayChoice(
         snap: TrackSnapshot,
         canShowAttached: (SubtitleChoice) -> Boolean,
         canShowLate: Boolean,
     ): SubtitleChoice? {
         val saved = SavedSubtitles.parse(prefs.read().subtitles)
-        val choices = autoChoices(snap).filter { !VeraSubtitles.isSigns(it) || saved?.signs == true }
-        val attached = ccPick(choices.filter { !it.isLate && canShowAttached(it) }, saved)
-        return attached ?: if (canShowLate) ccPick(choices.filter { it.isLate }, saved) else null
+        val choices = subtitleChoices(snap).filter {
+            !VeraSubtitles.isSigns(it) && !it.isCommentary && !isCommentaryLabel(it.label) &&
+                if (it.isLate) canShowLate && it.id !in failedLate else canShowAttached(it)
+        }
+        return turnedOff?.let { id -> choices.firstOrNull { it.id == id } }
+            // (within a language one that is there at once goes first, wherever the viewer last had theirs from)
+            ?: preferredLanguages().firstNotNullOfOrNull { lang ->
+                ranked(choices.filter { VeraSubtitles.inLanguage(it, lang) }, saved, lang).map { it.first }.minByOrNull { it.isLate }
+            }
     }
 
     /** Restores tracks immediately if the player already exposed tracks when controls attached. */
@@ -377,6 +405,14 @@ class PlayerTrackController(
     fun onTracksChanged() {
         audioAsked = null
         player.onStateChanged()
+        goOn()
+    }
+
+    private fun goOn() {
+        if (allowAgain) {
+            if (!player.allowSubtitles()) return
+            allowAgain = false
+        }
         val snap = player.snapshot()
         if (restored && !replay.active && snap.hasAnyTracks && audioChanged(snap)) startAgain()
         if (restored || !snap.hasAnyTracks) return
@@ -563,7 +599,7 @@ class PlayerTrackController(
         if (waitingForLate(initialSnap)) return
         val waited = elapsedSinceStartMs() >= subtitleWaitMs
         val shown = initialSnap.subtitles.firstOrNull { it.isSelected }?.let { fitOf(it, saved, target) } ?: SubtitleFit.NONE
-        val options = ranked(autoChoices(initialSnap), saved, target)
+        val options = ranked(initialSnap, saved, target)
         fun offered(fit: SubtitleFit) = options.firstOrNull { it.second == fit }?.first
         val good = offered(SubtitleFit.GOOD)
         val part = offered(SubtitleFit.PART)
@@ -619,7 +655,7 @@ class PlayerTrackController(
             return
         }
         val waited = saved.source == VeraSubtitles.IN_FILE || elapsedSinceStartMs() >= subtitleWaitMs
-        val pick = rememberedUntagged(snap, saved) ?: (if (waited) ccPick(autoChoices(snap), saved) else null) ?: return
+        val pick = rememberedUntagged(snap, saved) ?: (if (waited) ccPick(snap, saved) else null) ?: return
         // Set restored BEFORE applying: attaching a late track synchronously invokes onLateSubtitlesUpdated(emptyList()).
         markRestored()
         autoApply(pick)
@@ -637,14 +673,14 @@ class PlayerTrackController(
      *  subtitle language, also when subtitles don't start on their own), then any subtitle. A signs-only one
      *  counts as the remembered language only when the viewer picked signs-only for this show (it fits SIGNS
      *  otherwise). */
-    private fun ccPick(choices: List<SubtitleChoice>, saved: SavedSubtitles?): SubtitleChoice? {
+    private fun ccPick(snap: TrackSnapshot, saved: SavedSubtitles?): SubtitleChoice? {
         val remembered = saved?.lang?.takeIf { it.isNotEmpty() }
         val settings = subtitleLanguage.ifEmpty { subtitleMenuLanguage }.takeIf { it.isNotEmpty() }
         remembered?.let { lang ->
-            ranked(choices, saved, lang).firstOrNull { it.second != SubtitleFit.NONE && it.second != SubtitleFit.SIGNS }
+            ranked(snap, saved, lang).firstOrNull { it.second != SubtitleFit.NONE && it.second != SubtitleFit.SIGNS }
         }?.let { return it.first }
-        settings?.let { lang -> ranked(choices, saved, lang).firstOrNull { it.second != SubtitleFit.NONE } }?.let { return it.first }
-        return bestSubtitle(choices, remembered ?: settings, automatic = false)
+        settings?.let { lang -> ranked(snap, saved, lang).firstOrNull { it.second != SubtitleFit.NONE } }?.let { return it.first }
+        return bestSubtitle(autoChoices(snap), remembered ?: settings, automatic = false)
     }
 
     /** The language subtitles should be in: the one remembered for this title, else Stremio's when the setting
@@ -675,6 +711,8 @@ class PlayerTrackController(
         saved == null && !VeraSubtitles.isSigns(c) && VeraSubtitles.inLanguage(c, subtitleLanguage2) -> SubtitleFit.SECOND
         else -> SubtitleFit.NONE
     }
+
+    private fun ranked(snap: TrackSnapshot, saved: SavedSubtitles?, target: String) = ranked(autoChoices(snap), saved, target)
 
     /** Every subtitle with its fit, best first; within a fit: the remembered kind (full or signs-only, then
      *  where it came from), one the video has already (a late one has to be read first), the file's own first. */

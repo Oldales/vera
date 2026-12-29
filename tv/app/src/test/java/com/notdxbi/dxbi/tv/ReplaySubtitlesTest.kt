@@ -30,6 +30,20 @@ class ReplaySubtitlesTest {
         assertFalse(replay.onPosition(62))
     }
 
+    /** Held back with the remote, or the seek bar: another scene, where they show for two minutes and not the whole way */
+    @Test
+    fun farBackTheyEndTwoMinutesOn() {
+        val replay = ReplaySubtitles()
+        val ticket = checkNotNull(replay.onJumpBack(3_600_000, 3_590_000, true, false, false, true))
+        assertFalse(replay.onPosition(3_590_000))
+        assertTrue(replay.accepts(ticket, 3_599_999))
+        assertFalse(replay.onPosition(5_000))
+        assertTrue(replay.accepts(ticket, 124_999))
+        assertFalse(replay.accepts(ticket, 125_000))
+        assertFalse(replay.onPosition(124_999))
+        assertTrue(replay.onPosition(125_000))
+    }
+
     @Test
     fun aLateFileBelongsToOneWindow() {
         val replay = ReplaySubtitles()

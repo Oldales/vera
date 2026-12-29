@@ -1347,7 +1347,8 @@ class PlayerActivity : AppCompatActivity() {
                 val switch = textSwitch
                 tracks.replayJump(
                     fromMs, toMs,
-                    enabled = VeraGestures.on(this, VeraGestures.REPLAY_SUBS.key),
+                    // (a live stream's places move along with it: it would never be past this one)
+                    enabled = !exo.isCurrentMediaItemDynamic && !exo.isCurrentMediaItemLive && VeraGestures.on(this, VeraGestures.REPLAY_SUBS.key),
                     selectionPending = switch?.loading == true ||
                         exo.trackSelectionParameters.overrides.values.any { it.type == C.TRACK_TYPE_TEXT },
                     canShowAttached = { choice ->
@@ -1830,9 +1831,12 @@ class PlayerActivity : AppCompatActivity() {
             currentSubtitles.mapNotNull { sub -> sub.id?.let { SubtitleFile(it, sub.uri.toString(), sub.language, sub.label) } } +
                 lateSubtitles.map { SubtitleFile(VeraSubtitles.lateId(it), it.url, it.lang.ifEmpty { null }, it.label.ifEmpty { null }) }
 
-        override fun subtitleFileOn(): Pair<String, SubtitleFile>? {
-            // A replay stays local and uses the file's timing, without starting subtitle sync.
-            if (controls.tracks.replayingSubtitles) return null
+        // (a replay's isn't the viewer's choice: nothing syncs it, and a TV isn't handed it)
+        override fun subtitleFileOn() = if (controls.tracks.replayingSubtitles) null else fileOn()
+
+        override fun subtitleFileReplayed() = if (controls.tracks.replayingSubtitles) fileOn() else null
+
+        private fun fileOn(): Pair<String, SubtitleFile>? {
             val exo = player ?: return null
             if (exo.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)) return null
             val selectedId = exo.currentTracks.groups
@@ -1895,8 +1899,8 @@ class PlayerActivity : AppCompatActivity() {
         }
 
         override fun reload(choose: (ExoPlayer) -> Unit) {
-            // (the subtitles on now show again without a seek of their own)
-            if (player?.currentTracks?.groups?.any { it.type == C.TRACK_TYPE_TEXT && it.isSelected } == true) skipNextTextSeek = true
+            // (the subtitles on now show again without a seek of their own; a replay's don't come back)
+            if (!controls.tracks.replayingSubtitles && player?.currentTracks?.groups?.any { it.type == C.TRACK_TYPE_TEXT && it.isSelected } == true) skipNextTextSeek = true
             this@PlayerActivity.reload(currentSubtitles, choose)
         }
 
