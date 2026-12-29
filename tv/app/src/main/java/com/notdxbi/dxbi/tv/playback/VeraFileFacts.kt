@@ -51,7 +51,7 @@ object VeraFileFacts {
     private val HEX = Regex("^[0-9a-f]{40}$")
     private val OS_HASH = Regex("^[0-9a-f]{16}$")
     private val SAFE_AUDIO = Regex("^[a-z0-9]{1,8}:[0-9]{1,2}:[a-z0-9]{1,8}$")
-    private val DV_PROFILE = Regex("^dv(?:he|h1|av|a1|c1)\\.(\\d{2})", RegexOption.IGNORE_CASE)
+    private val DV_PROFILE = Regex("^(?:dv(?:he|h1|av|a1|c1)|dav1)\\.(\\d{2})", RegexOption.IGNORE_CASE)
 
     private var file: File? = null
     private var loaded = false
