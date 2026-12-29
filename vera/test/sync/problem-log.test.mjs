@@ -97,6 +97,12 @@ async function fixture(fn) {
   finally { globalThis.fetch = fetch; }
 }
 
+// (a full day: 200 with everything refused, so an app from before `full` drops it and doesn't try again all day)
+const isFull = async (response, n = 1) => {
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { ok: true, account: "family", kept: 0, skipped: n, full: true, results: Array(n).fill("refused") });
+};
+
 describe("problem log Worker", { skip: !root && "VERA_BUILD not set" }, () => {
   test("refuses escaped links and hex addresses before writing any report", () => fixture(async ({ env, report, request, spend }) => {
     for (const [note] of encodedCredentials)
@@ -119,7 +125,7 @@ describe("problem log Worker", { skip: !root && "VERA_BUILD not set" }, () => {
 
   test("the account's last automatic slot is available to a crash and ordinary refusal writes nothing", () => fixture(async ({ env, now, entry, request, spend }) => {
     await env.DB.prepare("INSERT INTO log_spend(day,scope,rows) VALUES (?, 'family', 5980)").bind(Math.floor(now / 86400000)).run();
-    assert.equal((await request([{ ...entry, event: "ordinary-refused" }])).status, 429);
+    await isFull(await request([{ ...entry, event: "ordinary-refused" }]));
     assert.deepEqual(await spend(), { family: 5980 });
     assert.deepEqual((await env.DB.prepare("SELECT kind FROM logs").all()).results, []);
     assert.deepEqual(await (await request([{ at: now, kind: "crash", code: "renderer", event: "last-crash" }])).json(), answer(["accepted"]));
@@ -171,7 +177,7 @@ describe("problem log Worker", { skip: !root && "VERA_BUILD not set" }, () => {
       await env.DB.prepare("DELETE FROM log_spend").run();
       await env.DB.prepare("INSERT INTO log_spend(day,scope,rows) VALUES (?, ?, ?)").bind(day, scope, rows - 20).run();
       assert.equal((await request([{ ...timing, event: "a" + rows }])).status, 200);
-      assert.equal((await request([{ ...timing, event: "b" + rows }])).status, 429);
+      await isFull(await request([{ ...timing, event: "b" + rows }]));
       assert.equal((await spend())[scope], rows);
       assert.equal((await request([{ ...entry, event: "c" + rows }])).status, 200);
     }
@@ -207,7 +213,7 @@ describe("problem log Worker", { skip: !root && "VERA_BUILD not set" }, () => {
     } };
     const options = { overrides: { DB } };
     const replies = await Promise.all(["one", "two"].map(event => request([{ ...entry, event }], options)));
-    assert.deepEqual(replies.map(r => r.status).sort(), [200, 429]);
+    assert.deepEqual((await Promise.all(replies.map(r => r.json()))).map(r => [r.kept, !!r.full]).sort(), [[0, true], [1, false]]);
     assert.deepEqual(await spend(), { "": 20, family: 4800 });
     assert.equal((await env.DB.prepare("SELECT count(*) AS n FROM logs").all()).results[0].n, 1);
   }));
@@ -324,27 +330,36 @@ describe("problem log Worker", { skip: !root && "VERA_BUILD not set" }, () => {
   }));
 
   // (the public server's own setting: on the free plan the logs may never use up what sync needs)
-  test("LOG_DAILY_ROWS lowers the day's total, four fifths of it for ordinary entries, and never raises it", () => fixture(async ({ env, now, entry, request, spend }) => {
+  test("LOG_DAILY_ROWS lowers the day's total, four fifths of it for ordinary entries and a quarter for one account", () => fixture(async ({ env, now, entry, request, spend }) => {
     const day = Math.floor(now / 86400000);
-    const set = rows => env.DB.prepare("INSERT INTO log_spend(day, scope, rows) VALUES (?, '', ?) ON CONFLICT(day, scope) DO UPDATE SET rows = excluded.rows").bind(day, rows).run();
     let n = 0;
-    const send = async (from, kind, limit) => {
-      await set(from);
-      const one = kind === "crash" ? { at: now, kind, code: "renderer" } : entry;
-      const { status } = await request([{ ...one, event: "cap-" + ++n }], { overrides: { LOG_DAILY_ROWS: limit } });
-      assert.equal((await spend())[""], status === 200 ? from + 20 : from, "a refusal writes nothing");
-      return status;
+    // (true: kept)
+    const send = async (rows, kind, limit, scope = "") => {
+      await env.DB.prepare("DELETE FROM log_spend").run();
+      await env.DB.prepare("INSERT INTO log_spend(day, scope, rows) VALUES (?, ?, ?)").bind(day, scope, rows).run();
+      const one = kind === "crash" ? { at: now, kind, code: "renderer" }
+        : kind === "timing" ? { at: now, kind, code: "failed", details: { operation: "Home rows", elapsedMs: 5 } } : entry;
+      const response = await request([{ ...one, event: "cap-" + ++n }], { overrides: { LOG_DAILY_ROWS: limit } });
+      const said = await response.json(), kept = said.kept === 1;
+      assert.equal(said.full === true, !kept);
+      assert.equal((await spend())[scope], kept ? rows + 20 : rows, "a refusal writes nothing");
+      return kept;
     };
-    assert.equal(await send(23980, "player", "30000"), 200);
-    assert.equal(await send(23990, "player", "30000"), 429);
-    assert.equal(await send(29980, "crash", "30000"), 200, "a crash still has room");
-    assert.equal(await send(29990, "crash", "30000"), 429);
-    assert.equal(await send(0, "crash", "0"), 429);
+    // [all accounts' rows, then one account's, at which the kind still fits] of 15,000
+    for (const [kind, all, one] of [["player", 12000, 3000], ["timing", 6000, 1500], ["crash", 15000, 3750]]) {
+      assert.equal(await send(all - 20, kind, "15000"), true, kind);
+      assert.equal(await send(all - 10, kind, "15000"), false, kind);
+      assert.equal(await send(one - 20, kind, "15000", "family"), true, kind);
+      assert.equal(await send(one - 10, kind, "15000", "family"), false, kind);
+    }
+    assert.equal(await send(0, "crash", "0"), false);
     // (not a number, or more than the usual total: the usual total)
     for (const limit of [undefined, "", "lots", "-5", "1.5", "900000"]) {
-      assert.equal(await send(199980, "player", limit), 200, String(limit));
-      assert.equal(await send(199990, "player", limit), 429, String(limit));
-      assert.equal(await send(249990, "crash", limit), 429, String(limit));
+      assert.equal(await send(199980, "player", limit), true, String(limit));
+      assert.equal(await send(199990, "player", limit), false, String(limit));
+      assert.equal(await send(249990, "crash", limit), false, String(limit));
+      assert.equal(await send(4780, "player", limit, "family"), true, String(limit));
+      assert.equal(await send(4790, "player", limit, "family"), false, String(limit));
     }
   }));
 
@@ -357,7 +372,7 @@ describe("problem log Worker", { skip: !root && "VERA_BUILD not set" }, () => {
     assert.deepEqual(await spend(), { "": 40, family: 40 }, "two entries, 20 rows each, for all accounts and for this one");
     // (ordinary entries stop at 200,000 for all accounts, and the refusal writes nothing)
     await set("", 199990);
-    assert.equal((await request([{ ...entry, event: "late" }])).status, 429);
+    await isFull(await request([{ ...entry, event: "late" }]));
     assert.deepEqual(await spend(), { "": 199990, family: 40 });
     // (a crash still has room; a report too)
     const crash = { at: now, kind: "crash", code: "renderer", event: "crash-1" };
@@ -366,11 +381,13 @@ describe("problem log Worker", { skip: !root && "VERA_BUILD not set" }, () => {
     assert.deepEqual(await spend(), { "": 200030, family: 60, "report:family": 20 });
     // (at 250,000 nothing more, crashes included)
     await set("", 249990);
-    assert.equal((await request([{ ...crash, event: "crash-2" }])).status, 429);
+    const late = await request([{ ...crash, event: "crash-2" }]);
+    assert.equal(late.status, 429, "a crash stays with an older app, which tries again");
+    assert.equal((await late.json()).full, true);
     // (one account: 6,000 a day of ordinary entries and crashes)
     await set("", 0);
     await set("family", 5990);
-    assert.equal((await request([{ ...entry, event: "late-2" }])).status, 429);
+    await isFull(await request([{ ...entry, event: "late-2" }]));
     assert.equal((await spend())[""], 0, "refused by the account's limit: nothing charged for all accounts");
     // (and 20 reports a day)
     await set("report:family", 400);
@@ -536,6 +553,67 @@ describe("built plugin problem log", { skip: !root && "VERA_BUILD not set" }, ()
     const dismissed = queue().filter(e => e.code === "dismissed").map(e => [e.profile, e.count]);
     assert.deepEqual(dismissed, [["Ben", 1], ["Anna", 2]]);
     assert.equal(queue().filter(e => e.code === "watched").length, 1);
+  });
+
+  // (20,000 people a day fit on the free plan's 100,000 requests, at 1 to 6 each: a full log may not cost a device more than
+  // a request a kind and day. ProblemLogSpec.lean)
+  test("a full log is asked once a day for each kind, restarts included, and what waited goes the next day", async () => {
+    const memory = new Map();
+    let one = instance(memory);
+    const DAY = 86400000, start = Date.now();
+    // (to the first minute of a day)
+    let clock = (Math.floor(start / DAY) + 1) * DAY + 60000 - start;
+    one.advance(clock);
+    const full = (_url, { body }) => {
+      const { entries } = JSON.parse(body), crash = entries[0].kind === "crash";
+      return Response.json({ ok: !crash, account: "family", kept: 0, skipped: entries.length, full: true,
+        ...(crash ? { error: "full" } : { results: entries.map(() => "refused") }) }, { status: crash ? 429 : 200 });
+    };
+    one.response.value = full;
+    const kinds = [];
+    for (let minute = 0; minute < 21 * 60; minute += 5) {
+      if (minute === 10 * 60) {
+        kinds.push(...one.requests.map(r => JSON.parse(r.body).entries[0].kind));
+        one = instance(memory);
+        one.advance(clock);
+        one.response.value = full;
+      }
+      one.log.add("player", "failed", { errorCode: 2001, position: minute });
+      if (minute % 60 === 0) one.log.add("crash", "renderer");
+      await one.log.flush();
+      await one.log.flush();
+      one.advance(300000);
+      clock += 300000;
+    }
+    kinds.push(...one.requests.map(r => JSON.parse(r.body).entries[0].kind));
+    assert.deepEqual(kinds.sort(), ["crash", "player"], "one request each in 21 hours with a failure every 5 minutes");
+    assert.ok(one.queue().length > 1, "they wait");
+    // (the next day, after the two hours it's spread over)
+    one.advance(5 * 3600000);
+    one.response.value = (_url, { body }) => Response.json(answer(JSON.parse(body).entries.map(() => "accepted")));
+    // (20 every ten minutes)
+    for (let i = 0; i < 20 && one.queue().length; i++) { await one.log.flush(); await one.log.flush(); one.advance(600000); }
+    assert.equal(one.queue().length, 0);
+  });
+
+  test("the account is checked once a login, not at every start, and what the native app kept is still asked for", async () => {
+    const memory = new Map(), asked = [];
+    const start = () => instance(memory, { window: { __veraPendingProblems: id => { asked.push(id); } } });
+    const requests = [];
+    for (let i = 0; i < 5; i++) {
+      const app = start();
+      app.response.value = (_url, { body }) => Response.json(answer(JSON.parse(body).entries.map(() => "accepted")));
+      await app.log.flush();
+      requests.push(app.requests.length);
+    }
+    assert.deepEqual(requests, [1, 0, 0, 0, 0]);
+    assert.deepEqual(asked, Array(5).fill("family"));
+    assert.doesNotMatch(memory.get("vera.problemVerified"), /valid/, "not the login's key");
+    // (another login, of the same account or another one: asked again)
+    const other = start();
+    other.session.value = { key: "another", id: "family" };
+    await other.log.flush();
+    assert.equal(other.requests.length, 1);
   });
 
   test("a rate-limited report leaves both automatic batches eligible", async () => {

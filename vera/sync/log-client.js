@@ -14,6 +14,22 @@
     // (REV 120: timings go in a request of their own, so one the day's limit refuses doesn't hold failures back)
     const quietUntil = { ordinary: 0, timing: 0 };
     const ORDINARY_GAP = 600000;
+    // (the server's day is full for a kind of entry: they wait here for the next one, so a full log costs a device one
+    // request a kind and day, not one every few minutes. Within two hours after it, or every device would come at once.
+    // Kept across restarts. ProblemLogSpec.lean)
+    const fullKey = "vera.problemLogFull", DAY = 86400000;
+    let fullUntil = {};
+    function loadFull() {
+      try {
+        const saved = JSON.parse(localStorage.getItem(fullKey) || "null") || {};
+        fullUntil = Object.fromEntries(lanes.filter(lane => saved[lane] > Date.now() && saved[lane] < Date.now() + 2 * DAY)
+          .map(lane => [lane, saved[lane]]));
+      } catch { fullUntil = {}; }
+    }
+    function dayIsFull(lane) {
+      fullUntil[lane] = (Math.floor(Date.now() / DAY) + 1) * DAY + Math.floor(Math.random() * 7200000);
+      try { localStorage.setItem(fullKey, JSON.stringify(fullUntil)); } catch { /* storage may be blocked */ }
+    }
     // (what the server answered for each entry last sent: a report told apart accepted from refused, REV 65 review)
     const outcomes = new Map();
     let lastStatus = 0;
@@ -98,7 +114,7 @@
     // (a report the user sent on purpose: kept and sent even with the automatic log off, alone in its request)
     const isReport = e => e.kind === "report";
     const laneOf = e => isReport(e) || ["crash", "timing"].includes(e.kind) ? e.kind : "ordinary";
-    const readyAt = lane => Math.max(retries[lane]?.retryAt || 0, quietUntil[lane] || 0);
+    const readyAt = lane => Math.max(retries[lane]?.retryAt || 0, quietUntil[lane] || 0, fullUntil[lane] || 0);
     const id = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), x => x.toString(16).padStart(2, "0")).join("");
     const auth = () => cloudSync.auth();
     // (REV 120) How long things take: the phone engine's bridge calls, what the native app timed, the page's requests.
@@ -548,7 +564,7 @@
       }
     }
     function refuseAccount(account, entries = [], dropAll = false) {
-      if (verifiedNative?.id === account) verifiedNative = null;
+      if (verifiedNative?.id === account) keepVerified(null);
       const map = refusedMap();
       map[account] = Date.now();
       saveRefused(map);
@@ -571,14 +587,42 @@
       const current = auth();
       return current?.id === session.id && current?.key === session.key;
     };
-    const needsNativeCheck = session => enabled() && session && window.__veraPendingProblems &&
-      (!verifiedNative || !sameSession(verifiedNative));
+    // (a login belongs to one account for good, so the server is asked once a login, not at every start: that was a
+    // request a start. Kept as the account and a short code made from the login's key, not the key)
+    const verifiedKey = "vera.problemVerified";
+    function codeOf(key) {
+      let a = 0xdeadbeef, b = 0x41c6ce57;
+      for (const c of String(key)) {
+        a = Math.imul(a ^ c.charCodeAt(0), 2654435761);
+        b = Math.imul(b ^ c.charCodeAt(0), 1597334677);
+      }
+      return (a >>> 0).toString(36) + "-" + (b >>> 0).toString(36);
+    }
+    function keepVerified(session) {
+      verifiedNative = session ? { id: session.id, code: codeOf(session.key) } : null;
+      try {
+        if (verifiedNative) localStorage.setItem(verifiedKey, JSON.stringify(verifiedNative));
+        else localStorage.removeItem(verifiedKey);
+      } catch { /* storage may be blocked */ }
+    }
+    function loadVerified() {
+      try {
+        const saved = JSON.parse(localStorage.getItem(verifiedKey) || "null");
+        if (typeof saved?.id === "string" && typeof saved.code === "string") verifiedNative = { id: saved.id, code: saved.code };
+      } catch { /* none */ }
+    }
+    const isVerified = session => !!session && verifiedNative?.id === session.id && verifiedNative.code === codeOf(session.key);
+    const needsNativeCheck = session => enabled() && session && window.__veraPendingProblems && !isVerified(session);
+    // (what the native app kept is asked for once as the page starts, without a request)
+    let nativeAsked = null;
+    const needsNativeAsk = session => enabled() && session && window.__veraPendingProblems && isVerified(session) && nativeAsked !== session.id;
     function schedule() {
       if (!started) return;
       const session = auth();
       if (!session || refused(session.id)) return;
       const waiting = pending().filter(e => e.account === session.id && (enabled() || isReport(e))).map(e => readyAt(laneOf(e)));
       if (needsNativeCheck(session)) waiting.push(nativeRetry.retryAt || 0);
+      else if (needsNativeAsk(session)) waiting.push(0);
       if (!waiting.length) return;
       const now = Date.now(), at = Math.max(now + 4000, Math.min(...waiting));
       if (timer != null && timerAt <= at) return;
@@ -636,7 +680,7 @@
       const account = enabled() ? auth()?.id || "" : "";
       if (account) flushStorageRecovered();
       if (account === toldNative) {
-        if (needsNativeCheck(auth())) schedule();
+        if (needsNativeCheck(auth()) || needsNativeAsk(auth())) schedule();
         return;
       }
       // (the first one claims what the start took; signed out or off then, nothing does)
@@ -744,8 +788,10 @@
         // Finish both halves even if one contains a singleton too large for the server.
         const left = await deliver(session, entries.slice(0, middle), controller);
         const right = await deliver(session, entries.slice(middle), controller);
-        return left && right;
+        return left === "full" || right === "full" ? "full" : left && right;
       }
+      // (kept for the next day, whatever the answer calls them)
+      if (response.answer?.full === true && !entries.some(isReport)) return "full";
       if (!response.ok || !Array.isArray(response.answer.results)) {
         lastStatus = response.status;
         for (const e of entries) outcomes.set(e.event, response.status);
@@ -797,7 +843,7 @@
             const response = await post(session, JSON.stringify(envelope([], session.id)), automatic);
             status = response.status;
             if (response.ok && response.answer.account === session.id && sameSession(session) && enabled()) {
-              verifiedNative = session;
+              keepVerified(session);
               nativeRetry = {};
             } else if ((status === 403 || status === 410) && sameSession(session)) {
               const disabled = status === 410 || response.answer?.reason === "remoteLogDisabled";
@@ -807,7 +853,10 @@
           } catch { nativeRetry = backOff(nativeRetry, status); }
         }
         if (!sameSession(session)) return;
-        if (enabled() && verifiedNative && sameSession(verifiedNative)) window.__veraPendingProblems?.(session.id);
+        if (enabled() && isVerified(session)) {
+          nativeAsked = session.id;
+          window.__veraPendingProblems?.(session.id);
+        }
         const all = pending().filter(e => isReport(e) || e.at >= Date.now() - 30 * 86400000);
         const queue = all.filter(e => e.account === session.id && (enabled() || isReport(e)) && Date.now() >= readyAt(laneOf(e)));
         lane = lanes.find(kind => queue.some(e => laneOf(e) === kind));
@@ -827,7 +876,9 @@
         save(all.map(e => e.account === session.id && sent.has(e.event) ? { ...e, sending: true } : e));
         if (!entries.length) return;
         if (reportDraft?.account === session.id && sent.has(reportDraft.event)) reportDraft.dispatched = true;
-        if (!(await deliver(session, entries))) throw new Error("Problem log batch incomplete");
+        const done = await deliver(session, entries);
+        if (!done) throw new Error("Problem log batch incomplete");
+        if (done === "full") dayIsFull(lane);
         if (lane in quietUntil) quietUntil[lane] = Date.now() + ORDINARY_GAP;
         retries[lane] = { retryAt: Date.now() + (group.length > entries.length ? 4000 : 55000) };
         saveRetry();
@@ -849,7 +900,8 @@
       if (enabled()) { schedule(); return; }
       dropTimings();
       automatic?.abort();
-      verifiedNative = null;
+      keepVerified(null);
+      nativeAsked = null;
       window.__veraPendingProblems?.("");
       clearTimeout(timer);
       timer = null;
@@ -1164,6 +1216,8 @@
       if (started) return;
       started = true;
       loadRetry();
+      loadFull();
+      loadVerified();
       settingsChanged();
       windowsPlayer.start();
       try { claimTimings(); } catch { /* only the timings */ }

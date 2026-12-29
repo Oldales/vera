@@ -7,8 +7,9 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 ## Unreleased
 
 - **Problem logs on the public sync server:** `vera-sync-public` now keeps the problem logs of people who switched on *Send problem
-  logs to Vera* (still off by default), for 30 days. `LOG_DAILY_ROWS` caps what they may write a day, 30,000 rows there, so they can
-  never use up what sync needs. The switch and [PRIVACY.md](PRIVACY.md) section 4 say what an entry holds, and
+  logs to Vera* (still off by default), for 30 days. It still has room for 20,000 people a day: `LOG_DAILY_ROWS` caps what logs may
+  write a day, 15,000 rows there, and when a day is full an app waits for the next one instead of asking again every few minutes
+  (`ProblemLogSpec.lean`). An app also checks its account once a login, not at every start. The switch and [PRIVACY.md](PRIVACY.md) section 4 say what an entry holds, and
   `vera/tools/problem-log.mjs --public` reads them. A self-hosted server keeps none unless you turn it on.
 - **Faster title-page prefetch, provisional hero picks, coalesced TMDB More-Like-This+Videos bundle, and startup `ids.json` warm:**
   - `VeraPrefetchQueue` tracks the completed level (`PrefetchQueueSpec.lean`), so pressing a card that already finished

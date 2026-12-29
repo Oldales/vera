@@ -50,6 +50,13 @@ Workers and D1 on the free plan allow 100,000 requests, 100,000 written rows and
 
 So requests are what runs out first: about 20,000 to 27,000 people a day while most have one device, 10,000 if everybody used two. Apps from before the quieter sync ask 100 times a day and more, which is about 1,000 people. A database on the free plan holds 500 MB. Don't add anything that writes a second row a save.
 
+**What problem logs cost** (`vera/proofs/ProblemLogSpec.lean`). They're off by default, and a device with them off asks nothing of `/log`. On the public server they may not take what 20,000 people a day need:
+
+- **Rows:** `LOG_DAILY_ROWS`, 15,000 of the 100,000. Sync writes about 28,000 to 68,000 for 20,000 people with one device each.
+- **Requests:** 750 a day at most that store something. Once the day is full, the answer says `"full":true` and an app keeps that kind of entry (crashes, failures, timings) for the next day, so a device with logs on costs one request a kind and day, two in most cases. If one person in twenty had them on, that's about 2,000 of the 100,000. The account is checked once a login, not at every start.
+- **Apps from before this** (up to 2.38.634) don't know `full`. They drop what's refused, so they don't try it again, but they ask again with each new failure, every 10 minutes at most, and check the account at every start.
+- If requests ever get short, set `ENABLE_REMOTE_LOG` to `"false"`: `"log":false` in the next sync answer stops every app from asking.
+
 `POST /delete` with `{"confirm":"delete"}` deletes all of this for the signed-in account in one transaction (`vera/sync/worker/erase.js`, proved in `vera/proofs/DeleteDataSpec.lean`). A Stremio profile of the account (`parent_id` set) gets a 403: only the account itself can delete. It keeps link records whose addons are still in a member's Stremio account (without the deleted account's name and email, and with hashed addon URLs only), rate-limit counters, and a two-minute addon lock. D1's own restore points (Time Travel, 7 or 30 days) still hold deleted rows until they expire. A table added with an `account` column must be listed in `ERASE_OWN`: `vera/test/sync/delete-data.test.mjs` fails until it is. Redeploy the Worker to get it: on an older one the app says the server needs an update and deletes nothing.
 
 ## Configuration Variables (`wrangler.toml`)
@@ -58,7 +65,7 @@ So requests are what runs out first: about 20,000 to 27,000 people a day while m
 | --- | --- | --- | --- |
 | `REQUIRE_ENCRYPTED_KEYS` | `"false"` | `"true"` | Rejects unencrypted API keys (`tmdbKey`, `mdblistKey`, `tvdbKey`, `veraOpenRouterKey`) inside `settings` with HTTP `403`. |
 | `ENABLE_REMOTE_LOG` | `"false"` | `"true"` | When not `"true"`, rejects `/log` with terminal HTTP `403` so clients drop queued uploads instead of retrying. |
-| `LOG_DAILY_ROWS` | `250000` (default) | `"30000"` | The database rows problem logs may write a day, all accounts together (an entry counts as 20). It can only lower the default. The free plan has 100,000 written rows a day for everything, so the public server keeps at least 70,000 for sync. |
+| `LOG_DAILY_ROWS` | `250000` (default) | `"15000"` | The database rows problem logs may write a day, all accounts together (an entry counts as 20, so 750 entries); one account gets a quarter at most. It can only lower the default. See *What problem logs cost* below. |
 | `IDLE_ACCOUNT_DAYS` | `120` (default) | `120` (default) | Daily cron (`03:00Z` on the hourly trigger) deletes what is synced of accounts without a sync for 90–180 days (default 120, and up to a week more, since `account_activity.last_seen` is noted once a week), while preserving pending `share_links` cleanup records. A device back after that gets `reset: true` and uploads its own copy again. |
 
 Both `IP_LIMIT` and `ACCOUNT_LIMIT` rate-limit bindings are required; the Worker returns HTTP `503` if either binding is missing.

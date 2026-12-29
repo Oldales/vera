@@ -552,7 +552,7 @@ describe("Step 4: Public repo configuration, migrations, defaults & docs", () =>
     const [ownVars, publicVars] = ["[vars]", "[env.public.vars]"].map(name => wrangler.split(name + "\n")[1].split("\n[")[0]);
     assert.match(ownVars, /ENABLE_REMOTE_LOG = "false"/);
     assert.match(publicVars, /ENABLE_REMOTE_LOG = "true"/);
-    assert.match(publicVars, /LOG_DAILY_ROWS = "30000"/);
+    assert.match(publicVars, /LOG_DAILY_ROWS = "15000"/);
     assert.doesNotMatch(wrangler, /ALLOW_SHARE_CREDENTIALS/);
 
     const pkg = JSON.parse(readFileSync(join(root, "tools/profile-sync/package.json"), "utf8"));
