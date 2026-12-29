@@ -488,7 +488,11 @@ export function rollupAnimeSeasons(seasons) {
       const clean = String(g || "").trim();
       if (clean) genres.add(clean);
     }
-    for (const st of Array.isArray(s.studios) ? s.studios : []) {
+  }
+
+  // The main entry's studios lead: a long show that changed studios is known by the one of its main season.
+  for (const s of [primary, ...(Array.isArray(seasons) ? seasons : [])]) {
+    for (const st of s && Array.isArray(s.studios) ? s.studios : []) {
       const clean = String(st || "").trim();
       if (clean) studios.add(clean);
     }

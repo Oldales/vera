@@ -61,27 +61,72 @@ class VeraAboutClient(
         workScope = workScope,
     )
 
+    /** Cached AniList main-studio lookups (7 days, RAM + disk) so anime cards don't re-hit AniList's 30 req/min limit. */
+    private val aniStudioCache = CoalescedCache<String, List<String>>(
+        maxSize = 128,
+        defaultTtlMs = ANILIST_STUDIO_TTL_MS,
+        mode = CoalescingMode.DETACHED_SHARED,
+        clock = clock,
+        workScope = workScope,
+    )
+
+    @Volatile
+    private var anilistCooldownUntilMs: Long = 0L
+
+    private val earlyLock = Any()
+    private val earlyFetchSeq = java.util.concurrent.atomic.AtomicLong(0L)
+    private val activeEarlyFetchId = HashMap<String, Long>()
+    private val earlySnapshots = HashMap<String, JSONObject>()
+    private val earlyListeners = HashMap<String, MutableList<(JSONObject) -> Unit>>()
+
     /** Clears short-lived in-memory About answers and cancels in-flight shared fetches. */
     fun clearMemory() {
+        anilistCooldownUntilMs = 0L
         recentCache.clear(cancelInFlight = true)
+        aniStudioCache.clear(cancelInFlight = true)
+        synchronized(earlyLock) {
+            activeEarlyFetchId.clear()
+            earlySnapshots.clear()
+            earlyListeners.clear()
+        }
     }
 
     /**
      * Fetches and merges About metadata for `type` (`"movie"` or `"series"`) and IMDb `id` (`tt\d+`),
      * returning `null` for invalid inputs or when Cinemeta yields no `meta`.
+     *
+     * When [onEarly] is supplied and About is about to wait on secondary sources (TVDB, TVMaze, AniList)
+     * after TMDB already answered, [onEarly] is invoked once with the TMDB snapshot (still gated by
+     * [includeAdult] / [titleMarkedAdult]) so the title page can render its hero and metadata immediately.
      */
-    suspend fun about(type: String, id: String, defaultAudience: Boolean = false, includeAdult: Boolean = false): JSONObject? {
+    suspend fun about(
+        type: String,
+        id: String,
+        defaultAudience: Boolean = false,
+        includeAdult: Boolean = false,
+        onEarly: ((JSONObject) -> Unit)? = null,
+    ): JSONObject? {
+        val guardedEarly = onEarly?.let { cb ->
+            { snap: JSONObject ->
+                if (includeAdult || !titleMarkedAdult(snap)) cb(snap)
+            }
+        }
         // A shared fetch cancelled under us by clearMemory() on a key change retries once with fresh keys.
         val answer = try {
-            aboutOnce(type, id, defaultAudience)
+            aboutOnce(type, id, defaultAudience, guardedEarly)
         } catch (ce: CancellationException) {
             currentCoroutineContext().ensureActive()
-            aboutOnce(type, id, defaultAudience)
+            aboutOnce(type, id, defaultAudience, guardedEarly)
         }
         return answer?.takeIf { includeAdult || !titleMarkedAdult(it) }
     }
 
-    private suspend fun aboutOnce(type: String, id: String, defaultAudience: Boolean): JSONObject? {
+    private suspend fun aboutOnce(
+        type: String,
+        id: String,
+        defaultAudience: Boolean = false,
+        onEarly: ((JSONObject) -> Unit)? = null,
+    ): JSONObject? {
         val cleanId = id.trim()
         if (!IMDB_ID_RE.matches(cleanId) || (type != "movie" && type != "series")) return null
 
@@ -97,13 +142,51 @@ class VeraAboutClient(
             if (tvdbKey.isNotEmpty()) append(":v").append(tvdbFp)
         }
         withContext(Dispatchers.IO) { diskCache?.getJsonObject(cacheKey) }?.let { return it }
-        return recentCache.getOrFetchMapped(
-            key = cacheKey,
-            fromCached = { AboutOutcome(it, cacheInRecent = true) },
-            extractCacheValue = { outcome -> if (outcome.cacheInRecent) outcome.json else null },
-        ) {
-            fetch(type, cleanId, tmdbToken, tvdbKey, cacheKey, defaultAudience)
-        }.json
+
+        var existingEarly: JSONObject? = null
+        if (onEarly != null) {
+            synchronized(earlyLock) {
+                existingEarly = earlySnapshots[cacheKey]
+                if (existingEarly == null) {
+                    earlyListeners.getOrPut(cacheKey) { ArrayList() }.add(onEarly)
+                }
+            }
+            existingEarly?.let { onEarly(it) }
+        }
+        return try {
+            recentCache.getOrFetchMapped(
+                key = cacheKey,
+                fromCached = { AboutOutcome(it, cacheInRecent = true) },
+                extractCacheValue = { outcome -> if (outcome.cacheInRecent) outcome.json else null },
+            ) {
+                fetch(type, cleanId, tmdbToken, tvdbKey, cacheKey, defaultAudience)
+            }.json
+        } finally {
+            if (onEarly != null && existingEarly == null) {
+                synchronized(earlyLock) {
+                    val list = earlyListeners[cacheKey]
+                    if (list != null) {
+                        list.remove(onEarly)
+                        if (list.isEmpty()) earlyListeners.remove(cacheKey)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun publishEarly(cacheKey: String, fetchId: Long, snapshot: JSONObject) {
+        val listeners = synchronized(earlyLock) {
+            if (activeEarlyFetchId[cacheKey] != fetchId) return
+            earlySnapshots[cacheKey] = snapshot
+            earlyListeners[cacheKey]?.toList().orEmpty()
+        }
+        for (cb in listeners) {
+            try {
+                cb(snapshot)
+            } catch (_: Throwable) {
+                // Best-effort UI hint; never abort About fetch
+            }
+        }
     }
 
     private suspend fun fetch(
@@ -114,6 +197,11 @@ class VeraAboutClient(
         cacheKey: String,
         defaultAudience: Boolean,
     ): AboutOutcome = coroutineScope {
+        val fetchId = earlyFetchSeq.incrementAndGet()
+        synchronized(earlyLock) {
+            activeEarlyFetchId[cacheKey] = fetchId
+            earlySnapshots.remove(cacheKey)
+        }
         val shaky = AtomicBoolean(false)
         val started = clock()
         val mediaKind = if (type == "movie") "movie" else "tv"
@@ -134,6 +222,20 @@ class VeraAboutClient(
                 }
             }
         } else null
+        // When static catalog title intel resolves early and reports `isAnime = true`, start TVDB immediately
+        // in parallel with TMDB instead of waiting for TMDB or the 1.5 s hedge.
+        val animeTvdbStart = if (tvdbAhead != null && tmdbAhead != null && catalogAhead != null) {
+            launch {
+                val isCatAnime = try {
+                    catalogAhead.await().title?.optBoolean("isAnime", false) == true
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    false
+                }
+                if (isCatAnime) tvdbAhead.start()
+            }
+        } else null
         val hedge = when {
             tvdbAhead == null -> null
             tmdbAhead == null -> launch { tvdbAhead.start() }
@@ -143,12 +245,19 @@ class VeraAboutClient(
             }
         }
         try {
-            build(type, cleanId, cacheKey, shaky, started, tmdbAhead, tvdbAhead, catalogAhead)
+            build(type, cleanId, cacheKey, fetchId, shaky, started, tmdbAhead, tvdbAhead, catalogAhead)
         } finally {
+            animeTvdbStart?.cancel()
             hedge?.cancel()
             catalogAhead?.cancel()
             tmdbAhead?.cancel()
             tvdbAhead?.cancel()
+            synchronized(earlyLock) {
+                if (activeEarlyFetchId[cacheKey] == fetchId) {
+                    activeEarlyFetchId.remove(cacheKey)
+                    earlySnapshots.remove(cacheKey)
+                }
+            }
         }
     }
 
@@ -217,6 +326,7 @@ class VeraAboutClient(
         type: String,
         cleanId: String,
         cacheKey: String,
+        fetchId: Long,
         shaky: AtomicBoolean,
         started: Long,
         tmdbAhead: Deferred<TmdbLookup>?,
@@ -494,7 +604,8 @@ class VeraAboutClient(
         }
 
         // 2nd source: TheTVDB v4
-        val weakPoster = tmdbPosters.count { it.width >= 1000.0 } < 2
+        val wideTmdbPosters = tmdbPosters.count { it.width >= 1000.0 }
+        val weakPoster = wideTmdbPosters < 2
         val needsTvdb = weakPoster ||
             anime ||
             logo == null ||
@@ -502,7 +613,64 @@ class VeraAboutClient(
             (type == "series" && (seasonPosters.isEmpty() || networks.isEmpty())) ||
             (type == "movie" && companies.isEmpty()) ||
             ahead == null
-        val d = if (tvdbAhead != null && needsTvdb) tvdbAhead.await() else null
+        val searchName = meta.optNonBlank("name")
+        val willRunTvdb = tvdbAhead != null && needsTvdb
+        val willRunTvMaze = type == "series" && (seasonPosters.isEmpty() || cast.none { !it.isNull("photo") } || networks.isEmpty())
+        val willRunAniListEarly = anime && companies.size > 1 && searchName != null
+
+        // Look up the main studio in parallel with TVDB / TVMaze instead of serially after them: from the static
+        // catalog when it has it, else from AniList.
+        val aniStudiosAhead = if (willRunAniListEarly) {
+            workScope.async { mainStudiosOf(searchName!!, catalogAhead) }
+        } else null
+
+        // Start TVDB immediately once TMDB has answered so the 350 ms catalog adult-guard wait below
+        // never delays TVDB (they overlap in parallel).
+        if (willRunTvdb) tvdbAhead!!.start()
+
+        // Two-step About: when TMDB already answered and we are about to wait on TVDB, TVMaze, or AniList,
+        // wait briefly (up to 350 ms) for `catalogAhead` so a title marked adult only in the catalog never
+        // flashes before being withheld when 18+ is off; if `catalogAhead` is still pending, skip early emit.
+        if (ahead?.info != null && (willRunTvdb || willRunTvMaze || willRunAniListEarly)) {
+            if (catalogAhead != null && !catalogAhead.isCompleted) {
+                withTimeoutOrNull(350L) { runCatching { catalogAhead.await() } }
+            }
+            if (catalogAhead == null || catalogAhead.isCompleted) {
+                val completedCatTitle = if (catalogAhead != null) {
+                    runCatching { catalogAhead.await().title }.getOrNull()
+                } else null
+                val earlyOut = buildEarlyAboutSnapshot(
+                    type = type,
+                    meta = meta,
+                    ahead = ahead,
+                    completedCatTitle = completedCatTitle,
+                    writers = writers,
+                    creators = creators,
+                    status = status,
+                    released = released,
+                    country = country,
+                    awards = awards,
+                    tmdbPosters = tmdbPosters,
+                    posterText = posterText,
+                    logo = logo,
+                    tmdbScore = tmdbScore,
+                    certification = certification,
+                    seasonPosters = seasonPosters,
+                    anime = anime,
+                    networks = networks,
+                    companies = companies,
+                    tmdbOriginCountries = tmdbOriginCountries,
+                    directorItems = directorItems,
+                    creatorItems = creatorItems,
+                    cast = cast,
+                    movieRelease = movieRelease,
+                    includeHeroPosters = !willRunTvdb || !weakPoster,
+                )
+                publishEarly(cacheKey, fetchId, earlyOut)
+            }
+        }
+
+        val d = if (willRunTvdb) tvdbAhead!!.await() else null
         if (d != null) {
             val arts = d.optJSONArray("artworks")
             tvdbPosters = tvdbTextlessPosters(arts, series = type == "series")
@@ -717,11 +885,10 @@ class VeraAboutClient(
             }
         }
 
-        val searchName = meta.optNonBlank("name")
         if (anime && companies.size > 1 && searchName != null) {
-            val main = anilistMainStudios(searchName, shaky).map(::bareStudio).filter { it.length >= 2 }
-            val at = companies.indexOfFirst { bareStudio(it.optStr("name")) in main }
-            if (at > 0) companies.add(0, companies.removeAt(at))
+            putMainStudioFirst(companies, searchName, catTitle, aniStudiosAhead)
+        } else {
+            aniStudiosAhead?.cancel()
         }
 
         val originCountries = tmdbOriginCountries.ifEmpty {
@@ -781,32 +948,182 @@ class VeraAboutClient(
         return AboutOutcome(out, cacheInRecent = keep)
     }
 
-    private suspend fun anilistMainStudios(name: String, shaky: AtomicBoolean): List<String> {
-        val body = JSONObject()
-            .put("query", "query(\$q:String){Media(search:\$q,type:ANIME,isAdult:false){studios(isMain:true){nodes{name}}}}")
-            .put("variables", JSONObject().put("q", name))
-            .toString()
-        val resp = withContext(Dispatchers.IO) {
+    private fun buildEarlyAboutSnapshot(
+        type: String,
+        meta: JSONObject,
+        ahead: TmdbLookup,
+        completedCatTitle: JSONObject?,
+        writers: List<String>,
+        creators: List<String>,
+        status: String?,
+        released: String?,
+        country: String?,
+        awards: String?,
+        tmdbPosters: List<HeroCandidate>,
+        posterText: JSONObject,
+        logo: String?,
+        tmdbScore: String?,
+        certification: String?,
+        seasonPosters: Map<String, String>,
+        anime: Boolean,
+        networks: List<JSONObject>,
+        companies: List<JSONObject>,
+        tmdbOriginCountries: List<String>,
+        directorItems: List<JSONObject>,
+        creatorItems: List<JSONObject>,
+        cast: List<JSONObject>,
+        movieRelease: VeraTitleMetadata.ReleaseInfo?,
+        includeHeroPosters: Boolean,
+    ): JSONObject {
+        val earlyHeroPosters = if (includeHeroPosters) {
+            (tmdbPosters.filter { it.width >= 1000.0 } + tmdbPosters.filter { it.width < 1000.0 })
+                .distinctBy { it.url }
+                .take(HERO_POSTERS_MAX)
+        } else emptyList()
+        val earlyOrigins = tmdbOriginCountries.ifEmpty {
+            country?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
+        }
+        val earlySeasonObj = JSONObject()
+        for ((k, v) in seasonPosters) earlySeasonObj.put(k, v)
+        val earlyHit = ahead.found?.optJSONArray(if (type == "movie") "movie_results" else "tv_results").firstJsonObject()
+        val earlyOut = JSONObject()
+            .put("writers", JSONArray(writers))
+            .put("creators", JSONArray(creators))
+            .put("status", status ?: JSONObject.NULL)
+            .put("released", released ?: JSONObject.NULL)
+            .put("country", country ?: JSONObject.NULL)
+            .put("awards", awards ?: JSONObject.NULL)
+            .put("heroPoster", earlyHeroPosters.firstOrNull()?.url ?: JSONObject.NULL)
+            .put("heroPosters", JSONArray(earlyHeroPosters.map { JSONObject().put("url", it.url).put("thumb", it.thumb) }))
+            .put("withoutTmdb", false)
+            .put("posterText", JSONObject(posterText.toString()))
+            .put("logo", logo ?: JSONObject.NULL)
+            .put("tmdbScore", tmdbScore ?: JSONObject.NULL)
+            .put("certification", certification ?: JSONObject.NULL)
+            .put("seasonPosters", earlySeasonObj)
+            .put("anime", anime)
+            .put("networks", JSONArray(VeraTitleMetadata.dedupeBrandJson(networks, earlyOrigins, isCompany = false)))
+            .put("companies", JSONArray(VeraTitleMetadata.dedupeBrandJson(companies, earlyOrigins, isCompany = true)))
+            .put("directorItems", JSONArray(directorItems))
+            .put("creatorItems", JSONArray(creatorItems))
+            .put("cast", JSONArray(cast))
+            .put("release", movieRelease?.toJson() ?: JSONObject.NULL)
+        if (listOfNotNull(meta, earlyHit, ahead.info, completedCatTitle).any(::titleMarkedAdult)) earlyOut.put("adult", true)
+        return earlyOut
+    }
+
+    /** Main studios from the static catalog's title entry, the main season's first. Empty on older catalog builds. */
+    private fun catalogMainStudios(catTitle: JSONObject?): List<String> =
+        catTitle?.let { splitList(it, "mainStudios") }.orEmpty()
+
+    /**
+     * Main studios of an anime: the catalog's when its title entry is there within [CATALOG_STUDIO_WAIT_MS] and
+     * names them (no AniList request then), else AniList's. The wait runs beside About, never in front of it.
+     */
+    private suspend fun mainStudiosOf(
+        name: String,
+        catalogAhead: Deferred<VeraCatalogClient.TitleIntelResult>?,
+    ): List<String> {
+        val catTitle = try {
+            if (catalogAhead == null) null else withTimeoutOrNull(CATALOG_STUDIO_WAIT_MS) { catalogAhead.await() }?.title
+        } catch (ce: CancellationException) {
             currentCoroutineContext().ensureActive()
+            null
+        } catch (_: Throwable) {
+            null
+        }
+        return catalogMainStudios(catTitle).ifEmpty { anilistMainStudios(name) }
+    }
+
+    /** Moves the main studio to the front of [companies]; with several, the first one named that TMDB lists too. */
+    private suspend fun putMainStudioFirst(
+        companies: MutableList<JSONObject>,
+        name: String,
+        catTitle: JSONObject?,
+        studiosAhead: Deferred<List<String>>?,
+    ) {
+        val fromCatalog = catalogMainStudios(catTitle)
+        val studios = if (fromCatalog.isNotEmpty()) {
+            studiosAhead?.cancel()
+            fromCatalog
+        } else {
             try {
-                VeraHttp.postJson(
-                    url = anilistUrl,
-                    jsonBody = body,
-                    headers = mapOf("Accept" to "application/json"),
-                    timeoutMs = 3500,
-                    clientOverride = clientOverride,
-                )
+                studiosAhead?.await() ?: anilistMainStudios(name)
             } catch (ce: CancellationException) {
                 throw ce
-            } catch (_: IOException) {
-                null
+            } catch (_: Throwable) {
+                emptyList()
             }
         }
-        if (resp == null || (resp.code !in 200..299 && resp.code != 404)) shaky.set(true)
-        if (resp == null || resp.code !in 200..299) return emptyList()
-        val nodes = parseJsonObjectOrNull(resp.body)?.optJSONObject("data")?.optJSONObject("Media")
-            ?.optJSONObject("studios")?.optJSONArray("nodes") ?: return emptyList()
-        return (0 until nodes.length()).mapNotNull { nodes.optJSONObject(it)?.optNonBlank("name") }
+        val names = companies.map { bareStudio(it.optStr("name")) }
+        val at = studios.map(::bareStudio).filter { it.length >= 2 }.map { names.indexOf(it) }.firstOrNull { it >= 0 } ?: return
+        if (at > 0) companies.add(0, companies.removeAt(at))
+    }
+
+    private suspend fun anilistMainStudios(name: String): List<String> {
+        val norm = name.trim().lowercase(Locale.US)
+        if (norm.isEmpty()) return emptyList()
+        aniStudioCache.get(norm)?.let { return it }
+        val diskKey = "$ANILIST_STUDIO_DISK_PREFIX$norm"
+        val saved = withContext(Dispatchers.IO) { diskCache?.getJsonArray(diskKey) }
+        if (saved != null) {
+            val list = (0 until saved.length()).mapNotNull { saved.optString(it).trim().takeIf { s -> s.isNotEmpty() } }
+            aniStudioCache.put(norm, list)
+            return list
+        }
+        if (clock() < anilistCooldownUntilMs) return emptyList()
+        val fetched = try {
+            aniStudioCache.getOrFetchMapped<List<String>?>(
+                key = norm,
+                fromCached = { it },
+                extractCacheValue = { it },
+            ) { startGen ->
+                if (clock() < anilistCooldownUntilMs) return@getOrFetchMapped null
+                val body = JSONObject()
+                    .put("query", "query(\$q:String){Media(search:\$q,type:ANIME,isAdult:false){studios(isMain:true){nodes{name}}}}")
+                    .put("variables", JSONObject().put("q", name))
+                    .toString()
+                val resp = withContext(Dispatchers.IO) {
+                    currentCoroutineContext().ensureActive()
+                    try {
+                        VeraHttp.postJson(
+                            url = anilistUrl,
+                            jsonBody = body,
+                            headers = mapOf("Accept" to "application/json"),
+                            timeoutMs = 3500,
+                            clientOverride = clientOverride,
+                        )
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: IOException) {
+                        null
+                    }
+                }
+                if (resp != null && resp.code == 429) {
+                    anilistCooldownUntilMs = clock() + ANILIST_429_COOLDOWN_MS
+                    return@getOrFetchMapped null
+                }
+                // Cosmetic studio ordering must never set `shaky` (which would block About's 3-day disk cache).
+                if (resp == null || (resp.code !in 200..299 && resp.code != 404)) return@getOrFetchMapped null
+                val nodes = if (resp.code == 404) null else {
+                    parseJsonObjectOrNull(resp.body)?.optJSONObject("data")?.optJSONObject("Media")
+                        ?.optJSONObject("studios")?.optJSONArray("nodes")
+                }
+                val out = if (nodes == null) emptyList() else {
+                    (0 until nodes.length()).mapNotNull { nodes.optJSONObject(it)?.optNonBlank("name") }
+                }
+                if (aniStudioCache.generation() == startGen) {
+                    withContext(Dispatchers.IO) { diskCache?.put(diskKey, JSONArray(out), ANILIST_STUDIO_TTL_MS) }
+                }
+                out
+            }
+        } catch (ce: CancellationException) {
+            currentCoroutineContext().ensureActive()
+            null
+        } catch (_: Throwable) {
+            null
+        }
+        return fetched ?: emptyList()
     }
 
     private suspend fun getJsonObject(
@@ -852,6 +1169,10 @@ class VeraAboutClient(
     companion object {
         private const val ABOUT_TTL_MS = 3L * 86_400_000L
         private const val SHORT_TTL_MS = 30L * 60_000L
+        private const val ANILIST_STUDIO_TTL_MS = 7L * 86_400_000L
+        private const val ANILIST_429_COOLDOWN_MS = 60_000L
+        private const val CATALOG_STUDIO_WAIT_MS = 150L
+        private const val ANILIST_STUDIO_DISK_PREFIX = "veraAniMainStudio:v1:"
         private const val FIND_TIMEOUT_MS = 5_000L
         internal const val TMDB_SLOW_MS = 1_500L
         internal const val TMDB_PATIENCE_MS = 4_000L

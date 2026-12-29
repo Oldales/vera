@@ -89,11 +89,25 @@ class VeraCatalogClient(
         val isAdult: Boolean = false,
     )
 
+    /** Typed franchise lookup evidence matching `CatalogStaticSpec.FranchiseEvidence`. */
+    enum class FranchiseEvidence {
+        BUILT,
+        STATIC_MISS,
+        UNBUILDABLE,
+        NOT_FOUND_BY_WORKER,
+        UNAVAILABLE,
+    }
+
     data class FranchiseResult(
         val collectionId: String?,
         val name: String?,
         val items: List<FranchiseItem>,
         val failed: Boolean,
+        val evidence: FranchiseEvidence = when {
+            failed -> FranchiseEvidence.UNAVAILABLE
+            items.isNotEmpty() -> FranchiseEvidence.BUILT
+            else -> FranchiseEvidence.UNAVAILABLE
+        },
     )
 
     internal sealed interface ShardField {
@@ -548,12 +562,12 @@ class VeraCatalogClient(
                 return@withContext FranchiseResult(null, null, emptyList(), failed = true)
             }
             when {
-                resp.code == 404 -> FranchiseResult(null, null, emptyList(), failed = false)
+                resp.code == 404 -> FranchiseResult(null, null, emptyList(), failed = false, evidence = FranchiseEvidence.NOT_FOUND_BY_WORKER)
                 resp.code == 429 || resp.code >= 500 -> {
                     cooldownUntilMs = clock() + COOLDOWN_MS
-                    FranchiseResult(null, null, emptyList(), failed = true)
+                    FranchiseResult(null, null, emptyList(), failed = true, evidence = FranchiseEvidence.UNAVAILABLE)
                 }
-                resp.code !in 200..299 -> FranchiseResult(null, null, emptyList(), failed = true)
+                resp.code !in 200..299 -> FranchiseResult(null, null, emptyList(), failed = true, evidence = FranchiseEvidence.UNAVAILABLE)
                 else -> {
                     val body = parseJsonObjectOrNull(resp.body)
                         ?: return@withContext FranchiseResult(null, null, emptyList(), failed = true)
@@ -865,7 +879,7 @@ class VeraCatalogClient(
                 targetCid = mapped
                 mappedByFrt = true
             } else if (isTitleLookup) {
-                return FranchiseResult(null, null, emptyList(), failed = false)
+                return FranchiseResult(null, null, emptyList(), failed = false, evidence = FranchiseEvidence.STATIC_MISS)
             }
         }
         val (_, frField) = fetchStaticShardAndField("/s/v1/fr/${shardOf(targetCid, 10)}.json", targetCid, timeoutMs) ?: return null
@@ -876,7 +890,7 @@ class VeraCatalogClient(
         }
         if (body == null) {
             // Build-boundary skew between cached frt and newer fr: fail open to Worker instead of returning empty.
-            return if (mappedByFrt) null else FranchiseResult(null, null, emptyList(), failed = false)
+            return if (mappedByFrt) null else FranchiseResult(null, null, emptyList(), failed = false, evidence = FranchiseEvidence.UNBUILDABLE)
         }
         return parseFranchiseBody(body)
     }
@@ -1038,7 +1052,7 @@ class VeraCatalogClient(
         private const val TITLE_RAM_MAX_ENTRIES = 128
         private const val TITLE_RAM_TTL_MS = 30L * 60L * 1000L
         private const val TITLE_DISK_TTL_MS = 6L * 3600L * 1000L
-        private const val SHARD_RAM_MAX_ENTRIES = 16
+        private const val SHARD_RAM_MAX_ENTRIES = 64
         private const val SHARD_RAM_TTL_MS = 6L * 3600L * 1000L
         private const val ID_MAP_TTL_MS = 24L * 3600L * 1000L
         private const val ID_MAP_BACKOFF_MS = 10L * 60L * 1000L
