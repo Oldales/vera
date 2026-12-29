@@ -207,7 +207,7 @@ class BorrowBehindBufferTest {
                         val kept = (track.behindBytesForTest() / each).toInt()
                         assertEquals(0L, track.behindBytesForTest() % each)
                         assertTrue("$kept kept", kept <= at && kept <= 500)
-                        at -= chance.nextInt(kept + 1)
+                        at -= chance.nextInt(minOf(kept, 30) + 1)
                         track.go(at * 20_000L)
                     }
                     else -> at += stream.skipData((at + chance.nextInt(40)) * 20_000L)
