@@ -12,7 +12,8 @@ import java.io.IOException
 
 /**
  * The sound of another copy, loaded ahead on a thread of its own for the player to read ([Stream]). It loads while the player
- * plays it, or once [prime] was called. [lost]: it can't go on (called once, on its own thread).
+ * plays it, or once [prime] was called. [lost]: it can't go on (called once, on its own thread). What's loaded by then still
+ * plays, until [close].
  */
 @OptIn(UnstableApi::class)
 class BorrowTrack(
@@ -30,13 +31,21 @@ class BorrowTrack(
     private var heard = 0
     /** Where the player is going: sound well before it isn't kept */
     private var from = 0L
+    /** Where the video is, as far as it was told ([follow]) */
+    private var place = 0L
+    /** How much video the player has buffered ahead, in milliseconds */
+    private var filmBufMs = Long.MAX_VALUE
     private var jump: Long? = null
     private var wanted = false
+    private var resetReader = false
     private var playingFromUs = Long.MAX_VALUE
     private var firstReadUs = Long.MAX_VALUE
     private var begun = false
     private var ended = false
     private var closed = false
+    private var stopped = false
+    /** Since when every request failed; 0: the last one didn't */
+    private var failingSince = 0L
     /** It jumped or ran out: the player gets no more until there's a bit again, or it would start and stop */
     private var dry = true
 
@@ -45,16 +54,29 @@ class BorrowTrack(
     fun start() = thread.start()
 
     fun close() {
-        synchronized(lock) { closed = true; samples.clear(); at = 0; lock.notifyAll() }
+        synchronized(lock) { closed = true; samples.clear(); at = 0 }
+        stop()
+    }
+
+    /** No more is loaded. What's there still plays. */
+    fun stop() {
+        synchronized(lock) { stopped = true; lock.notifyAll() }
         link?.close()
     }
 
     /** It was closed, or can't go on */
-    val over: Boolean get() = synchronized(lock) { closed }
+    val over: Boolean get() = synchronized(lock) { stopped }
+
+    /** For how long its host hasn't been reached, in milliseconds */
+    val unreachableMs: Long get() = synchronized(lock) { if (failingSince == 0L) 0 else (System.nanoTime() - failingSince) / 1_000_000 }
+
+    val isClosed: Boolean get() = synchronized(lock) { closed }
 
     /** Loads from here on, before the player asks for it */
-    fun prime(timeUs: Long) {
-        synchronized(lock) { wanted = true }
+    fun prime(timeUs: Long) = prime(timeUs, Long.MAX_VALUE)
+
+    fun prime(timeUs: Long, filmBufMs: Long) {
+        synchronized(lock) { this.filmBufMs = filmBufMs }
         go(timeUs)
     }
 
@@ -66,23 +88,52 @@ class BorrowTrack(
     /** The player plays another track for now */
     fun rest() = synchronized(lock) {
         wanted = false
+        failingSince = 0
         firstReadUs = Long.MAX_VALUE
+        resetRead()
+    }
+
+    /** Called under [lock], before the loader can start another request. */
+    private fun resetRead() {
+        resetReader = true
+        link?.hurry()
+        lock.notifyAll()
+    }
+
+    /**
+     * The video is here now. While the sound is only being loaded nobody reads it, so this alone says how much of it is still
+     * ahead. It changes nothing else: [prime] would stop what's being asked for.
+     */
+    fun follow(timeUs: Long) = follow(timeUs, Long.MAX_VALUE)
+
+    fun follow(timeUs: Long, filmBufMs: Long) = synchronized(lock) {
+        place = timeUs
+        this.filmBufMs = filmBufMs
     }
 
     /** The player reads from here on */
-    fun go(timeUs: Long) {
+    fun go(timeUs: Long) = go(timeUs, seeking = false)
+
+    /** The video jumped. Stop the open response even if the sought samples are already loaded. */
+    fun seek(timeUs: Long) = go(timeUs, seeking = true)
+
+    private fun go(timeUs: Long, seeking: Boolean) {
         synchronized(lock) {
             if (closed) return
             wanted = true
+            place = timeUs
             playingFromUs = timeUs
             firstReadUs = Long.MAX_VALUE
             // (it's on its way there)
-            if (samples.isEmpty() && !ended && kotlin.math.abs(timeUs - from) < NEAR_US && (jump != null || begun)) return
+            if (!seeking && samples.isEmpty() && !ended && kotlin.math.abs(timeUs - from) < NEAR_US && (jump != null || begun)) {
+                lock.notifyAll()
+                return
+            }
             val here = samples.indexOfLast { it.timeUs <= timeUs }
             // (what's loaded still reaches it. Behind the first there's sound that was dropped)
             if (jump == null && here >= 0 && (here < samples.size - 1 || ended || timeUs - samples[here].timeUs < NEAR_US)) {
                 at = here
-                lock.notifyAll()
+                if (seeking) resetRead() else lock.notifyAll()
                 return
             }
             samples.clear()
@@ -93,8 +144,7 @@ class BorrowTrack(
             from = timeUs
             jump = timeUs
             begun = true
-            link?.hurry()
-            lock.notifyAll()
+            resetRead()
         }
     }
 
@@ -115,45 +165,71 @@ class BorrowTrack(
     }
 
     private fun load() {
-        while (true) {
-            var ahead = 0L
-            var to: Long? = null
-            synchronized(lock) {
-                while (!closed && !wanted) lock.wait()
-                if (closed) return
-                to = jump
+        try {
+            while (!over) step()
+        } catch (e: BorrowRefused) {
+            fail(e)
+        } catch (e: RuntimeException) { // (a file nobody has tried before: its sound is one that can't be had)
+            fail(IOException(e))
+        } finally {
+            reader.rest()
+        }
+    }
+
+    private fun step() {
+        val reset: Boolean
+        val reading: Boolean
+        val ahead: Long
+        val filmBuf: Long
+        val to: Long?
+        synchronized(lock) {
+            while (!stopped && !wanted && !resetReader) lock.wait()
+            if (stopped) return
+            reset = resetReader
+            resetReader = false
+            reading = wanted
+            to = if (reading) jump else null
+            if (reading) {
                 jump = null
-                if (to != null) link?.again()
-                ahead = if (samples.isEmpty()) 0 else (samples.last().timeUs - samples[minOf(at, samples.size - 1)].timeUs) / 1000
+                link?.again()
             }
-            try {
-                to?.let { reader.seek(it); listener?.jumped() }
-                val more = reader.read(ahead)
-                synchronized(lock) {
-                    if (closed) return
-                    if (jump != null) return@synchronized
-                    if (more != null) take(more)
-                    tell()
-                    ended = reader.ended
-                    if (more == null || ended) lock.wait(REST_MS)
-                }
-            } catch (e: BorrowStopped) {
-                if (synchronized(lock) { closed }) return
-            } catch (e: BorrowRefused) {
-                fail(e)
-                return
-            } catch (e: IOException) { // (the connection: whoever waits for the sound decides when it takes too long)
-                synchronized(lock) { if (!closed && jump == null) lock.wait(AGAIN_MS) }
-            } catch (e: RuntimeException) { // (a file nobody has tried before: its sound is one that can't be had)
-                fail(IOException(e))
-                return
+            ahead = ahead()
+            filmBuf = filmBufMs
+        }
+        if (reset) reader.rest()
+        if (!reading) return
+        try {
+            to?.let { reader.seek(it); listener?.jumped() }
+            val more = reader.read(ahead / 1000, filmBuf)
+            synchronized(lock) {
+                if (stopped || jump != null) return
+                if (more != null) { failingSince = 0; take(more) }
+                tell()
+                ended = reader.ended
+                if (!resetReader && (more == null || ended)) lock.wait(REST_MS)
+            }
+        } catch (e: BorrowStopped) {
+            // (whoever stopped it said where to go on)
+        } catch (e: BorrowRefused) {
+            throw e
+        } catch (e: IOException) { // (the connection: whoever waits for the sound decides when it takes too long)
+            synchronized(lock) {
+                if (failingSince == 0L) failingSince = System.nanoTime()
+                if (!stopped && !resetReader) lock.wait(AGAIN_MS)
             }
         }
     }
 
+    /** Sound the player still has in front of it: `ahead` in the proof */
+    private fun ahead(): Long {
+        val last = samples.lastOrNull() ?: return 0
+        return (last.timeUs - maxOf(place, samples[minOf(at, samples.size - 1)].timeUs)).coerceAtLeast(0)
+    }
+
     private fun fail(e: IOException) {
-        close()
-        lost(e)
+        val told = synchronized(lock) { stopped }
+        stop()
+        if (!told) lost(e)
     }
 
     private fun take(more: List<BorrowSample>) {

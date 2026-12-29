@@ -312,8 +312,24 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   The iPhone has the same rules in Swift (`ios/Dxbi/Player/LanguageMenu.swift`, `LanguageMenuTests.swift`): change both.
   A part of the sheet that reads the player and is given nothing that changes has to read `changes` itself, or Compose leaves it as it was (the subtitle switch stayed off).
 - **Audio from another copy** (phone only, `BorrowAudioSpec.lean`, how it works in [tv/README.md](tv/README.md)):
-  `BorrowedAudio.kt` decides, `BorrowRules.kt` has the pure rules, `BorrowTrack.kt` loads. Every request goes through
-  `BorrowPace`: TorBox locks the address out at about 300 a minute, so try changes on a local server, not on real links.
+  `BorrowedAudio.kt` decides, `BorrowPool.kt` opens up to four copies side by side, `BorrowRules.kt` has the pure rules (which one
+  plays, which is the spare), `BorrowTrack.kt` loads. A copy that isn't the winner is closed at once; of the spare only the index
+  is kept, with the file's length, since its link can lead to another file by then. When the sound is lost, what's loaded plays on
+  (`stop`, not `close`) while the spare gets ready, once, after 18+, the viewer and the place it led to are asked again.
+  A host that is gone never says so: `BorrowRules.givenUp` goes by the clock, not by the player, which says READY and BUFFERING in turns while its sound has run out.
+  `VeraMediaGuard`'s `stillAllowed` is asked at every hop; only borrowed sound passes one. `BorrowLog.kt` writes numbers to logcat's
+  `VeraBorrow`: never a connection's own message, which names the host. Every request goes through
+  `BorrowPace` (one for all names of a service), including redirects and reopened responses. Use a local Range server for measurements.
+  The loader reads the current picture position and buffered video duration through `follow`. Only initial loading calls
+  `prime`, and Media3 discontinuities call `seek` only for real seeks, seek adjustments, or moves of at least 500 ms.
+  MKV cluster lengths can create parallel walks. A later walk's samples wait for the preceding walk to reach that boundary.
+  When the host has request allowance (`left >= RESERVE`), the reader hops from the start so it does not compete with the film
+  for half the line. Whole-file streaming is only for low request allowance (`left < RESERVE`), and when the film has less
+  than 10 s buffered a stream stops at 5.5 s ahead or 8 s elapsed, and opens again below 3.5 s;
+  an open one goes on until 40 requests are left again. A buffered tail that arrived with EOF is drained once
+  before refusing. A round takes only places up to `window` past the last sound (8 s at first), so the first sound comes with
+  little else; with 15 s there, or 5.5 s when the film is about to stop, a film with little buffered has the line to itself
+  (`restAt`). A film that isn't loading (`isLoading`) needs no line. The loader releases any open stream after a seek, track change, hopping fallback, or enough sound.
   `BorrowSource` must not lower the buffered position: Media3 calls a player stuck that has under 500 ms and loads nothing.
   The track holds back its own readiness instead.
 - **Subtitles on jump back** (`ReplaySubtitles.kt`, `PlayerTrackController.replayJump`, `ReplaySubtitlesSpec.lean`): only the ±10 s

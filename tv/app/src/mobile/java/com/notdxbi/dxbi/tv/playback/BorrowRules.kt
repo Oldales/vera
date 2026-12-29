@@ -1,29 +1,88 @@
 package com.notdxbi.dxbi.tv.playback
 
 import java.util.concurrent.ConcurrentHashMap
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /** A language the video doesn't have and another copy says it does (vera/playback/borrow-audio.js) */
 data class BorrowLanguage(val name: String, val code: String, val region: String = "")
 
 /** A sound track, as far as choosing one goes */
-data class BorrowSpoken(val lang: String?, val label: String?, val plays: Boolean, val commentary: Boolean = false)
+data class BorrowSpoken(val lang: String?, val label: String?, val plays: Boolean, val commentary: Boolean = false, val channels: Int = 0)
 
 /** What opening another copy found */
 data class BorrowFound(val opened: Boolean, val spoken: Boolean, val lengthMs: Long, val pieces: Boolean)
+
+/** Estimated steady-state request cost of reading one audio track from an opened file */
+data class BorrowCost(
+    val isMp4: Boolean,
+    val estimatedReqPerSec: Double,
+    val avgCueGapSec: Double,
+    val totalTracks: Int,
+    val audioTracks: Int,
+    val hasTrueHdNeighbor: Boolean,
+    val bitrateBps: Long,
+)
+
+/** An opened, fitting copy waiting to be ranked into winner + optional spare */
+data class BorrowCandidate<T>(
+    val item: T,
+    val cost: BorrowCost?,
+    val host: String,
+    val sameHostAsVideo: Boolean,
+    val channels: Int,
+    /** [BorrowRules.regionRank] of its track */
+    val region: Int = 0,
+)
+
+/** Result of choosing a winner and optional spare from fitting candidates */
+data class BorrowChoice<T>(val winner: T, val spare: T?, val allOverCapFallback: Boolean)
 
 /**
  * When the player borrows the sound of another copy, when it plays another copy instead, how often a host may be asked, and
  * what is read next. Pure, as proved in `vera/proofs/BorrowAudioSpec.lean`.
  */
 object BorrowRules {
+    /** The video stands still for this long at most, waiting for its sound */
+    const val STARVED_MS = 10_000L
+    /** A host that hasn't answered for this long is left, when there's a spare */
+    const val UNREACHABLE_MS = 6_000L
+    /** ... once less than this is loaded: what the spare may take to get ready */
+    const val SPARE_AHEAD_MS = 20_000L
+
+    /** Whether the sound that plays is given up (`givenUp` in the spec) */
+    fun givenUp(silentMs: Long, unreachableMs: Long, aheadMs: Long, spare: Boolean): Boolean =
+        silentMs >= STARVED_MS || spare && unreachableMs >= UNREACHABLE_MS && aheadMs < SPARE_AHEAD_MS
+
     /** Copies whose lengths are this close lined up as they are, every one of 23; of the others half didn't */
     const val CLOSE_MS = 500L
-    /** With less sound than this ahead, the next stretch of the file is read whole */
+    /** With less sound than this ahead, a low-token link may read the file whole in one answer (a [BorrowStream]) */
     const val FRONT_MS = 15_000L
     /** The last episode's borrowed sound is looked for once this much of the video is there, or after it played this long */
     const val RESUME_BUFFER_MS = 15_000L
     const val RESUME_WAIT_MS = 30_000L
+    /** A low-token stream stays open until there's this much when the film has enough buffered */
+    const val ENOUGH_MS = FRONT_MS + 5_000L
+    /** The player turns to borrowed sound with this much there. A thin film's low-token stream opens again below it. */
+    const val READY_MS = 3_500L
+    /** When the film has little buffered, a low-token stream stops once sound is ready plus a small margin */
+    const val READY_MARGIN_MS = 5_500L
+    /** Below this much video buffered, the film must not share half the line for long */
+    const val FILM_LOW_MS = 10_000L
+    /** With no sound there yet, a round only takes the places this close to what's needed: more would come later, and out of the film's line */
+    const val WINDOW_MS = 8_000L
+    /** With less than this the film is about to stop */
+    const val FILM_EMPTY_MS = 1_000L
+    /** Longest a thin-buffer film may be made to share a low-token whole-file stream */
+    const val MAX_STREAM_MS = 8_000L
+    /** A non-seek discontinuity only cancels priming if it moves the position at least this far */
+    const val JUMP_MS = 500L
     const val SIDE_BY_SIDE = 100
+    const val MOST_COPIES = 4
+    /** Requests to find one copy's index, after its first and before the one that tries several pieces: 4 * (1 + 12 + 1) = 56 for all */
+    const val MOST_OPEN_ASKS = 12
+    /** Parts of a file looked at on the way there: most come with a request that was made anyway */
+    const val MOST_OPEN_STEPS = 40
+    const val MAX_REQ_PER_SEC = 1.0
 
     /**
      * (BorrowAudioSpec.lean, section 8) [leftMs]: of the video, from where it is. [loading]: false when its buffer is full or
@@ -36,15 +95,112 @@ object BorrowRules {
 
     fun fits(videoMs: Long, found: BorrowFound) = found.opened && found.spoken && sameLength(videoMs, found.lengthMs) && found.pieces
 
+    fun underCap(pieces: Boolean, cost: BorrowCost?): Boolean =
+        !pieces || cost == null || cost.estimatedReqPerSec <= MAX_REQ_PER_SEC
+
+    fun fitsCost(videoMs: Long, found: BorrowFound, cost: BorrowCost?): Boolean =
+        fits(videoMs, found) && underCap(found.pieces, cost)
+
+    /** Channel ranking: 5.1/7.1 first, then 3+, stereo, mono, unknown */
+    fun channelRank(channels: Int): Int = when {
+        channels >= 6 -> 0
+        channels >= 3 -> 1
+        channels == 2 -> 2
+        channels == 1 -> 3
+        else -> 4
+    }
+
+    /** Bucket estimated cost to 0.1 req/s so small noise does not flip host/channel preference */
+    fun costBucket(estReqPerSec: Double): Int = kotlin.math.round(estReqPerSec.coerceAtLeast(0.0) * 10.0).toInt()
+
+    private fun overCap(cost: BorrowCost?) = cost != null && cost.estimatedReqPerSec > MAX_REQ_PER_SEC
+
+    private fun <T> rankKey(c: BorrowCandidate<T>) = listOf(
+        if (c.region >= 2) 1 else 0,
+        if (overCap(c.cost)) 1 else 0,
+        if (c.cost?.isMp4 == true) 0 else 1,
+        c.cost?.let { costBucket(it.estimatedReqPerSec) } ?: 10,
+        if (c.sameHostAsVideo) 1 else 0,
+        channelRank(c.channels),
+    )
+
+    private fun <T> compareCandidates(a: BorrowCandidate<T>, b: BorrowCandidate<T>): Int {
+        val ka = rankKey(a)
+        val kb = rankKey(b)
+        for (i in ka.indices) if (ka[i] != kb[i]) return ka[i] - kb[i]
+        val ca = a.cost?.estimatedReqPerSec ?: Double.MAX_VALUE
+        val cb = b.cost?.estimatedReqPerSec ?: Double.MAX_VALUE
+        return ca.compareTo(cb)
+    }
+
+    /**
+     * One that says it's another region's kind of the language comes last. Then one that costs at most a request a second,
+     * MP4 before MKV, the lower tenth of a request, another host than the video's, more channels, the exact cost, and the
+     * page's own order. None is left out: a dear one is better than no sound.
+     */
+    fun <T> rank(candidates: List<BorrowCandidate<T>>): List<BorrowCandidate<T>> =
+        candidates.sortedWith { a, b -> compareCandidates(a, b) }
+
+    /** The first is played. The spare is the best one on another service, unless it's dear or another region's and there's one that isn't. */
+    fun <T> selectPair(candidates: List<BorrowCandidate<T>>): BorrowChoice<T>? {
+        if (candidates.isEmpty()) return null
+        val ordered = rank(candidates)
+        val winner = ordered.first()
+        val winnerKey = sameServiceKey(winner.host)
+        val rest = ordered.drop(1)
+        val asGood = rest.takeWhile { rankKey(it).take(2) == rankKey(rest.first()).take(2) }
+        val spare = asGood.firstOrNull { sameServiceKey(it.host) != winnerKey } ?: rest.firstOrNull()
+        return BorrowChoice(winner.item, spare?.item, candidates.all { overCap(it.cost) })
+    }
+
+    /** Promoting a spare requires a live 18+ verdict, matching viewer, and permitted destination/filename. */
+    fun promoteSpare(stillAllowed: Boolean, viewerMatches: Boolean, hopPermitted: Boolean): Boolean =
+        stillAllowed && viewerMatches && hopPermitted
+
+    /**
+     * The names of one service are one host: it counts by who asks, not by the name asked. OkHttp's own list of public suffixes
+     * says where a service's name begins, also under one that many share (`a.workers.dev`, two homes on `duckdns.org`).
+     */
+    fun sameServiceKey(host: String): String {
+        val h = host.trim().trimEnd('.').lowercase(java.util.Locale.ROOT)
+        return "http://$h/".toHttpUrlOrNull()?.topPrivateDomain() ?: h
+    }
+
+    fun isJump(oldMs: Long, newMs: Long, seek: Boolean): Boolean =
+        newMs >= 0 && (seek || oldMs < 0 || kotlin.math.abs(newMs - oldMs) >= JUMP_MS)
+
+    fun limit(streams: Boolean, filmBufMs: Long): Long =
+        if (filmBufMs < FILM_LOW_MS) (if (streams) READY_MARGIN_MS else READY_MS)
+        else if (streams) ENOUGH_MS else FRONT_MS
+
+    fun mayStream(aheadMs: Long, left: Long, filmBufMs: Long, streamMs: Long, streams: Boolean): Boolean =
+        left < (if (streams) BorrowPace.ENOUGH else BorrowPace.RESERVE) &&
+            aheadMs < limit(streams, filmBufMs) &&
+            (filmBufMs >= FILM_LOW_MS || streamMs < MAX_STREAM_MS)
+
+    /** How far past the last sound a round looks for more. It grows with what's there: far places together take fewer requests. */
+    fun window(aheadMs: Long): Long = maxOf(WINDOW_MS, 4 * aheadMs)
+
+    /** With this much sound the film has the line to itself; sooner when it's about to stop */
+    fun restAt(filmBufMs: Long): Long = when {
+        filmBufMs < FILM_EMPTY_MS -> READY_MARGIN_MS
+        filmBufMs < FILM_LOW_MS -> FRONT_MS
+        else -> Long.MAX_VALUE
+    }
+
     enum class Read { WHOLE, ROUND, WIDEN, REST }
 
     /**
      * [aheadMs]: sound without a gap from where the video is. [open]: places in the file begun and not finished. [lowMs]: how
-     * little ahead starts a new lot. [left]: requests the host may still be sent now, in thousandths.
+     * little ahead starts a new lot. [left]: requests the host may still be sent now, in thousandths. [streams]: a stream is open.
+     * [filmBufMs]: how much video the player has buffered ahead; with little, sound past [restAt] waits for it. [streamMs]: elapsed time of the current stream (or capped).
      */
-    fun next(aheadMs: Long, lowMs: Long, left: Long, open: Int, more: Boolean): Read = when {
-        aheadMs < FRONT_MS -> if (open > 0) Read.WHOLE else if (more) Read.WIDEN else Read.REST
-        open > 0 -> if (left < BorrowPace.RESERVE) Read.REST else Read.ROUND
+    fun next(
+        aheadMs: Long, lowMs: Long, left: Long, open: Int, more: Boolean, streams: Boolean,
+        filmBufMs: Long = Long.MAX_VALUE, streamMs: Long = 0L,
+    ): Read = when {
+        mayStream(aheadMs, left, filmBufMs, streamMs, streams) -> if (open > 0) Read.WHOLE else if (more) Read.WIDEN else Read.REST
+        open > 0 -> if (left < BorrowPace.RESERVE || aheadMs >= restAt(filmBufMs)) Read.REST else Read.ROUND
         more && aheadMs < lowMs -> Read.WIDEN
         else -> Read.REST
     }
@@ -66,12 +222,19 @@ object BorrowRules {
         }
     }
 
-    /** The track to borrow, the right kind of the language first; -1 when there's none in it */
+    /** 0: the kind of the language that was asked for, 1: it doesn't say, 2: another one */
+    fun regionRank(track: BorrowSpoken, want: BorrowLanguage): Int = when (region(track)) { want.region -> 0; null -> 1; else -> 2 }
+
+    /** The track to borrow, the right kind of the language first, then more channels, then track order; -1 when none */
     fun track(tracks: List<BorrowSpoken>, want: BorrowLanguage): Int =
         tracks.indices.filter { i ->
             val t = tracks[i]
             t.plays && !t.commentary && !described(t.label) && VeraSubtitleStart.spoken(t.lang) == VeraSubtitleStart.spoken(want.code)
-        }.minByOrNull { i -> when (region(tracks[i])) { want.region -> 0; null -> 1; else -> 2 } } ?: -1
+        }.minWithOrNull(compareBy(
+            { i -> regionRank(tracks[i], want) },
+            { i -> channelRank(tracks[i].channels) },
+            { it },
+        )) ?: -1
 
     /** None of a file's tracks is in this language in a kind the phone plays, whatever its name says */
     fun lacks(tracks: List<BorrowSpoken>, want: BorrowLanguage) =
@@ -166,10 +329,12 @@ class BorrowPace(private val nowMs: () -> Long) {
         const val ONE = 1000L
         const val FULL = 150 * ONE
         const val RESERVE = 20 * ONE
+        /** A stream that is open goes on until there are this many again, or each new one would end it and the next would open another */
+        const val ENOUGH = 2 * RESERVE
 
         private val hosts = ConcurrentHashMap<String, BorrowPace>()
 
-        /** One for the whole app: another video, or another try, asks the same host */
-        fun of(host: String): BorrowPace = hosts.getOrPut(host) { BorrowPace { System.nanoTime() / 1_000_000 } }
+        /** One for the whole app: another video, or another try, asks the same host/service */
+        fun of(host: String): BorrowPace = hosts.getOrPut(BorrowRules.sameServiceKey(host)) { BorrowPace { System.nanoTime() / 1_000_000 } }
     }
 }

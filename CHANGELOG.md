@@ -45,6 +45,7 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   turned off before, if any), never signs only or a commentary, and the video never loads again for them. Your saved
   choice stays as it is; picking one in the menu keeps it on. Not on live channels or while casting. Settings → Player →
   *Subtitles on jump back* turns it off (`ReplaySubtitles.kt`, `PlayerTrackController.kt`, `ReplaySubtitlesSpec.lean`).
+- **Audio from another copy (Android phone and tablet)** — The player keeps loading sound from where the picture is and favors small parallel range reads over full-file streaming so switching languages starts sooner without starving the video.
 - **Chapters from MKV files (Android phone, tablet & TV):** when an MKV file carries chapters before its first cluster,
   Vera reads them with no extra network request (also on Android 7 / TV without libass, skipping font attachment bytes
   instead of keeping them in memory). Phone and TV cut the seek bar at chapter boundaries and offer a *Chapters* list
@@ -106,6 +107,10 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
     comes 0.25 s after the first picture, when the loading screen has faded, or for the library that draws anime signs, which now loads with the first sign
     (`PhonePlayer.kt`, `Cast.kt`, `CastStart.kt`, `VeraSignStage.kt`, `CastStartSpec.lean`).
   - Audio from another copy starts once 3.5 s of it are loaded, not 8 (`BorrowedAudio.kt`, `BorrowAudioSpec.lean`).
+  - Up to four copies are opened side by side for their audio, so one that doesn't answer costs 2 s, not 20. The one that needs the
+    fewest requests plays, and the next best takes over once when it's lost, mostly unheard: what was loaded plays on meanwhile. A
+    commentary the file marks as one isn't taken for the dialogue (`BorrowPool.kt`, `BorrowRules.kt`, `BorrowFile.kt`,
+    `BorrowedAudio.kt`, `BorrowTrack.kt`, `BorrowLog.kt`, `VeraMediaGuard.kt`, `BorrowAudioSpec.lean`).
 - **The next episode starts sooner (Android phone, tablet & TV):** once Vera has picked the next episode, the page prepares its
   start while the current one still plays. Play Next then hands it to the player without waiting for Stremio's page to load it,
   nor up to 0.8 s for addon subtitles, which now follow into the player's standby slots. The 18+ check, the viewer and
