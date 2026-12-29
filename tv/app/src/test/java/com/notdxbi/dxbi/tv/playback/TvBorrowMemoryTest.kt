@@ -135,18 +135,17 @@ class TvBorrowMemoryTest {
         }
         val format = Format.Builder().setSampleMimeType(MimeTypes.AUDIO_AC3).setChannelCount(6).build()
         val track = BorrowTrack(reader, format, listener = null, link = null, maxBehindBytes = 300L) {}
-        // Feed 6 samples of 100 bytes each (total 600 bytes), all within BEHIND_US (20 s).
-        val first = (0 until 6).map { BorrowSample(it * 1_000_000L, ByteArray(100) { it.toByte() }) }
+        // Feed 8 samples of 100 bytes each (total 800 bytes), all within BEHIND_US (20 s).
+        val first = (0 until 8).map { BorrowSample(it * 1_000_000L, ByteArray(100) { it.toByte() }) }
         track.take(first)
-        // Advance the player cursor past the first 5 samples so 500 bytes sit behind `at`.
+        // Advance the player cursor past the first 5 samples so 500 bytes sit behind `at` (and >= 2 s stay ahead).
         val stream = track.Stream()
         val holder = androidx.media3.exoplayer.FormatHolder()
         val buf = androidx.media3.decoder.DecoderInputBuffer(androidx.media3.decoder.DecoderInputBuffer.BUFFER_REPLACEMENT_MODE_NORMAL)
         assertEquals(androidx.media3.common.C.RESULT_FORMAT_READ, stream.readData(holder, buf, 0))
-        // 6 samples => 5 s ahead >= START_US (2 s), so serves() is true.
         assertEquals(5, stream.skipData(5_000_000L))
-        // Trigger trim via take() with one more sample.
-        track.take(listOf(BorrowSample(6_000_000L, ByteArray(100))))
+        // Trigger trim via take() with one more sample (still leaving >= START_US ahead so serves() is true).
+        track.take(listOf(BorrowSample(8_000_000L, ByteArray(100))))
         // Now at least 200 bytes behind `at` must have been trimmed to respect the 300-byte cap,
         // while the sample at 5_000_000 us remains readable.
         assertTrue("behind bytes=${track.retainedBehindBytes()}", track.retainedBehindBytes() <= 300L)
