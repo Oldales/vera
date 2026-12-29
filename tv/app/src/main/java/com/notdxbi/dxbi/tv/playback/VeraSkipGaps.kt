@@ -28,7 +28,6 @@ class VeraSkipGaps(
     private val stream: JSONObject,
     private val tell: (String) -> Unit,
     private val stremioNow: () -> Stremio?,
-    private val onOsHash: ((String, Long) -> Unit)? = null,
 ) {
     private val scope: CoroutineScope = MainScope()
     private var job: Job? = null
@@ -54,10 +53,7 @@ class VeraSkipGaps(
             var toSend: Pair<String, Long>? = null
             for (i in 0 until 7) {
                 val hashed = if (i == 1) withContext(Dispatchers.IO) { runCatching { osHash(url, headers) }.getOrNull() } else null
-                if (hashed != null) {
-                    toSend = hashed
-                    onOsHash?.invoke(hashed.first, hashed.second)
-                }
+                if (hashed != null) toSend = hashed
                 val r = runCatching { stremio.veraCall("phone.veraSkipGaps", toSend?.first, toSend?.second, filename, route, videoId) as? JSONObject }.getOrNull()
                 // (no answer this time, REV 122: asked again)
                 if (r == null) { delay(2000); continue }

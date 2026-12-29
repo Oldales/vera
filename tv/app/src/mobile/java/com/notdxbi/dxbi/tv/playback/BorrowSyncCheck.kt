@@ -262,6 +262,10 @@ object BorrowSyncLog {
 
     fun file(context: Context): File? = context.getExternalFilesDir(null)?.let { File(it, NAME) }
 
+    /** Only for a title the 18+ check found clean: not for one marked 18+, nor when that isn't known */
+    fun mayWrite(stream: org.json.JSONObject): Boolean = stream.optString("veraAdult") == "clean" &&
+        stream.opt("veraAdultAllowed") != true && stream.optString("veraAdultTitle").isEmpty()
+
     /** [bare]: windows that weren't loaded or were cut short. [why]: empty when the windows agree. Times in milliseconds; [laterMs]: the viewer's own. */
     fun line(windows: Int, bare: Int, v: BorrowSyncMatch.Verdict, why: String, laterMs: Long, cpuMs: Long, forms: String): String {
         val off = if (why.isEmpty()) v.offMs else null

@@ -2187,7 +2187,6 @@ class Stremio(
         session.registerAccountCleanup("previews") { veraClearPreviews() }
         registerUiCleanups?.invoke(session.cleanup)
         session.registerAccountCleanup("VeraPlayerPrefs") { com.notdxbi.dxbi.tv.playback.VeraPlayerPrefs.clearAll(app) }
-        session.registerAccountCleanup("VeraFileFacts") { com.notdxbi.dxbi.tv.playback.VeraFileFacts.clearAll(app) }
         session.registerAccountCleanup("stremio.profiles") { veraForgetProfiles() }
         session.registerKeyChangeCleanup("VeraNet") { net.onKeysChanged() }
         // (the viewer's addons and what they answered: the next viewer's own list comes with the switch)

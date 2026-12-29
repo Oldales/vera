@@ -334,8 +334,6 @@ internal class VeraPlayback(
         }
     }
 
-    fun fileSizeBytes(): Long = health.fileSizeBytes
-
     /** Measured download line speed in bps (0 when unknown). */
     fun lineBps(): Long {
         val mbps = throughput.lineMbps(SystemClock.elapsedRealtime()) ?: throughput.networkMedianMbps() ?: return 0L

@@ -9,12 +9,10 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
-/** One candidate copy to probe during parallel open (URL + request headers, optional torrent identity for local file facts). */
+/** One candidate copy to probe during parallel open (URL + request headers). */
 data class BorrowCopySpec(
     val url: String,
     val headers: Map<String, String>,
-    val infoHash: String = "",
-    val fileIdx: Int = -1,
 )
 
 /** A copy whose header and multipart probe succeeded. [link] is non-null only for the active winner. */

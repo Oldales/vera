@@ -592,8 +592,6 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
                 onDelete = {
                     deleteBusy = true
                     deleteError = ""
-                    // (on this phone only: gone whether the server answers or not)
-                    com.notdxbi.dxbi.tv.playback.VeraFileFacts.clearAll(context)
                     scope.launch {
                         // (they only make dragging faster: they go whatever the server answers)
                         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { SeekPreviewCache.clearAll(context.cacheDir) }

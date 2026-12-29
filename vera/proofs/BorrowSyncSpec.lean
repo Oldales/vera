@@ -258,4 +258,19 @@ def written {α : Type} (adult : Bool) (line : α) : Option α := if adult then 
 
 theorem nothing_for_adult {α : Type} (line : α) : written true line = none := rfl
 
+/-- What the 18+ check said of the title: `legacy` is an answer from before it said more, or none -/
+inductive AdultClass | clean | adult | legacy deriving DecidableEq
+
+/-- `BorrowSyncLog.mayWrite`: only a title the check found clean, that isn't marked 18+ either -/
+def mayWrite (cls : AdultClass) (adultAllowed adultTitle : Bool) : Bool :=
+  decide (cls = .clean) && !adultAllowed && !adultTitle
+
+theorem may_write_iff (cls : AdultClass) (allowed titled : Bool) :
+    mayWrite cls allowed titled = true ↔ cls = .clean ∧ allowed = false ∧ titled = false := by
+  cases cls <;> cases allowed <;> cases titled <;> decide
+
+theorem nothing_unless_clean {α : Type} (cls : AdultClass) (allowed titled : Bool) (line : α) (h : cls ≠ .clean) :
+    written (!mayWrite cls allowed titled) line = none := by
+  simp [written, mayWrite, h]
+
 end BorrowSync
