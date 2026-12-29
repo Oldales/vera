@@ -30,16 +30,39 @@ class VeraTextSwitch(
     /** Counts what was asked for, so that an answer to something older is dropped */
     @Volatile private var turn = 0
 
-    fun show(sub: LateSubtitle) {
-        val mine = ++turn
-        slots.cuesOf(sub)?.let { return turnOn(sub, it) }
+    /** A file the viewer or the start asked for is on its way (one for a replay doesn't count) */
+    var loading = false
+        private set
+
+    /** The file read last, also when it came too late to show: the next jump back has it at once */
+    @Volatile private var lastRead: Pair<String, List<VeraSubtitleFile.EncodedCue>>? = null
+    /** The file on its way for a replay, and whether it may still show */
+    private var replay: Pair<String, () -> Boolean>? = null
+
+    /** [mayShow]: for a replay, asked again when the file is there. One that can't be had is then left out without a word. */
+    fun show(sub: LateSubtitle, mayShow: (() -> Boolean)? = null) {
+        if (mayShow?.invoke() == false) return
+        if (mayShow != null && replay?.first == sub.url) {
+            // (the jump before this one asked for it)
+            replay = sub.url to mayShow
+            return
+        }
+        cancel()
+        val mine = turn
+        (slots.cuesOf(sub) ?: lastRead?.takeIf { it.first == sub.url }?.second)?.let { return turnOn(sub, it) }
+        loading = mayShow == null
+        replay = mayShow?.let { sub.url to it }
         val before = chosen()
         background.execute {
             val cues = get(sub, mine)
             main.execute {
                 // (another subtitle was turned on meanwhile, or all of them off)
-                if (mine != turn || chosen() != before) return@execute
-                if (cues == null) failed(sub) else turnOn(sub, cues)
+                if (mine != turn) return@execute
+                val may = replay?.second
+                loading = false
+                replay = null
+                if (chosen() != before || may?.invoke() == false) return@execute
+                if (cues != null) turnOn(sub, cues) else if (may == null) failed(sub)
             }
         }
     }
@@ -47,6 +70,8 @@ class VeraTextSwitch(
     /** What is on its way is no longer wanted */
     fun cancel() {
         turn++
+        loading = false
+        replay = null
     }
 
     /** The viewer's timing changed, which the renderer sees by itself when it draws ([com.notdxbi.dxbi.tv.DelayedText]) */
@@ -63,7 +88,7 @@ class VeraTextSwitch(
                 android.util.Log.w("VeraText", "subtitles make no sense", e)
                 return null
             }
-            if (file != null) return file.encodedCues()
+            if (file != null) return file.encodedCues().also { lastRead = sub.url to it }
         }
         return null
     }

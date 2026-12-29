@@ -53,6 +53,7 @@ export function createPayloadHelper({
   playerState,
   pickSubtitles,
   isPhone,
+  mirrorsEnabled = false,
   loc,
   doc,
   nav,
@@ -249,6 +250,11 @@ export function createPayloadHelper({
       veraAdultAllowed: veraAdultTitleMarked(titleMeta) && api.streams.adultOn(),
     };
     if (!playback.veraNext.length) playback.veraNext = playback.qualities.map((item) => item.link);
+    // (the same file on other servers, as the list stands now: StreamRetrySpec.lean, section 8)
+    const veraMirrors = mirrorsEnabled && !torrent
+      ? api.streams.mirrors(videoId, hash, { ...(pending.target === "Cast" ? { target: "Cast" } : {}), log: !switched?.retry && !pending.manual })
+      : [];
+    if (veraMirrors.length) playback.veraMirrors = veraMirrors;
     if (pending.resume) playback.veraResume = veraCarryResume(pending.resume);
     const nextHandoff = {
       ...playback,
@@ -259,6 +265,8 @@ export function createPayloadHelper({
       veraFailedTraits: switched?.retry?.veraFailedTraits || null,
       veraNextRates: switched?.retry?.veraNextRates ?? api.streams.rates(videoId, [...(playback.veraNext || []), playback.hash]),
       veraMaxRetryMbps: switched?.retry?.veraMaxRetryMbps || 0,
+      ...(switched?.retry?.veraMirrorRounds ? { veraMirrorRounds: switched.retry.veraMirrorRounds } : {}),
+      ...(switched?.usedMirror ? { veraLogMirror: true } : {}),
       creditsAt: credits && credits.start > 0 ? credits.start : 0,
       requestToken: pending.requestToken,
       veraResume: pending.resume,

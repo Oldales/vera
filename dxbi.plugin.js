@@ -6549,6 +6549,81 @@ function createStreamPicker(deps = {}) {
       }
       return null;
     },
+    // The very same file (StreamRetrySpec.lean, section 8, sameFile): its torrent's hash, its number and its name. The hash
+    // alone is a whole season pack's, and Stremio's core drops an http link's own infoHash and fileIdx: what is left is the 40
+    // hex digits streamHints finds in the address, with no number, and only where an addon writes them there. So without a
+    // name there's no telling. A file= rule goes by that name too ("Wrong video").
+    mirrorKey(x) {
+      if (!x || x.torrent) return null;
+      const h = x.hint || {};
+      const ih = String(h.infoHash || "").trim().toLowerCase();
+      const name = String(x.st?.behaviorHints?.filename || h.filename || "").trim().toLowerCase();
+      if (!/^[0-9a-f]{40}$/.test(ih) || /^(.)\1*$/.test(ih) || !name) return null;
+      return `ih:${ih}:${Number.isInteger(h.fileIdx) ? h.fileIdx : ""}:${name}`;
+    },
+    // (sizesAgree: two stated sizes over 1% apart are two files, whatever else is the same)
+    mirrorSizesAgree(a, b) {
+      const [x, y] = [a, b].map((i) => Number(i?.st?.behaviorHints?.videoSize) || 0);
+      return !(x > 0 && y > 0) || 100 * Math.abs(x - y) <= Math.max(x, y);
+    },
+    mirrorHost(x) {
+      const url = x && x.st && x.st.url;
+      if (typeof url !== "string" || !/^https?:\/\//i.test(url)) return "";
+      try { return new URL(url).host.toLowerCase(); } catch (_) { return ""; }
+    },
+    // The same file at other hosts, 3 at most: the best copy of each host, those that start at once first.
+    mirrors(items, picked, options = {}) {
+      if (!picked || picked.torrent) return [];
+      const pk = this.mirrorKey(picked);
+      const ph = this.mirrorHost(picked);
+      if (!pk || !ph) return [];
+      const opts = options || {};
+      const cap = Math.min(3, Math.max(0, Number.isInteger(opts.max) ? opts.max : 3));
+      if (!cap) return [];
+      const castOnly = !!(opts.casting || this.casting);
+      const castOk = typeof opts.isCastable === "function" ? opts.isCastable : null;
+      const pool = veraStreamRules.keep((Array.isArray(items) ? items : []).filter((x) => {
+        if (!x || x === picked || x.torrent) return false;
+        if (!isUsableStream(x, false) || (x.d && x.d.offTitle)) return false;
+        if (this.mirrorKey(x) !== pk || !this.mirrorSizesAgree(picked, x)) return false;
+        const mh = this.mirrorHost(x);
+        if (!mh || mh === ph) return false;
+        if (castOnly && castOk && !castOk(x)) return false;
+        return true;
+      }));
+      if (!pool.length) return [];
+      const instant = pool.filter((x) => x.d && x.d.instant);
+      const rest = pool.filter((x) => !(x.d && x.d.instant));
+      const rankOpts = { ...opts, torrents: false, limit: Infinity };
+      const ranked = [...this.order(instant, rankOpts), ...this.order(rest, rankOpts)];
+      const out = [];
+      const seenHosts = new Set([ph]);
+      for (const x of ranked) {
+        const mh = this.mirrorHost(x);
+        if (!mh || seenHosts.has(mh)) continue;
+        seenHosts.add(mh);
+        out.push(x);
+        if (out.length >= cap) break;
+      }
+      return out;
+    },
+    // Device-only diagnostic counts (numbers and booleans only: never URLs, hashes, titles, or addon names).
+    mirrorStats(items, picked, mirrorList) {
+      const pk = this.mirrorKey(picked);
+      const ph = this.mirrorHost(picked);
+      const copies = pk ? (Array.isArray(items) ? items : []).filter((x) => x && !x.torrent && this.mirrorKey(x) === pk && this.mirrorHost(x)) : [];
+      const hosts = new Set(copies.map((x) => this.mirrorHost(x)).filter(Boolean));
+      if (ph) hosts.add(ph);
+      const count = Array.isArray(mirrorList) ? mirrorList.length : 0;
+      return {
+        res: Number(picked && picked.d && picked.d.res) || 0,
+        instant: !!(picked && picked.d && picked.d.instant),
+        totalCopies: copies.length,
+        distinctHosts: hosts.size,
+        mirrorCount: count,
+        hostsDiff: count > 0,
+      };
+    },
     trustedGroup(x) {
       const d = x && x.d && typeof x.d === "object" ? x.d : null;
       if (d && typeof d.trustedGroup === "boolean") return d.trustedGroup;
@@ -8990,7 +9065,9 @@ function createRouteHealth(deps = {}) {
     again(item) {
       const p = this.prev;
       this.prev = null;
-      if (p) this.track(p.videoId, p.metaId, p.film, item, false);
+      if (!p) return;
+      if (p.lost) this.recordTransientRoute(p.videoId, p.item.st.deepLinks.player, p.viewer); // (not the first pick right after)
+      this.track(p.videoId, p.metaId, p.film, item, false);
     },
     switched(item, playbackId) {
       const p = playbackId ? this.resumed.get(playbackId) : this.pending;
@@ -9006,7 +9083,8 @@ function createRouteHealth(deps = {}) {
       } else {
         p = this.pending;
         this.pending = null;
-        this.prev = failed && p && p.gen === this.accountGen ? p : null;
+        // (goesOn: it played, then its server went away, and the same file may go on elsewhere: again)
+        this.prev = (failed || o?.goesOn) && p && p.gen === this.accountGen ? { ...p, lost: !failed } : null;
       }
       if (!p || p.gen !== this.accountGen) return null;
       const curViewer = getViewer();
@@ -51614,6 +51692,16 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         }
         return out;
       };
+      const addMirrors = async (out, seenRaw) => {
+        if (!window.__dxbiTv?.sameFileMirrors) return out; // (Android's native screens: vera/bridge/playback.js)
+        const mirrors = forTarget(() => veraPick.mirrors(eligible.filter((x) => !bad.has(x)), good, { ...options, torrents: false, casting: castOnly, isCastable: isCastableStream, max: 2 }));
+        for (const x of mirrors) {
+          if (seenRaw.has(x)) continue;
+          seenRaw.add(x);
+          try { out.push(await encode(x)); } catch (_) { /* skip unencodable */ }
+        }
+        return out;
+      };
       const buildPool = async (cap) => {
         const out = [item, ...spares];
         const seenRaw = new Set([good, ...rawSpares]);
@@ -51633,7 +51721,9 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           try { out.push(await encode(x)); } catch (_) { /* skip unencodable */ }
         }
         // Ensure every distinct resolution tier has a playable pick for Episode 2's Quality menu
-        return addTiers(out, seenRaw);
+        await addTiers(out, seenRaw);
+        // Reserve up to 2 same-file mirror slots outside the cap so Play Next doesn't drop them
+        return addMirrors(out, seenRaw);
       };
       if (!stillLive()) return true;
       const resolvedUrl = typeof veraLink !== "undefined" && veraLink.resolved && good.st && good.st.url ? veraLink.resolved(good.st.url) : "";
@@ -51641,8 +51731,10 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       if (accel.onDemand) {
         // (REV 132) Asked for now: no full 16-24 encode pool, but one pick per missing resolution tier while the
         // deadline allows, in the published pool itself so Episode 2's Quality menu keeps every tier.
-        const quick = await addTiers([item, ...spares], new Set([good, ...rawSpares]),
+        const quickSeen = new Set([good, ...rawSpares]);
+        const quick = await addTiers([item, ...spares], quickSeen,
           () => !(accel.deadlineAt > 0) || accel.deadlineAt - Date.now() > 600);
+        await addMirrors(quick, quickSeen);
         if (!stillLive()) return true;
         if (onTv) readyObj.tvItems = quick;
         else readyObj.pool = quick;
@@ -77311,7 +77403,8 @@ function createMoods(deps = {}) {
     // the same quality this device can play whose link answers with the file; null when every one was
     // checked and none answers; as picked when it isn't known here or the check can't run.
     // (REV 132) exact: that stream alone (an automatic retry already has its own order), and not kept as chosen
-    veraQualityLink: async (link, { exact = false, resumedPlaybackId, current, target } = {}) => {
+    // mirror: the same file on another server, after its own failed: one the viewer hid meanwhile ("Wrong video") stays hidden
+    veraQualityLink: async (link, { exact = false, resumedPlaybackId, current, target, mirror = false } = {}) => {
       const castOnly = target === "Cast";
       const castOk = (x) => (typeof isCastableStream === "function" ? isCastableStream(x) : false);
       const ps = phoneStreams;
@@ -77323,12 +77416,13 @@ function createMoods(deps = {}) {
       const item = ps ? ps.items.find((x) => key(hash(x.st.deepLinks.player)) === key(link)) : null;
       if (!item) {
         const checked = await veraPlayerLinkVerdict(link, { meta: veraMeta });
-        if (checked.verdict !== "allow") return null;
+        if (checked.verdict !== "allow" || (mirror && veraStreamRules.hidden({ st: checked.st }))) return null;
         return !castOnly || castOk(checked.st) ? link : null;
       }
       const videoId = ps.state?.selected?.streamPath?.id;
       if (veraItemAdultVerdict(item, veraMeta, { videoId }) !== "allow") return null;
       if (castOnly && exact && !castOk(item)) return null;
+      if (mirror && veraStreamRules.hidden(item)) return null;
       const forTarget = (fn) => (castOnly && typeof veraPick !== "undefined" && typeof veraPick.withCasting === "function" ? veraPick.withCasting(true, fn) : fn());
       // (which copies name the title is asked of all of them, also those a TV can't play)
       const veraNamed = veraNamedPool(ps.items.filter((x) => isUsableStream(x, ps.options.torrents) && veraItemAdultVerdict(x, veraMeta, { videoId }) === "allow"));
@@ -77353,6 +77447,27 @@ function createMoods(deps = {}) {
       }
       if (good && !exact && (!current || current())) veraLast.switched(good, resumedPlaybackId); // (Vera: section 24)
       return good ? hash(good.st.deepLinks.player) : null;
+    },
+    // Vera: the same file as [playingLink]'s on other servers, for when its own fails (StreamRetrySpec.lean, section 8): a list
+    // of its own, 3 at most, so the other copies above keep their places. Only what the viewer may play now, and no link
+    // that failed. [log]: how many there were, in this device's own log (numbers only)
+    veraStreamMirrors: (videoId, playingLink, { target, log: emitLog = false } = {}) => {
+      const ps = phoneStreams;
+      const sel = ps && ps.state && ps.state.selected;
+      if (!ps || !videoId || !sel || !sel.streamPath || sel.streamPath.id !== videoId) return [];
+      const hash = (l) => (String(l).startsWith("#") ? String(l) : `#${l}`);
+      const key = (l) => String(l || "").split("?")[0];
+      const picked = ps.items.find((x) => key(hash(x.st.deepLinks.player)) === key(hash(playingLink)));
+      const file = veraPick.mirrorKey(picked);
+      if (!file) return [];
+      if (restrict.kidsAge() && !restrict.unlocked && sel.metaPath && restrict.isHidden(sel.metaPath.type, sel.metaPath.id)) return [];
+      const veraMeta = veraReadyMeta(ps.state);
+      const failed = veraLast.failedNow(videoId);
+      const copies = ps.items.filter((x) => veraPick.mirrorKey(x) === file && x !== picked &&
+        veraItemAdultVerdict(x, veraMeta, { videoId }) === "allow" && !failed(x.st.deepLinks.player));
+      const found = veraPick.mirrors(copies, picked, { ...ps.options, casting: target === "Cast", isCastable: isCastableStream });
+      if (emitLog) log(`[vera:mirrors] ${JSON.stringify({ event: "eligible", ...veraPick.mirrorStats(ps.items, picked, found) })}`);
+      return found.map((x) => hash(x.st.deepLinks.player));
     },
     } : {}),
     saveYear: () => { if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ !== "mobile") { stats.flush(); if (!stats.data) stats.load(); statsPanel.saveYear(); } },

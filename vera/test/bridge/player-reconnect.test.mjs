@@ -189,7 +189,7 @@ describe("REV 88: the patched apps", { skip: !root && "VERA_ANDROID_BUILD not se
     assert.match(main("Bridge.kt"), /@JavascriptInterface\n\s+fun veraNetBudget\(token: String\): String = if \(!allowed\(token\)\) "\{\}" else Phone\.netBudget\(activity\)/);
     assert.match(read("mobile/java/com/notdxbi/dxbi/tv/Phone.kt"), /fun netBudget\(context: Context\): String = VeraNetSpeed\.budgetJson\(context\)/);
     assert.match(read("tv/java/com/notdxbi/dxbi/tv/Phone.kt"), /fun netBudget\(context: Context\): String = VeraNetSpeed\.budgetJson\(context\)/);
-    assert.match(main("PlayerActivity.kt"), /extras\?\.bandwidthFailed\(\) == true && veraBlamesConnection\(error\.errorCode\) && hasVeraSpare\(stream\)\) "ERROR_CODE_IO_VERA_BANDWIDTH"/);
+    assert.match(main("PlayerActivity.kt"), /extras\?\.bandwidthFailed\(\) == true && veraBlamesConnection\(error\.errorCode\) && hasVeraSpare\(stream\) &&\s+!veraServerSaidNo\(stream, error\.errorCode, error\.cause, veraOnline\(\)\)\) "ERROR_CODE_IO_VERA_BANDWIDTH"/);
     assert.ok(read("main/java/com/notdxbi/dxbi/tv/playback/VeraNetSpeed.kt").includes("internal object VeraNetSpeed"));
     assert.match(read("main/java/com/notdxbi/dxbi/tv/phone/ui/settings/VeraSettingsCatalog.kt"), /"veraMaxRate", "veraAdaptiveRate", "veraHdrScreen"[\s\S]{0,200}Group\("Torrents"[^\n]*\n\s*Group\("Reset", listOf\("go\.forgetSpeeds", "go\.forgetFails"\)\)\),/);
 

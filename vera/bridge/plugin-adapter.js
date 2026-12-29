@@ -63,6 +63,7 @@ export function createPluginAdapter({ win: window = globalThis } = {}) {
       return (dx && dx.veraStreamChoices && dx.veraStreamChoices(videoId, hash)) || [];
     },
     order: (videoId) => window.__dxbi?.veraStreamOrder?.(videoId) || [],
+    mirrors: (videoId, link, opts) => window.__dxbi?.veraStreamMirrors?.(videoId, link, opts) || [],
     traits: (videoId, links) => window.__dxbi?.veraStreamTraits?.(videoId, links) || {},
     rates: (videoId, links) => window.__dxbi?.veraStreamRates?.(videoId, links) || {},
     traitsOfLabel: (label) => {

@@ -36,7 +36,7 @@ internal val SECTIONS = listOf(
         Group("Torrents", listOf("tvTorrents", "go.server")),
         Group("Reset", listOf("go.forgetSpeeds", "go.forgetFails"))),
     Section("Player", VeraUiIcons.PlayCircle, "Where videos play, gestures, clock",
-        Group(null, listOf("playIn", "playerClock")),
+        Group(null, listOf("playIn", "playerClock", "gesture.replaySubs")),
         Group("Gestures", listOf("gesture.brightness", "gesture.volume", "gesture.doubleTap", "gesture.seek", "gesture.hold", "gesture.pinch", "go.gestureGuide"))),
     Section("Episodes", VeraUiIcons.SkipNext, "Up next, skipping, anime filler",
         Group("Up next", listOf("upNext", "veraUpNextCard")),

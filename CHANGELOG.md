@@ -16,6 +16,20 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
     Section 10). The formats that failed on a device are tried once more after this update, since its list of decoders changed.
   - While casting nothing changes for what is picked for a TV. A Profile 7 video this phone showed as HDR10 goes to the TV only through
     the phone, never from its own link; when the phone can't send it, Vera says so and the phone plays on (`CastRun.kt`, `CastLoadSpec.lean`).
+- **When a link's server fails, Vera tries the same file on another server first (Android phone and tablet, and the native
+  TV screens):** when a server refuses a link, no longer has the file or can't be reached, Vera asks up to three other
+  servers that have the very same file (same torrent hash and file name) and goes on where the video was with
+  the first that answers. That takes 4 seconds at most, three times per Play; then a different copy follows as before.
+  Stremio passes an http link on without its torrent hash, so this only works with addons that write the hash in the link.
+  Broken files, decoder failures, slow connections and streams you picked by hand go as they did, and nothing is tried
+  while the device itself is offline. Only the link that failed is remembered as failed. iPhone, Windows, casting and the
+  web TV app are unchanged.
+
+- **Subtitles on jump back (Android phone, tablet & TV):** with subtitles off, jumping back 10 seconds shows them until you're
+  past the place you jumped from, for two minutes of the video at most. They're in one of your own languages (the one you
+  turned off before, if any), never signs only or a commentary, and the video never loads again for them. Your saved
+  choice stays as it is; picking one in the menu keeps it on. Not on live channels or while casting. Settings → Player →
+  *Subtitles on jump back* turns it off (`ReplaySubtitles.kt`, `PlayerTrackController.kt`, `ReplaySubtitlesSpec.lean`).
 - **Chapters from MKV files (Android phone, tablet & TV):** when an MKV file carries chapters before its first cluster,
   Vera reads them with no extra network request (also on Android 7 / TV without libass, skipping font attachment bytes
   instead of keeping them in memory). Phone and TV cut the seek bar at chapter boundaries and offer a *Chapters* list
