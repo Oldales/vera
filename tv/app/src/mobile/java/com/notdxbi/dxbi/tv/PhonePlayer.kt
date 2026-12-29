@@ -109,7 +109,7 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
     private val veraSavedId = if (offlineId != null) null else stream.optString("url").takeIf { it.isNotEmpty() }?.let { u -> Downloads.items.value.firstOrNull { it.done && it.stream.optString("url") == u }?.id }
 
     // Vera: languages the video doesn't have, from another copy
-    private val borrowed by lazy {
+    private val borrowed: BorrowedAudio by lazy {
         BorrowedAudio(
             host, stream, prefs, sync,
             possible = offlineId == null && veraSavedId == null && veraPlayback.streaming,
@@ -120,7 +120,7 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
         )
     }
     // Vera: subtitles and fonts borrowed from another MKV copy (lazy, on Subtitles menu open)
-    private val borrowedSubs by lazy {
+    private val borrowedSubs: BorrowedSubtitles by lazy {
         BorrowedSubtitles(
             host, stream,
             possible = offlineId == null && veraSavedId == null && veraPlayback.streaming,
