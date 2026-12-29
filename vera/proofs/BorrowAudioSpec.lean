@@ -1102,4 +1102,84 @@ theorem kept_while_it_can (silent unreachable ahead : Nat) (spare : Bool) (hs : 
   · have h2 : ¬ ahead < spareAheadMs := by omega
     simp [givenUp, h1, h2]
 
+/-! ## 9. Android TV: FFmpeg slot routing, memory caps, and web-TV gating
+
+  On Android TV, `DefaultAudioSink.supportsFormat` reports HDMI passthrough (AC-3, E-AC-3, Atmos, DTS) before
+  `MediaCodecSelector` is consulted. So blocking a MIME type in the selector does not stop `MediaCodecAudioRenderer` from
+  claiming a standby FFmpeg slot (`BORROW_FF_IDS`). Version 1 masks `BORROW_FF_IDS` off `MediaCodecAudioRenderer` directly,
+  leaving the TV's own tracks untouched. Weak TV boxes (1–2 GB) cap concurrent opens, index sizes, and kept sound; boxes
+  without room alongside the film's buffer do not offer borrowing. The released web TV app (`nativeTv = false`) never does. -/
+
+inductive AudioRenderer | mediacodec | ffmpeg | none deriving DecidableEq
+
+/-- `FORMAT_HANDLED` is 4, `FORMAT_UNSUPPORTED_TYPE` is 0. -/
+def mediaCodecSupport (isBorrowFfSlot sinkSupports codecSupports : Bool) : Nat :=
+  if isBorrowFfSlot then 0 else if sinkSupports || codecSupports then 4 else 0
+
+def ffmpegSupport (ffmpegCompiled pcmSinkSupports : Bool) : Nat :=
+  if ffmpegCompiled && pcmSinkSupports then 4 else 0
+
+/-- `MappingTrackSelector.findRenderer` with `EXTENSION_RENDERER_MODE_ON` (`MediaCodecAudioRenderer` precedes `FfmpegAudioRenderer`). -/
+def pickRenderer (mc ff : Nat) : AudioRenderer :=
+  if mc ≥ ff && mc > 0 then .mediacodec else if ff > mc then .ffmpeg else .none
+
+/-- `BORROW_FF_IDS` can never be stolen by `MediaCodecAudioRenderer`, even when the sink says yes to everything. -/
+theorem ff_slot_never_on_mediacodec (sinkSupports codecSupports ffmpegCompiled pcmSinkSupports : Bool) :
+    pickRenderer (mediaCodecSupport true sinkSupports codecSupports) (ffmpegSupport ffmpegCompiled pcmSinkSupports) ≠ .mediacodec := by
+  cases ffmpegCompiled <;> cases pcmSinkSupports <;> simp [mediaCodecSupport, ffmpegSupport, pickRenderer]
+
+/-- Whenever FFmpeg supports the slot's dummy format and PCM output, `BORROW_FF_IDS` binds to `FfmpegAudioRenderer`. -/
+theorem ff_slot_picks_ffmpeg_when_available (sinkSupports codecSupports : Bool) :
+    pickRenderer (mediaCodecSupport true sinkSupports codecSupports) (ffmpegSupport true true) = .ffmpeg := by
+  simp [mediaCodecSupport, ffmpegSupport, pickRenderer]
+
+/-- The TV's own audio tracks (passthrough and hardware decoders) keep the exact same MediaCodec support as before. -/
+theorem own_track_keeps_mediacodec (sinkSupports codecSupports : Bool) :
+    mediaCodecSupport false sinkSupports codecSupports = if sinkSupports || codecSupports then 4 else 0 := rfl
+
+/-- Memory limits in MiB (and concurrent open count) for borrowed audio. -/
+structure TvCaps where
+  maxParallelOpens : Nat
+  maxMp4IndexMiB : Nat
+  maxMkvPartMiB : Nat
+  maxBehindMiB : Nat
+  allowed : Bool
+  deriving DecidableEq
+
+/-- Mirrors `BorrowRules.limits(tv, lowRam, maxHeapBytes)`. `maxBehindMiB = 0` means time-bounded only (phone). -/
+def tvCaps (tv weak : Bool) (maxHeapMiB videoBufferMiB : Nat) : TvCaps :=
+  if !tv then ⟨4, 24, 16, 0, true⟩
+  else
+    let room := decide (videoBufferMiB + 48 ≤ maxHeapMiB)
+    if weak then ⟨2, 8, 8, 4, room⟩
+    else ⟨if maxHeapMiB < 256 then 2 else 4, 8, 8, 12, room⟩
+
+theorem weak_tv_open_peak_bounded (maxHeapMiB videoBufferMiB : Nat) :
+    let c := tvCaps true true maxHeapMiB videoBufferMiB
+    c.maxParallelOpens * max c.maxMp4IndexMiB c.maxMkvPartMiB ≤ 16 := by
+  simp [tvCaps]
+
+theorem weak_tv_total_with_behind_bounded (maxHeapMiB videoBufferMiB : Nat) :
+    let c := tvCaps true true maxHeapMiB videoBufferMiB
+    c.maxParallelOpens * max c.maxMp4IndexMiB c.maxMkvPartMiB + c.maxBehindMiB ≤ 20 := by
+  simp [tvCaps]
+
+theorem normal_tv_index_capped (maxHeapMiB videoBufferMiB : Nat) :
+    let c := tvCaps true false maxHeapMiB videoBufferMiB
+    c.maxMp4IndexMiB ≤ 8 ∧ c.maxMkvPartMiB ≤ 8 := by
+  simp [tvCaps]
+
+theorem no_room_not_offered (weak : Bool) (maxHeapMiB videoBufferMiB : Nat) (h : maxHeapMiB < videoBufferMiB + 48) :
+    (tvCaps true weak maxHeapMiB videoBufferMiB).allowed = false := by
+  have hn : ¬ videoBufferMiB + 48 ≤ maxHeapMiB := by omega
+  cases weak <;> simp [tvCaps, hn]
+
+def tvPossible (nativeTv streaming allowed : Bool) : Bool := nativeTv && streaming && allowed
+
+def pickIfPossible (possible : Bool) (p : Player) : Player := if possible then step p .pick else p
+
+theorem web_tv_never_borrows (streaming allowed : Bool) (p : Player) (h : p.sound = .own) :
+    tvPossible false streaming allowed = false ∧ (pickIfPossible (tvPossible false streaming allowed) p).sound = .own := by
+  simp [tvPossible, pickIfPossible, h]
+
 end BorrowAudio
