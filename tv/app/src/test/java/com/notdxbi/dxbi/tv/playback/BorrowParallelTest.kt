@@ -134,6 +134,19 @@ class BorrowParallelTest {
     }
 
     @Test
+    fun triesOnceMoreWhenOnlyTheConnectionFailed() {
+        fun again(round: Int = 0, found: Boolean = false, byItself: Boolean = false, link: Boolean = false, offered: Boolean = true, wire: Boolean = true) =
+            BorrowRules.triesAgain(round, found, byItself, link, offered, wire)
+        assertTrue(again())
+        assertTrue("the page had no list yet", again(offered = false, wire = false))
+        assertFalse("twice at most", again(round = 1))
+        assertFalse(again(found = true))
+        assertFalse("read, and none of them fits", again(wire = false))
+        assertFalse("the viewer's pick goes on with another copy", again(link = true))
+        assertTrue("which one that comes by itself never does", again(link = true, byItself = true))
+    }
+
+    @Test
     fun refusalAndAllRefusedFallbackToCheapest() {
         val good = BorrowFound(opened = true, spoken = true, lengthMs = 100_000, pieces = true)
         assertTrue(BorrowRules.fitsCost(100_000, good, cost(false, 0.92)))

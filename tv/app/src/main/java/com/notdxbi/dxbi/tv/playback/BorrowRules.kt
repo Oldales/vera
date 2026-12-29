@@ -257,6 +257,13 @@ object BorrowRules {
         else -> code in 400..499 && code != 408 && code != 416 && code != 429
     }
 
+    /**
+     * Before it says that a language couldn't be had, it tries once more (`triesAgain` in the proof): a service that has just refused
+     * often answers a moment later. [wire]: a copy failed by its connection, not by what's in it. [offered]: the page named any.
+     */
+    fun triesAgain(round: Int, found: Boolean, byItself: Boolean, link: Boolean, offered: Boolean, wire: Boolean): Boolean =
+        round == 0 && !found && (byItself || !link) && (wire || !offered)
+
     /** Promoting a spare requires a live 18+ verdict, matching viewer, and permitted destination/filename. */
     fun promoteSpare(stillAllowed: Boolean, viewerMatches: Boolean, hopPermitted: Boolean): Boolean =
         stillAllowed && viewerMatches && hopPermitted

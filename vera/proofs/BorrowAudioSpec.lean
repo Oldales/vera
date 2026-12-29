@@ -178,6 +178,31 @@ theorem stays_when_all_are_gone (video : Nat) (found : List Found) (l : List (In
     simp [h c hc]
   simp [answer, none_lends, this]
 
+/-- Before it says that it couldn't be had, it tries once more: a service that has just refused, or couldn't be reached, often
+    answers a moment later. [wire]: a copy failed by its connection, not by what's in it. [offered]: the page named any at all
+    (the menu had the language, so none is a page that wasn't ready). [link]: there's a copy to play instead. A sound that comes
+    by itself never changes the video, so for that one a link counts for nothing. -/
+def triesAgain (round : Nat) (found byItself link offered wire : Bool) : Bool :=
+  round == 0 && !found && (byItself || !link) && (wire || !offered)
+
+theorem tries_twice_at_most (round : Nat) (f b l o w : Bool) (h : 0 < round) : triesAgain round f b l o w = false := by
+  cases round with
+  | zero => omega
+  | succ n => simp [triesAgain]
+
+/-- Copies that were read and don't fit aren't read again. -/
+theorem not_again_for_whats_in_them (round : Nat) (f b l : Bool) : triesAgain round f b l true false = false := by
+  simp [triesAgain]
+
+/-- With sound there, or a copy the viewer's own pick can go on with, nobody waits for a second round. -/
+theorem no_wait_with_an_answer (round : Nat) (b l o w : Bool) :
+    triesAgain round true b l o w = false ∧ triesAgain round false false true o w = false := by
+  simp [triesAgain]
+
+/-- It never says so after one round in which only the connection failed. -/
+theorem no_giving_up_on_the_connection (o : Bool) : triesAgain 0 false false false o true = true := by
+  simp [triesAgain]
+
 /-! ## 3. How often a host is asked
 
   A bucket of `most` requests that fills by one a second. Times in milliseconds, the bucket in thousandths of a request. -/

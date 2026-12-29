@@ -12,6 +12,8 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
     stays, within the limit it has while it plays (`VeraAudioTracks.kt`, `AudioKeptSpec.lean`).
   - It comes sooner: 0.8 instead of 2 seconds are waited for a better copy once one fits, and a language that carries over is looked for
     with 5 seconds of the video loaded instead of 15 (`BorrowPool.kt`, `BorrowRules.kt`, `BorrowAudioSpec.lean`).
+  - When no copy could be reached, Vera tries once more by itself before it says that a language couldn't be had
+    (`BorrowRules.triesAgain`, `BorrowAudioSpec.lean`).
 
 - **Audio from another copy (native Android TV beta):** the TV player's *Audio* menu also lists languages only another copy has, with
   the phone's rules and words, and the video doesn't load again. Vera decodes that sound itself, so it plays on any box; the TV's own
