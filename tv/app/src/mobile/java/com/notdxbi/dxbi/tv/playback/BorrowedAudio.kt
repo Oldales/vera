@@ -79,6 +79,8 @@ class BorrowedAudio(
     /** The video's own sound that played last: it's back when the other is lost */
     private var own: TrackSelectionOverride? = null
     private var starvedMs = 0L
+    /** The player's wait for it was reported */
+    private var waitTold = false
     private var started = false
     private var lastLog: BorrowLog.Entry? = null
 
@@ -533,11 +535,18 @@ class BorrowedAudio(
         val exo = exo ?: return
         track?.follow(exo.currentPosition * 1000, buffered(exo))
         // (while the spare is on its way it has a time of its own)
-        val waits = failoverJob?.isActive != true && track?.starving == true && exo.playbackState == Player.STATE_BUFFERING && exo.playWhenReady && exo.totalBufferedDuration >= 2000
+        val which = track ?: return
+        if (failoverJob?.isActive == true) return
+        // (the player goes back and forth between waiting and ready while its sound has run out, so READY says nothing here)
+        val state = exo.playbackState
+        val waits = which.starving && (state == Player.STATE_BUFFERING || state == Player.STATE_READY) && exo.playWhenReady && exo.totalBufferedDuration >= 2000
         // (not the video's connection)
-        if (waits && starvedMs == 0L) onWait()
+        if (!waits) waitTold = false
+        else if (state == Player.STATE_BUFFERING && !waitTold) { waitTold = true; onWait() }
         starvedMs = if (waits) starvedMs + TICK_MS else 0
-        if (starvedMs >= STARVED_MS) track?.let { lost(it, IOException("its sound doesn't keep up")) }
+        val unreachable = which.unreachableMs
+        if (!BorrowRules.givenUp(starvedMs, unreachable, which.aheadUs(exo.currentPosition * 1000) / 1000, spare != null)) return
+        lost(which, IOException(if (unreachable > 0) "its connection failed" else "its sound doesn't keep up"))
     }
 
     /**
@@ -643,7 +652,6 @@ class BorrowedAudio(
     internal companion object {
         const val TAG = BorrowLog.TAG
         const val TICK_MS = 500L
-        const val STARVED_MS = 10_000L
         /** For one copy's first sound: a host that answers in 140 ms can take 15 s */
         const val PRIME_MS = 20_000L
         /** For all of them */

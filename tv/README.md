@@ -115,7 +115,8 @@ stays and only the sound comes from the other file when the two fit; otherwise t
    language comes last. Then the cheapest for its host plays: at most a request a second, MP4 before MKV, fewer requests, another
    service than the video's, more channels. The expected requests are an estimate from the file's header, set by what the reader
    really needed for test files. The others are closed. Of the second best the index is kept: when the sound is lost, that copy
-   takes over, once, after a fresh 18+ and viewer check, while what was loaded plays on. All names of one service share one
+   takes over, once, after a fresh 18+ and viewer check, while what was loaded plays on. Lost is
+   also a host that hasn't answered for 6 s with less than 20 s of sound left, or, without a spare, 10 s of silence. All names of one service share one
    allowance (`BorrowPace`). Times and numbers go to logcat as `VeraBorrow`, on the device only.
 3. `BorrowTrack` measures what's loaded from the current picture and tracks how much video is buffered, even before the
    player starts using the new sound. MP4 indexes each sound sample. For MKV, the reader starts at a cue and uses cluster

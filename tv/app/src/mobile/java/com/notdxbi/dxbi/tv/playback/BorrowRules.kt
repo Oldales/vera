@@ -42,6 +42,17 @@ data class BorrowChoice<T>(val winner: T, val spare: T?, val allOverCapFallback:
  * what is read next. Pure, as proved in `vera/proofs/BorrowAudioSpec.lean`.
  */
 object BorrowRules {
+    /** The video stands still for this long at most, waiting for its sound */
+    const val STARVED_MS = 10_000L
+    /** A host that hasn't answered for this long is left, when there's a spare */
+    const val UNREACHABLE_MS = 6_000L
+    /** ... once less than this is loaded: what the spare may take to get ready */
+    const val SPARE_AHEAD_MS = 20_000L
+
+    /** Whether the sound that plays is given up (`givenUp` in the spec) */
+    fun givenUp(silentMs: Long, unreachableMs: Long, aheadMs: Long, spare: Boolean): Boolean =
+        silentMs >= STARVED_MS || spare && unreachableMs >= UNREACHABLE_MS && aheadMs < SPARE_AHEAD_MS
+
     /** Copies whose lengths are this close lined up as they are, every one of 23; of the others half didn't */
     const val CLOSE_MS = 500L
     /** With less sound than this ahead, a low-token link may read the file whole in one answer (a [BorrowStream]) */
