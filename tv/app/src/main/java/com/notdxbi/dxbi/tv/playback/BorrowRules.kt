@@ -37,6 +37,15 @@ data class BorrowCandidate<T>(
 /** Result of choosing a winner and optional spare from fitting candidates */
 data class BorrowChoice<T>(val winner: T, val spare: T?, val allOverCapFallback: Boolean)
 
+/** Memory and concurrency limits for borrowed audio (`BorrowAudioSpec.lean`, section 9). */
+data class BorrowLimits(
+    val maxParallelOpens: Int = BorrowRules.MOST_COPIES,
+    val maxMp4IndexBytes: Long = 24L shl 20,
+    val maxMkvPartBytes: Long = 16L shl 20,
+    val maxBehindBytes: Long = Long.MAX_VALUE,
+    val allowed: Boolean = true,
+)
+
 /**
  * When the player borrows the sound of another copy, when it plays another copy instead, how often a host may be asked, and
  * what is read next. Pure, as proved in `vera/proofs/BorrowAudioSpec.lean`.
@@ -83,6 +92,40 @@ object BorrowRules {
     /** Parts of a file looked at on the way there: most come with a request that was made anyway */
     const val MOST_OPEN_STEPS = 40
     const val MAX_REQ_PER_SEC = 1.0
+    /** Headroom reserved alongside the TV's own video buffer before offering borrowed audio. */
+    const val TV_MIN_HEADROOM_BYTES = 48L shl 20
+    const val TV_MAX_MP4_INDEX_BYTES = 8L shl 20
+    const val TV_MAX_MKV_PART_BYTES = 8L shl 20
+    const val TV_WEAK_BEHIND_BYTES = 4L shl 20
+    const val TV_NORMAL_BEHIND_BYTES = 12L shl 20
+
+    /** Caps for borrowed audio by device class (`BorrowAudioSpec.lean`, section 9). */
+    fun limits(tv: Boolean, lowRam: Boolean, maxHeapBytes: Long): BorrowLimits {
+        if (!tv) return BorrowLimits()
+        val videoBufferBytes = veraTvBufferBytes(lowRam, maxHeapBytes).toLong()
+        val allowed = maxHeapBytes >= videoBufferBytes + TV_MIN_HEADROOM_BYTES
+        return if (lowRam) {
+            BorrowLimits(
+                maxParallelOpens = 2,
+                maxMp4IndexBytes = TV_MAX_MP4_INDEX_BYTES,
+                maxMkvPartBytes = TV_MAX_MKV_PART_BYTES,
+                maxBehindBytes = TV_WEAK_BEHIND_BYTES,
+                allowed = allowed,
+            )
+        } else {
+            BorrowLimits(
+                maxParallelOpens = if (maxHeapBytes < 256L shl 20) 2 else MOST_COPIES,
+                maxMp4IndexBytes = TV_MAX_MP4_INDEX_BYTES,
+                maxMkvPartBytes = TV_MAX_MKV_PART_BYTES,
+                maxBehindBytes = TV_NORMAL_BEHIND_BYTES,
+                allowed = allowed,
+            )
+        }
+    }
+
+    /** Whether TV borrowing is enabled: native TV Beta only, streaming progressive file, with heap headroom. */
+    fun tvPossible(nativeTv: Boolean, streaming: Boolean, allowed: Boolean): Boolean =
+        nativeTv && streaming && allowed
 
     /**
      * (BorrowAudioSpec.lean, section 8) [leftMs]: of the video, from where it is. [loading]: false when its buffer is full or

@@ -450,7 +450,7 @@ class BorrowMkv private constructor(
         /** The most one round asks for */
         private const val ROUND = 4L shl 20
         private const val MOST_BLOCK = 1 shl 20
-        private const val MOST_PART = 16 shl 20
+        internal const val MOST_PART = 16L shl 20
         private const val LOT_BYTES = 24L shl 20
         private const val BEFORE_US = 700_000L
 
@@ -496,7 +496,7 @@ class BorrowMkv private constructor(
             return out
         }
 
-        internal fun open(bytes: BorrowBytes, start: ByteArray): BorrowMkv {
+        internal fun open(bytes: BorrowBytes, start: ByteArray, maxPartBytes: Long = MOST_PART): BorrowMkv {
             val look = BorrowLook(bytes, start)
             fun at(place: Long, length: Int): ByteArray = look.at(place, length)
 
@@ -513,7 +513,7 @@ class BorrowMkv private constructor(
             var place = body
             var first = -1L
             fun whole(place: Long, head: Int, size: Long): ByteArray {
-                if (size > MOST_PART) throw BorrowRefused("its index is too large")
+                if (size > maxPartBytes) throw BorrowRefused("its index is too large")
                 return at(place + head, size.toInt())
             }
             while (first < 0) {

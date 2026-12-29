@@ -77,11 +77,15 @@ abstract class BorrowFile(val durationMs: Long, val sounds: List<Format>, val al
 
     companion object {
         /** Throws [BorrowRefused] for a file its sound can't be read from on its own */
-        fun open(bytes: BorrowBytes): BorrowFile {
+        fun open(
+            bytes: BorrowBytes,
+            maxMp4IndexBytes: Long = BorrowMp4.MOST_INDEX,
+            maxMkvPartBytes: Long = BorrowMkv.MOST_PART,
+        ): BorrowFile {
             val head = bytes.read(0, HEAD)
             return when {
-                head.size > 12 && String(head, 4, 4, Charsets.ISO_8859_1) == "ftyp" -> BorrowMp4.open(bytes, head)
-                head.size > 12 && head[0] == 0x1A.toByte() && head[1] == 0x45.toByte() && head[2] == 0xDF.toByte() -> BorrowMkv.open(bytes, head)
+                head.size > 12 && String(head, 4, 4, Charsets.ISO_8859_1) == "ftyp" -> BorrowMp4.open(bytes, head, maxMp4IndexBytes)
+                head.size > 12 && head[0] == 0x1A.toByte() && head[1] == 0x45.toByte() && head[2] == 0xDF.toByte() -> BorrowMkv.open(bytes, head, maxMkvPartBytes)
                 else -> throw BorrowRefused("neither MKV nor MP4")
             }
         }

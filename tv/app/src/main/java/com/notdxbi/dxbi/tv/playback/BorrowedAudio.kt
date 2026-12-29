@@ -52,7 +52,11 @@ class BorrowedAudio(
     private val onSubtitles: (BorrowCopySpec, Any, BorrowLink) -> Unit = { _, _, _ -> },
     /** [working] changed */
     private val onWorking: () -> Unit = {},
+    /** Device-class memory and concurrency limits (`BorrowRules.limits`). */
+    private val limits: BorrowLimits = BorrowLimits(),
 ) {
+    /** Called on the main thread when [languages], [looking], [getting], [failed], or [has] changes (for View menus like TV's `PlayerControls`). */
+    var onStateChanged: (() -> Unit)? = null
     /** What the menu shows under More languages; null until it was looked up */
     var languages by mutableStateOf<List<BorrowLanguage>?>(null)
         private set
@@ -93,6 +97,8 @@ class BorrowedAudio(
     /** The player's wait for it was reported */
     private var waitTold = false
     private var lastLog: BorrowLog.Entry? = null
+
+    private fun stateChanged() { onStateChanged?.invoke() }
 
     fun sources(all: MediaSource.Factory): MediaSource.Factory = if (possible) BorrowSource(all).also { sources = it } else all
 
@@ -180,10 +186,12 @@ class BorrowedAudio(
     fun look() {
         if (!possible || looking || languages != null) return
         looking = true
+        stateChanged()
         scope.launch {
             val list = page("phone.veraAudioElsewhere") as? JSONArray
             languages = list?.let { l -> (0 until l.length()).map { l.getJSONObject(it) }.map { BorrowLanguage(it.getString("name"), it.getString("code"), it.optString("region")) } }
             looking = false
+            stateChanged()
         }
     }
 
@@ -218,6 +226,7 @@ class BorrowedAudio(
         trying?.close()
         trying = null
         getting = null
+        stateChanged()
         onWorking()
         starvedMs = 0
         // (its sound was lost already, and now nothing takes over)
@@ -268,6 +277,7 @@ class BorrowedAudio(
         getting = language
         onWorking()
         failed -= language
+        stateChanged()
         asking = scope.launch {
             lengthMismatch = false
             val from = page("phone.veraAudioFrom", language.name) as? JSONObject
@@ -285,6 +295,7 @@ class BorrowedAudio(
                     videoHost = vHost,
                     stillAllowed = ::stillAllowed,
                     openOne = { copy, registerCancel, addStats -> openCandidate(copy, exoNow.duration, language, without, registerCancel, addStats) },
+                    maxCopies = limits.maxParallelOpens,
                 )
             } else {
                 BorrowOpenOutcome(null, null, 0L, 0, 0L, 0, 0, false)
@@ -353,9 +364,11 @@ class BorrowedAudio(
             when (answer) {
                 BorrowTurns.Answer.BORROW -> {
                     asking = null // (done with looking: from here on its spare may take over)
+                    stateChanged()
                     play(found!!, language, turn, keptSpare)
                 }
                 BorrowTurns.Answer.SWITCH -> {
+                    stateChanged()
                     remember(language)
                     PlaybackBus.veraSwitch = link
                     PlaybackBus.veraSwitchLabel = "${language.name} audio"
@@ -364,6 +377,7 @@ class BorrowedAudio(
                 }
                 BorrowTurns.Answer.STAY -> {
                     failed += language
+                    stateChanged()
                     host.flash(
                         if (mismatch) "${language.name} audio doesn't match this copy. Using its own."
                         else "Couldn't get ${language.name} audio for this one",
@@ -420,7 +434,7 @@ class BorrowedAudio(
         var made: BorrowTrack? = null
         var kept = false
         try {
-            val created = BorrowTrack(opened.file.reader(opened.trackIndex, link), opened.format, listener, link) { e ->
+            val created = BorrowTrack(opened.file.reader(opened.trackIndex, link), opened.format, listener, link, maxBehindBytes = limits.maxBehindBytes) { e ->
                 host.activity.runOnUiThread { made?.let { lost(it, e, link.lastHttpCode) } }
             }
             made = created
@@ -475,7 +489,7 @@ class BorrowedAudio(
 
     /** Off the main thread */
     private fun open(copy: BorrowCopySpec, link: BorrowLink, videoMs: Long, language: BorrowLanguage, lacks: () -> Unit): BorrowOpened? {
-        val file = BorrowFile.open(link)
+        val file = BorrowFile.open(link, maxMp4IndexBytes = limits.maxMp4IndexBytes, maxMkvPartBytes = limits.maxMkvPartBytes)
         file.subtitles?.let { if (stillAllowed()) onSubtitles(copy, it, link) }
         val spoken = file.sounds.map { spoken(it, plays(it)) }
         val at = BorrowRules.track(spoken, language)
@@ -518,6 +532,7 @@ class BorrowedAudio(
         trackTurn = turn
         starvedMs = 0
         has = language
+        stateChanged()
         remember(language)
         val useFfmpeg = sources.hasFfmpeg && new.format.sampleMimeType in FFMPEG_COMPILED
         val slotGroup = sources.activate(new, useFfmpeg)
@@ -621,7 +636,7 @@ class BorrowedAudio(
         var made: BorrowTrack? = null
         var kept = false
         try {
-            val created = BorrowTrack(promoted.file.reader(promoted.trackIndex, link), promoted.format, listener, link) { e ->
+            val created = BorrowTrack(promoted.file.reader(promoted.trackIndex, link), promoted.format, listener, link, maxBehindBytes = limits.maxBehindBytes) { e ->
                 host.activity.runOnUiThread { made?.let { lost(it, e, link.lastHttpCode) } }
             }
             made = created
@@ -662,6 +677,7 @@ class BorrowedAudio(
         which.close()
         sources?.clear()
         has = null
+        stateChanged()
         starvedMs = 0
         if (!turns.lost(trackTurn)) return false
         // With VeraTrackSelector masking standby slots, clearing the override cleanly falls back to the video's own without a reload.

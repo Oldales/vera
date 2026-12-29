@@ -105,7 +105,7 @@ class BorrowMp4 private constructor(
         private const val MOST_BYTES = 2 shl 20
         private const val LOT_US = 60_000_000L
         private const val MOST_MS = 120_000L
-        private const val MOST_INDEX = 24L shl 20
+        internal const val MOST_INDEX = 24L shl 20
         /** For all its tracks: eleven hours of AAC. Sound that isn't compressed has a sample for each sound wave's point */
         private const val MOST_SAMPLES = 2_000_000
 
@@ -128,7 +128,7 @@ class BorrowMp4 private constructor(
 
         private fun type(b: ByteBuffer, at: Int) = String(CharArray(4) { (b.get(at + it).toInt() and 0xff).toChar() })
 
-        internal fun open(bytes: BorrowBytes, head: ByteArray): BorrowMp4 {
+        internal fun open(bytes: BorrowBytes, head: ByteArray, maxIndexBytes: Long = MOST_INDEX): BorrowMp4 {
             // (the index is before the picture and sound, or after)
             var at = 0L
             val look = BorrowLook(bytes, head)
@@ -141,7 +141,7 @@ class BorrowMp4 private constructor(
                 var size = b.getInt(0).toLong() and 0xffffffffL
                 if (size == 1L) size = b.getLong(8)
                 if (type(b, 4) == "moov") {
-                    if (size < 16 || size > MOST_INDEX) throw BorrowRefused("its index is too large")
+                    if (size < 16 || size > maxIndexBytes) throw BorrowRefused("its index is too large")
                     moov = look.at(at, size.toInt())
                     break
                 }

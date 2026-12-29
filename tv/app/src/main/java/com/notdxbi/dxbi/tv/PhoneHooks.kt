@@ -235,6 +235,8 @@ interface PlayerHooks {
     fun player(builder: ExoPlayer.Builder, sources: androidx.media3.exoplayer.source.DefaultMediaSourceFactory) {}
     /** Vera: the player's videos, with a sound track that isn't in the file (BorrowSource) */
     fun sources(own: androidx.media3.exoplayer.source.MediaSource.Factory): androidx.media3.exoplayer.source.MediaSource.Factory = own
+    /** Vera: borrowed audio controller exposed to TV [PlayerControls]; null on web TV or phone (which receives it directly). */
+    val borrowed: com.notdxbi.dxbi.tv.playback.BorrowedAudio? get() = null
     /** Real display format for an active borrowed-audio standby slot; null for inactive slots. */
     fun standbyFormat(id: String): androidx.media3.common.Format? = null
     /** Vera: [url] is one of another copy's subtitles, which only [readBorrowedSubtitle] can read */

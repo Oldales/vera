@@ -18,6 +18,7 @@ import java.io.IOException
 @OptIn(UnstableApi::class)
 class BorrowTrack(
     private val reader: BorrowReader, format: Format, private val listener: VeraSoundListener?, private val link: BorrowLink?,
+    private val maxBehindBytes: Long = Long.MAX_VALUE,
     private val lost: (IOException) -> Unit,
 ) {
     val format: Format = format.buildUpon().setId(ID).setSelectionFlags(0).build()
@@ -232,12 +233,24 @@ class BorrowTrack(
         if (!told) lost(e)
     }
 
-    private fun take(more: List<BorrowSample>) {
+    internal fun retainedBehindBytes(): Long = synchronized(lock) { (0 until at).sumOf { samples[it].data.size.toLong() } }
+
+    internal fun take(more: List<BorrowSample>) {
         for (s in more) if (s.timeUs >= from - NEAR_US) samples += s
-        // (a little is kept behind, for a jump back of ten seconds)
-        val old = samples.getOrNull(minOf(at, samples.size - 1))?.timeUs?.minus(BEHIND_US) ?: return
-        val gone = samples.indexOfFirst { it.timeUs >= old }.coerceAtMost(at)
-        if (gone > 500) { samples.subList(0, gone).clear(); at -= gone; heard = (heard - gone).coerceAtLeast(0) }
+        // (a little is kept behind, for a jump back of ten seconds; bounded by bytes on TV boxes)
+        val safeAt = minOf(at, samples.size - 1)
+        val old = samples.getOrNull(safeAt)?.timeUs?.minus(BEHIND_US) ?: return
+        var gone = samples.indexOfFirst { it.timeUs >= old }.let { if (it < 0) at else it.coerceAtMost(at) }
+        if (maxBehindBytes < Long.MAX_VALUE && at > 0) {
+            var kept = 0L
+            for (i in gone until at) kept += samples[i].data.size
+            while (kept > maxBehindBytes && gone < at) {
+                kept -= samples[gone].data.size
+                gone++
+            }
+        }
+        val trimNow = gone > 500 || (maxBehindBytes < Long.MAX_VALUE && gone > 0)
+        if (trimNow) { samples.subList(0, gone).clear(); at -= gone; heard = (heard - gone).coerceAtLeast(0) }
     }
 
     /** What the subtitles are synced by: also what came before the player took this track */

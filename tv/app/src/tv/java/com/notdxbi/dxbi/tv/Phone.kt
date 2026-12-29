@@ -40,8 +40,11 @@ import com.notdxbi.dxbi.tv.tvui.TvApp
 import com.notdxbi.dxbi.tv.tvui.TvPageLoad
 import com.notdxbi.dxbi.tv.tvui.focus.TvHost
 import com.notdxbi.dxbi.tv.tvui.tvWeak
+import com.notdxbi.dxbi.tv.playback.BorrowRules
+import com.notdxbi.dxbi.tv.playback.BorrowedAudio
 import com.notdxbi.dxbi.tv.playback.VeraNetSpeed
 import com.notdxbi.dxbi.tv.playback.VeraPlayback
+import com.notdxbi.dxbi.tv.playback.VeraPlayerPrefs
 
 /**
  * dx.bi TV has none of the phone app's UI parts (they're src/mobile's); TV playback hooks join through [TvPlayerHooks].
@@ -52,6 +55,9 @@ object Phone {
     /** The screens' way into the page (null while the page is what shows) */
     private var engine: Engine? = null
     private var page: TvPageLoad? = null
+    /** Live [Stremio] instance while native TV screens are attached (null on released web TV). */
+    @Volatile
+    internal var stremio: Stremio? = null
 
     /** What the remote's keys go to while the native screens are up ([TvApp] puts it here) */
     internal var remote: TvHost? = null
@@ -210,11 +216,27 @@ object Phone {
 @UnstableApi
 private class TvPlayerHooks(private val host: PlayerHost, stream: JSONObject) : PlayerHooks {
     private val veraPlayback by lazy { VeraPlayback(host, stream, saved = false, tv = true) }
+    private val prefs by lazy { VeraPlayerPrefs(host.activity, stream.optString("viewer"), stream.optString("veraTitle").ifEmpty { stream.optString("metaId") }) }
+    private val borrowLimits by lazy { BorrowRules.limits(tv = true, lowRam = tvWeak(host.activity), maxHeapBytes = Runtime.getRuntime().maxMemory()) }
+    private val borrowedAudio: BorrowedAudio by lazy {
+        BorrowedAudio(
+            host, stream, prefs, listener = null,
+            possible = BorrowRules.tvPossible(BuildConfig.NATIVE_TV, veraPlayback.streaming, borrowLimits.allowed),
+            onWait = veraPlayback::reloading,
+            limits = borrowLimits,
+        )
+    }
     private var session: MediaSession? = null
 
+    override val borrowed: BorrowedAudio? get() = if (BuildConfig.NATIVE_TV) borrowedAudio else null
+    override val heard: String? get() = if (BuildConfig.NATIVE_TV) borrowedAudio.heard else null
+    override fun sources(own: androidx.media3.exoplayer.source.MediaSource.Factory): androidx.media3.exoplayer.source.MediaSource.Factory =
+        if (BuildConfig.NATIVE_TV) borrowedAudio.sources(own) else own
+    override fun standbyFormat(id: String) = if (BuildConfig.NATIVE_TV) borrowedAudio.slotFormat(id) else null
     override fun dataSource(online: DataSource.Factory): DataSource.Factory = veraPlayback.dataSource(online)
     override fun started(exo: ExoPlayer, controls: Controls) {
         veraPlayback.started(exo)
+        if (BuildConfig.NATIVE_TV) borrowedAudio.start(exo)
         if (host.activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
             ensureSession(exo)
         }
@@ -247,6 +269,7 @@ private class TvPlayerHooks(private val host: PlayerHost, stream: JSONObject) : 
     override fun reloading() = veraPlayback.reloading()
     override val waiting: Boolean get() = veraPlayback.waiting
     override fun release() {
+        if (BuildConfig.NATIVE_TV) borrowedAudio.release()
         veraPlayback.release()
         session?.release()
         session = null

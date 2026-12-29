@@ -77,9 +77,10 @@ internal object BorrowPool {
         openOne: suspend (copy: BorrowCopySpec, registerCancel: (() -> Unit) -> Unit, addStats: (Int, Long) -> Unit) -> BorrowOpened?,
         openMs: Long = OPEN_MS,
         settleMs: Long = SETTLE_MS,
+        maxCopies: Int = BorrowRules.MOST_COPIES,
         nowMs: () -> Long = { System.nanoTime() / 1_000_000 },
     ): BorrowOpenOutcome {
-        val list = copies.take(BorrowRules.MOST_COPIES)
+        val list = copies.take(maxCopies.coerceIn(1, BorrowRules.MOST_COPIES))
         if (list.isEmpty() || !stillAllowed()) {
             return BorrowOpenOutcome(null, null, 0L, 0, 0L, 0, 0, false)
         }
