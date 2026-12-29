@@ -246,6 +246,12 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   first that fits is the best that fits. `qualities` stays one row a resolution. The loading screen's switch is *lent*
   (`veraLast.lend`): not kept, nobody blamed, and the next episode goes by `lentFrom`. An offer's switch carries its
   bitrate cap (`veraSwitchMaxMbps`), a pick from Quality has none.
+- **The loading screen's button** (`PreparedSwitchSpec.lean`; the phone only): `VeraSlowStart.classifyStartup` says why a start is
+  slow, and no button shows before a copy answered. `phone.veraPrepareSwitch` asks them one by one with `veraLink` (`route-health.js`:
+  3 for a button, 6 for a playback; asking a copy that isn't ready can start a download, so those never are) and `stillSo` looks
+  again when the answer comes. The tap plays that very copy (`exact`), never a stand-in. *Try another source* is offered once:
+  `veraSourceTries` goes along with whatever replaces a playback, except a pick from Quality. A saved speed counts as this
+  network's only when it was measured in this run on this Wi-Fi or cable (`measuredOn`), else for half an hour.
 - **Many subtitle lines at once:** Media3's renderer reads one line each time it draws, too few after a jump into a scene
   with a sign per frame. `DelayedText.kt` reads on until it's in time, 64 lines at most while it plays (`SubtitleReadSpec.lean`).
 - **Tracks that don't play aren't loaded** (`setLoadOnlySelectedTracks` in `VeraPlayback.kt`), so Media3 has nothing of an

@@ -194,6 +194,9 @@ describe("phone.veraPrepareSwitch", () => {
   test("nothing over a change of viewer, a kids profile's hidden title, or a redirect that isn't allowed", async () => {
     const p = page([now(), item("good", "two.example")], { good: () => { p.who.viewer = "w"; return "ok"; } });
     assert.equal((await p.ask("source")).picked, null, "another viewer now");
+    const late = page([now(), item("good", "two.example")]);
+    late.ctx.veraPlayerLinkVerdict = async () => { late.who.viewer = "w"; return { verdict: "allow" }; };
+    assert.equal((await late.ask("source")).picked, null, "another viewer during the last look");
     const kids = page([now(), item("good", "two.example")], {}, { kids: true });
     assert.deepEqual([(await kids.ask("source")).picked, kids.asked], [null, []]);
     const leads = page([now(), item("good", "two.example")], { good: "https://cdn.example/Show.S01E02.XXX.1080p.mkv" });
