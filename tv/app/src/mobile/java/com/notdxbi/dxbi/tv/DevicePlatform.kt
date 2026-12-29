@@ -3,9 +3,11 @@ package com.notdxbi.dxbi.tv
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import com.notdxbi.dxbi.tv.phone.Stremio
 import com.notdxbi.dxbi.tv.phone.StreamOption
 import com.notdxbi.dxbi.tv.phone.ui.library.VeraSaved
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraAppIcon
+import com.notdxbi.dxbi.tv.playback.BorrowSubtitleMkv
 import com.notdxbi.dxbi.tv.playback.CastMediaSpec
 import org.json.JSONObject
 
@@ -44,4 +46,11 @@ internal object DevicePlatform : VeraPlatform {
         VeraSaved.onSignOut(context)
         Handler(Looper.getMainLooper()).post { Cast.forget(context) }
     }
+
+    override fun stremio(): Stremio? = VeraSaved.stremio
+
+    override fun indexBorrowSubtitles(
+        body: Long, first: Long, fileSize: Long, scale: Long,
+        tracks: ByteArray, cues: ByteArray, durationMs: Long, attachmentsAt: Long,
+    ): Any? = BorrowSubtitleMkv.indexOrNull(body, first, fileSize, scale, tracks, cues, durationMs, attachmentsAt)
 }

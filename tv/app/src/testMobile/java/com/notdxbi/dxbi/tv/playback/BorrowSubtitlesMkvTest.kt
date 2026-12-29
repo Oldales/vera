@@ -170,7 +170,7 @@ class BorrowSubtitlesMkvTest {
     @Test fun `subtitles that make no sense don't cost a copy its sound`() {
         val film = file("lines.mkv")
         val good = BorrowFile.open(HeldBytes(film))
-        assertEquals(2, good.subtitles!!.tracks.size)
+        assertEquals(2, (good.subtitles as BorrowSubtitleIndex).tracks.size)
         // (the first subtitle line's cluster, in the index: CueTrack 3, then CueClusterPosition)
         val cues = String(film, Charsets.ISO_8859_1).let { it.indexOf("\u00F7\u0081\u0003\u00F1", it.lastIndexOf("\u001C\u0053\u00BB\u006B")) }
         assertTrue(cues > 0)

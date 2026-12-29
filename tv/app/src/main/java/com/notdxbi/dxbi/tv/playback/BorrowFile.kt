@@ -72,8 +72,8 @@ abstract class BorrowFile(val durationMs: Long, val sounds: List<Format>, val al
     open fun reader(sound: Int, bytes: BorrowBytes): BorrowReader = reader(sound)
     /** Estimated steady-state request cost for borrowing track [sound]; null if unknown */
     open fun cost(sound: Int): BorrowCost? = null
-    /** Its text subtitles, which its index says all of: they cost no request. Only an MKV's. */
-    open val subtitles: BorrowSubtitleIndex? = null
+    /** Its text subtitles, which its index says all of: they cost no request. Only an MKV's (phone: `BorrowSubtitleIndex`). */
+    open val subtitles: Any? = null
 
     companion object {
         /** Throws [BorrowRefused] for a file its sound can't be read from on its own */

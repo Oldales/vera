@@ -1,6 +1,7 @@
 package com.notdxbi.dxbi.tv
 
 import android.content.Context
+import com.notdxbi.dxbi.tv.phone.Stremio
 import com.notdxbi.dxbi.tv.phone.StreamOption
 import org.json.JSONObject
 
@@ -46,4 +47,13 @@ internal interface VeraPlatform {
 
     /** Signed out, or another account: what the downloads kept about the last one goes */
     fun signedOut(context: Context)
+
+    /** The live Stremio instance on devices with native screens; null elsewhere */
+    fun stremio(): Stremio? = null
+
+    /** Reads an MKV's text subtitle index on devices that borrow subtitles (phone); null elsewhere. */
+    fun indexBorrowSubtitles(
+        body: Long, first: Long, fileSize: Long, scale: Long,
+        tracks: ByteArray, cues: ByteArray, durationMs: Long, attachmentsAt: Long,
+    ): Any? = null
 }

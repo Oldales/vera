@@ -11,14 +11,14 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.decoder.ffmpeg.CastFfmpegDecoder
+import androidx.media3.decoder.ffmpeg.FfmpegLibrary
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.MediaSource
 import com.notdxbi.dxbi.tv.BuildConfigVersion
+import com.notdxbi.dxbi.tv.DevicePlatform
 import com.notdxbi.dxbi.tv.PlaybackBus
 import com.notdxbi.dxbi.tv.PlayerHost
 import com.notdxbi.dxbi.tv.diagnostics.VeraHttp
-import com.notdxbi.dxbi.tv.phone.ui.library.VeraSaved
 import java.io.IOException
 import java.util.Collections
 import java.util.concurrent.TimeUnit
@@ -49,7 +49,7 @@ class BorrowedAudio(
     /** The player waits for this sound, not for the video's connection */
     private val onWait: () -> Unit,
     /** A copy that was opened has text subtitles too ([BorrowedSubtitles.remember]). Off the main thread. */
-    private val onSubtitles: (BorrowCopySpec, BorrowSubtitleIndex, BorrowLink) -> Unit = { _, _, _ -> },
+    private val onSubtitles: (BorrowCopySpec, Any, BorrowLink) -> Unit = { _, _, _ -> },
     /** [working] changed */
     private val onWorking: () -> Unit = {},
 ) {
@@ -171,7 +171,7 @@ class BorrowedAudio(
     private suspend fun page(method: String, vararg more: Any): Any? {
         val what = JSONObject().put("type", stream.optString("metaType")).put("metaId", stream.optString("veraTitle"))
             .put("videoId", stream.optString("videoId")).put("hash", stream.optString("hash"))
-        val app = VeraSaved.stremio ?: return null
+        val app = DevicePlatform.stremio() ?: return null
         val who = stream.optString("viewer")
         return if (who.isEmpty()) app.veraCall(method, what, *more) else app.veraCallForViewer(who, method, what, *more)
     }
@@ -238,11 +238,11 @@ class BorrowedAudio(
 
     private fun viewerMatches(): Boolean {
         val who = stream.optString("viewer")
-        return who.isEmpty() || VeraSaved.stremio?.viewer?.value?.id == who
+        return who.isEmpty() || DevicePlatform.stremio()?.viewer?.value?.id == who
     }
 
     private fun stillAllowed(): Boolean = viewerMatches() && (!stream.optBoolean("veraAdultAllowed") ||
-        VeraSaved.stremio?.veraAdultOn(stream.optString("viewer")) == true)
+        DevicePlatform.stremio()?.veraAdultOn(stream.optString("viewer")) == true)
 
     private fun videoHost(): String =
         stream.optString("resolvedUrl").toHttpUrlOrNull()?.host
@@ -503,7 +503,7 @@ class BorrowedAudio(
         )
     }
 
-    private fun plays(f: Format): Boolean = f.sampleMimeType in PHONES_PLAY || CastFfmpegDecoder.plays(f.sampleMimeType) && f.sampleMimeType !in NOT_ALONE
+    private fun plays(f: Format): Boolean = f.sampleMimeType in PHONES_PLAY || f.sampleMimeType?.let { FfmpegLibrary.supportsFormat(it) && it !in NOT_ALONE } == true
 
     // ---- Playing it
 

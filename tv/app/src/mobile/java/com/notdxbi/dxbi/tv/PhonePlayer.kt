@@ -25,6 +25,7 @@ import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import com.notdxbi.dxbi.tv.phone.ui.library.VeraSaved
+import com.notdxbi.dxbi.tv.playback.BorrowSubtitleIndex
 import com.notdxbi.dxbi.tv.playback.BorrowSubtitlePlayer
 import com.notdxbi.dxbi.tv.playback.BorrowSubtitleRules
 import com.notdxbi.dxbi.tv.playback.BorrowTrack
@@ -150,7 +151,7 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
             host, stream, prefs, sync,
             possible = offlineId == null && veraSavedId == null && veraPlayback.streaming,
             onWait = veraPlayback::reloading,
-            onSubtitles = { copy, index, link -> borrowedSubs.remember(copy, index, link.size, link.ledUrl, link.lastDispositions) },
+            onSubtitles = { copy, index, link -> (index as? BorrowSubtitleIndex)?.let { borrowedSubs.remember(copy, it, link.size, link.ledUrl, link.lastDispositions) } },
             onWorking = ::subtitlesWait,
         )
     }

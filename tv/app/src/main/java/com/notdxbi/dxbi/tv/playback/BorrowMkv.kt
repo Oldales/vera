@@ -1,6 +1,7 @@
 package com.notdxbi.dxbi.tv.playback
 
 import androidx.annotation.OptIn
+import com.notdxbi.dxbi.tv.DevicePlatform
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
@@ -21,7 +22,7 @@ class BorrowMkv private constructor(
     private val tracks: List<Track>, private val starts: LongArray, private val timesUs: LongArray, private val scale: Long,
     all: Boolean, private val allTracks: List<TrackMeta> = emptyList(),
     private val fileSize: Long = bytes.size,
-    override val subtitles: BorrowSubtitleIndex? = null,
+    override val subtitles: Any? = null,
 ) : BorrowFile(durationMs, sounds, all) {
 
     /** [lasts]: how long one of several sounds in a block is, in nanoseconds. [before]: bytes every one of them begins with. */
@@ -603,7 +604,7 @@ class BorrowMkv private constructor(
                 sounds += if (roles == 0) format else format.buildUpon().setRoleFlags(format.roleFlags or roles).build()
             }
             val durationMs = (lasts * scale / 1_000_000).toLong()
-            val subtitles = BorrowSubtitleMkv.indexOrNull(body, first, bytes.size, scale, tracks, cues, durationMs, attachmentsAt)
+            val subtitles = DevicePlatform.indexBorrowSubtitles(body, first, bytes.size, scale, tracks, cues, durationMs, attachmentsAt)
             return BorrowMkv(bytes, durationMs, sounds, known, times.keys.toLongArray(), timesUs, scale, all = sounds.size == spoken, allTracks = allTracks, fileSize = bytes.size, subtitles = subtitles)
         }
 
