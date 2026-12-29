@@ -402,7 +402,7 @@ class SubtitleSync(
     private companion object {
         const val TAG = "VeraSync"
         /** What the player puts before a file's id, once it has it next to the video */
-        val PLACE = Regex("^\\d+:(?=(stream|addon):)")
+        val PLACE = Regex("^\\d+:(?=(stream|addon|copy):)")
         fun fileId(trackId: String) = trackId.replace(PLACE, "")
         /** Media3 puts this before the ids of a video's own tracks when it has subtitle files next to it */
         const val OWN = "0:"

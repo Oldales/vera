@@ -819,12 +819,9 @@ class PlayerActivity : AppCompatActivity() {
             drawNow = { exo.createMessage { _, _ -> }.send() },
             // (one the player picked by itself: another may do)
             failed = { sub ->
-                if (extras?.isBorrowedSubtitle(sub.url) == true) {
-                    extras?.onBorrowedSubtitleFailed(sub.url)
-                    host.flash("Couldn't load subtitles from another copy", 3500)
-                } else if (!controls.lateSubtitleFailed(sub)) {
-                    host.flash("Couldn't load subtitles", 2500)
-                }
+                // (another copy's: always the viewer's own pick, and the menu says so too)
+                val say = if (extras?.isBorrowedSubtitle(sub.url) == true) extras?.borrowedSubtitleFailed(sub.url) == true else !controls.lateSubtitleFailed(sub)
+                if (say) host.flash("Couldn't load subtitles", 2500)
             },
         )
         val subtitles = mutableListOf<MediaItem.SubtitleConfiguration>()
@@ -1815,6 +1812,7 @@ class PlayerActivity : AppCompatActivity() {
                     (0 until g.length).firstOrNull { g.isTrackSelected(it) }?.let { g.getTrackFormat(it).id }
                 } ?: return null
             lateSubs.subtitleIn(selectedId)?.let { sub ->
+                // (a copy of the same length has the right timing already)
                 if (sub.sameLength && extras?.isBorrowedSubtitle(sub.url) == true) return null
                 // (by the file's own name: its slot gets other files)
                 val id = VeraSubtitles.lateId(sub)
@@ -1829,7 +1827,7 @@ class PlayerActivity : AppCompatActivity() {
 
         override fun readSubtitles(file: SubtitleFile, toShow: Boolean): VeraSubtitleFile? {
             if (extras?.isBorrowedSubtitle(file.url) == true) {
-                return extras?.readBorrowedSubtitle(file.url, toShow, signStage, signLines)
+                return extras?.readBorrowedSubtitle(file.url, signStage, signLines)
             }
             val from = subtitleSource ?: return null
             VeraStreamHeaderInterceptor.recordSubtitleUrl(externalSubtitleUrls, file.url)
@@ -1882,16 +1880,28 @@ class PlayerActivity : AppCompatActivity() {
             lateSubs.formatFor(id) ?: extras?.standbyFormat(id)
 
         override fun addLateSubtitles(more: List<LateSubtitle>) {
-            if (more.isEmpty() || textSwitch == null) return
-            val have = lateSubtitles.map { it.url }.toMutableSet()
-            val added = more.filter { have.add(it.url) }
-            if (added.isNotEmpty()) {
-                lateSubtitles = lateSubtitles + added
-                if (::controls.isInitialized) controls.lateSubtitlesUpdated(lateSubtitles)
+            // (only [textSwitch] can turn them on)
+            if (textSwitch == null) return
+            lateSubtitles = (lateSubtitles + more).distinctBy { it.url }
+            controls.lateSubtitlesUpdated(lateSubtitles)
+        }
+
+        override fun dropBorrowedSubtitles() {
+            val exo = player ?: return
+            fun borrowed(sub: LateSubtitle) = extras?.isBorrowedSubtitle(sub.url) == true
+            textSwitch?.cancel()
+            val on = exo.trackSelectionParameters.overrides.keys.firstNotNullOfOrNull { lateSubs.subtitleIn(it.id) }
+            if (on != null && borrowed(on)) {
+                exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
+                    .clearOverridesOfType(C.TRACK_TYPE_TEXT).setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
             }
+            lateSubs.forget(::borrowed)
+            lateSubtitles = lateSubtitles.filterNot(::borrowed)
+            controls.lateSubtitlesUpdated(lateSubtitles)
         }
 
         override fun userSubtitleAction() {
+            extras?.borrowedSubtitlePicked(null)
             initialAutoTextPending = false
             pendingSelectSubId = null
             textSwitch?.cancel()
@@ -1902,17 +1912,9 @@ class PlayerActivity : AppCompatActivity() {
         if (player == null) return
         val list = if (all.isNotEmpty()) all else lateSubtitles
         val candidates = (list + chosen).distinctBy { it.url }
-        for (s in candidates) {
-            if (extras?.isBorrowedSubtitle(s.url) != true) VeraStreamHeaderInterceptor.recordSubtitleUrl(externalSubtitleUrls, s.url)
-        }
-        val switch = textSwitch ?: run {
-            if (extras?.isBorrowedSubtitle(chosen.url) == true) {
-                extras?.onBorrowedSubtitleFailed(chosen.url)
-                host.flash("Couldn't load subtitles from another copy", 3500)
-                return
-            }
-            return attachLateSubtitlesByReload(chosen, candidates)
-        }
+        for (s in candidates) if (extras?.isBorrowedSubtitle(s.url) != true) VeraStreamHeaderInterceptor.recordSubtitleUrl(externalSubtitleUrls, s.url)
+        val switch = textSwitch ?: return attachLateSubtitlesByReload(chosen, candidates)
+        if (extras?.isBorrowedSubtitle(chosen.url) == true) extras?.borrowedSubtitlePicked(chosen.url)
         // (all of them stay to choose from)
         if (lateSubtitles.none { it.url == chosen.url }) lateSubtitles = candidates
         switch.show(chosen)

@@ -140,6 +140,12 @@ stays and only the sound comes from the other file when the two fit; otherwise t
 **How often a host is asked.** TorBox locks a home address out for an hour at about 300 requests a minute, whatever their size.
 `BorrowPace` therefore allows one host 150 at once and then one a second. Never test against a real host without it.
 
+**Subtitles from another copy.** Opening the Subtitles menu reads the start and the index of at most two other MKV copies (2 requests each,
+none for one that was opened for its sound) and lists their text subtitles. A tap reads that track's lines, and an ASS track's fonts,
+which reach libass before the track shows. They come from the same allowance, but leave 20 requests of it to the sound. A copy
+with another length is only listed while Auto-sync is on and within 10%. Pictures as subtitles (PGS, VobSub) and tracks the file's
+index doesn't name can't be read this way. Numbers go to logcat as `VeraBorrowSub`.
+
 **What was measured** (modern episodes, before this was built): all 23 pairs of web releases with the same length lined up as they
 are, and the median distance between a dub and the original sound was 10 ms. Of the pairs with other lengths half didn't, which is why those switch. Reading only the
 sound took 3 to 17% of the file, least in large ones.

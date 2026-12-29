@@ -191,8 +191,10 @@ interface PlayerHost {
     fun reload(choose: (ExoPlayer) -> Unit) {}
     /** Real format for an active reload-free standby slot (late subtitle or borrowed audio); null hides inactive slots. */
     fun standbyFormat(id: String): androidx.media3.common.Format? = null
-    /** Adds late subtitle entries discovered after startup (e.g. from another MKV copy). */
+    /** Vera: subtitles found while the video plays, in another copy of it: they join those to choose from */
     fun addLateSubtitles(more: List<LateSubtitle>) {}
+    /** Vera: none of another copy may be shown any more; one that is on goes off */
+    fun dropBorrowedSubtitles() {}
     /** The viewer picked a subtitle or turned them off: one still on its way isn't wanted any more */
     fun userSubtitleAction() {}
 }
@@ -233,16 +235,16 @@ interface PlayerHooks {
     fun sources(own: androidx.media3.exoplayer.source.MediaSource.Factory): androidx.media3.exoplayer.source.MediaSource.Factory = own
     /** Real display format for an active borrowed-audio standby slot; null for inactive slots. */
     fun standbyFormat(id: String): androidx.media3.common.Format? = null
-    /** Vera: whether [url] belongs to subtitles borrowed from another copy (`borrow-sub://`). */
+    /** Vera: [url] is one of another copy's subtitles, which only [readBorrowedSubtitle] can read */
     fun isBorrowedSubtitle(url: String): Boolean = false
-    /** Whether a borrowed subtitle is already loaded in memory (so SubtitleSync may reference it safely). */
+    /** It's here already, so reading it asks nothing of anyone */
     fun isBorrowedSubtitleLoaded(url: String): Boolean = false
-    /** Reads a borrowed subtitle track off the main thread; registers ASS fonts on [signStage] when [toShow]. */
-    fun readBorrowedSubtitle(url: String, toShow: Boolean, signStage: com.notdxbi.dxbi.tv.playback.VeraSignStage?, signLines: com.notdxbi.dxbi.tv.playback.VeraSignLines): com.notdxbi.dxbi.tv.playback.VeraSubtitleFile? = null
-    /** Records failure of a borrowed subtitle pick so the menu can show its status without retrying blindly. */
-    fun onBorrowedSubtitleFailed(url: String) {}
-    /** Called when a borrowed subtitle begins or finishes loading. */
-    fun onBorrowedSubtitleShown(url: String) {}
+    /** Off the main thread. [signStage] gets its fonts before this answers. Null for one that can't be had, or wasn't [borrowedSubtitlePicked]. */
+    fun readBorrowedSubtitle(url: String, signStage: com.notdxbi.dxbi.tv.playback.VeraSignStage?, signLines: com.notdxbi.dxbi.tv.playback.VeraSignLines): com.notdxbi.dxbi.tv.playback.VeraSubtitleFile? = null
+    /** The viewer picked [url]; null: another subtitle, or none */
+    fun borrowedSubtitlePicked(url: String?) {}
+    /** One that was picked couldn't be had */
+    fun borrowedSubtitleFailed(url: String): Boolean = false
     /** Vera: the language of the sound that plays, when it isn't the video's own; else null */
     val heard: String? get() = null
     /** True when the hook deals with [error] itself; [close] closes as the player would have */

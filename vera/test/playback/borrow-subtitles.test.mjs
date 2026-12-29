@@ -68,6 +68,19 @@ describe("veraSubtitleCopies", () => {
     assert.deepEqual(got.map((x) => x.url), [dup.st.url, webPlain.st.url, bluray.st.url]);
   });
 
+  it("puts copies that were opened for their sound first, also before the same file elsewhere", () => {
+    const now = item("now", "https://a.example/now.mkv");
+    const best = item("best", "https://a.example/best.mkv", {}, { filename: "show.WEB-DL.MultiSub.mkv" });
+    const mirror = item("mirror", "https://b.example/same.mkv", {}, { filename: "same.MultiSub.mkv" });
+    const opened = item("opened", "https://a.example/same", { source: "BluRay", rate: 30 }, { filename: "same" });
+    const more = { dedupe: (x) => (x.st.url.includes("same") ? "same-file" : x.st.url) };
+    const urls = (extra) => veraSubtitleCopies([now, best, mirror, opened], opts(now, { ...more, ...extra })).map((x) => x.url);
+    assert.deepEqual(urls({ opened: [opened.st.url] }), [opened.st.url, best.st.url]);
+    assert.deepEqual(urls({}), [best.st.url, mirror.st.url]);
+    // One that may no longer be watched isn't given back for having been opened.
+    assert.deepEqual(urls({ opened: [opened.st.url], allowed: (x) => x !== opened }), [best.st.url, mirror.st.url]);
+  });
+
   it("forwards proxyHeaders per donor copy", () => {
     const now = item("now", "https://a.example/now.mkv");
     const donor = item("d", "https://b.example/d.mkv", {}, {

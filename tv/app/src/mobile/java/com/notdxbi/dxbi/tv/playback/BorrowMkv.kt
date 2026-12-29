@@ -21,7 +21,7 @@ class BorrowMkv private constructor(
     private val tracks: List<Track>, private val starts: LongArray, private val timesUs: LongArray, private val scale: Long,
     all: Boolean, private val allTracks: List<TrackMeta> = emptyList(),
     private val fileSize: Long = bytes.size,
-    override val subtitleIndex: BorrowSubtitleIndex? = null,
+    override val subtitles: BorrowSubtitleIndex? = null,
 ) : BorrowFile(durationMs, sounds, all) {
 
     /** [lasts]: how long one of several sounds in a block is, in nanoseconds. [before]: bytes every one of them begins with. */
@@ -434,6 +434,7 @@ class BorrowMkv private constructor(
         private const val INFO = 0x1549A966L
         private const val TRACKS = 0x1654AE6BL
         private const val CUES = 0x1C53BB6BL
+        private const val ATTACHMENTS = 0x1941A469L
         private const val UNKNOWN = -1L
 
         /** The longest head of a block, and what's in it before the sound */
@@ -508,7 +509,6 @@ class BorrowMkv private constructor(
             var cues: ByteArray? = null
             var cuesAt = -1L
             var attachmentsAt = -1L
-            var attachmentsSize = 0L
             var place = body
             var first = -1L
             fun whole(place: Long, head: Int, size: Long): ByteArray {
@@ -527,19 +527,17 @@ class BorrowMkv private constructor(
                     INFO -> info = whole(place, head, size.first)
                     TRACKS -> tracks = whole(place, head, size.first)
                     CUES -> cues = whole(place, head, size.first)
-                    0x1941A469L -> {
-                        attachmentsAt = place
-                        attachmentsSize = size.first
-                    }
+                    ATTACHMENTS -> attachmentsAt = place
                     SEEK_HEAD -> whole(place, head, size.first).let { b ->
                         for (seek in parts(b, 0, b.size)) if (seek.id == 0x4DBBL) {
                             val say = parts(b, seek.from, seek.to)
                             val what = say.firstOrNull { it.id == 0x53ABL } ?: continue
                             val where = say.firstOrNull { it.id == 0x53ACL } ?: continue
-                            val targetId = uint(b, what.from, what.to - what.from)
-                            val targetOff = body + uint(b, where.from, where.to - where.from)
-                            if (targetId == CUES) cuesAt = targetOff
-                            else if (targetId == 0x1941A469L && attachmentsAt < 0L) attachmentsAt = targetOff
+                            val at = body + uint(b, where.from, where.to - where.from)
+                            when (uint(b, what.from, what.to - what.from)) {
+                                CUES -> cuesAt = at
+                                ATTACHMENTS -> attachmentsAt = at
+                            }
                         }
                     }
                 }
@@ -605,8 +603,8 @@ class BorrowMkv private constructor(
                 sounds += if (roles == 0) format else format.buildUpon().setRoleFlags(format.roleFlags or roles).build()
             }
             val durationMs = (lasts * scale / 1_000_000).toLong()
-            val subIndex = BorrowSubtitleMkv.index(body, first, bytes.size, scale, tracks, cues, durationMs, attachmentsAt, attachmentsSize)
-            return BorrowMkv(bytes, durationMs, sounds, known, times.keys.toLongArray(), timesUs, scale, all = sounds.size == spoken, allTracks = allTracks, fileSize = bytes.size, subtitleIndex = subIndex)
+            val subtitles = BorrowSubtitleMkv.indexOrNull(body, first, bytes.size, scale, tracks, cues, durationMs, attachmentsAt)
+            return BorrowMkv(bytes, durationMs, sounds, known, times.keys.toLongArray(), timesUs, scale, all = sounds.size == spoken, allTracks = allTracks, fileSize = bytes.size, subtitles = subtitles)
         }
 
         private fun framesPerSec(type: Long, codecId: String, defaultDurationNs: Long): Double {

@@ -9,7 +9,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /** One candidate copy to probe during parallel open (URL + request headers). */
-internal data class BorrowCopySpec(val url: String, val headers: Map<String, String>)
+data class BorrowCopySpec(val url: String, val headers: Map<String, String>)
 
 /** A copy whose header and multipart probe succeeded. [link] is non-null only for the active winner. */
 internal class BorrowOpened(

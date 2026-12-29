@@ -106,6 +106,13 @@ class VeraLateSubs {
     @Synchronized
     internal fun cuesFor(slotId: String): List<VeraSubtitleFile.EncodedCue> = slots[slotId]?.cues.orEmpty()
 
+    /** Those are gone for good */
+    @Synchronized
+    fun forget(which: (LateSubtitle) -> Boolean) {
+        slots.values.removeAll { which(it.sub) }
+        if (activeSlotId !in slots) activeSlotId = null
+    }
+
     @Synchronized
     internal fun clear() {
         slots.clear()

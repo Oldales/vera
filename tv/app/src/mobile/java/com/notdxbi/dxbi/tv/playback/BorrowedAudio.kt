@@ -48,8 +48,10 @@ class BorrowedAudio(
     val possible: Boolean,
     /** The player waits for this sound, not for the video's connection */
     private val onWait: () -> Unit,
-    /** Called when an MKV header is opened so borrowed subtitles can reuse its index with 0 extra requests. */
-    private val onOpenedSubtitles: ((url: String, headers: Map<String, String>, index: BorrowSubtitleIndex, size: Long, ledUrl: String?, lastDispositions: List<String>) -> Unit)? = null,
+    /** A copy that was opened has text subtitles too ([BorrowedSubtitles.remember]). Off the main thread. */
+    private val onSubtitles: (BorrowCopySpec, BorrowSubtitleIndex, BorrowLink) -> Unit = { _, _, _ -> },
+    /** [working] changed */
+    private val onWorking: () -> Unit = {},
 ) {
     /** What the menu shows under More languages; null until it was looked up */
     var languages by mutableStateOf<List<BorrowLanguage>?>(null)
@@ -59,6 +61,8 @@ class BorrowedAudio(
     /** The one on its way */
     var getting by mutableStateOf<BorrowLanguage?>(null)
         private set
+    /** One is getting ready, or the spare is: whatever else would load waits */
+    val working get() = getting != null || failoverJob?.isActive == true
     /** Those that couldn't be had: the open menu lies over the message that says so */
     var failed by mutableStateOf<Set<BorrowLanguage>>(emptySet())
         private set
@@ -216,6 +220,7 @@ class BorrowedAudio(
         trying?.close()
         trying = null
         getting = null
+        onWorking()
         starvedMs = 0
         // (its sound was lost already, and now nothing takes over)
         if (failing) drop()
@@ -262,6 +267,7 @@ class BorrowedAudio(
         stop()
         val turn = turns.pick()
         getting = language
+        onWorking()
         failed -= language
         asking = scope.launch {
             val from = page("phone.veraAudioFrom", language.name) as? JSONObject
@@ -342,6 +348,7 @@ class BorrowedAudio(
             lastLog = logEntry
             BorrowLog.record(logEntry)
             getting = null
+            onWorking()
             when (answer) {
                 BorrowTurns.Answer.BORROW -> {
                     asking = null // (done with looking: from here on its spare may take over)
@@ -464,9 +471,7 @@ class BorrowedAudio(
     /** Off the main thread */
     private fun open(copy: BorrowCopySpec, link: BorrowLink, videoMs: Long, language: BorrowLanguage, lacks: () -> Unit): BorrowOpened? {
         val file = BorrowFile.open(link)
-        file.subtitleIndex?.let { subIdx ->
-            if (stillAllowed()) onOpenedSubtitles?.invoke(copy.url, copy.headers, subIdx, link.size, link.ledUrl, link.lastDispositions)
-        }
+        file.subtitles?.let { if (stillAllowed()) onSubtitles(copy, it, link) }
         val spoken = file.sounds.map { spoken(it, plays(it)) }
         val at = BorrowRules.track(spoken, language)
         if (file.all && BorrowRules.lacks(file.sounds.map { spoken(it, it.sampleMimeType in NOT_ALONE || plays(it)) }, language)) lacks()
@@ -586,6 +591,8 @@ class BorrowedAudio(
             failoverJob = null
             play(created, language, trackTurn, next = null, quiet = !brief)
         }
+        failoverJob?.invokeOnCompletion { host.activity.runOnUiThread(onWorking) }
+        onWorking()
     }
 
     private fun now() = System.nanoTime() / 1_000_000

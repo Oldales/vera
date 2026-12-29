@@ -1,8 +1,7 @@
-/- Subtitles and their fonts borrowed from another copy of the same episode or film (Android phone:
-   BorrowSubtitles.kt, BorrowMkv.kt, VeraLanguageMenu.kt, PlayerTrackController.kt, vera/playback/borrow-audio.js).
-   Models: which tracks are offered, how they rank against embedded/stream/addon tracks, SavedSubtitles kind
-   compatibility, budget/reserve gating so the film and borrowed audio never suffer, FIFO fonts-before-activate
-   ordering for libass, live 18+ revocation, stale-turn rejection, SubtitleSync scoping, and untrusted-file caps. -/
+/- Subtitles and their fonts from another copy of the same episode or film (Android phone: BorrowSubtitles.kt,
+   BorrowedSubtitles.kt, VeraLanguageMenu.kt, PlayerTrackController.kt, vera/playback/borrow-audio.js).
+   Which tracks are offered and where they stand in the menu, when a request may go out (section 3), what becomes of
+   a pick, and how much of an untrusted file is ever held. -/
 namespace BorrowSubtitle
 
 /-! ## 1. Supported codecs and offer eligibility -/
@@ -106,48 +105,101 @@ theorem embedded_and_stream_beat_copy (sl : Bool) :
     menuRank .withStream false < menuRank .fromOtherCopy sl := by
   cases sl <;> simp [menuRank]
 
-/-! ## 3. Probe budget, buffering pause, and BorrowPace reserve -/
+/-! ## 3. The look: only while the menu is open, never while the film or the borrowed sound needs the line -/
 
 def maxNewCopies : Nat := 2
+def maxStarts : Nat := 3
+
+/-- `begun`: copies nobody had opened that were begun. `starts`: how often the one now was begun (a menu that closes stops it).
+    `asking`: a request is under way. -/
+structure Look where
+  menu : Bool := false
+  busy : Bool := false
+  asking : Bool := false
+  begun : Nat := 0
+  starts : Nat := 0
+
+inductive Event
+  | menuOpens | menuCloses
+  | busy | free          -- the film buffers or borrowed sound gets ready, and when that's over
+  | next                 -- the next copy
+  | again                -- the same one, after it was stopped
+  | ask | answered
+  deriving DecidableEq
+
+def step (s : Look) : Event → Look
+  | .menuOpens => { s with menu := true }
+  | .menuCloses => { s with menu := false, asking := false }
+  | .busy => { s with busy := true, asking := false }
+  | .free => { s with busy := false }
+  | .next => if s.menu && decide (s.begun < maxNewCopies) then { s with begun := s.begun + 1, starts := 1, asking := false } else s
+  | .again => if s.menu && decide (s.starts < maxStarts) then { s with starts := s.starts + 1 } else s
+  | .ask => if s.menu && !s.busy && decide (0 < s.begun) then { s with asking := true } else s
+  | .answered => { s with asking := false }
+
+def run (s : Look) (es : List Event) : Look := es.foldl step s
+
+def Good (s : Look) : Prop :=
+  (s.asking = true → s.menu = true ∧ s.busy = false) ∧ s.begun ≤ maxNewCopies ∧ s.starts ≤ maxStarts
+
+theorem step_good (s : Look) (e : Event) (h : Good s) : Good (step s e) := by
+  obtain ⟨h1, h2, h3⟩ := h
+  cases e <;> simp only [step] <;> (try split) <;> refine ⟨fun h => ?_, ?_, ?_⟩ <;> simp_all [maxNewCopies, maxStarts] <;>
+    (rename_i hh; have := of_decide_eq_true hh.2; omega)
+
+theorem run_good (es : List Event) : ∀ s, Good s → Good (run s es) := by
+  induction es with
+  | nil => intro s h; exact h
+  | cons e es ih => intro s h; exact ih _ (step_good s e h)
+
+theorem start_good : Good {} := by simp [Good]
+
+/-- Whatever happens in whatever order: a request is under way only with the menu open and the film and sound at ease -/
+theorem asks_only_when_free (es : List Event) (h : (run {} es).asking = true) :
+    (run {} es).menu = true ∧ (run {} es).busy = false := (run_good es {} start_good).1 h
+
+/-- However often the menu opens and closes, and whether or not they could be read -/
+theorem at_most_two_new_copies (es : List Event) : (run {} es).begun ≤ 2 := (run_good es {} start_good).2.1
+
+theorem never_before_the_menu (es : List Event) (h : ∀ e ∈ es, e ≠ .menuOpens) (s : Look) (hs : s.menu = false) (ha : s.asking = false) :
+    (run s es).asking = false := by
+  induction es generalizing s with
+  | nil => exact ha
+  | cons e es ih =>
+    have he := h e (by simp)
+    apply ih (fun x hx => h x (by simp [hx]))
+    · cases e <;> simp_all [step]
+    · cases e <;> simp_all [step]
+
+theorem closing_stops (s : Look) : (step s .menuCloses).asking = false := rfl
+theorem busy_stops (s : Look) : (step s .busy).asking = false := rfl
+
+/-- The sound's share of what a host allows stays (`BorrowPace.ask(reserve)`) -/
 def paceOne : Nat := 1000
 def paceReserve : Nat := 20000
+def pace (left : Nat) : Option Nat := if paceReserve + paceOne ≤ left then some (left - paceOne) else none
 
-def maySendRequest (buffering audioGetting : Bool) (left : Nat) : Bool :=
-  !buffering && !audioGetting && decide (paceReserve + paceOne ≤ left)
+theorem reserve_stays (left after : Nat) (h : pace left = some after) : paceReserve ≤ after := by
+  unfold pace at h
+  split at h
+  · simp at h; simp only [paceReserve, paceOne] at *; omega
+  · simp at h
 
-theorem never_sends_while_buffering (ag : Bool) (left : Nat) :
-    maySendRequest true ag left = false := rfl
+/-! ## 3b. Which copy's tracks are offered, by length (milliseconds, 0 unknown) -/
 
-theorem never_sends_while_audio_getting (buf : Bool) (left : Nat) :
-    maySendRequest buf true left = false := by
-  cases buf <;> rfl
+def close : Nat := 500
+def apart (a b : Nat) : Nat := (a - b) + (b - a)
+def sameLength (film copy : Nat) : Bool := decide (0 < film) && decide (0 < copy) && decide (apart film copy ≤ close)
 
-theorem never_dips_into_reserve (buf ag : Bool) (left : Nat)
-    (h : left < paceReserve + paceOne) :
-    maySendRequest buf ag left = false := by
-  have : ¬ (paceReserve + paceOne ≤ left) := by omega
-  simp [maySendRequest, this]
+/-- Another length needs Auto-sync to find the timing, and isn't too far off to be the same cut -/
+def offersLength (film copy : Nat) (autoSync : Bool) : Bool :=
+  sameLength film copy || (autoSync && decide (0 < film) && decide (0 < copy) && decide (10 * apart film copy ≤ film))
 
-theorem reserve_preserved_after_send (buf ag : Bool) (left : Nat)
-    (h : maySendRequest buf ag left = true) :
-    paceReserve ≤ left - paceOne := by
-  simp [maySendRequest] at h
-  omega
-
-/-- Reused B2-opened copies do not count against the 2-new-copy cap. -/
-def mayProbeCopy (alreadyOpened : Bool) (newOpenedSoFar : Nat) (menuOpened : Bool) : Bool :=
-  menuOpened && (alreadyOpened || decide (newOpenedSoFar < maxNewCopies))
-
-theorem never_probes_before_menu_opens (ao : Bool) (n : Nat) :
-    mayProbeCopy ao n false = false := rfl
-
-theorem at_most_two_new_copies (n : Nat) (h : maxNewCopies ≤ n) :
-    mayProbeCopy false n true = false := by
-  have : ¬ (n < maxNewCopies) := by omega
-  simp [mayProbeCopy, this]
-
-theorem reused_copy_always_allowed (n : Nat) :
-    mayProbeCopy true n true = true := rfl
+theorem unknown_film_never (c : Nat) (a : Bool) : offersLength 0 c a = false := by simp [offersLength, sameLength]
+theorem unknown_copy_never (f : Nat) (a : Bool) : offersLength f 0 a = false := by simp [offersLength, sameLength]
+theorem without_sync_only_same (f c : Nat) (h : offersLength f c false = true) : sameLength f c = true := by
+  simpa [offersLength] using h
+theorem same_always (f c : Nat) (a : Bool) (h : sameLength f c = true) : offersLength f c a = true := by simp [offersLength, h]
 
 /-! ## 4. Fonts posted before slot activation (libass cache safety) -/
 
@@ -271,33 +323,93 @@ theorem replay_never_starts_look (b l : Bool) : (replayMayUse b l).1 = false := 
 theorem replay_uses_loaded_copy : (replayMayUse true true).2 = true := rfl
 theorem replay_skips_unloaded_copy : (replayMayUse true false).2 = false := rfl
 
-/-! ## 7. Untrusted MKV bounds -/
+/-! ## 7. Picks: the last one counts, and one that failed can be tried again -/
 
-def maxBlockBytes : Nat := 1048576      -- 1 MiB (compressed or inflated)
-def maxFileBytes : Nat := 10485760      -- 10 MiB reconstructed text file
-def maxCueEntries : Nat := 20000
-def maxAttachments : Nat := 512
-def clusterMagic : Nat := 0x1F43B675
+/-- `want`: the row that was tapped last and isn't there yet. `failed`: rows that say so. -/
+structure Picks where
+  want : Option Nat := none
+  failed : List Nat := []
 
-def validBlockRead (magic : Nat) (offset len fileSize inflatedLen : Nat) : Bool :=
-  decide (magic = clusterMagic) &&
-  decide (0 < len) &&
-  decide (len ≤ maxBlockBytes) &&
-  decide (inflatedLen ≤ maxBlockBytes) &&
-  decide (offset + len ≤ fileSize)
+/-- `none`: another subtitle than a borrowed one, or off -/
+def pick (s : Picks) (row : Option Nat) : Picks :=
+  { want := row, failed := match row with | none => s.failed | some r => s.failed.filter (· ≠ r) }
 
-theorem bad_cluster_magic_refused (magic o l fs il : Nat) (h : magic ≠ clusterMagic) :
-    validBlockRead magic o l fs il = false := by
-  simp [validBlockRead, h]
+/-- Only what was picked is read: nothing else (a replay's own choice, `SubtitleSync`) ever fetches one -/
+def mayFetch (s : Picks) (row : Nat) : Bool := s.want == some row
 
-theorem zlib_bomb_refused (magic o l fs il : Nat) (h : maxBlockBytes < il) :
-    validBlockRead magic o l fs il = false := by
-  have : ¬ (il ≤ maxBlockBytes) := by omega
-  simp [validBlockRead, this]
+def fails (s : Picks) (row : Nat) : Picks := if s.want = some row then { want := none, failed := row :: s.failed } else s
 
-theorem out_of_bounds_refused (magic o l fs il : Nat) (h : fs < o + l) :
-    validBlockRead magic o l fs il = false := by
-  have : ¬ (o + l ≤ fs) := by omega
-  simp [validBlockRead, this]
+theorem last_pick_only (s : Picks) (a b : Nat) (h : mayFetch (pick (pick s (some a)) (some b)) a = true) : a = b := by
+  simp [mayFetch, pick] at h; exact h.symm
+theorem off_stops (s : Picks) (r : Nat) : mayFetch (pick s none) r = false := by simp [mayFetch, pick]
+theorem tried_again (s : Picks) (r : Nat) : r ∉ (pick (fails s r) (some r)).failed ∧ mayFetch (pick (fails s r) (some r)) r = true := by
+  simp [pick, mayFetch]
+theorem nothing_unpicked (r : Nat) : mayFetch {} r = false := rfl
+
+/-! ## 8. How much of an untrusted file is held: whole within its bounds, or refused, never a part of it -/
+
+/-- Adds up as it goes and stops before what would be too much is taken -/
+def hold (most : Nat) : Nat → List Nat → Option Nat
+  | sum, [] => some sum
+  | sum, n :: rest => if sum + n ≤ most then hold most (sum + n) rest else none
+
+theorem hold_bounded (most : Nat) (l : List Nat) : ∀ sum total, sum ≤ most → hold most sum l = some total → total ≤ most := by
+  induction l with
+  | nil => intro sum total h e; simp [hold] at e; omega
+  | cons n rest ih =>
+    intro sum total h e
+    simp only [hold] at e
+    split at e
+    · exact ih _ _ (by assumption) e
+    · simp at e
+
+theorem hold_whole (most : Nat) (l : List Nat) : ∀ sum total, hold most sum l = some total → total = sum + l.sum := by
+  induction l with
+  | nil => intro sum total e; simp [hold] at e; simp [e]
+  | cons n rest ih =>
+    intro sum total e
+    simp only [hold] at e
+    split at e
+    · have := ih _ _ e; simp; omega
+    · simp at e
+
+/-- Lines that don't say how long they show are left out; a file with many of them is refused, as is one with none left -/
+def enough (lines without : Nat) : Bool := decide (without < lines) && decide (10 * without ≤ lines)
+
+theorem nothing_is_not_enough : enough 0 0 = false := rfl
+theorem half_is_not_enough (n : Nat) (h : 0 < n) : enough (2 * n) n = false := by simp [enough]; omega
+
+/-- Stretches of the file, in its order, those that touch joined: servers refuse a request whose parts overlap -/
+def join : Nat × Nat → List (Nat × Nat) → List (Nat × Nat)
+  | now, [] => [now]
+  | now, next :: rest => if next.1 ≤ now.2 then join (now.1, max now.2 next.2) rest else now :: join next rest
+
+def Apart : List (Nat × Nat) → Prop
+  | a :: b :: rest => a.2 < b.1 ∧ Apart (b :: rest)
+  | _ => True
+
+theorem join_begins (l : List (Nat × Nat)) : ∀ now, ∃ e rest, join now l = (now.1, e) :: rest := by
+  induction l with
+  | nil => intro now; exact ⟨now.2, [], rfl⟩
+  | cons n l ih =>
+    intro now
+    simp only [join]
+    split
+    · exact ih _
+    · exact ⟨now.2, join n l, rfl⟩
+
+theorem join_apart (l : List (Nat × Nat)) : ∀ now, Apart (join now l) := by
+  induction l with
+  | nil => intro now; trivial
+  | cons n l ih =>
+    intro now
+    simp only [join]
+    split
+    · exact ih _
+    · rename_i h
+      obtain ⟨e, rest, he⟩ := join_begins l n
+      have := ih n
+      rw [he] at this ⊢
+      exact ⟨by simp at h ⊢; omega, this⟩
 
 end BorrowSubtitle

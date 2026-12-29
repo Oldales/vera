@@ -11,9 +11,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * Pure policy, menu, SavedSubtitles compatibility, pace reserve, and SubtitleSync-boundary tests for C1.
- */
+/** What borrowed subtitles are in the menu, in what is remembered, and for whoever plays the video next */
 class BorrowSubtitlesFlowTest {
 
     @Test
@@ -53,31 +51,6 @@ class BorrowSubtitlesFlowTest {
         )
         assertEquals(1, menu.size)
         assertEquals(listOf("f", "s", "c1", "a", "c2"), menu[0].versions.map { it.of.id })
-    }
-
-    @Test
-    fun budgetAndReservePreventStarvingFilmOrAudio() {
-        assertFalse(BorrowSubtitleRules.maySendRequest(buffering = true, audioGetting = false, left = BorrowPace.FULL))
-        assertFalse(BorrowSubtitleRules.maySendRequest(buffering = false, audioGetting = true, left = BorrowPace.FULL))
-        assertFalse(BorrowSubtitleRules.maySendRequest(buffering = false, audioGetting = false, left = BorrowPace.RESERVE))
-        assertTrue(BorrowSubtitleRules.maySendRequest(buffering = false, audioGetting = false, left = BorrowPace.RESERVE + BorrowPace.ONE))
-
-        assertFalse(BorrowSubtitleRules.mayProbeCopy(alreadyOpened = false, newOpenedSoFar = 0, menuOpened = false))
-        assertTrue(BorrowSubtitleRules.mayProbeCopy(alreadyOpened = false, newOpenedSoFar = 0, menuOpened = true))
-        assertTrue(BorrowSubtitleRules.mayProbeCopy(alreadyOpened = false, newOpenedSoFar = 1, menuOpened = true))
-        assertFalse(BorrowSubtitleRules.mayProbeCopy(alreadyOpened = false, newOpenedSoFar = 2, menuOpened = true))
-        assertTrue(BorrowSubtitleRules.mayProbeCopy(alreadyOpened = true, newOpenedSoFar = 5, menuOpened = true))
-
-        var now = 0L
-        val pace = BorrowPace { now }
-        // Drain down to exactly RESERVE + ONE
-        repeat(129) { assertEquals(0L, pace.ask(BorrowPace.RESERVE)) }
-        assertEquals(BorrowPace.RESERVE + BorrowPace.ONE, pace.left())
-        assertEquals(0L, pace.ask(BorrowPace.RESERVE))
-        assertEquals(BorrowPace.RESERVE, pace.left())
-        // Next subtitle ask waits, while audio (reserve=0) can still go immediately!
-        assertTrue(pace.ask(BorrowPace.RESERVE) > 0L)
-        assertEquals(0L, pace.ask(0L))
     }
 
     @Test
@@ -131,36 +104,5 @@ class BorrowSubtitlesFlowTest {
         val arr = now.getJSONArray("subtitles")
         assertEquals(1, arr.length())
         assertEquals("https://a.example/a.srt", arr.getJSONObject(0).getString("url"))
-    }
-
-    @Test
-    fun fontSelectionMatchesStylesAndOverrideTagsWhenOverEagerCap() {
-        val ass = """
-            [V4+ Styles]
-            Format: Name, Fontname, Fontsize
-            Style: Default,Noto Sans,50
-            [Events]
-            Dialogue: 0,0:00:01.00,0:00:02.00,Default,,{\fnFancyTitle}Hello
-        """.trimIndent()
-        assertEquals(setOf("notosans", "fancytitle"), BorrowSubtitleRules.referencedFontFamilies(ass))
-
-        val huge = 3L shl 20
-        val atts = listOf(
-            BorrowSubtitleAttachment("NotoSans-Regular.ttf", "font/ttf", 0, huge),
-            BorrowSubtitleAttachment("FancyTitle.otf", "font/otf", huge, huge),
-            BorrowSubtitleAttachment("UnusedCJK.ttf", "font/ttf", huge * 2, huge),
-        )
-        val picked = BorrowSubtitleRules.selectFonts(atts, ass, maxFontBytes = 10L shl 20, maxTotalBytes = 16L shl 20)
-        assertEquals(listOf("NotoSans-Regular.ttf", "FancyTitle.otf"), picked.map { it.name })
-    }
-
-    @Test
-    fun borrowSubtitleUrlRoundTripAndInvalidCases() {
-        val url = BorrowSubtitleRules.urlFor("abc123", 4L)
-        assertTrue(BorrowSubtitleRules.isBorrowedUrl(url))
-        assertEquals("abc123" to 4L, BorrowSubtitleRules.parseUrl(url))
-        assertNull(BorrowSubtitleRules.parseUrl("https://a.example/sub.srt"))
-        assertNull(BorrowSubtitleRules.parseUrl("borrow-sub://abc/0"))
-        assertNull(BorrowSubtitleRules.parseUrl("borrow-sub:///4"))
     }
 }

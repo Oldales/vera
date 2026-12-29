@@ -70,6 +70,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -358,6 +359,8 @@ class PhoneControls(
     }
 
     override fun lateSubtitlesUpdated(list: List<LateSubtitle>) {
+        val had = tracks.subtitleChoices().mapNotNullTo(HashSet()) { it.url }
+        if (openLanguage != null) cameLate = cameLate + list.map { it.url }.filter { it !in had }
         tracks.onLateSubtitlesUpdated(list)
     }
 
@@ -534,12 +537,15 @@ class PhoneControls(
     private var audioMenu by mutableStateOf(LanguageMenu(emptyList()))
     /** The language whose versions are open */
     private var openLanguage by mutableStateOf<String?>(null)
+    /** Subtitles that came in while a language was open in this menu */
+    private var cameLate by mutableStateOf(emptySet<String>())
 
     /** Subtitles or Audio, from the first page */
     private fun languages(p: Page) {
         // (the other one can still be on its way out)
         if (p == Page.Audio) audioMenu = LanguageMenu(tracks.audioMenuLanguages()) else subtitleMenu = LanguageMenu(tracks.subtitleMenuLanguages())
         openLanguage = null
+        cameLate = emptySet()
         page = p
     }
 
@@ -741,6 +747,10 @@ class PhoneControls(
             SkipPillOverlay(sideways, Modifier.align(Alignment.BottomEnd))
             UpNextCardOverlay(sideways, Modifier.align(if (sideways) Alignment.BottomEnd else Alignment.BottomCenter))
             val open = page
+            if (open == Page.Subtitles || open == Page.SubtitlesMore) DisposableEffect(Unit) {
+                borrowedSubs?.menu(true)
+                onDispose { borrowedSubs?.menu(false) }
+            }
             val sheet = rememberVeraPulledSheet(open != null) { page = null; poke() }
             if (open != null || sheet.here) {
                 // the video darkens as the sheet comes up and clears with it; tapping beside the sheet closes it
@@ -1339,11 +1349,10 @@ class PhoneControls(
                     Spacer(Modifier.width(12.dp))
                     Text(titleOf(p), color = VeraTokens.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                 }
-                if (p == Page.Subtitles && borrowedSubs?.looking == true) VeraCinemaArc(Modifier.padding(end = 6.dp).semantics { contentDescription = "Looking for subtitles from other copies" }, size = 16.dp, color = VeraTokens.TextSecondary)
+                if (p == Page.Subtitles && borrowedSubs?.looking == true) VeraCinemaArc(Modifier.padding(end = 6.dp).semantics { contentDescription = "Looking for more subtitles" }, size = 16.dp, color = VeraTokens.TextSecondary)
                 if (p == Page.Subtitles) SubtitleSwitch()
                 if (p == Page.Audio && borrowed.looking) VeraCinemaArc(Modifier.padding(end = 18.dp).semantics { contentDescription = "Looking for more languages" }, size = 16.dp, color = VeraTokens.TextSecondary)
             }
-            if (p == Page.Subtitles && borrowedSubs?.possible == true) LaunchedEffect(Unit) { borrowedSubs.look() }
             if (p == Page.Audio && borrowed.possible) LaunchedEffect(Unit) { borrowed.look() }
             // (a film can have fifty chapters: the list opens at the one that plays)
             val list = rememberLazyListState(if (p == Page.Chapters) (VeraChapters.indexAt(chapters, exo.currentPosition) - 2).coerceAtLeast(0) else 0)
@@ -1432,6 +1441,8 @@ class PhoneControls(
     private fun showing(c: SubtitleChoice): Boolean = sync.shows(c.id) ?: c.isSelected
 
     private fun pickSubtitle(c: SubtitleChoice, isAutoPick: Boolean) {
+        // (on its way: another tap doesn't begin it anew)
+        if (c.url != null && c.url == borrowedSubs?.getting) return
         sync.pick(c.id)
         tracks.pickSubtitle(c, isAutoPick)
     }
@@ -1441,7 +1452,8 @@ class PhoneControls(
     private fun subtitleLanguages() = VeraLanguageMenu.subtitles(
         tracks.subtitleChoices(),
         subtitleMenu.wanted,
-        rank = { c -> com.notdxbi.dxbi.tv.playback.BorrowSubtitleRules.menuRank(c.source, c.late?.sameLength == true) },
+        // (what comes in while a language's versions are open goes under them, not under the finger)
+        rank = { c -> if (c.url != null && c.url in cameLate) 9 else com.notdxbi.dxbi.tv.playback.BorrowSubtitleRules.menuRank(c.source, c.late?.sameLength == true) },
     )
 
     /** The version at the top of the menu: the viewer's first language, at its best */
@@ -1468,7 +1480,7 @@ class PhoneControls(
         val all = subtitleLanguages()
         val first = firstSubtitle(all)
         val on = tracks.subtitlesOn()
-        if (all.isEmpty()) item { Text("No subtitles found", color = VeraTokens.TextSecondary, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp)) }
+        if (all.isEmpty()) item { Text(if (borrowedSubs?.looking == true) "Looking for subtitles…" else "No subtitles found", color = VeraTokens.TextSecondary, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp)) }
         languageRows(
             all, subtitleMenu, more, Page.SubtitlesMore,
             plays = { on && showing(it) },
@@ -1477,8 +1489,8 @@ class PhoneControls(
             status = { c ->
                 val u = c.url ?: return@languageRows null
                 when {
-                    borrowedSubs?.getting?.contains(u) == true -> VersionStatus.GETTING
-                    borrowedSubs?.failed?.contains(u) == true -> VersionStatus.FAILED
+                    borrowedSubs?.getting == u -> VersionStatus.GETTING
+                    borrowedSubs != null && u in borrowedSubs.failed -> VersionStatus.FAILED
                     else -> null
                 }
             },

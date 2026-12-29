@@ -104,12 +104,15 @@ export function veraAudioSwitch(items, name, opts) {
 // MKV copies eligible to lend indexed text subtitles and ASS fonts (BorrowSubtitleSpec.lean).
 // Excludes known non-MKV containers, uncached copies (when the list marks cached ones), torrents, HLS/DASH,
 // CAM/clip/offTitle releases, and anything failing the live 18+ verdict. Returns up to MOST_SUBTITLE_COPIES
-// ranked best first so the phone can reuse any B2 already opened and open at most two new copies.
+// ranked best first: the phone opens at most two that nobody opened yet. [opts.opened]: links it has already read the index
+// of (for their sound), which cost it nothing, so they go in front, also of the same file from another addon.
 export function veraSubtitleCopies(items, opts) {
   const here = veraAudioKey(opts.playing);
   const now = (items || []).find((x) => veraAudioKey(veraAudioLink(x)) === here);
   const source = now && now.d ? now.d.source : "WEB";
   const marked = (items || []).some((x) => x && x.d && x.d.instant);
+  const links = Array.isArray(opts.opened) ? opts.opened : [];
+  const opened = (x) => links.includes(x.st.url);
   const seen = new Set();
   const isNotMkv = (x) => {
     const url = (x.st && x.st.url) || "";
@@ -127,6 +130,7 @@ export function veraSubtitleCopies(items, opts) {
     const d = x.d || {};
     const size = d.rate > 16 ? 1 : d.rate >= 1 ? 0 : 2;
     return [
+      opened(x) ? 0 : 1,
       d.source === source ? 0 : 1,
       SUB_HINT.test(text) ? 0 : 1,
       MKV_HINT.test(text) || MKV_HINT.test(x.st.url || "") ? 0 : 1,
@@ -136,7 +140,7 @@ export function veraSubtitleCopies(items, opts) {
     ];
   };
   return (items || [])
-    .filter((x) => veraAudioKey(veraAudioLink(x)) !== here && veraAudioLends(x, opts, marked) && !isNotMkv(x))
+    .filter((x) => veraAudioKey(veraAudioLink(x)) !== here && veraAudioLends(x, opts, marked) && (opened(x) || !isNotMkv(x)))
     .map((x) => ({ x, by: order(x) }))
     .sort((a, b) => { for (let i = 0; i < a.by.length; i++) if (a.by[i] !== b.by[i]) return a.by[i] - b.by[i]; return 0; })
     .filter(({ x }) => { const key = (opts.dedupe && opts.dedupe(x)) || x.st.url; if (seen.has(key)) return false; seen.add(key); return true; })
@@ -145,6 +149,6 @@ export function veraSubtitleCopies(items, opts) {
       const asks = x.st.behaviorHints && x.st.behaviorHints.proxyHeaders && x.st.behaviorHints.proxyHeaders.request;
       const headers = {};
       for (const [k, v] of Object.entries(asks && typeof asks === "object" ? asks : {})) if (v != null) headers[k] = String(v);
-      return { url: x.st.url, headers, key: (opts.dedupe && opts.dedupe(x)) || x.st.url };
+      return { url: x.st.url, headers };
     });
 }
