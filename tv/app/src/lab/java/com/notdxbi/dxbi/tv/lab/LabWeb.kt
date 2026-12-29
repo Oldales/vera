@@ -50,7 +50,11 @@ class LabWeb(private val file: (String) -> ByteArray, private val data: () -> La
     private fun part(request: Request, file: ByteArray): Response {
         val from = request.header("Range")?.removePrefix("bytes=")?.substringBefore('-')?.toIntOrNull()
         val to = request.header("Range")?.substringAfter('-')?.toIntOrNull()?.coerceAtMost(file.size - 1) ?: (file.size - 1)
-        val type = (if (request.url.encodedPath.endsWith(".mp4")) "video/mp4" else "text/vtt").toMediaType()
+        val type = when {
+            request.url.encodedPath.endsWith(".mp4") -> "video/mp4"
+            request.url.encodedPath.endsWith(".mkv") -> "video/x-matroska"
+            else -> "text/vtt"
+        }.toMediaType()
         val answer = Response.Builder().request(request).protocol(Protocol.HTTP_1_1).header("Accept-Ranges", "bytes")
         if (from == null) return answer.code(200).message("OK").body(file.toResponseBody(type)).build()
         return answer.code(206).message("Partial Content").header("Content-Range", "bytes $from-$to/${file.size}")

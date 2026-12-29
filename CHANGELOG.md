@@ -6,6 +6,17 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Chapters from MKV files (Android phone, tablet & TV):** when an MKV file carries chapters before its first cluster,
+  Vera reads them with no extra network request (also on Android 7 / TV without libass, skipping font attachment bytes
+  instead of keeping them in memory). Phone and TV cut the seek bar at chapter boundaries and offer a *Chapters* list
+  that jumps on a tap; the phone also shows the chapter's name while dragging and beside the timestamp. Files with no
+  chapters or a single chapter covering the whole video look unchanged. Explicitly named *Intro*, *Recap* and *Credits*
+  chapters can supply skip times as a last choice behind TheIntroDB / AniSkip and Stremio's own times, whatever order
+  they arrive in; generic names (*Chapter 02*, *Prologue*, *Epilogue*) never do. A chapter named *Credits* may show the
+  Skip credits button (when that setting is on) and auto-skip only when *Skip automatically* covers it, without starting
+  Up Next earlier or marking an episode watched early (`VeraChapters.kt`, `VeraMkv.kt`, `PhoneHooks.kt`,
+  `PlayerActivity.kt`, `PlayerControls.kt`, `SeekLine.kt`, `PhoneControls.kt`, `ChaptersSpec.lean`).
+
 - **Calmer Subtitles and Audio menus in the player (Android phone, tablet & TV, iPhone & iPad) and while casting:** both list languages now, each once, yours first
   and the rest under *More languages*. A tap plays the language's best version; a tap on the one that plays opens its
   versions (SDH, 5.1, an addon's). Subtitles go on and off with a switch next to the menu's name instead of an *Off* row, *Size and

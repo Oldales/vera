@@ -49,6 +49,50 @@ class VeraSkipMergeTest {
     }
 
     @Test
+    fun threeSourcePrecedenceIsStrictRegardlessOfArrivalOrder() {
+        val chIntro = Segment("intro", 15.0, 88.0)
+        val chCredits = Segment("credits", 1320.0, 1390.0)
+        fun playRanked(vararg commands: Pair<List<Segment>, VeraSkipSource>): Pair<List<Segment>, Map<String, VeraSkipSource>> {
+            var segs = emptyList<Segment>()
+            val srcs = mutableMapOf<String, VeraSkipSource>()
+            for ((incoming, source) in commands) {
+                veraMergeSkips(segs, srcs, incoming, source)?.let { (merged, types) ->
+                    segs = merged
+                    for (t in types) srcs[t] = source
+                }
+            }
+            return segs to srcs
+        }
+
+        // Chapters -> Stremio -> Primary: each higher rank replaces lower
+        val (s1, src1) = playRanked(
+            listOf(chIntro, chCredits) to VeraSkipSource.CHAPTERS,
+            listOf(gapIntro) to VeraSkipSource.STREMIO,
+            listOf(introDb) to VeraSkipSource.PRIMARY,
+        )
+        assertEquals(listOf(introDb, chCredits), s1)
+        assertEquals(mapOf("intro" to VeraSkipSource.PRIMARY, "credits" to VeraSkipSource.CHAPTERS), src1)
+
+        // Primary -> Stremio -> Chapters: lower ranks never replace higher
+        val (s2, src2) = playRanked(
+            listOf(introDb) to VeraSkipSource.PRIMARY,
+            listOf(gapIntro, gapCredits) to VeraSkipSource.STREMIO,
+            listOf(chIntro, chCredits) to VeraSkipSource.CHAPTERS,
+        )
+        assertEquals(listOf(introDb, gapCredits), s2)
+        assertEquals(mapOf("intro" to VeraSkipSource.PRIMARY, "credits" to VeraSkipSource.STREMIO), src2)
+
+        // Stremio -> Chapters -> Primary: chapters rejected for Stremio types, primary replaces Stremio
+        val (s3, src3) = playRanked(
+            listOf(gapIntro) to VeraSkipSource.STREMIO,
+            listOf(chIntro, chCredits) to VeraSkipSource.CHAPTERS,
+            listOf(aniCredits) to VeraSkipSource.PRIMARY,
+        )
+        assertEquals(listOf(gapIntro, aniCredits), s3)
+        assertEquals(mapOf("intro" to VeraSkipSource.STREMIO, "credits" to VeraSkipSource.PRIMARY), src3)
+    }
+
+    @Test
     fun veraValidSegmentRejectsBogusAndAcceptsValidSegments() {
         val dur682 = 682_000L // 11:22 episode (e.g. MAD)
         // Degenerate EOF credits within 5 s of end are rejected; exactly 5 s before end is accepted
