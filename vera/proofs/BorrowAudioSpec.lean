@@ -229,7 +229,8 @@ theorem under_the_limit (first : Nat) (before minute : List Tick) (hf : first �
   of the file's bytes), so whenever the host has request allowance (`reserve ≤ left`) the reader hops from the start and
   leaves the line to the film. Whole-file streaming is only for low request tokens (`left < reserve`), and when the film has
   little buffered (`filmBufMs < filmLowMs`) a stream stops at `readyMarginMs` or after `maxStreamMs`, and opens again below
-  `readyMs`. Such a film also has the line to itself while there are `frontMs` of sound. -/
+  `readyMs`. Such a film also has the line to itself while there are `frontMs` of sound, and one that's about to stop
+  (`filmEmptyMs`) from `readyMarginMs` on. -/
 
 def frontMs : Nat := 15000
 /-- A low-token stream goes on until there's this much when the film has enough buffered. -/
@@ -240,6 +241,8 @@ def readyMarginMs : Nat := 5500
 def readyMs : Nat := 3500
 /-- Below this much video buffered, the film must not share half the line for long. -/
 def filmLowMs : Nat := 10000
+/-- With less than this the film is about to stop. -/
+def filmEmptyMs : Nat := 1000
 /-- Longest a thin-buffer film may be made to share a low-token whole-file stream. -/
 def maxStreamMs : Nat := 8000
 def sideBySide : Nat := 100
@@ -268,6 +271,16 @@ def mayStream (ahead left filmBufMs streamMs : Nat) (streams : Bool) : Bool :=
   decide (ahead < limit streams filmBufMs) &&
   (decide (filmLowMs ≤ filmBufMs) || decide (streamMs < maxStreamMs))
 
+/-- There's sound enough for the film to have the line to itself. -/
+def filmFirst (ahead filmBufMs : Nat) : Prop :=
+  (filmBufMs < filmLowMs ∧ frontMs ≤ ahead) ∨ (filmBufMs < filmEmptyMs ∧ readyMarginMs ≤ ahead)
+
+instance (ahead filmBufMs : Nat) : Decidable (filmFirst ahead filmBufMs) := by unfold filmFirst; infer_instance
+
+/-- It never holds back what the player needs to turn to the sound, or to go on with it. -/
+theorem sound_is_ready_first (ahead filmBufMs : Nat) (h : filmFirst ahead filmBufMs) : readyMs < ahead := by
+  unfold filmFirst frontMs readyMarginMs at h; unfold readyMs; omega
+
 inductive Read | whole | round (places : Nat) | widen | rest deriving DecidableEq
 
 /-- `ahead`: sound without a gap from where the video is. `open_`: places begun and not finished. `low`: how little ahead
@@ -275,29 +288,29 @@ inductive Read | whole | round (places : Nat) | widen | rest deriving DecidableE
 def next (ahead low left open_ : Nat) (more streams : Bool) (filmBufMs streamMs : Nat) : Read :=
   if mayStream ahead left filmBufMs streamMs streams then
     (if open_ = 0 ∧ !more then .rest else if open_ = 0 then .widen else .whole) else
-  if open_ > 0 then (if left < reserve ∨ (filmBufMs < filmLowMs ∧ frontMs ≤ ahead) then .rest else .round (min open_ sideBySide)) else
+  if open_ > 0 then (if left < reserve ∨ filmFirst ahead filmBufMs then .rest else .round (min open_ sideBySide)) else
   if more ∧ ahead < low then .widen else .rest
 
 theorem hops_when_tokens_allow (ahead low left open_ : Nat) (more streams : Bool) (filmBufMs streamMs : Nat)
-    (hl : reserve ≤ left) (ho : 0 < open_) (hf : filmLowMs ≤ filmBufMs ∨ ahead < frontMs) :
+    (hl : reserve ≤ left) (ho : 0 < open_) (hf : ¬ filmFirst ahead filmBufMs) :
     next ahead low left open_ more streams filmBufMs streamMs = .round (min open_ sideBySide) := by
   have hnot : ¬ left < reserve := by omega
-  have hthin : ¬ (filmBufMs < filmLowMs ∧ frontMs ≤ ahead) := by omega
   simp only [next, mayStream, hnot, decide_false, Bool.false_and, Bool.false_eq_true, ite_false, false_or]
-  rw [ite_eq_left ho, ite_eq_right hthin]
+  rw [ite_eq_left ho, ite_eq_right hf]
 
 /-- A film with little buffered shares its line with nothing while there's enough sound. -/
 theorem thin_film_comes_first (ahead low left open_ : Nat) (more streams : Bool) (filmBufMs streamMs : Nat)
-    (hf : filmBufMs < filmLowMs) (ha : frontMs ≤ ahead) (ho : 0 < open_) :
+    (hf : filmFirst ahead filmBufMs) (ho : 0 < open_) :
     next ahead low left open_ more streams filmBufMs streamMs = .rest := by
   have hm : mayStream ahead left filmBufMs streamMs streams = false := by
     have h : ¬ ahead < limit streams filmBufMs := by
-      unfold frontMs at ha
-      cases streams <;> simp only [limit, hf, ite_true, ite_false, Bool.false_eq_true] <;>
+      have hlow : filmBufMs < filmLowMs := by unfold filmFirst filmEmptyMs at hf; unfold filmLowMs at *; omega
+      unfold filmFirst frontMs readyMarginMs at hf
+      cases streams <;> simp only [limit, hlow, ite_true, ite_false, Bool.false_eq_true] <;>
         simp only [readyMarginMs, readyMs] <;> omega
     simp [mayStream, h]
   simp only [next, hm, Bool.false_eq_true, ite_false]
-  rw [ite_eq_left ho, ite_eq_left (Or.inr ⟨hf, ha⟩)]
+  rw [ite_eq_left ho, ite_eq_left (Or.inr hf)]
 
 /-! A round only takes the places up to `window` past the last sound, so the first sound doesn't wait for what's far off. -/
 
@@ -353,7 +366,7 @@ theorem stream_ends_in_hop_or_done (ahead low left open_ : Nat) (more streams : 
   simp only [next, hm, Bool.false_eq_true, ite_false]
   by_cases ho : open_ > 0
   · rw [ite_eq_left ho]
-    by_cases hr : left < reserve ∨ (filmBufMs < filmLowMs ∧ frontMs ≤ ahead)
+    by_cases hr : left < reserve ∨ filmFirst ahead filmBufMs
     · rw [ite_eq_left hr]; trivial
     · rw [ite_eq_right hr]; dsimp only [sideBySide]; exact ⟨by omega, by omega, by omega⟩
   · rw [ite_eq_right ho]
@@ -442,7 +455,7 @@ theorem from_the_first_it_did_not :
     rw [ite_eq_left h3, ite_eq_left (Or.inl hr)]
     exact Read.noConfusion
   · exact hurries_until_ready _ _ _ _ _ _ _ _ _ _ (by simp [reserve, one]) (Nat.le_refl _) (by omega) (by omega)
-  · exact hops_when_tokens_allow _ _ _ _ _ _ _ _ (by unfold full most reserve one; omega) (by omega) (Or.inl (Nat.le_refl _))
+  · exact hops_when_tokens_allow _ _ _ _ _ _ _ _ (by unfold full most reserve one; omega) (by omega) (by decide)
 
 /-! ### How often a stream is opened (low-token case)
 

@@ -307,8 +307,10 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   MKV cluster lengths can create parallel walks. A later walk's samples wait for the preceding walk to reach that boundary.
   When the host has request allowance (`left >= RESERVE`), the reader hops from the start so it does not compete with the film
   for half the line. Whole-file streaming is only for low request allowance (`left < RESERVE`), and when the film has less
-  than 10 s buffered a stream stops at 5.5 s ahead or 8 s elapsed. A buffered tail that arrived with EOF is drained once
-  before refusing. The loader releases any open stream after a seek, track change, hopping fallback, or enough sound.
+  than 10 s buffered a stream stops at 5.5 s ahead or 8 s elapsed, and opens again below 3.5 s. A buffered tail that arrived with EOF is drained once
+  before refusing. A round takes only places up to `window` past the last sound (8 s at first), so the first sound comes with
+  little else; with 15 s there, or 5.5 s when the film is about to stop, a film with little buffered has the line to itself
+  (`restAt`). A film that isn't loading (`isLoading`) needs no line. The loader releases any open stream after a seek, track change, hopping fallback, or enough sound.
   `BorrowSource` must not lower the buffered position: Media3 calls a player stuck that has under 500 ms and loads nothing.
   The track holds back its own readiness instead.
 - **The dialogue's edge** is a hairline and a soft shade, parts of the text's size (`VeraSubtitleEdge.kt`); Media3's own

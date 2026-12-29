@@ -208,6 +208,10 @@ class BorrowAudioTest {
         assertEquals(BorrowRules.Read.ROUND, BorrowRules.next(14_999, 60_000, full, 3, true, false, BorrowRules.FILM_LOW_MS - 1, 0))
         assertEquals(BorrowRules.Read.REST, BorrowRules.next(15_000, 60_000, full, 3, true, false, BorrowRules.FILM_LOW_MS - 1, 0))
         assertEquals(BorrowRules.Read.ROUND, BorrowRules.next(15_000, 60_000, full, 3, true, false, BorrowRules.FILM_LOW_MS, 0))
+        // One that's about to stop has it sooner, once there's sound to play.
+        assertEquals(BorrowRules.Read.ROUND, BorrowRules.next(5_499, 60_000, full, 3, true, false, BorrowRules.FILM_EMPTY_MS - 1, 0))
+        assertEquals(BorrowRules.Read.REST, BorrowRules.next(5_500, 60_000, full, 3, true, false, BorrowRules.FILM_EMPTY_MS - 1, 0))
+        assertEquals(BorrowRules.Read.ROUND, BorrowRules.next(5_500, 60_000, full, 3, true, false, BorrowRules.FILM_EMPTY_MS, 0))
         assertEquals(listOf(8_000L, 8_000L, 40_000L), listOf(0L, 2_000L, 10_000L).map(BorrowRules::window))
         // Non-seek discontinuities only cancel priming when they move the position.
         assertFalse(BorrowRules.isJump(10_000, 10_000, seek = false))
@@ -1083,8 +1087,9 @@ class BorrowAudioTest {
         assertTrue(heard.isEmpty())
         wants = true
         wait("heard, also what was loaded before") { heard.size > 100 }
-        assertEquals(0L, heard.first())
-        assertEquals(heard.sorted().distinct(), heard.toList())
+        val told = heard.toList() // (it goes on loading)
+        assertEquals(0L, told.first())
+        assertEquals(told.sorted().distinct(), told)
         track.close()
     }
 }

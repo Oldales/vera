@@ -115,7 +115,8 @@ stays and only the sound comes from the other file when the two fit; otherwise t
    player starts using the new sound. MP4 indexes each sound sample. For MKV, the reader starts at a cue and uses cluster
    lengths to read block headers at up to 100 places in one request (hopping), releasing samples in file order after checking
    each boundary. While the host has request allowance (`BorrowPace.RESERVE`), it hops from the start so the borrowed file does
-   not take half the line from the video. Unknown cluster lengths are walked in order and an MKV without usable cues is refused.
+   not take half the line from the video. A round looks 8 seconds past the last sound at first and further as more is there. When
+   the video has less than 10 seconds buffered, reading pauses with 15 seconds of sound there, or 5.5 when the video is about to stop. Unknown cluster lengths are walked in order and an MKV without usable cues is refused.
    Only when request allowance is low does one HTTP response stream the file whole: until 20 seconds ahead when the video has
    at least 10 seconds buffered, or until 5.5 seconds ahead / 8 seconds elapsed when the video has less. A seek, track change,
    or returning request allowance cancels that response, and a short response can resume from the last byte received.

@@ -30,6 +30,8 @@ object BorrowRules {
     const val FILM_LOW_MS = 10_000L
     /** With no sound there yet, a round only takes the places this close to what's needed: more would come later, and out of the film's line */
     const val WINDOW_MS = 8_000L
+    /** With less than this the film is about to stop */
+    const val FILM_EMPTY_MS = 1_000L
     /** Longest a thin-buffer film may be made to share a low-token whole-file stream */
     const val MAX_STREAM_MS = 8_000L
     /** A non-seek discontinuity only cancels priming if it moves the position at least this far */
@@ -55,19 +57,26 @@ object BorrowRules {
     /** How far past the last sound a round looks for more. It grows with what's there: far places together take fewer requests. */
     fun window(aheadMs: Long): Long = maxOf(WINDOW_MS, 4 * aheadMs)
 
+    /** With this much sound the film has the line to itself; sooner when it's about to stop */
+    fun restAt(filmBufMs: Long): Long = when {
+        filmBufMs < FILM_EMPTY_MS -> READY_MARGIN_MS
+        filmBufMs < FILM_LOW_MS -> FRONT_MS
+        else -> Long.MAX_VALUE
+    }
+
     enum class Read { WHOLE, ROUND, WIDEN, REST }
 
     /**
      * [aheadMs]: sound without a gap from where the video is. [open]: places in the file begun and not finished. [lowMs]: how
      * little ahead starts a new lot. [left]: requests the host may still be sent now, in thousandths. [streams]: a stream is open.
-     * [filmBufMs]: how much video the player has buffered ahead; with little, sound past [FRONT_MS] waits for it. [streamMs]: elapsed time of the current stream (or capped).
+     * [filmBufMs]: how much video the player has buffered ahead; with little, sound past [restAt] waits for it. [streamMs]: elapsed time of the current stream (or capped).
      */
     fun next(
         aheadMs: Long, lowMs: Long, left: Long, open: Int, more: Boolean, streams: Boolean,
         filmBufMs: Long = Long.MAX_VALUE, streamMs: Long = 0L,
     ): Read = when {
         mayStream(aheadMs, left, filmBufMs, streamMs, streams) -> if (open > 0) Read.WHOLE else if (more) Read.WIDEN else Read.REST
-        open > 0 -> if (left < BorrowPace.RESERVE || filmBufMs < FILM_LOW_MS && aheadMs >= FRONT_MS) Read.REST else Read.ROUND
+        open > 0 -> if (left < BorrowPace.RESERVE || aheadMs >= restAt(filmBufMs)) Read.REST else Read.ROUND
         more && aheadMs < lowMs -> Read.WIDEN
         else -> Read.REST
     }
