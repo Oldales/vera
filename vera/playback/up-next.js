@@ -620,7 +620,7 @@
         return out;
       };
       const addMirrors = async (out, seenRaw) => {
-        if (typeof veraPick.mirrors !== "function") return out;
+        if (!window.__dxbiTv?.sameFileMirrors) return out; // (Android's native screens: vera/bridge/playback.js)
         const mirrors = forTarget(() => veraPick.mirrors(eligible.filter((x) => !bad.has(x)), good, { ...options, torrents: false, casting: castOnly, isCastable: isCastableStream, max: 2 }));
         for (const x of mirrors) {
           if (seenRaw.has(x)) continue;

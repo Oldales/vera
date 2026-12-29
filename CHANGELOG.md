@@ -6,11 +6,13 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
-- **When a link's server fails, Vera tries the same file on another server first (Android phone, tablet & TV):** if the
-  same file (`infoHash` and file index) is available over HTTP(S) on a different host, Vera keeps up to three mirrors on a
-  list of their own without taking room from distinct backups, and tries them first after a server or connection error.
-  Broken files, decoder failures, slow connections, and streams you picked by hand keep their previous behavior. A mirror
-  that fails marks only its own link. iPhone, Windows, and the web TV app keep their previous retry order.
+- **When a link's server fails, Vera tries the same file on another server first (Android phone and tablet, and the native
+  TV screens):** when a server refuses a link, no longer has the file or can't be reached, Vera asks up to three other
+  servers that have the very same file (same torrent hash, file number and file name) and goes on where the video was with
+  the first that answers. That takes 4 seconds at most, three times per Play; then a different copy follows as before.
+  Broken files, decoder failures, slow connections and streams you picked by hand go as they did, and nothing is tried
+  while the device itself is offline. Only the link that failed is remembered as failed. iPhone, Windows, casting and the
+  web TV app are unchanged.
 
 - **Chapters from MKV files (Android phone, tablet & TV):** when an MKV file carries chapters before its first cluster,
   Vera reads them with no extra network request (also on Android 7 / TV without libass, skipping font attachment bytes

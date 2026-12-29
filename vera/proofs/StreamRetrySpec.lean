@@ -22,6 +22,7 @@ Proves:
    play an unchecked link with 18+ off (`AdultSafetySpec`).
 6. A link that failed is skipped until its time is over, and never for ever, on every device
    (`vera/picker/route-health.js`, section 7).
+7. On Android, a server that fails gives way to the very same file on another one first (section 8).
 -/
 
 namespace StreamRetry
@@ -51,6 +52,8 @@ inductive RetryCode where
   | ioBadHttpStatus
   | ioFileNotFound
   | ioInvalidHttpContentType
+  | ioNetworkConnectionFailed
+  | ioNetworkConnectionTimeout
   | ioVeraBandwidth
   | parsingContainerMalformed
   | parsingContainerUnsupported
@@ -1102,75 +1105,155 @@ theorem starting_over_goes_back (best : List Nat → Option Nat) (ties : Nat →
   have hin : a ∈ healthyPool now r listed := List.mem_filter.mpr ⟨ha, by simp [hover]⟩
   simp [startWith, hp, htop _ hin, hworse]
 
-/-! ## Section 8: Same-file HTTP mirrors (Step 1: `vera/picker/core.js`, `vera/bridge/playback-session.js`)
+/-! ## Section 8: The same file on another server (`veraPick.mirrors` in `vera/picker/core.js`, `mirrorRetryLinks` in
+  `vera/bridge/playback-session.js`, `veraRetryStream` in `vera/bridge/playback/retry-close.js`)
 
-  A mirror is a copy of the exact same file (`infoHash` case-insensitive + `fileIdx`), never matched by release name,
-  over `http(s)` on a different host, non-torrent, usable, not off-title, allowed by 18+ and Kids rules now, and not
-  itself on a failed route. Mirrors are tried before distinct releases only after a Class A server/connection error. -/
+  A mirror is a copy of the very same file on another host. The hash alone doesn't say so: a season pack has one hash for
+  all its episodes, not every addon gives the file's number, and some hashes are only 40 hex digits found in an address. So
+  the name has to be there and be the same too, and the sizes may not contradict each other. -/
 
-/-- Class A errors where a byte-identical copy on another host can succeed (`isMirrorRetryCode`). -/
-def isClassAError : RetryCode → Bool
-  | .ioBadHttpStatus => true
-  | .ioFileNotFound => true
-  | .ioInvalidHttpContentType => true
+/-- What a listed stream says about its file. [hash]: 40 hex digits, upper or lower case alike; none for anything else.
+    [name]: the file's own name, upper or lower case alike. [size]: in bytes, when the addon states it. -/
+structure Copy where
+  hash : Option Nat
+  fileIdx : Option Nat
+  name : Option Nat
+  size : Option Nat
+  host : Nat
+
+/-- Two stated sizes differ by 1% at most; one that isn't stated says nothing (`mirrorSizesAgree`). -/
+def sizesAgree : Option Nat → Option Nat → Bool
+  | some a, some b => decide (100 * (max a b - min a b) ≤ max a b)
+  | _, _ => true
+
+/-- `mirrorKey` (hash, number, name) and the sizes. -/
+def sameFile (a b : Copy) : Bool :=
+  a.hash.isSome && a.hash == b.hash && a.fileIdx == b.fileIdx && a.name.isSome && a.name == b.name && sizesAgree a.size b.size
+
+/-- What else a mirror has to be, now. -/
+structure MirrorNow where
+  isHttp : Bool
+  usable : Bool
+  onTitle : Bool
+  adultAllow : Bool
+  kidsAllow : Bool
+  hidden : Bool
+  routeFailed : Bool
+
+def mirrorEligible (picked m : Copy) (now : MirrorNow) : Bool :=
+  sameFile picked m && picked.host != m.host && now.isHttp && now.usable && now.onTitle &&
+  now.adultAllow && now.kidsAllow && !now.hidden && !now.routeFailed
+
+theorem mirror_is_the_same_file (p m : Copy) (now : MirrorNow) (h : mirrorEligible p m now = true) :
+    p.hash = m.hash ∧ p.hash.isSome ∧ p.fileIdx = m.fileIdx ∧ p.name = m.name ∧ p.name.isSome ∧ p.host ≠ m.host := by
+  simp only [mirrorEligible, sameFile, Bool.and_eq_true, beq_iff_eq, bne_iff_ne] at h
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, _⟩, h7⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩ := h
+  exact ⟨h2, h1, h3, h5, h4, h7⟩
+
+theorem mirror_is_allowed_now (p m : Copy) (now : MirrorNow) (h : mirrorEligible p m now = true) :
+    now.adultAllow = true ∧ now.kidsAllow = true ∧ now.hidden = false ∧ now.routeFailed = false ∧ now.onTitle = true := by
+  simp only [mirrorEligible, Bool.and_eq_true, Bool.not_eq_true'] at h
+  exact ⟨h.1.1.1.2, h.1.1.2, h.1.2, h.2, h.1.1.1.1.2⟩
+
+/-- Two episodes of a pack whose addons don't number their files are never taken for one another. -/
+theorem other_file_of_a_pack_is_no_mirror (p m : Copy) (now : MirrorNow) (h : p.name ≠ m.name) :
+    mirrorEligible p m now = false := by
+  cases hc : mirrorEligible p m now with
+  | false => rfl
+  | true => exact absurd (mirror_is_the_same_file p m now hc).2.2.2.1 h
+
+/-- No hash, or something that can't be one, makes nothing a mirror, also when both sides say the same. -/
+theorem no_hash_no_mirror (p m : Copy) (now : MirrorNow) (h : p.hash = none) : mirrorEligible p m now = false := by
+  simp [mirrorEligible, sameFile, h]
+
+/-- "Wrong video" (`file=<name>`) hides a file on every server or on none. -/
+def hiddenByFile (rule : Nat) (c : Copy) : Bool := c.name == some rule
+
+theorem hidden_file_is_hidden_everywhere (rule : Nat) (a b : Copy) (h : sameFile a b = true) :
+    hiddenByFile rule a = hiddenByFile rule b := by
+  simp only [sameFile, Bool.and_eq_true, beq_iff_eq] at h
+  simp [hiddenByFile, h.1.2]
+
+/-! ### After which failures -/
+
+/-- `isMirrorRetryCode`: what another server may do better. -/
+def isMirrorCode : RetryCode → Bool
+  | .ioBadHttpStatus | .ioFileNotFound | .ioInvalidHttpContentType => true
+  | .ioNetworkConnectionFailed | .ioNetworkConnectionTimeout => true
   | _ => false
 
-/-- Mirror eligibility matching `veraPick.mirrors` and `veraStreamMirrors`. -/
-def mirrorEligible
-    (sameInfoHashAndIdx diffHost isHttp notTorrent usable notOffTitle adultAllow kidsAllow routeHealthy castOk : Bool) : Bool :=
-  sameInfoHashAndIdx && diffHost && isHttp && notTorrent && usable && notOffTitle &&
-  adultAllow && kidsAllow && routeHealthy && castOk
+/-- What Android's player tells the page (`veraPlayerFailed`). A server that can't be reached is told only while the device
+    itself is online ([online]), a mirror is left, and it wasn't Vera that stopped the request ([blocked], `VeraMediaGuard`). -/
+def androidRetryCode (k : FailureKind) (online hasSpare hasMirror blocked : Bool) : Option RetryCode :=
+  match k with
+  | .networkConnectionFailed => if online && hasMirror && !blocked then some .ioNetworkConnectionFailed else none
+  | .networkTimeout => if online && hasMirror && !blocked then some .ioNetworkConnectionTimeout else none
+  | k => classifyRetryCode k online hasSpare
 
-/-- Whether `orderRetryStreams` places untried mirrors before distinct releases (`mirrorsEnabled` is true on Android only). -/
-def mirrorsFirst (mirrorsEnabled : Bool) (code : RetryCode) (hasMirror : Bool) : Bool :=
-  mirrorsEnabled && isClassAError code && hasMirror
+/-- [enabled]: the Android apps with native screens; not iPhone, Windows or the web TV app. -/
+def triesMirrors (enabled : Bool) (k : FailureKind) (online hasSpare hasMirror blocked : Bool) : Bool :=
+  enabled && hasMirror && (androidRetryCode k online hasSpare hasMirror blocked).any isMirrorCode
 
-/-- Failure-class ordering for `orderRetryStreams`: mirrors first only for Class A on Android, else distinct releases only. -/
-def retryUsesMirrors (mirrorsEnabled : Bool) (k : FailureKind) (online hasSpare hasMirror : Bool) : Bool :=
-  match classifyRetryCode k online hasSpare with
-  | some c => mirrorsFirst mirrorsEnabled c hasMirror
-  | none => false
+theorem without_a_mirror_as_before (k : FailureKind) (online hasSpare blocked : Bool) :
+    androidRetryCode k online hasSpare false blocked = classifyRetryCode k online hasSpare := by
+  cases k <;> simp [androidRetryCode, classifyRetryCode]
 
-/-- Eligibility requires exact file identity, different host, HTTP(S), non-torrent, and live 18+/Kids approval. -/
-theorem mirror_eligible_safety
-    (sameFile diffHost isHttp notTorrent usable notOffTitle adultAllow kidsAllow routeHealthy castOk : Bool)
-    (h : mirrorEligible sameFile diffHost isHttp notTorrent usable notOffTitle adultAllow kidsAllow routeHealthy castOk = true) :
-    sameFile = true ∧ diffHost = true ∧ isHttp = true ∧ notTorrent = true ∧
-    adultAllow = true ∧ kidsAllow = true ∧ routeHealthy = true := by
-  simp only [mirrorEligible, Bool.and_eq_true] at h
-  exact ⟨h.1.1.1.1.1.1.1.1.1, h.1.1.1.1.1.1.1.1.2, h.1.1.1.1.1.1.1.2, h.1.1.1.1.1.1.2,
-    h.1.1.1.2, h.1.1.2, h.1.2⟩
+theorem mirrors_only_after_a_server_failure (enabled : Bool) (k : FailureKind) (online hasSpare hasMirror blocked : Bool)
+    (h : triesMirrors enabled k online hasSpare hasMirror blocked = true) :
+    enabled = true ∧ online = true ∧ hasMirror = true ∧
+    ((∃ s, k = .httpStatus s) ∨ k = .fileNotFound ∨ k = .invalidContentType ∨
+      ((k = .networkConnectionFailed ∨ k = .networkTimeout) ∧ blocked = false)) := by
+  cases enabled <;> cases online <;> cases hasMirror <;> cases blocked <;> cases hasSpare <;> cases k <;>
+    simp_all [triesMirrors, androidRetryCode, classifyRetryCode, isMirrorCode]
 
-/-- Mirrors are placed ahead of distinct releases only for Class A server/HTTP failures. -/
-theorem mirrors_only_for_class_a
-    (mirrorsEnabled : Bool) (k : FailureKind) (online hasSpare hasMirror : Bool)
-    (h : retryUsesMirrors mirrorsEnabled k online hasSpare hasMirror = true) :
-    mirrorsEnabled = true ∧ hasMirror = true ∧
-    ((∃ s, k = .httpStatus s) ∨ k = .fileNotFound ∨ k = .invalidContentType) := by
-  cases online
-  · simp [retryUsesMirrors, classifyRetryCode] at h
-  · cases k <;> simp [retryUsesMirrors, classifyRetryCode, mirrorsFirst, isClassAError] at h
-    case httpStatus s => exact ⟨h.1, h.2, Or.inl ⟨s, rfl⟩⟩
-    case fileNotFound => exact ⟨h.1, h.2, Or.inr (Or.inl rfl)⟩
-    case invalidContentType => exact ⟨h.1, h.2, Or.inr (Or.inr rfl)⟩
-    case bandwidthStall => cases hasSpare <;> simp at h
+/-- A file that is broken or can't be decoded is just so on every server, and a slow line stays slow. -/
+theorem broken_or_slow_skips_mirrors (enabled online hasSpare hasMirror blocked : Bool) (k : FailureKind)
+    (h : isFileFailure k = true ∨ k = .bandwidthStall) : triesMirrors enabled k online hasSpare hasMirror blocked = false := by
+  cases online <;> cases hasSpare <;> cases k <;>
+    simp_all [triesMirrors, androidRetryCode, classifyRetryCode, isMirrorCode, isFileFailure]
 
-/-- Broken files, decoder/audio errors, and bandwidth stalls never try mirrors first. -/
-theorem decoder_parsing_bandwidth_skip_mirrors (mirrorsEnabled online hasSpare hasMirror : Bool) :
-    retryUsesMirrors mirrorsEnabled .containerMalformed online hasSpare hasMirror = false ∧
-    retryUsesMirrors mirrorsEnabled .containerUnsupported online hasSpare hasMirror = false ∧
-    retryUsesMirrors mirrorsEnabled .manifestMalformed online hasSpare hasMirror = false ∧
-    retryUsesMirrors mirrorsEnabled .manifestUnsupported online hasSpare hasMirror = false ∧
-    retryUsesMirrors mirrorsEnabled .videoDecoderFailed online hasSpare hasMirror = false ∧
-    retryUsesMirrors mirrorsEnabled .videoFormatUnsupported online hasSpare hasMirror = false ∧
-    retryUsesMirrors mirrorsEnabled .audioTrackFailed online hasSpare hasMirror = false ∧
-    retryUsesMirrors mirrorsEnabled .bandwidthStall online hasSpare hasMirror = false := by
-  cases online <;> cases hasSpare <;> simp [retryUsesMirrors, classifyRetryCode, mirrorsFirst, isClassAError]
+/-- With no internet on the device itself, nothing is tried. -/
+theorem offline_tries_no_mirror (enabled : Bool) (k : FailureKind) (hasSpare hasMirror blocked : Bool) :
+    triesMirrors enabled k false hasSpare hasMirror blocked = false := by
+  cases k <;> simp [triesMirrors, androidRetryCode, classifyRetryCode]
 
-/-- When mirrors are disabled (iPhone, Windows, web TV), retries never put mirrors first. -/
-theorem disabled_platform_never_uses_mirrors (k : FailureKind) (online hasSpare hasMirror : Bool) :
-    retryUsesMirrors false k online hasSpare hasMirror = false := by
-  cases h : classifyRetryCode k online hasSpare <;> simp [retryUsesMirrors, h, mirrorsFirst]
+/-- A failure that goes to a mirror never asks about another app instead. -/
+theorem mirror_failure_never_offers_other_app (code : RetryCode) (offline torrent hasSpare kids hasExternalApp : Bool)
+    (h : isMirrorCode code = true) : shouldOfferOtherApp (some code) offline torrent hasSpare kids hasExternalApp = false := by
+  cases code <;> simp_all [isMirrorCode, shouldOfferOtherApp, cantHandleCode]
+
+/-! ### How long it can take -/
+
+/-- `VERA_MIRROR_WAIT_MS` and `VERA_MIRROR_ROUNDS`. -/
+def mirrorWaitMs : Nat := 4000
+def mirrorRounds : Nat := 3
+
+/-- One failure of a Play: [rounds] were spent before, and the mirrors took [took] ms to answer ([none]: they never did).
+    What that failure waits for mirrors, and the rounds spent after it. -/
+def mirrorRound (rounds : Nat) (took : Option Nat) : Nat × Nat :=
+  if rounds < mirrorRounds then (min (took.getD mirrorWaitMs) mirrorWaitMs, rounds + 1) else (0, rounds)
+
+def mirrorChain : Nat → List (Option Nat) → Nat
+  | _, [] => 0
+  | rounds, t :: ts => (mirrorRound rounds t).1 + mirrorChain (mirrorRound rounds t).2 ts
+
+/-- However many copies fail in a row and however slow their servers are, one Play waits 12 s at most for mirrors. -/
+theorem mirrors_are_bounded (ts : List (Option Nat)) : ∀ rounds,
+    mirrorChain rounds ts ≤ (mirrorRounds - rounds) * mirrorWaitMs := by
+  induction ts with
+  | nil => intro rounds; simp [mirrorChain]
+  | cons t ts ih =>
+    intro rounds
+    by_cases h : rounds < mirrorRounds
+    · have := ih (rounds + 1)
+      simp only [mirrorChain, mirrorRound, h, ite_true]
+      simp only [mirrorRounds, mirrorWaitMs] at *
+      omega
+    · have := ih rounds
+      simp only [mirrorChain, mirrorRound, h, ite_false]
+      omega
+
+/-! ### What is remembered -/
 
 /-- Recording a failure on route `r1` leaves a distinct mirror route `r2` healthy, even for the same file. -/
 theorem failed_host_leaves_mirror_healthy (now : Nat) (r : TitleRecord) (r1 r2 : Nat) (k : FailKind)
@@ -1181,13 +1264,5 @@ theorem failed_host_leaves_mirror_healthy (now : Nat) (r : TitleRecord) (r1 r2 :
   | true =>
     have hprev := other_failure_never_extends now now r r1 r2 k hne hc
     simp [hok] at hprev
-
-/-- `shouldOfferOtherApp` stays false while an untried candidate (mirror or spare) exists, and HTTP errors never offer it anyway. -/
-theorem mirror_never_breaks_other_app_gate
-    (code : RetryCode) (offline torrent hasSpare kids hasExternalApp : Bool)
-    (hclass : isClassAError code = true) :
-    shouldOfferOtherApp (some code) offline torrent hasSpare kids hasExternalApp = false := by
-  cases code <;> simp [isClassAError] at hclass
-  all_goals simp [shouldOfferOtherApp, cantHandleCode]
 
 end StreamRetry
