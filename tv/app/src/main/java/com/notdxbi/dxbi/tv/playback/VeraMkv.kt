@@ -11,12 +11,15 @@ import androidx.media3.extractor.ExtractorsFactory
 import androidx.media3.extractor.mkv.EbmlProcessor
 import androidx.media3.extractor.mkv.MatroskaExtractor
 import androidx.media3.extractor.text.SubtitleParser
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
 
 /** Vera: Media3's readers, but the one for MKV files also hands over the fonts that come with one, for its signs, and all hand
  *  their subtitle lines to [tracks], and their sound to [onSound]. Dolby Vision that [showsDv7] says no to comes as HDR10 ([VeraDolbyVision]). */
 @OptIn(UnstableApi::class)
 class VeraExtractors(
     private val onFont: ((name: String, data: ByteArray) -> Unit)?, private val onSound: VeraSoundListener? = null,
+    private val onChapters: ((List<VeraChapter>) -> Unit)? = null,
     private val showsDv7: (plain: Format) -> Boolean = { true },
 ) : ExtractorsFactory {
     /** Where the lines of the video opened next go */
@@ -25,8 +28,20 @@ class VeraExtractors(
     /** Where the audio samples of the video opened next go */
     @Volatile
     internal var audio: VeraAudioTracks? = null
+    private val chapterGen = AtomicInteger(0)
     private val usual = DefaultExtractorsFactory()
     private var parsers: SubtitleParser.Factory? = null
+
+    /** Drops any chapter emissions still in flight from before a reload. */
+    internal fun resetChapters() {
+        chapterGen.incrementAndGet()
+    }
+
+    internal fun chaptersEmitter(): ((List<VeraChapter>) -> Unit)? {
+        val cb = onChapters ?: return null
+        val gen = chapterGen.get()
+        return { found -> if (chapterGen.get() == gen) cb(found) }
+    }
 
     override fun setSubtitleParserFactory(subtitleParserFactory: SubtitleParser.Factory): ExtractorsFactory {
         parsers = subtitleParserFactory
@@ -54,6 +69,7 @@ class VeraExtractors(
         val whole = parsers
         val tracks = tracks
         val audio = audio
+        val emitChapters = chaptersEmitter()
         // (Media3 unpacks every picture of every track as the file loads, unless it's told it can't. VeraTextTracks does it later)
         val parsers = if (tracks == null || whole == null) whole else VeraPictures.packed(whole)
         val all = synchronized(usual) {
@@ -61,7 +77,7 @@ class VeraExtractors(
             create()
         }
         return Array(all.size) {
-            val reader = if (all[it] is MatroskaExtractor && parsers != null && onFont != null) VeraMkv(parsers, onFont) else all[it]
+            val reader = if (all[it] is MatroskaExtractor && parsers != null && (onFont != null || emitChapters != null)) VeraMkv(parsers, onFont, emitChapters) else all[it]
             val video = VeraDolbyVisionTap(reader, showsDv7)
             val told = if (tracks == null) video else VeraTextTap(video, tracks, whole)
             if (onSound == null && audio == null) told else VeraSoundTap(told, onSound, audio)
@@ -70,43 +86,70 @@ class VeraExtractors(
 }
 
 @OptIn(UnstableApi::class)
-private class VeraMkv(parsers: SubtitleParser.Factory, private val onFont: (String, ByteArray) -> Unit) : MatroskaExtractor(parsers) {
+internal class VeraMkv(
+    parsers: SubtitleParser.Factory,
+    private val onFont: ((String, ByteArray) -> Unit)?,
+    private val onChapters: ((List<VeraChapter>) -> Unit)?,
+) : MatroskaExtractor(parsers) {
     private var name = ""
     private var type = ""
     private var data: ByteArray? = null
     private var held = 0L
 
-    override fun getElementType(id: Int): Int = when (id) {
-        ATTACHMENTS, FILE -> EbmlProcessor.ELEMENT_TYPE_MASTER
-        FILE_NAME, FILE_TYPE -> EbmlProcessor.ELEMENT_TYPE_STRING
-        FILE_DATA -> EbmlProcessor.ELEMENT_TYPE_BINARY
+    // (only the chapters before the video itself are read: those after it would take a request of their own)
+    private var seenCluster = false
+    private var chaptersRead = false
+
+    override fun getElementType(id: Int): Int = when {
+        // (who wants no fonts has Media3 pass over all of them at once)
+        onFont != null && (id == ATTACHMENTS || id == FILE) -> EbmlProcessor.ELEMENT_TYPE_MASTER
+        onFont != null && (id == FILE_NAME || id == FILE_TYPE) -> EbmlProcessor.ELEMENT_TYPE_STRING
+        onFont != null && id == FILE_DATA -> EbmlProcessor.ELEMENT_TYPE_BINARY
+        // (in one piece, for VeraChapters.read: read by Media3 one by one, a damaged one would end the video)
+        onChapters != null && id == CHAPTERS -> EbmlProcessor.ELEMENT_TYPE_BINARY
         else -> super.getElementType(id)
     }
 
-    override fun isLevel1Element(id: Int): Boolean = id == ATTACHMENTS || super.isLevel1Element(id)
+    override fun isLevel1Element(id: Int): Boolean = id == ATTACHMENTS || id == CHAPTERS || super.isLevel1Element(id)
 
-    override fun startMasterElement(id: Int, contentPosition: Long, contentSize: Long) = when (id) {
-        ATTACHMENTS -> Unit
-        FILE -> clear()
-        else -> super.startMasterElement(id, contentPosition, contentSize)
-    }
-
-    override fun endMasterElement(id: Int) = when (id) {
-        ATTACHMENTS -> Unit
-        FILE -> {
-            data?.takeIf { isFont(name, type) }?.let { onFont(name, it) }
-            clear()
+    override fun startMasterElement(id: Int, contentPosition: Long, contentSize: Long) {
+        when (id) {
+            ATTACHMENTS -> Unit
+            FILE -> clear()
+            else -> {
+                if (id == CLUSTER) seenCluster = true
+                super.startMasterElement(id, contentPosition, contentSize)
+            }
         }
-        else -> super.endMasterElement(id)
     }
 
-    override fun stringElement(id: Int, value: String) = when (id) {
-        FILE_NAME -> name = value
-        FILE_TYPE -> type = value
-        else -> super.stringElement(id, value)
+    override fun endMasterElement(id: Int) {
+        when (id) {
+            ATTACHMENTS -> Unit
+            FILE -> {
+                data?.takeIf { isFont(name, type) }?.let { onFont?.invoke(name, it) }
+                clear()
+            }
+            else -> super.endMasterElement(id)
+        }
+    }
+
+    override fun stringElement(id: Int, value: String) {
+        when (id) {
+            FILE_NAME -> name = value
+            FILE_TYPE -> type = value
+            else -> super.stringElement(id, value)
+        }
     }
 
     override fun binaryElement(id: Int, contentSize: Int, input: ExtractorInput) {
+        if (id == CHAPTERS) {
+            if (seenCluster || chaptersRead || contentSize !in 0..MOST_CHAPTERS) return input.skipFully(contentSize)
+            val part = ByteArray(contentSize).also { input.readFully(it, 0, contentSize) }
+            chaptersRead = true
+            VeraChapters.read(part, Locale.getDefault().language).takeIf { it.isNotEmpty() }?.let { onChapters?.invoke(it) }
+            return
+        }
         if (id != FILE_DATA) return super.binaryElement(id, contentSize, input)
         // (a cover, or a font too many: read past. The type mostly comes first)
         if (contentSize > most || held + contentSize > mostInAll || type.isNotEmpty() && !isFont(name, type)) return input.skipFully(contentSize)
@@ -121,11 +164,15 @@ private class VeraMkv(parsers: SubtitleParser.Factory, private val onFont: (Stri
     }
 
     companion object {
+        private const val CLUSTER = 0x1F43B675
         private const val ATTACHMENTS = 0x1941A469
         private const val FILE = 0x61A7
         private const val FILE_NAME = 0x466E
         private const val FILE_TYPE = 0x4660
         private const val FILE_DATA = 0x465C
+        private const val CHAPTERS = 0x1043A770
+        /** Hundreds of chapters in ten languages are under 1 MB */
+        private const val MOST_CHAPTERS = 4 shl 20
         /** A Chinese or Japanese font is 10 to 20 MB */
         private const val MOST = 32 shl 20
         /** It's all in memory for a moment, next to the video's buffer */

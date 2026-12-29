@@ -69,6 +69,8 @@ import com.notdxbi.dxbi.tv.playback.VeraMediaGuard
 import com.notdxbi.dxbi.tv.phone.VeraPlayAnswer
 import com.notdxbi.dxbi.tv.playback.VeraSubtitleClean
 import com.notdxbi.dxbi.tv.playback.VeraDolbyVision
+import com.notdxbi.dxbi.tv.playback.VeraChapter
+import com.notdxbi.dxbi.tv.playback.VeraChapters
 import com.notdxbi.dxbi.tv.playback.VeraExtractors
 import com.notdxbi.dxbi.tv.playback.VeraLateSubs
 import com.notdxbi.dxbi.tv.playback.VeraOwnText
@@ -185,16 +187,16 @@ class PlayerActivity : AppCompatActivity() {
             // parts it has no times for. Stremio's ("source": "stremio") come last whichever answers first:
             // TheIntroDB's or AniSkip's, coming after them, take their place (VeraSkipGaps.kt's order)
             "skips" -> {
-                val fromGaps = c.optString("source") == "stremio"
+                val source = if (c.optString("source") == "stremio") VeraSkipSource.STREMIO else VeraSkipSource.PRIMARY
                 val list = c.optJSONArray("list")
                 val incoming = if (list == null) emptyList() else (0 until list.length()).mapNotNull { i ->
                     val o = list.optJSONObject(i) ?: return@mapNotNull null
                     Segment(o.optString("type"), o.optDouble("start", 0.0), if (o.isNull("end")) -1.0 else o.optDouble("end", -1.0))
                 }
-                veraMergeSkips(segments, veraGapTypes, incoming, fromGaps)?.let { (merged, types) ->
+                veraMergeSkips(segments, veraSkipSources, incoming, source)?.let { (merged, types) ->
                     segments = merged
-                    if (fromGaps) veraGapTypes += types else veraGapTypes -= types
-                    val dur = exo.duration
+                    for (t in types) veraSkipSources[t] = source
+                    val dur = player?.duration ?: C.TIME_UNSET
                     if (dur != C.TIME_UNSET && dur > 0L) pushValidSkips(dur)
                     // (Vera, REV 128: the page's Play Next gets the credits start now, not at the next progress)
                     if (incoming.any { it.type == "credits" }) report()
@@ -372,8 +374,12 @@ class PlayerActivity : AppCompatActivity() {
     // Vera (REV 131): silent unsupported video track (e.g. VC-1, MPEG-2) caught on track selection
     private var unsupportedVideoReported = false
     private var unsupportedVideoMime: String? = null
-    // Vera: the parts whose times are Stremio's skip gaps (VeraSkipGaps.kt), which TheIntroDB's or AniSkip's replace
-    private val veraGapTypes = mutableSetOf<String>()
+    // Vera: skip source rank per part (PRIMARY > STREMIO > CHAPTERS; ChaptersSpec.lean)
+    private val veraSkipSources = mutableMapOf<String, VeraSkipSource>()
+    private var chapters: List<VeraChapter> = emptyList()
+    private var lastPushedChapters: List<VeraChapter>? = null
+    private var appliedChapterDuration = -1L
+    private var veraExtractorsRef: VeraExtractors? = null
     private var autoSkip = "off"
     // Vera (REV 140): Skip credits is opt-in (Settings → Episodes → Skip credits button); the credits still mark the
     // bar, start Up next and count the episode watched, and Skip automatically's "all" still skips them
@@ -523,6 +529,8 @@ class PlayerActivity : AppCompatActivity() {
                 Segment(type, o.optDouble("start", 0.0), if (o.isNull("end")) -1.0 else o.optDouble("end", -1.0))
             }
         } ?: emptyList()
+        veraSkipSources.clear()
+        for (s in segments) veraSkipSources[s.type] = VeraSkipSource.PRIMARY
         autoSkip = stream.optString("autoSkip", "off")
         skipCredits = stream.optBoolean("skipCredits", false)
         showClock = stream.optBoolean("clock", true)
@@ -695,7 +703,12 @@ class PlayerActivity : AppCompatActivity() {
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
 
         subtitleSource = dataSource
-        val veraExtractors = VeraExtractors(signStage?.let { it::font }, extras?.listener) { VeraDolbyVision.shows7(this, it) }
+        val veraExtractors = VeraExtractors(signStage?.let { it::font }, extras?.listener, onChapters = { found ->
+            runOnUiThread {
+                if (closed || isFinishing || isDestroyed) return@runOnUiThread
+                onChapters(found)
+            }
+        }, showsDv7 = { VeraDolbyVision.shows7(this, it) }).also { veraExtractorsRef = it }
         val veraSources = DefaultMediaSourceFactory(dataSource, veraExtractors)
             .setSubtitleParserFactory(VeraSubtitleClean.parserFactory(signs = true, lines = signLines.takeIf { signStage != null }))
         if (resolvedHintUrl != null) {
@@ -1066,12 +1079,53 @@ class PlayerActivity : AppCompatActivity() {
 
     private fun pushValidSkips(durationMs: Long) {
         if (durationMs <= 0L || durationMs == C.TIME_UNSET || !::controls.isInitialized) return
+        if (chapters.isNotEmpty() && appliedChapterDuration != durationMs) {
+            appliedChapterDuration = durationMs
+            val derived = VeraChapters.toSegments(chapters, durationMs)
+            if (derived.isNotEmpty()) veraMergeSkips(segments, veraSkipSources, derived, VeraSkipSource.CHAPTERS)?.let { (merged, types) ->
+                segments = merged
+                for (t in types) veraSkipSources[t] = VeraSkipSource.CHAPTERS
+            }
+        }
+        val uiChapters = VeraChapters.forUi(chapters, durationMs)
+        if (uiChapters != lastPushedChapters) {
+            lastPushedChapters = uiChapters
+            controls.chaptersUpdated(uiChapters, durationMs)
+        }
         val valid = validSegments(durationMs)
         if (valid != lastPushedSkips) {
             lastPushedSkips = valid
             controls.skipsUpdated(valid)
         }
     }
+
+    private fun onChapters(found: List<VeraChapter>) {
+        chapters = found
+        appliedChapterDuration = -1L
+        val dur = player?.duration ?: C.TIME_UNSET
+        if (dur != C.TIME_UNSET && dur > 0L) pushValidSkips(dur)
+    }
+
+    private fun clearChapters() {
+        veraExtractorsRef?.resetChapters()
+        chapters = emptyList()
+        lastPushedChapters = null
+        appliedChapterDuration = -1L
+        val chTypes = veraSkipSources.filterValues { it == VeraSkipSource.CHAPTERS }.keys.toSet()
+        if (chTypes.isNotEmpty()) {
+            segments = segments.filter { it.type !in chTypes }
+            chTypes.forEach { veraSkipSources.remove(it) }
+        }
+        lastPushedSkips = null
+        if (::controls.isInitialized) {
+            controls.chaptersUpdated(emptyList(), 0L)
+            val dur = player?.duration ?: C.TIME_UNSET
+            if (dur != C.TIME_UNSET && dur > 0L) pushValidSkips(dur) else controls.skipsUpdated(emptyList())
+        }
+    }
+
+    /** Credits confirmed by Stremio or primary sources (chapter-only Credits never drive Up Next or watched-on-close). */
+    private fun creditsForUpNext(durationMs: Long): Double = veraCreditsStart(segments, veraSkipSources, durationMs)
 
     private fun isOpenEndedCredits(s: Segment, durationMs: Long): Boolean =
         s.type == "credits" && (s.end < 0 || segmentEnd(s, durationMs) >= durationMs - 3000)
@@ -1097,8 +1151,7 @@ class PlayerActivity : AppCompatActivity() {
                 !(it.type == "credits" && upNextSeconds > 0 && upNextDismissed)
         }
         val auto = !guestInParty && inside != null &&
-            (autoSkip == "all" || (autoSkip == "intro" && inside.type != "credits")) &&
-            (!isOpenEndedCredits(inside, duration) || creditsArmed)
+            veraAutoSkips(autoSkip, inside.type, veraSkipSources[inside.type], isOpenEndedCredits(inside, duration), creditsArmed)
         if (inside != null && auto && inside !in autoSkipped) {
             autoSkipped += inside
             doSkip(inside, manual = false)
@@ -1139,8 +1192,7 @@ class PlayerActivity : AppCompatActivity() {
         // Vera (REV 129): shorts from 30 s up get the card too (a 7 min Bluey, an 11 min cartoon)
         if (upNextSeconds <= 0 || exo.duration == C.TIME_UNSET || exo.duration < 30_000) return
         val duration = exo.duration
-        val valid = validSegments(duration)
-        val credits = valid.filter { it.type == "credits" }.minByOrNull { it.start }?.let { (it.start * 1000).toLong() }
+        val credits = creditsForUpNext(duration).takeIf { it > 0.0 }?.let { (it * 1000).toLong() }
         // Vera: 10 s into the credits (with time for the countdown before the end), else the
         // Next episode card setting (Off: no card; the next episode still starts at the end).
         // REV 131: continuous fallback window smoothly scaling from countdown on shorts up to veraCardMs.
@@ -1299,7 +1351,7 @@ class PlayerActivity : AppCompatActivity() {
         }
         val duration = exo.duration.takeIf { it != C.TIME_UNSET } ?: 0L
         // (Vera, REV 128: where the credits start, seconds, when they're in the second half: Play Next's earlier trigger)
-        val creditsAtSec = if (duration > 0L) validSegments(duration).filter { it.type == "credits" && it.start > 0.0 }.minByOrNull { it.start }?.start ?: 0.0 else 0.0
+        val creditsAtSec = creditsForUpNext(duration)
         if (extras?.keep(exo.currentPosition, duration, ended = false) != true) PlaybackBus.listener?.onProgress(exo.currentPosition, duration, !exo.isPlaying, veraPlaybackId, creditsAtSec, isSeek)
     }
 
@@ -1532,7 +1584,7 @@ class PlayerActivity : AppCompatActivity() {
         val posNow = positionMs ?: exo?.currentPosition ?: 0L
         // (Vera: where this player's credits start, its own skip times', told with the close: closed past them is
         // finished, marked watched, but not "ended": a Quality pick in the credits still switches, and no Player Ended)
-        val creditsAt = if (error != null || duration <= 0L) 0.0 else validSegments(duration).filter { it.type == "credits" && it.start > 0.0 }.minByOrNull { it.start }?.start ?: 0.0
+        val creditsAt = if (error != null || duration <= 0L) 0.0 else creditsForUpNext(duration)
         val position = if (ended) duration else posNow
         // (Vera, REV 140: brought back to 0:00 after it played: the page tells Stremio, whose place is where it got to)
         val atZero = !ended && error == null && veraFailed == null && positionMs == null && exo != null && veraRendered && posNow <= 0L
@@ -1795,7 +1847,7 @@ class PlayerActivity : AppCompatActivity() {
             // (whoever goes on looks for Stremio's own times again)
             return veraStreamNow(
                 stream, attached + lateSubtitles, if (hasNext) JSONObject().put("title", nextTitle).put("thumbnail", nextArt) else null,
-                segments.filter { it.type !in veraGapTypes },
+                segments.filter { veraSkipSources[it.type] != VeraSkipSource.STREMIO && veraSkipSources[it.type] != VeraSkipSource.CHAPTERS },
             )
         }
 
@@ -1873,6 +1925,7 @@ class PlayerActivity : AppCompatActivity() {
             .apply { detectedMimeType?.let { setMimeType(it) } }
             .setSubtitleConfigurations(subtitles)
             .build()
+        clearChapters()
         extras?.reloading() // (Vera: the wait that follows isn't a stall, nor a sign of a slow connection)
         exo.setMediaItem(item, pos)
         choose(exo)

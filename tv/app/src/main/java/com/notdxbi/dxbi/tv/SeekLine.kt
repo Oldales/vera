@@ -35,6 +35,9 @@ class SeekLine(context: Context, attrs: AttributeSet?) : View(context, attrs) {
         set(value) { field = value.coerceIn(0f, 1f); invalidate() }
     var loaded = 0f
         set(value) { field = value.coerceIn(0f, 1f); invalidate() }
+    /** Interior chapter start positions (0..1) cut out of the bar in the same style as the phone's SeekBar. */
+    var chapterMarks: FloatArray = FloatArray(0)
+        set(value) { field = value; invalidate() }
 
     override fun onFocusChanged(gainFocus: Boolean, direction: Int, previous: android.graphics.Rect?) {
         super.onFocusChanged(gainFocus, direction, previous)
@@ -45,13 +48,45 @@ class SeekLine(context: Context, attrs: AttributeSet?) : View(context, attrs) {
         val half = (if (isFocused) 3f else 2f) * density
         val mid = height / 2f
         val end = width.toFloat()
-        fun bar(to: Float, colour: Int) {
-            line.color = colour
-            canvas.drawRoundRect(0f, mid - half, to, mid + half, half, half, line)
+        if (chapterMarks.isEmpty() || end <= 0f) {
+            fun bar(to: Float, colour: Int) {
+                line.color = colour
+                canvas.drawRoundRect(0f, mid - half, to, mid + half, half, half, line)
+            }
+            bar(end, Color.argb(64, 255, 255, 255))
+            bar(end * loaded, Color.argb(96, 255, 255, 255))
+            bar(end * played, accent)
+        } else {
+            val gap = 2f * density
+            val minStep = (12f * density) / end
+            val cuts = ArrayList<Float>(chapterMarks.size + 2)
+            cuts += 0f
+            for (c in chapterMarks.sortedArray()) {
+                val clamped = c.coerceIn(0f, 1f)
+                if (clamped - cuts.last() >= minStep && 1f - clamped >= minStep) cuts += clamped
+            }
+            cuts += 1f
+            for (i in 0 until cuts.lastIndex) {
+                val a = cuts[i]
+                val b = cuts[i + 1]
+                val left = end * a
+                val right = (end * b - if (b < 1f) gap else 0f).coerceAtLeast(left + 1f)
+                val pieceW = right - left
+                val r = minOf(half, pieceW / 2f)
+                line.color = Color.argb(64, 255, 255, 255)
+                canvas.drawRoundRect(left, mid - half, right, mid + half, r, r, line)
+                val fb = ((loaded - a) / (b - a)).coerceIn(0f, 1f)
+                if (fb > 0f) {
+                    line.color = Color.argb(96, 255, 255, 255)
+                    canvas.drawRoundRect(left, mid - half, left + pieceW * fb, mid + half, r, r, line)
+                }
+                val fp = ((played - a) / (b - a)).coerceIn(0f, 1f)
+                if (fp > 0f) {
+                    line.color = accent
+                    canvas.drawRoundRect(left, mid - half, left + pieceW * fp, mid + half, r, r, line)
+                }
+            }
         }
-        bar(end, Color.argb(64, 255, 255, 255))
-        bar(end * loaded, Color.argb(96, 255, 255, 255))
-        bar(end * played, accent)
         if (isFocused) {
             line.color = Color.WHITE
             canvas.drawCircle((end * played).coerceAtLeast(9f * density), mid, 9f * density, line)
