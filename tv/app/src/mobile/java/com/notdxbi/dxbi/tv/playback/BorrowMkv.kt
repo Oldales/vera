@@ -18,13 +18,79 @@ import androidx.media3.extractor.text.SubtitleParser
 class BorrowMkv private constructor(
     private val bytes: BorrowBytes, durationMs: Long, sounds: List<Format>,
     private val tracks: List<Track>, private val starts: LongArray, private val timesUs: LongArray, private val scale: Long,
-    all: Boolean,
+    all: Boolean, private val allTracks: List<TrackMeta> = emptyList(),
 ) : BorrowFile(durationMs, sounds, all) {
 
     /** [lasts]: how long one of several sounds in a block is, in nanoseconds. [before]: bytes every one of them begins with. */
     internal class Track(val number: Long, val lasts: Long, val before: ByteArray?)
 
+    /** Minimal header facts for every track, used to estimate steady-state request cost without reading clusters. */
+    internal class TrackMeta(
+        val number: Long,
+        val type: Long,
+        val codecId: String,
+        val defaultDurationNs: Long,
+        val flagLacing: Long,
+    )
+
     override fun reader(sound: Int): BorrowReader = Reader(tracks[sound])
+
+    override fun cost(sound: Int): BorrowCost? {
+        val target = tracks.getOrNull(sound) ?: return null
+        val format = sounds.getOrNull(sound) ?: return null
+        val durationSec = (durationMs / 1000.0).coerceAtLeast(0.001)
+        val cueCount = starts.size.coerceAtLeast(1)
+        val gopSec = durationSec / cueCount
+        val targetBitrateBps = when {
+            format.bitrate > 0 -> format.bitrate.toLong()
+            format.averageBitrate > 0 -> format.averageBitrate.toLong()
+            else -> fallbackBitrateBps(format.sampleMimeType)
+        }
+        val targetMeta = allTracks.firstOrNull { it.number == target.number }
+        val targetFramesPerSec = framesPerSec(targetMeta?.type ?: 2L, targetMeta?.codecId.orEmpty(), targetMeta?.defaultDurationNs ?: 0L)
+        val targetAvgBytes = (targetBitrateBps / 8.0) / targetFramesPerSec.coerceAtLeast(1.0)
+        var stepBlocksPerSec = if (targetAvgBytes <= SHORT) 0.0 else targetFramesPerSec
+        var hasTrueHdNeighbor = false
+        var anyNeighborLaced = false
+        for (meta in allTracks) {
+            if (meta.number == target.number) continue
+            when (meta.type) {
+                1L -> stepBlocksPerSec += framesPerSec(1L, meta.codecId, meta.defaultDurationNs)
+                2L -> {
+                    if (meta.codecId == "A_TRUEHD") {
+                        hasTrueHdNeighbor = true
+                        stepBlocksPerSec += TRUEHD_STEP_PENALTY
+                    } else {
+                        val fps = framesPerSec(2L, meta.codecId, meta.defaultDurationNs)
+                        if (meta.flagLacing != 0L) {
+                            anyNeighborLaced = true
+                            stepBlocksPerSec += fps / LACING_FACTOR
+                        } else {
+                            stepBlocksPerSec += fps
+                        }
+                    }
+                }
+            }
+        }
+        // Fitted against B1's real cluster-hopping reader (16 MKVs, mkvmerge laced vs ffmpeg unlaced):
+        // want() + hop() share SIDE_BY_SIDE=100, giving ~50-60 effective lanes on long laced files and ~42 unlaced.
+        val baseLanes = when {
+            anyNeighborLaced && gopSec <= 4.0 -> 60.0
+            anyNeighborLaced -> 50.0
+            else -> 42.0
+        }
+        val lanes = if (durationSec < 60.0) minOf(baseLanes, cueCount.toDouble()) else baseLanes
+        val estReqPerSec = stepBlocksPerSec / lanes.coerceAtLeast(1.0)
+        return BorrowCost(
+            isMp4 = false,
+            estimatedReqPerSec = estReqPerSec,
+            avgCueGapSec = gopSec,
+            totalTracks = allTracks.size,
+            audioTracks = allTracks.count { it.type == 2L },
+            hasTrueHdNeighbor = hasTrueHdNeighbor,
+            bitrateBps = targetBitrateBps,
+        )
+    }
 
     /**
      * From one place the index names to the next, or a part of that way: [from] a cluster to where the next one begins.
@@ -371,6 +437,10 @@ class BorrowMkv private constructor(
         /** An id and a length */
         private const val MOST_HEAD = 12
         private const val SHORT = 4096
+        /** Measured across mkvmerge-muxed AC-3/multi-track MKVs (~6.5 frames/block when FlagLacing != 0). */
+        private const val LACING_FACTOR = 6.5
+        /** Conservative penalty so clean copies rank ahead of TrueHD neighbors when available. */
+        private const val TRUEHD_STEP_PENALTY = 40.0
         /** The most one round asks for */
         private const val ROUND = 4L shl 20
         private const val MOST_BLOCK = 1 shl 20
@@ -442,7 +512,7 @@ class BorrowMkv private constructor(
                 return at(place + head, size.toInt())
             }
             while (first < 0) {
-                if (++steps > 40 || place >= bytes.size) throw BorrowRefused("no picture")
+                if (++steps > BorrowRules.MAX_OPEN_STEPS || place >= bytes.size) throw BorrowRefused("no picture")
                 val h = at(place, 12)
                 val id = id(h, 0) ?: throw BorrowRefused("a part is broken")
                 val size = size(h, id.second) ?: throw BorrowRefused("a part is broken")
@@ -466,7 +536,7 @@ class BorrowMkv private constructor(
             }
             if (info == null || tracks == null) throw BorrowRefused("no tracks")
             if (cues == null) {
-                if (cuesAt < 0) throw BorrowRefused("no index")
+                if (cuesAt < 0 || ++steps > BorrowRules.MAX_OPEN_STEPS) throw BorrowRefused("no index")
                 val h = at(cuesAt, 12)
                 val id = id(h, 0)?.takeIf { it.first == CUES } ?: throw BorrowRefused("no index")
                 val size = size(h, id.second)?.takeIf { it.first != UNKNOWN } ?: throw BorrowRefused("no index")
@@ -500,21 +570,51 @@ class BorrowMkv private constructor(
             val formats = formats(MatroskaExtractor(SubtitleParser.Factory.UNSUPPORTED, 0), header)
             val known = ArrayList<Track>()
             val sounds = ArrayList<Format>()
+            val allTracks = ArrayList<TrackMeta>()
             var spoken = 0
             for (entry in parts(tracks, 0, tracks.size)) {
                 if (entry.id != 0xAEL) continue
                 val say = parts(tracks, entry.from, entry.to)
                 fun number(id: Long) = say.firstOrNull { it.id == id }?.let { uint(tracks, it.from, it.to - it.from) }
-                if (number(0x83) == 2L) spoken++
+                val type = number(0x83) ?: 0L
                 val number = number(0xD7) ?: continue
+                val codecId = say.firstOrNull { it.id == 0x86 }?.let { String(tracks, it.from, it.to - it.from, Charsets.ISO_8859_1) }.orEmpty()
+                val defaultDurationNs = number(0x23E383) ?: 0L
+                // Matroska spec: FlagLacing (0x9C) defaults to 1 when omitted.
+                val flagLacing = number(0x9C) ?: 1L
+                allTracks += TrackMeta(number, type, codecId, defaultDurationNs, flagLacing)
+                if (type == 2L) spoken++
                 val format = formats.firstOrNull { it.first.toLong() == number }?.second ?: continue
                 if (format.drmInitData != null) continue
                 val coding = say.firstOrNull { it.id == 0x6D80L }
                 val before = if (coding == null) null else before(tracks, coding) ?: continue
-                known += Track(number, number(0x23E383) ?: lasts(format), before)
+                known += Track(number, defaultDurationNs.takeIf { it > 0L } ?: lasts(format), before)
                 sounds += format
             }
-            return BorrowMkv(bytes, (lasts * scale / 1_000_000).toLong(), sounds, known, times.keys.toLongArray(), timesUs, scale, all = sounds.size == spoken)
+            return BorrowMkv(bytes, (lasts * scale / 1_000_000).toLong(), sounds, known, times.keys.toLongArray(), timesUs, scale, all = sounds.size == spoken, allTracks = allTracks)
+        }
+
+        private fun framesPerSec(type: Long, codecId: String, defaultDurationNs: Long): Double {
+            if (defaultDurationNs > 0L) return 1_000_000_000.0 / defaultDurationNs.toDouble()
+            if (type == 1L) return 24.0
+            return when {
+                codecId.startsWith("A_TRUEHD") -> 1200.0
+                codecId.startsWith("A_AC3") || codecId.startsWith("A_EAC3") -> 31.25
+                codecId.startsWith("A_AAC") || codecId.startsWith("A_OPUS") -> 46.875
+                codecId.startsWith("A_DTS") -> 93.75
+                codecId.startsWith("A_MPEG") -> 41.67
+                else -> 40.0
+            }
+        }
+
+        private fun fallbackBitrateBps(mime: String?): Long = when (mime) {
+            MimeTypes.AUDIO_AC3 -> 384_000L
+            MimeTypes.AUDIO_E_AC3, MimeTypes.AUDIO_E_AC3_JOC -> 640_000L
+            MimeTypes.AUDIO_AAC, MimeTypes.AUDIO_MPEG -> 192_000L
+            MimeTypes.AUDIO_OPUS -> 160_000L
+            MimeTypes.AUDIO_DTS, MimeTypes.AUDIO_DTS_HD -> 1_509_000L
+            MimeTypes.AUDIO_FLAC -> 900_000L
+            else -> 384_000L
         }
 
         private fun part(id: ByteArray, data: ByteArray): ByteArray =

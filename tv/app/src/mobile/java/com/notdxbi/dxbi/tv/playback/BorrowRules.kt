@@ -6,10 +6,33 @@ import java.util.concurrent.ConcurrentHashMap
 data class BorrowLanguage(val name: String, val code: String, val region: String = "")
 
 /** A sound track, as far as choosing one goes */
-data class BorrowSpoken(val lang: String?, val label: String?, val plays: Boolean, val commentary: Boolean = false)
+data class BorrowSpoken(val lang: String?, val label: String?, val plays: Boolean, val commentary: Boolean = false, val channels: Int = 0)
 
 /** What opening another copy found */
 data class BorrowFound(val opened: Boolean, val spoken: Boolean, val lengthMs: Long, val pieces: Boolean)
+
+/** Estimated steady-state request cost of reading one audio track from an opened file */
+data class BorrowCost(
+    val isMp4: Boolean,
+    val estimatedReqPerSec: Double,
+    val avgCueGapSec: Double,
+    val totalTracks: Int,
+    val audioTracks: Int,
+    val hasTrueHdNeighbor: Boolean,
+    val bitrateBps: Long,
+)
+
+/** An opened, fitting copy waiting to be ranked into winner + optional spare */
+data class BorrowCandidate<T>(
+    val item: T,
+    val cost: BorrowCost?,
+    val host: String,
+    val sameHostAsVideo: Boolean,
+    val channels: Int,
+)
+
+/** Result of choosing a winner and optional spare from fitting candidates */
+data class BorrowChoice<T>(val winner: T, val spare: T?, val allOverCapFallback: Boolean)
 
 /**
  * When the player borrows the sound of another copy, when it plays another copy instead, how often a host may be asked, and
@@ -37,10 +60,93 @@ object BorrowRules {
     /** A non-seek discontinuity only cancels priming if it moves the position at least this far */
     const val JUMP_MS = 500L
     const val SIDE_BY_SIDE = 100
+    /** Parallel open limits: 4 copies * (1 HEAD + 12 header steps + 1 probe) = 56 < 60 requests */
+    const val MOST_COPIES = 4
+    const val MAX_OPEN_STEPS = 12
+    const val MAX_REQ_PER_SEC = 1.0
 
     fun sameLength(videoMs: Long, copyMs: Long) = videoMs > 0 && copyMs > 0 && kotlin.math.abs(videoMs - copyMs) <= CLOSE_MS
 
     fun fits(videoMs: Long, found: BorrowFound) = found.opened && found.spoken && sameLength(videoMs, found.lengthMs) && found.pieces
+
+    fun underCap(pieces: Boolean, cost: BorrowCost?): Boolean =
+        !pieces || cost == null || cost.estimatedReqPerSec <= MAX_REQ_PER_SEC
+
+    fun fitsCost(videoMs: Long, found: BorrowFound, cost: BorrowCost?): Boolean =
+        fits(videoMs, found) && underCap(found.pieces, cost)
+
+    /** Channel ranking: 5.1/7.1 first, then 3+, stereo, mono, unknown */
+    fun channelRank(channels: Int): Int = when {
+        channels >= 6 -> 0
+        channels >= 3 -> 1
+        channels == 2 -> 2
+        channels == 1 -> 3
+        else -> 4
+    }
+
+    /** Bucket estimated cost to 0.1 req/s so small noise does not flip host/channel preference */
+    fun costBucket(estReqPerSec: Double): Int = kotlin.math.round(estReqPerSec.coerceAtLeast(0.0) * 10.0).toInt()
+
+    private fun <T> rankKey(c: BorrowCandidate<T>, overCap: Boolean) = listOf(
+        if (overCap) 1 else 0,
+        if (c.cost?.isMp4 == true) 0 else 1,
+        c.cost?.let { costBucket(it.estimatedReqPerSec) } ?: 10,
+        if (c.sameHostAsVideo) 1 else 0,
+        channelRank(c.channels),
+    )
+
+    private fun <T> compareCandidates(a: BorrowCandidate<T>, b: BorrowCandidate<T>): Int {
+        val ka = rankKey(a, a.cost != null && a.cost.estimatedReqPerSec > MAX_REQ_PER_SEC)
+        val kb = rankKey(b, b.cost != null && b.cost.estimatedReqPerSec > MAX_REQ_PER_SEC)
+        for (i in ka.indices) if (ka[i] != kb[i]) return ka[i] - kb[i]
+        // Exact cost tiebreak within the same bucket when all copies are over cap
+        val ca = a.cost?.estimatedReqPerSec ?: Double.MAX_VALUE
+        val cb = b.cost?.estimatedReqPerSec ?: Double.MAX_VALUE
+        return ca.compareTo(cb)
+    }
+
+    /**
+     * Ranks fitting candidates: safe cost (<= 1.0 req/s) first, MP4 before MKV, lower 0.1 req/s bucket,
+     * different host from the playing video, more channels. If every copy exceeds 1.0 req/s, falls back
+     * to the cheapest fitting copy instead of leaving the viewer without sound.
+     */
+    fun <T> rank(candidates: List<BorrowCandidate<T>>): List<BorrowCandidate<T>> =
+        candidates.sortedWith { a, b -> compareCandidates(a, b) }
+
+    /** Picks winner (#1) and optional spare (#2, preferring a different service/host from winner when available). */
+    fun <T> selectPair(candidates: List<BorrowCandidate<T>>): BorrowChoice<T>? {
+        if (candidates.isEmpty()) return null
+        val safe = candidates.filter { it.cost == null || it.cost.estimatedReqPerSec <= MAX_REQ_PER_SEC }
+        val allOverCap = safe.isEmpty()
+        val ordered = rank(if (allOverCap) candidates else safe)
+        val winner = ordered.first()
+        val winnerKey = sameServiceKey(winner.host)
+        val rest = ordered.drop(1)
+        val spare = rest.firstOrNull { sameServiceKey(it.host) != winnerKey } ?: rest.firstOrNull()
+        return BorrowChoice(winner.item, spare?.item, allOverCap)
+    }
+
+    /** Promoting a spare requires a live 18+ verdict, matching viewer, and permitted destination/filename. */
+    fun promoteSpare(stillAllowed: Boolean, viewerMatches: Boolean, hopPermitted: Boolean): Boolean =
+        stillAllowed && viewerMatches && hopPermitted
+
+    private val MULTI_SUFFIXES = setOf("co.uk", "org.uk", "com.au", "net.au", "co.jp", "co.nz", "com.br", "com.mx")
+    private val TENANT_SUFFIXES = setOf("workers.dev", "pages.dev", "github.io", "cloudfront.net", "amazonaws.com", "azurewebsites.net", "appspot.com")
+    private val IPV4 = Regex("""^\d{1,3}(?:\.\d{1,3}){3}$""")
+
+    /** Maps sibling subdomains of one host/debrid service (e.g. store-01.tb-cdn.st) to one pace bucket. */
+    fun sameServiceKey(host: String): String {
+        val h = host.trim().trimEnd('.').lowercase(java.util.Locale.ROOT)
+        if (h.isEmpty() || h == "localhost" || ':' in h || IPV4.matches(h)) return h
+        val parts = h.split('.')
+        if (parts.size <= 2) return h
+        val lastTwo = "${parts[parts.size - 2]}.${parts[parts.size - 1]}"
+        return if (lastTwo in MULTI_SUFFIXES || lastTwo in TENANT_SUFFIXES) {
+            parts.takeLast(3).joinToString(".")
+        } else {
+            lastTwo
+        }
+    }
 
     fun isJump(oldMs: Long, newMs: Long, seek: Boolean): Boolean =
         newMs >= 0 && (seek || oldMs < 0 || kotlin.math.abs(newMs - oldMs) >= JUMP_MS)
@@ -98,12 +204,16 @@ object BorrowRules {
         }
     }
 
-    /** The track to borrow, the right kind of the language first; -1 when there's none in it */
+    /** The track to borrow, the right kind of the language first, then more channels, then track order; -1 when none */
     fun track(tracks: List<BorrowSpoken>, want: BorrowLanguage): Int =
         tracks.indices.filter { i ->
             val t = tracks[i]
             t.plays && !t.commentary && !described(t.label) && VeraSubtitleStart.spoken(t.lang) == VeraSubtitleStart.spoken(want.code)
-        }.minByOrNull { i -> when (region(tracks[i])) { want.region -> 0; null -> 1; else -> 2 } } ?: -1
+        }.minWithOrNull(compareBy(
+            { i -> when (region(tracks[i])) { want.region -> 0; null -> 1; else -> 2 } },
+            { i -> channelRank(tracks[i].channels) },
+            { it },
+        )) ?: -1
 
     /** None of a file's tracks is in this language in a kind the phone plays, whatever its name says */
     fun lacks(tracks: List<BorrowSpoken>, want: BorrowLanguage) =
@@ -203,7 +313,7 @@ class BorrowPace(private val nowMs: () -> Long) {
 
         private val hosts = ConcurrentHashMap<String, BorrowPace>()
 
-        /** One for the whole app: another video, or another try, asks the same host */
-        fun of(host: String): BorrowPace = hosts.getOrPut(host) { BorrowPace { System.nanoTime() / 1_000_000 } }
+        /** One for the whole app: another video, or another try, asks the same host/service */
+        fun of(host: String): BorrowPace = hosts.getOrPut(BorrowRules.sameServiceKey(host)) { BorrowPace { System.nanoTime() / 1_000_000 } }
     }
 }

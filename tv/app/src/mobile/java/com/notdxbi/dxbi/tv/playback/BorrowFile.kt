@@ -37,6 +37,8 @@ interface BorrowReader {
 @OptIn(UnstableApi::class)
 abstract class BorrowFile(val durationMs: Long, val sounds: List<Format>, val all: Boolean) {
     abstract fun reader(sound: Int): BorrowReader
+    /** Estimated steady-state request cost for borrowing track [sound]; null if unknown */
+    open fun cost(sound: Int): BorrowCost? = null
 
     companion object {
         /** Throws [BorrowRefused] for a file its sound can't be read from on its own */

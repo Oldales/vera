@@ -72,6 +72,16 @@ class BorrowLink(
     private var left_ = false
     /** Where the link led: asked first the next time */
     private var led: String? = null
+    private var lastDisp: List<String> = emptyList()
+    private val reqs = java.util.concurrent.atomic.AtomicInteger(0)
+    private val received = java.util.concurrent.atomic.AtomicLong(0)
+    @Volatile var lastHttpCode: Int = 0
+        private set
+
+    val ledUrl: String? get() = synchronized(lock) { led }
+    val lastDispositions: List<String> get() = synchronized(lock) { lastDisp }
+    val requestCount: Int get() = reqs.get()
+    val byteCount: Long get() = received.get()
 
     override val left get() = pace((led ?: url).toHttpUrl().host).left()
 
@@ -136,9 +146,14 @@ class BorrowLink(
         var answer: Response? = null
         var handedOff = false
         try {
+            reqs.incrementAndGet()
             answer = call.execute()
+            lastHttpCode = answer.code
             if (answer.code != 206) refuse(answer)
-            led = answer.request.url.toString()
+            synchronized(lock) {
+                led = answer.request.url.toString()
+                lastDisp = answer.headers("Content-Disposition")
+            }
             return Asked(call, answer).also { handedOff = true }
         } finally {
             if (!handedOff) {
@@ -172,6 +187,7 @@ class BorrowLink(
                     val count = minOf(source.buffer.size, remaining)
                     if (count == 0L) throw IOException("the link's answer was cut off")
                     val chunk = source.buffer.readByteArray(count)
+                    received.addAndGet(count)
                     at += count
                     if (cut || at == ends) release(cancel = cut)
                     chunk
@@ -221,7 +237,7 @@ class BorrowLink(
         val all = body.source().let { source ->
             source.request(most + 1)
             if (source.buffer.size > most) throw BorrowRefused("the link sent more than it was asked for")
-            source.readByteArray()
+            source.readByteArray().also { received.addAndGet(it.size.toLong()) }
         }
         val parts = if (type?.type == "multipart") parts(all, type.parameter("boundary") ?: throw BorrowRefused("no boundary"))
             else listOf((range(answer.header("Content-Range")) ?: throw BorrowRefused("no Content-Range")) to (0 to all.size))
