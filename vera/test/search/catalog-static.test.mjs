@@ -1026,6 +1026,10 @@ test("title intelligence keeps mainStudios and franchiseChecked from the static 
 });
 
 test("decoupled C2: hanging external_ids with <12 catalog neighbors never exhausts deadline or drops resolved collection", async () => {
+  const timers = [];
+  const track = (fn, ms) => { const t = setTimeout(fn, ms); timers.push(t); return t; };
+  const hang = () => new Promise((r) => { track(r, 30_000); });
+  try {
   const recs = Array.from({ length: 4 }, (_, i) => ({
     id: 8100 + i, name: `Rec ${i}`, first_air_date: "2021-01-01", poster_path: `/r${i}.jpg`,
     genre_ids: [16], vote_average: 8.0, vote_count: 1000,
@@ -1058,15 +1062,15 @@ test("decoupled C2: hanging external_ids with <12 catalog neighbors never exhaus
       if (path === "search/movie") return { results: [{ id: 1357633, title: "Solo Leveling -ReAwakening-", release_date: "2024-11-26", poster_path: "/rw.jpg" }] };
       if (path.startsWith("discover/")) {
         // Outlast the remaining deadline so fallback discover times out and must preserve the collection.
-        await new Promise((r) => setTimeout(r, 6000));
+        await new Promise((r) => track(r, 6000));
         return { total_results: 0, results: [] };
       }
       return { results: [] };
     },
     async imdb(media, id) {
       if (media === "movie" && id === 1357633) return "tt33428606";
-      // Hang TMDB /external_ids for the 4 recs
-      return new Promise(() => {});
+      // Hang TMDB /external_ids for the 4 recs (ref'd timer keeps Node 22 event loop alive until cleared)
+      return hang();
     },
     async libraryFlags() { return new Map(); },
     viewerStillActive() { return () => true; },
@@ -1095,9 +1099,16 @@ test("decoupled C2: hanging external_ids with <12 catalog neighbors never exhaus
   assert.ok(res.like.length >= 10, `expected >= 10 catalog picks preserved, got ${res.like.length}`);
   assert.equal(res.videos.length, 1);
   assert.equal(res.complete, false);
+  } finally {
+    timers.forEach(clearTimeout);
+  }
 });
 
 test("catalog collection survives c2EarlyFallback even when details + ID wait leave under 5s budget and /videos hangs", async () => {
+  const timers = [];
+  const track = (fn, ms) => { const t = setTimeout(fn, ms); timers.push(t); return t; };
+  const hang = () => new Promise((r) => { track(r, 30_000); });
+  try {
   const recs = Array.from({ length: 4 }, (_, i) => ({
     id: 8200 + i, name: `Rec ${i}`, first_air_date: "2021-01-01", poster_path: `/r${i}.jpg`,
     genre_ids: [16], vote_average: 8.0, vote_count: 1000,
@@ -1131,18 +1142,18 @@ test("catalog collection survives c2EarlyFallback even when details + ID wait le
     async tmdbFind() { return { movie_results: [], tv_results: [{ id: 1429 }] }; },
     async get(path) {
       if (path === "tv/1429") {
-        await new Promise((r) => setTimeout(r, 1200));
+        await new Promise((r) => track(r, 1200));
         return {
           id: 1429, name: "Attack on Titan", original_language: "ja", first_air_date: "2013-04-07",
           genres: [{ id: 16 }], poster_path: "/self.jpg", credits: { crew: [] }, created_by: [],
           recommendations: { results: recs }, similar: { results: [] }, ...FAN_OUT_BAIT,
         };
       }
-      if (path === "tv/1429/videos") return new Promise(() => {}); // hanging /videos
+      if (path === "tv/1429/videos") return hang(); // hanging /videos
       if (path.startsWith("discover/")) return { total_results: 0, results: [] };
       return { results: [] };
     },
-    async imdb() { return new Promise(() => {}); }, // hanging /external_ids
+    async imdb() { return hang(); }, // hanging /external_ids
     async libraryFlags() { return new Map(); },
     viewerStillActive() { return () => true; },
   };
@@ -1154,6 +1165,9 @@ test("catalog collection survives c2EarlyFallback even when details + ID wait le
   assert.deepEqual(res.collection.items.map((x) => x.id), ["tt2560140", "tt33175825"]);
   assert.ok(res.like.length >= 10, `expected >= 10 catalog picks preserved, got ${res.like.length}`);
   assert.equal(res.complete, false);
+  } finally {
+    timers.forEach(clearTimeout);
+  }
 });
 
 test("C2 fast path blends TMDB recs/similar via /s/v1/ids.json with 0 external_ids, falls back on missing IDs, and isolates ids.json 404", async () => {
