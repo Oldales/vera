@@ -68,12 +68,22 @@ class VeraSoundShapeTest {
     }
 
     @Test
+    fun aacIsOneChannelOrAPair() {
+        val one = VeraSoundShape.of(MimeTypes.AUDIO_AAC, byteArrayOf(0x01, 0x40))!!
+        val pair = VeraSoundShape.of(MimeTypes.AUDIO_AAC, byteArrayOf(0x21, 0x1A))!!
+        assertNotEquals(one, pair)
+        assertEquals("what comes after it changes nothing", pair, VeraSoundShape.of(MimeTypes.AUDIO_AAC, byteArrayOf(0x3F, 0x00)))
+        assertNull("filling first", VeraSoundShape.of(MimeTypes.AUDIO_AAC, byteArrayOf(0xDE.toByte(), 0x02)))
+        assertNull(VeraSoundShape.channels(MimeTypes.AUDIO_AAC, pair))
+    }
+
+    @Test
     fun whatCantBeToldIsNothing() {
         for (mime in listOf(MimeTypes.AUDIO_AC3, MimeTypes.AUDIO_E_AC3, MimeTypes.AUDIO_MPEG, MimeTypes.AUDIO_DTS)) {
             for (size in 0..40) assertNull(VeraSoundShape.of(mime, ByteArray(size)))
         }
         for (cut in 0..15) for (all in listOf(ac3, eac3)) for (b in all.values) VeraSoundShape.of(MimeTypes.AUDIO_E_AC3, b.copyOf(cut))
-        assertNull(VeraSoundShape.of(MimeTypes.AUDIO_AAC, ac3["5.1"]!!))
+        assertNull(VeraSoundShape.of(MimeTypes.AUDIO_FLAC, ac3["5.1"]!!))
     }
 
     /** A stream as Media3's: a look doesn't take a sample, going past one leaves the buffer as it is */
@@ -137,7 +147,6 @@ class VeraSoundShapeTest {
 
     @Test
     fun otherSoundGoesStraightThrough() {
-        val aac = film("5.1", "stereo", mime = MimeTypes.AUDIO_AAC)
-        assertEquals(listOf(6 to listOf(0L, 1L)), play(aac))
+        assertEquals(listOf(6 to listOf(0L, 1L)), play(film("5.1", "stereo", mime = MimeTypes.AUDIO_FLAC)))
     }
 }

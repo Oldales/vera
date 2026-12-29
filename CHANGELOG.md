@@ -23,7 +23,7 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   - A copy whose sound the phone's own output wouldn't take, or that lacks what its decoder needs, is passed over (`BorrowRules.opens`);
     a file with its times out of order, or one that takes too much memory, no longer closes Vera (`BorrowTrack.kt`); Dialogue boost and
     Night mode follow a change in the number of channels at the right moment (`SoundMode.kt`).
-- **Sound that goes from stereo to surround on the way no longer closes Vera:** the decoder for Dolby, DTS and MP3 sound was set up for
+- **Sound that goes from stereo to surround on the way no longer closes Vera:** the decoder for Dolby, DTS, AAC and MP3 sound was set up for
   the first sound it got and read from nowhere when the number of channels changed, in a film's own sound as in one from another copy.
   Each kind now gets a new decoder (`VeraSoundShape.kt`, `SoundShapeSpec.lean`).
 - **Vera Beta says what closed it (Android phone and tablet):** the next start shows where in the app it happened, to copy and send
