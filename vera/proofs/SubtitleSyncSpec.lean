@@ -403,45 +403,58 @@ theorem mpv_press_moves (t : Timing) (viewer d video : Int) :
 /-! ### Which file its list says is on
 
 mpv says a moment later which subtitle is on, so its list can still be of before the last choice: the viewer tapped two files
-quickly, or the stream was opened again and what was on is being put back. `SubtitleAutoSync.report` leaves such a list alone. -/
+quickly, or the stream was opened again and what was on is being put back. Such a list is left alone (`Asked.isOn`), but never
+for long: a choice mpv couldn't follow mustn't stop everything. -/
+
+/-- mpv was asked for a track (`none`: no subtitles) and has until then to say it's on -/
+structure Asked where
+  id : Option Nat
+  til : Nat
+
+/-- The list, with `on` selected, is about what was asked for last -/
+def Asked.isOn (a : Asked) (on : Option Nat) (now : Nat) : Bool := on == a.id || a.til ≤ now
 
 inductive Report where
   | early | picked | new | same
   deriving DecidableEq
 
-/-- `tapped`: the file the viewer tapped, `back`: the one being put back, neither seen yet; `asked`, `file`: what it syncs -/
-def report (now : Nat) (tapped back asked file : Option Nat) : Report :=
-  if back.any (· != now) then .early
-  else match tapped with
-    | some t => if now = t then .picked else .early
-    | none => if asked = some now ∨ file = some now then .same else .new
+/-- `on`: the selected track, `file`: the added file it is. `tapped`: the file the viewer tapped; `asked`, `shown`: what is synced -/
+def report (a : Option Asked) (on : Option Nat) (now file : Nat) (tapped asked shown : Option Nat) : Report :=
+  if a.any (!·.isOn on now) then .early
+  else if tapped = some file then .picked
+  else if asked = some file ∨ shown = some file then .same else .new
 
-/-- A tap is forgotten once its own file is on, and by nothing else -/
-def tapLeft (tapped : Option Nat) (now : Nat) (back asked file : Option Nat) : Option Nat :=
-  if report now tapped back asked file = .picked then none else tapped
+/-- A tap is forgotten with the first list that isn't early, and by no other -/
+def tapLeft (r : Report) (tapped : Option Nat) : Option Nat := if r = .early then tapped else none
 
-/-- While a tapped file isn't on yet no other counts as chosen. -/
-theorem tapped_waits (now t : Nat) (back asked file : Option Nat) (h : now ≠ t) : report now (some t) back asked file = .early := by
-  unfold report; split <;> simp [h]
+/-- While another track than the one asked for is on, nothing changes: not the file, its timing, nor what was tapped. -/
+theorem another_track_waits (id on : Option Nat) (til now file : Nat) (tapped asked shown : Option Nat) (o : on ≠ id) (t : now < til) :
+    report (some ⟨id, til⟩) on now file tapped asked shown = .early := by
+  simp [report, Asked.isOn, o, Nat.not_le.mpr t]
 
-/-- Whatever was still on its way, the tapped file counts as the viewer's own once it's on. -/
-theorem tap_survives (t : Nat) (before : List Nat) (asked file : Option Nat) (h : ∀ now ∈ before, now ≠ t) :
-    before.foldl (fun tapped now => tapLeft tapped now none asked file) (some t) = some t ∧
-      report t (some t) none asked file = .picked := by
-  refine ⟨?_, by simp [report]⟩
+/-- Whatever was still on its way, the tapped file counts as the viewer's own once its track is on. -/
+theorem tap_survives (id : Option Nat) (til t : Nat) (before : List (Option Nat × Nat × Nat)) (now : Nat) (asked shown : Option Nat)
+    (h : ∀ l ∈ before, l.1 ≠ id ∧ l.2.1 < til) :
+    let tapped := before.foldl (fun tapped l => tapLeft (report (some ⟨id, til⟩) l.1 l.2.1 l.2.2 tapped asked shown) tapped) (some t)
+    report (some ⟨id, til⟩) id now t tapped asked shown = .picked := by
+  suffices s : before.foldl (fun tapped l => tapLeft (report (some ⟨id, til⟩) l.1 l.2.1 l.2.2 tapped asked shown) tapped) (some t) = some t by
+    simp only [s]; simp [report, Asked.isOn]
   induction before with
   | nil => rfl
-  | cons now rest ih =>
-    have wait := tapped_waits now t none asked file (h now (by simp))
-    simp only [List.foldl_cons, tapLeft, wait]
+  | cons l rest ih =>
+    have ⟨o, u⟩ := h l (by simp)
+    simp only [List.foldl_cons, another_track_waits _ _ _ _ _ _ _ _ o u, tapLeft, ite_true]
     exact ih fun n m => h n (by simp [m])
 
-/-- A file that comes on by itself while the stream is opened again changes nothing: the timing and − and + stay. -/
-theorem put_back_waits (now b : Nat) (tapped asked file : Option Nat) (h : now ≠ b) : report now tapped (some b) asked file = .early := by
-  have : (b != now) = true := by simp [Ne.symm h]
-  simp [report, this]
+/-- It never waits for ever, whatever mpv does. -/
+theorem never_stuck (id on : Option Nat) (til now file : Nat) (tapped asked shown : Option Nat) (t : til ≤ now) :
+    report (some ⟨id, til⟩) on now file tapped asked shown ≠ .early := by
+  have on' : (⟨id, til⟩ : Asked).isOn on now = true := by simp [Asked.isOn, t]
+  simp only [report, Option.any_some, on', Bool.not_true, Bool.false_eq_true, ite_false]
+  split <;> (try split) <;> simp
 
-/-- And the one that was on goes on as it was. -/
-theorem put_back_goes_on (b : Nat) (file : Option Nat) : report b none (some b) (some b) file = .same := by simp [report]
+/-- What was on before the stream was opened again goes on as it was, with its timing and − and +. -/
+theorem put_back_goes_on (id : Option Nat) (til now file : Nat) (shown : Option Nat) :
+    report (some ⟨id, til⟩) id now file none (some file) shown = .same := by simp [report, Asked.isOn]
 
 end SubtitleSync

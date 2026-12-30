@@ -24,13 +24,19 @@ final class SoundEars: @unchecked Sendable {
         private let lock = NSLock()
         private var why: SoundTrouble?
         private var left: Int64 = 0
+        /** How much this part may read of a file that is so big */
+        var budget: (Int64) -> Int64 = { $0 }
         init(_ bytes: any SoundBytes) { self.bytes = bytes }
         var trouble: SoundTrouble? {
             get { lock.withLock { why } }
             set { lock.withLock { why = newValue } }
         }
-        /** How much this part may read */
-        func allow(_ bytes: Int64) { lock.withLock { left = bytes } }
+        /** Asked for as mpv opens it: that can be the first thing that waits for the network */
+        func size() throws -> Int64 {
+            let size = try bytes.size()
+            lock.withLock { left = budget(size) }
+            return size
+        }
         func took(_ bytes: Int) throws {
             let over = lock.withLock {
                 left -= Int64(bytes)
@@ -74,9 +80,9 @@ final class SoundEars: @unchecked Sendable {
     func hear(from: Double, to: Double, length: Double, track: Int?, wanted: @Sendable () -> Bool) throws -> Heard {
         source.trouble = nil
         source.bytes.again()
-        guard !isClosed else { throw SoundTrouble.stopped }
+        guard !isClosed, wanted() else { throw SoundTrouble.stopped }
         // (a file without a list of where everything is would be read from its start each time)
-        source.allow(Self.budget(size: try source.bytes.size(), seconds: to - from, length: length))
+        source.budget = { Self.budget(size: $0, seconds: to - from, length: length) }
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("ears-\(UUID().uuidString).pcm")
         defer { try? FileManager.default.removeItem(at: file) }
         try run(from: from, to: to, track: track, file: file.path, wanted: wanted)
@@ -150,7 +156,7 @@ final class SoundEars: @unchecked Sendable {
         guard let user, let info else { return MPV_ERROR_LOADING_FAILED.rawValue }
         let source = Unmanaged<Source>.fromOpaque(user).takeUnretainedValue()
         do {
-            _ = try source.bytes.size()
+            _ = try source.size()
         } catch {
             source.failed(error)
             return MPV_ERROR_LOADING_FAILED.rawValue

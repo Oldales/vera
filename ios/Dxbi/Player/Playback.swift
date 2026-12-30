@@ -211,8 +211,8 @@ final class Playback: Identifiable, PlayLaneActive {
     /** What was on when the stream was opened again, until it's on again */
     @ObservationIgnored private var keptAudio: PlayerControlsModel.KeptTrack?
     @ObservationIgnored private var keptSubtitle: KeptSubtitle?
-    /** The added one mpv was just asked to put back on, until its list says so */
-    @ObservationIgnored private var subtitleBack: String?
+    /** The subtitle mpv was asked for last, until its list says so ([showSubtitle]) */
+    @ObservationIgnored private var subtitleAsked: SubtitleAutoSync.Asked?
     @ObservationIgnored private var subtitleWait: Task<Void, Never>?
     @ObservationIgnored private var closing = false
     @ObservationIgnored private var artwork: MPMediaItemArtwork?
@@ -928,7 +928,7 @@ final class Playback: Identifiable, PlayLaneActive {
                 keptSubtitle = .off
             }
         }
-        subtitleBack = nil
+        subtitleAsked = nil
         fileLoaded = false
         subtitlesWaited = false
         lastTurnedOffSubtitleId = nil
@@ -950,24 +950,18 @@ final class Playback: Identifiable, PlayLaneActive {
         let options = now.filter { $0.type == "sub" }
         switch subtitle {
         case .off:
-            if options.contains(where: \.selected) { mpv.select("sub", nil) }
+            if options.contains(where: \.selected) { showSubtitle(nil, back: true) }
             // (off when nothing had been picked: one that comes later may still be the one to start with)
             keptSubtitle = nil
             return subtitlesPicked
         case .on(let track):
             if let id = PlayerControlsModel.sameTrack(as: track, in: options.map { kept($0) }) {
-                if options.first(where: { $0.id == id })?.selected != true {
-                    mpv.select("sub", id)
-                    subtitleBack = options.first { $0.id == id && $0.external }.map { address($0) }
-                }
+                if options.first(where: { $0.id == id })?.selected != true { showSubtitle(id, back: true) }
                 keptSubtitle = nil
                 return true
             }
             // (an added file comes back a moment later; one that never does leaves it to the usual rules)
-            if subtitlesWaited {
-                keptSubtitle = nil
-                tappedSubtitle = nil
-            }
+            if subtitlesWaited { keptSubtitle = nil }
             return !subtitlesWaited
         }
     }
@@ -992,7 +986,7 @@ final class Playback: Identifiable, PlayLaneActive {
 
     /** The one the page wants on as the video starts, unless the viewer has picked, the title remembers, or it's a reopened stream */
     private func startsItself(_ s: Subtitle) -> Bool {
-        s.start && !subtitlesPicked && keptSubtitle == nil && prefs.subtitleChoice == nil
+        s.start && !subtitlesPicked && keptSubtitle == nil && subtitleAsked?.back != true && prefs.subtitleChoice == nil
     }
 
     private func fetchSubtitles() {
@@ -1120,6 +1114,8 @@ final class Playback: Identifiable, PlayLaneActive {
             keepPlace(position, duration: duration, paused: paused, seek: false)
         }
         nowPlaying()
+        // (mpv couldn't show the one it was asked for: what it shows instead counts)
+        if subtitleAsked != nil, subtitleIsOn() { followSubtitles() }
         lookAtSync()
     }
 
@@ -1325,7 +1321,10 @@ final class Playback: Identifiable, PlayLaneActive {
             // (the file it was asked for, as it is)
             let asked = autoSync.asked?.id
             autoSync.off()
-            if let track = mpv.tracks.first(where: { $0.type == "sub" && $0.external && address($0) == asked }), !track.selected { mpv.select("sub", track.id) }
+            // (one the viewer tapped just now is on its way)
+            if autoSyncPossible, tappedSubtitle == nil,
+               let track = mpv.tracks.first(where: { $0.type == "sub" && $0.external && address($0) == asked }),
+               track.id != (subtitleAsked.map(\.id) ?? shownSubtitle) { showSubtitle(track.id) }
         }
         timeSubtitles(.own)
         followSubtitles()
@@ -1335,36 +1334,46 @@ final class Playback: Identifiable, PlayLaneActive {
     /** Where an added subtitle came from: what it's known by, also when the stream is opened anew */
     private func address(_ track: MPV.Track) -> String { subtitleSources[track.file] ?? track.file }
 
+    /** The one that's on, by mpv's own list */
+    private var shownSubtitle: Int? { mpv.tracks.first { $0.type == "sub" && $0.selected }?.id }
+
+    /** Asks mpv for a subtitle (nil: off). [back]: it was on before the stream was opened again */
+    private func showSubtitle(_ id: Int?, back: Bool = false) {
+        subtitleAsked = .init(id: id, back: back)
+        mpv.select("sub", id)
+    }
+
+    /** mpv's list is about the subtitle it was asked for last, not still of before that */
+    private func subtitleIsOn() -> Bool {
+        guard let asked = subtitleAsked else { return true }
+        guard asked.isOn(shownSubtitle) else { return false }
+        subtitleAsked = nil
+        return true
+    }
+
     /** Tells the listener which subtitle shows, and has mpv show what it says */
     private func followSubtitles() {
-        // (no tracks: the stream is being opened again, and all stays as it was)
-        guard let autoSync, !closing, !mpv.tracks.isEmpty else { return }
+        // (no tracks, or what was on isn't back yet: the stream is being opened again, and all stays as it was)
+        guard let autoSync, !closing, !mpv.tracks.isEmpty, keptSubtitle == nil, subtitleIsOn() else { return }
         let added = mpv.tracks.filter { $0.type == "sub" && $0.external }
         func file(_ track: MPV.Track) -> SubtitleAutoSync.File { .init(id: address(track), lang: track.lang, path: track.file) }
         let now = added.first(where: \.selected).map(file)
-        // (what was on before the stream was opened again is on its way back)
-        if keptSubtitle != nil || subtitleBack != nil && now == nil { return }
         let possible = now != nil && autoSync.isHere
         if autoSyncPossible != possible { autoSyncPossible = possible }
         guard possible, let now, autoSyncOn else {
-            subtitleBack = nil
             autoSync.rest()
             return timeSubtitles(.own)
         }
-        let report = SubtitleAutoSync.report(
-            now.id, tapped: tappedSubtitle, back: subtitleBack, asked: autoSync.asked?.id, file: autoSync.file
-        )
-        if report == .early { return }
-        subtitleBack = nil
+        let report = SubtitleAutoSync.report(now.id, tapped: tappedSubtitle, asked: autoSync.asked?.id, file: autoSync.file)
+        tappedSubtitle = nil
         if report != .same {
-            tappedSubtitle = nil
             subtitleDelayMs = 0
             autoSync.show(now, picked: report == .picked, others: added.map(file).filter { $0.id != now.id })
         } else if let asked = autoSync.asked {
             autoSync.show(asked, picked: false, others: added.map(file).filter { $0.id != asked.id })
         }
         if autoSync.file != now.id, let better = added.first(where: { address($0) == autoSync.file }) {
-            mpv.select("sub", better.id)
+            showSubtitle(better.id)
         } else {
             timeSubtitles(autoSync.file == now.id ? autoSync.timing : .own)
         }
@@ -1500,7 +1509,7 @@ final class Playback: Identifiable, PlayLaneActive {
         let settled = putBackTracks(now)
         if waited, keptSubtitle == nil { followSubtitles() }
         // (what was on before a drop is still what counts until it's on again)
-        if !now.isEmpty, keptAudio == nil, keptSubtitle == nil { lastTracks = now }
+        if !now.isEmpty, keptAudio == nil, keptSubtitle == nil, subtitleIsOn() { lastTracks = now }
         if settled || subtitlesPicked { return }
         switch PlayerControlsModel.resolveSavedSubtitleChoice(
             savedChoice: prefs.subtitleChoice,
@@ -1511,11 +1520,11 @@ final class Playback: Identifiable, PlayLaneActive {
         ) {
         case .turnOff:
             autoSubtitles = false
-            mpv.select("sub", nil)
+            showSubtitle(nil)
             return
         case .select(let id):
             autoSubtitles = false
-            mpv.select("sub", id)
+            showSubtitle(id)
             return
         case .leave:
             return
@@ -1534,8 +1543,8 @@ final class Playback: Identifiable, PlayLaneActive {
         )
         switch step {
         case .leave: break
-        case .off: mpv.select("sub", nil)
-        case .show(let id): mpv.select("sub", id)
+        case .off: showSubtitle(nil)
+        case .show(let id): showSubtitle(id)
         }
     }
 
@@ -1548,7 +1557,7 @@ final class Playback: Identifiable, PlayLaneActive {
         if id != nil { autoSubtitles = isAuto }
         let all = ranked(asAsked(tracks))
         tappedSubtitle = tapped ? tracks.first { $0.type == "sub" && $0.external && $0.id == id }.map { address($0) } : nil
-        subtitleBack = nil
+        subtitleAsked = nil
         let reloading = awaitingReopenFrame || !fileLoaded
         if let id {
             if let picked = all.first(where: { $0.trackId == id }) {
@@ -1566,8 +1575,8 @@ final class Playback: Identifiable, PlayLaneActive {
             keptSubtitle = reloading ? .off : nil
         }
         choose("sub", id, sendToMpv: !reloading)
-        // (the one that's on already: mpv has nothing to say then)
-        if tappedSubtitle != nil, mpv.tracks.contains(where: { $0.type == "sub" && $0.selected && $0.id == id }) { followSubtitles() }
+        // (the one that's on already, or off when none was: mpv has nothing to say then)
+        if !reloading, subtitleIsOn() { followSubtitles() }
     }
 
     func pickAudio(_ id: Int, lang: String?) {
@@ -1583,7 +1592,7 @@ final class Playback: Identifiable, PlayLaneActive {
 
     /** Ticked at once: mpv says so a moment later, and a list that's still filling later still */
     private func choose(_ type: String, _ id: Int?, sendToMpv: Bool = true) {
-        func ticked(_ list: [MPV.Track]) -> [MPV.Track] {
+        func ticked(_ list: [MPV.Track], _ id: Int?) -> [MPV.Track] {
             list.map { track in
                 guard track.type == type else { return track }
                 var copy = track
@@ -1591,13 +1600,18 @@ final class Playback: Identifiable, PlayLaneActive {
                 return copy
             }
         }
-        tracks = ticked(tracks)
-        lastTracks = ticked(lastTracks)
+        // (just after the stream was opened again the menu still has the old numbers)
+        var number = id
+        if sendToMpv, tracks != mpv.tracks, let track = tracks.first(where: { $0.type == type && $0.id == id }) {
+            number = PlayerControlsModel.sameTrack(as: kept(track), in: mpv.tracks.filter { $0.type == type }.map { kept($0) }) ?? id
+        }
+        tracks = ticked(tracks, id)
+        lastTracks = ticked(lastTracks, number)
         #if DEBUG && targetEnvironment(simulator)
         if isFixturePlayback { return }
         #endif
         guard sendToMpv else { return }
-        mpv.select(type, id)
+        if type == "sub" { showSubtitle(number) } else { mpv.select(type, number) }
         // (what mpv ends up with counts, also when it couldn't)
         settleTracks()
     }
