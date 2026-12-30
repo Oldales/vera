@@ -101,21 +101,23 @@ final class SubtitleAutoSync {
 
     // MARK: - What the viewer and the player do
 
-    /** What the player's list says about the subtitle that is on */
-    enum Report: Equatable {
-        /** It's of before the last choice: nothing changes */
-        case early
-        case picked, new, same
+    /**
+     * The player was asked for a track (nil: no subtitles) and says a moment later that it's on. Until then its list is still of
+     * before that, and says nothing (SubtitleSyncSpec.lean). Never for long: it may not be able to
+     */
+    struct Asked: Equatable {
+        var id: Int?
+        /** What was on before the stream was opened again */
+        var back = false
+        var until = Date().addingTimeInterval(3)
+        /** [on]: the track its list says is on */
+        func isOn(_ on: Int?, now: Date = Date()) -> Bool { on == id || now >= until }
     }
 
-    /**
-     * [now] is on, says the player. It says so a moment later: [tapped] by the viewer, or being put [back] after the stream was
-     * opened again, may not be on yet (`report` in SubtitleSyncSpec.lean). [asked] and [file]: what is synced
-     */
-    nonisolated static func report(_ now: String, tapped: String?, back: String?, asked: String?, file: String?) -> Report {
-        if let back, back != now { return .early }
-        if let tapped { return tapped == now ? .picked : .early }
-        return now == asked || now == file ? .same : .new
+    /** What it means that [now] is on. [tapped] by the viewer; [asked] and [file]: what is synced */
+    enum Report: Equatable { case picked, new, same }
+    nonisolated static func report(_ now: String, tapped: String?, asked: String?, file: String?) -> Report {
+        tapped == now ? .picked : now == asked || now == file ? .same : .new
     }
 
     /**
@@ -143,6 +145,7 @@ final class SubtitleAutoSync {
         turn += 1
         set(file, timing, Self.held)
         worker.tell(turn) { $0.press() }
+        rest()
     }
 
     /** Reset */

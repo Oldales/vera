@@ -284,7 +284,10 @@ final class SubtitleAutoSyncTests: XCTestCase {
             ("off", { sync, _ in sync.off() }, playing),
             ("no subtitles", { sync, _ in sync.rest() }, playing),
             ("a connection that counts", { _, _ in }, counted),
-            ("the viewer's own timing", { _, engine in engine.say(self.step("a", held: true)) }, playing),
+            ("the viewer's own timing", { sync, engine in
+                sync.press()
+                engine.say(self.step("a", held: true))
+            }, playing),
         ]
         for (what, end, now) in ends {
             let engine = FakeSync(), ears = FakeEars()
@@ -325,6 +328,7 @@ final class SubtitleAutoSyncTests: XCTestCase {
                 sync.waits(true)
                 sync.waits(false)
             }
+            if why == "BUSY" { await look(sync, now) { ears.stopped == 1 } }
             await aWhile(sync, now)
             XCTAssertEqual(engine.asked.last { $0.hasPrefix("step") }, "step deaf:false \(why)", what)
             XCTAssertEqual(ears.stopped, why == "BUSY" ? 1 : 0, what)
@@ -332,22 +336,31 @@ final class SubtitleAutoSyncTests: XCTestCase {
         }
     }
 
-    /** What the player says too late changes nothing: two taps in a row, or what was on being put back */
+    /** What the player says too late changes nothing, and it never waits for ever */
     func testAListOfBeforeTheLastChoice() {
-        func report(_ now: String, tapped: String? = nil, back: String? = nil) -> SubtitleAutoSync.Report {
-            SubtitleAutoSync.report(now, tapped: tapped, back: back, asked: "a", file: "a2")
+        let now = Date()
+        for id in [7, nil] {
+            let asked = SubtitleAutoSync.Asked(id: id, until: now.addingTimeInterval(3))
+            XCTAssertTrue(asked.isOn(id, now: now))
+            XCTAssertFalse(asked.isOn(8, now: now))
+            XCTAssertFalse(asked.isOn(8, now: now.addingTimeInterval(2.9)))
+            XCTAssertTrue(asked.isOn(8, now: now.addingTimeInterval(3)))
+        }
+        XCTAssertFalse(SubtitleAutoSync.Asked(id: 7).isOn(nil))
+        XCTAssertFalse(SubtitleAutoSync.Asked(id: nil).isOn(7))
+    }
+
+    func testWhatItMeansThatAFileIsOn() {
+        func report(_ now: String, tapped: String? = nil) -> SubtitleAutoSync.Report {
+            SubtitleAutoSync.report(now, tapped: tapped, asked: "a", file: "a2")
         }
         XCTAssertEqual(report("a"), .same)
         XCTAssertEqual(report("a2"), .same, "Vera's own swap")
         XCTAssertEqual(report("b"), .new)
-        XCTAssertEqual(report("b", tapped: "c"), .early)
-        XCTAssertEqual(report("a", tapped: "c"), .early)
-        XCTAssertEqual(report("c", tapped: "c"), .picked)
+        XCTAssertEqual(report("b", tapped: "b"), .picked)
         XCTAssertEqual(report("a", tapped: "a"), .picked, "the one that was on already")
-        XCTAssertEqual(report("c", back: "a"), .early)
-        XCTAssertEqual(report("a", back: "a"), .same)
-        XCTAssertEqual(report("c", tapped: "c", back: "a"), .early)
-        XCTAssertEqual(SubtitleAutoSync.report("a", tapped: nil, back: nil, asked: nil, file: nil), .new)
+        XCTAssertEqual(report("a", tapped: "b"), .same, "a tap mpv couldn't follow")
+        XCTAssertEqual(SubtitleAutoSync.report("a", tapped: nil, asked: nil, file: nil), .new)
     }
 
     @MainActor
@@ -693,6 +706,12 @@ final class SubtitleAutoSyncTests: XCTestCase {
         XCTAssertThrowsError(try ears.hear(from: 0, to: 5.3, length: 60, track: 1, wanted: { true })) { XCTAssertEqual($0 as? SoundTrouble, .stopped) }
     }
 
+    private final class Asked: @unchecked Sendable {
+        private let lock = NSLock()
+        private var times = 0
+        func next() -> Int { lock.withLock { times += 1; return times } }
+    }
+
     /** A real sound through the real second player: two seconds of nothing, then a tone. What it hears is where it belongs */
     func testTheEarsHear() throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).mp4")
@@ -700,7 +719,11 @@ final class SubtitleAutoSyncTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: file) }
         let ears = SoundEars(try SavedSound(path: file.path))
         defer { ears.close() }
-        XCTAssertThrowsError(try ears.hear(from: 1, to: 3, length: 5, track: 1, wanted: { false })) { XCTAssertEqual($0 as? SoundTrouble, .stopped) }
+        // (not wanted before it starts, nor just after)
+        for after in [0, 1] {
+            let asked = Asked()
+            XCTAssertThrowsError(try ears.hear(from: 1, to: 3, length: 5, track: 1, wanted: { asked.next() <= after })) { XCTAssertEqual($0 as? SoundTrouble, .stopped) }
+        }
         let heard = try ears.hear(from: 1, to: 3, length: 5, track: 1, wanted: { true })
         XCTAssertEqual(heard.from, 1)
         XCTAssertEqual(heard.seconds, 2, accuracy: 0.1)
