@@ -29,6 +29,8 @@ struct SetupGateView<Content: View>: View {
     }
 
     private var signedIn: Bool { stremio.account?.signedIn == true }
+    /** Who is asked about: another viewer meanwhile is asked about anew */
+    private var viewerSession: String { SetupRules.viewerSession(stremio) }
     private var completed: Bool { storageKey.map { store.isCompleted($0) } == true }
     private var dismissed: Bool { storageKey != nil && dismissedKey == storageKey }
     private var wizardAlreadyOpen: Bool {
@@ -58,7 +60,11 @@ struct SetupGateView<Content: View>: View {
                             store.markCompleted(for: key)
                             leave(key)
                         },
-                        onLeave: { leave(key) }
+                        onLeave: {
+                            // (at the Kids lock: from here on it's Profile → Setup guide)
+                            store.clearPending()
+                            leave(key)
+                        }
                     )
                     .toasts()
                 }
@@ -85,10 +91,18 @@ struct SetupGateView<Content: View>: View {
             if stale { store.clearJustEntered() }
         }
         .onChange(of: entryMode) { _, _ in syncActive() }
-        .task(id: "\(storageKey ?? ""):\(stremio.ready):\(needsEvaluation)") {
-            guard needsEvaluation, let key = storageKey, stremio.ready else { return }
+        .task(id: "\(storageKey ?? ""):\(stremio.ready):\(needsEvaluation):\(viewerSession)") {
+            guard needsEvaluation, let key = storageKey else { return }
             // (one that was cut off, as when the page went away, says nothing: it's asked again)
             guard resolvedKey != key else { return }
+            guard stremio.ready else {
+                // Offline, or a page that doesn't start: nobody is kept from Vera, it's asked the next time it opens
+                try? await Task.sleep(for: SetupRules.pageWait)
+                guard !Task.isCancelled else { return }
+                leave(key)
+                resolvedKey = key
+                return
+            }
             await evaluate(for: key)
         }
     }
@@ -136,14 +150,15 @@ struct SetupGateView<Content: View>: View {
         if resumeStep == nil, let pending { resumeStep = pending }
         let isSignedIn = signedIn
         let isGuest = stremio.guest
+        let session = viewerSession
 
         var results = await askSignals(signedIn: isSignedIn)
         // (a page that just started can be busy for longer: without its answer everyone looks new)
-        for _ in 0..<2 where !heard(results) && !Task.isCancelled && stremio.ready {
+        for _ in 0..<2 where !heard(results) && !Task.isCancelled && stremio.ready && viewerSession == session {
             results = await askSignals(signedIn: isSignedIn)
         }
         // (it started again meanwhile: this is asked again once it's back)
-        guard !Task.isCancelled, stremio.ready, storageKey == key else { return }
+        guard !Task.isCancelled, stremio.ready, storageKey == key, viewerSession == session else { return }
         guard heard(results) else {
             // Nobody is taken for new on a guess: asked again the next time Vera opens
             leave(key)
@@ -198,7 +213,8 @@ struct SetupGateView<Content: View>: View {
             )
         )
         if decision == .none {
-            store.clearJustEntered()
+            // (a Kids profile is never set up: without this every start would check again)
+            if currentKids { store.clearPending() } else { store.clearJustEntered() }
             dismissedKey = key
             active = false
         } else {
@@ -294,6 +310,7 @@ struct SetupWizardView: View {
     @State private var profilesFailed = false
     @State private var settingsList: [Setting]?
     @State private var settingsReloads = 0
+    @State private var settingsFailed = false
 
     @State private var lookStore = VeraLumiLook.shared
     @State private var lumiTab: LumiCustomiseSlot = .body
@@ -302,6 +319,8 @@ struct SetupWizardView: View {
     @State private var showShareEnter = false
     @State private var showAddons = false
     @State private var editPin: String?
+    /** Counts each time the PIN was dropped: one that is checked by then isn't kept */
+    @State private var pinsForgotten = 0
     @State private var editTarget: ProfileItem?
     @State private var showAddProfile = false
     @State private var showSetPin = false
@@ -329,7 +348,8 @@ struct SetupWizardView: View {
     }
 
     private var signedIn: Bool { stremio.account?.signedIn == true }
-    private var isKids: Bool { stremio.viewer?.kids == true }
+    /** (the page's own list can know it a moment sooner) */
+    private var isKids: Bool { stremio.viewer?.kids == true || profilesData?.currentProfile?.isKids == true }
     private var effectiveKey: String? {
         storageKey ?? SetupRules.accountStorageKey(account: stremio.account, guest: stremio.guest)
     }
@@ -368,7 +388,7 @@ struct SetupWizardView: View {
 
     /** Whose wizard this is: a change of it asks for the profiles and settings again */
     private var viewerSession: String {
-        "\(stremio.profilesLane.generation):\(stremio.veraTag(stremio.viewer) ?? ""):\(stremio.veraSignOutSeq)"
+        SetupRules.viewerSession(stremio)
     }
     private var canManage: Bool { profilesData?.canManage ?? true }
     private var activeSteps: [SetupWizardStep] { SetupRules.steps(signedIn: signedIn, canManage: canManage) }
@@ -417,14 +437,24 @@ struct SetupWizardView: View {
                 let fresh = await stremio.veraProfiles()
                 guard !Task.isCancelled, stremio.profileWriteSession == session else { return }
                 if let fresh { profilesJson = fresh } else { profilesFailed = true }
+                // Locked again, as after the page started anew: Who's watching asks, and the guide goes on after it
+                if !explicitReopen, fresh?.bool("mustChoose") == true {
+                    closeSheets()
+                    stremio.veraRequireViewerRecheck()
+                }
             }
         }
         .task(id: "\(settingsReloads):\(needsKidsGate):\(viewerSession):\(stremio.ready)") {
             guard !needsKidsGate, stremio.ready else { return }
             if settingsList == nil || settingsReloads > 0 {
+                settingsFailed = false
                 let session = stremio.profileWriteSession
                 let fresh = await stremio.answeredSettings()
-                guard !Task.isCancelled, stremio.profileWriteSession == session, let fresh else { return }
+                guard !Task.isCancelled, stremio.profileWriteSession == session else { return }
+                guard let fresh else {
+                    settingsFailed = true
+                    return
+                }
                 if !fresh.isEmpty || settingsList == nil {
                     settingsList = fresh
                 }
@@ -432,6 +462,12 @@ struct SetupWizardView: View {
         }
         .onChange(of: "\(stremio.ready):\(viewerSession)", initial: true) { _, _ in
             if addonBundle == nil, stremio.ready { stremio.page.resend() }
+        }
+        // (a page that started anew may say something else about who may open what)
+        .onChange(of: stremio.ready) { _, ready in
+            guard ready else { return }
+            profilesReloads += 1
+            settingsReloads += 1
         }
         .onChange(of: "\(signedIn):\(canManage):\(step.rawValue)") { _, _ in
             if step != .returning && !SetupRules.isActiveFullStep(step, signedIn: signedIn, canManage: canManage) {
@@ -451,7 +487,11 @@ struct SetupWizardView: View {
         }
         // (locked again, as after the page went away: nothing stays open over the lock)
         .onChange(of: needsKidsGate || !reopenAllowed) { _, locked in if locked { closeSheets() } }
-        .onChange(of: scenePhase) { _, phase in if phase == .background { editPin = nil } }
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .background else { return }
+            editPin = nil
+            pinsForgotten += 1
+        }
         .fullScreenCover(isPresented: $showShareEnter, onDismiss: {
             stremio.loadAddons()
             settingsReloads += 1
@@ -524,11 +564,12 @@ struct SetupWizardView: View {
             NewPinSheet(stremio: false) { newPin in
                 let session = stremio.profileWriteSession
                 guard !needsKidsGate, stremio.canWriteProfile(for: session) else { return }
+                let forgotten = pinsForgotten
                 Task {
                     let r = await stremio.veraSetParentPin(newPin)
                     guard stremio.profileWriteSession == session else { return }
                     if r?.bool("ok") == true {
-                        editPin = newPin
+                        if pinsForgotten == forgotten { editPin = newPin }
                         profilesReloads += 1
                         VeraHaptics.confirm()
                         stremio.show("Parental PIN set.")
@@ -573,7 +614,7 @@ struct SetupWizardView: View {
                     ReturningStep(
                         profiles: profilesData,
                         streamAddons: streamAddons,
-                        settingsList: settingsList ?? [],
+                        settingsList: settingsList,
                         lumiAppearance: lookStore.appearance,
                         onStartWatching: { finishWizard() },
                         onReviewSetup: {
@@ -623,7 +664,9 @@ struct SetupWizardView: View {
 
                 case .apiKeys:
                     ApiKeysStep(
-                        settingsList: settingsList ?? [],
+                        settingsList: settingsList,
+                        failed: settingsFailed,
+                        onRetry: { settingsReloads += 1 },
                         onEditKey: { editingDbKey = $0 },
                         onContinue: {
                             if let next = SetupRules.nextStep(after: .apiKeys, signedIn: signedIn, canManage: canManage) {
@@ -767,7 +810,7 @@ struct SetupWizardView: View {
 private struct ReturningStep: View {
     var profiles: ProfilesData?
     var streamAddons: [SetupAddonDescriptor]
-    var settingsList: [Setting]
+    var settingsList: [Setting]?
     var lumiAppearance: LumiAppearance
     var onStartWatching: () -> Void
     var onReviewSetup: () -> Void
@@ -792,6 +835,7 @@ private struct ReturningStep: View {
     }
 
     private var keysLine: String {
+        guard let settingsList else { return "Couldn't check yet" }
         let added = SetupRules.dbKeys.filter { info in
             guard let s = settingsList.first(where: { $0.key == info.key }) else { return false }
             return !s.textValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !s.sharedBy.isEmpty
@@ -1084,6 +1128,7 @@ private struct ProfileStep: View {
 private struct AddProfileWizardSheet: View {
     @Environment(Stremio.self) private var stremio
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
 
     var ages: [ProfileAgeOption]
     var initialPin: String?
@@ -1100,6 +1145,8 @@ private struct AddProfileWizardSheet: View {
     @State private var pinWrong: String?
     /** It's there, but its age limit isn't yet: trying again only does the rest */
     @State private var createdId: String?
+    /** Counts each time the app went to the background: a PIN checked by then isn't kept */
+    @State private var pinsForgotten = 0
     @FocusState private var pinFocused: Bool
 
     init(
@@ -1131,6 +1178,11 @@ private struct AddProfileWizardSheet: View {
         }
         .interactiveDismissDisabled(saving)
         .onDisappear { pinInput = "" }
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .background else { return }
+            pinInput = ""
+            pinsForgotten += 1
+        }
         .onChange(of: problem) { _, words in say(words) }
         .onChange(of: pinWrong) { _, words in say(words) }
     }
@@ -1253,9 +1305,10 @@ private struct AddProfileWizardSheet: View {
         saving = true
         problem = nil
         let submittedName = trimmedName
+        let forgotten = pinsForgotten
 
         Task {
-            if let createdId { return await finishAdding(createdId, pin: pin, gen, whoTag) }
+            if let createdId { return await finishAdding(createdId, pin: pin, forgotten, gen, whoTag) }
             let added = await stremio.veraAddViewer(submittedName, pin: pin, expectedGeneration: gen, expectedViewerTag: whoTag)
             guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
             guard let added else {
@@ -1276,10 +1329,10 @@ private struct AddProfileWizardSheet: View {
                 return
             }
             if added.bool("ok") {
-                if let pin, !pin.isEmpty { onVerifiedPin(pin) }
+                keep(pin, forgotten)
                 askPinWhy = nil
                 pinWrong = nil
-                await finishAdding(added.string("id"), pin: pin, gen, whoTag)
+                await finishAdding(added.string("id"), pin: pin, forgotten, gen, whoTag)
             } else {
                 saving = false
                 problem = added.text("error") ?? "Couldn't add the profile right now."
@@ -1288,7 +1341,7 @@ private struct AddProfileWizardSheet: View {
     }
 
     /** The age limit of a Kids profile, once it's there */
-    private func finishAdding(_ id: String, pin: String?, _ gen: Int, _ whoTag: String?) async {
+    private func finishAdding(_ id: String, pin: String?, _ forgotten: Int, _ gen: Int, _ whoTag: String?) async {
         if isKids, !id.isEmpty {
             createdId = id
             let saved = await stremio.veraSaveProfile(id, change: ["kids": kidsAge], pin: pin, expectedGeneration: gen, expectedViewerTag: whoTag)
@@ -1305,25 +1358,32 @@ private struct AddProfileWizardSheet: View {
                 problem = saved?.text("error") ?? "Profile added, but couldn't set the Kids age limit."
                 return
             }
-            if let pin, !pin.isEmpty { onVerifiedPin(pin) }
+            keep(pin, forgotten)
         }
         saving = false
         VeraHaptics.confirm()
         onAdded()
         dismiss()
     }
+
+    private func keep(_ pin: String?, _ forgotten: Int) {
+        if let pin, !pin.isEmpty, pinsForgotten == forgotten { onVerifiedPin(pin) }
+    }
 }
 
 // MARK: - Step 3: Optional Database API Keys (TMDB, TVDB, MDBList)
 
 private struct ApiKeysStep: View {
-    var settingsList: [Setting]
+    /** Nil until the page has answered: no key is said to be missing on a guess */
+    var settingsList: [Setting]?
+    var failed: Bool
+    var onRetry: () -> Void
     var onEditKey: (SetupDbKeyInfo) -> Void
     var onContinue: () -> Void
 
     private var addedCount: Int {
         SetupRules.dbKeys.filter { info in
-            guard let s = settingsList.first(where: { $0.key == info.key }) else { return false }
+            guard let s = settingsList?.first(where: { $0.key == info.key }) else { return false }
             return !s.textValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !s.sharedBy.isEmpty
         }.count
     }
@@ -1337,27 +1397,16 @@ private struct ApiKeysStep: View {
                         subtitle: "All three are free and optional. Add whichever you want for richer search, artwork and ratings."
                     )
 
-                    WizardCard {
-                        ForEach(Array(SetupRules.dbKeys.enumerated()), id: \.element.id) { idx, info in
-                            if idx > 0 { WizardDivider() }
-                            let s = settingsList.first { $0.key == info.key }
-                            let ownValue = s?.textValue.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                            let sharedBy = s?.sharedBy ?? ""
-                            let hasKey = !ownValue.isEmpty || !sharedBy.isEmpty
-                            // DESIGN.md: one plain line — Added / Not added / Shared by … · what it's for
-                            let statusPrefix = !ownValue.isEmpty
-                                ? "Added"
-                                : (!sharedBy.isEmpty ? "Shared by \(sharedBy)" : "Not added")
-                            WizardActionRow(
-                                icon: hasKey ? "checkmark.circle.fill" : "key",
-                                iconTint: hasKey ? Dx.ok : Dx.muted,
-                                title: info.name,
-                                subtitle: "\(statusPrefix) · \(info.summary)",
-                                action: { onEditKey(info) }
-                            )
-                        }
+                    if let settingsList {
+                        keysCard(settingsList)
+                            .padding(.top, VeraSpace.xl)
+                    } else if failed {
+                        ReachFailure(title: "Couldn't load your keys", text: "Try again in a moment.", retry: onRetry)
+                            .padding(.top, VeraSpace.xl)
+                    } else {
+                        Loading()
+                            .padding(.top, VeraSpace.xl)
                     }
-                    .padding(.top, VeraSpace.xl)
 
                     Text("Keys stay on this device unless you turn on Encrypted API-key sync under Settings → AI & API keys.")
                         .veraFont(.small)
@@ -1377,6 +1426,29 @@ private struct ApiKeysStep: View {
             )
         }
         .frame(maxWidth: .infinity)
+    }
+
+    private func keysCard(_ settings: [Setting]) -> some View {
+        WizardCard {
+            ForEach(Array(SetupRules.dbKeys.enumerated()), id: \.element.id) { idx, info in
+                if idx > 0 { WizardDivider() }
+                let s = settings.first { $0.key == info.key }
+                let ownValue = s?.textValue.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let sharedBy = s?.sharedBy ?? ""
+                let hasKey = !ownValue.isEmpty || !sharedBy.isEmpty
+                // DESIGN.md: one plain line — Added / Not added / Shared by … · what it's for
+                let statusPrefix = !ownValue.isEmpty
+                    ? "Added"
+                    : (!sharedBy.isEmpty ? "Shared by \(sharedBy)" : "Not added")
+                WizardActionRow(
+                    icon: hasKey ? "checkmark.circle.fill" : "key",
+                    iconTint: hasKey ? Dx.ok : Dx.muted,
+                    title: info.name,
+                    subtitle: "\(statusPrefix) · \(info.summary)",
+                    action: { onEditKey(info) }
+                )
+            }
+        }
     }
 }
 

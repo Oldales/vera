@@ -152,6 +152,15 @@ struct SetupAddonBundle: Equatable, Sendable {
 }
 
 enum SetupRules {
+    /** How long "Checking your setup" waits for a page that isn't there: offline, Vera opens as it always does */
+    static let pageWait: Duration = .seconds(5)
+
+    /** Whose answers these are: a change of it asks again */
+    @MainActor
+    static func viewerSession(_ stremio: Stremio) -> String {
+        "\(stremio.profilesLane.generation):\(stremio.veraTag(stremio.viewer) ?? ""):\(stremio.veraSignOutSeq)"
+    }
+
     /** An addon list is only of use to the viewer it was made for, as on Android */
     static func belongs(_ bundle: SetupAddonBundle, to viewerId: String?) -> Bool {
         !bundle.viewer.isEmpty && bundle.viewer == viewerId

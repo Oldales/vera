@@ -54,6 +54,24 @@ final class SetupWizardTests: XCTestCase {
         XCTAssertEqual(SetupRules.decideEntry(freshCtx(isKids: true, kidsUnlocked: true, explicitReopen: true)), .full)
     }
 
+    /** (`kidsNotCheckedEveryStart`) */
+    @MainActor
+    func testAKidsProfileIsNotCheckedAtEveryStart() throws {
+        let name = "vera.setup.kids.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let store = SetupStore(defaults: defaults)
+        store.setPendingStep(.profile, for: "one")
+        XCTAssertTrue(store.needsInitialEvaluation(for: "one"))
+        store.clearPending()
+        XCTAssertFalse(store.needsInitialEvaluation(for: "one"))
+        XCTAssertFalse(SetupStore(defaults: defaults).needsInitialEvaluation(for: "one"))
+        // (it isn't done either: Setup guide still opens, and the next sign-in is asked)
+        XCTAssertFalse(store.isCompleted("one"))
+        store.noteEnteredFromSignIn()
+        XCTAssertTrue(store.needsInitialEvaluation(for: "one"))
+    }
+
     func testSignedOutAndUnreadyStayNone() {
         XCTAssertEqual(SetupRules.decideEntry(freshCtx(ready: false)), .none)
         XCTAssertEqual(SetupRules.decideEntry(freshCtx(signedIn: false, guest: false)), .none)

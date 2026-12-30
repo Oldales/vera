@@ -28,6 +28,8 @@ struct EditProfileView: View {
     @State private var sessionGeneration = 0
     @State private var sessionViewerTag: String?
     @State private var verifiedPin: String?
+    /** Counts each time the PIN was dropped: one that is checked by then isn't kept */
+    @State private var pinsForgotten = 0
     @State private var pinInput = ""
     @State private var pinCheckBusy = false
     @State private var pinCheckError: String?
@@ -135,7 +137,12 @@ struct EditProfileView: View {
         .onChange(of: stremio.veraTag(stremio.viewer)) { _, _ in closeOnSessionChange() }
         .onDisappear { forgetPin() }
         // (the phone may be in other hands when Vera comes back)
-        .onChange(of: scenePhase) { _, phase in if phase == .background { forgetPin() } }
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .background else { return }
+            forgetPin()
+            // (what was opened with the PIN doesn't stay open over the question for it)
+            if profiles?.canManage == true, profiles?.editNeedsPin == true { closeSheets() }
+        }
         .sheet(isPresented: $choosingPicture) {
             if let d = profiles {
                 PictureChooserView(
@@ -536,9 +543,11 @@ struct EditProfileView: View {
         pinCheckBusy = true
         pinCheckError = nil
         pinInput = ""
+        let forgotten = pinsForgotten
         let r = await stremio.veraPinCheck(entered)
         guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
         pinCheckBusy = false
+        guard pinsForgotten == forgotten else { return }
         if r?.bool("ok") == true {
             verifiedPin = entered
             onPin?(entered)
@@ -602,6 +611,8 @@ struct EditProfileView: View {
     }
 
     private func createParentPin(_ newPin: String) async {
+        guard !needsParentalPinGate else { return }
+        let forgotten = pinsForgotten
         let gen = sessionGeneration
         let whoTag = sessionViewerTag
         guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
@@ -610,8 +621,10 @@ struct EditProfileView: View {
         if r?.bool("ok") == true {
             pinSet = true
             pinToOpen = true
-            verifiedPin = newPin
-            onPin?(newPin)
+            if pinsForgotten == forgotten {
+                verifiedPin = newPin
+                onPin?(newPin)
+            }
             VeraHaptics.confirm()
         } else {
             problem = r?.text("error") ?? "Couldn't set the PIN."
@@ -619,6 +632,7 @@ struct EditProfileView: View {
     }
 
     private func saveStremioPin(_ newPin: String) async {
+        guard !needsParentalPinGate else { return }
         guard let d = profiles, let p = target, ProfilePolicy.canEditStremioPin(limited: limited, mustChoose: d.mustChoose) else { return }
         let gen = sessionGeneration
         let whoTag = sessionViewerTag
@@ -697,11 +711,7 @@ struct EditProfileView: View {
         verifiedPin = nil
         pinInput = ""
         deletePinInput = ""
-        choosingPicture = false
-        settingParentPin = false
-        settingStremioPin = false
-        confirmDelete = false
-        deletePinWhy = nil
+        closeSheets()
         saving = false
         pinBusy = false
         pinCheckBusy = false
@@ -714,7 +724,16 @@ struct EditProfileView: View {
         }
     }
 
+    private func closeSheets() {
+        choosingPicture = false
+        settingParentPin = false
+        settingStremioPin = false
+        confirmDelete = false
+        deletePinWhy = nil
+    }
+
     private func forgetPin() {
+        pinsForgotten += 1
         verifiedPin = nil
         pinInput = ""
         deletePinInput = ""
