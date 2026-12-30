@@ -269,6 +269,11 @@ final class SetupWizardTests: XCTestCase {
         XCTAssertEqual(bundle?.addons.count, 2)
         XCTAssertEqual(SetupRules.streamAddons(of: bundle?.addons ?? []).map(\.addonId), ["example.streams"])
         XCTAssertNil(SetupAddonBundle.parse(nil))
+        if let bundle {
+            XCTAssertTrue(SetupRules.belongs(bundle, to: "main"))
+            XCTAssertFalse(SetupRules.belongs(bundle, to: "two"), "another viewer's addons say nothing")
+            XCTAssertFalse(SetupRules.belongs(bundle, to: nil))
+        }
     }
 
     func testAccountStorageKeySeparatesAccountsAndGuest() {

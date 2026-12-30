@@ -200,7 +200,8 @@ struct WhoIsWatchingView: View {
                             data = nil
                             Task { await load() }
                         }
-                    }
+                    },
+                    fromWhoIsWatching: true
                 )
             }
             .environment(stremio)

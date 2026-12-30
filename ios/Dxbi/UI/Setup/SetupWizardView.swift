@@ -23,7 +23,6 @@ struct SetupGateView<Content: View>: View {
     @State private var resumeStep: SetupWizardStep?
     @State private var initialSettings: [Setting]?
     @State private var initialProfiles: JSON?
-    @State private var evaluatedKey: String?
 
     private var storageKey: String? {
         SetupRules.accountStorageKey(account: stremio.account, guest: stremio.guest)
@@ -75,7 +74,6 @@ struct SetupGateView<Content: View>: View {
                 entryMode = nil
                 initialSettings = nil
                 initialProfiles = nil
-                evaluatedKey = nil
                 resumeStep = newKey.flatMap { store.pendingStep(for: $0) }
             } else if resumeStep == nil && resolvedKey == nil {
                 resumeStep = newKey.flatMap { store.pendingStep(for: $0) }
@@ -83,11 +81,15 @@ struct SetupGateView<Content: View>: View {
             syncActive()
         }
         .onChange(of: needsEvaluation, initial: true) { _, _ in syncActive() }
+        // (set up here before: there's nothing to ask, and the next account isn't one that just came in)
+        .onChange(of: completed && store.snapshot.justEntered, initial: true) { _, stale in
+            if stale { store.clearJustEntered() }
+        }
         .onChange(of: entryMode) { _, _ in syncActive() }
         .task(id: "\(storageKey ?? ""):\(stremio.ready):\(needsEvaluation)") {
             guard needsEvaluation, let key = storageKey, stremio.ready else { return }
-            guard resolvedKey != key, evaluatedKey != key else { return }
-            evaluatedKey = key
+            // (one that was cut off, as when the page went away, says nothing: it's asked again)
+            guard resolvedKey != key else { return }
             await evaluate(for: key)
         }
     }
@@ -163,7 +165,8 @@ struct SetupGateView<Content: View>: View {
 
         guard !Task.isCancelled, storageKey == key else { return }
 
-        let freshProfiles = results.profiles
+        // (a page that is still busy: Who's watching asked the same just before)
+        let freshProfiles = results.profiles ?? stremio.recentProfiles
         let settings = results.settings
         let shareState = results.shareState
         initialProfiles = freshProfiles
@@ -185,7 +188,8 @@ struct SetupGateView<Content: View>: View {
                 currentKids = true
             }
         }
-        let mustChoose = freshProfiles?.bool("mustChoose") == true
+        // (only a new answer can say that: the one before was maybe asked before someone was picked)
+        let mustChoose = results.profiles?.bool("mustChoose") == true
 
         let signals = SetupRules.buildAccountSignals(
             profiles: freshProfiles,
@@ -249,6 +253,7 @@ struct SetupWizardView: View {
     @Environment(Stremio.self) private var stremio
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
 
     var initialStep: SetupWizardStep = .addons
     var explicitReopen: Bool = true
@@ -330,11 +335,17 @@ struct SetupWizardView: View {
         ) == .full
     }
 
+    /** Whose wizard this is: a change of it asks for the profiles and settings again */
+    private var viewerSession: String { "\(stremio.profilesLane.generation):\(stremio.veraTag(stremio.viewer) ?? "")" }
     private var canManage: Bool { profilesData?.canManage ?? true }
     private var activeSteps: [SetupWizardStep] { SetupRules.steps(signedIn: signedIn, canManage: canManage) }
-    private var settledAddons: [SetupAddonDescriptor] { stremio.veraAddonBundle?.addons ?? [] }
+    /** The addons of who is watching now: a list of the viewer before says nothing */
+    private var addonBundle: SetupAddonBundle? {
+        stremio.veraAddonBundle.flatMap { SetupRules.belongs($0, to: stremio.viewer?.id) ? $0 : nil }
+    }
+    private var settledAddons: [SetupAddonDescriptor] { addonBundle?.addons ?? [] }
     private var streamAddons: [SetupAddonDescriptor] { SetupRules.streamAddons(of: settledAddons) }
-    private var addonsSettled: Bool { stremio.veraAddonBundle?.settled == true }
+    private var addonsSettled: Bool { addonBundle?.settled == true }
 
     var body: some View {
         Group {
@@ -365,25 +376,28 @@ struct SetupWizardView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(needsKidsGate ? .visible : .hidden, for: .navigationBar)
         .toolbar(needsKidsGate ? .visible : .hidden, for: .tabBar)
-        .task(id: "\(profilesReloads):\(needsKidsGate):\(stremio.profilesLane.generation)") {
+        .task(id: "\(profilesReloads):\(needsKidsGate):\(viewerSession)") {
             guard !needsKidsGate else { return }
             if profilesJson == nil || profilesReloads > 0 {
-                if let fresh = await stremio.veraProfiles() {
+                let session = stremio.profileWriteSession
+                if let fresh = await stremio.veraProfiles(), stremio.profileWriteSession == session {
                     profilesJson = fresh
                 }
             }
         }
-        .task(id: "\(settingsReloads):\(needsKidsGate):\(stremio.profilesLane.generation)") {
+        .task(id: "\(settingsReloads):\(needsKidsGate):\(viewerSession)") {
             guard !needsKidsGate else { return }
             if settingsList == nil || settingsReloads > 0 {
+                let session = stremio.profileWriteSession
                 let fresh = await stremio.settings()
+                guard stremio.profileWriteSession == session else { return }
                 if !fresh.isEmpty || settingsList == nil {
                     settingsList = fresh
                 }
             }
         }
         .onAppear {
-            if stremio.veraAddonBundle == nil, stremio.ready {
+            if addonBundle == nil, stremio.ready {
                 stremio.page.resend()
             }
         }
@@ -398,14 +412,15 @@ struct SetupWizardView: View {
             }
         }
         .onChange(of: stremio.profilesLane.generation) { _, _ in
-            editPin = nil
-            editTarget = nil
-            showShareEnter = false
-            showAddons = false
-            showAddProfile = false
-            showSetPin = false
-            editingDbKey = nil
+            closeSheets()
+            // (another viewer's from here on)
+            profilesJson = nil
+            settingsList = nil
+            if addonBundle == nil, stremio.ready { stremio.page.resend() }
         }
+        // (locked again, as after the page went away: nothing stays open over the lock)
+        .onChange(of: needsKidsGate) { _, locked in if locked { closeSheets() } }
+        .onChange(of: scenePhase) { _, phase in if phase == .background { editPin = nil } }
         .fullScreenCover(isPresented: $showShareEnter, onDismiss: {
             stremio.loadAddons()
             settingsReloads += 1
@@ -425,6 +440,7 @@ struct SetupWizardView: View {
                     }
                 }
             )
+            .toasts()
             .environment(stremio)
         }
         .fullScreenCover(isPresented: $showAddons, onDismiss: {
@@ -438,6 +454,7 @@ struct SetupWizardView: View {
                         }
                     }
             }
+            .toasts()
             .environment(stremio)
         }
         .fullScreenCover(item: $editTarget) { target in
@@ -455,26 +472,30 @@ struct SetupWizardView: View {
                     }
                 )
             }
+            .toasts()
             .environment(stremio)
         }
-        .sheet(isPresented: $showAddProfile) {
+        .sheet(isPresented: $showAddProfile, onDismiss: {
+            // (also one that was added and then left at that)
+            profilesReloads += 1
+        }) {
             if let d = profilesData {
                 AddProfileWizardSheet(
                     ages: d.ages,
                     initialPin: editPin,
                     onVerifiedPin: { editPin = $0 },
-                    onAdded: {
-                        showAddProfile = false
-                        profilesReloads += 1
-                    }
+                    onAdded: { showAddProfile = false }
                 )
                 .environment(stremio)
             }
         }
         .sheet(isPresented: $showSetPin) {
             NewPinSheet(stremio: false) { newPin in
+                let session = stremio.profileWriteSession
+                guard !needsKidsGate, stremio.canWriteProfile(for: session) else { return }
                 Task {
                     let r = await stremio.veraSetParentPin(newPin)
+                    guard stremio.profileWriteSession == session else { return }
                     if r?.bool("ok") == true {
                         editPin = newPin
                         profilesReloads += 1
@@ -495,8 +516,10 @@ struct SetupWizardView: View {
             ) { value in
                 let clean = value.trimmingCharacters(in: .whitespacesAndNewlines)
                 let encoded = Json.encode(clean)
+                let session = stremio.profileWriteSession
+                guard !needsKidsGate, stremio.canWriteProfile(for: session) else { return false }
                 let ok = await stremio.saveSettingChecked(info.key, json: encoded)
-                if ok {
+                if ok, stremio.profileWriteSession == session {
                     if var list = settingsList, let idx = list.firstIndex(where: { $0.key == info.key }) {
                         list[idx].value = encoded
                         settingsList = list
@@ -669,6 +692,21 @@ struct SetupWizardView: View {
         withAnimation(VeraMotion.calm(reduceMotion, VeraMotion.out(VeraMotion.ui))) {
             step = next
         }
+        // (once the step is there: VoiceOver starts at its top)
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(400))
+            UIAccessibility.post(notification: .screenChanged, argument: nil)
+        }
+    }
+
+    private func closeSheets() {
+        editPin = nil
+        editTarget = nil
+        showShareEnter = false
+        showAddons = false
+        showAddProfile = false
+        showSetPin = false
+        editingDbKey = nil
     }
 
     private func finishWizard() {
@@ -894,6 +932,7 @@ private struct AddonsStep: View {
 // MARK: - Step 2: Your Profile & Optional Kids / PIN
 
 private struct ProfileStep: View {
+    @Environment(\.dynamicTypeSize) private var textSize
     var profiles: ProfilesData?
     var onEdit: (ProfileItem) -> Void
     var onAddProfile: () -> Void
@@ -977,11 +1016,11 @@ private struct ProfileStep: View {
                     Text(p.name.isEmpty ? "Profile" : p.name)
                         .veraFont(.control)
                         .foregroundStyle(Dx.text)
-                        .lineLimit(1)
+                        .lineLimit(textSize.isAccessibilitySize ? nil : 1)
                     Text(meta)
                         .veraFont(.small)
                         .foregroundStyle(Dx.muted)
-                        .lineLimit(2)
+                        .lineLimit(textSize.isAccessibilitySize ? nil : 2)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 Image(systemName: "pencil")
@@ -996,7 +1035,7 @@ private struct ProfileStep: View {
         }
         .buttonStyle(VeraPressStyle(scale: 0.985))
         .accessibilityElement(children: .combine)
-        .accessibilityHint("Edit \(p.name)")
+        .accessibilityHint("Edit \(p.name.isEmpty ? "Profile" : p.name)")
     }
 }
 
@@ -1018,6 +1057,9 @@ private struct AddProfileWizardSheet: View {
     @State private var askPinWhy: String?
     @State private var pinInput = ""
     @State private var pinWrong: String?
+    /** It's there, but its age limit isn't yet: trying again only does the rest */
+    @State private var createdId: String?
+    @FocusState private var pinFocused: Bool
 
     init(
         ages: [ProfileAgeOption],
@@ -1048,6 +1090,12 @@ private struct AddProfileWizardSheet: View {
         }
         .interactiveDismissDisabled(saving)
         .onDisappear { pinInput = "" }
+        .onChange(of: problem) { _, words in say(words) }
+        .onChange(of: pinWrong) { _, words in say(words) }
+    }
+
+    private func say(_ words: String?) {
+        if let words { UIAccessibility.post(notification: .announcement, argument: words) }
     }
 
     private var addForm: some View {
@@ -1066,7 +1114,7 @@ private struct AddProfileWizardSheet: View {
                 ))
                 .textInputAutocapitalization(.words)
                 .autocorrectionDisabled()
-                .disabled(saving)
+                .disabled(saving || createdId != nil)
                 .veraField()
                 .accessibilityLabel("Profile name")
             }
@@ -1127,6 +1175,8 @@ private struct AddProfileWizardSheet: View {
             ))
             .keyboardType(.numberPad)
             .textContentType(.oneTimeCode)
+            .focused($pinFocused)
+            .onAppear { pinFocused = true }
             .veraField()
             .accessibilityLabel("Parental PIN")
 
@@ -1164,6 +1214,7 @@ private struct AddProfileWizardSheet: View {
         let submittedName = trimmedName
 
         Task {
+            if let createdId { return await finishAdding(createdId, pin: pin, gen, whoTag) }
             let added = await stremio.veraAddViewer(submittedName, pin: pin, expectedGeneration: gen, expectedViewerTag: whoTag)
             guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
             guard let added else {
@@ -1187,31 +1238,30 @@ private struct AddProfileWizardSheet: View {
                 if let pin, !pin.isEmpty { onVerifiedPin(pin) }
                 askPinWhy = nil
                 pinWrong = nil
-                let newId = added.string("id")
-                if isKids && !newId.isEmpty {
-                    let saved = await stremio.veraSaveProfile(
-                        newId,
-                        change: ["kids": kidsAge],
-                        pin: pin,
-                        expectedGeneration: gen,
-                        expectedViewerTag: whoTag
-                    )
-                    guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
-                    if saved?.bool("ok") != true {
-                        saving = false
-                        problem = saved?.text("error") ?? "Profile added, but couldn't set the Kids age limit."
-                        return
-                    }
-                }
-                saving = false
-                VeraHaptics.confirm()
-                onAdded()
-                dismiss()
+                await finishAdding(added.string("id"), pin: pin, gen, whoTag)
             } else {
                 saving = false
                 problem = added.text("error") ?? "Couldn't add the profile right now."
             }
         }
+    }
+
+    /** The age limit of a Kids profile, once it's there */
+    private func finishAdding(_ id: String, pin: String?, _ gen: Int, _ whoTag: String?) async {
+        if isKids, !id.isEmpty {
+            createdId = id
+            let saved = await stremio.veraSaveProfile(id, change: ["kids": kidsAge], pin: pin, expectedGeneration: gen, expectedViewerTag: whoTag)
+            guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
+            if saved?.bool("ok") != true {
+                saving = false
+                problem = saved?.text("error") ?? "Profile added, but couldn't set the Kids age limit."
+                return
+            }
+        }
+        saving = false
+        VeraHaptics.confirm()
+        onAdded()
+        dismiss()
     }
 }
 
@@ -1546,6 +1596,7 @@ private struct WizardDivider: View {
 }
 
 private struct WizardSummaryRow: View {
+    @Environment(\.dynamicTypeSize) private var textSize
     var icon: String
     var title: String
     var value: String
@@ -1564,7 +1615,7 @@ private struct WizardSummaryRow: View {
                 Text(value)
                     .veraFont(.small)
                     .foregroundStyle(Dx.muted)
-                    .lineLimit(2)
+                    .lineLimit(textSize.isAccessibilitySize ? nil : 2)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }

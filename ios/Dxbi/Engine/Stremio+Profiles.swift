@@ -18,6 +18,8 @@ final class ProfilesLane: LaneState {
     var settings: [Setting]?
     /** True when the page failed to answer a settings request */
     var settingsLoadFailed = false
+    /** The page's last answer about the profiles, and whose it was (`Stremio.recentProfiles`) */
+    @ObservationIgnored var lastProfiles: (session: ProfileWriteSession, answer: JSON)?
     /** Current viewer's accent choice ("", "amber", "red", …), from phone.viewers */
     var accentKey = ""
     /** Current viewer's 18+ opt-in; nil while unknown or on kids profiles */
@@ -133,6 +135,7 @@ final class ProfilesLane: LaneState {
 
     func forget() {
         generation += 1
+        lastProfiles = nil
         settings = nil
         settingsLoadFailed = false
         accentKey = ""
@@ -640,8 +643,14 @@ extension Stremio {
         if let profiles, profileWriteSession == session {
             let safeOffline = ProfilePolicy.mayMarkOfflineOpen(profiles: profiles)
             updateOfflineOpenMarker(expectedSession: session, expectedMarker: marker, allow: safeOffline)
+            profilesLane.lastProfiles = (session, profiles)
         }
         return profiles
+    }
+
+    /** What [veraProfiles] said last to this very viewer, for who can't wait for a new answer */
+    var recentProfiles: JSON? {
+        profilesLane.lastProfiles.flatMap { $0.session == profileWriteSession ? $0.answer : nil }
     }
 
     /** Forces App.swift's startup Who's watching / mustChoose check to re-run (e.g. after deleting the active profile) */

@@ -84,6 +84,7 @@ struct SetupAddonDescriptor: Identifiable, Equatable, Hashable, Sendable {
 
 /** Settled addon snapshot pushed by `dxbi-engine.js` (`projectAddonsSnapshot`). */
 struct SetupAddonBundle: Equatable, Sendable {
+    /** Whose addons they are (Stremio.kt goes by it too) */
     var viewer: String
     var stremioProfileId: String
     var settled: Bool
@@ -151,6 +152,11 @@ struct SetupAddonBundle: Equatable, Sendable {
 }
 
 enum SetupRules {
+    /** An addon list is only of use to the viewer it was made for; the page leaves it empty without viewers of its own */
+    static func belongs(_ bundle: SetupAddonBundle, to viewerId: String?) -> Bool {
+        bundle.viewer.isEmpty || bundle.viewer == viewerId
+    }
+
     /** The three optional media-database API keys highlighted in first-time setup. */
     static let dbKeys: [SetupDbKeyInfo] = [
         SetupDbKeyInfo(

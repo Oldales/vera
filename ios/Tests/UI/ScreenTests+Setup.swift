@@ -26,6 +26,8 @@ extension ScreenTests {
 
             waitFor("Your addons")
             waitFor("1 stream addon ready")
+            let bar = app.tabBars.buttons.firstMatch
+            XCTAssertFalse(bar.exists && bar.isHittable, "the wizard has the screen to itself")
             shot("setup-addons")
 
             app.buttons["Continue"].firstMatch.tap()
@@ -44,6 +46,8 @@ extension ScreenTests {
 
             app.buttons["Finish setup"].firstMatch.tap()
             waitFor("Your stats")
+            tab("Home")
+            waitFor("Continue Watching")
         }
     }
 

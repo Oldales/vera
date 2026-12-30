@@ -16,6 +16,8 @@ struct EditProfileView: View {
     var initialPin: String? = nil
     var onPin: ((String) -> Void)? = nil
     var onFinished: ((Bool) -> Void)? = nil
+    /** Opened from Who's watching, which asks again by itself once the profile in use is gone */
+    var fromWhoIsWatching = false
 
     @State private var profiles: ProfilesData?
     @State private var target: ProfileItem?
@@ -670,8 +672,8 @@ struct EditProfileView: View {
         if r?.bool("ok") == true, signOutSeq == stremio.veraSignOutSeq {
             saving = false
             VeraHaptics.confirm()
-            if wasActive, onFinished == nil {
-                // Pushed from Profile: force App.swift's startup gate so a locked successor (`mustChoose`) is never exposed
+            if wasActive, !fromWhoIsWatching {
+                // From Profile or the setup guide: force App.swift's startup gate so a locked successor (`mustChoose`) is never exposed
                 stremio.veraRequireViewerRecheck()
             }
             finish(changed: true)
