@@ -80,6 +80,20 @@ class LabPage(private val data: () -> LabData) {
                 val saved = data.library.firstOrNull { it.optString("id") == id }
                 marks.put(id, JSONObject().put("watched", saved?.optBoolean("watched") == true).put("inList", saved != null))
             })
+            "phone.veraMoreOverlay" -> {
+                val list = args.optJSONArray(1)
+                val marks = JSONObject()
+                for (i in 0 until (list?.length() ?: 0)) {
+                    val id = list?.optJSONObject(i)?.optString("id").orEmpty()
+                    if (id.isEmpty()) continue
+                    val saved = data.library.firstOrNull { it.optString("id") == id }
+                    marks.put(id, JSONObject().put("watched", saved?.optBoolean("watched") == true).put("inList", saved != null))
+                }
+                JSONObject()
+                    .put("viewer", viewer(data))
+                    .put("marks", marks)
+                    .put("dismissed", JSONArray())
+            }
             "phone.veraSearchCancel" -> true
             "phone.veraSearchPrefs" -> asked
             "phone.veraLibrarySearch" -> {

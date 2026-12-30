@@ -137,18 +137,43 @@ extension ScreenTests {
             onMainPage()
             shot("player-settings")
 
-            openPage("Subtitles", shows: "Best match")
+            // (one row a language: a tap on the one that plays opens its versions)
+            openPage("Subtitles", shows: "More languages")
             shot("player-subtitles")
-            tapSheetRow("All subtitles")
+            tapSheetRow("English")
+            waitInSheet("With this stream")
+            shot("player-subtitles-versions")
+            tapSheetRow("More languages")
             waitForButton("Back to Subtitles")
             waitInSheet("Japanese")
-            shot("player-subtitles-all")
+            shot("player-subtitles-more")
             app.buttons["Back to Subtitles"].firstMatch.tap()
-            waitFor("Best match")
+            waitForButton("Back to Settings")
+            // (what isn't a language keeps its place at the end)
+            app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Size and timing")).firstMatch.tap()
+            waitForButton("Back to Subtitles")
+            waitInSheet("Timing")
+            shot("player-subtitles-size")
+            app.buttons["Back to Subtitles"].firstMatch.tap()
+            waitForButton("Back to Settings")
+            // (off and on again: no row goes, and what was on comes back)
+            let subtitles = app.switches["Subtitles"].firstMatch
+            XCTAssertEqual(subtitles.value as? String, "1")
+            (subtitles.switches.firstMatch.exists ? subtitles.switches.firstMatch : subtitles).tap()
+            wait(for: [expectation(for: NSPredicate(format: "value == %@", "0"), evaluatedWith: subtitles)], timeout: 5)
+            shot("player-subtitles-off")
+            (subtitles.switches.firstMatch.exists ? subtitles.switches.firstMatch : subtitles).tap()
+            wait(for: [expectation(for: NSPredicate(format: "value == %@", "1"), evaluatedWith: subtitles)], timeout: 5)
             backToMain()
 
-            openPage("Audio", shows: "Dialogue boost")
+            openPage("Audio", shows: "French")
             shot("player-audio")
+            app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Sound")).firstMatch.tap()
+            waitForButton("Back to Audio")
+            waitInSheet("Dialogue boost")
+            shot("player-audio-sound")
+            app.buttons["Back to Audio"].firstMatch.tap()
+            waitForButton("Back to Settings")
             backToMain()
 
             openPage("Speed", shows: "1.25x")
@@ -194,6 +219,19 @@ extension ScreenTests {
             waitFor("North Station")
             shot("player-portrait")
 
+            // An addon's subtitle that syncs itself, with the viewer's own timing on it.
+            try openFixturePlayer("player-autosync", text: size)
+            waitFor("North Station")
+            app.buttons["Settings"].firstMatch.tap()
+            onMainPage()
+            openPage("Subtitles", shows: "Size and timing")
+            app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Size and timing")).firstMatch.tap()
+            waitForButton("Back to Subtitles")
+            waitInSheet("Auto-sync")
+            waitInSheet("You set the timing")
+            waitInSheet("Reset")
+            shot("player-subtitles-autosync")
+
             // 2. Skip intro capsule.
             try openFixturePlayer("player-skip", text: size)
             XCUIDevice.shared.orientation = .landscapeLeft
@@ -217,7 +255,7 @@ extension ScreenTests {
         }
     }
 
-    /** Audio -> More languages: borrowed track badge, available languages, getting and failed states. */
+    /** Audio with another copy's languages: one that plays, one on its way, one that couldn't be had. */
     func testPlayerBorrowAudio() throws {
         func moveSheet() {
             let sheet = app.scrollViews.firstMatch
@@ -244,12 +282,23 @@ extension ScreenTests {
             XCTAssertTrue(audioRow.waitForExistence(timeout: 10), "Audio row never showed")
             audioRow.tap()
             XCTAssertTrue(app.buttons["Back to Settings"].firstMatch.waitForExistence(timeout: 10))
-            waitInSheet("from another copy")
-            waitInSheet("More languages")
-            waitInSheet("Spanish")
-            waitInSheet("Getting it")
-            waitInSheet("Couldn't get it for this one")
-            shot("player-audio-more")
+            func row(_ name: String, says value: String) -> XCUIElement {
+                let row = app.buttons.matching(NSPredicate(format: "label == %@ AND value == %@", name, value)).firstMatch
+                for _ in 0..<14 where !row.waitForExistence(timeout: 2) { moveSheet() }
+                XCTAssertTrue(row.exists, "\(name) never said \"\(value)\"")
+                return row
+            }
+            let german = row("German", says: "Getting it")
+            _ = row("Japanese", says: "Couldn't get it")
+            shot("player-audio-elsewhere")
+            // (a tap on what plays keeps it: the one on its way is called off. Then another opens its versions)
+            let spanish = app.buttons.matching(NSPredicate(format: "label == %@", "Spanish")).firstMatch
+            for _ in 0..<14 where !(spanish.exists && spanish.isHittable) { moveSheet() }
+            spanish.tap()
+            wait(for: [expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: german)], timeout: 10)
+            row("Spanish", says: "2 versions").tap()
+            waitInSheet("From another copy")
+            shot("player-audio-elsewhere-versions")
 
             XCUIDevice.shared.orientation = .portrait
         }

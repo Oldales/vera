@@ -62,6 +62,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       type: "",
       id: "",
       snap: null,
+      adultOn: false,
       extra: {},
       overrides: {},
       model: null,
@@ -98,7 +99,10 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         if (!want) { if (this.root || this.key) this.teardown(); return; }
         const key = `${want.type}:${want.id}`;
         const curSig = typeof T.viewerSig === "function" ? T.viewerSig() : "";
-        if (this.key === key && this.root && this.root.isConnected && (!curSig || this.viewerSig === curSig)) return;
+        if (this.key === key && this.root && this.root.isConnected && (!curSig || this.viewerSig === curSig)) {
+          if (this.adultOn === T.adultOn()) return;
+          if (!T.adultOn()) T.closeAllModals();
+        }
         if (this.root || this.key) this.teardown();
         this.mount(want);
       },
@@ -117,7 +121,22 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         return this.model;
       },
 
+      // Keep the overlay mounted over Stremio, with Back available. A late mark
+      // invalidates all earlier extras for this title, even if another source disagrees.
+      blockTitle() {
+        this.ui.blocked = true;
+        this.shown = null;
+        this.ui.row = "top";
+        this.ui.col = 0;
+        this.pendingStreams = this.heldPerson = this.model = this.snap = null;
+        this.extra = {};
+        T.closeAllModals();
+        this.paint();
+      },
+
       rebuild() {
+        if (this.ui.blocked || (!T.adultOn() && [this.snap && this.snap.meta, this.extra.info, this.extra.tmdb,
+          this.extra.catalog, this.extra.more].some(veraAdultTitleMarked))) return this.blockTitle();
         if (!this.snap || !this.snap.meta) { this.model = null; this.paint(); return; }
         const now = Date.now();
         const live = {};
@@ -146,6 +165,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
 
       mount(want) {
         this.key = `${want.type}:${want.id}`;
+        this.adultOn = T.adultOn();
         this.viewerSig = typeof T.viewerSig === "function" ? T.viewerSig() : "";
         this.type = want.type;
         this.id = want.id;
@@ -261,7 +281,8 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       },
 
       tick() {
-        if (!this.root) return;
+        if (!this.root || this.ui.blocked) return;
+        if (this.adultOn !== T.adultOn()) return this.ensure();
         if (this._tickInFlight) { this._tickPending = true; return; }
         clearTimeout(this.tickTimer);
         clearTimeout(this._tickThrottle);
@@ -276,6 +297,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           if (content && content.type === "Err") this.ui.failed = true;
           const meta = readyMeta(state);
           if (meta) {
+            if (!T.adultOn() && veraAdultTitleMarked(meta)) return this.blockTitle();
             const sig = this.signature(meta, state.libraryItem);
             const first = !this.snap;
             if (sig !== this.sig || first) {
@@ -283,11 +305,12 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
               this.snap = { type: this.type, id: this.id, meta, lib: state.libraryItem || null };
               this.rebuild();
             }
-            if (first) this.fetchExtras(meta);
+            if (first && !this.ui.blocked) this.fetchExtras(meta);
           } else if (this.ui.failed) this.paint();
         }).catch((err) => say("tv2 title read", err && err.message)).finally(() => {
           if (token !== this.token) return;
           this._tickInFlight = false;
+          if (this.ui.blocked) return;
           if (this._tickPending) {
             this._tickPending = false;
             this.tick();
@@ -311,7 +334,13 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
 
       fetchExtras(meta) {
         const token = this.token, type = this.type, id = this.id;
-        const put = (k) => (v) => { if (token === this.token && v) { this.extra[k] = v; this.scheduleRebuild(); } };
+        const current = () => token === this.token && !this.ui.blocked && this.adultOn === T.adultOn();
+        const put = (k) => (v) => {
+          if (!current() || !v) return;
+          if (!T.adultOn() && veraAdultTitleMarked(v)) return this.blockTitle();
+          this.extra[k] = v;
+          this.scheduleRebuild();
+        };
         const soft = (p) => Promise.resolve(p).catch(() => null);
         this.extra.reviewsOff = conf().reviews === false;
         const info = typeof getInfo === "function" ? soft(getInfo(type, id)) : Promise.resolve(null);
@@ -324,7 +353,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         const hasCatalog = typeof veraCatalog !== "undefined" && veraCatalog && typeof veraCatalog.fetchTitleIntel === "function";
         if (hasTmdb || hasCatalog) {
           this.extrasDone = imdbId().then((tt) => {
-            if (!tt) return null;
+            if (!tt || !current()) return null;
             const media = type === "movie" ? "movie" : "tv";
             const catPromise = hasCatalog
               ? soft(veraCatalog.fetchTitleIntel(media, tt, { timeoutMs: 2200 }).then((c) => (c && (!c.media || c.media === media) ? c : null)))
@@ -353,7 +382,8 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
               }
               const found = await soft(veraSearch.tmdbFind(tt));
               const hit = ((type === "movie" ? found && found.movie_results : found && found.tv_results) || [])[0];
-              if (!hit || !hit.id || Number(hit.id) === catTmdbId) return null;
+              if (!current() || !hit || !hit.id || Number(hit.id) === catTmdbId) return null;
+              if (!T.adultOn() && veraAdultTitleMarked(hit)) return hit;
               return soft(veraSearch.get(`${media}/${hit.id}`, { append_to_response: append }));
             })().then(put("tmdb"));
             return Promise.all([catDone, details, more]);

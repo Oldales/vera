@@ -166,6 +166,40 @@
         };
       }).filter(Boolean);
     },
+    // Vera: the lighter streams a slow connection can be offered (SlowStartSpec.lean, section 2: records and thin), copies
+    // of the resolution that plays included. In the picker's order, without its own guess of the connection, each lighter
+    // than all before it: so the first one that fits is the best that does, whatever the speed turns out to be.
+    veraLighterStreams: (videoId, playing) => {
+      const ps = phoneStreams;
+      const sel = ps && ps.state && ps.state.selected;
+      if (!ps || !videoId || !sel || !sel.streamPath || sel.streamPath.id !== videoId) return [];
+      const hash = (link) => (String(link).startsWith("#") ? String(link) : `#${link}`);
+      const key = (link) => String(link || "").split("?")[0];
+      const now = ps.items.find((x) => key(hash(x.st.deepLinks.player)) === key(playing));
+      if (!now) return [];
+      // (18+ and the title's name as for Quality's stand-ins, veraQualityLink; none in a worse language, and only what
+      // can start as soon as this one)
+      const veraMeta = veraReadyMeta(ps.state);
+      const tier = (x) => veraPick.langFit(x.d, ps.options).tier;
+      const could = veraNamedPool(ps.items.filter((x) => isUsableStream(x, false) && veraItemAdultVerdict(x, veraMeta, { videoId }) === "allow"))
+        .filter((x) => x !== now && x.d.rate > 0 && x.d.res > 0 && !(now.d.res > 0 && x.d.res > now.d.res) &&
+          !x.d.offTitle && (!x.d.multiEp || now.d.multiEp) && (x.d.instant || !now.d.instant) && veraPick.playable(x.d) && tier(x) >= tier(now));
+      const within = could.filter((x) => x.d.res <= ps.options.limit);
+      const pool = veraLast.healthyPool(within.length ? within : could, videoId);
+      const tenths = (x) => Math.round(x.d.rate * 10);
+      let below = now.d.rate > 0 ? tenths(now) : Infinity;
+      let last = below;
+      const records = veraPick.order(pool, { ...ps.options, _net: 0 }).filter((x) => {
+        const lighter = tenths(x) > 0 && tenths(x) < below;
+        if (lighter) below = tenths(x);
+        return lighter;
+      });
+      return records.filter((x, i) => {
+        const keep = i === records.length - 1 || tenths(x) * 100 <= last * 85;
+        if (keep) last = tenths(x);
+        return keep;
+      }).map((x) => ({ link: hash(x.st.deepLinks.player), label: quickPlay.label(x.d), res: x.d.res, mbps: tenths(x) / 10 }));
+    },
     // Vera: the episode's streams in Best match's order, for the player to go on to when one can't play on this
     // phone (REV 56; the Quality list has one per resolution, and the stream that worked for the owner was the
     // fifth): ready-to-play and decodable ones first, the kinds that failed here before last (veraPick.failsHere).
@@ -179,8 +213,7 @@
       const torrents = !!ps.options.torrents;
       // (P0-A #12: Play's backup rules, veraNamedPool, over copies the viewer may play now)
       const veraMeta = veraReadyMeta(ps.state);
-      const veraPlayable = typeof veraPick !== "undefined" && typeof veraPick.playable === "function" ? (d) => veraPick.playable(d) : null;
-      const listed = veraNamedPool(ps.items.filter((x) => isUsableStream(x, torrents) && veraItemAdultVerdict(x, veraMeta, { videoId }) === "allow"), veraPlayable);
+      const listed = veraNamedPool(ps.items.filter((x) => isUsableStream(x, torrents) && veraItemAdultVerdict(x, veraMeta, { videoId }) === "allow"));
       if (!listed.length) return [];
       const within = listed.filter((x) => x.d.res <= ps.options.limit);
       const lowest = Math.min(...listed.map((x) => x.d.res));
@@ -238,22 +271,25 @@
     },
     // (P0-A #6, #8, AdultSafetySpec playAnswer) One player link checked now against its own title (looked up when no
     // page holds it): "allow" | "deny" | "unavailable"; only "allow" plays. sameVideo: for a link Vera didn't pick
-    // itself (Stremio's next episode), its file must be that episode's too, else "unavailable"
-    veraLinkVerdict: async (link, { sameVideo = false, meta } = {}) => {
+    // itself (Stremio's next episode), its file must match and its route must be healthy, else "unavailable"
+    veraLinkVerdict: async (link, { sameVideo = false, meta, destinations } = {}) => {
       try {
-        const r = await veraPlayerLinkVerdict(link, { meta: meta?.id ? meta : phoneStreams ? veraReadyMeta(phoneStreams.state) : null });
+        const r = await veraPlayerLinkVerdict(link, { destinations, meta: meta?.id ? meta : phoneStreams ? veraReadyMeta(phoneStreams.state) : null });
         if (r.verdict !== "allow" || !sameVideo) return r.verdict;
         const route = veraPlayerLinkRoute(link), videoId = route.videoId || route.metaId;
+        if (veraLast.isFailedRoute(videoId, link)) return "unavailable";
         if (veraStreamMatchesVideo(r.st, videoId, r.meta, route.type)) return "allow";
         // (a later season's file may carry its number in the whole show: only the title's own list can tell)
         const details = r.meta || !/^(?:tt\d+|tmdb:\d+):(?:[2-9]|\d\d+):\d+$/.test(videoId) ? null : await veraAdultTitleLookup(route.type, route.metaId);
-        return details && veraStreamMatchesVideo(r.st, videoId, details, route.type) ? "allow" : "unavailable";
+        return details && veraStreamMatchesVideo(r.st, videoId, details, route.type) &&
+          !veraLast.isFailedRoute(videoId, link) ? "allow" : "unavailable";
       }
       catch (_) { return "unavailable"; }
     },
     // (what a start asks: veraAdultStartVerdict)
     veraLinkHolds: (link) => veraAdultPassHolds(link),
     veraAdultOn: () => veraAdultOptIn(),
+    veraAdultTitleOf: (meta, videoId) => veraAdultTitleOf(meta, videoId),
     veraIsKids: () => !!(typeof restrict !== "undefined" && restrict && typeof restrict.kidsAge === "function" && restrict.kidsAge() && !restrict.unlocked),
     veraKidsAllowed: async (type, id) => {
       try {
@@ -276,7 +312,10 @@
     // the same quality this device can play whose link answers with the file; null when every one was
     // checked and none answers; as picked when it isn't known here or the check can't run.
     // (REV 132) exact: that stream alone (an automatic retry already has its own order), and not kept as chosen
-    veraQualityLink: async (link, { exact = false, resumedPlaybackId, current, target } = {}) => {
+    // maxMbps: an offer on a slow connection, whose stand-ins may weigh no more (SlowStartSpec.lean, section 3) and may be
+    // of a lower quality too. lend: the loading screen's offer, for this playback only (veraLast.lend)
+    // mirror: the same file on another server, after its own failed: one the viewer hid meanwhile ("Wrong video") stays hidden
+    veraQualityLink: async (link, { exact = false, resumedPlaybackId, current, target, maxMbps = 0, lend = false, mirror = false } = {}) => {
       const castOnly = target === "Cast";
       const castOk = (x) => (typeof isCastableStream === "function" ? isCastableStream(x) : false);
       const ps = phoneStreams;
@@ -286,39 +325,76 @@
       // name the title is never an automatic retry nor a same-quality stand-in)
       const veraMeta = ps ? veraReadyMeta(ps.state) : null;
       const item = ps ? ps.items.find((x) => key(hash(x.st.deepLinks.player)) === key(link)) : null;
+      // (said before anything is waited for: a close or a failure meanwhile isn't the stream's they left. One offered after
+      // that, for stops in the stream lent to them, is for this playback only as well)
+      const lends = lend || (maxMbps > 0 && !!veraLast.lentFrom?.(ps?.state?.selected?.streamPath?.id));
+      const lent = lends ? veraLast.lend(item, resumedPlaybackId) : null;
+      const none = () => { veraLast.unlend?.(lent); return null; };
       if (!item) {
         const checked = await veraPlayerLinkVerdict(link, { meta: veraMeta });
-        if (checked.verdict !== "allow") return null;
+        if (checked.verdict !== "allow" || (mirror && veraStreamRules.hidden({ st: checked.st }))) return null;
         return !castOnly || castOk(checked.st) ? link : null;
       }
       const videoId = ps.state?.selected?.streamPath?.id;
-      if (veraItemAdultVerdict(item, veraMeta, { videoId }) !== "allow") return null;
-      if (castOnly && exact && !castOk(item)) return null;
+      if (veraItemAdultVerdict(item, veraMeta, { videoId }) !== "allow") return none();
+      if (castOnly && exact && !castOk(item)) return none();
+      if (mirror && veraStreamRules.hidden(item)) return none();
       const forTarget = (fn) => (castOnly && typeof veraPick !== "undefined" && typeof veraPick.withCasting === "function" ? veraPick.withCasting(true, fn) : fn());
-      const veraPlayable = typeof veraPick !== "undefined" && typeof veraPick.playable === "function" ? (d) => forTarget(() => veraPick.playable(d)) : null;
       // (which copies name the title is asked of all of them, also those a TV can't play)
-      const veraNamed = veraNamedPool(ps.items.filter((x) => isUsableStream(x, ps.options.torrents) && veraItemAdultVerdict(x, veraMeta, { videoId }) === "allow"), veraPlayable);
-      if (exact && item.d && item.d.offTitle && !veraNamed.includes(item)) return null;
-      if (typeof veraLink === "undefined") return castOnly && !castOk(item) ? null : link;
+      const veraNamed = veraNamedPool(ps.items.filter((x) => isUsableStream(x, ps.options.torrents) && veraItemAdultVerdict(x, veraMeta, { videoId }) === "allow"));
+      if (exact && item.d && item.d.offTitle && !veraNamed.includes(item)) return none();
+      if (typeof veraLink === "undefined") return castOnly && !castOk(item) ? none() : link;
       // (picked for its language in the player's Audio menu: phone.veraAudioFrom)
       const asked = quickPlay.veraAudioWish;
       const wish = asked && asked.link === key(link).replace(/^#/, "") && asked.viewer === window.__dxbi?.veraViewer?.() ? asked.name : "";
-      const samePool = veraNamed.filter((x) => (!wish || ((x.d.langs || []).includes(wish) && !asked.lacking(x))) && x !== item && x.d.res === item.d.res && forTarget(() => veraPick.playable(x.d)) && !(x.d && x.d.offTitle) && (!castOnly || castOk(x)));
+      const cap = maxMbps > 0 ? Math.max(maxMbps, item.d.rate || 0) : 0;
+      const standsIn = (x) => (cap ? x.d.rate > 0 && x.d.rate <= cap && x.d.res <= item.d.res : x.d.res === item.d.res);
+      const samePool = veraNamed.filter((x) => (!wish || ((x.d.langs || []).includes(wish) && !asked.lacking(x))) && x !== item && standsIn(x) && forTarget(() => veraPick.playable(x.d)) && !(x.d && x.d.offTitle) && (!castOnly || castOk(x)));
       const orderOpts = castOnly ? { ...ps.options, torrents: false } : ps.options;
       const same = forTarget(() => (typeof veraPick !== "undefined" && typeof veraPick.order === "function"
         ? veraPick.order(samePool, orderOpts)
         : samePool.sort((a, b) => veraPick.rank(b.d) - veraPick.rank(a.d))));
+      if (cap) same.sort((a, b) => (b.d.res === item.d.res) - (a.d.res === item.d.res));
       const candidates = exact ? [item] : [...(castOnly && !castOk(item) ? [] : [item]), ...same];
-      if (!candidates.length) return null;
+      if (!candidates.length) return none();
       const good = await veraStreamPicker.probeFirst(candidates, { budgetMs: 8000 });
       // (18+ may have been switched off while the links were checked)
       if (good) {
-        const verdict = veraItemAdultVerdict(good, veraMeta, { videoId });
+        let verdict = veraItemAdultVerdict(good, veraMeta, { videoId });
+        // (a button's own copy: also where its link led to when it was asked)
+        const dest = verdict === "allow" && exact && lends ? veraLink.resolved(good.st.url || "") : "";
+        if (dest) verdict = (await veraPlayerLinkVerdict(hash(good.st.deepLinks.player), { meta: veraMeta, destinations: [dest] })).verdict;
         veraAdultPass(good.st.deepLinks.player, verdict);
-        if (verdict !== "allow") return null;
+        if (verdict !== "allow") return none();
       }
-      if (good && !exact && (!current || current())) veraLast.switched(good, resumedPlaybackId); // (Vera: section 24)
-      return good ? hash(good.st.deepLinks.player) : null;
+      if (!good) return none();
+      if (current && !current()) none(); // (whoever asked has gone on)
+      else if (!exact) {
+        if (!lends) veraLast.switched(good, resumedPlaybackId); // (Vera: section 24)
+        else if (good !== item) veraLast.lend(good, resumedPlaybackId);
+      }
+      return hash(good.st.deepLinks.player);
+    },
+    // Vera: the same file as [playingLink]'s on other servers, for when its own fails (StreamRetrySpec.lean, section 8): a list
+    // of its own, 3 at most, so the other copies above keep their places. Only what the viewer may play now, and no link
+    // that failed. [log]: how many there were, in this device's own log (numbers only)
+    veraStreamMirrors: (videoId, playingLink, { target, log: emitLog = false } = {}) => {
+      const ps = phoneStreams;
+      const sel = ps && ps.state && ps.state.selected;
+      if (!ps || !videoId || !sel || !sel.streamPath || sel.streamPath.id !== videoId) return [];
+      const hash = (l) => (String(l).startsWith("#") ? String(l) : `#${l}`);
+      const key = (l) => String(l || "").split("?")[0];
+      const picked = ps.items.find((x) => key(hash(x.st.deepLinks.player)) === key(hash(playingLink)));
+      const file = veraPick.mirrorKey(picked);
+      if (!file) return [];
+      if (restrict.kidsAge() && !restrict.unlocked && sel.metaPath && restrict.isHidden(sel.metaPath.type, sel.metaPath.id)) return [];
+      const veraMeta = veraReadyMeta(ps.state);
+      const failed = veraLast.failedNow(videoId);
+      const copies = ps.items.filter((x) => veraPick.mirrorKey(x) === file && x !== picked &&
+        veraItemAdultVerdict(x, veraMeta, { videoId }) === "allow" && !failed(x.st.deepLinks.player));
+      const found = veraPick.mirrors(copies, picked, { ...ps.options, casting: target === "Cast", isCastable: isCastableStream });
+      if (emitLog) log(`[vera:mirrors] ${JSON.stringify({ event: "eligible", ...veraPick.mirrorStats(ps.items, picked, found) })}`);
+      return found.map((x) => hash(x.st.deepLinks.player));
     },
     } : {}),
     saveYear: () => { if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ !== "mobile") { stats.flush(); if (!stats.data) stats.load(); statsPanel.saveYear(); } },

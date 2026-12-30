@@ -15,6 +15,7 @@ import com.notdxbi.dxbi.tv.phone.net.VeraCollectionRules
 import com.notdxbi.dxbi.tv.phone.net.VeraMetaKeep
 import com.notdxbi.dxbi.tv.phone.net.VeraSeriesMergeClient
 import com.notdxbi.dxbi.tv.phone.net.metaJsonToDetailsJson
+import com.notdxbi.dxbi.tv.phone.net.titleMarkedAdult
 import com.notdxbi.dxbi.tv.phone.net.titleState
 import com.notdxbi.dxbi.tv.phone.objects
 import com.notdxbi.dxbi.tv.phone.text
@@ -38,18 +39,35 @@ import org.json.JSONObject
 
 // The title page (ios/Dxbi/Shared/SharedTitle.swift)
 
+private suspend fun <T> Front.discoveryForViewer(read: suspend (Boolean) -> T?): T? {
+    val before = rules.value
+    val result = read(before?.adultContent == true && !kids)
+    val after = rules.value
+    return if (before?.viewerId == after?.viewerId && before?.adultContent == after?.adultContent &&
+        before?.kidsAge == after?.kidsAge) result else null
+}
+
 internal fun Front.titleAsks(): Map<String, suspend (JSONObject) -> Any?> = mapOf(
     "about" to { o ->
         val r = rules.value
         val defaultAud = r != null && r.kidsAge <= 0 && !r.adultContent
-        net.about.about(o.optString("type"), o.optString("id"), defaultAudience = defaultAud)?.let(VeraAbout::from)?.let { aboutJson(it, o.optString("type")) }
+        discoveryForViewer { allow ->
+            net.about.about(o.optString("type"), o.optString("id"), defaultAudience = defaultAud, includeAdult = allow)
+        }?.let(VeraAbout::from)?.let { aboutJson(it, o.optString("type")) }
     },
     "more" to { o ->
         val who = viewer()
         val before = limits(rules.value)
-        moreAnswer.more(who, o.optString("type"), o.optString("id"))?.let { moreJson(stillShown(VeraMore.from(it), before)) }
+        moreAnswer.more(who, o.optString("type"), o.optString("id"), refiltersAges = true)?.let {
+            moreJson(stillShown(VeraMore.from(it), before))
+        }
     },
-    "trailers" to { o -> net.moreLike.videosRaw(o.optString("type"), o.optString("id"))?.map { json("key" to it.key, "name" to it.name, "type" to it.type) } },
+    "trailers" to { o ->
+        val r = rules.value
+        val defaultAud = r != null && r.kidsAge <= 0 && !r.adultContent
+        discoveryForViewer { net.moreLike.videosRaw(o.optString("type"), o.optString("id"), it, defaultAudience = defaultAud) }
+            ?.map { json("key" to it.key, "name" to it.name, "type" to it.type) }
+    },
     "filled" to { o -> filled(o.optString("id"), o.optJSONArray("videos").objects().map(Video::from)) },
     "pack" to { o ->
         AddonFiles.asEpisodes(o.optJSONArray("videos").objects().map(Video::from)).map { json("id" to it.id, "season" to it.season, "episode" to it.episode) }
@@ -58,7 +76,7 @@ internal fun Front.titleAsks(): Map<String, suspend (JSONObject) -> Any?> = mapO
     "splitEpisode" to { o -> net.seriesMerge.splitEpisodeFor(o.optString("id"), o.optString("videoId"))?.let { (id, video) -> json("id" to id, "videoId" to video) } },
     "releaseBadge" to { o -> releaseBadge(o) },
     "sorted" to { o -> sorted(o) },
-    "person" to { o -> net.tmdb.personInfo(o.number("id"), o.optString("name")) },
+    "person" to { o -> discoveryForViewer { net.tmdb.personInfo(o.number("id"), o.optString("name"), it) } },
     "studio" to { o -> net.tmdb.brandInfo(o.optString("kind"), o.number("id"), o.optString("name")) },
 )
 
@@ -79,7 +97,14 @@ private suspend fun Front.details(type: String, id: String, each: (Any) -> Unit)
     val turn = Mutex()
     var shown: JSONObject? = null
     var blocked = false
+    fun optedIn() = rules.value?.let { it.viewerId == who && it.adultContent && it.kidsAge <= 0 } == true
     fun show(meta: JSONObject) {
+        if (titleMarkedAdult(meta) && !optedIn()) {
+            blocked = false
+            shown = null
+            each(json("state" to "Err", "selected" to json("metaPath" to json("type" to type, "id" to id))))
+            return
+        }
         val genres = net.ageLookup.knownGenres(type, id) ?: extractMetaGenres(meta)
         val state = titleState(rules.value, who, type, id, net.ageLookup.known(type, id), genres)
         blocked = state.block == "pending"
@@ -104,9 +129,13 @@ private suspend fun Front.details(type: String, id: String, each: (Any) -> Unit)
             addons = addons(),
             type = type,
             id = id,
+            allowAdult = ::optedIn,
             mergedParent = type == "series" && net.seriesMerge.isParent(id),
             repairAsyncScope = if (saved == null) this else null,
-            onRepaired = { launch { take(it, isRepaired = true) } },
+            onRepaired = { repaired ->
+                repaired.metaJson?.takeIf { it.optBoolean(VeraAddonClient.MERGED_NAME_KEY, false) }?.text("name")?.let { net.seriesMerge.noteParentName(id, it) }
+                launch { take(repaired, isRepaired = true) }
+            },
         )
         answer.metaJson?.takeIf { it.optBoolean(VeraAddonClient.MERGED_NAME_KEY, false) }?.text("name")?.let { net.seriesMerge.noteParentName(id, it) }
         take(answer, isRepaired = false)

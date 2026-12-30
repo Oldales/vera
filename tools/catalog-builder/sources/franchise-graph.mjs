@@ -169,7 +169,8 @@ export async function hydrateStubFromTmdb(entry, { tmdbClient = null, tmdbCache 
 
 /**
  * Builds the canonical D1/R2 franchise map across TVDB, TMDB, overrides, AniList, and Wikidata.
- * Updates `rec.collection_id` and `collection` relations in `recordsByPk`, and returns R2 blob maps + stats.
+ * Updates `rec.collection_id` and `collection` relations in `recordsByPk`, and returns R2 blob maps + stats, plus
+ * `unresolvedIds`: catalog ids with an AniList collection relation that found no title or made no franchise.
  */
 export async function buildCanonicalFranchises({
   recordsByPk,
@@ -484,17 +485,39 @@ export async function buildCanonicalFranchises({
     animeAdj.get(a).add(b);
     animeAdj.get(b).add(a);
   };
+  const unresolvedIds = new Set();
+  const animeRelatedRecs = new Set();
   for (const entry of pendingAnimeRelations || []) {
     const fromRec = recordsByPk.get(entry.fromPk);
-    if (!fromRec || !fromRec.imdb_id || !IMDB_RE.test(fromRec.imdb_id) || lockedByHigher(fromRec.imdb_id)) continue;
+    if (!fromRec) continue;
+    const canLink = !!fromRec.imdb_id && IMDB_RE.test(fromRec.imdb_id) && !lockedByHigher(fromRec.imdb_id);
     const relList = Array.isArray(entry.franchiseRelations) ? entry.franchiseRelations : (entry.relations || []);
     for (const rel of relList) {
       if (!ANIME_COLLECTION_RELS.has(rel.rel)) continue;
       let target = null;
       if (rel.targetTmdbId) target = recordsByPk.get(titlePk(rel.targetMedia, rel.targetTmdbId));
       if (!target && rel.targetImdbId) target = recordsByImdb.get(rel.targetImdbId);
-      if (!target || !target.imdb_id || !IMDB_RE.test(target.imdb_id) || lockedByHigher(target.imdb_id)) continue;
+      if (!target || !target.imdb_id || !IMDB_RE.test(target.imdb_id)) {
+        unresolvedIds.add(fromRec.id);
+        continue;
+      }
+      if (target.pk !== fromRec.pk) {
+        animeRelatedRecs.add(fromRec);
+        animeRelatedRecs.add(target);
+      }
+      if (!canLink || lockedByHigher(target.imdb_id)) continue;
       addEdge(fromRec.pk, target.pk);
+    }
+    const parentList = Array.isArray(entry.parentRelations) ? entry.parentRelations : [];
+    for (const rel of parentList) {
+      let target = null;
+      if (rel.targetTmdbId) target = recordsByPk.get(titlePk(rel.targetMedia, rel.targetTmdbId));
+      if (!target && rel.targetImdbId) target = recordsByImdb.get(rel.targetImdbId);
+      if (!target || !target.imdb_id || !IMDB_RE.test(target.imdb_id)) {
+        unresolvedIds.add(fromRec.id);
+        continue;
+      }
+      if (target.pk !== fromRec.pk) animeRelatedRecs.add(fromRec);
     }
   }
 
@@ -817,9 +840,16 @@ export async function buildCanonicalFranchises({
     }
   }
 
+  // A relation that was found and still made no franchise (its target is in a TVDB list this title isn't in, or the
+  // group was cut to size): AniList would still answer with one, so this title isn't settled either.
+  for (const rec of animeRelatedRecs) {
+    if (!franchiseByTitleBlobs.has(rec.id) && !franchiseByTitleBlobs.has(rec.imdb_id)) unresolvedIds.add(rec.id);
+  }
+
   return {
     franchiseBlobs,
     franchiseByTitleBlobs,
+    unresolvedIds,
     stats: {
       franchises: franchiseBlobs.size,
       byTitleEntries: franchiseByTitleBlobs.size,

@@ -106,6 +106,10 @@ final class ProfileSwitchFlushTests: XCTestCase {
               veraViewer: function(){ return _viewer; },
               veraResumeGeneration: function(){ return 1; },
               veraPlayed: function(){ return null; },
+              // Only the synthetic episodes in this harness have a clean verdict.
+              veraLinkVerdict: function(link){
+                return Promise.resolve(["#/player/ep1"].indexOf(link) >= 0 ? "allow" : "deny");
+              },
               phone: {
                 viewers: function(){ return { accent: "#E5A93C" }; },
                 veraChooseViewer: function(id){
@@ -177,6 +181,7 @@ final class ProfileSwitchFlushTests: XCTestCase {
         let harness = try BridgeHarness.boot(initialViewer: "v1", initialCoreProfile: "p_v1")
         _ = harness.eval("window.__dxbiEngine.handle({ id: 1, op: 'play', args: { link: '#/player/ep1', viewer: 'v1', nextToken: 1 } });")
         harness.drain()
+        XCTAssertEqual(harness.eval("_played.length")?.toInt32(), 1)
         let pid = try XCTUnwrap(harness.eval("_played[0].playbackId")?.toString())
         let owner = WatchProgress.Owner(playbackId: pid, viewerId: "v1", offline: false)
 
@@ -224,6 +229,7 @@ final class ProfileSwitchFlushTests: XCTestCase {
         let reversed = try BridgeHarness.boot(initialViewer: "v1", initialCoreProfile: "p_v1")
         _ = reversed.eval("window.__dxbiEngine.handle({ id: 1, op: 'play', args: { link: '#/player/ep1', viewer: 'v1', nextToken: 1 } });")
         reversed.drain()
+        XCTAssertEqual(reversed.eval("_played.length")?.toInt32(), 1)
         let revPid = try XCTUnwrap(reversed.eval("_played[0].playbackId")?.toString())
         _ = reversed.eval("window.__dxbiEngine.handle({ id: 2, op: 'dx', args: { method: 'phone.veraChooseViewer', args: ['v2', null] } });")
         reversed.drain()
@@ -242,6 +248,7 @@ final class ProfileSwitchFlushTests: XCTestCase {
         let harness = try BridgeHarness.boot(initialViewer: "v1", initialCoreProfile: "p_v1")
         _ = harness.eval("window.__dxbiEngine.handle({ id: 1, op: 'play', args: { link: '#/player/ep1', viewer: 'v1', nextToken: 1 } });")
         harness.drain()
+        XCTAssertEqual(harness.eval("_played.length")?.toInt32(), 1)
         let pid = try XCTUnwrap(harness.eval("_played[0].playbackId")?.toString())
         let owner = WatchProgress.Owner(playbackId: pid, viewerId: "v1", offline: false)
 

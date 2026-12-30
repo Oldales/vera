@@ -28,8 +28,9 @@ export function sources(what, root = here) {
     readFileSync(join(root, "tv/engine-ios", list), "utf8").split(/\r?\n/).filter((line) => line && !line.startsWith("#")).map((file) => `${kotlin(set)}/${file}`);
   const engine = ["ios/engine.sh", "tv/engine-ios", "tv/gradle/wrapper", ...listed("files.txt", "main")];
   if (what === "engine") return engine;
-  if (what === "tests") return [...engine, ...listed("tests.txt", "test"), "vera/test/fixtures"];
-  const app = ["ios", ":!ios/README.md", ".github/workflows/ios.yml", "tv/app/src/main/res/font"];
+  if (what === "tests") return [...engine, ...listed("tests.txt", "test"), "tv/app/src/mobile/assets/speech.bin", "vera/test/fixtures"];
+  // (the install guide is a website: nothing of it is in the app)
+  const app = ["ios", ":!ios/README.md", ":!ios/INSTALL-PLAN.md", ":!ios/install", ".github/workflows/ios.yml", "tv/app/src/main/res/font", "tv/app/src/mobile/assets/speech.bin"];
   if (what === "lab") return [...app, ...engine];
   if (what === "screens") return [...app, ":!ios/Tests/Unit"];
   throw new Error("lab, screens, engine or tests");

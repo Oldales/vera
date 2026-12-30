@@ -57,10 +57,10 @@ class VeraDiskCache(
             .put("v", value)
             .toString()
 
-        dir.mkdirs()
         val target = File(dir, "$hash.$exp.json")
         val tmp = File(dir, "$TMP_PREFIX${UUID.randomUUID()}")
         try {
+            dir.mkdirs()
             tmp.writeText(payload, Charsets.UTF_8)
             runCatching { tmp.setLastModified(now) }
             synchronized(lock) {
@@ -82,8 +82,10 @@ class VeraDiskCache(
 
                 if (index.size > maxEntries) pruneLocked(now, target.name)
             }
+        } catch (_: Throwable) {
+            // Best-effort Tier-1 disk cache: full or unwritable storage must never fail a ready response.
         } finally {
-            if (tmp.exists()) tmp.delete()
+            if (tmp.exists()) runCatching { tmp.delete() }
         }
     }
 

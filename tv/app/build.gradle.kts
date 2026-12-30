@@ -12,6 +12,7 @@ import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.InputFile
 import org.gradle.api.tasks.InputFiles
 import org.gradle.api.tasks.Internal
+import org.gradle.api.tasks.Optional
 import org.gradle.api.tasks.OutputDirectory
 import org.gradle.api.tasks.OutputFile
 import org.gradle.api.tasks.PathSensitive
@@ -72,8 +73,8 @@ android {
         targetSdk = 35
         resourceConfigurations += listOf("en")
         // Vera's version (dx.bi X.Y.Z with Vera revision R is X.Y.(Z*100+R)); the code counts up with it
-        versionName = "2.38.633"
-        versionCode = 2380633
+        versionName = "2.38.634"
+        versionCode = 2380634
         buildConfigField("String", "UPDATE_REPO", "\"$updateRepo\"")
         // Released builds keep themselves current; test builds run the plugin they were built with
         buildConfigField("boolean", "SELF_UPDATE", "true")
@@ -107,6 +108,12 @@ android {
         buildConfig = true
         // The native screens: the phone app's, and the TV's behind NATIVE_TV
         compose = true
+    }
+
+    // Vera's own step of the FFmpeg sound decoder (src/main/cpp). ndk-build comes with the NDK, so nothing else has to be installed.
+    ndkVersion = "27.2.12479018"
+    externalNativeBuild {
+        ndkBuild { path = file("src/main/cpp/Android.mk") }
     }
 
     splits {
@@ -242,6 +249,11 @@ abstract class BundleVeraAssetsTask @Inject constructor(
     abstract val syncEndpoint: Property<String>
 
     @get:InputFile
+    @get:Optional
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val whatsNewFile: RegularFileProperty
+
+    @get:InputFile
     @get:PathSensitive(PathSensitivity.RELATIVE)
     abstract val scriptFile: RegularFileProperty
 
@@ -261,9 +273,11 @@ abstract class BundleVeraAssetsTask @Inject constructor(
         val scriptPath = scriptFile.get().asFile.absolutePath
         val target = targetName.get()
         val endpoint = syncEndpoint.get()
+        val whatsNewPath = whatsNewFile.orNull?.asFile?.absolutePath ?: ""
         execOps.exec {
             workingDir(repoDir)
             environment("VERA_SYNC_ENDPOINT", endpoint)
+            environment("VERA_WHATS_NEW_FILE", whatsNewPath)
             commandLine("node", scriptPath, "--target", target, "--out", outDir.absolutePath)
         }
     }
@@ -312,6 +326,11 @@ androidComponents {
             // it: the engine they talk to, and none of the page's own TV screens, intro or sounds under them)
             targetName.set(if (flavor == "tv" && nativeTv) "mobile" else flavor)
             syncEndpoint.set(providers.environmentVariable("VERA_SYNC_ENDPOINT").orElse(""))
+            val whatsNewEnv = providers.environmentVariable("VERA_WHATS_NEW_FILE").orNull?.trim().orEmpty()
+            if (whatsNewEnv.isNotEmpty()) {
+                val f = File(whatsNewEnv)
+                if (f.isFile) whatsNewFile.set(f)
+            }
             workingDir.set(repoDir)
             scriptFile.set(repoDir.file("vera/build-bundles.mjs"))
             sourceInputs.from(
@@ -359,7 +378,7 @@ androidComponents {
     onVariants(selector().withFlavor("device" to "mobile").withBuildType("debug")) { variant ->
         variant.applicationId.set("com.oldales.vera.dev")
         variant.buildConfigFields!!.put("SELF_UPDATE", com.android.build.api.variant.BuildConfigField("boolean", "false", null))
-        variant.outputs.forEach { it.versionName.set("2.38.633") }
+        variant.outputs.forEach { it.versionName.set("2.38.634") }
     }
     if (betaBuild != null) {
         // Stamp beta versionCode/versionName into the merged manifest rather than variant.outputs so

@@ -22,6 +22,50 @@ data class Segment(
     val end: Double,
 )
 
+/** Where skip times came from: higher [rank] always beats lower, regardless of arrival order (ChaptersSpec.lean). */
+enum class VeraSkipSource(val rank: Int) {
+    CHAPTERS(1),
+    STREMIO(2),
+    PRIMARY(3),
+}
+
+/**
+ * Vera: skip times merged by [VeraSkipSource] rank: per part (intro, recap, credits), higher rank always replaces
+ * lower and equal rank keeps the first source that arrived. Returns the new list and the parts taken from [incoming];
+ * null when nothing changes.
+ */
+internal fun veraMergeSkips(
+    have: List<Segment>,
+    sources: Map<String, VeraSkipSource>,
+    incoming: List<Segment>,
+    source: VeraSkipSource,
+): Pair<List<Segment>, Set<String>>? {
+    val allowed = setOf("intro", "recap", "credits")
+    val haveTypes = have.mapTo(HashSet()) { it.type }
+    val more = ArrayList<Segment>()
+    val seenIncoming = HashSet<String>()
+    for (seg in incoming) {
+        if (seg.type !in allowed || !seenIncoming.add(seg.type)) continue
+        val curRank = sources[seg.type]?.rank ?: if (seg.type in haveTypes) VeraSkipSource.PRIMARY.rank else 0
+        if (source.rank > curRank) more += seg
+    }
+    if (more.isEmpty()) return null
+    val types = more.mapTo(HashSet()) { it.type }
+    return (have.filter { it.type !in types } + more).sortedBy { it.start } to types
+}
+
+/** Vera: where the credits start, seconds, for Up Next and "watched"; 0 when not known, or only from a chapter's name (ChaptersSpec.lean) */
+internal fun veraCreditsStart(segments: List<Segment>, sources: Map<String, VeraSkipSource>, durationMs: Long): Double =
+    if (sources["credits"] == VeraSkipSource.CHAPTERS) 0.0
+    else veraValidSegments(segments, durationMs).filter { it.type == "credits" && it.start > 0.0 }.minOfOrNull { it.start } ?: 0.0
+
+/**
+ * Vera: whether a part of this [type] is skipped by itself ([mode]: Settings → Skip automatically). Skipping one that [runsToEnd]
+ * closes the video as watched: for that it has to be [armed] (played from before it), and never on a chapter's name alone (ChaptersSpec.lean).
+ */
+internal fun veraAutoSkips(mode: String, type: String, source: VeraSkipSource?, runsToEnd: Boolean, armed: Boolean): Boolean =
+    (mode == "all" || (mode == "intro" && type != "credits")) && (!runsToEnd || (armed && source != VeraSkipSource.CHAPTERS))
+
 /**
  * Vera: skip times that came after the player opened, merged in: per part (intro, recap, credits) the first times
  * it got stay, except Stremio's skip gaps ([gapTypes], the parts that came [fromGaps]), which TheIntroDB's or
@@ -29,11 +73,9 @@ data class Segment(
  * [incoming]; null when nothing changes.
  */
 internal fun veraMergeSkips(have: List<Segment>, gapTypes: Set<String>, incoming: List<Segment>, fromGaps: Boolean): Pair<List<Segment>, Set<String>>? {
-    val kept = have.map { it.type }.filter { fromGaps || it !in gapTypes }.toMutableSet()
-    val more = incoming.filter { it.type in setOf("intro", "recap", "credits") && kept.add(it.type) }
-    if (more.isEmpty()) return null
-    val types = more.map { it.type }.toSet()
-    return (have.filter { it.type !in types } + more).sortedBy { it.start } to types
+    val sources = have.associate { it.type to if (it.type in gapTypes) VeraSkipSource.STREMIO else VeraSkipSource.PRIMARY }
+    val source = if (fromGaps) VeraSkipSource.STREMIO else VeraSkipSource.PRIMARY
+    return veraMergeSkips(have, sources, incoming, source)
 }
 
 /**
@@ -90,7 +132,7 @@ internal fun veraStreamNow(stream: JSONObject, subtitles: List<LateSubtitle>, ne
     val now = JSONObject(stream.toString())
     val all = now.optJSONArray("subtitles") ?: JSONArray().also { now.put("subtitles", it) }
     val have = (0 until all.length()).mapNotNullTo(HashSet()) { all.optJSONObject(it)?.optString("url") }
-    for (s in subtitles) if (have.add(s.url)) all.put(JSONObject().put("url", s.url).put("lang", s.lang).put("label", s.label).put("source", s.source))
+    for (s in subtitles) if (have.add(s.url) && !s.url.startsWith("borrow-sub://")) all.put(JSONObject().put("url", s.url).put("lang", s.lang).put("label", s.label).put("source", s.source))
     if (next == null) now.remove("next") else now.put("next", next)
     return now.put("skips", JSONArray().apply {
         for (s in skips) put(JSONObject().put("type", s.type).put("start", s.start).put("end", if (s.end < 0) JSONObject.NULL else s.end))
@@ -103,6 +145,8 @@ data class LateSubtitle(
     val label: String,
     val source: String = "addon",
     val start: Boolean = false,
+    val mimeType: String? = null,
+    val sameLength: Boolean = false,
 )
 
 data class SelectedSubtitle(
@@ -121,6 +165,8 @@ interface PlayerHost {
     val seekFlash: TextView
     fun seek(direction: Int)
     fun shiftSubtitles(byMs: Long): Long
+    /** Thread-safe raw subtitle delay in microseconds (safe to read from ExoPlayer's playback thread). */
+    val subtitleDelayUs: Long get() = 0L
     /** The dialogue's size, as a part of the picture's height (signs keep their file's) */
     fun subtitleTextSize(fraction: Float) {}
     fun flash(text: String, forMs: Long)
@@ -132,8 +178,10 @@ interface PlayerHost {
     fun activeExternalSubtitle(): SelectedSubtitle? = null
     /** Vera: every subtitle file, those the video has and those that came later */
     fun subtitleFiles(): List<SubtitleFile> = emptyList()
-    /** The one turned on, with its track's id; null for the video's own or none. A [lead] doesn't change it. */
+    /** The one turned on, with its track's id (its own, when it's in a slot); null for the video's own or none. A [lead] doesn't change it. */
     fun subtitleFileOn(): Pair<String, SubtitleFile>? = null
+    /** The same for one that shows only for a moment after a jump back, which [subtitleFileOn] leaves out */
+    fun subtitleFileReplayed(): Pair<String, SubtitleFile>? = null
     /** [file] as the player shows it; null when it can't be had. Blocks. [toShow]: else only its words matter. */
     fun readSubtitles(file: SubtitleFile, toShow: Boolean): VeraSubtitleFile? = null
     /** Shows this instead of the track it's for (VeraSubtitleLead.kt) */
@@ -145,7 +193,18 @@ interface PlayerHost {
     fun attachLateSubtitlesAndSelect(lang: String?, label: String?, url: String?, all: List<LateSubtitle> = emptyList()) {}
     /** The same video at the same place, made anew by the player's sources; [choose] picks its tracks */
     fun reload(choose: (ExoPlayer) -> Unit) {}
+    /** Real format for an active reload-free standby slot (late subtitle or borrowed audio); null hides inactive slots. */
+    fun standbyFormat(id: String): androidx.media3.common.Format? = null
+    /** Vera: subtitles found while the video plays, in another copy of it: they join those to choose from */
+    fun addLateSubtitles(more: List<LateSubtitle>) {}
+    /** Vera: none of another copy may be shown any more; one that is on goes off */
+    fun dropBorrowedSubtitles() {}
+    /** The viewer picked a subtitle or turned them off: one still on its way isn't wanted any more */
     fun userSubtitleAction() {}
+    /** Sign-line collector for ASS signs rendered by libass when active; null when libass isn't running. */
+    fun borrowSignLines(): com.notdxbi.dxbi.tv.playback.VeraSignLines? = null
+    /** Keeps subtitles on in [language] when leaving a borrowed dub whose paired borrowed subtitle was active. */
+    fun fallbackBorrowedSubtitle(language: String?): Boolean = false
 }
 
 /** The flavor's part of the player: controls, gestures, small window, lock screen, downloads and playback hooks */
@@ -157,6 +216,8 @@ interface PlayerHooks {
     fun dataSource(online: DataSource.Factory): DataSource.Factory = online
     fun controls(exo: ExoPlayer, sound: SoundMode, zoom: PictureZoom, accent: Int, hasNext: Boolean, showClock: Boolean): Controls? = null
     fun started(exo: ExoPlayer, controls: Controls) {}
+    /** Vera: the video loads now: what it needn't wait for can start */
+    fun prepared() {}
     /** Vera: who listens to the video's sound as it loads */
     val listener: VeraSoundListener? get() = null
     /** A subtitle's id: where it came from, for the subtitle menu */
@@ -180,6 +241,24 @@ interface PlayerHooks {
     fun player(builder: ExoPlayer.Builder, sources: androidx.media3.exoplayer.source.DefaultMediaSourceFactory) {}
     /** Vera: the player's videos, with a sound track that isn't in the file (BorrowSource) */
     fun sources(own: androidx.media3.exoplayer.source.MediaSource.Factory): androidx.media3.exoplayer.source.MediaSource.Factory = own
+    /** Vera: sound from another copy, for the TV's [PlayerControls]; null in the web TV app */
+    val borrowed: com.notdxbi.dxbi.tv.playback.BorrowedAudio? get() = null
+    /** Real display format for an active borrowed-audio standby slot; null for inactive slots. */
+    fun standbyFormat(id: String): androidx.media3.common.Format? = null
+    /** Vera: [url] is one of another copy's subtitles, which only [readBorrowedSubtitle] can read */
+    fun isBorrowedSubtitle(url: String): Boolean = false
+    /** It's here already, so reading it asks nothing of anyone */
+    fun isBorrowedSubtitleLoaded(url: String): Boolean = false
+    /** Off the main thread. [signStage] gets its fonts before this answers. Null for one that can't be had, or wasn't [borrowedSubtitlePicked]. */
+    fun readBorrowedSubtitle(url: String, signStage: com.notdxbi.dxbi.tv.playback.VeraSignStage?, signLines: com.notdxbi.dxbi.tv.playback.VeraSignLines): com.notdxbi.dxbi.tv.playback.VeraSubtitleFile? = null
+    /** The viewer picked [url]; null: another subtitle, or none */
+    fun borrowedSubtitlePicked(url: String?) {}
+    /** One that was picked couldn't be had */
+    fun borrowedSubtitleFailed(url: String): Boolean = false
+    /** Vera: what the sound goes through first (BorrowShift). Asked once, after [sources]. */
+    val soundShift: androidx.media3.common.audio.AudioProcessor? get() = null
+    /** Vera: the language of the sound that plays, when it isn't the video's own; else null */
+    val heard: String? get() = null
     /** True when the hook deals with [error] itself; [close] closes as the player would have */
     fun failed(error: androidx.media3.common.PlaybackException, close: (androidx.media3.common.PlaybackException) -> Unit): Boolean = false
     fun failureStats(): Map<String, Any>? = null

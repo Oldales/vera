@@ -44,7 +44,9 @@ test("REV 124 Codex fixes: phone UA keeps argumentless veraQuickPlayNext; TV Nex
 test("REV 124 Codex fixes: TV Next includes local torrents when tvTorrents is enabled", () => {
   const nextIdx = pluginSrc.indexOf("const veraNextApp");
   assert.ok(nextIdx > 0);
-  const block = pluginSrc.slice(nextIdx, nextIdx + 12000);
+  const end = pluginSrc.indexOf("/* VERA:END vera/playback/up-next.js */", nextIdx);
+  assert.ok(end > nextIdx);
+  const block = pluginSrc.slice(nextIdx, end);
   assert.match(block, /torrents:\s*serverUp \|\| \(IN_TV && settings\.tvTorrents\)/);
 });
 

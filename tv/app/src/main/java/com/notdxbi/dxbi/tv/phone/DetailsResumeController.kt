@@ -4,6 +4,7 @@ import com.notdxbi.dxbi.tv.phone.net.AgeState
 import com.notdxbi.dxbi.tv.phone.net.RulesSnapshot
 import com.notdxbi.dxbi.tv.phone.net.VeraAddonClient
 import com.notdxbi.dxbi.tv.phone.net.metaJsonToDetailsJson
+import com.notdxbi.dxbi.tv.phone.net.titleMarkedAdult
 import com.notdxbi.dxbi.tv.phone.net.titleState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -114,6 +115,14 @@ internal fun mergeDetails(
     val matchingNative = nativeMeta?.takeIf { it.type == curType && it.id == curId }
     val nativeMetaJson = matchingNative?.result?.metaJson
     val expectedViewer = activeViewerId?.takeIf { it.isNotEmpty() }
+    // Rules can change while the same title is open, without another metadata request.
+    val marked = nativeMetaJson?.let(::titleMarkedAdult) == true ||
+        effectiveCore?.optJSONObject("meta")?.let(::titleMarkedAdult) == true
+    if (marked && (expectedViewer == null || rules == null || rules.viewerId != expectedViewer ||
+            rules.kidsAge > 0 || !rules.adultContent)) {
+        return Details.from(JSONObject().put("state", "Err").put("selected",
+            JSONObject().put("metaPath", JSONObject().put("type", curType).put("id", curId))))
+    }
     val genres = knownGenres(curType, curId)
         ?: extractMetaGenres(effectiveCore?.optJSONObject("meta") ?: nativeMetaJson)
     val nativeVera = if (expectedViewer != null && rules != null && rules.viewerId == expectedViewer) {

@@ -34,6 +34,9 @@ struct BorrowRefused: LocalizedError, Equatable {
     let message: String
     init(_ message: String) { self.message = message }
     var errorDescription: String? { message }
+
+    /** What this profile may not play isn't read for its sound either. */
+    static let blocked = BorrowRefused(PlayAnswer.deniedMessage)
 }
 
 /** Someone else wants the thread. */
@@ -52,7 +55,9 @@ struct BorrowIOError: LocalizedError, Equatable {
  * `BorrowBytes` over an HTTP(S) link. Many pieces go into one request (`Range: bytes=a-b,c-d,…`), which most
  * file hosts answer with all of them; one that sends just the first is refused. Enforces `NetGuard` redirect
  * and header-isolation rules (no cross-host credential leaks, no https -> http downgrades, private IP blocking
- * unless explicitly allowed for local tests) and `BorrowPace` per-host rate limiting.
+ * unless explicitly allowed for local tests) and `BorrowPace` per-host rate limiting. Every address on the way and the
+ * name the server gives the file go by the same words the video itself is judged by ([permits], [permitsName]:
+ * `MediaDestination`, as Android's `VeraMediaGuard`).
  */
 final class BorrowLink: BorrowBytes, @unchecked Sendable {
     private static let retries = 3
@@ -64,6 +69,8 @@ final class BorrowLink: BorrowBytes, @unchecked Sendable {
     private let initialHeaders: [String: String]
     private let agent: String
     private let allowPrivate: Bool
+    private let permits: @Sendable (URL) -> Bool
+    private let permitsName: @Sendable (String) -> Bool
     private let paceProvider: (String) -> BorrowPace
 
     private let condition = NSCondition()
@@ -91,12 +98,16 @@ final class BorrowLink: BorrowBytes, @unchecked Sendable {
         headers: [String: String] = [:],
         agent: String = "Mozilla/5.0 dx.bi",
         allowPrivate: Bool = false,
+        permits: @escaping @Sendable (URL) -> Bool,
+        permitsName: @escaping @Sendable (String) -> Bool,
         pace: @escaping (String) -> BorrowPace = BorrowPace.of(host:)
     ) {
         self.initialURL = url
         self.initialHeaders = NetGuard.sanitize(headers)
         self.agent = agent
         self.allowPrivate = allowPrivate
+        self.permits = permits
+        self.permitsName = permitsName
         self.paceProvider = pace
     }
 
@@ -208,6 +219,7 @@ final class BorrowLink: BorrowBytes, @unchecked Sendable {
         guard NetGuard.isWeb(target), let host = target.host, !host.isEmpty else {
             throw BorrowRefused("not a web address")
         }
+        guard permits(target) else { throw BorrowRefused.blocked }
         if !allowPrivate && NetGuard.isPrivateHost(host) {
             throw BorrowRefused("the address is on a private network")
         }
@@ -237,6 +249,8 @@ final class BorrowLink: BorrowBytes, @unchecked Sendable {
             agent: agent,
             rangeHeader: rangeHeader,
             allowPrivate: allowPrivate,
+            permits: permits,
+            permitsName: permitsName,
             maxBytes: most,
             maxRedirects: Self.maxRedirects
         )
@@ -435,6 +449,8 @@ private final class RangeDelegate: NSObject, URLSessionDataDelegate, @unchecked 
     private let agent: String
     private let rangeHeader: String
     private let allowPrivate: Bool
+    private let permits: @Sendable (URL) -> Bool
+    private let permitsName: @Sendable (String) -> Bool
     private let maxBytes: Int64
     private let maxRedirects: Int
 
@@ -454,6 +470,8 @@ private final class RangeDelegate: NSObject, URLSessionDataDelegate, @unchecked 
         agent: String,
         rangeHeader: String,
         allowPrivate: Bool,
+        permits: @escaping @Sendable (URL) -> Bool,
+        permitsName: @escaping @Sendable (String) -> Bool,
         maxBytes: Int64,
         maxRedirects: Int
     ) {
@@ -461,6 +479,8 @@ private final class RangeDelegate: NSObject, URLSessionDataDelegate, @unchecked 
         self.agent = agent
         self.rangeHeader = rangeHeader
         self.allowPrivate = allowPrivate
+        self.permits = permits
+        self.permitsName = permitsName
         self.maxBytes = maxBytes
         self.maxRedirects = maxRedirects
         self.finalURL = initialURL
@@ -500,6 +520,11 @@ private final class RangeDelegate: NSObject, URLSessionDataDelegate, @unchecked 
         if NetGuard.isDowngrade(from: from, to: to) {
             completionHandler(nil)
             finish(.failure(BorrowRefused("a secure address led to one that isn't")))
+            return
+        }
+        guard permits(to) else {
+            completionHandler(nil)
+            finish(.failure(BorrowRefused.blocked))
             return
         }
         hops += 1
@@ -543,6 +568,11 @@ private final class RangeDelegate: NSObject, URLSessionDataDelegate, @unchecked 
         guard let http = response as? HTTPURLResponse else {
             completionHandler(.cancel)
             finish(.failure(BorrowRefused("not an HTTP response")))
+            return
+        }
+        if let name = http.value(forHTTPHeaderField: "Content-Disposition"), !permitsName(name) {
+            completionHandler(.cancel)
+            finish(.failure(BorrowRefused.blocked))
             return
         }
         statusCode = http.statusCode

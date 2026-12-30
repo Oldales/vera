@@ -1,5 +1,5 @@
 /-!
-# Subtitles that sync themselves (the phone's player, and a TV it casts to)
+# Subtitles that sync themselves (the phones' players, and a TV Android casts to)
 
 `SyncRules.kt` follows these rules. Vera listens for speech in the sound the player has loaded and works out where in an
 addon's subtitle file that sound belongs (`SyncMatch.kt`). What it hears is never certain, so this says what may happen with it:
@@ -332,5 +332,72 @@ theorem goes_back_for_the_rest (p : Plan) (heard : Nat → Bool) (now closed pie
   · refine .inl fun h => ?_
     have := left_out_only_between_the_same p heard now closed _ piece settled false h a b out
     simp at this
+
+/-! ### Several pieces in one go (the iPhone)
+
+Reading a piece means opening the video there, so the iPhone gets those that are next anyway together: from the piece it was told
+to get, as long as they weren't heard either and `next` could ask for them too. -/
+
+/-- The first piece that isn't wanted any more by the same look -/
+def Plan.stop (p : Plan) (now closed : Nat) (settled : Bool) : Nat :=
+  if settled then closed + p.every else now + p.near + 1
+
+/-- How many pieces from `start` on are read in one go, `most` at the most -/
+def together (heard : Nat → Bool) (start stop : Nat) : Nat → Nat
+  | 0 => 0
+  | most + 1 => if start < stop && !heard start then together heard (start + 1) stop most + 1 else 0
+
+theorem together_unheard (heard : Nat → Bool) (start stop most k : Nat) (h : k < together heard start stop most) :
+    heard (start + k) = false ∧ start + k < stop := by
+  induction most generalizing start k with
+  | zero => simp [together] at h
+  | succ most ih =>
+    simp only [together] at h
+    split at h
+    · next c =>
+      simp only [Bool.and_eq_true, decide_eq_true_eq, Bool.not_eq_true'] at c
+      cases k with
+      | zero => exact ⟨c.2, c.1⟩
+      | succ k =>
+        have := ih (start + 1) k (by omega)
+        rw [show start + (k + 1) = start + 1 + k by omega]
+        exact this
+    · omega
+
+/-- It never reads what was heard already, nor further ahead than one piece after the other would. -/
+theorem together_is_what_it_needs (p : Plan) (heard : Nat → Bool) (now closed piece most k : Nat) (settled same : Bool)
+    (h : p.next heard now closed settled same = .hear piece)
+    (r : k < together heard piece (p.stop now closed settled) most) :
+    heard (piece + k) = false ∧ piece + k ≤ now + max p.ahead p.near := by
+  have ⟨unheard, before⟩ := together_unheard _ _ _ _ _ r
+  refine ⟨unheard, ?_⟩
+  cases settled
+  · simp only [Plan.stop, Bool.false_eq_true, ite_false] at before; omega
+  · simp only [Plan.stop, ite_true] at before
+    simp only [Plan.next, ite_true] at h
+    split at h
+    · simp at h
+    · omega
+
+/-! ## The iPhone's player
+
+mpv has two settings for subtitles, a speed and a delay, and shows at `video` what is at `(video - delay) / speed` in the file.
+`SubtitleAutoSync.swift` gives it Vera's timing and what the viewer added with − and + as those two (`SubtitleTiming`). -/
+
+/-- mpv's `sub-delay`, for a timing and the viewer's own milliseconds -/
+def mpvDelay (t : Timing) (viewer : Int) : Int := viewer - t.shift
+
+/-- What mpv shows with `sub-speed` at `den / num` -/
+def mpvAt (t : Timing) (delay video : Int) : Int := t.num * (video - delay) / t.den
+
+/-- The lines are where the timing has them, as much later as the viewer asked for. -/
+theorem mpv_shows_the_timing (t : Timing) (viewer video : Int) : mpvAt t (mpvDelay t viewer) video = t.at (video - viewer) := by
+  unfold mpvAt mpvDelay Timing.at
+  rw [show video - (viewer - t.shift) = video - viewer + t.shift by omega]
+
+/-- + moves every line just that much later, whatever Vera's timing is. -/
+theorem mpv_press_moves (t : Timing) (viewer d video : Int) :
+    mpvAt t (mpvDelay t (viewer + d)) (video + d) = mpvAt t (mpvDelay t viewer) video := by
+  rw [mpv_shows_the_timing, mpv_shows_the_timing, show video + d - (viewer + d) = video - viewer by omega]
 
 end SubtitleSync

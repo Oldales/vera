@@ -200,6 +200,8 @@ fun PhoneApp(engine: Engine) {
             com.notdxbi.dxbi.tv.phone.ui.shared.VeraLaunchIntroOverlay()
             // Vera: in-app update sheet hosted once at the top level so Sign-in, offline Downloads, and startup screens get it too
             com.notdxbi.dxbi.tv.phone.ui.shared.VeraUpdateHost()
+            // Vera Beta: what closed the app the last time
+            com.notdxbi.dxbi.tv.phone.ui.shared.VeraCrashNote()
             // Vera: VeraNotice's snackbar hosted once at the top level so update/app notices show on Sign-in and offline Downloads too
             val notices = remember { androidx.compose.material3.SnackbarHostState() }
             LaunchedEffect(Unit) {

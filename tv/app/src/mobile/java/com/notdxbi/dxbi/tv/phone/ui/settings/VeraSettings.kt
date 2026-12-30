@@ -37,6 +37,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.notdxbi.dxbi.tv.playback.SeekPreviewCache
+import com.notdxbi.dxbi.tv.playback.SeekPreviewPrefs
 import com.notdxbi.dxbi.tv.playback.VeraGestures
 import com.notdxbi.dxbi.tv.playback.VeraNetBudget
 import com.notdxbi.dxbi.tv.playback.VeraNetSpeed
@@ -167,6 +169,7 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
     var gestureOn by remember { mutableStateOf(VeraGestures.state(context)) }
     // (the player's gestures guide: seen on this phone, or waiting for the next video)
     var guideSeen by remember { mutableStateOf(VeraGestures.guideSeen(context)) }
+    var seekPreviewsOn by remember { mutableStateOf(SeekPreviewPrefs.on(context)) }
     val veraTheme by VeraLook.theme
     val veraAccentKey by Dx.veraAccentKey
     val veraPremium by VeraLook.premium
@@ -175,6 +178,7 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
     val veraSearchAi by VeraLook.searchAi
     val veraPosterLabels by VeraLook.posterLabels
     val combinedRating by VeraLook.combinedRating
+    val restartAccent by VeraLook.restartAccent
     val startScreenStyle by VeraLook.startScreenStyle
     val lumiAppearance by VeraLook.lumiAppearance
     val appIcon by VeraLook.appIcon
@@ -190,6 +194,7 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
 
     fun own(key: String): Setting? = when {
         key == "playIn" -> Setting(key, "select", "Play videos in", "Vera's player, or another app on this phone (VLC, mpv, MX Player…).", "", listOf(false to "Vera's player", true to "Another app (ask which)"), other)
+        key == "player.seekPreviews" -> Setting(key, "toggle", "Seek previews", "A small picture above your finger while dragging on Wi-Fi.", "", emptyList(), seekPreviewsOn)
         key.startsWith("gesture.") -> VeraGestures.ALL.firstOrNull { it.key == key.removePrefix("gesture.") }?.let { g ->
             Setting(key, "toggle", if (g.key == "resumeSame") "Continue Watching: same stream" else g.label, g.description, "", emptyList(), gestureOn[g.key] == true)
         }
@@ -197,8 +202,11 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
             if (veraPremium) "Stremio Premium's colours, for this profile on this phone. Stremio's own apps keep their own theme." else "Stremio Premium's themes. This account doesn't have Premium.",
             "", if (veraPremium) VeraLook.THEMES.map { it.id to it.name } else listOf(VeraLook.VERA.id to VeraLook.VERA.name), veraTheme.id)
         key == "look.accent" -> Setting(key, "select", "Accent colour",
-            "Used for badges, switches, progress bars and highlights. Home's poster follows the featured title on Home.",
+            "Used for Play, badges, switches, progress bars and highlights. Home's poster follows the featured title on Home.",
             "", VeraLook.ACCENT_CHOICES.map { it.first to it.second }, veraAccentKey)
+        key == "look.restartAccent" -> Setting(key, "select", "Restart button",
+            "Whether the Restart button next to Resume matches the accent colour or stays dark.",
+            "", listOf(true to "Accent", false to "Dark"), restartAccent)
         key == "look.posterColour" -> Setting(key, "select", "Poster colour",
             "What tints the background around Home's billboard card: the poster's colour (on Home or every screen), your accent colour, or Off.",
             "", VeraLook.POSTER_COLOURS.map { it.first to it.second }, veraPosterColour)
@@ -251,6 +259,12 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
     fun pick(s: Setting, v: Any?) {
         when {
             s.key == "playIn" -> stremio.setPlayInOtherApp(v == true)
+            s.key == "player.seekPreviews" -> {
+                val on = v == true
+                SeekPreviewPrefs.set(context, on)
+                seekPreviewsOn = on
+                if (!on) scope.launch(kotlinx.coroutines.Dispatchers.IO) { SeekPreviewCache.clearAll(context.cacheDir) }
+            }
             s.key == "look.theme" -> (v as? String)?.let { id ->
                 VeraLook.choose(id)
                 // (a Stremio theme is that profile's in Stremio too; Vera's black is Vera's alone)
@@ -261,6 +275,7 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
             s.key == "look.posterColour" -> (v as? String)?.let { VeraLook.setPosterColour(it) }
             s.key == "look.posterLabels" -> VeraLook.setPosterLabels(v == true)
             s.key == "look.rating" -> VeraLook.setCombinedRating(v == true)
+            s.key == "look.restartAccent" -> VeraLook.setRestartAccent(v == true)
             s.key == "look.startScreen" -> (v as? String)?.let { VeraLook.setStartScreenStyle(it) }
             s.key == "look.appIcon" -> (v as? String)?.let { id ->
                 if (id != appIcon && !VeraAppIcon.choose(context, id)) {
@@ -578,12 +593,17 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
                     deleteBusy = true
                     deleteError = ""
                     scope.launch {
+                        // (they only make dragging faster: they go whatever the server answers)
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { SeekPreviewCache.clearAll(context.cacheDir) }
                         val result = stremio.veraCall("phone.veraDeleteData", "delete", deleteAccount) as? JSONObject
                         // (Cloud sync is off now, also when the server's answer never came)
                         settings.read(NOT_ON_PHONE)
                         deleteBusy = false
-                        if (result?.optBoolean("deleted") == true) deleteDone = result.optString("text")
-                        else deleteError = result?.optString("error").orEmpty().ifEmpty { "Vera didn't hear back. Check Cloud sync, then try again." }
+                        if (result?.optBoolean("deleted") == true) {
+                            deleteDone = result.optString("text")
+                            // (kept on this phone only, and it goes along)
+                            com.notdxbi.dxbi.tv.playback.BorrowSyncLog.clear(com.notdxbi.dxbi.tv.playback.BorrowSyncLog.file(context))
+                        } else deleteError = result?.optString("error").orEmpty().ifEmpty { "Vera didn't hear back. Check Cloud sync, then try again." }
                     }
                 },
             )

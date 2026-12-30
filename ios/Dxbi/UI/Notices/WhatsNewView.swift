@@ -1,7 +1,7 @@
 import SwiftUI
 
 extension WhatsNew {
-    private static let seenKey = "vera.whatsNew.seen"
+    private static var seenKey: String { Updates.isBeta ? "vera.whatsNew.seenBeta" : "vera.whatsNew.seen" }
 
     /**
      * This version's notes if they're due now, else nil (and this version counts as seen). Asked once as the app
@@ -15,7 +15,7 @@ extension WhatsNew {
             return News(version: made.string("version"), lines: lines(Updates.releaseNotes(from: made.string("notes"))))
         }
         #endif
-        guard let current = order(Page.version) else { return nil }
+        guard let current = order(Page.version, includeBetaBuild: Updates.isBeta) else { return nil }
         let defaults = UserDefaults.standard
         let seen = defaults.object(forKey: seenKey) as? Int
         let wasHere = defaults.double(forKey: "vera.lastCheck") != 0 || defaults.string(forKey: "update.skipped") != nil
@@ -31,7 +31,7 @@ extension WhatsNew {
     /** The sheet is on screen: this version's notes are done with */
     @MainActor
     static func shown() {
-        guard let current = order(Page.version) else { return }
+        guard let current = order(Page.version, includeBetaBuild: Updates.isBeta) else { return }
         let defaults = UserDefaults.standard
         defaults.set(max(defaults.object(forKey: seenKey) as? Int ?? current, current), forKey: seenKey)
     }

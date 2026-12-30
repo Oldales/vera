@@ -461,6 +461,33 @@ final class BorrowAudioTests: XCTestCase {
         XCTAssertEqual(server.askedPaths, ["/v", "/to1", "/to1", "/v", "/to2"])
     }
 
+    /** What the profile may not play isn't read: not the address, not where it leads, not by the name the server gives it. */
+    func testBorrowLinkReadsOnlyWhatThePlayerMayPlay() throws {
+        let policy = MediaDestination(["veraAdultTitle": "Arrival"])
+        func denied(_ url: String) {
+            let link = BorrowLink(url: URL(string: url)!, allowPrivate: true, permits: { policy.permits($0) }, permitsName: { policy.permitsName($0) })
+            XCTAssertThrowsError(try link.read(at: 0, length: 10), url) { XCTAssertEqual($0 as? BorrowRefused, .blocked, url) }
+        }
+        let file = Data(count: 1000)
+        let server = try MockRangeServer(file: file) { path, _ in
+            path == "/v" ? MockRangeServer.Response(code: 302, headers: ["Location": "/XXX/movie.mkv"], body: Data()) : nil
+        }
+        defer { server.close() }
+        denied(server.url)
+        XCTAssertEqual(server.askedPaths, ["/v"], "where it leads isn't asked, nor is the link tried again")
+        denied(server.url.replacingOccurrences(of: "/v", with: "/XXX/movie.mkv"))
+        XCTAssertEqual(server.askedPaths, ["/v"])
+
+        let named = try MockRangeServer(file: file) { _, _ in
+            MockRangeServer.Response(
+                code: 206, headers: ["Content-Range": "bytes 0-9/1000", "Content-Disposition": "attachment; filename=Other.XXX2160p.mkv"], body: Data(count: 10)
+            )
+        }
+        defer { named.close() }
+        denied(named.url)
+        XCTAssertEqual(named.askedPaths.count, 1)
+    }
+
     func testBorrowLinkBlocksPrivateHostByDefaultAndStopsWaitOnClose() throws {
         let blocked = BorrowLink(url: URL(string: "http://127.0.0.1:9/v")!, allowPrivate: false)
         XCTAssertThrowsError(try blocked.read(at: 0, length: 10)) { err in
@@ -1030,5 +1057,12 @@ final class BorrowAudioTests: XCTestCase {
         }.resume()
         _ = sem.wait(timeout: .now() + 5)
         return try XCTUnwrap(result).get()
+    }
+}
+
+private extension BorrowLink {
+    /** (these are about the reading: any address and name will do) */
+    convenience init(url: URL, allowPrivate: Bool, pace: @escaping (String) -> BorrowPace = BorrowPace.of(host:)) {
+        self.init(url: url, allowPrivate: allowPrivate, permits: { _ in true }, permitsName: { _ in true }, pace: pace)
     }
 }

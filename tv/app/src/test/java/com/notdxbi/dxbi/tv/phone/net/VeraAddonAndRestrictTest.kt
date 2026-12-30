@@ -830,6 +830,14 @@ class VeraAddonAndRestrictTest {
             val rules = RulesSnapshot("me", "Me", "s1", kidsAge = 0, unlocked = false, canAllow = false, hidden = emptySet(), allowed = emptySet())
             val transport = "$base/cat/manifest.json"
 
+            val explicit = listOf("genre" to "Adult")
+            val on = rules.copy(adultContent = true)
+            for (audience in listOf(rules, on.copy(kidsAge = 12), on.copy(viewerId = "other"))) {
+                val blocked = client.loadDiscover(transport, "movie", "plain", explicit, 0, audience, "me", false)
+                assertTrue(blocked.rawItems.isEmpty())
+            }
+            assertTrue(paths.isEmpty())
+
             // A catalog without `skip`: one page, no skip in the URL, never another.
             val plain = AddonCatalog("plain", "movie", "Plain", listOf(CatalogExtra("genre", isRequired = false, options = listOf("Action"))))
             assertFalse(catalogSupportsSkip(plain))
@@ -856,6 +864,10 @@ class VeraAddonAndRestrictTest {
             val merged = mergeDiscoverPages(pages + (2 to p2.rawItems))
             assertEquals(listOf("movie:tt1", "movie:tt2"), merged.map(::discoverItemKey))
             assertEquals(merged.size, merged.map(::discoverItemKey).toSet().size)
+
+            val marked = client.loadDiscover(transport, "movie", "plain", explicit, 0, on, "me", false)
+            assertEquals(2, marked.rawItems.size)
+            assertTrue(marked.rawItems.all(::titleMarkedAdult))
         }
     }
 
@@ -868,6 +880,24 @@ class VeraAddonAndRestrictTest {
         assertEquals(listOf("genre" to "Drama"), discoverStartExtra(required, listOf("genre" to "")))
         assertTrue(discoverStartExtra(optional, emptyList()).isEmpty())
         assertTrue(discoverStartExtra(null, emptyList()).isEmpty())
+        val mixed = required.copy(extra = listOf(CatalogExtra("genre", true, listOf("Adult", "Family"))))
+        val marked = required.copy(extra = listOf(CatalogExtra("genre", true, listOf("Pornography"))))
+        val addon = AddonDescriptor("https://fixture.invalid/manifest.json", "a", "A", listOf("movie"),
+            null, emptyList(), listOf(mixed, marked))
+        assertEquals(listOf("genre" to "Family"), discoverStartExtra(mixed, emptyList()))
+        assertEquals(listOf("genre" to "Adult"), discoverStartExtra(mixed, emptyList(), allowAdult = true))
+        assertEquals(listOf("Family"), discoverCatalogs(listOf(addon)).single().catalog.extra.single().options)
+        assertEquals(2, discoverCatalogs(listOf(addon), allowAdult = true).size)
+        val flagged = parseAddons(JSONArray("""[{"transportUrl":"https://fixture.invalid/manifest.json","manifest":
+            {"id":"flagged","behaviorHints":{"adult":true},"resources":["catalog","stream","meta"],"types":["movie"],
+            "catalogs":[{"id":"all","type":"movie","extra":[{"name":"search"}]}]}}]"""))
+        assertTrue(flagged.single().adult)
+        assertTrue(boardCatalogs(flagged).isEmpty())
+        assertTrue(searchCatalogs(flagged).isEmpty())
+        assertTrue(discoverCatalogs(flagged).isEmpty())
+        assertFalse(addonServes(flagged.single(), "stream", "movie", "tt99999901"))
+        assertEquals(1, searchCatalogs(flagged, allowAdult = true).size)
+        assertEquals(1, boardCatalogs(flagged, allowAdult = true).size)
     }
 
     // -------------------------------------------------------------------------
@@ -1043,6 +1073,38 @@ class VeraAddonAndRestrictTest {
             val again = client.fetchMeta(addons, "series", "tt777", forceNetwork = false)
             assertTrue(again.repairedThumbnails)
             assertEquals("https://cdn.example/1.jpg", Details.from(metaJsonToDetailsJson(again.metaJson!!))!!.videos[0].thumbnail)
+        }
+    }
+
+    @Test
+    fun restrictedMetaRequiresOptInAndItsOwnMarkAndCannotRaceOrdinarySources() = runBlocking {
+        VeraHttp.initApiCacheDir(tmp.newFolder("restricted_http"))
+        val client = VeraAddonClient(VeraAgeLookup(VeraDiskCache(tmp.newFolder("restricted_disk")), { _, _ -> null }))
+        LocalHttpServer { _, path, _, _ ->
+            if (path.startsWith("/ordinary/") && !path.endsWith("x3.json")) return@LocalHttpServer jsonResp(404, "{}")
+            val marked = path.startsWith("/restricted/") && !path.endsWith("x2.json")
+            jsonResp(200, """{"meta":{"type":"movie","name":"Fixture","adult":$marked}}""")
+        }.use { srv ->
+            val base = "http://127.0.0.1:" + srv.port
+            val source = AddonDescriptor("$base/restricted/manifest.json", "fixture", "Fixture", listOf("movie"),
+                listOf("x"), listOf(AddonResource("meta", null, null)), emptyList(), adult = true)
+            val only = listOf(source)
+            assertFalse(client.fetchMeta(only, "movie", "x1").asked)
+            assertTrue(srv.recorded.isEmpty())
+            val accepted = client.fetchMeta(only, "movie", "x1", allowAdult = { true })
+            assertTrue(titleMarkedAdult(VeraMetaKeep.slim(requireNotNull(accepted.metaJson))))
+            assertFalse(client.fetchMeta(only, "movie", "x1").asked)
+            assertEquals(Load.Err, client.fetchMeta(only, "movie", "x2", allowAdult = { true }).state)
+            val ordinary = source.copy(transportUrl = "$base/ordinary/manifest.json", id = "ordinary", idPrefixes = null, adult = false)
+            val normal = client.fetchMeta(only + ordinary, "movie", "x3", allowAdult = { true })
+            assertEquals("ordinary", normal.sourceAddonId)
+            assertFalse(srv.recorded.any { it.path == "/restricted/meta/movie/x3.json" })
+            val fallback = client.fetchMeta(only + ordinary, "movie", "x4", allowAdult = { true })
+            assertEquals(source.id, fallback.sourceAddonId)
+            var reads = 0
+            assertNull(client.fetchMeta(only + ordinary, "movie", "x5", allowAdult = { ++reads == 1 }).metaJson)
+            assertNull(client.fetchMeta(only + ordinary, "movie", "x6").metaJson)
+            assertFalse(srv.recorded.any { it.path == "/restricted/meta/movie/x6.json" })
         }
     }
 
@@ -1582,6 +1644,69 @@ class VeraAddonAndRestrictTest {
             assertEquals(Load.Err, failedImdbRow.state)
             assertNull(failedImdbRow.errorCode)
             assertTrue(failedImdbRow.rawItems.isEmpty())
+        }
+    }
+
+    @Test
+    fun fetchMetaSeriesEmitsFastAddonImmediatelyAndMergesSlowAddonViaOnRepaired() = runBlocking {
+        val slowRelease = CountDownLatch(1)
+        val slowStarted = CountDownLatch(1)
+        LocalHttpServer { _, path, _, _ ->
+            when (path) {
+                "/fast/meta/series/tt77777.json" -> jsonResp(
+                    200,
+                    """{"meta":{"id":"tt77777","type":"series","name":"Fast Anime","videos":[{"id":"tt77777:1:1","season":1,"episode":1,"title":"Episode 1","thumbnail":"https://cdn.example/e1.jpg"}]}}""",
+                )
+                "/slow/meta/series/tt77777.json" -> {
+                    slowStarted.countDown()
+                    slowRelease.await(5, TimeUnit.SECONDS)
+                    jsonResp(
+                        200,
+                        """{"meta":{"id":"tt77777","type":"series","name":"Fast Anime","videos":[{"id":"tt77777:1:1","season":1,"episode":1,"title":"Pilot","thumbnail":"https://cdn.example/e1.jpg"},{"id":"tt77777:1:2","season":1,"episode":2,"title":"Second","thumbnail":"https://cdn.example/e2.jpg"}]}}""",
+                    )
+                }
+                else -> jsonResp(404, "{}")
+            }
+        }.use { srv ->
+            val base = "http://127.0.0.1:${srv.port}"
+            val ageLookup = VeraAgeLookup(diskCache = null, tmdbAgeLookup = { _, _ -> null })
+            val client = VeraAddonClient(ageLookup, clientOverride = okhttp3.OkHttpClient())
+            val addons = listOf(
+                AddonDescriptor("$base/fast/manifest.json", "fast.addon", "Fast", listOf("series"), listOf("tt"), listOf(AddonResource("meta", null, null)), emptyList()),
+                AddonDescriptor("$base/slow/manifest.json", "slow.addon", "Slow", listOf("series"), listOf("tt"), listOf(AddonResource("meta", null, null)), emptyList()),
+            )
+            val mergedLatch = CountDownLatch(1)
+            val mergedRes = java.util.concurrent.atomic.AtomicReference<VeraAddonClient.NativeMetaResult?>(null)
+            val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
+            try {
+                val t0 = System.currentTimeMillis()
+                val initial = client.fetchMeta(
+                    addons = addons,
+                    type = "series",
+                    id = "tt77777",
+                    forceNetwork = true,
+                    repairAsyncScope = scope,
+                    onRepaired = { r ->
+                        mergedRes.set(r)
+                        mergedLatch.countDown()
+                    },
+                )
+                val elapsed = System.currentTimeMillis() - t0
+                assertEquals(Load.Ready, initial.state)
+                assertEquals("fast.addon", initial.sourceAddonId)
+                assertTrue("fast series addon must return immediately without blocking on slow addon (took ${elapsed}ms)", elapsed < 800L)
+                assertEquals(1, initial.metaJson!!.getJSONArray("videos").length())
+
+                assertTrue(slowStarted.await(2, TimeUnit.SECONDS))
+                slowRelease.countDown()
+                assertTrue("onRepaired must fire once slower addon finishes and merges", mergedLatch.await(3, TimeUnit.SECONDS))
+                val merged = mergedRes.get()!!
+                assertEquals("slow.addon", merged.sourceAddonId)
+                assertEquals(2, merged.metaJson!!.getJSONArray("videos").length())
+            } finally {
+                slowRelease.countDown()
+                scope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+            }
         }
     }
 }

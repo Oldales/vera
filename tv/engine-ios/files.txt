@@ -4,6 +4,7 @@ phone/CatalogAgePipeline.kt
 phone/DetailsResumeController.kt
 phone/Models.kt
 phone/VeraHomeLimits.kt
+phone/VeraMediaDestination.kt
 phone/VeraNav.kt
 phone/VeraPlayAnswer.kt
 phone/VeraPreviews.kt
@@ -55,6 +56,12 @@ phone/ui/search/VeraSearchFilters.kt
 phone/ui/search/VeraSearchRanking.kt
 phone/ui/settings/VeraAvatarRetry.kt
 phone/ui/settings/VeraSettingsMemory.kt
+playback/SyncDirector.kt
+playback/SyncEar.kt
+playback/SyncHearing.kt
+playback/SyncMatch.kt
+playback/SyncRules.kt
+playback/SyncSpeech.kt
 ranking/VeraSearchRankingCore.kt
 ranking/VeraSeriesMerge.kt
 ranking/VeraTitleMetadata.kt

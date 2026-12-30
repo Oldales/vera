@@ -13,6 +13,36 @@ const source = (process.env.VERA_BUILD || _veraRepoRoot) ? readFileSync(join((pr
 const skip = !(process.env.VERA_BUILD || _veraRepoRoot);
 const DAY = 86400000;
 
+// Time that only moves to the next timer, once everything before it is done: a slow machine can't change what it measures (the
+// scaled clock makes 8 ms of every late or early 1 ms, enough for one look more or less)
+function exactClock() {
+  let time = Date.now();
+  const timers = new Map();
+  let ids = 0;
+  let going = false;
+  const next = () => {
+    const [first] = [...timers].sort(([a, x], [b, y]) => x.at - y.at || a - b);
+    if (!first) { going = false; return; }
+    timers.delete(first[0]);
+    time = Math.max(time, first[1].at);
+    first[1].fn();
+    setImmediate(next);
+  };
+  return {
+    now: () => time,
+    Date: class extends Date {
+      constructor(...args) { if (args.length) super(...args); else super(time); }
+      static now() { return time; }
+    },
+    setTimeout(fn, ms = 0) {
+      timers.set(++ids, { at: time + ms, fn });
+      if (!going) { going = true; setImmediate(next); }
+      return ids;
+    },
+    clearTimeout: (id) => timers.delete(id),
+  };
+}
+
 function index({ premium = true, clock = createScaledClock(8) } = {}) {
   const store = new Map();
   const state = { current: { id: 'a', stremioId: 'p1' }, fetches: [], hold: null };
@@ -234,7 +264,9 @@ test("the late ask waiting on an empty library on its way doesn't hold the page 
   const asked = phone.veraAiringLater();
   await clock.sleep(3000);
   clock.clearInterval(iv);
-  assert.ok(ticks >= 20, `the page's timers ran ${ticks} times in 3 s`);
+  // (a page that is held gets next to none. The clock runs faster than real time and Windows wakes a timer 64 times a second, so
+  // 24 is the most there: 16 on a busy PC)
+  assert.ok(ticks >= 10, `the page's timers ran ${ticks} times in 3 s`);
   state.onItsWay = false;
   assert.deepEqual(Array.from(await asked), [], 'and once Stremio says the library is in, its empty row');
 });
@@ -247,13 +279,12 @@ test("the iPad asks again too, up to 8 times", () => {
 });
 
 test("the phone's late ask gives up in 6 s with null, inside the bridge's 20 s", { skip }, async () => {
-  const { phone, state, library, clock } = index();
+  const { phone, state, library, clock } = index({ clock: exactClock() });
   library('p1', ['tt1']);
   state.current = { id: 'b', stremioId: 'p2' };
   const t = clock.now();
   assert.equal(await phone.veraAiringLater(), null);
-  const took = clock.now() - t;
-  assert.ok(took >= 5900 && took < 7000, `${took} ms`);
+  assert.equal(clock.now() - t, 6000, 'a look each second, none after 6 s');
 });
 
 test("a profile with no series: the late ask answers its empty row at once, not after 5 tries", { skip }, async () => {

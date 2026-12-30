@@ -37,7 +37,7 @@ class VeraPrefetchQueueTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val gates = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
         val started = Collections.synchronizedList(ArrayList<String>())
-        val q = VeraPrefetchQueue(scope, parallel = 1, graceMs = 60_000) { key, _ ->
+        val q = VeraPrefetchQueue(scope, parallel = 1, graceMs = 60_000) { key, _, _ ->
             started += key
             gates.getOrPut(key) { CompletableDeferred() }.await()
             true
@@ -55,10 +55,49 @@ class VeraPrefetchQueueTest {
         }
         gates.getOrPut("d") { CompletableDeferred() }.complete(Unit)
         eventually("all done") { listOf("a", "b", "c", "d").all { q.state(it) == "done" } }
-        // Done stays done: asked again, it isn't fetched again
-        q.want("a", VeraPrefetchLevel.Pressed)
+        // Same or lower level stays done: asked again at Seen, it isn't fetched again
+        q.want("a", VeraPrefetchLevel.Seen)
+        q.want("c", VeraPrefetchLevel.Seen)
         delay(50)
         assertEquals(listOf("a", "c", "b", "d"), started.toList())
+        // Higher level (Pressed after Seen completed) runs once more for heavier work, then stays done
+        q.want("a", VeraPrefetchLevel.Pressed)
+        eventually("a upgrades to Pressed") { started.toList() == listOf("a", "c", "b", "d", "a") }
+        eventually("a done at Pressed") { q.state("a") == "done" }
+        q.want("a", VeraPrefetchLevel.Pressed)
+        delay(50)
+        assertEquals("Pressed does not repeat once completed", listOf("a", "c", "b", "d", "a"), started.toList())
+        scope.cancel()
+    }
+
+    @Test
+    fun aPressAfterSeenCompletesRunsOnceMoreWithPressedLevelAndGetsExtraSlot() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val gates = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
+        val calls = Collections.synchronizedList(ArrayList<Pair<String, VeraPrefetchLevel>>())
+        val q = VeraPrefetchQueue(scope, parallel = 1, graceMs = 60_000) { key, level, _ ->
+            calls += key to level
+            gates.getOrPut("$key:$level") { CompletableDeferred() }.await()
+            true
+        }
+        q.show("card")
+        q.show("busy")
+        q.want("card", VeraPrefetchLevel.Seen)
+        eventually("card finishes Seen") {
+            gates.getOrPut("card:${VeraPrefetchLevel.Seen}") { CompletableDeferred() }.complete(Unit)
+            q.state("card") == "done"
+        }
+        q.want("busy", VeraPrefetchLevel.Seen)
+        eventually("busy fills the normal slot") { calls.lastOrNull() == ("busy" to VeraPrefetchLevel.Seen) }
+        // Finger lands on already-Seen card: runs once more at Pressed in the extra slot without waiting for busy.
+        q.want("card", VeraPrefetchLevel.Pressed)
+        eventually("card runs Pressed immediately") { calls.contains("card" to VeraPrefetchLevel.Pressed) }
+        gates.getOrPut("card:${VeraPrefetchLevel.Pressed}") { CompletableDeferred() }.complete(Unit)
+        eventually("card done at Pressed") { q.state("card") == "done" }
+        q.want("card", VeraPrefetchLevel.Pressed)
+        delay(50)
+        assertEquals(1, calls.count { it == ("card" to VeraPrefetchLevel.Pressed) })
+        gates.getOrPut("busy:${VeraPrefetchLevel.Seen}") { CompletableDeferred() }.complete(Unit)
         scope.cancel()
     }
 
@@ -67,7 +106,7 @@ class VeraPrefetchQueueTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val gates = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
         val started = Collections.synchronizedList(ArrayList<String>())
-        val q = VeraPrefetchQueue(scope, parallel = 2, graceMs = 60_000) { key, _ ->
+        val q = VeraPrefetchQueue(scope, parallel = 2, graceMs = 60_000) { key, _, _ ->
             started += key
             gates.getOrPut(key) { CompletableDeferred() }.await()
             true
@@ -91,7 +130,7 @@ class VeraPrefetchQueueTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val gates = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
         val going = Collections.synchronizedSet(HashSet<String>())
-        val q = VeraPrefetchQueue(scope, parallel = 2, graceMs = 60_000) { key, _ ->
+        val q = VeraPrefetchQueue(scope, parallel = 2, graceMs = 60_000) { key, _, _ ->
             going += key
             try {
                 gates.getOrPut(key) { CompletableDeferred() }.await()
@@ -134,7 +173,7 @@ class VeraPrefetchQueueTest {
         val started = Collections.synchronizedSet(HashSet<String>())
         val cancelled = Collections.synchronizedSet(HashSet<String>())
         // (timings with room for a slow CI machine: what's checked is the order of things, not their speed)
-        val q = VeraPrefetchQueue(scope, parallel = 3, graceMs = 600) { key, _ ->
+        val q = VeraPrefetchQueue(scope, parallel = 3, graceMs = 600) { key, _, _ ->
             try {
                 started += key
                 CompletableDeferred<Unit>().await()
@@ -171,7 +210,7 @@ class VeraPrefetchQueueTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         // (the clock a few ms behind the delays, as a CI machine's was: the first look comes too soon)
         var lag = 0L
-        val q = VeraPrefetchQueue(scope, graceMs = 100, clock = { System.currentTimeMillis() - lag }) { _, _ ->
+        val q = VeraPrefetchQueue(scope, graceMs = 100, clock = { System.currentTimeMillis() - lag }) { _, _, _ ->
             CompletableDeferred<Unit>().await()
             true
         }
@@ -188,7 +227,7 @@ class VeraPrefetchQueueTest {
     fun aTitleThatLeftTheScreenWaitsUnlessAFingerIsOnIt() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val started = Collections.synchronizedList(ArrayList<String>())
-        val q = VeraPrefetchQueue(scope, parallel = 3, graceMs = 60_000) { key, _ ->
+        val q = VeraPrefetchQueue(scope, parallel = 3, graceMs = 60_000) { key, _, _ ->
             started += key
             true
         }
@@ -213,7 +252,7 @@ class VeraPrefetchQueueTest {
         val calls = AtomicInteger(0)
         val requests = Collections.synchronizedList(ArrayList<Boolean>())
         // On mobile data a press prefetches details, while the banner can also warm pictures.
-        val q = VeraPrefetchQueue(scope, graceMs = 60_000) { _, likely ->
+        val q = VeraPrefetchQueue(scope, graceMs = 60_000) { _, _, likely ->
             calls.incrementAndGet()
             requests += likely
             likely
@@ -227,6 +266,29 @@ class VeraPrefetchQueueTest {
         q.want("t", VeraPrefetchLevel.Likely)
         eventually("pictures fetched") { q.state("t") == "done" }
         assertEquals(listOf(false, true), requests.toList())
+        scope.cancel()
+    }
+
+    @Test
+    fun bannerLikelyRunsOnceAfterCompletedPressAndThenStaysDone() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val calls = Collections.synchronizedList(ArrayList<Pair<VeraPrefetchLevel, Boolean>>())
+        val q = VeraPrefetchQueue(scope, graceMs = 60_000) { _, level, likely ->
+            calls += level to likely
+            true
+        }
+        q.show("banner")
+        q.want("banner", VeraPrefetchLevel.Pressed)
+        eventually("pressed completes") { q.state("banner") == "done" }
+        q.want("banner", VeraPrefetchLevel.Likely)
+        eventually("likely upgrade runs once") { calls.size == 2 && q.state("banner") == "done" }
+        q.want("banner", VeraPrefetchLevel.Likely)
+        q.want("banner", VeraPrefetchLevel.Pressed)
+        delay(50)
+        assertEquals(
+            listOf(VeraPrefetchLevel.Pressed to false, VeraPrefetchLevel.Pressed to true),
+            calls.toList(),
+        )
         scope.cancel()
     }
 }

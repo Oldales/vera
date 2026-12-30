@@ -4,7 +4,7 @@ import Foundation
  * The shared engine's front door: the Android app's own rules and lookups (Kotlin, `tv/`), for the iPhone's screens.
  *
  * What it can do is listed by part of the app: `SharedTitle.swift` (title page), `SharedSearch.swift` (Search and Browse) and
- * `SharedMore.swift` (the rest). **The list is frozen:** a function here keeps its name, what it takes and what it gives
+ * `SharedMore.swift` (the rest). A player's listener is an object of its own: `SharedSync.swift`. **The list is frozen:** a function here keeps its name, what it takes and what it gives
  * (`SharedTests` stops compiling otherwise), and new ones are only added. No screen sees anything of Kotlin.
  *
  * - Everything here waits (`await`) and does its work off the main thread.
@@ -76,9 +76,13 @@ protocol SharedEngine: Sendable {
     func tell(_ name: String, _ args: String)
     /** The page to ask, and how wide a grid's poster is in the screen's own dots */
     @MainActor func join(_ page: any EnginePage, posterPx: Float)
+    /** A listener for one video's subtitles (SharedSync.swift). [weights]: the speech detector's numbers, speech.bin */
+    func subtitleSync(_ weights: Data) -> (any SharedSync)?
 }
 
 extension SharedEngine {
+    /** (only the real one listens: never a made-up account's) */
+    func subtitleSync(_ weights: Data) -> (any SharedSync)? { nil }
     @MainActor func join(_ page: any EnginePage, posterPx: Float) {}
 }
 

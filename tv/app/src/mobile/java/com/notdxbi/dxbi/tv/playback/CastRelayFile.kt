@@ -251,7 +251,7 @@ class CastRelayFile(private val http: OkHttpClient, private val url: String, pri
                     throw EOFException("the link stopped early")
                 } catch (e: IOException) {
                     hangUp()
-                    if (e is Refused || synchronized(lock) { stopped || left } || ++tries > RETRIES) throw e
+                    if (e is Refused || e is VeraMediaGuard.Blocked || synchronized(lock) { stopped || left } || ++tries > RETRIES) throw e
                     Thread.sleep(250L shl tries)
                 }
             }

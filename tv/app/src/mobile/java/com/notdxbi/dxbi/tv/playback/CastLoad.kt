@@ -112,6 +112,16 @@ class CastLoad(
         return failure()
     }
 
+    /**
+     * What is done instead of [step] when the device may not get the video's own link (`barredLinkIsNeverSent`). [relay]: the one
+     * a load to go back to went through still runs.
+     */
+    fun withoutLink(step: Step, relay: Boolean): Step = when (step) {
+        Step.DIRECT, Step.WITHOUT_SUBTITLES -> Step.FAILED
+        Step.GO_BACK -> if (relay && back?.converted == true) step else Step.FAILED
+        else -> step
+    }
+
     /** A subtitle the device has was switched on or off: what is sent after this goes by that */
     fun switched(on: Boolean) { subtitles = on }
 

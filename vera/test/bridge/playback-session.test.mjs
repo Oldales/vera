@@ -351,6 +351,7 @@ describe("vera/bridge/plugin-adapter.js & createPlaybackHandoff integration", ()
       document: { querySelectorAll: () => [] },
       addEventListener() {},
       __dxbi: {
+        veraLinkVerdict: async () => "allow",
         settings: { autoSkip: "off" },
         veraViewer: () => "v1",
         veraResumeGeneration: () => 1,

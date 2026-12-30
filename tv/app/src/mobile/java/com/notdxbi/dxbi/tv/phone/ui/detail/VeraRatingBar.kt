@@ -45,6 +45,7 @@ import com.notdxbi.dxbi.tv.phone.ui.shared.VeraUiIcons
 internal fun RatingGallery() {
     var id by remember { mutableIntStateOf(0) }
     var combined by remember { mutableStateOf(VeraLook.combinedRating.value) }
+    var restartAccent by remember { mutableStateOf(VeraLook.restartAccent.value) }
     var series by remember { mutableStateOf(true) }
     var watched by remember(id) { mutableStateOf(false) }
     var more by remember(id) { mutableStateOf(false) }
@@ -53,24 +54,39 @@ internal fun RatingGallery() {
     }
     LaunchedEffect(visit) { visit.read() }
     RatingEffects(visit)
-    Column(Modifier.fillMaxWidth().padding(Gutter)) {
-        RatedPlayButton(visit, Modifier.fillMaxWidth(), if (series) "Continue · S2 E4" else if (watched) "Watch again" else "Play",
-            ready = true, playBusy = false, isResuming = false, effectiveResumeProgress = 0f, playLabelAlpha = 1f,
-            onPlay = {}, combined = combined)
-        Row(Modifier.fillMaxWidth().padding(top = VeraSpace.lg), horizontalArrangement = Arrangement.SpaceEvenly) {
-            WatchedAction(watched, true) {
-                watched = it
-                visit.markWatched(it)
+    Column(Modifier.fillMaxWidth().padding(vertical = Gutter)) {
+        VeraDetailPlayActionRow(
+            pad = PaddingValues(0.dp),
+            topPad = 0.dp,
+            rating = visit,
+            effectivePlayLabel = if (series) "Continue · S2 E4" else if (watched) "Watch again" else "Play",
+            ready = true,
+            playBusy = false,
+            isResuming = series,
+            effectiveResumeProgress = if (series) 0.42f else 0f,
+            playLabelAlpha = 1f,
+            onPlay = {},
+            onRestart = {},
+            combined = combined,
+            restartAccent = restartAccent,
+        )
+        Column(Modifier.fillMaxWidth().padding(horizontal = Gutter)) {
+            Row(Modifier.fillMaxWidth().padding(top = VeraSpace.lg), horizontalArrangement = Arrangement.SpaceEvenly) {
+                WatchedAction(watched, true) {
+                    watched = it
+                    visit.markWatched(it)
+                }
+                VeraCircleAction(VeraUiIcons.MoreVert, "More", false, true) { more = !more }
             }
-            VeraCircleAction(VeraUiIcons.MoreVert, "More", false, true) { more = !more }
-        }
-        if (more) RatingEditor(visit, inline = true)
-        Text("Cast, Extras & More", Modifier.padding(top = VeraSpace.xxl), color = Dx.Text, fontWeight = FontWeight.Bold)
-        RatingEditor(visit)
-        Row {
-            TextButton(modifier = Modifier.veraPress(0.95f), onClick = { id++ }) { Text("Replay") }
-            TextButton(modifier = Modifier.veraPress(0.95f), onClick = { combined = !combined; id++ }) { Text(if (combined) "Separate" else "Combined") }
-            TextButton(modifier = Modifier.veraPress(0.95f), onClick = { series = !series; id++ }) { Text(if (series) "Film" else "Series") }
+            if (more) RatingEditor(visit, inline = true)
+            Text("Cast, Extras & More", Modifier.padding(top = VeraSpace.xxl), color = Dx.Text, fontWeight = FontWeight.Bold)
+            RatingEditor(visit)
+            Row {
+                TextButton(modifier = Modifier.veraPress(0.95f), onClick = { id++ }) { Text("Replay") }
+                TextButton(modifier = Modifier.veraPress(0.95f), onClick = { combined = !combined; id++ }) { Text(if (combined) "Separate" else "Combined") }
+                TextButton(modifier = Modifier.veraPress(0.95f), onClick = { restartAccent = !restartAccent }) { Text(if (restartAccent) "Restart: Dark" else "Restart: Accent") }
+                TextButton(modifier = Modifier.veraPress(0.95f), onClick = { series = !series; id++ }) { Text(if (series) "Film" else "Series") }
+            }
         }
     }
 }
@@ -129,9 +145,11 @@ internal fun RatingActions(visit: RatingVisit?, modifier: Modifier, combined: Bo
         if (calm) snap() else tween(VeraMotion.Dur.Ui, delayMillis = if (merging) 90 else 0),
         label = "Space for rating",
     )
+    val pillAccent = Dx.Accent
+    val pillInk = VeraTokens.OnAccent
     val pill = if (combined) modifier.drawBehind {
         val h = 38.dp.toPx()
-        drawRoundRect(VeraTokens.LightSurface, androidx.compose.ui.geometry.Offset(0f, (size.height - h) / 2),
+        drawRoundRect(pillAccent, androidx.compose.ui.geometry.Offset(0f, (size.height - h) / 2),
             androidx.compose.ui.geometry.Size(size.width, h), androidx.compose.ui.geometry.CornerRadius(h / 2))
     } else modifier
     Box(pill) {
@@ -140,7 +158,7 @@ internal fun RatingActions(visit: RatingVisit?, modifier: Modifier, combined: Bo
             if (visit != null && (open || width > 0.dp)) {
                 Box(Modifier.width(width).height(48.dp), contentAlignment = Alignment.CenterEnd) {
                     if (combined) {
-                        Spacer(Modifier.align(Alignment.CenterStart).size(1.dp, 20.dp).background(VeraTokens.OnLight.copy(.17f)))
+                        Spacer(Modifier.align(Alignment.CenterStart).size(1.dp, 20.dp).background(pillInk.copy(.17f)))
                     }
                     for (thumb in Thumb.entries) {
                         val selected = chosen == thumb
@@ -168,11 +186,11 @@ internal fun RatingActions(visit: RatingVisit?, modifier: Modifier, combined: Bo
                                         if (!open) translationX = -24.dp.toPx() * (1f - alpha)
                                         scaleY = scaleX
                                     }
-                                }, combined = combined) { visit.choose(thumb, true) }
+                                }, combined = combined, fromPlay = true) { visit.choose(thumb, true) }
                         }
                     }
                     if (chosen != null && combined) {
-                        Text("Undo", color = VeraTokens.OnLight, style = MaterialTheme.typography.bodySmall, maxLines = 1,
+                        Text("Undo", color = pillInk, style = MaterialTheme.typography.bodySmall, maxLines = 1,
                             modifier = Modifier.offset(x = (-50).dp)
                                 .width(48.dp).veraPress(0.95f, enabled = !visit.busy).clickable(enabled = !visit.busy, role = Role.Button) {
                                     visit.choose(chosen, true)
@@ -200,16 +218,23 @@ internal fun RatingActions(visit: RatingVisit?, modifier: Modifier, combined: Bo
 }
 
 @Composable
-private fun ThumbButton(thumb: Thumb, selected: Boolean, enabled: Boolean, modifier: Modifier, combined: Boolean = false, onTap: () -> Unit) {
+private fun ThumbButton(thumb: Thumb, selected: Boolean, enabled: Boolean, modifier: Modifier, combined: Boolean = false, fromPlay: Boolean = false, onTap: () -> Unit) {
     val view = LocalView.current
     val calm = VeraCalm.current()
+    val accentCol = Dx.Accent
+    val onAccent = VeraTokens.OnAccent
     val fill by animateColorAsState(when {
-        combined -> if (selected) VeraTokens.OnLight else Color.Transparent
-        selected -> VeraTokens.LightSurface
+        combined -> if (selected) onAccent else Color.Transparent
+        fromPlay -> accentCol
+        selected -> accentCol
         else -> VeraTokens.Surface3
     }, if (calm) snap() else tween(VeraMotion.Dur.Exit, easing = VeraMotion.Standard), label = "Thumb fill")
-    val ink by animateColorAsState(if (selected != combined) VeraTokens.OnLight else Color.White,
-        if (calm) snap() else tween(VeraMotion.Dur.Exit, easing = VeraMotion.Standard), label = "Thumb ink")
+    val ink by animateColorAsState(when {
+        combined -> if (selected) accentCol else onAccent
+        fromPlay -> onAccent
+        selected -> onAccent
+        else -> Color.White
+    }, if (calm) snap() else tween(VeraMotion.Dur.Exit, easing = VeraMotion.Standard), label = "Thumb ink")
     val accent = remember { Animatable(0f) }
     LaunchedEffect(selected, calm) {
         accent.snapTo(0f)
@@ -222,9 +247,9 @@ private fun ThumbButton(thumb: Thumb, selected: Boolean, enabled: Boolean, modif
         VeraHaptics.tick(view)
         onTap()
     }, contentAlignment = Alignment.Center) {
-        Box(Modifier.size(if (combined) 30.dp else 38.dp).graphicsLayer { scaleX = 1f + .045f * accent.value; scaleY = scaleX }.background(fill, CircleShape).border(1.dp, if (combined) Color.Transparent else VeraTokens.Divider, CircleShape),
+        Box(Modifier.size(if (combined) 30.dp else 38.dp).graphicsLayer { scaleX = 1f + .045f * accent.value; scaleY = scaleX }.background(fill, CircleShape).border(1.dp, if (combined || fromPlay) Color.Transparent else VeraTokens.Divider, CircleShape),
             contentAlignment = Alignment.Center) {
-            Icon(VeraUiIcons.ThumbUp,
+            Icon(if (selected && fromPlay && !combined) VeraUiIcons.ThumbUpOn else VeraUiIcons.ThumbUp,
                 if (selected) "Undo ${thumb.label}" else thumb.label,
                 Modifier.size(20.dp).graphicsLayer { scaleX = 1f + .15f * accent.value
                     scaleY = scaleX

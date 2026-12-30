@@ -581,7 +581,7 @@ function createDesktopTitle(assets) {
         function available(row) {
             if (!row?.isConnected || !row.getClientRects().length || row.hasAttribute("data-vera-wrong-stream")) return false;
             // (P0-A #13, #14: only a row streamRows checked and allowed for this viewer, external rows included)
-            if (!row.hasAttribute("data-vera-checked")) return false;
+            if (!row.hasAttribute("data-vera-checked") || (row._veraChecked && !row._veraChecked(row))) return false;
             const url = row.getAttribute("href") || row.querySelector("a[href]")?.getAttribute("href");
             if (!url?.includes("#/player/")) return true;
             try {
@@ -662,7 +662,7 @@ function createDesktopTitle(assets) {
                 const name = row.querySelector(dpage.NAME)?.textContent?.trim();
                 const text = row.querySelector(dpage.DESC)?.textContent?.trim().split("\n")[0];
                 return option("source:" + i, "play", name || "Stream " + (i + 1), text, row.hasAttribute("data-dx-best"));
-            }).join("") || "<p>" + esc(dpage.streamPanel()?.innerText?.trim().slice(0, 200) || "Looking for streams…") + "</p>";
+            }).join("") || "<p>No verified streams yet.</p>";
             if (target.innerHTML !== html) target.innerHTML = html;
             if (restore?.startsWith("source:")) focus(restore);
         }

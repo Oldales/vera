@@ -148,7 +148,7 @@ internal fun VeraSeriesPage(
     val flat = seasons.isEmpty() && allVideos.isNotEmpty()
     val shown = season ?: next?.season ?: seasons.firstOrNull()
     val videos = remember(allVideos, shown) { allVideos.filter { it.season == shown } }
-    val downloadItems by Downloads.items.collectAsState()
+    val downloadItems = VeraSaved.visibleDownloads(stremio)
     fun started(v: Video) = !v.watched && ((v.progress ?: 0f) > 0f || (v.id == details?.resumeVideoId && details.resumeMs > 0))
     val visible = remember(videos, filter, reverse, downloadItems, saved) {
         videos.filter { v ->

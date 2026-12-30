@@ -3,6 +3,7 @@ package com.notdxbi.dxbi.tv.playback
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -64,6 +65,34 @@ class VeraStreamHeadersTest {
         override fun close() {
             runCatching { socket.close() }
             worker.join(1000)
+        }
+    }
+
+    @Test
+    fun mediaGuardChecksTheFilenameOnAnOpaqueLink() {
+        TinyServer { _, _ ->
+            "HTTP/1.1 200 OK\r\nContent-Disposition: attachment; filename=movie.XXX2160p.mkv\r\nContent-Length: 4\r\nConnection: close\r\n\r\ndata"
+        }.use { server ->
+            val request = Request.Builder().url("http://127.0.0.1:" + server.port + "/play").build()
+            val client = OkHttpClient.Builder().addNetworkInterceptor(VeraMediaGuard(JSONObject())).build()
+            val failure = runCatching { client.newCall(request).execute().use { it.code } }.exceptionOrNull()
+            assertTrue(failure is VeraMediaGuard.Blocked)
+        }
+    }
+
+    @Test
+    fun mediaGuardChecksTheActualRedirectBeforeRequestingBytes() {
+        TinyServer { path, _ ->
+            if (path.startsWith("/play")) "HTTP/1.1 302 Found\r\nLocation: /%2558%2558%2558/file.mkv\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            else "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\ndata"
+        }.use { server ->
+            val request = Request.Builder().url("http://127.0.0.1:" + server.port + "/play?token=xxx").build()
+            fun client(allowed: Boolean) = OkHttpClient.Builder()
+                .addNetworkInterceptor(VeraMediaGuard(JSONObject().put("veraAdultAllowed", allowed))).build()
+            val failure = runCatching { client(false).newCall(request).execute().use { it.code } }.exceptionOrNull()
+            assertTrue(failure is VeraMediaGuard.Blocked)
+            assertEquals(listOf("/play?token=xxx"), server.captured.map { it.path })
+            client(true).newCall(request).execute().use { assertEquals(200, it.code) }
         }
     }
 

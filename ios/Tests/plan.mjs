@@ -26,7 +26,7 @@ const ENGINE = { Play: ["player"], Updates: ["notices"], WhatsNew: ["notices"] }
 /** The parts whose pictures a file is in. None: only read by people, by the unit tests, or by this */
 export function partsOf(path, uses = () => []) {
   const name = basename(path);
-  if (/^ios\/README\.md$|^ios\/Tests\/(Unit\/|(plan|said|made-from)\.mjs$)/.test(path)) return [];
+  if (/^ios\/(README|INSTALL-PLAN)\.md$|^ios\/install\/|^ios\/Tests\/(Unit\/|(plan|said|made-from)\.mjs$)/.test(path)) return [];
   if (/\/MotionTests.*\.swift$/.test(path)) return ["motion"];
   const test = name.match(/^ScreenTests\+(\w+)\.swift$/);
   if (test) return [test[1].toLowerCase()];
@@ -45,7 +45,7 @@ export function partsOf(path, uses = () => []) {
 
 /** [tests]: each screen test's part. [words]: one for each part's files, and `app` for all of the app. */
 export function parts(root) {
-  const listed = execFileSync("git", ["ls-files", "-s", "--", "ios", ".github/workflows/ios.yml", "tv/app/src/main/res/font"], { cwd: root, maxBuffer: 1 << 26, encoding: "utf8" })
+  const listed = execFileSync("git", ["ls-files", "-s", "--", "ios", ".github/workflows/ios.yml", "tv/app/src/main/res/font", "tv/app/src/mobile/assets/speech.bin"], { cwd: root, maxBuffer: 1 << 26, encoding: "utf8" })
     .split("\n").filter(Boolean).map((line) => ({ line, path: line.slice(line.indexOf("\t") + 1) }));
   const read = (path) => readFileSync(join(root, path), "utf8");
   const tests = {};
@@ -69,7 +69,7 @@ export function parts(root) {
   const add = (part, line) => (hashes[part] ??= createHash("sha256")).update(`${line}\n`);
   for (const { line, path } of listed) {
     for (const part of partsOf(path, uses)) add(part, line);
-    if (!/^ios\/(Tests\/|README\.md)|^\.github/.test(path)) add("app", line);
+    if (!/^ios\/(Tests\/|install\/|(README|INSTALL-PLAN)\.md)|^\.github/.test(path)) add("app", line);
   }
   return { tests, words: Object.fromEntries(Object.entries(hashes).map(([part, hash]) => [part, hash.digest("hex").slice(0, 16)])) };
 }

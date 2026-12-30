@@ -19,6 +19,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import com.notdxbi.dxbi.tv.playback.VeraGestures
 import com.notdxbi.dxbi.tv.playback.VeraPlaySpeed
+import com.notdxbi.dxbi.tv.playback.veraJump
 
 /**
  * Phones: the player by touch, the way streaming apps do it.
@@ -209,7 +210,7 @@ class PlayerGestures(
         if (event.action == MotionEvent.ACTION_UP || event.action == MotionEvent.ACTION_CANCEL) {
             when (drag) {
                 Drag.Seek -> {
-                    exo.seekTo(dragTo)
+                    exo.veraJump(dragTo)
                     flash(clock(dragTo), 700)
                 }
                 Drag.Brightness, Drag.Volume -> flash("", 0)

@@ -88,6 +88,7 @@ describe("PickerSpec §9: adult and VR copies on titles that aren't adult", () =
     const items = veraNormalizeStreams(raw, { meta: ARRIVAL, type: "movie", describeStream: (_, text) =>
       ({ res: text.includes("1080p") ? 1080 : 2160, instant: true, langs: [] }) });
     assert.equal(items.length, 2);
+    assert.equal(veraPick.choose([items[0]], null), null, "a lone mismatch needs a manual choice");
     assert.equal(veraPick.choose(items, null).item.st, raw[2].st);
     assert.equal(veraPick.order(items)[0].st, raw[2].st);
     assert.equal(veraPick.whyAhead(items[1], items[0]), "offTitle");

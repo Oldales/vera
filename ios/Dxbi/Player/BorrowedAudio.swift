@@ -33,7 +33,7 @@ final class BorrowedAudio {
     /** Only a single-file web stream (not HLS/DASH, torrent, or download) has a length and link to compare. */
     let possible: Bool
 
-    /** What the Audio menu shows under More languages; nil until looked up. */
+    /** What other copies have, for the Audio menu; nil until looked up. */
     private(set) var languages: [BorrowLanguage]?
     private(set) var looking = false
     /** The language currently being fetched/probed. */
@@ -222,9 +222,25 @@ final class BorrowedAudio {
         ]
     }
 
-    /** Once: when the Audio menu opens. */
+    /** How many languages of other copies the menu shows; nil when there was no list to look in. */
+    private var found: Int? { languages == nil ? nil : others(tracks: getTracks()).count + (has == nil ? 0 : 1) }
+
+    /** What the menu says when it has none of [others] to show. */
+    var note: String { BorrowNote.of(possible: possible, looking: looking, found: found) }
+
+    /** How a version in the Audio menu is doing. */
+    func status(_ version: AudioVersion) -> VersionStatus? {
+        let language: BorrowLanguage? = switch version {
+        case let .elsewhere(language): language
+        case let .track(_, borrowed): borrowed ? has : nil
+        }
+        guard let language else { return nil }
+        return language == getting ? .getting : failed.contains(language) ? .failed : nil
+    }
+
+    /** The Audio menu opened: looks until something was found, since copies can still have been coming in. */
     func look() {
-        guard possible, !released, !looking, languages == nil else { return }
+        guard possible, !released, BorrowNote.looks(looking: looking, found: found) else { return }
         looking = true
         let what = whatPayload
         let who = viewerId
@@ -282,6 +298,14 @@ final class BorrowedAudio {
         }
     }
 
+    /** The viewer it plays for is still the one here, and 18+ is still on when the video needed that. */
+    private func stillAllowed() async -> Bool {
+        guard let stremio else { return false }
+        if let who = WatchProgress.normalize(viewerId), WatchProgress.normalize(stremio.viewer?.id) != who { return false }
+        guard payload["veraAdultAllowed"] as? Bool == true else { return true }
+        return await stremio.adultOn(for: viewerId)
+    }
+
     /** The video goes on as it is until the other sound is ready (or we switch to that copy). */
     func pick(_ language: BorrowLanguage, byItself: Bool = false) {
         guard possible, !released, getting != language else { return }
@@ -297,8 +321,10 @@ final class BorrowedAudio {
             guard let self else { return }
             let reply = await self.stremio?.borrowAudioFrom(what: what, name: language.name, without: nil, viewer: who)
             guard !Task.isCancelled, !self.released else { return }
-            let copies = reply?.copies ?? []
-            var link = reply?.link ?? ""
+            let allowed = await self.stillAllowed()
+            guard !Task.isCancelled, !self.released else { return }
+            let copies = allowed ? reply?.copies ?? [] : []
+            var link = allowed ? reply?.link ?? "" : ""
 
             let withoutLock = NSLock()
             var withoutList: [String] = []
@@ -325,7 +351,14 @@ final class BorrowedAudio {
                 return
             }
 
-            let rawAnswer: BorrowTurns.Answer = found != nil ? .borrow : (!link.isEmpty ? .switch : .stay)
+            // (asked again after the last wait: it may have been turned off since)
+            let mayPlay = await self.stillAllowed()
+            guard !Task.isCancelled, !self.released else {
+                found?.close()
+                return
+            }
+            if !mayPlay { found?.close() }
+            let rawAnswer: BorrowTurns.Answer = !mayPlay ? .stay : found != nil ? .borrow : (!link.isEmpty ? .switch : .stay)
             let answer = byItself ? BorrowTurns.byItself(rawAnswer) : rawAnswer
             guard self.turns.found(of: turn, answer: answer) else {
                 found?.close()
@@ -377,7 +410,8 @@ final class BorrowedAudio {
         let videoMs = Int64(max(0, getDuration()) * 1000)
         guard videoMs > 0, let url = NetGuard.webURL(copy.url) else { return nil }
         let agent = "Mozilla/5.0 dx.bi"
-        let link = BorrowLink(url: url, headers: copy.headers, agent: agent)
+        let policy = MediaDestination(payload)
+        let link = BorrowLink(url: url, headers: copy.headers, agent: agent, permits: { policy.permits($0) }, permitsName: { policy.permitsName($0) })
         let deadline = Date().addingTimeInterval(timeoutSec)
         var made: BorrowTrack?
         var kept = false
@@ -430,6 +464,8 @@ final class BorrowedAudio {
                         )
                         finish(track)
                     } catch {
+                        // (nor may the player switch to it instead)
+                        if error as? BorrowRefused == .blocked { noteLacking(copy.url) }
                         finish(nil)
                     }
                 }
@@ -563,7 +599,7 @@ final class BorrowedAudio {
         onFlash(fallbackId != nil ? "\(base). Back to the video's own" : base)
     }
 
-    static func mpvLangTag(for language: BorrowLanguage) -> String {
+    nonisolated static func mpvLangTag(for language: BorrowLanguage) -> String {
         if language.code == "spa" && language.region == "latin" { return "es-419" }
         if language.code == "por" && language.region == "brazil" { return "pt-BR" }
         return language.code

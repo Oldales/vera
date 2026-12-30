@@ -13,8 +13,11 @@ enum PlayerControlsModel {
     enum SheetPage: Hashable, Equatable {
         case main
         case subtitles
-        case subtitlesAll
+        case subtitlesMore
+        case subtitleStyle
         case audio
+        case audioMore
+        case sound
         case speed
         case quality
         case picture
@@ -27,8 +30,10 @@ enum PlayerControlsModel {
             switch self {
             case .main: return ""
             case .subtitles: return "Subtitles"
-            case .subtitlesAll: return "All subtitles"
+            case .subtitlesMore, .audioMore: return "More languages"
+            case .subtitleStyle: return "Size and timing"
             case .audio: return "Audio"
+            case .sound: return "Sound"
             case .speed: return "Speed"
             case .quality: return "Quality"
             case .picture: return "Picture"
@@ -42,7 +47,7 @@ enum PlayerControlsModel {
         var depth: Int {
             switch self {
             case .main: return 0
-            case .subtitlesAll: return 2
+            case .subtitlesMore, .subtitleStyle, .audioMore, .sound: return 2
             default: return 1
             }
         }
@@ -50,7 +55,8 @@ enum PlayerControlsModel {
         var parent: SheetPage? {
             switch self {
             case .main: return nil
-            case .subtitlesAll: return .subtitles
+            case .subtitlesMore, .subtitleStyle: return .subtitles
+            case .audioMore, .sound: return .audio
             default: return .main
             }
         }
@@ -371,6 +377,17 @@ enum PlayerControlsModel {
         let forced: Bool
         let source: SubtitleSource
         let selected: Bool
+        let caption: Bool
+
+        init(trackId: Int, lang: String, title: String, forced: Bool, source: SubtitleSource, selected: Bool, caption: Bool = false) {
+            self.trackId = trackId
+            self.lang = lang
+            self.title = title
+            self.forced = forced
+            self.source = source
+            self.selected = selected
+            self.caption = caption
+        }
 
         var id: Int { trackId }
     }
@@ -422,32 +439,9 @@ enum PlayerControlsModel {
         return "Subtitles"
     }
 
-    static func subtitleDetail(lang: String?, label: String?, source: SubtitleSource) -> String {
-        let name = languageDisplayName(lang, fallback: label)
-        var extra: String?
-        if let raw = label?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
-            let stripped: String
-            if raw.lowercased().hasPrefix(name.lowercased()) {
-                stripped = String(raw.dropFirst(name.count))
-            } else {
-                stripped = raw
-            }
-            let trimChars = CharacterSet(charactersIn: " ·-(),")
-            let cleaned = stripped.trimmingCharacters(in: trimChars)
-            if !cleaned.isEmpty,
-               !cleaned.allSatisfy(\.isNumber),
-               cleaned.caseInsensitiveCompare(name) != .orderedSame {
-                extra = cleaned.prefix(1).uppercased() + cleaned.dropFirst()
-            }
-        }
-        var parts: [String] = []
-        if let extra { parts.append(extra) }
-        parts.append(source.displayName)
-        return parts.joined(separator: " · ")
-    }
-
     private static let signsPattern = try? NSRegularExpression(pattern: #"\b(signs?|songs?|forced)\b|\bs\s*&\s*s\b"#, options: .caseInsensitive)
     private static let fullPattern = try? NSRegularExpression(pattern: #"\b(full|dialog(ue)?s?)\b"#, options: .caseInsensitive)
+    private static let dubCaptionPattern = try? NSRegularExpression(pattern: #"\b(sdh|cc|closed\s+captions?|hearing[\s-]+impaired|dub(title|titles|bed)?)\b"#, options: .caseInsensitive)
 
     static func isSigns(_ sub: RankedSubtitle) -> Bool {
         if sub.forced { return true }
@@ -455,6 +449,31 @@ enum PlayerControlsModel {
         let matchesSigns = signsPattern?.firstMatch(in: sub.title, range: range) != nil
         let matchesFull = fullPattern?.firstMatch(in: sub.title, range: range) != nil
         return matchesSigns && !matchesFull
+    }
+
+    /** Explicit dub, closed-caption, SDH or hearing-impaired full subtitle (never signs-only). */
+    static func isDubCaption(_ sub: RankedSubtitle) -> Bool {
+        if isSigns(sub) { return false }
+        if sub.caption { return true }
+        let range = NSRange(sub.title.startIndex..<sub.title.endIndex, in: sub.title)
+        return dubCaptionPattern?.firstMatch(in: sub.title, range: range) != nil
+    }
+
+    /** Spoken language when the playing audio is a dub (`audio != original`); nil when original or unknown (`LanguageMenuSpec.lean`). */
+    static func dubLanguage(audioLang: String?, originalLanguage: String?) -> String? {
+        let audio = SubtitleStart.spoken(audioLang ?? "")
+        let orig = SubtitleStart.spoken(originalLanguage ?? "")
+        guard !audio.isEmpty, !orig.isEmpty, audio != orig else { return nil }
+        return audio
+    }
+
+    /** Distance rank among full subtitles (`LanguageMenuSpec.lean`'s `subFar`). */
+    static func subtitleFar(_ sub: RankedSubtitle, dub: Bool) -> Int {
+        let cap = isDubCaption(sub)
+        if dub {
+            return (cap ? 2 : 5) + sub.source.rawValue
+        }
+        return 2 * sub.source.rawValue + (cap ? 1 : 0)
     }
 
     static func preferredLanguages(_ candidates: [String?]) -> [String] {
@@ -473,13 +492,16 @@ enum PlayerControlsModel {
     }
 
     /** Top 3 ranked subtitles matching `VeraSubtitles.top`: preferred languages first, full before signs, file before stream before addon, deduplicated by `(language, source)`. */
-    static func topSubtitles(_ all: [RankedSubtitle], langs: [String], maxCount: Int = 3) -> [RankedSubtitle] {
+    static func topSubtitles(_ all: [RankedSubtitle], langs: [String], maxCount: Int = 3, dubLanguage: String? = nil) -> [RankedSubtitle] {
+        let dubKey = SubtitleStart.spoken(dubLanguage ?? "")
         let sortedAll = all.sorted { a, b in
             let ra = langRank(a, langs: langs), rb = langRank(b, langs: langs)
             if ra != rb { return ra < rb }
             let sa = isSigns(a) ? 1 : 0, sb = isSigns(b) ? 1 : 0
             if sa != sb { return sa < sb }
-            if a.source != b.source { return a.source < b.source }
+            let fa = subtitleFar(a, dub: !dubKey.isEmpty && speaks(a, dubKey))
+            let fb = subtitleFar(b, dub: !dubKey.isEmpty && speaks(b, dubKey))
+            if fa != fb { return fa < fb }
             return a.trackId < b.trackId
         }
         var seenKeys: Set<String> = []
@@ -503,46 +525,6 @@ enum PlayerControlsModel {
             let ra = langRank(a, langs: langs), rb = langRank(b, langs: langs)
             if ra != rb { return ra < rb }
             return (deduped.firstIndex(of: a) ?? 0) < (deduped.firstIndex(of: b) ?? 0)
-        }
-    }
-
-    struct SubtitleLanguageGroup: Identifiable, Equatable {
-        struct Entry: Identifiable, Equatable {
-            let subtitle: RankedSubtitle
-            let suffix: String
-            var id: Int { subtitle.trackId }
-        }
-        let language: String
-        let entries: [Entry]
-        var id: String { language }
-    }
-
-    /** Every subtitle grouped by language (viewer's preferred first), then by source, numbering duplicates (`" 2"`). */
-    static func subtitlesByLanguage(_ all: [RankedSubtitle], langs: [String]) -> [SubtitleLanguageGroup] {
-        var grouped: [String: [RankedSubtitle]] = [:]
-        for sub in all {
-            let heading = (!sub.lang.isEmpty ? localizedLanguageName(sub.lang) : nil) ?? "Other"
-            grouped[heading, default: []].append(sub)
-        }
-        let sortedGroups = grouped.sorted { a, b in
-            let ra = a.value.first.map { langRank($0, langs: langs) } ?? langs.count
-            let rb = b.value.first.map { langRank($0, langs: langs) } ?? langs.count
-            if ra != rb { return ra < rb }
-            return a.key.localizedCaseInsensitiveCompare(b.key) == .orderedAscending
-        }
-        return sortedGroups.map { heading, items in
-            var seen: [String: Int] = [:]
-            let ordered = items.sorted { a, b in
-                if a.source != b.source { return a.source < b.source }
-                return a.trackId < b.trackId
-            }
-            let entries = ordered.map { sub -> SubtitleLanguageGroup.Entry in
-                let key = "\(languageDisplayName(sub.lang, fallback: sub.title))|\(subtitleDetail(lang: sub.lang, label: sub.title, source: sub.source))"
-                let n = (seen[key] ?? 0) + 1
-                seen[key] = n
-                return SubtitleLanguageGroup.Entry(subtitle: sub, suffix: n > 1 ? " \(n)" : "")
-            }
-            return SubtitleLanguageGroup(language: heading, entries: entries)
         }
     }
 
@@ -708,14 +690,17 @@ enum PlayerControlsModel {
         return signs == wantsSigns && (saved?.source == nil || saved?.source == sub.source) ? 4 : 3
     }
 
-    /** Every subtitle with its fit, best first; within a fit: the remembered kind, then where it came from */
-    static func rankedForSaved(_ all: [RankedSubtitle], saved: SavedSubtitles?, target: String) -> [(sub: RankedSubtitle, fit: Int)] {
+    /** Every subtitle with its fit, best first; within a fit: the remembered kind, dub-matching tracks when audio is a dub in that language, then where it came from */
+    static func rankedForSaved(_ all: [RankedSubtitle], saved: SavedSubtitles?, target: String, dubLanguage: String? = nil) -> [(sub: RankedSubtitle, fit: Int)] {
+        let wantsSigns = saved?.signs == true
+        let dubKey = SubtitleStart.spoken(dubLanguage ?? "")
         func order(_ item: (sub: RankedSubtitle, fit: Int)) -> [Int] {
-            [-item.fit,
-             isSigns(item.sub) == (saved?.signs == true) ? 0 : 1,
-             saved?.source == nil || saved?.source == item.sub.source ? 0 : 1,
-             item.sub.source.rawValue,
-             item.sub.trackId]
+            let dub = !wantsSigns && !dubKey.isEmpty && speaks(item.sub, dubKey)
+            return [-item.fit,
+                    isSigns(item.sub) == wantsSigns ? 0 : 1,
+                    saved?.source == nil || saved?.source == item.sub.source ? 0 : 1,
+                    subtitleFar(item.sub, dub: dub),
+                    item.sub.trackId]
         }
         let fits = all.map { sub in (sub: sub, fit: savedFit(sub, saved: saved, target: target)) }
         return fits.sorted { order($0).lexicographicallyPrecedes(order($1)) }
@@ -738,7 +723,8 @@ enum PlayerControlsModel {
         savedChoice: String?,
         tracks: [RankedSubtitle],
         waited: Bool,
-        settingsLanguage: String = ""
+        settingsLanguage: String = "",
+        dubLanguage: String? = nil
     ) -> SavedSubtitleOutcome {
         guard let saved = SavedSubtitles.parse(savedChoice) else { return .fallThrough }
         let shown = tracks.first(where: \.selected)
@@ -750,26 +736,32 @@ enum PlayerControlsModel {
             let untagged = tracks.filter { $0.lang.isEmpty && (saved.source == nil || $0.source == saved.source) }
             if let same = untagged.first(where: { isSigns($0) == saved.signs }) ?? untagged.first { return .select(same.trackId) }
             guard waited || saved.source == .inFile else { return .leave }
-            return ccPick(tracks, saved: saved, settingsLanguage: "", langs: []).map { .select($0.trackId) } ?? .leave
+            return ccPick(tracks, saved: saved, settingsLanguage: "", langs: [], dubLanguage: dubLanguage).map { .select($0.trackId) } ?? .leave
         }
         let fit = shown.map { savedFit($0, saved: saved, target: target) }
-        if let best = rankedForSaved(tracks, saved: saved, target: target).first, best.fit > (fit ?? 0) {
+        if let best = rankedForSaved(tracks, saved: saved, target: target, dubLanguage: dubLanguage).first, best.fit > (fit ?? 0) {
             return .select(best.sub.trackId)
         }
         return fit == 0 ? .turnOff : .leave
     }
 
     /** What the CC button turns on (Android's `ccPick`): the title's language, then the settings' one, then any */
-    static func ccPick(_ all: [RankedSubtitle], saved: SavedSubtitles?, settingsLanguage: String, langs: [String]) -> RankedSubtitle? {
+    static func ccPick(_ all: [RankedSubtitle], saved: SavedSubtitles?, settingsLanguage: String, langs: [String], dubLanguage: String? = nil) -> RankedSubtitle? {
+        ccMatch(all, saved: saved, settingsLanguage: settingsLanguage, langs: langs, dubLanguage: dubLanguage)
+            ?? topSubtitles(all, langs: langs, maxCount: 1, dubLanguage: dubLanguage).first ?? all.first
+    }
+
+    /** The same, but nil when none is in a language of the viewer's: the menu's switch then turns on its first row */
+    static func ccMatch(_ all: [RankedSubtitle], saved: SavedSubtitles?, settingsLanguage: String, langs: [String], dubLanguage: String? = nil) -> RankedSubtitle? {
         if let saved, !saved.lang.isEmpty,
-           let kept = rankedForSaved(all, saved: saved, target: saved.lang).first(where: { $0.fit > 1 }) {
+           let kept = rankedForSaved(all, saved: saved, target: saved.lang, dubLanguage: dubLanguage).first(where: { $0.fit > 1 }) {
             return kept.sub
         }
         if !settingsLanguage.isEmpty,
-           let mine = rankedForSaved(all, saved: saved, target: settingsLanguage).first(where: { $0.fit > 0 }) {
+           let mine = rankedForSaved(all, saved: saved, target: settingsLanguage, dubLanguage: dubLanguage).first(where: { $0.fit > 0 }) {
             return mine.sub
         }
-        return topSubtitles(all, langs: langs, maxCount: 1).first ?? all.first
+        return topSubtitles(all.filter { langRank($0, langs: langs) < langs.count }, langs: langs, maxCount: 1, dubLanguage: dubLanguage).first
     }
 
     // MARK: - The same sound and subtitles after a reconnect
@@ -1150,6 +1142,12 @@ enum PlayerControlsModel {
                 return v > 0 ? v : 1.0
             }
             set { defaults.set(newValue, forKey: everywherePrefix + "subSize") }
+        }
+
+        /** Subtitles sync themselves, unless the viewer switched that off */
+        var autoSync: Bool {
+            get { defaults.object(forKey: everywherePrefix + "autoSync") as? Bool ?? true }
+            set { defaults.set(newValue, forKey: everywherePrefix + "autoSync") }
         }
 
         var soundMode: SoundMode {

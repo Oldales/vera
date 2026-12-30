@@ -4,12 +4,15 @@ import android.content.Context
 import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.decoder.ffmpeg.CastFfmpegDecoder
 import com.notdxbi.dxbi.tv.diagnostics.VeraHttp
 import com.notdxbi.dxbi.tv.playback.CastAacEncoder
 import com.notdxbi.dxbi.tv.playback.CastFmp4
 import com.notdxbi.dxbi.tv.playback.CastRelayFile
+import com.notdxbi.dxbi.tv.playback.VeraDolbyVision
+import com.notdxbi.dxbi.tv.playback.VeraMediaGuard
 import com.notdxbi.dxbi.tv.playback.CastRelayPlan
 import com.notdxbi.dxbi.tv.playback.CastRelayQueue
 import com.notdxbi.dxbi.tv.playback.CastRelayStream
@@ -145,11 +148,11 @@ class CastRelay private constructor(
     /**
      * What looking into a file gave: how to serve it, or (null) why it's cast as it is: the sound the TV would play.
      * [servable] is false once it's known that the phone can't serve it. [tracks]: all its sounds. [late]: it was cancelled first,
-     * so what wasn't found may still be there.
+     * so what wasn't found may still be there. [onlyThroughPhone]: the TV may not be able to show the picture as the file has it.
      */
     class Found(
         val relay: CastRelay?, val sound: String, val container: String?, val servable: Boolean, private val tracks: List<CastRelayPlan.Companion.Track> = emptyList(),
-        val late: Boolean = false,
+        val late: Boolean = false, val blocked: Boolean = false, val onlyThroughPhone: Boolean = false,
     ) {
         /** What the viewer can choose from: only this phone can send another sound than the TV's own */
         val sounds get() = if (servable) CastRelayPlan.sounds(tracks) else emptyList()
@@ -163,9 +166,12 @@ class CastRelay private constructor(
     /** Looks into the file a cast is about to play. [run] takes a while; [cancel] ends it, and [relay][Found.relay] is then null. */
     class Look(
         private val url: String, private val playing: String?, private val languages: List<String>, private val tv: Inet4Address?, agent: String,
+        guard: VeraMediaGuard,
         private val serve: Serve = Serve.IF_NEEDED,
+        /** Whether the TV gets a Profile 7 video as the file has it: no when the phone's player had to show its plain picture ([VeraDolbyVision]) */
+        private val showsDv7: (Format) -> Boolean = { true },
     ) {
-        private val file = fileOf(url, agent)
+        private val file = fileOf(url, agent, guard)
 
         /** Found, or given up: whichever is first */
         private val settled = AtomicBoolean()
@@ -176,6 +182,8 @@ class CastRelay private constructor(
             var sound = ""
             var container: String? = null
             var servable = true
+            var blocked = false
+            var only = false
             var all = emptyList<CastRelayPlan.Companion.Track>()
             try {
                 if (!file.open()) return Found(null, sound, container, servable = false, late = settled.get()).also { file.close(); file.release() }
@@ -185,21 +193,23 @@ class CastRelay private constructor(
                 val heard = CastRelayPlan.heard(tracks.map { it.second }, playing, languages)
                 val tvs = CastRelayPlan.tvs(tracks.map { it.second }, container)
                 sound = tvs?.kind.orEmpty()
-                if (serve == Serve.ALWAYS || serve == Serve.IF_NEEDED && CastRelayPlan.convert(heard, tvs)) {
+                only = file.pictures.firstOrNull()?.let { VeraDolbyVision.isPlainPicture(VeraDolbyVision.orPlain(it.format!!, showsDv7)) } == true
+                if (serve == Serve.ALWAYS || serve == Serve.IF_NEEDED && (only || CastRelayPlan.convert(heard, tvs))) {
                     servable = false
                     // (a file without any sound isn't one of these)
                     if (heard != null) serve(tracks.first { it.second === heard }.first, heard.id)?.let {
-                        if (settled.compareAndSet(false, true)) return Found(it, sound, container, servable = true, all)
+                        if (settled.compareAndSet(false, true)) return Found(it, sound, container, servable = true, all, onlyThroughPhone = only)
                         it.stop()
                     }
                 }
             } catch (e: Exception) {
                 servable = false
+                blocked = e is VeraMediaGuard.Blocked
                 Log.w(TAG, "not converted: ${e.javaClass.simpleName}")
             }
             file.close()
             file.release()
-            return Found(null, sound, container, servable, all, late = settled.get())
+            return Found(null, sound, container, servable, all, late = settled.get(), blocked = blocked, onlyThroughPhone = only)
         }
 
         private fun serve(sound: CastRelayFile.Track, id: String): CastRelay? {
@@ -231,8 +241,9 @@ class CastRelay private constructor(
         /** Sent at once, so the TV sees its answer has begun while the phone gets the rest */
         private val START: ByteArray = CastFmp4.start()
 
-        fun fileOf(url: String, agent: String) = CastRelayFile(
-            VeraHttp.streamClientBuilder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).build(), url, agent,
+        fun fileOf(url: String, agent: String, guard: VeraMediaGuard) = CastRelayFile(
+            VeraHttp.streamClientBuilder().addNetworkInterceptor(guard)
+                .connectTimeout(15, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).build(), url, agent,
         )
 
         /** The sounds of a [file] that was opened, as Vera names them */

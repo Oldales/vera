@@ -92,6 +92,10 @@ kotlin {
     linuxX64()
     mingwX64()
     applyDefaultHierarchyTemplate()
+    // (optimised, as the app's own is: finding a subtitle's timing takes minutes otherwise)
+    targets.withType<org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTarget>().configureEach {
+        binaries.withType<org.jetbrains.kotlin.gradle.plugin.mpp.TestExecutable>().configureEach { optimized = true; debuggable = false }
+    }
     compilerOptions { optIn.addAll("kotlinx.cinterop.ExperimentalForeignApi", "kotlinx.cinterop.BetaInteropApi") }
     sourceSets {
         nativeMain {
@@ -131,4 +135,7 @@ tasks.withType<org.jetbrains.kotlin.gradle.targets.native.tasks.KotlinNativeTest
     val searchSet = file("../../vera/test/search-set").absolutePath
     environment("VERA_SEARCH_SET", searchSet, false)
     environment("SIMCTL_CHILD_VERA_SEARCH_SET", searchSet, false)
+    val speech = android.file("mobile/assets/speech.bin").asFile.absolutePath
+    environment("VERA_SPEECH", speech, false)
+    environment("SIMCTL_CHILD_VERA_SPEECH", speech, false)
 }

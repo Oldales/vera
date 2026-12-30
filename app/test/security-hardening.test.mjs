@@ -369,7 +369,10 @@ describe("Downloads: accounts and links", () => {
     });
     test("a finished download forgets its links and still plays with its subtitles", () => inTemp(async (dir) => {
         const d = start(dir);
-        assert.equal(d.call("add", film(1, { veraAdult: "adult" })).ok, true);
+        assert.equal(d.call("add", film(1, { veraAdult: "adult" })).ok, false, "an adult label alone does not authorize a download");
+        assert.equal(d.call("add", film(1, { url: "https://cdn.example/XXX/film.mp4", veraAdultAllowed: true })).ok, false);
+        assert.equal(d.requests.length, 0);
+        assert.equal(d.call("add", film(1, { veraAdult: "adult", veraAdultAllowed: true })).ok, true);
         await downloaded(d);
         d.downloads.flush();
         const [x] = d.call("list");

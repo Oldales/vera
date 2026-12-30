@@ -22,6 +22,10 @@ final class MPV {
         var forced: Bool
         var file: String
         var selected: Bool
+        /** The file marks it as talk about the film */
+        var commentary = false
+        /** The file marks it as closed captions / hearing-impaired (SDH) */
+        var hearingImpaired = false
     }
 
     /** What the player shows changes: always told on the main thread */
@@ -447,7 +451,16 @@ final class MPV {
     /** Fit the screen, fill it (cropping the edges) or stretch to it */
     func gravity(_ g: AVLayerVideoGravity) { layer.videoGravity = g }
     func subtitleScale(_ scale: Double) { property("sub-scale", String(format: "%.2f", scale)) }
-    func subtitleDelay(_ seconds: Double) { property("sub-delay", String(format: "%.2f", seconds)) }
+    func subtitleDelay(_ seconds: Double) { property("sub-delay", String(format: "%.3f", seconds)) }
+    /** How fast the file's own times go by: for one made for a faster or a slower video */
+    func subtitleSpeed(_ rate: Double) { property("sub-speed", String(format: "%.6f", rate)) }
+    /** How many seconds are loaded ahead of what plays */
+    func loadedAhead(_ completion: @escaping @MainActor (Double) -> Void) {
+        control.async { [weak self] in
+            let seconds = Double(self?.string("demuxer-cache-duration") ?? "") ?? 0
+            Task { @MainActor in completion(seconds) }
+        }
+    }
     func subtitleMarginY(_ margin: Int) { property("sub-margin-y", String(max(0, margin))) }
     func audioFilter(_ filter: String) { property("af", filter) }
 
@@ -533,7 +546,9 @@ final class MPV {
                 external: string(p + "external") == "yes",
                 forced: string(p + "forced") == "yes",
                 file: string(p + "external-filename") ?? "",
-                selected: string(p + "selected") == "yes"
+                selected: string(p + "selected") == "yes",
+                commentary: string(p + "commentary") == "yes",
+                hearingImpaired: string(p + "hearing-impaired") == "yes"
             )
         }
     }

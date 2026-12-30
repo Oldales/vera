@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
@@ -540,6 +540,18 @@ test("AniList tags come from the main entry only; genres and kids blocking read 
   assert.deepEqual(rollupAnimeSeasons([{ id: 0, votes: 5, tags: [{ name: "Ghost", rank: 99 }] }]).visibleTags, []);
 });
 
+test("AniList studios: the main entry's come first, the other seasons' after", () => {
+  const rolled = rollupAnimeSeasons([
+    { id: 21, votes: 4000, studios: ["MAPPA", "Shared"] },
+    { id: 22, votes: 9000, studios: [" Wit Studio ", "Shared", ""] },
+    { id: 23, votes: 100, studios: ["CloverWorks", "Wit Studio"] },
+  ]);
+  assert.equal(rolled.anilistId, 22);
+  assert.deepEqual(rolled.studios, ["Wit Studio", "Shared", "MAPPA", "CloverWorks"]);
+  assert.deepEqual(rollupAnimeSeasons([{ id: 0, votes: 5, studios: ["Bones"] }]).studios, ["Bones"], "no main entry");
+  assert.deepEqual(rollupAnimeSeasons([]).studios, []);
+});
+
 test("matchTitleSubgenres: strong evidence alone, weak concepts in pairs, discover keywords never (REV 173)", () => {
   const KW_LAWYER = 10909, KW_LEGAL_DRAMA = 222517, KW_ATMOSPHERIC = 155800;
   // Breaking Bad: the lawyer keyword is courtroom's discover keyword only.
@@ -593,6 +605,18 @@ test("End-to-end offline catalog build, two-hash score-only delta, daily patch-i
     assert.equal(sum1.deltaStats.scoreOnlyUpdates, 0);
     assert.ok(sum1.r2.episodeShards >= 1);
     assert.ok(sum1.r2.franchiseShards >= 1);
+
+    // Anime main studios ride in the R2 directory only: not uploaded on their own, not in D1.
+    assert.equal(
+      readFileSync(join(out1, "r2", "anime-studios.json"), "utf8"),
+      JSON.stringify({ "tv:3003": ["Kyoto Animation"], "tv:3004": ["Sunrise"] }),
+    );
+    // So do the non-adult anime ids whose AniList relations this build settled.
+    assert.deepEqual(JSON.parse(readFileSync(join(out1, "r2", "franchise-checked.json"), "utf8")), [
+      "tv:3003", "tv:3004",
+    ]);
+    const manifest1 = Object.keys(JSON.parse(readFileSync(join(out1, "r2-manifest.json"), "utf8")));
+    assert.ok(!manifest1.includes("anime-studios.json") && !manifest1.includes("franchise-checked.json"));
 
     // Check D1 SQL safety: zero BEGIN/COMMIT statements
     const sql1 = readFileSync(sum1.chunkFiles[0], "utf8");
@@ -678,6 +702,8 @@ test("End-to-end offline catalog build, two-hash score-only delta, daily patch-i
       nowMs: Date.parse("2026-12-12T12:00:00Z"),
     });
     assert.equal(sumDaily.deltaStats.deletes, 0, "Daily mode must NEVER emit DELETE statements");
+    assert.equal(existsSync(join(outDaily, "r2", "anime-studios.json")), false, "Daily mode has no complete studio list to write");
+    assert.equal(existsSync(join(outDaily, "r2", "franchise-checked.json")), false, "Daily mode settles no franchise");
     assert.equal(sumDaily.r2.episodeShards, 0, "Daily mode must NEVER overwrite R2 episode shards");
     assert.equal(sumDaily.r2.franchiseShards, 0, "Daily mode must NEVER overwrite R2 franchise shards");
     assert.equal(sumDaily.validation.titleCount, 10, "Daily mode must preserve all 10 existing titles");
@@ -758,6 +784,105 @@ test("End-to-end offline catalog build, two-hash score-only delta, daily patch-i
     assert.equal(darkAfterPartial.kids_blocked, 1, "kids_blocked must survive partial full run + subsequent daily run");
     assert.equal(darkAfterPartial.kids_safe, 0);
     dbAfterPartial.close();
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("buildAnimeRollups: a collection relation to an AniList entry without an id leaves the title unresolved", () => {
+  const node = (id, format, edges = []) => ({
+    id, format, popularity: 1000, meanScore: 80, isAdult: false, genres: ["Action"], tags: [], studios: { nodes: [] },
+    relations: { edges: edges.map(([relationType, target, type = "ANIME"]) => ({ relationType, node: { id: target, type } })) },
+  });
+  const fribb = new Map([1, 2, 3].map((n) => [n, { anilistId: n, media: "tv", imdbId: `tt600000${n}`, tmdbId: 600 + n, tvdbId: null, malId: null }]));
+  const unresolved = (nodes) => buildAnimeRollups(nodes, fribb).byTmdb.get("tv:601").hasUnresolvedAnimeRelation;
+
+  for (const rel of ["SEQUEL", "PREQUEL", "SIDE_STORY", "PARENT", "SPIN_OFF", "SUMMARY", "ALTERNATIVE"]) {
+    assert.equal(unresolved([node(1, "TV", [[rel, 99]])]), true, `${rel} to an unmapped entry`);
+    assert.equal(unresolved([node(1, "TV", [[rel, 2]]), node(2, "TV")]), false, `${rel} to a mapped entry`);
+  }
+  assert.equal(unresolved([node(1, "TV")]), false, "no relations");
+  assert.equal(unresolved([node(1, "TV", [["CHARACTER", 99], ["ADAPTATION", 98, "MANGA"], ["SEQUEL", 97, "MANGA"]])]), false, "not a collection of anime");
+  // A pure crossover of two shows is intentionally unlinked by the builder, so live AniList may still follow it -> unresolved.
+  assert.equal(unresolved([node(1, "TV", [["PARENT", 2], ["PARENT", 3], ["SEQUEL", 99]]), node(2, "TV"), node(3, "TV")]), true, "a crossover stays unresolved");
+  // A PARENT-only side-story film records its cross-group parent in parentRelations so buildCanonicalFranchises can verify it.
+  const fribbWithFilm = new Map([...fribb, [4, { anilistId: 4, media: "movie", imdbId: "tt6000004", tmdbId: 604, tvdbId: null, malId: null }]]);
+  const sideRoll = buildAnimeRollups([node(4, "MOVIE", [["PARENT", 2]]), node(2, "TV")], fribbWithFilm).byTmdb.get("movie:604");
+  assert.equal(sideRoll.hasUnresolvedAnimeRelation, false);
+  assert.equal(sideRoll.parentRelations.length, 1);
+  assert.equal(sideRoll.parentRelations[0].targetTmdbId, 602);
+});
+
+test("buildCanonicalFranchises: a relation without a catalog title, or that made no franchise, is reported as unresolved", async () => {
+  const mk = (n, imdbId = `tt610000${n}`) => ({
+    pk: titlePk("tv", 610 + n), id: `tv:${610 + n}`, media: "tv", tmdb_id: 610 + n, imdb_id: imdbId, title: `Show ${n}`, year: 2020,
+    release_date: `2020-0${n}-01`, poster_path: "/p.jpg", kids_blocked: 0, kids_safe: 1, unrated_kids_safe: 0, age_rating: 7,
+    collection_id: null, relations: [],
+  });
+  const [missing, noImdb, a, b, alone, outside, listed, listed2, sideMissingParent, sideTvdbLockedParent] = [
+    mk(1), mk(2, null), mk(3), mk(4), mk(5), mk(6), mk(7), mk(8), mk(9), mk(10),
+  ];
+  const all = [missing, noImdb, a, b, alone, outside, listed, listed2, sideMissingParent, sideTvdbLockedParent];
+  const rel = (from, target, kind = "sequel") => ({
+    fromPk: from.pk, relations: [],
+    franchiseRelations: [{ rel: kind, targetMedia: "tv", targetTmdbId: typeof target === "number" ? target : target.tmdb_id, targetImdbId: null }],
+  });
+  const parentOnly = (from, target) => ({
+    fromPk: from.pk, relations: [], franchiseRelations: [],
+    parentRelations: [{ rel: "parent", targetMedia: "tv", targetTmdbId: typeof target === "number" ? target : target.tmdb_id, targetImdbId: null }],
+  });
+  const { unresolvedIds, franchiseByTitleBlobs } = await buildCanonicalFranchises({
+    recordsByPk: new Map(all.map((r) => [r.pk, r])),
+    recordsByImdb: new Map(all.filter((r) => r.imdb_id).map((r) => [r.imdb_id, r])),
+    tvdbFranchises: [{
+      listId: 70, collectionId: "tvdb:70", name: "Listed", isOfficial: true,
+      entities: [listed, listed2].map((r) => ({ media: "tv", imdbId: r.imdb_id, name: r.title, releaseDate: r.release_date })),
+    }],
+    pendingAnimeRelations: [
+      rel(missing, 99999), rel(alone, noImdb), rel(a, b), rel(b, a, "prequel"),
+      rel(outside, listed), // its sequel is in a TVDB list this one isn't in
+      parentOnly(sideMissingParent, 88888), // PARENT mapped to TMDB id absent from catalog
+      parentOnly(sideTvdbLockedParent, listed), // PARENT in an official TVDB list that omits the side film
+    ],
+  });
+  assert.deepEqual(
+    [...unresolvedIds].sort(),
+    [missing.id, alone.id, outside.id, sideMissingParent.id, sideTvdbLockedParent.id].sort(),
+  );
+  assert.ok(franchiseByTitleBlobs.has(a.id) && franchiseByTitleBlobs.has(b.id));
+});
+
+test("a full build leaves titles with an unresolved anime franchise out of franchise-checked.json", async () => {
+  const tmp = mkdtempSync(join(tmpdir(), "vera-cat-checked-"));
+  try {
+    const fx = join(tmp, "fx");
+    buildTestFixtures(fx);
+    const edit = (name, change) => {
+      const file = join(fx, name);
+      const data = JSON.parse(readFileSync(file, "utf8"));
+      change(data);
+      writeFileSync(file, JSON.stringify(data));
+    };
+    // tv:3003's side story has an id but isn't in the catalog; tv:3004's sequel has no id at all.
+    edit("fribb.json", (rows) => rows.push({ anilist_id: 5004, type: "TV", imdb_id: ["tt9000099"], themoviedb_id: { tv: 3999 } }));
+    edit("anilist.json", (nodes) => {
+      const edge = (relationType, id) => ({ relationType, node: { id, type: "ANIME", format: "TV" } });
+      nodes.find((n) => n.id === 5001).relations.edges = [edge("SIDE_STORY", 5004)];
+      nodes.find((n) => n.id === 5003).relations.edges = [edge("SEQUEL", 77777)];
+      nodes.push({ ...nodes.find((n) => n.id === 5002), id: 5004, idMal: null });
+    });
+    // An anime AniList gave nothing for, and an adult film.
+    edit("tmdb.json", (items) => {
+      items["tv:3005"] = { ...items["tv:3003"], id: 3005, name: "Unmapped Anime", external_ids: { imdb_id: "tt9000095" } };
+      items["movie:1001"].adult = true;
+    });
+    const out = join(tmp, "out");
+    await runCatalogBuild({ mode: "full", fixtures: fx, out, nowMs: Date.parse("2026-12-11T12:00:00Z") });
+    const db = new DatabaseSync(join(out, "catalog.sqlite"));
+    const inCatalog = db.prepare("SELECT id FROM titles").all().map((r) => r.id);
+    db.close();
+    for (const id of ["tv:3003", "tv:3004", "tv:3005", "movie:1001"]) assert.ok(inCatalog.includes(id), `${id} is in the catalog`);
+    assert.deepEqual(JSON.parse(readFileSync(join(out, "r2", "franchise-checked.json"), "utf8")), []);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }

@@ -11,6 +11,13 @@ import org.junit.Test
 
 /** P0-A #7, #8: the native side of vera/proofs/AdultSafetySpec.lean (nativeLink, savedOutcome, foundStored, reclassify) */
 class VeraPlayAnswerTest {
+    @Test fun downloadsFollowCurrentOptIn() {
+        val item = JSONObject().put("veraAdult", "adult")
+        assertFalse(VeraPlayAnswer.showSaved(false, item))
+        assertTrue(VeraPlayAnswer.showSaved(true, item))
+        assertTrue(VeraPlayAnswer.showSaved(false, item.put("veraAdult", "clean")))
+        assertTrue(VeraPlayAnswer.showSaved(false, JSONObject()))
+    }
     private val option = "#/player/option"
     private fun denied(kind: String, message: String? = null) =
         JSONObject().put("veraDenied", kind).apply { if (message != null) put("message", message) }
@@ -82,7 +89,8 @@ class VeraPlayAnswerTest {
         val deny = VeraPlayAnswer.Denied(false, VeraPlayAnswer.DENIED_MESSAGE)
         val unavailable = VeraPlayAnswer.Denied(true, VeraPlayAnswer.UNAVAILABLE_MESSAGE)
         for (on in listOf(true, false)) for (s in Stored.entries) {
-            assertEquals(Saved.PlayOnline("#/player/saved"), VeraPlayAnswer.savedOutcome(on, s, link))
+            val allowed = if (!on && s == Stored.ADULT) Saved.Block(VeraPlayAnswer.DENIED_MESSAGE) else Saved.PlayOnline("#/player/saved")
+            assertEquals(allowed, VeraPlayAnswer.savedOutcome(on, s, link))
             assertEquals(Saved.Block(VeraPlayAnswer.DENIED_MESSAGE), VeraPlayAnswer.savedOutcome(on, s, deny))
         }
         for (failed in listOf(unavailable, VeraPlayAnswer.Missing)) {

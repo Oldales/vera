@@ -1,6 +1,25 @@
 import Foundation
 import VeraEngine
 
+/** The Android and iOS players check the same path words. Never give the matcher a host or query. */
+struct MediaDestination: Sendable {
+    private let title: String
+    private let adultAllowed: Bool
+
+    init(_ payload: JSON) {
+        title = payload.string("veraAdultTitle")
+        adultAllowed = payload["veraAdultAllowed"] as? Bool == true
+    }
+
+    func permits(_ url: URL) -> Bool {
+        permitsName(url.path(percentEncoded: true))
+    }
+
+    func permitsName(_ name: String) -> Bool {
+        EngineFront.companion.permitsMedia(path: name, title: title, adultAllowed: adultAllowed)
+    }
+}
+
 /**
  * The shared engine itself: Android's Kotlin (`tv/engine-ios`), built into the app as VeraEngine.framework by ios/engine.sh.
  * Only this file knows that. It starts at the first thing asked or told, off the main thread like everything in it.
@@ -67,6 +86,8 @@ final class KotlinEngine: SharedEngine, @unchecked Sendable {
 
     func tell(_ name: String, _ args: String) { line.async { self.started().tell(name: name, args: args) } }
 
+    func subtitleSync(_ weights: Data) -> (any SharedSync)? { EngineSync.companion.start(weights: weights).map(KotlinSync.init) }
+
     /** Something asked for. It can be called off before the engine has heard of it */
     private final class Asked: @unchecked Sendable {
         private let lock = NSLock()
@@ -89,6 +110,27 @@ final class KotlinEngine: SharedEngine, @unchecked Sendable {
             job?.cancel()
         }
     }
+}
+
+/** One video's listener. Nothing of the engine's own is in it: that needn't have started */
+private final class KotlinSync: SharedSync {
+    private let sync: EngineSync
+    init(_ sync: EngineSync) { self.sync = sync }
+
+    func show(_ args: String) { sync.show(args: args) }
+    func off() { sync.off() }
+    func press() { sync.press() }
+    func again() { sync.again() }
+    func wanted() -> [String] { sync.wanted() }
+    func fetched(_ file: String, _ text: Data?) { sync.fetched(file: file, text: text) }
+    func next(now: Double, pieces: Int, most: Int) -> Range<Int>? {
+        sync.next(now: now, pieces: Int32(pieces), most: Int32(most)).map { Int($0.first)..<Int($0.first + $0.count) }
+    }
+    func hear(_ pieces: Range<Int>, from: Double, rate: Int, samples: Data) {
+        sync.hear(first: Int32(pieces.lowerBound), count: Int32(pieces.count), timeUs: Int64(from * 1_000_000), rate: Int32(rate), sound: samples)
+    }
+    func afresh() { sync.afresh() }
+    func step(now: Double, deaf: Bool, why: String?) -> String? { sync.step(now: now, deaf: deaf, why: why) }
 }
 
 /** Stremio's page, as the engine asks it things */

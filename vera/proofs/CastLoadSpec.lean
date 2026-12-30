@@ -962,6 +962,30 @@ theorem theLinkAddsNoTries (relay : Bool) (l : Load) : triesLeft (fedBy relay l)
   obtain ⟨s, c, w, a, b, p, o, k, z⟩ := l
   cases k <;> cases c <;> cases relay <;> cases w <;> simp [fedBy, triesLeft, otherWay] <;> omega
 
+/-- `CastLoad.withoutLink`: what is done instead when the TV may not get the video's own link, because it may not be able to
+    show its picture (Dolby Vision's Profile 7, which the phone showed as plain HDR10). Such a cast starts through the phone. -/
+def withoutLink (relay : Bool) (l : Load) : Step → Step
+  | .direct | .withoutSubtitles => .failed
+  | .goBack => if relay && l.back.any (·.converted) then .goBack else .failed
+  | s => s
+
+/-- Then nothing sends that link, whatever happened to a load that went through the phone: the next one does too, and one
+    to go back to has its relay still. -/
+theorem barredLinkIsNeverSent (relay : Bool) (l l' : Load) (after : Step) (hc : l.converted = true)
+    (h : again l (withoutLink relay l after) = some l') :
+    l'.converted = true ∧ (withoutLink relay l after = .goBack → fedBy relay l' = l') := by
+  cases after with
+  | goBack =>
+    cases hb : l.back with
+    | none => simp [withoutLink, again, hb] at h
+    | some w =>
+      cases relay <;> cases hw : w.converted <;> simp [withoutLink, again, hb, hw] at h
+      subst h
+      simp [fedBy]
+  | sameAgain => simp [withoutLink, again] at h; subst h; simp [withoutLink, hc]
+  | throughPhone => simp [withoutLink, again] at h; subst h; simp [withoutLink]
+  | _ => simp [withoutLink, again] at h
+
 /-- All of these can happen, for playback 7 with load 3 kept: the TV plays it; the TV is paused in load 2, because the
     reload never got there; the TV plays another playback, or another app's video. -/
 example :
