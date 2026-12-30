@@ -141,8 +141,8 @@
 //   apply({ lines, viewers, aliases, markers, upto, more }) -> Promise<{ changed, more }>    a whole round of a pull
 //                                           (contract.js): lines is what newestCopies gives, upto the cursor to save, more
 //                                           whether the last answer's seq was past it. All in one transaction: a cursor saved without its rows would skip them. First the deletedAt
-//                                           of every viewer record in it, then all four as one list by seq, with one seq
-//                                           aliases, lines, viewers, markers. changed: how many rows. more: pull again from the saved
+//                                           of every viewer record in it, then their emptiedSeq, then all four as one list by
+//                                           seq, with one seq aliases, lines, viewers, markers. changed: how many rows. more: pull again from the saved
 //                                           cursor, because the round says so or because the cursor went back to 0.
 //                                             a deletedAt    kept, and removeBefore with it, before any line: a line can have
 //                                                        been joined from another id since, and a waiting rating would go
@@ -152,6 +152,11 @@
 //                                                        waited had won from the pulled one, which isn't here any more, and
 //                                                        the Worker can still have that. The next time nothing is left to
 //                                                        take, so this ends
+//                                             an emptiedSeq    before any line too: a line made again under an id that
+//                                                        went would join the old row, and give it its own new seq. The
+//                                                        rows of that viewer with a seq at or before it go. One with a
+//                                                        deletedAt leaves its tombstone. Rows with something unsent stay,
+//                                                        and so do rows without a seq: no server had them
 //                                             a line     through veraDiaryMerge.mergeLines with pulled, its server times as
 //                                                        they came. A row keeps the rawId it has; a new one gets the candidate
 //                                                        that matches, or null, and goes through mergeLines(null, …): a
@@ -159,10 +164,7 @@
 //                                                        that are read with it: each with something unsent becomes
 //                                                        settled(row, line, …), and when that leaves nothing unsent it gets
 //                                                        the higher of the two seqs
-//                                             a viewer   the rest of its record is kept. Then what emptiedSeq says went:
-//                                                        rows of that viewer with a seq at or before it. One with a
-//                                                        deletedAt leaves its tombstone. Rows with something unsent stay,
-//                                                        and so do rows without a seq: no server had them.
+//                                             a viewer   the rest of its record is kept.
 //                                                        A record that isn't deleted takes the rejected VIEWER_DELETED off the
 //                                                        rows made under that id (madeUnder, else viewer), or under one
 //                                                        whose heard aliases lead to it: they are sent again

@@ -102,6 +102,18 @@ describe("the in-memory /diary", () => {
     assert.deepEqual([copies.map((copy) => [copy.id, copy.lines]), lines, viewers.map((v) => v.deletedAt)], [[[id(1), []]], [], [T]]);
   });
 
+  test("a part that a job left as it was isn't handed out again", () => {
+    let tidy = "close";
+    const { ask, pull } = setup({ tidy: () => tidy });
+    ask("upload", { lines: [line(1), far(2, 2)] });
+    const { cursor } = pull();
+    tidy = "";
+    ask("deleteAll", { viewers: ["kid"] });
+    assert.deepEqual(pull(cursor).copies, []);
+    ask("rekeyViewer", { from: "main", to: "kid" });
+    assert.equal(pull(cursor).copies.length, 2, "and one that it changed is");
+  });
+
   test("a round has every Delete all, also of a record that moved behind the lines", () => {
     const { ask, pull } = setup({ pullBytes: 0, tidy: () => "close" });
     ask("deleteAll", { viewers: ["main"], at: T - 86400000 });
@@ -710,6 +722,45 @@ describe("the in-memory /diary", () => {
     const held = [...away.lines, ...back.lines].filter((l) => l.viewer === "main");
     assert.deepEqual(held.filter((l) => l.seq > emptiedSeq).map((l) => l.id), [id(3)]);
     assert.deepEqual(held.filter((l) => l.seq <= emptiedSeq).map((l) => l.id), [id(1)]);
+  });
+
+  test("a line made again under an id that went: its old row has to go before the line is looked at", () => {
+    const { ask, pull, at } = setup();
+    ask("upload", { lines: [line(1)] });
+    const [old] = pull().lines;
+    ask("hideViewer", { viewer: "main" });
+    at(T + contract.NUMBERS.HARD_DELETE_MS);
+    ask("restoreViewer", { viewer: "main" });
+    ask("upload", { lines: [line(1, { start: T, end: T, editedAt: T })] });
+    ask("hideViewer", { viewer: "main" }); // moves the record behind the line
+    const { lines: [made], viewers: [{ emptiedSeq, seq }] } = pull(old.seq);
+    assert.ok(old.seq <= emptiedSeq && emptiedSeq < made.seq && made.seq < seq);
+    assert.notEqual(made.serverStart, old.serverStart);
+  });
+
+  test("a hidden viewer that was merged away is never emptied", () => {
+    const { ask, pull, at } = setup();
+    ask("upload", { lines: [line(1, { viewer: "old" })] });
+    ask("hideViewer", { viewer: "old" });
+    ask("rekeyViewer", { from: "old", to: "main" });
+    const { cursor } = pull();
+    at(T + contract.NUMBERS.HARD_DELETE_MS);
+    assert.equal(ask("pull", { cursor }).body.seq, cursor, "nothing was saved");
+  });
+
+  test("lines on their way with a sync at the press of Delete all outlive it when their answer isn't waited for", () => {
+    const { server, ask, at } = setup();
+    ask("upload", { lines: [line(1)] });
+    const { salt, seq: cursor } = ask("pull").body;
+    const liked = line(1, { opinion: "like", opinionAt: T });
+    at(T + 9000);
+    const answer = server.along({ v: 1, salt, cursor, sentAt: T, lines: [liked] }, "a");
+    ask("deleteAll", { viewers: ["main"], at: T + 1000, sentAt: T + 9000 });
+    assert.equal(server.lines("main", "a")[0].opinion, "like");
+    // Waited for, it says which time the second Delete all needs (sync.js, run)
+    const { serverOpinionAt } = contract.stamped(liked, { sentAt: T, now: answer.now });
+    ask("deleteAll", { viewers: ["main"], serverAt: serverOpinionAt });
+    assert.deepEqual(server.lines("main", "a"), []);
   });
 
   test("over HTTP the key is the account, and a failure lasts one request", async () => {

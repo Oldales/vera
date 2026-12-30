@@ -185,7 +185,8 @@ export function createDiaryFake({
 
     // The Worker's hourly job, each a save of its own
     for (const [viewer, v] of account.viewers) {
-      if (v.state !== "hidden" || time - v.stateAt < NUMBERS.HARD_DELETE_MS) continue;
+      // One that was merged away has no lines to go
+      if (v.state !== "hidden" || kept(viewer) !== viewer || time - v.stateAt < NUMBERS.HARD_DELETE_MS) continue;
       save(() => {
         sweep(account, account.seq, (lines) => lines.flatMap((line) => {
           if (line.viewer !== viewer || contract.isTombstone(line)) return [line];
@@ -217,7 +218,7 @@ export function createDiaryFake({
           if (!left) return refuse(REJECT.BEFORE_DELETE);
           good.push([left, results[i], sent]);
         });
-        // Only a line that is new here can be one too many
+        // Only a line that is new here can be one too many. (The count is always right here: contract.js, LINES)
         const changed = new Map();
         const linesOf = (id) => changed.get(id) ?? read(account, id).lines;
         let held = count(all(account));
@@ -259,9 +260,8 @@ export function createDiaryFake({
         }
         // A part as it is stored, whatever recent has of it by now. Only one with jobs waiting is opened
         for (let part = from ?? 0; part < NUMBERS.PARTS; part++) {
-          const waits = jobsOf(account, part).length > 0;
-          const copies = [...(waits ? opened(account, part) : account.parts[part])];
-          if (!copies.length || (!waits && copies.every(([, copy]) => copy.seq <= cursor))) continue;
+          const copies = [...(jobsOf(account, part).length ? opened(account, part) : account.parts[part])];
+          if (copies.every(([, copy]) => copy.seq <= cursor)) continue;
           const next = packed(copies);
           if (answer.packs.length && JSON.stringify([...answer.packs, next]).length > pullBytes) { answer.part = part; break; }
           answer.packs.push(next);

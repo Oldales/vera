@@ -952,9 +952,32 @@ theorem back_after_gone_records (s : Server) (v start : Nat) (hc : s.cut v < sta
 
 /-! A device that was offline from the hide to the restore only ever pulls "restored", so the state alone never tells it
 that its copies are gone from the server. The record keeps the `seq` of the hard delete (`emptiedSeq`), and the device
-drops the rows of that viewer whose `seq` is at or before it. When the emptied viewer is merged into another later, the
-aliases that end there carry the same number: the device may still hold lines under any of those ids. A line it drops that
-had been moved, and not emptied, comes back in the same pull (`moved_lines_are_pulled`). -/
+drops the rows of that viewer whose `seq` is at or before it, before it looks at the lines of the pull
+(`emptied_before_lines`). Aliases carry no such number: what the device still has under an id that was merged away goes when
+the pull is done, and a line that had been moved comes in the same pull (`moved_lines_are_pulled`). -/
+
+/-- A row as a device has it: the number it came with, and what it is made of. -/
+structure Held where
+  seq : Nat
+  parts : List Nat
+
+def emptiedAt (e : Nat) (h : Option Held) : Option Held := h.filter fun r => decide (e < r.seq)
+
+/-- A pulled line joins the row that is there, and the row has the line's number from then on. -/
+def joinedWith (h : Option Held) (line : Held) : Held :=
+  match h with
+  | some r => ⟨max r.seq line.seq, r.parts ++ line.parts⟩
+  | none => line
+
+/-- A line that went and was made again under the same id: when the row goes first the device has the line as the server
+    has it. The other way round the row has the new number by then, and keeps what had gone. -/
+theorem emptied_before_lines (e : Nat) (row line : Held) (went : row.seq ≤ e) (since : e < line.seq) :
+    joinedWith (emptiedAt e (some row)) line = line ∧
+    emptiedAt e (some (joinedWith (some row) line)) = some ⟨line.seq, row.parts ++ line.parts⟩ := by
+  constructor
+  · simp [emptiedAt, joinedWith, Option.filter, Nat.not_lt.mpr went]
+  · have : max row.seq line.seq = line.seq := by omega
+    simp [emptiedAt, joinedWith, Option.filter, this, since]
 
 /-- Every line the server had then is at or before it, whatever `seq` a device holds it with... -/
 theorem emptied_covers_what_went (s : Server) (now : Nat) (h : Settled s) (r : Row) (hr : r ∈ s.rows) :

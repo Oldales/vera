@@ -26344,8 +26344,9 @@ function veraLogText(kind, code, details) {
 //                                           finished is dropped: nothing of it was used.
 //                                           The order inside a round: first the deletedAt of every viewer record, because a
 //                                           line can have been joined from another id since that Delete all
-//                                           (deletes_before_lines), then everything by seq, and with one seq aliases, lines,
-//                                           viewers, markers.
+//                                           (deletes_before_lines). Then every emptiedSeq, because a line can have been made
+//                                           again under an id that went (emptied_before_lines). Then everything by seq, and
+//                                           with one seq aliases, lines, viewers, markers.
 //                                           emptiedSeq: the seq of the viewer's last hard delete. It stays after a restore,
 //                                           so a device that was away for both still drops what went: that viewer's rows with
 //                                           a seq at or before it. A row with a deletedAt leaves its tombstone, and one with
@@ -26520,7 +26521,9 @@ const veraDiaryContract = (() => {
     ALONG_LINES: 20,                      // with a /sync; more go to /diary by themselves
     PULL_BYTES: 1024 * 1024,              // of packs in one answer, unless a single one is larger
     HISTORY_ROWS: 200,
-    LINES: 16000,                         // an account. New ones are refused past it; deletes past twice that
+    LINES: 16000,                         // an account. New ones are refused past it; deletes past twice that. While
+                                          // a job hasn't reached every part (diary.sql) the count can be too high: then
+                                          // new ones go in until twice that too, or a Delete all would leave no room yet
     SIDE_ROWS: 500,                       // aliases, viewer records and markers together; a Delete all: twice that
     PARTS: 32,                            // the Worker's rows for an account's lines (partOf)
     RECENT_LINES: 60,                     // … and about as many as it keeps by themselves, the ones changed last
@@ -27062,8 +27065,8 @@ const veraDiaryMerge = Object.freeze({
 //   apply({ lines, viewers, aliases, markers, upto, more }) -> Promise<{ changed, more }>    a whole round of a pull
 //                                           (contract.js): lines is what newestCopies gives, upto the cursor to save, more
 //                                           whether the last answer's seq was past it. All in one transaction: a cursor saved without its rows would skip them. First the deletedAt
-//                                           of every viewer record in it, then all four as one list by seq, with one seq
-//                                           aliases, lines, viewers, markers. changed: how many rows. more: pull again from the saved
+//                                           of every viewer record in it, then their emptiedSeq, then all four as one list by
+//                                           seq, with one seq aliases, lines, viewers, markers. changed: how many rows. more: pull again from the saved
 //                                           cursor, because the round says so or because the cursor went back to 0.
 //                                             a deletedAt    kept, and removeBefore with it, before any line: a line can have
 //                                                        been joined from another id since, and a waiting rating would go
@@ -27073,6 +27076,11 @@ const veraDiaryMerge = Object.freeze({
 //                                                        waited had won from the pulled one, which isn't here any more, and
 //                                                        the Worker can still have that. The next time nothing is left to
 //                                                        take, so this ends
+//                                             an emptiedSeq    before any line too: a line made again under an id that
+//                                                        went would join the old row, and give it its own new seq. The
+//                                                        rows of that viewer with a seq at or before it go. One with a
+//                                                        deletedAt leaves its tombstone. Rows with something unsent stay,
+//                                                        and so do rows without a seq: no server had them
 //                                             a line     through veraDiaryMerge.mergeLines with pulled, its server times as
 //                                                        they came. A row keeps the rawId it has; a new one gets the candidate
 //                                                        that matches, or null, and goes through mergeLines(null, …): a
@@ -27080,10 +27088,7 @@ const veraDiaryMerge = Object.freeze({
 //                                                        that are read with it: each with something unsent becomes
 //                                                        settled(row, line, …), and when that leaves nothing unsent it gets
 //                                                        the higher of the two seqs
-//                                             a viewer   the rest of its record is kept. Then what emptiedSeq says went:
-//                                                        rows of that viewer with a seq at or before it. One with a
-//                                                        deletedAt leaves its tombstone. Rows with something unsent stay,
-//                                                        and so do rows without a seq: no server had them.
+//                                             a viewer   the rest of its record is kept.
 //                                                        A record that isn't deleted takes the rejected VIEWER_DELETED off the
 //                                                        rows made under that id (madeUnder, else viewer), or under one
 //                                                        whose heard aliases lead to it: they are sent again
@@ -27558,10 +27563,14 @@ function createDiaryQueue(_host, _parts) {
 //   heard(body, answer) -> Promise<void>          what the /sync that had `body` brought: its `diary`, undefined when it had none,
 //                                                 null when the request failed. results: queue.settle. Then run() when
 //                                                 there is something to pull (seq past the cursor, another salt, behind) or
-//                                                 something is still waiting. undefined: nothing, everything waits
+//                                                 something is still waiting. undefined: nothing, everything waits.
+//                                                 Its skew is saved first, as in run
 //   run({ why }) -> Promise<boolean>              queued operations, then pulls (each a round, contract.js), then uploads.
-//                                                 One request at a time. Every answer's skew is saved before anything else
-//                                                 in it is used.
+//                                                 One request at a time, and a /sync that went with lines is one: the run
+//                                                 starts once heard() is done with it. A Delete all pressed meanwhile would
+//                                                 else be answered and off the outbox before those lines' answer, and nothing
+//                                                 would tell that one of them got a later time than the press (below).
+//                                                 Every answer's skew is saved before anything else in it is used.
 //                                                 The pull comes before the lines, so a new salt is noticed before a line
 //                                                 goes out under an old id, and an upload whose answer was lost before a
 //                                                 newer write goes out (veraDiaryContract.settled). A round is kept here

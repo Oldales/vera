@@ -2312,8 +2312,9 @@ async function keepLogs(request, env, account) {
 //                                           finished is dropped: nothing of it was used.
 //                                           The order inside a round: first the deletedAt of every viewer record, because a
 //                                           line can have been joined from another id since that Delete all
-//                                           (deletes_before_lines), then everything by seq, and with one seq aliases, lines,
-//                                           viewers, markers.
+//                                           (deletes_before_lines). Then every emptiedSeq, because a line can have been made
+//                                           again under an id that went (emptied_before_lines). Then everything by seq, and
+//                                           with one seq aliases, lines, viewers, markers.
 //                                           emptiedSeq: the seq of the viewer's last hard delete. It stays after a restore,
 //                                           so a device that was away for both still drops what went: that viewer's rows with
 //                                           a seq at or before it. A row with a deletedAt leaves its tombstone, and one with
@@ -2488,7 +2489,9 @@ const veraDiaryContract = (() => {
     ALONG_LINES: 20,                      // with a /sync; more go to /diary by themselves
     PULL_BYTES: 1024 * 1024,              // of packs in one answer, unless a single one is larger
     HISTORY_ROWS: 200,
-    LINES: 16000,                         // an account. New ones are refused past it; deletes past twice that
+    LINES: 16000,                         // an account. New ones are refused past it; deletes past twice that. While
+                                          // a job hasn't reached every part (diary.sql) the count can be too high: then
+                                          // new ones go in until twice that too, or a Delete all would leave no room yet
     SIDE_ROWS: 500,                       // aliases, viewer records and markers together; a Delete all: twice that
     PARTS: 32,                            // the Worker's rows for an account's lines (partOf)
     RECENT_LINES: 60,                     // … and about as many as it keeps by themselves, the ones changed last

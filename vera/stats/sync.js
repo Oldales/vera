@@ -11,10 +11,14 @@
 //   heard(body, answer) -> Promise<void>          what the /sync that had `body` brought: its `diary`, undefined when it had none,
 //                                                 null when the request failed. results: queue.settle. Then run() when
 //                                                 there is something to pull (seq past the cursor, another salt, behind) or
-//                                                 something is still waiting. undefined: nothing, everything waits
+//                                                 something is still waiting. undefined: nothing, everything waits.
+//                                                 Its skew is saved first, as in run
 //   run({ why }) -> Promise<boolean>              queued operations, then pulls (each a round, contract.js), then uploads.
-//                                                 One request at a time. Every answer's skew is saved before anything else
-//                                                 in it is used.
+//                                                 One request at a time, and a /sync that went with lines is one: the run
+//                                                 starts once heard() is done with it. A Delete all pressed meanwhile would
+//                                                 else be answered and off the outbox before those lines' answer, and nothing
+//                                                 would tell that one of them got a later time than the press (below).
+//                                                 Every answer's skew is saved before anything else in it is used.
 //                                                 The pull comes before the lines, so a new salt is noticed before a line
 //                                                 goes out under an old id, and an upload whose answer was lost before a
 //                                                 newer write goes out (veraDiaryContract.settled). A round is kept here

@@ -9,6 +9,7 @@
 -- a part only together with its head (SyncStoreSpec, save_on_what_is_there). seq: how many saves there were, the pull
 -- cursor. info: JSON with the viewers' records, the aliases, the markers, the number of lines, and `jobs`: what was done to every
 -- line (Delete all, a merge of viewers, emptying one after 30 days) and hasn't reached every part yet, with all it needs.
+-- The number of lines counts a part as it is stored, so it can be too high while a job waits (contract.js, LINES).
 -- due: when the hourly job has something to do here (a hidden viewer to empty, jobs waiting), else NULL
 CREATE TABLE IF NOT EXISTS diary_heads (
   account TEXT PRIMARY KEY,

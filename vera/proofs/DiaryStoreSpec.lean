@@ -18,7 +18,12 @@
     than the line has now, never the same one with something else in it.
   * `nothing_is_left_out`: a pull hands out the recent lines first and the parts after, in requests of their own, and others
     can save in between. A line that wasn't changed since the first of them is in one of the answers as it is.
-  * `pull_brings_it`, `up_to_date`: so a device that keeps the copy with the highest `seq`, and asks on until nothing was saved in between, has the diary.
+  * `pull_brings_it`, `up_to_date`: so a device that keeps the copy with the highest `seq`, and asks on until nothing was saved
+    in between, has every line there is.
+  * An id with no lines left is forgotten when its part is written (`Move.gone`), or a Delete all would leave thousands of empty
+    ones. From then on nothing here tells a device that they went. Only a Delete all and the emptying of a viewer take the last
+    line of an id, and both stand in that viewer's record, which the device goes by before it looks at any line
+    (`deletes_before_lines` in WatchDiarySpec, `emptied_before_lines` in ProfileIsolationSpec).
   * `own_save_is_known`: a device that had everything, and whose lines were the very next save, has everything again without
     a pull. That is what lets lines go along with a sync, and why the service takes them there only from such a device.
   What a device does with a line it has changed itself is WatchDiarySpec's (`converges`). That a save goes in only when nothing changed since
@@ -137,6 +142,10 @@ def Store.close (s : Store α) (p : Nat) : Store α :=
 
 def Store.forget (s : Store α) : Store α := { s with jobs := [], done := fun _ => 0 }
 
+/-- An id with no lines left isn't kept. -/
+def Store.gone (s : Store α) (k : Nat) : Store α := { s with part := fun i => if i = k then none else s.part i }
+def Flat.gone (w : Flat α) (k : Nat) : Flat α := { w with lines := fun i => if i = k then nothing else w.lines i }
+
 /-- What can happen to the rows, and to the plain list with it. -/
 inductive Move : Store α × Flat α → Store α × Flat α → Prop
   | write (s : Store α) (w : Flat α) (f : Change α) (changed : Nat → Bool) (hf : Honest (w.n + 1) f)
@@ -148,6 +157,8 @@ inductive Move : Store α × Flat α → Store α × Flat α → Prop
   | catchUp (s : Store α) (w : Flat α) (p : Nat) : Move (s, w) (s.catchUp home p, w)
   | close (s : Store α) (w : Flat α) (p : Nat) : Move (s, w) (s.close home p, w)
   | forget (s : Store α) (w : Flat α) (all : ∀ p, s.done p = s.jobs.length) : Move (s, w) (s.forget, w)
+  | gone (s : Store α) (w : Flat α) (k : Nat) (closed : s.recent k = none) (empty : (w.lines k).lines = nothing.lines) :
+      Move (s, w) (s.gone k, w.gone nothing k)
 
 inductive Moves : Store α × Flat α → Store α × Flat α → Prop
   | none (x : Store α × Flat α) : Moves x x
@@ -156,6 +167,7 @@ inductive Moves : Store α × Flat α → Store α × Flat α → Prop
 /-- The rows say what the plain list says, and what else is still in a part can be told to be older. -/
 structure Same (x : Store α × Flat α) : Prop where
   fits : Fits x.2
+  first : nothing.seq ≤ x.2.n
   number : x.1.n = x.2.n
   reads : ∀ i, x.1.read nothing home i = x.2.lines i
   had : ∀ p, x.1.done p ≤ x.1.jobs.length
@@ -198,7 +210,7 @@ theorem opened_is_right (x : Store α × Flat α) (h : Same nothing home x) (i :
 theorem same_move {x y : Store α × Flat α} (h : Same nothing home x) (st : Move nothing home x y) : Same nothing home y := by
   cases st with
   | write s w f changed hf yes no =>
-    refine ⟨save_fits w f hf h.fits, by show s.n + 1 = w.n + 1; have := h.number; simp only at this; omega, ?_, h.had, h.quiet, ?_⟩
+    refine ⟨save_fits w f hf h.fits, Nat.le_succ_of_le h.first, by show s.n + 1 = w.n + 1; have := h.number; simp only at this; omega, ?_, h.had, h.quiet, ?_⟩
     · intro i
       have hr := h.reads i
       simp only at hr
@@ -216,7 +228,7 @@ theorem same_move {x y : Store α × Flat α} (h : Same nothing home x) (st : Mo
     · intro i c hp
       exact old_stays h.fits (Later.save f (Later.same w) hf) c i (h.old i c hp)
   | sweep s w j hj quiet =>
-    refine ⟨save_fits w j hj h.fits, by show s.n + 1 = w.n + 1; have := h.number; simp only at this; omega, ?_, ?_, ?_, ?_⟩
+    refine ⟨save_fits w j hj h.fits, Nat.le_succ_of_le h.first, by show s.n + 1 = w.n + 1; have := h.number; simp only at this; omega, ?_, ?_, ?_, ?_⟩
     · intro i
       have hr := h.reads i
       have hd := h.had (home i)
@@ -246,7 +258,7 @@ theorem same_move {x y : Store α × Flat α} (h : Same nothing home x) (st : Mo
     · intro i c hp
       exact old_stays h.fits (Later.save j (Later.same w) hj) c i (h.old i c hp)
   | catchUp s w p =>
-    refine ⟨h.fits, h.number, ?_, ?_, h.quiet, ?_⟩
+    refine ⟨h.fits, h.first, h.number, ?_, ?_, h.quiet, ?_⟩
     · intro i
       have hr := h.reads i
       have ho := (opened_is_right nothing home (s, w) h i).2
@@ -276,7 +288,7 @@ theorem same_move {x y : Store α × Flat α} (h : Same nothing home x) (st : Mo
       · exact Or.inl ((opened_is_right nothing home (s, w) h i).1 c hc')
       · exact h.old i c hc'
   | close s w p =>
-    refine ⟨h.fits, h.number, ?_, ?_, h.quiet, ?_⟩
+    refine ⟨h.fits, h.first, h.number, ?_, ?_, h.quiet, ?_⟩
     · intro i
       have hr := h.reads i
       have ho := (opened_is_right nothing home (s, w) h i).2
@@ -310,18 +322,45 @@ theorem same_move {x y : Store α × Flat α} (h : Same nothing home x) (st : Mo
         | none => simp only [hx] at hc'; exact Or.inl ((opened_is_right nothing home (s, w) h i).1 c hc')
       · exact h.old i c hc'
   | forget s w all =>
-    refine ⟨h.fits, h.number, ?_, fun _ => Nat.zero_le _, by intro j hj; simp [Store.forget] at hj, h.old⟩
+    refine ⟨h.fits, h.first, h.number, ?_, fun _ => Nat.zero_le _, by intro j hj; simp [Store.forget] at hj, h.old⟩
     intro i
     have hr := h.reads i
     simp only at hr
     unfold Store.read Store.waiting at hr
     rw [all (home i), List.drop_length] at hr
     exact hr
+  | gone s w k closed empty =>
+    refine ⟨?_, h.first, h.number, ?_, h.had, h.quiet, ?_⟩
+    · intro i
+      show (if i = k then nothing else w.lines i).seq ≤ w.n
+      split
+      · exact h.first
+      · exact h.fits i
+    · intro i
+      have hr := h.reads i
+      simp only at hr
+      show (match s.recent i with
+        | some c => c
+        | none => run (s.waiting home i) i ((if i = k then none else s.part i).getD nothing)) = if i = k then nothing else w.lines i
+      by_cases hk : i = k
+      · subst hk
+        simp only [closed, ite_true, Option.getD_none]
+        exact waiting_quiet nothing home s h.quiet i
+      · simp only [hk, ite_false]
+        exact hr
+    · intro i c hc
+      have hc' : (if i = k then none else s.part i) = some c := hc
+      split at hc'
+      · cases hc'
+      · rename_i hk
+        have := h.old i c hc'
+        unfold Old Flat.gone at *
+        simpa [hk] using this
 
 /-- An account without a diary: no rows, and an empty list. -/
 theorem same_at_first (n : Nat) (hn : nothing.seq ≤ n) :
     Same nothing home (⟨n, fun _ => none, fun _ => none, [], fun _ => 0⟩, ⟨n, fun _ => nothing⟩) :=
-  ⟨fun _ => hn, rfl, fun _ => rfl, fun _ => Nat.le_refl _, by simp, by simp⟩
+  ⟨fun _ => hn, hn, rfl, fun _ => rfl, fun _ => Nat.le_refl _, by simp, by simp⟩
 
 /-- However the changes and the tidying go through each other. -/
 theorem same_always {x y : Store α × Flat α} (h : Same nothing home x) (st : Moves nothing home x y) : Same nothing home y := by
@@ -329,14 +368,33 @@ theorem same_always {x y : Store α × Flat α} (h : Same nothing home x) (st : 
   | none => exact h
   | more _ m ih => exact same_move nothing home ih m
 
-theorem moves_later {x y : Store α × Flat α} (st : Moves nothing home x y) : Later x.2 y.2 := by
+/-- What isn't changed is the same, what is has a number that wasn't there before, and what went is gone. -/
+theorem moves_change {x y : Store α × Flat α} (h : Same nothing home x) (st : Moves nothing home x y) :
+    Fits y.2 ∧ x.2.n ≤ y.2.n ∧ ∀ i, y.2.lines i = x.2.lines i ∨ x.2.n < (y.2.lines i).seq ∨ y.2.lines i = nothing := by
+  have saved : ∀ (w : Flat α) (f : Change α), Honest (w.n + 1) f → x.2.n ≤ w.n →
+      (∀ i, w.lines i = x.2.lines i ∨ x.2.n < (w.lines i).seq ∨ w.lines i = nothing) →
+      ∀ i, f i (w.lines i) = x.2.lines i ∨ x.2.n < (f i (w.lines i)).seq ∨ f i (w.lines i) = nothing := by
+    intro w f hf hle h3 i
+    rcases hf i (w.lines i) with e | e
+    · rw [e]; exact h3 i
+    · right; left; omega
   induction st with
-  | none => exact Later.same _
-  | more _ m ih =>
+  | none => exact ⟨h.fits, Nat.le_refl _, fun _ => Or.inl rfl⟩
+  | more before m ih =>
+    have hy := (same_move nothing home (same_always nothing home h before) m).fits
+    obtain ⟨_, h2, h3⟩ := ih
+    refine ⟨hy, ?_⟩
     cases m with
-    | write s w f changed hf yes no => exact Later.save f ih hf
-    | sweep s w j hj quiet => exact Later.save j ih hj
-    | catchUp | close | forget => exact ih
+    | write s w f changed hf yes no => exact ⟨Nat.le_succ_of_le h2, saved w f hf h2 h3⟩
+    | sweep s w j hj quiet => exact ⟨Nat.le_succ_of_le h2, saved w j hj h2 h3⟩
+    | catchUp | close | forget => exact ⟨h2, h3⟩
+    | gone s w k closed empty =>
+      refine ⟨h2, fun i => ?_⟩
+      show (if i = k then nothing else w.lines i) = _ ∨ x.2.n < (if i = k then nothing else w.lines i).seq ∨
+        (if i = k then nothing else w.lines i) = nothing
+      split
+      · exact Or.inr (Or.inr rfl)
+      · exact h3 i
 
 -- What a pull hands out ------------------------------------------------------------------------------------------------------
 
@@ -363,7 +421,7 @@ theorem new_in_recent {x y : Store α × Flat α} (h : Same nothing home x) (st 
   induction st with
   | none => intro c hc; rw [hn] at hc; cases hc
   | @more b c' before m ih =>
-    have hle := (later_changes h.fits (moves_later nothing home before)).2.1
+    have hle := (moves_change nothing home h before).2.1
     intro c hc
     cases m with
     | write s w f changed hf yes no =>
@@ -394,17 +452,19 @@ theorem new_in_recent {x y : Store α × Flat α} (h : Same nothing home x) (st 
       · cases hc'
       · exact ih c hc'
     | forget s w all => exact ih c hc
+    | gone s w k closed empty => exact ih c hc
 
 /-- `x`: at the pull's first answer, which has `recent`. `y`: at the answer with the part of `i`. A line whose last change is
-    from before the first one is in one of the two, as it is. (One that is `nothing` has no lines.) -/
+    from before the first one is in one of the two, as it is. (`nothing` has the lowest number: such an id has no lines.) -/
 theorem nothing_is_left_out {x y : Store α × Flat α} (h : Same nothing home x) (st : Moves nothing home x y) (i : Nat)
     (some_ : nothing.seq < (y.2.lines i).seq) (before : (y.2.lines i).seq ≤ x.2.n) :
     x.1.recent i = some (y.2.lines i) ∨ y.1.handed home i = some (y.2.lines i) := by
   have hy := same_always nothing home h st
   have same : y.2.lines i = x.2.lines i := by
-    rcases (later_changes h.fits (moves_later nothing home st)).2.2 i with e | e
+    rcases (moves_change nothing home h st).2.2 i with e | e | e
     · exact e
     · omega
+    · rw [e] at some_; omega
   cases hx : x.1.recent i with
   | some c => left; rw [recent_is_right nothing home x h i c hx, same]
   | none =>
@@ -430,17 +490,25 @@ theorem nothing_is_left_out {x y : Store α × Flat α} (h : Same nothing home x
         simpa [run] using hs
       · exact hs
 
-end
-
 -- A device ---------------------------------------------------------------------------------------------------------------------
 
 /-- Of two copies of one id's lines the one with the higher number. -/
-def newer {α : Type} (a b : Copy α) : Copy α := if a.seq < b.seq then b else a
+def newer (a b : Copy α) : Copy α := if a.seq < b.seq then b else a
 
 /-- What it has after a pull: `had`, and every copy that came. -/
-def take {α : Type} (had : Copy α) (came : List (Copy α)) : Copy α := came.foldl newer had
+def take (had : Copy α) (came : List (Copy α)) : Copy α := came.foldl newer had
 
-theorem take_old {α : Type} (w : Flat α) (i : Nat) (came : List (Copy α)) (had : Copy α) (h : Old had w i)
+theorem take_low (came : List (Copy α)) (had : Copy α) (n : Nat) (h : had.seq ≤ n) (hc : ∀ c ∈ came, c.seq ≤ n) :
+    (take had came).seq ≤ n := by
+  induction came generalizing had with
+  | nil => exact h
+  | cons c cs ih =>
+    refine ih (newer had c) ?_ (fun d hd => hc d (by simp [hd]))
+    unfold newer; split
+    · exact hc c (by simp)
+    · exact h
+
+theorem take_old (w : Flat α) (i : Nat) (came : List (Copy α)) (had : Copy α) (h : Old had w i)
     (hc : ∀ c ∈ came, Old c w i) : Old (take had came) w i := by
   induction came generalizing had with
   | nil => exact h
@@ -451,7 +519,7 @@ theorem take_old {α : Type} (w : Flat α) (i : Nat) (came : List (Copy α)) (ha
     · exact h
 
 /-- Once it has the right one, no older one takes its place. -/
-theorem right_stays {α : Type} (w : Flat α) (i : Nat) (came : List (Copy α)) (hc : ∀ c ∈ came, Old c w i) :
+theorem right_stays (w : Flat α) (i : Nat) (came : List (Copy α)) (hc : ∀ c ∈ came, Old c w i) :
     take (w.lines i) came = w.lines i := by
   induction came with
   | nil => rfl
@@ -464,7 +532,7 @@ theorem right_stays {α : Type} (w : Flat α) (i : Nat) (came : List (Copy α)) 
     show take (newer (w.lines i) c) cs = w.lines i
     rw [this]; exact ih (fun d hd => hc d (by simp [hd]))
 
-theorem take_right {α : Type} (w : Flat α) (i : Nat) (came : List (Copy α)) (had : Copy α) (h : Old had w i)
+theorem take_right (w : Flat α) (i : Nat) (came : List (Copy α)) (had : Copy α) (h : Old had w i)
     (hc : ∀ c ∈ came, Old c w i) (hin : had = w.lines i ∨ w.lines i ∈ came) : take had came = w.lines i := by
   induction came generalizing had with
   | nil => rcases hin with e | e
@@ -485,53 +553,87 @@ theorem take_right {α : Type} (w : Flat α) (i : Nat) (came : List (Copy α)) (
           · rw [← e, ite_eq_left h]
         · exact Or.inr e
 
-/-- It has every line that was last changed at `cursor` or before. -/
-def Knows {α : Type} (d : Nat → Copy α) (cursor : Nat) (w : Flat α) : Prop :=
-  (∀ i, Old (d i) w i) ∧ ∀ i, (w.lines i).seq ≤ cursor → d i = w.lines i
+/-- What a device has of `i`. Nothing newer than there is; and while the diary has lines of `i`, a copy that is right or can be
+    told to be older, the right one when their last change was at `cursor` or before. Of an id that has none left it says
+    nothing: that is told by the viewers' records (`emptied_before_lines` in ProfileIsolationSpec, `deletes_before_lines` in
+    WatchDiarySpec). -/
+def Knows (i : Nat) (d : Copy α) (cursor : Nat) (w : Flat α) : Prop :=
+  d.seq ≤ w.n ∧ (nothing.seq < (w.lines i).seq → Old d w i ∧ ((w.lines i).seq ≤ cursor → d = w.lines i))
 
 /-- Also of the diary as it is later. -/
-theorem knows_stays {α : Type} {a b : Flat α} (h : Fits a) (st : Later a b) (d : Nat → Copy α) (cursor : Nat) (hc : cursor ≤ a.n)
-    (k : Knows d cursor a) : Knows d cursor b := by
-  refine ⟨fun i => old_stays h st (d i) i (k.1 i), fun i hi => ?_⟩
-  rcases (later_changes h st).2.2 i with e | e
-  · rw [e] at hi ⊢; exact k.2 i hi
-  · omega
+theorem knows_stays {x y : Store α × Flat α} (h : Same nothing home x) (st : Moves nothing home x y) (i : Nat) (d : Copy α)
+    (cursor : Nat) (hc : cursor ≤ x.2.n) (k : Knows nothing i d cursor x.2) : Knows nothing i d cursor y.2 := by
+  obtain ⟨_, hn, h3⟩ := moves_change nothing home h st
+  refine ⟨Nat.le_trans k.1 hn, fun some_ => ?_⟩
+  rcases h3 i with e | e | e
+  · unfold Old; rw [e] at some_ ⊢; exact k.2 some_
+  · have := k.1
+    exact ⟨Or.inr (by omega), fun hi => by omega⟩
+  · rw [e] at some_; omega
 
-/-- `came i`: every copy of `i` in the answers of one round, older ones too. `upto`: the number the first answer gave.
-    Ids whose number is at or before the cursor may be left out. -/
-theorem pull_brings_it {α : Type} (w : Flat α) (d : Nat → Copy α) (cursor upto : Nat) (k : Knows d cursor w)
-    (came : Nat → List (Copy α)) (hold : ∀ i, ∀ c ∈ came i, Old c w i)
-    (all : ∀ i, cursor < (w.lines i).seq → (w.lines i).seq ≤ upto → w.lines i ∈ came i) :
-    Knows (fun i => take (d i) (came i)) upto w := by
-  refine ⟨fun i => take_old w i (came i) (d i) (k.1 i) (hold i), fun i hi => ?_⟩
-  refine take_right w i (came i) (d i) (k.1 i) (hold i) ?_
-  by_cases hs : (w.lines i).seq ≤ cursor
-  · exact Or.inl (k.2 i hs)
-  · exact Or.inr (all i (by omega) hi)
+/-- One round of a pull, for the lines of `i`. `x`: at its first answer, which has `recent` and the number `x.2.n`, the round's
+    `upto`. `y`: at the answer with the part of `i`. `z`: whenever the device is done with it. Of the copies that came only
+    those up to that number count (`newestCopies`). Then it has everything that was last changed at that number or before. -/
+theorem pull_brings_it {x y z : Store α × Flat α} (h : Same nothing home x) (one : Moves nothing home x y)
+    (two : Moves nothing home y z) (i : Nat) (d : Copy α) (cursor : Nat) (hc : cursor ≤ x.2.n)
+    (k : Knows nothing i d cursor x.2) :
+    Knows nothing i (take d (((x.1.recent i).toList ++ (y.1.handed home i).toList).filter fun c => decide (c.seq ≤ x.2.n))) x.2.n z.2 := by
+  have hy := same_always nothing home h one
+  have hle := (moves_change nothing home h one).2.1
+  have ky := knows_stays nothing home h one i d cursor hc k
+  have old : nothing.seq < (y.2.lines i).seq → ∀ c ∈ ((x.1.recent i).toList ++ (y.1.handed home i).toList).filter
+      (fun c => decide (c.seq ≤ x.2.n)), Old c y.2 i := by
+    intro some_ c hin
+    rcases List.mem_append.mp (List.mem_filter.mp hin).1 with hr | hp
+    · have e := recent_is_right nothing home x h i c (by simpa using hr)
+      have low := h.fits i
+      rcases (moves_change nothing home h one).2.2 i with s | s | s
+      · exact Or.inl (by rw [e, s])
+      · exact Or.inr (by rw [e]; omega)
+      · rw [s] at some_; omega
+    · exact handed_out_is_old_or_right nothing home y hy i c (by simpa using hp)
+  refine knows_stays nothing home hy two i _ x.2.n hle ⟨?_, fun some_ => ⟨?_, fun hi => ?_⟩⟩
+  · refine take_low _ d y.2.n ky.1 (fun c hin => ?_)
+    have := (List.mem_filter.mp hin).2
+    simp only [decide_eq_true_eq] at this
+    omega
+  · exact take_old y.2 i _ d (ky.2 some_).1 (old some_)
+  · refine take_right y.2 i _ d (ky.2 some_).1 (old some_) (Or.inr ?_)
+    refine List.mem_filter.mpr ⟨List.mem_append.mpr ?_, by simpa using hi⟩
+    rcases nothing_is_left_out nothing home h one i some_ hi with e | e
+    · left; simp [e]
+    · right; simp [e]
 
-/-- It asks on until the last answer's number is the first one's. Then it has the diary as it is. -/
-theorem up_to_date {α : Type} (w : Flat α) (h : Fits w) (d : Nat → Copy α) (k : Knows d w.n w) : ∀ i, d i = w.lines i :=
-  fun i => k.2 i (h i)
+/-- It asks on until the last answer's number is the first one's. Then it has every line there is, as it is. -/
+theorem up_to_date (w : Flat α) (h : Fits w) (i : Nat) (d : Copy α) (k : Knows nothing i d w.n w)
+    (some_ : nothing.seq < (w.lines i).seq) : d = w.lines i :=
+  (k.2 some_).2 (h i)
 
 /-- It had everything (`prev` in the answer is its cursor), and what it sent was the next save. The answer has each line that
     became something else than was sent, so it knows all that this save changed. -/
-theorem own_save_is_known {α : Type} (w : Flat α) (h : Fits w) (d : Nat → Copy α) (k : Knows d w.n w) (f : Change α)
-    (sent : Nat → Bool) (only : ∀ i, sent i = false → f i (w.lines i) = w.lines i) :
-    Knows (fun i => if sent i then f i (w.lines i) else d i) (w.save f).n (w.save f) := by
-  have right : ∀ i, (if sent i then f i (w.lines i) else d i) = (w.save f).lines i := by
-    intro i
-    show _ = f i (w.lines i)
-    cases hs : sent i with
-    | true => simp
-    | false => simp only [Bool.false_eq_true, ite_false]; rw [only i hs]; exact up_to_date w h d k i
-  exact ⟨fun i => Or.inl (right i), fun i _ => right i⟩
+theorem own_save_is_known (w : Flat α) (h : Fits w) (i : Nat) (d : Copy α) (k : Knows nothing i d w.n w) (f : Change α)
+    (hf : Honest (w.n + 1) f) (sent : Bool) (only : sent = false → f i (w.lines i) = w.lines i) :
+    Knows nothing i (if sent then f i (w.lines i) else d) (w.save f).n (w.save f) := by
+  have hfit := save_fits w f hf h
+  cases sent with
+  | true => exact ⟨hfit i, fun _ => ⟨Or.inl rfl, fun _ => rfl⟩⟩
+  | false =>
+    have e : (w.save f).lines i = w.lines i := only rfl
+    refine ⟨Nat.le_succ_of_le k.1, fun some_ => ?_⟩
+    rw [e] at some_
+    have := up_to_date nothing w h i d k some_
+    exact ⟨Or.inl (by rw [e]; exact this), fun _ => by rw [e]; exact this⟩
 
-/-- When someone else saved in between, the number alone would hide it: line 0 was changed at 1, the device's own line 1 at
-    2, and a device that took 2 for its cursor would never ask for line 0. -/
-theorem a_gap_would_be_missed : ∃ (w : Flat Nat) (d : Nat → Copy Nat), Knows d 0 ⟨0, fun _ => ⟨0, 0⟩⟩ ∧ d 1 = w.lines 1 ∧ ¬ Knows d w.n w := by
-  refine ⟨⟨2, fun i => if i = 0 then ⟨1, 7⟩ else ⟨0, 0⟩⟩, fun _ => ⟨0, 0⟩, ⟨fun _ => Or.inl rfl, fun _ _ => rfl⟩, rfl, ?_⟩
+end
+
+/-- When someone else saved in between, the number alone would hide it. The device had the empty diary. Line 0 was changed at 1,
+    its own line 1 at 2, and with 2 for its cursor it would never ask for line 0. -/
+theorem a_gap_would_be_missed : ∃ (w : Flat Nat) (had : Nat → Copy Nat) (own : Copy Nat),
+    (∀ i, Knows ⟨0, 0⟩ i (had i) 0 ⟨0, fun _ => ⟨0, 0⟩⟩) ∧ own = w.lines 1 ∧ ¬ Knows ⟨0, 0⟩ 0 (had 0) w.n w := by
+  refine ⟨⟨2, fun i => if i = 0 then ⟨1, 7⟩ else ⟨2, 8⟩⟩, fun _ => ⟨0, 0⟩, ⟨2, 8⟩,
+    fun i => ⟨Nat.le_refl _, fun _ => ⟨Or.inl rfl, fun _ => rfl⟩⟩, rfl, ?_⟩
   intro k
-  have := k.2 0 (by simp)
+  have := (k.2 (by simp)).2 (by simp)
   simp at this
 
 end DiaryStore
