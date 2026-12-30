@@ -5,13 +5,16 @@
 //   GH_TOKEN=... node vera/beta-lineage.mjs --repo Oldales/vera --run 56 --offset 300 --branch beta/foo [--drops "<sha> ..."]
 //   node vera/beta-lineage.mjs --repo Oldales/vera --have <ref> --want <ref>     (what of <want> isn't in <have>)
 //
-// To leave something out on purpose: a line "Beta-drops: <sha> <why>" in a commit message of the new beta.
+// To leave something out on purpose: a line "Beta-drops: <sha> [<sha> ...] <why>" in a commit message of the new beta.
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
 
 const MAX_LISTED = 25;
 const SHA_RE = /^[0-9a-f]{7,40}$/i;
+/** What "publish" in beta.yml waits for: with one of these failed, nothing comes out */
+export const PUBLISH_NEEDS = ["check", "js-tests", "android-tests", "android-mobile", "android-tv"];
 
 function git(args, cwd) {
     const r = spawnSync("git", args, { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
@@ -39,14 +42,19 @@ function commits(args, cwd) {
 /** The commits named in "Beta-drops:" lines of what `have` has over `want` */
 export function namedDrops(have, want, cwd) {
     const raw = git(["log", "--format=%B", `${want}..${have}`], cwd);
-    return [...raw.matchAll(/^Beta-drops:[ \t]*(\S+)/gim)].map((m) => m[1]).filter((s) => SHA_RE.test(s));
+    return [...raw.matchAll(/^Beta-drops:(.*)$/gim)].flatMap((m) => {
+        const words = m[1].split(/[\s,]+/).filter(Boolean);
+        const why = words.findIndex((w) => !SHA_RE.test(w));
+        return why < 0 ? words : words.slice(0, why);
+    });
 }
 
 /**
  * The commits of `want` whose work isn't in `have`. Work counts as there when the commit itself is, when the same change is
  * (a cherry-pick), or when a pull request it was part of is merged and that merge is in `have`: ours are squashed, so the
  * commits themselves never reach main. A pull request merged into another one's branch counts with that one (#196 in #198).
- * `pullsOf(sha)` answers with GitHub's pull requests of a commit, `pullsFrom(branch)` with those made from a branch.
+ * `pullsOf(sha)` answers with GitHub's pull requests of a commit, `pullsFrom(branch)` with those made from a branch, whose
+ * last commits have to be in this clone.
  */
 export async function missingWork({ have, want, cwd, pullsOf, pullsFrom = async () => [], drops = [] }) {
     if (contains(have, want, cwd)) return [];
@@ -64,8 +72,9 @@ export async function missingWork({ have, want, cwd, pullsOf, pullsFrom = async 
         for (const p of merged) {
             const branch = p.base?.ref;
             if (!branch || branch === "main" || from.includes(branch)) continue;
-            // (only what was merged later has this one in it)
-            const outer = (await once(`from ${branch}`, () => pullsFrom(branch))).filter((o) => o.merged_at >= p.merged_at);
+            // (the branch may have been reset and used again since: only a pull request whose last commit has this one counts)
+            const outer = (await once(`from ${branch}`, () => pullsFrom(branch)))
+                .filter((o) => o.merged_at && contains(o.head.sha, p.merge_commit_sha, cwd));
             if (await landed(outer, [...from, branch])) return true;
         }
         return false;
@@ -94,6 +103,11 @@ export function betasBefore({ tags, runs, run, offset, branch }) {
     return [...out, ...building];
 }
 
+/** Whether a run that isn't over can still bring out a beta: the iPhone's build goes on for long after a test has failed */
+export function canStillPublish(jobs) {
+    return !jobs.some((j) => PUBLISH_NEEDS.includes(j.name) && j.status === "completed" && j.conclusion !== "success");
+}
+
 export function describe(name, missing) {
     const lines = missing.slice(0, MAX_LISTED).map((c) => `  ${c.sha.slice(0, 8)} ${c.subject}`);
     if (missing.length > MAX_LISTED) lines.push(`  ... and ${missing.length - MAX_LISTED} more`);
@@ -112,16 +126,21 @@ function github(repo, token) {
 }
 
 async function main() {
-    const arg = (name) => {
-        const at = process.argv.indexOf(`--${name}`);
-        return at < 0 ? "" : process.argv[at + 1] || "";
-    };
+    const names = ["repo", "run", "offset", "branch", "drops", "have", "want"];
+    const { values } = parseArgs({ options: Object.fromEntries(names.map((n) => [n, { type: "string", default: "" }])) });
+    const arg = (name) => values[name];
     const cwd = process.cwd();
     const repo = arg("repo");
     if (!repo) throw new Error("--repo owner/name is needed");
     const api = github(repo, process.env.GH_TOKEN);
-    const pullsOf = (sha) => api(`commits/${sha}/pulls`);
-    const pullsFrom = (branch) => api(`pulls?state=closed&per_page=100&head=${encodeURIComponent(`${repo.split("/")[0]}:${branch}`)}`);
+    const pullsOf = (sha) => api(`commits/${sha}/pulls?per_page=100`);
+    const pullsFrom = async (branch) => {
+        const pulls = await api(`pulls?state=closed&per_page=100&head=${encodeURIComponent(`${repo.split("/")[0]}:${branch}`)}`);
+        // (their branches are often gone: GitHub keeps the last commit under the pull request's number)
+        const gone = pulls.filter((p) => p.merged_at && !hasCommit(p.head.sha, cwd)).map((p) => `refs/pull/${p.number}/head`);
+        if (gone.length) git(["fetch", "--quiet", "origin", ...gone], cwd);
+        return pulls;
+    };
     const drops = arg("drops").split(/[\s,]+/).filter(Boolean);
 
     if (arg("have")) {
@@ -134,7 +153,13 @@ async function main() {
     if (!Number.isInteger(run) || run < 1 || !Number.isInteger(offset)) throw new Error("--run and --offset have to be numbers");
     const problems = [];
     if (!contains("HEAD", "origin/main", cwd)) problems.push(describe("main", commits(["HEAD..origin/main"], cwd)));
-    const { workflow_runs: runs } = await api("actions/workflows/beta.yml/runs?per_page=50");
+    // The runs first, the tags after: a beta that comes out in between is seen as one or the other (`every_beta_seen`)
+    const { workflow_runs: all } = await api("actions/workflows/beta.yml/runs?per_page=50");
+    git(["fetch", "--quiet", "--force", "origin", "refs/tags/beta-*:refs/tags/beta-*"], cwd);
+    const runs = [];
+    for (const r of all.filter((r) => r.status !== "completed" && r.run_number < run)) {
+        if (canStillPublish((await api(`actions/runs/${r.id}/jobs?per_page=100`)).jobs)) runs.push(r);
+    }
     const tags = git(["tag", "--list", "beta-*"], cwd).split(/\r?\n/).filter(Boolean);
     for (const before of betasBefore({ tags, runs, run, offset, branch: arg("branch") })) {
         if (!hasCommit(before.ref, cwd)) git(["fetch", "--quiet", "origin", before.ref], cwd);
@@ -146,7 +171,8 @@ async function main() {
     console.log(`::error::This beta would take work away again. ${problems.map((p) => p.split("\n")[0].replace(/:$/, "")).join("; ")}`);
     console.log(problems.join("\n\n"));
     console.log("\nMerge main and the beta's commit named above into this branch (git merge, not cherry-pick) and push again.");
-    console.log('To leave a change out on purpose, put "Beta-drops: <sha> <why>" in a commit message, one line each.');
+    console.log('To leave a change out on purpose, or when it is in under another commit (rebased since), put "Beta-drops: <sha> <why>" in a');
+    console.log("commit message, or its SHA in the drops field when starting the beta by hand.");
     return 1;
 }
 

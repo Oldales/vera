@@ -13,6 +13,8 @@
     5. Up Next's place, countdown and "Watch credits", parts skipped on their own, and what the end goes on to.
     6. A watch party's guest waits at the end for the host.
     7. The subtitles a title remembers: only ever a better fit, never another language.
+    9. Remove black bars: a picture that opens up is never left cut, and only bars leave the screen.
+    10. The layer's clock runs by itself, and picture in picture's time range is placed on it.
 -/
 
 namespace PlayerControls
@@ -523,5 +525,190 @@ theorem turning_into_held_landscape_releases_hold (p : Bool) :
 theorem opposite_orientation_keeps_hold :
     releaseHeldOrientation .portrait false true = .portrait ∧
     releaseHeldOrientation .landscape true false = .landscape := ⟨rfl, rfl⟩
+
+
+/-! ## Section 9: Remove black bars (`PictureZoom.kt` parity; the bars come from mpv's video output)
+
+    Bars are in thousandths of the picture's height or width, times in ms. Android measures once; here the video output
+    goes on saying when they change, so a film that opens up (IMAX scenes) is never left cut. -/
+
+/-- A difference this small isn't worth moving the picture for. -/
+def barSliver : Nat := 4
+/-- Wider bars have to stay this long: a dark scene can look like them for a moment. -/
+def barHoldMs : Nat := 4000
+
+/-- The same on both sides, or it's a dark edge of this picture rather than bars. -/
+def evenBar (one other : Nat) : Nat := min one other
+
+theorem even_bar_is_never_more_than_either (a b : Nat) : evenBar a b ≤ a ∧ evenBar a b ≤ b :=
+  ⟨Nat.min_le_left a b, Nat.min_le_right a b⟩
+
+/-- One axis: what is cut now, and wider bars that are waited for: how wide at least, since when, and how wide at last.
+    The video output says a width once, so the last one is kept. The time only goes on while the video plays: a paused
+    picture says nothing about the next one. -/
+structure BarCut where
+  cut : Option Nat
+  waiting : Option (Nat × Nat × Nat)
+  deriving DecidableEq, Repr
+
+def noCut : BarCut := { cut := none, waiting := none }
+
+/-- The video output says the bars are `m` wide. -/
+def hearBars (st : BarCut) (m now : Nat) : BarCut :=
+  match st.cut with
+  | none => { cut := some m, waiting := none }
+  | some c =>
+    if m + barSliver < c then { cut := some m, waiting := none }
+    else if c + barSliver < m then
+      match st.waiting with
+      | none => { cut := some c, waiting := some (m, now, m) }
+      | some (w, since, _) => { cut := some c, waiting := some (min w m, since, m) }
+    else { cut := some c, waiting := none }
+
+/-- Looked at once a second: wider bars that stayed are cut. Wider ones still, from later on, have to stay as long. -/
+def settleBars (st : BarCut) (now : Nat) : BarCut :=
+  match st.waiting with
+  | none => st
+  | some (w, since, last) =>
+    if since + barHoldMs ≤ now then
+      { cut := some w, waiting := if w + barSliver < last then some (last, now, last) else none }
+    else st
+
+theorem first_bars_are_cut_at_once (m now : Nat) : (hearBars noCut m now).cut = some m := rfl
+
+/-- Whatever was cut before, no more than a sliver of the picture just measured is. -/
+theorem hearing_never_leaves_the_picture_cut (st : BarCut) (m now c : Nat)
+    (h : (hearBars st m now).cut = some c) : c ≤ m + barSliver := by
+  unfold hearBars at h
+  split at h
+  · simp at h; omega
+  · split at h
+    · simp at h; omega
+    · split at h
+      · split at h <;> (simp at h; omega)
+      · simp at h; omega
+
+theorem wider_bars_wait (c m now : Nat) (w : Option (Nat × Nat × Nat)) (h : c + barSliver < m) :
+    (hearBars { cut := some c, waiting := w } m now).cut = some c := by
+  have h' : ¬ m + barSliver < c := by omega
+  unfold hearBars
+  simp only [h', h, ite_true, ite_false]
+  cases w <;> rfl
+
+/-- What is waited for is never wider than the bars just heard of. -/
+theorem waiting_is_never_wider_than_heard (st : BarCut) (m now w since last : Nat)
+    (h : (hearBars st m now).waiting = some (w, since, last)) : w ≤ m := by
+  unfold hearBars at h
+  split at h
+  · simp at h
+  · split at h
+    · simp at h
+    · split at h
+      · split at h
+        · simp at h; omega
+        · simp at h; omega
+      · simp at h
+
+theorem bars_that_did_not_stay_are_not_cut (c w since last now : Nat) (h : now < since + barHoldMs) :
+    settleBars { cut := some c, waiting := some (w, since, last) } now = { cut := some c, waiting := some (w, since, last) } := by
+  have h' : ¬ since + barHoldMs ≤ now := by omega
+  simp [settleBars, h']
+
+/-- The stream is opened again, maybe at another scene: what was waited for has its whole wait to do again. -/
+def waitAnew (st : BarCut) (now : Nat) : BarCut :=
+  { st with waiting := st.waiting.map fun (w, _, last) => (w, now, last) }
+
+/-- Bars from before never cut the picture sooner than bars that are first seen now, and what is cut stays as it was. -/
+theorem waiting_anew_waits_as_long (c w since last from_ now : Nat) (h : now < from_ + barHoldMs) :
+    (settleBars (waitAnew { cut := some c, waiting := some (w, since, last) } from_) now).cut = some c := by
+  have h' : ¬ from_ + barHoldMs ≤ now := by omega
+  simp [waitAnew, settleBars, h']
+
+theorem bars_that_stayed_are_cut (c w since last now : Nat) (h : since + barHoldMs ≤ now) :
+    (settleBars { cut := some c, waiting := some (w, since, last) } now).cut = some w := by
+  simp [settleBars, h]
+
+/-- Narrower bars for a moment on the way there (a dissolve) don't leave the rest on the screen: bars that stay are all cut
+    after two waits, though the video output says nothing more. -/
+theorem steady_bars_go_in_the_end (c w since last t1 t2 : Nat) (h1 : since + barHoldMs ≤ t1) (h2 : t1 + barHoldMs ≤ t2) :
+    ∃ cut, (settleBars (settleBars { cut := some c, waiting := some (w, since, last) } t1) t2).cut = some cut ∧ last ≤ cut + barSliver := by
+  by_cases h : w + barSliver < last
+  · exact ⟨last, by simp [settleBars, h1, h2, h], by omega⟩
+  · exact ⟨w, by simp [settleBars, h1, h], by omega⟩
+
+/-- How much larger (in thousandths) the video is shown: until the picture between the bars reaches the screen's first
+    edge, never smaller than it was and never more than twice. `shown` is the video on the screen, bars included. -/
+def barScale (viewW viewH shownW shownH sideways upright : Nat) : Nat :=
+  max 1000 (min 2000 (min (viewW * 1000000 / (shownW * (1000 - 2 * sideways)))
+                          (viewH * 1000000 / (shownH * (1000 - 2 * upright)))))
+
+theorem bar_scale_is_between_one_and_two (vw vh sw sh s u : Nat) :
+    1000 ≤ barScale vw vh sw sh s u ∧ barScale vw vh sw sh s u ≤ 2000 := by
+  unfold barScale
+  omega
+
+/-- Made larger, the picture between the bars still fits the screen both ways: only bars leave it. -/
+theorem only_bars_leave_the_screen (vw vh sw sh s u : Nat) (h : 1000 < barScale vw vh sw sh s u) :
+    barScale vw vh sw sh s u * (sw * (1000 - 2 * s)) ≤ vw * 1000000 ∧
+    barScale vw vh sw sh s u * (sh * (1000 - 2 * u)) ≤ vh * 1000000 := by
+  have hx : barScale vw vh sw sh s u ≤ vw * 1000000 / (sw * (1000 - 2 * s)) := by
+    unfold barScale at h ⊢; omega
+  have hy : barScale vw vh sw sh s u ≤ vh * 1000000 / (sh * (1000 - 2 * u)) := by
+    unfold barScale at h ⊢; omega
+  exact ⟨Nat.le_trans (Nat.mul_le_mul_right _ hx) (Nat.div_mul_le_self _ _),
+         Nat.le_trans (Nat.mul_le_mul_right _ hy) (Nat.div_mul_le_self _ _)⟩
+
+/-- A 2.39:1 film in a 16:9 file on a 19.5:9 phone: 1.22 times as large, from edge to edge. -/
+theorem wide_film_on_a_phone : barScale 2167 1000 1778 1000 0 128 = 1218 := by decide
+
+/-- Subtitles are drawn into the picture, so what is cut below would take them along. Their margin (in 720ths of the
+    picture's height) grows by that part, rounded up. `drawn`: the picture's height on the screen, made larger. -/
+def subtitleLift (viewH drawn : Nat) : Nat :=
+  ((drawn - viewH) * 360 + (drawn - 1)) / drawn
+
+/-- The lift is at least what is cut below (half of what doesn't fit), so a line keeps its own margin above the edge. -/
+theorem lifted_subtitles_stay_on_the_screen (viewH drawn : Nat) (h : 0 < drawn) :
+    (drawn - viewH) * 360 ≤ subtitleLift viewH drawn * drawn := by
+  unfold subtitleLift
+  have hm := Nat.mod_lt ((drawn - viewH) * 360 + (drawn - 1)) h
+  have hd := Nat.div_add_mod ((drawn - viewH) * 360 + (drawn - 1)) drawn
+  rw [Nat.mul_comm] at hd
+  omega
+
+theorem uncut_picture_leaves_subtitles_alone (viewH drawn : Nat) (h : drawn ≤ viewH) (hd : 0 < drawn) :
+    subtitleLift viewH drawn = 0 := by
+  unfold subtitleLift
+  have : drawn - viewH = 0 := by omega
+  rw [this, Nat.zero_mul, Nat.zero_add]
+  exact Nat.div_eq_of_lt (by omega)
+
+/-- The film above on the phone: without it, the usual margin of 22 is all off the screen. -/
+theorem wide_film_lift : subtitleLift 1000 1218 = 65 := by decide
+
+/-! ## Section 10: The layer's clock and picture in picture (ms)
+
+    The clock runs with the phone's and is never set: mpv stamps each frame with it (MPVKit's `vo_avfoundation`), so a jump
+    in it holds frames back. Picture in picture gets a time range that starts where the video's 0:00 would be on it. -/
+
+def pipRangeStart (clock position : Int) : Int := clock - position
+
+theorem pip_shows_the_place (clock position : Int) : clock - pipRangeStart clock position = position := by
+  unfold pipRangeStart; omega
+
+def pipDriftMs : Nat := 250
+
+/-- The window counts on by itself while it plays, and holds its place while paused. -/
+def pipNeedsRange (paused : Bool) (clock start sentPosition position : Int) : Bool :=
+  let shown := if paused then sentPosition else clock - start
+  decide (pipDriftMs < (shown - position).natAbs)
+
+theorem pip_is_left_alone_at_normal_speed (sentClock position elapsed : Int) :
+    pipNeedsRange false (sentClock + elapsed) (pipRangeStart sentClock position) position (position + elapsed) = false := by
+  unfold pipNeedsRange pipRangeStart
+  have : sentClock + elapsed - (sentClock - position) - (position + elapsed) = 0 := by omega
+  simp [this]
+
+theorem pip_hears_of_a_jump_while_paused :
+    pipNeedsRange true 90000 0 10000 40000 = true := by decide
 
 end PlayerControls

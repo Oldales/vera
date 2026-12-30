@@ -23,7 +23,7 @@ settings:
     "FRAMEWORK_SEARCH_PATHS[sdk=iphonesimulator*]": $(inherited) $(PROJECT_DIR)/build/VeraEngine/iphonesimulator
     "FRAMEWORK_SEARCH_PATHS[sdk=iphoneos*]": $(inherited) $(PROJECT_DIR)/build/VeraEngine/iphoneos
 packages:
-  # Streamyfin's build of MPVKit (1.1.1-av1: mpv 0.42.0 + FFmpeg 9.1, LGPL-3.0-or-later, vo=avfoundation)
+  # Vera's build of MPVKit (Oldales/MPVKit 1.1.1-av1-vera1: mpv 0.42.0 + FFmpeg 9.1, LGPL-3.0-or-later, vo=avfoundation)
   MPVKit:
     path: Packages/MPVKit
 targets:

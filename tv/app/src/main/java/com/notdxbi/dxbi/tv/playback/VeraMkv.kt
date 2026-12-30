@@ -2,6 +2,7 @@ package com.notdxbi.dxbi.tv.playback
 
 import android.net.Uri
 import androidx.annotation.OptIn
+import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.extractor.DefaultExtractorsFactory
@@ -15,11 +16,13 @@ import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 
 /** Vera: Media3's readers, but the one for MKV files also hands over the fonts that come with one, for its signs, and all hand
- *  their subtitle lines to [tracks], and their sound to [onSound]. Dolby Vision that [showsDv7] says no to comes as HDR10 ([VeraDolbyVision]). */
+ *  their subtitle lines to [tracks], and their sound to [onSound]. Dolby Vision that [showsDv7] says no to comes as HDR10 ([VeraDolbyVision]).
+ *  [onFrameTime]: how long the pictures of an MKV's video track last (ns), which Media3 reads and tells nobody */
 @OptIn(UnstableApi::class)
 class VeraExtractors(
     private val onFont: ((name: String, data: ByteArray) -> Unit)?, private val onSound: VeraSoundListener? = null,
     private val onChapters: ((List<VeraChapter>) -> Unit)? = null,
+    private val onFrameTime: ((track: Int, ns: Long) -> Unit)? = null,
     private val showsDv7: (plain: Format) -> Boolean = { true },
 ) : ExtractorsFactory {
     /** Where the lines of the video opened next go */
@@ -77,7 +80,7 @@ class VeraExtractors(
             create()
         }
         return Array(all.size) {
-            val reader = if (all[it] is MatroskaExtractor && parsers != null && (onFont != null || emitChapters != null)) VeraMkv(parsers, onFont, emitChapters) else all[it]
+            val reader = if (all[it] is MatroskaExtractor && parsers != null && (onFont != null || emitChapters != null || onFrameTime != null)) VeraMkv(parsers, onFont, emitChapters, onFrameTime) else all[it]
             val video = VeraDolbyVisionTap(reader, showsDv7)
             val told = if (tracks == null) video else VeraTextTap(video, tracks, whole)
             if (onSound == null && audio == null) told else VeraSoundTap(told, onSound, audio)
@@ -90,6 +93,7 @@ internal class VeraMkv(
     parsers: SubtitleParser.Factory,
     private val onFont: ((String, ByteArray) -> Unit)?,
     private val onChapters: ((List<VeraChapter>) -> Unit)?,
+    private val onFrameTime: ((track: Int, ns: Long) -> Unit)? = null,
 ) : MatroskaExtractor(parsers) {
     private var name = ""
     private var type = ""
@@ -99,6 +103,11 @@ internal class VeraMkv(
     // (only the chapters before the video itself are read: those after it would take a request of their own)
     private var seenCluster = false
     private var chaptersRead = false
+
+    // (the track being read)
+    private var track = 0
+    private var kind = C.TRACK_TYPE_UNKNOWN
+    private var frameNs = 0L
 
     override fun getElementType(id: Int): Int = when {
         // (who wants no fonts has Media3 pass over all of them at once)
@@ -118,6 +127,11 @@ internal class VeraMkv(
             FILE -> clear()
             else -> {
                 if (id == CLUSTER) seenCluster = true
+                if (id == TRACK_ENTRY) {
+                    track = 0
+                    kind = C.TRACK_TYPE_UNKNOWN
+                    frameNs = 0L
+                }
                 super.startMasterElement(id, contentPosition, contentSize)
             }
         }
@@ -130,8 +144,21 @@ internal class VeraMkv(
                 data?.takeIf { isFont(name, type) }?.let { onFont?.invoke(name, it) }
                 clear()
             }
-            else -> super.endMasterElement(id)
+            else -> {
+                if (id == TRACK_ENTRY && kind == C.TRACK_TYPE_VIDEO && frameNs > 0) onFrameTime?.invoke(track, frameNs)
+                super.endMasterElement(id)
+            }
         }
+    }
+
+    // (they come in any order: told once the track is over)
+    override fun integerElement(id: Int, value: Long) {
+        when (id) {
+            TRACK_NUMBER -> track = value.toInt()
+            TRACK_KIND -> kind = if (value == 1L) C.TRACK_TYPE_VIDEO else C.TRACK_TYPE_UNKNOWN
+            FRAME_TIME -> frameNs = value
+        }
+        super.integerElement(id, value)
     }
 
     override fun stringElement(id: Int, value: String) {
@@ -165,6 +192,11 @@ internal class VeraMkv(
 
     companion object {
         private const val CLUSTER = 0x1F43B675
+        private const val TRACK_ENTRY = 0xAE
+        private const val TRACK_NUMBER = 0xD7
+        private const val TRACK_KIND = 0x83
+        /** Matroska's DefaultDuration */
+        private const val FRAME_TIME = 0x23E383
         private const val ATTACHMENTS = 0x1941A469
         private const val FILE = 0x61A7
         private const val FILE_NAME = 0x466E

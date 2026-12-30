@@ -57,6 +57,7 @@ comes from or is endorsed by dx.bi, without permission. Give your fork its own n
   Twemoji Country Flags by TalkJS (MIT).
 - dx.bi for iPhone plays video with [mpv](https://mpv.io) and [FFmpeg](https://ffmpeg.org) through
   [MPVKit](https://github.com/mpvkit/MPVKit), in
+  [Vera's fork](https://github.com/Oldales/MPVKit) of
   [Streamyfin's build](https://github.com/streamyfin/MPVKit) with its AVFoundation video output
   (LGPL-3.0-or-later; third-party notices and licence texts ship inside the framework release zip).
   TLS certificates for mpv on iOS are verified against Mozilla's CA root bundle
@@ -94,9 +95,9 @@ release. Binaries built by others and shipped with Vera come from these pinned s
   [`e471496c56`](https://github.com/mpv-player/mpv/commit/e471496c56) (GPLv2+). The build scripts that
   make it are in that repository at the same tag.
 - **iOS mpv and FFmpeg** (`ios/Packages/MPVKit/Package.swift`, referenced by `ios/project.yml`):
-  the combined `MPVKit.xcframework.zip` (`sha256:6a377a3dfa45986febf3e1b3032bf735158a036938a9952c1d88a7eb9aecda1d`,
+  the combined `MPVKit.xcframework.zip` (`sha256:692ff67f53a4e629de0cbab84144507f09a4832b6de0fc734671c2f849ad411e`,
   mpv 0.42.0 + FFmpeg 9.1, LGPL-3.0-or-later) from
-  [streamyfin/MPVKit `1.1.1-av1`](https://github.com/streamyfin/MPVKit/releases/tag/1.1.1-av1).
+  [Oldales/MPVKit `1.1.1-av1-vera1`](https://github.com/Oldales/MPVKit/releases/tag/1.1.1-av1-vera1).
   Mozilla CA root bundle (`ios/Dxbi/Resources/cacert.pem`, `2026-12-03`, MPL-2.0,
   `sha256:e356a5219f234da64b8589947e3a6f1ed9fc0906358c8d354d804bf3c0ff2f12`).
 - **Android FFmpeg audio decoder** (`tv/app/build.gradle.kts`):

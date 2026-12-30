@@ -627,6 +627,7 @@ struct PlayerSettingsSheet: View {
                 tag: nil,
                 label: mode.label,
                 detail: mode.detail,
+                detailLines: 2,
                 selected: playback.soundMode == mode
             ) {
                 playback.soundMode = mode
@@ -692,7 +693,7 @@ struct PlayerSettingsSheet: View {
             }
         }
         sectionHeading("Zoom")
-        ForEach(PlayerControlsModel.PictureZoom.allCases) { z in
+        ForEach(playback.zoomChoices) { z in
             pickRow(
                 tag: nil,
                 label: z.label,
@@ -851,7 +852,7 @@ struct PlayerSettingsSheet: View {
         .buttonStyle(VeraPressStyle(scale: 0.985))
     }
 
-    private func pickRow(tag: String?, label: String, detail: String, selected: Bool, enabled: Bool = true, action: @escaping () -> Void) -> some View {
+    private func pickRow(tag: String?, label: String, detail: String, detailLines: Int = 1, selected: Bool, enabled: Bool = true, action: @escaping () -> Void) -> some View {
         // (with the largest text sizes the tag goes under the name)
         let nameAndTag = textSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: VeraSpace.hair))
@@ -890,7 +891,7 @@ struct PlayerSettingsSheet: View {
                         Text(detail)
                             .veraFont(.meta)
                             .foregroundStyle(Dx.secondary)
-                            .lineLimit(textSize.isAccessibilitySize ? 3 : 1)
+                            .lineLimit(textSize.isAccessibilitySize ? 3 : detailLines)
                             .multilineTextAlignment(.leading)
                     }
                 }

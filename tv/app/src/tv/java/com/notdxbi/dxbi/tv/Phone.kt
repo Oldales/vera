@@ -236,7 +236,12 @@ private class TvPlayerHooks(private val host: PlayerHost, stream: JSONObject) : 
         )
     }
     private var session: MediaSession? = null
+    // (the TV's picture at the film's own frame rate)
+    private val film = com.notdxbi.dxbi.tv.playback.VeraFilmDisplay(host.activity, { host.playerView.findViewById(androidx.media3.ui.R.id.exo_shutter) }, stream.optBoolean("veraMatchRate"))
+    private var wasAway = false
 
+    override val frameTime get() = film.frameTime
+    override fun held(renderer: androidx.media3.exoplayer.Renderer) = film.held(renderer)
     override val borrowed: BorrowedAudio? get() = if (BuildConfig.NATIVE_TV) borrowedAudio else null
     override val heard: String? get() = if (BuildConfig.NATIVE_TV) borrowedAudio.heard else null
     override fun sources(own: androidx.media3.exoplayer.source.MediaSource.Factory): androidx.media3.exoplayer.source.MediaSource.Factory =
@@ -246,16 +251,27 @@ private class TvPlayerHooks(private val host: PlayerHost, stream: JSONObject) : 
     override fun started(exo: ExoPlayer, controls: Controls) {
         veraPlayback.started(exo)
         if (BuildConfig.NATIVE_TV) borrowedAudio.start(exo)
+        film.started(exo)
         if (host.activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            // (left and back again before there was a player)
+            filmBack()
             ensureSession(exo)
         }
     }
 
+    private fun filmBack() {
+        if (wasAway) film.back()
+        wasAway = false
+    }
+
     override fun onActivityStart(exo: ExoPlayer) {
+        filmBack()
         ensureSession(exo)
     }
 
     override fun onActivityStop() {
+        wasAway = true
+        film.leave()
         session?.release()
         session = null
     }
@@ -278,6 +294,7 @@ private class TvPlayerHooks(private val host: PlayerHost, stream: JSONObject) : 
     override fun reloading() = veraPlayback.reloading()
     override val waiting: Boolean get() = veraPlayback.waiting
     override fun release() {
+        film.release()
         if (BuildConfig.NATIVE_TV) borrowedAudio.release()
         veraPlayback.release()
         session?.release()

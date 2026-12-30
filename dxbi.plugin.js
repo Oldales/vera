@@ -1052,6 +1052,7 @@ function selectBrandPills(type, networks, companies, { anime = false, originCoun
     veraVectorMoreLike: true,
     veraVectorForYou: true,
     tvTorrents: false,
+    veraMatchRate: false,
     animeTitles: true,
     trailerDelay: "0",
     watchParty: true,
@@ -1079,6 +1080,7 @@ function selectBrandPills(type, networks, companies, { anime = false, originCoun
       ],
     },
     { key: "tvTorrents", type: "toggle", label: "Play torrents on this TV", description: "Off: torrents go through debrid (Real-Debrid, TorBox…) or a streaming server on a computer, and you're asked each time otherwise. On: Vera TV downloads torrents itself, connecting to other people sharing them.", defaultValue: DEFAULTS.tvTorrents, tvOnly: true },
+    { key: "veraMatchRate", type: "toggle", label: "Match the film's frame rate", description: "Switches this TV to the film's own frame rate so 24 fps films don't judder. The screen can go black for a moment when playback starts or stops.", defaultValue: DEFAULTS.veraMatchRate, tvOnly: true, beforeApi31: true },
     {
       key: "focusColour",
       type: "select",
@@ -1362,7 +1364,7 @@ function selectBrandPills(type, networks, companies, { anime = false, originCoun
     ["Home", ["myList", "forYou", "veraOpenRouterKey", "veraAiModel", "veraAiRerank", "veraAiBillboard", "veraAiPosterCheck", "veraVectorMoods", "veraVectorMoreLike", "veraVectorForYou", "videoRowsOnly", "billboard", "billboardSource", "billboardInterval", "newEpisodes", "airingRow", "whoIsWatching"]],
     ["Hover cards & trailers", ["previews", "trailers", "trailerDelay"]],
     ["Browsing & library", ["watchedTitles", "librarySort", "streamRows", "streamTools", "addonTools", "watchStats", "reviews", "tmdbKey", "mdblistKey", "tvdbKey", "profileSync", "veraProblemLog"]],
-    ["Player", ["quickPlay", "quickPlayMemory", "quickPlayQuality", "veraTargetRes", "quickPlayFallback", "veraStreamHide", "veraStreamPrefer", "veraAiStreamCheck", "veraOriginalAudio", "veraMaxRate", "veraAdaptiveRate", "veraHdrScreen", "tvTorrents", "playerExtras", "remainingTime", "playerClock", "seekPreviews", "enhance", "pictureSound", "streamStats", "rememberPlayback", "playerKeys", "pip", "externalPlayer", "convertVideo"]],
+    ["Player", ["quickPlay", "quickPlayMemory", "quickPlayQuality", "veraTargetRes", "quickPlayFallback", "veraStreamHide", "veraStreamPrefer", "veraAiStreamCheck", "veraOriginalAudio", "veraMaxRate", "veraAdaptiveRate", "veraHdrScreen", "tvTorrents", "playerExtras", "remainingTime", "playerClock", "veraMatchRate", "seekPreviews", "enhance", "pictureSound", "streamStats", "rememberPlayback", "playerKeys", "pip", "externalPlayer", "convertVideo"]],
     ["Subtitles", ["subtitleStyle", "subtitleFont", "subtitleCustomFont", "veraSubtitlesStart", "hdrSubtitles"]],
     ["Episodes & skipping", ["skipButtons", "autoSkip", "veraSkipCredits", "upNext", "veraUpNextCard", "preloadNext", "fillerGuide", "skipFiller"]],
     ["Watch party", ["watchParty", "partyFollow", "partyActivity", "partySounds"]],
@@ -1446,7 +1448,10 @@ function selectBrandPills(type, networks, companies, { anime = false, originCoun
       await window.StremioEnhancedAPI?.clearRegisteredSettings?.(PLUGIN_KEY);
     } catch (_) { /* nothing registered yet */ }
     // dx.bi TV's own options stay out of the app's and Stremio Enhanced's settings
-    Promise.resolve(API.registerSettings(SCHEMA.filter((o) => (IN_TV || !o.tvOnly) && (!o.phoneOnly || !!(window.__dxbiTv && window.__dxbiTv.deviceInfo && window.__dxbiTv.deviceInfo().phone))).map((o) => ({ ...o })))).catch((err) => log("settings not registered", err));
+    const veraDevice = window.__dxbiTv && window.__dxbiTv.deviceInfo ? window.__dxbiTv.deviceInfo() : null;
+    const veraIsPhone = !!(veraDevice && veraDevice.phone);
+    const veraSdk = Number((/\(SDK\s+(\d+)\)/.exec(String(veraDevice && veraDevice.android || "")) || [])[1]) || 0;
+    Promise.resolve(API.registerSettings(SCHEMA.filter((o) => (IN_TV || !o.tvOnly) && (!o.phoneOnly || veraIsPhone) && (!o.beforeApi31 || (!veraIsPhone && veraSdk > 0 && veraSdk < 31))).map((o) => ({ ...o })))).catch((err) => log("settings not registered", err));
     let rawSaved = null;
     try {
       if (typeof API.getSettings === "function") rawSaved = await API.getSettings();
@@ -56178,7 +56183,10 @@ function createOpenRouterClient(deps = {}) {
   };
   const refreshSettings = typeof deps.refreshSettings === "function" ? deps.refreshSettings : () => {
     if (typeof API === "undefined" || !API || typeof API.registerSettings !== "function" || typeof SCHEMA === "undefined") return;
-    const items = SCHEMA.filter((o) => ((typeof IN_TV !== "undefined" && IN_TV) || !o.tvOnly) && (!o.phoneOnly || !!(typeof window !== "undefined" && window.__dxbiTv && window.__dxbiTv.deviceInfo && window.__dxbiTv.deviceInfo().phone))).map((o) => ({ ...o }));
+    const info = typeof window !== "undefined" && window.__dxbiTv && window.__dxbiTv.deviceInfo ? window.__dxbiTv.deviceInfo() : null;
+    const isPhone = !!(info && info.phone);
+    const sdk = Number((/\(SDK\s+(\d+)\)/.exec(String(info && info.android || "")) || [])[1]) || 0;
+    const items = SCHEMA.filter((o) => ((typeof IN_TV !== "undefined" && IN_TV) || !o.tvOnly) && (!o.phoneOnly || isPhone) && (!o.beforeApi31 || (!isPhone && sdk > 0 && sdk < 31))).map((o) => ({ ...o }));
     if (typeof PLUGIN_KEY !== "undefined" && typeof window !== "undefined" && window.StremioEnhancedAPI && typeof window.StremioEnhancedAPI.clearRegisteredSettings === "function") {
       Promise.resolve(window.StremioEnhancedAPI.clearRegisteredSettings(PLUGIN_KEY)).catch(() => {})
         .finally(() => Promise.resolve(API.registerSettings(items)).catch(() => {}));

@@ -69,11 +69,17 @@ struct PlayerScreen: View {
 
             ZStack {
                 Color.black.ignoresSafeArea()
-                videoStage
-                    .scaleEffect(playback.zoom.scale)
-                    .animation(VeraMotion.calm(reduceMotion, VeraMotion.out(VeraMotion.ui)), value: playback.zoom)
-                    .clipped()
-                    .ignoresSafeArea()
+                // (the whole screen, which the picture is on: what's left of it by the controls isn't what black bars go by)
+                GeometryReader { screen in
+                    videoStage
+                        .scaleEffect(playback.pictureScale(on: screen.size))
+                        .animation(VeraMotion.calm(reduceMotion, VeraMotion.out(VeraMotion.ui)), value: playback.zoom)
+                        .animation(VeraMotion.calm(reduceMotion, VeraMotion.out(VeraMotion.ui)), value: playback.blackBars)
+                        .onAppear { playback.screenSize = screen.size }
+                        .onChange(of: screen.size) { _, size in playback.screenSize = size }
+                }
+                .clipped()
+                .ignoresSafeArea()
 
                 #if DEBUG && targetEnvironment(simulator)
                 if playback.isFixturePlayback, let subLine = playback.fixtureSampleSubtitle, playback.subtitlesOn {

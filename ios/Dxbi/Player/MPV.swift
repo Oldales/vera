@@ -49,6 +49,11 @@ final class MPV {
     private(set) var buffering = true
     private(set) var speed: Double = 1
     private(set) var tracks: [Track] = []
+    /** The black bars in the picture, once measureBars is on */
+    private(set) var bars: PlayerControlsModel.MeasuredBars?
+    /** This build of mpv can measure them (Vera's MPVKit) */
+    private(set) var canMeasureBars = false
+    private var measuringBars = false
     private(set) var started = false
     private(set) var rendered = false
     private var voConfigured = false
@@ -66,8 +71,12 @@ final class MPV {
     }
 
     let layer = AVSampleBufferDisplayLayer()
-    /** The layer's clock: the frames mpv sends are stamped from it, and picture in picture reads it */
+    /**
+     * The layer's clock: mpv stamps the frames it sends with it, and picture in picture reads it (PiPClock). It runs from
+     * the start and is never set again: frames already sent would wait for it, or all show at once.
+     */
     private var timebase: CMTimebase?
+    var clock: Double { timebase.map { CMTimeGetSeconds(CMTimebaseGetTime($0)) } ?? PiPClock.start }
     /** mpv itself. Both queues ask for it, and quit() takes it away from the main thread: always through the lock */
     private var opened: OpaquePointer?
     private let lock = NSLock()
@@ -92,8 +101,8 @@ final class MPV {
         layer.preventsDisplaySleepDuringVideoPlayback = true
         layer.backgroundColor = UIColor.black.cgColor
         if CMTimebaseCreateWithSourceClock(allocator: kCFAllocatorDefault, sourceClock: CMClockGetHostTimeClock(), timebaseOut: &timebase) == noErr, let timebase {
-            CMTimebaseSetTime(timebase, time: .zero)
-            CMTimebaseSetRate(timebase, rate: 0)
+            CMTimebaseSetTime(timebase, time: CMTime(seconds: PiPClock.start, preferredTimescale: 1000))
+            CMTimebaseSetRate(timebase, rate: 1)
             layer.controlTimebase = timebase
         }
         guard let mpv = mpv_create() else {
@@ -133,9 +142,11 @@ final class MPV {
         }
         for (name, format) in [("time-pos", MPV_FORMAT_DOUBLE), ("duration", MPV_FORMAT_DOUBLE), ("pause", MPV_FORMAT_FLAG),
                                ("paused-for-cache", MPV_FORMAT_FLAG), ("speed", MPV_FORMAT_DOUBLE), ("track-list", MPV_FORMAT_NONE),
-                               ("seeking", MPV_FORMAT_FLAG), ("core-idle", MPV_FORMAT_FLAG), ("vo-configured", MPV_FORMAT_FLAG)] {
+                               ("seeking", MPV_FORMAT_FLAG), ("core-idle", MPV_FORMAT_FLAG), ("vo-configured", MPV_FORMAT_FLAG),
+                               (Self.barsProperty, MPV_FORMAT_NONE)] {
             mpv_observe_property(mpv, 0, name, format)
         }
+        canMeasureBars = string("avfoundation-measure-bars") != nil
         wake.player = self
         mpv_set_wakeup_callback(mpv, { context in
             guard let context else { return }
@@ -453,6 +464,15 @@ final class MPV {
     func subtitleMarginY(_ margin: Int) { property("sub-margin-y", String(max(0, margin))) }
     func audioFilter(_ filter: String) { property("af", filter) }
 
+    private static let barsProperty = "user-data/avfoundation/bars"
+    /** The video output looks at a frame about 2.5 times a second, and says so when the bars are others: only while that's used */
+    func measureBars(_ on: Bool) {
+        // (what it said may not be so any more when it's on again: it says it anew then, paused too)
+        measuringBars = on
+        if !on { bars = nil }
+        if canMeasureBars { property("avfoundation-measure-bars", on ? "yes" : "no") }
+    }
+
     /** Applies Stremio's `subtitleStyle` dictionary (bold, colours, vertical offset) to mpv. */
     func applySubtitleStyle(_ style: JSON) {
         if let bold = style["bold"] as? Bool { property("sub-bold", bold ? "yes" : "no") }
@@ -510,13 +530,6 @@ final class MPV {
             let snapshot = stats
             Task { @MainActor in completion(snapshot) }
         }
-    }
-
-    /** Keeps the layer's clock with mpv's: where it is, and how fast it's going */
-    private func clock() {
-        guard let timebase else { return }
-        CMTimebaseSetTime(timebase, time: CMTime(seconds: position, preferredTimescale: 1000))
-        CMTimebaseSetRate(timebase, rate: paused ? 0 : speed)
     }
 
     // MARK: - Hearing back
@@ -587,6 +600,9 @@ final class MPV {
                     let double = property.format == MPV_FORMAT_DOUBLE ? property.data?.assumingMemoryBound(to: Double.self).pointee : nil
                     let flag = property.format == MPV_FORMAT_FLAG ? (property.data?.assumingMemoryBound(to: Int32.self).pointee ?? 0) != 0 : nil
                     let tracks = name == "track-list" ? self.readTracks() : nil
+                    let bars = name == Self.barsProperty ? self.string(name).flatMap {
+                        PlayerControlsModel.MeasuredBars($0, aspect: Double(self.string("video-params/aspect") ?? "") ?? 0)
+                    } : nil
                     if name == "core-idle", let flag {
                         self.logLock.lock()
                         self.logTracker.onCoreIdle(flag)
@@ -597,6 +613,8 @@ final class MPV {
                         self.logLock.unlock()
                     }
                     onMain {
+                        // (one that was on its way when it was switched off is an old one)
+                        if let bars, self.measuringBars { self.bars = bars }
                         if self.pendingLoads > 0 {
                             switch name {
                             case "pause": if let flag { self.paused = flag }
@@ -652,7 +670,6 @@ final class MPV {
                             self.rendered = true
                             self.started = true
                         }
-                        self.clock()
                         self.onChange?()
                     }
                 case MPV_EVENT_FILE_LOADED:
@@ -695,7 +712,6 @@ final class MPV {
                         guard let target = self.pendingSeekTarget, abs(target - settled) < 1 else { return }
                         self.pendingSeek = nil
                         self.position = settled
-                        self.clock()
                         self.onSeekSettled?(settled)
                         self.onChange?()
                     }

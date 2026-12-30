@@ -1,8 +1,9 @@
+import CoreMedia
 import Network
 import XCTest
 @testable import Dxbi
 
-/** Verifies MPVKit 1.1.1-av1 (mpv 0.42 + FFmpeg 9.1), avfoundation output, HLS, and real GnuTLS CA verification. */
+/** Verifies MPVKit 1.1.1-av1-vera1 (mpv 0.42 + FFmpeg 9.1), avfoundation output, HLS, and real GnuTLS CA verification. */
 final class MPVTests: XCTestCase {
 
     private func makeWrongCAFile(from caPath: String) throws -> URL {
@@ -99,7 +100,7 @@ final class MPVTests: XCTestCase {
 
         XCTAssertEqual(player.initOptionErrors, [], "mpv rejected startup options: \(player.initOptionErrors)")
         let version = try XCTUnwrap(player.optionValue("mpv-version"))
-        XCTAssertTrue(version.contains("0.42"), "Expected mpv 0.42.x from MPVKit 1.1.1-av1, got: \(version)")
+        XCTAssertTrue(version.contains("0.42"), "Expected mpv 0.42.x from MPVKit 1.1.1-av1-vera1, got: \(version)")
         XCTAssertEqual(player.optionValue("vo"), "avfoundation")
         XCTAssertEqual(player.optionValue("tls-verify"), "yes")
         XCTAssertEqual(player.optionValue("tls-ca-file"), caPath)
@@ -161,6 +162,32 @@ final class MPVTests: XCTestCase {
         assertTLSFailure(badSeg, label: "HTTPS HLS segments")
     }
 
+    // MARK: - The layer's clock and the black bars
+
+    /** mpv stamps its frames with the layer's clock: it runs from the start, whatever plays */
+    func testTheLayersClockRuns() throws {
+        let player = MPV()
+        defer { player.quit() }
+        let timebase = try XCTUnwrap(player.layer.controlTimebase)
+        XCTAssertEqual(CMTimebaseGetRate(timebase), 1)
+        let before = player.clock
+        XCTAssertGreaterThanOrEqual(before, PiPClock.start)
+        Thread.sleep(forTimeInterval: 0.2)
+        XCTAssertGreaterThan(player.clock - before, 0.15)
+    }
+
+    func testThisBuildOfMpvMeasuresBlackBars() {
+        let player = MPV()
+        defer { player.quit() }
+        XCTAssertTrue(player.canMeasureBars, "Remove black bars needs Vera's build of MPVKit (avfoundation-measure-bars)")
+        XCTAssertEqual(player.optionValue("avfoundation-measure-bars"), "no")
+        for on in [true, false] {
+            player.measureBars(on)
+            for _ in 0..<100 where player.optionValue("avfoundation-measure-bars") != (on ? "yes" : "no") { Thread.sleep(forTimeInterval: 0.02) }
+            XCTAssertEqual(player.optionValue("avfoundation-measure-bars"), on ? "yes" : "no")
+        }
+    }
+
     // MARK: - Sound modes
 
     /** A second of a quiet tone, as a WAV file */
@@ -199,6 +226,6 @@ final class MPVTests: XCTestCase {
             XCTAssertEqual(complaints(mode.mpvAudioFilter), [], mode.label)
         }
         // (and it would say so: this one isn't in the build)
-        XCTAssertNotEqual(complaints("lavfi=[acompressor=ratio=3]"), [], "acompressor is here now: Night mode can be too")
+        XCTAssertNotEqual(complaints("lavfi=[dynaudnorm]"), [], "dynaudnorm is here now: this needs another that isn't")
     }
 }
