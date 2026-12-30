@@ -71,6 +71,9 @@
 //   its line by a raw id reads the salt again inside: is it another one by now, the write starts over with the new id. It is
 //   never refused for that and never leaves a row with an old id. rehash() does the same for a row written while it hashed.
 //   apply and settle change nothing when their answer's salt isn't the stored one.
+//   A copy of the server has the same salt, so what an answer changes (apply, settle, opDone, a skew, a marker) is also
+//   checked inside its transaction: current() is accountSession.isCurrent for the request's snapshot, and when it says no
+//   nothing is written. The epoch goes up before endpointChanged's rehash, so one of the two sees the other.
 //
 // Account switch: the hooks are synchronous (vera/sync/session.js), so the hook bumps the generation, closes the
 //   connection and starts deleteDatabase without waiting. Close comes first, or the delete stays blocked. open() waits for
@@ -138,7 +141,7 @@
 //                                           rawId, here and in remove and reclassify: a row whose rawId is null is named by
 //                                           its opaque id instead (64 hex digits; a raw id always has a ":"). A new salt
 //                                           drops such a row, so that id is never hashed again and never makes a row
-//   apply({ lines, viewers, aliases, markers, upto, more }) -> Promise<{ changed, more }>    a whole round of a pull
+//   apply({ lines, viewers, aliases, markers, upto, more, current }) -> Promise<{ changed, more }>    a whole round of a pull
 //                                           (contract.js): lines is what newestCopies gives, upto the cursor to save, more
 //                                           whether the last answer's seq was past it. All in one transaction: a cursor saved without its rows would skip them. First the deletedAt
 //                                           of every viewer record in it, then their emptiedSeq, then all four as one list by
@@ -174,7 +177,7 @@
 //                                                        When the id it leads to isn't deleted, VIEWER_DELETED goes off the
 //                                                        rows made under `from`, or under one that leads to it, as above
 //                                           Last, when more is false: the rows to drop (THE ROWS OF ONE LINE)
-//   settle(sent, results, { sentAt, now, salt, prev, seq }) -> Promise<void>    the Worker's answers to the lines as they were sent. sent:
+//   settle(sent, results, { sentAt, now, salt, prev, seq, current }) -> Promise<void>    the Worker's answers to the lines as they were sent. sent:
 //                                           [{ viewer, line }], viewer being the row's own; results[i] answers sent[i].
 //                                           accepted: the row keeps the seq and becomes veraDiaryContract.settled(row,
 //                                           stamped(line, { sentAt, now }), { device, skew }): a part written again meanwhile
@@ -191,7 +194,7 @@
 //                                           results are applied as a last round with only lines and seq for upto would be, and
 //                                           the cursor becomes seq. In any other case a line in the results is left alone, as
 //                                           is the cursor: the next pull brings it
-//   opDone(op, answer) -> Promise<void>     the Worker's 2xx answer to an operation of the outbox, all in one transaction.
+//   opDone(op, answer, current) -> Promise<void>     the Worker's 2xx answer to an operation of the outbox, all in one transaction.
 //                                           Nothing changes when the answer's salt isn't the stored one. Else the operation
 //                                           goes off the outbox. With { full: true } that is all. Else: a Delete all: for each of its ids its record gets
 //                                           answer.deletedAt, the later of the two, and removeBefore(id, answer.deletedAt),
@@ -251,7 +254,7 @@
 //                                           marker, as a mark with its time as serverAt. None that is queued as it is, and
 //                                           no alias whose rekeyViewer still is. Without the Delete alls the new server
 //                                           would take deleted lines from a device that never heard of them
-//   meta(key) -> Promise<any>, setMeta(key, value) -> Promise<boolean>
+//   meta(key) -> Promise<any>, setMeta(key, value, current?) -> Promise<boolean>
 //   reset() -> void                         the account-switch hook: synchronous
 //   sweep() -> Promise<void>                the startup sweep
 export function createDiaryStore(_host, _parts) {
@@ -264,7 +267,7 @@ export function createDiaryStore(_host, _parts) {
     async patchOpinion(_viewer, _rawId, _fields) { return false; },
     async apply(_page) { return { changed: 0, more: false }; },
     async settle(_sent, _results, _times) {},
-    async opDone(_op, _answer) {},
+    async opDone(_op, _answer, _current) {},
     async remove(_viewer, _rawIds) { return false; },
     async reclassify(_viewer, _rawId, _adult) { return false; },
     async deleteAll(_viewer) { return false; },
@@ -272,7 +275,7 @@ export function createDiaryStore(_host, _parts) {
     async merged(_from, _to) {},
     async rehash(_salt) {},
     async meta(_key) { return null; },
-    async setMeta(_key, _value) { return false; },
+    async setMeta(_key, _value, _current) { return false; },
     reset() {},
     async sweep() {},
   };

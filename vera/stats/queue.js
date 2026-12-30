@@ -20,7 +20,7 @@
 //                                                 was made for: the Worker applies the alias, after checking that id's
 //                                                 own Delete all. Lines are made by wireLine, and sentAt is stamped by
 //                                                 sync.js: both again on every attempt
-//   settle(sent, results, { sentAt, now, salt, prev, seq }) -> Promise<void>
+//   settle(sent, results, { sentAt, now, salt, prev, seq, current }) -> Promise<void>
 //                                                 the Worker's answers, results[i] to sent[i] (two can have one id and viewer).
 //                                                 It calls store.settle with the same, so sync.js only calls this one.
 //                                                 accepted leaves, unless the row was written to meanwhile; rejected is not
