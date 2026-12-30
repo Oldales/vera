@@ -92,6 +92,7 @@ class BorrowedSubtitles(
     private val loaded = object : LinkedHashMap<String, VeraSubtitleFile>(8, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, VeraSubtitleFile>?) = size > KEPT
     }
+    private val readsLock = Object()
     @Volatile private var want: String? = null
     @Volatile private var looks: BorrowPatience? = null
     @Volatile private var reads: BorrowPatience? = null
@@ -100,7 +101,7 @@ class BorrowedSubtitles(
     fun busy(now: Boolean) {
         free.value = !now
         looks?.busy(now)
-        reads?.busy(now)
+        synchronized(readsLock) { reads }?.busy(now)
     }
 
     /** A copy that was opened for its sound: its subtitles cost no request */
@@ -242,9 +243,12 @@ class BorrowedSubtitles(
 
     /** The viewer picked [url], or with null another subtitle or none: only the last one is waited for */
     fun picked(url: String?) {
-        if (over || url != null && url == want) return
-        want = url
-        reads?.stop()
+        val prev = synchronized(readsLock) {
+            if (over || url != null && url == want) return
+            want = url
+            reads
+        }
+        prev?.stop()
         getting = null
         if (url != null) failed -= url
     }
@@ -283,17 +287,68 @@ class BorrowedSubtitles(
     private fun fetch(url: String, copy: Copy, track: BorrowSubtitleTrack, stage: VeraSignStage?, lines: VeraSignLines): VeraSubtitleFile? {
         val link = host.link(copy.spec, copy.size) {} ?: return null
         val patience = BorrowPatience(link, link::hurry, link::again, busy = !free.value)
-        reads = patience
-        // (what came in between those two lines)
+        val registered = synchronized(readsLock) {
+            if (!wanted(url)) false else {
+                reads = patience
+                true
+            }
+        }
+        if (!registered) {
+            link.close()
+            return null
+        }
+        // (what came in between link creation and registration)
         patience.busy(!free.value)
         if (!wanted(url)) patience.stop()
         val ticks = tick(patience)
+        val prefetchRef = java.util.concurrent.atomic.AtomicReference<BorrowSubtitleMkv.FontPrefetch?>(null)
+        val prefetchErr = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
+        val textDone = java.util.concurrent.atomic.AtomicBoolean(false)
+        var prefetchThread: Thread? = null
+        var prefetchStarted = false
         try {
             patience.allow(TRACK_MS)
-            val text = BorrowSubtitleMkv.text(patience, copy.index, track)
+            if (track.ass && stage != null && copy.index.attachmentsAt >= 0 && patience.maxParallelReads > 1) {
+                val headerAss = String(track.header, Charsets.UTF_8)
+                prefetchStarted = true
+                prefetchThread = Thread({
+                    try {
+                        prefetchRef.set(BorrowSubtitleMkv.prefetchFonts(patience, copy.index, headerAss, late = textDone::get))
+                    } catch (t: Throwable) {
+                        prefetchErr.set(t)
+                    }
+                }, "vera-sub-fonts").apply { isDaemon = true; start() }
+            }
+            // Reserve 1 worker slot for the font prefetch thread so total concurrent reads never exceed maxParallelReads.
+            val textWorkers = if (prefetchStarted) (patience.maxParallelReads - 1).coerceAtLeast(1) else patience.maxParallelReads
+            val text = try {
+                BorrowSubtitleMkv.text(patience, copy.index, track, maxWorkers = textWorkers)
+            } catch (e: BorrowRefused) {
+                if (!prefetchStarted || e is BorrowBlocked) throw e
+                // Host may reject concurrent connections while the font thread ran beside text(); stop prefetch and retry serially once.
+                textDone.set(true)
+                prefetchThread?.let { t ->
+                    try { t.join() } catch (_: InterruptedException) { Thread.currentThread().interrupt() }
+                }
+                prefetchThread = null
+                if (prefetchErr.get() is BorrowStopped) throw BorrowStopped()
+                BorrowSubtitleMkv.text(patience, copy.index, track, maxWorkers = 1)
+            }
+            textDone.set(true)
             if (track.ass && stage != null) {
                 patience.allow(FONTS_MS)
-                val fonts = BorrowSubtitleMkv.fonts(patience, copy.index, text)
+                prefetchThread?.let { t ->
+                    try { t.join() } catch (_: InterruptedException) { Thread.currentThread().interrupt() }
+                }
+                prefetchThread = null
+                if (prefetchErr.get() is BorrowStopped) throw BorrowStopped()
+                val prefetched = prefetchRef.get()
+                val fonts = if (prefetched != null) {
+                    prefetched.finish(patience, text)
+                } else {
+                    // Prefetch didn't run or hit a transient/concurrency refusal before parsing attachments: fetch fonts under FONTS_MS.
+                    BorrowSubtitleMkv.fonts(patience, copy.index, text)
+                }
                 if (!wanted(url)) return null
                 for ((name, data) in fonts) stage.font(name, data)
             }
@@ -310,9 +365,14 @@ class BorrowedSubtitles(
         } catch (e: OutOfMemoryError) {
             Log.w(TAG, "not these subtitles: ${BorrowLog.words(e)}")
         } finally {
+            textDone.set(true)
             ticks.cancel()
-            if (reads === patience) reads = null
+            synchronized(readsLock) { if (reads === patience) reads = null }
+            patience.stop()
             link.close()
+            prefetchThread?.let { t ->
+                try { t.join(500) } catch (_: InterruptedException) { Thread.currentThread().interrupt() }
+            }
             Log.i(TAG, "a pick: ${link.requestCount} requests, ${link.byteCount} bytes")
         }
         return null
@@ -320,12 +380,15 @@ class BorrowedSubtitles(
 
     /** The player closes: everything stops at once */
     fun release() {
-        if (over) return
-        over = true
+        val prev = synchronized(readsLock) {
+            if (over) return
+            over = true
+            want = null
+            reads
+        }
         menuOpen = false
         stopLook()
-        want = null
-        reads?.stop()
+        prev?.stop()
         scope.cancel()
         opened.clear()
         tracks.clear()

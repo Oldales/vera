@@ -28,7 +28,11 @@ class BorrowedSubtitlesTest {
         langs.mapIndexed { i, lang -> MadeTrack(i + 1L, "S_TEXT/UTF8", lang) }, lengthMs = ms.toDouble(),
         lines = (0 until 300).flatMap { n -> langs.indices.map { MadeLine(it + 1L, n * 200L, "${langs[it]} $n", 150) } },
     )
-    private val server = FileServer(mapOf("a" to copy(), "b" to copy(), "c" to copy(), "longer" to copy(63_000), "other" to copy(90_000)))
+    private fun spacedCopy(ms: Long = film) = made(
+        listOf(MadeTrack(1L, "S_TEXT/UTF8", "eng")), lengthMs = ms.toDouble(), between = 1024,
+        lines = (0 until 150).map { n -> MadeLine(1L, n * 10_000L, "eng $n", 150) },
+    )
+    private val server = FileServer(mapOf("a" to copy(), "b" to copy(), "c" to copy(), "spaced" to spacedCopy(), "longer" to copy(63_000), "other" to copy(90_000)))
 
     private inner class Player(val names: List<String>) : BorrowSubtitleHost {
         var length = film
@@ -138,7 +142,7 @@ class BorrowedSubtitlesTest {
     }
 
     @Test fun `and one that was picked waits as well`() {
-        start("a"); menu(true); looked()
+        start("spaced"); menu(true); looked()
         val before = server.asked.size
         server.holdFrom = before + 2
         val file = pick(player.rows[0].url)
@@ -150,7 +154,7 @@ class BorrowedSubtitlesTest {
         assertTrue(!file.isDone)
         onMain { subs.busy(false) }
         assertNotNull(file.get(8, TimeUnit.SECONDS))
-        assertEquals(300, Regex("eng \\d+").findAll(read.single()).count())
+        assertEquals(150, Regex("eng \\d+").findAll(read.single()).count())
         // (again costs nothing)
         val asked = server.asked.size
         assertNotNull(pick(player.rows[0].url).get(1, TimeUnit.SECONDS))

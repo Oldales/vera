@@ -90,6 +90,8 @@ abstract class BorrowFile(
         lotBytes: Long? = null,
         subtitle: Int = -1,
         onSubtitle: ((BorrowSubSample) -> Unit)? = null,
+        lineBps: () -> Long = { 0L },
+        mobileData: () -> Boolean = { false },
     ): BorrowReader = reader(sound, subtitle, onSubtitle)
     /** Sequential single-range reader for small MKVs on single-piece hosts; null if unsupported (e.g. MP4). */
     open fun sequentialReader(

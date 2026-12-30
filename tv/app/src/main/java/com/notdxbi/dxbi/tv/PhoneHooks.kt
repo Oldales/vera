@@ -201,6 +201,10 @@ interface PlayerHost {
     fun dropBorrowedSubtitles() {}
     /** The viewer picked a subtitle or turned them off: one still on its way isn't wanted any more */
     fun userSubtitleAction() {}
+    /** Sign-line collector for ASS signs rendered by libass when active; null when libass isn't running. */
+    fun borrowSignLines(): com.notdxbi.dxbi.tv.playback.VeraSignLines? = null
+    /** Keeps subtitles on in [language] when leaving a borrowed dub whose paired borrowed subtitle was active. */
+    fun fallbackBorrowedSubtitle(language: String?): Boolean = false
 }
 
 /** The flavor's part of the player: controls, gestures, small window, lock screen, downloads and playback hooks */

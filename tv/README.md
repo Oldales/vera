@@ -110,7 +110,7 @@ stays and only the sound comes from the other file when the two fit; otherwise t
 1. The page names the languages and up to four copies to try (`vera/playback/borrow-audio.js`), from the streams it has
    already found and may play: the 18+ check, Wrong video, hidden streams and "not cached" all hold here too.
 2. `BorrowPool` opens them side by side, only as far as their tracks and index (`BorrowLink`, `BorrowFile`, `BorrowMkv`,
-   `BorrowMp4`), with at most 14 requests each, and waits 0.8 s after the first that fits. One fits when it has the language, is as
+   `BorrowMp4`, combining the trailing index fetch with the multipart probe to save a round trip), with at most 14 requests each, and waits 0.8 s after the first that fits while speculatively priming that first fitting copy (`onFirstFitting`). One fits when it has the language, is as
    long as the video within 500 ms, and its host sends several pieces of a file in one answer. A copy that turns out not to have
    the language, whatever its name says, isn't switched to either. Of those that fit, one that says it's another region's kind of the
    language comes last. Then the cheapest for its host plays: at most a request a second, MP4 before MKV, fewer requests, another
@@ -120,10 +120,14 @@ stays and only the sound comes from the other file when the two fit; otherwise t
    also a host that hasn't answered for 6 s with less than 20 s of sound left, or, without a spare, 10 s of silence. All names of one service share one
    allowance (`BorrowPace`). Times and numbers go to logcat as `VeraBorrow`, on the device only.
 3. `BorrowTrack` measures what's loaded from the current picture and tracks how much video is buffered, even before the
-   player starts using the new sound. MP4 indexes each sound sample. For MKV, the reader starts at a cue and uses cluster
-   lengths to read block headers at up to 100 places in one request (hopping), releasing samples in file order after checking
-   each boundary. While the host has request allowance (`BorrowPace.RESERVE`), it hops from the start so the borrowed file does
-   not take half the line from the video. A round looks 8 seconds past the last sound at first and further as more is there. When
+   player starts using the new sound. MP4 indexes each sound sample, starting with an 8-second initial lot and returning audio
+   before fetching its matching subtitle track. For MKV, when the film has at least 12.5 seconds buffered and half the measured line
+   exceeds 1.5× the donor's bitrate, the reader starts with one bounded first-stretch range request (capped by the cue span, 2.5 s
+   at half the line, and 32 MiB on Wi-Fi / 8 MiB on mobile data, stopping early at 5.5 s ahead or 2.5 s elapsed) to avoid per-block
+   round trips inside large clusters; otherwise (and for steady-state reading) it starts at a cue and uses cluster lengths to read
+   block headers (8 KiB look until ready, then 48 bytes or average frame size + 48) at up to 100 places in one request (hopping), releasing samples in file order
+   after checking each boundary. While the host has request allowance (`BorrowPace.RESERVE`), steady-state reading hops so the
+   borrowed file does not take half the line from the video. A round looks 8 seconds past the last sound at first and further as more is there. When
    the video has less than 10 seconds buffered, reading pauses with 15 seconds of sound there, or 5.5 when the video is about to stop. Unknown cluster lengths are walked in order and an MKV without usable cues is refused.
    Only when request allowance is low does one HTTP response stream the file whole: until 20 seconds ahead when the video has
    at least 10 seconds buffered, or until 5.5 seconds ahead / 8 seconds elapsed when the video has less. A seek, track change,
@@ -142,7 +146,9 @@ stays and only the sound comes from the other file when the two fit; otherwise t
    `VeraAudioTracks` (`AudioKeptSpec.lean`) with no reload either. If the borrowed copy also carries a full text subtitle track
    in that borrowed language (SRT, ASS/SSA, WebVTT, TX3G, MP4VTT, TTML), `BorrowMkv` / `BorrowMp4` extracts its cues alongside
    the audio and serves them through alternating standby text slots (`BorrowSpokenText`, `BorrowAudioSpec.lean` section 10; phone only, off on TV),
-   ranked first when picking subtitles in that language (`LanguageMenuSpec.lean`) and cleared when returning to the video's own audio.
+   ranked first when picking subtitles in that language (`LanguageMenuSpec.lean`) and falling back to the best non-borrowed track in
+   the same language when leaving that dub. On TV with borrow possible, single-audio films also keep their own audio track in
+   `VeraAudioTracks` (`BorrowRules.tvRequireMultipleAudio`) so returning from a borrowed dub never reloads the video.
 5. After 10 seconds without sound, or when the link is refused, the video goes on with its own sound and says so.
 6. The audio preference is kept for that series or film, per profile. The next episode without it can borrow it again.
    Play Next keeps a prepared copy when it already matches the borrowed sound heard at close, or looks for a matching
@@ -173,8 +179,10 @@ has the same sound, `viewerMs` what the viewer set, and `leftMs` the two togethe
 `BorrowPace` therefore allows one host 150 at once and then one a second. Never test against a real host without it.
 
 **Subtitles from another copy.** Opening the Subtitles menu reads the start and the index of at most two other MKV copies (2 requests each,
-none for one that was opened for its sound) and lists their text subtitles. A tap reads that track's lines, and an ASS track's fonts,
-which reach libass before the track shows. They come from the same allowance, but leave 20 requests of it to the sound. A copy
+none for one that was opened for its sound) and lists their text subtitles. A tap reads that track's lines in one pass using unique
+cluster header-length inference across all 8 lengths (`5..12`, falling back to explicit 12-byte cluster headers only on ambiguity,
+`BorrowSubtitleSpec.lean` section 11), coalesces cue ranges within 120 bytes, runs up to 3 range batches concurrently, and overlaps
+prefetching `[V4+ Styles]` header fonts with the line reads before posting all fonts to libass ahead of activation. They come from the same allowance, but leave 20 requests of it to the sound. A copy
 with another length is only listed while Auto-sync is on and within 10%. Pictures as subtitles (PGS, VobSub) and tracks the file's
 index doesn't name can't be read this way. Numbers go to logcat as `VeraBorrowSub`.
 

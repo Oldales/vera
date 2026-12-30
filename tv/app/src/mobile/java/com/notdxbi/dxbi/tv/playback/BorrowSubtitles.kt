@@ -36,6 +36,8 @@ object BorrowSubtitleRules {
     const val ASK_BYTES = 2 shl 20
     /** Read around each line's place: most fit in it */
     const val WINDOW = 512
+    /** Adjacent cue ranges within this gap coalesce into one range piece, reducing piece count */
+    const val GAP = 120
 
     const val MOST_FONT = 16L shl 20
     const val MOST_FONTS = 24L shl 20
@@ -463,9 +465,8 @@ object BorrowSubtitleMkv {
 
     // ---- The lines
 
-    /** Stretches of the file, read in as few requests as they go in. [places] in the file's order; those that touch are joined, as
-     *  no request asks for a byte twice. */
-    private class Spans(bytes: BorrowBytes, places: LongArray, lengths: IntArray) {
+    /** Stretches of the file, read in as few requests as they go in. [places] in the file's order; those that touch or lie within [gap] are joined. */
+    private class Spans(bytes: BorrowBytes, places: LongArray, lengths: IntArray, gap: Int = 0, maxWorkers: Int = Int.MAX_VALUE) {
         private val pieces = ArrayList<BorrowPiece>()
         private val got = ArrayList<ByteArray>()
 
@@ -481,10 +482,10 @@ object BorrowSubtitleMkv {
             }
             for (i in places.indices) {
                 val end = minOf(plus(places[i], lengths[i].toLong()), bytes.size)
-                if (places[i] > to) { cut(); from = places[i]; to = end } else to = maxOf(to, end)
+                if (to < 0L || places[i] - to > gap) { cut(); from = places[i]; to = end } else to = maxOf(to, end)
             }
             cut()
-            read(bytes, pieces, got::add)
+            read(bytes, pieces, maxWorkers = maxWorkers, take = got::add)
         }
 
         /** Less than [length] at the end of the file */
@@ -506,74 +507,274 @@ object BorrowSubtitleMkv {
         }
     }
 
-    /** One request for each [bytes].read, so that one that's stopped costs only itself */
-    private fun read(bytes: BorrowBytes, pieces: List<BorrowPiece>, take: (ByteArray) -> Unit) {
+    /** One request for each [bytes].read, running up to `min(bytes.maxParallelReads, maxWorkers)` batches in parallel while preserving order. */
+    private fun read(bytes: BorrowBytes, pieces: List<BorrowPiece>, maxWorkers: Int = Int.MAX_VALUE, take: (ByteArray) -> Unit) {
+        if (pieces.isEmpty()) return
+        val batches = ArrayList<List<BorrowPiece>>()
         var at = 0
         while (at < pieces.size) {
             var to = at
             var sum = 0L
             while (to < pieces.size && to - at < BorrowRules.SIDE_BY_SIDE && (to == at || sum + pieces[to].length <= BorrowSubtitleRules.ASK_BYTES)) sum += pieces[to++].length
-            val some = pieces.subList(at, to)
+            batches += pieces.subList(at, to)
+            at = to
+        }
+        fun fetchBatch(some: List<BorrowPiece>): List<ByteArray> {
             val got = bytes.read(some)
             if (got.size != some.size) throw BorrowRefused("the link sent something else")
             for (i in some.indices) if (got[i].size != some[i].length) throw BorrowRefused("a piece was cut off")
-            got.forEach(take)
-            at = to
+            return got
         }
+        val workers = minOf(bytes.maxParallelReads.coerceAtLeast(1), maxWorkers.coerceAtLeast(1), batches.size)
+        if (workers <= 1) {
+            for (some in batches) fetchBatch(some).forEach(take)
+            return
+        }
+        val results = arrayOfNulls<List<ByteArray>>(batches.size)
+        val next = java.util.concurrent.atomic.AtomicInteger(0)
+        val failure = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
+        fun work() {
+            while (failure.get() == null) {
+                val idx = next.getAndIncrement()
+                if (idx >= batches.size) break
+                try {
+                    results[idx] = fetchBatch(batches[idx])
+                } catch (t: Throwable) {
+                    failure.compareAndSet(null, t)
+                    next.set(batches.size)
+                    break
+                }
+            }
+        }
+        val threads = List(workers - 1) { n ->
+            Thread(::work, "vera-sub-read-$n").apply { isDaemon = true; start() }
+        }
+        work()
+        for (t in threads) {
+            try { t.join() } catch (_: InterruptedException) { Thread.currentThread().interrupt() }
+        }
+        val err = failure.get()
+        if (err != null) {
+            // If parallel connections triggered a non-blocked refusal (e.g. 429/503 concurrency limit),
+            // retry remaining uncompleted batches serially before giving up.
+            if (err is BorrowRefused && err !is BorrowBlocked) {
+                for (i in batches.indices) if (results[i] == null) results[i] = fetchBatch(batches[i])
+            } else {
+                throw err
+            }
+        }
+        for (batch in results) batch!!.forEach(take)
+    }
+
+    /** Non-throwing VINT width check: returns -1 on invalid EBML byte, -2 when truncated by [to]. */
+    private fun tryWidth(b: ByteArray, at: Int, to: Int, most: Int): Int {
+        if (at < 0 || at >= to) return -2
+        val n = Integer.numberOfLeadingZeros(b[at].toInt() and 0xFF) - 23
+        if (n !in 1..most) return -1
+        return if (at + n <= to) n else -2
+    }
+
+    /**
+     * Tests whether a valid subtitle block (`SimpleBlock` 0xA3 or `BlockGroup` 0xA0) for [trackNumber]
+     * begins at [delta] inside [b] (corresponding to file offset [fileAt]).
+     * Every well-formed MKV subtitle block passes at its true cluster header length `H ∈ 5..12`.
+     */
+    private fun matchesBlockAt(b: ByteArray, delta: Int, fileAt: Long, fileSize: Long, trackNumber: Long): Boolean {
+        if (delta < 0 || delta + 2 > b.size) return false
+        val id = b[delta].toInt() and 0xFF
+        if (id != 0xA0 && id != 0xA3) return false
+        val sw = tryWidth(b, delta + 1, b.size, 8)
+        if (sw <= 0) return false
+        val bodySize = size(b, delta + 1, sw)
+        if (bodySize <= 0L || bodySize > BorrowSubtitleRules.MOST_BLOCK) return false
+        val headerLen = 1 + sw
+        val blockSize = headerLen + bodySize.toInt()
+        if (fileAt > fileSize - blockSize) return false
+        val bodyFrom = delta + headerLen
+        val blockEnd = delta + blockSize
+        if (id == 0xA3) {
+            val tw = tryWidth(b, bodyFrom, minOf(b.size, blockEnd), 8)
+            if (tw <= 0 || bodyFrom + tw + 3 > blockEnd || bodyFrom + tw + 3 > b.size) return false
+            if (size(b, bodyFrom, tw) != trackNumber) return false
+            return (b[bodyFrom + tw + 2].toInt() and 6) == 0
+        }
+        val complete = blockEnd <= b.size
+        val limit = if (complete) blockEnd else b.size
+        var pos = bodyFrom
+        var foundBlock = false
+        while (pos < limit) {
+            val cidW = tryWidth(b, pos, limit, 4)
+            if (cidW == -1) return false
+            if (cidW == -2) return !complete
+            val cid = number(b, pos, cidW)
+            val csW = tryWidth(b, pos + cidW, limit, 8)
+            if (csW == -1) return false
+            if (csW == -2) return !complete
+            val cSize = size(b, pos + cidW, csW)
+            if (cSize == UNKNOWN) return false
+            val cFrom = pos + cidW + csW
+            if (cSize > (blockEnd - cFrom).toLong()) return false
+            val cEnd = cFrom + cSize.toInt()
+            if (cid == 0xA1L) {
+                foundBlock = true
+                if (cFrom < limit) {
+                    val tw = tryWidth(b, cFrom, minOf(limit, cEnd), 8)
+                    if (tw == -1) return false
+                    if (tw == -2) return !complete
+                    if (cFrom + tw + 3 > cEnd) return false
+                    if (cFrom + tw + 3 <= limit) {
+                        if (size(b, cFrom, tw) != trackNumber) return false
+                        if ((b[cFrom + tw + 2].toInt() and 6) != 0) return false
+                    }
+                }
+            } else if (cid == 0x9BL) {
+                if (cSize > 8L) return false
+                if (cSize == 8L && cFrom < limit && (b[cFrom].toInt() and 0x80) != 0) return false
+            }
+            if (cEnd > limit) return true
+            pos = cEnd
+        }
+        return if (complete) (pos == blockEnd && foundBlock) else true
+    }
+
+    /**
+     * One-pass cluster header length inference (`BorrowSubtitleSpec.lean` section 11):
+     * scans all 8 candidate lengths `5..12` and accepts ONLY a unique match.
+     * Returns null on zero or multiple matches so the caller falls back to fetching the cluster's 12-byte header.
+     */
+    internal fun inferHeaderLen(buf: ByteArray, baseAt: Long, fileSize: Long, trackNumber: Long): Int? {
+        var matched = -1
+        for (h in 5..12) {
+            if (matchesBlockAt(buf, h - 5, baseAt + (h - 5), fileSize, trackNumber)) {
+                if (matched >= 0) return null
+                matched = h
+            }
+        }
+        return if (matched >= 0) matched else null
+    }
+
+    /** Sort parallel `(at, len)` arrays into ascending file order before [Spans]. */
+    private fun sortedSpans(bytes: BorrowBytes, at: LongArray, len: IntArray, gap: Int = 0, maxWorkers: Int = Int.MAX_VALUE): Spans {
+        var sorted = true
+        for (i in 1 until at.size) if (at[i] < at[i - 1]) { sorted = false; break }
+        if (sorted) return Spans(bytes, at, len, gap, maxWorkers)
+        val idx = at.indices.sortedBy { at[it] }
+        return Spans(bytes, LongArray(idx.size) { at[idx[it]] }, IntArray(idx.size) { len[idx[it]] }, gap, maxWorkers)
     }
 
     private class Line(val startUs: Long, val endUs: Long, val text: String, val settings: String)
 
-    /** All of [track] as a file of its own: SRT, ASS or WebVTT */
-    fun text(bytes: BorrowBytes, index: BorrowSubtitleIndex, track: BorrowSubtitleTrack): String {
+    /** All of [track] as a file of its own: SRT, ASS or WebVTT. Reads in one pass via unique header-length inference, falling back to cluster headers only on ambiguous clusters. */
+    fun text(bytes: BorrowBytes, index: BorrowSubtitleIndex, track: BorrowSubtitleTrack, maxWorkers: Int = Int.MAX_VALUE): String {
         val cues = track.cues
         if (cues.size == 0) throw BorrowRefused("no lines")
-        val clusters = LongArray(cues.size, cues::cluster).distinct().sorted().toLongArray()
-        val heads = Spans(bytes, clusters, IntArray(clusters.size) { 12 }).let { spans ->
-            LongArray(clusters.size) { i ->
-                val head = head(spans.at(clusters[i], 12))
-                if (head.id != CLUSTER) throw BorrowRefused("a cluster isn't where the index says")
-                head.length.toLong()
+        val bases = LongArray(cues.size) { i ->
+            plus(plus(cues.cluster(i), 5L), cues.place(i)).also {
+                if (it + 3 > index.fileSize) throw BorrowRefused("a line is outside the file")
             }
         }
-        val places = LongArray(cues.size) { i ->
-            plus(cues.cluster(i) + heads[clusters.binarySearch(cues.cluster(i))], cues.place(i)).also { if (it + 3 > index.fileSize) throw BorrowRefused("a line is outside the file") }
-        }
         // (a line the index names twice is one line)
-        val order = places.indices.sortedBy { places[it] }.let { all -> all.filterIndexed { i, cue -> i == 0 || places[all[i - 1]] != places[cue] } }
+        val order = bases.indices.sortedBy { bases[it] }.let { all ->
+            all.filterIndexed { i, cue ->
+                i == 0 || cues.cluster(all[i - 1]) != cues.cluster(cue) || cues.place(all[i - 1]) != cues.place(cue)
+            }
+        }
 
+        val knownHead = HashMap<Long, Int>()
+        val seenPlace = HashSet<Long>(order.size)
         val lines = ArrayList<Line>(order.size)
+        var uniqueCount = 0
         var without = 0
         var raw = 0L
         var chars = 0L
         for (some in order.chunked(2000)) {
-            val at = LongArray(some.size) { places[some[it]] }
-            val near = Spans(bytes, at, IntArray(some.size) { BorrowSubtitleRules.WINDOW })
-            val first = Array(some.size) { near.at(at[it], minOf(BorrowSubtitleRules.WINDOW.toLong(), index.fileSize - at[it]).toInt()) }
-            val sizes = IntArray(some.size) { i ->
-                val head = head(first[i])
+            val knownBefore = IntArray(some.size) { knownHead[cues.cluster(some[it])] ?: -1 }
+            val askAt = LongArray(some.size) { i ->
+                val cue = some[i]
+                val h = knownBefore[i]
+                if (h >= 0) plus(plus(cues.cluster(cue), h.toLong()), cues.place(cue)) else bases[cue]
+            }
+            val askLen = IntArray(some.size) { i ->
+                val extra = if (knownBefore[i] >= 0) 0 else 7
+                minOf((BorrowSubtitleRules.WINDOW + extra).toLong(), index.fileSize - askAt[i]).toInt().coerceAtLeast(1)
+            }
+            val near = sortedSpans(bytes, askAt, askLen, gap = BorrowSubtitleRules.GAP, maxWorkers = maxWorkers)
+            val rawBufs = Array(some.size) { i -> near.at(askAt[i], askLen[i]) }
+
+            // Per-cluster unique inference across all cues in this chunk whose cluster header length isn't known yet.
+            val inferred = HashMap<Long, Int>()
+            val ambiguous = HashSet<Long>()
+            for (i in some.indices) {
+                if (knownBefore[i] >= 0) continue
+                val cluster = cues.cluster(some[i])
+                if (cluster in ambiguous) continue
+                val h = inferHeaderLen(rawBufs[i], askAt[i], index.fileSize, track.number)
+                if (h == null) {
+                    ambiguous += cluster
+                    inferred.remove(cluster)
+                } else {
+                    val prev = inferred[cluster]
+                    if (prev == null) inferred[cluster] = h
+                    else if (prev != h) { ambiguous += cluster; inferred.remove(cluster) }
+                }
+            }
+            for ((cluster, h) in inferred) knownHead[cluster] = h
+            if (ambiguous.isNotEmpty()) {
+                val fbClusters = ambiguous.sorted().toLongArray()
+                val fbSpans = Spans(bytes, fbClusters, IntArray(fbClusters.size) { 12 }, maxWorkers = maxWorkers)
+                for (c in fbClusters) {
+                    val h = head(fbSpans.at(c, 12))
+                    if (h.id != CLUSTER) throw BorrowRefused("a cluster isn't where the index says")
+                    knownHead[c] = h.length
+                }
+            }
+
+            // Resolve exact offsets and slice each cue's WINDOW bytes from the already-fetched buffer.
+            val keep = ArrayList<Int>(some.size)
+            val exactAt = LongArray(some.size)
+            val first = arrayOfNulls<ByteArray>(some.size)
+            for (i in some.indices) {
+                val cue = some[i]
+                val h = knownHead.getValue(cues.cluster(cue))
+                val at = plus(plus(cues.cluster(cue), h.toLong()), cues.place(cue))
+                if (at + 3 > index.fileSize) throw BorrowRefused("a line is outside the file")
+                if (!seenPlace.add(at)) continue
+                exactAt[i] = at
+                val delta = if (knownBefore[i] >= 0) 0 else h - 5
+                val wantLen = minOf(BorrowSubtitleRules.WINDOW.toLong(), index.fileSize - at).toInt()
+                first[i] = if (delta == 0 && rawBufs[i].size == wantLen) rawBufs[i] else rawBufs[i].copyOfRange(delta, minOf(delta + wantLen, rawBufs[i].size))
+                keep += i
+            }
+            uniqueCount += keep.size
+
+            val sizes = IntArray(some.size)
+            for (i in keep) {
+                val buf = first[i]!!
+                val head = head(buf)
                 if (head.id != 0xA0L && head.id != 0xA3L) throw BorrowRefused("a line isn't where the index says")
                 if (head.size == UNKNOWN || head.size > BorrowSubtitleRules.MOST_BLOCK) throw BorrowRefused("a line is too large")
                 val size = head.length + head.size.toInt()
-                if (at[i] + size > index.fileSize) throw BorrowRefused("a line is outside the file")
+                if (exactAt[i] + size > index.fileSize) throw BorrowRefused("a line is outside the file")
                 raw += size
                 if (raw > BorrowSubtitleRules.MOST_RAW) throw BorrowRefused("too much text")
-                size
+                sizes[i] = size
             }
-            val long = some.indices.filter { sizes[it] > first[it].size }
+            val long = keep.filter { sizes[it] > first[it]!!.size }
             if (long.isNotEmpty()) {
-                val rest = Spans(bytes, LongArray(long.size) { at[long[it]] + first[long[it]].size }, IntArray(long.size) { sizes[long[it]] - first[long[it]].size })
-                for (i in long) first[i] = first[i] + rest.at(at[i] + first[i].size, sizes[i] - first[i].size)
+                val restAt = LongArray(long.size) { exactAt[long[it]] + first[long[it]]!!.size }
+                val restLen = IntArray(long.size) { sizes[long[it]] - first[long[it]]!!.size }
+                val rest = sortedSpans(bytes, restAt, restLen, maxWorkers = maxWorkers)
+                for (i in long) first[i] = first[i]!! + rest.at(exactAt[i] + first[i]!!.size, sizes[i] - first[i]!!.size)
             }
-            for (i in some.indices) {
-                val line = line(first[i], sizes[i], track, cues.timeUs(some[i]), cues.lengthUs(some[i]), index.scale, (BorrowSubtitleRules.MOST_TEXT - chars).toInt())
+            for (i in keep) {
+                val line = line(first[i]!!, sizes[i], track, cues.timeUs(some[i]), cues.lengthUs(some[i]), index.scale, (BorrowSubtitleRules.MOST_TEXT - chars).toInt())
                 if (line == null) { without++; continue }
                 chars += line.text.length + 1
                 if (chars > BorrowSubtitleRules.MOST_TEXT) throw BorrowRefused("too much text")
                 lines += line
             }
         }
-        if (!BorrowSubtitleRules.enough(order.size, without)) throw BorrowRefused("most lines don't say how long they show")
+        if (!BorrowSubtitleRules.enough(uniqueCount, without)) throw BorrowRefused("most lines don't say how long they show")
         lines.sortBy { it.startUs }
         val text = StringBuilder()
         val some = when {
@@ -771,6 +972,76 @@ object BorrowSubtitleMkv {
             place = fileEnd
         }
         return out
+    }
+
+    /**
+     * Prefetched attachment catalog and header-referenced fonts, started while subtitle lines are still being fetched.
+     * Call [finish] once full ASS [ass] text is ready so any `\fn`-only fonts are also fetched before activation.
+     */
+    internal class FontPrefetch(
+        private val all: List<BorrowAttachment>,
+        private val smallAt: ((Long, Int) -> ByteArray)?,
+        private val fetched: Map<BorrowAttachment, ByteArray>,
+    ) {
+        fun finish(bytes: BorrowBytes, ass: String, late: () -> Boolean = { false }): List<Pair<String, ByteArray>> {
+            val out = ArrayList<Pair<String, ByteArray>>()
+            val picked = BorrowSubtitleRules.pickFonts(all, ass)
+            if (smallAt != null) {
+                for (f in picked) out += f.name to smallAt.invoke(f.at, f.size.toInt())
+                return out
+            }
+            val missing = picked.filter { it !in fetched }
+            val extra = HashMap<BorrowAttachment, ByteArray>(missing.size)
+            try {
+                var i = 0
+                while (i < missing.size && !late()) {
+                    var to = i
+                    var sum = 0L
+                    while (to < missing.size && (to == i || sum + missing[to].size <= BorrowSubtitleRules.ASK_BYTES)) sum += missing[to++].size
+                    read(bytes, missing.subList(i, to).map { BorrowPiece(it.at, it.size.toInt()) }) { extra[missing[i++]] = it }
+                }
+                if (i < missing.size) Log.i(TAG, "${missing.size - i} fonts came too late")
+            } catch (e: BorrowStopped) {
+                throw e
+            } catch (e: IOException) {
+                Log.i(TAG, "${fetched.size + extra.size} fonts, then: ${BorrowLog.words(e)}")
+            }
+            for (f in picked) (fetched[f] ?: extra[f])?.let { out += f.name to it }
+            return out
+        }
+    }
+
+    /** Reads attachment headers (and all attachments when small, else `[V4+ Styles]` header fonts) ahead of full ASS text.
+     *  If an IO error hits after the attachment catalog is parsed, returns partial [FontPrefetch] so already-fetched fonts are kept. */
+    internal fun prefetchFonts(bytes: BorrowBytes, index: BorrowSubtitleIndex, headerAss: String, late: () -> Boolean = { false }): FontPrefetch? {
+        val at = index.attachmentsAt
+        if (at < 0) return null
+        val fetched = HashMap<BorrowAttachment, ByteArray>()
+        var all: List<BorrowAttachment>? = null
+        try {
+            val near = Near(bytes, BorrowSubtitleRules.MOST_FONT_ASKS)
+            val head = near.head(at, index.fileSize)
+            val from = at + head.length
+            if (head.id != ATTACHMENTS || head.size == UNKNOWN || plus(from, head.size) > index.fileSize) throw BorrowRefused("the attachments are broken")
+            val small = head.size <= BorrowSubtitleRules.ALL_ATTACHMENTS
+            if (small && head.size > 0) near.load(from, head.size.toInt())
+            all = attachments(bytes, from, head.size, near)
+            if (small) return FontPrefetch(all, near::at, fetched)
+            val headerPicked = BorrowSubtitleRules.pickFonts(all, headerAss)
+            var i = 0
+            while (i < headerPicked.size && !late()) {
+                var to = i
+                var sum = 0L
+                while (to < headerPicked.size && (to == i || sum + headerPicked[to].size <= BorrowSubtitleRules.ASK_BYTES)) sum += headerPicked[to++].size
+                read(bytes, headerPicked.subList(i, to).map { BorrowPiece(it.at, it.size.toInt()) }, maxWorkers = 1) { fetched[headerPicked[i++]] = it }
+            }
+            return FontPrefetch(all, null, fetched)
+        } catch (e: BorrowStopped) {
+            throw e
+        } catch (e: IOException) {
+            Log.i(TAG, "font prefetch stopped after ${fetched.size} fonts: ${BorrowLog.words(e)}")
+            return all?.let { FontPrefetch(it, null, fetched) }
+        }
     }
 
     /** The fonts [ass] needs. What can't be had is left out: the lines then show in another font. [late]: it took long enough. */

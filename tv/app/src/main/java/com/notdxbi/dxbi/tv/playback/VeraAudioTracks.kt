@@ -172,6 +172,7 @@ internal class VeraAudioTracks(
         same.firstOrNull { it.load != load && it.data.contentEquals(data) }?.let { it.load = load; return }
         val sample = Sample(timeUs, flags, data).also { it.load = load }
         same += sample
+        if (track.floorUs != null && timeUs < track.floorUs!!) track.floorUs = timeUs
         if (track.lastTimeUs == C.TIME_UNSET || timeUs > track.lastTimeUs) track.lastTimeUs = timeUs
         val queue = track.unread
         if (queue != null) {
@@ -194,10 +195,10 @@ internal class VeraAudioTracks(
 
     /**
      * Turns [id] on at [nowUs]. Returns:
-     *  - `true` when the track is whole and actually brackets `nowUs - prerollUs` (or on initial startup at 0:00
-     *    with [expectSeek] = false, where delayed audio tracks >1 s must still play without hanging),
-     *  - `false` when samples are missing/out-of-range and a seek/reload is needed (clears `unread` and arms
-     *    `expectFromUs` when [expectSeek] is true so stale samples from another timestamp never play),
+     *  - `true` when the track is whole and `nowUs - prerollUs` has not fallen behind `floorUs`
+     *    (`AudioKeptSpec.lean`'s `switchNeedsReload`: a whole track that is momentarily empty right after a seek
+     *    or silent near the playhead already has all samples on the way and must not reload the video buffer),
+     *  - `false` when the track was evicted (`!whole`) or `target < floorUs` and a seek/reload is needed,
      *  - `null` when [id] is unknown here (falls through to Media3's own period).
      */
     @Synchronized
@@ -208,20 +209,21 @@ internal class VeraAudioTracks(
         home?.let { was -> home = null; if (was !== track) inactiveBytes += was.bytes }
         track.resetDelivered()
         val target = nowUs - track.prerollUs
-        val covered = covers(track, target)
-        if (covered) {
+        val needsReload = switchNeedsReload(track, target)
+        if (!needsReload) {
             track.expectFromUs = null
-            track.hand(target)
+            if (track.samples.isNotEmpty()) track.hand(target)
+            else track.clearUnread(keepActive = true)
+            return true
         } else if (!expectSeek) {
             track.expectFromUs = null
-            if (track.whole && track.samples.isNotEmpty()) track.hand(target)
-            else track.clearUnread(keepActive = true)
+            track.clearUnread(keepActive = true)
             return true
         } else {
             track.clearUnread(keepActive = true)
             track.expectFromUs = target
+            return false
         }
-        return covered
     }
 
     @Synchronized
@@ -346,6 +348,12 @@ internal class VeraAudioTracks(
                 track.lastTimeUs = if (track.samples.isEmpty()) C.TIME_UNSET else track.samples.lastKey()
             }
         }
+    }
+
+    private fun switchNeedsReload(track: Track, target: Long): Boolean {
+        if (!track.whole) return true
+        val floor = track.floorUs
+        return floor != null && target < floor
     }
 
     private fun covers(track: Track, target: Long): Boolean {

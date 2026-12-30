@@ -234,4 +234,162 @@ class BorrowSubtitlesMkvTest {
         assertTrue(!BorrowSubtitleRules.offersLength(film, film - 540_001, autoSync = true))
         assertTrue(!BorrowSubtitleRules.offersLength(0, film, autoSync = true) && !BorrowSubtitleRules.offersLength(film, 0, autoSync = true))
     }
+
+    @Test fun `one-pass reads all clusters without cluster-head requests including 5-byte headers`() {
+        // Build 8 clusters spaced apart so windows don't merge across clusters, covering header lengths 6..12.
+        val film = made(srt, (0 until 8).map { MadeLine(1, it * 10_000L, "cluster $it", cueMs = 500) }, lengthMs = 90_000.0, between = 2000)
+        val bytes = HeldBytes(film)
+        val index = BorrowSubtitleMkv.open(bytes)!!
+        bytes.asked.clear()
+        val got = BorrowSubtitleMkv.text(bytes, index, index.tracks[0])
+        assertEquals(1, bytes.asked.size)
+        assertEquals((0 until 8).map { "cluster $it" }, got.lines().filter { it.startsWith("cluster") })
+
+        // Verify 5-byte cluster header (delta = 0) is also uniquely inferred.
+        val block = MadeLine(1, 1000L, "five", cueMs = 400).block()
+        val buf = block + ByteArray(64)
+        assertEquals(5, BorrowSubtitleMkv.inferHeaderLen(buf, baseAt = 100L, fileSize = 10_000L, trackNumber = 1L))
+    }
+
+    @Test fun `ambiguous cluster header length returns null and falls back to explicit cluster header`() {
+        // Craft a buffer where BOTH delta=0 (H=5) and delta=4 (H=9) start a valid SimpleBlock for track 1.
+        // SimpleBlock at delta=0: 0xA3, size=8 (0x88), track=1 (0x81), time=0, flags=0, then 4 bytes payload starting with 0xA3 0x84 0x81 0x00...
+        val inner = byteArrayOf(0xA3.toByte(), 0x84.toByte(), 0x81.toByte(), 0x00, 0x00, 0x00)
+        val outerBody = byteArrayOf(0x81.toByte(), 0x00, 0x00, 0x00) + inner
+        val buf = byteArrayOf(0xA3.toByte(), (0x80 or outerBody.size).toByte()) + outerBody + ByteArray(32)
+        // delta=0 has valid SimpleBlock (size=10, track=1, flags=0), delta=6 ALSO has valid SimpleBlock (size=4, track=1, flags=0)!
+        assertNull(BorrowSubtitleMkv.inferHeaderLen(buf, baseAt = 100L, fileSize = 10_000L, trackNumber = 1L))
+
+        // Full end-to-end fallback: build a 1-cluster MKV (H=6 -> delta=1) whose 1-byte-VINT SimpleBlock payload starts
+        // at delta=7 (H=12) with a valid inner SimpleBlock header for track 1, forcing inferHeaderLen() to return null
+        // and text() to fetch the 12-byte cluster header before decoding exact text.
+        val info = el(0x1549A966, el(0x2AD7B1, num(1_000_000)), el(0x4489, java.nio.ByteBuffer.allocate(8).putDouble(20_000.0).array()))
+        val entries = el(0x1654AE6B, el(0xAE, el(0xD7, num(1)), el(0x83, num(0x11)), el(0x86, "S_TEXT/UTF8".toByteArray()), el(0x22B59C, "eng".toByteArray())))
+        val innerAt7 = byteArrayOf(0xA3.toByte(), 0x85.toByte(), 0x81.toByte(), 0x00, 0x00, 0x00)
+        val payload = innerAt7 + "hello".toByteArray()
+        val shortBlock = el(0xA3, size(1, 1) + byteArrayOf(0, 0, 0) + payload, width = 1)
+        val clusterPrefix = el(0xE7, num(0)) + el(0xEC, ByteArray(2000))
+        val cluster = el(0x1F43B675, clusterPrefix + shortBlock, width = 2) // 4B id + 2B size -> H = 6 (delta = 1)
+        fun seek(id: Long, at: Long) = el(0x4DBB, el(0x53AB, id(id)), el(0x53AC, num(at)))
+        val dummySeeks = el(0x114D9B74, seek(0x1C53BB6B, 0))
+        val clusterAt = (dummySeeks.size + info.size + entries.size).toLong()
+        val cuesAt = clusterAt + cluster.size
+        val seeks = el(0x114D9B74, seek(0x1C53BB6B, cuesAt))
+        val cues = el(0x1C53BB6B, el(0xBB, el(0xB3, num(1000)), el(0xB7, el(0xF7, num(1)), el(0xF1, num(clusterAt)), el(0xF0, num(clusterPrefix.size.toLong())), el(0xB2, num(500)))))
+        val film = el(0x1A45DFA3, el(0x4282, "matroska".toByteArray())) + el(0x18538067, seeks + info + entries + cluster + cues)
+        val bytes = HeldBytes(film)
+        val index = BorrowSubtitleMkv.open(bytes)!!
+        bytes.asked.clear()
+        val got = BorrowSubtitleMkv.text(bytes, index, index.tracks[0])
+        assertTrue("fallback still decodes exact text", got.contains("hello"))
+        assertEquals("one-pass + 1 fallback cluster-head request", 2, bytes.asked.size)
+    }
+
+    @Test fun `gap merging coalesces nearby cue pieces`() {
+        // Two cues spaced so their 519-byte windows have a ~60 byte gap (<= GAP=120): must coalesce into 1 piece.
+        val pad = "a".repeat(560)
+        val film = made(srt, listOf(MadeLine(1, 1000L, pad, cueMs = 400), MadeLine(1, 2000L, "second", cueMs = 400)), lengthMs = 20_000.0)
+        val bytes = HeldBytes(film)
+        val index = BorrowSubtitleMkv.open(bytes)!!
+        bytes.asked.clear()
+        val got = BorrowSubtitleMkv.text(bytes, index, index.tracks[0])
+        assertTrue(got.contains("second"))
+        assertEquals("first request merges both nearby cue windows into 1 piece", 1, bytes.asked[0].size)
+    }
+
+    @Test fun `concurrent batch read preserves order and propagates BorrowStopped`() {
+        val film = made(srt, (0 until 320).map { MadeLine(1, it * 10_000L, "line $it", cueMs = 500) }, lengthMs = 3_500_000.0, between = 1024)
+        val batches = java.util.concurrent.atomic.AtomicInteger(0)
+        val parallelBytes = object : BorrowBytes {
+            override val size = film.size.toLong()
+            override val maxParallelReads = 3
+            override fun read(pieces: List<BorrowPiece>): List<ByteArray> {
+                val n = batches.incrementAndGet()
+                // Delay earlier batch slightly so batches complete out of order.
+                if (n == 1) Thread.sleep(40)
+                return pieces.map { film.copyOfRange(it.at.toInt(), minOf(it.end, size).toInt()) }
+            }
+            override fun stream(at: Long): BorrowStream = throw UnsupportedOperationException()
+        }
+        val index = BorrowSubtitleMkv.open(parallelBytes)!!
+        batches.set(0)
+        val got = BorrowSubtitleMkv.text(parallelBytes, index, index.tracks[0])
+        assertTrue("multiple batches ran", batches.get() >= 3)
+        assertEquals((0 until 320).map { "line $it" }, got.lines().filter { it.startsWith("line ") })
+
+        val stoppingBytes = object : BorrowBytes {
+            override val size = film.size.toLong()
+            override val maxParallelReads = 3
+            override fun read(pieces: List<BorrowPiece>): List<ByteArray> = throw BorrowStopped()
+            override fun stream(at: Long): BorrowStream = throw UnsupportedOperationException()
+        }
+        try {
+            BorrowSubtitleMkv.text(stoppingBytes, index, index.tracks[0])
+            fail("expected BorrowStopped")
+        } catch (_: BorrowStopped) { }
+
+        // If parallel connections trigger a non-blocked BorrowRefused (e.g. 429/503 concurrency limit),
+        // read() falls back serially for the remaining batches and still completes cleanly.
+        val inFlight = java.util.concurrent.atomic.AtomicInteger(0)
+        val parallelRejected = java.util.concurrent.atomic.AtomicBoolean(false)
+        val serialFallbackBytes = object : BorrowBytes {
+            override val size = film.size.toLong()
+            override val maxParallelReads = 3
+            override fun read(pieces: List<BorrowPiece>): List<ByteArray> {
+                val active = inFlight.incrementAndGet()
+                try {
+                    Thread.sleep(20)
+                    if (active > 1) {
+                        parallelRejected.set(true)
+                        throw BorrowRefused("the link answered 429")
+                    }
+                    return pieces.map { film.copyOfRange(it.at.toInt(), minOf(it.end, size).toInt()) }
+                } finally {
+                    inFlight.decrementAndGet()
+                }
+            }
+            override fun stream(at: Long): BorrowStream = throw UnsupportedOperationException()
+        }
+        val recovered = BorrowSubtitleMkv.text(serialFallbackBytes, index, index.tracks[0])
+        assertTrue("parallel rejection must have fired", parallelRejected.get())
+        assertEquals((0 until 320).map { "line $it" }, recovered.lines().filter { it.startsWith("line ") })
+    }
+
+    @Test fun `font prefetch fetches header fonts early and finish fetches only fn-tag delta`() {
+        val allFonts = (0 until 20).map { "Face${'A' + it / 26}${'A' + it % 26}.otf" to ByteArray(300_000) { (it + 1).toByte() } }
+        val film = made(listOf(ass), listOf(MadeLine(1, 1000, "0,0,Default,,0,0,0,,{\\fnFaceAB}x", 500)), fonts = allFonts)
+        val bytes = HeldBytes(film)
+        val index = BorrowSubtitleMkv.open(bytes)!!
+        bytes.asked.clear()
+        val headerAss = "[V4+ Styles]\nFormat: Name, Fontname\nStyle: Default,FaceAA\n"
+        val prefetch = BorrowSubtitleMkv.prefetchFonts(bytes, index, headerAss)
+        assertNotNull(prefetch)
+        val afterPrefetch = bytes.got
+        val fullAss = headerAss + "[Events]\nDialogue: 0,0:00:01.00,0:00:01.50,Default,,0,0,0,,{\\fnFaceAB}x\n"
+        val got = prefetch!!.finish(bytes, fullAss)
+        assertEquals(listOf("FaceAA.otf", "FaceAB.otf"), got.map { it.first })
+        val deltaBytes = bytes.got - afterPrefetch
+        assertTrue("finish should fetch only FaceAB (~300KB), not FaceAA again: $deltaBytes", deltaBytes in 300_000..350_000)
+
+        // Partial IO failure during prefetch (e.g. 2nd font fails) must keep the 1st font already fetched.
+        val twoStyleAss = "[V4+ Styles]\nFormat: Name, Fontname\nStyle: A,FaceAA\nStyle: B,FaceAB\n"
+        // Make FaceAA and FaceAB exceed ASK_BYTES together (2 MiB) so they fetch in separate requests.
+        val bigFonts = listOf("FaceAA.otf" to ByteArray(1_500_000) { 1 }, "FaceAB.otf" to ByteArray(1_500_000) { 2 }, "FaceAC.otf" to ByteArray(1_500_000) { 3 })
+        val bigFilm = made(listOf(ass), listOf(MadeLine(1, 1000, "0,0,Default,,0,0,0,,x", 500)), fonts = bigFonts)
+        val bigIndex = BorrowSubtitleMkv.open(HeldBytes(bigFilm))!!
+        var largeReads = 0
+        val flakyBig = object : BorrowBytes {
+            override val size = bigFilm.size.toLong()
+            override fun read(pieces: List<BorrowPiece>): List<ByteArray> {
+                val total = pieces.sumOf { it.length }
+                if (total >= 1_000_000 && ++largeReads >= 2) throw IOException("2nd font failed")
+                return pieces.map { bigFilm.copyOfRange(it.at.toInt(), minOf(it.end, size).toInt()) }
+            }
+            override fun stream(at: Long): BorrowStream = throw UnsupportedOperationException()
+        }
+        val partial = BorrowSubtitleMkv.prefetchFonts(flakyBig, bigIndex, twoStyleAss)
+        assertNotNull("partial IO failure after catalog parse must keep already-fetched fonts", partial)
+        val kept = partial!!.finish(flakyBig, twoStyleAss)
+        assertEquals(listOf("FaceAA.otf"), kept.map { it.first })
+    }
 }
