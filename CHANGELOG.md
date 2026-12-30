@@ -16,6 +16,158 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   ([Oldales/MPVKit](https://github.com/Oldales/MPVKit)), which adds the sound filters and the measuring
   (`ios/Dxbi/Player/PlayerControlsModel.swift`, `MPV.swift`, `Playback.swift`, `PictureInPicture.swift`,
   `PlayerControlsSpec.lean` sections 9 and 10, `vera/test/platform/ios-sound.test.mjs`).
+- **Sound from another copy, back and forth without a stop (Android phone and tablet):**
+  - Going back to the video's own sound no longer loads the video again when that sound is large (Atmos, DTS-HD). Vera keeps the sound
+    tracks that are off in at most 32 MB and dropped the largest first, which was mostly the very one you go back to. That one now
+    stays, within the limit it has while it plays (`VeraAudioTracks.kt`, `AudioKeptSpec.lean`). The same between the video's own
+    sounds: a phone that has the memory for it keeps 64 MB of them, and the one you left last is dropped last.
+  - It comes sooner: 0.8 instead of 2 seconds are waited for a better copy once one fits, and a language that carries over is looked for
+    with 5 seconds of the video loaded instead of 15 (`BorrowPool.kt`, `BorrowRules.kt`, `BorrowAudioSpec.lean`).
+  - When no copy could be reached, Vera tries once more by itself before it says that a language couldn't be had
+    (`BorrowRules.triesAgain`, `BorrowAudioSpec.lean`).
+  - A language another copy has in DTS or DTS-HD can be borrowed too. Vera didn't see such a track in an MKV and played the other copy
+    instead (`BorrowMkv.kt`).
+  - A sound from another copy that the player can't play no longer closes the video: it goes on with its own sound. When all of Vera
+    closed while one played, it doesn't come back by itself the next time (`BorrowedAudio.failed`, `BorrowRules.comesBack`,
+    `VeraExit.kt`). Also on Android TV.
+  - A copy whose sound the phone's own output wouldn't take, or that lacks what its decoder needs, is passed over (`BorrowRules.opens`);
+    a file with its times out of order, or one that takes too much memory, no longer closes Vera (`BorrowTrack.kt`); Dialogue boost and
+    Night mode follow a change in the number of channels at the right moment (`SoundMode.kt`).
+- **The Audio menu says when other copies have no other language (Android phone, tablet and Android TV):** it showed nothing then, as when
+  the look-up failed. It also looks again each time it opens until it finds one (`BorrowNote`, `LanguageMenuSpec.lean`).
+- **Nine more languages are read from a stream's name (every platform):** Tamil, Telugu, Malayalam, Kannada, Bengali, Marathi, Punjabi,
+  Gujarati and Urdu. A copy that names one counted as "not listed (usually English)". They can be borrowed from another copy too.
+- **Sound that goes from stereo to surround on the way no longer closes Vera:** the decoder for Dolby, DTS, AAC and MP3 sound was set up for
+  the first sound it got and read from nowhere when the number of channels changed, in a film's own sound as in one from another copy.
+  Vera now has its own version of the step that crashed, which looks at every piece of sound (`cpp/veraffmpeg.c`), and gives each kind a new
+  decoder where the file says so (`VeraSoundShape.kt`, `SoundShapeSpec.lean`).
+- **Vera Beta says what closed it (Android phone and tablet):** the next start shows where in the app it happened, to copy and send
+  (`VeraExit.kt`, `VeraCrashNote.kt`). For a crash below the app's own code it reads the thread that crashed out of Android's own
+  record (`VeraTombstone.kt`). Only in the beta, only on the phone: nothing is sent. Each beta's run on GitHub
+  keeps the names to read it with for 30 days (`vera-beta-mobile-names`, for R8's `retrace`).
+
+- **Audio from another copy (native Android TV beta):** the TV player's *Audio* menu also lists languages only another copy has, with
+  the phone's rules and words, and the video doesn't load again. Vera decodes that sound itself, so it plays on any box; the TV's own
+  Dolby and DTS tracks go to the receiver or the TV's decoder as before. It takes a set part of the app's memory, and isn't offered on
+  a box without room for that beside the film. Moving it earlier or later is on the phone only for now. The released web TV app is unchanged (`BorrowAudioSpec.lean`, `VeraStandbySlots.kt`,
+  `BorrowRules.kt`, `PlayerControls.kt`).
+
+- **A button for a slow start that works (Android phone and tablet):**
+  - When a server sends nothing for 6 seconds, or is slow on a connection just measured fast enough, the loading screen offers
+    *Try another source*: the same quality from another server, the very same file first. That's offered once. If the next one
+    starts slowly too, it offers a lighter copy instead.
+  - On a network just measured far too slow for the video, the lighter copy is offered after 2 seconds instead of 5. A speed
+    from before the app was opened, or on mobile data or a VPN, only counts for half an hour.
+  - Vera asks a copy for its first bytes before it shows a button for it, one copy after the other: 3 at most for a button and
+    6 for a start, and only copies that are ready to play. No answer, no button. The button plays the copy it asked, after
+    another 18+ check, and your own choice for the title stays.
+  - When nothing is light enough: *Lightest available: 720p (3 Mbit/s), may still pause*. The button goes when the video
+    begins.
+  - Another copy's sound that carries over to the next video waits until that video has 5 seconds loaded, or has played for
+    half a minute, so the two don't slow each other down.
+    (`PreparedSwitchSpec.lean`, `BorrowAudioSpec.lean`, `VeraSlowStart.kt`, `PlaybackHealthEngine.kt`, `route-health.js`)
+
+- **Blu-ray Dolby Vision plays without Dolby Vision (Android phone, tablet & TV):** a device that can't show Profile 7, the kind in
+  copies of UHD Blu-rays, now shows the HDR10 picture under it, from MKV and MP4. Media3 1.9 gave up on such a video, or handed it to
+  a decoder for another profile. A device with a Profile 7 decoder keeps Dolby Vision, unless it's known that its display has none and that it
+  can decode the plain picture. Profiles 5 and 8 are left to Media3 as before (`VeraDolbyVision.kt`).
+  - The picker knows which Dolby Vision profiles the device decodes, and keeps "the name says HDR" and "the name says remux" apart from "the
+    name says Dolby Vision". Without Dolby Vision, a copy that says HDR too and a Dolby Vision remux are allowed now; one that only says Dolby
+    Vision (mostly Profile 5) still isn't. Apps from before this get the answers they got (`vera/picker/core.js`, `PickerSpec.lean`
+    Section 10). The formats that failed on a device are tried once more after this update, since its list of decoders changed.
+  - While casting nothing changes for what is picked for a TV. A Profile 7 video this phone showed as HDR10 goes to the TV only through
+    the phone, never from its own link; when the phone can't send it, Vera says so and the phone plays on (`CastRun.kt`, `CastLoadSpec.lean`).
+
+- **Dub-matching subtitles (Android phone, tablet & TV, iPhone & iPad):** when the playing audio is a dub (a different
+  language than the title's original language, or borrowed from another copy via Borrow Audio on Android phone) and you pick
+  subtitles in that same language, Vera ranks dub-matching tracks first: the borrowed copy's own matching full text
+  subtitle track (read alongside borrowed audio from MKV/MP4 through reload-free standby text slots, `BorrowSpokenText.kt`,
+  `BorrowSource.kt`, `BorrowMkv.kt`, `BorrowMp4.kt`), then explicit dub / CC / SDH / hearing-impaired tracks (using Media3
+  caption/SDH `roleFlags`, Matroska `FlagHearingImpaired`, mpv `hearing-impaired`, and track labels), then regular full
+  tracks, keeping signs-only tracks last (`LanguageMenuSpec.lean`, `BorrowAudioSpec.lean`). On original-language audio,
+  regular full subtitles stay ahead of SDH/CC within each source.
+- **Problem logs on the public sync server:** `vera-sync-public` now keeps the problem logs of people who switched on *Send problem
+  logs to Vera* (still off by default), for 30 days. It still has room for 20,000 people a day: `LOG_DAILY_ROWS` caps what logs may
+  write a day, 15,000 rows there, and when a day is full an app waits for the next one instead of asking again every few minutes
+  (`ProblemLogSpec.lean`). An app also checks its account once a login, not at every start. The switch and [PRIVACY.md](PRIVACY.md) section 4 say what an entry holds, and
+  `vera/tools/problem-log.mjs --public` reads them. A self-hosted server keeps none unless you turn it on.
+- **Faster title-page prefetch, provisional hero picks, coalesced TMDB More-Like-This+Videos bundle, and startup `ids.json` warm:**
+  - `VeraPrefetchQueue` tracks the completed level (`PrefetchQueueSpec.lean`), so pressing a card that already finished
+    `Seen` on Wi-Fi runs once more at `Pressed` to warm addon meta, static shards, and the coalesced TMDB bundle.
+  - Early About marks TMDB posters `heroProvisional` while TVDB is pending (sending wide posters only), and
+    `VeraHeroPick` caches a provisional pick only when compared and confirmed distinct (never locking in a matching
+    poster for 30 days ahead of TVDB); slow catalog shards still emit early About when they settle before TVDB or
+    AniList while preserving the 18+ guard (`VeraAboutClient.kt`, `VeraHeroRules.kt`, `VeraHeroImage.kt`,
+    `VeraFilmPage.kt`, `VeraTitlePrefetch.kt`).
+  - `VeraTmdbClient.moreDetailBundle` (`REF_COUNTED`, `cancelInFlight = false`) coalesces More Like This, `videosFor`,
+    and `videosRaw` into one TMDB request (`append_to_response=keywords,credits,recommendations,similar,videos`),
+    falling back to `/videos` if absent or `success: false`; `videosRaw` reads the static ID table for default-audience
+    viewers on Android and iOS; and Android Home pre-warms `/s/v1/ids.json` once after settling on unmetered
+    connections (`CatalogStaticSpec.lean`, `VeraTmdbClient.kt`, `VeraMoreLikeEngine.kt`, `Stremio.kt`,
+    `HomeScreen.kt`, `tv/engine-ios/.../Title.kt`).
+
+- **Faster anime and series title pages (Android phone, tablet & TV, iPhone & iPad, desktop):**
+  - **Two-step About & progressive series details:** About emits TMDB metadata and posters early without waiting on TVDB,
+    TVMaze, or AniList (reusing early snapshots for prefetch joiners and keeping hero art steady when TMDB has < 2 wide
+    posters); AniList studio lookups are cached for 7 days with 429 cooldown and never block disk caching; TVDB starts
+    eagerly on static anime hits; and cold series opens render the first fast addon immediately while merging slower
+    addons and repaired episode pictures in the background (`VeraAboutClient.kt`, `VeraAddonClient.kt`, `VeraFilmPage.kt`,
+    `Stremio.kt`, `tv/engine-ios/.../Title.kt`).
+  - **Decoupled C2 & parallel anime collections:** More Like This separates candidate assembly from live collection
+    lookups so standalone anime and series with static neighbors skip 16× TMDB discover fan-out while still checking
+    collections; TVDB and AniList franchise lookups run in parallel (TVDB keeps priority); already-resolved collections
+    survive slow `/external_ids`, discover, or `/videos` waits; and static shard RAM caches hold 64 entries
+    (`VeraMoreLikeEngine.kt`, `VeraFranchiseResolver.kt`, `VeraCatalogClient.kt`, `vera/reco/more-like.js`,
+    `vera/reco/catalog.js`, `CatalogStaticSpec.lean`).
+  - **Native More Like This when AI reranking is off (Android & iOS):** skips the 6.5 s hidden-page detour for default
+    semantic More Like This, using `VeraMoreLikeEngine` directly with a 7-day disk cache (`MoreLikeCacheSpec.lean`),
+    `:s` cache-key isolation, and one bounded `phone.veraMoreOverlay` RPC (1.2 s) for dismissed titles (with disk
+    fallback across cold starts), taste/language ordering, and watched marks (`VeraMoreAnswer.kt`, `vera/search/library.js`,
+    `VeraDiskCache.kt`).
+  - **Static `mainStudios` & `franchiseChecked` AniList skipping (catalog builder + apps):** full catalog builds emit
+    primary-first `mainStudios` and `franchiseChecked` (for non-adult anime evaluated with AniList data and zero
+    unresolved AniList relations, excluding crossovers and `PARENT`-unlinked side titles) into static `t` shards with
+    zero D1 schema changes; `VeraAboutClient` consumes static `mainStudios` before asking AniList, and More Like This
+    skips live AniList collection lookups when `FranchiseEvidence.STATIC_MISS` + `franchiseChecked` + Layer 2 neighbors
+    hold (`CatalogStaticSpec.lean`), while still running live TVDB (when configured) and series `created_by` sibling
+    checks (`tools/catalog-builder/{build,snapshot-writer,static-assets}.mjs`,
+    `tools/catalog-builder/sources/{anime,franchise-graph}.mjs`, `tools/catalog-shared/scoring.mjs`).
+
+- **When a link's server fails, Vera tries the same file on another server first (Android phone and tablet, and the native
+  TV screens):** when a server refuses a link, no longer has the file or can't be reached, Vera asks up to three other
+  servers that have the very same file (same torrent hash and file name) and goes on where the video was with
+  the first that answers. That takes 4 seconds at most, three times per Play; then a different copy follows as before.
+  Stremio passes an http link on without its torrent hash, so this only works with addons that write the hash in the link.
+  Broken files, decoder failures, slow connections and streams you picked by hand go as they did, and nothing is tried
+  while the device itself is offline. Only the link that failed is remembered as failed. iPhone, Windows, casting and the
+  web TV app are unchanged.
+
+- **Subtitles on jump back (Android phone, tablet & TV):** with subtitles off, jumping back 10 seconds shows them until you're
+  past the place you jumped from, for two minutes of the video at most. They're in one of your own languages (the one you
+  turned off before, if any), never signs only or a commentary, and the video never loads again for them. Your saved
+  choice stays as it is; picking one in the menu keeps it on. Not on live channels or while casting. Settings → Player →
+  *Subtitles on jump back* turns it off (`ReplaySubtitles.kt`, `PlayerTrackController.kt`, `ReplaySubtitlesSpec.lean`).
+- **Subtitles from another copy (Android phone and tablet):** opening the Subtitles menu looks into at most two other
+  MKV copies of what plays, and lists the text subtitles they have (SRT, ASS, WebVTT). A tap shows one without the video
+  loading again, in the fonts that copy brings. The film and borrowed sound always load first, closing the menu stops the
+  look, and nothing is asked before it opens. A copy with a slightly different length is only listed while Auto-sync is on,
+  which then sets the timing. Copies that would have to be downloaded first are never opened.
+- **More copies can lend their sound, and jumping back in it is instant (Android phone and tablet):** a small MKV (up to 5 Mb/s)
+  on a server that sends one piece at a time can now lend its sound too. It's a last resort, and only when your connection has
+  room for it and the film; if that changes while you watch, the film goes on with its own sound. Going back in borrowed sound
+  you just heard needs nothing from the internet: the last 12 MB of it stay on the phone, 3 MB on one with little memory.
+- **Seek previews (Android phone and tablet):** dragging the seek bar shows a small picture of that moment above your finger, with the time and
+  the chapter under it. It needs Wi-Fi and a small, cached copy of the same video (or a video that is small itself); without one the bar
+  works as before. The film comes first: nothing is loaded while it buffers. The pictures are kept on the phone (24 MB at most, none of 18+
+  titles) and go when you sign out, delete your data or turn the setting off: Settings → Player → *Seek previews*.
+- **Sound from another copy, earlier or later (Android phone and tablet)** — While a borrowed language plays, *Audio* has a *Timing* row with − and +:
+  50 ms a step, up to 5 seconds either way. It's heard within a second, the picture goes on and nothing is loaded again
+  (`BorrowShift.kt`, `BorrowTiming.kt`, `BorrowTrack.kt`, `BorrowSyncSpec.lean`). Kept for the profile, the video, the language and
+  the file the sound came from; Reset forgets it. A spare that takes over from the same file goes on with it.
+  Vera also measures whether a borrowed sound is in time, from what is loaded anyway, and writes numbers to a small file on the
+  phone. Nothing is moved by it or sent anywhere, and nothing is written for 18+ titles (`BorrowSyncCheck.kt`, `BorrowSyncMatch.kt`,
+  `VeraAudioTracks.kt`, [tv/README.md](tv/README.md)).
+- **Audio from another copy (Android phone and tablet)** — The player keeps loading sound from where the picture is and favors small parallel range reads over full-file streaming so switching languages starts sooner without starving the video.
 - **Chapters from MKV files (Android phone, tablet & TV):** when an MKV file carries chapters before its first cluster,
   Vera reads them with no extra network request (also on Android 7 / TV without libass, skipping font attachment bytes
   instead of keeping them in memory). Phone and TV cut the seek bar at chapter boundaries and offer a *Chapters* list
@@ -38,6 +190,20 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   end, Vera looks for the next episode in that language. Sound that stopped loading or hadn't started yet doesn't count.
   Your saved audio preference still applies when the next copy needs to borrow its sound.
 
+- **Slow connections (Android phone and tablet; the longer waits and the buffer on Android TV too):**
+  - A video that is far too heavy for the connection says so on the loading screen after 5 to 9 seconds, with a lighter copy one tap
+    away. Before, that took a first picture and several stops. The button names the quality and bitrate you'd get. It doesn't
+    show when nothing is arriving, when the video's bitrate isn't known, while offline, or once you've said no.
+  - The offer can be a lighter copy of the same resolution, not only a lower one. Vera measures the line and offers the best
+    copy that takes at most 70% of it (60% on mobile data and VPN). If that copy's link is dead, nothing heavier takes its place.
+  - The switch is for this video only: the next episode, and this one next time, go by the copy you had picked.
+  - The loading screen stays up through a switch instead of starting over.
+  - After a stop on a connection slower than the video, it goes on with 12 seconds loaded instead of 3, and waits 15 seconds
+    at most. So there are fewer, longer stops. On a fast enough connection nothing changes.
+  - The last 10 seconds stay loaded for jumping back unless they'd take a quarter of the buffer's memory. That went by the
+    release's name before; now it goes by its bitrate when that's known
+    (`VeraSlowStart.kt`, `VeraLoadControl.kt`, `PlaybackHealthEngine.kt`, `PhoneControls.kt`, `veraLighterStreams` in
+    `vera/bridge/plugin-api.js`, `SlowStartSpec.lean`). Measured on an emulator only, not yet on a phone.
 - **Calmer Subtitles and Audio menus in the player (Android phone, tablet & TV, iPhone & iPad) and while casting:** both list languages now, each once, yours first
   and the rest under *More languages*. A tap plays the language's best version; a tap on the one that plays opens its
   versions (SDH, 5.1, an addon's). Subtitles go on and off with a switch next to the menu's name instead of an *Off* row, *Size and
@@ -63,6 +229,10 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
     comes 0.25 s after the first picture, when the loading screen has faded, or for the library that draws anime signs, which now loads with the first sign
     (`PhonePlayer.kt`, `Cast.kt`, `CastStart.kt`, `VeraSignStage.kt`, `CastStartSpec.lean`).
   - Audio from another copy starts once 3.5 s of it are loaded, not 8 (`BorrowedAudio.kt`, `BorrowAudioSpec.lean`).
+  - Up to four copies are opened side by side for their audio, so one that doesn't answer costs 2 s, not 20. The one that needs the
+    fewest requests plays, and the next best takes over once when it's lost, mostly unheard: what was loaded plays on meanwhile. A
+    commentary the file marks as one isn't taken for the dialogue (`BorrowPool.kt`, `BorrowRules.kt`, `BorrowFile.kt`,
+    `BorrowedAudio.kt`, `BorrowTrack.kt`, `BorrowLog.kt`, `VeraMediaGuard.kt`, `BorrowAudioSpec.lean`).
 - **The next episode starts sooner (Android phone, tablet & TV):** once Vera has picked the next episode, the page prepares its
   start while the current one still plays. Play Next then hands it to the player without waiting for Stremio's page to load it,
   nor up to 0.8 s for addon subtitles, which now follow into the player's standby slots. The 18+ check, the viewer and

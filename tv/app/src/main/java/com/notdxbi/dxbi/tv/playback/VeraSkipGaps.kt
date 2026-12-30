@@ -24,7 +24,11 @@ import com.notdxbi.dxbi.tv.phone.Stremio
  * the core (vera/profiles.js, skipGaps). What comes back fills in only the parts the episode has no times for
  * yet (TheIntroDB's and, for anime, AniSkip's come first): [tell] gets it as the player's "skips" command.
  */
-class VeraSkipGaps(private val stream: JSONObject, private val tell: (String) -> Unit, private val stremioNow: () -> Stremio?) {
+class VeraSkipGaps(
+    private val stream: JSONObject,
+    private val tell: (String) -> Unit,
+    private val stremioNow: () -> Stremio?,
+) {
     private val scope: CoroutineScope = MainScope()
     private var job: Job? = null
 

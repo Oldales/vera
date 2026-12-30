@@ -264,7 +264,9 @@ test("the late ask waiting on an empty library on its way doesn't hold the page 
   const asked = phone.veraAiringLater();
   await clock.sleep(3000);
   clock.clearInterval(iv);
-  assert.ok(ticks >= 20, `the page's timers ran ${ticks} times in 3 s`);
+  // (a page that is held gets next to none. The clock runs faster than real time and Windows wakes a timer 64 times a second, so
+  // 24 is the most there: 16 on a busy PC)
+  assert.ok(ticks >= 10, `the page's timers ran ${ticks} times in 3 s`);
   state.onItsWay = false;
   assert.deepEqual(Array.from(await asked), [], 'and once Stremio says the library is in, its empty row');
 });

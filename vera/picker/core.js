@@ -127,11 +127,21 @@ export function veraSoundOf(text) {
   return "";
 }
 
+// What a Dolby Vision stream's name says besides that, for decodesDv. A file's own name that says Dolby Vision is the only one
+// asked: a folder, a season pack or an addon's badge may tell of other files. Its last part, after the dash, is who made it.
+function veraBesideDv(text, fname) {
+  const file = fname.split(/[\\/]/).pop();
+  const own = /\b(?:dv|dovi|dolby[ ._-]?vision)\b/i.test(file) ? file.replace(/-[a-z0-9]+(?:\.[a-z0-9]{2,4})?$/i, "") : text;
+  const says = own.replace(/\bno[nt]?[ ._-]?hdr\w*|\bdvd[ ._-]?remux\b/gi, " ");
+  return { nameSaysHdr: /\b(?:hdr(?:10(?:p(?:lus)?)?)?|hlg)\b/i.test(says), nameSaysRemux: /\b(?:bd|uhd)?remux\b/i.test(says) };
+}
+
 // Extra stream traits read with optional filename + runtime metadata (REV 91):
 // - webRip: distinguishes re-encoded WEBRip from untouched WEB-DL while letting explicit filename WEB-DL override
 //   mislabeled addon badges (e.g. MediaFusion/Peerflix tagging AMZN.WEB-DL-NTb as WEBRip).
 // - losslessAudio: TrueHD or DTS-HD MA/X (downmixed on phones, adds 3-6 Mbit/s with no phone benefit).
 // - rate / rateEst: runtime-estimated or sanity-checked bitrate.
+// - nameSaysHdr / nameSaysRemux: said besides Dolby Vision, for decodesDv (`hdr` and `source` are what the lists show and rank by).
 export function veraExtra(text, size, source, res, extra) {
   const ex = extra && typeof extra === "object" ? extra : null;
   const rawFname = ex && ex.filename ? String(ex.filename) : "";
@@ -146,7 +156,7 @@ export function veraExtra(text, size, source, res, extra) {
   const audioText = fname ? text + "\n" + fname : text;
   const losslessAudio = /\b(?:true[ .-]?hd|dts[ .-]?hd|dts[ .-]?(?:ma|x))\b/i.test(audioText);
   const info = veraRateInfo(text, size, ex ? { ...ex, res } : { res });
-  return { rate: info.rate, rateEst: info.rateEst, webRip, losslessAudio, sound: veraSoundOf(audioText), clip: info.clip };
+  return { rate: info.rate, rateEst: info.rateEst, webRip, losslessAudio, sound: veraSoundOf(audioText), clip: info.clip, ...veraBesideDv(audioText, fname) };
 }
 
 // Map ISO audio language codes (Stremio profile settings) or language names to describeStream's canonical names
@@ -179,6 +189,15 @@ export const VERA_LANG_MAP = {
   th: "Thai", tha: "Thai", thai: "Thai",
   vi: "Vietnamese", vie: "Vietnamese", vietnamese: "Vietnamese",
   id: "Indonesian", ind: "Indonesian", indonesian: "Indonesian",
+  ta: "Tamil", tam: "Tamil", tamil: "Tamil",
+  te: "Telugu", tel: "Telugu", telugu: "Telugu",
+  ml: "Malayalam", mal: "Malayalam", malayalam: "Malayalam",
+  kn: "Kannada", kan: "Kannada", kannada: "Kannada",
+  bn: "Bengali", ben: "Bengali", bengali: "Bengali",
+  mr: "Marathi", mar: "Marathi", marathi: "Marathi",
+  pa: "Punjabi", pan: "Punjabi", punjabi: "Punjabi",
+  gu: "Gujarati", guj: "Gujarati", gujarati: "Gujarati",
+  ur: "Urdu", urd: "Urdu", urdu: "Urdu",
 };
 
 export function veraDesiredLangs(profile, meta, opts = null) {
@@ -650,12 +669,20 @@ export function createStreamPicker(deps = {}) {
       if ((x.d.langs || []).some((l) => foreign.some((f) => this.langMatch(l, f)))) return 3;
       return this.langFit(x.d, options).tier + 1;
     },
+    // (PickerSpec.lean's decodesDv) A Dolby Vision stream: a remux (Profile 7) or one that says HDR too (mostly Profile 8) has a
+    // plain HDR picture under it, which the Android player shows without Dolby Vision. Dolby Vision alone (mostly Profile 5) hasn't.
+    // Apps from before dv5, dv7 and dv8 can't do that, and a TV isn't sure to: for those, as before.
+    decodesDv(d, dev) {
+      if (this.casting || ![dev.dv5, dev.dv7, dev.dv8].every((x) => typeof x === "boolean")) return dev.dv !== false;
+      if (!d.nameSaysHdr && !d.nameSaysRemux) return dev.dv5;
+      return (d.nameSaysRemux ? dev.dv7 : dev.dv8) || !(d.res >= 2160 && dev.hevc4k10 === false);
+    },
     // Whether this device itself can decode it
     decodes(d) {
       const dev = this.device();
       if (!dev) return true;
       if (this.failsHere(d)) return false;
-      if (d.dv && dev.dv === false) return false;
+      if (d.dv && !this.decodesDv(d, dev)) return false;
       if (d.codec === "HEVC" && d.res >= 2160 && dev.hevc4k10 === false) return false;
       if (d.codec === "AV1" && dev.av1 === false) return false;
       if (d.codec === "VC-1" && dev.vc1 === false) return false;
@@ -783,6 +810,81 @@ export function createStreamPicker(deps = {}) {
         if (clean) return "fn:" + clean;
       }
       return null;
+    },
+    // The very same file (StreamRetrySpec.lean, section 8, sameFile): its torrent's hash, its number and its name. The hash
+    // alone is a whole season pack's, and Stremio's core drops an http link's own infoHash and fileIdx: what is left is the 40
+    // hex digits streamHints finds in the address, with no number, and only where an addon writes them there. So without a
+    // name there's no telling. A file= rule goes by that name too ("Wrong video").
+    mirrorKey(x) {
+      if (!x || x.torrent) return null;
+      const h = x.hint || {};
+      const ih = String(h.infoHash || "").trim().toLowerCase();
+      const name = String(x.st?.behaviorHints?.filename || h.filename || "").trim().toLowerCase();
+      if (!/^[0-9a-f]{40}$/.test(ih) || /^(.)\1*$/.test(ih) || !name) return null;
+      return `ih:${ih}:${Number.isInteger(h.fileIdx) ? h.fileIdx : ""}:${name}`;
+    },
+    // (sizesAgree: two stated sizes over 1% apart are two files, whatever else is the same)
+    mirrorSizesAgree(a, b) {
+      const [x, y] = [a, b].map((i) => Number(i?.st?.behaviorHints?.videoSize) || 0);
+      return !(x > 0 && y > 0) || 100 * Math.abs(x - y) <= Math.max(x, y);
+    },
+    mirrorHost(x) {
+      const url = x && x.st && x.st.url;
+      if (typeof url !== "string" || !/^https?:\/\//i.test(url)) return "";
+      try { return new URL(url).host.toLowerCase(); } catch (_) { return ""; }
+    },
+    // The same file at other hosts, 3 at most: the best copy of each host, those that start at once first.
+    mirrors(items, picked, options = {}) {
+      if (!picked || picked.torrent) return [];
+      const pk = this.mirrorKey(picked);
+      const ph = this.mirrorHost(picked);
+      if (!pk || !ph) return [];
+      const opts = options || {};
+      const cap = Math.min(3, Math.max(0, Number.isInteger(opts.max) ? opts.max : 3));
+      if (!cap) return [];
+      const castOnly = !!(opts.casting || this.casting);
+      const castOk = typeof opts.isCastable === "function" ? opts.isCastable : null;
+      const pool = veraStreamRules.keep((Array.isArray(items) ? items : []).filter((x) => {
+        if (!x || x === picked || x.torrent) return false;
+        if (!isUsableStream(x, false) || (x.d && x.d.offTitle)) return false;
+        if (this.mirrorKey(x) !== pk || !this.mirrorSizesAgree(picked, x)) return false;
+        const mh = this.mirrorHost(x);
+        if (!mh || mh === ph) return false;
+        if (castOnly && castOk && !castOk(x)) return false;
+        return true;
+      }));
+      if (!pool.length) return [];
+      const instant = pool.filter((x) => x.d && x.d.instant);
+      const rest = pool.filter((x) => !(x.d && x.d.instant));
+      const rankOpts = { ...opts, torrents: false, limit: Infinity };
+      const ranked = [...this.order(instant, rankOpts), ...this.order(rest, rankOpts)];
+      const out = [];
+      const seenHosts = new Set([ph]);
+      for (const x of ranked) {
+        const mh = this.mirrorHost(x);
+        if (!mh || seenHosts.has(mh)) continue;
+        seenHosts.add(mh);
+        out.push(x);
+        if (out.length >= cap) break;
+      }
+      return out;
+    },
+    // Device-only diagnostic counts (numbers and booleans only: never URLs, hashes, titles, or addon names).
+    mirrorStats(items, picked, mirrorList) {
+      const pk = this.mirrorKey(picked);
+      const ph = this.mirrorHost(picked);
+      const copies = pk ? (Array.isArray(items) ? items : []).filter((x) => x && !x.torrent && this.mirrorKey(x) === pk && this.mirrorHost(x)) : [];
+      const hosts = new Set(copies.map((x) => this.mirrorHost(x)).filter(Boolean));
+      if (ph) hosts.add(ph);
+      const count = Array.isArray(mirrorList) ? mirrorList.length : 0;
+      return {
+        res: Number(picked && picked.d && picked.d.res) || 0,
+        instant: !!(picked && picked.d && picked.d.instant),
+        totalCopies: copies.length,
+        distinctHosts: hosts.size,
+        mirrorCount: count,
+        hostsDiff: count > 0,
+      };
     },
     trustedGroup(x) {
       const d = x && x.d && typeof x.d === "object" ? x.d : null;

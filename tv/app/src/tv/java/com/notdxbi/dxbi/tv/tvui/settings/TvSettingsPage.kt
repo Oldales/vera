@@ -224,6 +224,8 @@ internal fun TvSettingsPage(route: TvRoute) {
 
     LaunchedEffect(safeSecIndex) { panelState.scrollToItem(0) }
 
+    val replaySubs = VeraGestures.REPLAY_SUBS
+    var replaySubsOn by remember { mutableStateOf(VeraGestures.on(context, replaySubs.key)) }
     var resumeSameOn by remember { mutableStateOf(VeraGestures.on(context, "resumeSame")) }
     val veraAccentKey by Dx.veraAccentKey
     val startScreenStyle by VeraLook.startScreenStyle
@@ -256,6 +258,9 @@ internal fun TvSettingsPage(route: TvRoute) {
         key == "go.libraryCategories" -> Setting(
             key, "link", "Edit categories",
             "Order, rename and delete categories", "", emptyList(), libraryCatNames,
+        )
+        key == "gesture.replaySubs" -> Setting(
+            key, "toggle", replaySubs.label, replaySubs.description, "", emptyList(), replaySubsOn,
         )
         key == "gesture.resumeSame" -> Setting(
             key, "toggle", "Resume the same stream",
@@ -310,6 +315,10 @@ internal fun TvSettingsPage(route: TvRoute) {
             s.key == "look.accent" -> (value as? String)?.let { stremio.veraSetAccent(it) }
             s.key == "look.startScreen" -> (value as? String)?.let { VeraLook.setStartScreenStyle(it) }
             s.key == "look.searchAi" -> VeraLook.setSearchAi(value == true)
+            s.key == "gesture.replaySubs" -> {
+                VeraGestures.set(context, replaySubs.key, value == true)
+                replaySubsOn = value == true
+            }
             s.key == "gesture.resumeSame" -> {
                 VeraGestures.set(context, "resumeSame", value == true)
                 resumeSameOn = value == true

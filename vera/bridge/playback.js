@@ -3,7 +3,7 @@
 // media-intercept, subtitles, stream-resolve, payload, next-prepared, party-video, and retry-close.
 
 import { PLUGIN_FILENAME } from "./plugin-loader.js";
-import { createPlaybackSession, veraRouteVideoId } from "./playback-session.js";
+import { createPlaybackSession, veraOfferOf, veraRouteVideoId } from "./playback-session.js";
 import { createPluginAdapter } from "./plugin-adapter.js";
 import { veraAdultDenial } from "../core/adult-safety.js";
 import { installMediaInterception } from "./playback/media-intercept.js";
@@ -49,6 +49,11 @@ export function createPlaybackHandoff({
   const native = host.native;
   const bridge = host.raw;
   const PHONE = host.capabilities.phone;
+  // The same file on another server when a link fails (StreamRetrySpec.lean, section 8): Android's native screens, phone and
+  // TV. Not the iPhone (serverUp), nor the web TV app, which goes on as it did.
+  const mirrorsEnabled = (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ !== "tv") &&
+    !host.capabilities.serverUp && host.capabilities.nativeFetch;
+  if (window.__dxbiTv) window.__dxbiTv.sameFileMirrors = mirrorsEnabled; // (up-next.js keeps the next episode's too)
   const core = hub.core;
   const api = plugin || createPluginAdapter({ win: window });
   const dismissTorrentPrompt = (owner) => {
@@ -208,6 +213,7 @@ export function createPlaybackHandoff({
     playerState,
     pickSubtitles,
     isPhone: PHONE,
+    mirrorsEnabled,
     loc: location,
     doc: document,
     nav: navigator,
@@ -254,6 +260,7 @@ export function createPlaybackHandoff({
     playerState,
     pluginName: PLUGIN_FILENAME,
     isPhone: PHONE,
+    mirrorsEnabled,
     loc: location,
     hist: { back: goBack },
     win: window,
@@ -319,6 +326,7 @@ export function createPlaybackHandoff({
     note,
     toast,
     isPhone: PHONE,
+    mirrorsEnabled,
     stopPartyPoll,
     discardNextRoute,
     startHandoff,
@@ -728,7 +736,7 @@ export function createPlaybackHandoff({
       const veraResumed = active?.playbackId === c.playbackId
         ? active.veraResume || session.takePendingResume(c.hash) || veraRestoreResume(active, c)
         : null;
-      closeHandoff(c.timeMs, c.durationMs, c.ended, c.error, c.next, c.veraSwitch, veraResumed, c.hash, c.playbackId, c.veraFailed, c.veraRendered, c.veraLogCode, c.nextToken || 0, c.veraTarget);
+      closeHandoff(c.timeMs, c.durationMs, c.ended, c.error, c.next, c.veraSwitch, veraResumed, c.hash, c.playbackId, c.veraFailed, c.veraRendered, c.veraLogCode, c.nextToken || 0, c.veraTarget, veraOfferOf(c));
     } catch (err) {
       console.warn("[dx.bi TV] couldn't read how the player closed", err);
     }
@@ -807,6 +815,7 @@ export function createPlaybackHandoff({
       ...veraInfo,
       hasNextSent: !!info.next,
       veraNext: info.veraNext?.length ? info.veraNext : (info.qualities || []).map((item) => item.link),
+      ...(Array.isArray(info.veraMirrors) && info.veraMirrors.length ? { veraMirrors: info.veraMirrors.slice(0, 3) } : {}),
       veraTried: info.veraTried || [],
       started: Date.now(),
       resumed: true,
@@ -837,7 +846,7 @@ export function createPlaybackHandoff({
       session.finishRestoring();
       if (closed) {
         stopPartyPoll();
-        told = closeHandoff(info.timeMs, info.durationMs, info.ended, info.error, info.next, info.veraSwitch, veraRestoreResume(restored, info), info.hash, info.playbackId, info.veraFailed, info.veraRendered, info.veraLogCode, info.nextToken || 0, info.veraTarget);
+        told = closeHandoff(info.timeMs, info.durationMs, info.ended, info.error, info.next, info.veraSwitch, veraRestoreResume(restored, info), info.hash, info.playbackId, info.veraFailed, info.veraRendered, info.veraLogCode, info.nextToken || 0, info.veraTarget, veraOfferOf(info));
       } else {
         tv.partyVideo = new NativeVideo(info.playbackId, info.hash, info.videoId);
         startPartyPoll();

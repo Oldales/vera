@@ -69,6 +69,11 @@ class ExoTrackPlayerAdapter(
                     for (i in 0 until g.length) {
                         if (!g.isTrackSupported(i)) continue
                         val f = resolveFormat(g.getTrackFormat(i)) ?: continue
+                        val caption = f.roleFlags and (
+                            C.ROLE_FLAG_CAPTION or
+                                C.ROLE_FLAG_DESCRIBES_MUSIC_AND_SOUND or
+                                C.ROLE_FLAG_TRANSCRIBES_DIALOG
+                            ) != 0
                         subtitles += SubtitleChoice(
                             id = f.id,
                             groupIndex = gIndex,
@@ -82,6 +87,9 @@ class ExoTrackPlayerAdapter(
                             source = VeraSubtitles.sourceOf(f.id),
                             late = null,
                             isDefault = f.selectionFlags and C.SELECTION_FLAG_DEFAULT != 0,
+                            isCommentary = PlayerTrackController.isCommentaryLabel(f.label) || f.roleFlags and C.ROLE_FLAG_COMMENTARY != 0,
+                            isCaption = caption,
+                            isBorrowed = f.id == VeraStandbySlots.BORROWED_SUBTITLE_ID,
                         )
                     }
                 }
@@ -108,6 +116,15 @@ class ExoTrackPlayerAdapter(
             .clearOverridesOfType(C.TRACK_TYPE_TEXT)
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
             .build()
+    }
+
+    override fun subtitlesAllowed(): Boolean = C.TRACK_TYPE_TEXT !in exo.trackSelectionParameters.disabledTrackTypes
+
+    override fun allowSubtitles(): Boolean {
+        // (one turned off is still selected for a moment, and would look like one that is on)
+        if (exo.currentTracks.groups.any { it.type == C.TRACK_TYPE_TEXT && it.isSelected }) return false
+        exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false).build()
+        return true
     }
 
     override fun attachLateSubtitle(choice: SubtitleChoice, allLate: List<LateSubtitle>) {

@@ -137,6 +137,15 @@ fun HomeScreen(
     val veraBillboardSeconds by stremio.veraBillboardSeconds.collectAsState()
     val viewer by stremio.viewer.collectAsState()
     val who = viewer?.id
+    val veraLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(who, veraLifecycle) {
+        val id = who ?: return@LaunchedEffect
+        if (id.isEmpty()) return@LaunchedEffect
+        veraLifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+            kotlinx.coroutines.delay(2_500)
+            stremio.veraWarmStaticIdMapIfAllowed(id)
+        }
+    }
     val veraOnSeen = androidx.compose.runtime.remember(stremio, who) { { seen: List<Title> -> stremio.veraNoteSeen(who, seen) } }
     val forYou by stremio.forYou.collectAsState()
     val veraFresh by stremio.veraFresh.collectAsState()

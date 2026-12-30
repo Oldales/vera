@@ -193,16 +193,28 @@ internal fun VeraFilmPage(
         }
     }
     LaunchedEffect(title.type, title.id, aboutAsk) {
+        val main = this
+        var appliedEarly = false
         val ans = try {
-            stremio.veraAbout(title.type, title.id)
+            stremio.veraAbout(title.type, title.id) { early ->
+                main.launch {
+                    if (about == null) VeraAbout.from(early)?.let {
+                        about = it
+                        appliedEarly = true
+                    }
+                }
+            }
         } catch (ce: CancellationException) {
             throw ce
         } catch (_: Exception) {
             null // (best-effort: a bad key or answer leaves About as it was, never a crash)
         }
-        VeraAbout.from(ans)?.let {
-            if (ans?.optBoolean("withoutTmdb") != true) VeraAboutCache[title.type, title.id] = it
-            about = it
+        val finalAbout = VeraAbout.from(ans)
+        if (finalAbout != null) {
+            if (ans?.optBoolean("withoutTmdb") != true) VeraAboutCache[title.type, title.id] = finalAbout
+            about = finalAbout
+        } else if (appliedEarly) {
+            about = null
         }
         aboutLoaded = true
     }
@@ -447,17 +459,25 @@ internal fun VeraFilmPage(
     val heroCard = com.notdxbi.dxbi.tv.phone.ui.veraGridPoster(title.poster ?: title.art) ?: (title.poster ?: title.art)
     val heroKey = VeraHeroPick.key(title.type, title.id, heroCard)
     val candidates = if (usePortrait) about?.heroPosters.orEmpty() else emptyList()
+    val heroProvisional = about?.heroProvisional == true
     var heroPick by remember(heroKey) { mutableStateOf(VeraHeroPick.cached(heroKey)) }
     // (done only once a pick has been made from About's posters: until then the top stays empty, so the first
     // poster, maybe the card's own art, never shows before the one chosen)
     var pickDone by remember(heroKey) { mutableStateOf(heroPick != null) }
-    LaunchedEffect(heroKey, candidates) {
+    LaunchedEffect(heroKey, candidates, heroProvisional) {
         if (candidates.isEmpty()) return@LaunchedEffect
         if (heroPick == null || candidates.none { it.url == heroPick }) {
             pickDone = false
-            heroPick = VeraHeroPick.chooseForDisplay(context, heroKey, heroCard, candidates, ahead = com.notdxbi.dxbi.tv.phone.net.VeraPreload.now(context) == com.notdxbi.dxbi.tv.phone.net.VeraPreload.Full) { failedArt = failedArt + it }
+            heroPick = VeraHeroPick.chooseForDisplay(
+                context,
+                heroKey,
+                heroCard,
+                candidates,
+                ahead = com.notdxbi.dxbi.tv.phone.net.VeraPreload.now(context) == com.notdxbi.dxbi.tv.phone.net.VeraPreload.Full,
+                provisional = heroProvisional,
+            ) { failedArt = failedArt + it }
         }
-        pickDone = true
+        pickDone = !heroProvisional || heroPick != null
     }
     val heroTop = if (!usePortrait || !pickDone) null
     else heroPick?.takeUnless { it in failedArt } ?: candidates.firstOrNull { it.url !in failedArt }?.url

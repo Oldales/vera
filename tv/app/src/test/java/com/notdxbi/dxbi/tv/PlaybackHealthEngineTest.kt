@@ -64,7 +64,7 @@ class PlaybackHealthEngineTest {
     private val defaultChoices = listOf(
         VeraQualityChoice("#/player/4k", "4K · HDR", 2160, 24.0, current = true),
         VeraQualityChoice("#/player/1080-hi", "1080p", 1080, 14.0, current = false),
-        VeraQualityChoice("#/player/1080-fit", "1080p", 1080, 8.0, current = false),
+        VeraQualityChoice("#/player/1080-fit", "1080p", 1080, 6.0, current = false),
         VeraQualityChoice("#/player/720", "720p", 720, 4.0, current = false),
     )
 
@@ -483,7 +483,7 @@ class PlaybackHealthEngineTest {
         engine.onIsPlayingChanged(true)
         feedThroughput(throughput, clock, ep, mbps = 10.5, durationMs = 10_000L)
 
-        // Stall #2 (2.5 s): 2nd bandwidth stall triggers downgrade candidate (1080p 8 Mbit/s fits ~10.5 Mbit/s * 0.85)
+        // Stall #2 (2.5 s): 2nd bandwidth stall triggers downgrade candidate (1080p 6 Mbit/s fits 60% of ~10.5 on a VPN, 70% on Wi-Fi)
         engine.onPlaybackStateChanged(PlaybackState.BUFFERING, playWhenReady = true)
         engine.onIsPlayingChanged(false)
         feedThroughput(throughput, clock, ep, mbps = 10.5, durationMs = 2_500L)
@@ -760,5 +760,164 @@ class PlaybackHealthEngineTest {
         assertNotNull(closing.troubleStats)
         assertEquals("closed while reconnecting", closing.troubleStats!!["outcome"])
         assertEquals(1, closing.tallyPlayedSeconds)
+    }
+
+    // -----------------------------------------------------------------------------------------------
+    // 8. The loading screen's offer (SlowStartSpec.lean)
+    // -----------------------------------------------------------------------------------------------
+
+    private class Loading(
+        val clock: FakeClock,
+        val throughput: VeraThroughput,
+        val learner: CoreLearner,
+        val engine: PlaybackHealthEngine,
+    )
+
+    private fun loading(tv: Boolean = false, fileMbps: Double = 24.0, network: String = "wifi", online: Boolean = true): Loading {
+        val clock = FakeClock()
+        val throughput = VeraThroughput()
+        val learner = CoreLearner(clock = clock)
+        val engine = PlaybackHealthEngine(
+            throughput = throughput,
+            qualities = defaultChoices,
+            lighter = listOf(
+                VeraQualityChoice("#/player/4k-web", "4K", 2160, 15.0, current = false),
+                VeraQualityChoice("#/player/1080-web", "1080p", 1080, 5.0, current = false),
+                VeraQualityChoice("#/player/720-web", "720p", 720, 2.0, current = false),
+            ),
+            initialFileMbps = fileMbps, tv = tv, learner = learner, clock = { clock.nowMs }, nanoClock = { clock.nanoNs },
+        )
+        engine.onStarted(online, network, 1L)
+        throughput.onOpen(100L)
+        return Loading(clock, throughput, learner, engine)
+    }
+
+    /** The second after which the loading screen offered something, and what; null after 40 */
+    private fun Loading.offerAt(mbps: Double, seconds: Int = 40): Pair<Int, VeraQualityChoice>? {
+        for (s in 1..seconds) {
+            if (mbps > 0.0) feedThroughput(throughput, clock, 0, mbps, 1_000L) else clock.advance(1_000L)
+            tickBuffering(engine, 0L).ui.downgradeChoice?.let { return s to it }
+        }
+        return null
+    }
+
+    @Test
+    fun aFarTooSlowConnectionIsOfferedALighterStreamWithinSeconds() {
+        val l = loading()
+        val (at, choice) = l.offerAt(8.0)!!
+        assertTrue("offered after $at s", at in 5..9)
+        assertEquals("the best that fits 70% of 8 Mbit/s", "#/player/1080-web", choice.link)
+        assertEquals(5.6, l.engine.offerBudgetMbps, 0.3)
+        assertTrue(l.engine.offerFromStart)
+        assertFalse(l.engine.sameResolution(choice))
+
+        // A lighter copy in the same resolution, when that fits
+        val same = loading(fileMbps = 60.0)
+        val copy = same.offerAt(23.0)!!.second
+        assertEquals("#/player/4k-web", copy.link)
+        assertTrue(same.engine.sameResolution(copy))
+    }
+
+    @Test
+    fun theLoadingScreenSaysNothingWithoutAReason() {
+        assertNull("30 Mbit/s carries 24", loading().offerAt(30.0))
+        assertNull("nothing received", loading().offerAt(0.0))
+        assertNull("bitrate unknown", loading(fileMbps = 0.0).offerAt(3.0))
+        assertNull("no network", loading(online = false).offerAt(3.0))
+        assertNull("nothing fits", loading().offerAt(1.0))
+        assertNull("a TV's one notice is for stops", loading(tv = true).offerAt(3.0))
+        val told = loading()
+        assertNotNull(told.offerAt(8.0))
+        told.engine.onDowngradeDismissed()
+        assertNull("dismissed", told.offerAt(3.0))
+    }
+
+    @Test
+    fun theLoadingScreensOfferTeachesNothingAndCountsAsNoStop() {
+        val l = loading()
+        assertNotNull(l.offerAt(8.0))
+        assertNull(l.learner.core.sample("wifi"))
+        assertNull("no stop in the log", l.engine.stats()!!["stalls"])
+        assertFalse(l.engine.gaveUpOnBandwidth())
+        // The picture comes after all: the offer stays for a while, and goes once it plays smoothly
+        l.engine.onIsPlayingChanged(true)
+        assertNotNull(tickPlaying(l.engine, 1_000L).ui.downgradeChoice)
+        l.clock.advance(30_000L)
+        assertNull(tickPlaying(l.engine, 31_000L).ui.downgradeChoice)
+    }
+
+    /** The player draws its first picture as soon as it has it, long before it can play: that's still a slow start */
+    @Test
+    fun aFirstPictureThatDoesntMoveYetIsStillASlowStart() {
+        val l = loading()
+        feedThroughput(l.throughput, l.clock, 0, 3.0, 2_000L)
+        assertTrue(l.engine.onFirstFrame())
+        val (after, choice) = l.offerAt(3.0)!!
+        assertTrue("offered ${after + 2} s after the start", after + 2 in 5..9)
+        assertEquals("#/player/720-web", choice.link)
+        assertTrue(l.engine.offerFromStart)
+
+        // Loaded and waiting for the viewer, or playing: not a slow start any more
+        val paused = loading()
+        repeat(9) {
+            feedThroughput(paused.throughput, paused.clock, 0, 3.0, 1_000L)
+            assertNull(paused.engine.onTick(PlaybackHealthEngine.TickInput(PlaybackState.READY, false, 0L, 2_000L, 3_600_000L, false)).ui.downgradeChoice)
+        }
+        val playing = loading()
+        playing.engine.onIsPlayingChanged(true)
+        playing.clock.advance(500L)
+        playing.engine.onIsPlayingChanged(false)
+        assertNull("its stops have an offer of their own", playing.offerAt(3.0, seconds = 9))
+    }
+
+    /** One long stop: the offer comes at ten seconds, before the 15 s a stop now waits at most */
+    @Test
+    fun oneLongStopIsOfferedALighterStreamBeforeItEnds() {
+        val l = loading()
+        l.engine.onIsPlayingChanged(true)
+        feedThroughput(l.throughput, l.clock, 0, 12.0, 4_000L)
+        l.engine.onPlaybackStateChanged(PlaybackState.BUFFERING, playWhenReady = true)
+        l.engine.onIsPlayingChanged(false)
+        val (at, _) = l.offerAt(12.0)!!
+        assertEquals(10, at)
+        assertFalse("a stop's offer is the viewer's choice of stream", l.engine.offerFromStart)
+    }
+
+    /** The speed goes up and down while it waits: what the button says stays what a tap gets, until the next stop */
+    @Test
+    fun aStopKeepsItsOffer() {
+        val clock = FakeClock()
+        val throughput = VeraThroughput()
+        val engine = PlaybackHealthEngine(
+            throughput = throughput,
+            lighter = listOf(
+                VeraQualityChoice("#/player/8", "1080p", 1080, 8.0, current = false),
+                VeraQualityChoice("#/player/3", "720p", 720, 3.0, current = false),
+            ),
+            initialFileMbps = 24.0, tv = false, learner = CoreLearner(clock = clock), clock = { clock.nowMs }, nanoClock = { clock.nanoNs },
+        )
+        engine.onStarted(true, "wifi", 1L)
+        throughput.onOpen(100L)
+        val l = Loading(clock, throughput, CoreLearner(clock = clock), engine)
+        fun stop() {
+            engine.onPlaybackStateChanged(PlaybackState.BUFFERING, playWhenReady = true)
+            engine.onIsPlayingChanged(false)
+        }
+        engine.onIsPlayingChanged(true)
+        feedThroughput(throughput, clock, 0, 14.0, 4_000L)
+        stop()
+        assertEquals("#/player/8", l.offerAt(14.0)!!.second.link)
+        val budget = engine.offerBudgetMbps
+        repeat(12) {
+            feedThroughput(throughput, clock, 0, 5.0, 1_000L)
+            assertEquals("#/player/8", tickBuffering(engine, 0L).ui.downgradeChoice?.link)
+        }
+        assertEquals(budget, engine.offerBudgetMbps, 0.0)
+        engine.onPlaybackStateChanged(PlaybackState.READY, playWhenReady = true)
+        engine.onIsPlayingChanged(true)
+        feedThroughput(throughput, clock, 0, 5.0, 4_000L)
+        stop()
+        repeat(4) { feedThroughput(throughput, clock, 0, 5.0, 1_000L); tickBuffering(engine, 0L) }
+        assertEquals("#/player/3", tickBuffering(engine, 0L).ui.downgradeChoice?.link)
     }
 }

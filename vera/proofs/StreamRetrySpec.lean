@@ -22,6 +22,7 @@ Proves:
    play an unchecked link with 18+ off (`AdultSafetySpec`).
 6. A link that failed is skipped until its time is over, and never for ever, on every device
    (`vera/picker/route-health.js`, section 7).
+7. On Android, a server that fails gives way to the very same file on another one first (section 8).
 -/
 
 namespace StreamRetry
@@ -51,6 +52,8 @@ inductive RetryCode where
   | ioBadHttpStatus
   | ioFileNotFound
   | ioInvalidHttpContentType
+  | ioNetworkConnectionFailed
+  | ioNetworkConnectionTimeout
   | ioVeraBandwidth
   | parsingContainerMalformed
   | parsingContainerUnsupported
@@ -1101,5 +1104,193 @@ theorem starting_over_goes_back (best : List Nat → Option Nat) (ties : Nat →
     startWith best ties fits now r listed false = some a := by
   have hin : a ∈ healthyPool now r listed := List.mem_filter.mpr ⟨ha, by simp [hover]⟩
   simp [startWith, hp, htop _ hin, hworse]
+
+/-! ## Section 8: The same file on another server (`veraPick.mirrors` in `vera/picker/core.js`, `mirrorRetryLinks` in
+  `vera/bridge/playback-session.js`, `veraRetryStream` in `vera/bridge/playback/retry-close.js`)
+
+  A mirror is a copy of the very same file on another host. The hash alone doesn't say so: a season pack has one hash for
+  all its episodes, not every addon gives the file's number, and some hashes are only 40 hex digits found in an address. So
+  the name has to be there and be the same too, and the sizes may not contradict each other. -/
+
+/-- What a listed stream says about its file. [hash]: 40 hex digits, upper or lower case alike; none for anything else.
+    [name]: the file's own name, upper or lower case alike. [size]: in bytes, when the addon states it. -/
+structure Copy where
+  hash : Option Nat
+  fileIdx : Option Nat
+  name : Option Nat
+  size : Option Nat
+  host : Nat
+
+/-- Two stated sizes differ by 1% at most; one that isn't stated says nothing (`mirrorSizesAgree`). -/
+def sizesAgree : Option Nat → Option Nat → Bool
+  | some a, some b => decide (100 * (max a b - min a b) ≤ max a b)
+  | _, _ => true
+
+/-- `mirrorKey` (hash, number, name) and the sizes. -/
+def sameFile (a b : Copy) : Bool :=
+  a.hash.isSome && a.hash == b.hash && a.fileIdx == b.fileIdx && a.name.isSome && a.name == b.name && sizesAgree a.size b.size
+
+/-- What else a mirror has to be, now. -/
+structure MirrorNow where
+  isHttp : Bool
+  usable : Bool
+  onTitle : Bool
+  adultAllow : Bool
+  kidsAllow : Bool
+  hidden : Bool
+  routeFailed : Bool
+
+def mirrorEligible (picked m : Copy) (now : MirrorNow) : Bool :=
+  sameFile picked m && picked.host != m.host && now.isHttp && now.usable && now.onTitle &&
+  now.adultAllow && now.kidsAllow && !now.hidden && !now.routeFailed
+
+theorem mirror_is_the_same_file (p m : Copy) (now : MirrorNow) (h : mirrorEligible p m now = true) :
+    p.hash = m.hash ∧ p.hash.isSome ∧ p.fileIdx = m.fileIdx ∧ p.name = m.name ∧ p.name.isSome ∧ p.host ≠ m.host := by
+  simp only [mirrorEligible, sameFile, Bool.and_eq_true, beq_iff_eq, bne_iff_ne] at h
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, _⟩, h7⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩ := h
+  exact ⟨h2, h1, h3, h5, h4, h7⟩
+
+theorem mirror_is_allowed_now (p m : Copy) (now : MirrorNow) (h : mirrorEligible p m now = true) :
+    now.adultAllow = true ∧ now.kidsAllow = true ∧ now.hidden = false ∧ now.routeFailed = false ∧ now.onTitle = true := by
+  simp only [mirrorEligible, Bool.and_eq_true, Bool.not_eq_true'] at h
+  exact ⟨h.1.1.1.2, h.1.1.2, h.1.2, h.2, h.1.1.1.1.2⟩
+
+/-- Two episodes of a pack whose addons don't number their files are never taken for one another. -/
+theorem other_file_of_a_pack_is_no_mirror (p m : Copy) (now : MirrorNow) (h : p.name ≠ m.name) :
+    mirrorEligible p m now = false := by
+  cases hc : mirrorEligible p m now with
+  | false => rfl
+  | true => exact absurd (mirror_is_the_same_file p m now hc).2.2.2.1 h
+
+/-- No hash, or something that can't be one, makes nothing a mirror, also when both sides say the same. -/
+theorem no_hash_no_mirror (p m : Copy) (now : MirrorNow) (h : p.hash = none) : mirrorEligible p m now = false := by
+  simp [mirrorEligible, sameFile, h]
+
+/-- "Wrong video" (`file=<name>`) hides a file on every server or on none. -/
+def hiddenByFile (rule : Nat) (c : Copy) : Bool := c.name == some rule
+
+theorem hidden_file_is_hidden_everywhere (rule : Nat) (a b : Copy) (h : sameFile a b = true) :
+    hiddenByFile rule a = hiddenByFile rule b := by
+  simp only [sameFile, Bool.and_eq_true, beq_iff_eq] at h
+  simp [hiddenByFile, h.1.2]
+
+/-! ### After which failures -/
+
+/-- `isMirrorRetryCode`: what another server may do better. -/
+def isMirrorCode : RetryCode → Bool
+  | .ioBadHttpStatus | .ioFileNotFound | .ioInvalidHttpContentType => true
+  | .ioNetworkConnectionFailed | .ioNetworkConnectionTimeout => true
+  | _ => false
+
+/-- What Android's player tells the page (`veraPlayerFailed`). A server that can't be reached is told only while the device
+    itself is online ([online]), a mirror is left, and it wasn't Vera that stopped the request ([blocked], `VeraMediaGuard`). -/
+def androidRetryCode (k : FailureKind) (online hasSpare hasMirror blocked : Bool) : Option RetryCode :=
+  match k with
+  | .networkConnectionFailed => if online && hasMirror && !blocked then some .ioNetworkConnectionFailed else none
+  | .networkTimeout => if online && hasMirror && !blocked then some .ioNetworkConnectionTimeout else none
+  | k => classifyRetryCode k online hasSpare
+
+/-- [enabled]: the Android apps with native screens; not iPhone, Windows or the web TV app. -/
+def triesMirrors (enabled : Bool) (k : FailureKind) (online hasSpare hasMirror blocked : Bool) : Bool :=
+  enabled && hasMirror && (androidRetryCode k online hasSpare hasMirror blocked).any isMirrorCode
+
+theorem without_a_mirror_as_before (k : FailureKind) (online hasSpare blocked : Bool) :
+    androidRetryCode k online hasSpare false blocked = classifyRetryCode k online hasSpare := by
+  cases k <;> simp [androidRetryCode, classifyRetryCode]
+
+theorem mirrors_only_after_a_server_failure (enabled : Bool) (k : FailureKind) (online hasSpare hasMirror blocked : Bool)
+    (h : triesMirrors enabled k online hasSpare hasMirror blocked = true) :
+    enabled = true ∧ online = true ∧ hasMirror = true ∧
+    ((∃ s, k = .httpStatus s) ∨ k = .fileNotFound ∨ k = .invalidContentType ∨
+      ((k = .networkConnectionFailed ∨ k = .networkTimeout) ∧ blocked = false)) := by
+  cases enabled <;> cases online <;> cases hasMirror <;> cases blocked <;> cases hasSpare <;> cases k <;>
+    simp_all [triesMirrors, androidRetryCode, classifyRetryCode, isMirrorCode]
+
+/-- A file that is broken or can't be decoded is just so on every server, and a slow line stays slow. -/
+theorem broken_or_slow_skips_mirrors (enabled online hasSpare hasMirror blocked : Bool) (k : FailureKind)
+    (h : isFileFailure k = true ∨ k = .bandwidthStall) : triesMirrors enabled k online hasSpare hasMirror blocked = false := by
+  cases online <;> cases hasSpare <;> cases k <;>
+    simp_all [triesMirrors, androidRetryCode, classifyRetryCode, isMirrorCode, isFileFailure]
+
+/-- The server itself said no: it answered so, or it [refused] the connection. A server that only goes quiet looks like a slow
+    line, and counts as one. -/
+def serverSaidNo (refused : Bool) : FailureKind → Bool
+  | .httpStatus _ => true
+  | .fileNotFound => true
+  | .invalidContentType => true
+  | .networkConnectionFailed => refused
+  | _ => false
+
+/-- What the player reports. A server that goes away halfway leaves the player without video first, which looks like a slow
+    line (`withSlowConnection`): with the same file elsewhere, the server's own answer counts instead. -/
+def reported (slow hasSpare hasMirror refused : Bool) (k : FailureKind) : FailureKind :=
+  if hasMirror && serverSaidNo refused k then k else withSlowConnection slow hasSpare k
+
+theorem reported_without_a_mirror_as_before (slow hasSpare refused : Bool) (k : FailureKind) :
+    reported slow hasSpare false refused k = withSlowConnection slow hasSpare k := by
+  simp [reported]
+
+/-- However the video ran dry, a server that said no leads to the same file on another one. -/
+theorem lost_halfway_tries_mirrors (slow hasSpare refused : Bool) (k : FailureKind) (h : serverSaidNo refused k = true) :
+    triesMirrors true (reported slow hasSpare true refused k) true hasSpare true false = true := by
+  cases refused <;> cases k <;> simp_all [reported, serverSaidNo, triesMirrors, androidRetryCode, classifyRetryCode, isMirrorCode]
+
+/-- A line that is slow, with a server that never said no, still makes room for a smaller copy. -/
+theorem slow_line_still_skips_mirrors (k : FailureKind) (hasMirror refused : Bool) (hs : serverSaidNo refused k = false)
+    (h : isFileFailure k = false) : reported true true hasMirror refused k = .bandwidthStall := by
+  simp [reported, withSlowConnection, hs, h]
+
+/-- With no internet on the device itself, nothing is tried. -/
+theorem offline_tries_no_mirror (enabled : Bool) (k : FailureKind) (hasSpare hasMirror blocked : Bool) :
+    triesMirrors enabled k false hasSpare hasMirror blocked = false := by
+  cases k <;> simp [triesMirrors, androidRetryCode, classifyRetryCode]
+
+/-- A failure that goes to a mirror never asks about another app instead. -/
+theorem mirror_failure_never_offers_other_app (code : RetryCode) (offline torrent hasSpare kids hasExternalApp : Bool)
+    (h : isMirrorCode code = true) : shouldOfferOtherApp (some code) offline torrent hasSpare kids hasExternalApp = false := by
+  cases code <;> simp_all [isMirrorCode, shouldOfferOtherApp, cantHandleCode]
+
+/-! ### How long it can take -/
+
+/-- `VERA_MIRROR_WAIT_MS` and `VERA_MIRROR_ROUNDS`. -/
+def mirrorWaitMs : Nat := 4000
+def mirrorRounds : Nat := 3
+
+/-- One failure of a Play: [rounds] were spent before, and the mirrors took [took] ms to answer ([none]: they never did).
+    What that failure waits for mirrors, and the rounds spent after it. -/
+def mirrorRound (rounds : Nat) (took : Option Nat) : Nat × Nat :=
+  if rounds < mirrorRounds then (min (took.getD mirrorWaitMs) mirrorWaitMs, rounds + 1) else (0, rounds)
+
+def mirrorChain : Nat → List (Option Nat) → Nat
+  | _, [] => 0
+  | rounds, t :: ts => (mirrorRound rounds t).1 + mirrorChain (mirrorRound rounds t).2 ts
+
+/-- However many copies fail in a row and however slow their servers are, one Play waits 12 s at most for mirrors. -/
+theorem mirrors_are_bounded (ts : List (Option Nat)) : ∀ rounds,
+    mirrorChain rounds ts ≤ (mirrorRounds - rounds) * mirrorWaitMs := by
+  induction ts with
+  | nil => intro rounds; simp [mirrorChain]
+  | cons t ts ih =>
+    intro rounds
+    by_cases h : rounds < mirrorRounds
+    · have := ih (rounds + 1)
+      simp only [mirrorChain, mirrorRound, h, ite_true]
+      simp only [mirrorRounds, mirrorWaitMs] at *
+      omega
+    · have := ih rounds
+      simp only [mirrorChain, mirrorRound, h, ite_false]
+      omega
+
+/-! ### What is remembered -/
+
+/-- Recording a failure on route `r1` leaves a distinct mirror route `r2` healthy, even for the same file. -/
+theorem failed_host_leaves_mirror_healthy (now : Nat) (r : TitleRecord) (r1 r2 : Nat) (k : FailKind)
+    (hne : r1 ≠ r2) (hok : isFailed now r r2 = false) :
+    isFailed now (recordFail now r r1 k) r2 = false := by
+  cases hc : isFailed now (recordFail now r r1 k) r2 with
+  | false => rfl
+  | true =>
+    have hprev := other_failure_never_extends now now r r1 r2 k hne hc
+    simp [hok] at hprev
 
 end StreamRetry

@@ -6,7 +6,7 @@ import android.content.Context
  * Vera: what the phone player remembers, per profile. For each series or film: subtitles on or off
  * (and their language), the audio language (and whether it comes from another copy) and the speed.
  * Everywhere: the subtitle size, Auto-sync, the sound mode and the picture's fit and zoom. Subtitle
- * timing and the stream aren't kept: they belong to one file. The series page's episode filter and
+ * timing and the stream aren't kept: they belong to one file (a borrowed sound's is, with the file it's for). The series page's episode filter and
  * order are kept here too, per series. Kept on this phone.
  */
 class VeraPlayerPrefs(context: Context, viewer: String, title: String) {
@@ -28,6 +28,13 @@ class VeraPlayerPrefs(context: Context, viewer: String, title: String) {
     var borrowed: String?
         get() = get(forTitle + "borrowed")
         set(v) = put(forTitle + "borrowed", v)
+    /** Since when it has been playing (the clock, in milliseconds). Still there the next time: this player never closed the usual way. */
+    var borrowedSince: Long?
+        get() = get(forTitle + "borrowedSince")?.toLongOrNull()
+        set(v) = put(forTitle + "borrowedSince", v?.toString())
+    /** How much later or earlier a borrowed language is in this film or episode, and for which files (BorrowTiming.kt) */
+    fun borrowLater(video: String, language: String): String? = get("${everywhere}e:$video|later:$language")
+    fun borrowLater(video: String, language: String, value: String?) = put("${everywhere}e:$video|later:$language", value)
     var speed: Float?
         get() = get(forTitle + "speed")?.toFloatOrNull()
         set(v) = put(forTitle + "speed", v?.takeIf { it != 1f }?.toString())

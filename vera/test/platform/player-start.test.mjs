@@ -45,11 +45,15 @@ test("the viewer's jumps may land on a keyframe, all others are exact", () => {
   assert.match(player, /"seek" -> exo\.seekTo\(c\.optLong\("ms"\)\)/);
   assert.match(player, /exo\.veraJump\(target, VeraSeekMode\.PART_MS\)/);
   assert.match(player, /private fun seek\(direction: Int\) \{[^}]*exo\.veraStep\(direction\)/);
-  for (const [set, file] of [["main", "PlayerControls.kt"], ["mobile", "PhoneControls.kt"], ["mobile", "PlayerGestures.kt"], ["mobile", "PhonePlayer.kt"]]) {
+  for (const [set, file] of [["main", "PlayerControls.kt"], ["mobile", "PhoneControls.kt"], ["mobile", "PlayerGestures.kt"]]) {
     const code = source(set, file);
     assert.doesNotMatch(code, /\.(seekTo|seekBack|seekForward)\(/, file);
     assert.match(code, /\.vera(Jump|Step)\(/, file);
   }
+  assert.doesNotMatch(phone, /\.(seekTo|seekBack|seekForward)\(/, "PhonePlayer.kt");
+  assert.match(phone, /"back" -> host\.seek\(-1\)/);
+  assert.match(phone, /"forward" -> host\.seek\(\+1\)/);
+  assert.match(player, /override fun seek\(direction: Int\) = this@PlayerActivity\.seek\(direction\)/);
   // (only one place changes how exact the player is, and it changes it back)
   for (const file of ["PlayerActivity.kt", "playback/VeraPlayback.kt"]) assert.doesNotMatch(source("main", file), /setSeekParameters/);
 });

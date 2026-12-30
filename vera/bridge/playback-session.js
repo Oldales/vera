@@ -30,6 +30,35 @@ export function veraBandwidthOrder(next, ratesByLink, maxMbps) {
   return [...next.filter(light), ...next.filter((link) => !light(link))];
 }
 
+// What the same file on another server may do better (StreamRetrySpec.lean, section 8, isMirrorCode). Android's player tells
+// of a server it can't reach only while the device is online and a mirror is left (PlayerActivity.kt).
+export const VERA_MIRROR_RETRY_CODES = new Set([
+  "ERROR_CODE_IO_BAD_HTTP_STATUS",
+  "ERROR_CODE_IO_FILE_NOT_FOUND",
+  "ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE",
+  "ERROR_CODE_IO_NETWORK_CONNECTION_FAILED",
+  "ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT",
+]);
+// (mirrorWaitMs, mirrorRounds: one Play, however many of its copies fail, waits three times 4 s at most for mirrors)
+export const VERA_MIRROR_WAIT_MS = 4000;
+export const VERA_MIRROR_ROUNDS = 3;
+
+export function isMirrorRetryCode(code) {
+  return VERA_MIRROR_RETRY_CODES.has(String(code || "").toUpperCase());
+}
+
+/** The mirrors to ask after [failureCode]: at most three that weren't tried, none once [rounds] are spent */
+export function mirrorRetryLinks(mirrors, { failureCode, tried, rounds = 0 } = {}) {
+  if (!Array.isArray(mirrors) || !isMirrorRetryCode(failureCode) || rounds >= VERA_MIRROR_ROUNDS) return [];
+  const seen = new Set(tried || []);
+  return mirrors.filter((link) => {
+    const k = typeof link === "string" ? link.split("?")[0] : "";
+    if (!/^#\/player\//.test(k) || seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  }).slice(0, 3);
+}
+
 export function orderRetryStreams(next, { traitsByLink, failedTraits, ratesByLink, maxRetryMbps, tried } = {}) {
   const seen = tried instanceof Set ? tried : new Set(tried || []);
   return veraBandwidthOrder(
@@ -209,6 +238,19 @@ export function parseDetailRoute(hash) {
   return parts[1] === "detail" && parts[2] && parts[3]
     ? { type: parts[2], id: parts[3], videoId: parts[4] || "" }
     : null;
+}
+
+// The player closed for a stream a slow connection was offered (Android: PlaybackBus.veraSwitchMaxMbps, veraSwitchSlowStart, veraSwitchSource):
+// the most that may play instead, in Mbit/s, whether the loading screen offered it, and whether it's an exact alternate source.
+export function veraOfferOf(close) {
+  const maxMbps = Number(close?.veraSwitchMaxMbps);
+  const offer = {
+    maxMbps: maxMbps > 0 && Number.isFinite(maxMbps) ? maxMbps : 0,
+    slowStart: close?.veraSwitchSlowStart === true,
+    ...(close?.veraSwitchSource === true ? { source: true } : {}),
+    ...(close?.veraSwitchExact === true ? { exact: true } : {}),
+  };
+  return close?.veraSwitch && (offer.maxMbps || offer.slowStart || offer.source || offer.exact) ? offer : null;
 }
 
 /** Where the stream that takes [closing]'s place goes on: where that one got to; 0 when it was at 0:00 on purpose

@@ -25,6 +25,9 @@ under Hyprland comes from [cgngtr's fork](https://github.com/cgngtr/dxbi-stremio
 FFmpeg decoder is [Jellyfin's build](https://github.com/jellyfin/jellyfin-androidx-media) of Media3's
 FFmpeg extension.
 
+Showing the HDR10 picture under Dolby Vision's Profile 7 is an idea from DodoStream (GPL-3.0-only) and from Media3's own later fix
+([androidx/media#3486](https://github.com/androidx/media/issues/3486), Apache 2.0). Vera's code for it is its own; none was copied.
+
 ## Earlier versions
 
 dx.bi 2.15.9 and earlier were released under the MIT licence, and copies of those versions
@@ -43,6 +46,8 @@ comes from or is endorsed by dx.bi, without permission. Give your fork its own n
 - [Anime4K](https://github.com/bloc97/Anime4K) shaders by bloc97, MIT licence: see
   [LICENSE-ANIME4K](LICENSE-ANIME4K).
 - The sharpening shader follows AMD FidelityFX CAS (MIT).
+- Comparing two sounds by how twelve bands get louder (`BorrowSyncMatch.kt`) follows
+  [Harbor](https://github.com/HarborCommunity/Harbor), MIT licence: see [LICENSE-HARBOR](LICENSE-HARBOR).
 - Fonts (SIL Open Font License 1.1, licence text next to them in `tv/app/src/main/res/raw/`):
   [Anton](https://github.com/googlefonts/AntonFont) (`ofl_anton.txt`),
   [Bricolage Grotesque](https://github.com/ateliertriay/bricolage) (`ofl_bricolage_grotesque.txt`),
@@ -98,6 +103,8 @@ release. Binaries built by others and shipped with Vera come from these pinned s
 - **Android FFmpeg audio decoder** (`tv/app/build.gradle.kts`):
   `org.jellyfin.media3:media3-ffmpeg-decoder:1.9.0+1`, source at
   [jellyfin/jellyfin-androidx-media](https://github.com/jellyfin/jellyfin-androidx-media).
+- `tv/app/src/main/cpp/veraffmpeg.c` is written after one function of Media3's FFmpeg decoder (Apache-2.0) and builds with FFmpeg 6.0's
+  headers, which are in `tv/app/src/main/cpp/ffmpeg` (LGPL-2.1-or-later, with their licence).
 - **Hosted web player** (`vera-web-cxg.pages.dev`, used by the phone apps): built from Vera's forks of
   Stremio's web stack, each GPL or compatible and published with its licence:
   [Oldales/stremio-web](https://github.com/Oldales/stremio-web),

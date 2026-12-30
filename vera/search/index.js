@@ -529,6 +529,7 @@
     async warmLanguage(id, type) { return veraSearchTmdb.warmLanguage.call(this, id, type); },
     found(r, kind) { return veraSearchTmdb.found.call(this, r, kind); },
     async marks(ids) { return veraSearchLibrary.marks.call(this, ids); },
+    async moreOverlay(type, items) { return veraSearchLibrary.moreOverlay.call(this, type, items); },
     genreNames: null,
     names() { return veraSearchTmdb.names.call(this); },
     SPLIT: { "Action & Adventure": ["Action", "Adventure"], "Sci-Fi & Fantasy": ["Science Fiction", "Fantasy"], "War & Politics": ["War", "Politics"] },
