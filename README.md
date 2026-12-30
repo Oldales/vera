@@ -40,6 +40,7 @@
 - **Your phone as the TV's remote.** Pick 4K, 1080p or 720p, fix the subtitles from the couch, and move the film from phone to TV and back without losing your place. *(Android phone)*
 - **Anime signs** in their own fonts and colours, right where they belong.
 - **Chapters** from MKV files, right in the seek bar and a jump list on phone and TV. *(Android)*
+- **Films at 24 frames a second**, not squeezed into the TV's 60. No more stutter when the camera pans. *(Android TV and Fire TV, once you allow it in the TV's settings)*
 - **Film series in order.** A film's page shows the others, so you know which one comes next.
 - **Shows the catalog chopped into pieces**, put back together. Power Rangers is one show again. *(Android phone)*
 - **Not the film it said it was?** Mark it as the wrong video once, and that file stays hidden on all your devices.
