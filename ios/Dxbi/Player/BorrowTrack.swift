@@ -16,6 +16,10 @@ final class BorrowTrack: @unchecked Sendable {
     private static let nearUs: Int64 = 150_000
     /** How long the player may take to say where it reads on, after the start of the file. */
     private static let startMs: Double = 2.0
+    /** What's this much further on than what's loaded is still waited for */
+    private static let reachChunks = 17
+    /** The player is given this long to follow a jump, before what it does ask for is loaded */
+    private static let missedSec: Double = 1.0
 
     let format: BorrowAudioFormat
     let layout: BorrowVirtualLayout
@@ -196,7 +200,7 @@ final class BorrowTrack: @unchecked Sendable {
     func aheadUs(from timeUs: Int64) -> Int64 {
         condition.lock()
         defer { condition.unlock() }
-        if jumpChunk != nil { return 0 }
+        if closed || jumpChunk != nil { return 0 }
         // (it was loaded from further on: there's a gap before it)
         if windowStartChunk > 0, windowStartChunk < layout.chunkTimesUs.count,
            layout.chunkTimesUs[windowStartChunk] > timeUs + Self.nearUs { return 0 }
@@ -220,7 +224,7 @@ final class BorrowTrack: @unchecked Sendable {
         condition.lock()
         defer { condition.unlock() }
         // (looking changes nothing: `servesLocked` says when a wait is over)
-        return wanted && (waitingReaders > 0 || !ended && (jumpChunk != nil || highestContiguousChunk < windowStartChunk))
+        return !closed && wanted && (waitingReaders > 0 || !ended && (jumpChunk != nil || highestContiguousChunk < windowStartChunk))
     }
 
     /** Claims exclusive media-reader ownership so any superseded HTTP connection exits immediately. */
@@ -266,9 +270,9 @@ final class BorrowTrack: @unchecked Sendable {
 
     /**
      * Waits until [chunkIndex] is ready to stream (with `START_US` of sound there after a jump),
-     * or returns nil if closed or superseded by a newer HTTP connection.
+     * or returns nil if closed, superseded by a newer HTTP connection, or when the player hung up ([open]).
      */
-    func waitForChunk(_ chunkIndex: Int, readerId: UInt64) -> BorrowVirtualChunk? {
+    func waitForChunk(_ chunkIndex: Int, readerId: UInt64, still open: () -> Bool = { true }) -> BorrowVirtualChunk? {
         guard chunkIndex >= 0, chunkIndex < layout.chunkStarts.count else { return nil }
         condition.lock()
         if closed || activeReaderId != readerId {
@@ -277,7 +281,7 @@ final class BorrowTrack: @unchecked Sendable {
         }
         let needsSeek: Bool
         if let pending = jumpChunk {
-            needsSeek = chunkIndex < pending || chunkIndex > pending + 16
+            needsSeek = chunkIndex < pending || chunkIndex >= pending + Self.reachChunks
         } else if chunks[chunkIndex] != nil {
             needsSeek = false
         } else {
@@ -296,13 +300,30 @@ final class BorrowTrack: @unchecked Sendable {
             waitingReaders -= 1
             condition.unlock()
         }
+        var missedSince: Date?
         while !closed && activeReaderId == readerId {
+            // (a wait nobody is there for would say that the sound doesn't keep up)
+            guard open() else { return nil }
             wanted = true
             if let chunk = chunks[chunkIndex], servesLocked(fromChunk: chunkIndex) {
                 return chunk
             }
             if ended && chunkIndex > highestContiguousChunk {
                 return nil
+            }
+            // Loaded from elsewhere since, for a jump the player didn't make: it still waits here, so it's loaded from here again.
+            if jumpChunk == nil && (chunkIndex < windowStartChunk || chunkIndex > highestContiguousChunk + Self.reachChunks) {
+                let since = missedSince ?? Date()
+                missedSince = since
+                if Date().timeIntervalSince(since) >= Self.missedSec {
+                    missedSince = nil
+                    condition.unlock()
+                    go(chunkIndex: chunkIndex)
+                    condition.lock()
+                    continue
+                }
+            } else {
+                missedSince = nil
             }
             condition.broadcast()
             condition.wait(until: Date().addingTimeInterval(0.25))
@@ -750,7 +771,7 @@ final class BorrowServer: @unchecked Sendable {
                     claimedReaderId = id
                     return id
                 }()
-                guard let ready = track.waitForChunk(chunkIdx, readerId: readerId) else { return }
+                guard let ready = track.waitForChunk(chunkIdx, readerId: readerId, still: { Self.isOpen(fd) }) else { return }
                 chunk = ready
             }
 

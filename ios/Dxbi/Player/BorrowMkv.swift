@@ -71,7 +71,9 @@ final class BorrowMkv: BorrowFile {
         private var need: Int = 0
         /** Where the next cluster begins, as the length of this one says; nil when it doesn't, or there's none on the way. */
         private var hop: Int64?
-        var out: [BorrowSample] = []
+        private(set) var out: [BorrowSample] = []
+        /** The bytes of [out] */
+        private(set) var held = 0
         var done: Bool { at >= end }
         /** The blocks didn't end where the next cluster was to begin: it goes on by itself, and the walk from there is wrong. */
         private(set) var strayed = false
@@ -85,6 +87,14 @@ final class BorrowMkv: BorrowFile {
             self.until = until ?? end
             self.track = track
             self.scale = scale
+        }
+
+        func take() -> [BorrowSample] {
+            defer {
+                out.removeAll()
+                held = 0
+            }
+            return out
         }
 
         func want(look: Int) -> BorrowPiece {
@@ -268,6 +278,7 @@ final class BorrowMkv: BorrowFile {
         }
 
         private func addSample(_ b: [UInt8], timeUs: Int64, from: Int, to: Int) {
+            held += to - from + (track.before?.count ?? 0)
             if let before = track.before, !before.isEmpty {
                 var data = Data(capacity: before.count + (to - from))
                 data.append(before)
@@ -408,7 +419,7 @@ final class BorrowMkv: BorrowFile {
             } catch {
                 walk.broken = error as? BorrowRefused ?? BorrowRefused("a block is broken")
             }
-            if open.reduce(0, { $0 + $1.out.count }) > 2 * BorrowMkv.mostSamples {
+            if open.reduce(0, { $0 + $1.out.count }) > 2 * BorrowMkv.mostSamples || open.reduce(0, { $0 + $1.held }) > BorrowMkv.mostHeld {
                 walk.broken = BorrowRefused("too many sounds in one place")
             }
             if walk.strayed, !before, let place = open.firstIndex(where: { $0 === walk }) {
@@ -448,8 +459,7 @@ final class BorrowMkv: BorrowFile {
             guard try walks.step(aheadMs: aheadMs, filmBufMs: Int64.max) else { return nil }
             var out: [BorrowSample] = []
             while let first = walks.open.first {
-                out.append(contentsOf: first.out)
-                first.out.removeAll()
+                out.append(contentsOf: first.take())
                 if !first.done { break }
                 walks.open.removeFirst()
             }
@@ -710,6 +720,8 @@ final class BorrowMkv: BorrowFile {
     private static let mostStripped = 14
     /** One stretch of the index holds less than this, also when it is an hour long. */
     private static let mostSamples = 1 << 19
+    /** Sound that waits for what comes before it. A minute of the heaviest there is (TrueHD, 18 Mbit/s) fits. */
+    private static let mostHeld = 128 << 20
     private static let wholeBytes = 4 << 20
     private static let mostBlock = 1 << 20
     private static let mostPart = 16 << 20

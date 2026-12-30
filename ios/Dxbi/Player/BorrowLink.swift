@@ -590,28 +590,29 @@ private final class RangeDelegate: @unchecked Sendable {
         done.signal()
     }
 
+    /** Why it isn't followed is said before the session is told: else it hands over the redirect itself as the answer. */
     func redirected(_ response: HTTPURLResponse, to request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
         let from = response.url ?? finalURL
         guard let to = request.url, NetGuard.isWeb(to), let host = to.host, !host.isEmpty else {
-            completionHandler(nil)
             finish(.failure(BorrowRefused("not a web address")))
+            completionHandler(nil)
             return
         }
         if NetGuard.isDowngrade(from: from, to: to) {
-            completionHandler(nil)
             finish(.failure(BorrowRefused("a secure address led to one that isn't")))
+            completionHandler(nil)
             return
         }
         let named = response.value(forHTTPHeaderField: "Content-Disposition")
         guard permits(to), named.map(permitsName) != false else {
-            completionHandler(nil)
             finish(.failure(BorrowRefused.blocked))
+            completionHandler(nil)
             return
         }
         hops += 1
         if hops > maxRedirects {
-            completionHandler(nil)
             finish(.failure(BorrowRefused("too many redirects")))
+            completionHandler(nil)
             return
         }
         // Headers dropped on a cross-origin hop stay dropped on all subsequent hops (NetGuard invariant).
@@ -630,8 +631,8 @@ private final class RangeDelegate: @unchecked Sendable {
             do {
                 if !self.allowPrivate { try BorrowLink.checkPlace(host) }
             } catch {
-                completionHandler(nil)
                 self.finish(.failure(error))
+                completionHandler(nil)
                 return
             }
             // (a host counts every request, also the ones another led to)
@@ -653,13 +654,13 @@ private final class RangeDelegate: @unchecked Sendable {
 
     func answered(_ response: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
         guard let http = response as? HTTPURLResponse else {
-            completionHandler(.cancel)
             finish(.failure(BorrowRefused("not an HTTP response")))
+            completionHandler(.cancel)
             return
         }
         if let name = http.value(forHTTPHeaderField: "Content-Disposition"), !permitsName(name) {
-            completionHandler(.cancel)
             finish(.failure(BorrowRefused.blocked))
+            completionHandler(.cancel)
             return
         }
         statusCode = http.statusCode
@@ -667,7 +668,6 @@ private final class RangeDelegate: @unchecked Sendable {
         contentType = http.value(forHTTPHeaderField: "Content-Type")
         contentRange = http.value(forHTTPHeaderField: "Content-Range")
         guard statusCode == 206 else {
-            completionHandler(.cancel)
             finish(.success(RangeResponse(
                 statusCode: statusCode,
                 finalURL: finalURL,
@@ -675,11 +675,12 @@ private final class RangeDelegate: @unchecked Sendable {
                 contentRange: contentRange,
                 data: Data()
             )))
+            completionHandler(.cancel)
             return
         }
         if http.expectedContentLength > maxBytes {
-            completionHandler(.cancel)
             finish(.failure(BorrowRefused("the link sent more than it was asked for")))
+            completionHandler(.cancel)
             return
         }
         completionHandler(.allow)

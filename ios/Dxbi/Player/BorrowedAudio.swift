@@ -178,7 +178,7 @@ final class BorrowedAudio {
     /** Called as tracks and playback position update. */
     func onUpdate(position: Double, tracks: [MPV.Track], loaded: Bool) {
         guard possible, !released else { return }
-        track?.setPlaybackPosition(us: Int64(max(0, position) * 1_000_000))
+        track?.setPlaybackPosition(us: Self.us(position))
         if let selectedOwn = tracks.first(where: { $0.type == "audio" && $0.selected && !owns(file: $0.file) }) {
             ownAudioTrackId = selectedOwn.id
         }
@@ -199,10 +199,18 @@ final class BorrowedAudio {
 
     /** Re-attaches an active borrowed track after `mpv.load(...)` during inline reconnect. */
     func onVideoReloaded() {
-        guard possible, !released, let language = has, let url = server?.url, turns.sound == .borrowed else { return }
+        guard possible, !released, let language = has else { return }
+        guard turns.sound == .borrowed else {
+            // (the player lost it with the old video: in the menu it's a language of another copy again)
+            if getting != language { drop() }
+            return
+        }
+        guard let url = server?.url else { return }
         untakenMs = 0
-        track?.go(timeUs: Int64(max(0, getPosition()) * 1_000_000))
-        guard asksAdult else { return onAttachAudio(url, language.name, Self.mpvLangTag(for: language), true) }
+        guard asksAdult else {
+            track?.go(timeUs: Self.us(getPosition()))
+            return onAttachAudio(url, language.name, Self.mpvLangTag(for: language), true)
+        }
         // (18+ may have been turned off since)
         let turn = trackTurn
         Task { [weak self] in
@@ -210,6 +218,7 @@ final class BorrowedAudio {
             let allowed = await self.stillAllowed()
             guard !self.released, self.trackTurn == turn, self.server?.url == url, self.turns.sound == .borrowed else { return }
             if allowed {
+                self.track?.go(timeUs: Self.us(self.getPosition()))
                 self.onAttachAudio(url, language.name, Self.mpvLangTag(for: language), true)
             } else if let track = self.track {
                 self.lost(track, BorrowRefused.blocked)
@@ -327,10 +336,24 @@ final class BorrowedAudio {
         getting = language
         asking = Task { [weak self] in
             guard let self else { return }
-            let ready = await self.prime(track, until: Date().addingTimeInterval(Self.copyTimeoutSec))
-            let allowed = ready ? await self.stillAllowed() : false
+            // (nothing more of it is loaded when it may not play any more)
+            var allowed = await self.stillAllowed()
+            var ready = false
+            if allowed, !Task.isCancelled, !self.released {
+                ready = await self.prime(track, until: Date().addingTimeInterval(Self.copyTimeoutSec))
+                allowed = await self.stillAllowed()
+            }
             guard !Task.isCancelled, !self.released else { return }
-            guard allowed, !track.over, track === self.track, self.turns.found(of: turn, answer: .borrow) else {
+            guard allowed else {
+                self.getting = nil
+                self.turns.found(of: turn, answer: .stay)
+                if track === self.track {
+                    for id in self.drop() { self.onRemoveAudio(id) }
+                }
+                self.failed.insert(language)
+                return self.onFlash("Couldn't get \(language.name) audio for this one")
+            }
+            guard ready, !track.over, track === self.track, self.turns.found(of: turn, answer: .borrow) else {
                 // (that one is no good any more: like any other language, from whichever copy has it, if any may be asked)
                 self.getting = nil
                 self.turns.found(of: turn, answer: .stay)
@@ -695,6 +718,7 @@ final class BorrowedAudio {
     }
 
     /** The borrowed sound is let go of. Its tracks in the player, for whoever takes them out. */
+    @discardableResult
     private func drop() -> [Int] {
         let ids = getTracks().filter { $0.type == "audio" && owns(file: $0.file) }.map(\.id)
         server?.close()

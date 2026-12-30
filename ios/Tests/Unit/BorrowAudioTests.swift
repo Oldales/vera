@@ -297,6 +297,79 @@ final class BorrowAudioTests: XCTestCase {
         }
     }
 
+    /** What a walk holds is counted, and is gone once it's taken. */
+    func testAWalkCountsWhatItHolds() throws {
+        let sound = [UInt8](repeating: 7, count: 100)
+        var file = Data([0x1F, 0x43, 0xB6, 0x75, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xE7, 0x81, 5])
+        for time in [UInt8(0), 9] { file.append(contentsOf: [0xA3, 0x80 | 104, 0x82, 0, time, 0] + sound) }
+        let track = BorrowMkv.Track(number: 2, lasts: 32_000_000, before: Data([0x0B, 0x77]), cleanEntryPayload: Data())
+        let walk = BorrowMkv.Walk(index: 0, at: 0, end: Int64(file.count), track: track, scale: 1_000_000)
+        try walk.feed(file, look: 4096)
+        XCTAssertEqual(walk.held, 204)
+        XCTAssertEqual(walk.take().map(\.data.count), [102, 102])
+        XCTAssertEqual(walk.held, 0)
+        XCTAssertTrue(walk.out.isEmpty)
+    }
+
+    /** Large sounds: no more than 16 MB are asked for at once, and a file with too much in one place is refused. */
+    func testAnMp4IsReadInLotsThatFitInMemory() throws {
+        func file(_ each: UInt32, _ sounds: UInt32) throws -> (Zeros, BorrowFile) {
+            let (small, _) = makeSyntheticMp4(moovAfterMdat: false)
+            var data = [UInt8](small)
+            // (the French track, the last one: how large a sound is, how many there are, and that they're all in one place)
+            func put(_ name: String, _ skip: Int, _ value: UInt32) throws {
+                let word = Array(name.utf8)
+                let at = try XCTUnwrap(data.indices.last { data[$0...].starts(with: word) })
+                data.replaceSubrange((at + 4 + skip)..<(at + 8 + skip), with: u32BE(value))
+            }
+            try put("stsz", 4, each)
+            try put("stsz", 8, sounds)
+            try put("stts", 8, sounds)
+            try put("stsc", 12, sounds)
+            try put("stco", 4, 1)
+            let bytes = Zeros(Data(data), size: Int64(data.count) + Int64(each) * Int64(sounds))
+            return (bytes, try BorrowFile.open(bytes: bytes))
+        }
+        let (bytes, open) = try file(200_000, 200)
+        let reader = try open.chunkReader(sound: 1)
+        var chunks = 0
+        while !reader.ended {
+            bytes.most = 0
+            chunks += try reader.read(aheadMs: 0, filmBufMs: .max)?.count ?? 0
+            XCTAssertLessThanOrEqual(bytes.most, 16 << 20)
+        }
+        XCTAssertEqual(chunks, 4)
+
+        let (_, heavy) = try file(1_000_000, 50)
+        XCTAssertThrowsError(try heavy.chunkReader(sound: 1)) { XCTAssertTrue($0 is BorrowRefused) }
+    }
+
+    /** A file with nothing after its start */
+    private final class Zeros: BorrowBytes {
+        let start: Data
+        let size: Int64
+        var left: Int64 { .max }
+        var most: Int64 = 0
+
+        init(_ start: Data, size: Int64) {
+            self.start = start
+            self.size = size
+        }
+
+        func read(pieces: [BorrowPiece]) throws -> [Data] {
+            most = max(most, pieces.reduce(0) { $0 + Int64($1.length) })
+            return pieces.map { piece in
+                var data = Data(count: Int(max(0, min(piece.end, size) - piece.at)))
+                let from = Int(piece.at)
+                if from < start.count {
+                    let there = start[from..<min(start.count, from + data.count)]
+                    data.replaceSubrange(0..<there.count, with: there)
+                }
+                return data
+            }
+        }
+    }
+
     /** However it's built, a file isn't searched for its index for long. */
     func testTheLookForAnIndexHasAnEnd() throws {
         var mp4 = mp4Box("ftyp", Array("isom".utf8) + [0, 0, 0, 0])
@@ -874,6 +947,52 @@ final class BorrowAudioTests: XCTestCase {
         XCTAssertEqual(track.placeUs, 402_000_000)
         // what was loaded from there on is nothing for where it was before
         XCTAssertEqual(track.aheadUs(from: 4_000_000), 0)
+    }
+
+    /** The player hung up while it waited: the wait ends, and nothing says that the sound doesn't keep up. */
+    func testAWaitEndsWhenThePlayerHangsUp() throws {
+        final class Never: BorrowChunkReader {
+            let layout: BorrowVirtualLayout
+            init(_ layout: BorrowVirtualLayout) { self.layout = layout }
+            var ended: Bool { false }
+            func seek(chunkIndex: Int) {}
+            func read(aheadMs: Int64, filmBufMs: Int64) throws -> [BorrowVirtualChunk]? { nil }
+        }
+        let format = BorrowAudioFormat(lang: "spa", label: nil, codec: "aac", channels: 2, sampleRate: 48_000, commentary: false, notAlone: false, plays: true)
+        let track = BorrowTrack(reader: Never(SteadyChunks().layout), format: format, link: nil) { XCTFail("unexpected loss: \($0)") }
+        defer { track.close() }
+        track.start()
+        let hangsUp = Date().addingTimeInterval(0.6)
+        XCTAssertNil(track.waitForChunk(3, readerId: track.claimMediaReader(), still: { Date() < hangsUp }))
+        XCTAssertLessThan(Date().timeIntervalSince(hangsUp), 1)
+    }
+
+    /** The video says it jumped, but the player goes on asking for the old place: it gets it, and never waits for good. */
+    func testWhatThePlayerWaitsForIsLoadedAfterAll() throws {
+        for elsewhere in [Int64(500_000_000), 20_000_000] {
+            let (reader, track) = steady()
+            defer { track.close() }
+            track.prime(timeUs: 300_000_000)
+            until("sound at the first place") { track.aheadUs(from: 300_000_000) >= 30_000_000 }
+            let id = track.claimMediaReader()
+            XCTAssertNotNil(track.waitForChunk(150, readerId: id))
+            let asks = Date()
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) { track.go(timeUs: elsewhere) }
+            // (just past what's loaded, so it waits)
+            XCTAssertEqual(track.waitForChunk(167, readerId: id)?.index, 167)
+            XCTAssertLessThan(Date().timeIntervalSince(asks), 4)
+            XCTAssertEqual(reader.seeks.suffix(2), [Int(elsewhere / 2_000_000), 167])
+        }
+    }
+
+    /** What stopped loading has nothing left to play, also when it had been loaded to the end. */
+    func testAClosedTrackHasNothingAhead() throws {
+        let (_, track) = steady()
+        track.prime(timeUs: 590_000_000)
+        until("loaded to the end") { track.aheadUs(from: 590_000_000) >= 86_400_000_000 }
+        track.close()
+        XCTAssertEqual(track.aheadUs(from: 590_000_000), 0)
+        XCTAssertFalse(track.starving)
     }
 
     /** The player still says the old place for a moment after a jump back: nothing is thrown away for it. */

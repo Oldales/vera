@@ -129,6 +129,9 @@ final class BorrowMp4: BorrowFile {
                 table: source.table,
                 samplesPerChunk: Self.samplesPerChunk
             )
+            guard zip(layout.chunkStarts, layout.chunkEnds).allSatisfy({ $1 - $0 <= BorrowMp4.mostChunk }) else {
+                throw BorrowRefused("too much sound in one place")
+            }
         }
 
         func seek(chunkIndex: Int) {
@@ -146,6 +149,7 @@ final class BorrowMp4: BorrowFile {
 
             // Plan whole chunks up to one batch of <= 100 range pieces and <= 60s.
             while endChunk < layout.chunkStarts.count {
+                if endChunk > startChunk, layout.chunkEnds[endChunk] - layout.chunkStarts[startChunk] > BorrowMp4.lotBytes { break }
                 let sFrom = endChunk * Self.samplesPerChunk
                 let sTo = min(sFrom + Self.samplesPerChunk, count)
                 var candidatePieces = pieces
@@ -412,6 +416,9 @@ final class BorrowMp4: BorrowFile {
     private static let gapBytes = 120
     private static let mostBytes = 2 << 20
     private static let lotUs: Int64 = 60_000_000
+    private static let lotBytes: Int64 = 16 << 20
+    /** Fifty sounds, about a second */
+    private static let mostChunk: Int64 = 32 << 20
     private static let mostMs: Int64 = 120_000
     private static let mostIndex: Int64 = 24 << 20
     /** For all its tracks: eleven hours of AAC. Uncompressed PCM has a sample per frame/point. */
