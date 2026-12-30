@@ -484,6 +484,9 @@ struct SetupWizardView: View {
             // (another viewer's from here on)
             profilesJson = nil
             settingsList = nil
+            // (counted, since the loading may have looked just before and found the old ones still there)
+            profilesReloads += 1
+            settingsReloads += 1
         }
         // (locked again, as after the page went away: nothing stays open over the lock)
         .onChange(of: needsKidsGate || !reopenAllowed) { _, locked in if locked { closeSheets() } }
