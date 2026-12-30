@@ -442,6 +442,7 @@ final class SubtitleAutoSyncTests: XCTestCase {
             var data = Data((ends[0]...to).map(Self.byte))
             if ends[0] == 0 { data.replaceSubrange(0..<head.count, with: head) }
             XCTAssertLessThanOrEqual(data.count, rules.limit)
+            XCTAssertTrue(rules.freeOnly, "never over mobile data")
             return NetLoad.Answer(status: 206, url: request.url!, data: data, range: "bytes \(ends[0])-\(to)/\(size)")
         }
     }

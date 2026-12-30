@@ -277,6 +277,8 @@ final class NetLoad: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         var limit: Int
         var blockPrivate = false
         var seconds: Double = 15
+        /** Never over mobile data, a hotspot or with Low Data Mode on, not even for the moment it takes to notice the change */
+        var freeOnly = false
     }
 
     struct Answer {
@@ -328,6 +330,8 @@ final class NetLoad: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         config.urlCredentialStorage = nil
         config.timeoutIntervalForRequest = rules.seconds
         config.timeoutIntervalForResource = rules.seconds
+        config.allowsExpensiveNetworkAccess = !rules.freeOnly
+        config.allowsConstrainedNetworkAccess = !rules.freeOnly
         // (what mpv calls itself: MPV.swift)
         config.httpAdditionalHeaders = ["User-Agent": "Mozilla/5.0 dx.bi"]
         let session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
