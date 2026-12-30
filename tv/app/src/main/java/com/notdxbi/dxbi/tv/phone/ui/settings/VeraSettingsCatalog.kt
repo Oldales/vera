@@ -24,7 +24,7 @@ internal const val SUBTITLE_STYLE = "Subtitle style"
 
 internal val SECTIONS = listOf(
     Section("Look & sound", VeraUiIcons.Palette, "Theme, accent, poster colour, labels, loading screen, Lumi, app logo, tab bar, sounds",
-        Group(null, listOf("look.theme", "look.accent", "look.posterColour", "look.posterLabels", "look.startScreen", "go.lumiCustomise", "look.appIcon", "look.bar", "soundVolume"))),
+        Group(null, listOf("look.theme", "look.accent", "look.restartAccent", "look.posterColour", "look.posterLabels", "look.startScreen", "go.lumiCustomise", "look.appIcon", "look.bar", "soundVolume"))),
     Section("Home", VeraUiIcons.HomeOff, "Rows, billboard, Because you watched",
         Group(null, listOf("go.customise", "airingRow", "forYou")),
         Group("Billboard", listOf("billboard", "billboardSource", "billboardInterval"))),

@@ -25,7 +25,10 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
     ambiguity, `BorrowSubtitleSpec.lean` §11), coalesces nearby cue windows within 120 bytes, runs up to 3 range batches in parallel
     (`BorrowPatience.kt`, `BorrowLink.kt`), and overlaps `[V4+ Styles]` header-font prefetching with subtitle line reads while still
     posting all fonts before activation (`BorrowSubtitles.kt`, `BorrowedSubtitles.kt`).
-
+- **Play in your accent colour (Android phone and tablet):** Play and Continue on title pages and on Home's billboard are filled with the
+  accent colour instead of ivory, and so are the rating thumbs that slide out of Play. *Restart* next to Continue matches; *Settings →
+  Look & sound → Restart button* keeps it dark (`VeraDetailActions.kt`, `VeraRatingBar.kt`, `VeraBillboard.kt`). It was in the betas
+  since 2.38.634.343.
 - **Sound from another copy, back and forth without a stop (Android phone and tablet):**
   - Going back to the video's own sound no longer loads the video again when that sound is large (Atmos, DTS-HD). Vera keeps the sound
     tracks that are off in at most 32 MB and dropped the largest first, which was mostly the very one you go back to. That one now
