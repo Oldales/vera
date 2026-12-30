@@ -232,6 +232,7 @@ private class TvPlayerHooks(private val host: PlayerHost, stream: JSONObject) : 
             limits = borrowLimits,
             lineBps = veraPlayback::lineBps,
             filmBps = veraPlayback::filmBps,
+            mobileData = veraPlayback::isMobileData,
         )
     }
     private var session: MediaSession? = null

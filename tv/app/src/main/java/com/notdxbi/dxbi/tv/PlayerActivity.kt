@@ -58,6 +58,7 @@ import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 import com.notdxbi.dxbi.tv.diagnostics.VeraCrashLog
 import com.notdxbi.dxbi.tv.diagnostics.VeraHttp
+import com.notdxbi.dxbi.tv.playback.BorrowRules
 import com.notdxbi.dxbi.tv.playback.TransitionHost
 import com.notdxbi.dxbi.tv.playback.PARTY_WAIT_MS
 import com.notdxbi.dxbi.tv.playback.VeraMediaType
@@ -739,7 +740,7 @@ class PlayerActivity : AppCompatActivity() {
             veraExtractors,
             audioBudgetBytes = audioBudget,
             activeAudioBudgetBytes = activeAudioBudget,
-            requireMultipleAudio = !phone,
+            requireMultipleAudio = BorrowRules.tvRequireMultipleAudio(isTv = !phone, borrowPossible = extras?.borrowed?.possible == true),
             lateSubs = lateSubs,
             delayUs = { subtitleDelayMs * 1000 },
             mayReloadText = { !controls.tracks.replayingSubtitles },
@@ -1959,6 +1960,11 @@ class PlayerActivity : AppCompatActivity() {
             pendingSelectSubId = null
             textSwitch?.cancel()
         }
+
+        override fun borrowSignLines(): VeraSignLines? = signLines.takeIf { signStage != null }
+
+        override fun fallbackBorrowedSubtitle(language: String?): Boolean =
+            ::controls.isInitialized && controls.tracks.fallbackForLanguage(language)
     }
 
     private fun attachLateSubtitlesAndSelect(chosen: LateSubtitle, all: List<LateSubtitle>) {

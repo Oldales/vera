@@ -22,7 +22,7 @@ interface BorrowStream {
     fun close()
 }
 
-/** The file's bytes, any of them. One thread at a time. */
+/** The file's bytes, any of them. Safe for up to [maxParallelReads] concurrent [read] calls. */
 interface BorrowBytes {
     /** Known once something was read */
     val size: Long
@@ -32,8 +32,12 @@ interface BorrowBytes {
     fun read(at: Long, length: Int): ByteArray = read(BorrowPiece(at, length))
     /** From [at] to the end, or until it's closed. One request, whatever is read. */
     fun stream(at: Long): BorrowStream
+    /** Bounded range stream from [at] to [endExclusive]. Defaults to unbounded [stream] for test fakes. */
+    fun stream(at: Long, endExclusive: Long): BorrowStream = stream(at)
     /** How many requests may still go out now, in thousandths */
     val left: Long get() = Long.MAX_VALUE
+    /** How many concurrent [read] calls this source safely supports; default 1 preserves single-thread fakes. */
+    val maxParallelReads: Int get() = 1
 }
 
 /** The host said no, or the file isn't one its sound can be read from: asking again won't help */
@@ -41,6 +45,9 @@ open class BorrowRefused(message: String) : IOException(message)
 
 /** The host answered a multi-range request with fewer pieces than asked (e.g. single-range only). */
 class BorrowSinglePiece(message: String) : BorrowRefused(message)
+
+/** The copy was blocked by the 18+ / media guard: never retry with another range shape. */
+class BorrowBlocked(message: String) : BorrowRefused(message)
 
 /** Someone else wants the thread */
 class BorrowStopped : IOException("stopped")
@@ -84,6 +91,9 @@ class BorrowLink(
     private val received = java.util.concurrent.atomic.AtomicLong(0)
     @Volatile var lastHttpCode: Int = 0
         private set
+    /** True once a multi-range request (`pieces.size >= 2`) succeeded on this link, avoiding a separate probe RTT. */
+    @Volatile var confirmedMultipart: Boolean = false
+        private set
 
     val ledUrl: String? get() = synchronized(lock) { led }
     val lastDispositions: List<String> get() = synchronized(lock) { lastDisp }
@@ -91,6 +101,7 @@ class BorrowLink(
     val byteCount: Long get() = received.get()
 
     override val left get() = pace((led ?: url).toHttpUrl().host).left()
+    override val maxParallelReads: Int get() = 3
 
     fun close() = synchronized(lock) { closed = true; calls.forEach(Call::cancel); lock.notifyAll() }
 
@@ -122,6 +133,8 @@ class BorrowLink(
 
     override fun stream(at: Long): BorrowStream = Stream(at)
 
+    override fun stream(at: Long, endExclusive: Long): BorrowStream = Stream(at, maxEnd = endExclusive)
+
     /** [what], and again after a moment when the connection broke */
     private fun <T> persist(what: () -> T): T {
         var tries = 0
@@ -130,7 +143,7 @@ class BorrowLink(
                 return what()
             } catch (e: VeraMediaGuard.Blocked) {
                 onBlocked()
-                throw BorrowRefused("blocked audio copy")
+                throw BorrowBlocked("blocked audio copy")
             } catch (e: BorrowRefused) {
                 throw e
             } catch (e: IOException) {
@@ -147,7 +160,7 @@ class BorrowLink(
 
     /** One request, when the host may be asked. [ranges]: `a-b,c-d` */
     private fun ask(ranges: String): Asked {
-        val target = led ?: url
+        val target = synchronized(lock) { led ?: url }
         val request = Request.Builder().url(target).header("User-Agent", agent).header("Accept-Encoding", "identity").header("Range", "bytes=$ranges").build()
         val call = synchronized(lock) { check(); http.newCall(request).also { calls += it } }
         var answer: Response? = null
@@ -156,7 +169,7 @@ class BorrowLink(
             reqs.incrementAndGet()
             answer = call.execute()
             lastHttpCode = answer.code
-            if (answer.code != 206) refuse(answer)
+            if (answer.code != 206) refuse(answer, target)
             synchronized(lock) {
                 led = answer.request.url.toString()
                 lastDisp = answer.headers("Content-Disposition")
@@ -170,7 +183,7 @@ class BorrowLink(
         }
     }
 
-    private inner class Stream(override var at: Long) : BorrowStream {
+    private inner class Stream(override var at: Long, private val maxEnd: Long = -1L) : BorrowStream {
         private var asked: Asked? = null
         private var finished = false
         /** Where the answer that's open ends: a host can send less than it was asked for */
@@ -181,7 +194,7 @@ class BorrowLink(
             return persist {
                 try {
                     synchronized(lock) { check() }
-                    if (size in 0..at) return@persist ByteArray(0)
+                    if ((maxEnd > 0L && at >= maxEnd) || (size in 0..at)) return@persist ByteArray(0)
                     val source = (asked ?: open()).answer.body!!.source()
                     val remaining = ends - at
                     val cut = try {
@@ -206,7 +219,12 @@ class BorrowLink(
         }
 
         private fun open(): Asked {
-            val asked = ask("$at-${if (size >= 0) size - 1 else ""}").also { asked = it }
+            val endLimit = when {
+                maxEnd > 0L && size >= 0 -> minOf(size, maxEnd)
+                maxEnd > 0L -> maxEnd
+                else -> size
+            }
+            val asked = ask("$at-${if (endLimit >= 0) endLimit - 1 else ""}").also { asked = it }
             val range = range(asked.answer.header("Content-Range")) ?: throw BorrowRefused("no valid Content-Range")
             val body = asked.answer.body ?: throw BorrowRefused("the link answered nothing")
             if (range.first != at) throw BorrowRefused("the link sent another place than it was asked for")
@@ -229,9 +247,13 @@ class BorrowLink(
         }
     }
 
-    private fun refuse(answer: Response): Nothing {
+    private fun refuse(answer: Response, target: String): Nothing {
         // (a link that led somewhere can have run out: the first one leads to a new place)
-        if (led != null && answer.code in 400..499 && answer.code != 429) { led = null; throw IOException("the link answered ${answer.code}") }
+        // Check this request's own target so concurrent workers hitting an expired redirect all retry cleanly.
+        if (target != url && answer.code in 400..499 && answer.code != 429) {
+            synchronized(lock) { if (led == target) led = null }
+            throw IOException("the link answered ${answer.code}")
+        }
         if (answer.code in 500..599 && answer.code != 503) throw IOException("the link answered ${answer.code}")
         throw BorrowRefused("the link answered ${answer.code}")
     }
@@ -256,6 +278,8 @@ class BorrowLink(
             val to = from + (end - piece.at)
             if (to > place.second || end > range.last + 1) throw IOException("a piece was cut off")
             if (from == 0L && to == all.size.toLong()) all else all.copyOfRange(from.toInt(), to.toInt())
+        }.also {
+            if (pieces.size >= 2) confirmedMultipart = true
         }
     }
 

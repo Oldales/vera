@@ -207,6 +207,9 @@ class PlayerTrackController(
     private var pendingLateSeen = false
     /** Files that couldn't be had: not picked by itself again, though the viewer still can */
     private val failedLate = HashSet<String>()
+    /** Late subtitle currently loading as a fallback after leaving a borrowed dub's subtitle slot. */
+    private var borrowFallbackLang: String? = null
+    private var borrowFallbackId: String? = null
     /** How often a subtitle was turned on by itself */
     private var autoPicks = 0
     private var noted = false
@@ -297,6 +300,8 @@ class PlayerTrackController(
     fun pickSubtitle(choice: SubtitleChoice, isAutoPick: Boolean = false) {
         autoSubs = isAutoPick
         subsTouched = true
+        borrowFallbackLang = null
+        borrowFallbackId = null
         val wasReplaying = replay.clear()
         allowAgain = false
         player.onUserSubtitleAction()
@@ -306,11 +311,43 @@ class PlayerTrackController(
         player.onStateChanged()
     }
 
+    /**
+     * When leaving a borrowed dub whose paired borrowed subtitle was active, switch to the best available
+     * non-borrowed subtitle in [language] so subtitles stay on instead of turning off (`BorrowAudioSpec.lean` §10).
+     * Returns true if a replacement track was applied.
+     */
+    fun fallbackForLanguage(language: String?): Boolean {
+        if (language.isNullOrEmpty()) return false
+        val snap = player.snapshot()
+        val candidates = subtitleChoices(snap).filter {
+            it.id != VeraStandbySlots.BORROWED_SUBTITLE_ID &&
+                !VeraStandbySlots.isBorrowTextSlot(it.id) &&
+                it.source != VeraSubtitles.FROM_OTHER_COPY &&
+                !VeraSubtitles.isSigns(it) &&
+                !it.isCommentary && !isCommentaryLabel(it.label) &&
+                (!it.isLate || it.id !in failedLate) &&
+                VeraSubtitles.inLanguage(it, language)
+        }
+        val pick = VeraSubtitles.best(candidates, language, null, automatic = true) { it.isLate } ?: return false
+        if (pick.isLate) {
+            borrowFallbackLang = language
+            borrowFallbackId = pick.id
+        } else {
+            borrowFallbackLang = null
+            borrowFallbackId = null
+        }
+        applySubtitle(pick)
+        player.onStateChanged()
+        return true
+    }
+
     /** User turned subtitles Off from the menu; overrides delayed auto-restoration and remembers `"off"`. */
     fun disableSubtitles() {
         val replayed = replay.clear()
         allowAgain = false
         subsTouched = true
+        borrowFallbackLang = null
+        borrowFallbackId = null
         player.onUserSubtitleAction()
         turnOff(player.snapshot(), replayed)
     }
@@ -450,8 +487,26 @@ class PlayerTrackController(
     /** [sub] was asked for and couldn't be had, and what showed before stays. When this controller had picked it by itself,
      *  it goes on with the others (SubtitleAutoSpec's `untried`). True when it turned one of those on. */
     fun onLateSubtitleFailed(sub: LateSubtitle): Boolean {
+        val id = VeraSubtitles.lateId(sub)
+        val fallbackLang = borrowFallbackLang
+        if (fallbackLang != null && borrowFallbackId == id) {
+            failedLate += id
+            pendingLate = null
+            borrowFallbackLang = null
+            borrowFallbackId = null
+            if (fallbackForLanguage(fallbackLang)) return true
+            val snap = player.snapshot()
+            val stuckOnBorrowSlot = snap.subtitlesOn && snap.subtitles.none {
+                it.isSelected && it.id != VeraStandbySlots.BORROWED_SUBTITLE_ID && !VeraStandbySlots.isBorrowTextSlot(it.id)
+            }
+            if (stuckOnBorrowSlot) {
+                player.disableSubtitles()
+                player.onStateChanged()
+            }
+            return false
+        }
         if (subsTouched) return false
-        failedLate += VeraSubtitles.lateId(sub)
+        failedLate += id
         pendingLate = null
         startAgain()
         val before = autoPicks
@@ -460,6 +515,8 @@ class PlayerTrackController(
     }
 
     fun release() {
+        borrowFallbackLang = null
+        borrowFallbackId = null
         replay.clear()
         scheduler.cancel()
     }
