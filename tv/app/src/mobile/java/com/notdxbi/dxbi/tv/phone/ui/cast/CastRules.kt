@@ -3,9 +3,14 @@ package com.notdxbi.dxbi.tv.phone.ui.cast
 import com.notdxbi.dxbi.tv.playback.CastNext
 import com.notdxbi.dxbi.tv.playback.CastPending
 import com.notdxbi.dxbi.tv.playback.CastSkip
+import com.notdxbi.dxbi.tv.playback.CastAudio
 import com.notdxbi.dxbi.tv.playback.CastSubtitle
 import com.notdxbi.dxbi.tv.playback.CastTransition
 import com.notdxbi.dxbi.tv.playback.CastUiState
+import com.notdxbi.dxbi.tv.playback.MenuAudio
+import com.notdxbi.dxbi.tv.playback.MenuLanguage
+import com.notdxbi.dxbi.tv.playback.MenuVersion
+import com.notdxbi.dxbi.tv.playback.VeraLanguageMenu
 import com.notdxbi.dxbi.tv.playback.VeraSubtitleInfo
 import com.notdxbi.dxbi.tv.playback.VeraSubtitles
 import kotlin.math.abs
@@ -47,9 +52,6 @@ internal sealed interface CastSkipOffer {
 
 /** A piece of the seek bar, both in 0..1 of it. [marked]: an intro, a recap or the credits. */
 internal data class CastPiece(val from: Float, val to: Float, val marked: Boolean)
-
-/** A subtitle in a list, or Off ([url] null) */
-internal data class CastSubtitleRow(val url: String?, val name: String, val detail: String, val best: Boolean, val picked: Boolean)
 
 /** What the viewer picked for the cast [ask] ([CastPending.ask]); null: off */
 internal data class CastPicked(val ask: Int, val url: String?)
@@ -302,57 +304,16 @@ internal object CastRules {
         override val forced get() = false
     }
 
-    /** Its name and what's under it. Without a detail of its own a subtitle is named by its language, as in the player. */
-    private fun row(sub: CastSubtitle, number: String, best: String?, chosen: String?): CastSubtitleRow {
-        val own = sub.detail.isNotBlank()
-        return CastSubtitleRow(
-            url = sub.url,
-            name = (if (own && sub.name.isNotBlank()) sub.name.trim() else VeraSubtitles.label(sub.language, sub.name)) + number,
-            detail = if (own) sub.detail else VeraSubtitles.detail(sub.language, sub.name, sub.source),
-            best = sub.url == best,
-            picked = sub.url == chosen,
-        )
-    }
+    /** The subtitles by language, the best one first in its own. Without a detail of its own one says where it's from. */
+    fun subtitleMenu(all: List<CastSubtitle>, best: String?, wanted: List<String>): List<MenuLanguage<CastSubtitle>> =
+        VeraLanguageMenu.subtitles(all.map(::Info), wanted, best = { it.sub.url == best }, from = { it.sub.detail.ifBlank { VeraSubtitles.SOURCE_NAMES.getOrElse(it.source) { VeraSubtitles.SOURCE_NAMES[0] } } })
+            .map { l -> MenuLanguage(l.key, l.name, l.versions.map { MenuVersion(it.of.sub, it.title, it.detail) }) }
 
-    private fun langs(all: List<CastSubtitle>, best: String?, chosen: String?): List<String> = VeraSubtitles.preferredLanguages(
-        all.firstOrNull { it.url == best }?.language, all.firstOrNull { it.url == chosen }?.language, all.firstOrNull()?.language,
-    )
+    /** The sound tracks by language. [CastAudio.name] has the language and what else the track is called */
+    fun audioMenu(all: List<CastAudio>, wanted: List<String>): List<MenuLanguage<CastAudio>> =
+        VeraLanguageMenu.audio(all, wanted) { MenuAudio(it.language, it.name, it.detail) }
 
-    /**
-     * Every one of them by language: the best one's language first, then that of the one chosen when the list opened ([first]:
-     * a tap doesn't move the languages), then by name.
-     */
-    fun byLanguage(all: List<CastSubtitle>, best: String?, chosen: String?, first: String? = chosen): List<Pair<String, List<CastSubtitleRow>>> {
-        // (numbered as they came: more of them, or a better one, change nobody's name)
-        val seen = HashMap<String, Int>()
-        val rows = all.associate { sub ->
-            val row = row(sub, "", best, chosen)
-            val n = (seen[row.name] ?: 0) + 1
-            seen[row.name] = n
-            sub.url to if (n > 1) row.copy(name = "${row.name} #$n") else row
-        }
-        return VeraSubtitles.byLanguage(all.map(::Info), langs(all, best, first)).map { (language, its) ->
-            language to its.map { (info, _) -> rows.getValue(info.sub.url) }.sortedByDescending { it.best }
-        }
-    }
-
-    /**
-     * The few on the sheet's first page: the best one, then the chosen one, then one more to try in the same language, and
-     * Off. The rest are under All subtitles. [shown]: the rows there already. They keep their places, whatever is tapped or comes
-     * in later: one that has to be there and isn't takes the place of one that doesn't.
-     */
-    fun top(all: List<CastSubtitle>, best: String?, chosen: String?, shown: List<CastSubtitleRow> = emptyList()): List<CastSubtitleRow> {
-        val rows = byLanguage(all, best, chosen).flatMap { it.second }
-        val needed = listOfNotNull(rows.firstOrNull { it.best }, rows.firstOrNull { it.picked }).distinct()
-        val places = shown.mapNotNullTo(ArrayList()) { old -> rows.firstOrNull { it.url == old.url } }
-        for (row in needed) if (row !in places) {
-            if (places.size < TOP) places += row else places[places.indexOfLast { it !in needed }] = row
-        }
-        places += rows.filter { it !in places }.take((TOP - places.size).coerceAtLeast(0))
-        return places + CastSubtitleRow(null, "Off", "", best = false, picked = chosen == null)
-    }
-
-    private const val TOP = 2
+    fun size(size: Float): String = SIZES.minBy { abs(it.first - size) }.second
 
     /** The subtitle picked before a cast: the best one, also when that comes in later, until the viewer picked one for this cast */
     fun picked(p: CastPending, own: CastPicked?): String? = if (own?.ask == p.ask) own.url else p.best

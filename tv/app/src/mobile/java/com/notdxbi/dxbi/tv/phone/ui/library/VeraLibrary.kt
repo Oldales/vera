@@ -121,7 +121,7 @@ fun VeraLibrary(
     }
     // (finished downloads: their titles are Downloaded)
     LaunchedEffect(Unit) { runCatching { com.notdxbi.dxbi.tv.Downloads.manager(context) } }
-    val downloads by com.notdxbi.dxbi.tv.Downloads.items.collectAsState()
+    val downloads = VeraSaved.visibleDownloads(stremio)
     val downloaded = remember(downloads) { downloads.filter { it.done }.map { it.metaId }.toSet() }
 
     // the whole library: asked when Library shows, again whenever the app comes back to the front or after a

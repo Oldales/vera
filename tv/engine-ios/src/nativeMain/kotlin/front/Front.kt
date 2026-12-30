@@ -108,6 +108,7 @@ class Front internal constructor(
         viewerKids = { kids },
         pageReady = { ready.value },
         page = { who, method, args -> page(who, method, *args) },
+        diskCache = this.net.diskCache,
     )
 
     internal val viewerId: String? get() = rules.value?.viewerId
@@ -217,6 +218,7 @@ class Front internal constructor(
         accountPrint = print
         if (last != print) {
             if (last != null) {
+                moreAnswer.clearMemory()
                 net.clearAccountCaches()
                 browsing.clear()
                 SearchGridKept.clear()

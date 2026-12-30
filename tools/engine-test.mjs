@@ -129,8 +129,12 @@ console.log("PASS loads go to the right model, without moving the page");
 
 assert.equal((await ask(7, "play", { link: "https://elsewhere" })).ok, false, "only player links");
 assert.equal(window.location.hash, "#/");
+assert.equal((await ask(80, "play", { link: "#/player/abc/def" })).data.veraDenied, "unavailable");
+assert.equal(window.location.hash, "#/", "missing checker cannot start playback");
+window.__dxbi = { veraLinkVerdict: async () => "allow" };
 assert.equal((await ask(8, "play", { link: "#/player/abc/def" })).ok, true);
 assert.equal(window.location.hash, "#/player/abc/def", "Stremio's player route, which dxbi-tv.js hands to the native player");
+delete window.__dxbi;
 assert.match((await ask(9, "nope", {})).error, /unknown op/);
 console.log("PASS playing, and refusing what it can't do");
 

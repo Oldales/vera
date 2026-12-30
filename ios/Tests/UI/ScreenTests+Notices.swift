@@ -122,13 +122,20 @@ extension ScreenTests {
             try open("update", text: size)
             waitFor("Vera 2.39.0 is ready")
             waitFor("A new look")
-            XCTAssertFalse(element("Not for this device").exists)
+            groupedNotes()
             shot("update")
             XCTAssertTrue(app.buttons["Open the release page"].isHittable)
             press("Not now")
             waitFor("Continue Watching")
             XCTAssertTrue(app.buttons["Open the release page"].waitForNonExistence(timeout: 5))
         }
+    }
+
+    /** The sample's notes under their headings, this device's only. (update-who-stuck.json keeps the older format) */
+    private func groupedNotes() {
+        for heading in ["New", "Improved", "Fixed"] { XCTAssertTrue(app.staticTexts[heading].exists, heading) }
+        XCTAssertFalse(app.staticTexts["All devices"].exists)
+        XCTAssertFalse(element("Not for this device").exists)
     }
 
     /** A release without notes for this device, or its size */
@@ -199,6 +206,7 @@ extension ScreenTests {
         for size in sizes {
             try open("whats-new", text: size)
             waitFor("What's new in Vera 2.39.0")
+            groupedNotes()
             shot("whats-new")
             XCTAssertFalse(app.buttons["Open the release page"].exists)
             press("Got it")

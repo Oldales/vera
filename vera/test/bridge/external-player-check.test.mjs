@@ -40,7 +40,8 @@ function world({ verdict = async () => "allow" } = {}) {
       veraHere(id) { if (id !== v.current) this.veraTurn++; }, // (as the plugin's: reconcile has saved the new one by then) signedInNow() {}, signedOutNow() {},
     },
     restrict: { kidsAge: () => (ctx.viewers.current().kids ? 7 : 0) },
-    veraPlayerLinkVerdict: async () => { w.asked = ctx.viewers.current().id; return { verdict: await verdict(w) }; },
+    veraAdultOptIn: () => w.on === true,
+    veraPlayerLinkVerdict: async (_, opts) => { w.asked = ctx.viewers.current().id; return { verdict: await verdict(w, opts) }; },
   };
   vm.runInNewContext(`${cut("  const veraStremio = {", "  const veraProfilesPollMs")}
 ${cut("  window.__veraCanPlayExternal =", "  accountSession.onAccountSwitch(\"desktopDownloads\"")}
@@ -52,6 +53,18 @@ this.follow = () => veraStremio.read();`, ctx);
   w.dataset = dataset;
   return w;
 }
+
+test("the destination goes to the checker and opting out during the last profile read cancels launch", async () => {
+  const w = world({ verdict: async (x, opts) => {
+    x.destination = opts.destinations[0];
+    x.onRead = () => { x.on = false; };
+    return "allow";
+  } });
+  w.on = true;
+  assert.equal(await w.ask(), false);
+  assert.equal(w.destination, "https://files.test/a.mkv");
+  assert.equal(w.on, false);
+});
 
 test("nobody switched: it opens on the title's own answer", async () => {
   assert.equal(await world().ask(), "allow");

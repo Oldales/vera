@@ -32,8 +32,9 @@ class VeraMoreLikeRealTest {
                     val head = StringBuilder()
                     while (!head.endsWith("\r\n\r\n")) { val b = inp.read(); if (b < 0) break; head.append(b.toChar()) }
                     val path = head.toString().substringBefore("\r\n").split(" ").getOrElse(1) { "/" }
-                    val body = answers.optJSONObject(plain(path))?.toString()
-                    if (!answers.has(plain(path))) missing.add(plain(path))
+                    val key = plain(path)
+                    val body = resolve(answers, key)?.toString()
+                    if (body == null) missing.add(key)
                     val bytes = (body ?: "{}").toByteArray(Charsets.UTF_8)
                     val out = client.getOutputStream()
                     out.write("HTTP/1.1 ${if (body == null) 404 else 200} OK\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray(Charsets.UTF_8))
@@ -89,5 +90,18 @@ class VeraMoreLikeRealTest {
     companion object {
         /** An address as it's saved: without the key, and without the day it was asked on */
         internal fun plain(path: String) = path.replace(Regex("[?&]api_key=[^&]*"), "").replace(Regex("20\\d\\d-\\d\\d-\\d\\d"), "DAY")
+
+        /** Serves an exact saved answer, or composes TMDB's `append_to_response=...,videos` bundle from the recorded detail + `/videos` entries. */
+        internal fun resolve(answers: JSONObject, key: String): JSONObject? {
+            answers.optJSONObject(key)?.let { return it }
+            val bundledSuffix = "%2Cvideos&include_video_language=en%2Cnull"
+            if (key.endsWith(bundledSuffix)) {
+                val baseDetail = answers.optJSONObject(key.removeSuffix(bundledSuffix)) ?: return null
+                val basePath = key.substringBefore('?')
+                val videosObj = answers.optJSONObject("$basePath/videos?include_video_language=en%2Cnull") ?: return null
+                return JSONObject(baseDetail.toString()).put("videos", JSONObject(videosObj.toString()))
+            }
+            return null
+        }
     }
 }

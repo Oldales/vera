@@ -59,17 +59,20 @@ const stream = (res, tag, extra = {}) => ({
 });
 
 // veraNext.prepare on the phone (pool, not the TV's list), with each link's check answered from [verdicts]
-function nextHarness({ streams, quality = "720", verdicts = {}, anyAddonFails = false } = {}) {
+function nextHarness({ streams, quality = "720", verdicts = {}, anyAddonFails = false, current } = {}) {
   const addon = { transportUrl: "https://addon.test", manifest: { name: "Streams" } };
   const player = {
     selected: { metaRequest: { base: "meta", path: { type: "series", id: "tt1" } }, streamRequest: { path: { id: "tt1:1:1" } },
-      stream: { name: "cur", url: "https://example.test/cur" } },
+      stream: current ?? { name: "cur", url: "https://example.test/cur" } },
     nextVideo: { id: "tt1:1:2" },
     metaItem: null,
   };
   const encoded = [];
+  const records = new Map();
   const ctx = pickerCtx({
-    __VERA_TARGET__: "mobile", IN_TV: false, location: { hash: "#/player/cur" },
+    __VERA_TARGET__: "mobile", IN_TV: false, location: { hash: "#/player/cur" }, currentRoute: () => "player",
+    viewers: { key: (k) => `${k}:v1`, current: () => ({ id: "v1" }) },
+    store: { get: (k, d) => records.get(k) ?? d, set: (k, value) => records.set(k, value) },
     core: () => ({ getState: async (key) => ({ player, ctx: { profile: { addons: [addon] } }, streaming_server: null })[key] }),
     addonServes: () => true, addonBase: () => addon.transportUrl,
     fetch: async () => (anyAddonFails ? { ok: false } : { ok: true, json: async () => ({ streams }) }),
@@ -80,7 +83,7 @@ function nextHarness({ streams, quality = "720", verdicts = {}, anyAddonFails = 
   const api = vm.runInNewContext([
     pickerSrc(),
     block(plugin, "  const veraTvList =", '  if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "desktop") veraNext.install();'),
-    "({ veraNext, veraLink })",
+    "({ veraNext, veraNextApp, veraLast, veraLink })",
   ].join("\n"), ctx);
   const probed = [];
   api.veraLink.checkKnown = (item) => { probed.push(item.st.url); return Promise.resolve(verdicts[item.st.url] || ""); };
@@ -89,6 +92,98 @@ function nextHarness({ streams, quality = "720", verdicts = {}, anyAddonFails = 
   api.veraNext.key = key;
   return { ...api, ctx, probed, encoded, key };
 }
+
+describe("Play Next uses the last sound and playable routes", () => {
+  const key = "#/player/cur/addon/meta/series/tt1/tt1%3A1%3A1";
+  function spoken(res, tag, language, episode = "02") {
+    const item = stream(res, tag);
+    item.description = item.description.replace("E02.", `E${episode}.${language}.`);
+    item.behaviorHints.filename = item.description;
+    return item;
+  }
+
+  test("an old pick in the wrong language is replaced, and a matching pick is reused", async () => {
+    const english = spoken(2160, "AAA", "ENGLISH");
+    const french = spoken(1080, "BBB", "FRENCH");
+    const current = spoken(2160, "AAA", "ENGLISH", "01");
+    current.url = "https://example.test/current";
+    const h = nextHarness({ streams: [english, french], current, quality: "2160" });
+    h.ctx.location.hash = key;
+    await h.veraNext.start(key, { playbackId: "p" });
+    assert.equal(h.veraNextApp.peek("p").item.st.url, english.url);
+    assert.equal(h.veraNextApp.peek("p", { heard: "French" }), null);
+    const fresh = await h.veraNextApp.peekAsync(2000, { playbackId: "p", heard: "French" });
+    assert.equal(fresh?.item.st.url, french.url);
+    const encoded = h.encoded.length;
+    assert.equal(await h.veraNextApp.peekAsync(2000, { playbackId: "p", heard: "French" }), fresh);
+    assert.equal(h.encoded.length, encoded);
+
+    const already = nextHarness({ streams: [french], current, quality: "2160" });
+    already.ctx.location.hash = key;
+    await already.veraNext.start(key, { playbackId: "p" });
+    const prepared = already.veraNextApp.peek("p");
+    assert.equal(await already.veraNextApp.peekAsync(2000, { playbackId: "p", heard: "French" }), prepared);
+  });
+
+  test("the language heard is weighed as Play weighs it: it never beats the viewer's speed limit", async () => {
+    const english = spoken(2160, "AAA", "ENGLISH"), french = spoken(720, "BBB", "FRENCH.ENGLISH");
+    const current = spoken(2160, "AAA", "ENGLISH", "01");
+    current.url = "https://example.test/current";
+    english.description += " 20 Mbps";
+    // (nothing fits a limit of 10: the one nearest to it, not the French one at 45)
+    for (const [rate, want] of [["45 Mbps", english], ["8 Mbps", french]]) {
+      const h = nextHarness({ streams: [english, { ...french, description: `${french.description} ${rate}` }], current, quality: "2160" });
+      Object.assign(h.ctx.settings, { veraMaxRate: "10" });
+      h.ctx.location.hash = key;
+      const got = await h.veraNextApp.peekAsync(2000, { playbackId: "p", heard: "French" });
+      assert.equal(got?.item.st.url, want.url, `French at ${rate}, limit 10`);
+    }
+  });
+
+  test("an earlier decoder failure keeps a working HTTP link out of Play Next and its retries", async () => {
+    const one = spoken(2160, "AAA", "ENGLISH"), two = spoken(1080, "BBB", "ENGLISH");
+    const h = nextHarness({ streams: [one, two], quality: "2160" });
+    h.ctx.location.hash = key;
+    await h.veraNext.start(key, { playbackId: "p" });
+    const old = h.veraNextApp.peek("p");
+    assert.equal(old.item.st.url, one.url);
+    h.veraLast.invalidateRoute(old.videoId, old.hash, "v1", "broken");
+    const fresh = await h.veraNextApp.peekAsync(2000, { playbackId: "p" });
+    assert.equal(fresh?.item.st.url, two.url);
+    assert.ok(fresh.pool.every((x) => x.st.url !== one.url));
+    assert.ok(fresh.spares.every((x) => x.st.url !== one.url));
+    h.veraLast.invalidateRoute(fresh.videoId, fresh.hash, "v1", "broken");
+    assert.equal(await h.veraNextApp.peekAsync(2000, { playbackId: "p" }), null);
+  });
+
+  test("a spare that failed after the pick was made isn't handed over with it", async () => {
+    for (const fails of [false, true]) {
+      const h = nextHarness({ streams: [spoken(2160, "AAA", "ENGLISH"), spoken(1080, "BBB", "ENGLISH")], quality: "2160" });
+      h.ctx.location.hash = key;
+      await h.veraNext.start(key, { playbackId: "p" });
+      const ready = h.veraNextApp.peek("p"), spare = ready.spares[0];
+      assert.ok(spare);
+      if (fails) h.veraLast.invalidateRoute(ready.videoId, spare.st.deepLinks.player, "v1", "broken");
+      assert.equal(h.veraNextApp.commit(ready), ready.hash);
+      assert.equal(h.ctx.quickPlay.spares.length, fails ? 0 : 1);
+    }
+  });
+
+  test("one failed link among many copies: what's saved is read a few times, not once for each copy", async () => {
+    const many = Array.from({ length: 60 }, (_, i) => spoken(1080, `C${i}`, "ENGLISH"));
+    const h = nextHarness({ streams: many, quality: "2160" });
+    h.ctx.location.hash = key;
+    await h.veraNext.start(key, { playbackId: "p" });
+    const first = h.veraNextApp.peek("p");
+    h.veraLast.invalidateRoute(first.videoId, first.hash, "v1", "broken");
+    let reads = 0;
+    const { get } = h.ctx.store;
+    h.ctx.store.get = (...a) => { reads++; return get(...a); };
+    const fresh = await h.veraNextApp.peekAsync(2000, { playbackId: "p" });
+    assert.ok(fresh && fresh.hash !== first.hash);
+    assert.ok(reads < 20, `${reads} reads`);
+  });
+});
 
 describe("REV 132 Play Next picker fixes", () => {
   test("automatic next-episode probes stay within the quality limit; the Quality menu still gets every tier", async () => {
@@ -257,7 +352,7 @@ describe("REV 132 Play Next hand-over (findStream, nextLinkFor)", () => {
     assert.deepEqual({ ...h.found[0].m.hints }, { bingeGroup: "torrentio|1080p", quality: "1080p" });
     assert.equal(h.found[0].m.hints.infoHash, undefined);
     assert.equal(h.found[0].m.hints.filename, undefined);
-    assert.deepEqual({ ...h.found[0].opts }, { replace: true, timeoutMs: 8000 });
+    assert.deepEqual({ ...h.found[0].opts }, { replace: true, timeoutMs: 8000, nextEpisode: true });
   });
 });
 

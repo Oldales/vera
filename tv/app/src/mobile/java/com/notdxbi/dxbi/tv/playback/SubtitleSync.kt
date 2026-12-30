@@ -147,12 +147,22 @@ class SubtitleSync(
     private fun look() {
         val exo = exo ?: return
         playing = exo.currentTracks.groups.firstOrNull { it.type == C.TRACK_TYPE_AUDIO && it.isSelected }?.let { group ->
-            (0 until group.length).firstOrNull(group::isTrackSelected)?.let { group.getTrackFormat(it).id.orEmpty().removePrefix(OWN) }
+            (0 until group.length).firstOrNull(group::isTrackSelected)?.let {
+                val raw = group.getTrackFormat(it).id.orEmpty().removePrefix(OWN)
+                if (VeraStandbySlots.isBorrowSlot(raw)) BorrowTrack.ID else raw
+            }
         }
         val turnedOn = host.subtitleFileOn()
         possible = turnedOn != null
         listens = on && (turnedOn != null || !begun)
         if (turnedOn == null) {
+            // (after a jump back, one that was in time before shows in time again; nothing is worked out for it)
+            val replayed = host.subtitleFileReplayed()
+            val had = showed
+            if (replayed != null && had != null && replayed.second.id == asked?.id) {
+                if (lead?.track != replayed.first) lead(VeraSubtitleLead(replayed.first, had.id, had.file, had.speed, had.shift))
+                return
+            }
             // (off, or the video's own)
             if (lead != null) lead(null)
             return
@@ -161,7 +171,11 @@ class SubtitleSync(
         val new = file.id != asked?.id
         // (as it was before subtitles were off, or the player gave the track another id)
         if (!new && lead?.track != track) (lead ?: showed)?.let { lead(VeraSubtitleLead(track, it.id, it.file, it.speed, it.shift)) }
-        if (!on) return
+        if (!on) {
+            // (what turning it off left was for the file that was on then)
+            if (lead?.isFor(track) == false) lead(null)
+            return
+        }
         val pick = picked == file.id
         if (pick) picked = null
         // (the first one can come from a TV: it stays the one, and the timing it had there is the player's delay until it's read here)
@@ -179,7 +193,9 @@ class SubtitleSync(
         }
         if (new || pick) says = SyncSays.LISTENING
         quiet = if (hears) 0 else if (exo.isPlaying) quiet + 1 else quiet
-        val others = host.subtitleFiles().filter { it.id != file.id && it.url != file.url && sameTongue(it.lang, file.lang) }.distinctBy { it.url }
+        val others = host.subtitleFiles().filter {
+            it.id != file.id && it.url != file.url && !it.url.startsWith(BorrowSubtitleRules.SCHEME) && sameTongue(it.lang, file.lang)
+        }.distinctBy { it.url }
         val at = exo.currentPosition / 1000.0
         val turn = turn
         val began = began
@@ -387,13 +403,19 @@ class SubtitleSync(
             decoder?.release()
             decoder = null
             decodes = null
+        } catch (e: OutOfMemoryError) { // (the film comes first: not again for this one)
+            broken = BROKEN
+            Log.w(TAG, "no memory to read the sound")
+            decoder?.release()
+            decoder = null
+            decodes = null
         }
     }
 
     private companion object {
         const val TAG = "VeraSync"
         /** What the player puts before a file's id, once it has it next to the video */
-        val PLACE = Regex("^\\d+:(?=(stream|addon):)")
+        val PLACE = Regex("^\\d+:(?=(stream|addon|copy):)")
         fun fileId(trackId: String) = trackId.replace(PLACE, "")
         /** Media3 puts this before the ids of a video's own tracks when it has subtitle files next to it */
         const val OWN = "0:"

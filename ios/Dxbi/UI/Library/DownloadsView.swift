@@ -18,7 +18,7 @@ struct DownloadsView: View {
     @State private var confirmDeleteWatched = false
     @State private var showStorageSheet = false
 
-    private var items: [Downloads.Item] { downloads.items }
+    private var items: [Downloads.Item] { downloads.visibleItems }
     private var groups: [DownloadGroup] { DownloadGroup.groups(from: items) }
     private var watchedCount: Int { items.filter { $0.state == .done && $0.watched }.count }
     private var usedBytes: Int64 { items.reduce(0) { $0 + $1.usedBytes } }

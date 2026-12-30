@@ -13,6 +13,16 @@ import { validateCatalogDb } from "./record-assembler.mjs";
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SCHEMA_PATH = resolve(HERE, "../catalog-worker/schema.sql");
 
+/** Side file in the R2 directory that `static-assets.mjs` reads `mainStudios` from. */
+export const ANIME_STUDIOS_FILE = "anime-studios.json";
+export const MAX_ANIME_STUDIOS = 6;
+/** Side file with non-adult anime catalog ids whose AniList relations had zero unresolved edges: `static-assets.mjs` marks them `franchiseChecked`. */
+export const FRANCHISE_CHECKED_FILE = "franchise-checked.json";
+
+export function writeFranchiseChecked(r2Dir, checkedIds) {
+  writeFileSync(join(r2Dir, FRANCHISE_CHECKED_FILE), JSON.stringify([...new Set(checkedIds)].sort()));
+}
+
 // Titles deferred over the D1 write budget live in snapshot-only `pending_titles` (never in D1).
 const PENDING_TABLE_SQL = "CREATE TABLE IF NOT EXISTS pending_titles (pk INTEGER PRIMARY KEY, record TEXT NOT NULL);";
 const CORE_TABLES = ["meta", "titles", "title_tags", "title_people", "title_relations"];
@@ -150,6 +160,8 @@ export function writeCatalogSnapshotAndOutputs({
   episodeBlobs,
   franchiseBlobs,
   franchiseByTitleBlobs,
+  animeStudiosMap = new Map(),
+  franchiseCheckedIds = null, // (null: this build can't tell)
   hydrateFailures,
   carriedPending,
   franchiseStats,
@@ -285,6 +297,12 @@ export function writeCatalogSnapshotAndOutputs({
     console.error(`[catalog-builder] neighbor graph built: ${neighborBlobs.size} titles in ${((Date.now() - tNb0) / 1000).toFixed(1)}s (${nbShards.shardCount} shards, max ${nbShards.maxBytes} B)`);
     r2Manifest = { ...epShards.manifest, ...frShards.manifest, ...frByTitleShards.manifest, ...nbShards.manifest };
     if (!opts.allowEmpty) assertFewEmptiedShards(prevR2Manifest, r2Manifest);
+    // Not in `r2Manifest` on purpose: `deploy-r2` skips it, and it travels to `static-assets` in the directory's tarball.
+    if (animeStudiosMap.size > 0) {
+      const sorted = [...animeStudiosMap].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+      writeFileSync(join(r2Dir, ANIME_STUDIOS_FILE), JSON.stringify(Object.fromEntries(sorted)));
+    }
+    if (franchiseCheckedIds && !tvdbDegraded) writeFranchiseChecked(r2Dir, franchiseCheckedIds);
   } else {
     r2Manifest = { ...prevR2Manifest };
   }

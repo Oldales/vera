@@ -71,15 +71,16 @@ export function createMoreLikeAi(deps = {}) {
       return this.blendMoreLike(pool, synthMap, target);
     },
 
-    moreCacheKey(target, { semanticOn = false, allowAdult = false } = {}) {
-      return `${target.type}:${target.tmdbId}:${client.cacheTag()}${semanticOn ? ":s" : ""}${allowAdult ? ":ad" : ""}`;
+    moreCacheKey(target, { semanticOn = false, allowAdult = false, poolTag = "" } = {}) {
+      const tag = typeof poolTag === "string" && poolTag ? `:${poolTag}` : "";
+      return `${target.type}:${target.tmdbId}:${client.cacheTag()}${semanticOn ? ":s" : ""}${allowAdult ? ":ad" : ""}${tag}`;
     },
 
     // The order the AI already gave for this title (null without one): asks nothing, so the page need not wait
-    cachedMoreLike(target, candidates, { semanticOn = false, allowAdult = false } = {}) {
+    cachedMoreLike(target, candidates, { semanticOn = false, allowAdult = false, poolTag = "" } = {}) {
       const rerankOn = typeof client.rerankEnabled === "function" ? client.rerankEnabled() : client.enabled();
       if (!rerankOn || !Array.isArray(candidates) || candidates.length <= 1) return null;
-      const cached = client.readStore("vera.moreLikeAi", 1).items[this.moreCacheKey(target, { semanticOn, allowAdult })];
+      const cached = client.readStore("vera.moreLikeAi", 1).items[this.moreCacheKey(target, { semanticOn, allowAdult, poolTag })];
       if (!cached || Date.now() - Number(cached.at || 0) > this.MORE_CACHE_TTL) return null;
       const head = candidates.slice(0, this.MORE_AI_POOL);
       const tail = candidates.slice(this.MORE_AI_POOL);
@@ -95,7 +96,7 @@ export function createMoreLikeAi(deps = {}) {
       return null;
     },
 
-    async rerankMoreLike(target, candidates, { deadline = Date.now() + 8000, valid = () => true, genreNames = {}, tagFor = null, formatTagHint = null, taste = null, semanticOn = false, allowAdult = false, cacheWrite = true } = {}) {
+    async rerankMoreLike(target, candidates, { deadline = Date.now() + 8000, valid = () => true, genreNames = {}, tagFor = null, formatTagHint = null, taste = null, semanticOn = false, allowAdult = false, poolTag = "", cacheWrite = true } = {}) {
       const rerankOn = typeof client.rerankEnabled === "function" ? client.rerankEnabled() : client.enabled();
       if (!rerankOn || !Array.isArray(candidates) || candidates.length <= 1) {
         return { list: candidates, applied: false, aiFailed: false };
@@ -104,8 +105,8 @@ export function createMoreLikeAi(deps = {}) {
       const model = client.model();
       const head = candidates.slice(0, this.MORE_AI_POOL);
       const tail = candidates.slice(this.MORE_AI_POOL);
-      const cacheKey = this.moreCacheKey(target, { semanticOn, allowAdult });
-      const cached = this.cachedMoreLike(target, candidates, { semanticOn, allowAdult });
+      const cacheKey = this.moreCacheKey(target, { semanticOn, allowAdult, poolTag });
+      const cached = this.cachedMoreLike(target, candidates, { semanticOn, allowAdult, poolTag });
       if (cached) return cached;
       if (!valid()) return { list: candidates, applied: false, aiFailed: false };
       // Reserve >= 5 s for IMDb resolution (up to 30 candidates), which follows in the same deadline

@@ -50,7 +50,10 @@ struct UpdateView: View {
                 if lines.isEmpty {
                     Text("Includes the latest fixes and improvements.").veraFont(.small).foregroundStyle(Dx.secondary)
                 } else {
-                    Text("What's new").veraFont(.header).foregroundStyle(Dx.text).accessibilityAddTraits(.isHeader)
+                    let hasHeadings = lines.contains { $0.hasPrefix("#### ") }
+                    if !hasHeadings {
+                        Text("What's new").veraFont(.header).foregroundStyle(Dx.text).accessibilityAddTraits(.isHeader)
+                    }
                     ReleaseNotes(lines: lines)
                 }
                 Text("The release page opens in your browser. Install the new file there the way you installed Vera.").veraFont(.meta).foregroundStyle(Dx.muted)

@@ -63,8 +63,12 @@ test("a download on the computer: the episode's own words are no marker, and a f
   const play = async (meta, x, opts = {}) => {
     const l = lookups(meta), alerts = [], actions = [], location = { hash: "" };
     const lookupFn = opts.lookup || l.veraAdultTitleLookup;
-    const api = vm.runInNewContext(`({ ${sliceBetween(plugin, "    async play(x) {", "    // Plain playback runs no page passes")} encode: async () => "enc", close() {}, watchPlaying() {} })`, {
-      ...adultCtx({ veraAdultTitleLookup: lookupFn }), viewers: { allowAdult: () => false }, core: () => away, location, log() {}, navigate: (h) => { location.hash = h; },
+    let on = opts.on === true;
+    const api = vm.runInNewContext(`({ ${sliceBetween(plugin, "    async play(x) {", "    // Plain playback runs no page passes")} encode, close() {}, watchPlaying() {} })`, {
+      ...adultCtx({ veraAdultTitleLookup: lookupFn, veraAdultOptIn: () => on,
+        veraStreamAdultVerdict: (st, m, args) => normalize.veraStreamAdultVerdict(st, m, { allowAdult: on, ...args }) }),
+      encode: async () => { if (opts.optOut) on = false; return "enc"; },
+      viewers: {}, core: () => away, location, log() {}, navigate: (h) => { location.hash = h; },
       navigator: { onLine: opts.onLine !== undefined ? opts.onLine : true },
       setTimeout, clearTimeout,
       window: { StremioEnhancedAPI: { showAlert: async (_k, title) => { alerts.push(title); } }, location },
@@ -76,6 +80,10 @@ test("a download on the computer: the episode's own words are no marker, and a f
     return { result: location.hash ? "plays" : alerts[0], lookups: l.seen.length, actions, veraAdult: entry.veraAdult };
   };
   assert.deepEqual([(await play(ROCK, { veraAdult: "clean" })).result, (await play(ROCK, { veraAdult: "clean" })).lookups], ["plays", 1]);
+  const marked = { veraAdult: "adult", filename: "Other.XXX.2160p.mkv" };
+  assert.equal((await play(ROCK, marked, { on: true })).result, "18+ blocked");
+  assert.equal((await play(ADULT, marked, { on: true })).result, "plays");
+  assert.notEqual((await play(ADULT, marked, { on: true, optOut: true })).result, "plays");
   const legacyClean = await play(ROCK, {});
   assert.equal(legacyClean.result, "plays");
   assert.equal(legacyClean.lookups, 1);

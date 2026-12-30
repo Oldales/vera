@@ -1,5 +1,6 @@
 // Playback payload construction, audio/accent enrichment, resume carry/restore, late skips/subtitles, and late next checks.
 import { veraMadeIn } from "../../playback/subtitle-start.js";
+import { veraAdultTitleMarked } from "../../core/adult-safety.js";
 
 // Stream summary for problem logs: never includes host/URL.
 export function describeStream(stream, url, torrent, headers) {
@@ -52,6 +53,7 @@ export function createPayloadHelper({
   playerState,
   pickSubtitles,
   isPhone,
+  mirrorsEnabled = false,
   loc,
   doc,
   nav,
@@ -177,6 +179,8 @@ export function createPayloadHelper({
     const titleMeta = state && state.metaItem && state.metaItem.type === "Ready" && meta &&
       (!metaPath || !metaPath.id || !meta.id || meta.id === metaPath.id) ? meta : null;
     const veraAdult = titleMeta && typeof api.streams.adultStored === "function" ? api.streams.adultStored(stream, titleMeta, videoId) : "legacy";
+    // (Vera: what the phone's player can offer on a slow connection; the loading screen's switch starts with more loaded)
+    const veraLighter = isPhone && !torrent ? api.streams.lighter?.(videoId, hash) || [] : [];
     const playback = {
       playbackId: Date.now().toString(36) + ":" + Math.random().toString(36).slice(2),
       nextToken: pending.nextToken || 0,
@@ -208,6 +212,9 @@ export function createPayloadHelper({
       veraTitle: (metaPath && metaPath.id) || "",
       metaType: skipType || "",
       qualities: api.streams.choices(videoId, hash),
+      ...(veraLighter.length ? { veraLighter } : {}),
+      ...(switched?.slowStart ? { veraSlowStart: true } : {}),
+      ...(switched?.sourceTries > 0 ? { veraSourceTries: switched.sourceTries } : {}),
       veraNext: switched?.retry?.veraNext ?? api.streams.order(videoId),
       ...(typeof pending.manual === "boolean" ? { veraManual: pending.manual } : {}),
       veraTried: switched?.retry?.veraTried || switched?.tried || [],
@@ -244,8 +251,15 @@ export function createPayloadHelper({
       background: meta.background || meta.poster || "",
       poster: meta.poster || "",
       veraAdult,
+      veraAdultTitle: api.streams.adultTitle(titleMeta, videoId),
+      veraAdultAllowed: veraAdultTitleMarked(titleMeta) && api.streams.adultOn(),
     };
     if (!playback.veraNext.length) playback.veraNext = playback.qualities.map((item) => item.link);
+    // (the same file on other servers, as the list stands now: StreamRetrySpec.lean, section 8)
+    const veraMirrors = mirrorsEnabled && !torrent
+      ? api.streams.mirrors(videoId, hash, { ...(pending.target === "Cast" ? { target: "Cast" } : {}), log: !switched?.retry && !pending.manual })
+      : [];
+    if (veraMirrors.length) playback.veraMirrors = veraMirrors;
     if (pending.resume) playback.veraResume = veraCarryResume(pending.resume);
     const nextHandoff = {
       ...playback,
@@ -255,7 +269,9 @@ export function createPayloadHelper({
       veraNextTraits: switched?.retry?.veraNextTraits ?? api.streams.traits(videoId, playback.veraNext),
       veraFailedTraits: switched?.retry?.veraFailedTraits || null,
       veraNextRates: switched?.retry?.veraNextRates ?? api.streams.rates(videoId, [...(playback.veraNext || []), playback.hash]),
-      veraMaxRetryMbps: switched?.retry?.veraMaxRetryMbps || 0,
+      veraMaxRetryMbps: switched?.retry?.veraMaxRetryMbps || switched?.maxMbps || 0,
+      ...(switched?.retry?.veraMirrorRounds ? { veraMirrorRounds: switched.retry.veraMirrorRounds } : {}),
+      ...(switched?.usedMirror ? { veraLogMirror: true } : {}),
       creditsAt: credits && credits.start > 0 ? credits.start : 0,
       requestToken: pending.requestToken,
       veraResume: pending.resume,
@@ -314,6 +330,7 @@ export function createPayloadHelper({
     veraSubtitleLanguage2,
     subCounts,
     stillPlaying,
+    subtitlesMs = 12000,
   }) {
     if (!nativeSkips && api.diagnostics.hasTvSkipGaps() && videoId) {
       startTvSkipPoll(playback, hash, videoId, viewer);
@@ -354,6 +371,9 @@ export function createPayloadHelper({
         try {
           const next = await playerState();
           if (!next || !stillPlaying()) return;
+          // (started ahead of Stremio's core: it may still have the episode before, and that one's subtitles)
+          const has = next.selected?.streamRequest?.path?.id;
+          if (videoId && has && String(has) !== String(videoId)) return;
           const fresh = (next.subtitles || []).filter((s) => s && s.url && !sentUrls.has(s.url));
           if (!fresh.length) return;
           const picked = await pickSubtitles(fresh.map((s) => ({ ...s, source: "addon" })), subtitleLanguage, veraSubtitleLanguage2, subCounts);
@@ -380,7 +400,7 @@ export function createPayloadHelper({
       try {
         offSubs = subscribe(onSubState);
         subTimer = setTimeout(flushSubs, 250);
-        subStopTimer = setTimeout(stopSubs, 12000);
+        subStopTimer = setTimeout(stopSubs, subtitlesMs);
       } catch (_) {
         stopSubs();
       }

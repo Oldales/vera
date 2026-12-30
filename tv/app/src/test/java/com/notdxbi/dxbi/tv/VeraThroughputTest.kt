@@ -1,6 +1,7 @@
 package com.notdxbi.dxbi.tv
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -9,8 +10,9 @@ import com.notdxbi.dxbi.tv.playback.VeraNetSpeedCore
 import com.notdxbi.dxbi.tv.playback.VeraQualityChoice
 import com.notdxbi.dxbi.tv.playback.VeraStallVerdict
 import com.notdxbi.dxbi.tv.playback.VeraThroughput
-import com.notdxbi.dxbi.tv.playback.veraDowngradeLabel
+import com.notdxbi.dxbi.tv.playback.veraDowngradeAction
 import com.notdxbi.dxbi.tv.playback.veraPickDowngrade
+import com.notdxbi.dxbi.tv.playback.veraLoadControl
 import com.notdxbi.dxbi.tv.playback.veraTvBufferBytes
 import com.notdxbi.dxbi.tv.playback.veraTvDowngradeToast
 
@@ -84,19 +86,100 @@ class VeraThroughputTest {
             VeraQualityChoice("#/player/1080-fit", "1080p", 1080, 8.0, false),
             VeraQualityChoice("#/player/720", "720p", 720, 4.0, false),
         )
-        val picked = veraPickDowngrade(choices, 24.0, 10.0)
+        val picked = veraPickDowngrade(choices, 24.0, 12.0, "wifi")
         assertNotNull("expected 1080p 8 Mbps candidate", picked)
         assertEquals("#/player/1080-fit", picked!!.link)
-        assertEquals("Slow connection · Switch to 1080p (8 Mbit/s)", veraDowngradeLabel(picked))
+        assertEquals("Switch to 1080p (8 Mbit/s)", veraDowngradeAction(picked))
+        assertEquals("Switch to a lighter 1080p (8 Mbit/s)", veraDowngradeAction(picked, sameResolution = true))
+        // The room left depends on the network, as the picker's own: 70% on Wi-Fi, 60% on mobile data
+        assertEquals("#/player/720", veraPickDowngrade(choices, 24.0, 12.0, "mobile data")!!.link)
 
         // When measured speed is 3 Mbps (below all tiers), fall back to lightest tier (720p)
-        val lightest = veraPickDowngrade(choices, 24.0, 3.0)
+        val lightest = veraPickDowngrade(choices, 24.0, 3.0, "wifi")
         assertNotNull("expected lightest 720p candidate", lightest)
         assertEquals("#/player/720", lightest!!.link)
 
         // Already on lightest tier -> null
-        val none = veraPickDowngrade(listOf(VeraQualityChoice("#/player/720", "720p", 720, 4.0, true)), 4.0, 2.0)
+        val none = veraPickDowngrade(listOf(VeraQualityChoice("#/player/720", "720p", 720, 4.0, true)), 4.0, 2.0, "wifi")
         assertNull("expected null when no lighter tier exists", none)
+    }
+
+    /** The page's own list comes first, in its order: a lighter copy of the same resolution before a lower one */
+    @Test
+    fun anOfferNamesALighterCopyOfTheSameResolution() {
+        val rows = listOf(
+            VeraQualityChoice("#/player/4k", "4K", 2160, 60.0, true),
+            VeraQualityChoice("#/player/1080", "1080p", 1080, 9.0, false),
+        )
+        val copies = listOf(
+            VeraQualityChoice("#/player/4k-web", "4K", 2160, 15.0, false),
+            VeraQualityChoice("#/player/1080-web", "1080p", 1080, 6.0, false),
+        )
+        assertEquals("#/player/4k-web", veraPickDowngrade(rows, 60.0, 25.0, "wifi", copies)!!.link)
+        assertEquals("#/player/1080-web", veraPickDowngrade(rows, 60.0, 9.0, "wifi", copies)!!.link)
+        // (nothing fits: during a stop the lightest known one is still offered)
+        assertEquals("#/player/1080-web", veraPickDowngrade(rows, 60.0, 2.0, "wifi", copies)!!.link)
+        assertEquals("the menu's own row without the page's list", "#/player/1080", veraPickDowngrade(rows, 60.0, 25.0, "wifi")!!.link)
+    }
+
+    /** What a slow start goes by: time in which data came, without each connection's first second */
+    @Test
+    fun startFlowLeavesOutSilenceAndEachConnectionsStart() {
+        val t = VeraThroughput()
+        assertEquals(0L, t.startFlow().flowMs)
+        var now = 1_000L
+        fun flow(ms: Long, bytesPer10Ms: Int) { val end = now + ms; while (now < end) { t.onRead(now, now + 10, bytesPer10Ms); now += 10 } }
+        t.onOpen(50)
+        // (0.8 Mbit/s for the first second, 4 from then on)
+        flow(1_000, 1_000)
+        flow(2_000, 5_000)
+        t.startFlow().let {
+            assertEquals(3_000L, it.flowMs)
+            assertEquals(4.0, it.bestMbps, 0.01)
+            assertEquals(2_000L, it.steadyMs)
+            assertEquals(4.0, it.steadyMbps, 0.01)
+        }
+        // The server says nothing for eight seconds, then goes on: half a second of it counts at most
+        t.onRead(now, now + 8_000, 5_000)
+        now += 8_000
+        assertEquals(3_500L, t.startFlow().flowMs)
+        // A pause of the player's own doesn't count at all
+        now += 5_000
+        flow(10, 5_000)
+        assertEquals(3_510L, t.startFlow().flowMs)
+        // A new connection has a first second of its own
+        t.onClose()
+        t.onOpen(50)
+        val steady = t.startFlow().steadyMs
+        flow(900, 100)
+        assertEquals(steady, t.startFlow().steadyMs)
+        // Another network: nothing measured yet
+        t.networkChanged(1L, 2L)
+        assertEquals(0L, t.startFlow().flowMs)
+        assertEquals(0.0, t.startFlow().bestMbps, 0.0)
+    }
+
+    /** A TV's own buffer size, through Media3's own decision */
+    @Test
+    fun aStreamStartsWithOneSecondAndGoesOnAfterAWaitWithThree() {
+        val mib = 1024L * 1024L
+        val player = androidx.media3.exoplayer.analytics.PlayerId.UNSET
+        val timeline = androidx.media3.exoplayer.source.SinglePeriodTimeline(
+            3_600_000_000L, true, false, false, null, androidx.media3.common.MediaItem.Builder().setMediaId("film").build(),
+        )
+        val period = androidx.media3.exoplayer.source.MediaSource.MediaPeriodId(timeline.getUidOfPeriod(0))
+        for (lowRam in listOf(true, false)) {
+            val control = veraLoadControl(veraTvBufferBytes(lowRam, 256L * mib), backMs = 10_000)
+            control.onPrepared(player)
+            fun starts(aheadMs: Long, again: Boolean) = control.shouldStartPlayback(
+                androidx.media3.exoplayer.LoadControl.Parameters(player, timeline, period, 0, aheadMs * 1000, 1f, true, again, androidx.media3.common.C.TIME_UNSET, androidx.media3.common.C.TIME_UNSET),
+            )
+            assertFalse(starts(999, again = false))
+            assertTrue(starts(1_000, again = false))
+            assertFalse(starts(2_999, again = true))
+            assertTrue(starts(3_000, again = true))
+            assertEquals(10_000_000L, control.getBackBufferDurationUs(player))
+        }
     }
 
     @Test

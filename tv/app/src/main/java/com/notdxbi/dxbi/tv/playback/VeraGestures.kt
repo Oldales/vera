@@ -11,6 +11,12 @@ import android.content.Context
 object VeraGestures {
     class Gesture(val key: String, val label: String, val description: String, val default: Boolean)
 
+    val REPLAY_SUBS = Gesture(
+        "replaySubs", "Subtitles on jump back",
+        "Turns subtitles on for a moment after jumping back 10 seconds, then off again. Your saved choice doesn't change.",
+        true,
+    )
+
     val ALL = listOf(
         Gesture("brightness", "Brightness", "Slide up or down on the left of the video.", true),
         Gesture("volume", "Volume", "Slide up or down on the right of the video.", false),
@@ -19,6 +25,7 @@ object VeraGestures {
         Gesture("hold", "Hold for 2x", "Hold the video to play it at 2x; slide while holding for 1.25x to 4x.", true),
         Gesture("pinch", "Pinch to fill", "Pinch out to fill the screen, in to see the whole picture.", false),
         // (not a gesture: a player switch kept with them, in the same list)
+        REPLAY_SUBS,
         Gesture("resumeSame", "Continue Watching: same stream", "Plays the stream you watched it with last time, straight away, as Stremio does. Off: it looks for streams again, as Play does.", true),
     )
 

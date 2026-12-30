@@ -14,8 +14,8 @@ object VeraCollectionRules {
     const val TVDB_LIST_MAX_ENTITIES = 40
     const val TVDB_LIST_CANDIDATES_MAX = 8
 
-    fun localTodayIso(): String =
-        java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+    fun localTodayIso(nowMs: Long = System.currentTimeMillis()): String =
+        java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date(nowMs))
 
     data class CollectionEntryInput(
         val id: String,

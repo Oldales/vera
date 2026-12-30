@@ -38,6 +38,7 @@ function engine({ dx = {}, events = true, playCheckMs } = {}) {
       },
     },
     __dxbi: {
+      veraLinkVerdict: async () => "allow",
       veraViewer: () => page.viewer,
       veraViewerProfile: () => ({ v1: "p1", v2: "p2" })[page.viewer] || "",
       veraResumeGeneration: () => page.generation,
@@ -220,12 +221,13 @@ describe("a play starts only while its 18+ check still holds", () => {
     assert.deepEqual(checks, []);
   });
 
-  test("with 18+ on a play starts without a check, and leaves no pass", async (t) => {
+  test("with 18+ on a play still needs a verdict and leaves no pass", async (t) => {
     const { w, checks } = player(t, { answer: "unavailable" });
     veraAdultPass(LINK + "?on", "allow");
     assert.equal(veraAdultPassHolds(LINK + "?on"), false);
-    assert.equal((await play(w, { link: LINK + "?on" })).data, true);
-    assert.deepEqual(checks, []);
+    assert.equal((await play(w, { link: LINK + "?on" })).data.veraDenied, "unavailable");
+    assert.deepEqual(checks, [LINK + "?on"]);
+    assert.deepEqual(w.routes, []);
   });
 
   test("18+ switched off between the page's answer and the play: checked again, and refused", async (t) => {

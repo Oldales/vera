@@ -5,6 +5,8 @@ import android.os.Looper
 import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.media3.common.C
+import androidx.media3.common.Format
+import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
@@ -18,12 +20,16 @@ import com.notdxbi.dxbi.tv.LateSubtitle
  */
 @OptIn(UnstableApi::class)
 class ExoTrackPlayerAdapter(
-    private val exo: ExoPlayer,
+    private val exo: Player,
     private val onAttachLateSubtitle: (LateSubtitle, List<LateSubtitle>) -> Unit,
     private val onUserSubtitleActionCallback: () -> Unit = {},
     private val onStateChangedCallback: () -> Unit = {},
     private val onNoSubtitlesCallback: (String) -> Unit = {},
+    private val standbyFormat: (String) -> Format? = { null },
 ) : TrackPlayerPort {
+
+    private fun resolveFormat(raw: Format): Format? =
+        if (VeraStandbySlots.isStandbyId(raw.id)) standbyFormat(raw.id!!) else raw
 
     private fun subtitlesOn(): Boolean =
         exo.currentTracks.groups.any { it.type == C.TRACK_TYPE_TEXT && it.isSelected } &&
@@ -39,7 +45,7 @@ class ExoTrackPlayerAdapter(
             when (g.type) {
                 C.TRACK_TYPE_AUDIO -> {
                     for (i in 0 until g.length) {
-                        val f = g.getTrackFormat(i)
+                        val f = resolveFormat(g.getTrackFormat(i)) ?: continue
                         val supported = g.isTrackSupported(i)
                         val commentary = PlayerTrackController.isCommentaryLabel(f.label) ||
                             (f.roleFlags and C.ROLE_FLAG_COMMENTARY != 0)
@@ -62,7 +68,12 @@ class ExoTrackPlayerAdapter(
                 C.TRACK_TYPE_TEXT -> {
                     for (i in 0 until g.length) {
                         if (!g.isTrackSupported(i)) continue
-                        val f = g.getTrackFormat(i)
+                        val f = resolveFormat(g.getTrackFormat(i)) ?: continue
+                        val caption = f.roleFlags and (
+                            C.ROLE_FLAG_CAPTION or
+                                C.ROLE_FLAG_DESCRIBES_MUSIC_AND_SOUND or
+                                C.ROLE_FLAG_TRANSCRIBES_DIALOG
+                            ) != 0
                         subtitles += SubtitleChoice(
                             id = f.id,
                             groupIndex = gIndex,
@@ -75,6 +86,10 @@ class ExoTrackPlayerAdapter(
                             isSelected = on && g.isTrackSelected(i),
                             source = VeraSubtitles.sourceOf(f.id),
                             late = null,
+                            isDefault = f.selectionFlags and C.SELECTION_FLAG_DEFAULT != 0,
+                            isCommentary = PlayerTrackController.isCommentaryLabel(f.label) || f.roleFlags and C.ROLE_FLAG_COMMENTARY != 0,
+                            isCaption = caption,
+                            isBorrowed = f.id == VeraStandbySlots.BORROWED_SUBTITLE_ID,
                         )
                     }
                 }
@@ -101,6 +116,15 @@ class ExoTrackPlayerAdapter(
             .clearOverridesOfType(C.TRACK_TYPE_TEXT)
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
             .build()
+    }
+
+    override fun subtitlesAllowed(): Boolean = C.TRACK_TYPE_TEXT !in exo.trackSelectionParameters.disabledTrackTypes
+
+    override fun allowSubtitles(): Boolean {
+        // (one turned off is still selected for a moment, and would look like one that is on)
+        if (exo.currentTracks.groups.any { it.type == C.TRACK_TYPE_TEXT && it.isSelected }) return false
+        exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false).build()
+        return true
     }
 
     override fun attachLateSubtitle(choice: SubtitleChoice, allLate: List<LateSubtitle>) {
@@ -130,7 +154,8 @@ class ExoTrackPlayerAdapter(
     private fun selectByPositionOrId(trackType: Int, groupIndex: Int, trackIndex: Int, id: String?) {
         val groups = exo.currentTracks.groups
         val direct = groups.getOrNull(groupIndex)?.takeIf { it.type == trackType && trackIndex in 0 until it.length }
-        if (direct != null && (id == null || direct.getTrackFormat(trackIndex).id == id)) {
+        val there = direct?.getTrackFormat(trackIndex)?.let(::resolveFormat)
+        if (direct != null && there != null && (id == null || there.id == id)) {
             selectTrack(direct, trackIndex)
             return
         }
@@ -138,14 +163,15 @@ class ExoTrackPlayerAdapter(
             for (g in groups) {
                 if (g.type != trackType) continue
                 for (i in 0 until g.length) {
-                    if (g.getTrackFormat(i).id == id) {
+                    if (resolveFormat(g.getTrackFormat(i))?.id == id) {
                         selectTrack(g, i)
                         return
                     }
                 }
             }
         }
-        if (direct != null) selectTrack(direct, trackIndex)
+        // (never a slot by its place alone: it's empty, or has something else by now)
+        if (direct != null && !VeraStandbySlots.isStandbyId(direct.getTrackFormat(trackIndex).id)) selectTrack(direct, trackIndex)
     }
 
     private fun selectTrack(group: Tracks.Group, index: Int) {
@@ -204,6 +230,7 @@ fun createExoTrackController(
     onUserSubtitleAction: () -> Unit = {},
     onStateChanged: () -> Unit = {},
     onNoSubtitles: (String) -> Unit = {},
+    standbyFormat: (String) -> Format? = { null },
 ): PlayerTrackController = PlayerTrackController(
     player = ExoTrackPlayerAdapter(
         exo = exo,
@@ -211,6 +238,7 @@ fun createExoTrackController(
         onUserSubtitleActionCallback = onUserSubtitleAction,
         onStateChangedCallback = onStateChanged,
         onNoSubtitlesCallback = onNoSubtitles,
+        standbyFormat = standbyFormat,
     ),
     prefs = VeraTrackPrefsAdapter(prefs),
     clock = MonotonicTrackClock,
@@ -231,5 +259,6 @@ internal fun subtitleFromTv(stream: JSONObject): SubtitleFromTv? {
     val url = stream.optString("veraHandoffSubtitleUrl").ifEmpty { return null }
     val list = stream.optJSONArray("subtitles") ?: return null
     val at = (0 until list.length()).firstOrNull { list.optJSONObject(it)?.optString("url")?.trim() == url } ?: return null
-    return SubtitleFromTv("${list.getJSONObject(at).optString("source", "addon")}:$at")
+    val source = list.getJSONObject(at).optString("source", "addon")
+    return SubtitleFromTv("$source:$at", VeraSubtitles.lateId(LateSubtitle(url, "", "", source)))
 }

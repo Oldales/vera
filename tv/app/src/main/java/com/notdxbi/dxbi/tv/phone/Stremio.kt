@@ -899,7 +899,8 @@ class Stremio(
                 if (homePolicy.gen.get() != gen) return@launchForViewer
                 com.notdxbi.dxbi.tv.diagnostics.VeraOpTimes.add("Home wait for addons", veraSince(startedMs))
                 // (the rows Home shows stay until each one's new answer comes, not placeholders: REV 105 review F2)
-                net.addons.loadBoard(bundle.addons, forceNetwork, homePolicy.shownBoardRows(rules.viewerId, veraCacheViewer, boardState.value)) { rows ->
+                net.addons.loadBoard(bundle.addons, forceNetwork, homePolicy.shownBoardRows(rules.viewerId, veraCacheViewer, boardState.value),
+                    allowAdult = veraAdultOn(rules.viewerId)) { rows ->
                     if (homePolicy.gen.get() != gen) return@loadBoard
                     homePolicy.rawRows = rows
                     homePolicy.rowsOwner = rules.viewerId
@@ -1256,7 +1257,7 @@ class Stremio(
                 var repairedIn = false
                 val saving = kotlinx.coroutines.sync.Mutex()
                 fun show(res: com.notdxbi.dxbi.tv.phone.net.VeraAddonClient.NativeMetaResult) {
-                    if (openTarget.value?.let { it.type == type && it.id == id } == true) nativeMetaState.value = NativeMetaState(type, id, res)
+                    if (current()) nativeMetaState.value = NativeMetaState(type, id, res)
                 }
                 /** Kept for the next visit. False when it says what the saved page did. */
                 suspend fun keepNew(res: com.notdxbi.dxbi.tv.phone.net.VeraAddonClient.NativeMetaResult, repaired: Boolean): Boolean {
@@ -1288,11 +1289,14 @@ class Stremio(
                         type = type,
                         id = id,
                         mergedParent = mergedParent,
+                        allowAdult = { veraAdultOn(bundle.viewer) },
                         // (with a saved page up, the answer comes with its pictures repaired: not blank first)
                         repairAsyncScope = if (saved == null) this else null,
                         onRepaired = { repaired ->
                             if (viewer.value?.id == whoAtOpen && openTarget.value?.let { it.type == type && it.id == id } == true) {
                                 repairedIn = true
+                                repaired.metaJson?.takeIf { it.optBoolean(com.notdxbi.dxbi.tv.phone.net.VeraAddonClient.MERGED_NAME_KEY, false) }
+                                    ?.text("name")?.let { net.seriesMerge.noteParentName(id, it) }
                                 show(repaired)
                                 launch { keepNew(repaired, repaired = true) }
                             }
@@ -1861,7 +1865,8 @@ class Stremio(
                     delay(searchPolicy.lateThresholdMs)
                     searchPolicy.markLate(request, viewerId)
                 }
-                net.addons.searchCatalogs(bundle.addons, query, ai = com.notdxbi.dxbi.tv.phone.ui.shared.VeraLook.searchAi.value) { rows, errs ->
+                net.addons.searchCatalogs(bundle.addons, query, allowAdult = veraAdultOn(viewerId),
+                    ai = com.notdxbi.dxbi.tv.phone.ui.shared.VeraLook.searchAi.value) { rows, errs ->
                     synchronized(searchPolicy.emitLock) {
                         if (searchRequest.value !== request || searchPolicy.rawRequest !== request || viewer.value?.id != viewerId) return@searchCatalogs
                         searchPolicy.rawRows = rows
@@ -2177,6 +2182,7 @@ class Stremio(
             veraSeenAt.clear()
             veraSeenPending.clear()
         }
+        session.registerAccountCleanup("VeraMoreAnswer") { if (moreAnswerLazy.isInitialized()) moreAnswer.clearMemory() }
         session.registerAccountCleanup("VeraNet") { net.clearAccountCaches() }
         session.registerAccountCleanup("previews") { veraClearPreviews() }
         registerUiCleanups?.invoke(session.cleanup)
@@ -2800,11 +2806,29 @@ class Stremio(
         return v != null && r != null && r.viewerId == v.id && !v.kids && r.kidsAge <= 0 && !r.adultContent
     }
 
+    // A late answer belongs to the same Viewer and the same 18+ setting.
+    private suspend fun <T> discoveryForViewer(read: suspend (Boolean) -> T?): T? {
+        val who = viewer.value?.id
+        val allowAdult = veraAdultOn(who)
+        val answer = read(allowAdult)
+        return if (viewer.value?.id == who && veraAdultOn(who) == allowAdult) answer else null
+    }
+
     /** Vera: a film's About and cast (writers, release date, country, awards; with a TMDB/TVDB key, characters, photos, season posters & networks) */
-    suspend fun veraAbout(type: String, id: String): JSONObject? = net.about.about(type, id, defaultAudience = isDefaultAudience())
+    suspend fun veraAbout(type: String, id: String, onEarly: ((JSONObject) -> Unit)? = null): JSONObject? {
+        val who = viewer.value?.id
+        val allowAdult = veraAdultOn(who)
+        val guardedEarly = onEarly?.let { cb ->
+            { early: JSONObject ->
+                if (viewer.value?.id == who && veraAdultOn(who) == allowAdult) cb(early)
+            }
+        }
+        val answer = net.about.about(type, id, defaultAudience = isDefaultAudience(), includeAdult = allowAdult, onEarly = guardedEarly)
+        return if (viewer.value?.id == who && veraAdultOn(who) == allowAdult) answer else null
+    }
 
     /** Vera: TMDB person bio + portrait for Cast & Crew scoped Search */
-    suspend fun veraPersonInfo(id: Int?, name: String): JSONObject? = net.tmdb.personInfo(id, name)
+    suspend fun veraPersonInfo(id: Int?, name: String): JSONObject? = discoveryForViewer { net.tmdb.personInfo(id, name, it) }
 
     /** Vera: TMDB network or production studio info for scoped Search */
     suspend fun veraBrandInfo(kind: String, id: Int?, name: String): JSONObject? = net.tmdb.brandInfo(kind, id, name)
@@ -2817,21 +2841,44 @@ class Stremio(
     ): VeraTmdbClient.EnrichSummary = net.tmdb.enrichSearch(items, onBatch)
 
     suspend fun veraSearchPoster(type: String, id: String, failedUrls: Set<String>): String? {
-        net.tmdb.posterUrl(type, id)?.takeUnless { it in failedUrls }?.let { return it }
-        return net.addons.findPosterFromAddons(addonBundle.value?.addons.orEmpty(), type, id, failedUrls)
+        return discoveryForViewer { allowAdult ->
+            net.tmdb.posterUrl(type, id, allowAdult, failedUrls) {
+                net.addons.findPosterFromAddons(addonBundle.value?.addons.orEmpty(), type, id, failedUrls, allowAdult)
+            }
+        }
     }
 
     /** Vera: a title's trailers and extras on their own, ready well before [veraMore]'s recommendations */
     suspend fun veraVideos(viewerId: String?, type: String, id: String): List<VeraMoreLikeEngine.MoreVideoRaw>? {
         if (viewerId.isNullOrEmpty() || viewer.value?.id != viewerId) return null
-        val videos = net.moreLike.videosRaw(type.trim(), id.trim())
-        return if (viewer.value?.id == viewerId) videos else null
+        val defaultAud = isDefaultAudience()
+        return discoveryForViewer { net.moreLike.videosRaw(type.trim(), id.trim(), it, defaultAudience = defaultAud) }
+    }
+
+    /**
+     * Quietly pre-warms static `/s/v1/ids.json` once Home settles and viewer rules are ready, so the first title
+     * tap resolves its TMDB ID from RAM without a `/find` round trip (`CatalogStaticSpec.staticIdMapWarmAllowed`).
+     */
+    suspend fun veraWarmStaticIdMapIfAllowed(who: String) {
+        if (who.isEmpty() || viewer.value?.id != who) return
+        // Wait for the hidden page's rules for this viewer if cold start was slower than Home's 2.5 s delay.
+        rulesSnapshot.first { it != null && it.viewerId == who }
+        if (viewer.value?.id != who || !isDefaultAudience()) return
+        if (com.notdxbi.dxbi.tv.phone.net.VeraPreload.now(app) != com.notdxbi.dxbi.tv.phone.net.VeraPreload.Full) return
+        if (!net.catalog.staticEnabled()) return
+        try {
+            net.catalog.ensureStaticIdMap()
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            // Best-effort warm; cold opens fall back to `/find` or lazy warm.
+        }
     }
 
     /** More Like This, the title's collection and its videos (VeraMoreAnswer.kt, shared with the iPhone app) */
     suspend fun veraMore(viewerId: String?, type: String, id: String): JSONObject? = moreAnswer.more(viewerId, type, id)
 
-    private val moreAnswer by lazy {
+    private val moreAnswerLazy = lazy {
         com.notdxbi.dxbi.tv.phone.net.VeraMoreAnswer(
             settings = { veraPluginSettings(app) },
             moreLike = net.moreLike,
@@ -2841,8 +2888,10 @@ class Stremio(
             viewerKids = { viewer.value?.kids == true },
             pageReady = { engine.ready.value },
             page = { who, method, args -> veraCallForViewer(who, method, *args) },
+            diskCache = net.diskCache,
         )
     }
+    private val moreAnswer by moreAnswerLazy
 
     /** Whether Settings and Addons need the PIN; null when Vera didn't answer (they then stay closed) */
     suspend fun veraLocked(): Boolean? = dx("phone.veraLocked") as? Boolean

@@ -4,24 +4,54 @@ internal enum class NotesDevice { PHONE, TV }
 
 private enum class NotesSection { ALL, PHONE, TV, OTHER }
 
+private enum class NotesCategory(val label: String?) {
+    GENERAL(null),
+    NEW("New"),
+    IMPROVED("Improved"),
+    FIXED("Fixed"),
+}
+
+private class CategoryBuckets {
+    val general = mutableListOf<String>()
+    val newItems = mutableListOf<String>()
+    val improved = mutableListOf<String>()
+    val fixed = mutableListOf<String>()
+
+    fun listFor(category: NotesCategory): MutableList<String> = when (category) {
+        NotesCategory.GENERAL -> general
+        NotesCategory.NEW -> newItems
+        NotesCategory.IMPROVED -> improved
+        NotesCategory.FIXED -> fixed
+    }
+}
+
 private val WHATS_NEW_HEADING = Regex("^##\\s+what['\u2019]s\\s+new$", RegexOption.IGNORE_CASE)
 private val TOP_LEVEL_HEADING = Regex("^#{1,2}\\s+.*$")
 private val SUB_HEADING = Regex("^###\\s+(.+)$")
-private val DEEPER_HEADING = Regex("^#{4,6}\\s+.*$")
+private val CATEGORY_HEADING = Regex("^####\\s+(.+)$")
+private val DEEPER_HEADING = Regex("^#{5,6}\\s+.*$")
 private val BULLET_LINE = Regex("^[-*]\\s+(.+)$")
 
+private fun parseCategory(heading: String): NotesCategory? = when (heading.trim().lowercase()) {
+    "new" -> NotesCategory.NEW
+    "improved" -> NotesCategory.IMPROVED
+    "fixed" -> NotesCategory.FIXED
+    else -> null
+}
+
 /**
- * Extracts user-facing release notes for [device] from a GitHub release body.
+ * Extracts user-facing release notes for [device] from a GitHub release body or `whats-new.md`.
  *
- * Reads only the `## What's new` section and keeps bullets under `### All devices`
- * followed by the heading matching [device] (`### Android phone and tablet` or `### TV`).
- * Returns `null` when there are no bullets for this device (including older release formats).
+ * Reads only the `## What's new` section and merges `### All devices` followed by the heading
+ * matching [device] (`### Android phone and tablet` or `### TV`), grouping optional `#### New`,
+ * `#### Improved`, and `#### Fixed` categories in canonical order (proved in
+ * `vera/proofs/ReleaseNotesSpec.lean`). Returns `null` when there are no bullets for this device.
  */
 internal fun releaseNotesFor(body: String?, device: NotesDevice): String? {
     if (body.isNullOrBlank()) return null
 
-    val allBullets = mutableListOf<String>()
-    val deviceBullets = mutableListOf<String>()
+    val allBuckets = CategoryBuckets()
+    val deviceBuckets = CategoryBuckets()
     val targetSection = when (device) {
         NotesDevice.PHONE -> NotesSection.PHONE
         NotesDevice.TV -> NotesSection.TV
@@ -29,6 +59,7 @@ internal fun releaseNotesFor(body: String?, device: NotesDevice): String? {
 
     var inWhatsNew = false
     var currentSection: NotesSection? = null
+    var activeBuckets: CategoryBuckets? = null
     var activeList: MutableList<String>? = null
     var inBullet = false
 
@@ -56,17 +87,29 @@ internal fun releaseNotesFor(body: String?, device: NotesDevice): String? {
                 "tv" -> NotesSection.TV
                 else -> NotesSection.OTHER
             }
-            activeList = when (currentSection) {
-                NotesSection.ALL -> allBullets
-                targetSection -> deviceBullets
+            activeBuckets = when (currentSection) {
+                NotesSection.ALL -> allBuckets
+                targetSection -> deviceBuckets
                 else -> null
+            }
+            activeList = activeBuckets?.general
+            inBullet = false
+            continue
+        }
+
+        val catMatch = CATEGORY_HEADING.matchEntire(trimmed)
+        if (catMatch != null) {
+            val category = parseCategory(catMatch.groupValues[1])
+            activeList = if (category != null && activeBuckets != null) {
+                activeBuckets.listFor(category)
+            } else {
+                null
             }
             inBullet = false
             continue
         }
 
         if (DEEPER_HEADING.matches(trimmed)) {
-            currentSection = NotesSection.OTHER
             activeList = null
             inBullet = false
             continue
@@ -92,6 +135,20 @@ internal fun releaseNotesFor(body: String?, device: NotesDevice): String? {
         }
     }
 
-    val combined = allBullets + deviceBullets
-    return if (combined.isEmpty()) null else combined.joinToString("\n")
+    val general = allBuckets.general + deviceBuckets.general
+    val groups = listOf(
+        NotesCategory.NEW to (allBuckets.newItems + deviceBuckets.newItems),
+        NotesCategory.IMPROVED to (allBuckets.improved + deviceBuckets.improved),
+        NotesCategory.FIXED to (allBuckets.fixed + deviceBuckets.fixed),
+    ).filter { it.second.isNotEmpty() }
+
+    if (general.isEmpty() && groups.isEmpty()) return null
+    if (groups.isEmpty()) return general.joinToString("\n")
+
+    val blocks = mutableListOf<String>()
+    if (general.isNotEmpty()) blocks.add(general.joinToString("\n"))
+    for ((category, items) in groups) {
+        blocks.add("#### ${category.label}\n${items.joinToString("\n")}")
+    }
+    return blocks.joinToString("\n\n")
 }

@@ -386,7 +386,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         const c = typeof core === "function" ? core() : null;
         const dsc = c && c.getState ? await c.getState("discover") : null;
         const metas = dsc && dsc.catalog && dsc.catalog.content && Array.isArray(dsc.catalog.content.content)
-          ? dsc.catalog.content.content
+          ? (veraAdultTitleMarked(dsc.catalog.addon?.manifest) ? dsc.catalog.content.content.map((m) => ({ ...m, adult: true })) : dsc.catalog.content.content)
           : [];
         if (metas.length) {
           const filtered = filterLocalItems(metas.map(normalizeItem).filter(Boolean));

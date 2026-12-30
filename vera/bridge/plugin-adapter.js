@@ -62,7 +62,10 @@ export function createPluginAdapter({ win: window = globalThis } = {}) {
       const dx = window.__dxbi;
       return (dx && dx.veraStreamChoices && dx.veraStreamChoices(videoId, hash)) || [];
     },
+    // (what a slow connection can be offered: the player's own list, not the Quality menu's)
+    lighter: (videoId, hash) => window.__dxbi?.veraLighterStreams?.(videoId, hash) || [],
     order: (videoId) => window.__dxbi?.veraStreamOrder?.(videoId) || [],
+    mirrors: (videoId, link, opts) => window.__dxbi?.veraStreamMirrors?.(videoId, link, opts) || [],
     traits: (videoId, links) => window.__dxbi?.veraStreamTraits?.(videoId, links) || {},
     rates: (videoId, links) => window.__dxbi?.veraStreamRates?.(videoId, links) || {},
     traitsOfLabel: (label) => {
@@ -127,7 +130,10 @@ export function createPluginAdapter({ win: window = globalThis } = {}) {
     hasFindStream: () => typeof window.__dxbi?.findStream === "function",
     findStream: (media, stillWanted, opts) => window.__dxbi?.findStream?.(media, stillWanted, opts),
     // (the last check as a video starts: AdultSafetySpec Section 12)
+    adultTitle: (meta, videoId) => window.__dxbi?.veraAdultTitleOf?.(meta, videoId) ?? meta?.name ?? "",
     startVerdict: (link, opts) => veraAdultStartVerdict(window.__dxbi, link, opts),
+    // (the viewer's 18+ setting now)
+    adultOn: () => window.__dxbi?.veraAdultOn?.() === true,
     // (P0-A, AdultSafetySpec playAnswer) one player link checked now against its title: "allow" | "deny" |
     // "unavailable". A plugin without the check, or one that fails, is "unavailable": never played as allowed.
     linkVerdict: async (link, opts) => {
@@ -171,7 +177,7 @@ export function createPluginAdapter({ win: window = globalThis } = {}) {
         ? (nextApi.veraNextCommit(candidate) || null)
         : null;
     },
-    link: (isPhone) => nextUp.apiFor(isPhone)?.veraNextLink?.() ?? null,
+    link: (isPhone, opts) => nextUp.apiFor(isPhone)?.veraNextLink?.(opts) ?? null,
     linkAsync: (isPhone, timeoutMs, opts) => {
       const nextApi = nextUp.apiFor(isPhone);
       return typeof nextApi?.veraNextLinkAsync === "function"

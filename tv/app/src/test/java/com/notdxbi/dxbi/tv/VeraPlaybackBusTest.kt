@@ -353,7 +353,20 @@ class VeraPlaybackBusTest {
         start("p1")
         PlaybackBus.veraSwitch = "#/player/switch"
         PlaybackBus.veraSwitchLabel = "1080p"
+        PlaybackBus.veraSwitchMaxMbps = 7.5
+        PlaybackBus.veraSwitchSlowStart = true
         PlaybackBus.closed(1000L, 10000L, ended = false, error = null, playbackId = "p1")
+        val told = JSONObject(PlaybackBus.takePendingClose()!!)
+        assertEquals("#/player/switch", told.getString("veraSwitch"))
+        assertEquals(7.5, told.getDouble("veraSwitchMaxMbps"), 0.0)
+        assertTrue(told.getBoolean("veraSwitchSlowStart"))
+        // (they belong to that switch alone: the next close, or a pick from the Quality menu, has neither)
+        start("p2")
+        PlaybackBus.veraSwitch = "#/player/own"
+        PlaybackBus.closed(1000L, 10000L, ended = false, error = null, playbackId = "p2")
+        val own = JSONObject(PlaybackBus.takePendingClose()!!)
+        assertFalse(own.has("veraSwitchMaxMbps"))
+        assertFalse(own.has("veraSwitchSlowStart"))
         assertEquals(null, PlaybackBus.veraSwitch)
         assertEquals(null, PlaybackBus.veraSwitchLabel)
     }
@@ -438,6 +451,18 @@ class VeraPlaybackBusTest {
         assertFalse(legacy.has("veraManual"))
         assertFalse(legacy.has("startMs"))
         assertFalse(legacy.has("veraFromZero"))
+    }
+
+    @Test
+    fun aCloseTellsTheLanguageHeardOnlyWhenItIsKnown() {
+        start("p1")
+        assertTrue(PlaybackBus.closed(60_000, 100_000, false, null, playbackId = "p1", veraHeard = "French"))
+        assertEquals("French", JSONObject(requireNotNull(PlaybackBus.takePendingClose())).getString("veraHeard"))
+        for (unknown in listOf(null, "")) {
+            start("p2")
+            assertTrue(PlaybackBus.closed(60_000, 100_000, false, null, playbackId = "p2", veraHeard = unknown))
+            assertFalse(JSONObject(requireNotNull(PlaybackBus.takePendingClose())).has("veraHeard"))
+        }
     }
 
     @Test

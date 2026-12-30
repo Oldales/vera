@@ -19,6 +19,8 @@ export function optionsOf(args, env = process.env) {
     account: { type: "string" },
     accounts: { type: "boolean", default: false },
     all: { type: "boolean", default: false },
+    // (the public server's database, on a Cloudflare account of its own: with CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID)
+    public: { type: "boolean", default: false },
     // (REV 67) times in UTC instead of this computer's time zone; titles left as their ids; a report's every detail
     utc: { type: "boolean", default: false },
     // (titles' names are asked of Cinemeta only when asked for: what was watched stays here otherwise. REV 67 review)
@@ -29,6 +31,8 @@ export function optionsOf(args, env = process.env) {
   if (values.account && values.all) throw new Error("Use --account or --all, not both.");
   return values;
 }
+
+export const databaseOf = values => values.public ? "vera-sync-public" : "vera-sync";
 
 export function accountsQuery() {
   return "SELECT account, COUNT(*) AS entries, MAX(at) AS latest, GROUP_CONCAT(DISTINCT app) AS apps FROM logs GROUP BY account ORDER BY latest DESC LIMIT 50";
@@ -138,7 +142,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   try {
     const values = optionsOf(process.argv.slice(2));
     const query = values.accounts ? accountsQuery() : queryFor(process.argv.slice(2));
-    const args = ["--yes", "wrangler@4.154.0", "d1", "execute", "vera-sync", "--remote", "--json", "--command", query];
+    const args = ["--yes", "wrangler@4.154.0", "d1", "execute", databaseOf(values), "--remote", "--json", "--command", query];
     const command = process.platform === "win32" ? process.execPath : "npx";
     if (process.platform === "win32") args.unshift(join(dirname(process.execPath), "node_modules/npm/bin/npx-cli.js"));
     const response = JSON.parse(execFileSync(command, args, { encoding: "utf8", maxBuffer: 48 * 1024 * 1024 }));

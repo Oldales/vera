@@ -4,6 +4,8 @@ import android.content.ComponentName
 import android.content.Intent
 import android.graphics.Color
 import android.os.SystemClock
+import androidx.test.uiautomator.By
+import com.notdxbi.dxbi.tv.NotesDevice
 import com.notdxbi.dxbi.tv.PlayerActivity
 import com.notdxbi.dxbi.tv.Updates
 import com.notdxbi.dxbi.tv.castlab.CastLabActivity
@@ -11,8 +13,11 @@ import com.notdxbi.dxbi.tv.castlab.LabFrames
 import com.notdxbi.dxbi.tv.phone.ui.cast.CastScreens
 import com.notdxbi.dxbi.tv.phone.ui.settings.SECTIONS
 import com.notdxbi.dxbi.tv.phone.ui.settings.VeraWelcome
+import com.notdxbi.dxbi.tv.phone.ui.shared.VeraLook
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraUpdatePrompt
 import com.notdxbi.dxbi.tv.playback.VeraGestures
+import com.notdxbi.dxbi.tv.releaseNotesFor
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Test
 
@@ -407,6 +412,7 @@ class ScreenTests : ScreenCase() {
             scrollTo(section)
             tap(section)
             gone("Search settings")
+            if (section == "Player") waitFor("Subtitles on jump back")
             pages("settings-" + section.lowercase().replace(Regex("[^a-z]+"), "-"))
             back()
             waitFor("Search settings")
@@ -532,9 +538,10 @@ class ScreenTests : ScreenCase() {
         open()
         waitForHome()
         instrumentation.runOnMainSync {
-            VeraUpdatePrompt.show("2.38.600", "2.39.0", 48_000_000, NOTES)
+            VeraUpdatePrompt.show("2.38.600", "2.39.0", 48_000_000, notes())
         }
         waitFor("2.39.0")
+        groupedNotes()
         shot("update")
         instrumentation.runOnMainSync { VeraUpdatePrompt.updatePhase(Updates.Phase.Available) }
     }
@@ -543,9 +550,21 @@ class ScreenTests : ScreenCase() {
     fun whatsNew() {
         open()
         waitForHome()
-        instrumentation.runOnMainSync { VeraUpdatePrompt.showWhatsNew(VeraUpdatePrompt.WhatsNew("2.39.0", NOTES) {}) }
+        instrumentation.runOnMainSync { VeraUpdatePrompt.showWhatsNew(VeraUpdatePrompt.WhatsNew("2.39.0", notes()) {}) }
         waitFor("What's new in Vera")
+        groupedNotes()
         shot("whats-new")
+    }
+
+    /** What the app keeps of a release's notes for a phone, as it hands them to the sheets */
+    private fun notes() = checkNotNull(releaseNotesFor(NOTES, NotesDevice.PHONE))
+
+    private fun groupedNotes() {
+        // (word for word: waitFor would take "What's new" for New)
+        for (heading in listOf("New", "Improved", "Fixed")) {
+            if (!until { device.hasObject(By.text(heading)) }) throw AssertionError("no heading \"$heading\". On screen: ${words()}")
+        }
+        for (other in listOf("All devices", "Not for this device")) gone(other)
     }
 
     /** Upright and sideways, on a drawn video (src/lab/assets/video.mp4) */
@@ -586,6 +605,73 @@ class ScreenTests : ScreenCase() {
         }
     }
 
+    /** What a language's row opens, More languages, and what is at the end of the Subtitles and Audio menus */
+    @Test
+    fun playerLanguages() {
+        play(startMs = 600_000)
+        waitForVideo()
+        press("Settings") { shows("Stream info", 0) }
+        tap("Subtitles")
+        gone("Play in another app")
+        tap("English")
+        waitFor("Chosen")
+        tap("English")
+        waitFor("SDH")
+        // (the switch follows a language's row)
+        fun on() = device.findObject(By.desc("Subtitles").checkable(true))?.isChecked
+        if (!until { on() == true }) throw AssertionError("English shows, and the switch says ${on()}")
+        shot("player-subtitles-versions")
+        tap("SDH")
+        SystemClock.sleep(1_000)
+        fun flip(to: Boolean) {
+            device.findObject(By.desc("Subtitles").checkable(true)).click()
+            if (!until { on() == to && shows("Chosen", 0) == to }) throw AssertionError("the switch says ${on()}. On screen: ${words()}")
+        }
+        flip(false)
+        flip(true)
+        tap("More languages")
+        waitFor("Danish")
+        shot("player-subtitles-more")
+        // (one picked there has a row on the menu, and keeps it when subtitles go off)
+        tap("Danish")
+        waitFor("Chosen")
+        back()
+        waitFor("Size and timing")
+        flip(false)
+        SystemClock.sleep(600)
+        if (!shows("Danish", 0)) throw AssertionError("the row of what played went. On screen: ${words()}")
+        tap("English")
+        waitFor("Chosen")
+        tap("Size and timing")
+        waitFor("Timing")
+        tap("+")
+        waitFor("Reset")
+        shot("player-subtitles-size")
+        back()
+        waitFor("More languages")
+        back()
+        tap("Audio")
+        tap("More languages")
+        waitFor("Japanese")
+        shot("player-audio-more")
+        // (nothing here has it: the row says so, and what plays goes on)
+        tap("Spanish")
+        waitFor("Couldn't get it")
+        shot("player-audio-failed")
+        back()
+        tap("Sound")
+        waitFor("Night mode")
+        shot("player-audio-sound")
+        repeat(3) { back(); SystemClock.sleep(600) }
+        press("Sideways") { device.displayWidth > device.displayHeight }
+        press("Settings") { shows("Stream info", 0) }
+        tap("Subtitles")
+        gone("Stream info")
+        tap("English")
+        waitFor("SDH")
+        shot("player-subtitles-sideways")
+    }
+
     @Test
     fun playerIntro() {
         play(startMs = 65_000)
@@ -594,12 +680,48 @@ class ScreenTests : ScreenCase() {
         shot("player-skip")
     }
 
+    /** A video too heavy for the line, still loading: a lighter copy is offered, clear of Lumi upright and sideways */
+    @Test
+    fun playerSlow() {
+        play(startMs = 0) {
+            // (the loading screen with the most on it)
+            VeraLook.startScreenStyle.value = "lumi"
+            put("url", "https://lab.invalid/slow/video.mp4").put("veraLighter", JSONArray().put(JSONObject().put("label", "720p").put("res", 720).put("mbps", 0.7).put("link", "https://lab.invalid/file/video.mp4?720")))
+        }
+        try {
+            waitFor("Slow connection")
+            SystemClock.sleep(600)
+            keep("player-slow")
+            device.setOrientationLeft()
+            if (!until { device.displayWidth > device.displayHeight }) throw AssertionError("the player stayed upright")
+            waitFor("Slow connection")
+            SystemClock.sleep(600)
+            keep("player-slow-sideways")
+        } finally {
+            VeraLook.startScreenStyle.value = "cinema"
+            device.setOrientationNatural()
+            device.unfreezeRotation()
+        }
+        tap("Not now")
+        gone("Slow connection")
+    }
+
     @Test
     fun playerNext() {
         play(startMs = 1_372_000)
         waitFor("Watch credits")
         waitForVideo()
         shot("player-next")
+    }
+
+    @Test
+    fun playerChapters() {
+        play(startMs = 45_000, file = "chapters.mkv")
+        waitForVideo()
+        press("Settings") { shows("Chapters", 0) }
+        tap("Chapters")
+        waitFor("Prologue")
+        shot("player-chapters")
     }
 
     /** The cast screens are the ones the cast lab has (src/castLab, LabFrames.kt), with a TV that isn't there */
@@ -654,11 +776,15 @@ class ScreenTests : ScreenCase() {
         }
     }
 
-    private fun play(startMs: Long, guideSeen: Boolean = true) {
+    private fun play(startMs: Long, guideSeen: Boolean = true, file: String? = null, change: JSONObject.() -> Unit = {}) {
         open()
         waitForHome()
         if (guideSeen) VeraGestures.guideDone(app)
-        val stream = app.assets.open("android-player.json").use { JSONObject(it.reader().readText()) }.put("startMs", startMs)
+        val stream = app.assets.open("android-player.json").use { JSONObject(it.reader().readText()) }.put("startMs", startMs).apply(change)
+        if (file != null) {
+            stream.put("url", "https://lab.invalid/file/$file")
+            stream.put("skips", org.json.JSONArray())
+        }
         instrumentation.runOnMainSync { PlayerActivity.start(app, stream.toString()) }
     }
 
@@ -742,6 +868,21 @@ class ScreenTests : ScreenCase() {
     }
 
     private companion object {
-        const val NOTES = "## What's new\n### All devices\n- **Watch together**: start a party from any title.\n- **Quieter loading**: Lumi waits with you."
+        val NOTES = """
+            ## What's new
+            ### All devices
+            #### New
+            - **Watch together:** Start a party from any title.
+            #### Fixed
+            - **Loading:** Lumi waits with you while a stream is found.
+            ### Android phone and tablet
+            #### Improved
+            - **A new look:** Every screen has Vera's own colours, type and buttons.
+            #### Fixed
+            - **Subtitles:** They stay in time after you skip ahead.
+            ### TV
+            #### New
+            - **Not for this device:** This line never shows on a phone.
+        """.trimIndent()
     }
 }

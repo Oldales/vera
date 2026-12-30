@@ -26,21 +26,33 @@ interface VeraSoundListener {
     fun jumped()
 }
 
-/** Vera: a file's reader that also hands its sound to [listener] */
+/** Vera: a file's reader that also hands its sound to [audio] (every track, for instant switching) and/or [listener] (`SubtitleSync`) */
 @OptIn(UnstableApi::class)
-internal class VeraSoundTap(reader: Extractor, private val listener: VeraSoundListener) : ForwardingExtractor(reader) {
+internal class VeraSoundTap(
+    reader: Extractor,
+    private val listener: VeraSoundListener? = null,
+    private val audio: VeraAudioTracks? = null,
+) : ForwardingExtractor(reader) {
     override fun init(output: ExtractorOutput) = super.init(object : ForwardingExtractorOutput(output) {
-        override fun track(id: Int, type: Int): TrackOutput = super.track(id, type).let { if (type == C.TRACK_TYPE_AUDIO) Tap(it, listener) else it }
+        override fun track(id: Int, type: Int): TrackOutput = super.track(id, type).let {
+            if (type == C.TRACK_TYPE_AUDIO) Tap(it, listener, audio) else it
+        }
     })
 
     override fun seek(position: Long, timeUs: Long) {
-        listener.jumped()
+        audio?.begin(timeUs)
+        listener?.jumped()
         super.seek(position, timeUs)
     }
 
-    internal class Tap(output: TrackOutput, private val listener: VeraSoundListener) : ForwardingTrackOutput(output) {
+    internal class Tap(
+        output: TrackOutput,
+        private val listener: VeraSoundListener?,
+        private val audio: VeraAudioTracks? = null,
+    ) : ForwardingTrackOutput(output) {
         private var format: Format? = null
         private var on = false
+        private var keepAudio = false
         /** What was written since the last sample ended */
         private var held = ByteArray(8 shl 10)
         private var size = 0
@@ -49,6 +61,13 @@ internal class VeraSoundTap(reader: Extractor, private val listener: VeraSoundLi
 
         override fun format(format: Format) {
             this.format = format.takeIf { MimeTypes.isAudio(it.sampleMimeType) }
+            val id = this.format?.id
+            if (audio != null && !id.isNullOrEmpty() && this.format != null) {
+                audio.has(id, this.format!!)
+                keepAudio = true
+            } else {
+                keepAudio = false
+            }
             super.format(format)
         }
 
@@ -78,7 +97,12 @@ internal class VeraSoundTap(reader: Extractor, private val listener: VeraSoundLi
         override fun sampleMetadata(timeUs: Long, flags: Int, size: Int, offset: Int, cryptoData: TrackOutput.CryptoData?) {
             val end = this.size - offset
             val format = format
-            if (on && format != null && end >= size && cryptoData == null) listener.sound(format.id.orEmpty(), format, timeUs, held.copyOfRange(end - size, end))
+            if ((on || keepAudio) && format != null && end >= size && cryptoData == null) {
+                val bytes = held.copyOfRange(end - size, end)
+                val id = format.id.orEmpty()
+                if (keepAudio && id.isNotEmpty()) audio?.add(id, timeUs, flags, bytes)
+                if (on) listener?.sound(id, format, timeUs, bytes)
+            }
             // ([offset] bytes of the next one are here already)
             if (end > 0) {
                 held.copyInto(held, 0, end, this.size)
@@ -89,8 +113,8 @@ internal class VeraSoundTap(reader: Extractor, private val listener: VeraSoundLi
 
         /** Asked at the start of a sample: half of one is of no use */
         private fun listens(): Boolean {
-            if (size == 0) on = format?.let { listener.wants(it.id.orEmpty()) } ?: false
-            return on
+            if (size == 0) on = format?.let { listener?.wants(it.id.orEmpty()) } ?: false
+            return on || keepAudio
         }
 
         private fun keep(from: ByteArray, at: Int, length: Int) {

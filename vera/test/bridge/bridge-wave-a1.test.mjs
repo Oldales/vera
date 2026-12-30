@@ -221,7 +221,7 @@ describe("P1-3: Shared window.onCoreEvent hub, dxbi-engine subscription & late-s
       document: { querySelectorAll: () => [] },
       addEventListener() {},
       __veraOnCoreEvent: (fn) => { listeners.add(fn); return () => listeners.delete(fn); },
-      __dxbi: { settings: {} },
+      __dxbi: { veraLinkVerdict: async () => "allow", settings: {} },
     };
     const session = createPlaybackSession();
     const tv = {};
@@ -591,7 +591,7 @@ describe("P4-1 & P6-4b: stream URL/header resolution & StreamingServer Reload be
       document: { querySelectorAll: () => [] },
       addEventListener() {},
       __veraOnCoreEvent: (fn) => { listeners.add(fn); return () => listeners.delete(fn); },
-      __dxbi: { settings: {} },
+      __dxbi: { veraLinkVerdict: async () => "allow", settings: {} },
       ...windowExtra,
     };
     const session = createPlaybackSession();

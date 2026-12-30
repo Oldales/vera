@@ -55,6 +55,7 @@ internal object VeraCrashLog {
                 // Best effort: nothing in collecting it may stop the crash being kept, REV 67 review)
                 val where = try { veraCrashWhere(error) } catch (_: Throwable) { null }
                 record(context, "crash", "native", error.javaClass.simpleName, site, where = where)
+                VeraExit.keep(context, error)
             } catch (_: Throwable) {
                 // (a diagnostic never replaces the crash it was about)
             } finally {

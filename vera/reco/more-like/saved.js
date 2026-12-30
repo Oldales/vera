@@ -7,7 +7,7 @@ export function createSavedAnswers(deps = {}) {
   const host = resolveHost(deps.host);
   const PREFIX = "vera.more:";
   const INDEX = "vera.moreSaved"; // (each saved key and when: { key: at })
-  const VERSION = 1;
+  const VERSION = 2; // Earlier answers may contain trailers from a marked parent.
 
   function readJson(key) {
     try {

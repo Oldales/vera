@@ -22,6 +22,10 @@ final class MPV {
         var forced: Bool
         var file: String
         var selected: Bool
+        /** The file marks it as talk about the film */
+        var commentary = false
+        /** The file marks it as closed captions / hearing-impaired (SDH) */
+        var hearingImpaired = false
     }
 
     /** What the player shows changes: always told on the main thread */
@@ -522,7 +526,9 @@ final class MPV {
                 external: string(p + "external") == "yes",
                 forced: string(p + "forced") == "yes",
                 file: string(p + "external-filename") ?? "",
-                selected: string(p + "selected") == "yes"
+                selected: string(p + "selected") == "yes",
+                commentary: string(p + "commentary") == "yes",
+                hearingImpaired: string(p + "hearing-impaired") == "yes"
             )
         }
     }

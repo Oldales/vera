@@ -160,7 +160,15 @@ struct TitleView: View {
 
     /** Why it may not open for this viewer: asked on every read, so a saved answer never shows it (TitleAccess.block) */
     private var block: String? {
-        TitleAccess.block(
+        // The viewer can turn 18+ off while this page still has an earlier answer.
+        let rules = stremio.homeLane.rules
+        let maySeeAdult = stremio.viewer?.kids == false && rules?.viewerId == stremio.viewer?.id &&
+            (rules?.kidsAge ?? 0) <= 0 && rules?.adultContent == true && stremio.profilesLane.adultOn != false
+        if !maySeeAdult && (details?.adultMarked == true || last?.adultMarked == true ||
+            mine(own)?.adultMarked == true || stremio.homeLane.adultMarkedIds.contains("\(ref.type):\(id)")) {
+            return "yes"
+        }
+        return TitleAccess.block(
             details: details ?? last,
             access: access,
             kids: TitleMemory.closed(kids: stremio.viewer?.kids, cacheViewer: stremio.veraCacheViewer)

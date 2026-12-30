@@ -1,5 +1,5 @@
 // Vera: Mood v2 state persistence, CRUD, pins, favorites, description-search consent, and seed search (extracted from moods.js).
-import { resolveHost } from "../host.js";
+import { resolveHost, isAdultMetaRow } from "../host.js";
 import { tmdbImageUrl } from "../providers/tmdb-img.js";
 import { MOOD_CUSTOM_CAP, MOOD_MANUAL_DEFAULTS, moodManualKeysFrom } from "./catalog.js";
 
@@ -395,7 +395,7 @@ export function createMoodState(deps = {}) {
       const raw = Array.isArray(res && res.results) ? res.results : [];
       const picked = [];
       for (const t of raw) {
-        if (!t || !t.id || (t.media_type !== "movie" && t.media_type !== "tv") || (t.adult && !allowAdult)) continue;
+        if (!t || !t.id || (t.media_type !== "movie" && t.media_type !== "tv") || (isAdultMetaRow(t) && !allowAdult)) continue;
         const gids = Array.isArray(t.genre_ids) ? t.genre_ids.map(Number) : [];
         if (effKids && sources && gids.some((g) => sources.isKidsBanned(t.media_type, g))) continue;
         picked.push({ t, media: t.media_type, gids });
@@ -416,10 +416,11 @@ export function createMoodState(deps = {}) {
           year: String(t.release_date || t.first_air_date || "").slice(0, 4),
           poster: tmdbImageUrl(t.poster_path, "w185"),
           genreIds: gids.slice(0, 5),
-          ...(t.adult ? { adult: true } : {}),
+          ...(isAdultMetaRow(t) ? { adult: true } : {}),
         };
       }));
-      return { items: resolved.filter(Boolean) };
+      const allowNow = allowAdult && this._adultContentOn();
+      return { items: resolved.filter((t) => t && (allowNow || !t.adult)) };
     },
 
     async _resolvePromptSeeds(queries, kids = false, deadline = Date.now() + 2500) {
@@ -431,7 +432,7 @@ export function createMoodState(deps = {}) {
         const r = await withDeadline(veraSearch.get("search/multi", { query: q, include_adult: allowAdult, page: 1 }), deadline, null);
         const hits = Array.isArray(r && r.results) ? r.results : [];
         const best = hits.find((t) => {
-          if (!t || !t.id || (t.media_type !== "movie" && t.media_type !== "tv") || (t.adult && !allowAdult)) return false;
+          if (!t || !t.id || (t.media_type !== "movie" && t.media_type !== "tv") || (isAdultMetaRow(t) && !allowAdult)) return false;
           const gids = Array.isArray(t.genre_ids) ? t.genre_ids.map(Number).filter((n) => Number.isInteger(n) && n > 0) : [];
           if (kids) {
             if (!gids.length) return false;
@@ -452,11 +453,11 @@ export function createMoodState(deps = {}) {
             title: String(best.title || best.name || q).slice(0, 60),
             genreIds: Array.isArray(best.genre_ids) ? best.genre_ids.map(Number).filter((n) => Number.isInteger(n) && n > 0).slice(0, 5) : [],
             year: String(best.release_date || best.first_air_date || "").slice(0, 4),
-            ...(best.adult ? { adult: true } : {}),
+            ...(isAdultMetaRow(best) ? { adult: true } : {}),
           });
         }
       }
-      return out;
+      return allowAdult && this._adultContentOn() ? out : out.filter((t) => !t.adult);
     },
 
     _invalidateMoodCaches(moodId) {
