@@ -174,7 +174,7 @@ Vera is a fork of [dx.bi](https://github.com/notdxbi/dxbi-stremio). notdxbi buil
 
 **What does the heavy lifting:**
 
-- **Playing video:** [mpv](https://mpv.io), [FFmpeg](https://ffmpeg.org), [Media3](https://github.com/androidx/media), [MPVKit](https://github.com/mpvkit/MPVKit) in [Streamyfin's build](https://github.com/streamyfin/MPVKit), and [Jellyfin's](https://github.com/jellyfin/jellyfin-androidx-media) audio decoder
+- **Playing video:** [mpv](https://mpv.io), [FFmpeg](https://ffmpeg.org), [Media3](https://github.com/androidx/media), [MPVKit](https://github.com/mpvkit/MPVKit) in [our fork](https://github.com/Oldales/MPVKit) of [Streamyfin's build](https://github.com/streamyfin/MPVKit), and [Jellyfin's](https://github.com/jellyfin/jellyfin-androidx-media) audio decoder
 - **Hearing when someone talks**, so subtitles can sync: [Silero VAD](https://github.com/snakers4/silero-vad)
 - **Drawing anime signs:** [libass](https://github.com/libass/libass) and [libass-android](https://github.com/peerless2012/libass-android)
 - **Sharper anime:** [Anime4K](https://github.com/bloc97/Anime4K)

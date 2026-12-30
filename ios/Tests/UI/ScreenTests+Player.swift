@@ -170,7 +170,7 @@ extension ScreenTests {
             shot("player-audio")
             app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Sound")).firstMatch.tap()
             waitForButton("Back to Audio")
-            waitInSheet("Dialogue boost")
+            waitInSheet("Night mode")
             shot("player-audio-sound")
             app.buttons["Back to Audio"].firstMatch.tap()
             waitForButton("Back to Settings")
@@ -184,7 +184,7 @@ extension ScreenTests {
             shot("player-quality")
             backToMain()
 
-            openPage("Picture", shows: "Stretch")
+            openPage("Picture", shows: "Remove black bars")
             shot("player-picture")
             backToMain()
 
