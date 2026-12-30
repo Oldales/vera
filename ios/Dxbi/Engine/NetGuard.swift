@@ -330,8 +330,10 @@ final class NetLoad: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         config.urlCredentialStorage = nil
         config.timeoutIntervalForRequest = rules.seconds
         config.timeoutIntervalForResource = rules.seconds
+        #if canImport(Darwin)
         config.allowsExpensiveNetworkAccess = !rules.freeOnly
         config.allowsConstrainedNetworkAccess = !rules.freeOnly
+        #endif
         // (what mpv calls itself: MPV.swift)
         config.httpAdditionalHeaders = ["User-Agent": "Mozilla/5.0 dx.bi"]
         let session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
