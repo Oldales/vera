@@ -913,7 +913,7 @@ final class BorrowMkv: BorrowFile {
                 ?? (iso639?.isEmpty == false ? iso639 : nil)
                 ?? "eng"
             let label = say.first(where: { $0.id == 0x536E }).map { readString(tracks, $0) }
-            let flagCommentary = (try uintVal(0x55AF) ?? 0) != 0 || (try uintVal(0x55AC) ?? 0) != 0
+            let flagCommentary = try (uintVal(0x55AF) ?? 0) != 0 || (uintVal(0x55AC) ?? 0) != 0
             let commentary = flagCommentary || BorrowRules.isCommentaryLabel(label)
 
             var sampleRate = 8000
@@ -922,7 +922,7 @@ final class BorrowMkv: BorrowFile {
                 let audioFields = try parseParts(tracks, from: audioPart.from, to: audioPart.to)
                 if let sf = audioFields.first(where: { $0.id == 0xB5 }) {
                     let rate = try readFloat(tracks, sf)
-                    if rate.isFinite && rate > 0 { sampleRate = Int(rate.rounded()) }
+                    if rate >= 1, rate <= 768_000 { sampleRate = Int(rate.rounded()) }
                 }
                 if let ch = audioFields.first(where: { $0.id == 0x9F }) {
                     channels = Int(try readUInt(tracks, at: ch.from, length: ch.to - ch.from))
