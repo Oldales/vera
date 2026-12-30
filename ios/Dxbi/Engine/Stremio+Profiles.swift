@@ -288,8 +288,11 @@ extension Stremio {
         queueStremioWrites(changes, for: session)
     }
 
-    func settings() async -> [Setting] {
-        ((await ask("settings")) as? [Any] ?? []).compactMap { $0 as? JSON }.map(Setting.init)
+    func settings() async -> [Setting] { await answeredSettings() ?? [] }
+
+    /** Nil when the page didn't answer, which isn't the same as a page without settings */
+    func answeredSettings() async -> [Setting]? {
+        ((await ask("settings")) as? [Any])?.compactMap { $0 as? JSON }.map(Setting.init)
     }
 
     func saveSetting(_ key: String, json: String) async {

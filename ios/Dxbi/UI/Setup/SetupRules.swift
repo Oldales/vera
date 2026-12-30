@@ -152,9 +152,9 @@ struct SetupAddonBundle: Equatable, Sendable {
 }
 
 enum SetupRules {
-    /** An addon list is only of use to the viewer it was made for; the page leaves it empty without viewers of its own */
+    /** An addon list is only of use to the viewer it was made for, as on Android */
     static func belongs(_ bundle: SetupAddonBundle, to viewerId: String?) -> Bool {
-        bundle.viewer.isEmpty || bundle.viewer == viewerId
+        !bundle.viewer.isEmpty && bundle.viewer == viewerId
     }
 
     /** The three optional media-database API keys highlighted in first-time setup. */

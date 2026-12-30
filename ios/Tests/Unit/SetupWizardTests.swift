@@ -273,6 +273,7 @@ final class SetupWizardTests: XCTestCase {
             XCTAssertTrue(SetupRules.belongs(bundle, to: "main"))
             XCTAssertFalse(SetupRules.belongs(bundle, to: "two"), "another viewer's addons say nothing")
             XCTAssertFalse(SetupRules.belongs(bundle, to: nil))
+            XCTAssertFalse(SetupRules.belongs(SetupAddonBundle(viewer: "", stremioProfileId: "", settled: true, addons: []), to: "main"))
         }
     }
 

@@ -56,10 +56,9 @@ struct SetupGateView<Content: View>: View {
                         prefetchedSettings: initialSettings,
                         onDone: {
                             store.markCompleted(for: key)
-                            dismissedKey = key
-                            entryMode = .none
-                            active = false
-                        }
+                            leave(key)
+                        },
+                        onLeave: { leave(key) }
                     )
                     .toasts()
                 }
@@ -125,6 +124,12 @@ struct SetupGateView<Content: View>: View {
         if active != shouldHold { active = shouldHold }
     }
 
+    private func leave(_ key: String) {
+        dismissedKey = key
+        entryMode = .none
+        active = false
+    }
+
     private func evaluate(for key: String) async {
         let wasJustEntered = store.snapshot.justEntered
         let pending = resumeStep ?? store.pendingStep(for: key)
@@ -132,45 +137,26 @@ struct SetupGateView<Content: View>: View {
         let isSignedIn = signedIn
         let isGuest = stremio.guest
 
-        let results = SetupEvalResults()
-        let pTask = Task { @MainActor in
-            if let p = await stremio.veraProfiles() { results.profiles = p }
+        var results = await askSignals(signedIn: isSignedIn)
+        // (a page that just started can be busy for longer: without its answer everyone looks new)
+        for _ in 0..<2 where !heard(results) && !Task.isCancelled && stremio.ready {
+            results = await askSignals(signedIn: isSignedIn)
         }
-        let sTask = Task { @MainActor in
-            results.settings = await stremio.settings()
+        // (it started again meanwhile: this is asked again once it's back)
+        guard !Task.isCancelled, stremio.ready, storageKey == key else { return }
+        guard heard(results) else {
+            // Nobody is taken for new on a guess: asked again the next time Vera opens
+            leave(key)
+            resolvedKey = key
+            return
         }
-        let shTask: Task<Void, Never>? = isSignedIn ? Task { @MainActor in
-            results.shareState = await stremio.veraShare("State")
-        } : nil
-
-        // Fetch profiles, settings, and share links in parallel under a single 2s ceiling.
-        // Each result assigns as it arrives so a slow source never discards faster answers.
-        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-            let gate = SetupContinuationGate(cont)
-            let work = Task { @MainActor in
-                await pTask.value
-                await sTask.value
-                await shTask?.value
-                gate.finish()
-            }
-            Task { @MainActor in
-                try? await Task.sleep(for: .seconds(2))
-                work.cancel()
-                pTask.cancel()
-                sTask.cancel()
-                shTask?.cancel()
-                gate.finish()
-            }
-        }
-
-        guard !Task.isCancelled, storageKey == key else { return }
 
         // (a page that is still busy: Who's watching asked the same just before)
         let freshProfiles = results.profiles ?? stremio.recentProfiles
-        let settings = results.settings
+        let settings = results.settings ?? []
         let shareState = results.shareState
         initialProfiles = freshProfiles
-        initialSettings = settings
+        initialSettings = results.settings
 
         let hasDbKey = settings.contains { s in
             SetupRules.dbKeySet.contains(s.key)
@@ -221,13 +207,51 @@ struct SetupGateView<Content: View>: View {
         entryMode = decision
         resolvedKey = key
     }
+
+    private func heard(_ results: SetupEvalResults) -> Bool {
+        results.settings != nil && (results.profiles ?? stremio.recentProfiles) != nil
+    }
+
+    private func askSignals(signedIn isSignedIn: Bool) async -> SetupEvalResults {
+        let results = SetupEvalResults()
+        let pTask = Task { @MainActor in
+            if let p = await stremio.veraProfiles() { results.profiles = p }
+        }
+        let sTask = Task { @MainActor in
+            if let s = await stremio.answeredSettings() { results.settings = s }
+        }
+        let shTask: Task<Void, Never>? = isSignedIn ? Task { @MainActor in
+            results.shareState = await stremio.veraShare("State")
+        } : nil
+
+        // Fetch profiles, settings, and share links in parallel under a single 2s ceiling.
+        // Each result assigns as it arrives so a slow source never discards faster answers.
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            let gate = SetupContinuationGate(cont)
+            let work = Task { @MainActor in
+                await pTask.value
+                await sTask.value
+                await shTask?.value
+                gate.finish()
+            }
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(2))
+                work.cancel()
+                pTask.cancel()
+                sTask.cancel()
+                shTask?.cancel()
+                gate.finish()
+            }
+        }
+        return results
+    }
 }
 
 /** Mutable main-actor container for parallel setup-signal fetches (avoids captured local vars in `Task`). */
 @MainActor
 private final class SetupEvalResults {
     var profiles: JSON?
-    var settings: [Setting] = []
+    var settings: [Setting]?
     var shareState: JSON?
 }
 
@@ -261,10 +285,13 @@ struct SetupWizardView: View {
     var prefetchedProfiles: JSON? = nil
     var prefetchedSettings: [Setting]? = nil
     var onDone: (() -> Void)? = nil
+    /** Left at the Kids lock: not done yet */
+    var onLeave: (() -> Void)? = nil
 
     @State private var step: SetupWizardStep
     @State private var profilesJson: JSON?
     @State private var profilesReloads = 0
+    @State private var profilesFailed = false
     @State private var settingsList: [Setting]?
     @State private var settingsReloads = 0
 
@@ -286,7 +313,8 @@ struct SetupWizardView: View {
         storageKey: String? = nil,
         prefetchedProfiles: JSON? = nil,
         prefetchedSettings: [Setting]? = nil,
-        onDone: (() -> Void)? = nil
+        onDone: (() -> Void)? = nil,
+        onLeave: (() -> Void)? = nil
     ) {
         self.initialStep = initialStep
         self.explicitReopen = explicitReopen
@@ -294,6 +322,7 @@ struct SetupWizardView: View {
         self.prefetchedProfiles = prefetchedProfiles
         self.prefetchedSettings = prefetchedSettings
         self.onDone = onDone
+        self.onLeave = onLeave
         self._step = State(initialValue: initialStep)
         self._profilesJson = State(initialValue: prefetchedProfiles)
         self._settingsList = State(initialValue: prefetchedSettings)
@@ -305,8 +334,9 @@ struct SetupWizardView: View {
         storageKey ?? SetupRules.accountStorageKey(account: stremio.account, guest: stremio.guest)
     }
 
+    /** The first time too: the profile in use can be made a Kids profile in step 2 */
     private var needsKidsGate: Bool {
-        explicitReopen && (stremio.viewer == nil || (isKids && !stremio.profilesLane.kidsUnlocked))
+        (explicitReopen && stremio.viewer == nil) || (isKids && !stremio.profilesLane.kidsUnlocked)
     }
 
     private var profilesData: ProfilesData? {
@@ -320,7 +350,8 @@ struct SetupWizardView: View {
         guard explicitReopen else { return true }
         return SetupRules.decideEntry(
             SetupEntryContext(
-                ready: stremio.ready,
+                // (it's open already: a page that starts again is waited for in here)
+                ready: true,
                 signedIn: signedIn,
                 guest: stremio.guest,
                 mustChoose: mustChoose,
@@ -336,7 +367,9 @@ struct SetupWizardView: View {
     }
 
     /** Whose wizard this is: a change of it asks for the profiles and settings again */
-    private var viewerSession: String { "\(stremio.profilesLane.generation):\(stremio.veraTag(stremio.viewer) ?? "")" }
+    private var viewerSession: String {
+        "\(stremio.profilesLane.generation):\(stremio.veraTag(stremio.viewer) ?? ""):\(stremio.veraSignOutSeq)"
+    }
     private var canManage: Bool { profilesData?.canManage ?? true }
     private var activeSteps: [SetupWizardStep] { SetupRules.steps(signedIn: signedIn, canManage: canManage) }
     /** The addons of who is watching now: a list of the viewer before says nothing */
@@ -356,7 +389,7 @@ struct SetupWizardView: View {
                         profilesReloads += 1
                         settingsReloads += 1
                     },
-                    onCancel: { closeWizard() }
+                    onCancel: { if let onLeave { onLeave() } else { closeWizard() } }
                 )
             } else if !reopenAllowed {
                 EmptyState(
@@ -376,30 +409,29 @@ struct SetupWizardView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(needsKidsGate ? .visible : .hidden, for: .navigationBar)
         .toolbar(needsKidsGate ? .visible : .hidden, for: .tabBar)
-        .task(id: "\(profilesReloads):\(needsKidsGate):\(viewerSession)") {
-            guard !needsKidsGate else { return }
+        .task(id: "\(profilesReloads):\(needsKidsGate):\(viewerSession):\(stremio.ready)") {
+            guard !needsKidsGate, stremio.ready else { return }
             if profilesJson == nil || profilesReloads > 0 {
+                profilesFailed = false
                 let session = stremio.profileWriteSession
-                if let fresh = await stremio.veraProfiles(), stremio.profileWriteSession == session {
-                    profilesJson = fresh
-                }
+                let fresh = await stremio.veraProfiles()
+                guard !Task.isCancelled, stremio.profileWriteSession == session else { return }
+                if let fresh { profilesJson = fresh } else { profilesFailed = true }
             }
         }
-        .task(id: "\(settingsReloads):\(needsKidsGate):\(viewerSession)") {
-            guard !needsKidsGate else { return }
+        .task(id: "\(settingsReloads):\(needsKidsGate):\(viewerSession):\(stremio.ready)") {
+            guard !needsKidsGate, stremio.ready else { return }
             if settingsList == nil || settingsReloads > 0 {
                 let session = stremio.profileWriteSession
-                let fresh = await stremio.settings()
-                guard stremio.profileWriteSession == session else { return }
+                let fresh = await stremio.answeredSettings()
+                guard !Task.isCancelled, stremio.profileWriteSession == session, let fresh else { return }
                 if !fresh.isEmpty || settingsList == nil {
                     settingsList = fresh
                 }
             }
         }
-        .onAppear {
-            if addonBundle == nil, stremio.ready {
-                stremio.page.resend()
-            }
+        .onChange(of: "\(stremio.ready):\(viewerSession)", initial: true) { _, _ in
+            if addonBundle == nil, stremio.ready { stremio.page.resend() }
         }
         .onChange(of: "\(signedIn):\(canManage):\(step.rawValue)") { _, _ in
             if step != .returning && !SetupRules.isActiveFullStep(step, signedIn: signedIn, canManage: canManage) {
@@ -411,15 +443,14 @@ struct SetupWizardView: View {
                 SetupStore.shared.setPendingStep(current, for: key)
             }
         }
-        .onChange(of: stremio.profilesLane.generation) { _, _ in
+        .onChange(of: viewerSession) { _, _ in
             closeSheets()
             // (another viewer's from here on)
             profilesJson = nil
             settingsList = nil
-            if addonBundle == nil, stremio.ready { stremio.page.resend() }
         }
         // (locked again, as after the page went away: nothing stays open over the lock)
-        .onChange(of: needsKidsGate) { _, locked in if locked { closeSheets() } }
+        .onChange(of: needsKidsGate || !reopenAllowed) { _, locked in if locked { closeSheets() } }
         .onChange(of: scenePhase) { _, phase in if phase == .background { editPin = nil } }
         .fullScreenCover(isPresented: $showShareEnter, onDismiss: {
             stremio.loadAddons()
@@ -558,7 +589,7 @@ struct SetupWizardView: View {
                         kidsUnlocked: kidsUnlocked,
                         addonsSettled: addonsSettled,
                         streamAddons: streamAddons,
-                        totalAddonCount: max(settledAddons.count, stremio.installedAddons.count),
+                        totalAddonCount: settledAddons.count,
                         onUseShareCode: { showShareEnter = true },
                         onBrowseAddons: {
                             stremio.loadAddons()
@@ -576,6 +607,8 @@ struct SetupWizardView: View {
                 case .profile:
                     ProfileStep(
                         profiles: profilesData,
+                        failed: profilesFailed,
+                        onRetry: { profilesReloads += 1 },
                         onEdit: { editTarget = $0 },
                         onAddProfile: { showAddProfile = true },
                         onSetPin: { showSetPin = true },
@@ -692,6 +725,9 @@ struct SetupWizardView: View {
         withAnimation(VeraMotion.calm(reduceMotion, VeraMotion.out(VeraMotion.ui))) {
             step = next
         }
+        // (what didn't come before: a busy page may answer now)
+        if profilesJson == nil { profilesReloads += 1 }
+        if settingsList == nil { settingsReloads += 1 }
         // (once the step is there: VoiceOver starts at its top)
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(400))
@@ -934,6 +970,8 @@ private struct AddonsStep: View {
 private struct ProfileStep: View {
     @Environment(\.dynamicTypeSize) private var textSize
     var profiles: ProfilesData?
+    var failed: Bool
+    var onRetry: () -> Void
     var onEdit: (ProfileItem) -> Void
     var onAddProfile: () -> Void
     var onSetPin: () -> Void
@@ -970,6 +1008,9 @@ private struct ProfileStep: View {
                                 .foregroundStyle(Dx.muted)
                                 .padding(.top, VeraSpace.xs)
                         }
+                    } else if failed {
+                        ReachFailure(title: "Couldn't load your profiles", text: "Try again in a moment.", retry: onRetry)
+                            .padding(.top, VeraSpace.xl)
                     } else {
                         Loading()
                             .padding(.top, VeraSpace.xl)
@@ -1252,11 +1293,19 @@ private struct AddProfileWizardSheet: View {
             createdId = id
             let saved = await stremio.veraSaveProfile(id, change: ["kids": kidsAge], pin: pin, expectedGeneration: gen, expectedViewerTag: whoTag)
             guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
+            if let saved, saved.bool("needPin") || saved.bool("wrongPin") {
+                saving = false
+                askPinWhy = saved.text("why") ?? "Setting the age limit needs the parental PIN."
+                pinWrong = saved.bool("wrongPin") ? (ProfilePolicy.pinLockoutMessage(from: saved) ?? "That isn't the parental PIN.") : nil
+                return
+            }
             if saved?.bool("ok") != true {
                 saving = false
+                askPinWhy = nil
                 problem = saved?.text("error") ?? "Profile added, but couldn't set the Kids age limit."
                 return
             }
+            if let pin, !pin.isEmpty { onVerifiedPin(pin) }
         }
         saving = false
         VeraHaptics.confirm()
@@ -1448,10 +1497,14 @@ private struct SetupApiKeySheet: View {
         }
         .onChange(of: stremio.profileWriteSession) { _, _ in clearDraft() }
         .onDisappear { clearDraft() }
+        .onChange(of: problem) { _, words in
+            if let words { UIAccessibility.post(notification: .announcement, argument: words) }
+        }
     }
 
     private func clearDraft() {
         reveal = false
+        problem = nil
         draft = ""
     }
 

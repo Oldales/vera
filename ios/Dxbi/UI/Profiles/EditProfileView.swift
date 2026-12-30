@@ -10,6 +10,7 @@ struct EditProfileView: View {
     @Environment(Stremio.self) private var stremio
     @Environment(\.dynamicTypeSize) private var textSize
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
 
     var id: String
     var initialProfiles: ProfilesData? = nil
@@ -132,11 +133,9 @@ struct EditProfileView: View {
         .task { await load() }
         .onChange(of: stremio.profilesLane.generation) { _, _ in closeOnSessionChange() }
         .onChange(of: stremio.veraTag(stremio.viewer)) { _, _ in closeOnSessionChange() }
-        .onDisappear {
-            verifiedPin = nil
-            pinInput = ""
-            deletePinInput = ""
-        }
+        .onDisappear { forgetPin() }
+        // (the phone may be in other hands when Vera comes back)
+        .onChange(of: scenePhase) { _, phase in if phase == .background { forgetPin() } }
         .sheet(isPresented: $choosingPicture) {
             if let d = profiles {
                 PictureChooserView(
@@ -713,6 +712,12 @@ struct EditProfileView: View {
         } else {
             dismiss()
         }
+    }
+
+    private func forgetPin() {
+        verifiedPin = nil
+        pinInput = ""
+        deletePinInput = ""
     }
 
     private func finish(changed: Bool) {
