@@ -204,6 +204,43 @@ describe("a diary too big to open in one request", () => {
     assert.ok(size < 400 * 1024, `${size} characters: a row can have 2 MB`);
   }));
 
+  test("a full part stays full when another viewer has the same ids", withWorker({}, async (it) => {
+    await uploadAll(it, Array.from({ length: NUMBERS.PART_LINES }, (_, n) => line(n, { id: inPart(7, n) })));
+    const { recent } = await it.stored();
+    const free = recent.map((copy) => copy.id);
+    if (!free.length) { // (all of it was moved into its part: a change of a line makes it a recent one)
+      await it.ask("upload", { lines: [0, 1, 2].map((n) => line(n, { id: inPart(7, n), seconds: 5, editedAt: T })) });
+      free.push(...(await it.stored()).recent.map((copy) => copy.id));
+    }
+    const held = free.slice(0, 5);
+    assert.ok(held.length > 0 && held.every((key) => contract.partOf(key) === 7), "some of it is still recent");
+    const answer = await it.ask("upload", { lines: held.map((key, n) => line(n, { id: key, viewer: "kid" })) });
+    assert.deepEqual([...new Set(statuses(answer))], ["full"]);
+  }));
+
+  test("what deletes leave empty doesn't pile up", withWorker({}, async (it, clock) => {
+    for (let round = 0; round < 12; round++) {
+      clock.at(clock.now() + HOUR);
+      const fresh = { start: clock.now() - 2, end: clock.now() - 1, editedAt: clock.now() };
+      assert.deepEqual([...new Set(statuses(await it.ask("upload", { lines: many(round * 60, round * 60 + 60, fresh) })))], ["accepted"]);
+      clock.at(clock.now() + HOUR);
+      await it.ask("deleteAll", { viewers: ["main"] });
+    }
+    const { recent, info } = await it.stored();
+    assert.equal(info.count, 0);
+    assert.ok(recent.length <= 4 * NUMBERS.RECENT_LINES, `${recent.length} empty ones`);
+  }));
+
+  test("Delete all pressed again and again reaches every part", withWorker({}, async (it, clock) => {
+    await uploadAll(it, [0, 1, 2].flatMap((part) => Array.from({ length: 800 }, (_, n) => line(n, { id: inPart(part, part * 1000 + n), viewer: "kid" }))));
+    for (let n = 0; n < 8; n++) {
+      clock.at(clock.now() + 1000);
+      await it.ask("deleteAll", { viewers: ["main"] });
+    }
+    const { info } = await it.stored();
+    assert.ok(info.jobs.length <= 3, `${info.jobs.length} still wait`);
+  }));
+
   test("LINES counts, twice over while a Delete all is still being done", withWorker({}, async (it) => {
     await it.ask("upload", { lines: many(0, 3) });
     const count = async (n, jobs = []) => {
@@ -260,6 +297,33 @@ describe("along with a sync", () => {
     }, "a");
     assert.deepEqual([status, "diary" in body, body.share], [200, false, { owner: false, member: false }]);
     assert.equal(it.db.dump().length, 1);
+  }));
+
+  test("a device can still sync when D1 takes no more writes today", async () => {
+    let full = false;
+    await withWorker({ wrap: (db) => ({ ...db, async batch(list) {
+      if (full && list.some((s) => /^(INSERT|UPDATE|DELETE)/.test(s.sql))) throw new Error("D1_ERROR: too many writes today");
+      return db.batch(list);
+    } }) }, async (it, clock) => {
+      await it.along(undefined, "a", [{ k: "viewers", t: T, v: { list: [] } }]);
+      const { salt } = await it.pull();
+      clock.at(T + 30 * DAY); // (the visit is noted again)
+      full = true;
+      const { status, body } = await it.post("/sync", { protocol: 2, partial: true, pack: 1, since: 0, entries: [], diary: diary({ salt, lines: [line(1)] }) }, "a");
+      assert.deepEqual([status, body.entries?.length, "diary" in body], [200, 1, false]);
+    })();
+  });
+
+  test("a viewer to be emptied by now comes first, and the lines wait", withWorker({}, async (it, clock) => {
+    await it.ask("upload", { lines: [line(1), line(2, { viewer: "kid" })] });
+    await it.ask("hideViewer", { viewer: "kid" });
+    const { salt, cursor } = await it.pull();
+    clock.at(T + 31 * DAY);
+    const answer = (await it.along(diary({ salt, cursor, sentAt: clock.now(), lines: [line(3)] }))).diary;
+    assert.deepEqual([answer.behind, "results" in answer], [true, false]);
+    const after = await it.pull(cursor);
+    assert.equal(after.viewers[0].state, "deleted");
+    assert.ok((await it.along(diary({ salt, cursor: after.cursor, sentAt: clock.now(), lines: [line(3)] }))).diary.results);
   }));
 
   test("a film costs no request of its own and hardly a row", withWorker({}, async (it, clock) => {

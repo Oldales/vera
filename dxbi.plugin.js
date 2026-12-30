@@ -27073,7 +27073,7 @@ const veraDiaryMerge = (() => {
       viewer: row.viewer, rawId: row.rawId ?? theirs.rawId ?? null, seq: Math.max(row.seq || 0, theirs.seq || 0),
       ...(unsent.length ? { unsent, ...only(row, ["rejected"]) } : {}), ...only(row, ["classPending", "streamStubs"]),
     };
-    if (C.isTombstone(out)) return without(out, ["classPending", "streamStubs"]);
+    if (C.isTombstone(out)) return strip(without(out, ["classPending", "streamStubs"]), 0, skew);
     out.adult = joinClass(row.adult, theirs.adult);
     if (!C.isTombstone(theirs)) Object.assign(out, only(theirs, ["name", "type"]));
     if (session === theirs) for (const key of MAY_BE_CUT) if (missing(out[key]) && !missing(row[key])) out[key] = row[key];
@@ -27123,11 +27123,12 @@ const veraDiaryMerge = (() => {
   };
   // One group of lines that overlap, as WatchDiarySpec's addSpan: each adds only what it played outside the part that is
   // covered already, and a group is never shorter than its longest line. It is shown as its first line
-  const asGroup = ({ lines, from, to, played }) => {
+  const asGroup = ({ lines, from, to, played }, skew) => {
     if (lines.length === 1) return lines[0];
-    const [first] = lines, opinion = latest("opinion", lines.filter(hasOpinion), 0);
+    const [first] = lines, opinion = latest("opinion", lines.filter(hasOpinion), skew);
+    const by = opinion && writerOf(opinion, "opinion");
     return {
-      ...without(first, OPINION), ...only(opinion || {}, OPINION), end: first.start + Math.round(to - from),
+      ...without(first, OPINION), ...without(only(opinion || {}, OPINION), ["opinionBy"]), ...(by && by !== first.device ? { opinionBy: by } : {}), end: first.start + Math.round(to - from),
       seconds: Math.round(played / 1000), finished: lines.some((line) => line.finished),
     };
   };
@@ -27150,11 +27151,11 @@ const veraDiaryMerge = (() => {
           group.played = Math.max(group.played + Math.max(0, played - (Math.min(group.to, to) - from)), played);
           group.to = Math.max(group.to, to);
         } else {
-          if (group) out.push(asGroup(group));
+          if (group) out.push(asGroup(group, skew));
           group = { lines: [line], from, to, played };
         }
       }
-      out.push(asGroup(group));
+      out.push(asGroup(group, skew));
     }
     return out;
   };

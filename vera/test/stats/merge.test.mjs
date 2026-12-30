@@ -217,3 +217,29 @@ describe("overlapping playback", () => {
     assert.deepEqual(countOnce(lines), lines);
   });
 });
+
+describe("what the review of the server found", () => {
+  const taken = (mine, theirs, skew = 0) => mergeLines(mine, theirs, { pulled: true, cutOf: () => 0, skew, device: "phone" });
+
+  test("a clear on a tombstone goes with a later delete, whichever side has it", () => {
+    const mine = tombstone(T, { ...rated("", T + 5 * M, { opinionBy: "phone" }), unsent: ["opinion"], rawId: "opinion:tt1", seq: 1 });
+    delete mine.serverOpinionAt;
+    const one = taken(mine, tombstone(T + 9 * M, { seq: 5 }));
+    assert.deepEqual(one, tombstone(T + 9 * M, { rawId: "opinion:tt1", seq: 5 }));
+    const waiting = { ...tombstone(T + 9 * M, { rawId: "opinion:tt1", seq: 1 }), unsent: ["delete"] };
+    delete waiting.serverDeletedAt;
+    const other = taken(waiting, tombstone(T, { ...rated("", T + 5 * M, { opinionBy: "tv" }), seq: 5 }));
+    assert.deepEqual([other.opinion, other.deletedAt, other.unsent], [undefined, T + 9 * M, ["delete"]]);
+    for (const row of [one, other]) assert.equal(contract.validateLine(row).ok, true);
+  });
+
+  test("lines counted once show the newest rating by the server's clock, and whose it is", () => {
+    const hour = 60 * M;
+    const sent = session(rated("like", T + 1000));
+    const here = session({ id: "b".repeat(64), device: "tv", opinion: "dislike", opinionAt: T - hour + 2000 });
+    for (const key of ["serverStart", "serverEnd", "serverEditedAt"]) delete here[key];
+    Object.assign(here, { start: T - hour + M, end: T + 30 * M, editedAt: T + 30 * M });
+    const [one, ...more] = countOnce([sent, here], hour);
+    assert.deepEqual([more.length, one.opinion, one.opinionBy, one.device], [0, "dislike", "tv", "phone"]);
+  });
+});

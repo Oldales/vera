@@ -141,8 +141,10 @@ export default {
         let read;
         try { read = await readWith(attempt ? [] : [...extra, ...(diary?.reads || [])]); }
         catch (error) {
-          if (!diary || attempt || !String(error?.message).includes("no such table: diary_")) throw error;
-          diary = null; // (a server that wasn't migrated: no answer about it)
+          // A server that wasn't migrated: no answer about it. Nor when it is all there is to save: a device can still read
+          // when D1's writes for the day are used up
+          if (!diary || attempt || (entries.length && !String(error?.message).includes("no such table: diary_"))) throw error;
+          diary = null;
           read = await readWith(extra);
         }
         if (extra.length && !attempt) sharing = read.extra[0].results?.[0];

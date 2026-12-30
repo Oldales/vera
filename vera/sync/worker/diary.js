@@ -16,11 +16,11 @@ const DIARY_ALL = JSON.stringify(Array.from({ length: DIARY_N.PARTS }, (_, part)
 // ---- What is stored, read ----
 
 const diaryHead = (db, account) => db.prepare("SELECT rev, salt, seq, due, info, recent FROM diary_heads WHERE account = ?").bind(account);
-/** The parts in `parts`, as many of them with their lines as fit in `open` (the first one always does). With something waiting
- *  (due) every part comes, those without their lines. */
+/** The parts in `parts`, as many of them with their lines as fit in `open` (the first one always does), those that have waited
+ *  longest for a job first. With something waiting (due) every part comes, those without their lines. */
 const diaryParts = (db, account, parts, open = DIARY_OPEN) => db.prepare(
-  "SELECT part, seq, done, CASE WHEN wanted AND before < ?3 THEN lines END AS lines FROM (" +
-  "SELECT *, SUM(wanted * LENGTH(lines)) OVER (ORDER BY part) - LENGTH(lines) AS before FROM (" +
+  "SELECT part, seq, done, CASE WHEN wanted AND (before = 0 OR before + LENGTH(lines) <= ?3) THEN lines END AS lines FROM (" +
+  "SELECT *, SUM(wanted * LENGTH(lines)) OVER (ORDER BY done, part) - LENGTH(lines) AS before FROM (" +
   "SELECT part, seq, done, lines, part IN (SELECT value FROM json_each(?2)) AS wanted FROM diary_parts WHERE account = ?1 AND part IN (" +
   "SELECT value FROM json_each(CASE WHEN EXISTS (SELECT 1 FROM diary_heads WHERE account = ?1 AND due IS NOT NULL) THEN ?4 ELSE ?2 END)" +
   "))) ORDER BY part",
@@ -156,10 +156,11 @@ function diaryClose(state, n) {
 /** Before a save. `recent` past RECENT_LINES gives the lines of its fullest part away; far past it, those of every open part.
  *  Then parts that have a job waiting get it: all that were read, else one. */
 async function diaryTidy(state) {
-  const lines = (rows) => rows.reduce((n, copy) => n + copy.lines.length, 0);
+  // (one that a delete left empty stays for the older copy in its part, and takes room too)
+  const room = (copy) => Math.max(1, copy.lines.length), lines = (rows) => rows.reduce((n, copy) => n + room(copy), 0);
   if (lines([...state.recent.values()]) > DIARY_N.RECENT_LINES) {
     const fresh = new Map();
-    for (const [id, copy] of state.recent) fresh.set(DIARY.partOf(id), (fresh.get(DIARY.partOf(id)) || 0) + copy.lines.length);
+    for (const [id, copy] of state.recent) fresh.set(DIARY.partOf(id), (fresh.get(DIARY.partOf(id)) || 0) + room(copy));
     const [fullest] = [...fresh].reduce((a, b) => (b[1] > a[1] ? b : a));
     await diaryOpen(state, fullest);
     diaryClose(state, fullest);
@@ -168,7 +169,8 @@ async function diaryTidy(state) {
     }
   }
   if (!state.jobs.length) return;
-  const behind = [...state.parts].filter(([, part]) => part && part.done < diaryLast(state)).map(([n]) => n);
+  const behind = [...state.parts].filter(([, part]) => part && part.done < diaryLast(state))
+    .sort(([, a], [, b]) => a.done - b.done).map(([n]) => n);
   const read = behind.filter((n) => diaryOpenNow(state.parts.get(n)));
   for (const n of read.length ? read : behind.slice(0, 1)) diaryCatchUp(state, await diaryOpen(state, n));
   const parts = [...state.parts.values()].filter((part) => part && !(part.save && !part.copies.size));
@@ -245,7 +247,9 @@ const diaryOps = {
       if (!checked.ok) { answer("rejected", checked.reason); continue; }
       const viewer = diaryKept(state, sent.viewer), tombstone = DIARY.isTombstone(sent);
       if (state.viewers.get(viewer)?.state === "deleted") { answer("rejected", DIARY.REJECT.VIEWER_DELETED); continue; }
-      if (!state.recent.has(sent.id) && !diaryOpenNow(state.parts.get(DIARY.partOf(sent.id)))) { answer("later"); continue; }
+      // One that is new needs its part too, to know how many lines are in it
+      const recent = state.recent.get(sent.id)?.lines.some((line) => line.viewer === viewer);
+      if (!recent && !diaryOpenNow(state.parts.get(DIARY.partOf(sent.id)))) { answer("later"); continue; }
       const first = (await read(sent.id)).lines.find((line) => line.viewer === viewer)?.serverStart;
       const { id, ...line } = { ...DIARY.stamped(sent, { sentAt, now, first }), viewer };
       if (viewer !== sent.viewer && !tombstone) line.madeUnder = sent.viewer;
@@ -258,9 +262,9 @@ const diaryOps = {
     // Only a line that is new here can be one too many. While a job waits the count can be too high (LINES)
     const changed = new Map(), held = new Map();
     let count = state.count;
-    const inPart = (n) => {
+    const inPart = async (n) => {
       if (!held.has(n)) {
-        const copies = [...(state.parts.get(n)?.copies || [])].filter(([id]) => !state.recent.has(id));
+        const copies = [...(await diaryOpen(state, n)).copies].filter(([id]) => !state.recent.has(id));
         const recent = [...state.recent].filter(([id]) => DIARY.partOf(id) === n);
         held.set(n, [...copies, ...recent].reduce((sum, [, copy]) => sum + copy.lines.length, 0));
       }
@@ -270,12 +274,12 @@ const diaryOps = {
       const before = changed.get(id) ?? (await read(id)).lines, after = diaryPut(before, left, cutOf);
       if (after.length > before.length) {
         const part = DIARY.partOf(id), tombstone = DIARY.isTombstone(left);
-        if (count >= DIARY_N.LINES * (tombstone || state.jobs.length ? 2 : 1) || inPart(part) >= DIARY_N.PART_LINES * (tombstone ? 2 : 1)) {
+        if (count >= DIARY_N.LINES * (tombstone || state.jobs.length ? 2 : 1) || await inPart(part) >= DIARY_N.PART_LINES * (tombstone ? 2 : 1)) {
           result.status = "full";
           continue;
         }
         count++;
-        held.set(part, inPart(part) + 1);
+        held.set(part, await inPart(part) + 1);
       }
       result.status = "accepted";
       changed.set(id, after);
@@ -465,6 +469,7 @@ function diaryAlong(db, account, sent, now) {
       if (!head || sent.salt !== head.salt || sent.cursor !== head.seq) return { ...about, behind: true };
       const state = await diaryState(db, account, head, rows, asked);
       diaryEmpty(state, now);
+      if (state.seq !== head.seq) return { ...about, behind: true }; // (its pull does that)
       const answer = await diaryOps.upload(state, { lines, sentAt: sent.sentAt }, now);
       if (state.changed) {
         await diaryTidy(state);
