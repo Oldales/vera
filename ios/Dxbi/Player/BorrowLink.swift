@@ -87,6 +87,14 @@ final class BorrowLink: BorrowBytes, @unchecked Sendable {
     private var knownSize: Int64 = -1
     private var lastStatus = 0
     private var unreachable = false
+    private var blocked = false
+
+    /** The player may not switch to it either: it isn't there, or isn't one it may play. */
+    var barred: Bool {
+        condition.lock()
+        defer { condition.unlock() }
+        return blocked || BorrowRules.gone(status: lastStatus, unreachable: unreachable)
+    }
 
     /** Its server can't be reached, or said the file isn't there. */
     var gone: Bool {
@@ -221,6 +229,7 @@ final class BorrowLink: BorrowBytes, @unchecked Sendable {
             do {
                 return try once(pieces: pieces)
             } catch let refused as BorrowRefused {
+                if refused == .blocked { condition.withLock { blocked = true } }
                 throw refused
             } catch let stopped as BorrowStopped {
                 throw stopped

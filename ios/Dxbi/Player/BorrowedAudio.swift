@@ -320,14 +320,15 @@ final class BorrowedAudio {
         // (another language on its way is called off, whatever comes of this one)
         stop()
         let turn = turns.pick()
-        remember(language)
         guard let track else {
+            remember(language)
             trackTurn = turn
             turns.found(of: turn, answer: .borrow)
             return true
         }
         let at = Self.us(getPosition())
         if plays || !asksAdult, BorrowRules.turnsNow(plays: plays, aheadMs: track.aheadUs(from: at) / 1000) {
+            remember(language)
             trackTurn = turn
             turns.found(of: turn, answer: .borrow)
             track.go(timeUs: at)
@@ -340,6 +341,7 @@ final class BorrowedAudio {
             var allowed = await self.stillAllowed()
             var ready = false
             if allowed, !Task.isCancelled, !self.released {
+                self.remember(language)
                 ready = await self.prime(track, until: Date().addingTimeInterval(Self.copyTimeoutSec))
                 allowed = await self.stillAllowed()
             }
@@ -376,6 +378,8 @@ final class BorrowedAudio {
     }
 
     private func stop() {
+        // (it was getting ready to be heard again: nobody reads it now)
+        if getting != nil, getting == has, turns.sound != .borrowed { track?.rest() }
         asking?.cancel()
         asking = nil
         trying?.close()
@@ -572,7 +576,7 @@ final class BorrowedAudio {
                         finish(track)
                     } catch {
                         // (nor may the player switch to it instead)
-                        if error as? BorrowRefused == .blocked || link.gone { noteLacking(copy.url) }
+                        if link.barred { noteLacking(copy.url) }
                         finish(nil)
                     }
                 }
@@ -587,7 +591,10 @@ final class BorrowedAudio {
         track.start()
 
         // 2. Enough of it from where the video is, before mpv gets it.
-        guard await prime(track, until: deadline) else { return nil }
+        guard await prime(track, until: deadline) else {
+            if link.barred { noteLacking(copy.url) }
+            return nil
+        }
         kept = true
         return track
     }
@@ -735,7 +742,11 @@ final class BorrowedAudio {
         guard !released, which === track else { return }
         let language = has
         let borrowedIds = drop()
-        guard turns.lost(of: trackTurn) else { return }
+        guard turns.lost(of: trackTurn) else {
+            // (the video's own sound plays: only the menu had it)
+            for id in borrowedIds { onRemoveAudio(id) }
+            return
+        }
 
         let fallbackId = ownAudioTrackId
             ?? getTracks().first(where: { $0.type == "audio" && !borrowedIds.contains($0.id) })?.id

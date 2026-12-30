@@ -145,10 +145,11 @@ final class BorrowTrack: @unchecked Sendable {
         go(timeUs: timeUs)
     }
 
-    /** The player plays another track for now. */
+    /** The player plays another track for now: what's being asked for is called off. */
     func rest() {
         condition.lock()
         wanted = false
+        link?.hurry()
         condition.unlock()
     }
 
@@ -191,9 +192,10 @@ final class BorrowTrack: @unchecked Sendable {
         dry = true
         jumpChunk = target
         begun = true
+        // (before the loader can take the jump: a stop that comes after it would stay, and nothing would be loaded any more)
+        link?.hurry()
         condition.broadcast()
         condition.unlock()
-        link?.hurry()
     }
 
     /** Sound without a gap after [timeUs], in microseconds; everything to EOF counts as a day. */
@@ -253,6 +255,13 @@ final class BorrowTrack: @unchecked Sendable {
             if !open() { return false }
         }
         return false
+    }
+
+    /** What's loaded doesn't begin at the start of the file: reading that would throw it away. */
+    var isPastStart: Bool {
+        condition.lock()
+        defer { condition.unlock() }
+        return (jumpChunk ?? windowStartChunk) > 0
     }
 
     func wakeReaders() {
@@ -378,14 +387,13 @@ final class BorrowTrack: @unchecked Sendable {
                 condition.unlock()
                 return
             }
+            link?.again()
             if needChunk0 && chunk0Cache == nil && !laterChunk0 && (jumpChunk ?? windowStartChunk) > 0 {
                 fetchChunk0 = true
-                link?.again()
             }
             if !fetchChunk0 {
                 toChunk = jumpChunk ?? (strayed ? highestContiguousChunk + 1 : nil)
                 strayed = false
-                if jumpChunk != nil { link?.again() }
                 jumpChunk = nil
                 aheadMs = aheadLocked() / 1000
                 filmBuf = filmBufMs
@@ -759,7 +767,7 @@ final class BorrowServer: @unchecked Sendable {
             let chunk: BorrowVirtualChunk
             // Serve cached chunk 0 directly for initial FFmpeg probe without disturbing a seeked BorrowTrack.
             if chunkIdx == 0, claimedReaderId == nil, let cached0 = track.cachedChunk0(),
-               (track.placeUs > 10_000_000 || (end - start) < 256 * 1024) {
+               (track.isPastStart || (end - start) < 256 * 1024) {
                 chunk = cached0
                 servedStart = true
             } else {

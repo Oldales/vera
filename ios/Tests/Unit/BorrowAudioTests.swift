@@ -717,8 +717,10 @@ final class BorrowAudioTests: XCTestCase {
         let server = try MockRangeServer(file: Data()) { _, _ in MockRangeServer.Response(code: 404, headers: [:], body: Data()) }
         let link = BorrowLink(url: URL(string: server.url)!, allowPrivate: true)
         XCTAssertFalse(link.gone)
+        XCTAssertFalse(link.barred)
         XCTAssertThrowsError(try link.read(at: 0, length: 10))
         XCTAssertTrue(link.gone)
+        XCTAssertTrue(link.barred)
         server.close()
     }
 
@@ -751,6 +753,7 @@ final class BorrowAudioTests: XCTestCase {
         func denied(_ url: String) {
             let link = BorrowLink(url: URL(string: url)!, allowPrivate: true, permits: { policy.permits($0) }, permitsName: { policy.permitsName($0) })
             XCTAssertThrowsError(try link.read(at: 0, length: 10), url) { XCTAssertEqual($0 as? BorrowRefused, .blocked, url) }
+            XCTAssertTrue(link.barred, url)
         }
         let file = Data(count: 1000)
         let server = try MockRangeServer(file: file) { path, _ in
@@ -983,6 +986,38 @@ final class BorrowAudioTests: XCTestCase {
             XCTAssertLessThan(Date().timeIntervalSince(asks), 4)
             XCTAssertEqual(reader.seeks.suffix(2), [Int(elsewhere / 2_000_000), 167])
         }
+    }
+
+    /** However a jump, a rest and the loader come between each other, a stop never stays: it goes on loading. */
+    func testNoStopOutlivesItsJump() throws {
+        final class Linked: BorrowChunkReader {
+            let steady = SteadyChunks()
+            let link: BorrowLink
+            init(_ link: BorrowLink) { self.link = link }
+            var layout: BorrowVirtualLayout { steady.layout }
+            var ended: Bool { steady.ended }
+            func seek(chunkIndex: Int) { steady.seek(chunkIndex: chunkIndex) }
+            func read(aheadMs: Int64, filmBufMs: Int64) throws -> [BorrowVirtualChunk]? {
+                try link.pause(ms: 0)
+                return try steady.read(aheadMs: aheadMs, filmBufMs: filmBufMs)
+            }
+        }
+        let link = BorrowLink(url: URL(string: "https://copy.invalid/v")!, permits: { _ in true }, permitsName: { _ in true })
+        let format = BorrowAudioFormat(lang: "spa", label: nil, codec: "aac", channels: 2, sampleRate: 48_000, commentary: false, notAlone: false, plays: true)
+        let track = BorrowTrack(reader: Linked(link), format: format, link: link) { XCTFail("unexpected loss: \($0)") }
+        defer { track.close() }
+        track.start()
+        for round in 1...400 {
+            let at = Int64(round % 200 + 1) * 2_000_000
+            if round % 3 == 0 { track.rest() }
+            track.prime(timeUs: at)
+            until("round \(round)") { track.aheadUs(from: at) >= 4_000_000 }
+            if track.aheadUs(from: at) < 4_000_000 { return }
+        }
+        XCTAssertTrue(track.isPastStart)
+        track.prime(timeUs: 0)
+        until("back at the start") { track.aheadUs(from: 0) >= 4_000_000 }
+        XCTAssertFalse(track.isPastStart)
     }
 
     /** What stopped loading has nothing left to play, also when it had been loaded to the end. */
