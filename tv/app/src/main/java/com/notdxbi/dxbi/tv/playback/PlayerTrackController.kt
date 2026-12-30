@@ -40,8 +40,12 @@ data class SubtitleChoice(
     /** The file marks it as the one to start with */
     val isDefault: Boolean = false,
     val isCommentary: Boolean = false,
+    val isCaption: Boolean = false,
+    val isBorrowed: Boolean = false,
 ) : VeraSubtitleInfo {
     override val forced: Boolean get() = isForced
+    override val caption: Boolean get() = isCaption
+    override val borrowed: Boolean get() = isBorrowed
 }
 
 /**
@@ -225,6 +229,14 @@ class PlayerTrackController(
     fun selectedAudio(): AudioTrackOption? =
         player.snapshot().audio.firstOrNull { it.isSupported && it.isSelected }
 
+    /** The spoken language when the playing audio is a dub (`audio != originalLanguage` or Borrow Audio); null otherwise. */
+    fun dubLanguage(): String? = dubLanguage(player.snapshot())
+
+    private fun dubLanguage(snap: TrackSnapshot): String? {
+        val playing = audioAsked ?: snap.audio.firstOrNull { it.isSupported && it.isSelected }
+        return VeraSubtitles.dubLanguage(playing?.lang, originalLanguage, borrowed = playing?.id == VeraStandbySlots.BORROWED_AUDIO_ID)
+    }
+
     fun subtitlesOn(): Boolean = player.snapshot().subtitlesOn
 
     fun selectedSubtitle(): SubtitleChoice? {
@@ -269,8 +281,10 @@ class PlayerTrackController(
         langs: List<String> = preferredLanguages(),
     ): List<Pair<String, List<Pair<SubtitleChoice, String>>>> = VeraSubtitles.byLanguage(all, langs)
 
-    fun bestSubtitle(language: String? = null, automatic: Boolean = false): SubtitleChoice? =
-        bestSubtitle(subtitleChoices(), language, automatic)
+    fun bestSubtitle(language: String? = null, automatic: Boolean = false): SubtitleChoice? {
+        val snap = player.snapshot()
+        return bestSubtitle(subtitleChoices(snap), language, automatic, dubLanguage(snap))
+    }
 
     fun pickAudio(option: AudioTrackOption) {
         if (!option.isSupported) return
@@ -387,10 +401,11 @@ class PlayerTrackController(
             !VeraSubtitles.isSigns(it) && !it.isCommentary && !isCommentaryLabel(it.label) &&
                 if (it.isLate) canShowLate && it.id !in failedLate else canShowAttached(it)
         }
+        val dubLang = dubLanguage(snap)
         return turnedOff?.let { id -> choices.firstOrNull { it.id == id } }
             // (within a language one that is there at once goes first, wherever the viewer last had theirs from)
             ?: preferredLanguages().firstNotNullOfOrNull { lang ->
-                ranked(choices.filter { VeraSubtitles.inLanguage(it, lang) }, saved, lang).map { it.first }.minByOrNull { it.isLate }
+                ranked(choices.filter { VeraSubtitles.inLanguage(it, lang) }, saved, lang, dubLang).map { it.first }.minByOrNull { it.isLate }
             }
     }
 
@@ -470,10 +485,10 @@ class PlayerTrackController(
     private fun autoChoices(snap: TrackSnapshot): List<SubtitleChoice> =
         subtitleChoices(snap).filter { subsTouched || !it.isLate || it.id !in failedLate }
 
-    private fun bestSubtitle(choices: List<SubtitleChoice>, language: String?, automatic: Boolean): SubtitleChoice? {
+    private fun bestSubtitle(choices: List<SubtitleChoice>, language: String?, automatic: Boolean, dubLanguage: String? = null): SubtitleChoice? {
         val wanted = language?.takeIf { it.isNotEmpty() } ?: subtitleLanguage.takeIf { it.isNotEmpty() }
         val second = if (language.isNullOrEmpty()) subtitleLanguage2.takeIf { it.isNotEmpty() } else null
-        return VeraSubtitles.best(choices, wanted, second, automatic) { it.isLate }
+        return VeraSubtitles.best(choices, wanted, second, automatic, dubLanguage) { it.isLate }
     }
 
     private fun applySubtitle(choice: SubtitleChoice) {
@@ -680,7 +695,7 @@ class PlayerTrackController(
             ranked(snap, saved, lang).firstOrNull { it.second != SubtitleFit.NONE && it.second != SubtitleFit.SIGNS }
         }?.let { return it.first }
         settings?.let { lang -> ranked(snap, saved, lang).firstOrNull { it.second != SubtitleFit.NONE } }?.let { return it.first }
-        return bestSubtitle(autoChoices(snap), remembered ?: settings, automatic = false)
+        return bestSubtitle(autoChoices(snap), remembered ?: settings, automatic = false, dubLanguage(snap))
     }
 
     /** The language subtitles should be in: the one remembered for this title, else Stremio's when the setting
@@ -712,18 +727,41 @@ class PlayerTrackController(
         else -> SubtitleFit.NONE
     }
 
-    private fun ranked(snap: TrackSnapshot, saved: SavedSubtitles?, target: String) = ranked(autoChoices(snap), saved, target)
+    private fun ranked(snap: TrackSnapshot, saved: SavedSubtitles?, target: String) = ranked(autoChoices(snap), saved, target, dubLanguage(snap))
 
     /** Every subtitle with its fit, best first; within a fit: the remembered kind (full or signs-only, then
-     *  where it came from), one the video has already (a late one has to be read first), the file's own first. */
-    private fun ranked(choices: List<SubtitleChoice>, saved: SavedSubtitles?, target: String): List<Pair<SubtitleChoice, SubtitleFit>> {
+     *  where it came from), dub-matching tracks when audio is a dub in the same language, one the video has
+     *  already (a late one has to be read first), the file's own first, and regular before CC/SDH when not a dub. */
+    private fun ranked(
+        choices: List<SubtitleChoice>,
+        saved: SavedSubtitles?,
+        target: String,
+        dubLanguage: String? = null,
+    ): List<Pair<SubtitleChoice, SubtitleFit>> {
         val signs = saved?.signs == true
+        val dubKey = VeraSubtitleStart.spoken(dubLanguage)
         return choices.map { it to fitOf(it, saved, target) }.sortedWith(compareBy(
             { -it.second.rank },
             { if (VeraSubtitles.isSigns(it.first) == signs) 0 else 1 },
             { if (saved?.source == null || saved.source == it.first.source) 0 else 1 },
+            {
+                val c = it.first
+                val dub = !signs && dubKey.isNotEmpty() && VeraSubtitles.inLanguage(c, dubKey)
+                if (!dub) 0
+                else when {
+                    c.borrowed && VeraSubtitles.isDubCaption(c) -> 0
+                    c.borrowed -> 1
+                    VeraSubtitles.isDubCaption(c) -> 2
+                    else -> 3
+                }
+            },
             { if (it.first.isLate) 1 else 0 },
             { it.first.source },
+            {
+                val c = it.first
+                val dub = !signs && dubKey.isNotEmpty() && VeraSubtitles.inLanguage(c, dubKey)
+                if (dub) 0 else if (VeraSubtitles.isDubCaption(c)) 1 else 0
+            },
         ))
     }
 

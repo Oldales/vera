@@ -1670,4 +1670,60 @@ class PlayerTrackControllerTest {
         for (tag in listOf(null, "", "und", "mul", "zxx", "mis", "qaa", "xx")) assertEquals(SpokenAudio.UNKNOWN, kind("eng", tag))
         assertEquals(SpokenAudio.UNKNOWN, kind("", "ja"))
     }
+
+    @Test
+    fun dubAudioPrefersBorrowedThenCaptionSubtitlesWhileOriginalPrefersRegular() {
+        val regular = SubtitleChoice("s:0", 1, 0, "en", "English", source = VeraSubtitles.IN_FILE)
+        val sdh = SubtitleChoice("s:1", 1, 1, "en", "English [CC]", source = VeraSubtitles.IN_FILE, isCaption = true)
+        val borrowedSub = SubtitleChoice(com.notdxbi.dxbi.tv.playback.VeraStandbySlots.BORROWED_SUBTITLE_ID, 1, 2, "en", "English", source = VeraSubtitles.IN_FILE, isBorrowed = true)
+
+        // Original audio (English film with English audio): regular comes ahead of CC/SDH even if SDH is listed first.
+        val origPlayer = FakePlayer(TrackSnapshot(
+            audio = listOf(audio(0, "en", isSelected = true)),
+            subtitles = listOf(sdh, regular),
+            subtitlesOn = false,
+            hasAnyTracks = true,
+        ))
+        val origCtrl = PlayerTrackController(
+            player = origPlayer, prefs = FakePrefs(), clock = FakeClock(), scheduler = FakeScheduler(),
+            subtitleMenuLanguage = "eng", subtitlesStartOff = true, originalLanguage = "en",
+        )
+        assertNull(origCtrl.dubLanguage())
+        assertEquals(PlayerTrackController.ToggleSubtitleResult.TURNED_ON, origCtrl.toggleSubtitles())
+        assertEquals(listOf(regular), origPlayer.selectedSubtitles)
+
+        // Dubbed audio (Japanese anime playing English dub): CC/SDH beats regular on CC toggle.
+        val dubPlayer = FakePlayer(TrackSnapshot(
+            audio = listOf(audio(0, "en", isSelected = true), audio(1, "ja", isSelected = false)),
+            subtitles = listOf(regular, sdh),
+            subtitlesOn = false,
+            hasAnyTracks = true,
+        ))
+        val dubCtrl = PlayerTrackController(
+            player = dubPlayer, prefs = FakePrefs(), clock = FakeClock(), scheduler = FakeScheduler(),
+            subtitleMenuLanguage = "eng", subtitlesStartOff = true, originalLanguage = "ja",
+        )
+        assertEquals("eng", dubCtrl.dubLanguage())
+        assertEquals(PlayerTrackController.ToggleSubtitleResult.TURNED_ON, dubCtrl.toggleSubtitles())
+        assertEquals(listOf(sdh), dubPlayer.selectedSubtitles)
+
+        // Borrow Audio active: borrowed copy's subtitle beats in-file CC/SDH and regular.
+        val borrowAudio = AudioTrackOption(
+            id = com.notdxbi.dxbi.tv.playback.VeraStandbySlots.BORROWED_AUDIO_ID,
+            groupIndex = 0, trackIndex = 0, lang = "en", label = null, isSelected = true,
+        )
+        val borrowPlayer = FakePlayer(TrackSnapshot(
+            audio = listOf(borrowAudio),
+            subtitles = listOf(regular, sdh, borrowedSub),
+            subtitlesOn = false,
+            hasAnyTracks = true,
+        ))
+        val borrowCtrl = PlayerTrackController(
+            player = borrowPlayer, prefs = FakePrefs(), clock = FakeClock(), scheduler = FakeScheduler(),
+            subtitleMenuLanguage = "eng", subtitlesStartOff = true, originalLanguage = "",
+        )
+        assertEquals("eng", borrowCtrl.dubLanguage())
+        assertEquals(PlayerTrackController.ToggleSubtitleResult.TURNED_ON, borrowCtrl.toggleSubtitles())
+        assertEquals(listOf(borrowedSub), borrowPlayer.selectedSubtitles)
+    }
 }

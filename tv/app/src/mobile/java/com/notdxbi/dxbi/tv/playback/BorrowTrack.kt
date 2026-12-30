@@ -17,6 +17,7 @@ import java.io.IOException
 @OptIn(UnstableApi::class)
 class BorrowTrack(
     private val reader: BorrowReader, format: Format, private val listener: VeraSoundListener?, private val link: BorrowLink?,
+    val subtitles: BorrowSubtitles? = null,
     private val lost: (IOException) -> Unit,
 ) {
     val format: Format = format.buildUpon().setId(ID).setSelectionFlags(0).build()
@@ -31,6 +32,7 @@ class BorrowTrack(
     /** Where the player is going: sound well before it isn't kept */
     private var from = 0L
     private var jump: Long? = null
+    private var subSeekEpoch = 0L
     private var wanted = false
     private var playingFromUs = Long.MAX_VALUE
     private var firstReadUs = Long.MAX_VALUE
@@ -46,6 +48,7 @@ class BorrowTrack(
 
     fun close() {
         synchronized(lock) { closed = true; samples.clear(); at = 0; lock.notifyAll() }
+        subtitles?.close()
         link?.close()
     }
 
@@ -93,6 +96,7 @@ class BorrowTrack(
             from = timeUs
             jump = timeUs
             begun = true
+            subSeekEpoch = subtitles?.beginSeek() ?: 0L
             link?.hurry()
             lock.notifyAll()
         }
@@ -118,16 +122,22 @@ class BorrowTrack(
         while (true) {
             var ahead = 0L
             var to: Long? = null
+            var epoch = 0L
             synchronized(lock) {
                 while (!closed && !wanted) lock.wait()
                 if (closed) return
                 to = jump
                 jump = null
+                epoch = subSeekEpoch
                 if (to != null) link?.again()
                 ahead = if (samples.isEmpty()) 0 else (samples.last().timeUs - samples[minOf(at, samples.size - 1)].timeUs) / 1000
             }
             try {
-                to?.let { reader.seek(it); listener?.jumped() }
+                to?.let {
+                    reader.seek(it)
+                    listener?.jumped()
+                    subtitles?.seekReady(epoch)
+                }
                 val more = reader.read(ahead)
                 synchronized(lock) {
                     if (closed) return
@@ -135,6 +145,7 @@ class BorrowTrack(
                     if (more != null) take(more)
                     tell()
                     ended = reader.ended
+                    if (ended) subtitles?.markEnded(epoch)
                     if (more == null || ended) lock.wait(REST_MS)
                 }
             } catch (e: BorrowStopped) {
@@ -217,7 +228,7 @@ class BorrowTrack(
 
     companion object {
         /** The track's id in the player's lists */
-        const val ID = "vera:borrowed"
+        const val ID = VeraStandbySlots.BORROWED_AUDIO_ID
         private const val NEAR_US = 150_000L
         private const val BEHIND_US = 20_000_000L
         private const val REST_MS = 500L

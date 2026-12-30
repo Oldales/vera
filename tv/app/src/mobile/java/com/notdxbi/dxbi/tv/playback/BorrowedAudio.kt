@@ -77,7 +77,8 @@ class BorrowedAudio(
     private var starvedMs = 0L
     private var started = false
 
-    fun sources(all: MediaSource.Factory): MediaSource.Factory = if (possible) BorrowSource(all).also { sources = it } else all
+    fun sources(all: MediaSource.Factory): MediaSource.Factory =
+        if (possible) BorrowSource(all, delayUs = { host.subtitleDelayUs }).also { sources = it } else all
 
     private val moves = object : Player.Listener {
         override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
@@ -175,6 +176,8 @@ class BorrowedAudio(
     fun pickOwn() {
         turns.pickOwn()
         stop()
+        sources?.clearSubtitle()
+        exo?.let(::clearSelectedBorrowSub)
         prefs.borrowed = null
     }
 
@@ -185,6 +188,7 @@ class BorrowedAudio(
         stop()
         trackTurn = turns.pick()
         turns.found(trackTurn, BorrowTurns.Answer.BORROW)
+        sources?.activateSubtitle(track?.subtitles)
         remember(language)
     }
 
@@ -311,10 +315,37 @@ class BorrowedAudio(
         val pieces = at >= 0 && same && link.read(listOf(BorrowPiece(0, 16), BorrowPiece(4096, 16))).size == 2
         Log.i(TAG, "a copy of ${file.durationMs} ms for $videoMs, sound $at of ${file.sounds.size}")
         if (!BorrowRules.fits(videoMs, BorrowFound(opened = true, spoken = at >= 0, lengthMs = file.durationMs, pieces = pieces))) return null
+        val subAt = BorrowRules.subtitleTrack(file.subtitles.map { subInfo(it) }, language)
+        val subs = if (subAt >= 0) {
+            BorrowSubtitles(
+                file.subtitles[subAt],
+                VeraSubtitleClean.parserFactory(signs = true),
+                fallbackLanguage = language.code,
+            )
+        } else null
         var made: BorrowTrack? = null
-        made = BorrowTrack(file.reader(at), file.sounds[at], listener, link) { e -> host.activity.runOnUiThread { made?.let { lost(it, e) } } }
+        made = BorrowTrack(
+            file.reader(at, subAt, subs?.let { s -> { sample -> s.add(sample) } }),
+            file.sounds[at],
+            listener,
+            link,
+            subs,
+        ) { e -> host.activity.runOnUiThread { made?.let { lost(it, e) } } }
         return made
     }
+
+    private fun subInfo(f: Format) = BorrowSubtitleTrack(
+        lang = f.language,
+        label = f.label,
+        supported = BorrowSubtitles.supports(f.sampleMimeType),
+        forced = f.selectionFlags and C.SELECTION_FLAG_FORCED != 0,
+        caption = f.roleFlags and (
+            C.ROLE_FLAG_CAPTION or
+                C.ROLE_FLAG_DESCRIBES_MUSIC_AND_SOUND or
+                C.ROLE_FLAG_TRANSCRIBES_DIALOG
+            ) != 0,
+        commentary = PlayerTrackController.isCommentaryLabel(f.label) || f.roleFlags and C.ROLE_FLAG_COMMENTARY != 0,
+    )
 
     private fun plays(f: Format): Boolean = f.sampleMimeType in PHONES_PLAY || CastFfmpegDecoder.plays(f.sampleMimeType) && f.sampleMimeType !in NOT_ALONE
 
@@ -331,7 +362,9 @@ class BorrowedAudio(
         has = language
         remember(language)
         val useFfmpeg = sources.hasFfmpeg && new.format.sampleMimeType in FFMPEG_COMPILED
+        clearSelectedBorrowSub(exo)
         val slotGroup = sources.activate(new, useFfmpeg)
+        sources.activateSubtitle(new.subtitles)
         val liveGroup = exo.currentTracks.groups
             .firstOrNull { it.type == C.TRACK_TYPE_AUDIO && it.mediaTrackGroup.id == slotGroup.id }
             ?.mediaTrackGroup
@@ -342,6 +375,17 @@ class BorrowedAudio(
         }
         old?.close()
         host.flash("${language.name} audio", 2000)
+    }
+
+    /** Clears an active borrowed subtitle selection when switching away from its borrowed audio track. */
+    private fun clearSelectedBorrowSub(exo: ExoPlayer) {
+        val borrowSubActive = exo.trackSelectionParameters.overrides.keys.any { VeraStandbySlots.isBorrowTextSlot(it.id) } ||
+            exo.currentTracks.groups.any { it.type == C.TRACK_TYPE_TEXT && it.isSelected && VeraStandbySlots.isBorrowTextSlot(it.mediaTrackGroup.id) }
+        if (!borrowSubActive) return
+        exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
+            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+            .build()
     }
 
     private fun choose(exo: ExoPlayer, sound: TrackSelectionOverride?) {
@@ -370,6 +414,7 @@ class BorrowedAudio(
         which.close()
         track = null
         sources?.clear()
+        clearSelectedBorrowSub(exo)
         has = null
         starvedMs = 0
         if (!turns.lost(trackTurn)) return

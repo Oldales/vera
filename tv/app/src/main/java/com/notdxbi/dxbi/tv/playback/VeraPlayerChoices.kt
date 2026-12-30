@@ -52,6 +52,10 @@ interface VeraSubtitleInfo {
     val source: Int
     /** "Forced" (signs and foreign lines only) */
     val forced: Boolean
+    /** Closed captions / SDH / hearing-impaired flag from the container or player */
+    val caption: Boolean get() = false
+    /** Comes from the other copy lending Borrow Audio */
+    val borrowed: Boolean get() = false
 }
 
 /** The audio that plays, next to the viewer's subtitle language */
@@ -181,6 +185,7 @@ object VeraSubtitles {
 
     private val SIGNS_LABEL = Regex("""\b(signs?|songs?|forced)\b|\bs\s*&\s*s\b""", RegexOption.IGNORE_CASE)
     private val FULL_LABEL = Regex("""\b(full|dialog(ue)?s?)\b""", RegexOption.IGNORE_CASE)
+    private val DUB_CAPTION_LABEL = Regex("""\b(sdh|cc|closed\s+captions?|hearing[\s-]+impaired|dub(title|titles|bed)?)\b""", RegexOption.IGNORE_CASE)
 
     /** A signs-only subtitle (signs, songs and foreign lines, not the dialogue): marked forced, or named so
      *  ("Signs & Songs", "English (Forced)", "S&S") without also saying it is full ("Full + Songs",
@@ -191,16 +196,55 @@ object VeraSubtitles {
         return SIGNS_LABEL.containsMatchIn(label) && !FULL_LABEL.containsMatchIn(label)
     }
 
+    /** An explicit dub, closed-caption, SDH or hearing-impaired full subtitle (never a signs-only track). */
+    fun isDubCaption(c: VeraSubtitleInfo): Boolean =
+        !isSigns(c) && (c.caption || DUB_CAPTION_LABEL.containsMatchIn(c.label.orEmpty()))
+
+    /** The spoken language when the playing audio is a dub (`audio != original`, or Borrow Audio is active);
+     *  null when playing the title's original language or when the languages aren't known (`LanguageMenuSpec.lean`). */
+    fun dubLanguage(audioLang: String?, originalLanguage: String?, borrowed: Boolean = false): String? {
+        val audio = VeraSubtitleStart.spoken(audioLang)
+        if (audio.isEmpty()) return null
+        if (borrowed) return audio
+        val orig = VeraSubtitleStart.spoken(originalLanguage)
+        return audio.takeIf { orig.isNotEmpty() && audio != orig }
+    }
+
+    /** Distance rank among full subtitles (`LanguageMenuSpec.lean`'s `subFar`):
+     *  - On a dub in the same language: borrowed copy (caption then plain) < explicit dub/CC/SDH (file -> stream -> addon) < regular (file -> stream -> addon).
+     *  - Otherwise: regular before CC/SDH within each source, closer source first. */
+    fun subtitleFar(c: VeraSubtitleInfo, dub: Boolean): Int {
+        val caption = isDubCaption(c)
+        return if (dub) {
+            when {
+                c.borrowed -> if (caption) 0 else 1
+                caption -> 2 + c.source
+                else -> 5 + c.source
+            }
+        } else {
+            if (c.borrowed) 6 else 2 * c.source + if (caption) 1 else 0
+        }
+    }
+
     /** The subtitle most likely in sync (PhoneControls.bestSubtitleChoice's order): the language [wanted], else
      *  [second]; not a signs-only one; with [automatic] (no press) one the player has already (a subtitle that
      *  came later is added by rebuilding the video: [isLate]); the file's own before the stream's before addons' */
-    fun <T : VeraSubtitleInfo> best(all: List<T>, wanted: String?, second: String?, automatic: Boolean, isLate: (T) -> Boolean): T? =
-        all.sortedWith(compareBy<T>(
+    fun <T : VeraSubtitleInfo> best(
+        all: List<T>,
+        wanted: String?,
+        second: String?,
+        automatic: Boolean,
+        dubLanguage: String? = null,
+        isLate: (T) -> Boolean,
+    ): T? {
+        val dubKey = VeraSubtitleStart.spoken(dubLanguage)
+        return all.sortedWith(compareBy<T>(
             { if (wanted != null && sameLanguage(it.lang, wanted)) 0 else if (second != null && sameLanguage(it.lang, second)) 1 else 2 },
             { if (isSigns(it)) 1 else 0 },
             { if (automatic && isLate(it)) 1 else 0 },
-            { it.source },
+            { subtitleFar(it, dubKey.isNotEmpty() && inLanguage(it, dubKey)) },
         )).firstOrNull()
+    }
 
     private fun rank(c: VeraSubtitleInfo, langs: List<String>) =
         langs.indexOfFirst { sameLanguage(c.lang, it) }.let { if (it < 0) langs.size else it }

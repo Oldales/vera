@@ -412,4 +412,49 @@ theorem ready_starts_at_once (place loaded moved : Nat) (h : readyMs ≤ loaded 
   unfold startMs
   omega
 
+/-! ## 8. Matching subtitles from the borrowed copy
+
+  When the borrowed copy also carries a full text subtitle track in the borrowed language, it is read alongside the borrowed
+  audio and offered through a standby text slot while that borrowed audio plays. Bitmap subtitles, signs-only tracks, and
+  other languages are skipped, and the borrowed subtitle disappears as soon as playback returns to the video's own sound or
+  the borrowed audio is lost. -/
+
+structure BorrowSubCandidate where
+  text : Bool       -- supported text format (SRT, ASS, VTT, TX3G, MP4VTT, TTML), never bitmap
+  sameLang : Bool   -- in the borrowed audio language
+  full : Bool       -- not signs-only, forced, or commentary
+  caption : Bool    -- explicit dub / CC / SDH
+  regionRank : Nat  -- 0 = exact region match, 1 = unspecified, 2 = other region
+  deriving DecidableEq
+
+def borrowsSub (c : BorrowSubCandidate) : Bool := c.text && c.sameLang && c.full
+
+def borrowSubRank (c : BorrowSubCandidate) : Nat :=
+  (if c.caption then 0 else 4) + min c.regionRank 2
+
+/-- Only full text subtitles in the borrowed language may be borrowed. -/
+theorem borrowed_sub_requires_text_full_same_lang (c : BorrowSubCandidate) (h : borrowsSub c = true) :
+    c.text = true ∧ c.sameLang = true ∧ c.full = true := by
+  simp [borrowsSub] at h
+  exact ⟨h.1.1, h.1.2, h.2⟩
+
+/-- Among eligible borrowed subtitle tracks, an explicit caption/SDH track beats a plain one regardless of region. -/
+theorem borrowed_sub_caption_first (a b : BorrowSubCandidate) (ha : a.caption = true) (hb : b.caption = false) :
+    borrowSubRank a < borrowSubRank b := by
+  simp [borrowSubRank, ha, hb]
+  omega
+
+/-- A borrowed subtitle slot is offered only while its borrowed audio is active and selected. -/
+def subActive (p : Player) (audioSlot selectedAudio : Option Nat) (hasSub : Bool) : Bool :=
+  match p.sound, audioSlot with
+  | .borrowed _, some slot => selectedAudio == some slot && hasSub
+  | _, _ => false
+
+/-- Returning to the video's own audio or losing the borrowed sound deactivates the borrowed subtitle at once. -/
+theorem borrowed_sub_gone_when_own_or_lost (p : Player) (slot selected : Option Nat) (t : Nat) (hasSub : Bool)
+    (h : p.sound = .borrowed t) :
+    subActive (step p .pickOwn) slot selected hasSub = false ∧
+    subActive (step p (.lost t)) slot selected hasSub = false := by
+  cases slot <;> simp [subActive, step, h]
+
 end BorrowAudio

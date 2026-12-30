@@ -8,6 +8,18 @@ data class BorrowLanguage(val name: String, val code: String, val region: String
 /** A sound track, as far as choosing one goes */
 data class BorrowSpoken(val lang: String?, val label: String?, val plays: Boolean, val commentary: Boolean = false)
 
+/** A subtitle track in a borrowed copy, as far as choosing a matching full text track goes (`BorrowAudioSpec.lean` section 8). */
+data class BorrowSubtitleTrack(
+    override val lang: String?,
+    override val label: String?,
+    val supported: Boolean,
+    override val forced: Boolean = false,
+    override val caption: Boolean = false,
+    val commentary: Boolean = false,
+) : VeraSubtitleInfo {
+    override val source: Int get() = VeraSubtitles.IN_FILE
+}
+
 /** What opening another copy found */
 data class BorrowFound(val opened: Boolean, val spoken: Boolean, val lengthMs: Long, val pieces: Boolean)
 
@@ -62,6 +74,24 @@ object BorrowRules {
             val t = tracks[i]
             t.plays && !t.commentary && !described(t.label) && VeraSubtitleStart.spoken(t.lang) == VeraSubtitleStart.spoken(want.code)
         }.minByOrNull { i -> when (region(tracks[i])) { want.region -> 0; null -> 1; else -> 2 } } ?: -1
+
+    /** The best full text subtitle track in the borrowed copy for [want] (`BorrowAudioSpec.lean` section 8):
+     *  never bitmap, signs-only, forced or commentary; prefers explicit dub/CC/SDH then matching region; -1 when none. */
+    fun subtitleTrack(tracks: List<BorrowSubtitleTrack>, want: BorrowLanguage): Int {
+        val wantCode = VeraSubtitleStart.spoken(want.code)
+        if (wantCode.isEmpty()) return -1
+        return tracks.indices.filter { i ->
+            val t = tracks[i]
+            val spoken = VeraSubtitleStart.spoken(t.lang)
+            t.supported && !t.commentary && !described(t.label) && !VeraSubtitles.isSigns(t) &&
+                (spoken == wantCode || (spoken.isEmpty() && VeraSubtitles.inLanguage(t.copy(lang = null), want.code)))
+        }.minByOrNull { i ->
+            val t = tracks[i]
+            val captionScore = if (VeraSubtitles.isDubCaption(t)) 0 else 4
+            val regionScore = when (region(BorrowSpoken(t.lang, t.label, plays = true))) { want.region -> 0; null -> 1; else -> 2 }
+            captionScore + regionScore
+        } ?: -1
+    }
 
     /** None of a file's tracks is in this language in a kind the phone plays, whatever its name says */
     fun lacks(tracks: List<BorrowSpoken>, want: BorrowLanguage) =

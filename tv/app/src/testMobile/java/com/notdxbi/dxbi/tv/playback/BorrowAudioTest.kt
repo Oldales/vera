@@ -13,6 +13,7 @@ import androidx.media3.extractor.SeekMap
 import androidx.media3.extractor.TrackOutput
 import androidx.media3.extractor.mkv.MatroskaExtractor
 import androidx.media3.extractor.mp4.Mp4Extractor
+import androidx.media3.extractor.text.CuesWithTiming
 import androidx.media3.extractor.text.SubtitleParser
 import java.io.ByteArrayOutputStream
 import java.net.InetAddress
@@ -580,5 +581,290 @@ class BorrowAudioTest {
         assertEquals(0L, heard.first())
         assertEquals(heard.sorted().distinct(), heard.toList())
         track.close()
+    }
+
+    // ---- Matching subtitles from the borrowed copy
+
+    @Test fun borrowedSubtitleSelectionPrefersFullCaptionInBorrowedLanguage() {
+        fun s(lang: String?, label: String? = null, supported: Boolean = true, forced: Boolean = false, caption: Boolean = false, commentary: Boolean = false) =
+            BorrowSubtitleTrack(lang, label, supported, forced, caption, commentary)
+        val english = BorrowLanguage("English", "eng")
+        val latin = BorrowLanguage("Spanish (Latino)", "spa", "latin")
+
+        // Skips bitmap (supported=false), forced/signs, commentary, wrong language; picks caption ahead of regular.
+        assertEquals(
+            4,
+            BorrowRules.subtitleTrack(
+                listOf(
+                    s("eng", "English", supported = false),
+                    s("eng", "Signs & Songs"),
+                    s("eng", "Forced", forced = true),
+                    s("eng", "English", commentary = true),
+                    s("eng", "English [CC]", caption = true),
+                    s("eng", "English"),
+                ),
+                english,
+            ),
+        )
+        // Prefers matching region when caption status ties.
+        assertEquals(
+            1,
+            BorrowRules.subtitleTrack(
+                listOf(s("es-ES", "Español"), s("es-419", "Español (Latinoamérica)")),
+                latin,
+            ),
+        )
+        // Falls back to regular full track when no caption track exists, and -1 when none matches.
+        assertEquals(1, BorrowRules.subtitleTrack(listOf(s("fra", "French"), s("eng", "English")), english))
+        assertEquals("und-tagged track named English [CC] still matches", 0, BorrowRules.subtitleTrack(listOf(s("und", "English [CC]")), english))
+        assertEquals(-1, BorrowRules.subtitleTrack(listOf(s("fra", "French"), s("eng", "Signs & Songs")), english))
+    }
+
+    @Test fun mkvWalkExtractsSubtitleBlockGroupsAndZlibPayloads() {
+        fun vint(v: Int) = byteArrayOf((0x40 or (v shr 8)).toByte(), v.toByte())
+        fun blockElem(elemId: Int, trackNum: Int, relTime: Int, payload: ByteArray): ByteArray =
+            byteArrayOf(elemId.toByte()) + vint(4 + payload.size) +
+                byteArrayOf((0x80 or trackNum).toByte(), (relTime shr 8).toByte(), relTime.toByte(), 0) + payload
+        fun durationElem(ms: Int): ByteArray =
+            byteArrayOf(0x9B.toByte(), 0x82.toByte(), (ms shr 8).toByte(), ms.toByte())
+        fun group(vararg parts: ByteArray): ByteArray {
+            val inner = parts.fold(ByteArray(0)) { acc, p -> acc + p }
+            return byteArrayOf(0xA0.toByte()) + vint(inner.size) + inner
+        }
+        val cluster = byteArrayOf(0x1F, 0x43, 0xB6.toByte(), 0x75, 0x01, -1, -1, -1, -1, -1, -1, -1, 0xE7.toByte(), 0x82.toByte(), 0x03, 0xE8.toByte()) // time=1000ms
+        val audioBlk = blockElem(0xA3, trackNum = 2, relTime = 0, payload = byteArrayOf(7, 8))
+        val sub1 = group(blockElem(0xA1, trackNum = 3, relTime = 500, payload = "Hello dub".toByteArray()), durationElem(2000))
+        val sub2 = group(durationElem(1500), blockElem(0xA1, trackNum = 3, relTime = 3000, payload = "Second line".toByteArray()))
+        val file = cluster + audioBlk + sub1 + sub2
+
+        for (step in listOf(16, 48, 4096)) {
+            val walk = BorrowMkv.Walk(
+                0, 0, file.size.toLong(),
+                track = BorrowMkv.Track(2, 0, null),
+                scale = 1_000_000,
+                sub = BorrowMkv.Track(3, 0, null),
+            )
+            var steps = 0
+            while (!walk.done) {
+                val p = walk.want(step)
+                walk.feed(file.copyOfRange(p.at.toInt(), p.end.toInt()), step)
+                assertTrue(++steps < 100)
+            }
+            assertEquals(1, walk.out.size)
+            assertEquals(2, walk.subOut.size)
+            assertEquals(1_500_000L, walk.subOut[0].timeUs)
+            assertEquals(2_000_000L, walk.subOut[0].durationUs)
+            assertEquals("Hello dub", String(walk.subOut[0].data))
+            assertEquals(4_000_000L, walk.subOut[1].timeUs)
+            assertEquals(1_500_000L, walk.subOut[1].durationUs)
+            assertEquals("Second line", String(walk.subOut[1].data))
+        }
+
+        // Zlib-compressed MKV subtitle payload
+        val rawText = "Compressed subtitle line".toByteArray()
+        val deflater = java.util.zip.Deflater().apply { setInput(rawText); finish() }
+        val buf = ByteArray(256)
+        val compLen = deflater.deflate(buf)
+        deflater.end()
+        val compFile = cluster + group(blockElem(0xA1, trackNum = 3, relTime = 100, payload = buf.copyOf(compLen)), durationElem(1000))
+        val zWalk = BorrowMkv.Walk(0, 0, compFile.size.toLong(), BorrowMkv.Track(2, 0, null), 1_000_000, BorrowMkv.Track(3, 0, null, zlib = true))
+        zWalk.feed(compFile, 4096)
+        assertEquals(1, zWalk.subOut.size)
+        assertEquals("Compressed subtitle line", String(zWalk.subOut[0].data))
+    }
+
+    @Test fun borrowSubtitlesParsesSrtAndAssAndServesStreamWithMoveAndEos() {
+        val seen = ArrayList<Pair<String, String>>()
+        val jvmFactory = object : SubtitleParser.Factory {
+            override fun supportsFormat(format: Format) = BorrowSubtitles.supports(format.sampleMimeType)
+            override fun getCueReplacementBehavior(format: Format) = Format.CUE_REPLACEMENT_BEHAVIOR_MERGE
+            override fun create(format: Format) = object : SubtitleParser {
+                override fun getCueReplacementBehavior() = Format.CUE_REPLACEMENT_BEHAVIOR_MERGE
+                override fun parse(
+                    data: ByteArray,
+                    offset: Int,
+                    length: Int,
+                    outputOptions: SubtitleParser.OutputOptions,
+                    output: androidx.media3.common.util.Consumer<CuesWithTiming>,
+                ) {
+                    val raw = String(data, offset, length, Charsets.UTF_8)
+                    seen += (format.sampleMimeType.orEmpty() to raw)
+                    val cue = androidx.media3.common.text.Cue.Builder().setText(raw).build()
+                    output.accept(CuesWithTiming(listOf(cue), C.TIME_UNSET, C.TIME_UNSET))
+                }
+            }
+        }
+        val encode: (List<androidx.media3.common.text.Cue>, Long) -> ByteArray = { list, _ ->
+            list.joinToString("\n") { it.text?.toString().orEmpty() }.toByteArray()
+        }
+
+        val srtFormat = Format.Builder()
+            .setSampleMimeType(MimeTypes.APPLICATION_SUBRIP)
+            .setLanguage("en")
+            .setLabel("English [CC]")
+            .setRoleFlags(C.ROLE_FLAG_CAPTION)
+            .build()
+        val subs = BorrowSubtitles(srtFormat, jvmFactory, encode)
+        assertEquals(VeraStandbySlots.BORROWED_SUBTITLE_ID, subs.format.id)
+        assertEquals(MimeTypes.APPLICATION_MEDIA3_CUES, subs.format.sampleMimeType)
+        assertEquals(MimeTypes.APPLICATION_SUBRIP, subs.format.codecs)
+        subs.add(BorrowSubSample(2_000_000L, 3_000_000L, "<i>First line</i>".toByteArray()))
+        subs.add(BorrowSubSample(2_000_000L, 3_000_000L, "<i>First line</i>".toByteArray())) // deduped
+        subs.add(BorrowSubSample(10_000_000L, 2_000_000L, "Second line".toByteArray()))
+        assertEquals(2, subs.cueCount())
+        assertTrue(seen[0].second.contains("00:00:00,000 --> 00:00:01,000\n<i>First line</i>"))
+
+        val stream = subs.Stream(fromUs = 3_000_000L, delayUs = 0L)
+        val holder = androidx.media3.exoplayer.FormatHolder()
+        val buf = androidx.media3.decoder.DecoderInputBuffer(androidx.media3.decoder.DecoderInputBuffer.BUFFER_REPLACEMENT_MODE_NORMAL)
+        assertEquals(C.RESULT_FORMAT_READ, stream.readData(holder, buf, 0))
+        assertEquals(VeraStandbySlots.BORROWED_SUBTITLE_ID, holder.format?.id)
+        // First cue (2s..5s) is still showing at 3s
+        assertEquals(C.RESULT_BUFFER_READ, stream.readData(holder, buf, 0))
+        assertEquals(2_000_000L, buf.timeUs)
+        assertEquals(C.RESULT_BUFFER_READ, stream.readData(holder, buf, 0))
+        assertEquals(10_000_000L, buf.timeUs)
+        assertEquals(C.RESULT_NOTHING_READ, stream.readData(holder, buf, 0))
+
+        // Seek / delay move replays cues from new position
+        stream.move(9_000_000L, 500_000L)
+        assertEquals(500_000L, stream.delayUs)
+        assertEquals(C.RESULT_BUFFER_READ, stream.readData(holder, buf, 0))
+        assertEquals(10_000_000L, buf.timeUs)
+
+        // End of stream once reader ends
+        subs.markEnded()
+        assertEquals(C.RESULT_BUFFER_READ, stream.readData(holder, buf, 0))
+        assertTrue(buf.isEndOfStream)
+
+        // Backward seek after EOF resets ended, drops stale future cues, and ignores late pre-seek samples until seekReady
+        val epoch = subs.beginSeek()
+        stream.move(1_000_000L, 0L)
+        subs.add(BorrowSubSample(20_000_000L, 2_000_000L, "Stale future line".toByteArray()))
+        assertEquals("not EOS and no stale cue while seek is in flight", C.RESULT_NOTHING_READ, stream.readData(holder, buf, 0))
+        subs.seekReady(epoch)
+        subs.add(BorrowSubSample(1_500_000L, 2_000_000L, "Line 1\n\nLine 2".toByteArray()))
+        assertEquals(C.RESULT_BUFFER_READ, stream.readData(holder, buf, 0))
+        assertEquals(1_500_000L, buf.timeUs)
+        assertTrue("blank lines collapsed so multi-paragraph cue is kept", seen.last().second.contains("Line 1\nLine 2"))
+
+        // ASS Matroska block formatting wraps ReadOrder,... into a timed Dialogue line
+        val assHeader = "[Script Info]\nScriptType: v4.00+\n"
+        val assFormatLine = "Format: Start, End, ReadOrder, Layer, Style, Name, MarginL, MarginR, MarginV, Effect, Text"
+        val assFormat = Format.Builder()
+            .setSampleMimeType(MimeTypes.TEXT_SSA)
+            .setLanguage("en")
+            .setInitializationData(listOf(assFormatLine.toByteArray(), assHeader.toByteArray()))
+            .build()
+        val assSubs = BorrowSubtitles(assFormat, jvmFactory, encode)
+        assSubs.add(BorrowSubSample(5_000_000L, 2_500_000L, "1,0,Default,,0,0,0,,Hello ASS dub".toByteArray()))
+        assertEquals(1, assSubs.cueCount())
+        assertEquals("Dialogue: 0:00:05.00,0:00:07.50,1,0,Default,,0,0,0,,Hello ASS dub", seen.last().second)
+
+        // TX3G skips 2-byte empty clear samples
+        val tx3gFormat = Format.Builder().setSampleMimeType(MimeTypes.APPLICATION_TX3G).setLanguage("en").build()
+        val tx3gSubs = BorrowSubtitles(tx3gFormat, jvmFactory, encode)
+        tx3gSubs.add(BorrowSubSample(1_000_000L, 1_000_000L, byteArrayOf(0, 0)))
+        assertEquals(0, tx3gSubs.cueCount())
+        tx3gSubs.add(BorrowSubSample(2_000_000L, 2_000_000L, byteArrayOf(0, 2, 'H'.code.toByte(), 'i'.code.toByte())))
+        assertEquals(1, tx3gSubs.cueCount())
+
+        // Undetermined/empty container tag inherits fallbackLanguage so downstream menus & PlayerTrackController match it.
+        val undSubs = BorrowSubtitles(
+            Format.Builder().setSampleMimeType(MimeTypes.APPLICATION_SUBRIP).setLanguage("und").setLabel("Spanish [CC]").build(),
+            jvmFactory,
+            encode,
+            fallbackLanguage = "spa",
+        )
+        assertEquals("es", undSubs.format.language)
+        assertEquals("spa", VeraSubtitleStart.spoken(undSubs.format.language))
+        undSubs.close()
+
+        assSubs.close()
+        tx3gSubs.close()
+        subs.close()
+    }
+
+    @Test fun realMkvExtractsSubtitlesAndHearingImpairedFlag() {
+        val raw = file("subs.mkv")
+        val open = BorrowFile.open(Bytes(raw))
+        assertEquals(1, open.sounds.size)
+        assertEquals(2, open.subtitles.size)
+        val srt = open.subtitles[0]
+        val ass = open.subtitles[1]
+        assertEquals(MimeTypes.APPLICATION_SUBRIP, srt.sampleMimeType)
+        assertEquals("en", srt.language)
+        assertEquals("English [CC]", srt.label)
+        assertTrue("MKV FlagHearingImpaired propagates into roleFlags", srt.roleFlags and C.ROLE_FLAG_DESCRIBES_MUSIC_AND_SOUND != 0)
+        assertEquals(MimeTypes.TEXT_SSA, ass.sampleMimeType)
+        assertEquals("fr", ass.language)
+
+        // Read English SRT alongside audio (both ROUND and WHOLE modes)
+        for (ahead in listOf(20_000L, 0L)) {
+            val gotSubs = ArrayList<BorrowSubSample>()
+            val reader = open.reader(sound = 0, subtitle = 0, onSubtitle = gotSubs::add)
+            val audio = all(reader, ahead = ahead)
+            assertTrue(audio.isNotEmpty())
+            assertEquals("ahead=$ahead", 2, gotSubs.size)
+            assertEquals(1_000_000L, gotSubs[0].timeUs, 50_000)
+            assertEquals(2_000_000L, gotSubs[0].durationUs, 50_000)
+            assertEquals("Hello from MKV SRT", String(gotSubs[0].data).trim())
+            assertEquals(5_000_000L, gotSubs[1].timeUs, 50_000)
+            assertEquals(2_500_000L, gotSubs[1].durationUs, 50_000)
+            assertEquals("Second line in MKV", String(gotSubs[1].data).trim())
+        }
+
+        // Read French ASS alongside audio
+        val gotAss = ArrayList<BorrowSubSample>()
+        all(open.reader(sound = 0, subtitle = 1, onSubtitle = gotAss::add))
+        assertEquals(1, gotAss.size)
+        assertEquals(2_000_000L, gotAss[0].timeUs, 50_000)
+        assertTrue(String(gotAss[0].data).contains("Hello from MKV ASS"))
+    }
+
+    @Test fun realMp4ExtractsMovTextSubtitlesAlongsideAudio() {
+        val raw = file("subs.mp4")
+        val open = BorrowFile.open(Bytes(raw))
+        assertEquals(1, open.sounds.size)
+        assertEquals(1, open.subtitles.size)
+        val tx3g = open.subtitles[0]
+        assertEquals(MimeTypes.APPLICATION_TX3G, tx3g.sampleMimeType)
+        assertEquals("en", tx3g.language)
+
+        val gotSubs = ArrayList<BorrowSubSample>()
+        val audio = all(open.reader(sound = 0, subtitle = 0, onSubtitle = gotSubs::add))
+        assertTrue(audio.isNotEmpty())
+        val nonEmpty = gotSubs.filter { it.data.size > 2 }
+        assertEquals(2, nonEmpty.size)
+        assertTrue(String(nonEmpty[0].data, Charsets.UTF_8).contains("Hello from MKV SRT"))
+        assertTrue(String(nonEmpty[1].data, Charsets.UTF_8).contains("Second line in MKV"))
+        assertEquals(1_000_000L, nonEmpty[0].timeUs, 50_000)
+        assertEquals(5_000_000L, nonEmpty[1].timeUs, 50_000)
+    }
+
+    @Test fun mp4TransientSubtitleIoErrorDoesNotDropAudioBatch() {
+        val raw = file("subs.mp4")
+        var subReads = 0
+        val flaky = object : BorrowBytes {
+            override val size = raw.size.toLong()
+            override val left = Long.MAX_VALUE
+            override fun read(pieces: List<BorrowPiece>): List<ByteArray> {
+                // Header probe reads once at 0; first audio read succeeds; first subtitle read fails once.
+                val result = pieces.map { raw.copyOfRange(it.at.toInt(), minOf(it.end, size).toInt()) }
+                if (pieces.first().at > 0 && subReads++ == 1) throw java.io.IOException("transient subtitle glitch")
+                return result
+            }
+        }
+        val open = BorrowFile.open(flaky)
+        val wantAudio = truth(raw, mp4, 0)
+        val gotSubs = ArrayList<BorrowSubSample>()
+        val gotAudio = all(open.reader(sound = 0, subtitle = 0, onSubtitle = gotSubs::add))
+        assertTrue("subtitle IOException fired", subReads >= 2)
+        same(wantAudio, gotAudio, within = 25_000)
+        // Retried subtitles on the subsequent read also arrive without premature EOS
+        val nonEmpty = gotSubs.filter { it.data.size > 2 }
+        assertEquals(2, nonEmpty.size)
+        assertTrue(String(nonEmpty[0].data, Charsets.UTF_8).contains("Hello from MKV SRT"))
+        assertTrue(String(nonEmpty[1].data, Charsets.UTF_8).contains("Second line in MKV"))
     }
 }
