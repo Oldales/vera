@@ -349,7 +349,7 @@ internal class PlaybackHealthEngine(
     )
 
     // ---- Main-thread state
-    var network: String = "other"
+    @Volatile var network: String = "other"
         private set
     private var networkHandle: Long? = null
     private var networkSet = false

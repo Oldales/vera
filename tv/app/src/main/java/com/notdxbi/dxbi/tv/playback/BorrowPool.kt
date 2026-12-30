@@ -88,6 +88,7 @@ internal object BorrowPool {
         settleMs: Long = SETTLE_MS,
         atOnce: Int = BorrowRules.MOST_COPIES,
         nowMs: () -> Long = { System.nanoTime() / 1_000_000 },
+        onFirstFitting: ((BorrowOpened) -> Unit)? = null,
     ): BorrowOpenOutcome {
         val list = copies.take(BorrowRules.MOST_COPIES)
         if (list.isEmpty() || !stillAllowed()) {
@@ -155,6 +156,7 @@ internal object BorrowPool {
                             // (a last resort is no reason to stop waiting for a copy that sends pieces)
                             if (settleDeadlineMs == Long.MAX_VALUE && !item.sequentialOnly) {
                                 settleDeadlineMs = nowMs() + settleMs
+                                onFirstFitting?.invoke(item)
                             }
                         }
                     }

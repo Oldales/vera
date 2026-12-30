@@ -499,6 +499,14 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   notes from commits since the previous beta or release tag (`vera/beta-notes.mjs`; commits that touch only docs, tests
   or the `ios/install` website are left out: `NON_APP_PATHS`) for the GitHub pre-release, the
   bundled `whats-new.md` (`VERA_WHATS_NEW_FILE`), and SideStore's `vera-beta.json`.
+- **A beta builds on the last one.** Vera Beta installs the highest build number, whatever branch it came from, so a beta
+  has to hold all of `main` and all of the beta before it, also one still being built. `vera/beta-lineage.mjs` checks it
+  before anything is built (`BetaLineageSpec.lean`) and names the commits that are missing. Before pushing to
+  `beta/<name>`, merge `origin/main` and the newest `beta-*` tag (`git merge`, not cherry-pick: a commit is followed to
+  its pull request by its SHA). To leave something out on purpose, put `Beta-drops: <sha> <why>` in a commit message.
+- **Work only in a beta isn't done.** What the owner keeps gets a pull request to `main`, from the same commits.
+- **Look before you build:** run `git fetch` and `python tools/unlanded.py <words>` before starting a feature. It lists
+  branches and folders with work `main` doesn't have, so nothing gets built twice. Say so when it finds something.
 - Upstream dx.bi is tracked in `vera/UPSTREAM` and the `upstream` remote
   (`https://github.com/notdxbi/dxbi-stremio`). Merge or cherry-pick upstream changes on purpose, and port any upstream
   edit inside a `VERA:BEGIN..END` block into its module under `vera/` before syncing.

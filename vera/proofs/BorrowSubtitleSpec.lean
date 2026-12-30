@@ -428,4 +428,61 @@ def tapCounts (now moved : Nat) : Bool := decide (moved + settleMs ≤ now)
 theorem not_while_they_move (moved d : Nat) (h : d < settleMs) : tapCounts (moved + d) moved = false := by simp [tapCounts]; omega
 theorem always_again (moved d : Nat) (h : settleMs ≤ d) : tapCounts (moved + d) moved = true := by simp [tapCounts]; omega
 
+/-! ## 11. One-pass cluster header length inference (`inferHeaderLen`)
+
+  An EBML Cluster header is always 5..12 bytes (4-byte ID `0x1F43B675` + 1..8-byte VINT size).
+  Reading from `cluster + 5 + place` with 7 extra bytes covers every possible header length `h ∈ [5..12]`.
+  Testing ALL 8 candidate header lengths with structural invariants that every well-formed subtitle block
+  satisfies (`valid hTrue = true`) and accepting ONLY a unique match guarantees zero false positives;
+  0 or ≥2 matches fall back to fetching the cluster's 12-byte header explicitly. -/
+
+def headerLengths : List Nat := [5, 6, 7, 8, 9, 10, 11, 12]
+
+def inferHeaderLen (valid : Nat → Bool) : Option Nat :=
+  match headerLengths.filter valid with
+  | [h] => some h
+  | _ => none
+
+theorem mem_headerLengths (h : Nat) (hLo : 5 ≤ h) (hHi : h ≤ 12) : h ∈ headerLengths := by
+  simp [headerLengths]
+  omega
+
+/-- **Unique match soundness**: if the true header length `hTrue ∈ [5..12]` always passes `valid`,
+    then any unique inferred match MUST equal `hTrue`. -/
+theorem unique_match_is_true_header (valid : Nat → Bool) (hTrue h : Nat)
+    (hLo : 5 ≤ hTrue) (hHi : hTrue ≤ 12) (hValid : valid hTrue = true)
+    (hInf : inferHeaderLen valid = some h) : h = hTrue := by
+  unfold inferHeaderLen at hInf
+  cases hf : headerLengths.filter valid with
+  | nil => simp [hf] at hInf
+  | cons a rest =>
+    cases rest with
+    | nil =>
+      simp [hf] at hInf
+      subst hInf
+      have hMem : hTrue ∈ headerLengths.filter valid :=
+        List.mem_filter.mpr ⟨mem_headerLengths hTrue hLo hHi, hValid⟩
+      rw [hf] at hMem
+      simp at hMem
+      exact hMem.symm
+    | cons b tl => simp [hf] at hInf
+
+/-- **Ambiguity always falls back**: if two distinct header lengths in `5..12` both pass `valid`,
+    `inferHeaderLen` returns `none` (forcing the explicit 12-byte cluster header fetch). -/
+theorem ambiguous_falls_back (valid : Nat → Bool) (h1 h2 : Nat)
+    (h1Lo : 5 ≤ h1) (h1Hi : h1 ≤ 12) (h2Lo : 5 ≤ h2) (h2Hi : h2 ≤ 12)
+    (hNe : h1 ≠ h2) (hv1 : valid h1 = true) (hv2 : valid h2 = true) :
+    inferHeaderLen valid = none := by
+  unfold inferHeaderLen
+  cases hf : headerLengths.filter valid with
+  | nil => rfl
+  | cons a rest =>
+    cases rest with
+    | nil =>
+      have m1 : h1 ∈ [a] := by rw [← hf]; exact List.mem_filter.mpr ⟨mem_headerLengths h1 h1Lo h1Hi, hv1⟩
+      have m2 : h2 ∈ [a] := by rw [← hf]; exact List.mem_filter.mpr ⟨mem_headerLengths h2 h2Lo h2Hi, hv2⟩
+      simp at m1 m2
+      exact absurd (m1.trans m2.symm) hNe
+    | cons b tl => rfl
+
 end BorrowSubtitle

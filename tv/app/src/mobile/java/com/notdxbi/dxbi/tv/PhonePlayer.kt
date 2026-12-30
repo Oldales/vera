@@ -157,6 +157,7 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
             onWait = veraPlayback::reloading,
             lineBps = veraPlayback::lineBps,
             filmBps = veraPlayback::filmBps,
+            mobileData = veraPlayback::isMobileData,
             onSubtitles = { copy, index, link -> (index as? BorrowSubtitleIndex)?.let { borrowedSubs.remember(copy, it, link.size, link.ledUrl, link.lastDispositions) } },
             onWorking = ::subtitlesWait,
             limits = BorrowLimits(behindBytes = BorrowTrack.behindBudgetBytes(activity.getSystemService(android.app.ActivityManager::class.java)?.isLowRamDevice == true)),

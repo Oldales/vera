@@ -431,6 +431,67 @@ theorem stream_ends_in_hop_or_done (ahead low left open_ : Nat) (more streams : 
     · rw [ite_eq_left hma]; exact ⟨hma.1, by omega⟩
     · rw [ite_eq_right hma]; trivial
 
+/-! ### Bounded first MKV read (`mayBurst`, `burstBytes`)
+
+  When priming an MKV donor from scratch on a fast line with plenty of film buffered (`filmBufMs ≥ 12.5 s`),
+  a single time- and size-bounded range read over `Front` replaces ~100 serial block-hopping RTTs inside the
+  first cluster. Hard-closing at `burstMaxMs` (2.5 s) guarantees the film stays at or above `filmLowMs` (10 s)
+  even if the film downloads 0 bytes during the burst, and stopping early at `readyMarginMs` (5.5 s) avoids
+  downloading beyond what priming needs. -/
+
+def burstMaxMs : Nat := 2500
+def burstFilmMinMs : Nat := filmLowMs + burstMaxMs
+def burstMaxBytes : Nat := 32 * 1024 * 1024
+def burstMobileMaxBytes : Nat := 8 * 1024 * 1024
+
+/-- Allowed only when not yet done, audio is below `readyMarginMs`, film has at least `12.5 s` buffered,
+    clock is under `2.5 s`, and half the measured line is at least 1.5× the donor bitrate (`3 * donorBps ≤ lineBps`). -/
+def mayBurst (ahead filmBufMs burstElapsedMs lineBps donorBps : Nat) (burstDone : Bool) : Bool :=
+  !burstDone &&
+  decide (ahead < readyMarginMs) &&
+  decide (burstFilmMinMs ≤ filmBufMs) &&
+  decide (burstElapsedMs < burstMaxMs) &&
+  decide (0 < lineBps) &&
+  decide (0 < donorBps) &&
+  decide (donorBps * 3 ≤ lineBps)
+
+/-- Even if the film receives zero bytes for the entire `burstMaxMs` window, its buffer never drops below `filmLowMs`. -/
+theorem burst_preserves_film_low (ahead filmBufMs burstElapsedMs lineBps donorBps : Nat) (burstDone : Bool)
+    (h : mayBurst ahead filmBufMs burstElapsedMs lineBps donorBps burstDone = true) :
+    filmLowMs ≤ filmBufMs - burstMaxMs := by
+  simp only [mayBurst, Bool.and_eq_true, decide_eq_true_eq] at h
+  have hBuf : burstFilmMinMs ≤ filmBufMs := h.1.1.1.1.2
+  unfold burstFilmMinMs at hBuf
+  omega
+
+theorem burst_stops_at_ready_margin (ahead filmBufMs burstElapsedMs lineBps donorBps : Nat) (burstDone : Bool)
+    (h : readyMarginMs ≤ ahead) :
+    mayBurst ahead filmBufMs burstElapsedMs lineBps donorBps burstDone = false := by
+  have hNot : ¬ ahead < readyMarginMs := by omega
+  simp [mayBurst, hNot]
+
+theorem burst_stops_at_clock (ahead filmBufMs burstElapsedMs lineBps donorBps : Nat) (burstDone : Bool)
+    (h : burstMaxMs ≤ burstElapsedMs) :
+    mayBurst ahead filmBufMs burstElapsedMs lineBps donorBps burstDone = false := by
+  have hNot : ¬ burstElapsedMs < burstMaxMs := by omega
+  simp [mayBurst, hNot]
+
+theorem burst_requires_speed_headroom (ahead filmBufMs burstElapsedMs lineBps donorBps : Nat) (burstDone : Bool)
+    (h : lineBps < donorBps * 3) :
+    mayBurst ahead filmBufMs burstElapsedMs lineBps donorBps burstDone = false := by
+  have hNot : ¬ donorBps * 3 ≤ lineBps := by omega
+  simp [mayBurst, hNot]
+
+/-- Exact byte cap for a bounded first MKV read: `min(cueSpan, halfLine × 2.5 s, cap)`.
+    Half of `lineBps` bits/s over 2.5 s = `lineBps * 5 / 32` bytes. -/
+def burstBytes (cueSpan lineBps cap : Nat) : Nat :=
+  min cueSpan (min (lineBps * 5 / 32) cap)
+
+theorem burstBytes_bounded (cueSpan lineBps cap : Nat) :
+    burstBytes cueSpan lineBps cap ≤ cap ∧ burstBytes cueSpan lineBps cap ≤ cueSpan := by
+  unfold burstBytes
+  omega
+
 theorem front_le (streams : Bool) (filmBufMs : Nat) (hf : filmLowMs ≤ filmBufMs) : frontMs ≤ limit streams filmBufMs := by
   have hn : ¬ filmBufMs < filmLowMs := by omega
   cases streams
@@ -1602,14 +1663,23 @@ theorem sub_shift_roundtrip (t later subDelay : Int) :
     subCueVideoTime t (later - later) subDelay = subCueVideoTime t 0 subDelay := by
   simp [subCueVideoTime]
 
+/-- On TV, keeping a single own audio track in `VeraAudioTracks` when borrowed audio is active uses the
+    exact `defaultAudioBudget + defaultActiveAudioBudget` already reserved in `tvHeld`, so §9's bound stays intact. -/
+def tvRequireMultipleAudio (isTv borrowPossible : Bool) : Bool := isTv && !borrowPossible
+
+theorem tv_with_borrow_keeps_single_own_track :
+    tvRequireMultipleAudio true true = false ∧ tvRequireMultipleAudio true false = true := ⟨rfl, rfl⟩
+
 /-- On failover to a spare copy that also carries a matching subtitle, an active borrowed subtitle stays on
-    (re-targeted to the spare's slot) rather than turning subtitles off. -/
-inductive TextAction | keepSpare | clearDisable | leaveAlone deriving DecidableEq
+    (re-targeted to the spare's slot). When switching languages or returning to the video's own sound (or on
+    failover without a spare sub), fall back to the best available subtitle in the same language rather than
+    turning subtitles off. -/
+inductive TextAction | keepSpare | fallbackSameLang | leaveAlone deriving DecidableEq
 
 def playTextAction (borrowSubSelected isFailover spareHasSub : Bool) : TextAction :=
   if !borrowSubSelected then .leaveAlone
   else if isFailover && spareHasSub then .keepSpare
-  else .clearDisable
+  else .fallbackSameLang
 
 theorem failover_with_spare_sub_keeps_subtitles :
     playTextAction true true true = .keepSpare := rfl
@@ -1617,8 +1687,8 @@ theorem failover_with_spare_sub_keeps_subtitles :
 theorem non_borrow_sub_untouched (isFailover spareHasSub : Bool) :
     playTextAction false isFailover spareHasSub = .leaveAlone := rfl
 
-theorem switch_language_or_missing_spare_clears (spareHasSub : Bool) :
-    playTextAction true false spareHasSub = .clearDisable ∧
-    playTextAction true true false = .clearDisable := ⟨rfl, rfl⟩
+theorem switch_language_or_missing_spare_falls_back (spareHasSub : Bool) :
+    playTextAction true false spareHasSub = .fallbackSameLang ∧
+    playTextAction true true false = .fallbackSameLang := ⟨rfl, rfl⟩
 
 end BorrowAudio
