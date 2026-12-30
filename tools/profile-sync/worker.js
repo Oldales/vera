@@ -951,11 +951,18 @@ const syncPack = {
     return packed.$z.length + 8 < json.length ? packed : v;
   },
 
-  // The JSON of a packed value. Throws on one that is damaged or too big.
-  async text(v) {
+  // What was packed, as text. max: how long it may be (the watch diary's are longer). Throws on one that is damaged or too big
+  async json(v, max = SYNC_PACK_MAX) {
     if (!this.valid(v)) throw new Error("Packed sync value is damaged.");
-    const bytes = Uint8Array.from(atob(v.$z), (c) => c.charCodeAt(0));
-    const json = new TextDecoder("utf-8", { fatal: true }).decode(await this.through(new DecompressionStream("deflate"), bytes, SYNC_PACK_MAX));
+    // (a plain loop: Uint8Array.from with a function takes ten times as long, and the service pays for that)
+    const raw = atob(v.$z), bytes = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+    return new TextDecoder("utf-8", { fatal: true }).decode(await this.through(new DecompressionStream("deflate"), bytes, max));
+  },
+
+  // The JSON of a packed value. Throws on one that is damaged, too big or no JSON.
+  async text(v) {
+    const json = await this.json(v);
     JSON.parse(json);
     return json;
   },
@@ -2279,7 +2286,10 @@ async function keepLogs(request, env, account) {
 // THE WORKER API: POST /diary, next to /sync (workerTransport().post(PATH, …)), body { v: 1, op, sentAt, … }
 //   How the Worker keeps it, and why a pull is the way it is: vera/sync/diary.sql, DiaryStoreSpec.
 //   upload        { lines }              -> { results: [{ id, viewer, status, reason?, seq?, line? }], prev, quota: "ok" | "full" }
-//                                           status "accepted" | "rejected" (reason: REJECT) | "full" (LINES). Only a line
+//                                           status "accepted" | "rejected" (reason: REJECT) | "full" (LINES, PART_LINES) |
+//                                           "later": nothing was done with it, because the request had enough to open; send
+//                                           it again as it is. The lines of at least one part are always done, so sending
+//                                           the rest again comes to an end. Only a line
 //                                           that is new to the Worker can be full; a tombstone still goes in until twice
 //                                           LINES. A session write to a deleted line is "accepted" and changes nothing. viewer is the id the line was made under,
 //                                           merged away or not: that id's own deletedAt is the one it is checked against.
@@ -2494,6 +2504,7 @@ const veraDiaryContract = (() => {
                                           // new ones go in until twice that too, or a Delete all would leave no room yet
     SIDE_ROWS: 500,                       // aliases, viewer records and markers together; a Delete all: twice that
     PARTS: 32,                            // the Worker's rows for an account's lines (partOf)
+    PART_LINES: 1500,                     // … and so many in one: LINES divides over them, but a row can't pass 2 MB
     RECENT_LINES: 60,                     // … and about as many as it keeps by themselves, the ones changed last
     IMPORT_TITLES: 300,                   // per run
     HIDDEN_TITLES: 2000,                  // statsHidden:<viewer>: refuses a new hide; merging two lists may go over it
@@ -2820,7 +2831,7 @@ const veraDiaryContract = (() => {
 /* VERA:SUBMODULE vera/stats/merge.js */
 // The one merge the plugin and the sync Worker share. One namespaced object, because the Worker's files are joined as
 // plain script (vera/sync/worker/common.js already owns names like `same` and `bytes`).
-// STUB: Stream A writes it, after WatchDiarySpec. Nothing calls it yet, on either side.
+// Proved in WatchDiarySpec (join, converges, counted_any_order).
 //
 //   mergeLines(mine | null, theirs, { pulled, cutOf, skew, device }) -> line | null
 //     Two copies of one [viewer, id]: on the Worker (its line and one it is sent, or two that a viewer merge brings
@@ -2881,19 +2892,735 @@ const veraDiaryContract = (() => {
 //     the join missed). A line's end is its start in server time + end - start.
 //   countOnce(lines, skew) -> lines
 //     The lines to count: overlapping playback of one video by one viewer counts once. Sorted by start, then one sweep
-//     that carries the latest end, because pairs alone miss A-B-C where only the neighbours touch.
-const veraDiaryMerge = Object.freeze({
-  mergeLines(mine, theirs, _how) { return mine || theirs; },
-  asOne(_viewer, rows, _skew) { return rows[0] || null; },
-  overlaps(_a, _b, _skew) { return false; },
-  countOnce(lines, _skew) { return lines; },
-});
+//     that carries the latest end, because pairs alone miss A-B-C where only the neighbours touch. A group
+//     comes back as its first line, with the time that all of them played together.
+const veraDiaryMerge = (() => {
+  const C = veraDiaryContract;
+  const OPINION = ["opinion", "opinionAt", "opinionBy", "serverOpinionAt", "opinionAfter"];
+  const DELETE = ["deletedAt", "serverDeletedAt", "deletedAfter"];
+  const ROW = ["id", "viewer", "rawId", "seq", "local", "rejected"]; // what no part owns
+  const PARTS = {
+    session: ["editedAt", "serverEditedAt", "editedAfter"],
+    opinion: ["opinionAt", "serverOpinionAt", "opinionAfter"],
+    delete: ["deletedAt", "serverDeletedAt", "deletedAfter"],
+  };
+  const REST = ["name", "duration", "year", "runtime", "cast", "directors", "genres"]; // breaks the last tie of two sessions
+  const MAY_BE_CUT = ["cast", "directors", "genres", "videoId"]; // (wireLine)
+  const missing = (v) => v == null;
+  const only = (line, keys) => Object.fromEntries(keys.filter((key) => !missing(line[key])).map((key) => [key, line[key]]));
+  const without = (line, keys) => Object.fromEntries(Object.entries(line).filter(([key]) => !keys.includes(key)));
+  const hasSession = (line) => line.source !== "opinion" && !C.isTombstone(line);
+  const hasOpinion = (line) => !missing(line.opinion);
+  const hasDelete = (line) => !missing(line.deletedAt);
+
+  // Server time, or the guess of contract.js (TIMES) for a part that has none. The Worker's lines always have it
+  const timeOf = (line, part, skew) => {
+    const [own, server, after] = PARTS[part];
+    if (missing(line[own])) return null;
+    return line[server] ?? Math.max(line[own] + skew, missing(line[after]) ? 0 : line[after] + 1);
+  };
+  const startOf = (line, skew) => line.serverStart || (line.start ? line.start + skew : 0);
+  const writerOf = (line, part) => (part === "session" ? line.editedBy : line.opinionBy) || line.device || "";
+  const madeOf = (line) => line.madeUnder || line.viewer;
+
+  const RANK = {
+    // (serverEnd last: one write can have been stamped twice, the second time when more of it was over)
+    session: (l, skew) => [timeOf(l, "session", skew), writerOf(l, "session"), l.end, l.seconds, l.finished,
+      JSON.stringify(REST.map((key) => l[key] ?? null)), l.serverEnd || 0],
+    opinion: (l, skew) => [timeOf(l, "opinion", skew), l.opinion === "", writerOf(l, "opinion"), l.opinion === "like"],
+    delete: (l, skew) => [timeOf(l, "delete", skew)],
+  };
+  // > 0: a is the later write of this part. The first difference decides
+  const compare = (part, a, b, skew) => {
+    const [x, y] = [RANK[part](a, skew), RANK[part](b, skew)];
+    const i = x.findIndex((value, at) => value !== y[at]);
+    return i < 0 ? 0 : x[i] > y[i] ? 1 : -1;
+  };
+  const latest = (part, rows, skew) => (rows.length ? rows.reduce((a, b) => (compare(part, b, a, skew) > 0 ? b : a)) : null);
+
+  const stillUnsent = (line, parts) => {
+    const unsent = (line.unsent || []).filter((part) => parts.includes(part));
+    return unsent.length ? { unsent } : {};
+  };
+  // What a delete covers is taken off: the row's own, and a Delete all at `wiped` (0: none). null: nothing is left
+  const strip = (line, wiped, skew) => {
+    const dead = hasDelete(line);
+    const opinion = hasOpinion(line) && timeOf(line, "opinion", skew) > Math.max(dead ? timeOf(line, "delete", skew) : 0, wiped);
+    if (hasSession(line) && !dead && (!wiped || startOf(line, skew) > wiped)) {
+      return opinion || !hasOpinion(line) ? line
+        : { ...without(line, [...OPINION, "unsent"]), ...stillUnsent(line, ["session", "delete"]) };
+    }
+    if (opinion && (line.opinion || !dead)) {
+      return {
+        ...only(line, [...ROW, "madeUnder", "titleId", "type", "name", "adult", "classPending", "streamStubs", ...DELETE]),
+        ...without(only(line, OPINION), ["opinionBy"]),
+        device: line.opinionBy || line.device, source: "opinion", day: "", start: 0, end: 0, seconds: 0, finished: false,
+        editedAt: line.opinionAt, ...(missing(line.serverOpinionAt) ? {} : { serverEditedAt: line.serverOpinionAt }),
+        serverStart: line.serverStart || 0, serverEnd: 0, ...stillUnsent(line, ["opinion", "delete"]),
+      };
+    }
+    if (!dead) return null;
+    return {
+      ...only(line, [...ROW, ...DELETE, ...(opinion ? OPINION : [])]),
+      ...(opinion ? { opinionBy: line.opinionBy || line.device } : {}),
+      ...stillUnsent(line, ["delete", ...(opinion ? ["opinion"] : [])]),
+    };
+  };
+  // … with the Delete all of the id the line was made under. Which one a tombstone was made under isn't known
+  const covered = (line, cutOf, skew) => (C.isTombstone(line) ? strip(line, 0, skew) : strip(line, cutOf(madeOf(line)), skew));
+
+  const joinClass = (...classes) => ["adult", "legacy", "clean"].find((one) => classes.includes(one));
+
+  // One line of the parts that won. The session brings its fields and labels, else the opinion does
+  const put = (session, opinion, gone) => {
+    const out = {
+      ...without(session || opinion || gone, [...OPINION, ...DELETE, "unsent"]), ...only(opinion || {}, OPINION), ...only(gone || {}, DELETE),
+    };
+    // Only named when it isn't the line's own device
+    const by = opinion && writerOf(opinion, "opinion");
+    if (by && by !== out.device) out.opinionBy = by;
+    else delete out.opinionBy;
+    return out;
+  };
+  // The start that was accepted first; 0 is none
+  const firstStart = (out, rows) => {
+    const starts = rows.map((row) => row.serverStart).filter(Boolean);
+    if (starts.length) out.serverStart = Math.min(...starts);
+    if (out.serverEnd && out.serverStart) out.serverEnd = Math.min(out.serverEnd, out.serverStart + out.end - out.start);
+  };
+
+  // Two lines of the Worker
+  const joined = (a, b, cutOf) => {
+    const rows = [a, b];
+    const out = put(latest("session", rows.filter(hasSession), 0), latest("opinion", rows.filter(hasOpinion), 0), latest("delete", rows.filter(hasDelete), 0));
+    const live = rows.filter((row) => !C.isTombstone(row));
+    delete out.madeUnder;
+    if (live.length) {
+      out.serverStart = 0;
+      firstStart(out, live);
+      out.adult = joinClass(...live.map((row) => row.adult));
+      // The id with the older Delete all, so that none covers more than it was pressed for
+      const rank = (id) => [cutOf(id), id === out.viewer ? 0 : 1, id];
+      const [made] = live.map(madeOf).sort((x, y) => {
+        const [p, q] = [rank(x), rank(y)];
+        return p[0] - q[0] || p[1] - q[1] || (p[2] < q[2] ? -1 : p[2] > q[2] ? 1 : 0);
+      });
+      if (made !== out.viewer) out.madeUnder = made;
+    }
+    if (!missing(a.seq) || !missing(b.seq)) out.seq = Math.max(a.seq || 0, b.seq || 0);
+    // A clear that ends up on a tombstone is never asked of a Delete all
+    const left = strip(out, 0, 0);
+    return left && covered(left, cutOf, 0);
+  };
+
+  // A waiting write of this device against a pulled one. Of two of its own writes the stamps tell
+  const beats = (part, mine, theirs, skew) => {
+    const [own, server, after] = PARTS[part];
+    if (part !== "delete" && missing(mine[server]) && writerOf(mine, part) === writerOf(theirs, part)) {
+      if (!missing(mine[after]) && mine[after] >= theirs[server]) return true;
+      if (mine[own] !== theirs[own]) return mine[own] > theirs[own];
+    }
+    return compare(part, mine, theirs, skew) > 0;
+  };
+  // A device's row and the Worker's line
+  const taken = (row, theirs, { cutOf, skew, device }) => {
+    const mine = C.settled(row, theirs, { device, skew });
+    const left = covered(mine, cutOf, skew);
+    const unsent = [];
+    const choose = (part, there) => {
+      const m = left && there(left) && (part === "delete" || left.unsent?.includes(part)) ? left : null;
+      const t = there(theirs) ? theirs : null;
+      if (!m || (t && !beats(part, m, t, skew))) return t;
+      unsent.push(part);
+      return m;
+    };
+    const [session, opinion, gone] = [choose("session", hasSession), choose("opinion", hasOpinion), choose("delete", hasDelete)];
+    if (!session && !opinion && !gone) return null;
+    const out = {
+      ...without(put(session, opinion, gone), ["local", "madeUnder", "rejected", "classPending", "streamStubs"]),
+      viewer: row.viewer, rawId: row.rawId ?? theirs.rawId ?? null, seq: Math.max(row.seq || 0, theirs.seq || 0),
+      ...(unsent.length ? { unsent, ...only(row, ["rejected"]) } : {}), ...only(row, ["classPending", "streamStubs"]),
+    };
+    if (C.isTombstone(out)) return without(out, ["classPending", "streamStubs"]);
+    out.adult = joinClass(row.adult, theirs.adult);
+    if (!C.isTombstone(theirs)) Object.assign(out, only(theirs, ["name", "type"]));
+    if (session === theirs) for (const key of MAY_BE_CUT) if (missing(out[key]) && !missing(row[key])) out[key] = row[key];
+    delete out.serverStart;
+    if (!missing(theirs.serverStart ?? mine.serverStart)) out.serverStart = theirs.serverStart || mine.serverStart || 0;
+    // Whose Delete all counts is the Worker's to say
+    const made = C.isTombstone(theirs) ? row.madeUnder : theirs.madeUnder;
+    if (made && made !== out.viewer) out.madeUnder = made;
+    // Mine was checked before it was joined, and the clear of a tombstone never is
+    return C.isTombstone(theirs) ? strip(out, 0, skew) : covered(out, cutOf, skew);
+  };
+
+  const mergeLines = (mine, theirs, { pulled = false, cutOf = () => 0, skew = 0, device } = {}) => {
+    if (!mine) return covered(theirs, cutOf, skew);
+    return pulled ? taken(mine, theirs, { cutOf, skew, device }) : joined(mine, theirs, cutOf);
+  };
+
+  const asOne = (viewer, all, skew = 0) => {
+    // A delete that no server hears of is only its own row's
+    const rows = all.some((row) => !row.local) ? all.map((row) => (row.local ? without(row, DELETE) : row)) : all;
+    const named = (row) => !missing(row.titleId);
+    const session = latest("session", rows.filter((row) => named(row) && hasSession(row)), skew);
+    const opinion = latest("opinion", rows.filter(hasOpinion), skew);
+    const gone = latest("delete", rows.filter(hasDelete), skew);
+    // (a clear on such a row has nothing to be on by itself)
+    if (!session && !gone && !(opinion && named(opinion))) return null;
+    const live = rows.filter(named);
+    const out = put(session, opinion, gone);
+    if (named(out)) {
+      firstStart(out, live);
+      out.adult = joinClass(...live.map((row) => row.adult));
+      if (live.some((row) => row.classPending)) out.classPending = true;
+    }
+    const line = strip({ ...out, viewer, rawId: rows.find((row) => row.rawId)?.rawId ?? null }, 0, skew);
+    return line && without(line, ["seq", "unsent", "local", "rejected", "madeUnder"]);
+  };
+
+  const spanOf = (line, skew) => {
+    const from = startOf(line, skew);
+    return [from, from + Math.max(0, line.end - line.start)];
+  };
+  const sameVideo = (line) => JSON.stringify([line.viewer, C.videoOf(line)]);
+  const overlaps = (a, b, skew = 0) => {
+    if (!hasSession(a) || !hasSession(b) || !a.start || !b.start || sameVideo(a) !== sameVideo(b)) return false;
+    const [[from, to], [since, until]] = [spanOf(a, skew), spanOf(b, skew)];
+    return from < until && since < to;
+  };
+  // One group of lines that overlap, as WatchDiarySpec's addSpan: each adds only what it played outside the part that is
+  // covered already, and a group is never shorter than its longest line. It is shown as its first line
+  const asGroup = ({ lines, from, to, played }) => {
+    if (lines.length === 1) return lines[0];
+    const [first] = lines, opinion = latest("opinion", lines.filter(hasOpinion), 0);
+    return {
+      ...without(first, OPINION), ...only(opinion || {}, OPINION), end: first.start + Math.round(to - from),
+      seconds: Math.round(played / 1000), finished: lines.some((line) => line.finished),
+    };
+  };
+  const countOnce = (lines, skew = 0) => {
+    const videos = new Map(), out = [];
+    for (const line of lines) {
+      // An estimate or an opinion has no time that could overlap
+      if (!hasSession(line) || !line.start) { out.push(line); continue; }
+      const key = sameVideo(line);
+      if (!videos.has(key)) videos.set(key, []);
+      const [from, to] = spanOf(line, skew);
+      videos.get(key).push({ line, from, to, played: line.seconds * 1000 });
+    }
+    for (const spans of videos.values()) {
+      spans.sort((a, b) => a.from - b.from || a.to - b.to || a.played - b.played || (a.line.id < b.line.id ? -1 : 1));
+      let group = null;
+      for (const { line, from, to, played } of spans) {
+        if (group && from < group.to) {
+          group.lines.push(line);
+          group.played = Math.max(group.played + Math.max(0, played - (Math.min(group.to, to) - from)), played);
+          group.to = Math.max(group.to, to);
+        } else {
+          if (group) out.push(asGroup(group));
+          group = { lines: [line], from, to, played };
+        }
+      }
+      out.push(asGroup(group));
+    }
+    return out;
+  };
+
+  return Object.freeze({ mergeLines, asOne, overlaps, countOnce });
+})();
 
 /* VERA:SUBMODULE vera/sync/worker/diary.js */
-// The watch diary: POST /diary (the API is in vera/stats/contract.js, the merge in vera/stats/merge.js, the tables in
-// vera/sync/diary.sql). STUB: Stream A writes it. A 503 is what any client reads as "not here, keep the lines".
-async function keepDiary(request, _env, _account) {
-  return reply(request, 503, { error: "The watch diary isn't on this sync server yet." });
+// The watch diary: POST /diary, and `diary` along with a /sync (the API is in vera/stats/contract.js, the merge of two lines in
+// vera/stats/merge.js, the tables in vera/sync/diary.sql). Proved in DiaryStoreSpec.lean: `recent` has the lines that changed
+// last, a part the rest, and a job is what is done to every line and reaches a part when it is next opened.
+//
+// Unpacking and packing is what costs processing time here (10 ms a request on the free plan), so a request opens only so
+// many parts, and always one. Lines of the others are answered "later". A save works everything out in memory and goes
+// in only when nothing changed since it was read (rev, as in store.js).
+const DIARY = veraDiaryContract, DIARY_N = DIARY.NUMBERS;
+const DIARY_BODY = 512 * 1024;
+const DIARY_OPEN = 32 * 1024; // characters of packed lines a request opens
+const DIARY_UNPACKED = 4 * 1024 * 1024; // a part never holds more
+const DIARY_CROWDED = 4 * DIARY_N.RECENT_LINES; // so many recent lines, and the parts that are open take theirs too
+const DIARY_TICK = 20; // accounts the hourly job looks at
+const DIARY_ALL = JSON.stringify(Array.from({ length: DIARY_N.PARTS }, (_, part) => part));
+
+// ---- What is stored, read ----
+
+const diaryHead = (db, account) => db.prepare("SELECT rev, salt, seq, due, info, recent FROM diary_heads WHERE account = ?").bind(account);
+/** The parts in `parts`, as many of them with their lines as fit in `open` (the first one always does). With something waiting
+ *  (due) every part comes, those without their lines. */
+const diaryParts = (db, account, parts, open = DIARY_OPEN) => db.prepare(
+  "SELECT part, seq, done, CASE WHEN wanted AND before < ?3 THEN lines END AS lines FROM (" +
+  "SELECT *, SUM(wanted * LENGTH(lines)) OVER (ORDER BY part) - LENGTH(lines) AS before FROM (" +
+  "SELECT part, seq, done, lines, part IN (SELECT value FROM json_each(?2)) AS wanted FROM diary_parts WHERE account = ?1 AND part IN (" +
+  "SELECT value FROM json_each(CASE WHEN EXISTS (SELECT 1 FROM diary_heads WHERE account = ?1 AND due IS NOT NULL) THEN ?4 ELSE ?2 END)" +
+  "))) ORDER BY part",
+).bind(account, JSON.stringify(parts), open, DIARY_ALL);
+/** What a pull hands out: the parts from `from` on that were saved past the cursor or have a job waiting. */
+const diaryPull = (db, account, { cursor = 0, part = 0 }) => db.prepare(
+  "SELECT part, seq, done, CASE WHEN before < ?4 THEN lines END AS lines FROM (" +
+  "SELECT part, seq, done, lines, SUM(LENGTH(lines)) OVER (ORDER BY part) - LENGTH(lines) AS before FROM diary_parts " +
+  "WHERE account = ?1 AND part >= ?2 AND (seq > ?3 OR EXISTS (SELECT 1 FROM diary_heads WHERE account = ?1 AND due IS NOT NULL))" +
+  ") ORDER BY part",
+).bind(account, part, cursor, DIARY_N.PULL_BYTES);
+
+// A pack is stored as the JSON of what vera/sync/pack.js makes of it, and goes out as it is
+const diaryUnpack = async (text) => {
+  const pack = JSON.parse(text);
+  return Array.isArray(pack) ? pack : JSON.parse(await syncPack.json(pack, DIARY_UNPACKED));
+};
+const diaryPack = async (copies) => JSON.stringify(await syncPack.pack([...copies].map(([id, { seq, lines }]) => ({ id, seq, lines }))));
+const diaryCopies = async (text) => new Map((await diaryUnpack(text)).map(({ id, seq, lines }) => [id, { seq, lines }]));
+
+const diaryBy = (rows, key) => new Map(rows.map((row) => [key(row), row]));
+const diaryMarkKey = (m) => `${m.viewer} ${m.name} ${m.device}`;
+
+/** An account's diary in memory. head: its row, or none yet. rows: of diaryParts, which was asked for `asked`.
+ *  parts: part → null (it has none), { seq, done, text } or, once opened, { done, copies: id → { seq, lines }, had: id → the
+ *  lines it had as stored }. One that isn't in there wasn't asked for. */
+async function diaryState(db, account, head, rows, asked) {
+  const info = head ? JSON.parse(head.info) : { viewers: [], aliases: [], markers: [], count: 0, jobs: [] };
+  const known = !head || head.due !== null ? JSON.parse(DIARY_ALL) : asked;
+  const found = new Map(rows.map(({ part, seq, done, lines }) => [part, { seq, done, text: lines }]));
+  return {
+    db, account, rev: head ? head.rev : null, salt: head ? head.salt : newDiarySalt(), seq: head ? head.seq : 0,
+    viewers: diaryBy(info.viewers, (v) => v.viewer), aliases: diaryBy(info.aliases, (a) => a.from), markers: diaryBy(info.markers, diaryMarkKey),
+    count: info.count, jobs: info.jobs, recent: head ? await diaryCopies(head.recent) : new Map(),
+    parts: new Map(known.map((part) => [part, found.get(part) || null])),
+    changed: !head,
+  };
+}
+const newDiarySalt = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+
+// ---- Jobs: what is done to the lines of every id ----
+
+const diaryMade = (line) => line.madeUnder || line.viewer;
+/** The lines with one more, under a viewer that may have a line there already. */
+function diaryPut(lines, line, cutOf) {
+  const i = lines.findIndex((one) => one.viewer === line.viewer);
+  if (i < 0) return [...lines, line];
+  return lines.with(i, veraDiaryMerge.mergeLines(lines[i], line, { cutOf }));
+}
+const diaryJobs = {
+  /** Delete all, for the ids it was pressed for: { wipe: [id], at }. */
+  wipe: ({ wipe, at }, lines) => lines.flatMap((line) =>
+    (wipe.includes(diaryMade(line)) ? veraDiaryMerge.mergeLines(null, line, { cutOf: () => at }) ?? [] : [line])),
+  /** A viewer 30 days after it was hidden: { empty: id }. A tombstone names nothing and stays. */
+  empty: ({ empty }, lines) => lines.flatMap((line) =>
+    (line.viewer === empty ? veraDiaryMerge.mergeLines(null, line, { cutOf: () => Infinity }) ?? [] : [line])),
+  /** One viewer merged into another: { move: id, to, cuts: [[id, its Delete all then]] }. */
+  move({ move, to, cuts }, lines) {
+    const moved = lines.find((line) => line.viewer === move);
+    if (!moved) return lines;
+    const at = new Map(cuts);
+    const line = { ...moved, viewer: to, ...(DIARY.isTombstone(moved) ? {} : { madeUnder: diaryMade(moved) }) };
+    return diaryPut(lines.filter((one) => one !== moved), line, (id) => at.get(id) || 0);
+  },
+};
+function diaryDo(job, copy) {
+  const kind = Object.keys(diaryJobs).find((name) => own(job, name));
+  const lines = diaryJobs[kind](job, copy.lines);
+  return same(lines, copy.lines) ? copy : { seq: job.seq, lines };
+}
+const diaryWaiting = (state, part) => state.jobs.filter((job) => job.seq > part.done);
+
+/** The next save's number, for all that it changes. */
+function diaryNext(state) {
+  state.changed = true;
+  return ++state.seq;
+}
+/** One change of every line, now for the recent ones. */
+function diarySweep(state, job) {
+  for (const [id, copy] of state.recent) {
+    const after = diaryDo(job, copy);
+    state.count += after.lines.length - copy.lines.length;
+    state.recent.set(id, after);
+  }
+  state.jobs.push(job);
+}
+
+// ---- Parts ----
+
+const diaryLast = (state) => state.jobs.at(-1)?.seq || 0;
+/** A part with its lines, and its jobs done. */
+async function diaryOpen(state, n) {
+  let part = state.parts.get(n);
+  if (part?.copies) return part;
+  if (part === undefined || (part && part.text === null)) {
+    const { results } = await state.db.prepare("SELECT done, lines AS text FROM diary_parts WHERE account = ? AND part = ?").bind(state.account, n).all();
+    part = results[0] || null;
+  }
+  const copies = part ? await diaryCopies(part.text) : new Map();
+  const had = new Map([...copies].map(([id, copy]) => [id, copy.lines.length]));
+  if (part) {
+    const jobs = diaryWaiting(state, part);
+    for (const [id, copy] of copies) copies.set(id, jobs.reduce((c, job) => diaryDo(job, c), copy));
+  }
+  const opened = { done: part ? part.done : 0, copies, had };
+  state.parts.set(n, opened);
+  return opened;
+}
+const diaryOpenNow = (part) => part === null || (part !== undefined && (!!part.copies || part.text !== null));
+
+/** An open part as it is saved: its jobs done, and without what `recent` has, for that copy is an older one. The count of lines
+ *  is of what is stored, so it follows here. */
+function diaryCatchUp(state, part) {
+  for (const [id, copy] of [...part.copies]) {
+    if (!state.recent.has(id)) state.count += copy.lines.length - part.had.get(id);
+    if (state.recent.has(id) || !copy.lines.length) { part.copies.delete(id); part.had.delete(id); }
+    else part.had.set(id, copy.lines.length);
+  }
+  part.done = diaryLast(state);
+  part.save = true;
+}
+/** The recent lines of a part moved into it. */
+function diaryClose(state, n) {
+  const part = state.parts.get(n);
+  diaryCatchUp(state, part);
+  for (const [id, copy] of [...state.recent]) {
+    if (DIARY.partOf(id) !== n) continue;
+    state.recent.delete(id);
+    if (copy.lines.length) { part.copies.set(id, copy); part.had.set(id, copy.lines.length); }
+  }
+}
+
+/** Before a save. `recent` past RECENT_LINES gives the lines of its fullest part away; far past it, those of every open part.
+ *  Then parts that have a job waiting get it: all that were read, else one. */
+async function diaryTidy(state) {
+  const lines = (rows) => rows.reduce((n, copy) => n + copy.lines.length, 0);
+  if (lines([...state.recent.values()]) > DIARY_N.RECENT_LINES) {
+    const fresh = new Map();
+    for (const [id, copy] of state.recent) fresh.set(DIARY.partOf(id), (fresh.get(DIARY.partOf(id)) || 0) + copy.lines.length);
+    const [fullest] = [...fresh].reduce((a, b) => (b[1] > a[1] ? b : a));
+    await diaryOpen(state, fullest);
+    diaryClose(state, fullest);
+    if (lines([...state.recent.values()]) > DIARY_CROWDED) {
+      for (const [n, part] of state.parts) if (part?.copies) diaryClose(state, n);
+    }
+  }
+  if (!state.jobs.length) return;
+  const behind = [...state.parts].filter(([, part]) => part && part.done < diaryLast(state)).map(([n]) => n);
+  const read = behind.filter((n) => diaryOpenNow(state.parts.get(n)));
+  for (const n of read.length ? read : behind.slice(0, 1)) diaryCatchUp(state, await diaryOpen(state, n));
+  const parts = [...state.parts.values()].filter((part) => part && !(part.save && !part.copies.size));
+  state.jobs = state.jobs.filter((job) => parts.some((part) => part.done < job.seq));
+}
+
+/** False when the account's diary changed since it was read: nothing is saved then. */
+async function diarySave(state, now) {
+  const { db, account } = state, rev = newRev();
+  const times = [
+    ...(state.jobs.length ? [now] : []), ...diaryHidden(state.viewers, state.aliases).map((v) => v.stateAt + DIARY_N.HARD_DELETE_MS),
+  ];
+  const due = times.length ? Math.min(...times) : null;
+  const info = JSON.stringify({
+    viewers: [...state.viewers.values()], aliases: [...state.aliases.values()], markers: [...state.markers.values()],
+    count: state.count, jobs: state.jobs,
+  });
+  const recent = await diaryPack(state.recent);
+  const saves = [state.rev === null
+    ? db.prepare("INSERT INTO diary_heads(account, rev, salt, seq, due, info, recent) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(account) DO NOTHING")
+      .bind(account, rev, state.salt, state.seq, due, info, recent)
+    : db.prepare("UPDATE diary_heads SET rev = ?, seq = ?, due = ?, info = ?, recent = ? WHERE account = ? AND rev = ?")
+      .bind(rev, state.seq, due, info, recent, account, state.rev)];
+  // A part only together with its head
+  const mine = "EXISTS (SELECT 1 FROM diary_heads WHERE account = ?1 AND rev = ?2)";
+  for (const [n, part] of state.parts) {
+    if (!part?.save) continue;
+    if (!part.copies.size) {
+      saves.push(db.prepare(`DELETE FROM diary_parts WHERE account = ?1 AND part = ?3 AND ${mine}`).bind(account, rev, n));
+      continue;
+    }
+    const seq = Math.max(...[...part.copies.values()].map((copy) => copy.seq));
+    saves.push(db.prepare(
+      `INSERT INTO diary_parts(account, part, seq, done, lines) SELECT ?1, ?3, ?4, ?5, ?6 WHERE ${mine} ` +
+      "ON CONFLICT(account, part) DO UPDATE SET seq = excluded.seq, done = excluded.done, lines = excluded.lines",
+    ).bind(account, rev, n, seq, part.done, await diaryPack(part.copies)));
+  }
+  const [saved] = await db.batch(saves);
+  return Number(saved.meta?.changes) === 1;
+}
+
+// ---- The operations ----
+
+const diaryKept = (state, viewer) => state.aliases.get(viewer)?.to ?? viewer;
+const diaryCut = (state, viewer) => state.viewers.get(viewer)?.deletedAt || 0;
+/** Of these viewer records the hidden ones that still have their lines. (One that was merged away has none to go.) */
+const diaryHidden = (viewers, aliases) => [...viewers.values()].filter((v) => v.state === "hidden" && !aliases.has(v.viewer));
+const diaryOverdue = (v, now) => now - v.stateAt >= DIARY_N.HARD_DELETE_MS;
+const diaryRecord = (state, viewer, change, seq) => state.viewers.set(viewer, { ...state.viewers.get(viewer), viewer, ...change, seq });
+const diaryGone = (state, viewer) => ["hidden", "deleted"].includes(state.viewers.get(viewer)?.state);
+const diarySide = (state) => state.viewers.size + state.aliases.size + state.markers.size;
+/** A time of the sender's in server time (contract.js, Times). */
+const diaryPressed = ({ serverAt, at, sentAt }, now) =>
+  (serverAt ? Math.min(serverAt, now) : at ? Math.max(0, Math.min(at, sentAt) + now - sentAt) : now);
+
+/** Viewers hidden 30 days ago lose their lines, each in a save's number of its own. */
+function diaryEmpty(state, now) {
+  for (const { viewer } of diaryHidden(state.viewers, state.aliases).filter((v) => diaryOverdue(v, now))) {
+    const seq = diaryNext(state);
+    diarySweep(state, { seq, empty: viewer });
+    diaryRecord(state, viewer, { state: "deleted", stateAt: now, emptiedSeq: seq }, seq);
+  }
+}
+
+const diaryOps = {
+  async upload(state, { lines, sentAt }, now) {
+    const prev = state.seq, cutOf = (viewer) => diaryCut(state, viewer);
+    const results = lines.map((line) => ({ id: line?.id, viewer: line?.viewer }));
+    const read = async (id) => state.recent.get(id) ?? (await diaryOpen(state, DIARY.partOf(id))).copies.get(id) ?? { seq: 0, lines: [] };
+    const good = [];
+    for (const [i, sent] of lines.entries()) {
+      const answer = (status, reason) => Object.assign(results[i], { status, ...(reason ? { reason } : {}) });
+      const checked = DIARY.validateLine(sent, { upload: true });
+      if (!checked.ok) { answer("rejected", checked.reason); continue; }
+      const viewer = diaryKept(state, sent.viewer), tombstone = DIARY.isTombstone(sent);
+      if (state.viewers.get(viewer)?.state === "deleted") { answer("rejected", DIARY.REJECT.VIEWER_DELETED); continue; }
+      if (!state.recent.has(sent.id) && !diaryOpenNow(state.parts.get(DIARY.partOf(sent.id)))) { answer("later"); continue; }
+      const first = (await read(sent.id)).lines.find((line) => line.viewer === viewer)?.serverStart;
+      const { id, ...line } = { ...DIARY.stamped(sent, { sentAt, now, first }), viewer };
+      if (viewer !== sent.viewer && !tombstone) line.madeUnder = sent.viewer;
+      const wiped = cutOf(sent.viewer); // the Delete all of the id the line was made under
+      // A start its own clock hadn't reached can't be trusted, unless a server accepted it before
+      if (wiped && !first && !sent.serverStart && sent.start > sentAt) line.serverStart = wiped;
+      const left = veraDiaryMerge.mergeLines(null, line, { cutOf: () => wiped });
+      if (left) good.push({ id, left, result: results[i], sent }); else answer("rejected", DIARY.REJECT.BEFORE_DELETE);
+    }
+    // Only a line that is new here can be one too many. While a job waits the count can be too high (LINES)
+    const changed = new Map(), held = new Map();
+    let count = state.count;
+    const inPart = (n) => {
+      if (!held.has(n)) {
+        const copies = [...(state.parts.get(n)?.copies || [])].filter(([id]) => !state.recent.has(id));
+        const recent = [...state.recent].filter(([id]) => DIARY.partOf(id) === n);
+        held.set(n, [...copies, ...recent].reduce((sum, [, copy]) => sum + copy.lines.length, 0));
+      }
+      return held.get(n);
+    };
+    for (const { id, left, result } of good) {
+      const before = changed.get(id) ?? (await read(id)).lines, after = diaryPut(before, left, cutOf);
+      if (after.length > before.length) {
+        const part = DIARY.partOf(id), tombstone = DIARY.isTombstone(left);
+        if (count >= DIARY_N.LINES * (tombstone || state.jobs.length ? 2 : 1) || inPart(part) >= DIARY_N.PART_LINES * (tombstone ? 2 : 1)) {
+          result.status = "full";
+          continue;
+        }
+        count++;
+        held.set(part, inPart(part) + 1);
+      }
+      result.status = "accepted";
+      changed.set(id, after);
+    }
+    for (const [id, after] of changed) if (same(after, (await read(id)).lines)) changed.delete(id);
+    if (changed.size) {
+      const seq = diaryNext(state);
+      for (const [id, after] of changed) {
+        // (as stored: a part that has a job waiting still counts what the job takes)
+        const stored = state.recent.get(id)?.lines.length ?? state.parts.get(DIARY.partOf(id)).had.get(id) ?? 0;
+        state.count += after.length - stored;
+        state.recent.set(id, { seq, lines: after });
+      }
+    }
+    for (const { id, result, sent } of good) {
+      if (result.status !== "accepted") continue;
+      const copy = await read(id), line = { id, ...copy.lines.find((one) => one.viewer === diaryKept(state, sent.viewer)) };
+      result.seq = copy.seq;
+      if (!same(line, DIARY.stamped(sent, { sentAt, now }))) result.line = { ...line, seq: copy.seq };
+    }
+    return { results, prev, quota: results.some((one) => one.status === "full") ? "full" : "ok" };
+  },
+  deleteAll(state, body, now) {
+    const at = diaryPressed(body, now), listed = [...new Set(body.viewers)];
+    const later = listed.filter((id) => diaryCut(state, id) < at);
+    const adds = later.filter((id) => !state.viewers.has(id)).length;
+    if (adds && diarySide(state) + adds > 2 * DIARY_N.SIDE_ROWS) return { full: true };
+    if (later.length) {
+      const seq = diaryNext(state);
+      for (const id of later) diaryRecord(state, id, { deletedAt: at }, seq);
+      diarySweep(state, { seq, wipe: listed, at });
+    }
+    return { deletedAt: at };
+  },
+  rekeyViewer(state, { from, to: asked }, now) {
+    const to = diaryKept(state, asked);
+    if (state.aliases.has(from) || from === to) return {};
+    if (diarySide(state) + 1 > DIARY_N.SIDE_ROWS) return { full: true };
+    const seq = diaryNext(state);
+    for (const [viewer, alias] of state.aliases) if (alias.to === from) state.aliases.set(viewer, { from: viewer, to, seq });
+    state.aliases.set(from, { from, to, seq });
+    // By the Delete alls of now, whenever a part gets to it. Only of the ids that a line of these two can be made under
+    const ids = [to, ...[...state.aliases.values()].filter((alias) => alias.to === to).map((alias) => alias.from)];
+    diarySweep(state, { seq, move: from, to, cuts: ids.map((id) => [id, diaryCut(state, id)]).filter(([, cut]) => cut) });
+    // The kept viewer is in use, so a record hiding it is undone
+    if (diaryGone(state, to)) diaryRecord(state, to, { state: "restored", stateAt: now }, seq);
+    return {};
+  },
+  hideViewer(state, { viewer }, now) {
+    if (state.aliases.has(viewer) || diaryGone(state, viewer)) return {};
+    if (!state.viewers.has(viewer) && diarySide(state) + 1 > DIARY_N.SIDE_ROWS) return { full: true };
+    diaryRecord(state, viewer, { state: "hidden", stateAt: now }, diaryNext(state));
+    return {};
+  },
+  restoreViewer(state, body, now) {
+    const viewer = diaryKept(state, body.viewer);
+    if (diaryGone(state, viewer)) diaryRecord(state, viewer, { state: "restored", stateAt: now }, diaryNext(state));
+    return {};
+  },
+  mark(state, body, now) {
+    const mark = { viewer: body.viewer, device: body.marker === DIARY.MARKERS.CUTOVER ? body.device || "" : "", name: body.marker };
+    const key = diaryMarkKey(mark), first = !state.markers.has(key);
+    if (first && diarySide(state) + 1 > DIARY_N.SIDE_ROWS) return { full: true };
+    if (first) state.markers.set(key, { ...mark, at: diaryPressed(body, now), seq: diaryNext(state) });
+    return { at: state.markers.get(key).at, first };
+  },
+};
+/** Something is done to every line then, so every part is read (as far as DIARY_OPEN goes). */
+const DIARY_SWEEPS = ["deleteAll", "rekeyViewer"];
+/** The parts that these lines are in. */
+const diaryPartsOf = (lines) => [...new Set(lines.filter((line) => typeof line?.id === "string" && /^[0-9a-f]{64}$/.test(line.id)).map((line) => DIARY.partOf(line.id)))];
+
+// ---- A pull ----
+
+/** The answer as text: packs go out as they are stored. */
+async function diaryPulled(head, info, rows, { cursor = 0, part: from, upto, plain }) {
+  const last = info.jobs.at(-1)?.seq || 0;
+  const packs = [], out = async (text) => packs.push(plain ? JSON.stringify(await diaryUnpack(text)) : text);
+  let recent, opened = 0, next;
+  if (from === undefined) await out(head.recent);
+  for (const row of rows) {
+    const waits = row.done < last;
+    if (!waits && row.seq <= cursor) continue;
+    // One with a job waiting has to be opened: only so many in an answer
+    if (row.lines === null || (waits && opened > 0 && opened + row.lines.length > DIARY_OPEN)) { next = row.part; break; }
+    if (!waits) { await out(row.lines); continue; }
+    opened += row.lines.length;
+    recent ??= await diaryCopies(head.recent);
+    const jobs = info.jobs.filter((job) => job.seq > row.done);
+    const copies = [...await diaryCopies(row.lines)].filter(([id]) => !recent.has(id))
+      .map(([id, copy]) => [id, jobs.reduce((c, job) => diaryDo(job, c), copy)]).filter(([, copy]) => copy.lines.length);
+    if (copies.some(([, copy]) => copy.seq > cursor)) await out(await diaryPack(copies));
+  }
+  const news = (list) => JSON.stringify(list.filter((one) => one.seq > cursor));
+  return `"upto":${Math.min(upto ?? head.seq, head.seq)},"packs":[${packs.join(",")}]` + (next === undefined ? "" : `,"part":${next}`) +
+    (from !== undefined ? "" : `,"viewers":${news(info.viewers.map((v) => ({ state: null, stateAt: null, deletedAt: null, emptiedSeq: null, ...v })))}` +
+      `,"aliases":${news(info.aliases)},"markers":${news(info.markers)}`);
+}
+
+// ---- Requests ----
+
+const diaryBad = (body) => {
+  const whole = (n) => Number.isSafeInteger(n) && n >= 0, maybe = (n) => n === undefined || whole(n);
+  const viewer = (id) => typeof id === "string" && /^[\w-]{1,40}$/.test(id);
+  if (!object(body) || body.v !== DIARY.VERSION || !DIARY.OPS.includes(body.op) || !whole(body.sentAt) || !body.sentAt) return true;
+  if (!maybe(body.at) || !maybe(body.serverAt)) return true;
+  switch (body.op) {
+    case "upload": return !Array.isArray(body.lines) || body.lines.length > DIARY_N.UPLOAD_LINES;
+    case "pull": return !maybe(body.cursor) || !maybe(body.upto) || !maybe(body.part);
+    case "deleteAll": return !Array.isArray(body.viewers) || !body.viewers.length || !body.viewers.every(viewer);
+    case "rekeyViewer": return !viewer(body.from) || !viewer(body.to);
+    case "mark": return !viewer(body.viewer) || !Object.values(DIARY.MARKERS).includes(body.marker) ||
+      !(body.device === undefined || (typeof body.device === "string" && /^[a-z0-9]{1,16}$/.test(body.device)));
+    default: return !viewer(body.viewer);
+  }
+};
+
+/** What nobody has to ask for: viewers to empty, and parts with a job waiting. It opens as many as fit in `open`, and answers
+ *  how much that was. */
+async function diaryCare(db, account, now, open = DIARY_OPEN) {
+  const all = JSON.parse(DIARY_ALL);
+  const [{ results: [head] }, { results: rows }] = await db.batch([diaryHead(db, account), diaryParts(db, account, all, open)]);
+  if (!head) return 0;
+  const state = await diaryState(db, account, head, rows, all);
+  diaryEmpty(state, now);
+  await diaryTidy(state);
+  await diarySave(state, now); // (something else was saved meanwhile: the next time)
+  return rows.reduce((n, row) => n + (row.lines?.length || 0), head.recent.length);
+}
+
+async function diaryAnswer(db, account, body, now) {
+  const about = ({ salt, seq }) => ({ ok: true, v: DIARY.VERSION, now, salt, seq });
+  const pull = body.op === "pull", asked = DIARY_SWEEPS.includes(body.op) ? JSON.parse(DIARY_ALL) : diaryPartsOf(body.lines || []);
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const [{ results: [head] }, { results: rows }] = await batchWithActivity(db, [
+      diaryHead(db, account), pull ? diaryPull(db, account, body) : diaryParts(db, account, asked),
+    ], account, now, pull);
+    if (pull && head) {
+      const info = JSON.parse(head.info), aliases = diaryBy(info.aliases, (a) => a.from);
+      if (diaryHidden(diaryBy(info.viewers, (v) => v.viewer), aliases).some((v) => diaryOverdue(v, now))) {
+        await diaryCare(db, account, now);
+        continue;
+      }
+      return `${JSON.stringify(about(head)).slice(0, -1)},${await diaryPulled(head, info, rows, body)}}`;
+    }
+    const state = await diaryState(db, account, head, rows, asked);
+    if (pull) { // an account's first: it gets its salt
+      await diarySave(state, now);
+      continue;
+    }
+    diaryEmpty(state, now);
+    const answer = await diaryOps[body.op](state, body, now);
+    if (state.changed) await diaryTidy(state);
+    if (!state.changed || await diarySave(state, now)) return JSON.stringify({ ...about(state), ...answer });
+  }
+  return null;
+}
+
+async function keepDiary(request, env, account) {
+  const parsed = await bodyOf(request, DIARY_BODY);
+  if (parsed.status === 413) return reply(request, 413, { error: "Too much at once." });
+  if (parsed.status || diaryBad(parsed.body)) return reply(request, 400, { error: "That isn't a Vera diary request." });
+  try {
+    const answer = await diaryAnswer(env.DB, account, parsed.body, Date.now());
+    return answer ? replyText(request, 200, answer) : reply(request, 503, { error: "Too many changes at once: try again." });
+  } catch { return reply(request, 503, { error: "The watch diary is unavailable. Try again." }); }
+}
+
+// ---- Along with a /sync ----
+
+/** `diary` of a /sync body, as what to read with the sync's own entries (reads) and what makes the answer's `diary` from the
+ *  results (answer). It never fails the sync: undefined is no answer. */
+function diaryAlong(db, account, sent, now) {
+  if (!object(sent)) return null;
+  const lines = Array.isArray(sent.lines) ? sent.lines : [];
+  const known = sent.v === DIARY.VERSION && Number.isSafeInteger(sent.sentAt) && sent.sentAt > 0 && lines.length <= DIARY_N.ALONG_LINES;
+  const asked = known ? diaryPartsOf(lines) : [];
+  if (!lines.length || !known) return {
+    reads: [db.prepare("SELECT salt, seq FROM diary_heads WHERE account = ?").bind(account)],
+    answer: async ([{ results: [head] }]) => ({ v: DIARY.VERSION, now, salt: head?.salt ?? "", seq: head?.seq ?? 0, ...(lines.length ? { behind: true } : {}) }),
+  };
+  return {
+    reads: [diaryHead(db, account), diaryParts(db, account, asked)],
+    saving: true,
+    async answer([{ results: [head] }, { results: rows }]) {
+      const about = { v: DIARY.VERSION, now, salt: head?.salt ?? "", seq: head?.seq ?? 0 };
+      if (!head || sent.salt !== head.salt || sent.cursor !== head.seq) return { ...about, behind: true };
+      const state = await diaryState(db, account, head, rows, asked);
+      diaryEmpty(state, now);
+      const answer = await diaryOps.upload(state, { lines, sentAt: sent.sentAt }, now);
+      if (state.changed) {
+        await diaryTidy(state);
+        // (then the cursor isn't the newest any more)
+        if (!(await diarySave(state, now))) return { ...about, behind: true };
+      }
+      return { ...about, seq: state.seq, ...answer };
+    },
+  };
+}
+
+// ---- Every hour ----
+
+/** Accounts with something due: the longest waiting first, no more in all than a request may open. */
+async function diaryTick(db, now) {
+  const { results } = await db.prepare("SELECT account FROM diary_heads WHERE due <= ? ORDER BY due LIMIT ?").bind(now, DIARY_TICK).all();
+  let open = DIARY_OPEN;
+  for (const { account } of results) {
+    if (open <= 0) return;
+    // One that can't be read is asked again tomorrow, or it would keep the others waiting
+    try { open -= await diaryCare(db, account, now, open); }
+    catch { await db.prepare("UPDATE diary_heads SET due = ? WHERE account = ?").bind(now + 86400000, account).run(); }
+  }
 }
 
 /* VERA:SUBMODULE vera/sync/worker/erase.js */
@@ -2980,6 +3707,7 @@ export default {
       );
     }
     await env.DB.batch(work);
+    try { await diaryTick(env.DB, now); } catch { /* the diary's tables aren't there yet, or D1's writes are used up: next hour */ }
     if (!daily) return;
     // Activity-based idle-account pruning (never by when something was stored: a device may only read).
     // Accounts are only backfilled when `account_activity` is completely empty (1 row read otherwise, no scan). Those
@@ -2988,19 +3716,25 @@ export default {
     const idleDays = Number.isFinite(rawDays) && rawDays >= 90 && rawDays <= 180 ? rawDays : IDLE_ACCOUNT_DAYS_DEFAULT;
     // (last_seen may be IDLE_SEEN_THROTTLE behind. SyncStoreSpec.lean, pruned_was_away)
     const idleCutoff = now - idleDays * 86400000 - IDLE_SEEN_THROTTLE;
+    const idle = "account IN (SELECT account FROM account_activity WHERE last_seen < ?)";
+    const clearIdle = (tables) => env.DB.batch([
+      env.DB.prepare(
+        "INSERT OR IGNORE INTO account_activity(account, last_seen) " +
+        "SELECT account, ? FROM sync_accounts WHERE NOT EXISTS (SELECT 1 FROM account_activity)",
+      ).bind(now),
+      ...tables.map((table) => env.DB.prepare(`DELETE FROM ${table} WHERE ${idle}`).bind(idleCutoff)),
+      env.DB.prepare(
+        "DELETE FROM account_activity WHERE last_seen < ? " +
+        "AND NOT EXISTS (SELECT 1 FROM share_links l WHERE (l.owner = account_activity.account OR l.member = account_activity.account) " +
+        "AND (l.stopped IS NULL OR (l.added IS NOT NULL AND l.added <> '[]')))",
+      ).bind(idleCutoff),
+    ]);
+    // An account's diary only goes together with its entries (SyncPruneSpec.lean, diary_goes_with_the_entries)
     try {
-      await env.DB.batch([
-        env.DB.prepare(
-          "INSERT OR IGNORE INTO account_activity(account, last_seen) " +
-          "SELECT account, ? FROM sync_accounts WHERE NOT EXISTS (SELECT 1 FROM account_activity)",
-        ).bind(now),
-        env.DB.prepare("DELETE FROM sync_accounts WHERE account IN (SELECT account FROM account_activity WHERE last_seen < ?)").bind(idleCutoff),
-        env.DB.prepare(
-          "DELETE FROM account_activity WHERE last_seen < ? " +
-          "AND NOT EXISTS (SELECT 1 FROM share_links l WHERE (l.owner = account_activity.account OR l.member = account_activity.account) " +
-          "AND (l.stopped IS NULL OR (l.added IS NOT NULL AND l.added <> '[]')))",
-        ).bind(idleCutoff),
-      ]);
+      await clearIdle(["sync_accounts", "diary_parts", "diary_heads"]).catch((error) => {
+        if (!String(error?.message).includes("no such table: diary_")) throw error;
+        return clearIdle(["sync_accounts"]);
+      });
     } catch { /* a table isn't there yet on a server that wasn't migrated */ }
   },
 
@@ -3075,14 +3809,23 @@ export default {
       // off), in the same call: an app with neither asks nothing of /share (vera/sync/share.js, heard)
       const extra = body.share === 1 ? [env.DB.prepare("SELECT EXISTS(SELECT 1 FROM share_links WHERE owner = ?1 AND stopped IS NULL) AS owner, " +
         "EXISTS(SELECT 1 FROM share_links WHERE member = ?1) AS member").bind(account)] : [];
+      let diary = diaryAlong(env.DB, account, body.diary, now), diaryRead = null;
       const window = Math.max(0, since - 60000);
       let sharing = null, reset = false, rows, written, echoSettings, behind, refused;
       // Everything is worked out from the account as it was read, and saved only if it still is that (SyncStoreSpec.lean,
       // save_on_what_is_there). A device that sends nothing gets the values only when there is something new for it.
       for (let attempt = 0; ; attempt++) {
         if (attempt === 8) return reply(request, 503, { error: "Too many changes at once: try again." });
-        const read = await readAccount(env.DB, account, now, { from: entries.length || !v2 ? -1 : window, extra: attempt ? [] : extra, saving: entries.length > 0 });
+        const readWith = (more) => readAccount(env.DB, account, now, { from: entries.length || !v2 ? -1 : window, extra: more, saving: entries.length > 0 || diary?.saving });
+        let read;
+        try { read = await readWith(attempt ? [] : [...extra, ...(diary?.reads || [])]); }
+        catch (error) {
+          if (!diary || attempt || !String(error?.message).includes("no such table: diary_")) throw error;
+          diary = null; // (a server that wasn't migrated: no answer about it)
+          read = await readWith(extra);
+        }
         if (extra.length && !attempt) sharing = read.extra[0].results?.[0];
+        if (diary && !attempt) diaryRead = read.extra.slice(extra.length);
         const stored = read.rows.get("settings");
         const kept = stored && (!v2 || entries.some(e => e.k === "settings")) ? JSON.parse(stored.v) : {};
         if (hasEncryptedKeys(kept) && !v2) return reply(request, 426, { error: "Update Vera to use this account's encrypted API-key sync." });
@@ -3165,6 +3908,9 @@ export default {
         }
         if (rows === read.rows || await saveAccount(env.DB, account, read, rows)) break;
       }
+      // The diary after the entries, and whatever goes wrong with it is no reason to fail them: its lines wait.
+      let diaryAnswer;
+      if (diary) try { diaryAnswer = await diary.answer(diaryRead); } catch { /* (no answer: contract.js, ALONG WITH /sync) */ }
       // What this device doesn't have yet, less what it just sent.
       const again = new Set([...behind].slice(0, 60));
       let out = [...rows].filter(([k, r]) => written.get(k) !== r.t && (r.s > window || again.has(k) || (echoSettings && k === "settings")))
@@ -3184,7 +3930,8 @@ export default {
         (refused.length ? `,"refused":${JSON.stringify(refused)}` : "") + (reset ? ',"reset":true' : "") +
         // api 3: takes the session in the body and packed values. log: whether it keeps problem logs.
         `,"api":3,"log":${envBool(env?.ENABLE_REMOTE_LOG, false)}` +
-        (sharing ? `,"share":${JSON.stringify({ owner: !!sharing.owner, member: !!sharing.member })}` : "") + "}");
+        (sharing ? `,"share":${JSON.stringify({ owner: !!sharing.owner, member: !!sharing.member })}` : "") +
+        (diaryAnswer ? `,"diary":${JSON.stringify(diaryAnswer)}` : "") + "}");
     } catch (error) {
       if (String(error?.message).includes("no such table: sync_accounts")) return reply(request, 503, { error: "Sync storage migration is required." });
       return reply(request, 503, { error: "Sync storage is unavailable. Try again." });

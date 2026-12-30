@@ -28,6 +28,7 @@ export default {
       );
     }
     await env.DB.batch(work);
+    try { await diaryTick(env.DB, now); } catch { /* the diary's tables aren't there yet, or D1's writes are used up: next hour */ }
     if (!daily) return;
     // Activity-based idle-account pruning (never by when something was stored: a device may only read).
     // Accounts are only backfilled when `account_activity` is completely empty (1 row read otherwise, no scan). Those
@@ -36,19 +37,25 @@ export default {
     const idleDays = Number.isFinite(rawDays) && rawDays >= 90 && rawDays <= 180 ? rawDays : IDLE_ACCOUNT_DAYS_DEFAULT;
     // (last_seen may be IDLE_SEEN_THROTTLE behind. SyncStoreSpec.lean, pruned_was_away)
     const idleCutoff = now - idleDays * 86400000 - IDLE_SEEN_THROTTLE;
+    const idle = "account IN (SELECT account FROM account_activity WHERE last_seen < ?)";
+    const clearIdle = (tables) => env.DB.batch([
+      env.DB.prepare(
+        "INSERT OR IGNORE INTO account_activity(account, last_seen) " +
+        "SELECT account, ? FROM sync_accounts WHERE NOT EXISTS (SELECT 1 FROM account_activity)",
+      ).bind(now),
+      ...tables.map((table) => env.DB.prepare(`DELETE FROM ${table} WHERE ${idle}`).bind(idleCutoff)),
+      env.DB.prepare(
+        "DELETE FROM account_activity WHERE last_seen < ? " +
+        "AND NOT EXISTS (SELECT 1 FROM share_links l WHERE (l.owner = account_activity.account OR l.member = account_activity.account) " +
+        "AND (l.stopped IS NULL OR (l.added IS NOT NULL AND l.added <> '[]')))",
+      ).bind(idleCutoff),
+    ]);
+    // An account's diary only goes together with its entries (SyncPruneSpec.lean, diary_goes_with_the_entries)
     try {
-      await env.DB.batch([
-        env.DB.prepare(
-          "INSERT OR IGNORE INTO account_activity(account, last_seen) " +
-          "SELECT account, ? FROM sync_accounts WHERE NOT EXISTS (SELECT 1 FROM account_activity)",
-        ).bind(now),
-        env.DB.prepare("DELETE FROM sync_accounts WHERE account IN (SELECT account FROM account_activity WHERE last_seen < ?)").bind(idleCutoff),
-        env.DB.prepare(
-          "DELETE FROM account_activity WHERE last_seen < ? " +
-          "AND NOT EXISTS (SELECT 1 FROM share_links l WHERE (l.owner = account_activity.account OR l.member = account_activity.account) " +
-          "AND (l.stopped IS NULL OR (l.added IS NOT NULL AND l.added <> '[]')))",
-        ).bind(idleCutoff),
-      ]);
+      await clearIdle(["sync_accounts", "diary_parts", "diary_heads"]).catch((error) => {
+        if (!String(error?.message).includes("no such table: diary_")) throw error;
+        return clearIdle(["sync_accounts"]);
+      });
     } catch { /* a table isn't there yet on a server that wasn't migrated */ }
   },
 
@@ -123,14 +130,23 @@ export default {
       // off), in the same call: an app with neither asks nothing of /share (vera/sync/share.js, heard)
       const extra = body.share === 1 ? [env.DB.prepare("SELECT EXISTS(SELECT 1 FROM share_links WHERE owner = ?1 AND stopped IS NULL) AS owner, " +
         "EXISTS(SELECT 1 FROM share_links WHERE member = ?1) AS member").bind(account)] : [];
+      let diary = diaryAlong(env.DB, account, body.diary, now), diaryRead = null;
       const window = Math.max(0, since - 60000);
       let sharing = null, reset = false, rows, written, echoSettings, behind, refused;
       // Everything is worked out from the account as it was read, and saved only if it still is that (SyncStoreSpec.lean,
       // save_on_what_is_there). A device that sends nothing gets the values only when there is something new for it.
       for (let attempt = 0; ; attempt++) {
         if (attempt === 8) return reply(request, 503, { error: "Too many changes at once: try again." });
-        const read = await readAccount(env.DB, account, now, { from: entries.length || !v2 ? -1 : window, extra: attempt ? [] : extra, saving: entries.length > 0 });
+        const readWith = (more) => readAccount(env.DB, account, now, { from: entries.length || !v2 ? -1 : window, extra: more, saving: entries.length > 0 || diary?.saving });
+        let read;
+        try { read = await readWith(attempt ? [] : [...extra, ...(diary?.reads || [])]); }
+        catch (error) {
+          if (!diary || attempt || !String(error?.message).includes("no such table: diary_")) throw error;
+          diary = null; // (a server that wasn't migrated: no answer about it)
+          read = await readWith(extra);
+        }
         if (extra.length && !attempt) sharing = read.extra[0].results?.[0];
+        if (diary && !attempt) diaryRead = read.extra.slice(extra.length);
         const stored = read.rows.get("settings");
         const kept = stored && (!v2 || entries.some(e => e.k === "settings")) ? JSON.parse(stored.v) : {};
         if (hasEncryptedKeys(kept) && !v2) return reply(request, 426, { error: "Update Vera to use this account's encrypted API-key sync." });
@@ -213,6 +229,9 @@ export default {
         }
         if (rows === read.rows || await saveAccount(env.DB, account, read, rows)) break;
       }
+      // The diary after the entries, and whatever goes wrong with it is no reason to fail them: its lines wait.
+      let diaryAnswer;
+      if (diary) try { diaryAnswer = await diary.answer(diaryRead); } catch { /* (no answer: contract.js, ALONG WITH /sync) */ }
       // What this device doesn't have yet, less what it just sent.
       const again = new Set([...behind].slice(0, 60));
       let out = [...rows].filter(([k, r]) => written.get(k) !== r.t && (r.s > window || again.has(k) || (echoSettings && k === "settings")))
@@ -232,7 +251,8 @@ export default {
         (refused.length ? `,"refused":${JSON.stringify(refused)}` : "") + (reset ? ',"reset":true' : "") +
         // api 3: takes the session in the body and packed values. log: whether it keeps problem logs.
         `,"api":3,"log":${envBool(env?.ENABLE_REMOTE_LOG, false)}` +
-        (sharing ? `,"share":${JSON.stringify({ owner: !!sharing.owner, member: !!sharing.member })}` : "") + "}");
+        (sharing ? `,"share":${JSON.stringify({ owner: !!sharing.owner, member: !!sharing.member })}` : "") +
+        (diaryAnswer ? `,"diary":${JSON.stringify(diaryAnswer)}` : "") + "}");
     } catch (error) {
       if (String(error?.message).includes("no such table: sync_accounts")) return reply(request, 503, { error: "Sync storage migration is required." });
       return reply(request, 503, { error: "Sync storage is unavailable. Try again." });
