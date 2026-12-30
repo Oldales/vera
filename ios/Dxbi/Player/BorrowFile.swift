@@ -107,12 +107,20 @@ protocol BorrowChunkReader: AnyObject {
     var layout: BorrowVirtualLayout { get }
     var ended: Bool { get }
     func seek(chunkIndex: Int)
-    func read(aheadMs: Int64) throws -> [BorrowVirtualChunk]?
+    /** [filmBufMs]: how much of the video itself is loaded, which comes first. */
+    func read(aheadMs: Int64, filmBufMs: Int64) throws -> [BorrowVirtualChunk]?
+}
+
+extension BorrowChunkReader {
+    func read(aheadMs: Int64) throws -> [BorrowVirtualChunk]? { try read(aheadMs: aheadMs, filmBufMs: Int64.max) }
 }
 
 /** What a file has: `open` reads only what says so. [all]: no other audio track exists that couldn't be parsed. */
 class BorrowFile {
     static let headSize = 128 * 1024
+    /** No film is longer or larger: a file that says so is broken, and sums with its numbers would run over. */
+    static let mostSize: Int64 = 1 << 50
+    static let mostUs: Int64 = 1 << 43
 
     let durationMs: Int64
     let sounds: [BorrowAudioFormat]
@@ -136,6 +144,7 @@ class BorrowFile {
     static func open(bytes: BorrowBytes) throws -> BorrowFile {
         let head = try bytes.read(at: 0, length: headSize)
         let b = [UInt8](head)
+        guard bytes.size > 0, bytes.size <= mostSize else { throw BorrowRefused("unknown file size") }
         if b.count > 12 && b[4] == 0x66 && b[5] == 0x74 && b[6] == 0x79 && b[7] == 0x70 {
             return try BorrowMp4.open(bytes: bytes, head: b)
         }

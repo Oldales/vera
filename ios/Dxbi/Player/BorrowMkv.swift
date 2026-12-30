@@ -56,24 +56,33 @@ final class BorrowMkv: BorrowFile {
 
     // MARK: - Walk (stepping from block to block inside one cue span)
 
-    /** From one place the index names to the next. [out]: what it found, in order. */
+    /**
+     * From one place the index names to the next, or a part of that way: from a cluster to where the next one begins.
+     * [until]: the next place in the index. [out]: what it found, in order.
+     */
     final class Walk {
         let index: Int
-        private var at: Int64
-        private let end: Int64
+        private(set) var at: Int64
+        private(set) var end: Int64
+        private let until: Int64
         private let track: Track
         private let scale: Int64
         private var cluster: Int64 = 0
         private var need: Int = 0
+        /** Where the next cluster begins, as the length of this one says; nil when it doesn't, or there's none on the way. */
+        private var hop: Int64?
         var out: [BorrowSample] = []
         var done: Bool { at >= end }
-        /** Some of its sound was handed out: it can't be gone through again. */
-        var gave = false
+        /** The blocks didn't end where the next cluster was to begin: it goes on by itself, and the walk from there is wrong. */
+        private(set) var strayed = false
+        /** Why it can't go on. It only counts once its turn comes. */
+        var broken: BorrowRefused?
 
-        init(index: Int, at: Int64, end: Int64, track: Track, scale: Int64) {
+        init(index: Int, at: Int64, end: Int64, track: Track, scale: Int64, until: Int64? = nil) {
             self.index = index
             self.at = at
             self.end = end
+            self.until = until ?? end
             self.track = track
             self.scale = scale
         }
@@ -83,9 +92,35 @@ final class BorrowMkv: BorrowFile {
             return BorrowPiece(at: at, length: Int(max(0, length)))
         }
 
+        /** The head of the next cluster, unless this walk is about to get there itself. */
+        func hop(look: Int) -> BorrowPiece? {
+            guard let hop, hop >= want(look: look).end, hop < end else { return nil }
+            return BorrowPiece(at: hop, length: Int(min(end - hop, Int64(look))))
+        }
+
+        /** [data]: what is at [place], a [hop]. When a cluster begins there, the way from there on is a walk of its own. */
+        func split(at place: Int64, _ data: Data) -> Walk? {
+            guard place == hop, at <= place, place < end else { return nil }
+            hop = nil
+            guard data.prefix(4).elementsEqual([0x1F, 0x43, 0xB6, 0x75]) else { return nil }
+            let next = Walk(index: index, at: place, end: end, track: track, scale: scale, until: until)
+            end = place
+            return next
+        }
+
+        /** A step of [length] from here doesn't end by [end]. */
+        @discardableResult
+        private func strays(_ length: Int64) -> Bool {
+            if strayed || end == until || at + length <= end { return false }
+            end = until
+            hop = nil
+            strayed = true
+            return true
+        }
+
         /** [data]: the file from [at] on, or the start of that. */
         func feed(_ data: Data, look: Int) throws {
-            let b = [UInt8](data)
+            let b = [UInt8](data.prefix(Int(min(end - at, Int64(data.count)))))
             var p = 0
             need = 0
 
@@ -103,14 +138,23 @@ final class BorrowMkv: BorrowFile {
                 let size = try id.flatMap { try BorrowMkv.readSize(b, at: p + $0.length) }
                 guard let id, let size else {
                     if at + Int64(b.count - p) >= end {
-                        at = end
-                    } else if p == 0 {
+                        // (what's left of the file is no block)
+                        if !strays(end - at + 1) { at = end }
+                    } else if b.count - p >= BorrowMkv.mostHead {
                         throw BorrowRefused("a block is broken")
                     }
                     return
                 }
                 let head = id.length + size.length
-                if id.value == BorrowMkv.idCluster || id.value == BorrowMkv.idGroup {
+                if id.value == BorrowMkv.idCluster {
+                    strays(Int64(head))
+                    at += Int64(head)
+                    p += head
+                    hop = size.value == BorrowMkv.unknown || strayed || at + size.value >= end ? nil : at + size.value
+                    continue
+                }
+                if id.value == BorrowMkv.idGroup {
+                    strays(Int64(head))
                     at += Int64(head)
                     p += head
                     continue
@@ -119,6 +163,7 @@ final class BorrowMkv: BorrowFile {
                     throw BorrowRefused("a part without a length")
                 }
                 let whole = Int64(head) + size.value
+                strays(whole)
                 switch id.value {
                 case BorrowMkv.idTime:
                     if try lacks(whole) { return }
@@ -134,6 +179,7 @@ final class BorrowMkv: BorrowFile {
                     }
                     if UInt64(number.value) == track.number {
                         if try lacks(whole) {
+                            // (the head of what follows comes along)
                             need = Int(min(whole + Int64(look), end - at))
                             return
                         }
@@ -156,7 +202,7 @@ final class BorrowMkv: BorrowFile {
             let rel = Int16(bitPattern: relRaw)
             let time = cluster &+ Int64(rel)
             let (scaledTime, timeOverflow) = time.multipliedReportingOverflow(by: scale)
-            guard !timeOverflow else { throw BorrowRefused("a timestamp is broken") }
+            guard !timeOverflow, abs(scaledTime / 1000) <= BorrowFile.mostUs else { throw BorrowRefused("a timestamp is broken") }
             let first = scaledTime / 1000
             var p = from + 3
             let lacing = (Int(b[from + 2]) >> 1) & 3
@@ -213,7 +259,7 @@ final class BorrowMkv: BorrowFile {
             for (i, length) in lengths.enumerated() {
                 guard length >= 0, p + length <= to else { throw BorrowRefused("a block is broken") }
                 let (stepNs, stepOverflow) = Int64(i).multipliedReportingOverflow(by: track.lasts)
-                guard !stepOverflow else { throw BorrowRefused("a timestamp is broken") }
+                guard !stepOverflow, stepNs / 1000 <= BorrowFile.mostUs else { throw BorrowRefused("a timestamp is broken") }
                 addSample(b, timeUs: first + stepNs / 1000, from: p, to: p + length)
                 p += length
             }
@@ -231,39 +277,34 @@ final class BorrowMkv: BorrowFile {
         }
     }
 
-    // MARK: - Sample Reader (Android BorrowReader parity)
+    // MARK: - Reading on (Android's `Reader`)
 
-    private final class Reader: BorrowReader {
+    /** The walks from where sound is wanted on, and what is asked for next. Whoever has it puts the sound together. */
+    private final class Walks {
         private let mkv: BorrowMkv
         private let track: Track
-        private var walks: [Walk] = []
+        /** In the file's order. One that is done stays until its sound is taken. */
+        var open: [Walk] = []
         private var nextIndex = 0
         private var count: Int64 = 0
         private var totalBytes: Int64 = 0
         private var spanUs: Int64 = 0
         private var lastUs: Int64 = -1
+        private var soughtUs: Int64 = 0
 
         init(mkv: BorrowMkv, track: Track) {
             self.mkv = mkv
             self.track = track
         }
 
-        var ended: Bool { walks.isEmpty && nextIndex >= mkv.starts.count }
+        var ended: Bool { open.isEmpty && nextIndex >= mkv.starts.count }
 
-        func seek(timeUs: Int64) {
-            let target = timeUs - BorrowMkv.beforeUs
-            var to = BorrowMkv.binarySearchFloor(mkv.timesUs, target)
-            while to > 0 && mkv.starts[to] == mkv.starts[to - 1] { to -= 1 }
-            if let first = walks.first, let last = walks.last, to >= first.index && to <= last.index {
-                while let f = walks.first, f.index < to { walks.removeFirst() }
-                if !walks.isEmpty && walks[0].gave {
-                    walks[0] = makeWalk(to)
-                }
-            } else {
-                walks.removeAll(keepingCapacity: true)
-                nextIndex = to
-            }
+        /** (a walk from a next cluster is a guess until the one before it gets there, so none of them is kept) */
+        func seek(index: Int, timeUs: Int64) {
+            open.removeAll(keepingCapacity: true)
+            nextIndex = max(0, min(index, mkv.starts.count))
             lastUs = -1
+            soughtUs = timeUs
         }
 
         private func makeWalk(_ i: Int) -> Walk {
@@ -271,9 +312,10 @@ final class BorrowMkv: BorrowFile {
             return Walk(index: i, at: mkv.starts[i], end: end, track: track, scale: mkv.scale)
         }
 
-        private func look() -> Int {
+        private func look(_ aheadMs: Int64) -> Int {
             let each = count == 0 ? 0 : Int(totalBytes / count)
-            return (1...BorrowMkv.shortSample).contains(each) ? each + BorrowMkv.blockHead : BorrowMkv.blockHead
+            let normal = (1...BorrowMkv.shortSample).contains(each) ? each + BorrowMkv.blockHead : BorrowMkv.blockHead
+            return aheadMs < BorrowRules.readyMs ? max(normal, BorrowMkv.firstLook) : normal
         }
 
         private func lotMs() -> Int64 {
@@ -281,63 +323,132 @@ final class BorrowMkv: BorrowFile {
             return min(600_000, max(60_000, BorrowMkv.lotBytes * 1000 / perSec))
         }
 
-        func read(aheadMs: Int64) throws -> [BorrowSample]? {
+        /** False: there's enough for now. */
+        func step(aheadMs: Int64, filmBufMs: Int64) throws -> Bool {
+            if let broken = open.first(where: { !$0.done })?.broken { throw broken }
             switch BorrowRules.next(
                 aheadMs: aheadMs,
                 lowMs: lotMs() / 2,
                 left: mkv.bytes.left,
-                open: walks.count,
-                more: nextIndex < mkv.starts.count
+                open: open.count,
+                more: nextIndex < mkv.starts.count,
+                filmBufMs: filmBufMs
             ) {
             case .rest:
-                return nil
+                return false
             case .widen:
                 let until = mkv.timesUs[nextIndex] + lotMs() * 1000
-                while nextIndex < mkv.starts.count && walks.count < BorrowRules.sideBySide
-                    && (walks.isEmpty || mkv.timesUs[nextIndex] < until) {
-                    walks.append(makeWalk(nextIndex))
+                while nextIndex < mkv.starts.count && open.count < BorrowRules.sideBySide
+                    && (open.isEmpty || mkv.timesUs[nextIndex] < until) {
+                    open.append(makeWalk(nextIndex))
                     nextIndex += 1
                 }
             case .whole:
-                if let first = walks.first {
-                    let piece = first.want(look: BorrowMkv.wholeBytes)
-                    let data = try mkv.bytes.read(at: piece.at, length: piece.length)
-                    try first.feed(data, look: look())
-                }
+                try whole(look(aheadMs))
             case .round:
-                let l = look()
-                var bytesLeft = Int64(BorrowMkv.wholeBytes)
-                var open: [Walk] = []
-                for w in walks where !w.done {
-                    if open.count >= BorrowRules.sideBySide || bytesLeft <= 0 { break }
-                    bytesLeft -= Int64(w.want(look: l).length)
-                    open.append(w)
-                }
-                if !open.isEmpty {
-                    let pieces = open.map { $0.want(look: l) }
-                    let results = try mkv.bytes.read(pieces: pieces)
-                    for (i, data) in results.enumerated() {
-                        try open[i].feed(data, look: l)
-                    }
-                }
+                try round(BorrowRules.window(aheadMs: aheadMs), look(aheadMs))
             }
+            return true
+        }
 
-            var out: [BorrowSample] = []
-            while let first = walks.first {
-                if !first.out.isEmpty {
-                    first.gave = true
-                    out.append(contentsOf: first.out)
-                    first.out.removeAll(keepingCapacity: true)
+        /** The next stretch of the file, for whichever walks it comes by. */
+        private func whole(_ look: Int) throws {
+            guard let from = open.first(where: { !$0.done })?.at, let end = open.last?.end else { return }
+            let data = try mkv.bytes.read(at: from, length: Int(min(Int64(BorrowMkv.wholeBytes), end - from)))
+            var i = 0
+            while i < open.count {
+                let walk = open[i]
+                if walk.broken != nil { return }
+                if !walk.done {
+                    let skip = walk.at - from
+                    if skip < 0 || skip >= Int64(data.count) { return }
+                    feed(walk, data.dropFirst(Int(skip)), look)
+                    if !walk.done { return }
                 }
-                if !first.done { break }
-                walks.removeFirst()
+                i += 1
             }
-            for s in out {
+        }
+
+        /** One request for a step of each, and for the clusters that follow. Only places less than [windowMs] past the last sound. */
+        private func round(_ windowMs: Int64, _ look: Int) throws {
+            guard let first = open.first else { return }
+            let until = max(mkv.timesUs[first.index], soughtUs, lastUs) + windowMs * 1000
+            var bytesLeft = Int64(BorrowMkv.wholeBytes)
+            var asked: [(walk: Walk, piece: BorrowPiece, hops: Bool)] = []
+            for walk in open where !walk.done && walk.broken == nil {
+                if !asked.isEmpty && mkv.timesUs[walk.index] >= until { break }
+                if asked.count >= BorrowRules.sideBySide || bytesLeft <= 0 { break }
+                let piece = walk.want(look: look)
+                asked.append((walk, piece, false))
+                bytesLeft -= Int64(piece.length)
+                if asked.count < BorrowRules.sideBySide, let hop = walk.hop(look: look) {
+                    asked.append((walk, hop, true))
+                    bytesLeft -= Int64(hop.length)
+                }
+            }
+            guard !asked.isEmpty else { return }
+            for (one, data) in zip(asked, try mkv.bytes.read(pieces: asked.map(\.piece))) {
+                // (one before it strayed)
+                guard let place = open.firstIndex(where: { $0 === one.walk }), one.walk.broken == nil else { continue }
+                if !one.hops {
+                    feed(one.walk, data, look)
+                } else if let next = one.walk.split(at: one.piece.at, data) {
+                    open.insert(next, at: place + 1)
+                    feed(next, data, look)
+                }
+            }
+        }
+
+        private func feed(_ walk: Walk, _ data: Data, _ look: Int) {
+            let before = walk.strayed
+            do {
+                try walk.feed(data, look: look)
+            } catch {
+                walk.broken = error as? BorrowRefused ?? BorrowRefused("a block is broken")
+            }
+            if walk.strayed, !before, let place = open.firstIndex(where: { $0 === walk }) {
+                while place + 1 < open.count, open[place + 1].index == walk.index { open.remove(at: place + 1) }
+            }
+        }
+
+        /** What was taken: from it comes how much is asked for at once. */
+        func took(_ samples: [BorrowSample]) {
+            for s in samples {
                 count += 1
                 totalBytes += Int64(s.data.count)
                 if lastUs >= 0 && s.timeUs >= lastUs { spanUs += s.timeUs - lastUs }
                 lastUs = s.timeUs
             }
+        }
+    }
+
+    private final class Reader: BorrowReader {
+        private let mkv: BorrowMkv
+        private let walks: Walks
+
+        init(mkv: BorrowMkv, track: Track) {
+            self.mkv = mkv
+            walks = Walks(mkv: mkv, track: track)
+        }
+
+        var ended: Bool { walks.ended }
+
+        func seek(timeUs: Int64) {
+            var to = BorrowMkv.binarySearchFloor(mkv.timesUs, timeUs - BorrowMkv.beforeUs)
+            while to > 0 && mkv.starts[to] == mkv.starts[to - 1] { to -= 1 }
+            walks.seek(index: to, timeUs: timeUs)
+        }
+
+        func read(aheadMs: Int64) throws -> [BorrowSample]? {
+            guard try walks.step(aheadMs: aheadMs, filmBufMs: Int64.max) else { return nil }
+            var out: [BorrowSample] = []
+            while let first = walks.open.first {
+                out.append(contentsOf: first.out)
+                first.out.removeAll()
+                if !first.done { break }
+                walks.open.removeFirst()
+            }
+            walks.took(out)
             return out
         }
     }
@@ -349,30 +460,22 @@ final class BorrowMkv: BorrowFile {
         private let track: Track
         let layout: BorrowVirtualLayout
         private let slotSizes: [Int64]
+        private let walks: Walks
 
-        private var walks: [Walk] = []
-        private var nextIndex = 0
-        private var count: Int64 = 0
-        private var totalBytes: Int64 = 0
-        private var spanUs: Int64 = 0
-        private var lastUs: Int64 = -1
-
-        var ended: Bool { walks.isEmpty && nextIndex >= mkv.starts.count }
+        var ended: Bool { walks.ended }
 
         init(mkv: BorrowMkv, track: Track) throws {
             self.mkv = mkv
             self.track = track
+            walks = Walks(mkv: mkv, track: track)
             let beforeOverhead = Int64((track.before?.count ?? 0) + 1)
             var sizes: [Int64] = []
             sizes.reserveCapacity(mkv.starts.count)
             for i in 0..<mkv.starts.count {
                 let end = i + 1 < mkv.starts.count ? mkv.starts[i + 1] : mkv.bytes.size
                 let remoteSpan = max(Int64(0), end - mkv.starts[i])
-                // Guaranteed >= serialized audio-only clusters for this cue span (bounded below 64 MiB per slot unless huge).
-                let scaled = remoteSpan.multipliedReportingOverflow(by: min(beforeOverhead + 1, 16))
-                let raw = scaled.overflow ? Int64(64 << 20) : scaled.partialValue
-                let slot = max(Int64(1 << 20), raw + 65_536)
-                sizes.append(slot)
+                // Room for the sound of this cue span on its own. Only its address counts: what isn't filled is never held or sent.
+                sizes.append(max(Int64(1 << 20), remoteSpan * min(beforeOverhead + 1, 16) + 65_536))
             }
             self.slotSizes = sizes
             self.layout = try BorrowMkv.buildVirtualLayout(
@@ -386,86 +489,20 @@ final class BorrowMkv: BorrowFile {
         }
 
         func seek(chunkIndex: Int) {
-            let clamped = max(0, min(chunkIndex, mkv.starts.count))
-            if let first = walks.first, let last = walks.last, clamped >= first.index && clamped <= last.index {
-                while let f = walks.first, f.index < clamped { walks.removeFirst() }
-                if !walks.isEmpty && walks[0].gave {
-                    walks[0] = makeWalk(clamped)
-                }
-            } else {
-                walks.removeAll(keepingCapacity: true)
-                nextIndex = clamped
-            }
-            lastUs = -1
+            let to = max(0, min(chunkIndex, mkv.starts.count))
+            walks.seek(index: to, timeUs: to < mkv.timesUs.count ? mkv.timesUs[to] : 0)
         }
 
-        private func makeWalk(_ i: Int) -> Walk {
-            let end = i + 1 < mkv.starts.count ? mkv.starts[i + 1] : mkv.bytes.size
-            return Walk(index: i, at: mkv.starts[i], end: end, track: track, scale: mkv.scale)
-        }
-
-        private func look() -> Int {
-            let each = count == 0 ? 0 : Int(totalBytes / count)
-            return (1...BorrowMkv.shortSample).contains(each) ? each + BorrowMkv.blockHead : BorrowMkv.blockHead
-        }
-
-        private func lotMs() -> Int64 {
-            let perSec = spanUs < 2_000_000 ? Int64(80_000) : max(1, totalBytes * 1_000_000 / spanUs)
-            return min(600_000, max(60_000, BorrowMkv.lotBytes * 1000 / perSec))
-        }
-
-        func read(aheadMs: Int64) throws -> [BorrowVirtualChunk]? {
-            switch BorrowRules.next(
-                aheadMs: aheadMs,
-                lowMs: lotMs() / 2,
-                left: mkv.bytes.left,
-                open: walks.count,
-                more: nextIndex < mkv.starts.count
-            ) {
-            case .rest:
-                return nil
-            case .widen:
-                let until = mkv.timesUs[nextIndex] + lotMs() * 1000
-                while nextIndex < mkv.starts.count && walks.count < BorrowRules.sideBySide
-                    && (walks.isEmpty || mkv.timesUs[nextIndex] < until) {
-                    walks.append(makeWalk(nextIndex))
-                    nextIndex += 1
-                }
-            case .whole:
-                if let first = walks.first {
-                    let piece = first.want(look: BorrowMkv.wholeBytes)
-                    let data = try mkv.bytes.read(at: piece.at, length: piece.length)
-                    try first.feed(data, look: look())
-                }
-            case .round:
-                let l = look()
-                var bytesLeft = Int64(BorrowMkv.wholeBytes)
-                var open: [Walk] = []
-                for w in walks where !w.done {
-                    if open.count >= BorrowRules.sideBySide || bytesLeft <= 0 { break }
-                    bytesLeft -= Int64(w.want(look: l).length)
-                    open.append(w)
-                }
-                if !open.isEmpty {
-                    let pieces = open.map { $0.want(look: l) }
-                    let results = try mkv.bytes.read(pieces: pieces)
-                    for (i, data) in results.enumerated() {
-                        try open[i].feed(data, look: l)
-                    }
-                }
-            }
-
+        func read(aheadMs: Int64, filmBufMs: Int64) throws -> [BorrowVirtualChunk]? {
+            guard try walks.step(aheadMs: aheadMs, filmBufMs: filmBufMs) else { return nil }
             var out: [BorrowVirtualChunk] = []
-            while let first = walks.first, first.done {
-                let samples = first.out
-                let idx = first.index
-                walks.removeFirst()
-                for s in samples {
-                    count += 1
-                    totalBytes += Int64(s.data.count)
-                    if lastUs >= 0 && s.timeUs >= lastUs { spanUs += s.timeUs - lastUs }
-                    lastUs = s.timeUs
-                }
+            // (a slot is one place of the index: all the walks it was split into)
+            while let idx = walks.open.first?.index {
+                let mine = walks.open.prefix { $0.index == idx }
+                guard mine.allSatisfy(\.done) else { break }
+                let samples = mine.flatMap(\.out)
+                walks.open.removeFirst(mine.count)
+                walks.took(samples)
                 let encoded = try BorrowMkv.encodeSlot(
                     samples: samples,
                     cueTimeUs: mkv.timesUs[idx],
@@ -664,9 +701,15 @@ final class BorrowMkv: BorrowFile {
 
     private static let blockHead = 48
     private static let shortSample = 4096
+    /** What was taken off the start of each sound is a few bytes: its place in the virtual file allows for no more. */
+    private static let mostStripped = 14
     private static let wholeBytes = 4 << 20
     private static let mostBlock = 1 << 20
     private static let mostPart = 16 << 20
+    /** An id and a length take no more than this. */
+    private static let mostHead = 12
+    /** The heads of one step while there's no sound yet: this much swallows the small blocks around them. */
+    private static let firstLook = 8 << 10
     private static let lotBytes: Int64 = 24 << 20
     private static let beforeUs: Int64 = 700_000
 
@@ -745,7 +788,7 @@ final class BorrowMkv: BorrowFile {
 
     static func open(bytes: BorrowBytes, start: [UInt8]) throws -> BorrowMkv {
         func readAt(_ place: Int64, _ length: Int) throws -> [UInt8] {
-            guard place >= 0, length > 0 else { throw BorrowRefused("it ends too soon") }
+            guard place >= 0, place < bytes.size, length > 0 else { throw BorrowRefused("it ends too soon") }
             if place + Int64(length) <= Int64(start.count) {
                 let s = Int(place)
                 return Array(start[s..<(s + length)])
@@ -840,14 +883,15 @@ final class BorrowMkv: BorrowFile {
         let facts = try parseParts(info, from: 0, to: info.count)
         let scale: Int64 = try facts.first(where: { $0.id == 0x2AD7B1 }).map {
             let v = try readUInt(info, at: $0.from, length: $0.to - $0.from)
-            return v > 0 ? Int64(min(v, UInt64(Int64.max))) : 1_000_000
+            guard v <= 1_000_000_000 else { throw BorrowRefused("a timestamp is broken") }
+            return v > 0 ? Int64(v) : 1_000_000
         } ?? 1_000_000
         guard let durationPart = facts.first(where: { $0.id == 0x4489 }) else {
             throw BorrowRefused("it doesn't say how long it is")
         }
         let durationTicks = try readFloat(info, durationPart)
         let durationMsDouble = durationTicks * Double(scale) / 1_000_000.0
-        guard durationMsDouble.isFinite, durationMsDouble > 0, durationMsDouble < Double(Int64.max) else {
+        guard durationMsDouble.isFinite, durationMsDouble > 0, durationMsDouble <= Double(BorrowFile.mostUs / 1000) else {
             throw BorrowRefused("it doesn't say how long it is")
         }
         let durationMs = Int64(durationMsDouble)
@@ -858,6 +902,7 @@ final class BorrowMkv: BorrowFile {
             guard let timePart = say.first(where: { $0.id == 0xB3 }) else { continue }
             let cueTick = try readUInt(cues, at: timePart.from, length: timePart.to - timePart.from)
             let timeUs = Int64(min(cueTick, UInt64(Int64.max / max(1, scale)))) * scale / 1000
+            guard timeUs <= BorrowFile.mostUs else { throw BorrowRefused("a timestamp is broken") }
             for wherePart in say where wherePart.id == 0xB7 {
                 guard let posPart = try parseParts(cues, from: wherePart.from, to: wherePart.to).first(where: { $0.id == 0xF1 }) else { continue }
                 let rel = try readUInt(cues, at: posPart.from, length: posPart.to - posPart.from)
@@ -902,7 +947,7 @@ final class BorrowMkv: BorrowFile {
 
             var before: Data? = nil
             if let coding = say.first(where: { $0.id == 0x6D80 }) {
-                guard let stripped = try parseHeaderStripping(tracks, coding: coding) else { continue }
+                guard let stripped = try parseHeaderStripping(tracks, coding: coding), stripped.count <= mostStripped else { continue }
                 before = stripped
             }
 
@@ -925,7 +970,8 @@ final class BorrowMkv: BorrowFile {
                     if rate >= 1, rate <= 768_000 { sampleRate = Int(rate.rounded()) }
                 }
                 if let ch = audioFields.first(where: { $0.id == 0x9F }) {
-                    channels = Int(try readUInt(tracks, at: ch.from, length: ch.to - ch.from))
+                    let said = try readUInt(tracks, at: ch.from, length: ch.to - ch.from)
+                    if (1...64).contains(said) { channels = Int(said) }
                 }
             }
 

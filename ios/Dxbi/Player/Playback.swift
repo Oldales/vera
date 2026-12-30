@@ -325,6 +325,11 @@ final class Playback: Identifiable, PlayLaneActive {
             getDuration: { [weak self] in self?.duration ?? 0 },
             getBuffering: { [weak self] in self?.buffering ?? false },
             getPaused: { [weak self] in self?.paused ?? false },
+            getAway: { [weak self] in
+                guard let self else { return true }
+                return !online || waitingForNetwork || awaitingReopenFrame
+            },
+            askLoaded: { [weak self] answer in self?.mpv.loadedAhead(answer) },
             getTracks: { [weak self] in
                 guard let self else { return [] }
                 return self.mpv.tracks.isEmpty ? self.tracks : self.mpv.tracks
@@ -508,6 +513,7 @@ final class Playback: Identifiable, PlayLaneActive {
         mpv.onSeekRequested = { [weak self] target in
             guard let self, !self.closing else { return }
             self.autoSync?.moved()
+            self.borrowed.onSeek(to: target)
             if !self.online || self.waitingForNetwork {
                 self.savedOfflineSeekTarget = target
             }
@@ -1110,7 +1116,8 @@ final class Playback: Identifiable, PlayLaneActive {
         }
         if buffering != mpv.buffering {
             buffering = mpv.buffering
-            autoSync?.waits(buffering)
+            // (with sound from another copy the video can wait for that, which is nothing the listening does)
+            if !borrowed.busy, !borrowed.plays { autoSync?.waits(buffering) }
             if !buffering && connectionBanner == "Reconnecting…" { connectionBanner = nil }
             if !buffering, waitingForNetwork, waitsWithVideo { endOfflineWait() }
         }
@@ -1452,7 +1459,7 @@ final class Playback: Identifiable, PlayLaneActive {
         guard let autoSync, autoSyncOn, autoSyncPossible, !closing else { return }
         var now = SubtitleAutoSync.Moment(
             at: position, length: duration,
-            plays: hasEverRendered && !paused && !buffering && !awaitingReopenFrame && !waitingForNetwork && !waitsForHost,
+            plays: hasEverRendered && !paused && !buffering && !awaitingReopenFrame && !waitingForNetwork && !waitsForHost && !borrowed.busy,
             sound: mpv.tracks.first { $0.type == "audio" && $0.selected && !$0.external }?.id
         )
         guard !isOfflineDownload else { return autoSync.look(now) }
@@ -1641,7 +1648,8 @@ final class Playback: Identifiable, PlayLaneActive {
         let track = tracks.first { $0.type == "audio" && $0.id == id }
         let isBorrowed = track.map(isBorrowedTrack) ?? false
         if isBorrowed {
-            borrowed.pickAgain()
+            // (it's switched to once there's enough of it)
+            guard borrowed.pickAgain() else { return }
         } else {
             borrowed.pickOwn()
             prefs.audioLanguage = lang

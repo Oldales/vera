@@ -12,6 +12,8 @@ final class BorrowTrack: @unchecked Sendable {
     private static let restMs: Double = 0.5
     private static let againMs: Double = 2.0
     private static let nearUs: Int64 = 150_000
+    /** How long the player may take to say where it reads on, after the start of the file. */
+    private static let startMs: Double = 2.0
 
     let format: BorrowAudioFormat
     let layout: BorrowVirtualLayout
@@ -26,6 +28,9 @@ final class BorrowTrack: @unchecked Sendable {
     private var windowStartChunk = 0
     private var highestContiguousChunk = -1
     private var playbackUs: Int64 = 0
+    /** Where the player jumped to, until the video says that it's there. */
+    private var soughtUs: Int64 = 0
+    private var filmBufMs = Int64.max
     private var jumpChunk: Int?
     private var wanted = false
     private var begun = false
@@ -94,16 +99,25 @@ final class BorrowTrack: @unchecked Sendable {
         condition.lock()
         let old = playbackUs
         playbackUs = max(0, us)
+        if playbackUs >= soughtUs { soughtUs = 0 }
         if abs(playbackUs - old) >= 500_000 {
             condition.broadcast()
         }
         condition.unlock()
     }
 
-    var currentPlaybackUs: Int64 {
+    /** How much of the video itself is loaded: with little, the sound waits for it. */
+    func follow(filmBufMs: Int64) {
+        condition.lock()
+        self.filmBufMs = max(0, filmBufMs)
+        condition.unlock()
+    }
+
+    /** Where the video is, or is about to be. */
+    var placeUs: Int64 {
         condition.lock()
         defer { condition.unlock() }
-        return playbackUs
+        return max(playbackUs, soughtUs)
     }
 
     /** Loads from [timeUs] on, before the player asks for it. */
@@ -129,6 +143,9 @@ final class BorrowTrack: @unchecked Sendable {
         playbackUs = max(0, timeUs)
         condition.unlock()
         go(chunkIndex: targetChunk)
+        condition.lock()
+        soughtUs = max(0, timeUs)
+        condition.unlock()
     }
 
     /** Seeks the loader to [chunkIndex] if not already covered by the buffered window. */
@@ -140,6 +157,7 @@ final class BorrowTrack: @unchecked Sendable {
             return
         }
         wanted = true
+        soughtUs = layout.chunkTimesUs.isEmpty ? 0 : max(0, layout.chunkTimesUs[target])
         if jumpChunk == nil && target >= windowStartChunk && target <= highestContiguousChunk && chunks[target] != nil {
             condition.broadcast()
             condition.unlock()
@@ -166,12 +184,22 @@ final class BorrowTrack: @unchecked Sendable {
         condition.lock()
         defer { condition.unlock() }
         if jumpChunk != nil { return 0 }
+        // (it was loaded from further on: there's a gap before it)
+        if windowStartChunk > 0, windowStartChunk < layout.chunkTimesUs.count,
+           layout.chunkTimesUs[windowStartChunk] > timeUs + Self.nearUs { return 0 }
         if ended { return 86_400 * 1_000_000 }
         guard highestContiguousChunk >= windowStartChunk,
               let last = chunks[highestContiguousChunk] else {
             return 0
         }
         return max(0, last.endTimeUs - timeUs)
+    }
+
+    /** Sound the player still has in front of it, from the first of it there is: `ahead` in the proof. */
+    private func aheadLocked() -> Int64 {
+        guard highestContiguousChunk >= windowStartChunk, let last = chunks[highestContiguousChunk] else { return 0 }
+        let first = chunks[windowStartChunk]?.startTimeUs ?? 0
+        return max(0, last.endTimeUs - max(first, playbackUs, soughtUs))
     }
 
     /** The player waits for sound that isn't there yet. */
@@ -189,6 +217,24 @@ final class BorrowTrack: @unchecked Sendable {
         condition.broadcast()
         condition.unlock()
         return id
+    }
+
+    /**
+     * The player looked at the start of the file, and hasn't said where it goes on: mostly where the video is, and what's loaded
+     * there would be thrown away for the second bit of the file. True: it does read on, or is slow to say.
+     */
+    func staysAfterStart(_ chunkIndex: Int, still open: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(Self.startMs)
+        condition.lock()
+        defer { condition.unlock() }
+        let reader = activeReaderId
+        while !closed && activeReaderId == reader {
+            let there = jumpChunk == nil && chunkIndex >= windowStartChunk && chunkIndex <= highestContiguousChunk + 1
+            if there || windowStartChunk == 0 || Date() >= deadline { return true }
+            condition.wait(until: Date().addingTimeInterval(0.1))
+            if !open() { return false }
+        }
+        return false
     }
 
     func wakeReaders() {
@@ -255,7 +301,7 @@ final class BorrowTrack: @unchecked Sendable {
         let deadline = Date().addingTimeInterval(timeoutSeconds)
         condition.lock()
         defer { condition.unlock() }
-        while !closed && activeReaderId == readerId && playbackUs < targetUs {
+        while !closed && activeReaderId == readerId && max(playbackUs, soughtUs) < targetUs {
             if deadline.timeIntervalSinceNow <= 0 { return true }
             condition.wait(until: deadline)
         }
@@ -284,6 +330,7 @@ final class BorrowTrack: @unchecked Sendable {
             var aheadMs: Int64 = 0
             var toChunk: Int? = nil
             var fetchChunk0 = false
+            var filmBuf = Int64.max
 
             condition.lock()
             while !closed && !wanted {
@@ -304,11 +351,8 @@ final class BorrowTrack: @unchecked Sendable {
                 toChunk = jumpChunk
                 jumpChunk = nil
                 if toChunk != nil { link?.again() }
-                if highestContiguousChunk >= windowStartChunk, let last = chunks[highestContiguousChunk] {
-                    aheadMs = max(0, (last.endTimeUs - playbackUs) / 1000)
-                } else {
-                    aheadMs = 0
-                }
+                aheadMs = aheadLocked() / 1000
+                filmBuf = filmBufMs
             }
             condition.unlock()
 
@@ -342,7 +386,7 @@ final class BorrowTrack: @unchecked Sendable {
                 if let toChunk {
                     reader.seek(chunkIndex: toChunk)
                 }
-                let more = try reader.read(aheadMs: aheadMs)
+                let more = try reader.read(aheadMs: aheadMs, filmBufMs: filmBuf)
 
                 condition.lock()
                 if closed {
@@ -394,12 +438,10 @@ final class BorrowTrack: @unchecked Sendable {
         // Evict chunks well behind playbackUs (keeping 20s behind for quick jumps back).
         let cutoffUs = playbackUs - Self.behindUs
         if cutoffUs > 0 && chunks.count > 64 {
-            let oldKeys = chunks.keys.filter { idx in
-                idx < windowStartChunk || (chunks[idx]?.endTimeUs ?? Int64.max) < cutoffUs
-            }
-            for k in oldKeys where k < highestContiguousChunk - 4 {
-                chunks.removeValue(forKey: k)
-                if k >= windowStartChunk { windowStartChunk = k + 1 }
+            // (from the first on, so that what's left has no gap)
+            while windowStartChunk < highestContiguousChunk - 4, let first = chunks[windowStartChunk], first.endTimeUs < cutoffUs {
+                chunks.removeValue(forKey: windowStartChunk)
+                windowStartChunk += 1
             }
         }
     }
@@ -437,10 +479,12 @@ final class BorrowServer: @unchecked Sendable {
     private let clientQueue = DispatchQueue(label: "dxbi.borrow.http", qos: .userInitiated, attributes: .concurrent)
 
     private let lock = NSLock()
-    private var listenFd: Int32 = -1
+    /** Each socket is closed by the one thread that reads from it, or its number could be another's by then. */
     private var clientFds: Set<Int32> = []
     private var closed = false
     private var acceptThread: Thread?
+    /** Writing to it wakes the thread that waits for the player. */
+    private var wakeFd: Int32 = -1
 
     init(track: BorrowTrack) throws {
         self.track = track
@@ -488,12 +532,22 @@ final class BorrowServer: @unchecked Sendable {
             Darwin.close(fd)
             throw BorrowIOError("couldn't read local audio port")
         }
+        var ends: [Int32] = [-1, -1]
+        guard Darwin.pipe(&ends) == 0 else {
+            Darwin.close(fd)
+            throw BorrowIOError("couldn't make a pipe")
+        }
+        let (wakeRead, wakeWrite) = (ends[0], ends[1])
+        // (the player can be gone by the time it's accepted: then there's nothing to wait for)
+        _ = Darwin.fcntl(fd, F_SETFL, Darwin.fcntl(fd, F_GETFL) | O_NONBLOCK)
         let port = UInt16(bigEndian: bound.sin_port)
-        self.listenFd = fd
+        self.wakeFd = wakeWrite
         self.url = "http://127.0.0.1:\(port)\(expectedPath)"
 
         let t = Thread { [weak self] in
-            self?.acceptLoop()
+            while Self.waits(fd, wakeRead), let self, self.accept(fd) {}
+            Darwin.close(fd)
+            Darwin.close(wakeRead)
         }
         t.name = "vera-borrow-http"
         t.qualityOfService = .userInitiated
@@ -516,31 +570,29 @@ final class BorrowServer: @unchecked Sendable {
             return
         }
         closed = true
-        let lfd = listenFd
-        listenFd = -1
-        let clients = Array(clientFds)
-        clientFds.removeAll()
+        // (whoever reads from one closes it, once it has seen this)
+        for cfd in clientFds { _ = Darwin.shutdown(cfd, SHUT_RDWR) }
+        var one: UInt8 = 1
+        _ = Darwin.write(wakeFd, &one, 1)
+        Darwin.close(wakeFd)
+        wakeFd = -1
         lock.unlock()
-
         track.wakeReaders()
-        if lfd >= 0 {
-            _ = Darwin.shutdown(lfd, SHUT_RDWR)
-            Darwin.close(lfd)
-        }
-        for cfd in clients {
-            _ = Darwin.shutdown(cfd, SHUT_RDWR)
-            Darwin.close(cfd)
+    }
+
+    /** Until the player asks for something. False: it was closed. */
+    private static func waits(_ fd: Int32, _ wake: Int32) -> Bool {
+        while true {
+            var both = [pollfd(fd: fd, events: Int16(POLLIN), revents: 0), pollfd(fd: wake, events: Int16(POLLIN), revents: 0)]
+            let n = Darwin.poll(&both, 2, -1)
+            if n < 0 && errno == EINTR { continue }
+            return n > 0 && both[1].revents == 0
         }
     }
 
-    private func acceptLoop() {
-        while true {
-            lock.lock()
-            let lfd = listenFd
-            let stop = closed
-            lock.unlock()
-            if stop || lfd < 0 { return }
-
+    /** False: nothing can come any more. */
+    private func accept(_ lfd: Int32) -> Bool {
+        while !isClosed {
             var clientAddr = sockaddr_in()
             var clientLen = socklen_t(MemoryLayout<sockaddr_in>.size)
             let cfd = withUnsafeMutablePointer(to: &clientAddr) { ptr in
@@ -550,7 +602,7 @@ final class BorrowServer: @unchecked Sendable {
             }
             if cfd < 0 {
                 if errno == EINTR { continue }
-                return
+                return errno == EAGAIN || errno == EWOULDBLOCK || errno == ECONNABORTED
             }
 
             // Strictly loopback peers only.
@@ -559,6 +611,8 @@ final class BorrowServer: @unchecked Sendable {
                 continue
             }
 
+            // (it takes after the listening one)
+            _ = Darwin.fcntl(cfd, F_SETFL, Darwin.fcntl(cfd, F_GETFL) & ~O_NONBLOCK)
             var one: Int32 = 1
             _ = Darwin.setsockopt(cfd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
             var timeout = timeval(tv_sec: 5, tv_usec: 0)
@@ -568,25 +622,29 @@ final class BorrowServer: @unchecked Sendable {
             if closed {
                 lock.unlock()
                 Darwin.close(cfd)
-                return
+                return false
             }
             clientFds.insert(cfd)
             lock.unlock()
 
-            clientQueue.async { [weak self] in
-                self?.handleClient(cfd)
-            }
+            clientQueue.async { self.handleClient(cfd) }
         }
+        return false
+    }
+
+    /** The player hung up: it reads on from somewhere else. */
+    private static func isOpen(_ fd: Int32) -> Bool {
+        var one: UInt8 = 0
+        let n = Darwin.recv(fd, &one, 1, Int32(MSG_PEEK) | Int32(MSG_DONTWAIT))
+        return n > 0 || n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)
     }
 
     private func removeClient(_ fd: Int32) {
         lock.lock()
-        let present = clientFds.remove(fd) != nil
+        clientFds.remove(fd)
         lock.unlock()
-        if present {
-            _ = Darwin.shutdown(fd, SHUT_RDWR)
-            Darwin.close(fd)
-        }
+        _ = Darwin.shutdown(fd, SHUT_RDWR)
+        Darwin.close(fd)
     }
 
     private func handleClient(_ fd: Int32) {
@@ -637,6 +695,7 @@ final class BorrowServer: @unchecked Sendable {
         let headerLen = Int64(layout.header.count)
         var pos = start
         var claimedReaderId: UInt64?
+        var servedStart = false
 
         while pos <= end && !isClosed && !track.over {
             // 1. In-memory container header: served immediately without waking or moving BorrowTrack.
@@ -656,9 +715,13 @@ final class BorrowServer: @unchecked Sendable {
             let chunk: BorrowVirtualChunk
             // Serve cached chunk 0 directly for initial FFmpeg probe without disturbing a seeked BorrowTrack.
             if chunkIdx == 0, claimedReaderId == nil, let cached0 = track.cachedChunk0(),
-               (track.currentPlaybackUs > 10_000_000 || (end - start) < 256 * 1024) {
+               (track.placeUs > 10_000_000 || (end - start) < 256 * 1024) {
                 chunk = cached0
+                servedStart = true
             } else {
+                if servedStart, claimedReaderId == nil {
+                    guard track.staysAfterStart(chunkIdx, still: { Self.isOpen(fd) }) else { return }
+                }
                 let readerId = claimedReaderId ?? {
                     let id = track.claimMediaReader()
                     claimedReaderId = id
@@ -677,14 +740,14 @@ final class BorrowServer: @unchecked Sendable {
                 // Pace mpv when it is already >90s ahead of actual playback (e.g. paused), trickling 16 bytes
                 // every 10s so mpv's 30s network-timeout never fires and remote hosts aren't drained.
                 if let readerId = claimedReaderId,
-                   layout.chunkTimesUs[chunkIdx] > track.currentPlaybackUs + Self.pauseAheadHighUs {
+                   layout.chunkTimesUs[chunkIdx] > track.placeUs + Self.pauseAheadHighUs {
                     let keepGoing = track.waitForPlaybackOrClose(
                         readerId: readerId,
                         untilPlaybackReaches: layout.chunkTimesUs[chunkIdx] - Self.pauseAheadResumeUs,
                         timeoutSeconds: Self.trickleIntervalSec
                     )
                     if !keepGoing || isClosed || track.over { return }
-                    if layout.chunkTimesUs[chunkIdx] > track.currentPlaybackUs + Self.pauseAheadHighUs {
+                    if layout.chunkTimesUs[chunkIdx] > track.placeUs + Self.pauseAheadHighUs {
                         let step = min(Int64(Self.trickleBytes), chunkStop - pos)
                         if rel < dataLen {
                             let n = Int(min(step, dataLen - rel))

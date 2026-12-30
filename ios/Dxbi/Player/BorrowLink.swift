@@ -73,14 +73,27 @@ final class BorrowLink: BorrowBytes, @unchecked Sendable {
     private let permitsName: @Sendable (String) -> Bool
     private let paceProvider: (String) -> BorrowPace
 
+    /** One for all its requests: a step from sound to sound is short, and a new connection for each would take longer than it. */
+    private let session: URLSession
+    private let router = RangeRouter()
+
     private let condition = NSCondition()
     private var activeTask: URLSessionDataTask?
-    private var activeSession: URLSession?
+    private var activeDelegate: RangeDelegate?
     private var closed = false
     private var hurried = false
     /** Where the link led: asked first the next time. */
     private var led: URL?
     private var knownSize: Int64 = -1
+    private var lastStatus = 0
+    private var unreachable = false
+
+    /** Its server can't be reached, or said the file isn't there. */
+    var gone: Bool {
+        condition.lock()
+        defer { condition.unlock() }
+        return BorrowRules.gone(status: lastStatus, unreachable: unreachable)
+    }
 
     var size: Int64 {
         condition.lock()
@@ -109,6 +122,16 @@ final class BorrowLink: BorrowBytes, @unchecked Sendable {
         self.permits = permits
         self.permitsName = permitsName
         self.paceProvider = pace
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.httpShouldSetCookies = false
+        config.httpCookieAcceptPolicy = .never
+        config.httpCookieStorage = nil
+        config.urlCredentialStorage = nil
+        config.timeoutIntervalForRequest = 12
+        config.timeoutIntervalForResource = 30
+        session = URLSession(configuration: config, delegate: router, delegateQueue: nil)
     }
 
     deinit { close() }
@@ -121,29 +144,32 @@ final class BorrowLink: BorrowBytes, @unchecked Sendable {
 
     func close() {
         condition.lock()
+        let already = closed
         closed = true
+        condition.unlock()
+        stopActive()
+        if !already { session.invalidateAndCancel() }
+    }
+
+    /** Whoever waits for an answer has one now, also when its request hadn't left yet. */
+    private func stopActive() {
+        condition.lock()
         let task = activeTask
-        let session = activeSession
+        let delegate = activeDelegate
         activeTask = nil
-        activeSession = nil
+        activeDelegate = nil
         condition.broadcast()
         condition.unlock()
+        delegate?.finish(.failure(BorrowStopped()))
         task?.cancel()
-        session?.invalidateAndCancel()
     }
 
     /** Whoever reads now stops with `BorrowStopped`, as does whoever tries to until `again()`. */
     func hurry() {
         condition.lock()
         hurried = true
-        let task = activeTask
-        let session = activeSession
-        activeTask = nil
-        activeSession = nil
-        condition.broadcast()
         condition.unlock()
-        task?.cancel()
-        session?.invalidateAndCancel()
+        stopActive()
     }
 
     func again() {
@@ -201,6 +227,7 @@ final class BorrowLink: BorrowBytes, @unchecked Sendable {
             } catch {
                 condition.lock()
                 let stop = closed || hurried
+                unreachable = [.cannotFindHost, .cannotConnectToHost, .dnsLookupFailed].contains((error as? URLError)?.code)
                 condition.unlock()
                 if stop { throw BorrowStopped() }
                 tries += 1
@@ -254,37 +281,29 @@ final class BorrowLink: BorrowBytes, @unchecked Sendable {
             maxBytes: most,
             maxRedirects: Self.maxRedirects
         )
-        let config = URLSessionConfiguration.ephemeral
-        config.urlCache = nil
-        config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        config.httpShouldSetCookies = false
-        config.httpCookieAcceptPolicy = .never
-        config.httpCookieStorage = nil
-        config.urlCredentialStorage = nil
-        config.timeoutIntervalForRequest = 12
-        config.timeoutIntervalForResource = 30
-
-        let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
-        let task = session.dataTask(with: request)
-
+        // (made while nobody can close it: a closed session takes no more requests)
         condition.lock()
         do {
             try checkLocked()
         } catch {
             condition.unlock()
-            session.invalidateAndCancel()
             throw error
         }
-        activeSession = session
+        let task = session.dataTask(with: request)
+        router.set(delegate, for: task)
         activeTask = task
+        activeDelegate = delegate
         condition.unlock()
 
         defer {
             condition.lock()
-            if activeTask === task { activeTask = nil }
-            if activeSession === session { activeSession = nil }
+            if activeTask === task {
+                activeTask = nil
+                activeDelegate = nil
+            }
             condition.unlock()
-            session.invalidateAndCancel()
+            router.set(nil, for: task)
+            task.cancel()
         }
 
         task.resume()
@@ -296,6 +315,10 @@ final class BorrowLink: BorrowBytes, @unchecked Sendable {
         if stopped { throw BorrowStopped() }
 
         let response = try result.get()
+        condition.lock()
+        lastStatus = response.statusCode
+        unreachable = false
+        condition.unlock()
         if response.statusCode != 206 {
             try refuse(statusCode: response.statusCode)
         }
@@ -327,7 +350,7 @@ final class BorrowLink: BorrowBytes, @unchecked Sendable {
         if let boundary = Self.multipartBoundary(from: response.contentType) {
             parts = try parseParts(all: all, boundary: boundary)
         } else {
-            guard let r = parseRange(response.contentRange) else {
+            guard let r = try parseRange(response.contentRange) else {
                 throw BorrowRefused("no Content-Range")
             }
             parts = [(r, 0..<all.count)]
@@ -374,19 +397,21 @@ final class BorrowLink: BorrowBytes, @unchecked Sendable {
     }
 
     /** `bytes 10-19/200`: which bytes, and the file's size. */
-    private func parseRange(_ header: String?) -> ClosedRange<Int64>? {
+    private func parseRange(_ header: String?) throws -> ClosedRange<Int64>? {
         guard let header, let regex = Self.rangeRegex else { return nil }
         let ns = header as NSString
         guard let m = regex.firstMatch(in: header, range: NSRange(location: 0, length: ns.length)),
               let start = Int64(ns.substring(with: m.range(at: 1))),
               let end = Int64(ns.substring(with: m.range(at: 2))),
               let total = Int64(ns.substring(with: m.range(at: 3))),
-              start >= 0, end >= start, total > 0 else {
+              start >= 0, end >= start, end < total else {
             return nil
         }
         condition.lock()
+        defer { condition.unlock() }
+        // (another file by now: its index says nothing about this one)
+        if knownSize >= 0 && knownSize != total { throw BorrowRefused("the link's file size changed") }
         knownSize = total
-        condition.unlock()
         return start...end
     }
 
@@ -404,7 +429,7 @@ final class BorrowLink: BorrowBytes, @unchecked Sendable {
             let textEnd = Self.findBytes(in: bytes, what: blankBytes, from: head)
             if textEnd < 0 { break }
             let headerText = String(bytes: bytes[head..<textEnd], encoding: .isoLatin1) ?? ""
-            guard let range = parseRange(headerText) else {
+            guard let range = try parseRange(headerText) else {
                 throw BorrowIOError("a part without its range")
             }
             let from = textEnd + blankBytes.count
@@ -444,7 +469,57 @@ private struct RangeResponse {
     let data: Data
 }
 
-private final class RangeDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+/** Hands what a session says about a request to whoever made that one. */
+private final class RangeRouter: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let lock = NSLock()
+    private var delegates: [Int: RangeDelegate] = [:]
+
+    func set(_ delegate: RangeDelegate?, for task: URLSessionTask) {
+        lock.lock()
+        delegates[task.taskIdentifier] = delegate
+        lock.unlock()
+    }
+
+    private func of(_ task: URLSessionTask) -> RangeDelegate? {
+        lock.lock()
+        defer { lock.unlock() }
+        return delegates[task.taskIdentifier]
+    }
+
+    func urlSession(
+        _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        guard let one = of(task) else { return completionHandler(nil) }
+        one.redirected(response, to: request, completionHandler: completionHandler)
+    }
+
+    func urlSession(
+        _ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        guard let one = of(dataTask) else { return completionHandler(.cancel) }
+        one.answered(response, completionHandler: completionHandler)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        if of(dataTask)?.took(data) == false { dataTask.cancel() }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        of(task)?.completed(error)
+    }
+
+    func urlSession(_ session: URLSession, didBecomeInvalidWithError error: Error?) {
+        lock.lock()
+        let left = Array(delegates.values)
+        delegates.removeAll()
+        lock.unlock()
+        for one in left { one.finish(.failure(error ?? BorrowStopped())) }
+    }
+}
+
+private final class RangeDelegate: @unchecked Sendable {
     private var currentHeaders: [String: String]
     private let agent: String
     private let rangeHeader: String
@@ -493,7 +568,7 @@ private final class RangeDelegate: NSObject, URLSessionDataDelegate, @unchecked 
         return outcome ?? .failure(BorrowIOError("no response"))
     }
 
-    private func finish(_ result: Result<RangeResponse, Error>) {
+    func finish(_ result: Result<RangeResponse, Error>) {
         lock.lock()
         guard outcome == nil else {
             lock.unlock()
@@ -504,13 +579,7 @@ private final class RangeDelegate: NSObject, URLSessionDataDelegate, @unchecked 
         done.signal()
     }
 
-    func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest,
-        completionHandler: @escaping (URLRequest?) -> Void
-    ) {
+    func redirected(_ response: HTTPURLResponse, to request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
         let from = response.url ?? finalURL
         guard let to = request.url, NetGuard.isWeb(to), let host = to.host, !host.isEmpty else {
             completionHandler(nil)
@@ -559,12 +628,7 @@ private final class RangeDelegate: NSObject, URLSessionDataDelegate, @unchecked 
         }
     }
 
-    func urlSession(
-        _ session: URLSession,
-        dataTask: URLSessionDataTask,
-        didReceive response: URLResponse,
-        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
-    ) {
+    func answered(_ response: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
         guard let http = response as? HTTPURLResponse else {
             completionHandler(.cancel)
             finish(.failure(BorrowRefused("not an HTTP response")))
@@ -598,16 +662,17 @@ private final class RangeDelegate: NSObject, URLSessionDataDelegate, @unchecked 
         completionHandler(.allow)
     }
 
-    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+    /** False: it's more than was asked for. */
+    func took(_ data: Data) -> Bool {
         if Int64(buffer.count + data.count) > maxBytes {
-            dataTask.cancel()
             finish(.failure(BorrowRefused("the link sent more than it was asked for")))
-            return
+            return false
         }
         buffer.append(data)
+        return true
     }
 
-    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+    func completed(_ error: Error?) {
         if let error {
             finish(.failure(error))
             return

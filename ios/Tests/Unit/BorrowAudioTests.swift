@@ -86,6 +86,19 @@ final class BorrowAudioTests: XCTestCase {
 
     func testWhatIsReadNext() {
         let full = BorrowPace.full
+        // a stretch of the file with its picture only for the first of the sound, and where the host may hardly be asked any more
+        XCTAssertEqual(BorrowRules.next(aheadMs: 5_499, lowMs: 60_000, left: full, open: 3, more: true), .whole)
+        XCTAssertEqual(BorrowRules.next(aheadMs: 5_500, lowMs: 60_000, left: full, open: 3, more: true), .round)
+        XCTAssertEqual(BorrowRules.next(aheadMs: 14_999, lowMs: 60_000, left: BorrowPace.reserve, open: 3, more: true), .round)
+        // a film with little loaded comes first
+        XCTAssertEqual(BorrowRules.next(aheadMs: 3_499, lowMs: 60_000, left: full, open: 3, more: true, filmBufMs: 9_999), .whole)
+        XCTAssertEqual(BorrowRules.next(aheadMs: 3_500, lowMs: 60_000, left: full, open: 3, more: true, filmBufMs: 9_999), .round)
+        XCTAssertEqual(BorrowRules.next(aheadMs: 3_500, lowMs: 60_000, left: 0, open: 3, more: true, filmBufMs: 9_999), .rest)
+        XCTAssertEqual(BorrowRules.next(aheadMs: 15_000, lowMs: 60_000, left: full, open: 3, more: true, filmBufMs: 9_999), .rest)
+        XCTAssertEqual(BorrowRules.next(aheadMs: 5_500, lowMs: 60_000, left: full, open: 3, more: true, filmBufMs: 999), .rest)
+        XCTAssertEqual(BorrowRules.window(aheadMs: 0), 8_000)
+        XCTAssertEqual(BorrowRules.window(aheadMs: 10_000), 40_000)
+        XCTAssertGreaterThan(BorrowRules.window(aheadMs: .max), 0)
         XCTAssertEqual(BorrowRules.next(aheadMs: 14_999, lowMs: 60_000, left: 0, open: 3, more: true), .whole)
         XCTAssertEqual(BorrowRules.next(aheadMs: 0, lowMs: 60_000, left: 0, open: 0, more: true), .widen)
         XCTAssertEqual(BorrowRules.next(aheadMs: 15_000, lowMs: 60_000, left: full, open: 3, more: true), .round)
@@ -93,6 +106,24 @@ final class BorrowAudioTests: XCTestCase {
         XCTAssertEqual(BorrowRules.next(aheadMs: 59_000, lowMs: 60_000, left: full, open: 0, more: true), .widen)
         XCTAssertEqual(BorrowRules.next(aheadMs: 60_000, lowMs: 60_000, left: full, open: 0, more: true), .rest)
         XCTAssertEqual(BorrowRules.next(aheadMs: 0, lowMs: 60_000, left: full, open: 0, more: false), .rest)
+    }
+
+    func testWhenItTurnsToTheSoundAndWhenItLooksForTheLastOne() {
+        XCTAssertTrue(BorrowRules.turnsNow(plays: true, aheadMs: 0))
+        XCTAssertTrue(BorrowRules.turnsNow(plays: false, aheadMs: 3_500))
+        XCTAssertFalse(BorrowRules.turnsNow(plays: false, aheadMs: 3_499))
+        func may(video: Int64 = 60_000, ahead: Int64 = 5_000, left: Int64 = 60_000, playing: Bool = true, played: Int64 = 0) -> Bool {
+            BorrowRules.mayResume(videoMs: video, aheadMs: ahead, leftMs: left, playing: playing, playedMs: played)
+        }
+        XCTAssertTrue(may())
+        XCTAssertFalse(may(ahead: 4_999))
+        XCTAssertTrue(may(ahead: 2_000, left: 2_000))
+        XCTAssertTrue(may(ahead: 0, played: 30_000))
+        XCTAssertFalse(may(playing: false, played: 30_000))
+        XCTAssertFalse(may(video: 0, played: 30_000))
+        XCTAssertTrue(BorrowRules.gone(status: 404, unreachable: false))
+        XCTAssertTrue(BorrowRules.gone(status: 0, unreachable: true))
+        for status in [0, 206, 408, 416, 429, 503] { XCTAssertFalse(BorrowRules.gone(status: status, unreachable: false), "\(status)") }
     }
 
     func testAHostIsNeverAskedOver210TimesAMinute() {
@@ -286,6 +317,26 @@ final class BorrowAudioTests: XCTestCase {
         let again = try drainAll(reader)
         XCTAssertEqual(again, from4)
 
+        // The clusters between two places of the index are walked side by side, and the picture stays where it is.
+        let (sparse, sparseSound) = makeSyntheticMkv(cuesAtEnd: true, cueEvery: 5, picture: 60_000)
+        let sparseBytes = MemoryBytes(sparse)
+        let sparseOpen = try BorrowFile.open(bytes: sparseBytes)
+        sparseBytes.asked = []
+        XCTAssertEqual(try drainAll(sparseOpen.reader(sound: 1)), sparseSound)
+        let read = sparseBytes.asked.joined().reduce(0) { $0 + $1.length }
+        XCTAssertLessThan(read, sparse.count / 4, "only what's around the sound is read")
+        XCTAssertGreaterThan(sparseBytes.asked.map(\.count).max() ?? 0, 1, "a cluster and the next one in one request")
+        // (and a stretch at a time gives the same)
+        XCTAssertEqual(try drainAll(sparseOpen.reader(sound: 1), ahead: 0), sparseSound)
+        var sparseChunks: [BorrowVirtualChunk] = []
+        let sparseReader = try sparseOpen.chunkReader(sound: 1)
+        while !sparseReader.ended { sparseChunks += try sparseReader.read(aheadMs: 20_000) ?? [] }
+        XCTAssertEqual(sparseChunks.map(\.index), Array(0..<sparseReader.layout.chunkStarts.count))
+        let sparseAgain = try BorrowFile.open(bytes: VirtualLayoutBytes(
+            layout: sparseReader.layout, chunks: Dictionary(uniqueKeysWithValues: sparseChunks.map { ($0.index, $0) })
+        ))
+        XCTAssertEqual(try drainAll(sparseAgain.reader(sound: 0)), sparseSound)
+
         // Link with no requests left rests unless urgent (< 15s).
         let gatedBytes = MemoryBytes(mkvData)
         let gated = try BorrowFile.open(bytes: gatedBytes).reader(sound: 1)
@@ -392,6 +443,63 @@ final class BorrowAudioTests: XCTestCase {
         }
     }
 
+    /** Whatever the bytes say, the worst that happens is that the file is refused: it never closes the app, and never goes on for ever. */
+    func testABrokenFileIsRefusedAndNothingMore() throws {
+        var chance = SplitMix(state: 7)
+        let files = [makeSyntheticMkv(cuesAtEnd: true).0, makeSyntheticMkv(cuesAtEnd: false).0, makeSyntheticMp4(moovAfterMdat: false).0, makeSyntheticMp4(moovAfterMdat: true).0]
+        var opened = 0
+        for file in files {
+            for round in 0..<1500 {
+                var bytes = [UInt8](file)
+                // (the numbers of the header are the ones that matter: mostly large ones, over a few bytes)
+                for _ in 0..<Int.random(in: 1...3, using: &chance) {
+                    let at = Int.random(in: 0..<bytes.count, using: &chance)
+                    for i in at..<min(bytes.count, at + Int.random(in: 1...8, using: &chance)) {
+                        bytes[i] = round % 3 == 0 ? 0xFF : round % 3 == 1 ? 0 : UInt8.random(in: 0...255, using: &chance)
+                    }
+                }
+                let memory = LooseBytes(Data(bytes))
+                guard let open = try? BorrowFile.open(bytes: memory) else { continue }
+                opened += 1
+                for sound in open.sounds.indices {
+                    guard let reader = try? open.chunkReader(sound: sound) else { continue }
+                    memory.asked = 0
+                    do {
+                        while !reader.ended, memory.asked < 3000 { _ = try reader.read(aheadMs: round % 2 == 0 ? 0 : 20_000) }
+                    } catch {}
+                    XCTAssertLessThan(memory.asked, 3000, "it goes on for ever")
+                }
+            }
+        }
+        XCTAssertGreaterThan(opened, 100)
+    }
+
+    private struct SplitMix: RandomNumberGenerator {
+        var state: UInt64
+        mutating func next() -> UInt64 {
+            state &+= 0x9E3779B97F4A7C15
+            var z = state
+            z = (z ^ (z >> 30)) &* 0xBF58476D1CE4E5B9
+            z = (z ^ (z >> 27)) &* 0x94D049BB133111EB
+            return z ^ (z >> 31)
+        }
+    }
+
+    /** A host that sends what there is of what's asked for. Too much at once is what a link refuses as well. */
+    private final class LooseBytes: BorrowBytes {
+        let all: Data
+        var asked = 0
+        init(_ data: Data) { all = data }
+        var size: Int64 { Int64(all.count) }
+        func read(pieces: [BorrowPiece]) throws -> [Data] {
+            asked += 1
+            return try pieces.map { p in
+                guard p.length > 0, p.at >= 0, p.at < size else { throw BorrowIOError("a piece is missing") }
+                return Data(all[Int(p.at)..<Int(min(size, p.at + Int64(p.length)))])
+            }
+        }
+    }
+
     // MARK: - 4. BorrowLink (Multipart Byteranges, Redirects, Rate Limit, Security)
 
     func testBorrowLinkMultiRangeAndQuotedBoundary() throws {
@@ -459,6 +567,56 @@ final class BorrowAudioTests: XCTestCase {
         XCTAssertEqual(second[0], 20)
         XCTAssertEqual(link.size, 1000)
         XCTAssertEqual(server.askedPaths, ["/v", "/to1", "/to1", "/v", "/to2"])
+    }
+
+    func testAnotherFileUnderTheSameLinkIsRefused() throws {
+        var size = 1000
+        let server = try MockRangeServer(file: Data()) { _, range in
+            let from = Int(range.dropFirst(6).prefix { $0 != "-" }) ?? 0
+            return MockRangeServer.Response(code: 206, headers: ["Content-Range": "bytes \(from)-\(from + 9)/\(size)"], body: Data(count: 10))
+        }
+        defer { server.close() }
+        let link = BorrowLink(url: URL(string: server.url)!, allowPrivate: true)
+        _ = try link.read(at: 0, length: 10)
+        _ = try link.read(at: 20, length: 10)
+        size = 1001
+        XCTAssertThrowsError(try link.read(at: 40, length: 10)) { XCTAssertTrue($0 is BorrowRefused) }
+        // (nor is one that ends before its own last byte)
+        size = 5
+        let short = BorrowLink(url: URL(string: server.url)!, allowPrivate: true)
+        XCTAssertThrowsError(try short.read(at: 0, length: 10)) { XCTAssertTrue($0 is BorrowRefused) }
+    }
+
+    func testALinkThatIsGoneSaysSo() throws {
+        let server = try MockRangeServer(file: Data()) { _, _ in MockRangeServer.Response(code: 404, headers: [:], body: Data()) }
+        let link = BorrowLink(url: URL(string: server.url)!, allowPrivate: true)
+        XCTAssertFalse(link.gone)
+        XCTAssertThrowsError(try link.read(at: 0, length: 10))
+        XCTAssertTrue(link.gone)
+        server.close()
+    }
+
+    /** Whoever waits is let go at once, however early or late that comes. */
+    func testClosingOrHurryingNeverLeavesAReaderWaiting() throws {
+        let server = try MockRangeServer(file: Data(count: 1000)) { _, _ in
+            Thread.sleep(forTimeInterval: 1.5)
+            return nil
+        }
+        defer { server.close() }
+        for wait in [0, 0, 0.0002, 0.001, 0.005, 0.05] {
+            for closes in [true, false] {
+                let link = BorrowLink(url: URL(string: server.url)!, allowPrivate: true)
+                let done = expectation(description: "let go after \(wait)")
+                Thread {
+                    do { _ = try link.read(at: 0, length: 10) } catch { XCTAssertTrue(error is BorrowStopped) }
+                    done.fulfill()
+                }.start()
+                Thread.sleep(forTimeInterval: wait)
+                if closes { link.close() } else { link.hurry() }
+                self.wait(for: [done], timeout: 1)
+                link.close()
+            }
+        }
     }
 
     /** What the profile may not play isn't read: not the address, not where it leads, not by the name the server gives it. */
@@ -553,6 +711,117 @@ final class BorrowAudioTests: XCTestCase {
         XCTAssertEqual(badRange.statusCode, 416)
     }
 
+    /** Sound of ten minutes, two seconds and 1000 bytes a chunk */
+    private final class SteadyChunks: BorrowChunkReader {
+        let layout: BorrowVirtualLayout
+        private let lock = NSLock()
+        private var next = 0
+        private var _seeks: [Int] = []
+        private var _aheads: [Int64] = []
+        var seeks: [Int] { lock.withLock { _seeks } }
+        var aheads: [Int64] { lock.withLock { _aheads } }
+
+        init(header: Int = 4) {
+            let n = 300
+            layout = BorrowVirtualLayout(
+                fileExtension: "mp4", contentType: "audio/mp4", header: Data(count: header),
+                chunkStarts: (0..<n).map { Int64(header + $0 * 1000) }, chunkEnds: (0..<n).map { Int64(header + $0 * 1000 + 1000) },
+                chunkTimesUs: (0..<n).map { Int64($0) * 2_000_000 }, totalSize: Int64(header + n * 1000)
+            )
+        }
+        var ended: Bool { lock.withLock { next >= 300 } }
+        func seek(chunkIndex: Int) { lock.withLock { next = chunkIndex; _seeks.append(chunkIndex) } }
+        func read(aheadMs: Int64, filmBufMs: Int64) throws -> [BorrowVirtualChunk]? {
+            lock.withLock {
+                _aheads.append(aheadMs)
+                guard next < 300, aheadMs < 30_000 else { return nil }
+                defer { next += 1 }
+                let from = Int64(next) * 2_000_000
+                return [BorrowVirtualChunk(index: next, startTimeUs: from, endTimeUs: from + 2_000_000, bytes: Data(repeating: UInt8(next & 0xFF), count: 1000))]
+            }
+        }
+    }
+
+    private func steady() -> (SteadyChunks, BorrowTrack) {
+        let reader = SteadyChunks()
+        let format = BorrowAudioFormat(lang: "spa", label: nil, codec: "aac", channels: 2, sampleRate: 48_000, commentary: false, notAlone: false, plays: true)
+        let track = BorrowTrack(reader: reader, format: format, link: nil) { XCTFail("unexpected loss: \($0)") }
+        track.start()
+        return (reader, track)
+    }
+
+    private func until(_ what: String, _ seconds: Double = 3, _ done: () -> Bool) {
+        let end = Date().addingTimeInterval(seconds)
+        while !done() && Date() < end { Thread.sleep(forTimeInterval: 0.01) }
+        XCTAssertTrue(done(), what)
+    }
+
+    /** The player asks for sound further on before the video says it's there: what's ahead counts from there, not from the old place. */
+    func testAJumpForwardLoadsFromThere() throws {
+        let (reader, track) = steady()
+        defer { track.close() }
+        track.prime(timeUs: 0)
+        until("30 s are there") { track.aheadUs(from: 0) >= 30_000_000 }
+        let id = track.claimMediaReader()
+        XCTAssertEqual(track.waitForChunk(200, readerId: id)?.index, 200)
+        XCTAssertEqual(reader.seeks.last, 200)
+        XCTAssertEqual(track.placeUs, 400_000_000)
+        until("it goes on loading") { track.aheadUs(from: 400_000_000) >= 30_000_000 }
+        // (the video is still said to be at the old place for a moment)
+        track.setPlaybackPosition(us: 4_000_000)
+        XCTAssertEqual(track.placeUs, 400_000_000)
+        track.setPlaybackPosition(us: 400_500_000)
+        track.setPlaybackPosition(us: 402_000_000)
+        XCTAssertEqual(track.placeUs, 402_000_000)
+        // what was loaded from there on is nothing for where it was before
+        XCTAssertEqual(track.aheadUs(from: 4_000_000), 0)
+    }
+
+    /** A player that opens the file looks at its start first. That doesn't cost what was loaded for where the video is. */
+    func testLookingAtTheStartOfTheFileKeepsWhatIsLoaded() throws {
+        let (reader, track) = steady()
+        let server = try BorrowServer(track: track)
+        defer {
+            server.close()
+            track.close()
+        }
+        track.prime(timeUs: 400_000_000)
+        until("sound for where the video is") { track.aheadUs(from: 400_000_000) >= 8_000_000 && track.cachedChunk0() != nil }
+        let seeks = reader.seeks
+        let start = Thread {
+            // (asks for all of it, and hangs up once it has seen the first chunk)
+            var request = URLRequest(url: URL(string: server.url)!)
+            request.timeoutInterval = 0.4
+            URLSession.shared.dataTask(with: request).resume()
+        }
+        start.start()
+        Thread.sleep(forTimeInterval: 0.2)
+        let (part, answer) = try syncHTTP(url: URL(string: server.url)!, method: "GET", range: "bytes=200004-201003")
+        XCTAssertEqual(answer.statusCode, 206)
+        XCTAssertEqual(part, Data(repeating: 200, count: 1000))
+        Thread.sleep(forTimeInterval: 0.5)
+        XCTAssertEqual(reader.seeks, seeks, "nothing was loaded anew")
+    }
+
+    /** Opened, read from and closed at any moment, by several at once: no socket is closed twice, and it's over every time. */
+    func testTheServerClosesWhileItIsReadFrom() throws {
+        for round in 0..<20 {
+            let (_, track) = steady()
+            track.prime(timeUs: 0)
+            let server = try BorrowServer(track: track)
+            let url = URL(string: server.url)!
+            let group = DispatchGroup()
+            for _ in 0..<4 {
+                group.enter()
+                URLSession.shared.dataTask(with: url) { _, _, _ in group.leave() }.resume()
+            }
+            Thread.sleep(forTimeInterval: Double(round) * 0.002)
+            server.close()
+            track.close()
+            XCTAssertEqual(group.wait(timeout: .now() + 5), .success, "round \(round)")
+        }
+    }
+
     func testBorrowTrackReportsLossOnceOnRefused() {
         final class FailingChunkReader: BorrowChunkReader {
             let layout = BorrowVirtualLayout(
@@ -566,7 +835,7 @@ final class BorrowAudioTests: XCTestCase {
             )
             var ended = false
             func seek(chunkIndex: Int) {}
-            func read(aheadMs: Int64) throws -> [BorrowVirtualChunk]? {
+            func read(aheadMs: Int64, filmBufMs: Int64) throws -> [BorrowVirtualChunk]? {
                 throw BorrowRefused("no")
             }
         }
@@ -663,7 +932,8 @@ final class BorrowAudioTests: XCTestCase {
         return withUnsafeBytes(of: &be) { Array($0) }
     }
 
-    private func makeSyntheticMkv(cuesAtEnd: Bool) -> (Data, [BorrowSample]) {
+    /** [cueEvery]: the index names one cluster in this many. [picture]: bytes of each frame. */
+    private func makeSyntheticMkv(cuesAtEnd: Bool, cueEvery: Int = 1, picture: Int = 64) -> (Data, [BorrowSample]) {
         let ebmlHeader = ebmlElem([0x1A, 0x45, 0xDF, 0xA3],
                                   ebmlElem([0x42, 0x82], Array("matroska".utf8)))
         let infoPayload = ebmlElem([0x2A, 0xD7, 0xB1], ebmlUInt(1_000_000))
@@ -713,7 +983,7 @@ final class BorrowAudioTests: XCTestCase {
                 let relHi = UInt8(relMs >> 8)
                 let relLo = UInt8(relMs & 0xFF)
                 // Fake video frame (track 4)
-                body += ebmlElem([0xA3], [0x84, relHi, relLo, 0x80] + [UInt8](repeating: 0xAA, count: 64))
+                body += ebmlElem([0xA3], [0x84, relHi, relLo, 0x80] + [UInt8](repeating: 0xAA, count: picture))
                 // Track 1 (English AAC)
                 body += ebmlElem([0xA3], [0x81, relHi, relLo, 0x80, UInt8(c), UInt8(s)])
                 // Track 2 (Spanish AC-3, stripped of 0x0B 0x77)
@@ -726,7 +996,7 @@ final class BorrowAudioTests: XCTestCase {
 
         func makeCues(clusterOffsets: [UInt64]) -> [UInt8] {
             var body: [UInt8] = []
-            for (i, pos) in clusterOffsets.enumerated() {
+            for (i, pos) in clusterOffsets.enumerated() where i % cueEvery == 0 || i == clusterOffsets.count - 1 {
                 let tp = ebmlElem([0xB7], ebmlElem([0xF7], [4]) + ebmlElem([0xF1], u32BE(UInt32(pos))))
                 let cp = ebmlElem([0xBB], ebmlElem([0xB3], ebmlUInt(UInt64(i * 2000))) + tp)
                 body += cp

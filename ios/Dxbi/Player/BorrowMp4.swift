@@ -135,7 +135,7 @@ final class BorrowMp4: BorrowFile {
             nextChunk = max(0, min(chunkIndex, layout.chunkStarts.count))
         }
 
-        func read(aheadMs: Int64) throws -> [BorrowVirtualChunk]? {
+        func read(aheadMs: Int64, filmBufMs: Int64) throws -> [BorrowVirtualChunk]? {
             if ended || aheadMs >= BorrowMp4.mostMs { return nil }
             let count = table.at.count
             let startChunk = nextChunk
@@ -467,7 +467,7 @@ final class BorrowMp4: BorrowFile {
                 head = 16
             }
             if size == 0 { size = Int64(to - at) }
-            guard size >= Int64(head), Int64(at) + size <= Int64(to) else {
+            guard size >= Int64(head), size <= Int64(to - at) else {
                 throw BorrowRefused("a box is broken")
             }
             out.append(Box(type: try fourCC(b, at + 4), from: at + head, to: at + Int(size), start: at))
@@ -508,6 +508,7 @@ final class BorrowMp4: BorrowFile {
             }
             if try fourCC(probe, 4) == "moov" {
                 guard size >= 16, size <= mostIndex else { throw BorrowRefused("its index is too large") }
+                guard size <= bytes.size - at else { throw BorrowRefused("no index") }
                 if at + size <= Int64(head.count) {
                     moov = Array(head[Int(at)..<Int(at + size)])
                 } else {
@@ -515,7 +516,7 @@ final class BorrowMp4: BorrowFile {
                 }
                 break
             }
-            guard size >= 8 else { throw BorrowRefused("no index") }
+            guard size >= 8, size < bytes.size - at else { throw BorrowRefused("no index") }
             at += size
         }
 
@@ -535,7 +536,7 @@ final class BorrowMp4: BorrowFile {
         let movieLength: Int64 = isLong
             ? Int64(min(try u64(moov, mvhd.from + 24), UInt64(Int64.max)))
             : Int64(try u32(moov, mvhd.from + 16))
-        let durationMs = scaleTime(movieLength, multiplier: 1000, divisor: movieScale)
+        let durationMs = try scaleTime(movieLength, multiplier: 1000, divisor: movieScale)
 
         var sources: [TrackSource] = []
         var formats: [BorrowAudioFormat] = []
@@ -732,7 +733,8 @@ final class BorrowMp4: BorrowFile {
         var length = [Int](repeating: 0, count: count)
         for i in 0..<count {
             let l = each != 0 ? each : Int(try u32(b, stsz.from + 12 + 4 * i))
-            if l < 0 || l > (1 << 20) { return nil }
+            // (nothing can be asked for that has no length)
+            if l < 1 || l > (1 << 20) { return nil }
             length[i] = l
         }
 
@@ -752,11 +754,12 @@ final class BorrowMp4: BorrowFile {
             let first = Int(try u32(b, stsc.from + 8 + 12 * run)) - 1
             let per = Int(try u32(b, stsc.from + 12 + 12 * run))
             let end = (run + 1 < runs) ? Int(try u32(b, stsc.from + 20 + 12 * run)) - 1 : chunks
-            guard first >= 0, end >= first, per >= 0 else { return nil }
-            for chunk in first..<min(end, chunks) {
+            guard first >= 0, end > first || run + 1 == runs && end == first, per > 0 else { return nil }
+            for chunk in first..<max(first, min(end, chunks)) where sample < count {
                 var place: Int64 = far != nil
                     ? Int64(min(try u64(b, stco.from + 8 + 8 * chunk), UInt64(Int64.max)))
                     : Int64(try u32(b, stco.from + 8 + 4 * chunk))
+                guard place <= BorrowFile.mostSize else { return nil }
                 let n = min(per, count - sample)
                 for _ in 0..<n {
                     at[sample] = place
@@ -787,10 +790,11 @@ final class BorrowMp4: BorrowFile {
                     let from: Int64 = wide
                         ? try i64(b, e + 8)
                         : Int64(try i32(b, e + 4))
+                    guard abs(shift) <= BorrowFile.mostUs else { throw BorrowRefused("a timestamp is broken") }
                     if from == -1 {
-                        shift += scaleTime(lasts, multiplier: 1_000_000, divisor: movieScale)
+                        shift += try scaleTime(lasts, multiplier: 1_000_000, divisor: movieScale)
                     } else {
-                        shift -= scaleTime(from, multiplier: 1_000_000, divisor: scale)
+                        shift -= try scaleTime(from, multiplier: 1_000_000, divisor: scale)
                         break
                     }
                 }
@@ -807,7 +811,7 @@ final class BorrowMp4: BorrowFile {
             let n = min(Int(try u32(b, stts.from + 8 + 8 * run)), count - sample)
             let lasts = Int64(try u32(b, stts.from + 12 + 8 * run))
             for _ in 0..<n {
-                timeUs[sample] = scaleTime(t, multiplier: 1_000_000, divisor: scale) + shift
+                timeUs[sample] = try scaleTime(t, multiplier: 1_000_000, divisor: scale) + shift
                 sample += 1
                 t += lasts
             }
@@ -817,8 +821,11 @@ final class BorrowMp4: BorrowFile {
     }
 
     /** Computes `value * multiplier / divisor` without intermediate Int64 overflow. */
-    private static func scaleTime(_ value: Int64, multiplier: Int64, divisor: Int64) -> Int64 {
+    private static func scaleTime(_ value: Int64, multiplier: Int64, divisor: Int64) throws -> Int64 {
         let d = max(Int64(1), divisor)
+        guard abs(Double(value) * Double(multiplier) / Double(d)) <= Double(BorrowFile.mostUs) else {
+            throw BorrowRefused("a timestamp is broken")
+        }
         let q = value / d
         let r = value % d
         return q &* multiplier &+ (r &* multiplier) / d

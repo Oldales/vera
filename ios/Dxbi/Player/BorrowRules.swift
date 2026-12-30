@@ -44,9 +44,35 @@ struct BorrowFound: Equatable, Sendable {
 enum BorrowRules {
     /** Copies whose lengths are this close lined up as they are, every one of 23; of the others half didn't. */
     static let closeMs: Int64 = 500
-    /** With less sound than this ahead, the next stretch of the file is read whole. */
+    /** With less sound than this ahead, a host that may hardly be asked any more sends the next stretch of the file whole. */
     static let frontMs: Int64 = 15_000
+    /** The player turns to borrowed sound with this much there. */
+    static let readyMs: Int64 = 3_500
+    /** A stretch read whole brings its picture along: it's only for the first of the sound, up to a little more than that. */
+    static let readyMarginMs: Int64 = 5_500
+    /** Below this much video loaded, the film must not share the line for long. */
+    static let filmLowMs: Int64 = 10_000
+    /** With less than this the film is about to stop. */
+    static let filmEmptyMs: Int64 = 1_000
+    /** With no sound there yet, a round only takes the places this close to what's needed. */
+    static let windowMs: Int64 = 8_000
+    /** The last episode's sound is looked for once this much of the video is there, or after it played this long. */
+    static let resumeBufferMs: Int64 = 5_000
+    static let resumeWaitMs: Int64 = 30_000
     static let sideBySide: Int = 100
+
+    /** A borrowed sound picked again, with [aheadMs] of it there for where the video is. */
+    static func turnsNow(plays: Bool, aheadMs: Int64) -> Bool { plays || aheadMs >= readyMs }
+
+    /** [leftMs]: of the video, from where it is. [playedMs]: since it started. */
+    static func mayResume(videoMs: Int64, aheadMs: Int64, leftMs: Int64, playing: Bool, playedMs: Int64) -> Bool {
+        videoMs > 0 && playing && (aheadMs >= min(resumeBufferMs, leftMs) || playedMs >= resumeWaitMs)
+    }
+
+    /** Its server can't be reached, or says the file isn't there: it can't be played either. [status]: 0 when there was no answer. */
+    static func gone(status: Int, unreachable: Bool) -> Bool {
+        unreachable || (400...499).contains(status) && status != 408 && status != 416 && status != 429
+    }
 
     static func sameLength(videoMs: Int64, copyMs: Int64) -> Bool {
         guard videoMs > 0, copyMs > 0 else { return false }
@@ -65,17 +91,31 @@ enum BorrowRules {
         case rest
     }
 
+    /** With less sound than this a stretch of the file is read whole, a bounded one at a time (`wholeBelow` in the proof). */
+    static func wholeBelow(left: Int64, filmBufMs: Int64) -> Int64 {
+        filmBufMs < filmLowMs ? readyMs : left < BorrowPace.reserve ? frontMs : readyMarginMs
+    }
+
+    /** How far past the last sound a round looks for more: far places together take fewer requests. */
+    static func window(aheadMs: Int64) -> Int64 { max(windowMs, 4 * min(aheadMs, 86_400_000)) }
+
+    /** With this much sound the film has the line to itself; sooner when it's about to stop. */
+    static func restAt(filmBufMs: Int64) -> Int64 {
+        filmBufMs < filmEmptyMs ? readyMarginMs : filmBufMs < filmLowMs ? frontMs : Int64.max
+    }
+
     /**
      * [aheadMs]: sound without a gap from where the video is. [open]: places in the file begun and not finished.
      * [lowMs]: how little ahead starts a new lot. [left]: requests the host may still be sent now, in thousandths.
+     * [filmBufMs]: how much of the video itself is loaded.
      */
-    static func next(aheadMs: Int64, lowMs: Int64, left: Int64, open: Int, more: Bool) -> Read {
-        if aheadMs < frontMs {
+    static func next(aheadMs: Int64, lowMs: Int64, left: Int64, open: Int, more: Bool, filmBufMs: Int64 = Int64.max) -> Read {
+        if aheadMs < wholeBelow(left: left, filmBufMs: filmBufMs) {
             if open > 0 { return .whole }
             return more ? .widen : .rest
         }
         if open > 0 {
-            return left < BorrowPace.reserve ? .rest : .round
+            return left < BorrowPace.reserve || aheadMs >= restAt(filmBufMs: filmBufMs) ? .rest : .round
         }
         if more && aheadMs < lowMs {
             return .widen

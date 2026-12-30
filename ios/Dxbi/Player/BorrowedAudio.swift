@@ -28,7 +28,9 @@ final class BorrowedAudio {
     private static let starvedMs: Int64 = 10_000
     private static let copyTimeoutSec: Double = 20
     private static let allTimeoutSec: Double = 45
-    private static let readyUs: Int64 = 8_000_000
+    private static let readyUs: Int64 = BorrowRules.readyMs * 1000
+    /** The player has this long to take the sound it was given. */
+    private static let takenMs: Int64 = 12_000
 
     /** Only a single-file web stream (not HLS/DASH, torrent, or download) has a length and link to compare. */
     let possible: Bool
@@ -57,13 +59,21 @@ final class BorrowedAudio {
     @ObservationIgnored private var activeFormat: BorrowAudioFormat?
     @ObservationIgnored private var ownAudioTrackId: Int?
     @ObservationIgnored private var starvedAccumMs: Int64 = 0
+    @ObservationIgnored private var untakenMs: Int64 = 0
+    /** The viewer chose, or the last episode's sound was looked for: it isn't any more. */
     @ObservationIgnored private var started = false
+    @ObservationIgnored private var loaded = false
+    @ObservationIgnored private var playedMs: Int64 = 0
     @ObservationIgnored private var released = false
 
     @ObservationIgnored private let getPosition: () -> Double
     @ObservationIgnored private let getDuration: () -> Double
     @ObservationIgnored private let getBuffering: () -> Bool
     @ObservationIgnored private let getPaused: () -> Bool
+    /** Offline, or the stream is being opened again: that the video waits then says nothing about the sound */
+    @ObservationIgnored private let getAway: () -> Bool
+    /** How much of the video is loaded from where it is, in seconds */
+    @ObservationIgnored private let askLoaded: (@escaping @MainActor (Double) -> Void) -> Void
     @ObservationIgnored private let getTracks: () -> [MPV.Track]
     @ObservationIgnored private let onAttachAudio: (String, String, String, Bool) -> Void
     @ObservationIgnored private let onRemoveAudio: (Int) -> Void
@@ -81,6 +91,8 @@ final class BorrowedAudio {
         getDuration: @escaping () -> Double,
         getBuffering: @escaping () -> Bool,
         getPaused: @escaping () -> Bool,
+        getAway: @escaping () -> Bool,
+        askLoaded: @escaping (@escaping @MainActor (Double) -> Void) -> Void,
         getTracks: @escaping () -> [MPV.Track],
         onAttachAudio: @escaping (String, String, String, Bool) -> Void,
         onRemoveAudio: @escaping (Int) -> Void,
@@ -97,6 +109,8 @@ final class BorrowedAudio {
         self.getDuration = getDuration
         self.getBuffering = getBuffering
         self.getPaused = getPaused
+        self.getAway = getAway
+        self.askLoaded = askLoaded
         self.getTracks = getTracks
         self.onAttachAudio = onAttachAudio
         self.onRemoveAudio = onRemoveAudio
@@ -168,15 +182,25 @@ final class BorrowedAudio {
         if let selectedOwn = tracks.first(where: { $0.type == "audio" && $0.selected && !owns(file: $0.file) }) {
             ownAudioTrackId = selectedOwn.id
         }
-        if loaded, !started, getDuration() > 0 {
-            started = true
-            again()
-        }
+        self.loaded = loaded && !tracks.isEmpty
     }
+
+    /** The viewer jumped: the sound is loaded from there on, before the player asks for it. */
+    func onSeek(to seconds: Double) {
+        guard !released, turns.sound == .borrowed else { return }
+        track?.go(timeUs: Self.us(seconds))
+    }
+
+    /** Something of it is being fetched, or the video waits on it. */
+    var busy: Bool { getting != nil || (turns.sound == .borrowed && track?.starving == true) }
+    var plays: Bool { turns.sound == .borrowed }
+
+    private static func us(_ seconds: Double) -> Int64 { Int64(min(max(0, seconds), 10_000_000) * 1_000_000) }
 
     /** Re-attaches an active borrowed track after `mpv.load(...)` during inline reconnect. */
     func onVideoReloaded() {
         guard possible, !released, let language = has, let url = server?.url, turns.sound == .borrowed else { return }
+        untakenMs = 0
         track?.go(timeUs: Int64(max(0, getPosition()) * 1_000_000))
         onAttachAudio(url, language.name, Self.mpvLangTag(for: language), true)
     }
@@ -257,20 +281,52 @@ final class BorrowedAudio {
 
     /** The viewer chose one of the video's own tracks. */
     func pickOwn() {
+        started = true
         turns.pickOwn()
         stop()
         prefs.borrowedAudio = nil
         track?.rest()
     }
 
-    /** The viewer re-selected the already-borrowed track in the Language list. */
-    func pickAgain() {
-        guard let language = has else { return }
+    /**
+     * The viewer chose the borrowed track again. True: it plays at once. Else the video goes on as it is until enough of it is there,
+     * as with a first pick, and then it's switched to here.
+     */
+    func pickAgain() -> Bool {
+        guard let language = has, let track else { return true }
+        started = true
+        let plays = turns.sound == .borrowed
         stop()
-        trackTurn = turns.pick()
-        turns.found(of: trackTurn, answer: .borrow)
+        let turn = turns.pick()
         remember(language)
-        track?.go(timeUs: Int64(max(0, getPosition()) * 1_000_000))
+        let at = Self.us(getPosition())
+        if BorrowRules.turnsNow(plays: plays, aheadMs: track.aheadUs(from: at) / 1000) {
+            trackTurn = turn
+            turns.found(of: turn, answer: .borrow)
+            track.go(timeUs: at)
+            return true
+        }
+        getting = language
+        asking = Task { [weak self] in
+            guard let self else { return }
+            let ready = await self.prime(track, until: Date().addingTimeInterval(Self.copyTimeoutSec))
+            guard !Task.isCancelled, !self.released else { return }
+            guard ready, track === self.track, self.turns.found(of: turn, answer: .borrow) else {
+                // (that one is no good any more: like any other language, from whichever copy has it)
+                self.getting = nil
+                return self.pick(language)
+            }
+            self.getting = nil
+            self.trackTurn = turn
+            self.starvedAccumMs = 0
+            self.untakenMs = 0
+            if let id = self.getTracks().first(where: { $0.type == "audio" && self.owns(file: $0.file) })?.id {
+                self.onSelectAudio(id)
+            } else if let url = self.server?.url {
+                self.onAttachAudio(url, language.name, Self.mpvLangTag(for: language), true)
+            }
+        }
+        return false
     }
 
     private func stop() {
@@ -309,6 +365,7 @@ final class BorrowedAudio {
     /** The video goes on as it is until the other sound is ready (or we switch to that copy). */
     func pick(_ language: BorrowLanguage, byItself: Bool = false) {
         guard possible, !released, getting != language else { return }
+        started = true
         stop()
         let turn = turns.pick()
         getting = language
@@ -342,9 +399,8 @@ final class BorrowedAudio {
 
             let without: [String] = withoutLock.withLock { withoutList }
             if found == nil, !link.isEmpty, !without.isEmpty, !byItself {
-                if let filtered = await self.stremio?.borrowAudioFrom(what: what, name: language.name, without: without, viewer: who) {
-                    link = filtered.link
-                }
+                // (without an answer there's none that isn't one of those)
+                link = await self.stremio?.borrowAudioFrom(what: what, name: language.name, without: without, viewer: who)?.link ?? ""
             }
             guard !Task.isCancelled, !self.released else {
                 found?.close()
@@ -465,7 +521,7 @@ final class BorrowedAudio {
                         finish(track)
                     } catch {
                         // (nor may the player switch to it instead)
-                        if error as? BorrowRefused == .blocked { noteLacking(copy.url) }
+                        if error as? BorrowRefused == .blocked || link.gone { noteLacking(copy.url) }
                         finish(nil)
                     }
                 }
@@ -479,21 +535,27 @@ final class BorrowedAudio {
         trying = track
         track.start()
 
-        // 2. Prime 8 seconds ahead of the current playback position before attaching to mpv.
+        // 2. Enough of it from where the video is, before mpv gets it.
+        guard await prime(track, until: deadline) else { return nil }
+        kept = true
+        return track
+    }
+
+    /** Until enough of its sound is there for where the video is. */
+    private func prime(_ track: BorrowTrack, until deadline: Date) async -> Bool {
         var atSec = getPosition()
-        track.prime(timeUs: Int64(max(0, atSec) * 1_000_000))
-        while track.aheadUs(from: Int64(max(0, atSec) * 1_000_000)) < Self.readyUs {
-            if Task.isCancelled || released || track.over || Date() >= deadline { return nil }
+        track.prime(timeUs: Self.us(atSec))
+        while track.aheadUs(from: Self.us(atSec)) < Self.readyUs {
+            if Task.isCancelled || released || track.over || Date() >= deadline { return false }
             try? await Task.sleep(for: .milliseconds(200))
             let nowSec = getPosition()
+            track.setPlaybackPosition(us: Self.us(nowSec))
             if nowSec < atSec - 0.5 || nowSec > atSec + 5.0 {
-                track.prime(timeUs: Int64(max(0, nowSec) * 1_000_000))
+                track.prime(timeUs: Self.us(nowSec))
             }
             atSec = nowSec
         }
-
-        kept = true
-        return track
+        return !Task.isCancelled && !released && !track.over
     }
 
     /** Off the main thread: opens the container, picks the track, checks length & multi-range support. */
@@ -553,6 +615,7 @@ final class BorrowedAudio {
         trackTurn = turn
         activeFormat = newTrack.format
         starvedAccumMs = 0
+        untakenMs = 0
         has = language
         remember(language)
 
@@ -563,17 +626,44 @@ final class BorrowedAudio {
         onFlash("\(language.name) audio")
     }
 
-    /** If the player waits on borrowed sound for 10s, fall back to the video's own sound without closing. */
+    /** Twice a second */
     private func watch() {
-        guard !released, let current = track, turns.sound == .borrowed else {
+        guard !released else { return }
+        if !getPaused() && !getBuffering() && loaded { playedMs += Int64(Self.tickMs) }
+        if !started || track != nil || trying != nil {
+            askLoaded { [weak self] seconds in self?.heard(filmBufMs: Self.us(seconds) / 1000) }
+        }
+        guard let current = track, turns.sound == .borrowed else {
             starvedAccumMs = 0
             return
         }
-        let waits = current.starving && getBuffering() && !getPaused()
+        // It was given to the player, which couldn't open it: it still plays what it did before.
+        let taken = getTracks().contains { $0.type == "audio" && owns(file: $0.file) }
+        untakenMs = taken || !loaded || getAway() ? 0 : untakenMs + Int64(Self.tickMs)
+        if untakenMs >= Self.takenMs {
+            if let has { failed.insert(has) }
+            return lost(current, BorrowIOError("the player didn't take it"))
+        }
+        // If the player waits on borrowed sound for 10s, back to the video's own sound without closing.
+        let waits = current.starving && getBuffering() && !getPaused() && !getAway()
         starvedAccumMs = waits ? starvedAccumMs + Int64(Self.tickMs) : 0
         if starvedAccumMs >= Self.starvedMs {
             lost(current, BorrowIOError("its sound doesn't keep up"))
         }
+    }
+
+    /** How much of the video is loaded, which comes first. The last episode's sound is only looked for once there's some. */
+    private func heard(filmBufMs: Int64) {
+        guard !released else { return }
+        track?.follow(filmBufMs: filmBufMs)
+        trying?.follow(filmBufMs: filmBufMs)
+        guard !started, loaded else { return }
+        let videoMs = Self.us(getDuration()) / 1000
+        let left = max(0, videoMs - Self.us(getPosition()) / 1000)
+        let playing = !getPaused() && !getBuffering() && !getAway()
+        guard BorrowRules.mayResume(videoMs: videoMs, aheadMs: filmBufMs, leftMs: left, playing: playing, playedMs: playedMs) else { return }
+        started = true
+        again()
     }
 
     private func lost(_ which: BorrowTrack, _ error: Error) {
