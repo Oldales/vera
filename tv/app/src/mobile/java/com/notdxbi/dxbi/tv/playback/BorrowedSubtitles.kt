@@ -253,6 +253,13 @@ class BorrowedSubtitles(
 
     fun isLoaded(url: String): Boolean = synchronized(loaded) { url in loaded }
 
+    /** True when [lateUrl] is a *From another copy* row pointing at the exact same [copyUrl] and MKV [trackNumber]. */
+    fun matchesTrack(lateUrl: String?, copyUrl: String, trackNumber: Long): Boolean {
+        if (lateUrl == null || copyUrl.isEmpty() || trackNumber < 0L) return false
+        val (copy, track) = tracks[lateUrl] ?: return false
+        return copy.spec.url == copyUrl && track.number == trackNumber
+    }
+
     /** Only one that was picked is fetched. Off the main thread, and takes as long as it takes; null when it can't be had.
      *  [stage]: draws the signs, in fonts that have to be there before the lines are. */
     fun read(url: String, stage: VeraSignStage?, lines: VeraSignLines): VeraSubtitleFile? {

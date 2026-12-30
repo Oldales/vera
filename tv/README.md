@@ -138,7 +138,10 @@ stays and only the sound comes from the other file when the two fit; otherwise t
 4. `BorrowSource` pre-registers standby audio slots (`VeraStandbySlots` + `VeraTrackSelector`, masked from auto-selection),
    so activating or switching a borrowed language (once 3.5 seconds are loaded: 2 to start with, and the rest for the time until the player takes it) applies a `TrackSelectionOverride` in place
    without reloading the video or flushing the video buffer. Switching back to the video's own audio reads straight from
-   `VeraAudioTracks` (`AudioKeptSpec.lean`) with no reload either.
+   `VeraAudioTracks` (`AudioKeptSpec.lean`) with no reload either. If the borrowed copy also carries a full text subtitle track
+   in that borrowed language (SRT, ASS/SSA, WebVTT, TX3G, MP4VTT, TTML), `BorrowMkv` / `BorrowMp4` extracts its cues alongside
+   the audio and serves them through alternating standby text slots (`BorrowSpokenText`, `BorrowAudioSpec.lean` section 10; phone only, off on TV),
+   ranked first when picking subtitles in that language (`LanguageMenuSpec.lean`) and cleared when returning to the video's own audio.
 5. After 10 seconds without sound, or when the link is refused, the video goes on with its own sound and says so.
 6. The audio preference is kept for that series or film, per profile. The next episode without it can borrow it again.
    Play Next keeps a prepared copy when it already matches the borrowed sound heard at close, or looks for a matching

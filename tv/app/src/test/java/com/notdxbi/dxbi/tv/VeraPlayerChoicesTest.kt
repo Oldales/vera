@@ -32,6 +32,8 @@ class VeraPlayerChoicesTest {
         override val source: Int,
         override val forced: Boolean = false,
         val late: Boolean = false,
+        override val caption: Boolean = false,
+        override val borrowed: Boolean = false,
     ) : VeraSubtitleInfo
 
     private fun stream(vararg rows: JSONObject) = JSONObject().put("qualities", JSONArray().apply { rows.forEach { put(it) } })
@@ -196,5 +198,33 @@ class VeraPlayerChoicesTest {
         val english = groups[0].second
         assertEquals(listOf(subs[3], subs[1], subs[2]), english.map { it.first })
         assertEquals(listOf("", "", " 2"), english.map { it.second })
+    }
+
+    @Test
+    fun dubLanguageDetectsDubsAndBorrowAudioWithoutFalsePositives() {
+        assertEquals("eng", VeraSubtitles.dubLanguage("en", "ja", borrowed = false))
+        assertEquals("fra", VeraSubtitles.dubLanguage("fre", "eng", borrowed = false))
+        assertNull(VeraSubtitles.dubLanguage("en", "eng", borrowed = false))
+        assertNull(VeraSubtitles.dubLanguage("es-419", "es-ES", borrowed = false))
+        assertNull("unknown original language is not assumed to be a dub", VeraSubtitles.dubLanguage("en", "", borrowed = false))
+        assertNull(VeraSubtitles.dubLanguage(null, "ja", borrowed = false))
+        assertEquals("borrowed audio always counts", "fra", VeraSubtitles.dubLanguage("fr", "", borrowed = true))
+        assertEquals("eng", VeraSubtitles.dubLanguage("en", "en", borrowed = true))
+    }
+
+    @Test
+    fun dubCaptionMatchesFlagsAndExplicitLabelsWithoutSignsOrUnrelatedWords() {
+        assertTrue(VeraSubtitles.isDubCaption(Sub("en", null, VeraSubtitles.IN_FILE, caption = true)))
+        for (label in listOf(
+            "English [CC]", "English (SDH)", "Closed Captions", "English - Closed Caption",
+            "Hearing Impaired", "English Hearing-Impaired", "English Dubtitles", "English (Dubtitle)",
+            "English (Dub)", "English Dubbed",
+        )) {
+            assertTrue(label, VeraSubtitles.isDubCaption(Sub("en", label, VeraSubtitles.IN_FILE)))
+        }
+        for (label in listOf("English", "English (Full)", "Dublin Documentary", "English (Signs & Songs)", "English Dub (Signs & Songs)")) {
+            assertFalse(label, VeraSubtitles.isDubCaption(Sub("en", label, VeraSubtitles.IN_FILE)))
+        }
+        assertFalse("forced signs track never counts as a dub caption", VeraSubtitles.isDubCaption(Sub("en", "English [CC]", VeraSubtitles.IN_FILE, forced = true, caption = true)))
     }
 }

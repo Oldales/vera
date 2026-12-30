@@ -8,6 +8,9 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.extractor.mkv.MatroskaExtractor
 import androidx.media3.extractor.text.SubtitleParser
 import com.notdxbi.dxbi.tv.DevicePlatform
+import java.io.ByteArrayOutputStream
+import java.util.zip.DataFormatException
+import java.util.zip.Inflater
 
 /**
  * An MKV's index only says where its keyframes are. From each, the blocks follow each other, and only the head of one says
@@ -23,10 +26,13 @@ class BorrowMkv private constructor(
     all: Boolean, private val allTracks: List<TrackMeta> = emptyList(),
     private val fileSize: Long = bytes.size,
     override val subtitles: BorrowTextIndex? = null,
-) : BorrowFile(durationMs, sounds, all) {
+    texts: List<Format> = emptyList(),
+    private val subTracks: List<Track> = emptyList(),
+) : BorrowFile(durationMs, sounds, all, texts) {
 
-    /** [lasts]: how long one of several sounds in a block is, in nanoseconds. [before]: bytes every one of them begins with. */
-    internal class Track(val number: Long, val lasts: Long, val before: ByteArray?)
+    /** [lasts]: how long one of several sounds in a block is, in nanoseconds. [before]: bytes every one of them begins with.
+     *  [zlib]: track payload is zlib-compressed (common for MKV text subtitles). */
+    internal class Track(val number: Long, val lasts: Long, val before: ByteArray?, val zlib: Boolean = false)
 
     /** Minimal header facts for every track, used to estimate steady-state request cost without reading clusters. */
     internal class TrackMeta(
@@ -37,10 +43,26 @@ class BorrowMkv private constructor(
         val flagLacing: Long,
     )
 
-    override fun reader(sound: Int): BorrowReader = Reader(bytes, tracks[sound])
-    override fun reader(sound: Int, bytes: BorrowBytes, lotBytes: Long?): BorrowReader = Reader(bytes, tracks[sound], lotBytes)
-    override fun sequentialReader(sound: Int, bytes: BorrowBytes, lotBytes: Long?): BorrowReader =
-        BorrowSeqReader(bytes, tracks[sound], starts, timesUs, scale, fileSize, lotBytes)
+    override fun textTrackNumber(text: Int): Long = subTracks.getOrNull(text)?.number ?: -1L
+
+    override fun reader(sound: Int, subtitle: Int, onSubtitle: ((BorrowSubSample) -> Unit)?): BorrowReader =
+        Reader(bytes, tracks[sound], sub = if (onSubtitle != null) subTracks.getOrNull(subtitle) else null, onSub = onSubtitle)
+
+    override fun reader(
+        sound: Int,
+        bytes: BorrowBytes,
+        lotBytes: Long?,
+        subtitle: Int,
+        onSubtitle: ((BorrowSubSample) -> Unit)?,
+    ): BorrowReader = Reader(bytes, tracks[sound], lotBytes, if (onSubtitle != null) subTracks.getOrNull(subtitle) else null, onSubtitle)
+
+    override fun sequentialReader(
+        sound: Int,
+        bytes: BorrowBytes,
+        lotBytes: Long?,
+        subtitle: Int,
+        onSubtitle: ((BorrowSubSample) -> Unit)?,
+    ): BorrowReader = BorrowSeqReader(bytes, tracks[sound], starts, timesUs, scale, fileSize, lotBytes, if (onSubtitle != null) subTracks.getOrNull(subtitle) else null, onSubtitle)
 
     override fun cost(sound: Int, lotBytes: Long?): BorrowCost? {
         val target = tracks.getOrNull(sound) ?: return null
@@ -106,7 +128,13 @@ class BorrowMkv private constructor(
      * [until]: the next place in the index. [out]: what it found, in order.
      */
     internal class Walk(
-        val index: Int, from: Long, private var end: Long, private val track: Track, private val scale: Long, private val until: Long = end,
+        val index: Int,
+        from: Long,
+        private var end: Long,
+        private val track: Track,
+        private val scale: Long,
+        private val until: Long = end,
+        private val sub: Track? = null,
     ) {
         var at = from
             private set
@@ -114,7 +142,12 @@ class BorrowMkv private constructor(
         private var need = 0
         /** Where the next cluster begins, as the length of this one says; -1 when it doesn't, or there's none on the way */
         private var hop = -1L
+        private var groupEnd = -1L
+        private var pendingSubTimeUs = C.TIME_UNSET
+        private var pendingSubDurUs = C.TIME_UNSET
+        private var pendingSubData: ByteArray? = null
         val out = ArrayDeque<BorrowSample>()
+        val subOut = ArrayDeque<BorrowSubSample>()
         val done get() = at >= end
         /** The blocks didn't end where the next cluster was to begin: it goes on by itself, and the walk from there is wrong */
         var strayed = false
@@ -128,12 +161,26 @@ class BorrowMkv private constructor(
         fun hop(look: Int): BorrowPiece? =
             if (hop < want(look).end || hop >= end) null else BorrowPiece(hop, minOf(end - hop, look.toLong()).toInt())
 
+        private fun flushSub() {
+            val data = pendingSubData
+            if (data != null) subOut += BorrowSubSample(pendingSubTimeUs, pendingSubDurUs, data)
+            pendingSubData = null
+            pendingSubTimeUs = C.TIME_UNSET
+            pendingSubDurUs = C.TIME_UNSET
+        }
+
         /** [b]: what is at [place], a [hop]. When a cluster begins there, the way from there on is a walk of its own. */
         fun split(place: Long, b: ByteArray): Walk? {
             if (place != hop || at > place || place >= end) return null
             hop = -1
             if (b.size < 4 || uint(b, 0, 4) != CLUSTER) return null
-            return Walk(index, place, end, track, scale, until).also { end = place }
+            val next = Walk(index, place, end, track, scale, until, sub)
+            end = place
+            if (at >= end || (groupEnd >= 0 && at >= groupEnd)) {
+                flushSub()
+                groupEnd = -1L
+            }
+            return next
         }
 
         /** A step of [length] from here doesn't end by [end] */
@@ -159,20 +206,34 @@ class BorrowMkv private constructor(
                 return true
             }
             while (at < end && p < b.size) {
+                if (groupEnd >= 0 && at >= groupEnd) {
+                    flushSub()
+                    groupEnd = -1L
+                }
                 val id = id(b, p)
                 val size = if (id == null) null else size(b, p + id.second)
                 if (id == null || size == null) {
                     // (what's left of the file is no block)
                     if (at + (b.size - p) >= end) { if (!strays(end - at + 1)) at = end }
                     else if (b.size - p >= MOST_HEAD) throw BorrowRefused("a block is broken")
-                    return
+                    break
                 }
                 val head = id.second + size.second
-                if (id.first == CLUSTER || id.first == GROUP) {
+                if (id.first == CLUSTER) {
+                    flushSub()
+                    groupEnd = -1L
                     strays(head.toLong())
                     at += head
                     p += head
-                    if (id.first == CLUSTER) hop = if (size.first == UNKNOWN || strayed) -1 else (at + size.first).let { if (it < end) it else -1 }
+                    hop = if (size.first == UNKNOWN || strayed) -1 else (at + size.first).let { if (it < end) it else -1 }
+                    continue
+                }
+                if (id.first == GROUP) {
+                    flushSub()
+                    strays(head.toLong())
+                    groupEnd = if (size.first == UNKNOWN) -1L else at + head + size.first
+                    at += head
+                    p += head
                     continue
                 }
                 if (size.first == UNKNOWN) throw BorrowRefused("a part without a length")
@@ -183,6 +244,12 @@ class BorrowMkv private constructor(
                         if (lacks(whole)) return
                         cluster = uint(b, p + head, size.first.toInt())
                     }
+                    BLOCK_DURATION -> {
+                        if (sub != null && groupEnd >= 0 && size.first in 1..8 && at + whole <= end) {
+                            if (p + whole > b.size) { need = whole.toInt(); return }
+                            pendingSubDurUs = uint(b, p + head, size.first.toInt()) * scale / 1000
+                        }
+                    }
                     SIMPLE, BLOCK -> {
                         if (lacks(head + minOf(size.first, 4L + 8))) return
                         val number = size(b, p + head) ?: throw BorrowRefused("a block is broken")
@@ -190,12 +257,41 @@ class BorrowMkv private constructor(
                             // (the head of what follows comes along)
                             if (lacks(whole)) { need = minOf(whole + look, end - at).toInt(); return }
                             block(b, p + head + number.second, p + whole.toInt())
+                        } else if (sub != null && number.first == sub.number) {
+                            // A broken or oversized subtitle block must never break borrowed audio.
+                            if (whole <= MOST_BLOCK && at + whole <= end) {
+                                if (p + whole > b.size) { need = minOf(whole + look, end - at).toInt(); return }
+                                subBlock(b, p + head + number.second, p + whole.toInt(), inGroup = id.first == BLOCK && groupEnd >= 0)
+                            }
                         }
                     }
                 }
                 at += whole
-                if (p + whole > b.size) return
+                if (p + whole > b.size) break
                 p += whole.toInt()
+            }
+            if (at >= end || (groupEnd >= 0 && at >= groupEnd)) {
+                flushSub()
+                if (groupEnd >= 0 && at >= groupEnd) groupEnd = -1L
+            }
+        }
+
+        private fun subBlock(b: ByteArray, from: Int, to: Int, inGroup: Boolean) {
+            val s = sub ?: return
+            if (from + 3 > to) return // malformed subtitle block: skip without aborting borrowed audio
+            val time = cluster + ((b[from].toInt() shl 8) or (b[from + 1].toInt() and 0xff)).toShort()
+            val timeUs = time * scale / 1000
+            val payload = b.copyOfRange(from + 3, to)
+            val data = when {
+                s.zlib -> inflate(payload) ?: return
+                s.before != null -> s.before + payload
+                else -> payload
+            }
+            if (inGroup) {
+                pendingSubTimeUs = timeUs
+                pendingSubData = data
+            } else {
+                subOut += BorrowSubSample(timeUs, if (s.lasts > 0) s.lasts / 1000 else C.TIME_UNSET, data)
             }
         }
 
@@ -270,7 +366,13 @@ class BorrowMkv private constructor(
         fun close() = stream.close()
     }
 
-    private inner class Reader(private val source: BorrowBytes, private val track: Track, private val lotBytes: Long? = null) : BorrowReader {
+    private inner class Reader(
+        private val source: BorrowBytes,
+        private val track: Track,
+        private val lotBytes: Long? = null,
+        private val sub: Track? = null,
+        private val onSub: ((BorrowSubSample) -> Unit)? = null,
+    ) : BorrowReader {
         /** In the file's order, one after the other: also several between two places the index names */
         private val walks = ArrayDeque<Walk>()
         private var next = 0
@@ -306,7 +408,7 @@ class BorrowMkv private constructor(
             streamStartedMs = -1L
         }
 
-        private fun walk(i: Int) = Walk(i, starts[i], if (i + 1 < starts.size) starts[i + 1] else fileSize, track, scale)
+        private fun walk(i: Int) = Walk(i, starts[i], if (i + 1 < starts.size) starts[i + 1] else fileSize, track, scale, sub = sub)
 
         /** The heads of one step: with short sounds the next one mostly fits in too */
         private fun look(): Int {
@@ -351,6 +453,7 @@ class BorrowMkv private constructor(
                 val first = walks.first()
                 out += first.out
                 first.out.clear()
+                if (onSub != null) while (first.subOut.isNotEmpty()) onSub.invoke(first.subOut.removeFirst())
                 if (!first.done) break
                 walks.removeFirst()
             }
@@ -434,7 +537,10 @@ class BorrowMkv private constructor(
         private const val GROUP = 0xA0L
         private const val BLOCK = 0xA1L
         private const val SIMPLE = 0xA3L
+        private const val BLOCK_DURATION = 0x9BL
         private const val TIME = 0xE7L
+        private const val FLAG_HEARING_IMPAIRED = 0x55ABL
+        private const val MAX_INFLATE = 256 shl 10
         private const val SEGMENT = 0x18538067L
         private const val SEEK_HEAD = 0x114D9B74L
         private const val INFO = 0x1549A966L
@@ -590,9 +696,14 @@ class BorrowMkv private constructor(
             // (the kinds and languages by the player's own reader: a file with only its header)
             val header = start.copyOf(top) + byteArrayOf(0x18, 0x53, 0x80.toByte(), 0x67, 0x01, -1, -1, -1, -1, -1, -1, -1) +
                 part(byteArrayOf(0x15, 0x49, 0xA9.toByte(), 0x66), info) + part(byteArrayOf(0x16, 0x54, 0xAE.toByte(), 0x6B), tracks)
-            val formats = formats(MatroskaExtractor(SubtitleParser.Factory.UNSUPPORTED, 0), header)
+            val (audioFormats, textFormats) = allFormats(
+                MatroskaExtractor(SubtitleParser.Factory.UNSUPPORTED, MatroskaExtractor.FLAG_EMIT_RAW_SUBTITLE_DATA),
+                header,
+            )
             val known = ArrayList<Track>()
             val sounds = ArrayList<Format>()
+            val subTracks = ArrayList<Track>()
+            val texts = ArrayList<Format>()
             val allTracks = ArrayList<TrackMeta>()
             var spoken = 0
             for (entry in parts(tracks, 0, tracks.size)) {
@@ -606,21 +717,36 @@ class BorrowMkv private constructor(
                 // Matroska spec: FlagLacing (0x9C) defaults to 1 when omitted.
                 val flagLacing = number(0x9C) ?: 1L
                 allTracks += TrackMeta(number, type, codecId, defaultDurationNs, flagLacing)
-                if (type == 2L) spoken++
-                val format = formats.firstOrNull { it.first.toLong() == number }?.second
-                    ?: (if (type == 2L) dts(tracks, say, number, codecId) else null) ?: continue
-                if (format.drmInitData != null) continue
                 val coding = say.firstOrNull { it.id == 0x6D80L }
-                val before = if (coding == null) null else before(tracks, coding) ?: continue
-                known += Track(number, defaultDurationNs.takeIf { it > 0L } ?: lasts(format), before)
-                // (what the file says of the track itself: the player's own reader leaves it out)
-                val roles = (if (number(0x55AF) == 1L) C.ROLE_FLAG_COMMENTARY else 0) or (if (number(0x55AC) == 1L) C.ROLE_FLAG_DESCRIBES_VIDEO else 0)
-                sounds += if (roles == 0) format else format.buildUpon().setRoleFlags(format.roleFlags or roles).build()
+                if (type == 2L) {
+                    spoken++
+                    val format = audioFormats.firstOrNull { it.first.toLong() == number }?.second
+                        ?: dts(tracks, say, number, codecId) ?: continue
+                    if (format.drmInitData != null) continue
+                    val before = if (coding == null) null else before(tracks, coding) ?: continue
+                    known += Track(number, defaultDurationNs.takeIf { it > 0L } ?: lasts(format), before)
+                    // (what the file says of the track itself: the player's own reader leaves it out)
+                    val roles = (if (number(0x55AF) == 1L) C.ROLE_FLAG_COMMENTARY else 0) or (if (number(0x55AC) == 1L) C.ROLE_FLAG_DESCRIBES_VIDEO else 0)
+                    sounds += if (roles == 0) format else format.buildUpon().setRoleFlags(format.roleFlags or roles).build()
+                } else if (type == 17L) {
+                    val raw = textFormats.firstOrNull { it.first.toLong() == number }?.second ?: continue
+                    if (raw.drmInitData != null || !BorrowSpokenText.supports(raw.sampleMimeType)) continue
+                    val (before, zlib) = if (coding == null) null to false else textCoding(tracks, coding) ?: continue
+                    val format = if (number(FLAG_HEARING_IMPAIRED) == 1L) {
+                        raw.buildUpon().setRoleFlags(raw.roleFlags or C.ROLE_FLAG_DESCRIBES_MUSIC_AND_SOUND).build()
+                    } else raw
+                    subTracks += Track(number, defaultDurationNs, before, zlib)
+                    texts += format
+                }
             }
             if (sounds.isEmpty()) throw BorrowRefused("no sound in its header")
             val durationMs = (lasts * scale / 1_000_000).toLong()
             val subtitles = DevicePlatform.indexBorrowSubtitles(body, first, bytes.size, scale, tracks, cues, durationMs, attachmentsAt)
-            return BorrowMkv(bytes, durationMs, sounds, known, times.keys.toLongArray(), timesUs, scale, all = sounds.size == spoken, allTracks = allTracks, fileSize = bytes.size, subtitles = subtitles)
+            return BorrowMkv(
+                bytes, durationMs, sounds, known, times.keys.toLongArray(), timesUs, scale,
+                all = sounds.size == spoken, allTracks = allTracks, fileSize = bytes.size,
+                subtitles = subtitles, texts = texts, subTracks = subTracks,
+            )
         }
 
         /**
@@ -676,6 +802,47 @@ class BorrowMkv private constructor(
             val way = say.firstOrNull { it.id == 0x4254L }?.let { uint(b, it.from, it.to - it.from) } ?: 0L
             if (way != 3L) return null
             return say.firstOrNull { it.id == 0x4255L }?.let { b.copyOfRange(it.from, it.to) } ?: ByteArray(0)
+        }
+
+        /** Subtitle track ContentEncodings: frame-level header stripping (3) or zlib (0); null for unsupported/encrypted tracks. */
+        private fun textCoding(b: ByteArray, coding: Part): Pair<ByteArray?, Boolean>? {
+            val one = parts(b, coding.from, coding.to).singleOrNull { it.id == 0x6240L } ?: return null
+            val children = parts(b, one.from, one.to)
+            if (children.any { it.id == 0x5035L }) return null // encrypted
+            // ContentEncodingScope (0x5032): default 1 = frame contents; bit 0 = frames, bit 1 = CodecPrivate only.
+            val scope = children.firstOrNull { it.id == 0x5032L }?.let { uint(b, it.from, it.to - it.from) } ?: 1L
+            if ((scope and 1L) == 0L) return null to false
+            val pack = children.firstOrNull { it.id == 0x5034L } ?: return null
+            val say = parts(b, pack.from, pack.to)
+            val way = say.firstOrNull { it.id == 0x4254L }?.let { uint(b, it.from, it.to - it.from) } ?: 0L
+            return when (way) {
+                0L -> null to true
+                3L -> (say.firstOrNull { it.id == 0x4255L }?.let { b.copyOfRange(it.from, it.to) } ?: ByteArray(0)) to false
+                else -> null
+            }
+        }
+
+        private fun inflate(compressed: ByteArray): ByteArray? {
+            val inflater = Inflater()
+            return try {
+                inflater.setInput(compressed)
+                val out = ByteArrayOutputStream(compressed.size * 2)
+                val buf = ByteArray(1024)
+                while (!inflater.finished()) {
+                    val n = inflater.inflate(buf)
+                    if (n == 0) {
+                        if (inflater.needsInput() || inflater.needsDictionary()) break
+                    } else {
+                        if (out.size() + n > MAX_INFLATE) return null
+                        out.write(buf, 0, n)
+                    }
+                }
+                out.toByteArray()
+            } catch (_: DataFormatException) {
+                null
+            } finally {
+                inflater.end()
+            }
         }
 
         /** Of a track that doesn't say it: a kind with one length */

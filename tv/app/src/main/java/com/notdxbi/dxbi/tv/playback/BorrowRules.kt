@@ -9,6 +9,18 @@ data class BorrowLanguage(val name: String, val code: String, val region: String
 /** A sound track, as far as choosing one goes */
 data class BorrowSpoken(val lang: String?, val label: String?, val plays: Boolean, val commentary: Boolean = false, val channels: Int = 0)
 
+/** A subtitle track in a borrowed copy, as far as choosing a matching full text track goes (`BorrowAudioSpec.lean` section 10). */
+data class BorrowTextChoice(
+    override val lang: String?,
+    override val label: String?,
+    val supported: Boolean,
+    override val forced: Boolean = false,
+    override val caption: Boolean = false,
+    val commentary: Boolean = false,
+) : VeraSubtitleInfo {
+    override val source: Int get() = VeraSubtitles.IN_FILE
+}
+
 /** What opening another copy found */
 data class BorrowFound(
     val opened: Boolean,
@@ -358,6 +370,38 @@ object BorrowRules {
             { i -> channelRank(tracks[i].channels) },
             { it },
         )) ?: -1
+
+    /** The best full text subtitle track in the borrowed copy for [want] (`BorrowAudioSpec.lean` section 10):
+     *  never bitmap, signs-only, forced or commentary; prefers explicit dub/CC/SDH then matching region; -1 when none. */
+    fun subtitleTrack(tracks: List<BorrowTextChoice>, want: BorrowLanguage): Int {
+        val wantCode = VeraSubtitleStart.spoken(want.code)
+        if (wantCode.isEmpty()) return -1
+        return tracks.indices.filter { i ->
+            val t = tracks[i]
+            val spoken = VeraSubtitleStart.spoken(t.lang)
+            t.supported && !t.commentary && !described(t.label) && !VeraSubtitles.isSigns(t) &&
+                (spoken == wantCode || (spoken.isEmpty() && VeraSubtitles.inLanguage(t.copy(lang = null), want.code)))
+        }.minByOrNull { i ->
+            val t = tracks[i]
+            val captionScore = if (VeraSubtitles.isDubCaption(t)) 0 else 4
+            val regionScore = regionRank(BorrowSpoken(t.lang, t.label, plays = true), want)
+            captionScore + regionScore
+        } ?: -1
+    }
+
+    /** Hide a *From another copy* row while the borrowed audio's standby subtitle slot is active for the same copy and
+     *  track, unless that row is itself selected (`BorrowAudioSpec.lean` section 10). */
+    fun hideCopyRow(slotActive: Boolean, sameCopy: Boolean, sameTrack: Boolean, rowSelected: Boolean): Boolean =
+        slotActive && sameCopy && sameTrack && !rowSelected
+
+    /** What `BorrowedAudio.play` does to the player's text track selection (`BorrowAudioSpec.lean` section 10). */
+    enum class PlayTextAction { KEEP_SPARE, CLEAR_DISABLE, LEAVE_ALONE }
+
+    fun playTextAction(borrowSubSelected: Boolean, isFailover: Boolean, spareHasSub: Boolean): PlayTextAction = when {
+        !borrowSubSelected -> PlayTextAction.LEAVE_ALONE
+        isFailover && spareHasSub -> PlayTextAction.KEEP_SPARE
+        else -> PlayTextAction.CLEAR_DISABLE
+    }
 
     /** None of a file's tracks is in this language in a kind the phone plays, whatever its name says */
     fun lacks(tracks: List<BorrowSpoken>, want: BorrowLanguage) =

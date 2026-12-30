@@ -14,6 +14,8 @@ internal class BorrowSeqReader(
     private val fileSize: Long,
     /** [BorrowLimits.lotBytes]: with that much ahead it waits, however little time that is */
     private val lotBytes: Long? = null,
+    private val sub: BorrowMkv.Track? = null,
+    private val onSub: ((BorrowSubSample) -> Unit)? = null,
 ) : BorrowReader {
     private var walk: BorrowMkv.Walk? = null
     private var stream: BorrowStream? = null
@@ -33,7 +35,7 @@ internal class BorrowSeqReader(
         var to = timesUs.binarySearch(timeUs - BEFORE_US).let { if (it >= 0) it else -it - 2 }.coerceAtLeast(0)
         while (to > 0 && starts[to] == starts[to - 1]) to--
         val startAt = starts[to]
-        walk = BorrowMkv.Walk(to, startAt, fileSize, track, scale)
+        walk = BorrowMkv.Walk(to, startAt, fileSize, track, scale, sub = sub)
         held = ByteArray(0)
         heldAt = startAt
         paused = false
@@ -138,6 +140,7 @@ internal class BorrowSeqReader(
 
     private fun feedAndDrain(w: BorrowMkv.Walk, data: ByteArray): List<BorrowSample> {
         w.feed(data, look())
+        if (onSub != null) while (w.subOut.isNotEmpty()) onSub.invoke(w.subOut.removeFirst())
         if (w.out.isEmpty()) return emptyList()
         val out = ArrayList<BorrowSample>(w.out.size)
         out.addAll(w.out)

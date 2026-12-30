@@ -67,6 +67,8 @@ class BorrowedAudio(
     private val filmBps: () -> Long = { 0L },
     /** Writes down whether the sound is in time (the phone's `BorrowSyncCheck`); null: nothing does */
     private val makeCheck: (() -> BorrowCheck)? = null,
+    /** Read matching full text subtitles from the same borrowed copy alongside its audio (phone only; off on TV's fixed memory budget). */
+    private val borrowSubtitles: Boolean = limits.lotBytes == null,
 ) {
     /** [languages], [looking], [getting], [failed] or [has] changed: for a menu that isn't Compose, the TV's. Main thread. */
     var onStateChanged: (() -> Unit)? = null
@@ -87,6 +89,9 @@ class BorrowedAudio(
         private set
     /** The one there is */
     var has by mutableStateOf<BorrowLanguage?>(null)
+        private set
+    /** Copy URL and MKV track number of the currently active borrowed subtitle slot, if any (used to hide the duplicate *From another copy* row). */
+    var activeSubtitleKey by mutableStateOf<Pair<String, Long>?>(null)
         private set
 
     /** How much later or earlier the viewer has it */
@@ -128,7 +133,8 @@ class BorrowedAudio(
 
     private fun stateChanged() { onStateChanged?.invoke() }
 
-    fun sources(all: MediaSource.Factory): MediaSource.Factory = if (possible) BorrowSource(all).also { sources = it } else all
+    fun sources(all: MediaSource.Factory): MediaSource.Factory =
+        if (possible) BorrowSource(all, delayUs = { host.subtitleDelayUs }).also { sources = it } else all
 
     private val moves = object : Player.Listener {
         override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
@@ -171,6 +177,7 @@ class BorrowedAudio(
         track?.close()
         track = null
         spare = null
+        activeSubtitleKey = null
     }
 
     /** The language heard now, when it's another copy's: what the series goes on in ([BorrowTurns.heard]) */
@@ -239,6 +246,9 @@ class BorrowedAudio(
         started = true
         turns.pickOwn()
         stop()
+        sources?.clearSubtitle()
+        activeSubtitleKey = null
+        exo?.let(::clearSelectedBorrowSub)
         prefs.borrowed = null
         prefs.borrowedSince = null
     }
@@ -267,6 +277,7 @@ class BorrowedAudio(
         if (!plays) which.prime(exo.currentPosition * 1000, buffered(exo))
         if (ready()) {
             turns.found(turn, BorrowTurns.Answer.BORROW)
+            activateBorrowSub(which.subtitles)
             return select()
         }
         returning = true
@@ -285,6 +296,7 @@ class BorrowedAudio(
             onWorking()
             if (there) {
                 turns.found(turn, BorrowTurns.Answer.BORROW)
+                activateBorrowSub(which.subtitles)
                 select()
             } else {
                 // (its copy is gone: looked for as if it was never there)
@@ -575,21 +587,53 @@ class BorrowedAudio(
         }
     }
 
+    private fun makeSubtitles(opened: BorrowOpened, language: BorrowLanguage): Pair<Int, BorrowSpokenText?> {
+        if (!borrowSubtitles) return -1 to null
+        val subAt = BorrowRules.subtitleTrack(opened.file.texts.map(::subInfo), language)
+        if (subAt < 0) return -1 to null
+        val subs = BorrowSpokenText(
+            opened.file.texts[subAt],
+            VeraSubtitleClean.parserFactory(signs = true),
+            fallbackLanguage = language.code,
+            sourceUrl = opened.copy.url,
+            sourceTrackNumber = opened.file.textTrackNumber(subAt),
+        )
+        return subAt to subs
+    }
+
+    private fun subInfo(f: Format) = BorrowTextChoice(
+        lang = f.language,
+        label = f.label,
+        supported = BorrowSpokenText.supports(f.sampleMimeType),
+        forced = f.selectionFlags and C.SELECTION_FLAG_FORCED != 0,
+        caption = f.roleFlags and (
+            C.ROLE_FLAG_CAPTION or
+                C.ROLE_FLAG_DESCRIBES_MUSIC_AND_SOUND or
+                C.ROLE_FLAG_TRANSCRIBES_DIALOG
+            ) != 0,
+        commentary = PlayerTrackController.isCommentaryLabel(f.label) || f.roleFlags and C.ROLE_FLAG_COMMENTARY != 0,
+    )
+
     /** Primes an already-opened winner to [READY_US]; returns null if it fails or times out. */
     private suspend fun primeOpened(opened: BorrowOpened, language: BorrowLanguage, mostMs: Long): BorrowTrack? {
         val exo = exo ?: run { opened.closeLink(); return null }
         val link = opened.link ?: return null
         if (!stillAllowed()) { opened.closeLink(); return null }
         var made: BorrowTrack? = null
+        var subs: BorrowSpokenText? = null
         var kept = false
         try {
+            val (subAt, createdSubs) = makeSubtitles(opened, language)
+            subs = createdSubs
+            val onSub = createdSubs?.let { s -> { sample: BorrowSubSample -> s.add(sample) } }
             val reader = if (opened.sequentialOnly) {
-                opened.file.sequentialReader(opened.trackIndex, link, limits.lotBytes) ?: run { opened.closeLink(); return null }
+                opened.file.sequentialReader(opened.trackIndex, link, limits.lotBytes, subAt, onSub) ?: run { opened.closeLink(); return null }
             } else {
-                opened.file.reader(opened.trackIndex, link, limits.lotBytes)
+                opened.file.reader(opened.trackIndex, link, limits.lotBytes, subAt, onSub)
             }
             val created = BorrowTrack(
                 reader, opened.format, listener, link, files = BorrowTiming.files(link.size, opened.trackIndex, exo.duration),
+                subtitles = createdSubs,
                 lost = { e -> host.activity.runOnUiThread { made?.let { lost(it, e, link.lastHttpCode) } } },
                 maxBehindBytes = limits.behindBytes,
             )
@@ -624,7 +668,7 @@ class BorrowedAudio(
         } finally {
             if (!kept) {
                 if (trying === made) trying = null
-                made?.close() ?: opened.closeLink()
+                if (made != null) made.close() else { subs?.close(); opened.closeLink() }
             }
         }
     }
@@ -734,10 +778,32 @@ class BorrowedAudio(
 
     // ---- Playing it
 
+    private fun activateBorrowSub(subs: BorrowSpokenText?): androidx.media3.common.TrackGroup? {
+        val group = sources?.activateSubtitle(subs)
+        activeSubtitleKey = if (group != null && subs != null && subs.sourceUrl.isNotEmpty() && subs.sourceTrackNumber >= 0L) {
+            subs.sourceUrl to subs.sourceTrackNumber
+        } else null
+        return group
+    }
+
+    private fun isBorrowSubSelected(exo: ExoPlayer): Boolean =
+        exo.trackSelectionParameters.overrides.keys.any { VeraStandbySlots.isBorrowTextSlot(it.id) } ||
+            exo.currentTracks.groups.any { it.type == C.TRACK_TYPE_TEXT && it.isSelected && VeraStandbySlots.isBorrowTextSlot(it.mediaTrackGroup.id) }
+
+    /** Clears an active borrowed subtitle selection when switching away from its borrowed audio track. */
+    private fun clearSelectedBorrowSub(exo: ExoPlayer) {
+        if (!isBorrowSubSelected(exo)) return
+        exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
+            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+            .build()
+    }
+
     /** [next]: its spare. [whole]: what its file takes of the line when it's read whole, else 0. [quiet]: the viewer heard no break, so there's nothing to say. */
-    private fun play(new: BorrowTrack, language: BorrowLanguage, turn: Int, next: BorrowSpare?, whole: Long, quiet: Boolean = false) {
+    private fun play(new: BorrowTrack, language: BorrowLanguage, turn: Int, next: BorrowSpare?, whole: Long, quiet: Boolean = false, failover: Boolean = false) {
         val sources = sources ?: return new.close()
         val exo = exo ?: return new.close()
+        val borrowSubSelected = isBorrowSubSelected(exo)
         val old = track
         track = new
         spare = next
@@ -754,13 +820,27 @@ class BorrowedAudio(
         timing.plays(new, language)
         val useFfmpeg = sources.hasFfmpeg && new.format.sampleMimeType in FFMPEG_COMPILED
         val slotGroup = sources.activate(new, useFfmpeg)
+        val subGroup = activateBorrowSub(new.subtitles)
+        val textAction = BorrowRules.playTextAction(borrowSubSelected, failover, subGroup != null)
         val liveGroup = exo.currentTracks.groups
             .firstOrNull { it.type == C.TRACK_TYPE_AUDIO && it.mediaTrackGroup.id == slotGroup.id }
             ?.mediaTrackGroup
-        if (liveGroup != null) {
-            choose(exo, TrackSelectionOverride(liveGroup, 0))
+        val liveSubGroup = if (textAction == BorrowRules.PlayTextAction.KEEP_SPARE && subGroup != null) {
+            exo.currentTracks.groups
+                .firstOrNull { it.type == C.TRACK_TYPE_TEXT && it.mediaTrackGroup.id == subGroup.id }
+                ?.mediaTrackGroup
+        } else null
+        if (liveGroup != null && (textAction != BorrowRules.PlayTextAction.KEEP_SPARE || liveSubGroup != null)) {
+            choose(exo, TrackSelectionOverride(liveGroup, 0), textAction, liveSubGroup?.let { TrackSelectionOverride(it, 0) })
         } else {
-            host.reload { choose(it, TrackSelectionOverride(slotGroup, 0)) }
+            host.reload {
+                choose(
+                    it,
+                    TrackSelectionOverride(slotGroup, 0),
+                    textAction,
+                    subGroup?.takeIf { textAction == BorrowRules.PlayTextAction.KEEP_SPARE }?.let { g -> TrackSelectionOverride(g, 0) },
+                )
+            }
         }
         old?.close()
         if (!quiet) host.flash("${language.name} audio", 2000)
@@ -768,11 +848,30 @@ class BorrowedAudio(
         if (new.over) lost(new, IOException("lost at once"))
     }
 
-    private fun choose(exo: ExoPlayer, sound: TrackSelectionOverride?) {
+    private fun choose(
+        exo: ExoPlayer,
+        sound: TrackSelectionOverride?,
+        textAction: BorrowRules.PlayTextAction = BorrowRules.PlayTextAction.LEAVE_ALONE,
+        text: TrackSelectionOverride? = null,
+    ) {
         exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
             .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
             .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
-            .apply { if (sound != null) addOverride(sound) }
+            .apply {
+                if (sound != null) addOverride(sound)
+                when (textAction) {
+                    BorrowRules.PlayTextAction.KEEP_SPARE -> {
+                        setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                        clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                        if (text != null) addOverride(text)
+                    }
+                    BorrowRules.PlayTextAction.CLEAR_DISABLE -> {
+                        clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                        setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                    }
+                    BorrowRules.PlayTextAction.LEAVE_ALONE -> Unit
+                }
+            }
             .build()
     }
 
@@ -842,7 +941,7 @@ class BorrowedAudio(
                 BorrowLog.record(it)
             }
             failoverJob = null
-            play(created, language, trackTurn, next = null, whole = wholeBps(promoted), quiet = !brief)
+            play(created, language, trackTurn, next = null, whole = wholeBps(promoted), quiet = !brief, failover = true)
         }
         failoverJob?.invokeOnCompletion { host.activity.runOnUiThread(onWorking) }
         onWorking()
@@ -857,15 +956,20 @@ class BorrowedAudio(
         var silentAt = 0L
         var swapped = false
         var made: BorrowTrack? = null
+        var subs: BorrowSpokenText? = null
         var kept = false
         try {
+            val (subAt, createdSubs) = makeSubtitles(promoted, language)
+            subs = createdSubs
+            val onSub = createdSubs?.let { s -> { sample: BorrowSubSample -> s.add(sample) } }
             val reader = if (promoted.sequentialOnly) {
-                promoted.file.sequentialReader(promoted.trackIndex, link, limits.lotBytes) ?: return null
+                promoted.file.sequentialReader(promoted.trackIndex, link, limits.lotBytes, subAt, onSub) ?: return null
             } else {
-                promoted.file.reader(promoted.trackIndex, link, limits.lotBytes)
+                promoted.file.reader(promoted.trackIndex, link, limits.lotBytes, subAt, onSub)
             }
             val created = BorrowTrack(
                 reader, promoted.format, listener, link, files = BorrowTiming.files(link.size, promoted.trackIndex, exo.duration),
+                subtitles = createdSubs,
                 lost = { e -> host.activity.runOnUiThread { made?.let { lost(it, e, link.lastHttpCode) } } },
                 maxBehindBytes = limits.behindBytes,
             )
@@ -896,7 +1000,7 @@ class BorrowedAudio(
         } finally {
             if (!kept) {
                 if (trying === made) trying = null
-                made?.close() ?: promoted.closeLink()
+                if (made != null) made.close() else { subs?.close(); promoted.closeLink() }
             }
         }
     }
@@ -912,6 +1016,8 @@ class BorrowedAudio(
         if (checks.isInitialized()) check?.over()
         timing.over()
         sources?.clear()
+        activeSubtitleKey = null
+        exo?.let(::clearSelectedBorrowSub)
         has = null
         stateChanged()
         starvedMs = 0

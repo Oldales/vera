@@ -1335,7 +1335,8 @@ final class Playback: Identifiable, PlayLaneActive {
             savedChoice: prefs.subtitleChoice,
             tracks: ranked(now),
             waited: subtitlesWaited,
-            settingsLanguage: payload.text("subtitleLanguage") ?? ""
+            settingsLanguage: payload.text("subtitleLanguage") ?? "",
+            dubLanguage: dubLanguage(in: now)
         ) {
         case .turnOff:
             autoSubtitles = false
@@ -1450,7 +1451,7 @@ final class Playback: Identifiable, PlayLaneActive {
         }
     }
 
-    private typealias SubtitlePick = ([PlayerControlsModel.RankedSubtitle], PlayerControlsModel.SavedSubtitles?, String, [String]) -> PlayerControlsModel.RankedSubtitle?
+    private typealias SubtitlePick = ([PlayerControlsModel.RankedSubtitle], PlayerControlsModel.SavedSubtitles?, String, [String], String?) -> PlayerControlsModel.RankedSubtitle?
 
     /** What was on before, else what fits the viewer best, by [pick] */
     private func subtitleToTurnOn(_ pick: SubtitlePick) -> PlayerControlsModel.RankedSubtitle? {
@@ -1459,13 +1460,24 @@ final class Playback: Identifiable, PlayLaneActive {
             all,
             PlayerControlsModel.SavedSubtitles.parse(prefs.subtitleChoice),
             payload.text("subtitleLanguage") ?? payload.string("subtitleMenuLanguage"),
-            preferredSubtitleLanguages
+            preferredSubtitleLanguages,
+            dubLanguage
         )
     }
 
     var audioTracks: [MPV.Track] { tracks.filter { $0.type == "audio" } }
     var subtitleTracks: [MPV.Track] { tracks.filter { $0.type == "sub" } }
     var subtitlesOn: Bool { subtitleTracks.contains(where: \.selected) }
+
+    /** Spoken language when the playing audio is a dub (`audio != originalLanguage`); nil otherwise. */
+    var dubLanguage: String? { dubLanguage(in: tracks) }
+
+    private func dubLanguage(in list: [MPV.Track]) -> String? {
+        PlayerControlsModel.dubLanguage(
+            audioLang: list.first { $0.type == "audio" && $0.selected }?.lang,
+            originalLanguage: payload.text("originalLanguage")
+        )
+    }
 
     private var preferredSubtitleLanguages: [String] {
         PlayerControlsModel.preferredLanguages([PlayerControlsModel.SavedSubtitles.parse(prefs.subtitleChoice)?.lang] + subtitleMenuLanguages)
@@ -1499,7 +1511,8 @@ final class Playback: Identifiable, PlayLaneActive {
                 title: t.title,
                 forced: t.forced,
                 source: PlayerControlsModel.SubtitleSource(sourceString: source(of: t)),
-                selected: t.selected
+                selected: t.selected,
+                caption: t.hearingImpaired
             )
         }
     }

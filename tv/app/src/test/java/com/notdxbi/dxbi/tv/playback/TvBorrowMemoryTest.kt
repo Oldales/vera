@@ -66,7 +66,7 @@ class TvBorrowMemoryTest {
     }
 
     private fun opened(copy: BorrowCopySpec) = BorrowOpened(
-        copy, object : BorrowFile(60_000, emptyList(), true) { override fun reader(sound: Int): BorrowReader = throw UnsupportedOperationException() },
+        copy, object : BorrowFile(60_000, emptyList(), true) { override fun reader(sound: Int, subtitle: Int, onSubtitle: ((BorrowSubSample) -> Unit)?): BorrowReader = throw UnsupportedOperationException() },
         0, Format.Builder().setChannelCount(6).build(), null, copy.url, null, emptyList(), 1, 1L, null,
     )
 

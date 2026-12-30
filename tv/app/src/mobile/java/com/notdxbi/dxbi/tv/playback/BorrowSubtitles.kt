@@ -68,6 +68,18 @@ object BorrowSubtitleRules {
         else -> source * 2
     }
 
+    /** Phone menu rank (`LanguageMenuSpec.lean` / `BorrowSubtitleSpec.lean`):
+     *  - rows that arrived while a language's versions were open stay last (`LATE_RANK`)
+     *  - on a dub in the same language: borrowed copy, then dub/CC/SDH, then regular (`VeraSubtitles.subtitleFar`)
+     *  - otherwise: same-length copy before addon (`menuRank`), with plain before SDH within each place */
+    const val LATE_RANK = 100
+    fun phoneMenuRank(c: VeraSubtitleInfo, sameLength: Boolean, dub: Boolean, cameLate: Boolean): Int = when {
+        cameLate -> LATE_RANK
+        dub -> VeraSubtitles.subtitleFar(c, dub = true)
+        c.borrowed -> 14
+        else -> menuRank(c.source, sameLength) * 2 + if (VeraSubtitles.isDubCaption(c)) 1 else 0
+    }
+
     /** One of another length is only right once Auto-sync has found its timing, and only when it's still the same cut */
     fun offersLength(filmMs: Long, copyMs: Long, autoSync: Boolean): Boolean = BorrowRules.sameLength(filmMs, copyMs) ||
         autoSync && filmMs > 0 && copyMs > 0 && kotlin.math.abs(filmMs - copyMs) <= filmMs / 10
