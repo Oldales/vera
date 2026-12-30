@@ -571,7 +571,13 @@ final class SubtitleAutoSyncTests: XCTestCase {
         sync.show(#"{"file":"a","picked":false,"lang":"eng","spoken":"eng","others":[]}"#)
         XCTAssertEqual(sync.wanted(), ["a"])
         XCTAssertNil(sync.next(now: 0, pieces: 100, most: 4), "the file isn't here yet")
-        let lines = (0..<100).map { i in String(format: "%d\n00:%02d:%02d,000 --> 00:%02d:%02d,500\nLine %d\n", i, i * 4 / 60, i * 4 % 60, i * 4 / 60, i * 4 % 60 + 1, i) }
+        let lines = (0..<100).map { (i: Int) -> String in
+            let at = i * 4
+            let minute = String(format: "%02d", at / 60)
+            let first = String(format: "%02d", at % 60)
+            let last = String(format: "%02d", at % 60 + 1)
+            return "\(i)\n00:\(minute):\(first),000 --> 00:\(minute):\(last),500\nLine \(i)\n"
+        }
         sync.fetched("a", Data(lines.joined(separator: "\n").utf8))
         XCTAssertEqual(sync.next(now: 0, pieces: 100, most: 4), 0..<4)
         sync.hear(0..<4, from: 0, rate: SoundEars.rate, samples: Data(count: SoundEars.rate * 2 * 21))
