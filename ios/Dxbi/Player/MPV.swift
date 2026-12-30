@@ -53,6 +53,7 @@ final class MPV {
     private(set) var bars: PlayerControlsModel.MeasuredBars?
     /** This build of mpv can measure them (Vera's MPVKit) */
     private(set) var canMeasureBars = false
+    private var measuringBars = false
     private(set) var started = false
     private(set) var rendered = false
     private var voConfigured = false
@@ -458,6 +459,7 @@ final class MPV {
     /** The video output looks at a frame about 2.5 times a second, and says so when the bars are others: only while that's used */
     func measureBars(_ on: Bool) {
         // (what it said may not be so any more when it's on again: it says it anew then, paused too)
+        measuringBars = on
         if !on { bars = nil }
         if canMeasureBars { property("avfoundation-measure-bars", on ? "yes" : "no") }
     }
@@ -602,7 +604,8 @@ final class MPV {
                         self.logLock.unlock()
                     }
                     onMain {
-                        if let bars { self.bars = bars }
+                        // (one that was on its way when it was switched off is an old one)
+                        if let bars, self.measuringBars { self.bars = bars }
                         if self.pendingLoads > 0 {
                             switch name {
                             case "pause": if let flag { self.paused = flag }

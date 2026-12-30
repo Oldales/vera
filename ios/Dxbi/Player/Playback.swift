@@ -128,11 +128,12 @@ final class Playback: Identifiable, PlayLaneActive {
     }
     var zoom: PlayerControlsModel.PictureZoom = .off {
         didSet {
+            guard zoom != oldValue else { return }
             prefs.zoom = zoom
             mpv.measureBars(measuresBars)
+            // (the first ones go at once, so they have to be this picture's: mpv says them anew)
             blackBars = PlayerControlsModel.BlackBars()
             heardBars = nil
-            hearBars()
             applySubtitleMargin()
         }
     }
@@ -153,6 +154,8 @@ final class Playback: Identifiable, PlayLaneActive {
     @ObservationIgnored private var inWindow = false {
         didSet {
             guard inWindow != oldValue else { return }
+            // (what the picture was like before says nothing about it afterwards)
+            heardBars = nil
             mpv.measureBars(measuresBars)
             applySubtitleMargin()
         }
@@ -1094,7 +1097,7 @@ final class Playback: Identifiable, PlayLaneActive {
     }
 
     private func hearBars() {
-        guard zoom == .auto, let bars = mpv.bars, bars != heardBars else { return }
+        guard measuresBars, let bars = mpv.bars, bars != heardBars else { return }
         heardBars = bars
         // (the second it is in counts from its end)
         blackBars.hear(bars, now: barsClock + 1)
@@ -1108,7 +1111,8 @@ final class Playback: Identifiable, PlayLaneActive {
 
     private func tick() {
         guard !closing, stremio?.ownsActive(self) == true else { return }
-        if !paused, !buffering {
+        // (nobody measures for the window: bars that were waited for could be long gone)
+        if measuresBars, !paused, !buffering {
             barsClock += 1
             if blackBars.upright.waiting != nil || blackBars.sideways.waiting != nil { blackBars.settle(now: barsClock) }
         }
