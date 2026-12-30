@@ -1,6 +1,25 @@
 import Foundation
 import VeraEngine
 
+/** The Android and iOS players check the same path words. Never give the matcher a host or query. */
+struct MediaDestination: Sendable {
+    private let title: String
+    private let adultAllowed: Bool
+
+    init(_ payload: JSON) {
+        title = payload.string("veraAdultTitle")
+        adultAllowed = payload["veraAdultAllowed"] as? Bool == true
+    }
+
+    func permits(_ url: URL) -> Bool {
+        permitsName(url.path(percentEncoded: true))
+    }
+
+    func permitsName(_ name: String) -> Bool {
+        EngineFront.companion.permitsMedia(path: name, title: title, adultAllowed: adultAllowed)
+    }
+}
+
 /**
  * The shared engine itself: Android's Kotlin (`tv/engine-ios`), built into the app as VeraEngine.framework by ios/engine.sh.
  * Only this file knows that. It starts at the first thing asked or told, off the main thread like everything in it.

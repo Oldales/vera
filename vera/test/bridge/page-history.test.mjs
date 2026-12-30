@@ -169,7 +169,7 @@ describe("a stream Vera picked for the TV", () => {
     const routes = [];
     const window = {
       location: { hash: "#/dxbi" }, addEventListener() {}, setTimeout, clearTimeout,
-      __dxbi: { veraViewer: () => "me" },
+      __dxbi: { veraLinkVerdict: async () => "allow", veraViewer: () => "me" },
       __dxbiTv: { playCalledOff: () => false, playHash: (link) => link, playRoute: (link, token, target, replay, opts) => routes.push([target, opts.veraCastAuto]) },
     };
     const rpc = createEngineRpc({ win: window, send() {}, coreReady: Promise.resolve() });

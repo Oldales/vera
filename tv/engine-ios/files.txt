@@ -4,6 +4,7 @@ phone/CatalogAgePipeline.kt
 phone/DetailsResumeController.kt
 phone/Models.kt
 phone/VeraHomeLimits.kt
+phone/VeraMediaDestination.kt
 phone/VeraNav.kt
 phone/VeraPlayAnswer.kt
 phone/VeraPreviews.kt

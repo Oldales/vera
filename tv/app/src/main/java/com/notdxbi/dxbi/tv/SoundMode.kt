@@ -3,6 +3,7 @@ package com.notdxbi.dxbi.tv
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor.AudioFormat
+import androidx.media3.common.audio.AudioProcessor.StreamMetadata
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import java.nio.ByteBuffer
@@ -60,13 +61,19 @@ class SoundMode : BaseAudioProcessor() {
     private var release = 0f
 
     override fun onConfigure(input: AudioFormat): AudioFormat {
-        if (input.encoding != C.ENCODING_PCM_16BIT) return AudioFormat.NOT_SET
+        return if (input.encoding != C.ENCODING_PCM_16BIT) AudioFormat.NOT_SET else input
+    }
+
+    /** From here on it gets the sound it was last configured for. Before, what's left of the sound until then can still come through. */
+    override fun onFlush(streamMetadata: StreamMetadata) {
+        val input = inputAudioFormat
+        if (input == AudioFormat.NOT_SET) return
         shelf.size(input.channelCount)
         peak.size(input.channelCount)
         attack = exp(-1.0 / (input.sampleRate * 0.005)).toFloat()
         release = exp(-1.0 / (input.sampleRate * 0.12)).toFloat()
+        envelope = 0f
         retune = true
-        return input
     }
 
     private fun tune(rate: Int) {

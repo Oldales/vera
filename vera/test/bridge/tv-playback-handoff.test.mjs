@@ -40,7 +40,7 @@ function tvCloses(dx, state) {
     navigator: { onLine: true },
     document: { querySelectorAll: () => [] },
     addEventListener() {},
-    __dxbi: { veraViewer: () => "v1", veraPlayNote() {}, veraQualityLink: async (link) => link, ...dx },
+    __dxbi: { veraLinkVerdict: async () => "allow", veraViewer: () => "v1", veraPlayNote() {}, veraQualityLink: async (link) => link, ...dx },
     __dxbiEngine: undefined,
   };
   const native = {
@@ -360,7 +360,7 @@ test("TV Quick Play hands over visible streams and only spends its spares on the
   const selected = { streamPath: { id: "tt1" }, metaPath: { id: "tt1", type: "movie" } };
   const streams = ["Visible", "Blocked", "Spare"].map((name) => ({
     addon: { manifest: { name } },
-    content: { type: "Ready", content: [{ name, deepLinks: { player: "#/player/" + name } }] },
+    content: { type: "Ready", content: [{ name, behaviorHints: { filename: "Film.1080p.mkv" }, deepLinks: { player: "#/player/" + name } }] },
   }));
   const mockPick = {
     limit: Number,

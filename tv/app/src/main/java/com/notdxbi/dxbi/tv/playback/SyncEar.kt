@@ -84,8 +84,8 @@ class SyncEar(private val speech: SyncSpeech, private val piece: (number: Int, l
         piece(number, ByteArray(LOOKS) { level((halves[it * 2] + halves[it * 2 + 1]) / 2) })
     }
 
-    /** All sound in one ear, at 16 kHz: every speaker as FFmpeg does it, and nothing that would come back as noise */
-    private class Mono(val rate: Int, val channels: Int) {
+    /** All sound in one ear, at 16 kHz unless [to] says otherwise: every speaker as FFmpeg does it, and nothing that would come back as noise */
+    internal class Mono(val rate: Int, val channels: Int, to: Int = SyncSpeech.RATE) {
         private val gains = gains(channels)
         private val up: Int
         private val down: Int
@@ -96,10 +96,10 @@ class SyncEar(private val speech: SyncSpeech, private val piece: (number: Int, l
         private var at: Long
 
         init {
-            val common = common(rate, SyncSpeech.RATE)
-            up = SyncSpeech.RATE / common
+            val common = common(rate, to)
+            up = to / common
             down = rate / common
-            val wide = maxOf(1.0, rate / SyncSpeech.RATE.toDouble())
+            val wide = maxOf(1.0, rate / to.toDouble())
             reach = (CROSSINGS * wide).toInt() + 1
             taps = Array(up) { phase ->
                 val made = FloatArray(2 * reach) { i ->

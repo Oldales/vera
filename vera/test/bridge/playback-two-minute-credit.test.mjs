@@ -107,7 +107,7 @@ test("a Quality switch keeps the streams already tried for the next hand-over", 
         navigator: { onLine: true },
         document: { querySelectorAll: () => [] },
         addEventListener() {},
-        __dxbi: { veraStreamOrder: () => ["#/player/A", "#/player/B", "#/player/C", "#/player/D"], note: (text) => reports.push(text) },
+        __dxbi: { veraLinkVerdict: async () => "allow", veraStreamOrder: () => ["#/player/A", "#/player/B", "#/player/C", "#/player/D"], note: (text) => reports.push(text) },
     };
     const session2 = createPlaybackSession();
     session2.setSwitched(switched);

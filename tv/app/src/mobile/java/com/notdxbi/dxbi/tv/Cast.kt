@@ -9,6 +9,7 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.mediarouter.app.MediaRouteChooserDialog
+import androidx.media3.common.Format
 import com.google.android.gms.cast.Cast as GoogleCast
 import com.google.android.gms.cast.CastMediaControlIntent
 import com.google.android.gms.cast.framework.CastContext
@@ -39,12 +40,16 @@ import com.notdxbi.dxbi.tv.playback.CastComing
 import com.notdxbi.dxbi.tv.playback.CastExtras
 import com.notdxbi.dxbi.tv.playback.CastFound
 import com.notdxbi.dxbi.tv.playback.CastKeeper
+import com.notdxbi.dxbi.tv.playback.CastLanguages
 import com.notdxbi.dxbi.tv.playback.CastKept
 import com.notdxbi.dxbi.tv.playback.CastLoad
 import com.notdxbi.dxbi.tv.playback.CastLost
 import com.notdxbi.dxbi.tv.playback.CastLoadNumbers
 import com.notdxbi.dxbi.tv.playback.CastLooking
 import com.notdxbi.dxbi.tv.playback.CastMediaSpec
+import com.notdxbi.dxbi.tv.playback.VeraDolbyVision
+import com.notdxbi.dxbi.tv.playback.VeraMediaGuard
+import com.notdxbi.dxbi.tv.phone.VeraPlayAnswer
 import com.notdxbi.dxbi.tv.playback.CastPending
 import com.notdxbi.dxbi.tv.playback.CastPickup
 import com.notdxbi.dxbi.tv.playback.CastRelayPlan
@@ -92,6 +97,8 @@ object Cast : CastActions {
     private var sessionListener: SessionManagerListener<CastSession>? = null
     private val handler = Handler(Looper.getMainLooper())
     private var dismissRunnable: Runnable? = null
+    /** In what the page or the phone's player handed over: the TV may not be able to show the picture as the link has it ([VeraDolbyVision]) */
+    const val ONLY_THROUGH_PHONE = "veraOnlyThroughPhone"
     /** How long a file is looked into before it's cast as it is */
     private const val LOOK_MS = 15_000L
     /** The same, when that is only for its language: a TV most likely plays the sound */
@@ -286,7 +293,14 @@ object Cast : CastActions {
         }
     }
 
-    /** Cast, waiting for its start if it isn't [ready]: for Play and the player, never while a screen is drawn */
+    /** Tells [then] once Cast is there, without starting it or waiting for it. The answer calls that off. */
+    fun whenReady(context: Context, then: (CastContext) -> Unit): () -> Unit {
+        // (Google can have started it by itself)
+        if (CastContext.getSharedInstance() != null) context(context)
+        return castStart.whenReady { context(context)?.let(then) }
+    }
+
+    /** Cast, waiting for its start if it isn't [ready]: for Play, never while a screen is drawn or a video starts */
     fun context(context: Context): CastContext? {
         val cast = try {
             @Suppress("DEPRECATION") CastContext.getSharedInstance(context)
@@ -430,13 +444,13 @@ object Cast : CastActions {
             CastMediaSpec.startingSubtitle(mine.stream, prefsOf(app, mine.stream).subtitles, any = true),
             VeraQualities.parse(mine.stream).firstOrNull { it.current }
                 ?.let { q -> listOf(q.label, q.detail).filter { it.isNotEmpty() }.joinToString(" · ") }.orEmpty(),
-            ask = mine.number,
+            ask = mine.number, languages = CastLanguages.of(mine.stream),
         )
     }
 
     /** From now on the screen shows [mine] as starting */
     private fun starts(mine: CastComing) {
-        mine.state = CastSessionState(titleOf(mine.stream), mine.stream.optLong("startMs"))
+        mine.state = CastSessionState(titleOf(mine.stream), mine.stream.optLong("startMs"), languages = CastLanguages.of(mine.stream))
         publish()
     }
 
@@ -546,6 +560,7 @@ object Cast : CastActions {
         val saved = prefsOf(context, stream)
         val savedSubtitles = saved.subtitles
         val initialSpec = CastMediaSpec.build(stream)
+        initialSpec.refusalReason?.let { return refuse(mine, it) }
         error = null
         publish()
         // (that it's starting)
@@ -592,14 +607,25 @@ object Cast : CastActions {
         // Vera: a sound the TV may stay silent for, or not start with by itself, goes through this phone as AAC (CastRelay.kt)
         // (one that isn't looked into now can be after all, when the TV can't play it)
         val untried = if (file && again) CastLoad.Own.UNTRIED else CastLoad.Own.KNOWN
-        val forLanguage = !CastRelayPlan.look(said, asksLanguage = false)
-        if (file && CastRelayPlan.look(said, asksLanguage = languages.isNotEmpty() && !mine.fromPlayer) && !looked) {
+        // (Dolby Vision that this phone shows without: only as the phone sends it, or not at all)
+        val only = stream.optBoolean(ONLY_THROUGH_PHONE)
+        if (only && !file) return refuse(mine, "This Dolby Vision video can't be sent to the TV")
+        val forLanguage = !only && !CastRelayPlan.look(said, asksLanguage = false)
+        if (file && (only || CastRelayPlan.look(said, asksLanguage = languages.isNotEmpty() && !mine.fromPlayer)) && !looked) {
             if (!mine.waitsFor(CastComing.Need.SUBTITLES)) {
                 Downloads.toast(context, CastSound.starting(""))
                 told = true
             }
-            val look = lookInto(context, stream, languages, limitMs = if (forLanguage) LANGUAGE_LOOK_MS else LOOK_MS) { found ->
+            val look = lookInto(
+                context, stream, languages, if (only) CastRelay.Serve.ALWAYS else CastRelay.Serve.IF_NEEDED, limitMs = if (forLanguage) LANGUAGE_LOOK_MS else LOOK_MS,
+                showsDv7 = { !mine.fromPlayer || VeraDolbyVision.shows7(context, it) },
+            ) { found ->
                 if (gone()) { found.relay?.stop(); return@lookInto }
+                if (found.blocked) return@lookInto refuse(mine, VeraPlayAnswer.DENIED_MESSAGE)
+                if (only || found.onlyThroughPhone) {
+                    if (found.relay == null) return@lookInto refuse(mine, "This Dolby Vision video can't be sent to the TV")
+                    stream.put(ONLY_THROUGH_PHONE, true)
+                }
                 val tooShort = forLanguage && found.late
                 // (as it is, when it can't be changed or needn't be)
                 if (found.container != null && !tooShort) {
@@ -619,6 +645,7 @@ object Cast : CastActions {
                     val probedSpec = CastMediaSpec.build(
                         stream, probedContentType = res.type.ifEmpty { null }, probedHead = res.start, probedResolvedUrl = res.resolvedUrl, probed = true,
                     )
+                    probedSpec.refusalReason?.let { return@post refuse(mine, it) }
                     send(probedSpec, said, own = untried)
                 }
             }
@@ -671,16 +698,18 @@ object Cast : CastActions {
     private fun lookInto(
         context: Context, stream: JSONObject, languages: List<String>, serve: CastRelay.Serve = CastRelay.Serve.IF_NEEDED,
         /** The one to send, a [CastAudio.id][com.notdxbi.dxbi.tv.playback.CastAudio.id]; null: the one the viewer would hear */
-        sound: String? = null, limitMs: Long = LOOK_MS, then: (CastRelay.Found) -> Unit,
+        sound: String? = null, limitMs: Long = LOOK_MS, showsDv7: (Format) -> Boolean = { true }, then: (CastRelay.Found) -> Unit,
     ): CastRelay.Look {
         @Suppress("DEPRECATION") val tv = followed?.sessionManager?.currentCastSession?.castDevice?.ipAddress
         val look = CastRelay.Look(
             url = stream.optString("url"),
+            guard = VeraMediaGuard(stream),
             playing = sound ?: stream.optString("veraSoundTrack").ifEmpty { null },
             languages = languages,
             tv = tv,
             agent = agentOf(context),
             serve = serve,
+            showsDv7 = showsDv7,
         )
         val late = Runnable { look.cancel() }
         handler.postDelayed(late, limitMs)
@@ -731,7 +760,7 @@ object Cast : CastActions {
             choice = CastChoice(subtitle, coming.chosen?.offsetMs ?: 0L, fit = coming.chosen?.fit, linePercent = if (style != null) style.linePercent else CastSubtitleStyle.from(settings).linePercent),
             look = (style?.look ?: CastSubtitleLook()).copy(size = saved.subtitleSize ?: 1f),
             extras = coming.extras.told(pageOf(stream)),
-            best = bestOf(stream, any = source.fromPhone),
+            best = bestOf(stream, any = source.fromPhone), languages = CastLanguages.of(stream),
         )
         val playbackId = stream.optString("playbackId")
         coming.sent()
@@ -739,7 +768,7 @@ object Cast : CastActions {
         val next = CastRun(
             playbackId, spec.url, spec.contentType, start.copy(sync = sync?.first), source, { CastSubtitleStyle.from(settings, it) }, numbers(app),
             // (left by "Watch on phone" in what the player was opened with)
-            playerNumber = stream.optInt("veraCastLoad"), tv, around,
+            playerNumber = stream.optInt("veraCastLoad"), tv, around, onlyThroughPhone = stream.optBoolean(ONLY_THROUGH_PHONE),
         )
         asks.by = next
         onTv = next
@@ -821,7 +850,7 @@ object Cast : CastActions {
             private set
         fun syncs(source: CastSubtitleSource, contentType: String?): CastSync? =
             if (!source.fromPhone) null
-            else CastSync(app, stream.optString("url"), agentOf(app), isFile(contentType), source, prefsOf(app, stream), languages, ::say).also { sync = it }
+            else CastSync(app, stream.optString("url"), agentOf(app), VeraMediaGuard(stream), isFile(contentType), source, prefsOf(app, stream), languages, ::say).also { sync = it }
 
         override fun show(state: CastSessionState) {
             sync?.look(state)
@@ -1043,7 +1072,7 @@ object Cast : CastActions {
             val state = CastSessionState(
                 title = titleOf(stream), placeMs = told.placeMs, placeAtMs = SystemClock.elapsedRealtime(), speed = told.speed.takeIf { it > 0 } ?: 1.0,
                 party = stream.optBoolean("party"), guest = guest(stream), subtitles = CastSubtitleList.of(stream), choice = kept.kept.newest.choice, picked = kept.kept.picked, look = kept.kept.look,
-                extras = CastExtras.of(stream).told(pageOf(stream)), best = bestOf(stream, any = source.fromPhone),
+                extras = CastExtras.of(stream).told(pageOf(stream)), best = bestOf(stream, any = source.fromPhone), languages = CastLanguages.of(stream),
             )
             PlaybackBus.pickUp(JSONObject(stream.toString()).put("veraTarget", "Cast").toString())
             val around = Around(app, stream, soundLanguages(stream, saved.audioLanguage), listSounds = isFile(kept.kept.contentType) && !kept.kept.newest.how.converted)
@@ -1051,6 +1080,7 @@ object Cast : CastActions {
             val run = CastRun(
                 kept.kept.playback, kept.kept.url, kept.kept.contentType, state.copy(sync = sync?.first), source,
                 { CastSubtitleStyle.from(stream.optJSONObject("subtitleStyle"), it) }, numbers(app), playerNumber = 0, tv, around,
+                onlyThroughPhone = stream.optBoolean(ONLY_THROUGH_PHONE),
             )
             asks.by = run
             onTv = run

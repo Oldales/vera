@@ -9,24 +9,45 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.drawable.Icon
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.Rational
 import android.widget.FrameLayout
 import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaSession
+import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.launch
+import org.json.JSONArray
 import org.json.JSONObject
+import com.notdxbi.dxbi.tv.phone.ui.library.VeraSaved
+import com.notdxbi.dxbi.tv.playback.BorrowLimits
+import com.notdxbi.dxbi.tv.playback.BorrowSubtitleIndex
+import com.notdxbi.dxbi.tv.playback.BorrowSubtitlePlayer
+import com.notdxbi.dxbi.tv.playback.BorrowSubtitleRules
+import com.notdxbi.dxbi.tv.playback.BorrowSyncCheck
+import com.notdxbi.dxbi.tv.playback.BorrowSyncLog
 import com.notdxbi.dxbi.tv.playback.BorrowTrack
 import com.notdxbi.dxbi.tv.playback.BorrowedAudio
+import com.notdxbi.dxbi.tv.playback.BorrowedSubtitles
 import com.notdxbi.dxbi.tv.playback.CallAudioFocus
 import com.notdxbi.dxbi.tv.playback.CastMediaSpec
+import com.notdxbi.dxbi.tv.playback.CastWithPicture
+import com.notdxbi.dxbi.tv.playback.PlaybackHealthEngine
+import com.notdxbi.dxbi.tv.playback.PreparedSwitchOffer
 import com.notdxbi.dxbi.tv.playback.SubtitleSync
+import com.notdxbi.dxbi.tv.playback.VeraDolbyVision
+import com.notdxbi.dxbi.tv.playback.VeraOwnText
 import com.notdxbi.dxbi.tv.playback.VeraPlayback
 import com.notdxbi.dxbi.tv.playback.VeraPlayerPrefs
+import com.notdxbi.dxbi.tv.playback.VeraQualityChoice
 import com.notdxbi.dxbi.tv.playback.VeraSkipTimes
+import com.notdxbi.dxbi.tv.playback.VeraSlowStart
+import com.notdxbi.dxbi.tv.playback.VeraStandbySlots
 
 /**
  * The phone app's part of [PlayerActivity]: controls laid out like a streaming app's and worked by
@@ -38,7 +59,7 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
 
     private val activity get() = host.activity
     // Vera: the times to skip that come after the player opened (VeraSkipTimes.kt)
-    private val veraSkipTimes = VeraSkipTimes(host.activity, stream, PlaybackBus::dispatchControl)
+    private val veraSkipTimes = VeraSkipTimes(host.activity, stream, tell = PlaybackBus::dispatchControl)
     private val prefs = VeraPlayerPrefs(activity, stream.optString("viewer"), stream.optString("veraTitle").ifEmpty { stream.optString("metaId") })
     // Vera: subtitles that sync themselves
     private val sync = SubtitleSync(
@@ -53,7 +74,11 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
     private var listening = false
     // Vera: the stream handed to a Chromecast from the player (see started)
     private var castHandOff = false
-    private var castListener: com.google.android.gms.cast.framework.SessionManagerListener<com.google.android.gms.cast.framework.CastSession>? = null
+    /** Cast isn't there yet: calls off hearing about it */
+    private var stopCastWait: (() -> Unit)? = null
+    private var stopCastListener: (() -> Unit)? = null
+    /** Cast's start waits until the first picture shows: calls it off */
+    private var stopCastStart: (() -> Unit)? = null
 
     private fun handOff() {
         val exo = exo ?: return
@@ -61,13 +86,24 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
         // (the sound it plays now, surer than what the file's name says; with several in the file, the TV may start another)
         // (the TV plays the video's own, not one borrowed from another copy)
         val heard = borrowed.ownFormat(exo.audioFormat)
-        val several = exo.currentTracks.groups.count { it.type == androidx.media3.common.C.TRACK_TYPE_AUDIO && it.mediaTrackGroup.id != BorrowTrack.ID } > 1
+        val several = exo.currentTracks.groups.count {
+            it.type == androidx.media3.common.C.TRACK_TYPE_AUDIO &&
+                it.mediaTrackGroup.id != BorrowTrack.ID &&
+                !VeraStandbySlots.isBorrowSlot(it.mediaTrackGroup.id)
+        } > 1
         val sound = com.notdxbi.dxbi.tv.playback.CastSound.ofTrack(heard?.sampleMimeType, heard?.channelCount ?: 0).takeIf { !several || com.notdxbi.dxbi.tv.playback.CastSound.risky(it) }.orEmpty()
+        // (this phone shows the plain picture of Dolby Vision's Profile 7, which the TV wouldn't get from the link)
+        val plain = exo.currentTracks.groups.any { g -> (0 until g.length).any { VeraDolbyVision.isPlainPicture(g.getTrackFormat(it)) } }
         Cast.takeOver(
             activity,
             // (a file's own id for the track, whatever the player put before it)
             JSONObject(host.streamNow(stream).toString()).put("veraSoundTrack", heard?.id.orEmpty().substringAfterLast(':'))
-                .apply { if (sound.isNotEmpty() || several) put("veraSound", sound) },
+                .put(Cast.ONLY_THROUGH_PHONE, plain)
+                .apply {
+                    if (sound.isNotEmpty() || several) put("veraSound", sound)
+                    // (cast before the player has read the file: its name alone doesn't tell enough, so the file is looked into)
+                    else if (exo.currentTracks.isEmpty && optString("veraSound") == com.notdxbi.dxbi.tv.playback.CastSound.PLAIN) put("veraSound", "")
+                },
             exo.currentPosition,
             selectedSubtitle = host.activeExternalSubtitle(),
             subtitleDelayMs = host.shiftSubtitles(0),
@@ -88,19 +124,78 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
     // Vera: a finished download the page handed over (VeraSaved.kt): read from the phone, its time going to the
     // page as any stream's does; its own place and watched mark are kept too
     // Vera (REV 88): a stream from the internet's connection, buffers and log (VeraPlayback.kt)
-    private val veraPlayback by lazy { VeraPlayback(host, stream, saved = veraSavedId != null) }
+    private val veraPlayback by lazy {
+        VeraPlayback(host, stream, saved = veraSavedId != null, prepareSwitch = ::prepareSwitchOffer)
+    }
+
+    private suspend fun prepareSwitchOffer(ask: PlaybackHealthEngine.Effect.PrepareSwitch): Pair<PreparedSwitchOffer?, Int> {
+        val app = VeraSaved.stremio ?: return null to 0
+        val what = JSONObject().put("videoId", stream.optString("videoId")).put("hash", stream.optString("hash"))
+        val how = JSONObject()
+            .put("reason", ask.reason.key)
+            .put("measuredMbps", ask.measuredMbps)
+            .put("percent", VeraSlowStart.headroomPercent(ask.network))
+            .put("playbackProbesUsed", ask.playbackProbesUsed)
+            .put("tried", stream.optJSONArray("veraTried") ?: JSONArray())
+        val kind = if (ask.reason.source) "source" else "lighter"
+        val who = stream.optString("viewer")
+        val answer = (if (who.isEmpty()) app.veraCall("phone.veraPrepareSwitch", what, kind, how)
+            else app.veraCallForViewer(who, "phone.veraPrepareSwitch", what, kind, how)) as? JSONObject ?: return null to 0
+        val probes = answer.optInt("probesUsed")
+        val picked = answer.optJSONObject("picked") ?: return null to probes
+        val choice = VeraQualityChoice(picked.getString("link"), picked.optString("label"), picked.optInt("res"), picked.optDouble("mbps", 0.0), current = false)
+        return PreparedSwitchOffer(choice, picked.optBoolean("lightestFallback"), picked.optBoolean("sameRes")) to probes
+    }
 
     private val veraSavedId = if (offlineId != null) null else stream.optString("url").takeIf { it.isNotEmpty() }?.let { u -> Downloads.items.value.firstOrNull { it.done && it.stream.optString("url") == u }?.id }
 
     // Vera: languages the video doesn't have, from another copy
-    private val borrowed by lazy {
-        BorrowedAudio(host, stream, prefs, sync, possible = offlineId == null && veraSavedId == null && veraPlayback.streaming, onWait = veraPlayback::reloading)
+    override val borrowed: BorrowedAudio by lazy {
+        BorrowedAudio(
+            host, stream, prefs, sync,
+            possible = offlineId == null && veraSavedId == null && veraPlayback.streaming,
+            onWait = veraPlayback::reloading,
+            lineBps = veraPlayback::lineBps,
+            filmBps = veraPlayback::filmBps,
+            onSubtitles = { copy, index, link -> (index as? BorrowSubtitleIndex)?.let { borrowedSubs.remember(copy, it, link.size, link.ledUrl, link.lastDispositions) } },
+            onWorking = ::subtitlesWait,
+            limits = BorrowLimits(behindBytes = BorrowTrack.behindBudgetBytes(activity.getSystemService(android.app.ActivityManager::class.java)?.isLowRamDevice == true)),
+            makeCheck = { BorrowSyncCheck(activity, adult = !BorrowSyncLog.mayWrite(stream)) { film?.sound } },
+        )
+    }
+    /** The video's own files, whose sound the borrowed one is compared with */
+    private var film: VeraOwnText? = null
+    // Vera: and the text subtitles in one
+    private val borrowedSubs: BorrowedSubtitles by lazy {
+        BorrowedSubtitles(
+            possible = offlineId == null && veraSavedId == null && veraPlayback.streaming, MainScope(),
+            BorrowSubtitlePlayer(host, stream, length = { exo?.duration?.takeIf { it > 0 } ?: 0 }, sync = { sync.possible && sync.on }),
+        )
+    }
+    /** The film and the borrowed sound load first */
+    private fun subtitlesWait() = borrowedSubs.busy(exo?.playbackState == Player.STATE_BUFFERING || borrowed.working)
+    private val waits = object : Player.Listener {
+        override fun onPlaybackStateChanged(state: Int) = subtitlesWait()
+    }
+
+    // Vera: small pictures over the seek bar, from a small copy
+    private val seekPreviews by lazy {
+        com.notdxbi.dxbi.tv.playback.SeekPreviewController(
+            activity = activity,
+            stream = stream,
+            isStreaming = veraPlayback.streaming,
+            isLocal = isLocal,
+            borrowBusy = { borrowed.busy || borrowedSubs.getting != null },
+        )
     }
 
     // Carrying on in another app (VLC, mpv…) from where this one is: where it got to is where this
     // video's progress stands
     override var elsewhere = false
         private set
+    /** It went there: what was heard last is the file's own sound */
+    private var wentElsewhere = false
+    override val heard: String? get() = if (wentElsewhere) null else borrowed.heard
     private val otherApp = ExternalPlayer.launcher(activity) { r ->
         elsewhere = false
         if (r.positionMs > 0) host.finishWith(ended = r.ended, positionMs = r.positionMs, durationMs = r.durationMs) else host.finishWith()
@@ -109,7 +204,7 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
     override val isLocal: Boolean get() = offlineId != null || veraSavedId != null
 
     override fun dataSource(online: DataSource.Factory): DataSource.Factory =
-        if (offlineId != null || veraSavedId != null) Downloads.playback(activity) else veraPlayback.dataSource(online)
+        if (offlineId != null || veraSavedId != null) Downloads.playback(activity, stream) else veraPlayback.dataSource(online)
 
     override fun controls(exo: ExoPlayer, sound: SoundMode, zoom: PictureZoom, accent: Int, hasNext: Boolean, showClock: Boolean): Controls =
         PhoneControls(
@@ -118,7 +213,7 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
             hasNext = hasNext,
             showClock = showClock,
             // (Vera: casting from the player, for a stream a TV can reach)
-            canCast = offlineId == null && veraSavedId == null && CastMediaSpec.refusalReason(stream) == null && Cast.context(activity) != null,
+            canCast = (!isLocal && CastMediaSpec.refusalReason(stream) == null).let { can -> { can && Cast.ready } },
             seek = host::seek,
             flash = host::flash,
             leaveParty = host::leaveParty,
@@ -129,6 +224,9 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
             onPlay = { callFocus?.play() },
             onAttachLateSubtitle = { picked, all -> host.attachLateSubtitlesAndSelect(picked.lang, picked.label, picked.url, all) },
             onUserSubtitleAction = host::userSubtitleAction,
+            standbyFormat = host::standbyFormat,
+            borrowedSubs = borrowedSubs,
+            seekPreviews = seekPreviews,
         )
 
     override fun started(exo: ExoPlayer, controls: Controls) {
@@ -137,16 +235,22 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
         // Vera: what this profile last watched on this phone, behind Edit profile
         com.notdxbi.dxbi.tv.phone.ui.settings.VeraLastArt.played(activity, stream)
         veraSkipTimes.start()
+        veraPlayback.controls = controls
         veraPlayback.started(exo)
         sync.start(exo)
         borrowed.start(exo)
+        exo.addListener(waits)
+        subtitlesWait()
+        seekPreviews.start(exo)
         // headphone buttons, Bluetooth and the small window's controls reach the player
         // (an id of its own: Up Next opens the next player before this one is gone, and two sessions
         // with one id crash the app)
         session = MediaSession.Builder(activity, exo).setId("dxbi-player-${System.identityHashCode(this)}").build()
         // Vera: a Chromecast chosen with the player's Cast button: the stream carries on there from this
         // second, and this player closes without reporting (the cast reports from then on)
-        Cast.context(activity)?.sessionManager?.let { manager ->
+        // (Cast's first start takes 0.15 to 0.25 s: [prepared] has it sent once the first picture shows, and the video doesn't wait)
+        if (!isLocal) stopCastWait = Cast.whenReady(activity) { cast ->
+            val manager = cast.sessionManager
             val listener = object : com.google.android.gms.cast.framework.SessionManagerListener<com.google.android.gms.cast.framework.CastSession> {
                 override fun onSessionStarted(s: com.google.android.gms.cast.framework.CastSession, id: String) = handOff()
                 override fun onSessionStarting(s: com.google.android.gms.cast.framework.CastSession) {}
@@ -159,7 +263,7 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
                 override fun onSessionSuspended(s: com.google.android.gms.cast.framework.CastSession, reason: Int) {}
             }
             manager.addSessionManagerListener(listener, com.google.android.gms.cast.framework.CastSession::class.java)
-            castListener = listener
+            stopCastListener = { manager.removeSessionManagerListener(listener, com.google.android.gms.cast.framework.CastSession::class.java) }
         }
         // taps, double taps, slides and pinches (the remote still works the same everywhere)
         val touch = PlayerGestures(activity, host.playerView, exo, controls, (controls as PhoneControls).speed, host::seek, host::flash).also { gestures = it }
@@ -176,12 +280,39 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
         changed()
     }
 
+    override fun prepared() {
+        if (isLocal) return
+        val exo = exo ?: return
+        val main = Handler(Looper.getMainLooper())
+        val cast = CastWithPicture({ late, ms -> main.postDelayed(late, ms) }, main::removeCallbacks) { Cast.start(activity) }
+        val listener = object : Player.Listener {
+            override fun onRenderedFirstFrame() = cast.picture()
+        }
+        exo.addListener(listener)
+        stopCastStart = {
+            cast.close()
+            exo.removeListener(listener)
+        }
+    }
+
     override fun subtitleId(source: String, index: Int) = "$source:$index"
 
     override fun http(builder: okhttp3.OkHttpClient.Builder) = veraPlayback.http(builder)
     override fun player(builder: ExoPlayer.Builder, sources: androidx.media3.exoplayer.source.DefaultMediaSourceFactory) = veraPlayback.player(builder, sources)
-    override fun sources(own: androidx.media3.exoplayer.source.MediaSource.Factory) = borrowed.sources(own)
+    override fun sources(own: androidx.media3.exoplayer.source.MediaSource.Factory): androidx.media3.exoplayer.source.MediaSource.Factory {
+        film = own as? VeraOwnText
+        return borrowed.sources(own)
+    }
+    override fun standbyFormat(id: String) = borrowed.slotFormat(id)
+    override fun isBorrowedSubtitle(url: String): Boolean = BorrowSubtitleRules.isBorrowedUrl(url)
+    override fun isBorrowedSubtitleLoaded(url: String): Boolean = borrowedSubs.isLoaded(url)
+    override fun readBorrowedSubtitle(url: String, signStage: com.notdxbi.dxbi.tv.playback.VeraSignStage?, signLines: com.notdxbi.dxbi.tv.playback.VeraSignLines) =
+        borrowedSubs.read(url, signStage, signLines)
+    override fun borrowedSubtitlePicked(url: String?) = borrowedSubs.picked(url)
+    override fun borrowedSubtitleFailed(url: String) = url in borrowedSubs.failed
+    override val soundShift get() = borrowed.shift
     override fun failed(error: androidx.media3.common.PlaybackException, close: (androidx.media3.common.PlaybackException) -> Unit): Boolean {
+        if (borrowed.failed(error)) return true
         val waits = veraPlayback.failed(error, close)
         // (a link that no longer plays may come from a kept answer: the next look at the streams asks again)
         if (!waits) com.notdxbi.dxbi.tv.phone.net.VeraStreamsAhead.clear()
@@ -189,7 +320,10 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
     }
     override fun failureStats() = veraPlayback.withFailure()
     override fun bandwidthFailed() = veraPlayback.gaveUpOnBandwidth()
-    override fun closing(positionMs: Long, durationMs: Long) = veraPlayback.closing(positionMs, durationMs)
+    override fun closing(positionMs: Long, durationMs: Long) {
+        borrowedSubs.release()
+        veraPlayback.closing(positionMs, durationMs)
+    }
     override fun reloading() { if (offlineId == null && veraSavedId == null) veraPlayback.reloading() }
     override val waiting get() = veraPlayback.waiting
 
@@ -202,6 +336,7 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
         try {
             otherApp.launch(chooser)
             elsewhere = true
+            wentElsewhere = true
         } catch (_: Exception) {
             ExternalPlayer.noApp(activity)
         }
@@ -231,8 +366,8 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
             when (intent.getStringExtra("do")) {
                 "play" -> callFocus?.play()
                 "pause" -> exo?.pause()
-                "back" -> exo?.seekBack()
-                "forward" -> exo?.seekForward()
+                "back" -> host.seek(-1)
+                "forward" -> host.seek(+1)
             }
         }
     }
@@ -273,6 +408,9 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
         pipParams()?.let { runCatching { activity.setPictureInPictureParams(it) } }
     }
 
+    override fun onActivityStart(exo: ExoPlayer) = seekPreviews.onActivityStart()
+    override fun onActivityStop() = seekPreviews.onActivityStop()
+
     override fun leaving() {
         // (before Android 12 the app asks for the small window itself)
         if (Build.VERSION.SDK_INT in Build.VERSION_CODES.O until Build.VERSION_CODES.S && exo?.isPlaying == true) {
@@ -283,12 +421,19 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
     override fun release() {
         veraPlayback.release()
         sync.release()
+        borrowedSubs.release()
+        exo?.removeListener(waits)
         borrowed.release()
+        seekPreviews.release()
         callFocus?.release()
         callFocus = null
         veraSkipTimes.stop()
-        castListener?.let { l -> Cast.context(activity)?.sessionManager?.removeSessionManagerListener(l, com.google.android.gms.cast.framework.CastSession::class.java) }
-        castListener = null
+        stopCastStart?.invoke()
+        stopCastStart = null
+        stopCastWait?.invoke()
+        stopCastWait = null
+        stopCastListener?.invoke()
+        stopCastListener = null
         gestures?.release()
         if (listening) runCatching { activity.unregisterReceiver(pipButtons) }
         listening = false

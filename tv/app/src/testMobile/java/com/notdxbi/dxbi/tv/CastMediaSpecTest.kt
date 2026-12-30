@@ -15,6 +15,18 @@ import com.notdxbi.dxbi.tv.playback.CastMediaSpec
 class CastMediaSpecTest {
 
     @Test
+    fun refusesBothThePageHintAndANewerProbeWithAnAdultDestination() {
+        val stream = JSONObject().put("url", "https://cdn.example/play?key=xxx")
+        val marked = "https://cdn.example/%58%58%58/movie.mkv"
+        assertNull(CastMediaSpec.refusalReason(stream))
+        assertNotNull(CastMediaSpec.build(stream, probedResolvedUrl = marked, probed = true).refusalReason)
+        stream.put("resolvedUrl", marked)
+        assertNotNull(CastMediaSpec.refusalReason(stream))
+        stream.put("veraAdultTitle", "xXx")
+        assertNull(CastMediaSpec.refusalReason(stream))
+    }
+
+    @Test
     fun resolvesContentTypesForAdaptiveAndProgressiveStreams() {
         val hls = CastMediaSpec.build(JSONObject().put("url", "https://cdn.example/master.m3u8?token=1"))
         assertNull(hls.refusalReason)

@@ -154,7 +154,7 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
     // the streams are open to pick one to download ("Choose the source myself")
     var downloadMode by remember { mutableStateOf(false) }
     val downloader = rememberDownloader(stremio)
-    val saved by com.notdxbi.dxbi.tv.Downloads.items.collectAsState()
+    val saved = VeraSaved.visibleDownloads(stremio)
     fun savedOf(videoId: String) = saved.firstOrNull { it.metaId == id && it.videoId == videoId }
 
     // (Vera: resumeVideoId is a nav argument, kept on the back-stack entry: it opens the page once. Coming back

@@ -7,6 +7,7 @@ import com.notdxbi.dxbi.tv.phone.ui.cast.CastPage
 import com.notdxbi.dxbi.tv.playback.CastAudio
 import com.notdxbi.dxbi.tv.playback.CastChoice
 import com.notdxbi.dxbi.tv.playback.CastFit
+import com.notdxbi.dxbi.tv.playback.CastLanguages
 import com.notdxbi.dxbi.tv.playback.CastNext
 import com.notdxbi.dxbi.tv.playback.CastPending
 import com.notdxbi.dxbi.tv.playback.CastSkip
@@ -91,7 +92,7 @@ internal object LabFrames {
         connection = Connection.CONNECTED, deviceName = "Living Room TV", playback = Playback.PLAYING,
         title = CastTitle("The Glass Harbor", "S1 E3 · Low Tide", art("harbor")),
         positionMs = 14 * MIN + 22_000, positionAtMs = NOW, durationMs = LENGTH,
-        subtitles = subtitles, bestSubtitle = "lab:en1", choice = CastChoice("lab:en1", fit = CastFit("lab:en1", SyncTiming(shift = 1.5))), sync = CastAutoSync(true, SyncSays.FITS),
+        subtitles = subtitles, bestSubtitle = "lab:en1", languages = CastLanguages(listOf("en"), listOf("en")), choice = CastChoice("lab:en1", fit = CastFit("lab:en1", SyncTiming(shift = 1.5))), sync = CastAutoSync(true, SyncSays.FITS),
         speedSupported = true, volume = .68, skips = listOf(CastSkip("intro", INTRO_FROM, INTRO_TO)), creditsAtMs = (LENGTH * .92).toLong(),
         next = CastNext("High Water", "S1 E4", art("next"), "46 min · Ready to cast", "Maren traces the foghorn log to the northern breakwater before the ferry docks."),
         streams = streams, audio = audio,
@@ -118,18 +119,20 @@ internal object LabFrames {
     private fun failed(kind: CastTransition.Kind, why: String) = playing.copy(playback = Playback.PAUSED, transition = CastTransition(kind, CastTransition.Step.FAILED, why))
 
     private val connected get() = CastUiState(connection = Connection.CONNECTED, deviceName = "Living Room TV")
-    val pending get() = CastPending(playing.title!!, "Living Room TV", subtitles, "lab:en1")
+    val pending get() = CastPending(playing.title!!, "Living Room TV", subtitles, "lab:en1", languages = playing.languages)
 
     fun all(): List<LabFrame> = listOf(
         LabFrame("01", playing),
         LabFrame("02", playing.copy(positionMs = 102_000)),
         LabFrame("03a", playing, page = CastPage.SUBTITLES),
-        LabFrame("03a2", playing.copy(choice = playing.choice.copy(offsetMs = -250), sync = CastAutoSync(true, SyncSays.HELD)), page = CastPage.SUBTITLES),
-        LabFrame("03a3", playing.copy(choice = CastChoice("lab:en1", offsetMs = 500), sync = CastAutoSync(false)), page = CastPage.SUBTITLES),
-        LabFrame("03a4", playing.copy(choice = CastChoice("lab:en1", fit = CastFit("lab:en2", SyncTiming(shift = 1.25))), sync = CastAutoSync(true, SyncSays.SWITCHED)), page = CastPage.SUBTITLES),
-        LabFrame("03a5", playing.copy(choice = CastChoice("lab:en1"), sync = CastAutoSync(true, SyncSays.COUNTED)), page = CastPage.SUBTITLES),
-        LabFrame("03b", playing.copy(subtitles = subtitles.take(6)), page = CastPage.ALL_SUBTITLES),
+        LabFrame("03a2", playing.copy(choice = playing.choice.copy(offsetMs = -250), sync = CastAutoSync(true, SyncSays.HELD)), page = CastPage.STYLE),
+        LabFrame("03a3", playing.copy(choice = CastChoice("lab:en1", offsetMs = 500), sync = CastAutoSync(false)), page = CastPage.STYLE),
+        LabFrame("03a4", playing.copy(choice = CastChoice("lab:en1", fit = CastFit("lab:en2", SyncTiming(shift = 1.25))), sync = CastAutoSync(true, SyncSays.SWITCHED)), page = CastPage.STYLE),
+        LabFrame("03a5", playing.copy(choice = CastChoice("lab:en1"), sync = CastAutoSync(true, SyncSays.COUNTED)), page = CastPage.STYLE),
+        LabFrame("03b", playing, page = CastPage.MORE_SUBTITLES),
+        LabFrame("03b2", playing.copy(choice = CastChoice()), page = CastPage.SUBTITLES),
         LabFrame("03c", playing, page = CastPage.AUDIO),
+        LabFrame("03c2", playing.copy(changingAudio = true, audio = audio.map { it.copy(chosen = it.id == "a3") }), page = CastPage.AUDIO),
         LabFrame("03d", playing, page = CastPage.STREAMS),
         LabFrame("03e", playing, page = CastPage.MORE),
         LabFrame("03f", playing, page = CastPage.SPEED),
@@ -165,7 +168,8 @@ internal object LabFrames {
         LabFrame("06g", connected, open = false, asks = choices, text = 2f),
         LabFrame("06h", connected, open = false, asks = choices, wide = 915, tall = 412),
         LabFrame("07", playing, text = 2f),
-        LabFrame("07b", playing.copy(choice = playing.choice.copy(offsetMs = -250), sync = CastAutoSync(true, SyncSays.HELD)), page = CastPage.SUBTITLES, text = 2f),
+        LabFrame("07b", playing.copy(choice = playing.choice.copy(offsetMs = -250), sync = CastAutoSync(true, SyncSays.HELD)), page = CastPage.STYLE, text = 2f),
+        LabFrame("07c", playing, page = CastPage.SUBTITLES, text = 2f),
         LabFrame("08", playing, wide = 360, tall = 640),
         LabFrame("09a", playing, wide = 915, tall = 412),
         LabFrame("09b", playing, wide = 1280, tall = 800),

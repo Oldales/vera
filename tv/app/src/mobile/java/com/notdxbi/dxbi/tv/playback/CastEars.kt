@@ -94,6 +94,6 @@ class CastEars(private val file: CastRelayFile, speech: SyncSpeech, private val 
         private const val PAST_US = 3_000_000L
         private const val NONE = -1
 
-        fun of(url: String, agent: String, speech: SyncSpeech, heard: (Int, ByteArray) -> Unit) = CastEars(CastRelay.fileOf(url, agent), speech, heard)
+        fun of(url: String, agent: String, guard: VeraMediaGuard, speech: SyncSpeech, heard: (Int, ByteArray) -> Unit) = CastEars(CastRelay.fileOf(url, agent, guard), speech, heard)
     }
 }

@@ -161,6 +161,7 @@ class VeraFranchiseResolver internal constructor(
         val rawParts: JSONArray? = null,
         val tmdbByImdb: Map<String, Int> = emptyMap(),
         val fromCatalog: Boolean = false,
+        val evidence: VeraCatalogClient.FranchiseEvidence = VeraCatalogClient.FranchiseEvidence.UNAVAILABLE,
     )
 
     internal data class SeriesExpansionOutcome(
@@ -173,7 +174,7 @@ class VeraFranchiseResolver internal constructor(
     private val normalizedImageBase = imageBase.trimEnd('/')
 
     /** Detached scope for racing blocking TVDB HTTP lookups so a timed-out TVDB call never holds back TMDB collections. */
-    private val tvdbRaceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val raceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     internal val hasCatalog: Boolean get() = catalogPort != null
 
@@ -246,6 +247,7 @@ class VeraFranchiseResolver internal constructor(
         maxAge: Int? = null,
         includeAdult: Boolean = false,
         prestartedCatalog: Deferred<Pair<CollectionResolveResult, Boolean>>? = null,
+        skipLiveAnilist: Boolean = false,
     ): CollectionResolveResult {
         val imgBase = tmdbPort.imageBase.trimEnd('/')
         val allowAdult = includeAdult && !kidsSafe && maxAge == null
@@ -364,7 +366,7 @@ class VeraFranchiseResolver internal constructor(
                 targetDate = curDate,
                 targetPoster = curPoster,
                 today = today,
-                isAnime = isAnime,
+                isAnime = isAnime && !skipLiveAnilist,
                 officialOnly = officialOnly,
                 deadlineMs = colDeadlineMs,
                 tvdbCompleteFlag = tvdbCompleteFlag,
@@ -377,7 +379,7 @@ class VeraFranchiseResolver internal constructor(
                 return tmdbRes
             }
             val tvdbComplete = AtomicBoolean(true)
-            val tvdbJob = tvdbRaceScope.async { resolveTvdbCol(officialOnly = true, tvdbCompleteFlag = tvdbComplete) }
+            val tvdbJob = raceScope.async { resolveTvdbCol(officialOnly = true, tvdbCompleteFlag = tvdbComplete) }
             val tmdbRes: CollectionResolveResult
             val tvdbRes: CollectionResolveResult?
             try {
@@ -414,19 +416,59 @@ class VeraFranchiseResolver internal constructor(
             }
             return CollectionResolveResult(merged, shownIds, tmdbRes.rawParts, combinedMap)
         }
+        val remForAni = colDeadlineMs - System.currentTimeMillis()
+        val canAskAni = !skipLiveAnilist && isAnime && IMDB_ID_RE.matches(imdbId) && remForAni >= 500L
+        if (canAskTvdb && canAskAni) {
+            val tvdbComplete = AtomicBoolean(true)
+            val aniComplete = AtomicBoolean(true)
+            val aniJob = raceScope.async {
+                try {
+                    withTimeoutOrNull(remForAni) {
+                        anilistCollection(tmdbPort, type, imdbId, curName, curDate, curPoster, today, aniComplete, allowAdult = allowAdult)
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    aniComplete.set(false)
+                    null
+                }
+            }
+            try {
+                val tvdbRes = resolveTvdbCol(officialOnly = false, tvdbCompleteFlag = tvdbComplete)
+                if (!tvdbComplete.get()) completeFlag.set(false)
+                if (tvdbRes.collection != null) {
+                    return tvdbRes
+                }
+                val leftMs = (colDeadlineMs - System.currentTimeMillis()).coerceAtLeast(0L)
+                val ani = if (aniJob.isCompleted) aniJob.await()
+                else if (leftMs >= 100L) withTimeoutOrNull(leftMs) { aniJob.await() }
+                else null
+                if (ani == null) completeFlag.set(false)
+                else {
+                    if (!aniComplete.get()) completeFlag.set(false)
+                    if (ani.collection != null) return ani
+                }
+            } finally {
+                aniJob.cancel()
+            }
+            return CollectionResolveResult(null, emptySet())
+        }
         if (canAskTvdb) {
             val tvdbRes = resolveTvdbCol(officialOnly = false, tvdbCompleteFlag = completeFlag)
             if (tvdbRes.collection != null) return tvdbRes
         }
-        val remForAni = colDeadlineMs - System.currentTimeMillis()
-        if (isAnime && IMDB_ID_RE.matches(imdbId) && remForAni >= 500L) {
+        if (canAskAni) {
             val ani = withTimeoutOrNull(remForAni) {
                 anilistCollection(tmdbPort, type, imdbId, curName, curDate, curPoster, today, completeFlag, allowAdult = allowAdult)
             }
             if (ani == null) completeFlag.set(false)
             else if (ani.collection != null) return ani
         }
-        return CollectionResolveResult(null, emptySet())
+        return CollectionResolveResult(
+            null,
+            emptySet(),
+            evidence = if (skipLiveAnilist && !canAskTvdb) VeraCatalogClient.FranchiseEvidence.STATIC_MISS else VeraCatalogClient.FranchiseEvidence.UNAVAILABLE,
+        )
     }
 
     /**
@@ -688,7 +730,7 @@ class VeraFranchiseResolver internal constructor(
                         if (anchorWaitMs >= 800L) {
                             val anchorTmdbId = resolved.byImdb[earliest.id] ?: 0
                             val anchorTvdbFlag = AtomicBoolean(true)
-                            val anchorJob = tvdbRaceScope.async {
+                            val anchorJob = raceScope.async {
                                 resolveTvdbCollectionFor(
                                     tmdbPort = tmdbPort,
                                     targetType = "series",
@@ -984,10 +1026,15 @@ class VeraFranchiseResolver internal constructor(
         )
         if (fr.failed) {
             completeFlag.set(false)
-            return CollectionResolveResult(null, emptySet())
+            return CollectionResolveResult(null, emptySet(), evidence = VeraCatalogClient.FranchiseEvidence.UNAVAILABLE)
         }
         if (fr.name.isNullOrEmpty() || fr.items.size < 2) {
-            return CollectionResolveResult(null, emptySet())
+            val ev = if (fr.name != null || fr.items.isNotEmpty()) {
+                VeraCatalogClient.FranchiseEvidence.UNBUILDABLE
+            } else {
+                fr.evidence
+            }
+            return CollectionResolveResult(null, emptySet(), evidence = ev)
         }
         val tmdbByImdb = HashMap<String, Int>(fr.items.size)
         val tmdbColByKey = HashMap<String, String>()
@@ -1021,7 +1068,7 @@ class VeraFranchiseResolver internal constructor(
             maxItems = VeraCollectionRules.COLLECTION_RAW_MAX_ITEMS,
             isExtraPinned = { x -> curTmdbCol != null && tmdbColByKey["${x.type}:${x.id}"] == curTmdbCol },
             requireCurrent = true,
-        ) ?: return CollectionResolveResult(null, emptySet())
+        ) ?: return CollectionResolveResult(null, emptySet(), evidence = VeraCatalogClient.FranchiseEvidence.UNBUILDABLE)
         val shownIds = HashSet<Int>()
         VeraCollectionRules.previewCollectionWindow(built).forEach { item ->
             if (item.type == type) tmdbByImdb[item.id]?.takeIf { it > 0 }?.let(shownIds::add)
@@ -1031,6 +1078,7 @@ class VeraFranchiseResolver internal constructor(
             tmdbIds = shownIds,
             tmdbByImdb = tmdbByImdb,
             fromCatalog = true,
+            evidence = VeraCatalogClient.FranchiseEvidence.BUILT,
         )
     }
 

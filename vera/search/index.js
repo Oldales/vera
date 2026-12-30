@@ -54,7 +54,7 @@
       if (!row || typeof row !== "object") return false;
       if (row.adult === true || row.isAdult === true) return true;
       if (row.behaviorHints && typeof row.behaviorHints === "object" && row.behaviorHints.adult === true) return true;
-      if (Array.isArray(row.genres) && row.genres.some((g) => /^(?:adult|hentai|porn|xxx)$/i.test(String(g || "").trim()))) return true;
+      if ([row.genres, row.genre].flat().some((g) => /^(?:adult|hentai|porn|porno|pornography|pornographic|xxx|nsfw)$/i.test(String(g?.name || g || "").trim()))) return true;
       return /^(?:xxx|rx)$/i.test(String(row.certification || row.rated || "").trim());
     },
     audienceTag() {
@@ -145,8 +145,9 @@
       return [films, { ...f, type: "series", genres, anyGenres: any, length: "any" }];
     },
     async config(type = "movie", includeGenres = true) {
+      const startedOn = this.allowAdult();
       const ctx = await core().getState("ctx");
-      const catalogs = [];
+      const sources = [];
       for (const a of ctx?.profile?.addons || [])
         for (const c of a.manifest?.catalogs || []) {
           // (Anime is in Series, as Search has it; "*": every catalog, for a Home row's own, whatever its type)
@@ -154,7 +155,8 @@
           if (type !== "*" && (type === "all" ? kind !== "movie" && kind !== "series" : kind !== (type === "movie" ? "movie" : "series"))) continue;
           if ((c.extra || []).some((e) => e.isRequired && e.name !== "genre"))
             continue;
-          catalogs.push({
+          sources.push({
+            ...(this.isAdultItem(a.manifest) || this.isAdultItem(c) ? { adult: true } : {}),
             key: a.transportUrl + "|" + c.type + "|" + c.id,
             name: c.name || c.id,
             addon: a.manifest.name,
@@ -175,13 +177,17 @@
         : null;
       if (includeGenres && apiKey("tmdbKey")) this.tmdbFailedAt = tmdbGenres ? 0 : Date.now();
       const tmdb = !!apiKey("tmdbKey") && (!includeGenres || !!tmdbGenres);
-      const genres = tmdbGenres || [
+      const allowAdult = startedOn && this.allowAdult();
+      const catalogs = sources.filter((c) => allowAdult || !c.adult);
+      const keepGenre = (g) => allowAdult || !this.isAdultItem({ genres: [g] });
+      for (const c of catalogs) c.genres = Array.isArray(c.genres) ? c.genres.filter(keepGenre) : [];
+      const genres = tmdbGenres?.filter(keepGenre) || [
             ...new Set(
               catalogs.filter((c) => c.official).flatMap((c) => c.genres),
             ),
           ].map((name) => ({ id: name, name }));
       // (keyed: whether a TMDB key is set at all, so a phone can tell a missing key from TMDB failing a moment)
-      return { tmdb, keyed: !!apiKey("tmdbKey"), genres, catalogs, prefs: this.prefs() };
+      return { tmdb, keyed: !!apiKey("tmdbKey"), genres, catalogs: catalogs.filter((c) => !c.needsGenre || c.genres.length), prefs: this.prefs() };
     },
     // Talk (10767), News (10763) and Soap (10766) fill TMDB's series lists; hidden by default (REV 174).
     TV_NOISE_GENRES: ["10767", "10763", "10766"],
@@ -443,7 +449,7 @@
     PLACEHOLDER: /missing|placeholder|no[-_]?(poster|image|img|art)|default[-_]?poster/i,
     POSTER_BUDGET: 6000,
     async poster(type, id, failed) { return veraSearchTmdb.poster.call(this, type, id, failed); },
-    async nextPoster(s, kind, id) { return veraSearchTmdb.nextPoster.call(this, s, kind, id); },
+    async nextPoster(s, kind, id, startedOn) { return veraSearchTmdb.nextPoster.call(this, s, kind, id, startedOn); },
     findCache: new Map(),
     langCache: new Map(),
     tmdbFind(id) {
@@ -523,6 +529,7 @@
     async warmLanguage(id, type) { return veraSearchTmdb.warmLanguage.call(this, id, type); },
     found(r, kind) { return veraSearchTmdb.found.call(this, r, kind); },
     async marks(ids) { return veraSearchLibrary.marks.call(this, ids); },
+    async moreOverlay(type, items) { return veraSearchLibrary.moreOverlay.call(this, type, items); },
     genreNames: null,
     names() { return veraSearchTmdb.names.call(this); },
     SPLIT: { "Action & Adventure": ["Action", "Adventure"], "Sci-Fi & Fantasy": ["Science Fiction", "Fantasy"], "War & Politics": ["War", "Politics"] },

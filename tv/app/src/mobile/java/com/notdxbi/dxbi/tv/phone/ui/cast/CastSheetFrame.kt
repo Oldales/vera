@@ -53,7 +53,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.max
 import com.notdxbi.dxbi.tv.phone.ui.Dx
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraHaptics
@@ -127,7 +126,7 @@ internal fun CastSubHead(title: String, onBack: () -> Unit) {
 
 /** One of several to pick: a tick beside the picked one */
 @Composable
-internal fun CastPickRow(name: String, picked: Boolean, detail: String = "", note: String = "", best: Boolean = false, enabled: Boolean = true, onPick: () -> Unit) {
+internal fun CastPickRow(name: String, picked: Boolean, detail: String = "", note: String = "", enabled: Boolean = true, onPick: () -> Unit) {
     val touch = rememberCastTouch()
     val view = LocalView.current
     val tick by rememberCastFade(picked)
@@ -144,13 +143,10 @@ internal fun CastPickRow(name: String, picked: Boolean, detail: String = "", not
     ) {
         Icon(VeraUiIcons.Check, null, Modifier.size(VeraSize.icon).padding(1.dp).graphicsLayer { alpha = tick }, tint = VeraTokens.BrandAmber)
         Column(Modifier.weight(1f)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(VeraSpace.sm)) {
-                Text(
-                    name, Modifier.alignByBaseline().weight(1f, fill = false), color = VeraTokens.TextPrimary,
-                    style = castStyle(14.5f, if (picked) FontWeight.SemiBold else FontWeight.Normal, line = 1.3f), maxLines = 2, overflow = TextOverflow.Ellipsis,
-                )
-                if (best) Text("Best match", Modifier.alignByBaseline(), color = VeraTokens.BrandAmber, style = castStyle(11f, FontWeight.SemiBold), maxLines = 1)
-            }
+            Text(
+                name, color = VeraTokens.TextPrimary,
+                style = castStyle(14.5f, if (picked) FontWeight.SemiBold else FontWeight.Normal, line = 1.3f), maxLines = 2, overflow = TextOverflow.Ellipsis,
+            )
             if (detail.isNotEmpty()) Text(detail, Modifier.padding(top = 1.dp), color = VeraTokens.TextSecondary, style = castStyle(12.5f, line = 1.35f))
             if (note.isNotEmpty()) Text(note, Modifier.padding(top = 1.dp), color = VeraTokens.TextTertiary, style = castStyle(12f, line = 1.35f))
         }
@@ -173,14 +169,6 @@ internal fun CastNavRow(icon: ImageVector, label: String, value: String = "", on
         if (value.isNotEmpty()) Text(value, color = VeraTokens.TextSecondary, style = castStyle(13f, digits = true), maxLines = 1)
         if (onward) Icon(VeraUiIcons.ChevronRight, null, Modifier.size(VeraSize.iconSmall), tint = VeraTokens.TextTertiary)
     }
-}
-
-@Composable
-internal fun CastListHeading(words: String) {
-    Text(
-        words.uppercase(), Modifier.padding(start = VeraSpace.gutter, end = VeraSpace.gutter, top = VeraSpace.md, bottom = VeraSpace.xs).semantics { heading() },
-        color = VeraTokens.TextTertiary, style = castStyle(11f, FontWeight.Bold).copy(letterSpacing = .08.em),
-    )
 }
 
 /** Something to know about the whole list */

@@ -12,6 +12,7 @@ import { androidKtPath, repoRoot as _veraRepoRoot } from "../repo.mjs";
 const shared = readFileSync(new URL("../../sync/log-redact.js", import.meta.url), "utf8");
 const log = runInNewContext(shared + "\n({ veraLogText, veraLogDetails, veraLogFingerprint })", { TextDecoder, atob });
 const playback = readFileSync(androidKtPath("VeraPlayback.kt"), "utf8");
+const loadControl = readFileSync(androidKtPath("VeraLoadControl.kt"), "utf8");
 const healthEngine = readFileSync(resolve(_veraRepoRoot, "tv/app/src/main/java/com/notdxbi/dxbi/tv/playback/PlaybackHealthEngine.kt"), "utf8");
 const playbackAll = `${playback}\n${healthEngine}`;
 
@@ -83,14 +84,16 @@ describe("REV 88: what the problem log says of a streamed playback", () => {
 });
 
 describe("REV 88: the phone player's values (VeraPlayback.kt)", () => {
-  test("buffers: 50/90/1/3 s, a share of the heap, 10 s behind except 4K and remux", () => {
-    assert.match(playback, /\.setBufferDurationsMs\(50_000, 90_000, 1_000, 3_000\)/);
-    assert.match(playback, /\.setBackBuffer\(if \(heavy\) 0 else 10_000, true\)/);
+  test("buffers: 50/90/1/3 s, a share of the heap, 10 s behind when that takes under a quarter of it", () => {
+    assert.match(loadControl, /\.setBufferDurationsMs\(50_000, 90_000, 1_000, 3_000\)/);
+    assert.match(playback, /val backMs = VeraSlowStart\.backMs\(bytes\.toLong\(\), health\.fileMbps\(\), heavy\)/);
+    assert.match(playback, /VeraLoadControl\(veraLoadControl\(bytes, backMs\), fresh = stream\.optBoolean\("veraSlowStart"\)\)/);
+    assert.match(loadControl, /\.setBackBuffer\(backMs, true\)/);
     assert.match(playback, /contains\("2160p"\) \|\| REMUX_REGEX\.containsMatchIn\(/);
     assert.match(playback, /val REMUX_REGEX = Regex\("remux\\\\b", RegexOption\.IGNORE_CASE\)/);
     assert.match(playback, /isLowRamDevice != false \|\| heap < 384L \* MIB\) C\.LENGTH_UNSET/);
     assert.match(playback, /\(heap \* 0\.32\)\.toLong\(\)\.coerceIn\(144L \* MIB, 192L \* MIB\)/);
-    assert.match(playback, /\.setPrioritizeTimeOverSizeThresholds\(false\)/);
+    assert.match(loadControl, /\.setPrioritizeTimeOverSizeThresholds\(false\)/);
     assert.match(playback, /sources\.setLoadOnlySelectedTracks\(true\)/);
     assert.match(playback, /exo\.setWakeMode\(C\.WAKE_MODE_NETWORK\)/);
   });
@@ -143,7 +146,7 @@ describe("REV 88: the patched apps", { skip: !root && "VERA_ANDROID_BUILD not se
 
   test("the player hooks wire both phone and TV through VeraPlayback", () => {
     const player = main("PlayerActivity.kt");
-    assert.match(player, /\.followRedirects\(true\)\n(?:\s*\.addNetworkInterceptor\(streamHeaderInterceptor\)\n)?[^\n]*\n\s+\.let \{ extras\?\.http\(it\) \?: it\.build\(\) \}/);
+    assert.match(player, /\.followRedirects\(true\)\n\s+\.addNetworkInterceptor\(VeraMediaGuard\(stream\)\)\n\s+\.addNetworkInterceptor\(streamHeaderInterceptor\)\n[^\n]*\n\s+\.let \{ extras\?\.http\(it\) \?: it\.build\(\) \}/);
     assert.match(player, /\.setMediaSourceFactory\(extras\?\.sources\(ownText\) \?: ownText\)\n[^\n]*\n\s+\.also \{ extras\?\.player\(it, veraSources\) \}/);
     assert.match(player, /override fun onPlayerError\(error: PlaybackException\) \{\n[^\n]*\n[^\n]*\n\s+if \(extras\?\.failed\(error\) \{ veraPlayerFailed\(it\) \} == true\) return\n\s+veraPlayerFailed\(error\)/);
     assert.match(player, /stats = extras\?\.failureStats\(\)\)/);
@@ -164,8 +167,8 @@ describe("REV 88: the patched apps", { skip: !root && "VERA_ANDROID_BUILD not se
     assert.match(tvPhone, /VeraPlayback\(host, stream, saved = false, tv = true\)/);
     assert.match(tvPhone, /override fun subtitleId\(source: String, index: Int\): String = "\$source:\$index"/);
     const phone = read("mobile/java/com/notdxbi/dxbi/tv/PhonePlayer.kt");
-    assert.match(phone, /VeraPlayback\(host, stream, saved = veraSavedId != null\)/);
-    assert.match(phone, /this\.exo = exo\n[\s\S]{0,300}veraSkipTimes\.start\(\)\n\s+veraPlayback\.started\(exo\)/);
+    assert.match(phone, /VeraPlayback\(host, stream, saved = veraSavedId != null(?:, prepareSwitch = ::prepareSwitchOffer)?\)/);
+    assert.match(phone, /this\.exo = exo\n[\s\S]{0,300}veraSkipTimes\.start\(\)\n\s+veraPlayback\.controls = controls\n\s+veraPlayback\.started\(exo\)/);
     assert.match(phone, /override fun release\(\) \{\n\s+veraPlayback\.release\(\)/);
     assert.match(phone, /veraPlayback\.dataSource\(online\)/);
     const mainPlayback = read("main/java/com/notdxbi/dxbi/tv/playback/VeraPlayback.kt");
@@ -188,7 +191,7 @@ describe("REV 88: the patched apps", { skip: !root && "VERA_ANDROID_BUILD not se
     assert.match(main("Bridge.kt"), /@JavascriptInterface\n\s+fun veraNetBudget\(token: String\): String = if \(!allowed\(token\)\) "\{\}" else Phone\.netBudget\(activity\)/);
     assert.match(read("mobile/java/com/notdxbi/dxbi/tv/Phone.kt"), /fun netBudget\(context: Context\): String = VeraNetSpeed\.budgetJson\(context\)/);
     assert.match(read("tv/java/com/notdxbi/dxbi/tv/Phone.kt"), /fun netBudget\(context: Context\): String = VeraNetSpeed\.budgetJson\(context\)/);
-    assert.match(main("PlayerActivity.kt"), /extras\?\.bandwidthFailed\(\) == true && hasVeraSpare\(stream\)\) "ERROR_CODE_IO_VERA_BANDWIDTH"/);
+    assert.match(main("PlayerActivity.kt"), /extras\?\.bandwidthFailed\(\) == true && veraBlamesConnection\(error\.errorCode\) && hasVeraSpare\(stream\) &&\s+!veraServerSaidNo\(stream, error\.errorCode, error\.cause, veraOnline\(\)\)\) "ERROR_CODE_IO_VERA_BANDWIDTH"/);
     assert.ok(read("main/java/com/notdxbi/dxbi/tv/playback/VeraNetSpeed.kt").includes("internal object VeraNetSpeed"));
     assert.match(read("main/java/com/notdxbi/dxbi/tv/phone/ui/settings/VeraSettingsCatalog.kt"), /"veraMaxRate", "veraAdaptiveRate", "veraHdrScreen"[\s\S]{0,200}Group\("Torrents"[^\n]*\n\s*Group\("Reset", listOf\("go\.forgetSpeeds", "go\.forgetFails"\)\)\),/);
 

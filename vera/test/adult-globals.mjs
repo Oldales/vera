@@ -9,6 +9,7 @@ const SAFETY = [
   "veraAdultDenial", "veraAdultFound", "veraAdultOptIn", "veraAdultPass", "veraAdultPassHolds", "veraAdultStored", "veraAdultTitleClass", "veraAdultTitleMarked", "veraAdultVerdict",
 ];
 const NORMALIZE = [
+  "veraAdultTitleOf",
   "veraAdultStreamText", "veraAdultTitleLookup", "veraItemAdultVerdict", "veraPlayerLinkRoute", "veraPlayerLinkStream",
   "veraNamedPool", "veraPlayerLinkVerdict", "veraReadyMeta", "veraStreamAdultMarked", "veraStreamAdultVerdict", "veraStreamMatchesVideo", "veraStreamRowCheck",
 ];

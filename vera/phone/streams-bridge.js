@@ -96,8 +96,7 @@
         // (and the best one in each quality Play offers there: castQualityPick in PickerSpec.lean)
         const veraCastQualities = [];
         if (veraCasting) {
-          const hasRightFilm = items.some((x) => !(x.d && x.d.offTitle) && isUsableStream(x, baseOptions.torrents) && (typeof veraPick.decodes !== "function" || veraPick.decodes(x.d)));
-          const castableItems = items.filter((x) => veraCastable(x) && (!hasRightFilm || !(x.d && x.d.offTitle)));
+          const castableItems = items.filter((x) => veraCastable(x) && !x.d?.offTitle);
           if (castableItems.length === items.length && items.length > 0) {
             veraCastSel = sel;
           } else if (castableItems.length > 0) {
@@ -226,7 +225,7 @@
           const here = veraAudioKey(hash);
           const items = all.filter((x) => kept.has(x) || veraAudioKey(x.st?.deepLinks?.player) === here);
           return {
-            items, viewer, videoId, options,
+            items, viewer, videoId, options, adult: veraAdultTitleMarked(meta),
             opts: {
               playing: hash, torrents: !!options.torrents, desired: Array.isArray(options.desiredLangs) ? options.desiredLangs : [],
               allowed: (x) => veraItemAdultVerdict(x, meta, { videoId }) === "allow",
@@ -273,10 +272,10 @@
         if (items.length) quickPlay.veraAudioKept = { items, state, options, videoId, viewer };
         return of(items, state, options);
       },
-      // [{ name, code, region }]: what other copies speak
+      // [{ name, code, region }]: what other copies speak; null when there was no list to look in
       async veraAudioElsewhere(what) {
         const list = await this.veraAudioList(what);
-        return list ? veraAudioLanguages(list.items, list.opts) : [];
+        return list ? veraAudioLanguages(list.items, list.opts) : null;
       },
       // One of them, picked: the copies whose sound to try ({ url, headers }) and the player link to go on with when none
       // can be used. Asked at the tap, so that the 18+ setting is the one now. [without]: those opened that don't have it.
@@ -289,6 +288,83 @@
         // (a link that turns out dead has another copy in the same quality play instead: that one must speak it too)
         quickPlay.veraAudioWish = link ? { link: veraAudioKey(link), name, viewer: list.viewer, lacking } : null;
         return { copies: veraAudioCopies(list.items, name, list.opts), link: link && !link.startsWith("#") ? "#" + link : link };
+      },
+      // The copy a loading screen's button would start, asked before the button shows (PreparedSwitchSpec.lean).
+      // [kind] "source": the same quality from another server. "lighter": the first of the page's lighter streams that fits
+      // [measuredMbps], else the lightest there is. { picked, probesUsed }; picked null: no button.
+      async veraPrepareSwitch(what, kind, opts = {}) {
+        const none = { picked: null, probesUsed: 0 };
+        const ps = phoneStreams;
+        const sel = ps?.state?.selected;
+        const videoId = sel?.streamPath?.id;
+        if (!videoId || videoId !== what?.videoId) return none;
+        const viewer = window.__dxbi?.veraViewer?.() || "";
+        const adultOn = veraAdultOptIn();
+        const mp = sel.metaPath;
+        const isCurrent = () => (window.__dxbi?.veraViewer?.() || "") === viewer && veraAdultOptIn() === adultOn &&
+          !(restrict.kidsAge() && !restrict.unlocked && mp && restrict.isHidden(mp.type, mp.id));
+        if (!isCurrent()) return none;
+        const hash = (l) => (String(l).startsWith("#") ? String(l) : `#${l}`);
+        const key = (l) => hash(l).split("?")[0];
+        const linkOf = (x) => key(x.st.deepLinks.player);
+        const now = ps.items.find((x) => linkOf(x) === key(what.hash));
+        if (!now || now.torrent) return none;
+        const veraMeta = veraReadyMeta(ps.state);
+        const checkAllowed = (x) => (veraStreamRules.hidden(x) ? "deny" : veraItemAdultVerdict(x, veraMeta, { videoId }));
+        const tried = (opts.tried || []).map(key);
+        const resolvedOf = (url) => veraLink.resolved(url || "");
+        const sameServer = opts.reason === "zero_bytes";
+        const isSource = kind === "source";
+        // (a language they picked in the player's Audio menu: another copy has to speak it too, as in veraQualityLink)
+        const asked = quickPlay.veraAudioWish;
+        const wish = asked && asked.link === veraAudioKey(what.hash) && asked.viewer === viewer ? asked : null;
+        const speaks = (x) => !wish || ((x.d.langs || []).includes(wish.name) && !wish.lacking(x));
+        let candidates;
+        let lightest = false;
+        if (isSource) {
+          const tier = (x) => veraPick.langFit(x.d, ps.options).tier;
+          const failed = veraLast.failedNow(videoId);
+          const file = veraPick.mirrorKey(now);
+          // (none that would start a download with the account, in a worse language, or of several episodes)
+          candidates = rankSourceCandidates(ps.items.filter((x) => isUsableStream(x, false) && !failed(x.st.deepLinks.player) && speaks(x) &&
+            (x.d.instant || !now.d.instant) && (!x.d.multiEp || now.d.multiEp) && veraPick.playable(x.d) && tier(x) >= tier(now)), now, {
+            tried, resolvedOf, sameServer,
+            sameFile: (x) => !!file && veraPick.mirrorKey(x) === file && veraPick.mirrorSizesAgree(now, x),
+            orderFn: (l) => veraPick.order(l, { ...ps.options, torrents: false }),
+          });
+        } else {
+          const list = (window.__dxbi?.veraLighterStreams?.(videoId, hash(what.hash)) || []).filter((c) => !tried.includes(key(c.link)))
+            .map((c) => ps.items.find((x) => linkOf(x) === key(c.link))).filter((x) => x && speaks(x));
+          const tenths = (n) => Math.round((Number(n) || 0) * 10);
+          const fitting = list.filter((x) => tenths(x.d.rate) * 100 <= tenths(opts.measuredMbps) * (Number(opts.percent) || 0));
+          lightest = !fitting.length;
+          candidates = lightest ? list.slice(-1) : fitting;
+        }
+        const { picked, resolvedUrl, probesUsed } = await prepareSwitchCandidate({
+          candidates, prober: veraLink, checkAllowed, isCurrent, playbackProbesUsed: Number(opts.playbackProbesUsed) || 0,
+          // (the line is free when a server sends nothing: a second copy gets its turn too)
+          ...(isSource ? { perProbeMs: 3000 } : {}),
+          accepts: (x, resolved) => !isSource || veraCompareSource(now, resolvedOf(now.st.url), x, resolved, sameServer) > 0,
+        });
+        if (!picked) return { picked: null, probesUsed };
+        const link = hash(picked.st.deepLinks.player);
+        const last = await veraPlayerLinkVerdict(link, { meta: veraMeta, destinations: resolvedUrl ? [resolvedUrl] : [] });
+        if (last.verdict !== "allow" || !isCurrent()) return { picked: null, probesUsed };
+        const mbps = Math.round(picked.d.rate * 10) / 10 || 0;
+        return { picked: { link, label: quickPlay.label(picked.d), res: picked.d.res || 0, mbps, sameRes: picked.d.res > 0 && picked.d.res === now.d.res, lightestFallback: lightest }, probesUsed };
+      },
+      // MKV copies that may lend text subtitles ({ url, headers }), ranked best first, those in what.opened in front. Reuses veraAudioList so 18+,
+      // viewer match, episode match, CAM, clip, offTitle, and cached-only rules match borrowed audio exactly.
+      async veraSubtitleCopies(what) {
+        const list = await this.veraAudioList(what);
+        if (!list || list.viewer !== window.__dxbi?.veraViewer?.()) return [];
+        return veraSubtitleCopies(list.items, { ...list.opts, opened: what.opened });
+      },
+      // Small copies for the pictures over the seek bar (vera/playback/seek-preview.js), and whether the title is marked 18+ by
+      // now: the player keeps no pictures of one. Null when there is no list to answer from.
+      async veraSeekPreviewCopies(what) {
+        const list = await this.veraAudioList(what);
+        return list && { copies: veraSeekPreviewCopies(list.items, list.opts), adult: list.adult };
       },
       // Playing one of those: like Just press Play, the next best are kept in case it won't play.
       // A library file: its stream from the library addon, played as this episode (so its progress

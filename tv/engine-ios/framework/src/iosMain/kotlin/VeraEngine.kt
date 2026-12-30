@@ -3,6 +3,7 @@ package engine
 import com.notdxbi.dxbi.tv.diagnostics.VeraWire
 import com.notdxbi.dxbi.tv.diagnostics.WireAnswer
 import com.notdxbi.dxbi.tv.diagnostics.WireAsk
+import com.notdxbi.dxbi.tv.phone.VeraMediaDestination
 import front.Front
 import front.FrontHost
 import front.FrontJob
@@ -24,6 +25,9 @@ class EngineFront private constructor(private val front: Front) {
     fun tell(name: String, args: String) = front.tell(name, args)
 
     companion object {
+        fun permitsMedia(path: String, title: String, adultAllowed: Boolean): Boolean =
+            VeraMediaDestination(title, adultAllowed).permits(path)
+
         /** Reads what was kept from before: never on the main thread */
         fun start(version: String, beta: Boolean, folder: String, posterPx: Float, settings: String?, app: EngineApp): EngineFront =
             EngineFront(Front.start(FrontStart(version, beta, folder, posterPx, settings), Wire(app), Host(app)))

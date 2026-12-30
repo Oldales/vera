@@ -8,7 +8,7 @@ import {
 } from "../../core/episodes.js";
 import {
   veraFold, isUsableStream, veraRate, veraRuntimeSec, veraClipOf, veraRateInfo, veraExtra,
-  veraDesiredLangs, veraTraitsOf, createStreamPicker,
+  veraDesiredLangs, veraTraitsOf, createStreamPicker, veraPick,
 } from "../../picker/core.js";
 import {
   veraEpTags, veraSeparateEps, veraIsMultiEp, veraRawFragUnsafe, veraTokenLike,
@@ -232,7 +232,7 @@ describe("vera/picker/normalize.js: episode tags, filtering, and canonical norma
 });
 
 describe("vera/picker/route-health.js: route health lifecycle and HTTP/native link probing", () => {
-  test("createRouteHealth tracks played, transient cooldown, permanent failures, and account reset", () => {
+  test("createRouteHealth tracks played, transient cooldown, failed links until their time is over, and account reset", () => {
     let now = 1_700_000_000_000;
     const store = makeKvStore();
     const rh = createRouteHealth({
@@ -257,11 +257,24 @@ describe("vera/picker/route-health.js: route health lifecycle and HTTP/native li
     now += rh.TRANSIENT_MS + 1;
     assert.equal(rh.isFailedRoute("tt1:1:1", "#/player/A"), false);
 
-    // Permanent link failure invalidates saved route
-    rh.invalidateRoute("tt1:1:1", "#/player/A");
+    // A failed link invalidates the saved route, and is skipped until its time is over
+    rh.invalidateRoute("tt1:1:1", "#/player/A", undefined, "gone");
     assert.deepEqual(rh.resumeRoute("tt1:1:1"), { link: null, withheld: true });
     assert.equal(rh.withheldWhy("tt1:1:1"), "failedRoute");
     assert.deepEqual(rh.healthyPool([itemA, itemB], "tt1:1:1"), [itemB]);
+    now += rh.GONE_MS - 1;
+    assert.deepEqual(rh.healthyPool([itemA, itemB], "tt1:1:1"), [itemB], "a moment before");
+    now += 1;
+    assert.deepEqual(rh.healthyPool([itemA, itemB], "tt1:1:1"), [itemA, itemB], "a day later");
+    assert.equal(rh.failedRouteOf("tt1:1:1"), null);
+    assert.deepEqual(rh.resumeRoute("tt1:1:1"), { link: null, withheld: true }, "the title page picks, not the old route by itself");
+    rh.invalidateRoute("tt1:1:1", "#/player/A", undefined, "broken");
+    now += rh.BROKEN_MS - 1;
+    assert.equal(rh.isFailedRoute("tt1:1:1", "#/player/A"), true, "a broken file waits longer");
+    now += 1;
+    assert.equal(rh.isFailedRoute("tt1:1:1", "#/player/A"), false);
+    assert.equal(rh.BROKEN_MS, veraPick.FAIL_EXPIRE_MS, "as long as a kind of stream this device failed to play");
+    rh.recordFailedRoute("tt1:1:1", "#/player/A");
 
     const genBefore = rh.accountGen;
     rh.resetForAccount();
@@ -429,7 +442,7 @@ describe("vera/picker/index.js: unified deep Stream Pipeline orchestration", () 
     assert.equal(result.bad.size, 1);
     assert.deepEqual(probed, ["https://cdn.example/dead-4k.mkv", "https://cdn.example/good-4k.mkv"]);
 
-    // Recording permanent failure removes route from next selectStreams pick
+    // A failed link isn't the next selectStreams pick
     pipeline.routeHealth.invalidateRoute("tt200:1:1", "#/player/good4k");
     const afterFail = pipeline.selectStreams({ items, videoId: "tt200:1:1", options: { limit: Infinity, torrents: true } });
     assert.equal(afterFail.failed.length, 1);

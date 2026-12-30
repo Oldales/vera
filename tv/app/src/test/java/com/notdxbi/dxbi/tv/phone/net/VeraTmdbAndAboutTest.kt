@@ -408,6 +408,33 @@ class VeraTmdbAndAboutTest {
     }
 
     @Test
+    fun adultLookupCannotReplayAPersonOrFallBackToAnotherPoster() = runBlocking {
+        LocalHttpServer { _, path, _, _, _ ->
+            when {
+                path.startsWith("/3/person/77") -> jsonResp(200, """{"id":77,"name":"Fixture","adult":true,"biography":"Hidden"}""")
+                path.startsWith("/3/search/person") -> jsonResp(200, """{"results":[{"id":77,"name":"Fixture","adult":true,"popularity":20}]}""")
+                path.startsWith("/3/find/tt9003") -> jsonResp(200, """{"movie_results":[{"id":88,"adult":true,"poster_path":"/hidden.jpg"}]}""")
+                else -> jsonResp(404, "{}")
+            }
+        }.use { srv ->
+            val tmdb = VeraTmdbClient(
+                settings = { PluginSettings(tmdbKey = "k") },
+                diskCache = null,
+                baseUrl = "http://127.0.0.1:${srv.port}/3",
+                imageBase = "https://img.test/t/p",
+                clientOverride = freshHttp(),
+            )
+            assertNull(tmdb.personInfo(null, "Fixture"))
+            assertTrue(tmdb.searchShortcuts("Fixture").isEmpty())
+            assertNull(tmdb.personInfo(77, "Fixture"))
+            assertEquals("Hidden", tmdb.personInfo(77, "Fixture", includeAdult = true)?.optString("bio"))
+            assertNull(tmdb.personInfo(77, "Fixture"))
+            assertNull(tmdb.posterUrl("movie", "tt9003") { "unsafe fallback" })
+            assertEquals("https://img.test/t/p/w342/hidden.jpg", tmdb.posterUrl("movie", "tt9003", includeAdult = true))
+        }
+    }
+
+    @Test
     fun tmdbShortcutsPersonAndBrandInfoMatchJsRules() = runBlocking {
         LocalHttpServer { _, path, _, _, _ ->
             when {
@@ -811,7 +838,7 @@ class VeraTmdbAndAboutTest {
             val partial = aboutClient.about("movie", "tt0133093")
             assertNotNull(partial)
             assertNull(partial!!.opt("heroPoster").takeIf { it != JSONObject.NULL })
-            val cacheKey = "veraAbout:v9:movie:tt0133093:t${VeraPluginSettings.fingerprint("tmdb_k1")}"
+            val cacheKey = "veraAbout:v10:movie:tt0133093:t${VeraPluginSettings.fingerprint("tmdb_k1")}"
             assertNull(disk.getJsonObject(cacheKey))
 
             // Recover TMDB and force Locale.FRANCE to confirm "." decimal formatting
@@ -955,7 +982,7 @@ class VeraTmdbAndAboutTest {
             assertEquals(1, tvmazeSeasonHits.get())
 
             // Advance past 20h -> JWT expires and /login is called again
-            val seriesKey = "veraAbout:v9:series:tt1111111:v${VeraPluginSettings.fingerprint("tvdb_secret_key")}"
+            val seriesKey = "veraAbout:v10:series:tt1111111:v${VeraPluginSettings.fingerprint("tvdb_secret_key")}"
             now += 2L * 3_600_000L
             disk.remove(seriesKey)
             client1.about("series", "tt1111111")
@@ -988,6 +1015,7 @@ class VeraTmdbAndAboutTest {
     @Test
     fun aboutClientPutsAnilistsMainStudioFirstForAnimeAndKeepsFailedAnswersBriefly() = runBlocking {
         val anilistHits = AtomicInteger(0)
+        val tvmazeHits = AtomicInteger(0)
         val tvmazeDown = AtomicReference(true)
         var now = 5_000_000L
         LocalHttpServer { method, path, _, body, _ ->
@@ -1014,7 +1042,10 @@ class VeraTmdbAndAboutTest {
                     assertTrue(body.contains("studios(isMain:true)"))
                     jsonResp(200, """{"data":{"Media":{"studios":{"nodes":[{"name":"MADHOUSE"}]}}}}""")
                 }
-                path.startsWith("/lookup/shows") -> if (tvmazeDown.get()) jsonResp(503, "{}") else jsonResp(404, "{}")
+                path.startsWith("/lookup/shows") -> {
+                    tvmazeHits.incrementAndGet()
+                    if (tvmazeDown.get()) jsonResp(503, "{}") else jsonResp(404, "{}")
+                }
                 else -> jsonResp(404, "{}")
             }
         }.use { srv ->
@@ -1039,7 +1070,7 @@ class VeraTmdbAndAboutTest {
                 clientOverride = freshHttp(),
                 clock = { now },
             )
-            val key = "veraAbout:v9:series:tt22248376:t${VeraPluginSettings.fingerprint("tmdb_k1")}"
+            val key = "veraAbout:v10:series:tt22248376:t${VeraPluginSettings.fingerprint("tmdb_k1")}"
 
             // (no network from TMDB, so TVMaze is asked) TVMaze down (503): the answer comes, but isn't kept on disk; the next ask within 30 min uses it
             val anime = client.about("series", "tt22248376")!!
@@ -1047,23 +1078,120 @@ class VeraTmdbAndAboutTest {
             val cos = anime.getJSONArray("companies")
             assertEquals(listOf(12, 10, 11), (0 until cos.length()).map { cos.getJSONObject(it).getInt("id") })
             assertEquals(1, anilistHits.get())
+            assertEquals(1, tvmazeHits.get())
             assertNull(disk.getJsonObject(key))
             client.about("series", "tt22248376")
             assertEquals(1, anilistHits.get())
+            assertEquals(1, tvmazeHits.get())
 
-            // 30 minutes on, TVMaze answers 404 (no such show): asked again and kept on disk
+            // 30 minutes on, TVMaze answers 404 (no such show): About re-runs and saves to disk, while AniList's cached studio avoids a 2nd GraphQL hit
             now += 31L * 60_000L
             tvmazeDown.set(false)
-            client.about("series", "tt22248376")
-            assertEquals(2, anilistHits.get())
+            val animeRetry = client.about("series", "tt22248376")!!
+            assertEquals(2, tvmazeHits.get())
+            assertEquals(1, anilistHits.get())
+            assertEquals(12, animeRetry.getJSONArray("companies").getJSONObject(0).getInt("id"))
             assertNotNull(disk.getJsonObject(key))
 
             // Western animation: not anime, TMDB's order, AniList not asked
             val arcane = client.about("series", "tt11126994")!!
             assertFalse(arcane.getBoolean("anime"))
             assertEquals("Riot Games", arcane.getJSONArray("companies").getJSONObject(0).getString("name"))
-            assertEquals(2, anilistHits.get())
+            assertEquals(1, anilistHits.get())
         }
+    }
+
+    /**
+     * About for an anime whose static catalog entry carries [mainStudios] (null = a build from before the field):
+     * its companies in order, and how often AniList was asked. TMDB's details are only asked for once the catalog
+     * entry is there (its `/find` waits for them), so the order of answers is the same on every run.
+     */
+    private suspend fun aboutCompaniesWithCatalogStudios(folder: String, mainStudios: String?, companies: String): Pair<List<String>, Int> {
+        val anilistHits = AtomicInteger(0)
+        val detailAsked = java.util.concurrent.CountDownLatch(1)
+        val studios = if (mainStudios == null) "" else ",\"mainStudios\":$mainStudios"
+        val shardPath = "/s/v1/t/${VeraCatalogClient.shardOf("tt22248376", 12)}.json"
+        LocalHttpServer { method, path, _, _, _ ->
+            when {
+                path == shardPath -> jsonResp(
+                    200,
+                    """{"tt22248376":{"id":"tt22248376","catalogId":"tv:7","media":"tv","tmdbId":7,"isAnime":true$studios}}""",
+                )
+                path.startsWith("/meta/series/tt22248376.json") -> jsonResp(200, """{"meta":{"name":"Frieren","cast":[]}}""")
+                path.startsWith("/3/find/tt22248376") -> {
+                    detailAsked.await(3, java.util.concurrent.TimeUnit.SECONDS)
+                    jsonResp(200, """{"tv_results":[{"id":7}],"movie_results":[]}""")
+                }
+                path.startsWith("/3/tv/7?") -> {
+                    detailAsked.countDown()
+                    jsonResp(
+                        200,
+                        """{"id":7,"genres":[{"id":16}],"original_language":"ja","origin_country":["JP"],
+                          "credits":{"cast":[{"id":1,"name":"Atsumi Tanezaki","profile_path":"/a.jpg"}]},
+                          "seasons":[{"season_number":1,"poster_path":"/s1.jpg"}],
+                          "networks":[{"id":1,"name":"Nippon TV"}],
+                          "production_companies":$companies}""",
+                    )
+                }
+                method == "POST" && path == "/graphql" -> {
+                    anilistHits.incrementAndGet()
+                    jsonResp(200, """{"data":{"Media":{"studios":{"nodes":[{"name":"MADHOUSE"}]}}}}""")
+                }
+                else -> jsonResp(404, "{}")
+            }
+        }.use { srv ->
+            val base = "http://127.0.0.1:${srv.port}"
+            val disk = VeraDiskCache(tmp.newFolder(folder))
+            val settings = PluginSettings(tmdbKey = "tmdb_k1")
+            val client = VeraAboutClient(
+                settings = { settings },
+                tmdb = VeraTmdbClient(
+                    settings = { settings },
+                    diskCache = disk,
+                    baseUrl = "$base/3",
+                    imageBase = "https://img.test/t/p",
+                    clientOverride = freshHttp(),
+                ),
+                tvdb = VeraTvdbClient({ settings }, disk, clientOverride = freshHttp()),
+                diskCache = disk,
+                cinemetaBase = base,
+                tvmazeBase = base,
+                imageBase = "https://img.test/t/p",
+                anilistUrl = "$base/graphql",
+                clientOverride = freshHttp(),
+                catalog = VeraCatalogClient(diskCache = disk, baseUrl = base, staticBaseUrl = base, clientOverride = freshHttp()),
+            )
+            val about = client.about("series", "tt22248376")!!
+            assertTrue(about.getBoolean("anime"))
+            val cos = about.getJSONArray("companies")
+            return (0 until cos.length()).map { cos.getJSONObject(it).getString("name") } to anilistHits.get()
+        }
+    }
+
+    @Test
+    fun aboutClientTakesTheMainStudioFromTheStaticCatalogWithoutAskingAnilist() = runBlocking {
+        val madhouse = """[{"id":10,"name":"Aniplex"},{"id":11,"name":"TOHO"},{"id":12,"name":"Madhouse Inc."}]"""
+        assertEquals(
+            listOf("Madhouse Inc.", "Aniplex", "TOHO") to 0,
+            aboutCompaniesWithCatalogStudios("studio_static", """["Madhouse"]""", madhouse),
+        )
+        // Two studios over the seasons: the main season's leads, whatever TMDB's order
+        assertEquals(
+            listOf("WIT STUDIO", "MAPPA", "Pony Canyon") to 0,
+            aboutCompaniesWithCatalogStudios(
+                "studio_two",
+                """["Wit Studio","MAPPA"]""",
+                """[{"id":20,"name":"MAPPA"},{"id":21,"name":"Pony Canyon"},{"id":22,"name":"WIT STUDIO"}]""",
+            ),
+        )
+    }
+
+    @Test
+    fun aboutClientAsksAnilistWhenTheStaticCatalogHasNoMainStudios() = runBlocking {
+        val madhouse = """[{"id":10,"name":"Aniplex"},{"id":11,"name":"TOHO"},{"id":12,"name":"Madhouse Inc."}]"""
+        val expected = listOf("Madhouse Inc.", "Aniplex", "TOHO") to 1
+        assertEquals(expected, aboutCompaniesWithCatalogStudios("studio_old", null, madhouse))
+        assertEquals(expected, aboutCompaniesWithCatalogStudios("studio_empty", "[]", madhouse))
     }
 
     @Test
@@ -1393,7 +1521,7 @@ class VeraTmdbAndAboutTest {
             assertTrue("stopped waiting for TMDB at about 4 s (well before its 6 s answer), took $took ms", took in 3_500L..5_900L)
             assertEquals("https://artworks.thetvdb.com/tvdb_poster_1.jpg", slow.getString("heroPoster"))
             assertEquals("https://artworks.thetvdb.com/tvdb_logo_1.png", slow.getString("logo"))
-            assertNull(disk.getJsonObject("veraAbout:v9:series:tt0200001:$fp"))
+            assertNull(disk.getJsonObject("veraAbout:v10:series:tt0200001:$fp"))
             assertTrue(slow.getBoolean("withoutTmdb"))
             // ...nor kept in memory: asked again, TMDB is asked again (and still too slow: TVDB's again)
             val t1 = System.currentTimeMillis()
@@ -1503,6 +1631,221 @@ class VeraTmdbAndAboutTest {
             client.clearMemory()
             assertNotNull("the page still gets its About", page.await())
             assertEquals("asked again with the new keys", 2, hits.get())
+        }
+    }
+
+    @Test
+    fun aboutClientAnimeEarlyEmitEagerTvdbAndAnilist429DoesNotBlockDiskCache() = runBlocking {
+        val tmdbFinishedAt = java.util.concurrent.atomic.AtomicLong(0L)
+        val tvdbStartedAt = java.util.concurrent.atomic.AtomicLong(0L)
+        val anilistHits = AtomicInteger(0)
+        val releaseTvdb = java.util.concurrent.CountDownLatch(1)
+        val earlyFired = java.util.concurrent.CountDownLatch(1)
+        val earlySnapshot = AtomicReference<JSONObject?>(null)
+        var now = 9_000_000L
+        val tShardPath = "/s/v1/t/${VeraCatalogClient.shardOf("tt21209876", 12)}.json"
+        val tShardSinglePath = "/s/v1/t/${VeraCatalogClient.shardOf("tt21209877", 12)}.json"
+        LocalHttpServer { method, path, _, _, _ ->
+            when {
+                path == tShardPath -> jsonResp(
+                    200,
+                    """{"tt21209876":{"id":"tt21209876","catalogId":"tv:127532","media":"tv","tmdbId":127532,"tvdbId":389597,"isAnime":true}}""",
+                )
+                path == tShardSinglePath -> jsonResp(
+                    200,
+                    """{"tt21209877":{"id":"tt21209877","catalogId":"tv:127533","media":"tv","tmdbId":127533,"tvdbId":389598,"isAnime":true}}""",
+                )
+                path.startsWith("/meta/series/tt21209876.json") -> jsonResp(200, """{"meta":{"name":"Solo Leveling","cast":[]}}""")
+                path.startsWith("/meta/series/tt21209877.json") -> jsonResp(200, """{"meta":{"name":"Single Poster Anime","cast":[]}}""")
+                path.startsWith("/3/find/tt21209876") -> {
+                    Thread.sleep(60)
+                    jsonResp(200, """{"tv_results":[{"id":127532}],"movie_results":[]}""")
+                }
+                path.startsWith("/3/find/tt21209877") -> {
+                    Thread.sleep(60)
+                    jsonResp(200, """{"tv_results":[{"id":127533}],"movie_results":[]}""")
+                }
+                path.startsWith("/3/tv/127532?") -> {
+                    Thread.sleep(250)
+                    tmdbFinishedAt.set(System.currentTimeMillis())
+                    jsonResp(
+                        200,
+                        """{"id":127532,"genres":[{"id":16}],"original_language":"ja","origin_country":["JP"],
+                          "credits":{"cast":[{"id":1,"name":"Taito Ban","profile_path":"/tb.jpg"}]},
+                          "seasons":[{"season_number":1,"poster_path":"/s1.jpg"}],
+                          "networks":[{"id":1,"name":"Tokyo MX"}],
+                          "production_companies":[{"id":10,"name":"Aniplex"},{"id":11,"name":"A-1 Pictures"}],
+                          "images":{"posters":[
+                            {"file_path":"/wide1.jpg","iso_639_1":null,"width":1000,"aspect_ratio":0.667,"vote_average":5.5,"vote_count":10},
+                            {"file_path":"/wide2.jpg","iso_639_1":null,"width":1200,"aspect_ratio":0.667,"vote_average":5.4,"vote_count":8}
+                          ],"logos":[{"file_path":"/logo.png","iso_639_1":"en","vote_average":5.5}]}}""",
+                    )
+                }
+                path.startsWith("/3/tv/127533?") -> jsonResp(
+                    200,
+                    """{"id":127533,"genres":[{"id":16}],"original_language":"ja","origin_country":["JP"],
+                      "credits":{"cast":[{"id":1,"name":"VA","profile_path":"/va.jpg"}]},
+                      "seasons":[{"season_number":1,"poster_path":"/s1.jpg"}],
+                      "networks":[{"id":1,"name":"Tokyo MX"}],
+                      "production_companies":[{"id":10,"name":"Studio A"}],
+                      "images":{"posters":[
+                        {"file_path":"/only1.jpg","iso_639_1":null,"width":1000,"aspect_ratio":0.667,"vote_average":5.5,"vote_count":10}
+                      ],"logos":[{"file_path":"/logo2.png","iso_639_1":"en","vote_average":5.5}]}}""",
+                )
+                method == "POST" && path == "/v4/login" -> jsonResp(200, """{"data":{"token":"jwt_tok"}}""")
+                path == "/v4/series/389597/extended" -> {
+                    tvdbStartedAt.compareAndSet(0L, System.currentTimeMillis())
+                    releaseTvdb.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                    jsonResp(200, """{"data":{"artworks":[{"type":2,"language":"","image":"https://artworks.thetvdb.com/tvdb_sl.jpg","width":1000,"score":9.0}]}}""")
+                }
+                path == "/v4/series/389598/extended" -> {
+                    Thread.sleep(150)
+                    jsonResp(200, """{"data":{"artworks":[{"type":2,"language":"","image":"https://artworks.thetvdb.com/tvdb_sp.jpg","width":1000,"score":9.0}]}}""")
+                }
+                method == "POST" && path == "/graphql" -> {
+                    anilistHits.incrementAndGet()
+                    jsonResp(429, """{"errors":[{"message":"Too Many Requests."}]}""")
+                }
+                else -> jsonResp(404, "{}")
+            }
+        }.use { srv ->
+            val disk = VeraDiskCache(tmp.newFolder("anime_fast_about"), clock = { now })
+            val settings = PluginSettings(tmdbKey = "tmdb_k", tvdbKey = "tvdb_k")
+            val catalog = VeraCatalogClient(
+                diskCache = disk,
+                baseUrl = "http://127.0.0.1:${srv.port}",
+                staticBaseUrl = "http://127.0.0.1:${srv.port}",
+                clientOverride = freshHttp(),
+                clock = { now },
+            )
+            val tmdb = VeraTmdbClient(
+                settings = { settings },
+                diskCache = disk,
+                baseUrl = "http://127.0.0.1:${srv.port}/3",
+                imageBase = "https://img.test/t/p",
+                clientOverride = freshHttp(),
+            )
+            val tvdb = VeraTvdbClient(
+                settings = { settings },
+                diskCache = disk,
+                baseUrl = "http://127.0.0.1:${srv.port}/v4",
+                clientOverride = freshHttp(),
+                clock = { now },
+            )
+            val client = VeraAboutClient(
+                settings = { settings },
+                tmdb = tmdb,
+                tvdb = tvdb,
+                diskCache = disk,
+                cinemetaBase = "http://127.0.0.1:${srv.port}",
+                tvmazeBase = "http://127.0.0.1:${srv.port}",
+                imageBase = "https://img.test/t/p",
+                anilistUrl = "http://127.0.0.1:${srv.port}/graphql",
+                clientOverride = freshHttp(),
+                clock = { now },
+                catalog = catalog,
+            )
+
+            // 1. Anime with >=2 wide TMDB posters: onEarly fires BEFORE slow TVDB releases, TVDB started eagerly
+            //    from static `isAnime = true`, and AniList 429 does NOT block the 3-day disk cache.
+            val job = async(Dispatchers.IO) {
+                client.about("series", "tt21209876") { early ->
+                    earlySnapshot.set(early)
+                    earlyFired.countDown()
+                }
+            }
+            assertTrue(
+                "onEarly must fire before slow TVDB finishes (recorded=${srv.recorded.map { "${it.method} ${it.path}" }})",
+                earlyFired.await(2, java.util.concurrent.TimeUnit.SECONDS),
+            )
+            val early = earlySnapshot.get()!!
+            assertEquals("https://img.test/t/p/w780/wide1.jpg", early.getString("heroPoster"))
+            assertEquals(2, early.getJSONArray("heroPosters").length())
+            assertTrue(
+                "TVDB should have started eagerly while TMDB was in flight (recorded=${srv.recorded.map { "${it.method} ${it.path}" }})",
+                tvdbStartedAt.get() > 0L,
+            )
+            assertTrue("TVDB should start before or right around TMDB finish, not after 1.5s hedge", tvdbStartedAt.get() <= tmdbFinishedAt.get() + 200L)
+
+            releaseTvdb.countDown()
+            val full = job.await()!!
+            assertEquals(3, full.getJSONArray("heroPosters").length())
+            val key = "veraAbout:v10:series:tt21209876:t${VeraPluginSettings.fingerprint("tmdb_k")}:v${VeraPluginSettings.fingerprint("tvdb_k")}"
+            assertNotNull("AniList 429 must NOT mark About shaky or skip disk cache", disk.getJsonObject(key))
+            assertEquals(1, anilistHits.get())
+
+            // 2. Anime with only 1 wide TMDB poster while TVDB runs: onEarly omits heroPosters so TVDB's
+            //    alternative isn't preempted, then final About includes both TMDB + TVDB posters.
+            val singleEarly = AtomicReference<JSONObject?>(null)
+            val singleFull = client.about("series", "tt21209877") { singleEarly.set(it) }!!
+            assertNotNull(singleEarly.get())
+            assertEquals(0, singleEarly.get()!!.getJSONArray("heroPosters").length())
+            assertEquals(2, singleFull.getJSONArray("heroPosters").length())
+            assertEquals("AniList 429 cooldown suppresses repeat calls within 60s", 1, anilistHits.get())
+        }
+    }
+
+    @Test
+    fun aboutClientPrefetchJoinerReceivesStoredEarlySnapshotBeforeTvdbFinishes() = runBlocking {
+        val tmdbDone = java.util.concurrent.CountDownLatch(1)
+        val releaseTvdb = java.util.concurrent.CountDownLatch(1)
+        val joinerEarlyLatch = java.util.concurrent.CountDownLatch(1)
+        val joinerEarly = AtomicReference<JSONObject?>(null)
+        LocalHttpServer { method, path, _, _, _ ->
+            when {
+                path.startsWith("/meta/series/tt22248377.json") -> jsonResp(200, """{"meta":{"name":"Prefetch Anime","cast":[]}}""")
+                path.startsWith("/3/find/tt22248377") -> jsonResp(200, """{"tv_results":[{"id":555}],"movie_results":[]}""")
+                path.startsWith("/3/tv/555?") -> jsonResp(
+                    200,
+                    """{"id":555,"genres":[{"id":16}],"original_language":"ja","origin_country":["JP"],
+                      "credits":{"cast":[{"id":1,"name":"VA","profile_path":"/v.jpg"}]},
+                      "seasons":[{"season_number":1,"poster_path":"/s1.jpg"}],
+                      "networks":[{"id":1,"name":"Tokyo MX"}],
+                      "production_companies":[{"id":10,"name":"Studio A"}],
+                      "images":{"posters":[
+                        {"file_path":"/w1.jpg","iso_639_1":null,"width":1000,"aspect_ratio":0.667,"vote_average":5.5,"vote_count":10},
+                        {"file_path":"/w2.jpg","iso_639_1":null,"width":1200,"aspect_ratio":0.667,"vote_average":5.4,"vote_count":8}
+                      ],"logos":[{"file_path":"/logo.png","iso_639_1":"en","vote_average":5.5}]}}""",
+                )
+                method == "POST" && path == "/v4/login" -> jsonResp(200, """{"data":{"token":"jwt_p"}}""")
+                path.startsWith("/v4/search/remoteid/tt22248377") -> jsonResp(200, """{"data":[{"series":{"id":999}}]}""")
+                path == "/v4/series/999/extended" -> {
+                    tmdbDone.countDown()
+                    releaseTvdb.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                    jsonResp(200, """{"data":{"artworks":[{"type":2,"language":"","image":"https://artworks.thetvdb.com/p999.jpg","width":1000,"score":9.0}]}}""")
+                }
+                else -> jsonResp(404, "{}")
+            }
+        }.use { srv ->
+            val disk = VeraDiskCache(tmp.newFolder("prefetch_join_about"))
+            val settings = PluginSettings(tmdbKey = "tmdb_p", tvdbKey = "tvdb_p")
+            val tmdb = VeraTmdbClient({ settings }, disk, baseUrl = "http://127.0.0.1:${srv.port}/3", imageBase = "https://img.test/t/p", clientOverride = freshHttp())
+            val tvdb = VeraTvdbClient({ settings }, disk, baseUrl = "http://127.0.0.1:${srv.port}/v4", clientOverride = freshHttp())
+            val client = VeraAboutClient(
+                settings = { settings },
+                tmdb = tmdb,
+                tvdb = tvdb,
+                diskCache = disk,
+                cinemetaBase = "http://127.0.0.1:${srv.port}",
+                tvmazeBase = "http://127.0.0.1:${srv.port}",
+                imageBase = "https://img.test/t/p",
+                clientOverride = freshHttp(),
+            )
+            // Prefetch starts with no onEarly listener; TMDB finishes and TVDB blocks.
+            val prefetch = async(Dispatchers.IO) { client.about("series", "tt22248377") }
+            assertTrue("TVDB should be reached after TMDB finishes", tmdbDone.await(3, java.util.concurrent.TimeUnit.SECONDS))
+            // Title page joins the in-flight prefetch and must get the stored early snapshot immediately.
+            val page = async(Dispatchers.IO) {
+                client.about("series", "tt22248377") { snap ->
+                    joinerEarly.set(snap)
+                    joinerEarlyLatch.countDown()
+                }
+            }
+            assertTrue("page joining an in-flight prefetch must receive stored early snapshot before TVDB finishes", joinerEarlyLatch.await(2, java.util.concurrent.TimeUnit.SECONDS))
+            assertEquals("https://img.test/t/p/w780/w1.jpg", joinerEarly.get()!!.getString("heroPoster"))
+            releaseTvdb.countDown()
+            assertEquals(3, page.await()!!.getJSONArray("heroPosters").length())
+            assertNotNull(prefetch.await())
         }
     }
 
@@ -2284,27 +2627,27 @@ class VeraTmdbAndAboutTest {
                 path.startsWith("/3/find/tt1305826") -> jsonResp(200, """{"tv_results":[{"id":15260,"name":"Adventure Time","first_air_date":"2010-04-05","poster_path":"/at.jpg"}],"movie_results":[]}""")
                 path.startsWith("/3/find/tt11165358") -> jsonResp(200, """{"tv_results":[{"id":94810,"name":"Adventure Time: Distant Lands","first_air_date":"2020-06-25","poster_path":"/dl.jpg"}],"movie_results":[]}""")
                 path.startsWith("/3/find/tt15248880") -> jsonResp(200, """{"tv_results":[{"id":131378,"name":"Adventure Time: Fionna and Cake","first_air_date":"2023-08-31","poster_path":"/fc.jpg"}],"movie_results":[]}""")
-                path.startsWith("/3/tv/246") && !path.contains("external_ids") && !path.contains("videos") -> jsonResp(
+                path.startsWith("/3/tv/246") && !path.contains("external_ids") && !path.contains("/videos") -> jsonResp(
                     200,
                     """{"id":246,"name":"Avatar: The Last Airbender","first_air_date":"2005-02-21","poster_path":"/atla.jpg","genres":[{"id":16}],"created_by":[{"id":11}],"keywords":{"results":[]},"credits":{"crew":[]},"recommendations":{"results":[]},"similar":{"results":[]}}""",
                 )
-                path.startsWith("/3/tv/33880") && !path.contains("external_ids") && !path.contains("videos") -> jsonResp(
+                path.startsWith("/3/tv/33880") && !path.contains("external_ids") && !path.contains("/videos") -> jsonResp(
                     200,
                     """{"id":33880,"name":"The Legend of Korra","first_air_date":"2012-04-14","poster_path":"/korra.jpg","genres":[{"id":16}],"created_by":[{"id":99}],"keywords":{"results":[]},"credits":{"crew":[]},"recommendations":{"results":[]},"similar":{"results":[]}}""",
                 )
-                path.startsWith("/3/tv/284833") && !path.contains("external_ids") && !path.contains("videos") -> jsonResp(
+                path.startsWith("/3/tv/284833") && !path.contains("external_ids") && !path.contains("/videos") -> jsonResp(
                     200,
                     """{"id":284833,"name":"Avatar: Seven Havens","first_air_date":"2026-10-09","poster_path":"/sh.jpg","genres":[{"id":16}],"created_by":[{"id":11}],"keywords":{"results":[]},"credits":{"crew":[]},"recommendations":{"results":[{"id":33880,"name":"The Legend of Korra","first_air_date":"2012-04-14","poster_path":"/korra.jpg","genre_ids":[16],"vote_count":2000,"vote_average":8.0}]},"similar":{"results":[]}}""",
                 )
-                path.startsWith("/3/tv/15260") && !path.contains("external_ids") && !path.contains("videos") -> jsonResp(
+                path.startsWith("/3/tv/15260") && !path.contains("external_ids") && !path.contains("/videos") -> jsonResp(
                     200,
                     """{"id":15260,"name":"Adventure Time","first_air_date":"2010-04-05","poster_path":"/at.jpg","genres":[{"id":16}],"created_by":[{"id":22}],"keywords":{"results":[]},"credits":{"crew":[]},"recommendations":{"results":[]},"similar":{"results":[]}}""",
                 )
-                path.startsWith("/3/tv/94810") && !path.contains("external_ids") && !path.contains("videos") -> jsonResp(
+                path.startsWith("/3/tv/94810") && !path.contains("external_ids") && !path.contains("/videos") -> jsonResp(
                     200,
                     """{"id":94810,"name":"Adventure Time: Distant Lands","first_air_date":"2020-06-25","poster_path":"/dl.jpg","genres":[{"id":16}],"created_by":[{"id":22}],"keywords":{"results":[]},"credits":{"crew":[]},"recommendations":{"results":[]},"similar":{"results":[]}}""",
                 )
-                path.startsWith("/3/tv/131378") && !path.contains("external_ids") && !path.contains("videos") -> jsonResp(
+                path.startsWith("/3/tv/131378") && !path.contains("external_ids") && !path.contains("/videos") -> jsonResp(
                     200,
                     """{"id":131378,"name":"Adventure Time: Fionna and Cake","first_air_date":"2023-08-31","poster_path":"/fc.jpg","genres":[{"id":16}],"created_by":[{"id":33}],"keywords":{"results":[]},"credits":{"crew":[]},"recommendations":{"results":[]},"similar":{"results":[]}}""",
                 )
@@ -2539,6 +2882,238 @@ class VeraTmdbAndAboutTest {
             assertEquals("Big Franchise", keyless.collection?.name)
             assertEquals(30, keyless.collection?.items?.size)
             assertTrue("movie:tt3000000" in keyless.collection!!.extraPinnedKeys)
+        }
+    }
+
+    @Test
+    fun aboutClientEarlyEmitRespectsCatalogOnlyAdultMarkAndSkipsWhenCatalogStillPending() = runBlocking {
+        // Case A: catalog answers within 150 ms with isAdult=true while TMDB+Cinemeta carry no adult mark.
+        // With includeAdult=false, onEarly must NOT fire and final about() must return null.
+        // Case B: catalog stalls past the 350 ms guard -> onEarly must NOT fire while catalog is still pending.
+        var catDelayMs = 80L
+        var catAdult = true
+        val tShard = VeraCatalogClient.shardOf("tt9123456", 12)
+        val srv = LocalHttpServer { _, path, _, _, _ ->
+            when {
+                path == "/s/v1/t/$tShard.json" -> {
+                    Thread.sleep(catDelayMs)
+                    jsonResp(200, """{"tt9123456":{"id":"tt9123456","catalogId":"movie:912345","media":"movie","tmdbId":912345,"imdbId":"tt9123456","isAdult":$catAdult}}""")
+                }
+                path.contains("/meta/movie/tt9123456.json") -> jsonResp(
+                    200,
+                    """{"meta":{"id":"tt9123456","type":"movie","name":"Quiet Film","releaseInfo":"2023","poster":"https://img.example/p.jpg","genres":["Drama"]}}""",
+                )
+                path.startsWith("/tmdb/find/tt9123456") -> jsonResp(200, """{"movie_results":[{"id":912345,"title":"Quiet Film","adult":false}],"tv_results":[]}""")
+                path.startsWith("/tmdb/movie/912345") -> jsonResp(
+                    200,
+                    """{"id":912345,"title":"Quiet Film","adult":false,"original_language":"en","release_date":"2023-01-01","genres":[{"id":18,"name":"Drama"}],"production_companies":[{"id":1,"name":"Studio"}],"credits":{"cast":[],"crew":[]},"images":{"posters":[{"file_path":"/p1.jpg","width":1200,"height":1800,"iso_639_1":null,"vote_average":8.0,"vote_count":50},{"file_path":"/p2.jpg","width":1200,"height":1800,"iso_639_1":null,"vote_average":7.5,"vote_count":40}],"logos":[]}}""",
+                )
+                path.startsWith("/tvdb/login") -> jsonResp(200, """{"data":{"token":"tok"}}""")
+                path.startsWith("/tvdb/") -> {
+                    Thread.sleep(450L)
+                    jsonResp(404, "{}")
+                }
+                else -> jsonResp(404, "{}")
+            }
+        }
+        srv.use { s ->
+            val settings = { PluginSettings(tmdbKey = "tk", tvdbKey = "vk") }
+            val catalog = VeraCatalogClient(null, "http://127.0.0.1:${s.port}", staticBaseUrl = "http://127.0.0.1:${s.port}", clientOverride = freshHttp())
+            val tmdb = VeraTmdbClient(settings, null, baseUrl = "http://127.0.0.1:${s.port}/tmdb", clientOverride = freshHttp())
+            val tvdb = VeraTvdbClient(settings, null, baseUrl = "http://127.0.0.1:${s.port}/tvdb", clientOverride = freshHttp())
+            val about = VeraAboutClient(
+                settings = settings,
+                tmdb = tmdb,
+                tvdb = tvdb,
+                diskCache = null,
+                cinemetaBase = "http://127.0.0.1:${s.port}",
+                tvmazeBase = "http://127.0.0.1:${s.port}/tvmaze",
+                anilistUrl = "http://127.0.0.1:${s.port}/anilist",
+                clientOverride = freshHttp(),
+                catalog = catalog,
+            )
+
+            // Case A: catalog-only adult mark with includeAdult=false -> neither early nor final leaks!
+            var earlyHits = 0
+            val ansA = about.about("movie", "tt9123456", defaultAudience = true, includeAdult = false) { earlyHits++ }
+            assertEquals("catalog-only adult title must not flash via onEarly when 18+ is off", 0, earlyHits)
+            assertNull("catalog-only adult title must be withheld when 18+ is off", ansA)
+
+            // Case B: catalog stalls well past the 350 ms guard -> early emit is skipped so unverified adult title cannot flash
+            about.clearMemory()
+            catalog.clearMemory()
+            catDelayMs = 1_400L
+            catAdult = false
+            earlyHits = 0
+            val ansB = about.about("movie", "tt9123456", defaultAudience = true, includeAdult = false) { earlyHits++ }
+            assertEquals("still-pending catalog past 350 ms guard must skip early emit", 0, earlyHits)
+            assertNotNull("final answer still resolves cleanly once catalog settles as non-adult", ansB)
+
+            // Case C: fast non-adult catalog settles inside the guard -> early emit fires once while TVDB is still running
+            about.clearMemory()
+            catalog.clearMemory()
+            catDelayMs = 40L
+            catAdult = false
+            earlyHits = 0
+            val ansC = about.about("movie", "tt9123456", defaultAudience = true, includeAdult = false) { earlyHits++ }
+            assertEquals("fast non-adult catalog must allow early emit", 1, earlyHits)
+            assertNotNull(ansC)
+        }
+    }
+
+    @Test
+    fun aboutClientEarlyEmitSendsWideOnlyProvisionalPostersAndEmitsLateWhenCatalogSettlesBeforeTvdb() = runBlocking {
+        var catDelayMs = 450L // past the 350 ms initial wait, but well before TVDB's 950 ms
+        var catAdult = false
+        val tShard = VeraCatalogClient.shardOf("tt9223456", 12)
+        val srv = LocalHttpServer { _, path, _, _, _ ->
+            when {
+                path == "/s/v1/t/$tShard.json" -> {
+                    Thread.sleep(catDelayMs)
+                    jsonResp(200, """{"tt9223456":{"id":"tt9223456","catalogId":"tv:922345","media":"tv","tmdbId":922345,"imdbId":"tt9223456","isAnime":true,"isAdult":$catAdult}}""")
+                }
+                path.contains("/meta/series/tt9223456.json") -> jsonResp(
+                    200,
+                    """{"meta":{"id":"tt9223456","type":"series","name":"Late Cat Anime","releaseInfo":"2024","genres":["Animation"],"country":"Japan"}}""",
+                )
+                path.startsWith("/tmdb/find/tt9223456") -> jsonResp(200, """{"movie_results":[],"tv_results":[{"id":922345,"name":"Late Cat Anime","adult":false}]}""")
+                path.startsWith("/tmdb/tv/922345") -> jsonResp(
+                    200,
+                    """{"id":922345,"name":"Late Cat Anime","adult":false,"original_language":"ja","origin_country":["JP"],"first_air_date":"2024-01-01","genres":[{"id":16}],"production_companies":[{"id":1,"name":"Studio A"}],"networks":[{"id":2,"name":"Net"}],"credits":{"cast":[{"id":10,"name":"VA","character":"Lead","profile_path":"/va.jpg"}],"crew":[]},"seasons":[{"season_number":1,"poster_path":"/s1.jpg"}],"images":{"posters":[{"file_path":"/wide1.jpg","width":1200,"height":1800,"aspect_ratio":0.667,"iso_639_1":null,"vote_average":8.0,"vote_count":50},{"file_path":"/wide2.jpg","width":1100,"height":1650,"aspect_ratio":0.667,"iso_639_1":null,"vote_average":7.5,"vote_count":40},{"file_path":"/narrow.jpg","width":600,"height":900,"aspect_ratio":0.667,"iso_639_1":null,"vote_average":9.0,"vote_count":60}],"logos":[{"file_path":"/logo.png","iso_639_1":"en","vote_average":8.0}]}}""",
+                )
+                path.startsWith("/tvdb/login") -> jsonResp(200, """{"data":{"token":"tok"}}""")
+                path.startsWith("/tvdb/") -> {
+                    Thread.sleep(950L)
+                    jsonResp(200, """{"data":{"artworks":[{"image":"https://artworks.thetvdb.com/tvdb1.jpg","thumbnail":"https://artworks.thetvdb.com/tvdb1_t.jpg","type":2,"language":null,"width":1000,"height":1500,"score":9000}]}}""")
+                }
+                else -> jsonResp(404, "{}")
+            }
+        }
+        srv.use { s ->
+            val settings = { PluginSettings(tmdbKey = "tk", tvdbKey = "vk") }
+            val catalog = VeraCatalogClient(null, "http://127.0.0.1:${s.port}", staticBaseUrl = "http://127.0.0.1:${s.port}", clientOverride = freshHttp())
+            val tmdb = VeraTmdbClient(settings, null, baseUrl = "http://127.0.0.1:${s.port}/tmdb", clientOverride = freshHttp())
+            val tvdb = VeraTvdbClient(settings, null, baseUrl = "http://127.0.0.1:${s.port}/tvdb", clientOverride = freshHttp())
+            val about = VeraAboutClient(
+                settings = settings,
+                tmdb = tmdb,
+                tvdb = tvdb,
+                diskCache = null,
+                cinemetaBase = "http://127.0.0.1:${s.port}",
+                tvmazeBase = "http://127.0.0.1:${s.port}/tvmaze",
+                anilistUrl = "http://127.0.0.1:${s.port}/anilist",
+                clientOverride = freshHttp(),
+                catalog = catalog,
+            )
+
+            // Slow non-adult catalog (450 ms) finishes before TVDB (950 ms) -> late early emit fires with wide-only provisional posters!
+            var earlySnap: JSONObject? = null
+            val finalAns = about.about("series", "tt9223456", defaultAudience = true, includeAdult = false) { earlySnap = it }
+            assertNotNull("late early About must emit when slow catalog finishes before TVDB", earlySnap)
+            assertTrue("early About while TVDB is pending must be marked heroProvisional", earlySnap!!.optBoolean("heroProvisional", false))
+            val earlyUrls = (0 until earlySnap!!.optJSONArray("heroPosters")!!.length()).map {
+                earlySnap!!.optJSONArray("heroPosters")!!.optJSONObject(it)!!.optString("url")
+            }
+            assertEquals("early provisional list must include only wide TMDB posters (no narrow poster)", 2, earlyUrls.size)
+            assertTrue("narrow TMDB poster must stay out of provisional list", earlyUrls.none { it.endsWith("/narrow.jpg") })
+            assertNotNull(finalAns)
+            assertFalse("final About is not provisional", finalAns!!.optBoolean("heroProvisional", false))
+
+            // Slow catalog-only adult title (450 ms) -> late early emit still respects 18+ guard and suppresses both early and final!
+            about.clearMemory()
+            catalog.clearMemory()
+            catAdult = true
+            earlySnap = null
+            val withheld = about.about("series", "tt9223456", defaultAudience = true, includeAdult = false) { earlySnap = it }
+            assertNull("slow catalog-only adult title must never flash via late early emit", earlySnap)
+            assertNull(withheld)
+        }
+    }
+
+    @Test
+    fun aboutClientLateEarlyEmitSurvivesWhileAnilistStudiosIsPendingWithoutTvdb() = runBlocking {
+        // No TVDB key, anime with 2 companies -> AniList runs (900 ms). Catalog settles at 450 ms (> 350 ms wait),
+        // so `lateEarlyJob` must stay alive through `putMainStudioFirst` and emit early About before AniList finishes.
+        val tShard = VeraCatalogClient.shardOf("tt9323456", 12)
+        val srv = LocalHttpServer { _, path, _, _, _ ->
+            when {
+                path == "/s/v1/t/$tShard.json" -> {
+                    Thread.sleep(450L)
+                    jsonResp(200, """{"tt9323456":{"id":"tt9323456","catalogId":"tv:932345","media":"tv","tmdbId":932345,"imdbId":"tt9323456","isAnime":true,"isAdult":false}}""")
+                }
+                path.contains("/meta/series/tt9323456.json") -> jsonResp(
+                    200,
+                    """{"meta":{"id":"tt9323456","type":"series","name":"Slow AniList Anime","releaseInfo":"2024","genres":["Animation"],"country":"Japan"}}""",
+                )
+                path.startsWith("/tmdb/find/tt9323456") -> jsonResp(200, """{"movie_results":[],"tv_results":[{"id":932345,"name":"Slow AniList Anime","adult":false}]}""")
+                path.startsWith("/tmdb/tv/932345") -> jsonResp(
+                    200,
+                    """{"id":932345,"name":"Slow AniList Anime","adult":false,"original_language":"ja","origin_country":["JP"],"first_air_date":"2024-01-01","genres":[{"id":16}],"production_companies":[{"id":1,"name":"Committee Alpha"},{"id":2,"name":"Studio Bones"}],"networks":[{"id":2,"name":"Net"}],"credits":{"cast":[{"id":10,"name":"VA","character":"Lead","profile_path":"/va.jpg"}],"crew":[]},"seasons":[{"season_number":1,"poster_path":"/s1.jpg"}],"images":{"posters":[{"file_path":"/wide1.jpg","width":1200,"height":1800,"aspect_ratio":0.667,"iso_639_1":null,"vote_average":8.0,"vote_count":50}],"logos":[{"file_path":"/logo.png","iso_639_1":"en","vote_average":8.0}]}}""",
+                )
+                path.startsWith("/anilist") -> {
+                    Thread.sleep(900L)
+                    jsonResp(200, """{"data":{"Media":{"studios":{"nodes":[{"name":"Studio Bones"}]}}}}""")
+                }
+                else -> jsonResp(404, "{}")
+            }
+        }
+        srv.use { s ->
+            val settings = { PluginSettings(tmdbKey = "tk", tvdbKey = "") }
+            val catalog = VeraCatalogClient(null, "http://127.0.0.1:${s.port}", staticBaseUrl = "http://127.0.0.1:${s.port}", clientOverride = freshHttp())
+            val tmdb = VeraTmdbClient(settings, null, baseUrl = "http://127.0.0.1:${s.port}/tmdb", clientOverride = freshHttp())
+            val tvdb = VeraTvdbClient(settings, null, baseUrl = "http://127.0.0.1:${s.port}/tvdb", clientOverride = freshHttp())
+            val about = VeraAboutClient(
+                settings = settings,
+                tmdb = tmdb,
+                tvdb = tvdb,
+                diskCache = null,
+                cinemetaBase = "http://127.0.0.1:${s.port}",
+                tvmazeBase = "http://127.0.0.1:${s.port}/tvmaze",
+                anilistUrl = "http://127.0.0.1:${s.port}/anilist",
+                clientOverride = freshHttp(),
+                catalog = catalog,
+            )
+
+            var earlySnap: JSONObject? = null
+            val finalAns = about.about("series", "tt9323456", defaultAudience = true, includeAdult = false) { earlySnap = it }
+            assertNotNull("late early About must emit when catalog settles while AniList is still pending", earlySnap)
+            assertFalse("without TVDB pending, early hero is not provisional", earlySnap!!.optBoolean("heroProvisional", false))
+            assertNotNull(finalAns)
+            assertEquals("Studio Bones", finalAns!!.optJSONArray("companies")!!.optJSONObject(0)!!.optString("name"))
+        }
+    }
+
+    @Test
+    fun tmdbMoreDetailBundleCoalescesConcurrentCallersAndSurvivesClearMemory() = runBlocking {
+        val hits = AtomicInteger(0)
+        val sawVideoLang = java.util.concurrent.atomic.AtomicBoolean(false)
+        val srv = LocalHttpServer { _, path, _, _, _ ->
+            if (path.startsWith("/tmdb/movie/603")) {
+                hits.incrementAndGet()
+                if (path.contains("include_video_language=en%2Cnull") && path.contains("append_to_response=keywords") && path.contains("videos")) {
+                    sawVideoLang.set(true)
+                }
+                Thread.sleep(250L)
+                jsonResp(200, """{"id":603,"title":"The Matrix","videos":{"results":[{"site":"YouTube","key":"vKQi3bBA1y8","type":"Trailer","name":"Trailer","official":true}]}}""")
+            } else {
+                jsonResp(404, "{}")
+            }
+        }
+        srv.use { s ->
+            val settings = { PluginSettings(tmdbKey = "tk") }
+            val tmdb = VeraTmdbClient(settings, null, baseUrl = "http://127.0.0.1:${s.port}/tmdb", clientOverride = freshHttp())
+            val auth = tmdb.authState()!!
+            val d1 = kotlinx.coroutines.CoroutineScope(coroutineContext).async { tmdb.moreDetailBundle(auth, "movie", 603) }
+            val d2 = kotlinx.coroutines.CoroutineScope(coroutineContext).async { tmdb.moreDetailBundle(auth, "movie", 603) }
+            kotlinx.coroutines.delay(60L)
+            // clearMemory() while in flight must NOT cancel active waiters (`cancelInFlight = false`)
+            tmdb.clearMemory()
+            val r1 = d1.await()
+            val r2 = d2.await()
+            assertTrue("first waiter must succeed after clearMemory", r1.ok)
+            assertTrue("second waiter must succeed after clearMemory", r2.ok)
+            assertEquals("concurrent callers must coalesce into 1 HTTP request", 1, hits.get())
+            assertTrue("bundle must request keywords,...,videos with include_video_language=en,null", sawVideoLang.get())
         }
     }
 }

@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
+import { veraSeekPreviewCopies } from "../../playback/seek-preview.js";
 import vm from "node:vm";
 import { veraAudioCopies, veraAudioKey, veraAudioLacking, veraAudioLanguages, veraAudioSwitch } from "../../playback/borrow-audio.js";
 import { createStreamPicker } from "../../picker/index.js";
@@ -112,7 +113,7 @@ describe("The page's answers to the player", () => {
     const ctx = {
       ...adultCtx(), IN_TV: false, settings: { quickPlayQuality: "2160", quickPlayFallback: "best" },
       window: { __dxbi: { veraViewer: () => "v1" } }, location: { hash: "" }, quickPlay: {},
-      veraPick: picker.veraPick, veraDesiredLangs: () => ["English"], veraAudioCopies, veraAudioKey, veraAudioLacking, veraAudioLanguages, veraAudioSwitch,
+      veraPick: picker.veraPick, veraDesiredLangs: () => ["English"], veraAudioCopies, veraAudioKey, veraAudioLacking, veraAudioLanguages, veraAudioSwitch, veraSeekPreviewCopies,
       veraStreamPicker: { prepareStreams: () => items }, veraStreamRules: { keep: (l) => l.filter((x) => !hidden.has(x)) },
       core: () => ({
         getState: async (f) => (f === "meta_details" ? state : null),
@@ -154,8 +155,22 @@ describe("The page's answers to the player", () => {
   test("another title's page that's open isn't loaded over", async () => {
     const now = copy(["English"]);
     const h = harness([now], { open: { selected: { metaPath: { id: "tt2", type: "movie" } }, streams: [] }, shown: false });
-    assert.deepEqual(plain(await h.phone.veraAudioElsewhere(what(now))), []);
+    assert.equal(await h.phone.veraAudioElsewhere(what(now)), null, "nothing was looked in, which isn't the same as finding none");
     assert.equal(h.loads.length, 0);
+  });
+
+  test("the pictures over the seek bar: small copies, whether the title is marked 18+ by now, and null while there's no list", async () => {
+    const now = copy(["English"]), small = copy(["English"], {}, { url: "https://cdn.example/small.mkv" });
+    Object.assign(small.d, { res: 480, rate: 1.2, instant: true });
+    const h = harness([now, small]);
+    const said = plain(await h.phone.veraSeekPreviewCopies(what(now)));
+    assert.deepEqual(said.copies.map((c) => c.url), ["https://cdn.example/small.mkv"]);
+    assert.equal(said.adult, false);
+    h.ctx.phoneStreams.state.metaItem.content.content = { ...META, genres: ["Adult"] };
+    h.ctx.veraItemAdultVerdict = () => "allow";
+    assert.equal((await h.phone.veraSeekPreviewCopies(what(now))).adult, true);
+    const other = harness([now], { open: { selected: { metaPath: { id: "tt2", type: "movie" } }, streams: [] }, shown: false });
+    assert.equal(await other.phone.veraSeekPreviewCopies(what(now)), null);
   });
 
   test("18+ turned off between the list and the tap: nothing is handed out", async () => {

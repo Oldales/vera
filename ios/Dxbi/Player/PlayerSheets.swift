@@ -21,6 +21,10 @@ struct PlayerSettingsSheet: View {
     /** The rows' own height, and the handle's with the page's title: the sheet is as high as both, up to its most */
     @State private var rowsHeight: CGFloat?
     @State private var topHeight: CGFloat = 0
+    @State private var footHeight: CGFloat = 0
+    /** Subtitles and Audio since they opened, and the language whose versions are shown */
+    @State private var menus = LanguageMenus()
+    @State private var openLanguage: String?
 
     private var accentColor: Color { Color(playback.accent) }
 
@@ -49,14 +53,19 @@ struct PlayerSettingsSheet: View {
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { topHeight = $0 }
                     ScrollView {
                         rows(for: current)
-                            .padding(.bottom, VeraSpace.md + edge)
+                            .padding(.bottom, VeraSpace.md + (foot(for: current) == nil ? edge : 0))
                             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { rowsHeight = $0 }
                     }
                     .scrollIndicators(.hidden)
                     .scrollBounceBehavior(.basedOnSize)
-                    .frame(height: min(rowsHeight ?? .infinity, max(0, maxSheetHeight - topHeight)))
+                    .frame(height: min(rowsHeight ?? .infinity, max(0, maxSheetHeight - topHeight - (foot(for: current) == nil ? 0 : footHeight))))
                     // (each page starts at its top)
                     .id(current)
+                    if let foot = foot(for: current) {
+                        footRow(foot)
+                            .padding(.bottom, max(edge, VeraSpace.xs))
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { footHeight = $0 }
+                    }
                 }
                 .frame(maxWidth: sheetWidth ?? .infinity)
                 .clipShape(sheetShape)
@@ -111,10 +120,10 @@ struct PlayerSettingsSheet: View {
         )
     }
 
-    /** The two lists that can be very long are made as they scroll into view */
+    /** The list that can be very long is made as it scrolls into view */
     @ViewBuilder
     private func rows(for current: PlayerControlsModel.SheetPage) -> some View {
-        if current == .episodes || current == .subtitlesAll {
+        if current == .episodes {
             LazyVStack(alignment: .leading, spacing: 0) { pageContent(for: current) }
         } else {
             VStack(alignment: .leading, spacing: 0) { pageContent(for: current) }
@@ -150,9 +159,18 @@ struct PlayerSettingsSheet: View {
             .accessibilityAction { dismissSheet() }
     }
 
+    /** The page's name, which goes back, and on Subtitles their switch */
     private func subpageHeader(for current: PlayerControlsModel.SheetPage) -> some View {
+        HStack(spacing: 0) {
+            backButton(from: current)
+            if current == .subtitles { subtitleSwitch }
+        }
+    }
+
+    private func backButton(from current: PlayerControlsModel.SheetPage) -> some View {
         Button {
             VeraHaptics.tick()
+            openLanguage = nil
             withAnimation(VeraMotion.calm(reduceMotion, VeraMotion.standard(VeraMotion.ui))) {
                 page = current.parent
             }
@@ -178,9 +196,12 @@ struct PlayerSettingsSheet: View {
     private func pageContent(for current: PlayerControlsModel.SheetPage) -> some View {
         switch current {
         case .main: mainRows
-        case .subtitles: subtitleRows
-        case .subtitlesAll: allSubtitleRows
-        case .audio: audioRows
+        case .subtitles: subtitleRows(more: false)
+        case .subtitlesMore: subtitleRows(more: true)
+        case .subtitleStyle: subtitleStyleRows
+        case .audio: audioRows(more: false)
+        case .audioMore: audioRows(more: true)
+        case .sound: soundRows
         case .speed: speedRows
         case .quality: qualityRows
         case .picture: pictureRows
@@ -196,9 +217,11 @@ struct PlayerSettingsSheet: View {
     @ViewBuilder
     private var mainRows: some View {
         sheetRow(icon: "captions.bubble", label: "Subtitles", value: playback.subtitleSummary) {
+            menus.subtitles = nil
             navigate(to: .subtitles)
         }
         sheetRow(icon: "waveform", label: "Audio", value: playback.audioSummary) {
+            menus.audio = nil
             navigate(to: .audio)
         }
         sheetRow(
@@ -254,6 +277,7 @@ struct PlayerSettingsSheet: View {
 
     private func navigate(to target: PlayerControlsModel.SheetPage) {
         VeraHaptics.tick()
+        openLanguage = nil
         withAnimation(VeraMotion.calm(reduceMotion, VeraMotion.standard(VeraMotion.ui))) {
             page = target
         }
@@ -261,45 +285,48 @@ struct PlayerSettingsSheet: View {
 
     // MARK: - Subtitles
 
+    /** The languages, and the menu they have their rows on. A new menu each time the page opens from the settings */
+    private var subtitleLanguages: (all: [MenuLanguage<PlayerControlsModel.RankedSubtitle>], menu: LanguageMenu) {
+        let menu = menus.subtitles ?? LanguageMenu(wanted: playback.subtitleMenuLanguages)
+        menus.subtitles = menu
+        return (LanguageMenu.subtitles(playback.rankedSubtitles, wanted: menu.wanted, dubLanguage: playback.dubLanguage), menu)
+    }
+
     @ViewBuilder
-    private var subtitleRows: some View {
-        let all = playback.rankedSubtitles
-        let langs = playback.preferredSubtitleLanguages
-        let best = PlayerControlsModel.topSubtitles(all, langs: langs, maxCount: 3)
-        let on = playback.subtitlesOn
-
-        if best.isEmpty {
-            Text("No subtitles found")
-                .veraFont(.small)
-                .foregroundStyle(Dx.secondary)
-                .padding(.horizontal, VeraSpace.lg + VeraSpace.hair)
-                .padding(.vertical, VeraSpace.sm)
-        } else {
-            ForEach(Array(best.enumerated()), id: \.element.id) { index, choice in
-                pickRow(
-                    tag: index == 0 ? "Best match" : nil,
-                    label: PlayerControlsModel.languageDisplayName(choice.lang, fallback: choice.title),
-                    detail: PlayerControlsModel.subtitleDetail(lang: choice.lang, label: choice.title, source: choice.source),
-                    selected: choice.selected
-                ) {
-                    playback.pickSubtitle(choice.trackId, isAuto: index == 0, tapped: true)
-                }
-            }
+    private func subtitleRows(more: Bool) -> some View {
+        let found = subtitleLanguages
+        if found.all.isEmpty { emptyNote("No subtitles found") }
+        languageRows(found.all, found.menu, more: more, to: .subtitlesMore, plays: \.selected) { choice in
+            playback.pickSubtitle(choice.trackId, isAuto: choice.trackId == firstSubtitle, tapped: true)
         }
+    }
 
-        pickRow(tag: nil, label: "Off", detail: "", selected: !on) {
-            playback.pickSubtitle(nil)
-        }
+    /** The menu's first row at its best: what Vera would show by itself */
+    private var firstSubtitle: Int? {
+        let found = subtitleLanguages
+        return found.menu.main(found.all).first?.versions.first?.of.trackId
+    }
 
-        sheetDivider
+    /** Subtitles on or off, next to the page's name */
+    private var subtitleSwitch: some View {
+        Toggle("Subtitles", isOn: Binding(get: { playback.subtitlesOn }, set: { on in
+            VeraHaptics.tick()
+            withAnimation(versionsMotion) { openLanguage = nil }
+            playback.switchSubtitles(on, first: firstSubtitle)
+        }))
+        .labelsHidden()
+        .tint(Dx.accent)
+        .disabled(playback.subtitleTracks.isEmpty)
+        .padding(.trailing, VeraSpace.lg)
+    }
 
+    @ViewBuilder
+    private var subtitleStyleRows: some View {
         settingRow(name: "Size") {
             sizeSegmentControl
         }
-
-        if on, playback.autoSyncPossible { autoSyncRow }
-
-        if on {
+        if playback.subtitlesOn {
+            if playback.autoSyncPossible { autoSyncRow }
             settingRow(name: "Timing") {
                 HStack(spacing: VeraSpace.sm) {
                     timingStepper
@@ -317,13 +344,173 @@ struct PlayerSettingsSheet: View {
                 }
             }
         }
+    }
 
-        if all.count > best.count {
-            sheetDivider
-            sheetRow(icon: "captions.bubble", label: "All subtitles", value: "\(all.count)") {
-                navigate(to: .subtitlesAll)
+    // MARK: - One row a language (Subtitles and Audio)
+
+    private var versionsMotion: Animation? { VeraMotion.calm(reduceMotion, VeraMotion.out(VeraMotion.ui)) }
+
+    /** A tap plays the language's best version, a tap on the one that plays opens its versions. [more]: the page under More languages */
+    @ViewBuilder
+    private func languageRows<Track>(
+        _ all: [MenuLanguage<Track>], _ menu: LanguageMenu, more: Bool, to morePage: PlayerControlsModel.SheetPage,
+        plays: @escaping (Track) -> Bool, pick: @escaping (Track) -> Void
+    ) -> some View {
+        let playing = all.first { $0.versions.contains { plays($0.of) } }?.key
+        let _ = menu.look(all, keep: playing)
+        ForEach(more ? menu.more(all) : menu.main(all)) { language in
+            let on = language.key == playing
+            let open = on && openLanguage == language.key
+            languageRow(language.name, on: on, versions: language.versions.count, open: open) {
+                switch LanguageMenu.tap(plays: on, count: language.versions.count) {
+                case .play:
+                    withAnimation(versionsMotion) { openLanguage = nil }
+                    menu.look(all, keep: language.key)
+                    pick(language.versions[0].of)
+                case .versions:
+                    withAnimation(versionsMotion) { openLanguage = open ? nil : language.key }
+                case .nothing:
+                    break
+                }
+            }
+            if open {
+                ForEach(Array(language.versions.enumerated()), id: \.offset) { _, version in
+                    versionRow(version.title, version.detail, on: plays(version.of)) {
+                        if !plays(version.of) { pick(version.of) }
+                    }
+                }
+                .transition(.opacity)
             }
         }
+        let under = menu.more(all).count
+        if !more, under > 0 {
+            onwardRow("More languages", value: "\(under)", indent: Self.tickWidth) {
+                menu.sort(all)
+                navigate(to: morePage)
+            }
+        }
+    }
+
+    private static let tickWidth: CGFloat = 34
+
+    private func languageRow(_ name: String, on: Bool, versions: Int, open: Bool, action: @escaping () -> Void) -> some View {
+        Button {
+            VeraHaptics.tick()
+            action()
+        } label: {
+            HStack(spacing: 0) {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(Dx.text)
+                    .opacity(on ? 1 : 0)
+                    .frame(width: Self.tickWidth, alignment: .leading)
+                Text(name)
+                    .veraFont(on ? .control : .small)
+                    .foregroundStyle(Dx.text)
+                    .lineLimit(textSize.isAccessibilitySize ? 3 : 2)
+                    .multilineTextAlignment(.leading)
+                Spacer(minLength: VeraSpace.sm)
+                if on, versions > 1 {
+                    Text("\(versions)")
+                        .veraFont(.label)
+                        .foregroundStyle(Dx.secondary)
+                        .padding(.trailing, VeraSpace.xs + 2)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Dx.muted)
+                        .rotationEffect(.degrees(open ? 180 : 0))
+                }
+            }
+            .modifier(LanguageRowFrame())
+        }
+        .buttonStyle(VeraPressStyle(scale: 0.985))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(name)
+        .accessibilityValue(on && versions > 1 ? (open ? "Versions shown" : "\(versions) versions") : "")
+        .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
+    }
+
+    /** One version, under its language: what sets it apart, then where it's from */
+    private func versionRow(_ title: String, _ detail: String, on: Bool, action: @escaping () -> Void) -> some View {
+        Button {
+            VeraHaptics.tick()
+            action()
+        } label: {
+            HStack(spacing: VeraSpace.sm) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .veraFont(on ? .control : .small)
+                        .foregroundStyle(on ? Dx.text : Dx.secondary)
+                    if !detail.isEmpty {
+                        Text(detail)
+                            .veraFont(.meta)
+                            .foregroundStyle(Dx.muted)
+                    }
+                }
+                .lineLimit(textSize.isAccessibilitySize ? 3 : 2)
+                .multilineTextAlignment(.leading)
+                Spacer(minLength: 0)
+                Image(systemName: "checkmark")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Dx.text)
+                    .opacity(on ? 1 : 0)
+            }
+            .padding(.leading, Self.tickWidth)
+            .modifier(LanguageRowFrame())
+        }
+        .buttonStyle(VeraPressStyle(scale: 0.985))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel([title, detail].filter { !$0.isEmpty }.joined(separator: ", "))
+        .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
+    }
+
+    /** A row that goes a page further, with what it's set to */
+    private func onwardRow(_ label: String, value: String, indent: CGFloat = 0, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: VeraSpace.xs + 2) {
+                Text(label)
+                    .veraFont(.small)
+                    .foregroundStyle(Dx.text)
+                    .multilineTextAlignment(.leading)
+                Spacer(minLength: VeraSpace.sm)
+                Text(value)
+                    .veraFont(.label)
+                    .foregroundStyle(Dx.secondary)
+                    .lineLimit(1)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Dx.muted)
+            }
+            .padding(.leading, indent)
+            .modifier(LanguageRowFrame())
+        }
+        .buttonStyle(VeraPressStyle(scale: 0.985))
+    }
+
+    // MARK: - What isn't a language, on a row of its own that stays at the sheet's end while the languages scroll
+
+    private func foot(for current: PlayerControlsModel.SheetPage) -> PlayerControlsModel.SheetPage? {
+        switch current {
+        case .subtitles: .subtitleStyle
+        case .audio: .sound
+        default: nil
+        }
+    }
+
+    private func footRow(_ target: PlayerControlsModel.SheetPage) -> some View {
+        let size = PlayerControlsModel.subtitleSizeOptions.first { abs(playback.subtitleSizeFactor - $0.factor) < 0.05 }?.label ?? ""
+        return VStack(spacing: 0) {
+            Rectangle().fill(Dx.hairline).frame(height: 1)
+            onwardRow(target.title, value: target == .sound ? playback.soundMode.label : size) { navigate(to: target) }
+        }
+    }
+
+    private func emptyNote(_ text: String) -> some View {
+        Text(text)
+            .veraFont(.small)
+            .foregroundStyle(Dx.secondary)
+            .padding(.horizontal, VeraSpace.lg + VeraSpace.hair)
+            .padding(.vertical, VeraSpace.sm)
     }
 
     /** Whether subtitles sync themselves, and how that goes */
@@ -416,54 +603,25 @@ struct PlayerSettingsSheet: View {
         .clipShape(.capsule)
     }
 
-    // MARK: - All subtitles
+    // MARK: - Audio
+
+    private var audioLanguages: (all: [MenuLanguage<MPV.Track>], menu: LanguageMenu) {
+        let menu = menus.audio ?? LanguageMenu(wanted: playback.audioMenuLanguages)
+        menus.audio = menu
+        return (LanguageMenu.audio(playback.audioTracks, wanted: menu.wanted), menu)
+    }
 
     @ViewBuilder
-    private var allSubtitleRows: some View {
-        let groups = PlayerControlsModel.subtitlesByLanguage(playback.rankedSubtitles, langs: playback.preferredSubtitleLanguages)
-        ForEach(groups) { group in
-            sectionHeading(group.language)
-            ForEach(group.entries) { entry in
-                let sub = entry.subtitle
-                let baseDetail = PlayerControlsModel.subtitleDetail(lang: sub.lang, label: sub.title, source: sub.source)
-                let detail = sub.source == .fromAddon ? "\(baseDetail) · may not match this video" : baseDetail
-                pickRow(
-                    tag: nil,
-                    label: PlayerControlsModel.languageDisplayName(sub.lang, fallback: sub.title) + entry.suffix,
-                    detail: detail,
-                    selected: sub.selected
-                ) {
-                    playback.pickSubtitle(sub.trackId, tapped: true)
-                }
-            }
+    private func audioRows(more: Bool) -> some View {
+        let found = audioLanguages
+        if found.all.isEmpty { emptyNote("No other audio") }
+        languageRows(found.all, found.menu, more: more, to: .audioMore, plays: \.selected) { track in
+            playback.pickAudio(track.id, lang: track.lang)
         }
     }
 
-    // MARK: - Audio
-
     @ViewBuilder
-    private var audioRows: some View {
-        sectionHeading("Language")
-        if playback.audioTracks.isEmpty {
-            Text("No other audio")
-                .veraFont(.small)
-                .foregroundStyle(Dx.secondary)
-                .padding(.horizontal, VeraSpace.xl)
-                .padding(.vertical, VeraSpace.sm)
-        } else {
-            ForEach(playback.audioTracks) { track in
-                pickRow(
-                    tag: nil,
-                    label: PlayerControlsModel.languageDisplayName(track.lang, fallback: track.title.isEmpty ? "Audio" : track.title),
-                    detail: PlayerControlsModel.audioDetail(channels: track.channels, codec: track.codec),
-                    selected: track.selected
-                ) {
-                    playback.pickAudio(track.id, lang: track.lang)
-                }
-            }
-        }
-
-        sectionHeading("Sound")
+    private var soundRows: some View {
         ForEach(PlayerControlsModel.SoundMode.allCases) { mode in
             pickRow(
                 tag: nil,
@@ -784,19 +942,28 @@ struct PlayerSettingsSheet: View {
             .padding(.bottom, VeraSpace.xs)
     }
 
-    private var sheetDivider: some View {
-        Rectangle()
-            .fill(Dx.hairline)
-            .frame(height: 1)
-            .padding(.horizontal, VeraSpace.lg + VeraSpace.hair)
-            .padding(.vertical, VeraSpace.xs + 2)
-    }
-
     private func footerNote(_ text: String) -> some View {
         Text(text)
             .veraFont(.meta)
             .foregroundStyle(Dx.muted)
             .padding(.horizontal, VeraSpace.xl)
             .padding(.vertical, VeraSpace.sm + VeraSpace.hair)
+    }
+}
+
+/** The two menus with languages, as they were opened. A class, so a page being drawn can make its own */
+private final class LanguageMenus {
+    var subtitles: LanguageMenu?
+    var audio: LanguageMenu?
+}
+
+private struct LanguageRowFrame: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .padding(.leading, VeraSpace.lg + VeraSpace.hair)
+            .padding(.trailing, VeraSpace.lg + VeraSpace.hair)
+            .padding(.vertical, VeraSpace.xs + 2)
+            .frame(minHeight: VeraSize.touch)
+            .contentShape(.rect)
     }
 }

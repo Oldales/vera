@@ -3,6 +3,50 @@ import XCTest
 
 /** The app's rules that need no screen and no page */
 final class RulesTests: XCTestCase {
+    func testDetailsKeepTheMarkWhenTitleDropsAddonFields() {
+        XCTAssertTrue(Details(["meta": ["adult": true]]).adultMarked)
+        XCTAssertTrue(Details(["meta": ["behaviorHints": ["adult": true]]]).adultMarked)
+        XCTAssertFalse(Details(["meta": ["name": "Fixture"]]).adultMarked)
+    }
+
+    func testMediaRetryStillChecksTheDestination() async throws {
+        let source = try XCTUnwrap(URL(string: "https://cdn.example/open"))
+        let policy = MediaDestination(["veraAdultTitle": "Arrival"])
+        let clean = try await NetGuard.follow(source, headers: [:], permits: { policy.permits($0) }) { request, _ in
+            if request.value(forHTTPHeaderField: "Range") != nil { throw URLError(.networkConnectionLost) }
+            return nil
+        }
+        XCTAssertEqual(clean.url, source)
+        do {
+            _ = try await NetGuard.follow(source, headers: [:], permits: { policy.permits($0) }) { request, _ in
+                if request.value(forHTTPHeaderField: "Range") != nil { throw URLError(.timedOut) }
+                return URL(string: "https://cdn.example/XXX/movie.mkv")
+            }
+            XCTFail("The second request cannot bypass the marker check")
+        } catch let reason as NetGuard.Stop {
+            XCTAssertEqual(reason, .blockedMedia)
+        }
+    }
+
+    func testMediaRedirectIsCheckedBeforeTheNextRequest() async throws {
+        let source = try XCTUnwrap(URL(string: "https://cdn.example/open?key=xxx"))
+        let marked = try XCTUnwrap(URL(string: "https://cdn.example/%2558%2558%2558/movie.mkv"))
+        let policy = MediaDestination(["veraAdultTitle": "Arrival"])
+        XCTAssertTrue(policy.permits(source))
+        XCTAssertFalse(policy.permitsName("attachment; filename=Other.XXX2160p.mkv"))
+        XCTAssertFalse(policy.permits(marked))
+        XCTAssertTrue(MediaDestination(["veraAdultTitle": "xXx"]).permits(marked))
+        do {
+            _ = try await NetGuard.follow(source, headers: [:], permits: { policy.permits($0) }) { request, _ in
+                XCTAssertEqual(request.url, source)
+                return marked
+            }
+            XCTFail("The redirect should have been refused")
+        } catch let reason as NetGuard.Stop {
+            XCTAssertEqual(reason, .blockedMedia)
+        }
+    }
+
     private func link(_ text: String) -> StremioLink? { URL(string: text).flatMap(StremioLink.read) }
 
     func testStremioLinks() {
@@ -34,6 +78,8 @@ final class RulesTests: XCTestCase {
         let version = WhatsNew.order("2.38.631")
         XCTAssertNotNil(version)
         XCTAssertNil(WhatsNew.order("2.38"))
+        XCTAssertEqual(WhatsNew.order("2.38.633.340", includeBetaBuild: true), 340)
+        XCTAssertEqual(WhatsNew.order("2.38.633.341", includeBetaBuild: true), 341)
         XCTAssertEqual(WhatsNew.step(seen: nil, current: 5, wasHere: false, hasNotes: true), .init(shows: false, newest: 5))
         XCTAssertEqual(WhatsNew.step(seen: 4, current: 5, wasHere: true, hasNotes: true), .init(shows: true, newest: 5))
         XCTAssertEqual(WhatsNew.step(seen: 5, current: 5, wasHere: true, hasNotes: true), .init(shows: false, newest: 5))
@@ -45,6 +91,42 @@ final class RulesTests: XCTestCase {
         XCTAssertEqual(Updates.releaseNotes(from: body), "- One\n- Three")
         XCTAssertTrue(Updates.isNewer("2.38.631", than: "2.38.99"))
         XCTAssertFalse(Updates.isNewer("2.38.631", than: "2.38.631"))
+
+        let grouped = """
+            ## What's new
+
+            ### All devices
+            #### Fixed
+            - **Subtitles:** Fixed timing drift.
+            #### New
+            - **Release notes:** Grouped by category.
+            #### Ignored
+            - Must never appear.
+
+            ### iPhone and iPad
+            #### New
+            - **Player:** Faster seek.
+            #### Improved
+            - **Title pages:** Posters load sooner.
+
+            ## About this beta
+            - Ignored footer.
+            """
+        let extracted = Updates.releaseNotes(from: grouped)
+        XCTAssertEqual(
+            extracted,
+            "#### New\n- **Release notes:** Grouped by category.\n- **Player:** Faster seek.\n\n#### Improved\n- **Title pages:** Posters load sooner.\n\n#### Fixed\n- **Subtitles:** Fixed timing drift."
+        )
+        let entries = WhatsNew.entries(WhatsNew.lines(extracted))
+        XCTAssertEqual(entries, [
+            .heading("New"),
+            .bullet("**Release notes:** Grouped by category."),
+            .bullet("**Player:** Faster seek."),
+            .heading("Improved"),
+            .bullet("**Title pages:** Posters load sooner."),
+            .heading("Fixed"),
+            .bullet("**Subtitles:** Fixed timing drift."),
+        ])
     }
 
     func testHomeOrder() {

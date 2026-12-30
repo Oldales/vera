@@ -68,13 +68,16 @@ final class SavedSound: SoundBytes, @unchecked Sendable {
  * get bigger as it reads on, and what it took to open the file is kept, so a next look costs only the sound itself.
  *
  * Every step of the way goes by NetGuard: no redirect from https to http or into the phone's own network, and the stream's
- * headers stay on its site. A server at home is fine when that's where the player plays it from.
+ * headers stay on its site. A server at home is fine when that's where the player plays it from. What the profile may not play
+ * isn't asked for either, by the same words the video itself is judged by ([permits], [permitsName]: MediaDestination).
  */
 final class WebSound: SoundBytes, @unchecked Sendable {
     typealias Load = @Sendable (URLRequest, NetLoad.Rules) async throws -> NetLoad.Answer
 
     private let home: NetGuard.Target
     private let load: Load
+    private let permits: @Sendable (URL) -> Bool
+    private let permitsName: @Sendable (String) -> Bool
     /** Seconds between two requests, and before trying again */
     private let gap: Double
     private let pause: Double
@@ -104,12 +107,18 @@ final class WebSound: SoundBytes, @unchecked Sendable {
     private var waiting: Task<Void, Never>?
 
     /** [url] and [headers]: what the player itself was given */
-    init(url: URL, headers: [String: String], gap: Double = 0.3, pause: Double = 10, load: @escaping Load = { try await NetLoad.run($0, $1) }) {
+    init(
+        url: URL, headers: [String: String], gap: Double = 0.3, pause: Double = 10,
+        permits: @escaping @Sendable (URL) -> Bool, permitsName: @escaping @Sendable (String) -> Bool,
+        load: @escaping Load = { try await NetLoad.run($0, $1) }
+    ) {
         home = NetGuard.Target(url: url, headers: headers)
         target = home
         self.gap = gap
         self.pause = pause
         self.load = load
+        self.permits = permits
+        self.permitsName = permitsName
     }
 
     func opened() { opening = false }
@@ -183,7 +192,9 @@ final class WebSound: SoundBytes, @unchecked Sendable {
         var last = from + Int64(count) - 1
         if let length { last = min(last, length - 1) }
         for _ in 0...5 {
+            guard permits(at.url) else { throw Self.notAllowed }
             let answer = try ask(at, from, last)
+            if let name = answer.disposition, !permitsName(name) { throw Self.notAllowed }
             switch answer.status {
             case 206:
                 guard let (start, total) = Self.range(answer.range), start == from else { throw SoundTrouble.never("the server can't jump") }
@@ -278,6 +289,7 @@ final class WebSound: SoundBytes, @unchecked Sendable {
         }
     }
 
+    private static let notAllowed = SoundTrouble.never("not a video this profile may play")
     private static let first = 512 << 10
     private static let most = 8 << 20
     private static let skip: Int64 = 1 << 20
@@ -290,19 +302,26 @@ final class SoundSource: @unchecked Sendable {
     private let lock = NSLock()
     private var address: String?
     private var headers: [String: String] = [:]
+    private var permits: @Sendable (URL) -> Bool = { _ in false }
+    private var permitsName: @Sendable (String) -> Bool = { _ in false }
 
-    func set(_ address: String?, _ headers: [String: String]) {
+    func set(
+        _ address: String?, _ headers: [String: String],
+        permits: @escaping @Sendable (URL) -> Bool, permitsName: @escaping @Sendable (String) -> Bool
+    ) {
         lock.withLock {
             self.address = address
             self.headers = headers
+            self.permits = permits
+            self.permitsName = permitsName
         }
     }
 
     func open() throws -> any SoundBytes {
-        let (address, headers) = lock.withLock { (self.address, self.headers) }
+        let (address, headers, permits, permitsName) = lock.withLock { (self.address, self.headers, self.permits, self.permitsName) }
         guard let address else { throw SoundTrouble.never("a torrent") }
         if address.hasPrefix("/") { return try SavedSound(path: address) }
         guard let url = NetGuard.webURL(address) else { throw SoundTrouble.never("not a web address") }
-        return WebSound(url: url, headers: NetGuard.sanitize(headers))
+        return WebSound(url: url, headers: NetGuard.sanitize(headers), permits: permits, permitsName: permitsName)
     }
 }

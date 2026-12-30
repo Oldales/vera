@@ -1,15 +1,24 @@
 package com.notdxbi.dxbi.tv.phone.net
 
 import com.notdxbi.dxbi.tv.phone.CatalogAgePipeline
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * More Like This as a title page gets it, on Android and on the iPhone: the page's own answer when AI or the catalog's
- * vectors order it, else made here from TMDB and the catalog ([VeraMoreLikeEngine]). Only titles this viewer may see, the
- * watched ones last, at most four of one genre before the others, and none that's in the title's own collection.
+ * More Like This as a title page gets it, on Android and on the iPhone: the page's own answer only when AI
+ * reranking is active; otherwise made natively from TMDB and the static catalog ([VeraMoreLikeEngine], with
+ * Layer 3 semantic neighbors and 7-day disk cache) and overlaid with one bounded viewer-personalization call
+ * (`phone.veraMoreOverlay`: dismissed titles, taste/language ordering, and watched marks). Only titles this
+ * viewer may see, dismissed titles filtered out (JS `veraSignals.activeDismissedIds` is the sole source of
+ * truth; per-viewer RAM + best-effort disk fallback refreshes on each successful overlay, so a dismissal made
+ * right before app close can reappear on a cold start until the page is ready), watched ones last, at most
+ * four of one genre before the others, and none that's in the title's own collection.
  *
  * [page] asks the page as [viewerId]'s viewer; nothing is given once that has changed.
  */
@@ -22,9 +31,33 @@ internal class VeraMoreAnswer(
     private val viewerKids: () -> Boolean,
     private val pageReady: () -> Boolean,
     private val page: suspend (viewerId: String, method: String, args: Array<out Any?>) -> Any?,
+    private val diskCache: VeraDiskCache? = null,
 ) {
-    suspend fun more(who: String?, type: String, id: String): JSONObject? {
+    private val overlayLock = Any()
+    private var generation = 0L
+    private val lastDismissedByViewer = HashMap<String, Set<String>>()
+    private val lastWatchedByViewer = HashMap<String, MutableSet<String>>()
+
+    fun clearMemory() {
+        synchronized(overlayLock) {
+            generation++
+            lastDismissedByViewer.clear()
+            lastWatchedByViewer.clear()
+        }
+    }
+
+    suspend fun more(who: String?, type: String, id: String, refiltersAges: Boolean = false): JSONObject? {
         if (who.isNullOrEmpty() || viewerId() != who) return null
+        val before = rules()
+        val kids = viewerKids()
+        val result = readMore(who, type, id)
+        val after = rules()
+        return if (viewerId() == who && viewerKids() == kids && before?.viewerId == after?.viewerId &&
+            before?.adultContent == after?.adultContent && (before?.kidsAge == after?.kidsAge ||
+                (refiltersAges && (before?.kidsAge ?: 0) > 0 && (after?.kidsAge ?: 0) > 0))) result else null
+    }
+
+    private suspend fun readMore(who: String, type: String, id: String): JSONObject? {
         val s = settings()
         if (s.veraOpenRouterKey.isNotEmpty() && s.veraAiRerank) {
             repeat(2) { attempt ->
@@ -34,16 +67,6 @@ internal class VeraMoreAnswer(
                 if (attempt == 0) delay(1200)
             }
             return null
-        }
-        if (s.veraVectorMoreLike && pageReady() && s.tmdbKey.trim().isNotEmpty()) {
-            // Bounded single attempt when AI reranking is off: never wait on a cold or stuck engine
-            // before falling through to fast native TMDB + Layer 2 catalog neighbors.
-            val ans = withTimeoutOrNull(6_500) { page(who, "phone.veraMore", arrayOf(type, id)) }
-            if (viewerId() != who) return null
-            if (ans is JSONObject) {
-                val hasContent = (ans.optJSONArray("like")?.length() ?: 0) > 0 || (ans.optJSONArray("videos")?.length() ?: 0) > 0 || ans.optJSONObject("collection") != null
-                if (hasContent || !ans.optBoolean("tmdb", true)) return ans
-            }
         }
         return ownMore(who, type.trim(), id.trim())
     }
@@ -55,7 +78,7 @@ internal class VeraMoreAnswer(
         val startRules = rules()
         val startKids = viewerKids() || (startRules?.kidsAge ?: 0) > 0
         val startMaxAge = startRules?.kidsAge?.takeIf { it > 0 }
-        val startAllowAdult = !startKids && startMaxAge == null && startRules?.adultContent == true
+        val startAllowAdult = startRules?.viewerId == who && !startKids && startMaxAge == null && startRules?.adultContent == true
         val raw = moreLike.moreRaw(
             type,
             id,
@@ -83,13 +106,189 @@ internal class VeraMoreAnswer(
         }
         if (viewerId() != who || viewerKids() != startKids) return null
         val like = VeraCollectionRules.excludeFromMoreLike(collection, id, kept) { it.id }
-        val marks = if (like.isNotEmpty() && pageReady()) {
-            (withTimeoutOrNull(3_000) { page(who, "phone.veraSearchMarks", arrayOf(JSONArray(like.map { it.id }))) } as? JSONObject)?.optJSONObject("marks")
-        } else null
+
+        val overlay = fetchOverlay(who, type, like, startKids)
         if (viewerId() != who || viewerKids() != startKids) return null
-        val out = JSONObject().put("tmdb", raw.tmdb).put("like", likeJson(inOrder(like) { marks?.optJSONObject(it)?.optBoolean("watched") == true })).put("videos", videos)
+
+        val dismissed = if (startKids) emptySet() else overlay.dismissed
+        val notDismissed = if (dismissed.isEmpty()) like else like.filter { it.id !in dismissed }
+        val tasteOrdered = applyOrder(notDismissed, overlay.order)
+        val out = JSONObject()
+            .put("tmdb", raw.tmdb)
+            .put("like", likeJson(inOrder(tasteOrdered) { it in overlay.watched }))
+            .put("videos", videos)
         if (collection != null) out.put("collection", collectionJson(collection))
         return out
+    }
+
+    private data class Overlay(
+        val dismissed: Set<String>,
+        val order: List<String>?,
+        val watched: Set<String>,
+    )
+
+    private suspend fun readDismissedDisk(who: String, gen: Long): Set<String> {
+        val cache = diskCache ?: return emptySet()
+        val arr = try {
+            withContext(Dispatchers.IO) { cache.getJsonArray("$DISMISSED_DISK_PREFIX$who") }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        } ?: return emptySet()
+        val set = HashSet<String>(arr.length())
+        for (i in 0 until arr.length()) {
+            arr.optString(i).trim().takeIf { it.isNotEmpty() }?.let(set::add)
+        }
+        synchronized(overlayLock) {
+            if (generation == gen && viewerId() == who) {
+                if (lastDismissedByViewer.size >= 16 && !lastDismissedByViewer.containsKey(who)) {
+                    lastDismissedByViewer.clear()
+                }
+                lastDismissedByViewer[who] = set
+            }
+        }
+        return set
+    }
+
+    private suspend fun writeDismissedDisk(who: String, gen: Long, set: Set<String>) {
+        val cache = diskCache ?: return
+        val key = "$DISMISSED_DISK_PREFIX$who"
+        withContext(Dispatchers.IO + NonCancellable) {
+            try {
+                cache.put(key, JSONArray(set.toList()), DISMISSED_DISK_TTL_MS)
+                if (synchronized(overlayLock) { generation != gen }) {
+                    cache.put(key, JSONArray(), 0L)
+                }
+            } catch (_: Throwable) {
+                // Best-effort disk fallback: storage failure must never drop a ready More Like This row.
+            }
+        }
+    }
+
+    private suspend fun fetchOverlay(
+        who: String,
+        type: String,
+        like: List<VeraMoreLikeEngine.MoreLikeCandidate>,
+        kids: Boolean,
+    ): Overlay {
+        val gen = synchronized(overlayLock) { generation }
+        val ramDismissed = synchronized(overlayLock) { lastDismissedByViewer[who] }
+        val fallbackDismissed = if (kids) emptySet() else (ramDismissed ?: readDismissedDisk(who, gen))
+        val fallbackWatched = synchronized(overlayLock) { lastWatchedByViewer[who]?.toSet().orEmpty() }
+        if (like.isEmpty() || !pageReady()) {
+            return Overlay(dismissed = fallbackDismissed, order = null, watched = fallbackWatched)
+        }
+        val itemsJson = JSONArray()
+        for (c in like) {
+            val o = JSONObject()
+                .put("id", c.id)
+                .put("name", c.name)
+            c.year?.let { o.put("year", it) }
+            c.meta?.let { m ->
+                o.put("s", m.scoreRank)
+                    .put("g", JSONArray(m.genreIds))
+                    .put("l", m.lang)
+                    .put("v", m.voteAverage)
+                    .put("n", m.voteCount)
+                    .put("p", m.popularity)
+            }
+            itemsJson.put(o)
+        }
+        var overlayReturned = false
+        val ans = withTimeoutOrNull(OVERLAY_TIMEOUT_MS) {
+            page(who, "phone.veraMoreOverlay", arrayOf(type, itemsJson)).also { overlayReturned = true }
+        }
+        val overlayObj = ans as? JSONObject
+        if (overlayObj != null) {
+            val respViewer = overlayObj.optString("viewer", "")
+            if (respViewer.isNotEmpty() && respViewer != who) {
+                return Overlay(dismissed = fallbackDismissed, order = null, watched = fallbackWatched)
+            }
+            val dismissed = if (kids) {
+                emptySet()
+            } else {
+                val dArr = overlayObj.optJSONArray("dismissed")
+                if (dArr != null) {
+                    val set = HashSet<String>(dArr.length())
+                    for (i in 0 until dArr.length()) {
+                        dArr.optString(i).trim().takeIf { it.isNotEmpty() }?.let(set::add)
+                    }
+                    val savedRam = synchronized(overlayLock) {
+                        if (generation != gen || viewerId() != who) return@synchronized false
+                        if (lastDismissedByViewer.size >= 16 && !lastDismissedByViewer.containsKey(who)) {
+                            lastDismissedByViewer.clear()
+                        }
+                        lastDismissedByViewer[who] = set
+                        true
+                    }
+                    if (savedRam) {
+                        writeDismissedDisk(who, gen, set)
+                    }
+                    set
+                } else fallbackDismissed
+            }
+            val order = if (kids) null else overlayObj.optJSONArray("order")?.let { arr ->
+                (0 until arr.length()).mapNotNull { arr.optString(it).trim().takeIf { s -> s.isNotEmpty() } }
+                    .takeIf { it.isNotEmpty() }
+            }
+            val marksLoading = overlayObj.optBoolean("marksLoading", false)
+            val marksObj = overlayObj.optJSONObject("marks")
+            val watched = mergeWatched(who, gen, like, marksObj, marksLoading, fallbackWatched)
+            return Overlay(dismissed = dismissed, order = order, watched = watched)
+        }
+        // If phone.veraMoreOverlay actually timed out, stop immediately to keep wait bounded.
+        if (!overlayReturned) {
+            return Overlay(dismissed = fallbackDismissed, order = null, watched = fallbackWatched)
+        }
+        // Fallback for older/fake pages that immediately return null for `phone.veraMoreOverlay`
+        // and only implement `phone.veraSearchMarks`.
+        val marksAns = withTimeoutOrNull(OVERLAY_TIMEOUT_MS) {
+            page(who, "phone.veraSearchMarks", arrayOf(JSONArray(like.map { it.id })))
+        } as? JSONObject
+        val watched = if (marksAns != null) {
+            mergeWatched(who, gen, like, marksAns.optJSONObject("marks"), marksAns.optBoolean("loading", false), fallbackWatched)
+        } else {
+            fallbackWatched
+        }
+        return Overlay(dismissed = fallbackDismissed, order = null, watched = watched)
+    }
+
+    private fun mergeWatched(
+        who: String,
+        gen: Long,
+        like: List<VeraMoreLikeEngine.MoreLikeCandidate>,
+        marksObj: JSONObject?,
+        marksLoading: Boolean,
+        fallbackWatched: Set<String>,
+    ): Set<String> {
+        if (marksLoading || marksObj == null) return fallbackWatched
+        return synchronized(overlayLock) {
+            if (generation != gen || viewerId() != who) return@synchronized fallbackWatched
+            if (lastWatchedByViewer.size >= 16 && !lastWatchedByViewer.containsKey(who)) {
+                lastWatchedByViewer.clear()
+            }
+            val stored = lastWatchedByViewer.getOrPut(who) { HashSet() }
+            for (c in like) {
+                val entry = marksObj.optJSONObject(c.id) ?: continue
+                if (entry.optBoolean("watched", false)) stored.add(c.id) else stored.remove(c.id)
+            }
+            stored.toSet()
+        }
+    }
+
+    private fun applyOrder(
+        list: List<VeraMoreLikeEngine.MoreLikeCandidate>,
+        order: List<String>?,
+    ): List<VeraMoreLikeEngine.MoreLikeCandidate> {
+        if (order.isNullOrEmpty() || list.size <= 1) return list
+        val rank = HashMap<String, Int>(order.size)
+        for (i in order.indices) {
+            if (!rank.containsKey(order[i])) rank[order[i]] = i
+        }
+        return list.withIndex()
+            .sortedWith(compareBy<IndexedValue<VeraMoreLikeEngine.MoreLikeCandidate>> { rank[it.value.id] ?: Int.MAX_VALUE }.thenBy { it.index })
+            .map { it.value }
     }
 
     private fun likeJson(list: List<VeraMoreLikeEngine.MoreLikeCandidate>) = JSONArray().apply {
@@ -120,6 +319,9 @@ internal class VeraMoreAnswer(
         private val IMDB_ID = Regex("^tt\\d+$")
         private const val MOST = 20
         private const val OF_ONE_GENRE = 4
+        private const val OVERLAY_TIMEOUT_MS = 1_200L
+        private const val DISMISSED_DISK_PREFIX = "more_dismissed:"
+        private const val DISMISSED_DISK_TTL_MS = 30L * 86_400_000L
 
         /** The first [MOST]: at most [OF_ONE_GENRE] of a genre, then the rest, then what's been watched */
         internal fun inOrder(list: List<VeraMoreLikeEngine.MoreLikeCandidate>, watched: (id: String) -> Boolean): List<VeraMoreLikeEngine.MoreLikeCandidate> {

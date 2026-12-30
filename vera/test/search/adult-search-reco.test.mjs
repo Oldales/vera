@@ -187,6 +187,64 @@ describe("Finding #4: Installed catalogs, browseResult, and veraKeep honor row a
     { id: "tt0300", type: "movie", name: "Mainstream Drama", rated: "NC-17", genres: ["Drama"] },
   ];
 
+  test("catalogs and metadata inherit adult manifests even when the addon returns neutral rows", async () => {
+    for (const mark of [{ adult: true }, { behaviorHints: { adult: true } }]) {
+      const source = {
+        transportUrl: "https://marked.example/manifest.json",
+        manifest: { ...ADDON[0].manifest, ...mark, resources: ["meta"], types: ["movie"] },
+      };
+      const row = { type: "movie", id: "tt99999999", name: "Fixture" };
+      const { p, calls, setViewer } = loadSearchPlugin({
+        viewerList: [{ id: "v1" }, { id: "child", kids: 12 }],
+        key: "", addons: [source, ADDON[0]],
+        fetchOverride: async () => ({ ok: true, json: async () => ({ metas: [row], meta: row }) }),
+      });
+      const meta = () => p.metaItem(row.type, row.id, Date.now() + 5000);
+      const catalogs = async () => (await p.config("movie")).catalogs;
+      assert.equal((await catalogs()).length, 1);
+      assert.equal(await meta(), null);
+      assert.equal(calls.length, 0);
+      p.setAdultContent(true);
+      const [marked, clean] = await catalogs();
+      assert.equal(marked.adult, true);
+      const page = (cat) => p.catalogPage(cat, { genres: {} }, 1, "v1");
+      assert.equal((await page(marked)).items[0].adult, true);
+      assert.equal((await meta()).adult, true);
+      p.setAdultContent(false);
+      const before = calls.length;
+      for (const viewer of ["v1", "child"]) {
+        setViewer(viewer);
+        assert.equal((await catalogs()).length, 1);
+        assert.equal((await page(marked)).items.length, 0);
+        assert.equal(await meta(), null);
+      }
+      assert.equal(calls.length, before);
+      assert.equal((await page(clean)).items[0].adult, undefined);
+    }
+  });
+
+  test("required genres skip marked defaults and stale choices cannot fetch an adult catalog", async () => {
+    const catalog = (id, options) => ({ id, type: "movie", extra: [{ name: "genre", isRequired: true, options }] });
+    const addons = [{ ...ADDON[0], manifest: { ...ADDON[0].manifest, catalogs: [
+      catalog("mixed", ["Adult", "Family", "Adult Swim"]), catalog("marked", ["Pornography"]),
+    ] } }];
+    const { p, calls } = loadSearchPlugin({ key: "", addons, catalogItems: [ROWS[0]] });
+    const off = await p.config("movie");
+    assert.deepEqual(plain(off.catalogs.map((c) => c.genres)), [["Family", "Adult Swim"]]);
+    p.setAdultContent(true);
+    const { catalogs: [mixed, marked] } = await p.config("movie");
+    const page = (cat, genres = {}) => p.catalogPage(cat, { genres }, 1, "v1");
+    assert.equal((await page(mixed)).items[0].adult, true);
+    assert.match(calls.at(-1).pathname, /genre=Adult/);
+    p.setAdultContent(false);
+    const before = calls.length;
+    assert.equal((await page(mixed, { Adult: 1 })).items.length, 0);
+    assert.equal((await page(marked)).items.length, 0);
+    assert.equal(calls.length, before);
+    assert.equal((await page(mixed)).items[0].id, ROWS[0].id);
+    assert.match(calls.at(-1).pathname, /genre=Family/);
+  });
+
   test("5-state matrix: adult catalog rows blocked when 18+ off and for kids even when rating lookup returns age 7", async () => {
     const ratings = new Map([
       ["movie:tt0100", 7],

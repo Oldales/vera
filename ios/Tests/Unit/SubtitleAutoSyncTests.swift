@@ -349,8 +349,11 @@ final class SubtitleAutoSyncTests: XCTestCase {
         }
     }
 
-    private func sound(_ server: Server, _ url: String = "https://one.example/a.mkv", _ headers: [String: String] = [:]) -> WebSound {
-        WebSound(url: URL(string: url)!, headers: headers, gap: 0, pause: 0.01) { try server.load($0, $1) }
+    private func sound(
+        _ server: Server, _ url: String = "https://one.example/a.mkv", _ headers: [String: String] = [:],
+        permits: @escaping @Sendable (URL) -> Bool = { _ in true }, permitsName: @escaping @Sendable (String) -> Bool = { _ in true }
+    ) -> WebSound {
+        WebSound(url: URL(string: url)!, headers: headers, gap: 0, pause: 0.01, permits: permits, permitsName: permitsName) { try server.load($0, $1) }
     }
 
     private func status(_ code: Int, to: String? = nil) -> (URLRequest) -> NetLoad.Answer? {
@@ -425,6 +428,28 @@ final class SubtitleAutoSyncTests: XCTestCase {
         XCTAssertEqual(round.asked.count, 6)
     }
 
+    /** What the profile may not play isn't read for its sound either: not the address, not where it leads, not by its name */
+    func testItReadsOnlyWhatThePlayerMayPlay() throws {
+        func denied(_ bytes: WebSound, _ server: Server, asked: [String]) {
+            XCTAssertThrowsError(try bytes.size()) { XCTAssertEqual($0 as? SoundTrouble, .never("not a video this profile may play")) }
+            XCTAssertEqual(server.asked.map(\.url), asked)
+        }
+        let allowed: @Sendable (URL) -> Bool = { !$0.path.contains("denied") }
+        let first = Server(size: 1 << 20)
+        denied(sound(first, "https://one.example/denied.mkv", permits: allowed), first, asked: [])
+        let led = Server(size: 1 << 20)
+        led.next(status(302, to: "https://two.example/denied.mkv"))
+        denied(sound(led, permits: allowed), led, asked: ["https://one.example/a.mkv"])
+        let named = Server(size: 1 << 20)
+        named.next {
+            NetLoad.Answer(
+                status: 206, url: $0.url!, disposition: "attachment; filename=denied.mkv",
+                data: Data([0x1A, 0x45, 0xDF, 0xA3, 0, 0, 0, 0]), range: "bytes 0-7/1048576"
+            )
+        }
+        denied(sound(named, permitsName: { !$0.contains("denied") }), named, asked: ["https://one.example/a.mkv"])
+    }
+
     func testAServerThatIsBusyIsAskedAgainLater() throws {
         let server = Server(size: 1 << 20)
         server.next(status(429))
@@ -461,7 +486,7 @@ final class SubtitleAutoSyncTests: XCTestCase {
     }
 
     func testStoppingEndsAWait() {
-        let bytes = WebSound(url: URL(string: "https://one.example/a.mkv")!, headers: [:], gap: 0) { _, _ in
+        let bytes = WebSound(url: URL(string: "https://one.example/a.mkv")!, headers: [:], gap: 0, permits: { _ in true }, permitsName: { _ in true }) { _, _ in
             try await Task.sleep(nanoseconds: 60_000_000_000)
             throw URLError(.timedOut)
         }
@@ -493,15 +518,18 @@ final class SubtitleAutoSyncTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: file) }
         let source = SoundSource()
         XCTAssertThrowsError(try source.open(), "a torrent isn't read twice")
-        source.set(file.path, [:])
+        source.set(file.path, [:], permits: { _ in true }, permitsName: { _ in true })
         let bytes = try source.open()
         XCTAssertTrue(bytes is SavedSound)
         XCTAssertEqual(try bytes.size(), 101)
         XCTAssertEqual(try bytes.read(at: 100, most: 50), Data([7]))
         XCTAssertTrue(try bytes.read(at: 101, most: 50).isEmpty)
-        source.set("https://one.example/a.mkv", [:])
-        XCTAssertTrue(try source.open() is WebSound)
-        source.set("rtsp://one.example/a", [:])
+        source.set("https://one.example/a.mkv", [:], permits: { _ in false }, permitsName: { _ in true })
+        let web = try source.open()
+        XCTAssertTrue(web is WebSound)
+        // (the player's own check goes with it: refused before anything is asked)
+        XCTAssertThrowsError(try web.size()) { XCTAssertEqual($0 as? SoundTrouble, .never("not a video this profile may play")) }
+        source.set("rtsp://one.example/a", [:], permits: { _ in true }, permitsName: { _ in true })
         XCTAssertThrowsError(try source.open())
     }
 

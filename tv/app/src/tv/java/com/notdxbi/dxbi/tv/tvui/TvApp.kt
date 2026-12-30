@@ -125,13 +125,17 @@ internal fun TvApp(engine: Engine, load: TvPageLoad) {
     LaunchFilm(picking = first == TvFirst.WHO)
 
     val view = LocalView.current
-    DisposableEffect(host) {
+    DisposableEffect(host, stremio) {
         val reader = context.getSystemService(AccessibilityManager::class.java)
         host.held = { VeraLaunchIntro.holdsPicker }
         @Suppress("DEPRECATION")
         host.say = { if (reader.isTouchExplorationEnabled) view.announceForAccessibility(it) }
         Phone.remote = host
-        onDispose { if (Phone.remote === host) Phone.remote = null }
+        Phone.stremio = stremio
+        onDispose {
+            if (Phone.remote === host) Phone.remote = null
+            if (Phone.stremio === stremio) Phone.stremio = null
+        }
     }
     LaunchedEffect(toast) { VeraNotice.flow.collect { toast.say(it.text) } }
 

@@ -635,27 +635,36 @@ object VeraUiIcons {
         }
     }
 
+    private fun androidx.compose.ui.graphics.vector.PathBuilder.thumbUpPath() {
+        moveTo(7.2f, 10.6f)
+        lineTo(7.2f, 19.4f)
+        lineTo(4.6f, 19.4f)
+        quadTo(3.8f, 19.4f, 3.8f, 18.6f)
+        lineTo(3.8f, 11.4f)
+        quadTo(3.8f, 10.6f, 4.6f, 10.6f)
+        close()
+        moveTo(7.2f, 10.6f)
+        lineTo(10.6f, 4.6f)
+        quadTo(11.3f, 3.6f, 12.6f, 4.1f)
+        quadTo(13.6f, 4.6f, 13.4f, 6.2f)
+        lineTo(12.8f, 9.6f)
+        lineTo(18.2f, 9.6f)
+        quadTo(20.1f, 9.6f, 19.8f, 11.5f)
+        lineTo(18.8f, 17.4f)
+        quadTo(18.5f, 19.4f, 16.5f, 19.4f)
+        lineTo(7.2f, 19.4f)
+    }
+
     val ThumbUp: ImageVector by lazy {
         strokeIcon("ThumbUp") {
-            s {
-                moveTo(7.2f, 10.6f)
-                lineTo(7.2f, 19.4f)
-                lineTo(4.6f, 19.4f)
-                quadTo(3.8f, 19.4f, 3.8f, 18.6f)
-                lineTo(3.8f, 11.4f)
-                quadTo(3.8f, 10.6f, 4.6f, 10.6f)
-                close()
-                moveTo(7.2f, 10.6f)
-                lineTo(10.6f, 4.6f)
-                quadTo(11.3f, 3.6f, 12.6f, 4.1f)
-                quadTo(13.6f, 4.6f, 13.4f, 6.2f)
-                lineTo(12.8f, 9.6f)
-                lineTo(18.2f, 9.6f)
-                quadTo(20.1f, 9.6f, 19.8f, 11.5f)
-                lineTo(18.8f, 17.4f)
-                quadTo(18.5f, 19.4f, 16.5f, 19.4f)
-                lineTo(7.2f, 19.4f)
-            }
+            s { thumbUpPath() }
+        }
+    }
+
+    val ThumbUpOn: ImageVector by lazy {
+        strokeIcon("ThumbUpOn") {
+            f { thumbUpPath() }
+            s { thumbUpPath() }
         }
     }
 
@@ -1470,6 +1479,24 @@ object VeraUiIcons {
                 lineTo(18.8f, 9.6f)
                 moveTo(18.8f, 5.2f)
                 lineTo(10.8f, 13.2f)
+            }
+        }
+    }
+
+    val Chapters: ImageVector by lazy {
+        strokeIcon("Chapters") {
+            s {
+                moveTo(8.5f, 6.5f)
+                lineTo(19.5f, 6.5f)
+                moveTo(8.5f, 12f)
+                lineTo(19.5f, 12f)
+                moveTo(8.5f, 17.5f)
+                lineTo(19.5f, 17.5f)
+            }
+            f {
+                circle(4.8f, 6.5f, 1.15f)
+                circle(4.8f, 12f, 1.15f)
+                circle(4.8f, 17.5f, 1.15f)
             }
         }
     }
