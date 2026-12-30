@@ -37,7 +37,9 @@ class SyncGuess(val timing: SyncTiming, val certainty: Double) {
  */
 class SyncFile(lines: List<SyncLine>) {
     private val spoken = lines.mapNotNull { line ->
-        if (line.to - line.from <= 0 || line.to - line.from >= LONGEST_S || NOT_SPEECH.containsMatchIn(line.text)) null
+        // (a time no video has would take all the memory there is: [states] goes on until the last line)
+        if (!(line.from >= 0 && line.to <= LATEST_S)) null
+        else if (line.to - line.from <= 0 || line.to - line.from >= LONGEST_S || NOT_SPEECH.containsMatchIn(line.text)) null
         else line.takeIf { WORD.containsMatchIn(line.text.replace(ASIDE, "")) }
     }.sortedBy { it.from }
 
@@ -76,6 +78,7 @@ class SyncFile(lines: List<SyncLine>) {
         const val FEWEST = 80
         private const val DESCRIBES = 0.03
         private const val LONGEST_S = 15.0
+        private const val LATEST_S = 24 * 3600.0
         private const val NEAR_S = 0.4
         private const val EDGE_S = 0.5
         private const val LONG_S = 3.0

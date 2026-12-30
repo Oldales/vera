@@ -85,8 +85,17 @@ final class SubtitleAutoSyncTests: XCTestCase {
         var trouble: SoundTrouble?
         var asked: [String] { lock.withLock { parts } }
         var isClosed: Bool { lock.withLock { shut } }
-        func hear(from: Double, to: Double, length: Double, track: Int?) throws -> SoundEars.Heard {
+        /** It takes until nobody wants it any more */
+        var takesLong = false
+        private var ended = 0
+        var stopped: Int { lock.withLock { ended } }
+        func hear(from: Double, to: Double, length: Double, track: Int?, wanted: @Sendable () -> Bool) throws -> SoundEars.Heard {
             lock.withLock { parts.append("\(from)-\(to) of \(length) sound \(track ?? 0)") }
+            if takesLong {
+                while wanted(), !isClosed { Thread.sleep(forTimeInterval: 0.005) }
+                lock.withLock { ended += 1 }
+                throw SoundTrouble.stopped
+            }
             if let trouble { throw trouble }
             return .init(from: from, samples: Data(count: 100))
         }
@@ -264,6 +273,81 @@ final class SubtitleAutoSyncTests: XCTestCase {
             await look(sync, .init(at: 590, length: 600, plays: true, sound: 1, ahead: ahead)) { !ears.asked.isEmpty }
             sync.close()
         }
+    }
+
+    /** What it reads ends with what makes it stop listening, and a next look starts anew */
+    @MainActor
+    func testItStopsReadingWhatIsntNeeded() async {
+        var counted = playing
+        counted.counted = true
+        let ends: [(String, @MainActor (SubtitleAutoSync, FakeSync) -> Void, SubtitleAutoSync.Moment)] = [
+            ("off", { sync, _ in sync.off() }, playing),
+            ("no subtitles", { sync, _ in sync.rest() }, playing),
+            ("a connection that counts", { _, _ in }, counted),
+            ("the viewer's own timing", { _, engine in engine.say(self.step("a", held: true)) }, playing),
+        ]
+        for (what, end, now) in ends {
+            let engine = FakeSync(), ears = FakeEars()
+            ears.takesLong = true
+            let sync = made(engine, ears)
+            engine.say(step("a"))
+            sync.show(file("a"), picked: false, others: [])
+            await look(sync, playing) { !ears.asked.isEmpty }
+            await aWhile(sync, playing)
+            XCTAssertEqual(ears.stopped, 0, what)
+            end(sync, engine)
+            await look(sync, now) { ears.stopped == 1 }
+            XCTAssertFalse(engine.asked.contains { $0.hasPrefix("step deaf:true") }, what)
+            engine.say(step("a"))
+            engine.more(4..<8)
+            sync.show(file("b"), picked: false, others: [])
+            await look(sync, playing) { ears.asked.count == 2 }
+            sync.close()
+        }
+    }
+
+    /** The video waits for the network twice while this reads from it: the video gets it all. A jump or a download is no reason */
+    @MainActor
+    func testTheVideoComesFirst() async {
+        var saved = playing
+        saved.ahead = nil
+        for (what, now, jumps, why) in [("busy", playing, false, "BUSY"), ("a jump", playing, true, "-"), ("a download", saved, false, "-")] {
+            let engine = FakeSync(), ears = FakeEars()
+            ears.takesLong = true
+            let sync = SubtitleAutoSync(patience: 0, settles: 0.2, spoken: { $0 }, engine: { engine }, ears: { ears })
+            engine.say(step("a"))
+            sync.show(file("a"), picked: false, others: [])
+            await look(sync, now) { !ears.asked.isEmpty }
+            // (longer than it takes to forget something it read: it still reads)
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            for _ in 0..<2 {
+                if jumps { sync.moved() }
+                sync.waits(true)
+                sync.waits(false)
+            }
+            await aWhile(sync, now)
+            XCTAssertEqual(engine.asked.last { $0.hasPrefix("step") }, "step deaf:false \(why)", what)
+            XCTAssertEqual(ears.stopped, why == "BUSY" ? 1 : 0, what)
+            sync.close()
+        }
+    }
+
+    /** What the player says too late changes nothing: two taps in a row, or what was on being put back */
+    func testAListOfBeforeTheLastChoice() {
+        func report(_ now: String, tapped: String? = nil, back: String? = nil) -> SubtitleAutoSync.Report {
+            SubtitleAutoSync.report(now, tapped: tapped, back: back, asked: "a", file: "a2")
+        }
+        XCTAssertEqual(report("a"), .same)
+        XCTAssertEqual(report("a2"), .same, "Vera's own swap")
+        XCTAssertEqual(report("b"), .new)
+        XCTAssertEqual(report("b", tapped: "c"), .early)
+        XCTAssertEqual(report("a", tapped: "c"), .early)
+        XCTAssertEqual(report("c", tapped: "c"), .picked)
+        XCTAssertEqual(report("a", tapped: "a"), .picked, "the one that was on already")
+        XCTAssertEqual(report("c", back: "a"), .early)
+        XCTAssertEqual(report("a", back: "a"), .same)
+        XCTAssertEqual(report("c", tapped: "c", back: "a"), .early)
+        XCTAssertEqual(SubtitleAutoSync.report("a", tapped: nil, back: nil, asked: nil, file: nil), .new)
     }
 
     @MainActor
@@ -601,12 +685,28 @@ final class SubtitleAutoSyncTests: XCTestCase {
         try (Data([0x1A, 0x45, 0xDF, 0xA3]) + Data(count: 4096)).write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }
         let ears = SoundEars(try SavedSound(path: file.path))
-        XCTAssertThrowsError(try ears.hear(from: 0, to: 5.3, length: 60, track: 1)) { error in
+        XCTAssertThrowsError(try ears.hear(from: 0, to: 5.3, length: 60, track: 1, wanted: { true })) { error in
             guard case SoundTrouble.never(let why) = error else { return XCTFail("\(error)") }
             XCTAssertFalse(why.contains("mpv won't take"), why)
         }
         ears.close()
-        XCTAssertThrowsError(try ears.hear(from: 0, to: 5.3, length: 60, track: 1)) { XCTAssertEqual($0 as? SoundTrouble, .stopped) }
+        XCTAssertThrowsError(try ears.hear(from: 0, to: 5.3, length: 60, track: 1, wanted: { true })) { XCTAssertEqual($0 as? SoundTrouble, .stopped) }
+    }
+
+    /** A real sound through the real second player: two seconds of nothing, then a tone. What it hears is where it belongs */
+    func testTheEarsHear() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).mp4")
+        try XCTUnwrap(Data(base64Encoded: SoundTone.mp4, options: .ignoreUnknownCharacters)).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let ears = SoundEars(try SavedSound(path: file.path))
+        defer { ears.close() }
+        XCTAssertThrowsError(try ears.hear(from: 1, to: 3, length: 5, track: 1, wanted: { false })) { XCTAssertEqual($0 as? SoundTrouble, .stopped) }
+        let heard = try ears.hear(from: 1, to: 3, length: 5, track: 1, wanted: { true })
+        XCTAssertEqual(heard.from, 1)
+        XCTAssertEqual(heard.seconds, 2, accuracy: 0.1)
+        let samples = heard.samples.withUnsafeBytes { raw in raw.bindMemory(to: Int16.self).map { Int($0) } }
+        let loud = try XCTUnwrap(samples.firstIndex { abs($0) > 500 }, "nothing was heard")
+        XCTAssertEqual(Double(loud) / Double(SoundEars.rate), 1, accuracy: 0.15)
     }
     #endif
 }

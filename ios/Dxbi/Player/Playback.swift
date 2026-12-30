@@ -211,6 +211,8 @@ final class Playback: Identifiable, PlayLaneActive {
     /** What was on when the stream was opened again, until it's on again */
     @ObservationIgnored private var keptAudio: PlayerControlsModel.KeptTrack?
     @ObservationIgnored private var keptSubtitle: KeptSubtitle?
+    /** The added one mpv was just asked to put back on, until its list says so */
+    @ObservationIgnored private var subtitleBack: String?
     @ObservationIgnored private var subtitleWait: Task<Void, Never>?
     @ObservationIgnored private var closing = false
     @ObservationIgnored private var artwork: MPMediaItemArtwork?
@@ -926,6 +928,7 @@ final class Playback: Identifiable, PlayLaneActive {
                 keptSubtitle = .off
             }
         }
+        subtitleBack = nil
         fileLoaded = false
         subtitlesWaited = false
         lastTurnedOffSubtitleId = nil
@@ -953,12 +956,18 @@ final class Playback: Identifiable, PlayLaneActive {
             return subtitlesPicked
         case .on(let track):
             if let id = PlayerControlsModel.sameTrack(as: track, in: options.map { kept($0) }) {
-                if options.first(where: { $0.id == id })?.selected != true { mpv.select("sub", id) }
+                if options.first(where: { $0.id == id })?.selected != true {
+                    mpv.select("sub", id)
+                    subtitleBack = options.first { $0.id == id && $0.external }.map { address($0) }
+                }
                 keptSubtitle = nil
                 return true
             }
             // (an added file comes back a moment later; one that never does leaves it to the usual rules)
-            if subtitlesWaited { keptSubtitle = nil }
+            if subtitlesWaited {
+                keptSubtitle = nil
+                tappedSubtitle = nil
+            }
             return !subtitlesWaited
         }
     }
@@ -1333,19 +1342,27 @@ final class Playback: Identifiable, PlayLaneActive {
         let added = mpv.tracks.filter { $0.type == "sub" && $0.external }
         func file(_ track: MPV.Track) -> SubtitleAutoSync.File { .init(id: address(track), lang: track.lang, path: track.file) }
         let now = added.first(where: \.selected).map(file)
+        // (what was on before the stream was opened again is on its way back)
+        if keptSubtitle != nil || subtitleBack != nil && now == nil { return }
         let possible = now != nil && autoSync.isHere
         if autoSyncPossible != possible { autoSyncPossible = possible }
-        guard possible, let now, autoSyncOn else { return timeSubtitles(.own) }
-        let tapped = tappedSubtitle == now.id
-        if tapped || now.id != autoSync.asked?.id && now.id != autoSync.file {
+        guard possible, let now, autoSyncOn else {
+            subtitleBack = nil
+            autoSync.rest()
+            return timeSubtitles(.own)
+        }
+        let report = SubtitleAutoSync.report(
+            now.id, tapped: tappedSubtitle, back: subtitleBack, asked: autoSync.asked?.id, file: autoSync.file
+        )
+        if report == .early { return }
+        subtitleBack = nil
+        if report != .same {
             tappedSubtitle = nil
             subtitleDelayMs = 0
-            autoSync.show(now, picked: tapped, others: added.map(file).filter { $0.id != now.id })
+            autoSync.show(now, picked: report == .picked, others: added.map(file).filter { $0.id != now.id })
         } else if let asked = autoSync.asked {
             autoSync.show(asked, picked: false, others: added.map(file).filter { $0.id != asked.id })
         }
-        // (one the viewer has just tapped is on its way)
-        guard tappedSubtitle == nil else { return }
         if autoSync.file != now.id, let better = added.first(where: { address($0) == autoSync.file }) {
             mpv.select("sub", better.id)
         } else {
@@ -1381,8 +1398,9 @@ final class Playback: Identifiable, PlayLaneActive {
         guard !isOfflineDownload else { return autoSync.look(now) }
         now.counted = counted
         mpv.loadedAhead { [weak self] seconds in
+            guard let self, autoSyncOn, autoSyncPossible, !closing else { return }
             now.ahead = seconds
-            self?.autoSync?.look(now)
+            self.autoSync?.look(now)
         }
     }
 
@@ -1478,7 +1496,9 @@ final class Playback: Identifiable, PlayLaneActive {
         guard fileLoaded, !closing else { return }
         startedWith = mpv.tracks
         let now = asAsked(mpv.tracks)
+        let waited = keptSubtitle != nil
         let settled = putBackTracks(now)
+        if waited, keptSubtitle == nil { followSubtitles() }
         // (what was on before a drop is still what counts until it's on again)
         if !now.isEmpty, keptAudio == nil, keptSubtitle == nil { lastTracks = now }
         if settled || subtitlesPicked { return }
@@ -1528,6 +1548,7 @@ final class Playback: Identifiable, PlayLaneActive {
         if id != nil { autoSubtitles = isAuto }
         let all = ranked(asAsked(tracks))
         tappedSubtitle = tapped ? tracks.first { $0.type == "sub" && $0.external && $0.id == id }.map { address($0) } : nil
+        subtitleBack = nil
         let reloading = awaitingReopenFrame || !fileLoaded
         if let id {
             if let picked = all.first(where: { $0.trackId == id }) {

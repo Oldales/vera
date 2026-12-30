@@ -71,16 +71,19 @@ final class SubtitleAutoSync {
     private var waited = false
     private var movedAt = Date()
     private var stalls = 0
+    private let settles: Double
     private let worker: Worker
 
     /**
      * [engine] and [ears] are asked for once, off the main thread. [spoken]: the language behind a subtitle's tag. [patience]: how
-     * long it rests between two parts of the sound, against how long it should (a test has none)
+     * long it rests between two parts of the sound, against how long it should (a test has none). [settles]: seconds after a jump
+     * or a read in which the video may wait for the network because of it
      */
     init(
-        patience: Double = 1, spoken: @escaping @Sendable (String) -> String,
+        patience: Double = 1, settles: Double = 15, spoken: @escaping @Sendable (String) -> String,
         engine: @escaping @Sendable () -> (any SharedSync)?, ears: @escaping @Sendable () throws -> any SoundHearing
     ) {
+        self.settles = settles
         worker = Worker(patience: patience, spoken: spoken, engine: engine, ears: ears)
         worker.answer = { [weak self] turn, asked, step in
             Task { @MainActor in self?.take(turn, asked, step) }
@@ -97,6 +100,23 @@ final class SubtitleAutoSync {
     deinit { worker.close() }
 
     // MARK: - What the viewer and the player do
+
+    /** What the player's list says about the subtitle that is on */
+    enum Report: Equatable {
+        /** It's of before the last choice: nothing changes */
+        case early
+        case picked, new, same
+    }
+
+    /**
+     * [now] is on, says the player. It says so a moment later: [tapped] by the viewer, or being put [back] after the stream was
+     * opened again, may not be on yet (`report` in SubtitleSyncSpec.lean). [asked] and [file]: what is synced
+     */
+    nonisolated static func report(_ now: String, tapped: String?, back: String?, asked: String?, file: String?) -> Report {
+        if let back, back != now { return .early }
+        if let tapped { return tapped == now ? .picked : .early }
+        return now == asked || now == file ? .same : .new
+    }
 
     /**
      * An addon's subtitle, or one next to the stream, is what the player was asked to show. [picked]: the viewer tapped it, so no
@@ -140,7 +160,11 @@ final class SubtitleAutoSync {
         toldOf = nil
         set(nil, .own, ("OFF", Self.offWords))
         worker.tell(turn) { $0.off() }
+        rest()
     }
+
+    /** Nothing it could sync shows: what it reads now isn't needed any more */
+    func rest() { worker.rest() }
 
     /** The viewer jumped, or the stream was opened again: that the video waits then is nothing this does */
     func moved() { movedAt = Date() }
@@ -154,7 +178,7 @@ final class SubtitleAutoSync {
     /** The video waits for the network, or not any more. Twice while this read from it too, and the video gets it all */
     func waits(_ now: Bool) {
         defer { waited = now }
-        guard now, !waited, Date().timeIntervalSince(movedAt) > Self.settles, worker.readLately(Self.settles) else { return }
+        guard now, !waited, Date().timeIntervalSince(movedAt) > settles, worker.readLately(settles) else { return }
         stalls += 1
     }
 
@@ -192,12 +216,11 @@ final class SubtitleAutoSync {
     }
 
     private static let stallsAllowed = 2
-    private static let settles = 15.0
 }
 
 /** What [SoundEars] does, for the tests to do without a player */
 protocol SoundHearing: AnyObject, Sendable {
-    func hear(from: Double, to: Double, length: Double, track: Int?) throws -> SoundEars.Heard
+    func hear(from: Double, to: Double, length: Double, track: Int?, wanted: @Sendable () -> Bool) throws -> SoundEars.Heard
     func close()
 }
 
@@ -221,6 +244,10 @@ private final class Worker: @unchecked Sendable {
     private var closed = false
     private var looking = false
     private var read = Date.distantPast
+    /** From the network, now */
+    private var reading = false
+    /** What it hears now is still of use */
+    private var wanted = false
     private var ears: (any SoundHearing)?
 
     // (on [line] only)
@@ -258,8 +285,11 @@ private final class Worker: @unchecked Sendable {
         line.async { self.engine = nil }
     }
 
-    /** Something was read from the network in the last [seconds] */
-    func readLately(_ seconds: Double) -> Bool { lock.withLock { Date().timeIntervalSince(read) < seconds } }
+    /** Something is read from the network, or was in the last [seconds] */
+    func readLately(_ seconds: Double) -> Bool { lock.withLock { reading || Date().timeIntervalSince(read) < seconds } }
+
+    /** Ends what it hears now; the next look may start anew */
+    func rest() { line.async { self.lock.withLock { self.wanted = false } } }
 
     private func started() -> (any SharedSync)? {
         if !tried, !isClosed {
@@ -321,6 +351,8 @@ private final class Worker: @unchecked Sendable {
         guard let text = engine.step(now: now.at, deaf: deaf, why: why), let asked,
               let step = try? JSONDecoder().decode(SyncStep.self, from: Data(text.utf8)) else { return }
         answer?(turn, asked, step)
+        // (what costs the viewer something, or can't be of use any more, isn't read to its end either)
+        if why != nil || step.held || step.told { lock.withLock { wanted = false } }
         guard now.plays, !deaf, why == nil, !step.held, !step.told, !hears, Date() >= rests else { return }
         // (the video comes first: it has some loaded, or all that's left)
         if let ahead = now.ahead, ahead < min(Self.ahead, now.length - now.at - 2) { return }
@@ -336,16 +368,24 @@ private final class Worker: @unchecked Sendable {
         // (a little before, for the listener to get used to the voices, and a little after, or the last piece isn't whole)
         let from = max(0, Double(pieces.lowerBound) * Self.piece - 2)
         let to = Double(pieces.upperBound) * Self.piece + 0.3
+        lock.withLock {
+            wanted = true
+            reading = now.ahead != nil
+        }
         listening.async {
-            let heard = Result { try self.mine().hear(from: from, to: to, length: now.length, track: sound) }
-            if now.ahead != nil { self.lock.withLock { self.read = Date() } }
+            let heard = Result {
+                try self.mine().hear(from: from, to: to, length: now.length, track: sound) { self.lock.withLock { self.wanted } }
+            }
+            self.lock.withLock {
+                if self.reading { self.read = Date() }
+                self.reading = false
+            }
             self.line.async {
                 self.hears = false
                 guard let engine = self.started() else { return }
                 self.took(engine, pieces, heard, sound, began)
             }
         }
-        if now.ahead != nil { lock.withLock { read = began } }
     }
 
     private func mine() throws -> any SoundHearing {

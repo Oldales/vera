@@ -58,6 +58,12 @@ class SyncTextTest {
         assertEquals(listOf("1.0 2.0 Well, now/you", "3605.5 3606.0 Bye"), read(ass))
     }
 
+    /** "Dialogue:" is a word like any other in the other two */
+    @Test
+    fun aLineThatLooksLikeAss() {
+        assertEquals(listOf("1.0 2.0 Dialogue: none"), read("1\n00:00:01,000 --> 00:00:02,000\nDialogue: none\n"))
+    }
+
     /** Some files say a line again each time a sign beside it comes or goes */
     @Test
     fun aLineInPartsIsOne() {
