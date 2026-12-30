@@ -297,70 +297,37 @@ CREATE TABLE IF NOT EXISTS share_tries (
 CREATE INDEX IF NOT EXISTS share_tries_hour ON share_tries(hour);
 -- VERA:END vera/sync/share.sql
 -- VERA:BEGIN vera/sync/diary.sql
--- The watch diary (vera/sync/worker/diary.js; a line's fields are in vera/stats/contract.js). Nothing writes here yet.
--- line: the wire line as JSON. The s… columns are server time, which is what merges and deletes compare. seq is the
--- accept order, per account (diary_accounts.seq), and only a pull cursor. s_start is the start accepted first.
--- s_deleted_at: when the row was deleted. Never cleared, also when a newer opinion brings the row back.
--- made: the id the line was made under, when that viewer was merged into this one since (madeUnder); else NULL.
--- A tombstone has 0 in s_start, s_end and s_edited_at, and stays when a Delete all covers it or its viewer is emptied.
-CREATE TABLE IF NOT EXISTS diary_lines (
-  account TEXT NOT NULL,
-  viewer TEXT NOT NULL,
-  id TEXT NOT NULL,
-  seq INTEGER NOT NULL,
-  s_start INTEGER NOT NULL,
-  s_end INTEGER NOT NULL,
-  s_opinion_at INTEGER,
-  s_edited_at INTEGER NOT NULL,
-  s_deleted_at INTEGER,
-  made TEXT,
-  line TEXT NOT NULL,
-  PRIMARY KEY (account, viewer, id)
-) WITHOUT ROWID;
-CREATE INDEX IF NOT EXISTS diary_lines_seq ON diary_lines(account, seq);
-
--- One row per account: its salt, its next seq, and the bytes its lines take (the quota)
-CREATE TABLE IF NOT EXISTS diary_accounts (
+-- The watch diary (vera/sync/worker/diary.js, DiaryStoreSpec.lean; a line's fields are in vera/stats/contract.js). Nothing
+-- writes here yet. D1 counts written rows, and a row for each line would cost 240 of them for one film. So the lines are
+-- packed (vera/sync/pack.js) into few rows, and a save writes one: what it changed goes into `recent`. When that is past
+-- some 60 lines, a save also moves the ones of a single part into it.
+-- A pack is [{ id, seq, lines }, ...]: all lines of an id together, whichever viewer they are under, and the seq of the save
+-- that changed them last. An id that `recent` has is an older copy in its part, and one with no lines there has none left.
+--
+-- One row per account. rev: another number after every save; a save goes in only when it is still the one that was read, and
+-- a part only together with its head (SyncStoreSpec, save_on_what_is_there). seq: how many saves there were, the pull
+-- cursor. info: JSON with the viewers' records, the aliases, the markers, the number of lines, and `jobs`: what was done to every
+-- line (Delete all, a merge of viewers, emptying one after 30 days) and hasn't reached every part yet, with all it needs.
+-- due: when the hourly job has something to do here (a hidden viewer to empty, jobs waiting), else NULL
+CREATE TABLE IF NOT EXISTS diary_heads (
   account TEXT PRIMARY KEY,
+  rev INTEGER NOT NULL,
   salt TEXT NOT NULL,
-  seq INTEGER NOT NULL DEFAULT 0,
-  bytes INTEGER NOT NULL DEFAULT 0
-) WITHOUT ROWID;
-
--- state: 'hidden', 'restored' or 'deleted'. deleted_at: Delete all, lines started at or before it are
--- refused. Merged ids keep their own row here: a line is checked against the id it was made under, and Delete all
--- names every id it is for. emptied_seq: the row's seq at the last hard delete. Never cleared, so a device that was away
--- until after a restore still learns which of its lines went
-CREATE TABLE IF NOT EXISTS diary_viewers (
-  account TEXT NOT NULL,
-  viewer TEXT NOT NULL,
-  state TEXT,
-  state_at INTEGER,
-  deleted_at INTEGER,
-  emptied_seq INTEGER,
   seq INTEGER NOT NULL,
-  PRIMARY KEY (account, viewer)
+  due INTEGER,
+  info TEXT NOT NULL,
+  recent TEXT NOT NULL
 ) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS diary_heads_due ON diary_heads(due) WHERE due IS NOT NULL;
 
--- Profiles that were merged: a late upload under the old id goes to the kept one. emptied_seq: the latest hard delete of any
--- viewer this one ended at before, for a device that still has lines under it
-CREATE TABLE IF NOT EXISTS diary_alias (
+-- The other lines, by the first five bits of their id (partOf), so 32 rows an account at most. seq: the highest in it.
+-- done: the seq of the last job it has had
+CREATE TABLE IF NOT EXISTS diary_parts (
   account TEXT NOT NULL,
-  viewer TEXT NOT NULL,
-  kept TEXT NOT NULL,
-  emptied_seq INTEGER,
+  part INTEGER NOT NULL,
   seq INTEGER NOT NULL,
-  PRIMARY KEY (account, viewer)
-) WITHOUT ROWID;
-
--- What was done once: 'import' and 'opinions' per viewer (device ''), 'cutover' per device
-CREATE TABLE IF NOT EXISTS diary_markers (
-  account TEXT NOT NULL,
-  viewer TEXT NOT NULL,
-  name TEXT NOT NULL,
-  device TEXT NOT NULL DEFAULT '',
-  at INTEGER NOT NULL,
-  seq INTEGER NOT NULL,
-  PRIMARY KEY (account, viewer, name, device)
+  done INTEGER NOT NULL,
+  lines TEXT NOT NULL,
+  PRIMARY KEY (account, part)
 ) WITHOUT ROWID;
 -- VERA:END vera/sync/diary.sql

@@ -10,7 +10,8 @@
 //   meta    key -> value:
 //             salt               the account's salt from the last answer. "" before the first one and while Cloud sync
 //                                has never been on: rows are keyed with it, and rehash() gives them their real ids later
-//             cursor             the change cursor of the last pull
+//             cursor             the seq up to which this device has everything: the upto of the last pull, or of a save
+//                                of its own that came right after it (settle)
 //             skew               the answer's now - its request's sentAt, written with every answer (contract.js, TIMES: only
 //                                to compare on this device). 0 before the first
 //             viewer:<id>        { state, stateAt, deletedAt, emptiedSeq }: the Worker's record, and this device's own copy
@@ -137,17 +138,17 @@
 //                                           rawId, here and in remove and reclassify: a row whose rawId is null is named by
 //                                           its opaque id instead (64 hex digits; a raw id always has a ":"). A new salt
 //                                           drops such a row, so that id is never hashed again and never makes a row
-//   apply(page) -> Promise<{ changed, more }>    a pull's whole answer, lines, viewers, aliases and markers as one list in
-//                                           seq order, and its cursor, all in one transaction: a cursor saved without its
-//                                           rows would skip them. First the deletedAt of every viewer record in it (contract.js,
-//                                           pull), then that list, up to the page's cursor. changed: how many rows. more: pull
-//                                           again from the saved cursor, because the page says so or because the cursor went
-//                                           back to 0.
+//   apply({ lines, viewers, aliases, markers, upto, more }) -> Promise<{ changed, more }>    a whole round of a pull
+//                                           (contract.js): lines is what newestCopies gives, upto the cursor to save, more
+//                                           whether the last answer's seq was past it. All in one transaction: a cursor saved without its rows would skip them. First the deletedAt
+//                                           of every viewer record in it, then all four as one list by seq, with one seq
+//                                           aliases, lines, viewers, markers. changed: how many rows. more: pull again from the saved
+//                                           cursor, because the round says so or because the cursor went back to 0.
 //                                             a deletedAt    kept, and removeBefore with it, before any line: a line can have
 //                                                        been joined from another id since, and a waiting rating would go
 //                                                        under that id with it, where this Delete all doesn't count. When it
 //                                                        takes a session or an opinion that was unsent off a row with a
-//                                                        seq, the cursor goes back to 0 instead of to the page's: what
+//                                                        seq, the cursor goes back to 0 instead of to upto: what
 //                                                        waited had won from the pulled one, which isn't here any more, and
 //                                                        the Worker can still have that. The next time nothing is left to
 //                                                        take, so this ends
@@ -170,8 +171,8 @@
 //                                                        alias of `to` goes: the Worker's direction counts. No row moves.
 //                                                        When the id it leads to isn't deleted, VIEWER_DELETED goes off the
 //                                                        rows made under `from`, or under one that leads to it, as above
-//                                           Last, when the answer's more is false: the rows to drop (THE ROWS OF ONE LINE)
-//   settle(sent, results, { sentAt, now, salt }) -> Promise<void>    the Worker's answers to the lines as they were sent. sent:
+//                                           Last, when more is false: the rows to drop (THE ROWS OF ONE LINE)
+//   settle(sent, results, { sentAt, now, salt, prev, seq }) -> Promise<void>    the Worker's answers to the lines as they were sent. sent:
 //                                           [{ viewer, line }], viewer being the row's own; results[i] answers sent[i].
 //                                           accepted: the row keeps the seq and becomes veraDiaryContract.settled(row,
 //                                           stamped(line, { sentAt, now }), { device, skew }): a part written again meanwhile
@@ -182,10 +183,15 @@
 //                                           rejected: the reason is kept, unless a part was written since: every part's own
 //                                           stamp in the row's wireLine of now has to be the sent line's
 //                                           In the same transaction, with a Delete all still queued: the second one that
-//                                           sync.js (run) describes, right after it, and removeBefore with its time
+//                                           sync.js (run) describes, right after it, and removeBefore with its time.
+//                                           Then, still in it, when the stored cursor is prev and nothing here sent it back
+//                                           to 0: this save is all that changed, and the answer has it. So the lines in the
+//                                           results are applied as a last round with only lines and seq for upto would be, and
+//                                           the cursor becomes seq. In any other case a line in the results is left alone, as
+//                                           is the cursor: the next pull brings it
 //   opDone(op, answer) -> Promise<void>     the Worker's 2xx answer to an operation of the outbox, all in one transaction.
 //                                           Nothing changes when the answer's salt isn't the stored one. Else the operation
-//                                           goes off the outbox, and: a Delete all: for each of its ids its record gets
+//                                           goes off the outbox. With { full: true } that is all. Else: a Delete all: for each of its ids its record gets
 //                                           answer.deletedAt, the later of the two, and removeBefore(id, answer.deletedAt),
 //                                           and the cursor goes back to 0. The record is what rehash tells a new server,
 //                                           which can come before the next pull. A hide or restore: the id's

@@ -351,7 +351,7 @@ theorem two_sams_distinct :
 -- 4. The watch diary on the server: one viewer's lines never answer for another
 -- ---------------------------------------------------------------------------
 
-/-- The `diary_viewers` record of a viewer. Whether lines show is read from it, never from a mark on each line. -/
+/-- The diary's record of a viewer (`info` in `diary_heads`). Whether lines show is read from it, never from a mark on each line. -/
 inductive VState
   | shown
   | hidden (since : Nat)
@@ -371,8 +371,8 @@ structure Row where
   deriving DecidableEq, Repr
 
 structure Server where
-  alias_ : Nat → Nat        -- `diary_alias`: the kept viewer, or the viewer itself
-  state : Nat → VState      -- `diary_viewers`
+  alias_ : Nat → Nat        -- the alias: the kept viewer, or the viewer itself
+  state : Nat → VState      -- its record
   stateSeq : Nat → Nat      -- the change cursor of a viewer's record and alias
   cut : Nat → Nat           -- `deletedAt`, by the id the lines were made under (0: never)
   imported : Nat → Bool     -- the import marker
@@ -395,7 +395,7 @@ def upload (s : Server) (v key start edit : Nat) : Server :=
 
 /-- `rekeyViewer(from, to)`. Does nothing when `from` was merged before, or when `to` already lives under `from` (two
     devices merged the pair in opposite directions). The kept viewer is in use, so a record hiding it is undone. The
-    moved lines get a new `seq` (here one for all; the Worker needs one each, see `next_page_goes_on`). The import counts as done only when it was done for both. -/
+    moved lines get a new `seq`, one for all of them, as everything that one save changes (DiaryStoreSpec). The import counts as done only when it was done for both. -/
 def rekey (s : Server) (f t : Nat) : Server :=
   if s.alias_ f ≠ f ∨ s.alias_ t = f then s
   else
@@ -771,30 +771,11 @@ theorem viewer_column_alone_is_never_pulled :
     let moved := rows.map fun r => if r.viewer = 1 then { r with viewer := 2 } else r
     (moved.filter fun r => decide (3 < r.seq)) = [] := by decide
 
-/-- What a device still has to pull, in `seq` order, is paged: `n` lines, then everything after the last one's `seq`.
-    With a different `seq` on every line the next page starts exactly where this one ended. -/
-theorem next_page_goes_on (todo : List Nat) (n : Nat) (hs : todo.Pairwise (· < ·)) (hn : todo.take n ≠ []) :
-    todo.filter (fun q => decide ((todo.take n).getLast hn < q)) = todo.drop n := by
-  have hp := hs
-  rw [← List.take_append_drop n todo, List.pairwise_append] at hp
-  obtain ⟨h1, _, h3⟩ := hp
-  have hl : (todo.take n).getLast hn ∈ todo.take n := List.getLast_mem hn
-  have ha : ∀ q ∈ todo.take n, ¬ (todo.take n).getLast hn < q := by
-    intro q hq hlt
-    have hd := List.dropLast_concat_getLast hn
-    rw [← hd, List.pairwise_append] at h1
-    rw [← hd] at hq
-    rcases List.mem_append.mp hq with hq | hq
-    · have := h1.2.2 q hq _ (List.mem_singleton.mpr rfl); omega
-    · rw [List.mem_singleton.mp hq] at hlt; omega
-  generalize (todo.take n).getLast hn = c at *
-  conv => lhs; rw [← List.take_append_drop n todo]
-  rw [List.filter_append, List.filter_eq_nil_iff.mpr (by simpa using ha), List.nil_append, List.filter_eq_self]
-  intro q hq
-  simpa using h3 c hl q hq
-
-/-- Three lines moved by one merge under one shared `seq`, pages of two: the third is never pulled. -/
-example : ([5, 5, 5] : List Nat).filter (fun q => decide (5 < q)) = [] ∧ ([5, 5, 5] : List Nat).drop 2 = [5] := by decide
+/-- Which is why a pull isn't paged in `seq` order. Three lines moved by one merge, pages of two: after the last `seq` of the
+    first page there is nothing, and the third is never pulled. It goes by the parts of the store, up to a `seq` that the
+    first answer gives (DiaryStoreSpec, `nothing_is_left_out`). -/
+theorem a_page_in_seq_order_would_miss_a_line :
+    ([5, 5, 5] : List Nat).filter (fun q => decide (5 < q)) = [] ∧ ([5, 5, 5] : List Nat).drop 2 = [5] := by decide
 
 /-- Delete all covers late uploads under every id it was sent with. -/
 theorem delete_all_covers_old_ids (s : Server) (vs : List Nat) (w t start : Nat) (h : w ∈ vs) (hs : start ≤ t) :
