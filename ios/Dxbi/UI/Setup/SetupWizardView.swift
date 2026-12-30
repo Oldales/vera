@@ -364,6 +364,7 @@ struct SetupWizardView: View {
         .navigationTitle("Setup guide")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(needsKidsGate ? .visible : .hidden, for: .navigationBar)
+        .toolbar(needsKidsGate ? .visible : .hidden, for: .tabBar)
         .task(id: "\(profilesReloads):\(needsKidsGate):\(stremio.profilesLane.generation)") {
             guard !needsKidsGate else { return }
             if profilesJson == nil || profilesReloads > 0 {
