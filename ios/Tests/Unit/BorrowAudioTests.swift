@@ -148,9 +148,24 @@ final class BorrowAudioTests: XCTestCase {
         }
     }
 
+    /** The names of one service share what they may be asked; two homes under a name that many share don't. */
+    func testOneServiceIsOneHost() {
+        for (host, service) in [
+            ("store-01.example-cdn.st", "example-cdn.st"), ("STORE-02.Example-CDN.st.", "example-cdn.st"), ("example-cdn.st", "example-cdn.st"),
+            ("cdn1.example.co.uk", "example.co.uk"), ("cdn.a.workers.dev", "a.workers.dev"), ("127.0.0.1", "127.0.0.1"),
+            ("localhost", "localhost"), ("::1", "::1"), ("", ""),
+        ] {
+            XCTAssertEqual(BorrowRules.sameServiceKey(host), service)
+        }
+        for (one, two) in [("one.duckdns.org", "two.duckdns.org"), ("one.s3.amazonaws.com", "two.s3.amazonaws.com"), ("one.com.tr", "two.com.tr")] {
+            XCTAssertFalse(BorrowPace.of(host: one) === BorrowPace.of(host: two), one)
+        }
+        XCTAssertTrue(BorrowPace.of(host: "a.example-cdn.st") === BorrowPace.of(host: "b.example-cdn.st"))
+    }
+
     func testTheRightTrack() {
-        func t(_ lang: String?, _ label: String? = nil, plays: Bool = true, commentary: Bool = false) -> BorrowSpoken {
-            BorrowSpoken(lang: lang, label: label, plays: plays, commentary: commentary)
+        func t(_ lang: String?, _ label: String? = nil, plays: Bool = true, commentary: Bool = false, channels: Int = 0) -> BorrowSpoken {
+            BorrowSpoken(lang: lang, label: label, plays: plays, commentary: commentary, channels: channels)
         }
         let spanish = BorrowLanguage(name: "Spanish", code: "spa")
         let latin = BorrowLanguage(name: "Spanish (Latino)", code: "spa", region: "latin")
@@ -162,6 +177,10 @@ final class BorrowAudioTests: XCTestCase {
         XCTAssertEqual(BorrowRules.track([t("pt-PT"), t("por", "Brazilian")], want: brazil), 1)
         XCTAssertEqual(BorrowRules.track([t("spa", plays: false), t("spa", commentary: true)], want: spanish), -1)
         XCTAssertEqual(BorrowRules.track([t("eng"), t(nil)], want: spanish), -1)
+
+        // the most channels, but only of the right kind of the language (`track_region_first`)
+        XCTAssertEqual(BorrowRules.track([t("spa", channels: 2), t("spa", channels: 6), t("spa", channels: 8)], want: spanish), 1)
+        XCTAssertEqual(BorrowRules.track([t("es-419", channels: 6), t("es-ES", channels: 1)], want: spanish), 1)
 
         XCTAssertTrue(BorrowRules.lacks([t("eng"), t("spa", plays: false)], want: spanish))
         XCTAssertFalse(BorrowRules.lacks([t("eng"), t(nil)], want: spanish))
@@ -264,6 +283,40 @@ final class BorrowAudioTests: XCTestCase {
                 "79000 6 7",
             ])
         }
+    }
+
+    /** 256 sounds of nothing fit in ten bytes: a file of those would fill the memory. */
+    func testABlockOfNothingIsRefused() {
+        for (lacing, body) in [(2, [255]), (1, [2, 0, 3, 1, 2, 3]), (3, [1, 0x80, 1])] as [(Int, [UInt8])] {
+            let block: [UInt8] = [0xA3, UInt8(0x80 | (4 + body.count)), 0x82, 0, 0, UInt8(lacing << 1)] + body
+            let file = Data([0x1F, 0x43, 0xB6, 0x75, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xE7, 0x81, 5] + block)
+            let track = BorrowMkv.Track(number: 2, lasts: 32_000_000, before: nil, cleanEntryPayload: Data())
+            let walk = BorrowMkv.Walk(index: 0, at: 0, end: Int64(file.count), track: track, scale: 1_000_000)
+            XCTAssertThrowsError(try walk.feed(file, look: 4096), "lacing \(lacing)") { XCTAssertTrue($0 is BorrowRefused) }
+            XCTAssertLessThan(walk.out.count, 2)
+        }
+    }
+
+    /** However it's built, a file isn't searched for its index for long. */
+    func testTheLookForAnIndexHasAnEnd() throws {
+        var mp4 = mp4Box("ftyp", Array("isom".utf8) + [0, 0, 0, 0])
+        for _ in 0..<30 { mp4 += mp4Box("free", [UInt8](repeating: 0, count: 140_000)) }
+        let far = MemoryBytes(Data(mp4))
+        XCTAssertThrowsError(try BorrowFile.open(bytes: far)) { XCTAssertTrue($0 is BorrowRefused) }
+        XCTAssertLessThanOrEqual(far.asked.count, 13)
+        // (the first box says that it's longer than it can be)
+        let long = MemoryBytes(Data([0, 0, 0x20, 0] + Array("ftypisom".utf8) + [UInt8](repeating: 0, count: 20_000)))
+        XCTAssertThrowsError(try BorrowFile.open(bytes: long)) { XCTAssertTrue($0 is BorrowRefused) }
+        XCTAssertEqual(long.asked.count, 1)
+    }
+
+    /** With little of the film loaded, sound from an MP4 gives way as well. */
+    func testAnMp4GivesWayToTheFilm() throws {
+        let (data, _) = makeSyntheticMp4(moovAfterMdat: false)
+        let reader = try BorrowFile.open(bytes: MemoryBytes(data)).chunkReader(sound: 1)
+        XCTAssertNil(try reader.read(aheadMs: BorrowRules.readyMarginMs, filmBufMs: 500))
+        XCTAssertNil(try reader.read(aheadMs: BorrowRules.frontMs, filmBufMs: 9_000))
+        XCTAssertNotNil(try reader.read(aheadMs: BorrowRules.frontMs, filmBufMs: 20_000))
     }
 
     func testSyntheticMkvParseSeekAndVirtualRoundTrip() throws {
@@ -644,6 +697,52 @@ final class BorrowAudioTests: XCTestCase {
         defer { named.close() }
         denied(named.url)
         XCTAssertEqual(named.askedPaths.count, 1)
+
+        // (a stop on the way can name it too)
+        let stop = try MockRangeServer(file: file) { path, _ in
+            path == "/v" ? MockRangeServer.Response(
+                code: 302, headers: ["Location": "/plain.mkv", "Content-Disposition": "attachment; filename=Other.XXX2160p.mkv"], body: Data()
+            ) : nil
+        }
+        defer { stop.close() }
+        denied(stop.url)
+        XCTAssertEqual(stop.askedPaths, ["/v"])
+    }
+
+    /** Each stop on the way is a request of its own for the host. */
+    func testRedirectsCountAsRequests() throws {
+        let server = try MockRangeServer(file: Data(count: 1000)) { path, _ in
+            guard let hop = Int(path.dropFirst(2)) ?? (path == "/v" ? 0 : nil), hop < 4 else { return nil }
+            return MockRangeServer.Response(code: 302, headers: ["Location": "/s\(hop + 1)"], body: Data())
+        }
+        defer { server.close() }
+        let pace = BorrowPace { 0 }
+        let link = BorrowLink(url: URL(string: server.url)!, allowPrivate: true, pace: { _ in pace })
+        _ = try link.read(at: 0, length: 10)
+        XCTAssertEqual(server.askedPaths, ["/v", "/s1", "/s2", "/s3", "/s4"])
+        XCTAssertEqual(pace.left(), BorrowPace.full - 5 * BorrowPace.one)
+        // (it knows the way now)
+        _ = try link.read(at: 20, length: 10)
+        XCTAssertEqual(pace.left(), BorrowPace.full - 6 * BorrowPace.one)
+    }
+
+    /** Without a connection no name can be looked up: that isn't the phone's own network, and it's tried again. */
+    func testANameThatIsNotFoundIsNoPrivateAddress() {
+        XCTAssertEqual(NetGuard.place("127.0.0.1"), .own)
+        XCTAssertEqual(NetGuard.place("nas.local"), .own)
+        XCTAssertEqual(NetGuard.place("nothing-here.invalid"), .unknown)
+        XCTAssertTrue(NetGuard.isPrivateHost("nothing-here.invalid"))
+
+        let link = BorrowLink(url: URL(string: "https://nothing-here.invalid/v")!, allowPrivate: false)
+        let done = expectation(description: "stopped")
+        Thread {
+            // (waiting for the next try, not refused)
+            do { _ = try link.read(at: 0, length: 10) } catch { XCTAssertTrue(error is BorrowStopped, "\(error)") }
+            done.fulfill()
+        }.start()
+        until("it says the server can't be reached") { link.gone }
+        link.close()
+        wait(for: [done], timeout: 2)
     }
 
     func testBorrowLinkBlocksPrivateHostByDefaultAndStopsWaitOnClose() throws {
@@ -775,6 +874,56 @@ final class BorrowAudioTests: XCTestCase {
         XCTAssertEqual(track.placeUs, 402_000_000)
         // what was loaded from there on is nothing for where it was before
         XCTAssertEqual(track.aheadUs(from: 4_000_000), 0)
+    }
+
+    /** The player still says the old place for a moment after a jump back: nothing is thrown away for it. */
+    func testAJumpBackLoadsFromThere() throws {
+        let (reader, track) = steady()
+        defer { track.close() }
+        track.prime(timeUs: 500_000_000)
+        until("sound at the first place") { track.aheadUs(from: 500_000_000) >= 30_000_000 }
+        track.go(timeUs: 300_000_000)
+        track.setPlaybackPosition(us: 500_500_000)
+        XCTAssertEqual(track.placeUs, 300_000_000)
+        until("sound at the second") { track.aheadUs(from: 300_000_000) >= 30_000_000 }
+        XCTAssertEqual(reader.seeks.last, 150)
+        track.setPlaybackPosition(us: 300_400_000)
+        track.setPlaybackPosition(us: 306_000_000)
+        XCTAssertEqual(track.placeUs, 306_000_000)
+
+        XCTAssertTrue(BorrowRules.stale(placeUs: 500_000_000, soughtUs: 300_000_000, sinceMs: 100))
+        XCTAssertFalse(BorrowRules.stale(placeUs: 302_000_000, soughtUs: 300_000_000, sinceMs: 100))
+        // (the player went somewhere else after all)
+        XCTAssertFalse(BorrowRules.stale(placeUs: 500_000_000, soughtUs: 300_000_000, sinceMs: 5_000))
+    }
+
+    /** A jump while the start of the file is read: it's read after that, and nothing that's there twice. */
+    func testTheStartOfTheFileIsReadAfterAll() throws {
+        final class Stops: BorrowChunkReader {
+            let inner = SteadyChunks()
+            var left = 2
+            var layout: BorrowVirtualLayout { inner.layout }
+            var ended: Bool { inner.ended }
+            func seek(chunkIndex: Int) { inner.seek(chunkIndex: chunkIndex) }
+            func read(aheadMs: Int64, filmBufMs: Int64) throws -> [BorrowVirtualChunk]? {
+                if inner.seeks.last == 0, left > 0 {
+                    left -= 1
+                    if left == 1 { throw BorrowStopped() }
+                    throw BorrowIOError("the connection was lost")
+                }
+                return try inner.read(aheadMs: aheadMs, filmBufMs: filmBufMs)
+            }
+        }
+        let reader = Stops()
+        let format = BorrowAudioFormat(lang: "spa", label: nil, codec: "aac", channels: 2, sampleRate: 48_000, commentary: false, notAlone: false, plays: true)
+        let track = BorrowTrack(reader: reader, format: format, link: nil) { XCTFail("unexpected loss: \($0)") }
+        track.start()
+        defer { track.close() }
+        track.prime(timeUs: 400_000_000)
+        until("the start of the file") { track.cachedChunk0() != nil }
+        until("sound for where the video is") { track.aheadUs(from: 400_000_000) >= 30_000_000 }
+        // stopped, lost, then the sound itself, the start, and on from what was there
+        XCTAssertEqual(reader.inner.seeks, [0, 0, 200, 0, 201])
     }
 
     /** A player that opens the file looks at its start first. That doesn't cost what was loaded for where the video is. */

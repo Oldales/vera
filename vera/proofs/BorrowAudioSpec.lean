@@ -1788,6 +1788,34 @@ theorem never_rests_before_ready (ahead low left open_ : Nat) (more : Bool) (fil
     have : more = true := hm.resolve_left ho
     simp [this]
 
+/-- After a jump the player can still say where it was before. For five seconds a place more than five seconds from where it
+    jumped to says nothing (microseconds, and milliseconds since the jump). -/
+def staleAfterJump (place sought sinceMs : Nat) : Bool :=
+  decide (sinceMs < 5000) && decide (5000000 < (place - sought) + (sought - place))
+
+/-- Where it jumped to always counts, and so does whatever it says once the five seconds are over. -/
+theorem jump_place_counts (sought sinceMs : Nat) : staleAfterJump sought sought sinceMs = false := by
+  simp [staleAfterJump]
+
+theorem place_counts_in_the_end (place sought sinceMs : Nat) (h : 5000 ≤ sinceMs) :
+    staleAfterJump place sought sinceMs = false := by
+  have : ¬ sinceMs < 5000 := by omega
+  simp [staleAfterJump, this]
+
+/-- The old place after a jump back says nothing: what was loaded for the new one isn't "long played". -/
+theorem old_place_says_nothing (place sought sinceMs : Nat) (h : sinceMs < 5000) (hp : sought + 5000000 < place) :
+    staleAfterJump place sought sinceMs = true := by
+  have : 5000000 < (place - sought) + (sought - place) := by omega
+  simp [staleAfterJump, h, this]
+
+/-- A block that says it holds `count` sounds in `bytes` bytes, none of them empty, holds no more sounds than bytes. -/
+theorem no_sound_of_nothing : ∀ lengths : List Nat, (∀ n ∈ lengths, 0 < n) → lengths.length ≤ lengths.sum
+  | [], _ => by simp
+  | n :: rest, h => by
+    have hn : 0 < n := h n (by simp)
+    have := no_sound_of_nothing rest fun m hm => h m (by simp [hm])
+    simp only [List.length_cons, List.sum_cons]; omega
+
 end Phone
 
 end BorrowAudio

@@ -241,15 +241,22 @@ final class BorrowLink: BorrowBytes, @unchecked Sendable {
         }
     }
 
+    /** Never the phone's own network. A name that can't be looked up now is asked for again, like any other lost connection. */
+    fileprivate static func checkPlace(_ host: String) throws {
+        switch NetGuard.place(host) {
+        case .web: return
+        case .own: throw BorrowRefused("the address is on a private network")
+        case .unknown: throw URLError(.cannotFindHost)
+        }
+    }
+
     private func once(pieces: [BorrowPiece]) throws -> [Data] {
         let target = currentTarget()
         guard NetGuard.isWeb(target), let host = target.host, !host.isEmpty else {
             throw BorrowRefused("not a web address")
         }
         guard permits(target) else { throw BorrowRefused.blocked }
-        if !allowPrivate && NetGuard.isPrivateHost(host) {
-            throw BorrowRefused("the address is on a private network")
-        }
+        if !allowPrivate { try Self.checkPlace(host) }
         let hostPace = paceProvider(host)
         while true {
             let wait = hostPace.ask()
@@ -278,6 +285,7 @@ final class BorrowLink: BorrowBytes, @unchecked Sendable {
             allowPrivate: allowPrivate,
             permits: permits,
             permitsName: permitsName,
+            pace: paceProvider,
             maxBytes: most,
             maxRedirects: Self.maxRedirects
         )
@@ -526,6 +534,7 @@ private final class RangeDelegate: @unchecked Sendable {
     private let allowPrivate: Bool
     private let permits: @Sendable (URL) -> Bool
     private let permitsName: @Sendable (String) -> Bool
+    private let pace: (String) -> BorrowPace
     private let maxBytes: Int64
     private let maxRedirects: Int
 
@@ -547,6 +556,7 @@ private final class RangeDelegate: @unchecked Sendable {
         allowPrivate: Bool,
         permits: @escaping @Sendable (URL) -> Bool,
         permitsName: @escaping @Sendable (String) -> Bool,
+        pace: @escaping (String) -> BorrowPace,
         maxBytes: Int64,
         maxRedirects: Int
     ) {
@@ -556,6 +566,7 @@ private final class RangeDelegate: @unchecked Sendable {
         self.allowPrivate = allowPrivate
         self.permits = permits
         self.permitsName = permitsName
+        self.pace = pace
         self.maxBytes = maxBytes
         self.maxRedirects = maxRedirects
         self.finalURL = initialURL
@@ -591,7 +602,8 @@ private final class RangeDelegate: @unchecked Sendable {
             finish(.failure(BorrowRefused("a secure address led to one that isn't")))
             return
         }
-        guard permits(to) else {
+        let named = response.value(forHTTPHeaderField: "Content-Disposition")
+        guard permits(to), named.map(permitsName) != false else {
             completionHandler(nil)
             finish(.failure(BorrowRefused.blocked))
             return
@@ -613,19 +625,30 @@ private final class RangeDelegate: @unchecked Sendable {
         next.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         next.setValue(rangeHeader, forHTTPHeaderField: "Range")
         finalURL = to
-        guard !allowPrivate else {
-            completionHandler(next)
-            return
-        }
         let onward = next
         DispatchQueue.global(qos: .userInitiated).async {
-            if NetGuard.isPrivateHost(host) {
+            do {
+                if !self.allowPrivate { try BorrowLink.checkPlace(host) }
+            } catch {
                 completionHandler(nil)
-                self.finish(.failure(BorrowRefused("the address is on a private network")))
-            } else {
-                completionHandler(onward)
+                self.finish(.failure(error))
+                return
             }
+            // (a host counts every request, also the ones another led to)
+            let hostPace = self.pace(host)
+            while !self.over {
+                let wait = hostPace.ask()
+                if wait == 0 { return completionHandler(onward) }
+                Thread.sleep(forTimeInterval: Double(min(wait, 100)) / 1000)
+            }
+            completionHandler(nil)
         }
+    }
+
+    private var over: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return outcome != nil
     }
 
     func answered(_ response: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {

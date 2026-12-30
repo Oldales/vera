@@ -136,7 +136,8 @@ final class BorrowMp4: BorrowFile {
         }
 
         func read(aheadMs: Int64, filmBufMs: Int64) throws -> [BorrowVirtualChunk]? {
-            if ended || aheadMs >= BorrowMp4.mostMs { return nil }
+            // (the film comes first, as in an MKV)
+            if ended || aheadMs >= min(BorrowMp4.mostMs, BorrowRules.restAt(filmBufMs: filmBufMs)) { return nil }
             let count = table.at.count
             let startChunk = nextChunk
             let firstSample = startChunk * Self.samplesPerChunk
@@ -478,24 +479,17 @@ final class BorrowMp4: BorrowFile {
 
     static func open(bytes: BorrowBytes, head: [UInt8]) throws -> BorrowMp4 {
         guard head.count >= 16 else { throw BorrowRefused("no index") }
-        let ftypSize = max(8, min(4096, Int(try u32(head, 0))))
-        let ftyp = Array(head[0..<min(ftypSize, head.count)])
+        let ftypSize = Int(try u32(head, 0))
+        guard ftypSize >= 8, ftypSize <= min(4096, head.count) else { throw BorrowRefused("a box is broken") }
+        let ftyp = Array(head[0..<ftypSize])
+        let look = BorrowLook(bytes: bytes, head: head)
         var at: Int64 = 0
-        var steps = 0
         var moov: [UInt8]?
 
         while true {
-            steps += 1
-            if at >= bytes.size || steps > 40 { throw BorrowRefused("no index") }
-            let probe: [UInt8]
-            if at + 16 <= Int64(head.count) {
-                let s = Int(at)
-                probe = Array(head[s..<(s + 16)])
-            } else {
-                let len = Int(min(Int64(16), bytes.size - at))
-                guard len >= 8 else { throw BorrowRefused("no index") }
-                probe = [UInt8](try bytes.read(at: at, length: len))
-            }
+            try look.step("no index")
+            if at >= bytes.size { throw BorrowRefused("no index") }
+            let probe = try look.at(at, 16)
             guard probe.count >= 8 else { throw BorrowRefused("no index") }
             var size = Int64(try u32(probe, 0))
             if size == 1 {
@@ -509,11 +503,7 @@ final class BorrowMp4: BorrowFile {
             if try fourCC(probe, 4) == "moov" {
                 guard size >= 16, size <= mostIndex else { throw BorrowRefused("its index is too large") }
                 guard size <= bytes.size - at else { throw BorrowRefused("no index") }
-                if at + size <= Int64(head.count) {
-                    moov = Array(head[Int(at)..<Int(at + size)])
-                } else {
-                    moov = [UInt8](try bytes.read(at: at, length: Int(size)))
-                }
+                moov = try look.at(at, Int(size))
                 break
             }
             guard size >= 8, size < bytes.size - at else { throw BorrowRefused("no index") }

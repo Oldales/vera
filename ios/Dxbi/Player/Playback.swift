@@ -1457,6 +1457,8 @@ final class Playback: Identifiable, PlayLaneActive {
     /** Once a second while it's on */
     private func lookAtSync() {
         guard let autoSync, autoSyncOn, autoSyncPossible, !closing else { return }
+        // (the line is for the sound that's being fetched)
+        if borrowed.busy { autoSync.rest() }
         var now = SubtitleAutoSync.Moment(
             at: position, length: duration,
             plays: hasEverRendered && !paused && !buffering && !awaitingReopenFrame && !waitingForNetwork && !waitsForHost && !borrowed.busy,
@@ -1467,6 +1469,7 @@ final class Playback: Identifiable, PlayLaneActive {
         mpv.loadedAhead { [weak self] seconds in
             guard let self, autoSyncOn, autoSyncPossible, !closing else { return }
             now.ahead = seconds
+            now.plays = now.plays && !self.borrowed.busy
             self.autoSync?.look(now)
         }
     }

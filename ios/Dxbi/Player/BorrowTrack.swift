@@ -9,6 +9,8 @@ import Foundation
 final class BorrowTrack: @unchecked Sendable {
     static let startUs: Int64 = 2_000_000
     private static let behindUs: Int64 = 20_000_000
+    /** Sound the video is past stays for a jump back, up to this much (Android's `DEFAULT_BEHIND_BYTES`). */
+    private static let mostBehind = 12 << 20
     private static let restMs: Double = 0.5
     private static let againMs: Double = 2.0
     private static let nearUs: Int64 = 150_000
@@ -30,6 +32,8 @@ final class BorrowTrack: @unchecked Sendable {
     private var playbackUs: Int64 = 0
     /** Where the player jumped to, until the video says that it's there. */
     private var soughtUs: Int64 = 0
+    /** The last jump, until the video says that it's near there. */
+    private var jumped: (us: Int64, at: Date)?
     private var filmBufMs = Int64.max
     private var jumpChunk: Int?
     private var wanted = false
@@ -97,6 +101,14 @@ final class BorrowTrack: @unchecked Sendable {
     /** Updates actual video playback position (used to pace ahead-of-playback reading and eviction). */
     func setPlaybackPosition(us: Int64) {
         condition.lock()
+        if let jumped {
+            let sinceMs = Int64(max(0, min(60, Date().timeIntervalSince(jumped.at))) * 1000)
+            if BorrowRules.stale(placeUs: max(0, us), soughtUs: jumped.us, sinceMs: sinceMs) {
+                condition.unlock()
+                return
+            }
+            self.jumped = nil
+        }
         let old = playbackUs
         playbackUs = max(0, us)
         if playbackUs >= soughtUs { soughtUs = 0 }
@@ -145,6 +157,7 @@ final class BorrowTrack: @unchecked Sendable {
         go(chunkIndex: targetChunk)
         condition.lock()
         soughtUs = max(0, timeUs)
+        jumped = (max(0, timeUs), Date())
         condition.unlock()
     }
 
@@ -206,7 +219,8 @@ final class BorrowTrack: @unchecked Sendable {
     var starving: Bool {
         condition.lock()
         defer { condition.unlock() }
-        return wanted && (waitingReaders > 0 || !servesLocked(fromChunk: windowStartChunk))
+        // (looking changes nothing: `servesLocked` says when a wait is over)
+        return wanted && (waitingReaders > 0 || !ended && (jumpChunk != nil || highestContiguousChunk < windowStartChunk))
     }
 
     /** Claims exclusive media-reader ownership so any superseded HTTP connection exits immediately. */
@@ -251,7 +265,7 @@ final class BorrowTrack: @unchecked Sendable {
     }
 
     /**
-     * Waits until [chunkIndex] is ready to stream (respecting `START_US` hysteresis after a seek/underrun),
+     * Waits until [chunkIndex] is ready to stream (with `START_US` of sound there after a jump),
      * or returns nil if closed or superseded by a newer HTTP connection.
      */
     func waitForChunk(_ chunkIndex: Int, readerId: UInt64) -> BorrowVirtualChunk? {
@@ -326,6 +340,9 @@ final class BorrowTrack: @unchecked Sendable {
     }
 
     private func loadLoop() {
+        // The start of the file was read in between, or tried: the reader goes back to where it was
+        var strayed = false
+        var laterChunk0 = false
         while true {
             var aheadMs: Int64 = 0
             var toChunk: Int? = nil
@@ -340,17 +357,15 @@ final class BorrowTrack: @unchecked Sendable {
                 condition.unlock()
                 return
             }
-            if needChunk0 && chunk0Cache == nil {
-                needChunk0 = false
-                if (jumpChunk ?? windowStartChunk) > 0 {
-                    fetchChunk0 = true
-                    link?.again()
-                }
+            if needChunk0 && chunk0Cache == nil && !laterChunk0 && (jumpChunk ?? windowStartChunk) > 0 {
+                fetchChunk0 = true
+                link?.again()
             }
             if !fetchChunk0 {
-                toChunk = jumpChunk
+                toChunk = jumpChunk ?? (strayed ? highestContiguousChunk + 1 : nil)
+                strayed = false
+                if jumpChunk != nil { link?.again() }
                 jumpChunk = nil
-                if toChunk != nil { link?.again() }
                 aheadMs = aheadLocked() / 1000
                 filmBuf = filmBufMs
             }
@@ -358,6 +373,7 @@ final class BorrowTrack: @unchecked Sendable {
 
             do {
                 if fetchChunk0 {
+                    strayed = true
                     reader.seek(chunkIndex: 0)
                     var got0: BorrowVirtualChunk?
                     while got0 == nil && !over {
@@ -368,16 +384,13 @@ final class BorrowTrack: @unchecked Sendable {
                         if reader.ended { break }
                     }
                     condition.lock()
+                    if got0 != nil || reader.ended { needChunk0 = false }
                     if let got0 {
                         chunk0Cache = got0
                         if jumpChunk == nil && windowStartChunk == 0 {
                             takeLocked([got0])
                         }
                         condition.broadcast()
-                    }
-                    // Ensure we seek to whatever chunk is currently wanted on the next iteration.
-                    if jumpChunk == nil && windowStartChunk > 0 {
-                        jumpChunk = windowStartChunk
                     }
                     condition.unlock()
                     continue
@@ -387,6 +400,7 @@ final class BorrowTrack: @unchecked Sendable {
                     reader.seek(chunkIndex: toChunk)
                 }
                 let more = try reader.read(aheadMs: aheadMs, filmBufMs: filmBuf)
+                laterChunk0 = false
 
                 condition.lock()
                 if closed {
@@ -411,6 +425,9 @@ final class BorrowTrack: @unchecked Sendable {
             } catch let refused as BorrowRefused {
                 fail(refused)
                 return
+            } catch where fetchChunk0 {
+                // (the sound for where the video is goes first now)
+                laterChunk0 = true
             } catch {
                 // Transient connection failure: retry after a short pause (watch() decides starvation timeout).
                 condition.lock()
@@ -435,14 +452,20 @@ final class BorrowTrack: @unchecked Sendable {
                 }
             }
         }
-        // Evict chunks well behind playbackUs (keeping 20s behind for quick jumps back).
+        // Evict chunks well behind playbackUs (keeping 20s behind, and 12 MB, for jumps back).
         let cutoffUs = playbackUs - Self.behindUs
-        if cutoffUs > 0 && chunks.count > 64 {
-            // (from the first on, so that what's left has no gap)
-            while windowStartChunk < highestContiguousChunk - 4, let first = chunks[windowStartChunk], first.endTimeUs < cutoffUs {
-                chunks.removeValue(forKey: windowStartChunk)
-                windowStartChunk += 1
-            }
+        guard cutoffUs > 0 else { return }
+        var behind = 0
+        var i = windowStartChunk
+        while let c = chunks[i], c.endTimeUs < cutoffUs {
+            behind += c.bytes.count
+            i += 1
+        }
+        // (from the first on, so that what's left has no gap)
+        while behind > Self.mostBehind, windowStartChunk < min(i, highestContiguousChunk - 4), let first = chunks[windowStartChunk] {
+            behind -= first.bytes.count
+            chunks.removeValue(forKey: windowStartChunk)
+            windowStartChunk += 1
         }
     }
 

@@ -202,7 +202,19 @@ final class BorrowedAudio {
         guard possible, !released, let language = has, let url = server?.url, turns.sound == .borrowed else { return }
         untakenMs = 0
         track?.go(timeUs: Int64(max(0, getPosition()) * 1_000_000))
-        onAttachAudio(url, language.name, Self.mpvLangTag(for: language), true)
+        guard asksAdult else { return onAttachAudio(url, language.name, Self.mpvLangTag(for: language), true) }
+        // (18+ may have been turned off since)
+        let turn = trackTurn
+        Task { [weak self] in
+            guard let self else { return }
+            let allowed = await self.stillAllowed()
+            guard !self.released, self.trackTurn == turn, self.server?.url == url, self.turns.sound == .borrowed else { return }
+            if allowed {
+                self.onAttachAudio(url, language.name, Self.mpvLangTag(for: language), true)
+            } else if let track = self.track {
+                self.lost(track, BorrowRefused.blocked)
+            }
+        }
     }
 
     /** The video's own sound tracks, without the borrowed one. */
@@ -293,14 +305,20 @@ final class BorrowedAudio {
      * as with a first pick, and then it's switched to here.
      */
     func pickAgain() -> Bool {
-        guard let language = has, let track else { return true }
+        guard let language = has else { return true }
         started = true
         let plays = turns.sound == .borrowed
+        // (another language on its way is called off, whatever comes of this one)
         stop()
         let turn = turns.pick()
         remember(language)
+        guard let track else {
+            trackTurn = turn
+            turns.found(of: turn, answer: .borrow)
+            return true
+        }
         let at = Self.us(getPosition())
-        if BorrowRules.turnsNow(plays: plays, aheadMs: track.aheadUs(from: at) / 1000) {
+        if plays || !asksAdult, BorrowRules.turnsNow(plays: plays, aheadMs: track.aheadUs(from: at) / 1000) {
             trackTurn = turn
             turns.found(of: turn, answer: .borrow)
             track.go(timeUs: at)
@@ -310,10 +328,15 @@ final class BorrowedAudio {
         asking = Task { [weak self] in
             guard let self else { return }
             let ready = await self.prime(track, until: Date().addingTimeInterval(Self.copyTimeoutSec))
+            let allowed = ready ? await self.stillAllowed() : false
             guard !Task.isCancelled, !self.released else { return }
-            guard ready, track === self.track, self.turns.found(of: turn, answer: .borrow) else {
-                // (that one is no good any more: like any other language, from whichever copy has it)
+            guard allowed, !track.over, track === self.track, self.turns.found(of: turn, answer: .borrow) else {
+                // (that one is no good any more: like any other language, from whichever copy has it, if any may be asked)
                 self.getting = nil
+                self.turns.found(of: turn, answer: .stay)
+                if track === self.track {
+                    for id in self.drop() { self.onRemoveAudio(id) }
+                }
                 return self.pick(language)
             }
             self.getting = nil
@@ -354,11 +377,14 @@ final class BorrowedAudio {
         }
     }
 
+    /** The video only plays with 18+ on. */
+    private var asksAdult: Bool { payload["veraAdultAllowed"] as? Bool == true }
+
     /** The viewer it plays for is still the one here, and 18+ is still on when the video needed that. */
     private func stillAllowed() async -> Bool {
         guard let stremio else { return false }
         if let who = WatchProgress.normalize(viewerId), WatchProgress.normalize(stremio.viewer?.id) != who { return false }
-        guard payload["veraAdultAllowed"] as? Bool == true else { return true }
+        guard asksAdult else { return true }
         return await stremio.adultOn(for: viewerId)
     }
 
@@ -414,7 +440,9 @@ final class BorrowedAudio {
                 return
             }
             if !mayPlay { found?.close() }
-            let rawAnswer: BorrowTurns.Answer = !mayPlay ? .stay : found != nil ? .borrow : (!link.isEmpty ? .switch : .stay)
+            // (it can have stopped loading during that wait: nobody would hear of it any more)
+            let stands = found?.over == false
+            let rawAnswer: BorrowTurns.Answer = !mayPlay ? .stay : stands ? .borrow : (found == nil && !link.isEmpty ? .switch : .stay)
             let answer = byItself ? BorrowTurns.byItself(rawAnswer) : rawAnswer
             guard self.turns.found(of: turn, answer: answer) else {
                 found?.close()
@@ -666,17 +694,23 @@ final class BorrowedAudio {
         again()
     }
 
-    private func lost(_ which: BorrowTrack, _ error: Error) {
-        guard !released, which === track else { return }
-        let language = has
-        let borrowedIds = getTracks().filter { $0.type == "audio" && owns(file: $0.file) }.map(\.id)
+    /** The borrowed sound is let go of. Its tracks in the player, for whoever takes them out. */
+    private func drop() -> [Int] {
+        let ids = getTracks().filter { $0.type == "audio" && owns(file: $0.file) }.map(\.id)
         server?.close()
         server = nil
-        which.close()
+        track?.close()
         track = nil
         activeFormat = nil
         has = nil
         starvedAccumMs = 0
+        return ids
+    }
+
+    private func lost(_ which: BorrowTrack, _ error: Error) {
+        guard !released, which === track else { return }
+        let language = has
+        let borrowedIds = drop()
         guard turns.lost(of: trackTurn) else { return }
 
         let fallbackId = ownAudioTrackId

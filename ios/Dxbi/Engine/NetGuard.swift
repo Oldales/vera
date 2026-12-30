@@ -147,15 +147,21 @@ enum NetGuard {
         return false
     }
 
+    /** What looking up a name says */
+    enum Place { case web, own, unknown }
+
     /**
      * Whether [host] is this phone, or anything on its own network, looked up as a connection would. A name that can't be
      * looked up counts as one. Slow (DNS): never on the main thread
      */
-    static func isPrivateHost(_ host: String) -> Bool {
+    static func isPrivateHost(_ host: String) -> Bool { place(host) != .web }
+
+    /** [isPrivateHost], telling apart a name that can't be looked up now, as without a connection */
+    static func place(_ host: String) -> Place {
         var h = host.trimmingCharacters(in: CharacterSet(charactersIn: "[] ")).lowercased()
         if let zone = h.firstIndex(of: "%") { h = String(h[..<zone]) }
         while h.hasSuffix(".") { h.removeLast() }
-        if h.isEmpty || h == "localhost" || h.hasSuffix(".localhost") || h.hasSuffix(".local") { return true }
+        if h.isEmpty || h == "localhost" || h.hasSuffix(".localhost") || h.hasSuffix(".local") { return .own }
         var hints = addrinfo()
         hints.ai_family = AF_UNSPEC
         #if canImport(Glibc)
@@ -164,7 +170,7 @@ enum NetGuard {
         hints.ai_socktype = SOCK_STREAM
         #endif
         var found: UnsafeMutablePointer<addrinfo>?
-        guard getaddrinfo(h, nil, &hints, &found) == 0, let first = found else { return true }
+        guard getaddrinfo(h, nil, &hints, &found) == 0, let first = found else { return .unknown }
         defer { freeaddrinfo(first) }
         var next: UnsafeMutablePointer<addrinfo>? = first
         while let info = next?.pointee {
@@ -172,13 +178,13 @@ enum NetGuard {
             guard let address = info.ai_addr else { continue }
             let raw = UnsafeRawPointer(address)
             if info.ai_family == AF_INET, Int(info.ai_addrlen) >= MemoryLayout<sockaddr_in>.size {
-                if isPrivate(v4: UInt32(bigEndian: raw.loadUnaligned(as: sockaddr_in.self).sin_addr.s_addr)) { return true }
+                if isPrivate(v4: UInt32(bigEndian: raw.loadUnaligned(as: sockaddr_in.self).sin_addr.s_addr)) { return .own }
             } else if info.ai_family == AF_INET6, Int(info.ai_addrlen) >= MemoryLayout<sockaddr_in6>.size {
                 let bytes = withUnsafeBytes(of: raw.loadUnaligned(as: sockaddr_in6.self).sin6_addr) { Array($0) }
-                if isPrivate(v6: bytes) { return true }
+                if isPrivate(v6: bytes) { return .own }
             }
         }
-        return false
+        return .web
     }
 
     /** [isPrivateHost], off the caller's thread */

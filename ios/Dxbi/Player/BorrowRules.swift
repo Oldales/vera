@@ -19,8 +19,11 @@ struct BorrowSpoken: Equatable, Sendable {
     let label: String?
     let plays: Bool
     let commentary: Bool
+    /** 0: it doesn't say */
+    let channels: Int
 
-    init(lang: String?, label: String? = nil, plays: Bool = true, commentary: Bool = false) {
+    init(lang: String?, label: String? = nil, plays: Bool = true, commentary: Bool = false, channels: Int = 0) {
+        self.channels = channels
         self.lang = lang
         self.label = label
         self.plays = plays
@@ -123,6 +126,34 @@ enum BorrowRules {
         return .rest
     }
 
+    /** After a jump the player can still say where it was before: that place says nothing (`staleAfterJump` in the proof). */
+    static func stale(placeUs: Int64, soughtUs: Int64, sinceMs: Int64) -> Bool {
+        sinceMs < 5_000 && abs(placeUs - soughtUs) > 5_000_000
+    }
+
+    /** Names that many share: each home under one is a service of its own. */
+    private static let shared: Set<String> = [
+        "duckdns.org", "workers.dev", "pages.dev", "amazonaws.com", "github.io", "netlify.app", "vercel.app", "onrender.com",
+        "herokuapp.com", "fly.dev", "ngrok.io", "ngrok-free.app", "trycloudflare.com", "web.app", "azurewebsites.net", "hf.space",
+        "strem.io", "no-ip.org", "ddns.net", "backblazeb2.com", "r2.dev", "cloudfront.net", "b-cdn.net",
+    ]
+    private static let general: Set<String> = ["co", "com", "net", "org", "gov", "edu", "ac", "or", "ne", "go", "gob", "nom", "in"]
+
+    /**
+     * The names of one service are one host: it counts by who asks, not by the name asked. iOS gives no list of the names that
+     * many share, as Android's OkHttp does: the common ones are here, and one that's missed only has its homes wait on each other.
+     */
+    static func sameServiceKey(_ host: String) -> String {
+        var h = host.trimmingCharacters(in: .whitespaces).lowercased()
+        while h.hasSuffix(".") { h.removeLast() }
+        let labels = h.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
+        guard labels.count > 2, !h.contains(":"), let last = labels.last, Int(last) == nil, !labels.contains("") else { return h }
+        func end(_ n: Int) -> String { labels.suffix(n).joined(separator: ".") }
+        if h.hasSuffix(".amazonaws.com") { return h }
+        if shared.contains(end(2)) { return end(3) }
+        return last.count == 2 && general.contains(labels[labels.count - 2]) ? end(3) : end(2)
+    }
+
     /** Only a plain http(s) link to one file (no HLS, DASH, torrent or local download) can lend or be compared. */
     static func isSingleWebFile(url: String?, resolvedUrl: String? = nil, mimeType: String? = nil) -> Bool {
         guard let parsed = NetGuard.webURL(url) else { return false }
@@ -175,18 +206,23 @@ enum BorrowRules {
         return nil
     }
 
-    /** The track to borrow, the right kind of the language first; -1 when there's none in it. */
+    /** 5.1 and 7.1 first, then three and more, stereo, mono, and what doesn't say (`channelRank` in the proof). */
+    static func channelRank(_ channels: Int) -> Int {
+        channels >= 6 ? 0 : channels >= 3 ? 1 : channels == 2 ? 2 : channels == 1 ? 3 : 4
+    }
+
+    /** The track to borrow, the right kind of the language first, then more channels; -1 when there's none in it. */
     static func track(_ tracks: [BorrowSpoken], want: BorrowLanguage) -> Int {
         let wantCode = SubtitleStart.spoken(want.code)
         guard !wantCode.isEmpty else { return -1 }
         var bestIndex = -1
-        var bestRank = Int.max
+        var bestRank = (Int.max, Int.max)
         for i in tracks.indices {
             let t = tracks[i]
             guard t.plays, !t.commentary, !matches(describedRegex, t.label ?? "") else { continue }
             guard SubtitleStart.spoken(t.lang ?? "") == wantCode else { continue }
             let r = region(t)
-            let rank = r == want.region ? 0 : (r == nil ? 1 : 2)
+            let rank = (r == want.region ? 0 : (r == nil ? 1 : 2), channelRank(t.channels))
             if rank < bestRank {
                 bestRank = rank
                 bestIndex = i
@@ -335,7 +371,7 @@ final class BorrowPace: @unchecked Sendable {
 
     /** One for the whole app: another video, or another try, asks the same host. */
     static func of(host: String) -> BorrowPace {
-        let key = host.lowercased()
+        let key = BorrowRules.sameServiceKey(host)
         hostsLock.lock()
         defer { hostsLock.unlock() }
         if let existing = hosts[key] { return existing }

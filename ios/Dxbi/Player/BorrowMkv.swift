@@ -198,6 +198,8 @@ final class BorrowMkv: BorrowFile {
             guard from >= 0, to <= b.count, from + 3 <= to else {
                 throw BorrowRefused("a block is broken")
             }
+            // (a block can say it holds 256 sounds of nothing: they'd fill the memory long before the file ends)
+            guard out.count + 256 <= BorrowMkv.mostSamples else { throw BorrowRefused("too many sounds in one place") }
             let relRaw = (UInt16(b[from]) << 8) | UInt16(b[from + 1])
             let rel = Int16(bitPattern: relRaw)
             let time = cluster &+ Int64(rel)
@@ -257,7 +259,7 @@ final class BorrowMkv: BorrowFile {
                 lengths[count - 1] = (to - p) - prefixSum
             }
             for (i, length) in lengths.enumerated() {
-                guard length >= 0, p + length <= to else { throw BorrowRefused("a block is broken") }
+                guard length > 0, p + length <= to else { throw BorrowRefused("a block is broken") }
                 let (stepNs, stepOverflow) = Int64(i).multipliedReportingOverflow(by: track.lasts)
                 guard !stepOverflow, stepNs / 1000 <= BorrowFile.mostUs else { throw BorrowRefused("a timestamp is broken") }
                 addSample(b, timeUs: first + stepNs / 1000, from: p, to: p + length)
@@ -405,6 +407,9 @@ final class BorrowMkv: BorrowFile {
                 try walk.feed(data, look: look)
             } catch {
                 walk.broken = error as? BorrowRefused ?? BorrowRefused("a block is broken")
+            }
+            if open.reduce(0, { $0 + $1.out.count }) > 2 * BorrowMkv.mostSamples {
+                walk.broken = BorrowRefused("too many sounds in one place")
             }
             if walk.strayed, !before, let place = open.firstIndex(where: { $0 === walk }) {
                 while place + 1 < open.count, open[place + 1].index == walk.index { open.remove(at: place + 1) }
@@ -703,6 +708,8 @@ final class BorrowMkv: BorrowFile {
     private static let shortSample = 4096
     /** What was taken off the start of each sound is a few bytes: its place in the virtual file allows for no more. */
     private static let mostStripped = 14
+    /** One stretch of the index holds less than this, also when it is an hour long. */
+    private static let mostSamples = 1 << 19
     private static let wholeBytes = 4 << 20
     private static let mostBlock = 1 << 20
     private static let mostPart = 16 << 20
@@ -787,16 +794,7 @@ final class BorrowMkv: BorrowFile {
     }
 
     static func open(bytes: BorrowBytes, start: [UInt8]) throws -> BorrowMkv {
-        func readAt(_ place: Int64, _ length: Int) throws -> [UInt8] {
-            guard place >= 0, place < bytes.size, length > 0 else { throw BorrowRefused("it ends too soon") }
-            if place + Int64(length) <= Int64(start.count) {
-                let s = Int(place)
-                return Array(start[s..<(s + length)])
-            }
-            let avail = min(Int64(length), bytes.size - place)
-            guard avail > 0 else { throw BorrowRefused("it ends too soon") }
-            return [UInt8](try bytes.read(at: place, length: Int(avail)))
-        }
+        let look = BorrowLook(bytes: bytes, head: start)
 
         guard let topId = try readId(start, at: 0),
               let topSize = try readSize(start, at: topId.length),
@@ -820,18 +818,17 @@ final class BorrowMkv: BorrowFile {
         var cues: [UInt8]?
         var cuesAt: Int64 = -1
         var place = body
-        var steps = 0
         var firstCluster: Int64 = -1
 
         func readWhole(_ atPlace: Int64, _ head: Int, _ size: Int64) throws -> [UInt8] {
             guard size >= 0, size <= Int64(mostPart) else { throw BorrowRefused("its index is too large") }
-            return try readAt(atPlace + Int64(head), Int(size))
+            return try look.at(atPlace + Int64(head), Int(size))
         }
 
         while firstCluster < 0 {
-            steps += 1
-            if steps > 40 || place >= bytes.size { throw BorrowRefused("no picture") }
-            let h = try readAt(place, 12)
+            try look.step("no picture")
+            if place >= bytes.size { throw BorrowRefused("no picture") }
+            let h = try look.at(place, 12)
             guard let id = try readId(h, at: 0),
                   let size = try readSize(h, at: id.length) else {
                 throw BorrowRefused("a part is broken")
@@ -871,7 +868,7 @@ final class BorrowMkv: BorrowFile {
         guard let info, let tracks else { throw BorrowRefused("no tracks") }
         if cues == nil {
             guard cuesAt >= 0 else { throw BorrowRefused("no index") }
-            let h = try readAt(cuesAt, 12)
+            let h = try look.at(cuesAt, 12)
             guard let id = try readId(h, at: 0), id.value == idCues,
                   let size = try readSize(h, at: id.length), size.value != unknown else {
                 throw BorrowRefused("no index")

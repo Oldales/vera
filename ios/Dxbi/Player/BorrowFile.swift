@@ -20,12 +20,12 @@ struct BorrowAudioFormat: Equatable, Sendable {
     let plays: Bool
 
     var spoken: BorrowSpoken {
-        BorrowSpoken(lang: lang, label: label, plays: plays, commentary: commentary)
+        BorrowSpoken(lang: lang, label: label, plays: plays, commentary: commentary, channels: channels)
     }
 
     /** For `BorrowRules.lacks`: a file that has this language in TrueHD/PCM still has the language when switched to. */
     var spokenIncludingNotAlone: BorrowSpoken {
-        BorrowSpoken(lang: lang, label: label, plays: plays || notAlone, commentary: commentary)
+        BorrowSpoken(lang: lang, label: label, plays: plays || notAlone, commentary: commentary, channels: channels)
     }
 }
 
@@ -113,6 +113,50 @@ protocol BorrowChunkReader: AnyObject {
 
 extension BorrowChunkReader {
     func read(aheadMs: Int64) throws -> [BorrowVirtualChunk]? { try read(aheadMs: aheadMs, filmBufMs: Int64.max) }
+}
+
+/**
+ * Looks for a file's index. [head] is there already. A place further on comes with what follows it, so small parts one after the
+ * other are one request, and after `mostAsks` of them the file is refused (`asks_bounded` in the proof).
+ */
+final class BorrowLook {
+    private static let mostAsks = 12
+    private static let mostSteps = 40
+    private static let near = 4096
+
+    private let bytes: BorrowBytes
+    private let head: [UInt8]
+    private var near: [UInt8] = []
+    private var nearAt: Int64 = 0
+    private var asks = 0
+    private var steps = 0
+
+    init(bytes: BorrowBytes, head: [UInt8]) {
+        self.bytes = bytes
+        self.head = head
+    }
+
+    /** Another part of the file is looked at. */
+    func step(_ why: String) throws {
+        steps += 1
+        if steps > Self.mostSteps { throw BorrowRefused(why) }
+    }
+
+    /** Less than [length] when the file ends first. */
+    func at(_ place: Int64, _ length: Int) throws -> [UInt8] {
+        guard place >= 0, length >= 0, place < bytes.size else { throw BorrowRefused("it ends too soon") }
+        let size = Int(min(Int64(length), bytes.size - place))
+        if place + Int64(size) <= Int64(head.count) { return Array(head[Int(place)..<(Int(place) + size)]) }
+        if place < nearAt || place + Int64(size) > nearAt + Int64(near.count) {
+            asks += 1
+            if asks > Self.mostAsks { throw BorrowRefused("its index is too far") }
+            near = [UInt8](try bytes.read(at: place, length: Int(min(Int64(max(size, Self.near)), bytes.size - place))))
+            nearAt = place
+            guard near.count >= size else { throw BorrowIOError("a piece was cut off") }
+        }
+        let from = Int(place - nearAt)
+        return from == 0 && size == near.count ? near : Array(near[from..<(from + size)])
+    }
 }
 
 /** What a file has: `open` reads only what says so. [all]: no other audio track exists that couldn't be parsed. */
