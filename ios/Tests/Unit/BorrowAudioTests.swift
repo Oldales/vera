@@ -999,7 +999,8 @@ final class BorrowAudioTests: XCTestCase {
             func seek(chunkIndex: Int) { steady.seek(chunkIndex: chunkIndex) }
             func read(aheadMs: Int64, filmBufMs: Int64) throws -> [BorrowVirtualChunk]? {
                 try link.pause(ms: 0)
-                return try steady.read(aheadMs: aheadMs, filmBufMs: filmBufMs)
+                // (it never rests, so that it's busy at every moment a jump can come)
+                return try steady.read(aheadMs: 0, filmBufMs: filmBufMs)
             }
         }
         let link = BorrowLink(url: URL(string: "https://copy.invalid/v")!, permits: { _ in true }, permitsName: { _ in true })
@@ -1009,7 +1010,10 @@ final class BorrowAudioTests: XCTestCase {
         track.start()
         for round in 1...400 {
             let at = Int64(round % 200 + 1) * 2_000_000
-            if round % 3 == 0 { track.rest() }
+            for jump in 1...30 {
+                if jump % 7 == 0 { track.rest() }
+                track.prime(timeUs: Int64((round * 31 + jump * 37) % 250) * 2_000_000)
+            }
             track.prime(timeUs: at)
             until("round \(round)") { track.aheadUs(from: at) >= 4_000_000 }
             if track.aheadUs(from: at) < 4_000_000 { return }

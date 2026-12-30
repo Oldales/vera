@@ -138,10 +138,6 @@ final class BorrowTrack: @unchecked Sendable {
 
     /** Loads from [timeUs] on, before the player asks for it. */
     func prime(timeUs: Int64) {
-        condition.lock()
-        wanted = true
-        playbackUs = max(0, timeUs)
-        condition.unlock()
         go(timeUs: timeUs)
     }
 
@@ -157,34 +153,31 @@ final class BorrowTrack: @unchecked Sendable {
     func go(timeUs: Int64) {
         let targetChunk = layout.chunkIndex(forTimeUs: max(0, timeUs))
         condition.lock()
+        defer { condition.unlock() }
+        // (all of it in one go: the loader never sees the new place with the old sound)
         playbackUs = max(0, timeUs)
-        condition.unlock()
-        go(chunkIndex: targetChunk)
-        condition.lock()
+        goLocked(targetChunk)
         soughtUs = max(0, timeUs)
         jumped = (max(0, timeUs), Date())
-        condition.unlock()
     }
 
     /** Seeks the loader to [chunkIndex] if not already covered by the buffered window. */
     func go(chunkIndex: Int) {
-        let target = max(0, min(chunkIndex, max(0, layout.chunkStarts.count - 1)))
         condition.lock()
-        if closed {
-            condition.unlock()
-            return
-        }
+        defer { condition.unlock() }
+        goLocked(chunkIndex)
+    }
+
+    private func goLocked(_ chunkIndex: Int) {
+        let target = max(0, min(chunkIndex, max(0, layout.chunkStarts.count - 1)))
+        if closed { return }
         wanted = true
         soughtUs = layout.chunkTimesUs.isEmpty ? 0 : max(0, layout.chunkTimesUs[target])
         if jumpChunk == nil && target >= windowStartChunk && target <= highestContiguousChunk && chunks[target] != nil {
             condition.broadcast()
-            condition.unlock()
             return
         }
-        if let pending = jumpChunk, pending == target, chunks.isEmpty, !ended {
-            condition.unlock()
-            return
-        }
+        if let pending = jumpChunk, pending == target, chunks.isEmpty, !ended { return }
         chunks.removeAll(keepingCapacity: true)
         windowStartChunk = target
         highestContiguousChunk = target - 1
@@ -195,7 +188,6 @@ final class BorrowTrack: @unchecked Sendable {
         // (before the loader can take the jump: a stop that comes after it would stay, and nothing would be loaded any more)
         link?.hurry()
         condition.broadcast()
-        condition.unlock()
     }
 
     /** Sound without a gap after [timeUs], in microseconds; everything to EOF counts as a day. */
@@ -326,9 +318,7 @@ final class BorrowTrack: @unchecked Sendable {
                 missedSince = since
                 if Date().timeIntervalSince(since) >= Self.missedSec {
                     missedSince = nil
-                    condition.unlock()
-                    go(chunkIndex: chunkIndex)
-                    condition.lock()
+                    goLocked(chunkIndex)
                     continue
                 }
             } else {
