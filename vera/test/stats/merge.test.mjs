@@ -159,6 +159,18 @@ describe("a pulled line and the device's row", () => {
     assert.equal(mergeLines(null, row(), { cutOf }), null);
     assert.equal(mergeLines(null, row(), { cutOf, skew: 10 * M }).seconds, 5400, "in server time it was played after it");
   });
+
+  test("a refusal goes with the last part that was refused", () => {
+    const cut = (more, at) => mergeLines(null, row({ rejected: contract.REJECT.VIEWER_DELETED, ...more }), { cutOf: () => at });
+    // The session was refused and is covered now: the like that is left was sent long ago
+    const like = cut(rated("like", T + 95 * M), T + 5 * M);
+    assert.deepEqual([like.source, like.unsent, "rejected" in like], ["opinion", undefined, false]);
+    // The like was refused, and is covered while the session isn't (it began after that)
+    const played = cut({ ...rated("like", T - 9 * M), unsent: ["opinion"] }, T - 5 * M);
+    assert.deepEqual([played.seconds, played.unsent, "rejected" in played], [5400, undefined, false]);
+    const both = cut({ ...rated("like", T + 95 * M), unsent: ["session", "opinion"] }, T + 5 * M);
+    assert.deepEqual([both.unsent, both.rejected], [["opinion"], contract.REJECT.VIEWER_DELETED]);
+  });
 });
 
 describe("the rows of one id, read as one line", () => {

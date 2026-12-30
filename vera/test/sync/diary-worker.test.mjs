@@ -47,6 +47,18 @@ async function uploadAll(it, lines, account) {
   }
   return requests;
 }
+/** The packs the Worker unpacks while `ask` runs, in characters. */
+async function unpackedBy(ask) {
+  const Real = globalThis.DecompressionStream, sizes = [];
+  globalThis.DecompressionStream = class {
+    constructor(format) {
+      const stream = new Real(format), writer = stream.writable.getWriter();
+      this.readable = stream.readable;
+      this.writable = { getWriter: () => ({ write: (bytes) => { sizes.push(Math.ceil(bytes.length / 3) * 4); return writer.write(bytes); }, close: () => writer.close() }) };
+    }
+  };
+  try { return { answer: await ask(), sizes }; } finally { globalThis.DecompressionStream = Real; }
+}
 /** Something else happens once, between a diary's read and its save, as soon as there is something. */
 const between = (db, first) => {
   let raced = false;
@@ -190,6 +202,49 @@ describe("a diary too big to open in one request", () => {
     assert.deepEqual(Object.keys(first.body.results.at(-1)), ["id", "viewer", "status"]);
     await uploadAll(it, later);
     assert.equal((await it.pull()).lines.length, 3032);
+  }));
+
+  test("no request opens two parts that are too big together", withWorker({}, async (it, clock) => {
+    const big = (sizes) => sizes.filter((size) => size > 20 * 1024); // (what is still recent is less)
+    const once = async (what, ask) => {
+      const { answer, sizes } = await unpackedBy(ask);
+      assert.ok(big(sizes).length <= 1, `${what}: ${sizes}`);
+      return answer;
+    };
+    const fill = (account) => uploadAll(it, [0, 1, 2].flatMap((part) =>
+      Array.from({ length: 800 }, (_, n) => line(n, { id: inPart(part, part * 1000 + n), viewer: n % 2 ? "kid" : "main" }))), account);
+    for (const account of ["a", "b"]) await fill(account);
+    const [{ size }] = await it.rows("SELECT MIN(LENGTH(lines)) AS size FROM diary_parts");
+    assert.ok(size > 20 * 1024 && 2 * size > 32 * 1024, `${size} characters`);
+    // New lines of one part after another: more and more is recent, of parts that aren't open
+    let n = 10000;
+    for (let round = 0; round < 12; round++) {
+      const part = round % 3, lines = Array.from({ length: 40 }, () => line(n, { id: inPart(part, n++) }));
+      assert.deepEqual([...new Set(statuses(await once("upload", () => it.ask("upload", { lines }))))], ["accepted"]);
+      await it.stored();
+    }
+    // A Delete all reaches them one at a time, whoever asks for something meanwhile
+    clock.at(T + HOUR);
+    await once("Delete all", () => it.ask("deleteAll", { viewers: ["main"] }));
+    await once("an upload after it", () => it.ask("upload", { lines: [line(n, { id: inPart(1, n), viewer: "kid" })] }));
+    // A viewer that has to be emptied by now, in a pull
+    await it.ask("hideViewer", { viewer: "kid" });
+    clock.at(T + 31 * DAY);
+    const answers = [];
+    do {
+      assert.ok(answers.length < 8, "the pull gets to its end");
+      const next = answers.length ? { upto: answers[0].upto, part: answers.at(-1).part } : {};
+      answers.push((await once("pull", () => it.ask("pull", { cursor: 0, ...next }))).body);
+    } while (answers.at(-1).part !== undefined);
+    // Two accounts in one hour, each with parts that wait
+    await it.ask("deleteAll", { viewers: ["main"] }, "b");
+    await it.ask("deleteAll", { viewers: ["kid"] }, "a");
+    for (let hours = 0; (await it.rows("SELECT 1 FROM diary_heads WHERE due IS NOT NULL")).length; hours++) {
+      assert.ok(hours < 12, "every account gets its turn");
+      clock.at(clock.now() + HOUR);
+      await once("hourly", () => it.hourly());
+    }
+    assert.deepEqual([(await it.stored("a")).info.count, (await it.stored("b")).info.count], [0, 1200]);
   }));
 
   test("one full part refuses new lines, and takes a delete", withWorker({}, async (it) => {

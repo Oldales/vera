@@ -17,6 +17,7 @@ const TIGHT = [
   ["RECENT_LINES: 60,", "RECENT_LINES: 6,"],
   ["PULL_BYTES: 1024 * 1024,", "PULL_BYTES: 600,"],
   ["pull ? diaryPull(db, account, body) : diaryParts(db, account, asked),", "pull ? diaryPull(db, account, body) : diaryParts(db, account, asked, DIARY_SWEEPS.includes(body.op) ? 1 : DIARY_OPEN),"],
+  ["opened: 0, room: DIARY_OPEN,", "opened: 0, room: 1,"],
   ["opened > 0 && opened + row.lines.length > DIARY_OPEN", "opened > 0"],
 ];
 let tightWorker = null;

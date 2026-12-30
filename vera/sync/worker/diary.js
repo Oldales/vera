@@ -7,7 +7,7 @@
 // in only when nothing changed since it was read (rev, as in store.js).
 const DIARY = veraDiaryContract, DIARY_N = DIARY.NUMBERS;
 const DIARY_BODY = 512 * 1024;
-const DIARY_OPEN = 32 * 1024; // characters of packed lines a request opens
+const DIARY_OPEN = 32 * 1024; // characters of packed lines a request opens, or one part that has more
 const DIARY_UNPACKED = 4 * 1024 * 1024; // a part never holds more
 const DIARY_CROWDED = 4 * DIARY_N.RECENT_LINES; // so many recent lines, and the parts that are open take theirs too
 const DIARY_TICK = 20; // accounts the hourly job looks at
@@ -16,15 +16,15 @@ const DIARY_ALL = JSON.stringify(Array.from({ length: DIARY_N.PARTS }, (_, part)
 // ---- What is stored, read ----
 
 const diaryHead = (db, account) => db.prepare("SELECT rev, salt, seq, due, info, recent FROM diary_heads WHERE account = ?").bind(account);
-/** The parts in `parts`, as many of them with their lines as fit in `open` (the first one always does), those that have waited
- *  longest for a job first. With something waiting (due) every part comes, those without their lines. */
-const diaryParts = (db, account, parts, open = DIARY_OPEN) => db.prepare(
-  "SELECT part, seq, done, CASE WHEN wanted AND (before = 0 OR before + LENGTH(lines) <= ?3) THEN lines END AS lines FROM (" +
+/** The parts in `parts`, as many of them with their lines as fit in `open` (always: the first one does anyway), those that have
+ *  waited longest for a job first. With something waiting (due) every part comes, those without their lines. */
+const diaryParts = (db, account, parts, open = DIARY_OPEN, always = true) => db.prepare(
+  "SELECT part, seq, done, CASE WHEN wanted AND ((before = 0 AND ?5) OR before + LENGTH(lines) <= ?3) THEN lines END AS lines FROM (" +
   "SELECT *, SUM(wanted * LENGTH(lines)) OVER (ORDER BY done, part) - LENGTH(lines) AS before FROM (" +
   "SELECT part, seq, done, lines, part IN (SELECT value FROM json_each(?2)) AS wanted FROM diary_parts WHERE account = ?1 AND part IN (" +
   "SELECT value FROM json_each(CASE WHEN EXISTS (SELECT 1 FROM diary_heads WHERE account = ?1 AND due IS NOT NULL) THEN ?4 ELSE ?2 END)" +
   "))) ORDER BY part",
-).bind(account, JSON.stringify(parts), open, DIARY_ALL);
+).bind(account, JSON.stringify(parts), open, DIARY_ALL, always ? 1 : 0);
 /** What a pull hands out: the parts from `from` on that were saved past the cursor or have a job waiting. */
 const diaryPull = (db, account, { cursor = 0, part = 0 }) => db.prepare(
   "SELECT part, seq, done, CASE WHEN before < ?4 THEN lines END AS lines FROM (" +
@@ -46,7 +46,7 @@ const diaryMarkKey = (m) => `${m.viewer} ${m.name} ${m.device}`;
 
 /** An account's diary in memory. head: its row, or none yet. rows: of diaryParts, which was asked for `asked`.
  *  parts: part → null (it has none), { seq, done, text } or, once opened, { done, copies: id → { seq, lines }, had: id → the
- *  lines it had as stored }. One that isn't in there wasn't asked for. */
+ *  lines it had as stored }. One that isn't in there wasn't asked for. opened: the characters of packed lines opened so far. */
 async function diaryState(db, account, head, rows, asked) {
   const info = head ? JSON.parse(head.info) : { viewers: [], aliases: [], markers: [], count: 0, jobs: [] };
   const known = !head || head.due !== null ? JSON.parse(DIARY_ALL) : asked;
@@ -56,7 +56,7 @@ async function diaryState(db, account, head, rows, asked) {
     viewers: diaryBy(info.viewers, (v) => v.viewer), aliases: diaryBy(info.aliases, (a) => a.from), markers: diaryBy(info.markers, diaryMarkKey),
     count: info.count, jobs: info.jobs, recent: head ? await diaryCopies(head.recent) : new Map(),
     parts: new Map(known.map((part) => [part, found.get(part) || null])),
-    changed: !head,
+    changed: !head, opened: 0, room: DIARY_OPEN, always: true,
   };
 }
 const newDiarySalt = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
@@ -119,6 +119,7 @@ async function diaryOpen(state, n) {
     const { results } = await state.db.prepare("SELECT done, lines AS text FROM diary_parts WHERE account = ? AND part = ?").bind(state.account, n).all();
     part = results[0] || null;
   }
+  state.opened += part?.text.length || 0;
   const copies = part ? await diaryCopies(part.text) : new Map();
   const had = new Map([...copies].map(([id, copy]) => [id, copy.lines.length]));
   if (part) {
@@ -128,6 +129,19 @@ async function diaryOpen(state, n) {
   const opened = { done: part ? part.done : 0, copies, had };
   state.parts.set(n, opened);
   return opened;
+}
+/** The same for a part that the request itself has no use for: null when that would be too much on top of what is open. */
+async function diaryMore(state, n) {
+  const first = state.always && !state.opened;
+  let part = state.parts.get(n);
+  if (part === undefined || (part && !part.copies && part.text === null)) {
+    const { results: [row] } = await state.db.prepare(
+      "SELECT seq, done, CASE WHEN LENGTH(lines) <= ? THEN lines END AS text FROM diary_parts WHERE account = ? AND part = ?",
+    ).bind(first ? DIARY_UNPACKED : state.room - state.opened, state.account, n).all();
+    state.parts.set(n, part = row || null);
+  }
+  const fits = !part || part.copies || (part.text !== null && (first || state.opened + part.text.length <= state.room));
+  return fits ? diaryOpen(state, n) : null;
 }
 const diaryOpenNow = (part) => part === null || (part !== undefined && (!!part.copies || part.text !== null));
 
@@ -153,26 +167,28 @@ function diaryClose(state, n) {
   }
 }
 
-/** Before a save. `recent` past RECENT_LINES gives the lines of its fullest part away; far past it, those of every open part.
- *  Then parts that have a job waiting get it: all that were read, else one. */
+/** Before a save. Parts that have a job waiting get it: all that were read, else one. Then `recent` past RECENT_LINES gives the
+ *  lines of its fullest part away; far past it, those of every open part. */
 async function diaryTidy(state) {
+  if (state.jobs.length) {
+    const behind = [...state.parts].filter(([, part]) => part && part.done < diaryLast(state))
+      .sort(([, a], [, b]) => a.done - b.done).map(([n]) => n);
+    const read = behind.filter((n) => diaryOpenNow(state.parts.get(n)));
+    for (const n of read.length ? read : behind.slice(0, 1)) {
+      const part = await diaryMore(state, n);
+      if (part) diaryCatchUp(state, part);
+    }
+  }
   // (one that a delete left empty stays for the older copy in its part, and takes room too)
-  const room = (copy) => Math.max(1, copy.lines.length), lines = (rows) => rows.reduce((n, copy) => n + room(copy), 0);
-  if (lines([...state.recent.values()]) > DIARY_N.RECENT_LINES) {
+  const room = (copy) => Math.max(1, copy.lines.length), lines = () => [...state.recent.values()].reduce((n, copy) => n + room(copy), 0);
+  if (lines() > DIARY_N.RECENT_LINES) {
     const fresh = new Map();
     for (const [id, copy] of state.recent) fresh.set(DIARY.partOf(id), (fresh.get(DIARY.partOf(id)) || 0) + room(copy));
     const [fullest] = [...fresh].reduce((a, b) => (b[1] > a[1] ? b : a));
-    await diaryOpen(state, fullest);
-    diaryClose(state, fullest);
-    if (lines([...state.recent.values()]) > DIARY_CROWDED) {
-      for (const [n, part] of state.parts) if (part?.copies) diaryClose(state, n);
-    }
+    if (await diaryMore(state, fullest)) diaryClose(state, fullest);
+    // (a line only gets into `recent` with its part open, so this holds it there)
+    if (lines() > DIARY_CROWDED) for (const [n, part] of state.parts) if (part?.copies) diaryClose(state, n);
   }
-  if (!state.jobs.length) return;
-  const behind = [...state.parts].filter(([, part]) => part && part.done < diaryLast(state))
-    .sort(([, a], [, b]) => a.done - b.done).map(([n]) => n);
-  const read = behind.filter((n) => diaryOpenNow(state.parts.get(n)));
-  for (const n of read.length ? read : behind.slice(0, 1)) diaryCatchUp(state, await diaryOpen(state, n));
   const parts = [...state.parts.values()].filter((part) => part && !(part.save && !part.copies.size));
   state.jobs = state.jobs.filter((job) => parts.some((part) => part.done < job.seq));
 }
@@ -354,11 +370,11 @@ const diaryPartsOf = (lines) => [...new Set(lines.filter((line) => typeof line?.
 
 // ---- A pull ----
 
-/** The answer as text: packs go out as they are stored. */
-async function diaryPulled(head, info, rows, { cursor = 0, part: from, upto, plain }) {
+/** The answer as text: packs go out as they are stored. opened: what this request had to open before. */
+async function diaryPulled(head, info, rows, { cursor = 0, part: from, upto, plain }, opened) {
   const last = info.jobs.at(-1)?.seq || 0;
   const packs = [], out = async (text) => packs.push(plain ? JSON.stringify(await diaryUnpack(text)) : text);
-  let recent, opened = 0, next;
+  let recent, next;
   if (from === undefined) await out(head.recent);
   for (const row of rows) {
     const waits = row.done < last;
@@ -397,22 +413,24 @@ const diaryBad = (body) => {
   }
 };
 
-/** What nobody has to ask for: viewers to empty, and parts with a job waiting. It opens as many as fit in `open`, and answers
- *  how much that was. */
-async function diaryCare(db, account, now, open = DIARY_OPEN) {
+/** What nobody has to ask for: viewers to empty, and parts with a job waiting. It opens as many as fit in `room` (always: one at
+ *  least), and answers how much that was. */
+async function diaryCare(db, account, now, { room = DIARY_OPEN, always = true } = {}) {
   const all = JSON.parse(DIARY_ALL);
-  const [{ results: [head] }, { results: rows }] = await db.batch([diaryHead(db, account), diaryParts(db, account, all, open)]);
+  const [{ results: [head] }, { results: rows }] = await db.batch([diaryHead(db, account), diaryParts(db, account, all, room, always)]);
   if (!head) return 0;
-  const state = await diaryState(db, account, head, rows, all);
+  const state = Object.assign(await diaryState(db, account, head, rows, all), { room, always });
   diaryEmpty(state, now);
   await diaryTidy(state);
-  await diarySave(state, now); // (something else was saved meanwhile: the next time)
-  return rows.reduce((n, row) => n + (row.lines?.length || 0), head.recent.length);
+  // (with jobs waiting for parts that didn't fit there is nothing to save; something else was saved meanwhile: the next time)
+  if (state.changed || !state.jobs.length || [...state.parts.values()].some((part) => part?.save)) await diarySave(state, now);
+  return state.opened + head.recent.length;
 }
 
 async function diaryAnswer(db, account, body, now) {
   const about = ({ salt, seq }) => ({ ok: true, v: DIARY.VERSION, now, salt, seq });
   const pull = body.op === "pull", asked = DIARY_SWEEPS.includes(body.op) ? JSON.parse(DIARY_ALL) : diaryPartsOf(body.lines || []);
+  let opened = 0;
   for (let attempt = 0; attempt < 8; attempt++) {
     const [{ results: [head] }, { results: rows }] = await batchWithActivity(db, [
       diaryHead(db, account), pull ? diaryPull(db, account, body) : diaryParts(db, account, asked),
@@ -420,10 +438,10 @@ async function diaryAnswer(db, account, body, now) {
     if (pull && head) {
       const info = JSON.parse(head.info), aliases = diaryBy(info.aliases, (a) => a.from);
       if (diaryHidden(diaryBy(info.viewers, (v) => v.viewer), aliases).some((v) => diaryOverdue(v, now))) {
-        await diaryCare(db, account, now);
+        opened += await diaryCare(db, account, now);
         continue;
       }
-      return `${JSON.stringify(about(head)).slice(0, -1)},${await diaryPulled(head, info, rows, body)}}`;
+      return `${JSON.stringify(about(head)).slice(0, -1)},${await diaryPulled(head, info, rows, body, opened)}}`;
     }
     const state = await diaryState(db, account, head, rows, asked);
     if (pull) { // an account's first: it gets its salt
@@ -483,14 +501,18 @@ function diaryAlong(db, account, sent, now) {
 
 // ---- Every hour ----
 
-/** Accounts with something due: the longest waiting first, no more in all than a request may open. */
+/** Accounts with something due: the longest waiting first, no more in all than a request may open. A part too big for what is
+ *  left waits for the next hour, when its account is first. */
 async function diaryTick(db, now) {
   const { results } = await db.prepare("SELECT account FROM diary_heads WHERE due <= ? ORDER BY due LIMIT ?").bind(now, DIARY_TICK).all();
-  let open = DIARY_OPEN;
+  let room = DIARY_OPEN, always = true;
   for (const { account } of results) {
-    if (open <= 0) return;
+    if (room <= 0) return;
     // One that can't be read is asked again tomorrow, or it would keep the others waiting
-    try { open -= await diaryCare(db, account, now, open); }
+    try {
+      room -= await diaryCare(db, account, now, { room, always });
+      always = false;
+    }
     catch { await db.prepare("UPDATE diary_heads SET due = ? WHERE account = ?").bind(now + 86400000, account).run(); }
   }
 }

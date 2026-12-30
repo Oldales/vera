@@ -69,7 +69,7 @@ export const veraDiaryMerge = (() => {
   const C = veraDiaryContract;
   const OPINION = ["opinion", "opinionAt", "opinionBy", "serverOpinionAt", "opinionAfter"];
   const DELETE = ["deletedAt", "serverDeletedAt", "deletedAfter"];
-  const ROW = ["id", "viewer", "rawId", "seq", "local", "rejected"]; // what no part owns
+  const ROW = ["id", "viewer", "rawId", "seq", "local"]; // what no part owns
   const PARTS = {
     session: ["editedAt", "serverEditedAt", "editedAfter"],
     opinion: ["opinionAt", "serverOpinionAt", "opinionAfter"],
@@ -109,9 +109,10 @@ export const veraDiaryMerge = (() => {
   };
   const latest = (part, rows, skew) => (rows.length ? rows.reduce((a, b) => (compare(part, b, a, skew) > 0 ? b : a)) : null);
 
+  // … and why the server refused those, if it did
   const stillUnsent = (line, parts) => {
     const unsent = (line.unsent || []).filter((part) => parts.includes(part));
-    return unsent.length ? { unsent } : {};
+    return unsent.length ? { unsent, ...only(line, ["rejected"]) } : {};
   };
   // What a delete covers is taken off: the row's own, and a Delete all at `wiped` (0: none). null: nothing is left
   const strip = (line, wiped, skew) => {
@@ -119,7 +120,7 @@ export const veraDiaryMerge = (() => {
     const opinion = hasOpinion(line) && timeOf(line, "opinion", skew) > Math.max(dead ? timeOf(line, "delete", skew) : 0, wiped);
     if (hasSession(line) && !dead && (!wiped || startOf(line, skew) > wiped)) {
       return opinion || !hasOpinion(line) ? line
-        : { ...without(line, [...OPINION, "unsent"]), ...stillUnsent(line, ["session", "delete"]) };
+        : { ...without(line, [...OPINION, "unsent", "rejected"]), ...stillUnsent(line, ["session", "delete"]) };
     }
     if (opinion && (line.opinion || !dead)) {
       return {
