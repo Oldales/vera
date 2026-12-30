@@ -1761,4 +1761,65 @@ class PlayerTrackControllerTest {
         assertEquals(PlayerTrackController.ToggleSubtitleResult.TURNED_ON, borrowCtrl.toggleSubtitles())
         assertEquals(listOf(borrowedSub), borrowPlayer.selectedSubtitles)
     }
+
+    @Test
+    fun fallbackForLanguageSelectsBestNonBorrowedSubtitleInSameLanguage() {
+        val borrowedSpa = SubtitleChoice(
+            id = com.notdxbi.dxbi.tv.playback.VeraStandbySlots.BORROWED_SUBTITLE_ID,
+            groupIndex = 1, trackIndex = 0, lang = "es", label = "Spanish (copy)",
+            url = null, isForced = false, isLate = false, isSelected = true,
+            source = VeraSubtitles.IN_FILE, late = null, isBorrowed = true,
+        )
+        val fileSpa = attachedSub(1, "es", "Spanish", id = "spa-file", isSelected = false)
+        val fileEng = attachedSub(2, "en", "English", id = "eng-file", isSelected = false)
+
+        val player = FakePlayer(TrackSnapshot(
+            audio = listOf(audio(0, "en", isSelected = true)),
+            subtitles = listOf(borrowedSpa, fileSpa, fileEng),
+            subtitlesOn = true,
+            hasAnyTracks = true,
+        ))
+        val ctrl = controller(player, subtitleLanguage = "eng")
+        assertTrue(ctrl.fallbackForLanguage("es"))
+        assertEquals(listOf(fileSpa), player.selectedSubtitles)
+        assertEquals(0, player.disableSubtitlesCount)
+
+        // Commentary and signs-only tracks in same language must NOT be picked by fallbackForLanguage.
+        val commSpa = attachedSub(3, "es", "Spanish (Commentary)", id = "spa-comm", isSelected = false).copy(isCommentary = true)
+        val signsSpa = attachedSub(4, "es", "Spanish (Signs & Songs)", id = "spa-signs", isSelected = false)
+        val noMatchPlayer = FakePlayer(TrackSnapshot(
+            audio = listOf(audio(0, "en", isSelected = true)),
+            subtitles = listOf(borrowedSpa, commSpa, signsSpa, fileEng),
+            subtitlesOn = true,
+            hasAnyTracks = true,
+        ))
+        val noMatchCtrl = controller(noMatchPlayer, subtitleLanguage = "eng")
+        assertFalse("fallbackForLanguage must skip commentary and signs-only tracks", noMatchCtrl.fallbackForLanguage("es"))
+
+        // Late addon subtitle in same language is attached when no in-file track matches,
+        // while FROM_OTHER_COPY ("copy") tracks are NEVER auto-picked as fallback.
+        val copySpa = LateSubtitle("borrow-sub://1/3", "spa", "Spanish (other copy)", source = "copy")
+        noMatchCtrl.onLateSubtitlesUpdated(listOf(copySpa))
+        assertFalse("fallbackForLanguage must never auto-pick FROM_OTHER_COPY", noMatchCtrl.fallbackForLanguage("es"))
+
+        // If the first late addon fallback fails (even after user touched subtitles), try the next addon;
+        // when all fallbacks fail while still on a dead borrowed slot, disable subtitles cleanly and return false
+        // so the player still informs the user that subtitles couldn't load.
+        val lateSpa1 = LateSubtitle("https://subs/es1.srt", "spa", "Spanish 1", source = "addon")
+        val lateSpa2 = LateSubtitle("https://subs/es2.srt", "spa", "Spanish 2", source = "addon")
+        noMatchCtrl.pickSubtitle(borrowedSpa) // sets subsTouched = true
+        noMatchCtrl.onLateSubtitlesUpdated(listOf(copySpa, lateSpa1, lateSpa2))
+        assertTrue(noMatchCtrl.fallbackForLanguage("es"))
+        assertEquals(listOf(lateSpa1), noMatchPlayer.attachedLate.map { it.first.late })
+
+        // First addon 404s -> tries second addon automatically, skipping failed lateSpa1, copySpa, and commSpa.
+        assertTrue(noMatchCtrl.onLateSubtitleFailed(lateSpa1))
+        assertEquals(listOf(lateSpa1, lateSpa2), noMatchPlayer.attachedLate.map { it.first.late })
+        assertEquals(0, noMatchPlayer.disableSubtitlesCount)
+
+        // Second addon also 404s -> disables subtitles cleanly and returns false (nothing replaced it).
+        assertFalse(noMatchCtrl.onLateSubtitleFailed(lateSpa2))
+        assertEquals(1, noMatchPlayer.disableSubtitlesCount)
+        assertFalse(noMatchPlayer.currentSnapshot.subtitlesOn)
+    }
 }

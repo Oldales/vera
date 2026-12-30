@@ -16,6 +16,25 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   ([Oldales/MPVKit](https://github.com/Oldales/MPVKit)), which adds the sound filters and the measuring
   (`ios/Dxbi/Player/PlayerControlsModel.swift`, `MPV.swift`, `Playback.swift`, `PictureInPicture.swift`,
   `PlayerControlsSpec.lean` sections 9 and 10, `vera/test/platform/ios-sound.test.mjs`).
+- **Faster dub and borrowed-subtitle switching with fewer reloads (Android phone, tablet & TV):**
+  - **Fewer audio reloads:** switching between own audio tracks no longer reloads when a kept whole track is silent near the playhead
+    or still filling right after a seek (`VeraAudioTracks.kt`, `AudioKeptSpec.lean`), Opus's 80 ms preroll lowers `floorUs` as earlier
+    frames arrive, activating a borrowed dub selects its standby slot directly instead of reloading when `currentTracks` is empty
+    (`BorrowedAudio.kt`), and single-audio TV films with borrow possible keep their own audio track in `VeraAudioTracks` so returning
+    from a borrowed dub never reloads the video (`PlayerActivity.kt`, `BorrowRules.tvRequireMultipleAudio`, `BorrowAudioSpec.lean`).
+  - **Faster borrowed dub startup:** MKV donors start with a bounded first-stretch range read (gated on ≥12.5 s video buffer, ≥1.5×
+    speed headroom on half the line, 2.5 s clock, 32 MiB Wi-Fi / 8 MiB mobile data, stopping at 5.5 s ahead) and an 8 KiB initial look
+    (`BorrowMkv.kt`, `BorrowAudioSpec.lean`); MP4 donors use an 8 s first lot and return audio before fetching `#202` subtitles
+    (`BorrowMp4.kt`); MKV/MP4 header open combines the multipart probe with the trailing index fetch (`BorrowLink.confirmedMultipart`);
+    and the first fitting copy starts priming during the 0.8 s settle window (`BorrowPool.kt`, `BorrowedAudio.kt`).
+  - **Better dub-matching subtitles (`#202`):** leaving a borrowed dub keeps subtitles on in the same language via
+    `PlayerTrackController.fallbackForLanguage` instead of disabling them, and borrowed ASS tracks wire `VeraSignLines` into libass
+    so signs render instead of only pushing dialogue aside (`BorrowedAudio.kt`, `PlayerActivity.kt`, `BorrowAudioSpec.lean`).
+  - **Faster borrowed subtitles from another copy (phone & tablet):** `BorrowSubtitleMkv.text()` drops the upfront cluster-head pass
+    via one-pass unique header-length inference across all 8 lengths (`5..12`, falling back to explicit 12-byte cluster headers on
+    ambiguity, `BorrowSubtitleSpec.lean` §11), coalesces nearby cue windows within 120 bytes, runs up to 3 range batches in parallel
+    (`BorrowPatience.kt`, `BorrowLink.kt`), and overlaps `[V4+ Styles]` header-font prefetching with subtitle line reads while still
+    posting all fonts before activation (`BorrowSubtitles.kt`, `BorrowedSubtitles.kt`).
 - **Play in your accent colour (Android phone and tablet):** Play and Continue on title pages and on Home's billboard are filled with the
   accent colour instead of ivory, and so are the rating thumbs that slide out of Play. *Restart* next to Continue matches; *Settings →
   Look & sound → Restart button* keeps it dark (`VeraDetailActions.kt`, `VeraRatingBar.kt`, `VeraBillboard.kt`). It was in the betas

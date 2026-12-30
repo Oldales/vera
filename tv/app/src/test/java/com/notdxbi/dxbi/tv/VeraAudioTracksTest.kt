@@ -673,6 +673,70 @@ class VeraAudioTracksTest {
         assertNull(audio.next("2"))
     }
 
+    @Test
+    fun `whole track empty after seek or silent over 1s near playhead never reloads on open`() {
+        val audio = VeraAudioTracks(inactiveMost = 4096).apply {
+            has("2", enAudioFormat)
+            has("3", jpAudioFormat)
+            begin(10 * S)
+        }
+        // Track "3" is whole and empty right after seek (floorUs = 10s): open() waits without reloading.
+        assertEquals(true, audio.open("3", 10 * S))
+        assertFalse("out-of-buffer jump still requires coverage", audio.jump(10 * S))
+
+        // Track "3" has samples at 5s and 20s (15s silent gap around 12s): open() must NOT reload!
+        audio.begin(5 * S)
+        audio.add("3", 5 * S, C.BUFFER_FLAG_KEY_FRAME, byteArrayOf(1))
+        audio.add("3", 20 * S, C.BUFFER_FLAG_KEY_FRAME, byteArrayOf(2))
+        assertEquals(true, audio.open("3", 12 * S))
+        assertEquals(20 * S, audio.next("3")!!.timeUs)
+
+        // Target below floorUs STILL requires a reload.
+        assertEquals(false, audio.open("3", 2 * S))
+    }
+
+    @Test
+    fun `Opus 80 ms preroll near seek lowers floorUs in add and avoids false reload`() {
+        val audio = VeraAudioTracks(inactiveMost = 4096).apply {
+            has("4", opusFormat)
+            begin(10_000_000L)
+        }
+        // Extractor emits keyframe/preroll samples slightly before the seek target (9.900s < 10.000s).
+        audio.add("4", 9_900_000L, C.BUFFER_FLAG_KEY_FRAME, byteArrayOf(1))
+        audio.add("4", 9_940_000L, C.BUFFER_FLAG_KEY_FRAME, byteArrayOf(2))
+        audio.add("4", 10_000_000L, C.BUFFER_FLAG_KEY_FRAME, byteArrayOf(3))
+
+        // Opening Opus at 10.000s backs up 80 ms to 9.920s, which is >= lowered floorUs (9.900s) -> NO reload!
+        assertEquals(true, audio.open("4", 10_000_000L))
+        assertEquals(9_900_000L, audio.next("4")!!.timeUs)
+    }
+
+    @Test
+    fun `TV with borrowPossible keeps single own audio track instead of disabling VeraAudioTracks`() {
+        assertFalse(com.notdxbi.dxbi.tv.playback.BorrowRules.tvRequireMultipleAudio(isTv = true, borrowPossible = true))
+        assertTrue(com.notdxbi.dxbi.tv.playback.BorrowRules.tvRequireMultipleAudio(isTv = true, borrowPossible = false))
+        assertFalse(com.notdxbi.dxbi.tv.playback.BorrowRules.tvRequireMultipleAudio(isTv = false, borrowPossible = false))
+
+        val audio = VeraAudioTracks(inactiveMost = 4096, activeMost = 4096).apply {
+            has("2", enAudioFormat)
+            add("2", 0L, C.BUFFER_FLAG_KEY_FRAME, ByteArray(64))
+        }
+        val period = VeraOwnText.Period(
+            inner = inner,
+            tracks = VeraTextTracks(most = 1024),
+            files = false,
+            onReload = { calls += "reload" },
+            audio = audio,
+            requireMultipleAudio = com.notdxbi.dxbi.tv.playback.BorrowRules.tvRequireMultipleAudio(isTv = true, borrowPossible = true),
+            isText = { false },
+            isAudio = { MimeTypes.isAudio(it.selectedFormat.sampleMimeType) },
+        )
+        val streams = arrayOfNulls<SampleStream>(2)
+        period.selectTracks(arrayOf(selection(videoFormat), selection(enAudioFormat)), booleanArrayOf(false, false), streams, BooleanArray(2), 0L)
+        assertEquals(listOf("select 1-"), calls)
+        assertTrue("single-audio TV with borrow possible keeps VeraAudioTracks", streams[1] != null && streams[1] !== theirs)
+    }
+
     private companion object {
         const val S = 1_000_000L
     }

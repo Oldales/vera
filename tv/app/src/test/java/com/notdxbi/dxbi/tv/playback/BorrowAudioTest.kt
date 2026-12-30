@@ -1410,8 +1410,8 @@ class BorrowAudioTest {
 
     @Test fun failoverPlayTextActionAndDuplicateRowRulesMatchSpec() {
         assertEquals(BorrowRules.PlayTextAction.KEEP_SPARE, BorrowRules.playTextAction(borrowSubSelected = true, isFailover = true, spareHasSub = true))
-        assertEquals(BorrowRules.PlayTextAction.CLEAR_DISABLE, BorrowRules.playTextAction(borrowSubSelected = true, isFailover = true, spareHasSub = false))
-        assertEquals(BorrowRules.PlayTextAction.CLEAR_DISABLE, BorrowRules.playTextAction(borrowSubSelected = true, isFailover = false, spareHasSub = true))
+        assertEquals(BorrowRules.PlayTextAction.FALLBACK_SAME_LANG, BorrowRules.playTextAction(borrowSubSelected = true, isFailover = true, spareHasSub = false))
+        assertEquals(BorrowRules.PlayTextAction.FALLBACK_SAME_LANG, BorrowRules.playTextAction(borrowSubSelected = true, isFailover = false, spareHasSub = true))
         assertEquals(BorrowRules.PlayTextAction.LEAVE_ALONE, BorrowRules.playTextAction(borrowSubSelected = false, isFailover = true, spareHasSub = true))
 
         assertTrue(BorrowRules.hideCopyRow(slotActive = true, sameCopy = true, sameTrack = true, rowSelected = false))
@@ -1616,5 +1616,256 @@ class BorrowAudioTest {
         assertEquals(2, nonEmpty.size)
         assertTrue(String(nonEmpty[0].data, Charsets.UTF_8).contains("Hello from MKV SRT"))
         assertTrue(String(nonEmpty[1].data, Charsets.UTF_8).contains("Second line in MKV"))
+    }
+
+    @Test fun boundedFirstMkvBurstRulesAndSizeCapMatchSpec() {
+        assertTrue(BorrowRules.mayBurst(aheadMs = 0L, filmBufMs = 12_500L, burstElapsedMs = 0L, lineBps = 30_000_000L, donorBps = 10_000_000L, burstDone = false))
+        assertFalse("below 12.5s film buffer", BorrowRules.mayBurst(aheadMs = 0L, filmBufMs = 12_499L, burstElapsedMs = 0L, lineBps = 30_000_000L, donorBps = 10_000_000L, burstDone = false))
+        assertFalse("at ready margin", BorrowRules.mayBurst(aheadMs = BorrowRules.READY_MARGIN_MS, filmBufMs = 20_000L, burstElapsedMs = 0L, lineBps = 30_000_000L, donorBps = 10_000_000L, burstDone = false))
+        assertFalse("clock expired", BorrowRules.mayBurst(aheadMs = 0L, filmBufMs = 20_000L, burstElapsedMs = BorrowRules.BURST_MAX_MS, lineBps = 30_000_000L, donorBps = 10_000_000L, burstDone = false))
+        assertFalse("insufficient speed headroom", BorrowRules.mayBurst(aheadMs = 0L, filmBufMs = 20_000L, burstElapsedMs = 0L, lineBps = 29_999_999L, donorBps = 10_000_000L, burstDone = false))
+        assertFalse("zero donor bitrate", BorrowRules.mayBurst(aheadMs = 0L, filmBufMs = 20_000L, burstElapsedMs = 0L, lineBps = 100_000_000L, donorBps = 0L, burstDone = false))
+        assertFalse("already finished burst", BorrowRules.mayBurst(aheadMs = 0L, filmBufMs = 20_000L, burstElapsedMs = 0L, lineBps = 100_000_000L, donorBps = 10_000_000L, burstDone = true))
+
+        assertEquals(BorrowRules.BURST_MAX_BYTES, BorrowRules.burstBytes(cueSpan = 100L shl 20, lineBps = 1_000_000_000L, cap = BorrowRules.BURST_MAX_BYTES))
+        assertEquals(BorrowRules.BURST_MOBILE_MAX_BYTES, BorrowRules.burstBytes(cueSpan = 100L shl 20, lineBps = 1_000_000_000L, cap = BorrowRules.BURST_MOBILE_MAX_BYTES))
+        assertEquals(4_000_000L, BorrowRules.burstBytes(cueSpan = 4_000_000L, lineBps = 100_000_000L, cap = BorrowRules.BURST_MAX_BYTES))
+        // At 100 Mbit/s: half the line * 2.5s = (100_000_000 * 5) / 32 = 15_625_000 bytes
+        assertEquals(15_625_000L, BorrowRules.burstBytes(cueSpan = 50_000_000L, lineBps = 100_000_000L, cap = BorrowRules.BURST_MAX_BYTES))
+        // Exact Lean parity: floor(39 * 5 / 32) == 6 (not (39 / 32) * 5 == 5)
+        assertEquals(6L, BorrowRules.burstBytes(cueSpan = 100L, lineBps = 39L, cap = 100L))
+    }
+
+    @Test fun mkvBoundedFirstBurstReadsInOneRangeCutsMidBlockAndFallsBackWhenGated() {
+        val raw = file("two.mkv")
+        val want = truth(raw, mkv, 1)
+
+        var boundedStreamCalls = 0
+        var hopReadsAfterBurst = 0
+        var lastRange = -1L to -1L
+        val burstBytes = object : BorrowBytes {
+            override val size = raw.size.toLong()
+            override fun read(pieces: List<BorrowPiece>): List<ByteArray> {
+                if (boundedStreamCalls > 0) hopReadsAfterBurst++
+                return pieces.map { raw.copyOfRange(it.at.toInt(), minOf(it.end, size).toInt()) }
+            }
+            override fun stream(at: Long) = stream(at, size)
+            override fun stream(at: Long, endExclusive: Long): BorrowStream {
+                boundedStreamCalls++
+                lastRange = at to endExclusive
+                var pos = at
+                val limit = minOf(endExclusive, size)
+                return object : BorrowStream {
+                    override val at get() = pos
+                    override fun read(): ByteArray {
+                        if (pos >= limit) return ByteArray(0)
+                        val end = minOf(pos + 65_536L, limit)
+                        return raw.copyOfRange(pos.toInt(), end.toInt()).also { pos = end }
+                    }
+                    override fun close() {}
+                }
+            }
+        }
+        val open = BorrowFile.open(burstBytes)
+        // Pick a line speed >= 3 * donorBps whose 2.5s half-line byte cap cuts strictly inside the file (mid-block),
+        // proving Front.more() ends cleanly at bounded EOF and hopping seamlessly completes the rest.
+        val donorBps = BorrowRules.totalBitrateBps(raw.size.toLong(), open.durationMs)
+        val midCutLineBps = maxOf(donorBps * 3L + 32L, 32L * (raw.size / 3L) / 5L).coerceAtMost(32L * (raw.size / 2L) / 5L)
+        val expectedBurstLen = BorrowRules.burstBytes(raw.size.toLong(), midCutLineBps, BorrowRules.BURST_MAX_BYTES)
+        assertTrue("test speed must cut inside file: $expectedBurstLen vs ${raw.size}", expectedBurstLen in 1L until (raw.size - 1024L))
+
+        val midCutReader = open.reader(1, burstBytes, lineBps = { midCutLineBps }, mobileData = { false })
+        val got = ArrayList<BorrowSample>()
+        var steps = 0
+        while (!midCutReader.ended && steps++ < 400) {
+            midCutReader.read(aheadMs = 0L, filmBufMs = 20_000L)?.let { got += it }
+        }
+        assertEquals("bounded first burst should open exactly one bounded range", 1, boundedStreamCalls)
+        assertTrue("bounded range must end strictly inside file", lastRange.second in (lastRange.first + 1) until raw.size.toLong())
+        assertTrue("hopping must resume after bounded burst EOF", hopReadsAfterBurst > 0)
+        same(want, got, within = 25_000)
+
+        // When film buffer is below 12.5s, bounded burst is skipped and hopping is used instead.
+        boundedStreamCalls = 0
+        val gatedReader = open.reader(1, burstBytes, lineBps = { 200_000_000L }, mobileData = { false })
+        val gotGated = ArrayList<BorrowSample>()
+        steps = 0
+        while (!gatedReader.ended && steps++ < 200) {
+            gatedReader.read(aheadMs = 0L, filmBufMs = 8_000L)?.let { gotGated += it }
+        }
+        assertEquals("low film buffer must not start bounded burst", 0, boundedStreamCalls)
+        same(want, gotGated, within = 25_000)
+    }
+
+    @Test fun mp4ReturnsFirstAudioBatchBeforeDeferredSubtitleFetch() {
+        val raw = file("subs.mp4")
+        val open = BorrowFile.open(Bytes(raw))
+        val gotSubs = ArrayList<BorrowSubSample>()
+        var reads = 0
+        val counting = object : BorrowBytes {
+            override val size = raw.size.toLong()
+            override fun read(pieces: List<BorrowPiece>): List<ByteArray> {
+                reads++
+                return pieces.map { raw.copyOfRange(it.at.toInt(), minOf(it.end, size).toInt()) }
+            }
+            override fun stream(at: Long): BorrowStream = throw UnsupportedOperationException()
+        }
+        val reader = open.reader(sound = 0, bytes = counting, subtitle = 0, onSubtitle = gotSubs::add)
+        val firstAudio = reader.read(aheadMs = 0L, filmBufMs = 20_000L)
+        assertTrue("first read returns audio samples", !firstAudio.isNullOrEmpty())
+        assertEquals("first read must not block on a separate subtitle request", 1, reads)
+        assertTrue("subtitle fetch is deferred until after first audio batch", gotSubs.isEmpty())
+
+        // Subsequent reads drain the deferred subtitles without losing any lines.
+        var steps = 0
+        while (!reader.ended && steps++ < 40) reader.read(aheadMs = 4_000L, filmBufMs = 20_000L)
+        assertEquals(2, gotSubs.count { it.data.size > 2 })
+    }
+
+    @Test fun openCombinesMultipartProbeWithTrailingIndexAndFallsBackOnNonBlockedRefusal() {
+        // two.mkv has trailing Cues past BorrowFile.HEAD, so the combined 2-piece read MUST fire.
+        val mkvRaw = file("two.mkv")
+        for (err in listOf<() -> BorrowRefused>({ BorrowSinglePiece("single range") }, { BorrowRefused("the link answered 416") })) {
+            var multiCalls = 0
+            val bytes = object : BorrowBytes {
+                override val size = mkvRaw.size.toLong()
+                override fun read(pieces: List<BorrowPiece>): List<ByteArray> {
+                    if (pieces.size >= 2) {
+                        multiCalls++
+                        throw err()
+                    }
+                    return pieces.map { mkvRaw.copyOfRange(it.at.toInt(), minOf(it.end, size).toInt()) }
+                }
+                override fun stream(at: Long): BorrowStream = throw UnsupportedOperationException()
+            }
+            val opened = BorrowFile.open(bytes)
+            assertTrue("combined 2-piece read must be attempted on trailing Cues", multiCalls > 0)
+            assertTrue("two.mkv opened cleanly on fallback", opened.sounds.isNotEmpty())
+        }
+
+        // BorrowBlocked MUST NOT be swallowed by the combined-probe fallback.
+        val blockedBytes = object : BorrowBytes {
+            override val size = mkvRaw.size.toLong()
+            override fun read(pieces: List<BorrowPiece>): List<ByteArray> {
+                if (pieces.size >= 2) throw BorrowBlocked("blocked audio copy")
+                return pieces.map { mkvRaw.copyOfRange(it.at.toInt(), minOf(it.end, size).toInt()) }
+            }
+            override fun stream(at: Long): BorrowStream = throw UnsupportedOperationException()
+        }
+        assertTrue("BorrowBlocked must propagate", runCatching { BorrowFile.open(blockedBytes) }.exceptionOrNull() is BorrowBlocked)
+
+        // Real BorrowLink multipart response sets confirmedMultipart = true so openCandidate skips a separate probe RTT.
+        val server = java.net.ServerSocket(0, 5, java.net.InetAddress.getByName("127.0.0.1"))
+        val t = kotlin.concurrent.thread(isDaemon = true) {
+            runCatching {
+                server.accept().use { sock ->
+                    val reader = sock.getInputStream().bufferedReader(Charsets.ISO_8859_1)
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        if (line.isEmpty()) break
+                    }
+                    val body = "\r\n--b\r\nContent-Range: bytes 0-15/100\r\n\r\n" + "0".repeat(16) +
+                        "\r\n--b\r\nContent-Range: bytes 32-47/100\r\n\r\n" + "1".repeat(16) + "\r\n--b--\r\n"
+                    val out = sock.getOutputStream()
+                    out.write(("HTTP/1.1 206 Partial\r\nContent-Type: multipart/byteranges; boundary=b\r\nContent-Length: ${body.length}\r\n\r\n$body").toByteArray(Charsets.ISO_8859_1))
+                    out.flush()
+                }
+            }
+        }
+        try {
+            val link = BorrowLink(
+                okhttp3.OkHttpClient.Builder(),
+                "http://127.0.0.1:${server.localPort}/movie.mkv",
+                "test",
+                VeraMediaGuard(org.json.JSONObject()),
+                {},
+            )
+            assertFalse(link.confirmedMultipart)
+            val got = link.read(listOf(BorrowPiece(0, 16), BorrowPiece(32, 16)))
+            assertEquals(2, got.size)
+            assertTrue("2-piece read must confirm multipart support on BorrowLink", link.confirmedMultipart)
+            link.close()
+        } finally {
+            server.close()
+            t.join(1000)
+        }
+    }
+
+    @Test fun parallelBorrowLinkWorkersBothRecoverWhenRedirectExpiresWith4xx() {
+        val expiredCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val bothHitExpired = java.util.concurrent.CountDownLatch(2)
+        val payload = ByteArray(100) { it.toByte() }
+        val server = java.net.ServerSocket(0, 16, java.net.InetAddress.getByName("127.0.0.1"))
+        val redirectPhase = java.util.concurrent.atomic.AtomicInteger(0)
+        val acceptThread = kotlin.concurrent.thread(isDaemon = true) {
+            while (!server.isClosed) {
+                val sock = try { server.accept() } catch (_: java.io.IOException) { break }
+                kotlin.concurrent.thread(isDaemon = true) {
+                    runCatching {
+                        sock.use { s ->
+                            val reader = s.getInputStream().bufferedReader(Charsets.ISO_8859_1)
+                            val out = s.getOutputStream()
+                            while (true) {
+                                val reqLine = reader.readLine() ?: return@use
+                                val path = reqLine.split(' ')[1]
+                                while (true) {
+                                    val h = reader.readLine() ?: return@use
+                                    if (h.isEmpty()) break
+                                }
+                                when (path) {
+                                    "/orig" -> {
+                                        val next = if (redirectPhase.get() == 0) "/cdn-old" else "/cdn-new"
+                                        out.write("HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:${server.localPort}$next\r\nContent-Length: 0\r\n\r\n".toByteArray(Charsets.ISO_8859_1))
+                                        out.flush()
+                                    }
+                                    "/cdn-old" -> {
+                                        if (redirectPhase.get() == 0) {
+                                            out.write("HTTP/1.1 206 Partial\r\nContent-Range: bytes 0-15/100\r\nContent-Length: 16\r\n\r\n".toByteArray(Charsets.ISO_8859_1))
+                                            out.write(payload, 0, 16)
+                                            out.flush()
+                                        } else {
+                                            // Wait until BOTH concurrent workers hit the expired redirect before replying 410.
+                                            expiredCount.incrementAndGet()
+                                            bothHitExpired.countDown()
+                                            bothHitExpired.await(2, java.util.concurrent.TimeUnit.SECONDS)
+                                            out.write("HTTP/1.1 410 Gone\r\nContent-Length: 0\r\n\r\n".toByteArray(Charsets.ISO_8859_1))
+                                            out.flush()
+                                        }
+                                    }
+                                    "/cdn-new" -> {
+                                        out.write("HTTP/1.1 206 Partial\r\nContent-Range: bytes 0-15/100\r\nContent-Length: 16\r\n\r\n".toByteArray(Charsets.ISO_8859_1))
+                                        out.write(payload, 0, 16)
+                                        out.flush()
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        try {
+            val link = BorrowLink(
+                okhttp3.OkHttpClient.Builder(),
+                "http://127.0.0.1:${server.localPort}/orig",
+                "test",
+                VeraMediaGuard(org.json.JSONObject()),
+                {},
+            )
+            // Initial read populates led = /cdn-old.
+            assertEquals(16, link.read(0, 16).size)
+            // Now expire /cdn-old and launch two concurrent reads on the same BorrowLink.
+            redirectPhase.set(1)
+            val err = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
+            val w1 = kotlin.concurrent.thread { runCatching { assertEquals(16, link.read(0, 16).size) }.onFailure { err.compareAndSet(null, it) } }
+            val w2 = kotlin.concurrent.thread { runCatching { assertEquals(16, link.read(0, 16).size) }.onFailure { err.compareAndSet(null, it) } }
+            w1.join(5000); w2.join(5000)
+            assertEquals("both workers must have hit expired /cdn-old", 2, expiredCount.get())
+            assertNull("both concurrent workers must recover via /orig -> /cdn-new: ${err.get()}", err.get())
+            link.close()
+        } finally {
+            server.close()
+            acceptThread.join(1000)
+        }
     }
 }
